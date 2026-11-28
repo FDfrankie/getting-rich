@@ -48,13 +48,21 @@ from worldquant_brain.multi_sim_client import fetch_available_datasets, fetch_da
 from worldquant_brain.local_cs_screener import LocalCrossSectionalScreener, is_price_volume_only
 from worldquant_brain.two_stage_funnel import TwoStageAlphaFunnel, classify_verdict
 
+# Live-verified USA TOP3000 D1 unlocked datasets ordered by Value Score & low crowding (2026-11-28)
 DEFAULT_DATASETS: tuple[str, ...] = (
+    "univ1",
+    "model16",
+    "socialmedia8",
+    "model51",
+    "news18",
+    "socialmedia12",
+    "option9",
+    "fundamental2",
+    "pv13",
+    "news12",
+    "option8",
     "analyst4",
     "fundamental6",
-    "model16",
-    "option8",
-    "news12",
-    "sentiment1",
 )
 
 

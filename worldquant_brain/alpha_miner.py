@@ -96,6 +96,48 @@ V108_RESEARCH_HIGH_FITNESS_SEEDS: tuple[dict[str, str], ...] = (
     },
 )
 
+# P63: Live-verified 2026-11-28 official USA TOP3000 D1 seeds activating Value Score=3 univ1,
+# low-crowding datasets (option9/model51/news18/socialmedia12/pv13/fundamental2), and previously
+# unused unlocked Bronze operators (ts_arg_max, ts_arg_min, ts_step, ts_count_nans, ts_covariance,
+# normalize, scale, is_nan, group_backfill, group_zscore, group_scale, vec_avg, densify).
+P63_OFFICIAL_OPERATOR_AND_UNIV1_SEEDS: tuple[dict[str, str], ...] = (
+    {
+        "domain": "univ1_size_regime_quality",
+        "dataset_id": "univ1",
+        "expression": "hump(group_neutralize(if_else(top500 == 1, normalize(cashflow_op / (abs(assets) + 0.001), useStd=true, limit=3.0), rank(winsorize(ebitda / (cap + debt + 0.001), std=4))), subindustry), hump=0.01)",
+    },
+    {
+        "domain": "univ1_sp500_option9_breakeven",
+        "dataset_id": "univ1",
+        "expression": "hump(group_neutralize(if_else(topsp500 == 1, -1 * group_zscore((call_breakeven_60 - close) / (close + 0.001), industry), -1 * group_scale(pcr_oi_60, industry)), sector), hump=0.01)",
+    },
+    {
+        "domain": "aroon_extreme_recency_model51",
+        "dataset_id": "model51",
+        "expression": "hump(group_neutralize(scale(ts_arg_min(beta_last_60_days_spy, 63) - ts_arg_max(beta_last_60_days_spy, 63), scale=1), industry), hump=0.01)",
+    },
+    {
+        "domain": "ols_time_trend_slope_fundamental2",
+        "dataset_id": "fundamental2",
+        "expression": "hump(group_neutralize(-1 * rank(winsorize(ts_regression(group_backfill(allocated_sbp_expense_total / (cap + 0.001), industry, 60), ts_step(1), 126, lag=0, rettype=2), std=4)), industry), hump=0.01)",
+    },
+    {
+        "domain": "news18_vector_sentiment_sparsity",
+        "dataset_id": "news18",
+        "expression": "hump(group_neutralize(rank(ts_decay_linear(if_else(is_nan(vec_avg(composite_sentiment_score_2)), 0, vec_avg(composite_sentiment_score_2)), 10)) * rank(1 / (ts_count_nans(vec_avg(event_sentiment_score), 20) + 1)), subindustry), hump=0.01)",
+    },
+    {
+        "domain": "pv13_densified_relationship_cov",
+        "dataset_id": "pv13",
+        "expression": "hump(group_neutralize(-1 * rank(ts_covariance(returns, pv13_custretsig_retsig, 43)), densify(pv13_h2_sector)), hump=0.01)",
+    },
+    {
+        "domain": "socialmedia12_vector_buzz_aroon",
+        "dataset_id": "socialmedia12",
+        "expression": "hump(group_neutralize(normalize(vec_avg(scl12_sentvec) * (ts_arg_max(scl12_buzz, 20) - ts_arg_min(scl12_buzz, 20)), useStd=true, limit=3.0), industry), hump=0.01)",
+    },
+)
+
 KNOWN_INVALID_BRAIN_FIELDS: frozenset[str] = frozenset({
     "opt6_slopeavg1m",
     "opt6_fcstr2imp",
@@ -310,25 +352,25 @@ class ContinuousAlphaMiner:
         h = random.choice([0.005, 0.008, 0.01, 0.012, 0.015, 0.02])
         if domain == "FUNDAMENTAL_CF_EV":
             num = random.choice(["cashflow_op", "operating_income", "ebitda"])
-            expr = f"hump(group_neutralize(winsorize(rank({num} / (cap + debt + 0.001)), std=4), {grp}), hump={h})"
+            expr = f"hump(group_neutralize(rank(winsorize({num} / (cap + debt + 0.001), std=4)), {grp}), hump={h})"
             return {"name": f"HP_FundCF_{num}_{grp}", "expression": expr, "domain": domain}
         if domain == "FUNDAMENTAL_ROA_DELEVERAGE":
-            expr = f"hump(group_neutralize(winsorize(rank(ebitda / (assets + 0.001)) - rank(ts_delta(debt / (assets + 0.001), {w})), std=4), {grp}), hump={h})"
+            expr = f"hump(group_neutralize(normalize(rank(ebitda / (assets + 0.001)) - rank(ts_delta(debt / (assets + 0.001), {w})), useStd=true, limit=3.0), {grp}), hump={h})"
             return {"name": f"HP_FundQual_{grp}_{w}", "expression": expr, "domain": domain}
         if domain == "ANALYST_EPS_DISPERSION":
-            expr = f"hump(group_neutralize(winsorize(rank(ts_zscore(est_eps, {w})) - 0.5 * rank(anl4_fs_detail_estimate_1qf_v4_nd_epsr_high / (close + 0.001) - 1), std=4), {grp}), hump={h})"
+            expr = f"hump(group_neutralize(normalize(rank(ts_zscore(est_eps, {w})) - 0.5 * rank(anl4_fs_detail_estimate_1qf_v4_nd_epsr_high / (close + 0.001) - 1), useStd=true, limit=3.0), {grp}), hump={h})"
             return {"name": f"HP_Analyst_{grp}_{w}", "expression": expr, "domain": domain}
         if domain == "SENTIMENT_BUZZ_MOMENTUM":
-            expr = f"hump(group_neutralize(winsorize(rank(ts_zscore(scl12_buzz, {w})) * rank(ts_delta(close, 5) / (close + 0.001)), std=4), {grp}), hump={h})"
+            expr = f"hump(group_neutralize(normalize(rank(ts_zscore(scl12_buzz, {w})) * rank(ts_delta(close, 5) / (close + 0.001)), useStd=true, limit=3.0), {grp}), hump={h})"
             return {"name": f"HP_Sentiment_{grp}_{w}", "expression": expr, "domain": domain}
         if domain == "OPTIONS_IV_SLOPE":
-            expr = f"hump(group_neutralize(winsorize(rank(ts_zscore(implied_volatility_call_60 - implied_volatility_put_60, {w})) * rank(implied_volatility_mean_60), std=4), {grp}), hump={h})"
+            expr = f"hump(group_neutralize(normalize(rank(ts_zscore(implied_volatility_call_60 - implied_volatility_put_60, {w})) * rank(implied_volatility_mean_60), useStd=true, limit=3.0), {grp}), hump={h})"
             return {"name": f"HP_Options_{grp}_{w}", "expression": expr, "domain": domain}
         if domain == "PV_RESIDUAL_HUMP":
-            expr = f"hump(group_neutralize(winsorize(rank(-1 * ts_regression(returns, ts_mean(returns, 5), {w}, rettype=0)), std=4), {grp}), hump={h})"
+            expr = f"hump(group_neutralize(rank(winsorize(-1 * ts_regression(returns, ts_mean(returns, 5), {w}, rettype=0), std=4)), {grp}), hump={h})"
             return {"name": f"HP_PVResid_{grp}_{w}", "expression": expr, "domain": domain}
         # VOLATILITY_LIQ_DECAY
-        expr = f"hump(group_neutralize(winsorize(rank(ts_av_diff(close, {w})) * rank(volume * close), std=4), {grp}), hump={h})"
+        expr = f"hump(group_neutralize(normalize(rank(ts_av_diff(close, {w})) * rank(volume * close), useStd=true, limit=3.0), {grp}), hump={h})"
         return {"name": f"HP_VolLiq_{grp}_{w}", "expression": expr, "domain": domain}
 
     def generate_candidate_expression(self) -> dict[str, str]:
@@ -392,7 +434,7 @@ class ContinuousAlphaMiner:
             name = f"Alpha101_VwapReversion_{window}"
         elif pattern == 11:
             # Official BRAIN: Fundamental Operating Earnings & Asset Turnover with winsorize
-            expr = f"group_neutralize(winsorize(rank(ts_zscore(operating_income / (assets + 0.0001), 60)), std=4), {grp})"
+            expr = f"group_neutralize(rank(winsorize(ts_zscore(operating_income / (assets + 0.0001), 60), std=4)), {grp})"
             name = f"BRAIN_OpIncome_AssetTurn_{grp}"
         elif pattern == 12:
             # Official BRAIN: Residual momentum via ts_regression + hump turnover control
@@ -413,7 +455,7 @@ class ContinuousAlphaMiner:
             name = f"BRAIN_LiqDecay_AvDiff_{window}"
         elif pattern == 16:
             # High-Margin Cashflow-to-Enterprise-Value Yield with Hump Turnover Control
-            expr = f"hump(group_neutralize(winsorize(rank(cashflow_op / (cap + debt + 0.001)), std=4), {grp}), hump=0.01)"
+            expr = f"hump(group_neutralize(rank(winsorize(cashflow_op / (cap + debt + 0.001), std=4)), {grp}), hump=0.01)"
             name = f"BRAIN_CashflowEV_Hump_{grp}"
         elif pattern == 17:
             # Multi-Horizon Signal-to-Noise Momentum with Volume Confirmation
@@ -685,7 +727,7 @@ class ContinuousAlphaMiner:
             )
         ):
             score += 12.0
-        if any(op in expr for op in ("ts_ir(", "trade_when(", "ts_zscore(", "ts_quantile(", "ts_scale(")):
+        if any(op in expr for op in ("trade_when(", "ts_zscore(", "ts_quantile(", "ts_scale(", "ts_arg_max(", "ts_arg_min(", "ts_step(", "ts_count_nans(", "ts_covariance(", "normalize(", "group_backfill(", "vec_avg(", "densify(")):
             score += 6.0
         if any(tok in expr for tok in ("+ 0.001)", "+ 0.0001)", "+ 1.0)")):
             score += 4.0
@@ -867,7 +909,7 @@ class ContinuousAlphaMiner:
             s_corr2["neutralization"] = alt_neut
             candidates.insert(0, {
                 "name": "NearMiss_OrthogonalResid",
-                "expression": f"hump(group_neutralize(winsorize(rank(ts_regression({expr}, returns, 43, rettype=0)), std=3.5), subindustry), hump=0.01)",
+                "expression": f"hump(group_neutralize(rank(winsorize(ts_regression({expr}, returns, 43, rettype=0), std=3.5)), subindustry), hump=0.01)",
                 "settings": s_corr1,
                 "reason": "SELF_CORRELATION_ORTHOGONALIZATION",
                 "edit_class": "STRUCTURAL_ORTHOGONALIZATION",
@@ -950,7 +992,7 @@ class ContinuousAlphaMiner:
         if not expr.startswith("hump("):
             candidates.append({
                 "name": "NearMiss_HumpWinsorize",
-                "expression": f"hump(winsorize(rank({expr}), std=4), hump=0.01)",
+                "expression": f"hump(rank(winsorize({expr}, std=4)), hump=0.01)",
                 "settings": s5,
                 "reason": "hump_winsorize_weight_turnover",
             })

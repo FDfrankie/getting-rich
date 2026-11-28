@@ -1,0 +1,512 @@
+{
+  "audited_at_taipei": "2026-11-28 21:40:00+08:00",
+  "source_urls": {
+    "data_explorer": "https://platform.worldquantbrain.com/data/data-sets?delay=1&instrumentType=EQUITY&limit=20&offset=0&region=USA&universe=TOP3000",
+    "operators": "https://platform.worldquantbrain.com/learn/operators"
+  },
+  "account_tier": "Bronze (base operators unlocked; Expert/Master/Grandmaster operators locked)",
+  "scope": {
+    "region": "USA",
+    "universe": "TOP3000",
+    "delay": 1,
+    "instrumentType": "EQUITY"
+  },
+  "datasets_total": 14,
+  "datasets_categories_total": 7,
+  "datasets": {
+    "univ1": {
+      "name": "Universe Dataset",
+      "category": "Price Volume",
+      "instrument_coverage": 1.0,
+      "date_coverage": 1.0,
+      "field_count": 6,
+      "alpha_count": 127,
+      "value_score": 3,
+      "url": "https://platform.worldquantbrain.com/data/data-sets/univ1?delay=1&instrumentType=EQUITY&limit=20&offset=0&region=USA&universe=TOP3000",
+      "universe_fields": [
+        "top200",
+        "top500",
+        "top1000",
+        "top2000",
+        "top3000",
+        "topsp500"
+      ]
+    },
+    "model16": {
+      "name": "Fundamental Scores",
+      "category": "Model",
+      "instrument_coverage": 0.56,
+      "date_coverage": 1.0,
+      "field_count": 24,
+      "alpha_count": 15118,
+      "value_score": 1,
+      "url": "https://platform.worldquantbrain.com/data/data-sets/model16?delay=1&instrumentType=EQUITY&limit=20&offset=0&region=USA&universe=TOP3000",
+      "matrix_fields": [
+        "analyst_revision_rank_derivative",
+        "cashflow_efficiency_rank_derivative",
+        "composite_factor_score_derivative",
+        "earnings_certainty_rank_derivative",
+        "fscore_bfl_growth",
+        "fscore_bfl_momentum",
+        "fscore_bfl_profitability",
+        "fscore_bfl_quality",
+        "fscore_bfl_value",
+        "fscore_bfl_surface",
+        "fscore_bfl_total"
+      ]
+    },
+    "socialmedia8": {
+      "name": "Social Media Data for Equity",
+      "category": "Social Media",
+      "instrument_coverage": 1.0,
+      "date_coverage": 1.0,
+      "field_count": 4,
+      "alpha_count": 18091,
+      "value_score": 1,
+      "url": "https://platform.worldquantbrain.com/data/data-sets/socialmedia8?delay=1&instrumentType=EQUITY&limit=20&offset=0&region=USA&universe=TOP3000",
+      "matrix_fields": [
+        "snt_social_value",
+        "snt_social_value_fast_d1",
+        "snt_social_volume",
+        "snt_social_volume_fast_d1"
+      ]
+    },
+    "model51": {
+      "name": "Systematic Risk Metrics",
+      "category": "Model",
+      "instrument_coverage": 0.96,
+      "date_coverage": 1.0,
+      "field_count": 16,
+      "alpha_count": 46977,
+      "value_score": 1,
+      "url": "https://platform.worldquantbrain.com/data/data-sets/model51?delay=1&instrumentType=EQUITY&limit=20&offset=0&region=USA&universe=TOP3000",
+      "matrix_fields": [
+        "beta_last_30_days_spy",
+        "beta_last_60_days_spy",
+        "beta_last_90_days_spy",
+        "beta_last_360_days_spy",
+        "correlation_last_30_days_spy",
+        "correlation_last_60_days_spy",
+        "correlation_last_90_days_spy",
+        "systematic_risk_last_30_days",
+        "systematic_risk_last_60_days"
+      ]
+    },
+    "news18": {
+      "name": "Ravenpack News Data",
+      "category": "News",
+      "instrument_coverage": 0.73,
+      "date_coverage": 1.0,
+      "field_count": 121,
+      "alpha_count": 62277,
+      "value_score": 1,
+      "url": "https://platform.worldquantbrain.com/data/data-sets/news18?delay=1&instrumentType=EQUITY&limit=20&offset=0&region=USA&universe=TOP3000",
+      "vector_fields": [
+        "composite_sentiment_score_2",
+        "corporate_action_sentiment",
+        "earnings_evaluation_sentiment",
+        "editorial_commentary_sentiment_2",
+        "equity_sentiment_score",
+        "event_novelty_score_2",
+        "event_sentiment_score",
+        "global_event_novelty_score_2"
+      ],
+      "non_numeric_metadata_exclude": [
+        "entity_country_iso_code_4"
+      ]
+    },
+    "socialmedia12": {
+      "name": "Sentiment Data for Equity",
+      "category": "Social Media",
+      "instrument_coverage": 0.99,
+      "date_coverage": 1.0,
+      "field_count": 18,
+      "alpha_count": 65180,
+      "value_score": 1,
+      "url": "https://platform.worldquantbrain.com/data/data-sets/socialmedia12?delay=1&instrumentType=EQUITY&limit=20&offset=0&region=USA&universe=TOP3000",
+      "matrix_fields": [
+        "scl12_buzz",
+        "scl12_sentiment",
+        "snt_buzz",
+        "snt_buzz_bfl",
+        "snt_buzz_ret",
+        "scl12_buzz_fast_d1",
+        "scl12_sentiment_fast_d1"
+      ],
+      "vector_fields": [
+        "scl12_buzzvec",
+        "scl12_sentvec",
+        "scl12_typevec",
+        "scl12_alltype_buzzvec",
+        "scl12_alltype_sentvec",
+        "scl12_alltype_typevec"
+      ]
+    },
+    "option9": {
+      "name": "Options Analytics",
+      "category": "Option",
+      "instrument_coverage": 0.98,
+      "date_coverage": 1.0,
+      "field_count": 74,
+      "alpha_count": 99652,
+      "value_score": 1,
+      "url": "https://platform.worldquantbrain.com/data/data-sets/option9?delay=1&instrumentType=EQUITY&limit=20&offset=0&region=USA&universe=TOP3000",
+      "matrix_fields": [
+        "call_breakeven_10",
+        "call_breakeven_20",
+        "call_breakeven_30",
+        "call_breakeven_60",
+        "call_breakeven_90",
+        "call_breakeven_120",
+        "call_breakeven_180",
+        "put_breakeven_10",
+        "pcr_oi_10",
+        "pcr_oi_30",
+        "pcr_oi_60",
+        "pcr_oi_90",
+        "pcr_oi_180",
+        "pcr_oi_360",
+        "pcr_oi_all"
+      ]
+    },
+    "fundamental2": {
+      "name": "Report Footnotes",
+      "category": "Fundamental",
+      "instrument_coverage": 0.44,
+      "date_coverage": 1.0,
+      "field_count": 766,
+      "alpha_count": 150528,
+      "value_score": 1,
+      "url": "https://platform.worldquantbrain.com/data/data-sets/fundamental2?delay=1&instrumentType=EQUITY&limit=20&offset=0&region=USA&universe=TOP3000",
+      "matrix_fields": [
+        "common_stock_shares_outstanding_count",
+        "allocated_sbp_expense_total",
+        "net_deferred_tax_assets_liabilities_2",
+        "common_shares_outstanding_total",
+        "income_tax_expense_total_3",
+        "deferred_tax_liabilities_total_4",
+        "unrecognized_compensation_cost_nonvested_awards",
+        "deferred_tax_assets_net_value"
+      ]
+    },
+    "pv13": {
+      "name": "Relationship Data for Equity",
+      "category": "Price Volume",
+      "instrument_coverage": 0.8,
+      "date_coverage": 1.0,
+      "field_count": 165,
+      "alpha_count": 170915,
+      "value_score": 1,
+      "url": "https://platform.worldquantbrain.com/data/data-sets/pv13?delay=1&instrumentType=EQUITY&limit=20&offset=0&region=USA&universe=TOP3000",
+      "matrix_fields": [
+        "pv13_custretsig_retsig",
+        "pv13_com_page_rank",
+        "pv13_com_rk_au"
+      ],
+      "group_fields": [
+        "pv13_di_5l",
+        "pv13_di_6l",
+        "pv13_h2_sector",
+        "pv13_h_f1_sector",
+        "pv13_1l_scibr",
+        "pv13_2l_scibr",
+        "pv13_3l_scibr",
+        "pv13_4l_scibr",
+        "pv13_5l_scibr",
+        "pv13_6l_scibr"
+      ]
+    },
+    "news12": {
+      "name": "US News Data",
+      "category": "News",
+      "instrument_coverage": 0.82,
+      "date_coverage": 1.0,
+      "field_count": 875,
+      "alpha_count": 195791,
+      "value_score": 1,
+      "url": "https://platform.worldquantbrain.com/data/data-sets/news12?delay=1&instrumentType=EQUITY&limit=20&offset=0&region=USA&universe=TOP3000",
+      "vector_fields": [
+        "after_hours_vwap_2",
+        "afterhours_volume_weighted_avg_price",
+        "after_session_vwap",
+        "actual_earnings_per_share_value",
+        "actual_eps_value",
+        "actual_earnings_per_share_4"
+      ],
+      "non_numeric_metadata_exclude": [
+        "advantageous_position_flag",
+        "advantageous_position_flag_pre_filter"
+      ]
+    },
+    "option8": {
+      "name": "Volatility Data",
+      "category": "Option",
+      "instrument_coverage": 0.97,
+      "date_coverage": 1.0,
+      "field_count": 64,
+      "alpha_count": 244798,
+      "value_score": 1,
+      "url": "https://platform.worldquantbrain.com/data/data-sets/option8?delay=1&instrumentType=EQUITY&limit=20&offset=0&region=USA&universe=TOP3000",
+      "matrix_fields": [
+        "historical_volatility_10",
+        "historical_volatility_20",
+        "historical_volatility_30",
+        "historical_volatility_60",
+        "historical_volatility_90",
+        "historical_volatility_120",
+        "historical_volatility_150",
+        "historical_volatility_180",
+        "implied_volatility_call_10",
+        "implied_volatility_call_20",
+        "implied_volatility_call_120",
+        "implied_volatility_call_150",
+        "implied_volatility_call_180",
+        "implied_volatility_call_1080"
+      ]
+    },
+    "analyst4": {
+      "name": "Analyst Estimate Data for Equity",
+      "category": "Analyst",
+      "instrument_coverage": 0.73,
+      "date_coverage": 1.0,
+      "field_count": 1324,
+      "alpha_count": 800831,
+      "value_score": 1,
+      "url": "https://platform.worldquantbrain.com/data/data-sets/analyst4?delay=1&instrumentType=EQUITY&limit=20&offset=0&region=USA&universe=TOP3000",
+      "matrix_fields": [
+        "actual_eps_value_quarterly",
+        "actual_sales_value_quarterly",
+        "actual_sales_value_annual",
+        "anl4_adjusted_netincome_ft",
+        "adj_net_income_avg",
+        "adj_net_income_median",
+        "est_eps"
+      ],
+      "vector_fields": [
+        "anl4_ads1detailafv110_estvalue",
+        "anl4_ads1detailafv110_prewval"
+      ],
+      "non_numeric_metadata_exclude": [
+        "actuals_value_currency_code",
+        "actuals_reporting_currency",
+        "anl4_ads1detailafv110_bk",
+        "anl4_ads1detailafv110_person"
+      ]
+    },
+    "fundamental6": {
+      "name": "Company Fundamental Data for Equity",
+      "category": "Fundamental",
+      "instrument_coverage": 0.5,
+      "date_coverage": 1.0,
+      "field_count": 886,
+      "alpha_count": 919483,
+      "value_score": 1,
+      "url": "https://platform.worldquantbrain.com/data/data-sets/fundamental6?delay=1&instrumentType=EQUITY&limit=20&offset=0&region=USA&universe=TOP3000",
+      "matrix_fields": [
+        "assets",
+        "assets_curr",
+        "bookvalue_ps",
+        "capex",
+        "cash",
+        "cash_st",
+        "cashflow",
+        "cashflow_op",
+        "cogs",
+        "current_ratio",
+        "debt",
+        "debt_lt",
+        "debt_st"
+      ]
+    },
+    "pv1": {
+      "name": "Price Volume Data for Equity",
+      "category": "Price Volume",
+      "instrument_coverage": 1.0,
+      "date_coverage": 1.0,
+      "field_count": 24,
+      "alpha_count": 2344773,
+      "value_score": 1,
+      "url": "https://platform.worldquantbrain.com/data/data-sets/pv1?delay=1&instrumentType=EQUITY&limit=20&offset=0&region=USA&universe=TOP3000",
+      "matrix_fields": [
+        "adjfactor",
+        "adv20",
+        "cap",
+        "close",
+        "dividend",
+        "high",
+        "low",
+        "open",
+        "returns"
+      ],
+      "group_fields": [
+        "country",
+        "currency",
+        "exchange",
+        "industry",
+        "market"
+      ],
+      "symbol_fields_exclude": [
+        "cusip",
+        "isin"
+      ]
+    }
+  },
+  "unavailable_on_current_bronze_usa_top3000_d1": [
+    "model77",
+    "model110",
+    "sentiment1"
+  ],
+  "operators_total_unlocked_bronze": 66,
+  "operators_unlocked_by_category": {
+    "Arithmetic": [
+      "abs",
+      "add",
+      "densify",
+      "divide",
+      "inverse",
+      "log",
+      "max",
+      "min",
+      "multiply",
+      "power",
+      "reverse",
+      "sign",
+      "signed_power",
+      "sqrt",
+      "subtract"
+    ],
+    "Logical": [
+      "and",
+      "if_else",
+      "is_nan",
+      "not",
+      "or",
+      "<",
+      "<=",
+      "==",
+      ">",
+      ">=",
+      "!="
+    ],
+    "Time Series": [
+      "days_from_last_change",
+      "hump",
+      "kth_element",
+      "last_diff_value",
+      "ts_arg_max",
+      "ts_arg_min",
+      "ts_av_diff",
+      "ts_backfill",
+      "ts_corr",
+      "ts_count_nans",
+      "ts_covariance",
+      "ts_decay_linear",
+      "ts_delay",
+      "ts_delta",
+      "ts_mean",
+      "ts_product",
+      "ts_quantile",
+      "ts_rank",
+      "ts_regression",
+      "ts_scale",
+      "ts_std_dev",
+      "ts_step",
+      "ts_sum",
+      "ts_zscore"
+    ],
+    "Cross Sectional": [
+      "normalize",
+      "quantile",
+      "rank",
+      "scale",
+      "winsorize",
+      "zscore"
+    ],
+    "Vector": [
+      "vec_avg",
+      "vec_sum"
+    ],
+    "Transformational": [
+      "bucket",
+      "trade_when"
+    ],
+    "Group": [
+      "group_backfill",
+      "group_mean",
+      "group_neutralize",
+      "group_rank",
+      "group_scale",
+      "group_zscore"
+    ]
+  },
+  "operators_locked_require_expert_plus": {
+    "Vector": [
+      "vec_ir",
+      "vec_stddev",
+      "vec_max",
+      "vec_min",
+      "vec_count",
+      "vec_norm",
+      "vec_percentage",
+      "vec_powersum",
+      "vec_range",
+      "vec_skewness",
+      "vec_kurtosis"
+    ],
+    "Group": [
+      "group_std_dev",
+      "group_cartesian_product",
+      "group_extra",
+      "group_max",
+      "group_min",
+      "group_median"
+    ],
+    "Time Series": [
+      "ts_target_tvr_decay",
+      "ts_target_tvr_delta_limit",
+      "ts_target_tvr_hump",
+      "ts_decay_exp_window",
+      "ts_kurtosis",
+      "ts_skewness",
+      "ts_ir"
+    ],
+    "Transformational_and_Special": [
+      "hump_decay",
+      "clamp",
+      "tail",
+      "left_tail",
+      "right_tail",
+      "s_log_1p",
+      "pasteurize",
+      "truncate"
+    ]
+  },
+  "codebase_utilization_audit_pre_p63": {
+    "named_bronze_operators_used_in_generators": "44/60 (73.3%)",
+    "unused_bronze_operators": [
+      "and",
+      "inverse",
+      "is_nan",
+      "multiply",
+      "normalize",
+      "not",
+      "or",
+      "reverse",
+      "scale",
+      "subtract",
+      "ts_arg_max",
+      "ts_arg_min",
+      "ts_count_nans",
+      "ts_covariance",
+      "ts_product",
+      "ts_step"
+    ],
+    "gaps_remediated_in_p63": [
+      "Removed unavailable 'sentiment1' from headless_brain_miner.py DEFAULT_DATASETS and expanded to all 13 non-PV/low-crowding USA TOP3000 D1 datasets led by Value Score 3 'univ1'",
+      "Added 'univ1' and live-verified high-coverage Matrix/Vector fields to multi_sim_client.py CURATED_DATASET_FIELDS and stripped *_flag metadata fields from analyst4",
+      "Fixed all 11 winsorize(rank(...)) no-op anti-patterns in alpha_miner.py to rank(winsorize(..., std=4))",
+      "Replaced locked Bronze operator 'ts_ir(' in alpha_miner.py local scorer with unlocked Bronze operators",
+      "Added P63_OFFICIAL_OPERATOR_AND_UNIV1_SEEDS activating univ1 (Value Score=3), ts_arg_max/ts_arg_min, ts_step OLS slope, ts_count_nans, ts_covariance, normalize, scale, is_nan, group_backfill, vec_avg, and densify(pv13_h2_sector)"
+    ]
+  }
+}
