@@ -412,12 +412,20 @@ def check_power_pool_eligibility(expression: str) -> dict[str, Any]:
     }
 
 
+_UNIVERSE_FLAG_BACKFILL_RE = re.compile(r"ts_backfill\(\s*(top\d+|topsp500)\s*,\s*[^()]*\)", re.IGNORECASE)
+
+
+def strip_universe_flag_backfill(expression: str) -> str:
+    """univ1 flags carry Unit[Universe:1]; BRAIN rejects ts_backfill on them, so unwrap."""
+    return _UNIVERSE_FLAG_BACKFILL_RE.sub(r"\1", str(expression))
+
+
 def build_sim_payload(expression: str, settings: Mapping[str, Any] | None = None) -> dict[str, Any]:
     merged = sanitize_sim_settings(settings)
     return {
         "type": "REGULAR",
         "settings": merged,
-        "regular": str(expression).strip(),
+        "regular": strip_universe_flag_backfill(str(expression).strip()),
     }
 
 

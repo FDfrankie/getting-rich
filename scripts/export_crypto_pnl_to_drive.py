@@ -121,7 +121,12 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
                 d = dict(row)
                 price = float(d.get("price") or 0.0) if has_price else 0.0
                 exch_id = str(d.get("exchange_order_id") or "") if has_exch_id else ""
-                if price in (45000.0, 50000.0, 55000.0) and exch_id.startswith("PAPER_"):
+                amount = float(d.get("amount") or 0.0)
+                # trade_logs has no exchange_order_id column, so also match unit-test fixtures
+                # (round test prices with exactly 1.0 unit) instead of requiring a PAPER_ prefix.
+                if price in (45000.0, 50000.0, 55000.0) and (
+                    exch_id.startswith("PAPER_") or (not exch_id and amount == 1.0)
+                ):
                     filtered_test_rows_count += 1
                     continue
 

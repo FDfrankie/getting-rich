@@ -150,7 +150,8 @@ def test_p37_harvest_unsubmitted_uses_asc_order_and_archives_top_gems(tmp_path: 
 
     staged = client.harvest_unsubmitted_candidates(limit=20, day_str="2026-11-22")
     assert staged == 1
-    assert [c["order"] for c in calls] == ["is.fitness", "-is.fitness"]
+    # P42 adds an ACTIVE-status sync call (no "order" param) before the UNSUBMITTED passes.
+    assert [c["order"] for c in calls if "order" in c] == ["is.fitness", "-is.fitness"]
 
     exp = client.export_qualified_formula_vault()
     assert exp["summary"]["total_archived"] == 2
