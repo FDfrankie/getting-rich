@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Continue"
+﻿$ErrorActionPreference = "Continue"
 $dir = "G:\我的雲端硬碟\炒幣"
 if (Test-Path "$dir\data_persistence\watchdog.paused") { exit 0 }
 
@@ -18,11 +18,13 @@ function Resolve-QuantPython {
     $candidates = @(
         "C:\quant_envs\antigravity\Scripts\python.exe",
         "C:\quant_envs\venv\Scripts\python.exe",
-        "G:\我的雲端硬碟\.quant_envs\antigravity\Scripts\python.exe"
+        "G:\我的雲端硬碟\.quant_envs\antigravity\Scripts\python.exe",
+        (Join-Path $env:USERPROFILE "miniconda3\python.exe")
     )
     foreach ($p in $candidates) {
         if (Test-Path $p) { return $p }
     }
+    Write-Warning "No quant Python interpreter found; falling back to PATH python (dependencies may be missing)"
     return "python"
 }
 
