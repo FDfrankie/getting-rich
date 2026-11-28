@@ -236,6 +236,11 @@ class FibCondProbKLineStrategy(BaseStrategy):
         self.pyramid_add_fraction = float(pyramid_add_fraction)
         self.enable_ambush_limits = bool(enable_ambush_limits)
         self.hold_until_sl_tp = True
+        # P64 / V109: Post-cascade thin-depth throttle (JFDA 2026, arXiv:2607.27070) & Quarter-Hour OFI bias (arXiv:2607.09426)
+        self.post_cascade_cooldown_bars = 20
+        self.post_cascade_size_mult = 0.50
+        self.post_cascade_shock_atr_mult = 3.5
+        self.adverse_ofi_block_threshold = 0.65
         self.max_hold_bars = int({"1m": 120, "3m": 80, "5m": 60, "15m": 40, "1h": 24}.get(self.timeframe, 80))
 
     def generate_signals(self, df: pd.DataFrame, *, btc_df: pd.DataFrame | None = None) -> pd.DataFrame:
@@ -311,6 +316,13 @@ class FibCondProbKLineStrategy(BaseStrategy):
         ambush_px = np.zeros(n, dtype=np.float64)
         ambush_dir = np.zeros(n, dtype=np.int8)
         ambush_size = np.zeros(n, dtype=np.float64)
+        post_cascade_regime = np.zeros(n, dtype=np.int8)
+        qh_ofi_bias = np.zeros(n, dtype=np.float64)
+        # V109: Causal 15m Quarter-Hour opening OFI bias (arXiv:2607.09426)
+        last_qh_ofi = 0.0
+        ts_idx = df.index if isinstance(df.index, pd.DatetimeIndex) else None
+        vol_ma20 = pd.Series(volume).rolling(20, min_periods=5).mean().fillna(1.0).to_numpy(dtype=np.float64)
+        cascade_rem = 0
 
         for i in range(n):
             # 1. Update Bayesian table strictly from COMPLETED past outcomes (i - h -> i)
@@ -332,21 +344,51 @@ class FibCondProbKLineStrategy(BaseStrategy):
 
             cur_reg = int(htf_regime[i])
             atr_bps = float(atr_pct[i]) * 10000.0
+            # V109: Detect liquidation shock / cascade bar -> activate post-cascade thin-depth throttle
+            bar_ret_abs = abs(close[i] - close[i - 1]) / max(close[i - 1], 1e-9) if i > 0 else 0.0
+            bar_vol_ratio = volume[i] / max(vol_ma20[i], 1e-9)
+            if (atr_pct[i] > 1e-9 and bar_ret_abs >= self.post_cascade_shock_atr_mult * atr_pct[i]) or (
+                bar_vol_ratio >= 4.0 and (high[i] - low[i]) >= 3.0 * max(atr[i], 1e-9)
+            ):
+                cascade_rem = self.post_cascade_cooldown_bars
+            elif cascade_rem > 0:
+                cascade_rem -= 1
+            post_cascade_regime[i] = 1 if cascade_rem > 0 else 0
+            cascade_mult = self.post_cascade_size_mult if cascade_rem > 0 else 1.0
 
-            # 2. P62 Elite Mechanic #1: Selective Resting Maker Limit Ambush at Fib 0.618 / 0.382
-            # Only arm when HTF trend separation >= 0.22%, ATR >= 3.5x fee, and OFI is not opposing
+            # V109: Track 15m Quarter-Hour opening OFI bias (arXiv:2607.09426)
+            if ts_idx is not None and (int(ts_idx[i].minute) % 15 == 0):
+                last_qh_ofi = float(ofi[i])
+            qh_ofi_bias[i] = last_qh_ofi
+
+            # 2. P62/P64 Elite Mechanic #1: Selective Resting Maker Limit Ambush at Fib 0.618 / 0.382
+            # Block toxic adverse-selection sweeps (arXiv:2502.18625) and scale down during post-cascade thin depth
             trend_sep = abs(ema_fast[i] - ema_slow[i]) / max(close[i], 1e-9)
             if self.enable_ambush_limits and cur_reg != 0 and trend_sep >= 0.0022 and atr_bps >= fee_bps * 3.5:
-                if cur_reg == 1 and ofi_ema[i] >= -0.10 and 0.0 < fib_618_px[i] < close[i] and (close[i] - fib_618_px[i]) <= 1.6 * atr[i]:
+                if (
+                    cur_reg == 1
+                    and ofi_ema[i] >= -0.10
+                    and ofi[i] > -self.adverse_ofi_block_threshold
+                    and 0.0 < fib_618_px[i] < close[i]
+                    and (close[i] - fib_618_px[i]) <= 1.6 * atr[i]
+                ):
                     rs_mult = compute_relative_strength_multiplier(close, btc_close, 1, i)
+                    qh_mult = 1.08 if last_qh_ofi > 0.25 else (0.90 if last_qh_ofi < -0.35 else 1.0)
                     ambush_px[i] = float(fib_618_px[i])
                     ambush_dir[i] = 1
-                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult, self.min_leverage_scale, self.max_leverage_scale))
-                elif cur_reg == -1 and ofi_ema[i] <= 0.10 and fib_382_px[i] > close[i] and (fib_382_px[i] - close[i]) <= 1.6 * atr[i]:
+                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult, self.min_leverage_scale * cascade_mult, self.max_leverage_scale))
+                elif (
+                    cur_reg == -1
+                    and ofi_ema[i] <= 0.10
+                    and ofi[i] < self.adverse_ofi_block_threshold
+                    and fib_382_px[i] > close[i]
+                    and (fib_382_px[i] - close[i]) <= 1.6 * atr[i]
+                ):
                     rs_mult = compute_relative_strength_multiplier(close, btc_close, -1, i)
+                    qh_mult = 1.08 if last_qh_ofi < -0.25 else (0.90 if last_qh_ofi > 0.35 else 1.0)
                     ambush_px[i] = float(fib_382_px[i])
                     ambush_dir[i] = -1
-                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult, self.min_leverage_scale, self.max_leverage_scale))
+                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult, self.min_leverage_scale * cascade_mult, self.max_leverage_scale))
 
             # 3. Evaluate K-Line + Fibonacci Conditional Probability confirmation
             cur_dir = int(pat_dirs[i])
@@ -387,8 +429,9 @@ class FibCondProbKLineStrategy(BaseStrategy):
                 rr = max(0.5, avg_win_bps / max(avg_loss_bps, 1.0))
                 kelly_f = max(0.0, p_win - (1.0 - p_win) / rr)
                 rs_mult = compute_relative_strength_multiplier(close, btc_close, cur_dir, i)
-                raw_size = vol_lev[i] * (0.75 + 1.25 * kelly_f) * rs_mult
-                size = float(np.clip(raw_size, self.min_leverage_scale, self.max_leverage_scale))
+                qh_mult = 1.08 if (cur_dir * last_qh_ofi) > 0.25 else (0.90 if (cur_dir * last_qh_ofi) < -0.35 else 1.0)
+                raw_size = vol_lev[i] * (0.75 + 1.25 * kelly_f) * rs_mult * qh_mult * cascade_mult
+                size = float(np.clip(raw_size, self.min_leverage_scale * cascade_mult, self.max_leverage_scale))
                 signals[i] = float(cur_dir) * size
 
         out["ATR_PCT"] = atr_pct
@@ -402,5 +445,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
         out["ambush_limit_price"] = ambush_px
         out["ambush_dir"] = ambush_dir
         out["ambush_size"] = ambush_size
+        out["post_cascade_regime"] = post_cascade_regime
+        out["qh_ofi_bias"] = qh_ofi_bias
         out["signal"] = signals
         return out

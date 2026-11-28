@@ -1,0 +1,16 @@
+{
+  "bundle": "p64_v109_dual_track_alpha_and_crypto_upgrade_bundle.zip",
+  "created_at_taipei": "2026-11-28 22:06:00+08:00",
+  "files": [
+    "worldquant_brain/multi_sim_client.py",
+    "worldquant_brain/alpha_miner.py",
+    "crypto_trading/strategies/fib_condprob_kline_strategy.py",
+    "tests/test_p64_v109_dual_track_upgrade.py",
+    "docs/references/P64_V109_DUAL_TRACK_MANIFEST.json"
+  ],
+  "upgrades": [
+    "Added Starter Pack live-verified inventory_turnover to multi_sim_client.py CURATED_DATASET_FIELDS['fundamental6']",
+    "Added 8 strictly Bronze-valid V109_STARTER_AND_3ROUND_SEEDS (inventory_turnover, trade_when no-trade band, option8 HV-IV, model51 BAB, univ1 overnight-vs-intraday, analyst4 PEAD, fundamental2 ASC842 lease trend, socialmedia12 buzz-sentiment divergence) to alpha_miner.py",
+    "Added V109 Quarter-Hour Opening OFI Bias Filter (arXiv:2607.09426), Post-Cascade Thin-Depth Throttle 0.50x/20-bar cooldown (JFDA 2026, arXiv:2607.27070), and Maker Adverse-Selection Queue Guard (arXiv:2502.18625) to FibCondProbKLineStrategy while keeping hold_until_sl_tp=True"
+  ]
+}

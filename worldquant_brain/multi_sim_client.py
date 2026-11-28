@@ -231,6 +231,7 @@ CURATED_DATASET_FIELDS: dict[str, tuple[str, ...]] = {
         "cashflow_op",
         "cogs",
         "current_ratio",
+        "inventory_turnover",
         "debt",
         "debt_lt",
         "debt_st",

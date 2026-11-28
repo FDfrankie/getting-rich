@@ -138,6 +138,51 @@ P63_OFFICIAL_OPERATOR_AND_UNIV1_SEEDS: tuple[dict[str, str], ...] = (
     },
 )
 
+# P64 / V109: Starter Pack + 3-Round 30-Track Hardcore Quant Research Seeds (2026-11-28)
+# 100% Bronze-valid operators + live-verified USA TOP3000 D1 fields.
+V109_STARTER_AND_3ROUND_SEEDS: tuple[dict[str, str], ...] = (
+    {
+        "domain": "v109_starter_inventory_turnover_liquidity",
+        "dataset_id": "fundamental6",
+        "expression": "hump(group_rank(normalize(inventory_turnover, useStd=true, limit=3.0) + normalize(current_ratio, useStd=true, limit=3.0), industry), hump=0.01)",
+    },
+    {
+        "domain": "v109_notrade_band_model16_quality",
+        "dataset_id": "model16",
+        "expression": "trade_when(abs(ts_delta(rank(fscore_bfl_quality), 5)) > 0.15, group_neutralize(rank(fscore_bfl_quality), subindustry), -1)",
+    },
+    {
+        "domain": "v109_option8_vrp_hv_minus_call_iv",
+        "dataset_id": "option8",
+        "expression": "hump(group_zscore(ts_zscore(historical_volatility_60 - implied_volatility_call_120, 63), subindustry), hump=0.01)",
+    },
+    {
+        "domain": "v109_model51_betting_against_bad_beta",
+        "dataset_id": "model51",
+        "expression": "hump(group_neutralize(-1 * rank(beta_last_360_days_spy) - 0.5 * rank(correlation_last_90_days_spy), industry), hump=0.01)",
+    },
+    {
+        "domain": "v109_univ1_overnight_vs_intraday_regime",
+        "dataset_id": "univ1",
+        "expression": "hump(group_neutralize(if_else(top1000 == 1, normalize(ts_mean((open - ts_delay(close, 1)) / (ts_delay(close, 1) + 0.001), 20), useStd=true, limit=3.0) - normalize(ts_mean((close - open) / (open + 0.001), 5), useStd=true, limit=3.0), normalize(-1 * ts_sum(returns, 5), useStd=true, limit=3.0)), subindustry), hump=0.01)",
+    },
+    {
+        "domain": "v109_analyst4_pead_surprise_size",
+        "dataset_id": "analyst4",
+        "expression": "hump(group_neutralize(rank(ts_delta(ts_backfill(actual_eps_value_quarterly, 63), 63) / (abs(close) + 0.001)) * rank(1 / (ts_std_dev(returns, 20) + 0.001)), subindustry), hump=0.01)",
+    },
+    {
+        "domain": "v109_fundamental2_asc842_lease_trend",
+        "dataset_id": "fundamental2",
+        "expression": "hump(group_rank(winsorize(-1 * ts_regression(group_backfill(fn_op_lease_rent_exp_a / (assets + 0.001), subindustry, 63), ts_step(1), 252, lag=0, rettype=2), std=4), industry), hump=0.01)",
+    },
+    {
+        "domain": "v109_socialmedia12_buzz_sentiment_divergence",
+        "dataset_id": "socialmedia12",
+        "expression": "hump(group_neutralize(ts_decay_linear(rank(vec_avg(scl12_sentvec)) - rank(vec_sum(scl12_buzzvec)), 5), subindustry), hump=0.01)",
+    },
+)
+
 KNOWN_INVALID_BRAIN_FIELDS: frozenset[str] = frozenset({
     "opt6_slopeavg1m",
     "opt6_fcstr2imp",
