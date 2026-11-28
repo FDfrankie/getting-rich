@@ -1,4 +1,4 @@
-# GEMINI.md — Antigravity Quant Engine 全專案架構、研究知識庫與 AI 協作終極手冊
+﻿# GEMINI.md — Antigravity Quant Engine 全專案架構、研究知識庫與 AI 協作終極手冊
 
 > **最後更新**：2026-11-28 16:23:55+08:00（整合至 **P61 完整版** + **V108 雙軌量化知識庫**）  
 > **GitHub 倉庫**：`FDfrankie/getting-rich`（本機同步路徑：`G:\我的雲端硬碟\炒幣`）  
@@ -90,8 +90,8 @@ G:\我的雲端硬碟\炒幣\
 
 ## 六、Windows 排程、測試與安全重啟鐵律
 
-1. **推送前測試（必須 100% 通過）**：
-   `C:\quant_envs\antigravity\Scripts\python.exe -m pytest -q tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py`
+1. **推送前測試（必須 100% 通過；2026-11-29 起標準直譯器為 miniconda，`C:\quant_envs\antigravity` 與 `G:\.quant_envs` 均不存在，排程亦已改用此直譯器）**：
+   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py`
 2. **Git 提交規範**：永遠顯式指定 `git add <files...>`，嚴禁 `git add -A` 或 `git add .`。
 3. **乾淨重啟規範（僅在 `git push origin main` 成功後執行）**：
    ```powershell

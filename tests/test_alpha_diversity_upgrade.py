@@ -69,7 +69,8 @@ class TestAlphaDiversityUpgrade(unittest.TestCase):
         rows = conn.execute("SELECT alpha_id, sharpe FROM brain_candidate_pool").fetchall()
         conn.close()
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0][0], "A2")
+        # P60 bans nested ts_decay_linear clones, so the clean A1 survives even though A2 scores higher.
+        self.assertEqual(rows[0][0], "A1")
 
 
 
