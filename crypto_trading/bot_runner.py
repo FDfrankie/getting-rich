@@ -73,7 +73,7 @@ class CryptoTradingBot:
             self.strategy = strategy
         else:
             import os as _os
-            _prof = _os.getenv("CRYPTO_STRATEGY_PROFILE", "condprob_3m").strip().lower()
+            _prof = _os.getenv("CRYPTO_STRATEGY_PROFILE", "fib_condprob_3m").strip().lower()
             _resolved_strat = None
             if _prof in ("fib_condprob_3m", "fib_condprob_5m", "fib_condprob_15m", "fib_3m", "elite_fib_3m"):
                 try:
@@ -571,7 +571,15 @@ class CryptoTradingBot:
         self.last_price = current_price
         _raw_sig_f = float(curr["signal"])
         raw_signal = 1 if _raw_sig_f >= 0.25 else (-1 if _raw_sig_f <= -0.25 else 0)
-        atr = float(curr.get("ATR", current_price * 0.02))
+        # P65: Read ATR_PCT * Close when strategy emits ATR_PCT (fixes 10x fake 2% ATR fallback on 3m bars)
+        _atr_raw = curr.get("ATR", 0.0) if "ATR" in curr.index else 0.0
+        _atr_pct_raw = curr.get("ATR_PCT", 0.0) if "ATR_PCT" in curr.index else 0.0
+        if _atr_raw and float(_atr_raw) > 0:
+            atr = float(_atr_raw)
+        elif _atr_pct_raw and float(_atr_pct_raw) > 0:
+            atr = float(_atr_pct_raw) * current_price
+        else:
+            atr = current_price * 0.004
 
         # 1.1 高階時框 (1h) 市場狀態檢驗與信號濾波 (傳入獨立 df_high)
         regime_info = self.regime_filter.detect_regime(df_high)
@@ -665,6 +673,28 @@ class CryptoTradingBot:
             )
             return
 
+        # P65: Check causal resting Fibonacci limit ambush armed on previous closed bar
+        _ambush_triggered = False
+        _ambush_px = 0.0
+        _ambush_scale = 1.0
+        if signal == 0 and self.position_side == "FLAT" and len(df_strat) >= 2 and "ambush_dir" in df_strat.columns:
+            _prev_bar = df_strat.iloc[-2]
+            _a_dir = int(_prev_bar.get("ambush_dir", 0) or 0)
+            _a_px = float(_prev_bar.get("ambush_limit_price", 0.0) or 0.0)
+            _a_sz = float(_prev_bar.get("ambush_size", 1.0) or 1.0)
+            _bar_low = float(curr.get("Low", current_price))
+            _bar_high = float(curr.get("High", current_price))
+            if _a_dir == 1 and _a_px > 0 and _bar_low <= _a_px:
+                signal = 1
+                _ambush_triggered = True
+                _ambush_px = _a_px
+                _ambush_scale = max(0.5, min(2.0, _a_sz))
+            elif _a_dir == -1 and _a_px > 0 and _bar_high >= _a_px:
+                signal = -1
+                _ambush_triggered = True
+                _ambush_px = _a_px
+                _ambush_scale = max(0.5, min(2.0, _a_sz))
+
         if signal in (1, -1) and self.position_side == "FLAT":
             # 3.1 進場成本門檻檢驗 (當策略提供 expected_edge 且未自帶 cost_gated 時)
             if not getattr(self.strategy, "cost_gated", False) and "expected_edge" in curr.index:
@@ -687,10 +717,18 @@ class CryptoTradingBot:
             if notional_caps and current_price > 0:
                 cap_qty = min(notional_caps) / current_price
                 size = min(size, cap_qty)
+            if _ambush_triggered:
+                size = size * _ambush_scale
+                if notional_caps and current_price > 0:
+                    size = min(size, min(notional_caps) / current_price)
             if size >= _min_qty:
                 side = "BUY" if signal == 1 else "SELL"
-                reason = "條件機率+技術指標達標做多" if signal == 1 else "條件機率+技術指標達標做空"
-                self.execute_order(side, size, current_price, reason=reason, prefer_maker=True)
+                _exec_px = _ambush_px if (_ambush_triggered and _ambush_px > 0) else current_price
+                if _ambush_triggered:
+                    reason = f"Fib 0.618 限價埋伏做多 ({_exec_px:.2f})" if signal == 1 else f"Fib 0.382 限價埋伏做空 ({_exec_px:.2f})"
+                else:
+                    reason = "條件機率+技術指標達標做多" if signal == 1 else "條件機率+技術指標達標做空"
+                self.execute_order(side, size, _exec_px, reason=reason, prefer_maker=True)
                 if self.position_side in ("LONG", "SHORT") and self.entry_price > 0:
                     self._init_or_ratchet_stops(self.position_side, self.entry_price, atr)
         elif (

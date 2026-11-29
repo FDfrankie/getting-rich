@@ -10,7 +10,8 @@ from crypto_trading.strategies.momentum_breakout import BaseStrategy
 from portfolio.risk_allocator import PortfolioAllocationDecision, PortfolioRiskAllocator
 
 
-DEFAULT_CRYPTO_SYMBOLS: tuple[str, ...] = ("BTC/USDT", "ETH/USDT", "SOL/USDT")
+# P65: Default to Walk-Forward PASS symbols (BTC/USDT, SOL/USDT); ETH 3m paused until individually calibrated
+DEFAULT_CRYPTO_SYMBOLS: tuple[str, ...] = ("BTC/USDT", "SOL/USDT")
 
 
 def parse_configured_symbols(raw: str | None = None) -> list[str]:
