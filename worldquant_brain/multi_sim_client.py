@@ -870,7 +870,7 @@ def simulate_multi_alpha(
     Returns a list of result dicts aligned 1-to-1 with `items` (preserving input metadata).
     """
     if max_wait_seconds is None:
-        max_wait_seconds = float(os.getenv("BRAIN_SIM_TIMEOUT_SEC", "300.0") or "300.0")
+        max_wait_seconds = float(os.getenv("BRAIN_SIM_TIMEOUT_SEC", "900.0") or "900.0")
     if not items:
         return []
 
