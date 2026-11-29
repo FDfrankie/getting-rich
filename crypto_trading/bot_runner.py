@@ -693,7 +693,12 @@ class CryptoTradingBot:
                 self.execute_order(side, size, current_price, reason=reason, prefer_maker=True)
                 if self.position_side in ("LONG", "SHORT") and self.entry_price > 0:
                     self._init_or_ratchet_stops(self.position_side, self.entry_price, atr)
-        elif signal == 0 and self.position_side != "FLAT" and self.position >= _min_qty:
+        elif (
+            signal == 0
+            and self.position_side != "FLAT"
+            and self.position >= _min_qty
+            and not getattr(self.strategy, "hold_until_sl_tp", False)
+        ):
             close_side = "SELL" if self.position_side == "LONG" else "BUY"
             self.execute_order(
                 close_side,

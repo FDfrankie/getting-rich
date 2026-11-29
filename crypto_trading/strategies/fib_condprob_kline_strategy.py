@@ -364,10 +364,11 @@ class FibCondProbKLineStrategy(BaseStrategy):
             # 2. P62/P64 Elite Mechanic #1: Selective Resting Maker Limit Ambush at Fib 0.618 / 0.382
             # Block toxic adverse-selection sweeps (arXiv:2502.18625) and scale down during post-cascade thin depth
             trend_sep = abs(ema_fast[i] - ema_slow[i]) / max(close[i], 1e-9)
-            if self.enable_ambush_limits and cur_reg != 0 and trend_sep >= 0.0022 and atr_bps >= fee_bps * 3.5:
+            min_trend_sep = max(0.0022, 0.85 * float(atr_pct[i]))
+            if self.enable_ambush_limits and cur_reg != 0 and trend_sep >= min_trend_sep and atr_bps >= fee_bps * 3.5:
                 if (
                     cur_reg == 1
-                    and ofi_ema[i] >= -0.10
+                    and ofi_ema[i] >= -0.05
                     and ofi[i] > -self.adverse_ofi_block_threshold
                     and 0.0 < fib_618_px[i] < close[i]
                     and (close[i] - fib_618_px[i]) <= 1.6 * atr[i]
@@ -379,7 +380,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
                     ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult, self.min_leverage_scale * cascade_mult, self.max_leverage_scale))
                 elif (
                     cur_reg == -1
-                    and ofi_ema[i] <= 0.10
+                    and ofi_ema[i] <= 0.05
                     and ofi[i] < self.adverse_ofi_block_threshold
                     and fib_382_px[i] > close[i]
                     and (fib_382_px[i] - close[i]) <= 1.6 * atr[i]

@@ -125,7 +125,9 @@ def test_p37_harvest_unsubmitted_uses_asc_order_and_archives_top_gems(tmp_path: 
         resp = MagicMock()
         resp.status_code = 200
         resp.content = b"ok"
-        if (params or {}).get("order") == "is.fitness":
+        if (params or {}).get("status") == "ACTIVE":
+            resp.json.return_value = {"results": []}
+        elif (params or {}).get("order") == "is.fitness":
             resp.json.return_value = {
                 "results": [{
                     "id": "LOW_Q1",
