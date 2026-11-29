@@ -44,16 +44,16 @@ try {
     Write-Audit "ERR BrainMiner watchdog: $($_.Exception.Message)"
 }
 
-# 2. Keep headless_crypto_bot.py running as a single instance on walk-forward 3m Maker profile (P60)
+# 2. Keep headless_crypto_bot.py running as a single instance on walk-forward 3m Maker profile (P65)
 try {
     $cryptoProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match "headless_crypto_bot\.py" } | Sort-Object CreationDate -Descending)
     if ($cryptoProcs.Count -eq 0) {
-        $env:CRYPTO_STRATEGY_PROFILE = "condprob_3m"
+        $env:CRYPTO_STRATEGY_PROFILE = "fib_condprob_3m"
         $env:CRYPTO_EXEC_TIMEFRAME = "3m"
         $botOut = "$dir\data_persistence\headless_crypto_bot.log"
         $botErr = "$dir\data_persistence\headless_crypto_bot_err.log"
         $p = Start-Process -FilePath $pyExe -ArgumentList "`"$dir\scripts\headless_crypto_bot.py`"" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $botOut -RedirectStandardError $botErr -PassThru
-        Write-Audit "STARTED headless_crypto_bot.py PID=$($p.Id) profile=condprob_3m tf=3m"
+        Write-Audit "STARTED headless_crypto_bot.py PID=$($p.Id) profile=fib_condprob_3m tf=3m"
     } elseif ($cryptoProcs.Count -gt 1) {
         $cryptoProcs | Select-Object -Skip 1 | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         Write-Audit "DEDUP headless_crypto_bot.py (kept newest PID=$($cryptoProcs[0].ProcessId))"
@@ -74,7 +74,7 @@ try {
     }
     if ($needsSync) {
         Start-Process -FilePath $pyExe -ArgumentList "`"$dir\scripts\export_crypto_pnl_to_drive.py`" --once" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardError "$dir\data_persistence\pnl_sync_err.log"
-        Write-Audit "SYNCED crypto_pnl_status.json via export_crypto_pnl_to_drive.py --once"
+        Write-Audit "SYNCED crypto_pnl_status.json"
     }
 } catch {
     Write-Audit "ERR PnL sync: $($_.Exception.Message)"

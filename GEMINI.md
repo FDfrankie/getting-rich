@@ -80,18 +80,19 @@ G:\我的雲端硬碟\炒幣\
    - **TLS Socket 自動重置**：`brain_client.py` 遇 `SSLError / ConnectionError` 立即重建執行緒局部 `requests.Session`（`HTTPAdapter(4,4)`）。
    - **防克隆與中繼欄位封殺**：封殺巢狀 `ts_decay_linear(ts_decay_linear(...))` 克隆體與 `*_currency_code` 等非數值中繼欄位，開機自動執行 `sweep_duplicate_pending_clones()`。
 
-## 五、加密貨幣操盤獲利核心與 P61 策略切換規範
+## 五、加密貨幣操盤獲利核心與 P65 策略切換規範
 
-- **實盤晉升硬門檻 (`backtest_crypto_usdt_walkforward.py`)**：`net_return > 0`、`Sharpe >= 1.00`、`Profit Factor >= 1.25`、`MaxDD <= 15.0%`、`Trades >= 15`。
+- **實盤晉升硬門檻 (`backtest_crypto_usdt_walkforward.py`)**：`net_return > 0`、`Sharpe >= 1.00`、`Profit Factor >= 1.25`、`MaxDD <= 15.0%`、`Trades >= 15`（採嚴格 2bps 穿透 Maker 成交模型）。
 - **環境變數切換 (`CRYPTO_STRATEGY_PROFILE`)**：
-  - `fib_condprob_3m` / `fib_condprob_5m` / `elite_fib_3m`：P61 頂尖交易員結構模仿引擎（費波那契埋伏 + 貝氏 K 線 + 保本浮盈加碼 + 2.75x 波動率目標槓桿 + 跨幣強弱輪動）。
-  - `condprob_3m`：Walk-Forward 已過關 3m 穩定版（77.59% WR、Sharpe 2.965、MaxDD 1.60%）。
-  - `institutional_3m`：多因子機構路由版（Sharpe 1.696、PF 1.261）。
+  - `fib_condprob_3m`（**P65 實盤與 Watchdog 預設**）/ `fib_condprob_5m` / `elite_fib_3m`：P61–P65 頂尖交易員結構模仿引擎（費波那契埋伏 + 貝氏 K 線 + 保本浮盈加碼 + 2.75x 波動率目標槓桿 + 跨幣強弱輪動 + 15m Quarter-Hour OFI + 瀑布後降倉護欄；實盤預設 `BTC/USDT` + `SOL/USDT`）。
+  - `condprob_3m`：舊版 3m 條件機率引擎。
+  - `institutional_3m`：多因子機構路由版。
+- **BRAIN 送出凍結狀態（2026-11-30）**：`.env` 設為 `BRAIN_AUTO_SUBMIT_ENABLED=false`（已達 Gold 準備進合約，暫停自動送出 Alpha，僅持續挖礦歸檔）。
 
 ## 六、Windows 排程、測試與安全重啟鐵律
 
 1. **推送前測試（必須 100% 通過；2026-11-29 起標準直譯器為 miniconda，`C:\quant_envs\antigravity` 與 `G:\.quant_envs` 均不存在，排程亦已改用此直譯器）**：
-   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py`
+   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py`
 2. **Git 提交規範**：永遠顯式指定 `git add <files...>`，嚴禁 `git add -A` 或 `git add .`。
 3. **乾淨重啟規範（僅在 `git push origin main` 成功後執行）**：
    ```powershell
