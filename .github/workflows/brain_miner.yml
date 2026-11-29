@@ -43,7 +43,7 @@ jobs:
           BRAIN_EMAIL: ${{ secrets.BRAIN_EMAIL }}
           BRAIN_PASSWORD: ${{ secrets.BRAIN_PASSWORD }}
           BRAIN_SIMULATION_ENABLED: "true"
-          BRAIN_AUTO_SUBMIT_ENABLED: "true"
+          BRAIN_AUTO_SUBMIT_ENABLED: "false"
           BRAIN_MULTI_SIM_WORKERS: "2"
           BRAIN_MULTI_SIM_BATCH_SIZE: "5"
           BRAIN_DAILY_FLUSH_HOUR: "22"

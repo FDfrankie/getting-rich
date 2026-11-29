@@ -65,11 +65,13 @@ class TestBrainSubmitAndProtocolE2E(unittest.TestCase):
             {"is": {"checks": [{"name": "SELF_CORRELATION", "result": "FAIL"}]}},
             text='{"is":{"checks":[{"name":"SELF_CORRELATION","result":"FAIL"}]}}',
         )
-        c = BrainClient(email="u@e.com", password="pw", poll_interval=0.05, session=mock_sess)
-        c.authenticated = True
-        with patch.object(c, "authenticate") as mock_auth:
-            res = c.submit_alpha("A_403", enforce_checks=False)
-            mock_auth.assert_not_called()
+        with tempfile.TemporaryDirectory() as td:
+            c = BrainClient(email="u@e.com", password="pw", poll_interval=0.05, session=mock_sess)
+            c.authenticated = True
+            c.quota_db_path = str(Path(td) / "vault.db")
+            with patch.object(c, "authenticate") as mock_auth:
+                res = c.submit_alpha("A_403", enforce_checks=False)
+                mock_auth.assert_not_called()
         self.assertFalse(res["success"])
         self.assertEqual(res["status"], "SUBMIT_REJECTED")
         self.assertTrue(res["corr_rejected"])
