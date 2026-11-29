@@ -1731,7 +1731,7 @@ class BrainClient:
                     c_ok.close()
                 except Exception as _ok_exc:
                     logger.debug("Could not mark candidate SUBMITTED for %s: %s", aid, _ok_exc)
-            elif status_val in ("DAILY_QUOTA_REACHED", "AUTH_FAILED", "OFFLINE"):
+            elif status_val in ("DAILY_QUOTA_REACHED", "AUTH_FAILED", "OFFLINE", "SUBMIT_TRANSIENT_ERROR"):
                 break
             elif status_val in ("SUBMISSION_CHECK_FAILED", "SUBMIT_REJECTED"):
                 err_txt = str(res.get("error") or "").upper()
@@ -2095,6 +2095,16 @@ class BrainClient:
                 err_data = {}
             failed_checks = _extract_failed_checks(err_data)
             detail_msg = str(err_data.get("detail") or "") if isinstance(err_data, dict) else ""
+            if not failed_checks and not detail_msg:
+                # Bare 400/403 with no rule payload is a transient/permission/rate issue, NOT a rule
+                # rejection: never let the caller prune a possibly good alpha on it.
+                return {
+                    "success": False,
+                    "status": "SUBMIT_TRANSIENT_ERROR",
+                    "alpha_id": alpha_id,
+                    "http_status": resp.status_code,
+                    "error": f"BRAIN 提交回應 HTTP {resp.status_code} 無規則內容，視為暫時性錯誤，保留候選",
+                }
             corr_rej = any("CORR" in c.upper() for c in failed_checks) or ("CORR" in detail_msg.upper())
             return {
                 "success": False,

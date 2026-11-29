@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import pathlib
 import sys
 import time
@@ -331,7 +332,11 @@ def simulate_walkforward_oos(
         if pos == 0.0 and post_exit_cooldown == 0 and ambush_dir[i] != 0 and ambush_px[i] > 0.0 and target == 0.0:
             a_dir = int(ambush_dir[i])
             a_px = float(ambush_px[i])
-            if low[i + 1] <= a_px <= high[i + 1] and (locked_dir_until_reset == 0.0 or np.sign(a_dir) != locked_dir_until_reset):
+            # Conservative maker-fill model: a touch is NOT a fill (queue position + adverse selection).
+            # Require price to trade THROUGH the resting level by MAKER_PENETRATION_BPS.
+            _pen = float(os.getenv("BACKTEST_MAKER_PENETRATION_BPS", "2.0") or "2.0") / 10000.0
+            _through = (low[i + 1] <= a_px * (1.0 - _pen)) if a_dir > 0 else (high[i + 1] >= a_px * (1.0 + _pen))
+            if _through and (locked_dir_until_reset == 0.0 or np.sign(a_dir) != locked_dir_until_reset):
                 a_sz = float(np.clip(ambush_size[i] * dd_throttle, 0.5, max_lev_cap))
                 pos = float(a_dir) * a_sz
                 entry_price = a_px
