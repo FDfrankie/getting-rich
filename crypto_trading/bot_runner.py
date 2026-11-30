@@ -581,8 +581,8 @@ class CryptoTradingBot:
                 if not _allow_syn and (
                     getattr(res_exec, "is_synthetic", False)
                     or getattr(res_high, "is_synthetic", False)
-                    or _src_exec != "EXCHANGE"
-                    or _src_high != "EXCHANGE"
+                    or _src_exec not in ("LIVE", "EXCHANGE")
+                    or _src_high not in ("LIVE", "EXCHANGE")
                 ):
                     self.log(f"⚠️ [拒絕非即時行情，跳過本輪] {self.symbol}: exec={_src_exec}, high={_src_high}")
                     return

@@ -573,7 +573,7 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
     {
         "name": "p42_wave3_opt8_parkinson_term_stabilized",
         "dataset_id": "option8",
-        "expression": "ts_decay_linear(group_scale(zscore(ts_delta(ts_backfill(parkinson_volatility_10, 5), 252)) - ts_delta(ts_backfill(parkinson_volatility_10, 5), 20), subindustry), 8)",
+        "expression": "ts_decay_linear(group_scale(zscore(ts_delta(ts_backfill(parkinson_volatility_10, 5), 252)) - zscore(ts_delta(ts_backfill(parkinson_volatility_10, 5), 20)), subindustry), 8)",
         "neutralization": "INDUSTRY",
         "decay": 8,
     },
@@ -628,7 +628,7 @@ STAGE1_PROBES: tuple[tuple[str, str], ...] = (
     ("delta4_sector_neut", "ts_decay_linear(group_neutralize(-ts_delta(ts_backfill({f}, 20), 4), sector), 5)"),
     ("double_excess_ts_resid", "group_zscore(ts_regression(ts_regression(ts_backfill({f}, 20), ts_mean(returns - group_mean(returns, 1, market), 5), 60, lag=0, rettype=0), ts_mean(returns - group_mean(returns, 1, market), 120), 120, lag=0, rettype=0), subindustry)"),
     ("group_backfill_ts252", "group_backfill(ts_rank(ts_backfill({f}, 20) / cap, 252), subindustry, 63, std=2)"),
-    ("group_scale_delta_diff", "group_scale(zscore(ts_delta(ts_backfill({f}, 20), 252)) - ts_delta(ts_backfill({f}, 20), 20), subindustry)"),
+    ("group_scale_delta_diff", "group_scale(zscore(ts_delta(ts_backfill({f}, 20), 252)) - zscore(ts_delta(ts_backfill({f}, 20), 20)), subindustry)"),
     ("last_diff_surprise", "group_neutralize(rank(winsorize((ts_backfill({f}, 20) - last_diff_value(ts_backfill({f}, 20), 90)) / (abs(last_diff_value(ts_backfill({f}, 20), 90)) + 0.001), std=4)), industry)"),
     ("rank_bf", "rank(winsorize(ts_backfill({f}, 20), std=4))"),
     ("zscore60", "winsorize(ts_zscore(ts_backfill({f}, 20), 60), std=4)"),

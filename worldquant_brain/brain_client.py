@@ -428,7 +428,13 @@ class BrainClient:
             last = poll.json() if poll.content else {}
             status = str(last.get("status") or last.get("state") or "").upper()
 
-            if status in ("COMPLETE", "COMPLETED"):
+            if status in ("COMPLETE", "COMPLETED") or (status == "WARNING" and last.get("alpha")):
+                if status == "WARNING":
+                    logger.warning(
+                        "WorldQuant simulation finished with WARNING (extracting alpha=%s): %s",
+                        last.get("alpha"),
+                        last.get("message") or "",
+                    )
                 sim_id = last.get("id") or location.rstrip("/").split("/")[-1]
                 alpha_id = last.get("alpha") or last.get("alpha_id") or sim_id
                 
@@ -503,7 +509,7 @@ class BrainClient:
                 self._submitted[key] = result
                 return dict(result)
 
-            if status in {"ERROR", "FAILED", "CANCELLED", "CANCELED"}:
+            if status in {"ERROR", "FAILED", "CANCELLED", "CANCELED", "WARNING"}:
                 err_msg = last.get("message") or last.get("error") or f"Simulation {status}"
                 logger.error(
                     "WorldQuant simulation failed: status=%s, location=%s, body_prefix=%s",
