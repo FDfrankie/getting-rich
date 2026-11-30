@@ -49,11 +49,11 @@ try {
     $cryptoProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match "headless_crypto_bot\.py" } | Sort-Object CreationDate -Descending)
     if ($cryptoProcs.Count -eq 0) {
         $env:CRYPTO_STRATEGY_PROFILE = "fib_condprob_3m"
-        $env:CRYPTO_EXEC_TIMEFRAME = "3m"
+        $env:CRYPTO_SYMBOL_TIMEFRAMES = "BTC/USDT:5m,SOL/USDT:3m"
         $botOut = "$dir\data_persistence\headless_crypto_bot.log"
         $botErr = "$dir\data_persistence\headless_crypto_bot_err.log"
         $p = Start-Process -FilePath $pyExe -ArgumentList "`"$dir\scripts\headless_crypto_bot.py`"" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $botOut -RedirectStandardError $botErr -PassThru
-        Write-Audit "STARTED headless_crypto_bot.py PID=$($p.Id) profile=fib_condprob_3m tf=3m"
+        Write-Audit "STARTED headless_crypto_bot.py PID=$($p.Id) profile=fib_condprob_3m tf=BTC:5m,SOL:3m"
     } elseif ($cryptoProcs.Count -gt 1) {
         $cryptoProcs | Select-Object -Skip 1 | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         Write-Audit "DEDUP headless_crypto_bot.py (kept newest PID=$($cryptoProcs[0].ProcessId))"

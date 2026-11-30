@@ -130,9 +130,9 @@ def run_headless_crypto(
     status_path: str | Path | None = None,
     manager: MultiSymbolBotManager | None = None,
 ) -> dict[str, Any]:
-    # P65: Enforce Walk-Forward PASS champion 3m Maker profile (FibCondProb_Elite_3m_Maker: SOL +3.98%/Sharpe 5.85, BTC +0.91%/Sharpe 2.24)
+    # P65: Enforce Walk-Forward PASS champion Maker profile; allow per-symbol winner TF (BTC=5m, SOL=3m) when CRYPTO_EXEC_TIMEFRAME is unset
     os.environ.setdefault("CRYPTO_STRATEGY_PROFILE", "fib_condprob_3m")
-    exec_tf = os.getenv("CRYPTO_EXEC_TIMEFRAME", "3m").strip() or "3m"
+    exec_tf = os.getenv("CRYPTO_EXEC_TIMEFRAME", "").strip() or None
     settings = get_settings()
     mode_str = str(getattr(settings, "trading_mode", "PAPER"))
     syms = symbols or parse_configured_symbols()

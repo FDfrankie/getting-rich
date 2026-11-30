@@ -13,8 +13,8 @@ Antigravity Quant is a 24/7 multi-market quantitative research & execution platf
 | **Web UI & API Server** | `web_ui/app.py` -> `web_ui/server.py` (Port `8999`) | Windows ScheduledTask `Quant_WebUI` (via `scripts/silent_run.vbs`), OnRender cloud (`render.yaml`) |
 | **WorldQuant BRAIN Miner** | `scripts/headless_brain_miner.py` | Windows ScheduledTask `Quant_BrainMiner` (24/7, 2 workers, batch-size 5) |
 | **Watchdog Guardian** | `scripts/watchdog_check.ps1` | Windows ScheduledTask `Quant_Watchdog` (enforces single-instance miner; respects `data_persistence/watchdog.paused`) |
-| **Headless Crypto Bot** | `scripts/headless_crypto_bot.py` | Multi-symbol (`BTC/USDT`, `ETH/USDT`, `SOL/USDT`, `BNB/USDT`), `1h` causal strategies |
-| **Python Environment** | `G:\我的雲端硬碟\.quant_envs\antigravity\Scripts\python.exe` | Active Windows venv (outside repo root; never recreate `.venv/` or `quant_envs/` inside repo) |
+| **Headless Crypto Bot** | `scripts/headless_crypto_bot.py` | Multi-symbol Walk-Forward winners: `BTC/USDT` (`5m`) + `SOL/USDT` (`3m`), `FibCondProbKLineStrategy` |
+| **Python Environment** | `C:\Users\mis\miniconda3\python.exe` | Standard Windows Python runtime used by ScheduledTasks & pytest (`C:\quant_envs\antigravity` / `G:\.quant_envs` no longer exist) |
 
 ---
 
@@ -52,8 +52,8 @@ Because the repo lives inside Google Drive (`G:\我的雲端硬碟\炒幣`), ope
 
 - **Crypto (`crypto_trading/`, `portfolio/`)**:
   - Execution guardrails: `instruments.py` (`step_size`/`tick_size`/`min_quantity`), `risk_manager.py`, `order_manager.py` (Decimal idempotency), `order_execution_service.py`, `reconciliation_service.py`.
-  - Strategies: `NativeCryptoEnsembleStrategy` (`1h`, causal, zero-lookahead, `ConditionalProbRL` + `PerpCarryBasis` + `HierarchicalRegimeFilter` + `execution_cost_filter`), while unverified ML/RL models (`crypto_lgbm`, `crypto_ppo`) remain strictly quarantined in `SHADOW` via `model_governance/` (`validate_model_manifest`).
-  - Offline data cache: `crypto_trading/data_cache/*_1h_180d.csv`.
+  - Live Strategy (`P65+`): `FibCondProbKLineStrategy` (`crypto_trading/strategies/fib_condprob_kline_strategy.py`), running per-symbol Walk-Forward PASS timeframes (`BTC/USDT` `5m`, `SOL/USDT` `3m` via `CRYPTO_SYMBOL_TIMEFRAMES`), causal Fibonacci 0.618/0.382 Maker ambush, `4.2x ATR` TP / `1.6x ATR` SL + `hold_until_sl_tp`, while unverified ML/RL models (`crypto_lgbm`, `crypto_ppo`) remain strictly quarantined in `SHADOW` via `model_governance/` (`validate_model_manifest`).
+  - G-Drive Live Reports: `data_persistence/CRYPTO_WALKFORWARD_PROFITABILITY_REPORT.md` & `data_persistence/CRYPTO_PNL_DASHBOARD.md` (and `data_persistence/brain_pending_status.json`).
 - **Taiwan Stock (`taiwan_stock/`)**: `universe_registry.py` (point-in-time TWSE/TPEx + 6-layer tradability funnel), `ml_ranker.py`, `market_analyzer.py`, `report_generator.py`, `scheduler.py` (Asia/Taipei 16:30 & 08:00).
 - **US Stock (`us_stock/`)**: `sec_edgar_client.py` (PIT company facts) and `ml_ranker.py` (exports wide `.pkl` panel for `worldquant_brain/local_cs_screener.py`).
 
@@ -63,7 +63,7 @@ Because the repo lives inside Google Drive (`G:\我的雲端硬碟\炒幣`), ope
 
 - **Run Targeted Pytest Suites**:
   ```powershell
-  G:\我的雲端硬碟\.quant_envs\antigravity\Scripts\python.exe -m pytest -v tests/test_p39_kill_neg_sharpe_probes_and_rreonlgn_patterns.py tests/test_p40_kb304_cap_ts_family_near_miss_rescue_and_corr_breaker.py tests/test_p41_kb430_live_ab_scale_promotion_and_sc_breakers.py tests/test_p42_kb78_full_vault_backfill_fe_linter_and_option_turnover_rescue.py
+  C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py
   ```
 - **User Launchers (Root)**:
   - `重開機的時候點我.bat`: Starts Web UI (Port 8999) + `headless_brain_miner.py` silently.

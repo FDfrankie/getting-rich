@@ -82,7 +82,8 @@ class CryptoTradingBot:
                         "fib_condprob_3m": "3m", "fib_3m": "3m", "elite_fib_3m": "3m",
                         "fib_condprob_5m": "5m", "fib_condprob_15m": "15m",
                     }
-                    _resolved_strat = FibCondProbKLineStrategy(timeframe=_tf_map.get(_prof, "3m"), maker_mode=True)
+                    _fib_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or _tf_map.get(_prof, "3m")
+                    _resolved_strat = FibCondProbKLineStrategy(timeframe=_fib_tf, maker_mode=True)
                 except Exception:
                     _resolved_strat = None
             elif _prof in ("institutional_3m", "router_3m"):
@@ -140,12 +141,15 @@ class CryptoTradingBot:
         """Anchor stop-loss at entry (capped at max_stop_loss_pct) and only trail favorably."""
         pos_risk = self.risk_manager.calculate_position_size(price, atr)
         max_dist = price * self.max_stop_loss_pct
+        _strat_sl_mult = float(getattr(self.strategy, "sl_atr_mult", 0.0) or 0.0)
+        _strat_tp_mult = float(getattr(self.strategy, "tp_atr_mult", 0.0) or 0.0)
         if side == "LONG":
-            raw_sl = float(pos_risk["stop_loss_long"])
+            raw_sl = (price - _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else float(pos_risk["stop_loss_long"])
+            target_tp = (price + _strat_tp_mult * atr) if (_strat_tp_mult > 0 and atr > 0) else float(pos_risk["take_profit_long"])
             capped_sl = max(raw_sl, price - max_dist)
             if self.active_stop_loss <= 0.0:
                 self.active_stop_loss = capped_sl
-                self.active_take_profit = float(pos_risk["take_profit_long"])
+                self.active_take_profit = target_tp
             else:
                 # Ratchet UP only — never widen stop-loss downward when ATR spikes
                 self.active_stop_loss = max(self.active_stop_loss, capped_sl)
@@ -158,11 +162,12 @@ class CryptoTradingBot:
                         # Stage 2: Chandelier Profit Ratchet (lock trend runner)
                         self.active_stop_loss = max(self.active_stop_loss, price - 1.5 * atr)
         elif side == "SHORT":
-            raw_sl = float(pos_risk["stop_loss_short"])
+            raw_sl = (price + _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else float(pos_risk["stop_loss_short"])
+            target_tp = (price - _strat_tp_mult * atr) if (_strat_tp_mult > 0 and atr > 0) else float(pos_risk["take_profit_short"])
             capped_sl = min(raw_sl, price + max_dist)
             if self.active_stop_loss <= 0.0:
                 self.active_stop_loss = capped_sl
-                self.active_take_profit = float(pos_risk["take_profit_short"])
+                self.active_take_profit = target_tp
             else:
                 # Ratchet DOWN only — never widen stop-loss upward when ATR spikes
                 self.active_stop_loss = min(self.active_stop_loss, capped_sl)

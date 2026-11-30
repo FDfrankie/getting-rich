@@ -1,4 +1,4 @@
-﻿# GEMINI.md — Antigravity Quant Engine 全專案架構、研究知識庫與 AI 協作終極手冊
+# GEMINI.md — Antigravity Quant Engine 全專案架構、研究知識庫與 AI 協作終極手冊
 
 > **最後更新**：2026-11-28 16:23:55+08:00（整合至 **P61 完整版** + **V108 雙軌量化知識庫**）  
 > **GitHub 倉庫**：`FDfrankie/getting-rich`（本機同步路徑：`G:\我的雲端硬碟\炒幣`）  
@@ -84,10 +84,14 @@ G:\我的雲端硬碟\炒幣\
 
 - **實盤晉升硬門檻 (`backtest_crypto_usdt_walkforward.py`)**：`net_return > 0`、`Sharpe >= 1.00`、`Profit Factor >= 1.25`、`MaxDD <= 15.0%`、`Trades >= 15`（採嚴格 2bps 穿透 Maker 成交模型）。
 - **環境變數切換 (`CRYPTO_STRATEGY_PROFILE`)**：
-  - `fib_condprob_3m`（**P65 實盤與 Watchdog 預設**）/ `fib_condprob_5m` / `elite_fib_3m`：P61–P65 頂尖交易員結構模仿引擎（費波那契埋伏 + 貝氏 K 線 + 保本浮盈加碼 + 2.75x 波動率目標槓桿 + 跨幣強弱輪動 + 15m Quarter-Hour OFI + 瀑布後降倉護欄；實盤預設 `BTC/USDT` + `SOL/USDT`）。
+  - `fib_condprob_3m`（**P65 實盤與 Watchdog 預設**）/ `fib_condprob_5m` / `elite_fib_3m`：P61–P65 頂尖交易員結構模仿引擎（費波那契埋伏 + 貝氏 K 線 + 保本浮盈加碼 + 2.75x 波動率目標槓桿 + 跨幣強弱輪動 + 15m Quarter-Hour OFI + 瀑布後降倉護欄；實盤預設 `BTC/USDT` 運行 **5m**、`SOL/USDT` 運行 **3m**，並套用策略定義之 `4.2x ATR` 停利 / `1.6x ATR` 停損）。
   - `condprob_3m`：舊版 3m 條件機率引擎。
   - `institutional_3m`：多因子機構路由版。
-- **BRAIN 送出凍結狀態（2026-11-30）**：`.env` 設為 `BRAIN_AUTO_SUBMIT_ENABLED=false`（已達 Gold 準備進合約，暫停自動送出 Alpha，僅持續挖礦歸檔）。
+- **G 槽即時報告（所有 AI 可直接檢視）**：
+  - 加密貨幣 Walk-Forward OOS 回測：`data_persistence/CRYPTO_WALKFORWARD_PROFITABILITY_REPORT.md`（及 `.json`）
+  - 加密貨幣即時盈虧儀表板：`data_persistence/CRYPTO_PNL_DASHBOARD.md`（及 `crypto_pnl_status.json`）
+  - BRAIN Alpha 狀態與保留庫：`data_persistence/brain_pending_status.json`、`data_persistence/qualified_alpha_formulas_vault.json`
+- **BRAIN 送出凍結狀態（2026-11-30）**：`.env` 與 `.github/workflows/brain_miner.yml` 皆設為 `BRAIN_AUTO_SUBMIT_ENABLED=false`（已達 Gold 準備進合約，暫停自動送出 Alpha，僅持續挖礦歸檔）。
 
 ## 六、Windows 排程、測試與安全重啟鐵律
 

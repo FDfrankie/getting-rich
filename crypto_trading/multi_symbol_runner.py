@@ -12,6 +12,31 @@ from portfolio.risk_allocator import PortfolioAllocationDecision, PortfolioRiskA
 
 # P65: Default to Walk-Forward PASS symbols (BTC/USDT, SOL/USDT); ETH 3m paused until individually calibrated
 DEFAULT_CRYPTO_SYMBOLS: tuple[str, ...] = ("BTC/USDT", "SOL/USDT")
+# Walk-Forward 2bps-penetration PASS timeframes per symbol (BTC 5m +3.56%/Sharpe 5.93; SOL 3m +3.62%/Sharpe 5.20)
+DEFAULT_SYMBOL_TIMEFRAMES: dict[str, str] = {
+    "BTC/USDT": "5m",
+    "SOL/USDT": "3m",
+}
+
+
+def resolve_symbol_timeframe(symbol: str, default_tf: str | None = None) -> str | None:
+    """Resolve per-symbol execution timeframe from CRYPTO_SYMBOL_TIMEFRAMES env or Walk-Forward defaults."""
+    if default_tf:
+        return str(default_tf).strip().lower()
+    raw_map = os.getenv("CRYPTO_SYMBOL_TIMEFRAMES", "").strip()
+    overrides: dict[str, str] = {}
+    for entry in raw_map.split(","):
+        if ":" in entry:
+            k, v = entry.split(":", 1)
+            k_norm = k.strip().upper()
+            if "/" not in k_norm and k_norm.endswith("USDT") and len(k_norm) > 4:
+                k_norm = f"{k_norm[:-4]}/USDT"
+            if k_norm and v.strip():
+                overrides[k_norm] = v.strip().lower()
+    sym_norm = symbol.strip().upper()
+    if "/" not in sym_norm and sym_norm.endswith("USDT") and len(sym_norm) > 4:
+        sym_norm = f"{sym_norm[:-4]}/USDT"
+    return overrides.get(sym_norm) or DEFAULT_SYMBOL_TIMEFRAMES.get(sym_norm)
 
 
 def parse_configured_symbols(raw: str | None = None) -> list[str]:
@@ -61,11 +86,12 @@ class MultiSymbolBotManager:
         self.bots: dict[str, CryptoTradingBot] = {}
         for sym in self.symbols:
             strat = strategy_factory(sym) if callable(strategy_factory) else None
+            sym_tf = resolve_symbol_timeframe(sym, exec_timeframe)
             bot = CryptoTradingBot(
                 symbol=sym,
                 strategy=strat,
                 exchange_adapter=exchange_adapter,
-                exec_timeframe=exec_timeframe,
+                exec_timeframe=sym_tf,
             )
             attach_bot_safety_context(bot, reconciliation_service)
             self.bots[sym] = bot
