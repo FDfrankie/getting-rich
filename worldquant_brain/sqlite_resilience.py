@@ -188,6 +188,26 @@ def _sanitize_add_column_def(col_def: str) -> str:
     cleaned = re.sub(r"\bPRIMARY\s+KEY\b", "", col_def, flags=re.IGNORECASE)
     cleaned = re.sub(r"\bAUTOINCREMENT\b", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\bUNIQUE\b", "", cleaned, flags=re.IGNORECASE)
+    # Strip SQLite-illegal non-constant defaults (CURRENT_TIMESTAMP or DEFAULT (...))
+    cleaned = re.sub(
+        r"\bDEFAULT\s+(?:CURRENT_TIMESTAMP|CURRENT_DATE|CURRENT_TIME)\b",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    m_def = re.search(r"\bDEFAULT\s*\(", cleaned, flags=re.IGNORECASE)
+    while m_def:
+        start = m_def.start()
+        idx = m_def.end()
+        depth = 1
+        while idx < len(cleaned) and depth > 0:
+            if cleaned[idx] == "(":
+                depth += 1
+            elif cleaned[idx] == ")":
+                depth -= 1
+            idx += 1
+        cleaned = f"{cleaned[:start]} {cleaned[idx:]}"
+        m_def = re.search(r"\bDEFAULT\s*\(", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     if not cleaned:
         return "TEXT"

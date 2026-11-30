@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = "Continue"
+$ErrorActionPreference = "Continue"
 $dir = "G:\我的雲端硬碟\炒幣"
 if (Test-Path "$dir\data_persistence\watchdog.paused") { exit 0 }
 
@@ -50,6 +50,7 @@ try {
     if ($cryptoProcs.Count -eq 0) {
         $env:CRYPTO_STRATEGY_PROFILE = "fib_condprob_3m"
         $env:CRYPTO_SYMBOL_TIMEFRAMES = "BTC/USDT:5m,SOL/USDT:3m"
+        $env:PYTHONIOENCODING = "utf-8"
         $botOut = "$dir\data_persistence\headless_crypto_bot.log"
         $botErr = "$dir\data_persistence\headless_crypto_bot_err.log"
         $p = Start-Process -FilePath $pyExe -ArgumentList "`"$dir\scripts\headless_crypto_bot.py`"" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $botOut -RedirectStandardError $botErr -PassThru
