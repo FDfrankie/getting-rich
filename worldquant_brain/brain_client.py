@@ -529,6 +529,8 @@ class BrainClient:
         settings: Mapping[str, Any] | None = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
+        from worldquant_brain.multi_sim_client import strip_universe_flag_backfill
+        clean_expr = strip_universe_flag_backfill(expression)
         payload = {
             "type": "REGULAR",
             "settings": dict(
@@ -548,7 +550,7 @@ class BrainClient:
                     "visualization": False,
                 }
             ),
-            "regular": expression,
+            "regular": clean_expr,
         }
         return self.submit_and_poll_simulation(payload, **kwargs)
 

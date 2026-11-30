@@ -748,7 +748,7 @@ def _simulate_single_fallback(
     abort_info: dict[str, str] = {"status": "", "error": ""}
 
     def _run_one(idx: int, it: Mapping[str, Any]) -> dict[str, Any]:
-        expr = str(it.get("expression") or "")
+        expr = strip_universe_flag_backfill(str(it.get("expression") or ""))
         dataset_id = str(it.get("dataset_id") or "")
         sett = sanitize_sim_settings(it.get("settings"), dataset_id=dataset_id)
         stage = it.get("stage", "STAGE1")
