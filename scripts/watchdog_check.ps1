@@ -1,5 +1,5 @@
-$ErrorActionPreference = "Continue"
-$dir = "G:\我的雲端硬碟\炒幣"
+﻿$ErrorActionPreference = "Continue"
+$dir = Split-Path -Parent $PSScriptRoot
 if (Test-Path "$dir\data_persistence\watchdog.paused") { exit 0 }
 
 $auditLog = "$dir\data_persistence\watchdog_audit.log"
@@ -18,7 +18,7 @@ function Resolve-QuantPython {
     $candidates = @(
         "C:\quant_envs\antigravity\Scripts\python.exe",
         "C:\quant_envs\venv\Scripts\python.exe",
-        "G:\我的雲端硬碟\.quant_envs\antigravity\Scripts\python.exe",
+        (Join-Path (Split-Path -Parent $dir) ".quant_envs\antigravity\Scripts\python.exe"),
         (Join-Path $env:USERPROFILE "miniconda3\python.exe")
     )
     foreach ($p in $candidates) {
