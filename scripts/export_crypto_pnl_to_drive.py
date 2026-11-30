@@ -301,9 +301,9 @@ def detect_crypto_bot_processes() -> tuple[bool, list[int]]:
                 "powershell",
                 "-NoProfile",
                 "-Command",
-                "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*headless_crypto_bot*' } | Select-Object -ExpandProperty ProcessId",
+                "Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -like '*headless_crypto_bot*' } | Select-Object -ExpandProperty ProcessId",
             ]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
             pids = [int(line.strip()) for line in res.stdout.splitlines() if line.strip().isdigit()]
             return (len(pids) > 0, pids)
         except Exception:

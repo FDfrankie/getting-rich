@@ -564,15 +564,46 @@ class CryptoTradingBot:
         free_balance_usdt: float | None = None,
     ):
         """單次決策迴圈步進 (整合高階趨勢濾網 Hierarchical Regime Filter 與成本門檻)"""
-        # 1. 分離高低時框資料，各取至少 100 根已收盤 K 線
-        from crypto_trading.settings import TradingMode, get_settings
-        _allow_syn = get_settings().trading_mode == TradingMode.LOCAL_PAPER
-        df_exec = self.loader.fetch_ohlcv(limit=250, timeframe=getattr(self, "exec_timeframe", "5m"), allow_synthetic=_allow_syn)
-        df_high = self.loader.fetch_ohlcv(limit=100, timeframe="1h", allow_synthetic=_allow_syn)
+        # 1. 分離高低時框資料：實盤與模擬盤皆強制使用即時交易所行情，嚴禁回退至過期 CSV 快取或合成價 (如 67272.3)
+        import os as _os
+        _allow_syn = _os.getenv("CRYPTO_ALLOW_SYNTHETIC_IN_BOT", "false").strip().lower() == "true"
+        _tf_exec = getattr(self, "exec_timeframe", "5m")
+        try:
+            if hasattr(self.loader, "fetch_ohlcv_result"):
+                res_exec = self.loader.fetch_ohlcv_result(
+                    limit=250, timeframe=_tf_exec, allow_synthetic=_allow_syn, allow_cache=_allow_syn
+                )
+                res_high = self.loader.fetch_ohlcv_result(
+                    limit=100, timeframe="1h", allow_synthetic=_allow_syn, allow_cache=_allow_syn
+                )
+                _src_exec = getattr(getattr(res_exec, "source", None), "value", str(getattr(res_exec, "source", "")))
+                _src_high = getattr(getattr(res_high, "source", None), "value", str(getattr(res_high, "source", "")))
+                if not _allow_syn and (
+                    getattr(res_exec, "is_synthetic", False)
+                    or getattr(res_high, "is_synthetic", False)
+                    or _src_exec != "EXCHANGE"
+                    or _src_high != "EXCHANGE"
+                ):
+                    self.log(f"⚠️ [拒絕非即時行情，跳過本輪] {self.symbol}: exec={_src_exec}, high={_src_high}")
+                    return
+                df_exec = res_exec.df
+                df_high = res_high.df
+            else:
+                df_exec = self.loader.fetch_ohlcv(limit=250, timeframe=_tf_exec, allow_synthetic=_allow_syn)
+                df_high = self.loader.fetch_ohlcv(limit=100, timeframe="1h", allow_synthetic=_allow_syn)
+        except Exception as _feed_exc:
+            self.log(f"⚠️ [行情暫時不可用，跳過本輪] {self.symbol}: {_feed_exc}")
+            return
 
         df_strat = self.strategy.generate_signals(df_exec)
         curr = df_strat.iloc[-1]
         current_price = float(curr["Close"])
+        _prev_px = float(getattr(self, "last_price", 0.0) or 0.0)
+        if _prev_px > 0 and abs(current_price - _prev_px) / _prev_px > 0.08:
+            self.log(
+                f"⚠️ [PRICE_JUMP_GUARD] {self.symbol} 單輪跳價過大 ({_prev_px:.2f} -> {current_price:.2f})，跳過本輪以防假價成交"
+            )
+            return
         self.last_price = current_price
         _raw_sig_f = float(curr["signal"])
         raw_signal = 1 if _raw_sig_f >= 0.25 else (-1 if _raw_sig_f <= -0.25 else 0)
