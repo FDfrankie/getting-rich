@@ -677,12 +677,16 @@ STAGE2_TRUNCATIONS: tuple[float, ...] = (0.05, 0.08, 0.10)
 
 _LOG_WINDOWS: tuple[int, ...] = (5, 20, 60, 120, 252)
 _TS_WIN_RE = re.compile(r"\b(ts_(?:zscore|rank|delta|mean|std_dev|av_diff|decay_linear|corr|regression)\s*\([^()]*?,\s*)(\d+)(\s*(?:,|\)))")
-_FIELD_IN_BF_RE = re.compile(r"ts_backfill\(\s*(?:vec_avg\()?([A-Za-z_][A-Za-z0-9_]*)")
+_FIELD_IN_BF_RE = re.compile(r"ts_backfill\(\s*(vec_avg\([A-Za-z_][A-Za-z0-9_]*\)|[A-Za-z_][A-Za-z0-9_]*)")
 
 
 def _field_family_prefix(raw_field: str) -> str:
     """Group related fields (e.g., news18_sent_7d / news18_sent_30d) by prefix for early-stopping."""
-    f = raw_field[4:] if raw_field.startswith("VEC:") else raw_field
+    f = str(raw_field or "")
+    if f.startswith("VEC:"):
+        f = f[4:]
+    elif f.startswith("vec_avg(") and f.endswith(")"):
+        f = f[8:-1]
     parts = [tok for tok in f.lower().split("_") if tok]
     if len(parts) >= 2:
         return "_".join(parts[:2])
@@ -1410,10 +1414,12 @@ class TwoStageAlphaFunnel:
             return 0
         self._paired_fields.add(pair_key)
 
+        new_f = f"vec_avg({new_field[4:]})" if str(new_field).startswith("VEC:") else str(new_field)
+        peer_f = f"vec_avg({peer_field[4:]})" if str(peer_field).startswith("VEC:") else str(peer_field)
         synergy_exprs = [
-            f"rank(ts_backfill({new_field}, 20)) - rank(ts_backfill({peer_field}, 20))",
-            f"rank(ts_regression(ts_backfill({new_field}, 20), ts_backfill({peer_field}, 20), 60, lag=0, rettype=0))",
-            f"rank(winsorize(divide(ts_backfill({new_field}, 20), ts_std_dev(ts_backfill({peer_field}, 20), 20) + 0.000001), std=4))",
+            f"rank(ts_backfill({new_f}, 20)) - rank(ts_backfill({peer_f}, 20))",
+            f"rank(ts_regression(ts_backfill({new_f}, 20), ts_backfill({peer_f}, 20), 60, lag=0, rettype=0))",
+            f"rank(winsorize(divide(ts_backfill({new_f}, 20), ts_std_dev(ts_backfill({peer_f}, 20), 20) + 0.000001), std=4))",
         ]
         prio = max(new_abs_sharpe, peer_sh) + 0.05
         added = 0

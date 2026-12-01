@@ -184,6 +184,60 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
         conn.close()
 
 
+def read_paper_heartbeat(heartbeat_path: Path | None = None) -> dict[str, Any] | None:
+    """Read live LOCAL_PAPER account & open-position snapshot from crypto_bot_heartbeat.json."""
+    path = Path(heartbeat_path) if heartbeat_path else (BASE_DIR / "data_persistence" / "crypto_bot_heartbeat.json")
+    if not path.exists():
+        return None
+    try:
+        hb = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(hb, dict) or "total_equity_usdt" not in hb:
+        return None
+
+    syms = hb.get("symbols") or []
+    total_eq = round(float(hb.get("total_equity_usdt") or 0.0), 4)
+    total_upnl = round(
+        sum(float(s.get("equity_usdt") or 0.0) - float(s.get("balance_usdt") or 0.0) for s in syms),
+        4,
+    )
+    free_bal = round(total_eq - total_upnl, 4)
+
+    open_positions: list[dict[str, Any]] = []
+    for s in syms:
+        side = str(s.get("position_side") or "FLAT").upper()
+        pos = float(s.get("position") or 0.0)
+        if side == "FLAT" or abs(pos) <= 0.0:
+            continue
+        size = round(abs(pos), 6)
+        entry = round(float(s.get("entry_price") or 0.0), 4)
+        upnl = round(float(s.get("equity_usdt") or 0.0) - float(s.get("balance_usdt") or 0.0), 4)
+        mark = round(entry + (upnl / size if side == "LONG" else -upnl / size), 4) if (size > 0 and entry > 0) else entry
+        open_positions.append(
+            {
+                "symbol": str(s.get("symbol") or ""),
+                "side": side,
+                "size": size,
+                "entry_price": entry,
+                "mark_price": mark,
+                "unrealized_pnl": upnl,
+                "leverage": "PAPER",
+            }
+        )
+
+    return {
+        "trading_mode": "LOCAL_PAPER",
+        "connected": True,
+        "settlement_currency": "USDT",
+        "total_equity_usdt": total_eq,
+        "free_balance_usdt": free_bal,
+        "unrealized_pnl_usdt": total_upnl,
+        "open_positions": open_positions,
+        "exchange_error": None,
+    }
+
+
 def fetch_exchange_account_ro(trading_mode: str) -> dict[str, Any]:
     raw_val = getattr(trading_mode, "value", trading_mode)
     mode = str(raw_val or "LOCAL_PAPER").strip().upper()
@@ -383,6 +437,7 @@ def export_crypto_pnl_to_drive(
     md_path: Path | None = None,
     db_path: Path | None = None,
     exchange_override: dict[str, Any] | None = None,
+    heartbeat_path: Path | None = None,
 ) -> dict[str, Any]:
     settings = get_settings()
     _raw_tm = getattr(settings, "trading_mode", "LOCAL_PAPER")
@@ -390,15 +445,19 @@ def export_crypto_pnl_to_drive(
     if trading_mode.startswith("TRADINGMODE."):
         trading_mode = trading_mode.split(".", 1)[1]
     sq_summary = read_sqlite_pnl_summary(db_path=db_path)
-    effective_exchange_mode = trading_mode
-    if (
-        effective_exchange_mode == "LOCAL_PAPER"
-        and str((sq_summary.get("bot_state") or {}).get("execution_mode") or "").upper() == "BINANCE_TESTNET"
-        and (os.getenv("BINANCE_TESTNET_API_KEY") or "").strip()
-        and (os.getenv("BINANCE_TESTNET_API_SECRET") or "").strip()
-    ):
-        effective_exchange_mode = "BINANCE_TESTNET"
-    ex_summary = exchange_override if exchange_override is not None else fetch_exchange_account_ro(effective_exchange_mode)
+    ex_summary: dict[str, Any] | None = exchange_override
+    if ex_summary is None and trading_mode == "LOCAL_PAPER":
+        ex_summary = read_paper_heartbeat(heartbeat_path=heartbeat_path)
+    if ex_summary is None:
+        effective_exchange_mode = trading_mode
+        if (
+            effective_exchange_mode == "LOCAL_PAPER"
+            and str((sq_summary.get("bot_state") or {}).get("execution_mode") or "").upper() == "BINANCE_TESTNET"
+            and (os.getenv("BINANCE_TESTNET_API_KEY") or "").strip()
+            and (os.getenv("BINANCE_TESTNET_API_SECRET") or "").strip()
+        ):
+            effective_exchange_mode = "BINANCE_TESTNET"
+        ex_summary = fetch_exchange_account_ro(effective_exchange_mode)
     models = read_model_statuses()
     bot_running, bot_pids = detect_crypto_bot_processes()
 

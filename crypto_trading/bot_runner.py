@@ -117,6 +117,7 @@ class CryptoTradingBot:
         self.entry_fee_usdt = 0.0
         self.active_stop_loss = 0.0
         self.active_take_profit = 0.0
+        self.partial_tp_taken = False
         self.max_stop_loss_pct = float(RISK_PARAMS.get("max_stop_loss_pct", 0.035))
         self.maker_fee_pct = float(RISK_PARAMS.get("maker_fee_pct", USDT_M_MAKER_FEE_PCT))
         self.taker_fee_pct = float(RISK_PARAMS.get("taker_fee_pct", USDT_M_TAKER_FEE_PCT))
@@ -369,6 +370,7 @@ class CryptoTradingBot:
                             self.entry_fee_usdt = 0.0
                             self.active_stop_loss = 0.0
                             self.active_take_profit = 0.0
+                            self.partial_tp_taken = False
                         self.sync.update_position(
                             symbol=self.symbol,
                             side=self.position_side,
@@ -381,6 +383,7 @@ class CryptoTradingBot:
                         self.position_side = "LONG" if order_side == "BUY" else "SHORT"
                         self.entry_price = fill_price
                         self.entry_fee_usdt = _order_fee
+                        self.partial_tp_taken = False
                         self.sync.update_position(
                             symbol=self.symbol,
                             side=self.position_side,
@@ -444,12 +447,14 @@ class CryptoTradingBot:
 
         if is_closing and self.position > 0:
             close_amount = min(self.position, amount)
+            close_ratio = close_amount / max(self.position, close_amount)
+            closed_entry_fee = float(getattr(self, "entry_fee_usdt", 0.0)) * close_ratio
             gross_pnl = (
                 (current_price - self.entry_price) * close_amount
                 if self.position_side == "LONG"
                 else (self.entry_price - current_price) * close_amount
             )
-            pnl = gross_pnl - fee - float(getattr(self, "entry_fee_usdt", 0.0))
+            pnl = gross_pnl - fee - closed_entry_fee
             pnl_pct = (
                 ((current_price - self.entry_price) / self.entry_price * 100.0)
                 if (self.entry_price > 0 and self.position_side == "LONG")
@@ -495,12 +500,14 @@ class CryptoTradingBot:
                 )
 
             self.position = max(0.0, self.position - close_amount)
+            self.entry_fee_usdt = max(0.0, float(getattr(self, "entry_fee_usdt", 0.0)) - closed_entry_fee)
             if self.position == 0.0:
                 self.position_side = "FLAT"
                 self.entry_price = 0.0
                 self.entry_fee_usdt = 0.0
                 self.active_stop_loss = 0.0
                 self.active_take_profit = 0.0
+                self.partial_tp_taken = False
             self.sync.update_position_record(
                 symbol=self.symbol,
                 side=self.position_side,
@@ -514,6 +521,7 @@ class CryptoTradingBot:
             self.position_side = "LONG" if order_side == "BUY" else "SHORT"
             self.entry_price = current_price
             self.entry_fee_usdt = fee
+            self.partial_tp_taken = False
             self.log(
                 f"🟢 [模擬合約開倉] {order_side} {amount:.4f} {self.symbol} @ {current_price:.2f} | 名義價值: {cost:.2f} USDT (手續費: {fee:.2f}) | 原因: {reason}"
             )
@@ -648,6 +656,7 @@ class CryptoTradingBot:
             pass
 
         # 2. 判斷是否有停損或平倉信號 (棘輪式移動停損：絕不因 ATR 暴增而放寬停損；停損用市價確保成交、停利用 Maker 省 60% 費率)
+        _partial_tp_mult = float(getattr(self.strategy, "partial_tp_atr_mult", 0.0) or 0.0)
         if self.position_side == "LONG" and self.position >= _min_qty and self.entry_price > 0:
             self._init_or_ratchet_stops("LONG", current_price if self.active_stop_loss > 0 else self.entry_price, atr)
             if current_price <= self.active_stop_loss:
@@ -660,12 +669,30 @@ class CryptoTradingBot:
                     prefer_maker=False,
                 )
                 return
+            elif (
+                _partial_tp_mult > 0
+                and not getattr(self, "partial_tp_taken", False)
+                and atr > 0
+                and self.position >= _min_qty * 2
+                and current_price >= self.entry_price + _partial_tp_mult * atr
+            ):
+                self.execute_order(
+                    "SELL",
+                    self.position * 0.5,
+                    current_price,
+                    reason=f"達到多頭 {_partial_tp_mult:.1f}x ATR 分批止盈 50% (Maker)",
+                    reduce_only=True,
+                    prefer_maker=True,
+                )
+                self.partial_tp_taken = True
+                self.active_stop_loss = max(self.active_stop_loss, self.entry_price * 1.0006)
+                return
             elif self.active_take_profit > 0 and current_price >= self.active_take_profit:
                 self.execute_order(
                     "SELL",
                     self.position,
                     current_price,
-                    reason=f"達到多頭 1.5R 目標停利 ({self.active_take_profit:.2f})",
+                    reason=f"達到多頭策略目標停利 ({self.active_take_profit:.2f})",
                     reduce_only=True,
                     prefer_maker=True,
                 )
@@ -682,12 +709,30 @@ class CryptoTradingBot:
                     prefer_maker=False,
                 )
                 return
+            elif (
+                _partial_tp_mult > 0
+                and not getattr(self, "partial_tp_taken", False)
+                and atr > 0
+                and self.position >= _min_qty * 2
+                and current_price <= self.entry_price - _partial_tp_mult * atr
+            ):
+                self.execute_order(
+                    "BUY",
+                    self.position * 0.5,
+                    current_price,
+                    reason=f"達到空頭 {_partial_tp_mult:.1f}x ATR 分批止盈 50% (Maker)",
+                    reduce_only=True,
+                    prefer_maker=True,
+                )
+                self.partial_tp_taken = True
+                self.active_stop_loss = min(self.active_stop_loss, self.entry_price * 0.9994)
+                return
             elif self.active_take_profit > 0 and current_price <= self.active_take_profit:
                 self.execute_order(
                     "BUY",
                     self.position,
                     current_price,
-                    reason=f"達到空頭 1.5R 目標停利 ({self.active_take_profit:.2f})",
+                    reason=f"達到空頭策略目標停利 ({self.active_take_profit:.2f})",
                     reduce_only=True,
                     prefer_maker=True,
                 )
