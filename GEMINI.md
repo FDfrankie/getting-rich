@@ -57,9 +57,9 @@ G:\我的雲端硬碟\炒幣\
 ├── tests/                                         # 離線 pytest / unittest 自動化驗證套件
 ├── docs/references/                               # 升級清單 Manifest 與文獻索引
 └── BRAIN_官方知識庫與研究紀錄/                      # Google Drive ID: 1kTr0HW48m6aQmL7SUECLj4BQ9F4RfmT8
-    ├── crypto_quant_kb_v13.json                   # ★ 1,317 篇獨立加密貨幣量化前沿論文 (V108)
-    ├── worldquant_brain_official_kb_v103_clean_quant.json.gz # ★ 14,863 篇硬核量化論文 + 624 官方 = 15,487 筆
-    ├── WorldQuant BRAIN 官方指南與 Alpha 研究知識庫 (Google Doc, 113 章)
+    ├── crypto_quant_kb_v37.json                   # ★ 2,391 篇獨立加密貨幣量化前沿論文 (V129；由 crypto_quant_kb_v13.json 升級)
+    ├── worldquant_brain_official_kb_v128_clean_quant.json.gz # ★ 18,509 篇硬核量化論文 + 624 官方 = 19,133 筆 (由 worldquant_brain_official_kb_v103_clean_quant.json.gz 升級)
+    ├── WorldQuant BRAIN 官方指南與 Alpha 研究知識庫 (Google Doc, 135 章)
     └── 加密貨幣量化研究與 1m/3m 實戰知識庫 (Google Doc, 12 節)
 ```
 

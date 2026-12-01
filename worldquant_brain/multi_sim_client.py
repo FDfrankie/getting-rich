@@ -413,11 +413,20 @@ def check_power_pool_eligibility(expression: str) -> dict[str, Any]:
 
 
 _UNIVERSE_FLAG_BACKFILL_RE = re.compile(r"ts_backfill\(\s*(top\d+|topsp500)\s*,\s*[^()]*\)", re.IGNORECASE)
+_SCI_EPS_RE = re.compile(r"\b1e-(\d+)\b", re.IGNORECASE)
+
+
+def _sci_to_decimal(m: re.Match[str]) -> str:
+    exp = int(m.group(1))
+    if exp <= 0 or exp > 12:
+        return m.group(0)
+    return "0." + ("0" * (exp - 1)) + "1"
 
 
 def strip_universe_flag_backfill(expression: str) -> str:
-    """univ1 flags carry Unit[Universe:1]; BRAIN rejects ts_backfill on them, so unwrap."""
-    return _UNIVERSE_FLAG_BACKFILL_RE.sub(r"\1", str(expression))
+    """Normalize FastExpr: unwrap univ1 ts_backfill flags and expand 1e-N scientific literals to decimals."""
+    out = _UNIVERSE_FLAG_BACKFILL_RE.sub(r"\1", str(expression))
+    return _SCI_EPS_RE.sub(_sci_to_decimal, out)
 
 
 def build_sim_payload(expression: str, settings: Mapping[str, Any] | None = None) -> dict[str, Any]:

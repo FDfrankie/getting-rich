@@ -183,6 +183,41 @@ V109_STARTER_AND_3ROUND_SEEDS: tuple[dict[str, str], ...] = (
     },
 )
 
+# P66 / V129: Top-Journal (RAPS/RFS/JFE/JFQA/RAST/JFM/JoD) Non-arXiv Equity Alpha Seeds (2026-12-01)
+# Verified USA TOP3000 D1 fields + 100% Bronze-unlocked operators.
+V129_INSTITUTIONAL_SURVEY_SEEDS: tuple[dict[str, str], ...] = (
+    {
+        "domain": "v129_raps_cash_operating_profit_to_price",
+        "dataset_id": "fundamental6",
+        "expression": "hump(group_neutralize(normalize(operating_income / (cap + debt + 0.001), useStd=true, limit=3.0) + normalize(cashflow_op / (abs(assets) + 0.001), useStd=true, limit=3.0), subindustry), hump=0.01)",
+    },
+    {
+        "domain": "v129_rfs_intangible_sbp_star_firm_quality",
+        "dataset_id": "fundamental2",
+        "expression": "hump(group_rank(winsorize((allocated_sbp_expense_total + fn_comp_not_rec_a) / (cap + 0.001), std=4) * -1, industry), hump=0.01)",
+    },
+    {
+        "domain": "v129_jfqa_pead_autocorrelation_drift",
+        "dataset_id": "analyst4",
+        "expression": "hump(group_neutralize(ts_decay_linear(rank(ts_delta(ts_backfill(actual_eps_value_quarterly, 63), 63) / (abs(close) + 0.001)) + 0.5 * rank(ts_delta(ts_backfill(est_eps, 5), 20) / (abs(close) + 0.001)), 8), subindustry), hump=0.01)",
+    },
+    {
+        "domain": "v129_rast_social_analyst_velocity",
+        "dataset_id": "socialmedia12",
+        "expression": "hump(group_neutralize(rank(ts_backfill(scl12_sentiment, 5)) * rank(ts_delta(ts_backfill(scl12_buzz, 5), 5) / (ts_mean(ts_backfill(scl12_buzz, 5), 60) + 0.001)), subindustry), hump=0.01)",
+    },
+    {
+        "domain": "v129_jfm_option8_vrp_term_slope",
+        "dataset_id": "option8",
+        "expression": "hump(group_neutralize(ts_zscore(historical_volatility_20 - implied_volatility_call_120, 63) + 0.5 * ts_zscore(implied_volatility_call_180 - implied_volatility_call_10, 63), industry), hump=0.01)",
+    },
+    {
+        "domain": "v129_jod_option9_pcr_breakeven_skew",
+        "dataset_id": "option9",
+        "expression": "hump(group_neutralize(-1 * rank(winsorize(pcr_oi_60 - pcr_oi_10, std=4)) - 0.5 * rank((call_breakeven_60 - close) / (close + 0.001)), sector), hump=0.01)",
+    },
+)
+
 KNOWN_INVALID_BRAIN_FIELDS: frozenset[str] = frozenset({
     "opt6_slopeavg1m",
     "opt6_fcstr2imp",
@@ -447,7 +482,7 @@ class ContinuousAlphaMiner:
             expr = f"hump(group_neutralize(rank({op_name}({field_a}, {window})) - rank(ts_decay_linear({spread_b}, {window})), {grp}), hump=0.01)"
             name = f"Auto_MultiField_Spread_{field_a}_{spread_b}_{window}"
         elif pattern == 3:
-            expr = f"group_neutralize(rank(ts_delta({field_a}, {window})) / (ts_std_dev({field_a}, 20) + 1e-4), {grp})"
+            expr = f"group_neutralize(rank(ts_delta({field_a}, {window})) / (ts_std_dev({field_a}, 20) + 0.0001), {grp})"
             name = f"Auto_Normalized_Momentum_{field_a}_{window}"
         elif pattern == 4:
             expr = f"group_neutralize(signed_power(ts_rank({field_a}, {max(5, int(window))}) - 0.5, 2) * -1, {grp})"
@@ -458,12 +493,12 @@ class ContinuousAlphaMiner:
         elif pattern == 6:
             s_field = random.choice(self.sentiment_fields)
             if s_field in ("est_eps", "anl4_qf_az_eps"):
-                expr = f"group_neutralize(rank({s_field} / (close + 1e-4)), {grp})"
+                expr = f"group_neutralize(rank({s_field} / (close + 0.0001)), {grp})"
             else:
                 expr = f"ts_decay_linear(group_rank(ts_backfill({s_field}, 5) - ts_delay(ts_backfill({s_field}, 5), 20), {grp}), 5)"
             name = f"Auto_Analyst_Sentiment_{s_field}_{grp}"
         elif pattern == 7:
-            expr = f"group_rank(ts_delta(close, {window}) / (ts_std_dev(close, 20) + 1e-4), {grp}) + group_rank({f1} / (cap + 0.001), {grp})"
+            expr = f"group_rank(ts_delta(close, {window}) / (ts_std_dev(close, 20) + 0.0001), {grp}) + group_rank({f1} / (cap + 0.001), {grp})"
             name = f"Auto_Hybrid_PriceFund_{f1}_{grp}_{window}"
         elif pattern == 8:
             # Alpha#101-style intraday body-to-range efficiency
@@ -688,6 +723,25 @@ class ContinuousAlphaMiner:
         ], key_fn=lambda a: str(a.get("expression") or ""))
         for attempt in range(max_attempts):
             r = random.random()
+            if r < 0.12:
+                untried_v129 = [
+                    s for s in V129_INSTITUTIONAL_SURVEY_SEEDS
+                    if (domain is None or domain == s.get("domain") or domain == s.get("dataset_id"))
+                    and not self.has_tried_expression(s["expression"])
+                ]
+                if untried_v129:
+                    pick = random.choice(untried_v129)
+                    cand = {
+                        "name": f"V129_{pick['domain']}",
+                        "expression": pick["expression"],
+                        "domain": pick["domain"],
+                        "dataset_id": pick["dataset_id"],
+                    }
+                    ok_v, _ = validate_candidate_expression(cand["expression"])
+                    if ok_v:
+                        if mark_tried:
+                            self.mark_expression_tried(cand["expression"])
+                        return cand
             if domain is not None:
                 cand = self.generate_high_pass_domain_candidate(domain=domain, mcts_branch=mcts_branch)
             elif r < 0.40:

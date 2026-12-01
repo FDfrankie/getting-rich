@@ -283,6 +283,14 @@ class FibCondProbKLineStrategy(BaseStrategy):
             self.max_leverage_scale,
         )
 
+        # Strictly causal V129-R9 Multi-Scale Variance Ratio (Hurst persistence proxy) & Hawkes Jump-Cluster count
+        ret_4 = pd.Series(log_ret).rolling(4, min_periods=4).sum()
+        var_1 = pd.Series(log_ret).rolling(48, min_periods=16).var().fillna(1e-8)
+        var_4 = ret_4.rolling(48, min_periods=16).var().fillna(4e-8)
+        hurst_vr4 = (var_4 / np.maximum(4.0 * var_1, 1e-10)).fillna(1.0).clip(0.3, 2.5).to_numpy(dtype=np.float64)
+        jump_hits = (np.abs(log_ret) >= 2.2 * atr_pct).astype(np.float64)
+        jump_cluster_cnt = pd.Series(jump_hits).rolling(12, min_periods=1).sum().fillna(0.0).to_numpy(dtype=np.float64)
+
         # Causal HTF Trend Regime proxy (EMA fast=24 vs EMA slow=96)
         ema_fast = pd.Series(close).ewm(span=24, adjust=False).mean().to_numpy(dtype=np.float64)
         ema_slow = pd.Series(close).ewm(span=96, adjust=False).mean().to_numpy(dtype=np.float64)
@@ -361,6 +369,11 @@ class FibCondProbKLineStrategy(BaseStrategy):
                 last_qh_ofi = float(ofi[i])
             qh_ofi_bias[i] = last_qh_ofi
 
+            # V129-R9: Rough-vol jump-cluster & Variance-Ratio Hurst multiplier
+            vr_val = float(hurst_vr4[i])
+            jc_cnt = float(jump_cluster_cnt[i])
+            v129_mult = (0.70 if jc_cnt >= 2.0 else 1.0) * (1.08 if vr_val >= 1.15 else (0.85 if vr_val < 0.78 else 1.0))
+
             # 2. P62/P64 Elite Mechanic #1: Selective Resting Maker Limit Ambush at Fib 0.618 / 0.382
             # Block toxic adverse-selection sweeps (arXiv:2502.18625) and scale down during post-cascade thin depth
             trend_sep = abs(ema_fast[i] - ema_slow[i]) / max(close[i], 1e-9)
@@ -377,7 +390,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
                     qh_mult = 1.08 if last_qh_ofi > 0.25 else (0.90 if last_qh_ofi < -0.35 else 1.0)
                     ambush_px[i] = float(fib_618_px[i])
                     ambush_dir[i] = 1
-                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult, self.min_leverage_scale * cascade_mult, self.max_leverage_scale))
+                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
                 elif (
                     cur_reg == -1
                     and ofi_ema[i] <= 0.05
@@ -389,7 +402,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
                     qh_mult = 1.08 if last_qh_ofi < -0.25 else (0.90 if last_qh_ofi > 0.35 else 1.0)
                     ambush_px[i] = float(fib_382_px[i])
                     ambush_dir[i] = -1
-                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult, self.min_leverage_scale * cascade_mult, self.max_leverage_scale))
+                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
 
             # 3. Evaluate K-Line + Fibonacci Conditional Probability confirmation
             cur_dir = int(pat_dirs[i])
@@ -431,8 +444,8 @@ class FibCondProbKLineStrategy(BaseStrategy):
                 kelly_f = max(0.0, p_win - (1.0 - p_win) / rr)
                 rs_mult = compute_relative_strength_multiplier(close, btc_close, cur_dir, i)
                 qh_mult = 1.08 if (cur_dir * last_qh_ofi) > 0.25 else (0.90 if (cur_dir * last_qh_ofi) < -0.35 else 1.0)
-                raw_size = vol_lev[i] * (0.75 + 1.25 * kelly_f) * rs_mult * qh_mult * cascade_mult
-                size = float(np.clip(raw_size, self.min_leverage_scale * cascade_mult, self.max_leverage_scale))
+                raw_size = vol_lev[i] * (0.75 + 1.25 * kelly_f) * rs_mult * qh_mult * cascade_mult * v129_mult
+                size = float(np.clip(raw_size, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
                 signals[i] = float(cur_dir) * size
 
         out["ATR_PCT"] = atr_pct
@@ -448,5 +461,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
         out["ambush_size"] = ambush_size
         out["post_cascade_regime"] = post_cascade_regime
         out["qh_ofi_bias"] = qh_ofi_bias
+        out["hurst_vr4"] = hurst_vr4
+        out["jump_cluster_cnt"] = jump_cluster_cnt
         out["signal"] = signals
         return out

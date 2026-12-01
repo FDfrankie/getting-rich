@@ -1413,7 +1413,7 @@ class TwoStageAlphaFunnel:
         synergy_exprs = [
             f"rank(ts_backfill({new_field}, 20)) - rank(ts_backfill({peer_field}, 20))",
             f"rank(ts_regression(ts_backfill({new_field}, 20), ts_backfill({peer_field}, 20), 60, lag=0, rettype=0))",
-            f"rank(winsorize(divide(ts_backfill({new_field}, 20), ts_std_dev(ts_backfill({peer_field}, 20), 20) + 1e-6), std=4))",
+            f"rank(winsorize(divide(ts_backfill({new_field}, 20), ts_std_dev(ts_backfill({peer_field}, 20), 20) + 0.000001), std=4))",
         ]
         prio = max(new_abs_sharpe, peer_sh) + 0.05
         added = 0
