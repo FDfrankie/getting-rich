@@ -86,7 +86,15 @@ class TestBrainSubmitPatch(unittest.TestCase):
             self.assertEqual(c.get_daily_submission_count(), 0)
 
     def test_daily_candidate_pool_selects_highest_scoring_2(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, patch.dict(
+            os.environ,
+            {
+                "BRAIN_SUBMIT_ORDER": "best_first",
+                "BRAIN_CONSULTANT_MODE": "true",
+                "BRAIN_RESERVE_MIN_SHARPE": "99",
+                "BRAIN_RESERVE_MIN_FITNESS": "99",
+            },
+        ):
             sess = MagicMock()
             sess.post.side_effect = [
                 MagicMock(status_code=201),

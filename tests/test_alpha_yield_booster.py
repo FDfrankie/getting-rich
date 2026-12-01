@@ -59,7 +59,7 @@ class TestAlphaYieldBooster(unittest.TestCase):
         self.assertTrue(any("HighTurnover" in n or "WastefulTurnover" in n for n in names))
         self.assertTrue(any("Universe" in n for n in names))
         self.assertTrue(any("Fitness" in n for n in names))
-        self.assertTrue(any("Corr" in n for n in names))
+        self.assertTrue(any("Corr" in n or "Decorr" in n for n in names))
 
     def test_miner_integrates_combo_and_smart_settings(self) -> None:
         miner = ContinuousAlphaMiner()

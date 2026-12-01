@@ -61,7 +61,7 @@ class TestBrainJobQueue(unittest.TestCase):
         from worldquant_brain.alpha_miner import validate_candidate_expression  # noqa: F401
 
         t0 = time.monotonic()
-        job, is_new = queue.create_job("rank(close / delay(close, 5))")
+        job, is_new = queue.create_job("rank(close / ts_delay(close, 5))")
         t1 = time.monotonic()
 
         # Job creation should be nearly instantaneous (< 50ms)
@@ -125,7 +125,7 @@ class TestBrainJobQueue(unittest.TestCase):
         )
 
         queue = BrainJobQueue(mock_client, db_path=self._db_path, default_poll_interval=0.05)
-        job, _ = queue.create_job("ts_max(high, 20)")
+        job, _ = queue.create_job("rank(ts_mean(high, 20))")
 
         deadline = time.monotonic() + 1.0
         while time.monotonic() < deadline and job.status != BrainJobStatus.OFFLINE:

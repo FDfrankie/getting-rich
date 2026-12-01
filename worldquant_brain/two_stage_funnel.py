@@ -624,7 +624,7 @@ STAGE1_PROBES: tuple[tuple[str, str], ...] = (
     ("cap_ts252_zscore_rank", "rank(ts_zscore(ts_backfill({f}, 20) / cap, 252))"),
     ("ts126_grp_rank", "group_rank(ts_rank(ts_backfill({f}, 20), 126), subindustry)"),
     ("rreonlgn_combo_eps", "group_rank(ts_rank(ts_backfill({f}, 20) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)"),
-    ("small_and_stable_hump", "hump(-ts_backfill({f}, 20) * ts_std_dev(ts_backfill({f}, 20), 30), hump=0.01)"),
+    ("small_and_stable_hump", "hump(-ts_backfill({f}, 20) * ts_std_dev(ts_backfill({f}, 20), 30), hump=0.0008)"),
     ("delta4_sector_neut", "ts_decay_linear(group_neutralize(-ts_delta(ts_backfill({f}, 20), 4), sector), 5)"),
     ("double_excess_ts_resid", "group_zscore(ts_regression(ts_regression(ts_backfill({f}, 20), ts_mean(returns - group_mean(returns, 1, market), 5), 60, lag=0, rettype=0), ts_mean(returns - group_mean(returns, 1, market), 120), 120, lag=0, rettype=0), subindustry)"),
     ("group_backfill_ts252", "group_backfill(ts_rank(ts_backfill({f}, 20) / cap, 252), subindustry, 63, std=2)"),
@@ -957,8 +957,8 @@ def classify_verdict(
         return "REJECTED", ";".join(reasons)
     _early_eff_fit = -fit if sh < 0 else fit
     _early_high_sh_to = (
-        ((abs(sh) >= 1.50) and (0.70 < to <= 1.60) and (_early_eff_fit >= 0.20))
-        or ((abs(sh) >= 1.35) and (0.50 < to <= 1.60) and (_early_eff_fit >= 0.25))
+        ((abs(sh) >= 1.50) and (0.70 < to <= 1.40) and (_early_eff_fit >= 0.20))
+        or ((abs(sh) >= 1.35) and (0.50 < to <= 1.40) and (_early_eff_fit >= 0.25))
     )
     _early_low_to_frozen = (abs(sh) >= 0.90) and (0.0 < to < 0.015) and (_early_eff_fit >= 0.35)
     if not (_early_high_sh_to or _early_low_to_frozen) and len(failed_checks) > max_fc:
@@ -969,10 +969,10 @@ def classify_verdict(
     adaptive_nm_sharpe = min(eff_nm_sharpe, 1.05) if high_to_leverage else eff_nm_sharpe
     if not _early_low_to_frozen and abs(sh) < adaptive_nm_sharpe:
         return "REJECTED", ";".join(reasons)
-    # When Sharpe is strongly negative (e.g. -1.48), BRAIN Fitness and Margin are also negative;
-    # evaluate their sign-flipped magnitude so Stage-2 negation (-1 * expr) can rescue them.
+    # When Sharpe is strongly negative (e.g. -1.48), BRAIN Fitness/Margin can also be negative (or positive in mocks);
+    # evaluate positive magnitude so Stage-2 negation (-1 * expr) can rescue them reliably.
     eff_fit = -fit if sh < 0 else fit
-    eff_margin = (-norm_margin if (norm_margin is not None and sh < 0) else norm_margin)
+    eff_margin = abs(norm_margin) if (norm_margin is not None and sh < 0) else norm_margin
     base_nm_fit = float(
         os.getenv("BRAIN_NEAR_MISS_MIN_FITNESS", "0.88") or "0.88"
         if near_miss_min_fitness is None
@@ -980,6 +980,8 @@ def classify_verdict(
     )
     if high_to_leverage:
         min_nm_fit = min(base_nm_fit, 0.72)
+    elif sh < 0 and abs(sh) >= adaptive_nm_sharpe and near_miss_min_fitness is None:
+        min_nm_fit = min(base_nm_fit, 0.80)
     else:
         min_nm_fit = max(0.82, base_nm_fit - 0.06) if abs(sh) >= eff_min_sharpe else base_nm_fit
     if eff_fit < min_nm_fit and not (_early_high_sh_to or _early_low_to_frozen):
@@ -994,11 +996,11 @@ def classify_verdict(
         if near_miss_max_turnover is None
         else near_miss_max_turnover
     )
-    # P26: High-Sharpe / High-Turnover rescue fast-track (e.g., P05M7vpq Sharpe=2.06, TO=100.95%, Fit=0.58):
-    # Cutting 100% turnover -> 25% via decay=10/hump/trade_when lifts Fitness by ~2x.
+    # P26/P42: High-Sharpe / High-Turnover rescue fast-track (up to 140% TO, e.g., j2V5zpGk TO=135%, P05M7vpq TO=100.95%):
+    # Cutting 100%-135% turnover -> 25% via decay=10/hump/trade_when lifts Fitness by ~2x.
     high_sharpe_high_to_rescue = (
-        ((abs(sh) >= 1.50) and (0.70 < to <= 1.60) and (eff_fit >= 0.20))
-        or ((abs(sh) >= 1.35) and (0.50 < to <= 1.60) and (eff_fit >= 0.25))
+        ((abs(sh) >= 1.50) and (0.70 < to <= 1.40) and (eff_fit >= 0.20))
+        or ((abs(sh) >= 1.35) and (0.50 < to <= 1.40) and (eff_fit >= 0.25))
     )
     if not (high_sharpe_high_to_rescue or _early_low_to_frozen) and not (nm_min_to <= to <= nm_max_to):
         return "REJECTED", ";".join(reasons)

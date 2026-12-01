@@ -388,7 +388,6 @@ def generate_decorrelation_variants(
     # Pillar 1: Equivalent data field substitution
     if _re.search(r"\bclose\b", expr):
         _add("Decorr_FieldSub_Vwap", _re.sub(r"\bclose\b", "vwap", expr), dict(base), "CORR_FIELD_SUBSTITUTION_VWAP")
-        _add("Decorr_FieldSub_Open", _re.sub(r"\bclose\b", "open", expr), dict(base), "CORR_FIELD_SUBSTITUTION_OPEN")
 
     # Pillar 2: Similar operator substitution (Bronze-unlocked: ts_decay_linear vs ts_mean, zscore vs rank, ts_rank vs ts_zscore)
     if _re.search(r"\bts_mean\s*\(", expr):
@@ -406,6 +405,14 @@ def generate_decorrelation_variants(
             s_neut["neutralization"] = alt_neut
             _add(f"Decorr_Neut_{alt_neut}", expr, s_neut, f"CORR_NEUTRALIZATION_{alt_neut}")
             break
+
+    # Pillar 4: Orthogonal conditioning / cross-domain blend (placed before secondary variants so max_variants>=4 covers all 4 pillars)
+    _add(
+        "Decorr_Orthog_RetResid",
+        f"group_neutralize(ts_regression(winsorize(rank({expr}), std=4), returns, 60, lag=0, rettype=0), industry)",
+        dict(base),
+        "CORR_ORTHOG_RETURN_RESIDUAL",
+    )
     if "pv13_h2_sector" not in expr:
         _add(
             "Decorr_Group_Pv13H2Sector",
@@ -413,14 +420,8 @@ def generate_decorrelation_variants(
             dict(base),
             "CORR_EXTRA_GROUP_PV13_H2_SECTOR",
         )
-
-    # Pillar 4: Orthogonal conditioning / cross-domain blend
-    _add(
-        "Decorr_Orthog_RetResid",
-        f"group_neutralize(ts_regression(winsorize(rank({expr}), std=4), returns, 60, lag=0, rettype=0), industry)",
-        dict(base),
-        "CORR_ORTHOG_RETURN_RESIDUAL",
-    )
+    if _re.search(r"\bclose\b", expr):
+        _add("Decorr_FieldSub_Open", _re.sub(r"\bclose\b", "open", expr), dict(base), "CORR_FIELD_SUBSTITUTION_OPEN")
     atom = random.choice(_HIGH_YIELD_ATOMS["FUND_QUALITY"] + _HIGH_YIELD_ATOMS["ANALYST_REV"])
     _add(
         "Decorr_Orthog_Combo",

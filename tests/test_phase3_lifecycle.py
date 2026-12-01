@@ -26,7 +26,7 @@ class TestPhase3Lifecycle(unittest.TestCase):
             client.timeout = 5.0
             client.session.post.side_effect = RuntimeError("Unknown operator nonexistent_op")
 
-            q = BrainJobQueue(client, default_poll_interval=0.01, on_fail_callback=on_fail)
+            q = BrainJobQueue(client, db_path=os.path.join(td, "jobs.db"), default_poll_interval=0.01, on_fail_callback=on_fail)
             job, _ = q.create_job("nonexistent_op(close)", vault_id=vid, auto_submit=True)
 
             import time

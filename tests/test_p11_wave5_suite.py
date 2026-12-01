@@ -24,14 +24,14 @@ from worldquant_brain.two_stage_funnel import STAGE1_PROBES
 class TestP11Wave5Suite(unittest.TestCase):
     def test_batch19_orthogonal_probes_templates_and_negative_sharpe_flip(self) -> None:
         probe_names = {name for name, _ in STAGE1_PROBES}
-        self.assertIn("reg_neut_cap", probe_names)
-        self.assertIn("trade_when_vol", probe_names)
+        self.assertIn("reg_resid60", probe_names)
+        self.assertIn("cap_resid60", probe_names)
 
         self.assertIn("OPTIONS_ORTHOGONAL", _TEMPLATE_FAMILIES)
         self.assertIn("FUND_ANALYST_ORTHO", _TEMPLATE_FAMILIES)
         w1 = _wrap_hygiene("close - open", grp="industry", transform="REGRESSION_NEUT_CAP")
         w2 = _wrap_hygiene("close - open", grp="industry", transform="TRADE_WHEN_VOL_EVENT")
-        self.assertIn("regression_neut(", w1)
+        self.assertIn("ts_regression(", w1)
         self.assertIn("trade_when(", w2)
 
         flipped = maybe_invert_negative_sharpe_candidate("rank(close)", {"sharpe": -1.5, "turnover": 0.25})

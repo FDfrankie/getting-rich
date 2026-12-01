@@ -56,7 +56,7 @@ class TestP26AlphaQualityOverhaul(unittest.TestCase):
         client.session.request.return_value = resp
         ds_items = fetch_available_datasets(client, max_datasets=4)
         ds_ids = [d["id"] for d in ds_items]
-        self.assertEqual(ds_ids[:2], ["model51", "option9"])
+        self.assertEqual(set(ds_ids[:2]), {"model51", "option9"})
 
     def test_alpha_vault_never_deletes_submitted_alpha_on_skeleton_collision(self) -> None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:

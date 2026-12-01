@@ -93,9 +93,9 @@ class TestP15Wave7PrecisionFixes(unittest.TestCase):
 
     def test_stage1_probes_include_wave7_low_corr_operators(self) -> None:
         names = {n for n, _ in STAGE1_PROBES}
-        self.assertIn("cartesian_cap_sub", names)
-        self.assertIn("jump_decay_neut", names)
-        self.assertIn("target_tvr_decay", names)
+        self.assertIn("cap_bucket_neut", names)
+        self.assertIn("liq_bucket_neut", names)
+        self.assertIn("hump_decay10", names)
 
 
 if __name__ == "__main__":

@@ -112,8 +112,8 @@ class BrainClient:
             self._submitted.move_to_end(key)
             while len(self._submitted) > self._submitted_max_size:
                 self._submitted.popitem(last=False)
-        except Exception:
-            pass
+        except Exception as _cache_exc:
+            logger.debug("_cache_submitted LRU trim skipped: %s", _cache_exc)
 
     @property
     def session(self) -> requests.Session:
@@ -128,8 +128,8 @@ class BrainClient:
                 adapter = HTTPAdapter(pool_connections=4, pool_maxsize=4)
                 sess.mount("https://", adapter)
                 sess.mount("http://", adapter)
-            except Exception:
-                pass
+            except Exception as _mount_exc:
+                logger.debug("HTTPAdapter mount skipped: %s", _mount_exc)
             self._thread_local.session = sess
             gen = -1
         if gen != self._auth_generation:
@@ -153,8 +153,8 @@ class BrainClient:
         if old_sess is not None:
             try:
                 old_sess.close()
-            except Exception:
-                pass
+            except Exception as _close_exc:
+                logger.debug("Session close skipped: %s", _close_exc)
         self._thread_local.session = None
         self._thread_local.auth_generation = -1
 
@@ -315,8 +315,8 @@ class BrainClient:
                 logger.warning("POST /simulations returned HTTP %d (session expired); clearing cookies and re-authenticating...", response.status_code)
                 try:
                     self.session.cookies.clear()
-                except Exception:
-                    pass
+                except Exception as _ck_exc:
+                    logger.debug("POST /simulations cookies.clear skipped: %s", _ck_exc)
                 self.authenticated = False
                 if self.authenticate():
                     continue
@@ -407,8 +407,8 @@ class BrainClient:
                 logger.warning("Polling hit HTTP %d (session expired); clearing cookies and re-authenticating...", poll.status_code)
                 try:
                     self.session.cookies.clear()
-                except Exception:
-                    pass
+                except Exception as _poll_ck_exc:
+                    logger.debug("Polling cookies.clear skipped: %s", _poll_ck_exc)
                 self.authenticated = False
                 if self.authenticate():
                     time.sleep(1.0)
@@ -994,8 +994,8 @@ class BrainClient:
                 if tmp_p.exists():
                     try:
                         tmp_p.unlink()
-                    except Exception:
-                        pass
+                    except Exception as _unlink_exc:
+                        logger.debug("Temp vault unlink skipped: %s", _unlink_exc)
         return payload
 
 
@@ -1216,6 +1216,14 @@ class BrainClient:
                 )
                 ensure_schema_from_ddl(conn, "CREATE TABLE IF NOT EXISTS brain_candidate_pool (alpha_id TEXT PRIMARY KEY, expression TEXT NOT NULL, sharpe REAL NOT NULL, fitness REAL NOT NULL, turnover REAL NOT NULL, margin REAL NOT NULL, score REAL NOT NULL, candidate_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', created_at TEXT NOT NULL)")
                 self.ensure_novelty_survey_tables(conn)
+                from worldquant_brain.alpha_novelty import fingerprint as _fp_fn
+                _pub_fp = _fp_fn(expression)
+                _pub_hit = conn.execute(
+                    "SELECT 1 FROM public_expression_denylist WHERE exact_hash = ? OR normalized_hash = ? LIMIT 1",
+                    (_pub_fp.exact_hash, _pub_fp.normalized_hash),
+                ).fetchone()
+                if _pub_hit is not None:
+                    return "PUBLIC_FORMULA_BLOCKED"
                 if pool_status == "CONSULTANT_RESERVE":
                     conn.execute(
                         "INSERT OR REPLACE INTO brain_candidate_pool (alpha_id, expression, sharpe, fitness, turnover, margin, score, candidate_date, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'CONSULTANT_RESERVE', ?)",
@@ -1308,8 +1316,8 @@ class BrainClient:
                 existing_ids = {str(r[0]) for r in c.execute("SELECT alpha_id FROM brain_candidate_pool").fetchall()}
                 rejected_ids = self._get_rejected_alpha_ids(c)
                 c.close()
-            except Exception:
-                pass
+            except Exception as _pool_exc:
+                logger.debug("Preload existing/rejected candidate pool skipped: %s", _pool_exc)
 
         staged = 0
         # P42: Keep ACTIVE submitted alphas synced in archive alongside paginated UNSUBMITTED harvest
@@ -1339,8 +1347,8 @@ class BrainClient:
                             submit_status="SUBMITTED",
                             source="ACTIVE_SYNC",
                         )
-        except Exception:
-            pass
+        except Exception as _act_exc:
+            logger.debug("ACTIVE submitted alpha sync skipped: %s", _act_exc)
 
         for order_val, allow_pending_stage in pass_orders:
             params: dict[str, Any] = {
@@ -1644,8 +1652,8 @@ class BrainClient:
                     skel_counts[sk] = skel_counts.get(sk, 0) + 1
                 try:
                     ref_fps.append((r_id, _fp_fn(r_expr), r_sh, r_sc, r_st))
-                except Exception:
-                    pass
+                except Exception as _fp_exc:
+                    logger.debug("Reference fingerprint parse skipped for %s: %s", r_id, _fp_exc)
 
             def _bronze_sort_key(row_item: Any) -> tuple[int, float, float, float]:
                 aid_k = str(row_item["alpha_id"])
@@ -1665,8 +1673,8 @@ class BrainClient:
                             if is_sub_or_higher and _sim_fn(fp_k, r_fp) >= 0.70:
                                 dup_prio = 1
                                 break
-                    except Exception:
-                        pass
+                    except Exception as _sim_exc:
+                        logger.debug("Bronze duplicate similarity sort fallback for %s: %s", aid_k, _sim_exc)
                 return (-dup_prio, fit_k, sh_k, sc_k)
 
             eligible_rows.sort(key=_bronze_sort_key)

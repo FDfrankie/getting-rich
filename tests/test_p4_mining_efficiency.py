@@ -97,7 +97,7 @@ class TestP4MiningEfficiency(unittest.TestCase):
             {"expression": "rank(b)", "settings": {"neutralization": "CROWDING"}, "stage": "STAGE2", "dataset_id": "m16"},
             {"expression": "rank(c)", "settings": {"neutralization": "SECTOR"}, "stage": "STAGE2", "dataset_id": "m16"},
         ]
-        with patch.dict(os.environ, {"BRAIN_DISABLE_MULTI_SIM": "true"}):
+        with patch.dict(os.environ, {"BRAIN_DISABLE_MULTI_SIM": "true", "BRAIN_CONSULTANT_MODE": "true"}):
             res = simulate_multi_alpha(client, items, fallback_item_delay=0.0)
 
         # Should NOT call session.request for multi-sim POST

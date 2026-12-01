@@ -52,8 +52,8 @@ def _ensure_authenticated(client: Any, *, force_refresh: bool = False) -> bool:
             if _sess is not None and hasattr(_sess, "cookies"):
                 try:
                     _sess.cookies.clear()
-                except Exception:
-                    pass
+                except Exception as _cookie_exc:
+                    logger.debug("cookies.clear skipped: %s", _cookie_exc)
         ok = bool(client.authenticate())
         now_after = time.monotonic()
         if ok:
@@ -598,7 +598,7 @@ def fetch_available_datasets(
             return 2
         return 3
 
-    items.sort(key=lambda d: (_dataset_tier(d), float(d.get("coverage", 1.0)) < 0.65, -d["value_score"], d["alpha_count"]))
+    items.sort(key=lambda d: (float(d.get("coverage", 1.0)) < 0.65, _dataset_tier(d), -d["value_score"], d["alpha_count"]))
     return items[:max_datasets]
 
 

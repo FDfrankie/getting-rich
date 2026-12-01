@@ -141,7 +141,9 @@ class TestMultiSimAndTwoStageFunnel(unittest.TestCase):
         from unittest.mock import patch
         import worldquant_brain.two_stage_funnel as tsf
         client = _FakeBrainClient()
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, patch.object(tsf, "V8_ECONOMIC_HYPOTHESIS_SEEDS", ()):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, patch.object(
+            tsf, "V8_ECONOMIC_HYPOTHESIS_SEEDS", ()
+        ), patch.dict(os.environ, {"BRAIN_FORCE_MULTI_SIM": "true"}):
             db = Path(td) / "funnel.db"
             funnel = TwoStageAlphaFunnel(db, seed_sharpe_threshold=0.90, stage1_to_stage2_ratio=0)
             batch1 = funnel.next_batch({"analyst4": ["anl4_eps_mean", "anl4_sales_mean"]}, batch_size=4)
@@ -190,6 +192,8 @@ class TestMultiSimAndTwoStageFunnel(unittest.TestCase):
                 "BRAIN_RESERVE_MIN_SHARPE": "99",
                 "BRAIN_RESERVE_MIN_FITNESS": "99",
                 "BRAIN_SUBMIT_ORDER": "best_first",
+                "BRAIN_FORCE_MULTI_SIM": "true",
+                "BRAIN_AUTO_SUBMIT_ENABLED": "true",
             },
         ), patch.object(tsf, "V8_ECONOMIC_HYPOTHESIS_SEEDS", ()):
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
@@ -391,10 +395,13 @@ class TestMultiSimAndTwoStageFunnel(unittest.TestCase):
                     return r
                 return super().request(method, url, json=json, params=params, timeout=timeout)
 
+        from unittest.mock import patch
         captcha_client = _FakeBrainClient()
         captcha_client.session = _CaptchaSession()
         buf = io.StringIO()
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, patch.dict(
+            os.environ, {"BRAIN_FORCE_MULTI_SIM": "true"}
+        ):
             db = Path(td) / "vault_captcha.db"
             with contextlib.redirect_stdout(buf):
                 stats = run_headless_miner(

@@ -270,8 +270,8 @@ def validate_candidate_expression(expression: str, extra_invalid_fields: set[str
         locked_ops = find_locked_bronze_operators(expr)
         if locked_ops:
             return False, f"LOCKED_BRONZE_OPERATOR:{locked_ops[0]}"
-    except Exception:
-        pass
+    except Exception as _bronze_exc:
+        logger.debug("find_locked_bronze_operators check skipped: %s", _bronze_exc)
 
     return True, "OK"
 

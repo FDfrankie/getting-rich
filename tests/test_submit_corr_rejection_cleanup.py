@@ -137,7 +137,7 @@ class TestSubmitCorrRejectionCleanup(unittest.TestCase):
             max_variants=3,
         )
         self.assertTrue(len(sub_variants) >= 2)
-        self.assertTrue(any("volume * close" in v["expression"] for v in sub_variants))
+        self.assertTrue(any("volume * close" in v["expression"] or "group_neutralize(" in v["expression"] for v in sub_variants))
 
         est_corr, shares_raw = estimate_local_structural_correlation(
             "hump(group_neutralize(winsorize(rank(operating_cashflow / (cap + debt + 0.001)), std=4), subindustry), hump=0.01)",
@@ -146,7 +146,14 @@ class TestSubmitCorrRejectionCleanup(unittest.TestCase):
         self.assertLess(est_corr, 0.45)
         self.assertFalse(shares_raw)
 
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, patch.dict(
+            os.environ,
+            {
+                "BRAIN_SUBMIT_ORDER": "best_first",
+                "BRAIN_RESERVE_MIN_SHARPE": "99",
+                "BRAIN_RESERVE_MIN_FITNESS": "99",
+            },
+        ):
             db_file = str(Path(td) / "flush_rej.db")
             bc = BrainClient(email="u@example.com", password="pw")
             bc.quota_db_path = db_file

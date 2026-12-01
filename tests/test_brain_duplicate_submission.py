@@ -5,7 +5,9 @@ Complies with docs/BRAIN_WEB_API_ASYNC_FIX_SPEC.md.
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock
 
 from worldquant_brain.brain_job_queue import BrainJobQueue, compute_simulation_key
@@ -13,6 +15,7 @@ from worldquant_brain.brain_job_queue import BrainJobQueue, compute_simulation_k
 
 class TestBrainDuplicateSubmission(unittest.TestCase):
     def setUp(self):
+        self._td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.mock_client = MagicMock()
         self.mock_client.offline_mode = True
         self.mock_client.simulate_alpha.return_value = {
@@ -22,11 +25,18 @@ class TestBrainDuplicateSubmission(unittest.TestCase):
             "turnover": None,
             "margin": None,
         }
-        self.queue = BrainJobQueue(self.mock_client, default_poll_interval=0.1)
+        self.queue = BrainJobQueue(
+            self.mock_client,
+            db_path=str(Path(self._td.name) / "dup_jobs.db"),
+            default_poll_interval=0.1,
+        )
+
+    def tearDown(self):
+        self._td.cleanup()
 
     def test_duplicate_click_returns_same_job(self):
         """連續點擊相同 expression 回傳同一個既有 job_id，不建立重複 job"""
-        expr = "rank(ts_argmax(high, 10))"
+        expr = "rank(ts_arg_max(high, 10))"
         job1, is_new1 = self.queue.create_job(expr)
         self.assertTrue(is_new1)
 

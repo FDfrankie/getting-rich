@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = "Continue"
+$ErrorActionPreference = "Continue"
 $dir = Split-Path -Parent $PSScriptRoot
 if (Test-Path "$dir\data_persistence\watchdog.paused") { exit 0 }
 
@@ -51,6 +51,7 @@ try {
         $env:CRYPTO_STRATEGY_PROFILE = "fib_condprob_3m"
         $env:CRYPTO_SYMBOL_TIMEFRAMES = "BTC/USDT:5m,SOL/USDT:3m"
         $env:PYTHONIOENCODING = "utf-8"
+        $env:PYTHONUTF8 = "1"
         $botOut = "$dir\data_persistence\headless_crypto_bot.log"
         $botErr = "$dir\data_persistence\headless_crypto_bot_err.log"
         $p = Start-Process -FilePath $pyExe -ArgumentList "`"$dir\scripts\headless_crypto_bot.py`"" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $botOut -RedirectStandardError $botErr -PassThru

@@ -1,8 +1,9 @@
 """Contract tests for P20: HTTP 429 rate limit must trigger cooldown (RATE_LIMITED), never kill miner as AUTH_FAILED."""
 from __future__ import annotations
 
+import os
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from worldquant_brain.multi_sim_client import (
     _is_auth_rate_or_captcha_error,
@@ -53,7 +54,8 @@ class TestP20RateLimitVsAuthSeparation(unittest.TestCase):
             {"expression": "rank(close)", "stage": "STAGE1", "dataset_id": "model16"},
             {"expression": "rank(open)", "stage": "STAGE1", "dataset_id": "model16"},
         ]
-        res = simulate_multi_alpha(client, items, fallback_item_delay=0.0)
+        with patch.dict(os.environ, {"BRAIN_FORCE_MULTI_SIM": "true"}):
+            res = simulate_multi_alpha(client, items, fallback_item_delay=0.0)
         self.assertEqual(len(res), 2)
         self.assertTrue(all(r["status"] == "RATE_LIMITED" for r in res))
 

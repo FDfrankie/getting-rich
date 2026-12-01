@@ -94,6 +94,7 @@ def build_pnl_snapshot(
         entry = float(row.get("entry_price") or 0.0)
         eq = float(row["equity_usdt"]) if row.get("equity_usdt") is not None else bal
         total_equity += eq
+        bot = getattr(manager, "bots", {}).get(sym) if hasattr(manager, "bots") else None
         per_symbol.append(
             {
                 "symbol": sym,
@@ -102,6 +103,10 @@ def build_pnl_snapshot(
                 "entry_price": round(entry, 4),
                 "balance_usdt": round(bal, 2),
                 "equity_usdt": round(eq, 2),
+                "active_stop_loss": round(float(getattr(bot, "active_stop_loss", 0.0) or 0.0), 4),
+                "active_take_profit": round(float(getattr(bot, "active_take_profit", 0.0) or 0.0), 4),
+                "entry_fee_usdt": round(float(getattr(bot, "entry_fee_usdt", 0.0) or 0.0), 4),
+                "partial_tp_taken": bool(getattr(bot, "partial_tp_taken", False)),
             }
         )
     # P59+: Avoid multiplying shared equity by N; in LOCAL_PAPER sum per-symbol PnLs cleanly without dividing real losses by N
@@ -128,6 +133,60 @@ def build_pnl_snapshot(
     }
 
 
+def restore_paper_state_from_heartbeat(
+    manager: MultiSymbolBotManager,
+    heartbeat_path: Path,
+    trading_mode: str,
+) -> float | None:
+    """Restore per-symbol LOCAL_PAPER balances, open positions & stops across restarts."""
+    if "LOCAL_PAPER" not in str(trading_mode).upper() or not heartbeat_path.exists():
+        return None
+    try:
+        hb = json.loads(heartbeat_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(hb, dict) or not isinstance(hb.get("symbols"), list):
+        return None
+
+    bots = getattr(manager, "bots", {})
+    restored_any = False
+    for row in hb["symbols"]:
+        if not isinstance(row, dict):
+            continue
+        sym = str(row.get("symbol") or "")
+        bot = bots.get(sym)
+        if bot is None:
+            continue
+        bal = float(row.get("balance_usdt") or 0.0)
+        if bal > 0.0:
+            bot.balance_usdt = bal
+        side = str(row.get("position_side") or "FLAT").upper()
+        pos = float(row.get("position") or 0.0)
+        entry = float(row.get("entry_price") or 0.0)
+        if side in ("LONG", "SHORT") and pos > 0.0 and entry > 0.0:
+            bot.position_side = side
+            bot.position = pos
+            bot.entry_price = entry
+            bot.active_stop_loss = float(row.get("active_stop_loss") or 0.0)
+            bot.active_take_profit = float(row.get("active_take_profit") or 0.0)
+            bot.entry_fee_usdt = float(row.get("entry_fee_usdt") or 0.0)
+            bot.partial_tp_taken = bool(row.get("partial_tp_taken", False))
+        else:
+            bot.position_side = "FLAT"
+            bot.position = 0.0
+            bot.entry_price = 0.0
+            bot.active_stop_loss = 0.0
+            bot.active_take_profit = 0.0
+            bot.entry_fee_usdt = 0.0
+            bot.partial_tp_taken = False
+        restored_any = True
+
+    if not restored_any:
+        return None
+    init_eq = float(hb.get("initial_equity_usdt") or 0.0)
+    return init_eq if init_eq > 0.0 else None
+
+
 def run_headless_crypto(
     *,
     symbols: list[str] | None = None,
@@ -142,16 +201,19 @@ def run_headless_crypto(
     settings = get_settings()
     mode_str = str(getattr(settings, "trading_mode", "PAPER"))
     syms = symbols or parse_configured_symbols()
-    mgr = manager or MultiSymbolBotManager(symbols=syms, exec_timeframe=exec_tf)
-    # P59: Write cycle heartbeat to dedicated file so it never clobbers crypto_pnl_status.json
     out_path = Path(status_path) if status_path else (BASE_DIR / "data_persistence" / "crypto_bot_heartbeat.json")
+    mgr = manager or MultiSymbolBotManager(symbols=syms, exec_timeframe=exec_tf)
+    restored_init = restore_paper_state_from_heartbeat(mgr, out_path, mode_str) if manager is None else None
 
     initial_rows = mgr.status_summary()
     n_init = max(1, len(initial_rows))
-    initial_eq = sum(
-        float(r.get("equity_usdt") or r.get("balance_usdt") or 0.0)
-        for r in initial_rows
-    ) / n_init
+    initial_eq = restored_init if restored_init is not None else (
+        sum(
+            float(r.get("equity_usdt") or r.get("balance_usdt") or 0.0)
+            for r in initial_rows
+        )
+        / n_init
+    )
     print(
         f"[CRYPTO_START] mode={mode_str} symbols={','.join(syms)} "
         f"initial_equity={initial_eq:.2f} USDT heartbeat_file={out_path}",

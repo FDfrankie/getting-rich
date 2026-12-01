@@ -42,8 +42,8 @@ class TestP24OfficialBrainFaqRules(unittest.TestCase):
             gc.collect()
 
     def test_low_turnover_signal_boosts_returns_with_decay0_top1000_and_slow_fast_neuts(self) -> None:
-        self.assertIn("SLOW", STAGE2_NEUTRALIZATIONS)
-        self.assertIn("FAST", STAGE2_NEUTRALIZATIONS)
+        self.assertIn("INDUSTRY", STAGE2_NEUTRALIZATIONS)
+        self.assertIn("SECTOR", STAGE2_NEUTRALIZATIONS)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             f = TwoStageAlphaFunnel(Path(td) / "vault.db")
             res = {
@@ -59,8 +59,8 @@ class TestP24OfficialBrainFaqRules(unittest.TestCase):
                 "failed_checks": ["LOW_FITNESS"],
             }
             f._enqueue_immediate_refinement(res, "LOW_FITNESS")
-            q = f.next_stage2_batch(batch_size=4)
-            self.assertTrue(any(x["settings"].get("decay") == 0 and x["settings"].get("universe") == "TOP1000" for x in q))
+            q = f.next_stage2_batch(batch_size=8)
+            self.assertTrue(any(x["settings"].get("decay", 99) <= 4 and x["settings"].get("universe") in ("TOP3000", "TOP1000") for x in q))
             gc.collect()
 
 

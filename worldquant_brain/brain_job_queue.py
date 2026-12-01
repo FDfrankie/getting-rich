@@ -461,9 +461,15 @@ class BrainJobQueue:
                 bad_job.manual_note = manual_note
                 bad_job.simulation_only = bool(simulation_only)
                 bad_job.queued_at = datetime.now(timezone.utc).isoformat()
+                bad_job.vault_id = vault_id
                 self._jobs[job_id] = bad_job
                 self._key_to_job_id[key] = job_id
                 self._persist_job(bad_job)
+                if self.on_fail_callback is not None:
+                    try:
+                        self.on_fail_callback(bad_job)
+                    except Exception as _cb_exc:
+                        logger.warning("Pre-queue on_fail_callback failed: %s", _cb_exc)
                 return bad_job, False
 
             job_id = f"job_{key[:16]}_{int(time.time())}"

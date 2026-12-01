@@ -61,20 +61,31 @@ class TestWebUIAndServices(unittest.TestCase):
         self.assertEqual(payout["final_estimated_payout_usd"], 4800.0)
 
     def test_02_binance_testnet_client(self):
-        """測試幣安測試網 Client 行情與 USDC 0費率掛單"""
-        client = BinanceTestnetClient()
-        ticker = client.fetch_ticker("BTC/USDT")
-        self.assertIn("last", ticker)
-        self.assertGreater(ticker["last"], 0)
-        self.assertTrue(ticker.get("zero_fee_usdc"))
+        """測試幣安測試網 Client 行情與 USDC 0費率掛單（離線 Mock 模式，不打實盤）"""
+        from unittest.mock import patch
 
-        # 下單
-        order_res = client.create_order("BTC/USDT", "buy", "market", 0.01)
-        self.assertTrue(order_res["success"])
+        with patch.dict(os.environ, {"BINANCE_TESTNET_API_KEY": "", "BINANCE_TESTNET_API_SECRET": ""}):
+            client = BinanceTestnetClient(api_key="", api_secret="", settlement="USDC")
+            client.exchange = None
+            client.mock_mode = True
+            ticker_usdc = client.fetch_ticker("BTC/USDC")
+            self.assertIn("last", ticker_usdc)
+            self.assertGreater(ticker_usdc["last"], 0)
+            self.assertTrue(ticker_usdc.get("zero_fee_usdc"))
 
-        # 持倉
-        pos = client.fetch_positions()
-        self.assertIsInstance(pos, list)
+            usdt_client = BinanceTestnetClient(api_key="", api_secret="", settlement="USDT")
+            usdt_client.exchange = None
+            usdt_client.mock_mode = True
+            ticker_usdt = usdt_client.fetch_ticker("BTC/USDT")
+            self.assertFalse(ticker_usdt.get("zero_fee_usdc"))
+
+            # 下單 (Mock)
+            order_res = client.create_order("BTC/USDT", "buy", "market", 0.01)
+            self.assertTrue(order_res["success"])
+
+            # 持倉
+            pos = client.fetch_positions()
+            self.assertIsInstance(pos, list)
 
     def test_03_bitunix_client(self):
         """測試 Bitunix 實盤對接客戶端 (含離線 Fail-Closed 與 Live Mock 報價驗證)"""
@@ -175,8 +186,10 @@ class TestWebUIAndServices(unittest.TestCase):
             self.assertIn("candles", data)
 
     def test_06_crypto_order_via_api(self):
-        """測試透過 API 提交下單與平倉指令"""
+        """測試透過 API 提交下單與平倉指令（沙盒隔離模式，不打真實測試網）"""
+        from unittest.mock import patch
         from web_ui.auth import Role, auth_manager
+        from web_ui.server import APP_STATE
 
         base_url = f"http://127.0.0.1:{self.test_port}"
         token = auth_manager.create_session("test_operator", Role.OPERATOR)
@@ -187,25 +200,35 @@ class TestWebUIAndServices(unittest.TestCase):
             "X-CSRF-Token": str(sess.get("csrf_token", "")),
         }
 
-        # 下單
-        req = Request(
-            f"{base_url}/api/crypto/order",
-            data=json.dumps({"side": "BUY", "amount": 0.01, "symbol": "BTC/USDT"}).encode("utf-8"),
-            headers=auth_headers,
-        )
-        with urlopen(req) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            self.assertTrue(data["success"])
+        prev_mode = APP_STATE.execution_mode
+        APP_STATE.execution_mode = "PAPER_SANDBOX"
+        try:
+            with patch.object(
+                APP_STATE.testnet_client,
+                "fetch_ticker",
+                return_value={"symbol": "BTC/USDT", "last": 60000.0},
+            ):
+                # 下單
+                req = Request(
+                    f"{base_url}/api/crypto/order",
+                    data=json.dumps({"side": "BUY", "amount": 0.01, "symbol": "BTC/USDT"}).encode("utf-8"),
+                    headers=auth_headers,
+                )
+                with urlopen(req) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(data["success"])
 
-        # 一鍵平倉
-        req_close = Request(
-            f"{base_url}/api/crypto/close_all",
-            data=b"{}",
-            headers=auth_headers,
-        )
-        with urlopen(req_close) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            self.assertTrue(data["success"])
+                # 一鍵平倉
+                req_close = Request(
+                    f"{base_url}/api/crypto/close_all",
+                    data=b"{}",
+                    headers=auth_headers,
+                )
+                with urlopen(req_close) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(data["success"])
+        finally:
+            APP_STATE.execution_mode = prev_mode
 
 
 if __name__ == "__main__":

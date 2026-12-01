@@ -28,7 +28,7 @@ class TestP16Wave8AndWave9E2E(unittest.TestCase):
         )
         reasons = {r["reason"] for r in repairs}
         self.assertIn("CONCENTRATED_WEIGHT_RANK_BACKFILL_TRUNC05", reasons)
-        self.assertIn("LOW_2Y_SHARPE_JUMP_DECAY_STABILIZE", reasons)
+        self.assertIn("LOW_2Y_SHARPE_HUMP_DECAY_STABILIZE", reasons)
         self.assertNotIn("CORR_FIELD_SUBSTITUTION_VWAP", reasons)
 
         # Standalone close SHOULD be replaced with vwap
