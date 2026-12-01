@@ -252,6 +252,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
             out["ambush_limit_price"] = 0.0
             out["ambush_dir"] = 0
             out["ambush_size"] = 0.0
+            out["brain_alpha_score"] = 0.0
             return out
 
         open_ = pd.to_numeric(out["Open"], errors="coerce").ffill().bfill().to_numpy(dtype=np.float64)
@@ -290,6 +291,17 @@ class FibCondProbKLineStrategy(BaseStrategy):
         hurst_vr4 = (var_4 / np.maximum(4.0 * var_1, 1e-10)).fillna(1.0).clip(0.3, 2.5).to_numpy(dtype=np.float64)
         jump_hits = (np.abs(log_ret) >= 2.2 * atr_pct).astype(np.float64)
         jump_cluster_cnt = pd.Series(jump_hits).rolling(12, min_periods=1).sum().fillna(0.0).to_numpy(dtype=np.float64)
+
+        # Strictly causal P66 BRAIN Short-Horizon Reversion Alpha:
+        # (1) 20-bar causal VWAP deviation normalized by ATR, (2) negative Alpha#101 bar body efficiency EMA(5)
+        alpha_101_raw = (close - open_) / np.maximum(high - low, 1e-9)
+        alpha_101_ema = pd.Series(alpha_101_raw).ewm(span=5, adjust=False).mean().fillna(0.0).clip(-1.0, 1.0).to_numpy(dtype=np.float64)
+        vol_s = pd.Series(volume)
+        vol_sum20 = vol_s.rolling(20, min_periods=1).sum().fillna(0.0).to_numpy(dtype=np.float64)
+        pv_sum20 = pd.Series(close * volume).rolling(20, min_periods=1).sum().fillna(0.0).to_numpy(dtype=np.float64)
+        vwap20 = np.where(vol_sum20 > 1e-9, pv_sum20 / np.maximum(vol_sum20, 1e-9), close)
+        vwap_z = np.tanh(((vwap20 - close) / np.maximum(close * atr_pct, 1e-9)) * 0.7)
+        brain_alpha_score = np.clip(0.55 * vwap_z - 0.45 * alpha_101_ema, -1.0, 1.0)
 
         # Causal HTF Trend Regime proxy (EMA fast=24 vs EMA slow=96)
         ema_fast = pd.Series(close).ewm(span=24, adjust=False).mean().to_numpy(dtype=np.float64)
@@ -373,6 +385,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
             vr_val = float(hurst_vr4[i])
             jc_cnt = float(jump_cluster_cnt[i])
             v129_mult = (0.70 if jc_cnt >= 2.0 else 1.0) * (1.08 if vr_val >= 1.15 else (0.85 if vr_val < 0.78 else 1.0))
+            b_score = float(brain_alpha_score[i])
 
             # 2. P62/P64 Elite Mechanic #1: Selective Resting Maker Limit Ambush at Fib 0.618 / 0.382
             # Block toxic adverse-selection sweeps (arXiv:2502.18625) and scale down during post-cascade thin depth
@@ -388,9 +401,10 @@ class FibCondProbKLineStrategy(BaseStrategy):
                 ):
                     rs_mult = compute_relative_strength_multiplier(close, btc_close, 1, i)
                     qh_mult = 1.08 if last_qh_ofi > 0.25 else (0.90 if last_qh_ofi < -0.35 else 1.0)
+                    brain_ambush_mult = 1.15 if b_score >= 0.20 else (0.95 if b_score <= -0.35 else 1.0)
                     ambush_px[i] = float(fib_618_px[i])
                     ambush_dir[i] = 1
-                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
+                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult * brain_ambush_mult, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
                 elif (
                     cur_reg == -1
                     and ofi_ema[i] <= 0.05
@@ -400,9 +414,10 @@ class FibCondProbKLineStrategy(BaseStrategy):
                 ):
                     rs_mult = compute_relative_strength_multiplier(close, btc_close, -1, i)
                     qh_mult = 1.08 if last_qh_ofi < -0.25 else (0.90 if last_qh_ofi > 0.35 else 1.0)
+                    brain_ambush_mult = 1.15 if (-b_score) >= 0.20 else (0.95 if (-b_score) <= -0.35 else 1.0)
                     ambush_px[i] = float(fib_382_px[i])
                     ambush_dir[i] = -1
-                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
+                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult * brain_ambush_mult, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
 
             # 3. Evaluate K-Line + Fibonacci Conditional Probability confirmation
             cur_dir = int(pat_dirs[i])
@@ -422,6 +437,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
                 continue
             if cur_dir == -1 and ofi_ema[i] > 0.25:
                 continue
+            dir_b = cur_dir * b_score
 
             st_cur = stats[(cur_pat, cur_zone, cur_reg)]
             wins, trials, sum_win_bps, sum_loss_bps = st_cur
@@ -444,7 +460,8 @@ class FibCondProbKLineStrategy(BaseStrategy):
                 kelly_f = max(0.0, p_win - (1.0 - p_win) / rr)
                 rs_mult = compute_relative_strength_multiplier(close, btc_close, cur_dir, i)
                 qh_mult = 1.08 if (cur_dir * last_qh_ofi) > 0.25 else (0.90 if (cur_dir * last_qh_ofi) < -0.35 else 1.0)
-                raw_size = vol_lev[i] * (0.75 + 1.25 * kelly_f) * rs_mult * qh_mult * cascade_mult * v129_mult
+                brain_mult = 1.15 if dir_b >= 0.20 else (0.95 if dir_b <= -0.35 else 1.0)
+                raw_size = vol_lev[i] * (0.75 + 1.25 * kelly_f) * rs_mult * qh_mult * cascade_mult * v129_mult * brain_mult
                 size = float(np.clip(raw_size, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
                 signals[i] = float(cur_dir) * size
 
@@ -463,5 +480,6 @@ class FibCondProbKLineStrategy(BaseStrategy):
         out["qh_ofi_bias"] = qh_ofi_bias
         out["hurst_vr4"] = hurst_vr4
         out["jump_cluster_cnt"] = jump_cluster_cnt
+        out["brain_alpha_score"] = brain_alpha_score
         out["signal"] = signals
         return out

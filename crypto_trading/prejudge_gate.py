@@ -1,0 +1,264 @@
+"""BRAIN-style Multi-Fold Historical Pre-Judgment Gate for Crypto Strategies (P66).
+
+Before deploying or switching a crypto strategy/symbol/timeframe live or in paper mode,
+this module evaluates the candidate on both Full Walk-Forward OOS and N chronological
+disjoint historical folds using the same causal 2bps Maker penetration simulator.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import math
+import os
+import pathlib
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+
+import pandas as pd
+
+from crypto_trading.strategies.conditional_prob_rl_strategy import ConditionalProbRLStrategy
+from crypto_trading.strategies.fib_condprob_kline_strategy import FibCondProbKLineStrategy
+from crypto_trading.strategies.institutional_alpha_router import InstitutionalAlphaRouter
+from scripts.backtest_crypto_usdt_walkforward import WalkForwardMetrics, simulate_walkforward_oos
+
+TZ_TAIPEI = timezone(timedelta(hours=8))
+
+
+@dataclass
+class FoldPreJudgeResult:
+    fold_index: int
+    bars_oos: int
+    trades: int
+    win_rate_pct: float
+    net_return_pct: float
+    profit_factor: float
+    sharpe_annualized: float
+    max_drawdown_pct: float
+    positive: bool
+
+
+@dataclass
+class PreJudgeReport:
+    strategy_name: str
+    symbol: str
+    timeframe: str
+    execution_mode: str
+    full_trades: int
+    full_win_rate_pct: float
+    full_net_return_pct: float
+    full_profit_factor: float
+    full_sharpe: float
+    full_max_drawdown_pct: float
+    full_buy_hold_pct: float
+    full_gate_passed: bool
+    folds_positive: int
+    folds_total: int
+    fold_consistency: float
+    crypto_fitness: float
+    verdict: str  # PROMOTE | PAPER_ONLY | REJECT
+    reasons: list[str]
+    folds: list[FoldPreJudgeResult]
+
+
+def compute_crypto_fitness(metrics: WalkForwardMetrics) -> float:
+    """Compute a BRAIN-inspired risk-adjusted fitness score from OOS backtest metrics."""
+    if metrics.trades <= 0 or metrics.net_return_pct <= 0.0 or metrics.sharpe_annualized <= 0.0:
+        return round(min(0.0, float(metrics.sharpe_annualized) * 0.25), 3)
+    ret_dd_ratio = max(0.0, float(metrics.net_return_pct)) / max(1.0, float(metrics.max_drawdown_pct))
+    pf_factor = min(3.0, max(0.5, float(metrics.profit_factor))) / 1.5
+    fitness = float(metrics.sharpe_annualized) * math.sqrt(ret_dd_ratio) * pf_factor
+    return round(fitness, 3)
+
+
+def _bind_btc_lead(strategy: Any, btc_slice: pd.DataFrame | None) -> Any:
+    if btc_slice is not None and hasattr(strategy, "generate_signals"):
+        orig_gen = strategy.generate_signals
+        if "btc_df" in inspect.signature(orig_gen).parameters:
+            strategy.generate_signals = lambda d, _g=orig_gen, _b=btc_slice: _g(d, btc_df=_b)
+    return strategy
+
+
+def build_strategy_for_profile(
+    profile: str,
+    *,
+    timeframe: str,
+    maker_mode: bool = True,
+) -> tuple[Any, float, float, str]:
+    """Return (strategy, fee_one_way, slippage_one_way, execution_mode) for a named profile."""
+    key = profile.strip().lower()
+    if key in ("fib_condprob", "fib_condprob_elite", "elite_fib"):
+        return FibCondProbKLineStrategy(timeframe=timeframe, fee_roundtrip=0.0004, maker_mode=True), 0.0002, 0.00003, "MAKER_AMBUSH"
+    if key in ("condprob", "condprob_maker"):
+        return ConditionalProbRLStrategy(timeframe=timeframe, fee_roundtrip=0.0004 if maker_mode else 0.0010, maker_mode=maker_mode), (0.0002 if maker_mode else 0.0005), (0.00003 if maker_mode else 0.00010), ("MAKER_FIRST" if maker_mode else "TAKER")
+    if key in ("institutional_router", "institutional"):
+        return InstitutionalAlphaRouter(timeframe=timeframe, fee_roundtrip=0.00036, maker_mode=True), 0.00018, 0.00003, "MAKER_BNB"
+    raise ValueError(f"Unknown pre-judge strategy profile: {profile}")
+
+
+def _classify_verdict(
+    full: WalkForwardMetrics,
+    folds: list[FoldPreJudgeResult],
+    crypto_fitness: float,
+) -> tuple[str, list[str]]:
+    folds_pos = sum(1 for f in folds if f.positive)
+    req_pos = max(1, math.ceil((2 * len(folds)) / 3.0)) if folds else 1
+    reasons: list[str] = list(full.gate_reasons)
+    if folds and folds_pos < req_pos:
+        reasons.append(f"folds_positive {folds_pos}/{len(folds)} < {req_pos}")
+    if crypto_fitness < 1.25:
+        reasons.append(f"crypto_fitness {crypto_fitness:.2f} < 1.25")
+
+    if full.gate_passed and folds_pos >= req_pos and full.sharpe_annualized >= 1.50 and crypto_fitness >= 1.25:
+        return "PROMOTE", []
+    if full.net_return_pct > 0.0 and full.sharpe_annualized >= 0.80 and (full.gate_passed or folds_pos >= req_pos):
+        return "PAPER_ONLY", reasons
+    return "REJECT", reasons
+
+
+def prejudge_strategy(
+    df: pd.DataFrame,
+    strategy_factory: Callable[[], Any],
+    *,
+    strategy_name: str,
+    symbol: str,
+    timeframe: str,
+    fee_one_way: float = 0.0002,
+    slippage_one_way: float = 0.00003,
+    execution_mode: str = "MAKER_AMBUSH",
+    warmup_bars: int = 300,
+    n_folds: int = 3,
+    btc_df: pd.DataFrame | None = None,
+) -> PreJudgeReport:
+    """Run Full OOS + N disjoint chronological OOS fold replays to pre-judge profitability."""
+    if df is None or df.empty:
+        raise ValueError("Input OHLCV DataFrame is empty")
+
+    btc_full = None if (btc_df is None or symbol.upper() == "BTCUSDT") else btc_df
+    full_strat = _bind_btc_lead(strategy_factory(), btc_full)
+    full_metrics = simulate_walkforward_oos(
+        df,
+        full_strat,
+        label=strategy_name,
+        symbol=symbol,
+        timeframe=timeframe,
+        fee_one_way=fee_one_way,
+        slippage_one_way=slippage_one_way,
+        warmup_bars=warmup_bars,
+        execution_mode=execution_mode,
+    )
+
+    n = len(df)
+    eval_start = min(warmup_bars, max(100, n // 4))
+    usable = max(0, n - eval_start)
+    folds: list[FoldPreJudgeResult] = []
+    actual_folds = max(1, min(int(n_folds), max(1, usable // 60)))
+
+    for idx in range(actual_folds):
+        f_start = eval_start + (usable * idx) // actual_folds
+        f_end = eval_start + (usable * (idx + 1)) // actual_folds
+        slice_start = max(0, f_start - warmup_bars)
+        fold_df = df.iloc[slice_start:f_end].copy()
+        fold_warmup = max(100, f_start - slice_start)
+        btc_slice = (
+            btc_full.iloc[slice_start:f_end].copy()
+            if (btc_full is not None and len(btc_full) >= f_end)
+            else None
+        )
+        fold_strat = _bind_btc_lead(strategy_factory(), btc_slice)
+        fm = simulate_walkforward_oos(
+            fold_df,
+            fold_strat,
+            label=f"{strategy_name}_fold{idx + 1}",
+            symbol=symbol,
+            timeframe=timeframe,
+            fee_one_way=fee_one_way,
+            slippage_one_way=slippage_one_way,
+            warmup_bars=fold_warmup,
+            execution_mode=execution_mode,
+        )
+        is_pos = bool(float(fm.net_return_pct) > 0.0 and float(fm.profit_factor) >= 1.0 and int(fm.trades) >= 5)
+        folds.append(
+            FoldPreJudgeResult(
+                fold_index=int(idx + 1),
+                bars_oos=int(fm.bars_oos),
+                trades=int(fm.trades),
+                win_rate_pct=float(fm.win_rate_pct),
+                net_return_pct=float(fm.net_return_pct),
+                profit_factor=float(fm.profit_factor),
+                sharpe_annualized=float(fm.sharpe_annualized),
+                max_drawdown_pct=float(fm.max_drawdown_pct),
+                positive=is_pos,
+            )
+        )
+
+    fitness = float(compute_crypto_fitness(full_metrics))
+    folds_pos = sum(1 for f in folds if f.positive)
+    verdict, reasons = _classify_verdict(full_metrics, folds, fitness)
+    return PreJudgeReport(
+        strategy_name=strategy_name,
+        symbol=symbol,
+        timeframe=timeframe,
+        execution_mode=execution_mode,
+        full_trades=int(full_metrics.trades),
+        full_win_rate_pct=float(full_metrics.win_rate_pct),
+        full_net_return_pct=float(full_metrics.net_return_pct),
+        full_profit_factor=float(full_metrics.profit_factor),
+        full_sharpe=float(full_metrics.sharpe_annualized),
+        full_max_drawdown_pct=float(full_metrics.max_drawdown_pct),
+        full_buy_hold_pct=float(full_metrics.buy_hold_return_pct),
+        full_gate_passed=bool(full_metrics.gate_passed),
+        folds_positive=int(folds_pos),
+        folds_total=int(len(folds)),
+        fold_consistency=float(round(folds_pos / max(1, len(folds)), 3)),
+        crypto_fitness=fitness,
+        verdict=verdict,
+        reasons=list(reasons),
+        folds=folds,
+    )
+
+
+def _atomic_write(path: pathlib.Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def write_prejudge_report(
+    reports: list[PreJudgeReport],
+    out_dir: pathlib.Path,
+) -> tuple[pathlib.Path, pathlib.Path]:
+    """Atomically write BRAIN-style Crypto Strategy Pre-Judgment JSON and Markdown reports."""
+    ts = datetime.now(TZ_TAIPEI).strftime("%Y-%m-%d %H:%M:%S+08:00")
+    promoted = [r for r in reports if r.verdict == "PROMOTE"]
+    best = max(promoted, key=lambda r: r.crypto_fitness) if promoted else (max(reports, key=lambda r: r.crypto_fitness) if reports else None)
+    payload = {
+        "generated_at_taipei": ts,
+        "recommended": asdict(best) if best else None,
+        "reports": [asdict(r) for r in reports],
+    }
+    json_path = out_dir / "CRYPTO_STRATEGY_PREJUDGE_REPORT.json"
+    md_path = out_dir / "CRYPTO_STRATEGY_PREJUDGE_REPORT.md"
+    _atomic_write(json_path, json.dumps(payload, indent=2, ensure_ascii=False, default=lambda o: o.item() if hasattr(o, "item") else str(o)))
+
+    lines = [
+        "# Crypto Strategy Pre-Judgment Gate Report (P66 Multi-Fold Historical Replay)",
+        "",
+        f"- **Generated (Taipei)**: `{ts}`",
+        "- **Verdict Criteria**: `PROMOTE` = Full OOS Gate PASS (`Sharpe >= 1.50`, `PF >= 1.25`, `MaxDD <= 15%`, `Net > 0%`) + `Crypto Fitness >= 1.25` + `>= 2/3` disjoint historical folds profitable",
+        f"- **Top Pick**: `{best.strategy_name} @ {best.symbol} {best.timeframe} -> {best.verdict} (Fitness {best.crypto_fitness:.2f}, Sharpe {best.full_sharpe:.2f}, Net {best.full_net_return_pct:+.2f}%)`" if best else "- **Top Pick**: `None`",
+        "",
+        "| Strategy | Symbol | TF | Trades | Win% | Net Ret% | PF | Sharpe | MaxDD% | Folds+ | Fitness | Verdict |",
+        "| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: | :--- |",
+    ]
+    for r in reports:
+        lines.append(
+            f"| {r.strategy_name} | {r.symbol} | {r.timeframe} | {r.full_trades} | "
+            f"{r.full_win_rate_pct:.1f}% | {r.full_net_return_pct:+.2f}% | {r.full_profit_factor:.2f} | "
+            f"{r.full_sharpe:.2f} | {r.full_max_drawdown_pct:.2f}% | "
+            f"{r.folds_positive}/{r.folds_total} | {r.crypto_fitness:.2f} | **{r.verdict}** |"
+        )
+    _atomic_write(md_path, "\n".join(lines) + "\n")
+    return json_path, md_path

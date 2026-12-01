@@ -89,6 +89,7 @@ G:\我的雲端硬碟\炒幣\
   - `institutional_3m`：多因子機構路由版。
 - **G 槽即時報告（所有 AI 可直接檢視）**：
   - 加密貨幣 Walk-Forward OOS 回測：`data_persistence/CRYPTO_WALKFORWARD_PROFITABILITY_REPORT.md`（及 `.json`）
+  - 加密貨幣多折歷史預判報告：`data_persistence/CRYPTO_STRATEGY_PREJUDGE_REPORT.md`（及 `.json`，`crypto_trading/prejudge_gate.py` / `scripts/crypto_strategy_prejudge.py` 產出 `PROMOTE`/`PAPER_ONLY`/`REJECT` 判定與 Crypto Fitness）
   - 加密貨幣即時盈虧儀表板：`data_persistence/CRYPTO_PNL_DASHBOARD.md`（及 `crypto_pnl_status.json`）
   - BRAIN Alpha 狀態與保留庫：`data_persistence/brain_pending_status.json`、`data_persistence/qualified_alpha_formulas_vault.json`
 - **BRAIN 送出凍結狀態（2026-11-30）**：`.env` 與 `.github/workflows/brain_miner.yml` 皆設為 `BRAIN_AUTO_SUBMIT_ENABLED=false`（已達 Gold 準備進合約，暫停自動送出 Alpha，僅持續挖礦歸檔）。
@@ -96,7 +97,7 @@ G:\我的雲端硬碟\炒幣\
 ## 六、Windows 排程、測試與安全重啟鐵律
 
 1. **推送前測試（必須 100% 通過；2026-11-29 起標準直譯器為 miniconda，`C:\quant_envs\antigravity` 與 `G:\.quant_envs` 均不存在，排程亦已改用此直譯器）**：
-   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py`
+   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py tests/test_p66_brain_alpha_crypto_and_prejudge.py`
 2. **Git 提交規範**：永遠顯式指定 `git add <files...>`，嚴禁 `git add -A` 或 `git add .`。
 3. **乾淨重啟規範（僅在 `git push origin main` 成功後執行）**：
    ```powershell
