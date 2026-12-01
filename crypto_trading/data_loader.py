@@ -76,6 +76,64 @@ class CryptoDataLoader:
         delta = parse_timeframe_delta(target_timeframe)
         now_utc = datetime.now(timezone.utc)
 
+        # 0.9 優先透過 Binance USDT-M Futures REST 抓取含 TakerBuyBaseVol 之真實 K 線（供真實 OFI / Quarter-Hour 計算）
+        #     若 ccxt 被測試 Mock 取代則跳過，保留既有測試路徑
+        if ccxt is not None and type(getattr(ccxt, "binance", None)).__name__ == "type":
+            try:
+                import requests as _requests
+                fapi_sym = target_symbol.replace("/", "").replace(":USDT", "").upper()
+                resp = _requests.get(
+                    "https://fapi.binance.com/fapi/v1/klines",
+                    params={"symbol": fapi_sym, "interval": target_timeframe, "limit": min(1500, limit + 1)},
+                    timeout=6.0,
+                )
+                if resp.status_code == 200:
+                    raw_rows = resp.json()
+                    if isinstance(raw_rows, list) and len(raw_rows) > 0:
+                        rows = [
+                            [
+                                int(r[0]),
+                                float(r[1]),
+                                float(r[2]),
+                                float(r[3]),
+                                float(r[4]),
+                                float(r[5]),
+                                float(r[9]),
+                            ]
+                            for r in raw_rows
+                        ]
+                        df = pd.DataFrame(
+                            rows,
+                            columns=["timestamp", "Open", "High", "Low", "Close", "Volume", "TakerBuyBaseVol"],
+                        )
+                        df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
+                        df.set_index("timestamp", inplace=True)
+                        if len(df) > 0:
+                            last_open = df.index[-1].to_pydatetime()
+                            if last_open.tzinfo is None:
+                                last_open = last_open.replace(tzinfo=timezone.utc)
+                            last_close = last_open + delta.to_pytimedelta()
+                            if last_close > now_utc:
+                                df = df.iloc[:-1]
+                        if len(df) > limit:
+                            df = df.iloc[-limit:]
+                        if len(df) > 0:
+                            if validate:
+                                ok, reason = validate_ohlcv(df, timeframe=target_timeframe, now_utc=now_utc)
+                                if not ok:
+                                    raise DataQualityError(f"Remote OHLCV failed data quality check: {reason}")
+                            return OHLCVResult(
+                                df=df,
+                                source=DataSource.LIVE,
+                                symbol=target_symbol,
+                                timeframe=target_timeframe,
+                                is_synthetic=False,
+                            )
+            except DataQualityError:
+                raise
+            except Exception:
+                pass
+
         # 1. 嘗試透過 CCXT 抓取
         ccxt_err = None
         try:

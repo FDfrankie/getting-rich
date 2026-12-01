@@ -155,6 +155,7 @@ class MultiSymbolBotManager:
 
     def step_all(self) -> dict[str, dict[str, Any]]:
         results: dict[str, dict[str, Any]] = {}
+        btc_df_cache: dict[str, Any] = {}
         for sym, bot in self.bots.items():
             try:
                 approved_notional: float | None = None
@@ -174,7 +175,30 @@ class MultiSymbolBotManager:
                         }
                         continue
                     approved_notional = float(gate.approved_notional_usdt)
-                bot.step(max_notional_usdt=approved_notional)
+
+                btc_df = None
+                if sym != "BTC/USDT":
+                    bot_tf = str(getattr(bot, "exec_timeframe", "3m") or "3m")
+                    if bot_tf in btc_df_cache:
+                        btc_df = btc_df_cache[bot_tf]
+                    else:
+                        btc_bot = self.bots.get("BTC/USDT")
+                        if btc_bot is not None and str(getattr(btc_bot, "exec_timeframe", "")) == bot_tf and getattr(btc_bot, "_last_exec_df", None) is not None:
+                            btc_df = btc_bot._last_exec_df
+                        else:
+                            try:
+                                from crypto_trading.data_loader import CryptoDataLoader
+                                btc_df = CryptoDataLoader("BTC/USDT").fetch_ohlcv(
+                                    limit=1000, timeframe=bot_tf, allow_synthetic=False, allow_cache=False
+                                )
+                            except Exception:
+                                btc_df = None
+                        btc_df_cache[bot_tf] = btc_df
+
+                try:
+                    bot.step(max_notional_usdt=approved_notional, btc_df=btc_df)
+                except TypeError:
+                    bot.step(max_notional_usdt=approved_notional)
                 results[sym] = {
                     "ok": True,
                     "symbol": sym,

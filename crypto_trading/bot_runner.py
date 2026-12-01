@@ -151,8 +151,7 @@ class CryptoTradingBot:
                 self.active_stop_loss = capped_sl
                 self.active_take_profit = target_tp
             else:
-                # Ratchet UP only — never widen stop-loss downward when ATR spikes
-                self.active_stop_loss = max(self.active_stop_loss, capped_sl)
+                # Hold initial entry-anchored SL until Stage 1 Break-Even (>=1.6*ATR) or Stage 2 Chandelier (>=2.8*ATR)
                 if self.entry_price > 0 and atr > 0:
                     gain = price - self.entry_price
                     if gain >= 1.6 * atr:
@@ -169,8 +168,7 @@ class CryptoTradingBot:
                 self.active_stop_loss = capped_sl
                 self.active_take_profit = target_tp
             else:
-                # Ratchet DOWN only — never widen stop-loss upward when ATR spikes
-                self.active_stop_loss = min(self.active_stop_loss, capped_sl)
+                # Hold initial entry-anchored SL until Stage 1 Break-Even (>=1.6*ATR) or Stage 2 Chandelier (>=2.8*ATR)
                 if self.entry_price > 0 and atr > 0:
                     gain = self.entry_price - price
                     if gain >= 1.6 * atr:
@@ -562,6 +560,7 @@ class CryptoTradingBot:
         *,
         max_notional_usdt: float | None = None,
         free_balance_usdt: float | None = None,
+        btc_df: Any | None = None,
     ):
         """單次決策迴圈步進 (整合高階趨勢濾網 Hierarchical Regime Filter 與成本門檻)"""
         # 1. 分離高低時框資料：實盤與模擬盤皆強制使用即時交易所行情，嚴禁回退至過期 CSV 快取或合成價 (如 67272.3)
@@ -571,7 +570,7 @@ class CryptoTradingBot:
         try:
             if hasattr(self.loader, "fetch_ohlcv_result"):
                 res_exec = self.loader.fetch_ohlcv_result(
-                    limit=250, timeframe=_tf_exec, allow_synthetic=_allow_syn, allow_cache=_allow_syn
+                    limit=1000, timeframe=_tf_exec, allow_synthetic=_allow_syn, allow_cache=_allow_syn
                 )
                 res_high = self.loader.fetch_ohlcv_result(
                     limit=100, timeframe="1h", allow_synthetic=_allow_syn, allow_cache=_allow_syn
@@ -589,13 +588,20 @@ class CryptoTradingBot:
                 df_exec = res_exec.df
                 df_high = res_high.df
             else:
-                df_exec = self.loader.fetch_ohlcv(limit=250, timeframe=_tf_exec, allow_synthetic=_allow_syn)
+                df_exec = self.loader.fetch_ohlcv(limit=1000, timeframe=_tf_exec, allow_synthetic=_allow_syn)
                 df_high = self.loader.fetch_ohlcv(limit=100, timeframe="1h", allow_synthetic=_allow_syn)
         except Exception as _feed_exc:
             self.log(f"⚠️ [行情暫時不可用，跳過本輪] {self.symbol}: {_feed_exc}")
             return
 
-        df_strat = self.strategy.generate_signals(df_exec)
+        self._last_exec_df = df_exec
+        if btc_df is not None:
+            try:
+                df_strat = self.strategy.generate_signals(df_exec, btc_df=btc_df)
+            except TypeError:
+                df_strat = self.strategy.generate_signals(df_exec)
+        else:
+            df_strat = self.strategy.generate_signals(df_exec)
         curr = df_strat.iloc[-1]
         current_price = float(curr["Close"])
         _prev_px = float(getattr(self, "last_price", 0.0) or 0.0)
@@ -743,7 +749,8 @@ class CryptoTradingBot:
                     pass
 
             pos_plan = self.risk_manager.calculate_position_size(current_price, atr)
-            size = float(pos_plan["size"])
+            _regime_mult = max(0.35, min(1.25, float((regime_info or {}).get("sizing_multiplier", 1.0) or 1.0)))
+            size = float(pos_plan["size"]) * _regime_mult
             # 3.2 強制套用 PortfolioRiskAllocator 上限與可用保證金上限 (防 -2019 Margin insufficient)
             notional_caps = []
             if max_notional_usdt is not None and float(max_notional_usdt) > 0:

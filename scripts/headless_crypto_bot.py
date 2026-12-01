@@ -104,11 +104,17 @@ def build_pnl_snapshot(
                 "equity_usdt": round(eq, 2),
             }
         )
-    # P59: Normalize shared-account equity so N symbols don't multiply reported account equity by N
+    # P59+: Avoid multiplying shared equity by N; in LOCAL_PAPER sum per-symbol PnLs cleanly without dividing real losses by N
     n_syms = max(1, len(per_symbol))
     if n_syms > 1 and initial_total_equity > 0:
-        total_equity = total_equity / n_syms
-    pnl_usdt = total_equity - initial_total_equity
+        if "LOCAL_PAPER" in str(trading_mode).upper():
+            pnl_usdt = sum(float(r["equity_usdt"]) - initial_total_equity for r in per_symbol)
+            total_equity = initial_total_equity + pnl_usdt
+        else:
+            total_equity = total_equity / n_syms
+            pnl_usdt = total_equity - initial_total_equity
+    else:
+        pnl_usdt = total_equity - initial_total_equity
     pnl_pct = (pnl_usdt / initial_total_equity * 100.0) if initial_total_equity > 0 else 0.0
     return {
         "updated_at_utc": datetime.now(timezone.utc).isoformat(),
