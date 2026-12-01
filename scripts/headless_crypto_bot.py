@@ -123,6 +123,7 @@ def build_pnl_snapshot(
     pnl_pct = (pnl_usdt / initial_total_equity * 100.0) if initial_total_equity > 0 else 0.0
     return {
         "updated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "pid": os.getpid(),
         "cycle": cycle,
         "trading_mode": trading_mode,
         "initial_equity_usdt": round(initial_total_equity, 2),

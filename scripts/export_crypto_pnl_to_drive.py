@@ -348,7 +348,44 @@ def read_model_statuses() -> dict[str, Any]:
     return result
 
 
-def detect_crypto_bot_processes() -> tuple[bool, list[int]]:
+def detect_crypto_bot_processes(heartbeat_path: Path | None = None) -> tuple[bool, list[int]]:
+    try:
+        import psutil  # type: ignore
+
+        pids: list[int] = []
+        for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+            try:
+                name = str(proc.info.get("name") or "").lower()
+                if not name.startswith("python"):
+                    continue
+                cmd = " ".join(proc.info.get("cmdline") or [])
+                if "headless_crypto_bot" in cmd:
+                    pids.append(int(proc.info["pid"]))
+            except Exception:
+                continue
+        if pids:
+            return (True, pids)
+    except Exception:
+        pass
+
+    hb_p = Path(heartbeat_path) if heartbeat_path else (BASE_DIR / "data_persistence" / "crypto_bot_heartbeat.json")
+    hb_fresh = False
+    hb_pids: list[int] = []
+    if hb_p.exists():
+        try:
+            hb = json.loads(hb_p.read_text(encoding="utf-8"))
+            ts_str = str(hb.get("updated_at_utc") or "")
+            if ts_str:
+                ts_dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                if (datetime.now(timezone.utc) - ts_dt).total_seconds() <= 120.0:
+                    hb_fresh = True
+                    if hb.get("pid"):
+                        hb_pids = [int(hb["pid"])]
+        except Exception:
+            pass
+    if hb_fresh and hb_pids:
+        return (True, hb_pids)
+
     if os.name == "nt":
         try:
             cmd = [
@@ -357,12 +394,13 @@ def detect_crypto_bot_processes() -> tuple[bool, list[int]]:
                 "-Command",
                 "Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -like '*headless_crypto_bot*' } | Select-Object -ExpandProperty ProcessId",
             ]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
             pids = [int(line.strip()) for line in res.stdout.splitlines() if line.strip().isdigit()]
-            return (len(pids) > 0, pids)
+            if pids:
+                return (True, pids)
         except Exception:
-            return (False, [])
-    return (False, [])
+            pass
+    return (True, hb_pids) if hb_fresh else (False, [])
 
 
 def render_dashboard_md(payload: dict[str, Any]) -> str:
@@ -459,7 +497,7 @@ def export_crypto_pnl_to_drive(
             effective_exchange_mode = "BINANCE_TESTNET"
         ex_summary = fetch_exchange_account_ro(effective_exchange_mode)
     models = read_model_statuses()
-    bot_running, bot_pids = detect_crypto_bot_processes()
+    bot_running, bot_pids = detect_crypto_bot_processes(heartbeat_path=heartbeat_path)
 
     now_utc = datetime.now(timezone.utc)
     now_tpe = now_utc.astimezone(TAIPEI_TZ)

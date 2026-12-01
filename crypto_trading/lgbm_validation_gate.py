@@ -116,10 +116,13 @@ class ICStabilityLinearWrapper:
         X1, y1 = X_arr[:split], y_arr[:split]
         X2, y2 = X_arr[split:], y_arr[split:]
 
-        with np.errstate(all="ignore"):
-            raw_mean = np.nanmean(X_arr, axis=0)
-            raw_std = np.nanstd(X_arr, axis=0)
-        self.mean_ = np.where(np.isfinite(raw_mean), raw_mean, 0.0)
+        raw_mean = np.zeros(X_arr.shape[1], dtype=float)
+        raw_std = np.ones(X_arr.shape[1], dtype=float)
+        has_val = np.any(np.isfinite(X_arr), axis=0)
+        if np.any(has_val):
+            raw_mean[has_val] = np.nanmean(X_arr[:, has_val], axis=0)
+            raw_std[has_val] = np.nanstd(X_arr[:, has_val], axis=0)
+        self.mean_ = raw_mean
         self.std_ = np.where(np.isfinite(raw_std) & (raw_std > 1e-12), raw_std, 1.0)
         Xz = self._transform(X_arr)
 
