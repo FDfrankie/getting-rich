@@ -624,7 +624,7 @@ STAGE1_PROBES: tuple[tuple[str, str], ...] = (
     ("cap_ts252_zscore_rank", "rank(ts_zscore(ts_backfill({f}, 20) / cap, 252))"),
     ("ts126_grp_rank", "group_rank(ts_rank(ts_backfill({f}, 20), 126), subindustry)"),
     ("rreonlgn_combo_eps", "group_rank(ts_rank(ts_backfill({f}, 20) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)"),
-    ("small_and_stable_hump", "hump(-ts_backfill({f}, 20) * ts_std_dev(ts_backfill({f}, 20), 30), hump=0.0008)"),
+    ("small_and_stable_hump", "hump(-rank(ts_backfill({f}, 20)) * rank(ts_std_dev(ts_backfill({f}, 20), 30)), hump=0.0008)"),
     ("delta4_sector_neut", "ts_decay_linear(group_neutralize(-ts_delta(ts_backfill({f}, 20), 4), sector), 5)"),
     ("double_excess_ts_resid", "group_zscore(ts_regression(ts_regression(ts_backfill({f}, 20), ts_mean(returns - group_mean(returns, 1, market), 5), 60, lag=0, rettype=0), ts_mean(returns - group_mean(returns, 1, market), 120), 120, lag=0, rettype=0), subindustry)"),
     ("group_backfill_ts252", "group_backfill(ts_rank(ts_backfill({f}, 20) / cap, 252), subindustry, 63, std=2)"),
@@ -1536,6 +1536,8 @@ class TwoStageAlphaFunnel:
                 )
                 econ_added += 1
             for ds_id, probe_name, template in arms:
+                if str(ds_id or "").lower() == "univ1":
+                    continue
                 for field in datasets_fields.get(ds_id, ()):
                     if len(out) >= batch_size:
                         self._stage1_batches_since_stage2 += 1

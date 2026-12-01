@@ -186,8 +186,10 @@ class TestWebUIAndServices(unittest.TestCase):
             self.assertIn("candles", data)
 
     def test_06_crypto_order_via_api(self):
-        """測試透過 API 提交下單與平倉指令（沙盒隔離模式，不打真實測試網）"""
+        """測試透過 API 提交下單與平倉指令（沙盒與暫存 DB 隔離模式，不打真實測試網也不污染正式 SQLite）"""
+        import tempfile
         from unittest.mock import patch
+        from data_persistence.gdrive_sync import LocalPersistenceService
         from web_ui.auth import Role, auth_manager
         from web_ui.server import APP_STATE
 
@@ -201,34 +203,40 @@ class TestWebUIAndServices(unittest.TestCase):
         }
 
         prev_mode = APP_STATE.execution_mode
+        prev_sync = getattr(APP_STATE.active_bot, "sync", None)
         APP_STATE.execution_mode = "PAPER_SANDBOX"
-        try:
-            with patch.object(
-                APP_STATE.testnet_client,
-                "fetch_ticker",
-                return_value={"symbol": "BTC/USDT", "last": 60000.0},
-            ):
-                # 下單
-                req = Request(
-                    f"{base_url}/api/crypto/order",
-                    data=json.dumps({"side": "BUY", "amount": 0.01, "symbol": "BTC/USDT"}).encode("utf-8"),
-                    headers=auth_headers,
-                )
-                with urlopen(req) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    self.assertTrue(data["success"])
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            if prev_sync is not None:
+                APP_STATE.active_bot.sync = LocalPersistenceService(db_path=os.path.join(td, "test_state.db"))
+            try:
+                with patch.object(
+                    APP_STATE.testnet_client,
+                    "fetch_ticker",
+                    return_value={"symbol": "BTC/USDT", "last": 60000.0},
+                ):
+                    # 下單
+                    req = Request(
+                        f"{base_url}/api/crypto/order",
+                        data=json.dumps({"side": "BUY", "amount": 0.01, "symbol": "BTC/USDT"}).encode("utf-8"),
+                        headers=auth_headers,
+                    )
+                    with urlopen(req) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                        self.assertTrue(data["success"])
 
-                # 一鍵平倉
-                req_close = Request(
-                    f"{base_url}/api/crypto/close_all",
-                    data=b"{}",
-                    headers=auth_headers,
-                )
-                with urlopen(req_close) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    self.assertTrue(data["success"])
-        finally:
-            APP_STATE.execution_mode = prev_mode
+                    # 一鍵平倉
+                    req_close = Request(
+                        f"{base_url}/api/crypto/close_all",
+                        data=b"{}",
+                        headers=auth_headers,
+                    )
+                    with urlopen(req_close) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                        self.assertTrue(data["success"])
+            finally:
+                APP_STATE.execution_mode = prev_mode
+                if prev_sync is not None:
+                    APP_STATE.active_bot.sync = prev_sync
 
 
 if __name__ == "__main__":

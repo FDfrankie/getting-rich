@@ -129,5 +129,7 @@ data_persistence/ohlcv_cache/
 data_persistence/crypto_bot_heartbeat.json
 data_persistence/CRYPTO_WALKFORWARD_PROFITABILITY_REPORT.json
 data_persistence/CRYPTO_WALKFORWARD_PROFITABILITY_REPORT.md
+data_persistence/CRYPTO_STRATEGY_PREJUDGE_REPORT.json
+data_persistence/CRYPTO_STRATEGY_PREJUDGE_REPORT.md
 *.tmp
 *.bak
