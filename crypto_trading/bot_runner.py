@@ -6,24 +6,7 @@ from crypto_trading.config import DEFAULT_SYMBOL, INITIAL_BALANCE_USDT
 from crypto_trading.settings import RISK_PARAMS, USDT_M_MAKER_FEE_PCT, USDT_M_TAKER_FEE_PCT
 from crypto_trading.settings import TradingMode, get_settings
 from crypto_trading.data_loader import CryptoDataLoader
-from crypto_trading.strategies.conditional_prob_strategy import ConditionalProbTechStrategy
-try:
-    from crypto_trading.strategies.native_ensemble_strategy import NativeCryptoEnsembleStrategy
-except ImportError:
-    NativeCryptoEnsembleStrategy = None
-from crypto_trading.strategies.momentum_breakout import (
-    BaseStrategy,
-    MomentumBreakoutStrategy,
-)
-
-try:
-    from crypto_trading.strategies.ml_strategy import MLAlphaStrategy
-except ImportError:
-    MLAlphaStrategy = None
-try:
-    from crypto_trading.strategies.rl_strategy import RLAlphaStrategy
-except ImportError:
-    RLAlphaStrategy = None
+from crypto_trading.strategies.momentum_breakout import BaseStrategy
 from crypto_trading.manual_controller import ManualPositionController
 from crypto_trading.order_manager import OrderManager
 from crypto_trading.regime_filter import HierarchicalRegimeFilter
@@ -99,7 +82,12 @@ class CryptoTradingBot:
                 except Exception:
                     _resolved_strat = None
             if _resolved_strat is None:
-                _resolved_strat = NativeCryptoEnsembleStrategy() if NativeCryptoEnsembleStrategy is not None else ConditionalProbTechStrategy()
+                try:
+                    from crypto_trading.strategies.native_ensemble_strategy import NativeCryptoEnsembleStrategy
+                    _resolved_strat = NativeCryptoEnsembleStrategy()
+                except Exception:
+                    from crypto_trading.strategies.conditional_prob_strategy import ConditionalProbTechStrategy
+                    _resolved_strat = ConditionalProbTechStrategy()
             self.strategy = _resolved_strat
         self.exec_timeframe = exec_timeframe or getattr(self.strategy, "preferred_timeframe", None) or _resolve_default_timeframe()
         self.risk_manager = RiskManager(initial_capital=INITIAL_BALANCE_USDT)

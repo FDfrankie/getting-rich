@@ -54,7 +54,7 @@ try {
         $env:PYTHONUTF8 = "1"
         $botOut = "$dir\data_persistence\headless_crypto_bot.log"
         $botErr = "$dir\data_persistence\headless_crypto_bot_err.log"
-        $p = Start-Process -FilePath $pyExe -ArgumentList "`"$dir\scripts\headless_crypto_bot.py`"" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $botOut -RedirectStandardError $botErr -PassThru
+        $p = Start-Process -FilePath $pyExe -ArgumentList "-B -u `"$dir\scripts\headless_crypto_bot.py`"" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $botOut -RedirectStandardError $botErr -PassThru
         Write-Audit "STARTED headless_crypto_bot.py PID=$($p.Id) profile=fib_condprob_3m tf=BTC:5m,SOL:3m"
     } elseif ($cryptoProcs.Count -gt 1) {
         $cryptoProcs | Select-Object -Skip 1 | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -75,7 +75,7 @@ try {
         }
     }
     if ($needsSync) {
-        Start-Process -FilePath $pyExe -ArgumentList "`"$dir\scripts\export_crypto_pnl_to_drive.py`" --once" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardError "$dir\data_persistence\pnl_sync_err.log"
+        Start-Process -FilePath $pyExe -ArgumentList "-B -u `"$dir\scripts\export_crypto_pnl_to_drive.py`" --once" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardError "$dir\data_persistence\pnl_sync_err.log"
         Write-Audit "SYNCED crypto_pnl_status.json"
     }
 } catch {
