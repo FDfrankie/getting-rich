@@ -216,6 +216,12 @@ class FibCondProbKLineStrategy(BaseStrategy):
         enable_ambush_limits: bool = True,
         vpin_toxicity_threshold: float = 0.28,
         tfi_adverse_threshold: float = 0.15,
+        price_dur_fast_bars: int = 4,
+        price_dur_slow_bars: int = 20,
+        price_dur_fast_mult: float = 1.15,
+        price_dur_slow_mult: float = 0.65,
+        price_dur_atr_mult: float = 1.5,
+        price_dur_min_move: float = 0.0035,
     ) -> None:
         self.timeframe = str(timeframe or "3m").strip().lower()
         self.preferred_timeframe = self.timeframe
@@ -239,6 +245,12 @@ class FibCondProbKLineStrategy(BaseStrategy):
         self.enable_ambush_limits = bool(enable_ambush_limits)
         self.vpin_toxicity_threshold = float(vpin_toxicity_threshold)
         self.tfi_adverse_threshold = float(tfi_adverse_threshold)
+        self.price_dur_fast_bars = int(price_dur_fast_bars)
+        self.price_dur_slow_bars = int(price_dur_slow_bars)
+        self.price_dur_fast_mult = float(price_dur_fast_mult)
+        self.price_dur_slow_mult = float(price_dur_slow_mult)
+        self.price_dur_atr_mult = float(price_dur_atr_mult)
+        self.price_dur_min_move = float(price_dur_min_move)
         self.hold_until_sl_tp = True
         # P64 / V109: Post-cascade thin-depth throttle (JFDA 2026, arXiv:2607.27070) & Quarter-Hour OFI bias (arXiv:2607.09426)
         self.post_cascade_cooldown_bars = 20
@@ -260,6 +272,8 @@ class FibCondProbKLineStrategy(BaseStrategy):
             out["vpin_20"] = 0.0
             out["tfi_16"] = 0.0
             out["vpin_toxic_block"] = 0
+            out["price_duration"] = 0.0
+            out["price_dur_mult"] = 1.0
             return out
 
         open_ = pd.to_numeric(out["Open"], errors="coerce").ffill().bfill().to_numpy(dtype=np.float64)
@@ -364,6 +378,26 @@ class FibCondProbKLineStrategy(BaseStrategy):
         vol_ma20 = pd.Series(volume).rolling(20, min_periods=5).mean().fillna(1.0).to_numpy(dtype=np.float64)
         cascade_rem = 0
 
+        # KB v51 (Price-Duration Trading-Intensity Proxy): strictly causal bar count since last >= max(min_move, atr_mult*atr_pct) move
+        price_duration = np.zeros(n, dtype=np.float64)
+        price_dur_mult = np.ones(n, dtype=np.float64)
+        pd_anchor = float(close[0])
+        pd_dur = 0
+        for i in range(1, n):
+            thr = max(self.price_dur_min_move, self.price_dur_atr_mult * float(atr_pct[i]))
+            if abs(float(close[i]) - pd_anchor) / max(pd_anchor, 1e-9) >= thr:
+                pd_anchor = float(close[i])
+                pd_dur = 0
+            else:
+                pd_dur += 1
+            price_duration[i] = float(pd_dur)
+            if pd_dur <= self.price_dur_fast_bars:
+                price_dur_mult[i] = self.price_dur_fast_mult
+            elif pd_dur >= self.price_dur_slow_bars:
+                price_dur_mult[i] = self.price_dur_slow_mult
+            else:
+                price_dur_mult[i] = 1.0
+
         for i in range(n):
             # 1. Update Bayesian table strictly from COMPLETED past outcomes (i - h -> i)
             past_i = i - h
@@ -406,6 +440,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
             jc_cnt = float(jump_cluster_cnt[i])
             v129_mult = (0.70 if jc_cnt >= 2.0 else 1.0) * (1.08 if vr_val >= 1.15 else (0.85 if vr_val < 0.78 else 1.0))
             b_score = float(brain_alpha_score[i])
+            pd_mult = float(price_dur_mult[i])
 
             # 2. P62/P64 Elite Mechanic #1: Selective Resting Maker Limit Ambush at Fib 0.618 / 0.382
             # Block toxic adverse-selection sweeps (arXiv:2502.18625) and scale down during post-cascade thin depth
@@ -430,7 +465,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
                     brain_ambush_mult = 1.15 if b_score >= 0.20 else (0.95 if b_score <= -0.35 else 1.0)
                     ambush_px[i] = float(fib_618_px[i])
                     ambush_dir[i] = 1
-                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult * brain_ambush_mult, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
+                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult * brain_ambush_mult * pd_mult, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
                 elif (
                     cur_reg == -1
                     and ofi_ema[i] <= 0.05
@@ -443,7 +478,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
                     brain_ambush_mult = 1.15 if (-b_score) >= 0.20 else (0.95 if (-b_score) <= -0.35 else 1.0)
                     ambush_px[i] = float(fib_382_px[i])
                     ambush_dir[i] = -1
-                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult * brain_ambush_mult, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
+                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult * brain_ambush_mult * pd_mult, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
 
             # 3. Evaluate K-Line + Fibonacci Conditional Probability confirmation
             cur_dir = int(pat_dirs[i])
@@ -494,7 +529,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
                 rs_mult = compute_relative_strength_multiplier(close, btc_close, cur_dir, i)
                 qh_mult = 1.08 if (cur_dir * last_qh_ofi) > 0.25 else (0.90 if (cur_dir * last_qh_ofi) < -0.35 else 1.0)
                 brain_mult = 1.15 if dir_b >= 0.20 else (0.95 if dir_b <= -0.35 else 1.0)
-                raw_size = vol_lev[i] * (0.75 + 1.25 * kelly_f) * rs_mult * qh_mult * cascade_mult * v129_mult * brain_mult
+                raw_size = vol_lev[i] * (0.75 + 1.25 * kelly_f) * rs_mult * qh_mult * cascade_mult * v129_mult * brain_mult * pd_mult
                 size = float(np.clip(raw_size, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
                 signals[i] = float(cur_dir) * size
 
@@ -517,5 +552,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
         out["vpin_20"] = vpin_20
         out["tfi_16"] = tfi_16
         out["vpin_toxic_block"] = vpin_toxic_block
+        out["price_duration"] = price_duration
+        out["price_dur_mult"] = price_dur_mult
         out["signal"] = signals
         return out

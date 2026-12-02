@@ -106,6 +106,7 @@ class CryptoTradingBot:
         self.active_stop_loss = 0.0
         self.active_take_profit = 0.0
         self.partial_tp_taken = False
+        self.pyramided = False
         self.max_stop_loss_pct = float(RISK_PARAMS.get("max_stop_loss_pct", 0.035))
         self.maker_fee_pct = float(RISK_PARAMS.get("maker_fee_pct", USDT_M_MAKER_FEE_PCT))
         self.taker_fee_pct = float(RISK_PARAMS.get("taker_fee_pct", USDT_M_TAKER_FEE_PCT))
@@ -128,6 +129,7 @@ class CryptoTradingBot:
         self._locked_dir_until_reset = 1 if closed_side == "LONG" else (-1 if closed_side == "SHORT" else 0)
         self._bars_held = 0
         self._entry_bar_ts = None
+        self.pyramided = False
 
     def log(self, msg: str):
         line = f"[{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')}] {msg}"
@@ -195,6 +197,7 @@ class CryptoTradingBot:
         min_qty: float,
         partial_tp_mult: float,
         use_intrabar: bool,
+        bar_open: float | None = None,
     ) -> bool:
         """Manage hard SL, 50% Maker partial TP, full Maker TP, Break-Even & Chandelier ratchets."""
         is_long = side == "LONG"
@@ -207,7 +210,22 @@ class CryptoTradingBot:
 
         sl_hit = (sl_trigger_px <= self.active_stop_loss) if is_long else (sl_trigger_px >= self.active_stop_loss)
         if sl_hit:
-            sl_exec_px = current_price if ((current_price <= self.active_stop_loss) if is_long else (current_price >= self.active_stop_loss)) else self.active_stop_loss
+            if self.exchange_adapter is None:
+                stop_slip = 0.0003
+                if is_long:
+                    if bar_open is not None and bar_open <= self.active_stop_loss:
+                        sl_exec_px = bar_open
+                    else:
+                        worst_px = min(current_price, bar_low) if use_intrabar else current_price
+                        sl_exec_px = min(self.active_stop_loss, max(worst_px, self.active_stop_loss * (1.0 - stop_slip)))
+                else:
+                    if bar_open is not None and bar_open >= self.active_stop_loss:
+                        sl_exec_px = bar_open
+                    else:
+                        worst_px = max(current_price, bar_high) if use_intrabar else current_price
+                        sl_exec_px = max(self.active_stop_loss, min(worst_px, self.active_stop_loss * (1.0 + stop_slip)))
+            else:
+                sl_exec_px = current_price if ((current_price <= self.active_stop_loss) if is_long else (current_price >= self.active_stop_loss)) else self.active_stop_loss
             side_label = "多頭" if is_long else "空頭"
             self.execute_order(
                 close_side,
@@ -455,6 +473,7 @@ class CryptoTradingBot:
                             self.active_stop_loss = 0.0
                             self.active_take_profit = 0.0
                             self.partial_tp_taken = False
+                            self.pyramided = False
                         self.sync.update_position(
                             symbol=self.symbol,
                             side=self.position_side,
@@ -462,12 +481,20 @@ class CryptoTradingBot:
                             entry_price=self.entry_price,
                         )
                     else:
-                        # 開倉
-                        self.position += amount
-                        self.position_side = "LONG" if order_side == "BUY" else "SHORT"
-                        self.entry_price = fill_price
-                        self.entry_fee_usdt = _order_fee
-                        self.partial_tp_taken = False
+                        # 開倉或同向加碼
+                        new_side = "LONG" if order_side == "BUY" else "SHORT"
+                        if self.position > 0 and self.position_side == new_side and self.entry_price > 0:
+                            new_total = self.position + amount
+                            self.entry_price = (self.position * self.entry_price + amount * fill_price) / new_total
+                            self.entry_fee_usdt = float(getattr(self, "entry_fee_usdt", 0.0)) + _order_fee
+                            self.position = new_total
+                        else:
+                            self.position += amount
+                            self.position_side = new_side
+                            self.entry_price = fill_price
+                            self.entry_fee_usdt = _order_fee
+                            self.partial_tp_taken = False
+                            self.pyramided = False
                         self.sync.update_position(
                             symbol=self.symbol,
                             side=self.position_side,
@@ -592,6 +619,7 @@ class CryptoTradingBot:
                 self.active_stop_loss = 0.0
                 self.active_take_profit = 0.0
                 self.partial_tp_taken = False
+                self.pyramided = False
             self.sync.update_position_record(
                 symbol=self.symbol,
                 side=self.position_side,
@@ -599,13 +627,21 @@ class CryptoTradingBot:
                 entry_price=self.entry_price,
             )
         else:
-            # 開倉 (做多或做空)
+            # 開倉或同向加碼 (做多或做空)
             self.balance_usdt -= fee
-            self.position += amount
-            self.position_side = "LONG" if order_side == "BUY" else "SHORT"
-            self.entry_price = current_price
-            self.entry_fee_usdt = fee
-            self.partial_tp_taken = False
+            new_side = "LONG" if order_side == "BUY" else "SHORT"
+            if self.position > 0 and self.position_side == new_side and self.entry_price > 0:
+                new_total = self.position + amount
+                self.entry_price = (self.position * self.entry_price + amount * current_price) / new_total
+                self.entry_fee_usdt = float(getattr(self, "entry_fee_usdt", 0.0)) + fee
+                self.position = new_total
+            else:
+                self.position += amount
+                self.position_side = new_side
+                self.entry_price = current_price
+                self.entry_fee_usdt = fee
+                self.partial_tp_taken = False
+                self.pyramided = False
             self.log(
                 f"🟢 [模擬合約開倉] {order_side} {amount:.4f} {self.symbol} @ {current_price:.2f} | 名義價值: {cost:.2f} USDT (手續費: {fee:.2f}) | 原因: {reason}"
             )
@@ -705,6 +741,7 @@ class CryptoTradingBot:
                     self._bars_held += 1
             self._last_bar_ts = curr_bar_ts
         current_price = float(curr["Close"])
+        bar_open = float(curr.get("Open", current_price))
         bar_high = float(curr.get("High", current_price))
         bar_low = float(curr.get("Low", current_price))
         _prev_px = float(getattr(self, "last_price", 0.0) or 0.0)
@@ -766,8 +803,55 @@ class CryptoTradingBot:
                 min_qty=_min_qty,
                 partial_tp_mult=_partial_tp_mult,
                 use_intrabar=_use_intrabar,
+                bar_open=bar_open,
             ):
                 return
+
+        # 2.05 P73: Profit-Locked Pyramiding (+50% Maker add-on only after Break-Even Lock is active)
+        if (
+            self.position_side in ("LONG", "SHORT")
+            and self.position >= _min_qty
+            and self.entry_price > 0
+            and getattr(self.strategy, "enable_pyramiding", False)
+            and not getattr(self, "pyramided", False)
+            and self._entry_bar_ts != curr_bar_ts
+            and signal == (1 if self.position_side == "LONG" else -1)
+        ):
+            is_long_pos = self.position_side == "LONG"
+            be_locked = (
+                self.active_stop_loss >= self.entry_price * 1.0005
+                if is_long_pos
+                else (self.active_stop_loss > 0.0 and self.active_stop_loss <= self.entry_price * 0.9995)
+            )
+            if be_locked:
+                add_frac = float(getattr(self.strategy, "pyramid_add_fraction", 0.50) or 0.50)
+                add_qty = self.position * add_frac
+                pyr_caps = []
+                if max_notional_usdt is not None and float(max_notional_usdt) > 0:
+                    pyr_caps.append(float(max_notional_usdt))
+                if free_balance_usdt is not None and float(free_balance_usdt) >= 0:
+                    pyr_caps.append(float(free_balance_usdt) * 0.90)
+                if pyr_caps and current_price > 0:
+                    max_add_qty = max(0.0, min(pyr_caps) / current_price - self.position)
+                    add_qty = min(add_qty, max_add_qty)
+                if add_qty >= _min_qty:
+                    add_side = "BUY" if is_long_pos else "SELL"
+                    self.execute_order(
+                        add_side,
+                        add_qty,
+                        current_price,
+                        reason="保本鎖後浮盈加碼 (Profit-Locked Pyramid)",
+                        reduce_only=False,
+                        prefer_maker=True,
+                    )
+                    self.pyramided = True
+                    if self.entry_price > 0:
+                        self.active_stop_loss = (
+                            max(self.active_stop_loss, self.entry_price * 1.0004)
+                            if is_long_pos
+                            else min(self.active_stop_loss, self.entry_price * 0.9996)
+                        )
+                    return
 
         # 2.1 持倉超時平倉 (max_hold_bars parity with Walk-Forward simulator)
         if (
