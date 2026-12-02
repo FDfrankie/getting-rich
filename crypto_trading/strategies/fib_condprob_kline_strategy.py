@@ -214,6 +214,8 @@ class FibCondProbKLineStrategy(BaseStrategy):
         enable_pyramiding: bool = True,
         pyramid_add_fraction: float = 0.50,
         enable_ambush_limits: bool = True,
+        vpin_toxicity_threshold: float = 0.28,
+        tfi_adverse_threshold: float = 0.15,
     ) -> None:
         self.timeframe = str(timeframe or "3m").strip().lower()
         self.preferred_timeframe = self.timeframe
@@ -235,6 +237,8 @@ class FibCondProbKLineStrategy(BaseStrategy):
         self.enable_pyramiding = bool(enable_pyramiding)
         self.pyramid_add_fraction = float(pyramid_add_fraction)
         self.enable_ambush_limits = bool(enable_ambush_limits)
+        self.vpin_toxicity_threshold = float(vpin_toxicity_threshold)
+        self.tfi_adverse_threshold = float(tfi_adverse_threshold)
         self.hold_until_sl_tp = True
         # P64 / V109: Post-cascade thin-depth throttle (JFDA 2026, arXiv:2607.27070) & Quarter-Hour OFI bias (arXiv:2607.09426)
         self.post_cascade_cooldown_bars = 20
@@ -253,6 +257,9 @@ class FibCondProbKLineStrategy(BaseStrategy):
             out["ambush_dir"] = 0
             out["ambush_size"] = 0.0
             out["brain_alpha_score"] = 0.0
+            out["vpin_20"] = 0.0
+            out["tfi_16"] = 0.0
+            out["vpin_toxic_block"] = 0
             return out
 
         open_ = pd.to_numeric(out["Open"], errors="coerce").ffill().bfill().to_numpy(dtype=np.float64)
@@ -308,15 +315,28 @@ class FibCondProbKLineStrategy(BaseStrategy):
         ema_slow = pd.Series(close).ewm(span=96, adjust=False).mean().to_numpy(dtype=np.float64)
         htf_regime = np.where(ema_fast > ema_slow * 1.0008, 1, np.where(ema_fast < ema_slow * 0.9992, -1, 0))
 
-        # Causal OFI proxy
+        # Causal OFI proxy & KB A17/A55 VPIN + signed 16-bar Trade Flow Imbalance (TFI)
         if "TakerBuyBaseVol" in out.columns:
             tbv = pd.to_numeric(out["TakerBuyBaseVol"], errors="coerce").fillna(
                 pd.Series(0.5 * volume, index=out.index)
             ).to_numpy(dtype=np.float64)
-            ofi = (2.0 * tbv - volume) / np.maximum(volume, 1e-9)
+            signed_vol = 2.0 * tbv - volume
+            ofi = signed_vol / np.maximum(volume, 1e-9)
         else:
             ofi = ((close - low) - (high - close)) / np.maximum(high - low, 1e-9)
+            signed_vol = ofi * volume
         ofi_ema = pd.Series(ofi).ewm(span=5, adjust=False).mean().to_numpy(dtype=np.float64)
+        vol_s_flow = pd.Series(volume)
+        sv_s_flow = pd.Series(signed_vol)
+        vpin_20 = (
+            sv_s_flow.abs().rolling(20, min_periods=5).sum()
+            / vol_s_flow.rolling(20, min_periods=5).sum().clip(lower=1e-9)
+        ).fillna(0.0).to_numpy(dtype=np.float64)
+        tfi_16 = (
+            sv_s_flow.rolling(16, min_periods=5).sum()
+            / vol_s_flow.rolling(16, min_periods=5).sum().clip(lower=1e-9)
+        ).fillna(0.0).to_numpy(dtype=np.float64)
+        vpin_toxic_block = np.zeros(n, dtype=np.int8)
 
         # Algorithmic Fibonacci Retracement Grid & 10 K-Line Micro-Patterns
         fib_retr, fib_zones, fib_618_px, fib_382_px = compute_causal_fibonacci_grid(
@@ -392,7 +412,13 @@ class FibCondProbKLineStrategy(BaseStrategy):
             trend_sep = abs(ema_fast[i] - ema_slow[i]) / max(close[i], 1e-9)
             min_trend_sep = max(0.0022, 0.85 * float(atr_pct[i]))
             if self.enable_ambush_limits and cur_reg != 0 and trend_sep >= min_trend_sep and atr_bps >= fee_bps * 3.5:
-                if (
+                is_toxic_ambush = (
+                    vpin_20[i] >= self.vpin_toxicity_threshold
+                    and (float(cur_reg) * float(tfi_16[i])) < -self.tfi_adverse_threshold
+                )
+                if is_toxic_ambush:
+                    vpin_toxic_block[i] = 1
+                elif (
                     cur_reg == 1
                     and ofi_ema[i] >= -0.05
                     and ofi[i] > -self.adverse_ofi_block_threshold
@@ -422,6 +448,13 @@ class FibCondProbKLineStrategy(BaseStrategy):
             # 3. Evaluate K-Line + Fibonacci Conditional Probability confirmation
             cur_dir = int(pat_dirs[i])
             if cur_dir == 0:
+                continue
+
+            if (
+                vpin_20[i] >= self.vpin_toxicity_threshold
+                and (float(cur_dir) * float(tfi_16[i])) < -self.tfi_adverse_threshold
+            ):
+                vpin_toxic_block[i] = 1
                 continue
 
             cur_pat = patterns[i]
@@ -481,5 +514,8 @@ class FibCondProbKLineStrategy(BaseStrategy):
         out["hurst_vr4"] = hurst_vr4
         out["jump_cluster_cnt"] = jump_cluster_cnt
         out["brain_alpha_score"] = brain_alpha_score
+        out["vpin_20"] = vpin_20
+        out["tfi_16"] = tfi_16
+        out["vpin_toxic_block"] = vpin_toxic_block
         out["signal"] = signals
         return out

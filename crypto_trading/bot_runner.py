@@ -111,6 +111,23 @@ class CryptoTradingBot:
         self.taker_fee_pct = float(RISK_PARAMS.get("taker_fee_pct", USDT_M_TAKER_FEE_PCT))
         self.trade_logs = []
         self.last_order_info = {}
+        # P72: Live-vs-Backtest parity state (cooldown, direction-lock, bar deduplication, hold timer)
+        self._last_bar_ts: Any = None
+        self._entry_bar_ts: Any = None
+        self._last_entry_bar_ts: Any = None
+        self._bars_held: int = 0
+        self._post_exit_cooldown: int = 0
+        self._locked_dir_until_reset: int = 0
+
+    def _cooldown_bars_for_timeframe(self) -> int:
+        tf = str(getattr(self, "exec_timeframe", "3m") or "3m").strip().lower()
+        return {"1m": 20, "3m": 15, "5m": 10, "15m": 6, "1h": 4}.get(tf, 10)
+
+    def _record_close_state(self, closed_side: str) -> None:
+        self._post_exit_cooldown = self._cooldown_bars_for_timeframe()
+        self._locked_dir_until_reset = 1 if closed_side == "LONG" else (-1 if closed_side == "SHORT" else 0)
+        self._bars_held = 0
+        self._entry_bar_ts = None
 
     def log(self, msg: str):
         line = f"[{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')}] {msg}"
@@ -166,6 +183,85 @@ class CryptoTradingBot:
                     if gain >= 2.8 * atr:
                         # Stage 2: Chandelier Profit Ratchet
                         self.active_stop_loss = min(self.active_stop_loss, price + 1.5 * atr)
+
+    def _manage_open_position(
+        self,
+        *,
+        side: str,
+        current_price: float,
+        bar_high: float,
+        bar_low: float,
+        atr: float,
+        min_qty: float,
+        partial_tp_mult: float,
+        use_intrabar: bool,
+    ) -> bool:
+        """Manage hard SL, 50% Maker partial TP, full Maker TP, Break-Even & Chandelier ratchets."""
+        is_long = side == "LONG"
+        close_side = "SELL" if is_long else "BUY"
+        if self.active_stop_loss <= 0.0:
+            self._init_or_ratchet_stops(side, self.entry_price, atr)
+
+        sl_trigger_px = (min(current_price, bar_low) if is_long else max(current_price, bar_high)) if use_intrabar else current_price
+        fav_px = (max(current_price, bar_high) if is_long else min(current_price, bar_low)) if use_intrabar else current_price
+
+        sl_hit = (sl_trigger_px <= self.active_stop_loss) if is_long else (sl_trigger_px >= self.active_stop_loss)
+        if sl_hit:
+            sl_exec_px = current_price if ((current_price <= self.active_stop_loss) if is_long else (current_price >= self.active_stop_loss)) else self.active_stop_loss
+            side_label = "多頭" if is_long else "空頭"
+            self.execute_order(
+                close_side,
+                self.position,
+                sl_exec_px,
+                reason=f"觸發{side_label}棘輪停損 ({self.active_stop_loss:.2f})",
+                reduce_only=True,
+                prefer_maker=False,
+            )
+            self._record_close_state(side)
+            return True
+
+        if (
+            partial_tp_mult > 0
+            and not getattr(self, "partial_tp_taken", False)
+            and atr > 0
+            and self.position >= min_qty * 2
+        ):
+            partial_tp_px = (self.entry_price + partial_tp_mult * atr) if is_long else (self.entry_price - partial_tp_mult * atr)
+            partial_hit = (fav_px >= partial_tp_px) if is_long else (fav_px <= partial_tp_px)
+            if partial_hit:
+                side_label = "多頭" if is_long else "空頭"
+                self.execute_order(
+                    close_side,
+                    self.position * 0.5,
+                    partial_tp_px,
+                    reason=f"達到{side_label} {partial_tp_mult:.1f}x ATR 分批止盈 50% (Maker)",
+                    reduce_only=True,
+                    prefer_maker=True,
+                )
+                self.partial_tp_taken = True
+                self.active_stop_loss = (
+                    max(self.active_stop_loss, self.entry_price * 1.0006)
+                    if is_long
+                    else min(self.active_stop_loss, self.entry_price * 0.9994)
+                )
+                return True
+
+        tp_hit = self.active_take_profit > 0 and ((fav_px >= self.active_take_profit) if is_long else (fav_px <= self.active_take_profit))
+        if tp_hit:
+            side_label = "多頭" if is_long else "空頭"
+            self.execute_order(
+                close_side,
+                self.position,
+                self.active_take_profit,
+                reason=f"達到{side_label}策略目標停利 ({self.active_take_profit:.2f})",
+                reduce_only=True,
+                prefer_maker=True,
+            )
+            self._record_close_state(side)
+            return True
+
+        self._init_or_ratchet_stops(side, fav_px, atr)
+        return False
 
     def execute_order(
         self,
@@ -599,7 +695,18 @@ class CryptoTradingBot:
         else:
             df_strat = self.strategy.generate_signals(df_exec)
         curr = df_strat.iloc[-1]
+        curr_bar_ts = df_strat.index[-1]
+        is_new_bar = (self._last_bar_ts is None) or (curr_bar_ts != self._last_bar_ts)
+        if is_new_bar:
+            if self._last_bar_ts is not None:
+                if self._post_exit_cooldown > 0:
+                    self._post_exit_cooldown -= 1
+                if self.position_side != "FLAT":
+                    self._bars_held += 1
+            self._last_bar_ts = curr_bar_ts
         current_price = float(curr["Close"])
+        bar_high = float(curr.get("High", current_price))
+        bar_low = float(curr.get("Low", current_price))
         _prev_px = float(getattr(self, "last_price", 0.0) or 0.0)
         if _prev_px > 0 and abs(current_price - _prev_px) / _prev_px > 0.08:
             self.log(
@@ -608,6 +715,9 @@ class CryptoTradingBot:
             return
         self.last_price = current_price
         _raw_sig_f = float(curr["signal"])
+        if self._locked_dir_until_reset != 0:
+            if abs(_raw_sig_f) < 0.15 or (_raw_sig_f * self._locked_dir_until_reset < 0):
+                self._locked_dir_until_reset = 0
         raw_signal = 1 if _raw_sig_f >= 0.25 else (-1 if _raw_sig_f <= -0.25 else 0)
         # P65: Read ATR_PCT * Close when strategy emits ATR_PCT (fixes 10x fake 2% ATR fallback on 3m bars)
         _atr_raw = curr.get("ATR", 0.0) if "ATR" in curr.index else 0.0
@@ -643,87 +753,41 @@ class CryptoTradingBot:
         except Exception:
             pass
 
-        # 2. 判斷是否有停損或平倉信號 (棘輪式移動停損：絕不因 ATR 暴增而放寬停損；停損用市價確保成交、停利用 Maker 省 60% 費率)
+        # 2. 判斷是否有停損或平倉信號 (棘輪式移動停損：先檢查硬停損再檢查掛單 Maker 分批/全額停利；同根進場 K 棒不觸發盤中高低點掃損)
         _partial_tp_mult = float(getattr(self.strategy, "partial_tp_atr_mult", 0.0) or 0.0)
-        if self.position_side == "LONG" and self.position >= _min_qty and self.entry_price > 0:
-            self._init_or_ratchet_stops("LONG", current_price if self.active_stop_loss > 0 else self.entry_price, atr)
-            if current_price <= self.active_stop_loss:
-                self.execute_order(
-                    "SELL",
-                    self.position,
-                    current_price,
-                    reason=f"觸發多頭棘輪停損 ({self.active_stop_loss:.2f})",
-                    reduce_only=True,
-                    prefer_maker=False,
-                )
-                return
-            elif (
-                _partial_tp_mult > 0
-                and not getattr(self, "partial_tp_taken", False)
-                and atr > 0
-                and self.position >= _min_qty * 2
-                and current_price >= self.entry_price + _partial_tp_mult * atr
+        _use_intrabar = (self._entry_bar_ts is None) or (curr_bar_ts != self._entry_bar_ts)
+        if self.position_side in ("LONG", "SHORT") and self.position >= _min_qty and self.entry_price > 0:
+            if self._manage_open_position(
+                side=self.position_side,
+                current_price=current_price,
+                bar_high=bar_high,
+                bar_low=bar_low,
+                atr=atr,
+                min_qty=_min_qty,
+                partial_tp_mult=_partial_tp_mult,
+                use_intrabar=_use_intrabar,
             ):
-                self.execute_order(
-                    "SELL",
-                    self.position * 0.5,
-                    current_price,
-                    reason=f"達到多頭 {_partial_tp_mult:.1f}x ATR 分批止盈 50% (Maker)",
-                    reduce_only=True,
-                    prefer_maker=True,
-                )
-                self.partial_tp_taken = True
-                self.active_stop_loss = max(self.active_stop_loss, self.entry_price * 1.0006)
                 return
-            elif self.active_take_profit > 0 and current_price >= self.active_take_profit:
+
+        # 2.1 持倉超時平倉 (max_hold_bars parity with Walk-Forward simulator)
+        if (
+            self.position_side in ("LONG", "SHORT")
+            and self.position >= _min_qty
+            and getattr(self.strategy, "hold_until_sl_tp", False)
+        ):
+            _max_hold = int(getattr(self.strategy, "max_hold_bars", 0) or 0)
+            if _max_hold > 0 and self._bars_held >= _max_hold:
+                _closed_side = self.position_side
+                _close_side = "SELL" if _closed_side == "LONG" else "BUY"
                 self.execute_order(
-                    "SELL",
+                    _close_side,
                     self.position,
                     current_price,
-                    reason=f"達到多頭策略目標停利 ({self.active_take_profit:.2f})",
+                    reason=f"持倉超時平倉 ({self._bars_held}/{_max_hold} bars)",
                     reduce_only=True,
                     prefer_maker=True,
                 )
-                return
-        elif self.position_side == "SHORT" and self.position >= _min_qty and self.entry_price > 0:
-            self._init_or_ratchet_stops("SHORT", current_price if self.active_stop_loss > 0 else self.entry_price, atr)
-            if current_price >= self.active_stop_loss:
-                self.execute_order(
-                    "BUY",
-                    self.position,
-                    current_price,
-                    reason=f"觸發空頭棘輪停損 ({self.active_stop_loss:.2f})",
-                    reduce_only=True,
-                    prefer_maker=False,
-                )
-                return
-            elif (
-                _partial_tp_mult > 0
-                and not getattr(self, "partial_tp_taken", False)
-                and atr > 0
-                and self.position >= _min_qty * 2
-                and current_price <= self.entry_price - _partial_tp_mult * atr
-            ):
-                self.execute_order(
-                    "BUY",
-                    self.position * 0.5,
-                    current_price,
-                    reason=f"達到空頭 {_partial_tp_mult:.1f}x ATR 分批止盈 50% (Maker)",
-                    reduce_only=True,
-                    prefer_maker=True,
-                )
-                self.partial_tp_taken = True
-                self.active_stop_loss = min(self.active_stop_loss, self.entry_price * 0.9994)
-                return
-            elif self.active_take_profit > 0 and current_price <= self.active_take_profit:
-                self.execute_order(
-                    "BUY",
-                    self.position,
-                    current_price,
-                    reason=f"達到空頭策略目標停利 ({self.active_take_profit:.2f})",
-                    reduce_only=True,
-                    prefer_maker=True,
-                )
+                self._record_close_state(_closed_side)
                 return
 
         # 3. 處理策略開平倉信號 (支援 signal == 1 多, signal == -1 空, 反向確認平倉)
@@ -736,6 +800,7 @@ class CryptoTradingBot:
                 reduce_only=True,
                 prefer_maker=True,
             )
+            self._record_close_state("LONG")
             return
         if self.position_side == "SHORT" and self.position >= _min_qty and signal == 1:
             self.execute_order(
@@ -746,31 +811,43 @@ class CryptoTradingBot:
                 reduce_only=True,
                 prefer_maker=True,
             )
+            self._record_close_state("SHORT")
             return
 
-        # P65: Check causal resting Fibonacci limit ambush armed on previous closed bar
+        # P65/P72: Check causal resting Fibonacci limit ambush armed on previous closed bar (require 2bps penetration + cooldown/bar dedup)
         _ambush_triggered = False
         _ambush_px = 0.0
         _ambush_scale = 1.0
-        if signal == 0 and self.position_side == "FLAT" and len(df_strat) >= 2 and "ambush_dir" in df_strat.columns:
+        if (
+            signal == 0
+            and self.position_side == "FLAT"
+            and self._post_exit_cooldown == 0
+            and self._last_entry_bar_ts != curr_bar_ts
+            and len(df_strat) >= 2
+            and "ambush_dir" in df_strat.columns
+        ):
             _prev_bar = df_strat.iloc[-2]
             _a_dir = int(_prev_bar.get("ambush_dir", 0) or 0)
             _a_px = float(_prev_bar.get("ambush_limit_price", 0.0) or 0.0)
             _a_sz = float(_prev_bar.get("ambush_size", 1.0) or 1.0)
-            _bar_low = float(curr.get("Low", current_price))
-            _bar_high = float(curr.get("High", current_price))
-            if _a_dir == 1 and _a_px > 0 and _bar_low <= _a_px:
+            _pen = 0.0002
+            if _a_dir == 1 and _a_px > 0 and bar_low <= _a_px * (1.0 - _pen) and self._locked_dir_until_reset != 1:
                 signal = 1
                 _ambush_triggered = True
                 _ambush_px = _a_px
                 _ambush_scale = max(0.5, min(2.0, _a_sz))
-            elif _a_dir == -1 and _a_px > 0 and _bar_high >= _a_px:
+            elif _a_dir == -1 and _a_px > 0 and bar_high >= _a_px * (1.0 + _pen) and self._locked_dir_until_reset != -1:
                 signal = -1
                 _ambush_triggered = True
                 _ambush_px = _a_px
                 _ambush_scale = max(0.5, min(2.0, _a_sz))
 
-        if signal in (1, -1) and self.position_side == "FLAT":
+        _can_open_fresh = (
+            self._post_exit_cooldown == 0
+            and self._last_entry_bar_ts != curr_bar_ts
+            and (self._locked_dir_until_reset == 0 or signal != self._locked_dir_until_reset)
+        )
+        if signal in (1, -1) and self.position_side == "FLAT" and _can_open_fresh:
             # 3.1 進場成本門檻檢驗 (當策略提供 expected_edge 且未自帶 cost_gated 時)
             if not getattr(self.strategy, "cost_gated", False) and "expected_edge" in curr.index:
                 try:
@@ -797,6 +874,10 @@ class CryptoTradingBot:
                 size = size * _ambush_scale
                 if notional_caps and current_price > 0:
                     size = min(size, min(notional_caps) / current_price)
+            elif abs(_raw_sig_f) > 0.0 and abs(_raw_sig_f) != 1.0:
+                size = size * max(0.35, min(2.0, abs(_raw_sig_f)))
+                if notional_caps and current_price > 0:
+                    size = min(size, min(notional_caps) / current_price)
             if size >= _min_qty:
                 side = "BUY" if signal == 1 else "SELL"
                 _exec_px = _ambush_px if (_ambush_triggered and _ambush_px > 0) else current_price
@@ -806,6 +887,10 @@ class CryptoTradingBot:
                     reason = "條件機率+技術指標達標做多" if signal == 1 else "條件機率+技術指標達標做空"
                 self.execute_order(side, size, _exec_px, reason=reason, prefer_maker=True)
                 if self.position_side in ("LONG", "SHORT") and self.entry_price > 0:
+                    self._entry_bar_ts = curr_bar_ts
+                    self._last_entry_bar_ts = curr_bar_ts
+                    self._bars_held = 0
+                    self._locked_dir_until_reset = 0
                     self._init_or_ratchet_stops(self.position_side, self.entry_price, atr)
         elif (
             signal == 0
@@ -813,7 +898,8 @@ class CryptoTradingBot:
             and self.position >= _min_qty
             and not getattr(self.strategy, "hold_until_sl_tp", False)
         ):
-            close_side = "SELL" if self.position_side == "LONG" else "BUY"
+            _closed_side = self.position_side
+            close_side = "SELL" if _closed_side == "LONG" else "BUY"
             self.execute_order(
                 close_side,
                 self.position,
@@ -821,6 +907,7 @@ class CryptoTradingBot:
                 reason="策略離場信號",
                 reduce_only=True,
             )
+            self._record_close_state(_closed_side)
 
     def run_loop(self, iterations: int | None = None, sleep_sec: int = 2):
         """啟動監聽迴圈 (支援 iterations=None 無限常駐背景操盤)"""
