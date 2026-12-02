@@ -202,7 +202,8 @@ class FibCondProbKLineStrategy(BaseStrategy):
         swing_window: int | None = None,
         horizon_bars: int = 8,
         min_posterior_prob: float = 0.53,
-        min_edge_to_fee_mult: float = 3.5,
+        min_edge_to_fee_mult: float = 6.0,
+        ambush_atr_fee_mult: float = 6.0,
         prior_alpha: float = 6.0,
         prior_beta: float = 6.0,
         tp_atr_mult: float = 4.2,
@@ -222,6 +223,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
         price_dur_slow_mult: float = 0.65,
         price_dur_atr_mult: float = 1.5,
         price_dur_min_move: float = 0.0035,
+        price_dur_block_bars: int = 24,
     ) -> None:
         self.timeframe = str(timeframe or "3m").strip().lower()
         self.preferred_timeframe = self.timeframe
@@ -232,6 +234,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
         self.horizon_bars = int(horizon_bars)
         self.min_posterior_prob = float(min_posterior_prob)
         self.min_edge_to_fee_mult = float(min_edge_to_fee_mult)
+        self.ambush_atr_fee_mult = float(ambush_atr_fee_mult)
         self.prior_alpha = float(prior_alpha)
         self.prior_beta = float(prior_beta)
         self.tp_atr_mult = float(tp_atr_mult)
@@ -251,6 +254,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
         self.price_dur_slow_mult = float(price_dur_slow_mult)
         self.price_dur_atr_mult = float(price_dur_atr_mult)
         self.price_dur_min_move = float(price_dur_min_move)
+        self.price_dur_block_bars = int(price_dur_block_bars)
         self.hold_until_sl_tp = True
         # P64 / V109: Post-cascade thin-depth throttle (JFDA 2026, arXiv:2607.27070) & Quarter-Hour OFI bias (arXiv:2607.09426)
         self.post_cascade_cooldown_bars = 20
@@ -374,7 +378,12 @@ class FibCondProbKLineStrategy(BaseStrategy):
         qh_ofi_bias = np.zeros(n, dtype=np.float64)
         # V109: Causal 15m Quarter-Hour opening OFI bias (arXiv:2607.09426)
         last_qh_ofi = 0.0
-        ts_idx = df.index if isinstance(df.index, pd.DatetimeIndex) else None
+        if isinstance(df.index, pd.DatetimeIndex):
+            ts_idx = df.index
+        elif "Timestamp" in out.columns:
+            ts_idx = pd.DatetimeIndex(pd.to_datetime(out["Timestamp"], utc=True, errors="coerce"))
+        else:
+            ts_idx = None
         vol_ma20 = pd.Series(volume).rolling(20, min_periods=5).mean().fillna(1.0).to_numpy(dtype=np.float64)
         cascade_rem = 0
 
@@ -431,7 +440,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
             cascade_mult = self.post_cascade_size_mult if cascade_rem > 0 else 1.0
 
             # V109: Track 15m Quarter-Hour opening OFI bias (arXiv:2607.09426)
-            if ts_idx is not None and (int(ts_idx[i].minute) % 15 == 0):
+            if ts_idx is not None and pd.notna(ts_idx[i]) and (int(ts_idx[i].minute) % 15 == 0):
                 last_qh_ofi = float(ofi[i])
             qh_ofi_bias[i] = last_qh_ofi
 
@@ -441,12 +450,13 @@ class FibCondProbKLineStrategy(BaseStrategy):
             v129_mult = (0.70 if jc_cnt >= 2.0 else 1.0) * (1.08 if vr_val >= 1.15 else (0.85 if vr_val < 0.78 else 1.0))
             b_score = float(brain_alpha_score[i])
             pd_mult = float(price_dur_mult[i])
+            is_dead_chop = (self.price_dur_block_bars > 0) and (price_duration[i] >= self.price_dur_block_bars)
 
             # 2. P62/P64 Elite Mechanic #1: Selective Resting Maker Limit Ambush at Fib 0.618 / 0.382
-            # Block toxic adverse-selection sweeps (arXiv:2502.18625) and scale down during post-cascade thin depth
+            # Block toxic adverse-selection sweeps (arXiv:2502.18625), dead sideways chop (price_dur >= 24), and low-ATR fee-burn regimes
             trend_sep = abs(ema_fast[i] - ema_slow[i]) / max(close[i], 1e-9)
             min_trend_sep = max(0.0022, 0.85 * float(atr_pct[i]))
-            if self.enable_ambush_limits and cur_reg != 0 and trend_sep >= min_trend_sep and atr_bps >= fee_bps * 3.5:
+            if self.enable_ambush_limits and (not is_dead_chop) and cur_reg != 0 and trend_sep >= min_trend_sep and atr_bps >= fee_bps * self.ambush_atr_fee_mult:
                 is_toxic_ambush = (
                     vpin_20[i] >= self.vpin_toxicity_threshold
                     and (float(cur_reg) * float(tfi_16[i])) < -self.tfi_adverse_threshold
@@ -481,6 +491,8 @@ class FibCondProbKLineStrategy(BaseStrategy):
                     ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult * brain_ambush_mult * pd_mult, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
 
             # 3. Evaluate K-Line + Fibonacci Conditional Probability confirmation
+            if is_dead_chop:
+                continue
             cur_dir = int(pat_dirs[i])
             if cur_dir == 0:
                 continue
