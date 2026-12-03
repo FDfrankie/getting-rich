@@ -163,8 +163,8 @@ class CryptoTradingBot:
                 if self.entry_price > 0 and atr > 0:
                     gain = price - self.entry_price
                     if gain >= 1.6 * atr:
-                        # Stage 1: Break-Even Lock covering full Maker+Taker fees (+6 bps)
-                        self.active_stop_loss = max(self.active_stop_loss, self.entry_price * 1.0006)
+                        # Stage 1: Net-Positive Break-Even Lock covering Maker(2bp)+Taker(5bp)+Slip(3bp)=10bp (+12 bps)
+                        self.active_stop_loss = max(self.active_stop_loss, self.entry_price * 1.0012)
                     if gain >= 2.8 * atr:
                         # Stage 2: Chandelier Profit Ratchet (lock trend runner)
                         self.active_stop_loss = max(self.active_stop_loss, price - 1.5 * atr)
@@ -180,8 +180,8 @@ class CryptoTradingBot:
                 if self.entry_price > 0 and atr > 0:
                     gain = self.entry_price - price
                     if gain >= 1.6 * atr:
-                        # Stage 1: Break-Even Lock covering full Maker+Taker fees (-6 bps)
-                        self.active_stop_loss = min(self.active_stop_loss, self.entry_price * 0.9994)
+                        # Stage 1: Net-Positive Break-Even Lock covering Maker(2bp)+Taker(5bp)+Slip(3bp)=10bp (-12 bps)
+                        self.active_stop_loss = min(self.active_stop_loss, self.entry_price * 0.9988)
                     if gain >= 2.8 * atr:
                         # Stage 2: Chandelier Profit Ratchet
                         self.active_stop_loss = min(self.active_stop_loss, price + 1.5 * atr)
@@ -258,9 +258,9 @@ class CryptoTradingBot:
                 )
                 self.partial_tp_taken = True
                 self.active_stop_loss = (
-                    max(self.active_stop_loss, self.entry_price * 1.0006)
+                    max(self.active_stop_loss, self.entry_price * 1.0012)
                     if is_long
-                    else min(self.active_stop_loss, self.entry_price * 0.9994)
+                    else min(self.active_stop_loss, self.entry_price * 0.9988)
                 )
                 return True
 
@@ -847,9 +847,9 @@ class CryptoTradingBot:
                     self.pyramided = True
                     if self.entry_price > 0:
                         self.active_stop_loss = (
-                            max(self.active_stop_loss, self.entry_price * 1.0004)
+                            max(self.active_stop_loss, self.entry_price * 1.0012)
                             if is_long_pos
-                            else min(self.active_stop_loss, self.entry_price * 0.9996)
+                            else min(self.active_stop_loss, self.entry_price * 0.9988)
                         )
                     return
 

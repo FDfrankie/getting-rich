@@ -227,14 +227,14 @@ def simulate_walkforward_oos(
                         trade_returns.append(net_part)
                         pos -= half_pos
                         partial_taken = True
-                        hard_sl = max(hard_sl, entry_price * 1.0006)
+                        hard_sl = max(hard_sl, entry_price * 1.0012)
                     if high[i] >= hard_tp:
                         exit_p = hard_tp
                         exited = True
                     else:
                         gain = high[i] - entry_price
                         if gain >= 1.6 * atr_abs:
-                            hard_sl = max(hard_sl, entry_price * 1.0006)
+                            hard_sl = max(hard_sl, entry_price * 1.0012)
                             breakeven_locked = True
                         if enable_pyramiding and breakeven_locked and (not pyramided) and target > 0:
                             add_sz = min(max_lev_cap - abs(pos), abs(pos) * pyramid_add_frac)
@@ -245,7 +245,7 @@ def simulate_walkforward_oos(
                                 equity *= (1.0 - fee_add)
                                 total_fees += fee_add
                                 pos = new_pos
-                                hard_sl = max(hard_sl, entry_price * 1.0004)
+                                hard_sl = max(hard_sl, entry_price * 1.0012)
                                 pyramided = True
                         if gain >= 2.8 * atr_abs:
                             hard_sl = max(hard_sl, high[i] - 1.5 * atr_abs)
@@ -265,14 +265,14 @@ def simulate_walkforward_oos(
                         trade_returns.append(net_part)
                         pos -= half_pos
                         partial_taken = True
-                        hard_sl = min(hard_sl, entry_price * 0.9994)
+                        hard_sl = min(hard_sl, entry_price * 0.9988)
                     if low[i] <= hard_tp:
                         exit_p = hard_tp
                         exited = True
                     else:
                         gain = entry_price - low[i]
                         if gain >= 1.6 * atr_abs:
-                            hard_sl = min(hard_sl, entry_price * 0.9994)
+                            hard_sl = min(hard_sl, entry_price * 0.9988)
                         if gain >= 2.8 * atr_abs:
                             hard_sl = min(hard_sl, low[i] + 1.5 * atr_abs)
 
