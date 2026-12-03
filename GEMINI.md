@@ -1,6 +1,6 @@
 # GEMINI.md — Antigravity Quant Engine 全專案架構、研究知識庫與 AI 協作終極手冊
 
-> **最後更新**：2026-11-28 16:23:55+08:00（整合至 **P61 完整版** + **V108 雙軌量化知識庫**）  
+> **最後更新**：2026-12-03 12:10:00+08:00（整合至 **P75 完整版** + **KB v51 / v142 雙軌量化知識庫**）  
 > **GitHub 倉庫**：`FDfrankie/getting-rich`（本機同步路徑：`G:\我的雲端硬碟\炒幣`）  
 > **適用對象**：所有 AI 模型（Gemini、Claude、GPT、Antigravity Agent）與人類量化工程師。閱讀本檔即可 100% 掌握專案目錄、資料庫結構、交易風控、WorldQuant BRAIN 挖礦與送出鐵律、頂尖交易員結構模仿加密貨幣引擎以及 Windows 排程維運規範。
 
@@ -57,8 +57,9 @@ G:\我的雲端硬碟\炒幣\
 ├── tests/                                         # 離線 pytest / unittest 自動化驗證套件
 ├── docs/references/                               # 升級清單 Manifest 與文獻索引
 └── BRAIN_官方知識庫與研究紀錄/                      # Google Drive ID: 1kTr0HW48m6aQmL7SUECLj4BQ9F4RfmT8
-    ├── crypto_quant_kb_v37.json                   # ★ 2,391 篇獨立加密貨幣量化前沿論文 (V129；由 crypto_quant_kb_v13.json 升級)
-    ├── worldquant_brain_official_kb_v128_clean_quant.json.gz # ★ 18,509 篇硬核量化論文 + 624 官方 = 19,133 筆 (由 worldquant_brain_official_kb_v103_clean_quant.json.gz 升級)
+    ├── crypto_quant_kb_v51.json                   # ★ 9,258 篇加密貨幣量化前沿論文 (最新彙整；由 crypto_quant_kb_v13.json 升級)
+    ├── worldquant_brain_official_kb_v142_clean_quant.json.gz # ★ 最新版硬核量化 + 官方知識庫 (由 worldquant_brain_official_kb_v103_clean_quant.json.gz 升級)
+    ├── 歷史版本_archive/                          # 已歸檔之舊版 KB 快照與日期備份
     ├── WorldQuant BRAIN 官方指南與 Alpha 研究知識庫 (Google Doc, 135 章)
     └── 加密貨幣量化研究與 1m/3m 實戰知識庫 (Google Doc, 12 節)
 ```
@@ -80,11 +81,11 @@ G:\我的雲端硬碟\炒幣\
    - **TLS Socket 自動重置**：`brain_client.py` 遇 `SSLError / ConnectionError` 立即重建執行緒局部 `requests.Session`（`HTTPAdapter(4,4)`）。
    - **防克隆與中繼欄位封殺**：封殺巢狀 `ts_decay_linear(ts_decay_linear(...))` 克隆體與 `*_currency_code` 等非數值中繼欄位，開機自動執行 `sweep_duplicate_pending_clones()`。
 
-## 五、加密貨幣操盤獲利核心與 P65 策略切換規範
+## 五、加密貨幣操盤獲利核心與 P65–P75 策略切換規範
 
-- **實盤晉升硬門檻 (`backtest_crypto_usdt_walkforward.py`)**：`net_return > 0`、`Sharpe >= 1.00`、`Profit Factor >= 1.25`、`MaxDD <= 15.0%`、`Trades >= 15`（採嚴格 2bps 穿透 Maker 成交模型）。
+- **實盤晉升硬門檻 (`backtest_crypto_usdt_walkforward.py`)**：`net_return > 0`、`Sharpe >= 1.00`、`Profit Factor >= 1.25`、`MaxDD <= 15.0%`、`Trades >= 15`（採嚴格 2bps 穿透 Maker 成交模型；最新實證 `BTCUSDT 5m +4.63% / Sharpe 10.62 / PF 3.15 / MaxDD 0.82%`、`SOLUSDT 3m +4.82% / Sharpe 8.53 / PF 3.79 / MaxDD 0.82%`）。
 - **環境變數切換 (`CRYPTO_STRATEGY_PROFILE`)**：
-  - `fib_condprob_3m`（**P65 實盤與 Watchdog 預設**）/ `fib_condprob_5m` / `elite_fib_3m`：P61–P65 頂尖交易員結構模仿引擎（費波那契埋伏 + 貝氏 K 線 + 保本浮盈加碼 + 2.75x 波動率目標槓桿 + 跨幣強弱輪動 + 15m Quarter-Hour OFI + 瀑布後降倉護欄；實盤預設 `BTC/USDT` 運行 **5m**、`SOL/USDT` 運行 **3m**，並套用策略定義之 `4.2x ATR` 停利 / `1.6x ATR` 停損）。
+  - `fib_condprob_3m`（**P75 實盤與 Watchdog 預設**）/ `fib_condprob_5m` / `elite_fib_3m`：P61–P75 頂尖交易員結構模仿引擎（費波那契埋伏 + 貝氏 K 線 + 保本浮盈加碼 + 2.75x 波動率目標槓桿 + 跨幣強弱輪動 + 15m Quarter-Hour OFI + 瀑布後降倉護欄 + P66 BRAIN 短週期反轉 Alpha + **P72 VPIN+TFI 逆向毒流防護** + **P73/P74 Price-Duration 強度縮放與 24 根死盤阻斷 + 6.0x 淨成本門檻** + **P75 `TOP_LS_ZSCORE` 大戶擁擠反向縮放**；實盤預設 `BTC/USDT` 運行 **5m**、`SOL/USDT` 運行 **3m**，並於 `bot_runner.py` 對齊盤中分批止盈、Paper `STOP_MARKET` 滑價與完整重啟持久化）。
   - `condprob_3m`：舊版 3m 條件機率引擎。
   - `institutional_3m`：多因子機構路由版。
 - **G 槽即時報告（所有 AI 可直接檢視）**：
@@ -97,7 +98,7 @@ G:\我的雲端硬碟\炒幣\
 ## 六、Windows 排程、測試與安全重啟鐵律
 
 1. **推送前測試（必須 100% 通過；2026-11-29 起標準直譯器為 miniconda，`C:\quant_envs\antigravity` 與 `G:\.quant_envs` 均不存在，排程亦已改用此直譯器）**：
-   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py tests/test_p66_brain_alpha_crypto_and_prejudge.py`
+   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py tests/test_p66_brain_alpha_crypto_and_prejudge.py tests/test_p67_live_parity_and_event_funnel.py tests/test_p68_paper_state_persistence.py tests/test_p70_process_detection_and_clean_warnings.py tests/test_p71_fast_lazy_bot_startup.py tests/test_p72_kb_vpin_and_live_parity.py tests/test_p73_price_duration_and_paper_stop_parity.py tests/test_p74_fee_hurdle_and_timestamp_parity.py tests/test_p75_ls_crowding_and_restart_state_parity.py`
 2. **Git 提交規範**：永遠顯式指定 `git add <files...>`，嚴禁 `git add -A` 或 `git add .`。
 3. **乾淨重啟規範（僅在 `git push origin main` 成功後執行）**：
    ```powershell

@@ -75,6 +75,8 @@ data_persistence/backups/
 # OS / Editor specific
 .DS_Store
 Thumbs.db
+desktop.ini
+**/desktop.ini
 .vscode/
 .idea/
 *.swp
@@ -131,5 +133,7 @@ data_persistence/CRYPTO_WALKFORWARD_PROFITABILITY_REPORT.json
 data_persistence/CRYPTO_WALKFORWARD_PROFITABILITY_REPORT.md
 data_persistence/CRYPTO_STRATEGY_PREJUDGE_REPORT.json
 data_persistence/CRYPTO_STRATEGY_PREJUDGE_REPORT.md
+data_persistence/models/legacy_unverified/
+taiwan_stock/universe_snapshots/
 *.tmp
 *.bak
