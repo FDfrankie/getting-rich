@@ -543,7 +543,12 @@ def main() -> int:
                 execution_mode="MAKER_AMBUSH",
             )
         )
-        df_5m = fetch_binance_usdt_klines(sym, "5m", max(2000, args.bars_3m // 2), cache_dir=cache_dir)
+        df_5m = enrich_ohlcv_with_derivatives(
+            fetch_binance_usdt_klines(sym, "5m", max(2000, args.bars_3m // 2), cache_dir=cache_dir),
+            f_df,
+            oi_df,
+            ls_df,
+        )
         btc_ref_5m = df_5m if sym.upper() == "BTCUSDT" else fetch_binance_usdt_klines("BTCUSDT", "5m", max(2000, args.bars_3m // 2), cache_dir=cache_dir)
         btc_lead_5m = None if sym.upper() == "BTCUSDT" else btc_ref_5m
         fib_5m = FibCondProbKLineStrategy(timeframe="5m", fee_roundtrip=0.0004, maker_mode=True)

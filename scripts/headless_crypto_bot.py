@@ -107,6 +107,10 @@ def build_pnl_snapshot(
                 "active_take_profit": round(float(getattr(bot, "active_take_profit", 0.0) or 0.0), 4),
                 "entry_fee_usdt": round(float(getattr(bot, "entry_fee_usdt", 0.0) or 0.0), 4),
                 "partial_tp_taken": bool(getattr(bot, "partial_tp_taken", False)),
+                "pyramided": bool(getattr(bot, "pyramided", False)),
+                "bars_held": int(getattr(bot, "_bars_held", 0) or 0),
+                "post_exit_cooldown": int(getattr(bot, "_post_exit_cooldown", 0) or 0),
+                "locked_dir_until_reset": int(getattr(bot, "_locked_dir_until_reset", 0) or 0),
             }
         )
     # P59+: Avoid multiplying shared equity by N; in LOCAL_PAPER sum per-symbol PnLs cleanly without dividing real losses by N
@@ -172,6 +176,10 @@ def restore_paper_state_from_heartbeat(
             bot.active_take_profit = float(row.get("active_take_profit") or 0.0)
             bot.entry_fee_usdt = float(row.get("entry_fee_usdt") or 0.0)
             bot.partial_tp_taken = bool(row.get("partial_tp_taken", False))
+            bot.pyramided = bool(row.get("pyramided", False))
+            bot._bars_held = max(0, int(row.get("bars_held", 0) or 0))
+            bot._post_exit_cooldown = 0
+            bot._locked_dir_until_reset = 0
         else:
             bot.position_side = "FLAT"
             bot.position = 0.0
@@ -180,6 +188,10 @@ def restore_paper_state_from_heartbeat(
             bot.active_take_profit = 0.0
             bot.entry_fee_usdt = 0.0
             bot.partial_tp_taken = False
+            bot.pyramided = False
+            bot._bars_held = 0
+            bot._post_exit_cooldown = max(0, int(row.get("post_exit_cooldown", 0) or 0))
+            bot._locked_dir_until_reset = int(row.get("locked_dir_until_reset", 0) or 0)
         restored_any = True
 
     if not restored_any:
