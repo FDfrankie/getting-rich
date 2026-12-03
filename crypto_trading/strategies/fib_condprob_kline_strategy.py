@@ -227,6 +227,9 @@ class FibCondProbKLineStrategy(BaseStrategy):
         ls_crowd_z_threshold: float = 1.2,
         ls_crowd_dampen_mult: float = 0.75,
         ls_crowd_boost_mult: float = 1.15,
+        squeeze_ema_span: int = 8,
+        squeeze_ret_bars: int = 6,
+        squeeze_atr_mult: float = 3.0,
     ) -> None:
         self.timeframe = str(timeframe or "3m").strip().lower()
         self.preferred_timeframe = self.timeframe
@@ -261,6 +264,9 @@ class FibCondProbKLineStrategy(BaseStrategy):
         self.ls_crowd_z_threshold = float(ls_crowd_z_threshold)
         self.ls_crowd_dampen_mult = float(ls_crowd_dampen_mult)
         self.ls_crowd_boost_mult = float(ls_crowd_boost_mult)
+        self.squeeze_ema_span = int(squeeze_ema_span)
+        self.squeeze_ret_bars = int(squeeze_ret_bars)
+        self.squeeze_atr_mult = float(squeeze_atr_mult)
         self.hold_until_sl_tp = True
         # P64 / V109: Post-cascade thin-depth throttle (JFDA 2026, arXiv:2607.27070) & Quarter-Hour OFI bias (arXiv:2607.09426)
         self.post_cascade_cooldown_bars = 20
@@ -293,6 +299,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
             out["price_duration"] = 0.0
             out["price_dur_mult"] = 1.0
             out["ls_crowd_mult"] = 1.0
+            out["squeeze_block"] = 0
             return out
 
         open_ = pd.to_numeric(out["Open"], errors="coerce").ffill().bfill().to_numpy(dtype=np.float64)
@@ -428,6 +435,18 @@ class FibCondProbKLineStrategy(BaseStrategy):
             else:
                 price_dur_mult[i] = 1.0
 
+        # KB v57: Strictly causal Short-Squeeze & Waterfall V-Reversal Guard (block counter-spike entries before lagging EMA24/96 flips)
+        ema_sq = pd.Series(close).ewm(span=self.squeeze_ema_span, adjust=False).mean().to_numpy(dtype=np.float64)
+        ema_sq_slope3 = (
+            np.concatenate((np.zeros(3, dtype=np.float64), ema_sq[3:] - ema_sq[:-3]))
+            if n > 3
+            else np.zeros(n, dtype=np.float64)
+        )
+        ret_sq = pd.Series(close).pct_change(self.squeeze_ret_bars).fillna(0.0).to_numpy(dtype=np.float64)
+        squeeze_up = (close > ema_sq) & (ema_sq_slope3 > 0.0) & (ret_sq > self.squeeze_atr_mult * atr_pct)
+        squeeze_dn = (close < ema_sq) & (ema_sq_slope3 < 0.0) & (ret_sq < -self.squeeze_atr_mult * atr_pct)
+        squeeze_block = np.zeros(n, dtype=np.int8)
+
         for i in range(n):
             # 1. Update Bayesian table strictly from COMPLETED past outcomes (i - h -> i)
             past_i = i - h
@@ -482,8 +501,12 @@ class FibCondProbKLineStrategy(BaseStrategy):
                     vpin_20[i] >= self.vpin_toxicity_threshold
                     and (float(cur_reg) * float(tfi_16[i])) < -self.tfi_adverse_threshold
                 )
-                if is_toxic_ambush:
-                    vpin_toxic_block[i] = 1
+                is_sq_ambush = (cur_reg == -1 and bool(squeeze_up[i])) or (cur_reg == 1 and bool(squeeze_dn[i]))
+                if is_toxic_ambush or is_sq_ambush:
+                    if is_toxic_ambush:
+                        vpin_toxic_block[i] = 1
+                    if is_sq_ambush:
+                        squeeze_block[i] = 1
                 elif (
                     cur_reg == 1
                     and ofi_ema[i] >= -0.05
@@ -527,6 +550,9 @@ class FibCondProbKLineStrategy(BaseStrategy):
                 and (float(cur_dir) * float(tfi_16[i])) < -self.tfi_adverse_threshold
             ):
                 vpin_toxic_block[i] = 1
+                continue
+            if (cur_dir == -1 and bool(squeeze_up[i])) or (cur_dir == 1 and bool(squeeze_dn[i])):
+                squeeze_block[i] = 1
                 continue
 
             cur_pat = patterns[i]
@@ -594,5 +620,6 @@ class FibCondProbKLineStrategy(BaseStrategy):
         out["price_duration"] = price_duration
         out["price_dur_mult"] = price_dur_mult
         out["ls_crowd_mult"] = ls_crowd_mult_arr
+        out["squeeze_block"] = squeeze_block
         out["signal"] = signals
         return out
