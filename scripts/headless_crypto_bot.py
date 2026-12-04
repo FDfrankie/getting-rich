@@ -226,17 +226,34 @@ def restore_paper_state_from_heartbeat(
     return init_eq if init_eq > 0.0 else None
 
 
+def resolve_default_interval_sec(
+    profile: str | None = None,
+    env_interval: str | None = None,
+) -> float:
+    """Resolve polling interval: explicit env var wins; otherwise 60s for 4h profiles and 15s for 3m/5m."""
+    raw_env = env_interval if env_interval is not None else os.getenv("CRYPTO_BOT_INTERVAL_SEC", "")
+    if str(raw_env).strip():
+        return max(1.0, float(raw_env))
+    prof = (profile if profile is not None else (os.getenv("CRYPTO_STRATEGY_PROFILE") or "cta_trend_4h")).strip().lower()
+    return 60.0 if "4h" in prof else 15.0
+
+
 def run_headless_crypto(
     *,
     symbols: list[str] | None = None,
-    interval_sec: float = 15.0,
+    interval_sec: float | None = None,
     iterations: int | None = None,
     status_path: str | Path | None = None,
     manager: MultiSymbolBotManager | None = None,
     log_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    # P65/P81: Enforce active strategy profile; configure 5MB RotatingFileHandler so log is never 0 bytes
-    os.environ.setdefault("CRYPTO_STRATEGY_PROFILE", "fib_condprob_3m")
+    # P81-Final: Default to verified 4h CTA profile (cta_trend_4h) & 60s interval; configure 5MB RotatingFileHandler
+    os.environ.setdefault("CRYPTO_STRATEGY_PROFILE", "cta_trend_4h")
+    effective_interval = (
+        max(1.0, float(interval_sec))
+        if interval_sec is not None
+        else resolve_default_interval_sec(os.getenv("CRYPTO_STRATEGY_PROFILE"))
+    )
     exec_tf = os.getenv("CRYPTO_EXEC_TIMEFRAME", "").strip() or None
     bot_logger = configure_crypto_bot_logger(log_path=log_path)
     settings = get_settings()
@@ -305,7 +322,7 @@ def run_headless_crypto(
         bot_logger.info(cycle_msg)
         if iterations is not None and cycle >= iterations:
             break
-        time.sleep(max(1.0, float(interval_sec)))
+        time.sleep(effective_interval)
 
     return last_snap
 
@@ -313,15 +330,16 @@ def run_headless_crypto(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Standalone Zero-UI Crypto Trading Runner")
     parser.add_argument("--symbols", type=str, default="", help="Comma-separated symbols, e.g. BTC/USDT,ETH/USDT")
-    parser.add_argument("--interval-sec", type=float, default=float(os.getenv("CRYPTO_BOT_INTERVAL_SEC", "15")))
+    parser.add_argument("--interval-sec", type=float, default=None)
     parser.add_argument("--iterations", type=int, default=0, help="0 = run 24/7 continuously")
     parser.add_argument("--status-file", type=str, default="")
     args = parser.parse_args()
     syms = [s.strip() for s in args.symbols.split(",") if s.strip()] or None
     iters = args.iterations if args.iterations > 0 else None
+    interval = args.interval_sec if args.interval_sec is not None else resolve_default_interval_sec()
     run_headless_crypto(
         symbols=syms,
-        interval_sec=args.interval_sec,
+        interval_sec=interval,
         iterations=iters,
         status_path=args.status_file or None,
     )

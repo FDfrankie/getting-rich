@@ -184,6 +184,70 @@ BNB_USDT_BINANCE_TESTNET = InstrumentSpec(
     min_notional=Decimal("5"),
 )
 
+XRP_USDT_BINANCE_TESTNET = InstrumentSpec(
+    canonical_id="BINANCE_TESTNET:XRPUSDT:PERPETUAL",
+    display_symbol="XRP/USDT",
+    venue_symbol="XRP/USDT:USDT",
+    venue="BINANCE_TESTNET",
+    market_type="PERPETUAL",
+    base_asset="XRP",
+    quote_asset="USDT",
+    settlement_asset="USDT",
+    contract_size=Decimal("1"),
+    price_tick=Decimal("0.0001"),
+    quantity_step=Decimal("0.1"),
+    min_quantity=Decimal("0.1"),
+    min_notional=Decimal("5"),
+)
+
+DOGE_USDT_BINANCE_TESTNET = InstrumentSpec(
+    canonical_id="BINANCE_TESTNET:DOGEUSDT:PERPETUAL",
+    display_symbol="DOGE/USDT",
+    venue_symbol="DOGE/USDT:USDT",
+    venue="BINANCE_TESTNET",
+    market_type="PERPETUAL",
+    base_asset="DOGE",
+    quote_asset="USDT",
+    settlement_asset="USDT",
+    contract_size=Decimal("1"),
+    price_tick=Decimal("0.00001"),
+    quantity_step=Decimal("1"),
+    min_quantity=Decimal("1"),
+    min_notional=Decimal("5"),
+)
+
+AVAX_USDT_BINANCE_TESTNET = InstrumentSpec(
+    canonical_id="BINANCE_TESTNET:AVAXUSDT:PERPETUAL",
+    display_symbol="AVAX/USDT",
+    venue_symbol="AVAX/USDT:USDT",
+    venue="BINANCE_TESTNET",
+    market_type="PERPETUAL",
+    base_asset="AVAX",
+    quote_asset="USDT",
+    settlement_asset="USDT",
+    contract_size=Decimal("1"),
+    price_tick=Decimal("0.01"),
+    quantity_step=Decimal("0.1"),
+    min_quantity=Decimal("0.1"),
+    min_notional=Decimal("5"),
+)
+
+LINK_USDT_BINANCE_TESTNET = InstrumentSpec(
+    canonical_id="BINANCE_TESTNET:LINKUSDT:PERPETUAL",
+    display_symbol="LINK/USDT",
+    venue_symbol="LINK/USDT:USDT",
+    venue="BINANCE_TESTNET",
+    market_type="PERPETUAL",
+    base_asset="LINK",
+    quote_asset="USDT",
+    settlement_asset="USDT",
+    contract_size=Decimal("1"),
+    price_tick=Decimal("0.001"),
+    quantity_step=Decimal("0.01"),
+    min_quantity=Decimal("0.01"),
+    min_notional=Decimal("5"),
+)
+
 INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
     "BTC/USDT": BTC_USDT_BINANCE_TESTNET,
     "BTCUSDT": BTC_USDT_BINANCE_TESTNET,
@@ -193,6 +257,14 @@ INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
     "SOLUSDT": SOL_USDT_BINANCE_TESTNET,
     "BNB/USDT": BNB_USDT_BINANCE_TESTNET,
     "BNBUSDT": BNB_USDT_BINANCE_TESTNET,
+    "XRP/USDT": XRP_USDT_BINANCE_TESTNET,
+    "XRPUSDT": XRP_USDT_BINANCE_TESTNET,
+    "DOGE/USDT": DOGE_USDT_BINANCE_TESTNET,
+    "DOGEUSDT": DOGE_USDT_BINANCE_TESTNET,
+    "AVAX/USDT": AVAX_USDT_BINANCE_TESTNET,
+    "AVAXUSDT": AVAX_USDT_BINANCE_TESTNET,
+    "LINK/USDT": LINK_USDT_BINANCE_TESTNET,
+    "LINKUSDT": LINK_USDT_BINANCE_TESTNET,
 }
 
 

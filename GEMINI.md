@@ -42,7 +42,7 @@ G:\我的雲端硬碟\炒幣\
 │   ├── derivatives_data_loader.py                 # 因果衍生品載入 + P81 雙向欄位別名正規化 (FUNDING_RATE_8H <-> funding_rate)
 │   ├── meta_labeling.py                           # Triple-Barrier + P81 4h CTA 因果 Meta-Labeling (`crypto_ppo` 已標記 ARCHIVED)
 │   ├── multi_symbol_runner.py                     # MultiSymbolBotManager 多幣種並行與組合風控
-│   ├── settings.py / instruments.py               # TradingMode 驗證與幣種精度規格
+│   ├── settings.py / instruments.py               # TradingMode 驗證、8 幣種精確規格與 `OrderExecutionService` 動態精度解析（P81-Final）
 │   └── strategies/
 │       ├── donchian_trend_4h_strategy.py          # ★ P78–P81 主力 4h CTA 趨勢突破 (OI/Funding + BTC EMA + Maker 回撤 + Meta-Prob)
 │       ├── fib_condprob_kline_strategy.py         # ★ P61 費波那契埋伏 + 經驗貝氏 K 線 + 浮盈加碼 + 強弱輪動引擎
@@ -103,7 +103,8 @@ G:\我的雲端硬碟\炒幣\
 
 - **實盤晉升硬門檻 (`backtest_crypto_usdt_walkforward.py`)**：`net_return > 0`、`Sharpe >= 1.00`、`Profit Factor >= 1.25`、`MaxDD <= 15.0%`、`Trades >= 15`（採嚴格 2bps 穿透 Maker 成交模型；最新實證 `SOLUSDT 3m +5.38% / Sharpe 9.25 / PF 3.61 / MaxDD 0.82%`、`BTCUSDT 5m +3.23% / Sharpe 4.84 / PF 1.60 / MaxDD 1.46%`）。
 - **環境變數切換 (`CRYPTO_STRATEGY_PROFILE`)**：
-  - `fib_condprob_3m`（**P77 實盤與 Watchdog 預設**）/ `fib_condprob_5m` / `elite_fib_3m`：P61–P77 頂尖交易員結構模仿引擎（費波那契埋伏 + 貝氏 K 線 + 保本浮盈加碼 + 2.75x 波動率目標槓桿 + 跨幣強弱輪動 + 15m Quarter-Hour OFI + 瀑布後降倉護欄 + P66 BRAIN 短週期反轉 Alpha + P72 VPIN+TFI 逆向毒流防護 + P73/P74 Price-Duration 強度縮放與 24 根死盤阻斷 + 6.0x 淨成本門檻 + P75 `TOP_LS_ZSCORE` 大戶擁擠反向縮放 + **P76 `3.0x ATR` 極端軋空／瀑布 V 轉防護** + **P77 `±12 bps` 淨正報酬保本鎖**；實盤預設 `BTC/USDT` 運行 **5m**、`SOL/USDT` 運行 **3m**）。
+  - `cta_trend_4h`（**P78–P81-Final 實盤與 `headless_crypto_bot.py` 預設**，60s 輪詢、只讀 `BTC/USDT 4h` Lead-Lag 基準、`ETH/USDT,SOL/USDT` 4h 運作、Watchdog 600s PnL 同步防寫競爭）。
+  - `fib_condprob_3m` / `fib_condprob_5m` / `elite_fib_3m`：P61–P77 頂尖交易員結構模仿引擎（15s 輪詢；費波那契埋伏 + 貝氏 K 線 + 保本浮盈加碼 + 2.75x 波動率目標槓桿 + 跨幣強弱輪動 + 15m Quarter-Hour OFI + 瀑布後降倉護欄 + P66 BRAIN 短週期反轉 Alpha + P72 VPIN+TFI 逆向毒流防護 + P73/P74 Price-Duration 強度縮放與 24 根死盤阻斷 + 6.0x 淨成本門檻 + P75 `TOP_LS_ZSCORE` 大戶擁擠反向縮放 + **P76 `3.0x ATR` 極端軋空／瀑布 V 轉防護** + **P77 `±12 bps` 淨正報酬保本鎖**）。
   - `condprob_3m`：舊版 3m 條件機率引擎。
   - `institutional_3m`：多因子機構路由版。
 - **G 槽即時報告（所有 AI 可直接檢視）**：
@@ -116,7 +117,7 @@ G:\我的雲端硬碟\炒幣\
 ## 六、Windows 排程、測試與安全重啟鐵律
 
 1. **推送前測試（必須 100% 通過；2026-11-29 起標準直譯器為 miniconda，`C:\quant_envs\antigravity` 與 `G:\.quant_envs` 均不存在，排程亦已改用此直譯器）**：
-   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p81_hotfix_ci_and_alerts.py tests/test_p81_kb_dual_track_and_repo_manifest.py tests/test_p80_watchdog_backoff_and_dynamic_pyramid.py tests/test_p79_auth_429_hardening.py tests/test_p79_consultant_master_upgrade.py tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py tests/test_p66_brain_alpha_crypto_and_prejudge.py tests/test_p67_live_parity_and_event_funnel.py tests/test_p68_paper_state_persistence.py tests/test_p70_process_detection_and_clean_warnings.py tests/test_p71_fast_lazy_bot_startup.py tests/test_p72_kb_vpin_and_live_parity.py tests/test_p73_price_duration_and_paper_stop_parity.py tests/test_p74_fee_hurdle_and_timestamp_parity.py tests/test_p75_ls_crowding_and_restart_state_parity.py tests/test_p76_squeeze_reversal_guard.py tests/test_p77_net_positive_breakeven_lock.py tests/test_p78_consultant_multiregion_rules.py`
+   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p81_final_closure.py tests/test_p81_hotfix_ci_and_alerts.py tests/test_p81_kb_dual_track_and_repo_manifest.py tests/test_p80_watchdog_backoff_and_dynamic_pyramid.py tests/test_p79_auth_429_hardening.py tests/test_p79_consultant_master_upgrade.py tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py tests/test_p66_brain_alpha_crypto_and_prejudge.py tests/test_p67_live_parity_and_event_funnel.py tests/test_p68_paper_state_persistence.py tests/test_p70_process_detection_and_clean_warnings.py tests/test_p71_fast_lazy_bot_startup.py tests/test_p72_kb_vpin_and_live_parity.py tests/test_p73_price_duration_and_paper_stop_parity.py tests/test_p74_fee_hurdle_and_timestamp_parity.py tests/test_p75_ls_crowding_and_restart_state_parity.py tests/test_p76_squeeze_reversal_guard.py tests/test_p77_net_positive_breakeven_lock.py tests/test_p78_consultant_multiregion_rules.py`
 2. **Git 提交規範**：永遠顯式指定 `git add <files...>`，嚴禁 `git add -A` 或 `git add .`。
 3. **乾淨重啟規範（僅在 `git push origin main` 成功後執行）**：
    ```powershell

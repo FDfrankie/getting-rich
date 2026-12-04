@@ -171,13 +171,13 @@ try {
     Write-Audit "ERR CryptoBot watchdog: $($_.Exception.Message)"
 }
 
-# 3. Single Throttled 5-minute Cloud Crypto PnL Dashboard Sync (zero-lock read-only exporter)
+# 3. Single Throttled Cloud Crypto PnL Dashboard Sync (600s fallback threshold avoids racing headless_crypto_bot's 300s exporter)
 try {
     $pnlFile = "$dir\data_persistence\crypto_pnl_status.json"
     $needsSync = $true
     if (Test-Path $pnlFile) {
         $ageSec = ((Get-Date) - (Get-Item $pnlFile).LastWriteTime).TotalSeconds
-        if ($ageSec -lt 280) {
+        if ($ageSec -lt 600) {
             $needsSync = $false
         }
     }

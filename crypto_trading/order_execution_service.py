@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-from crypto_trading.instruments import BTC_USDT_BINANCE_TESTNET, InstrumentSpec
+from crypto_trading.instruments import BTC_USDT_BINANCE_TESTNET, InstrumentSpec, get_instrument_spec
 from crypto_trading.manual_controller import ManualPositionController
 from crypto_trading.order_manager import OrderManager
 from crypto_trading.risk_manager import RiskManager
@@ -32,12 +32,18 @@ class OrderExecutionService:
         risk_manager: RiskManager | None = None,
         order_manager: OrderManager | None = None,
         manual_controller: ManualPositionController | None = None,
-        instrument: InstrumentSpec = BTC_USDT_BINANCE_TESTNET,
+        instrument: InstrumentSpec | None = None,
     ) -> None:
         self.risk_manager = risk_manager or RiskManager()
         self.order_manager = order_manager or OrderManager()
         self.manual_controller = manual_controller or ManualPositionController()
-        self.instrument = instrument
+        self._explicit_instrument: InstrumentSpec | None = instrument
+        self.instrument = instrument or BTC_USDT_BINANCE_TESTNET
+
+    def _resolve_instrument(self, symbol: str) -> InstrumentSpec:
+        if self._explicit_instrument is not None:
+            return self._explicit_instrument
+        return get_instrument_spec(symbol)
 
     def submit(
         self,
@@ -54,11 +60,12 @@ class OrderExecutionService:
                 "error": f"{intent.symbol} is locked by manual_override",
             }
 
-        norm_qty = self.instrument.normalize_quantity(intent.quantity)
+        spec = self._resolve_instrument(intent.symbol)
+        norm_qty = spec.normalize_quantity(intent.quantity)
         ref_price = Decimal(str(intent.price if intent.price is not None else mark_price))
-        norm_price = self.instrument.normalize_price(ref_price)
+        norm_price = spec.normalize_price(ref_price)
         if not intent.reduce_only:
-            self.instrument.validate_order(norm_qty, norm_price)
+            spec.validate_order(norm_qty, norm_price)
 
         ctx = dict(risk_context or {})
         ctx.setdefault("data_source", "ORDER_EXECUTION_SERVICE")
@@ -67,9 +74,9 @@ class OrderExecutionService:
         ctx.setdefault("reconciliation_fresh", True)
         ctx.setdefault("has_unknown_orders", False)
         ctx.setdefault("exchange_connected", client is not None)
-        ctx.setdefault("step_size", float(self.instrument.quantity_step))
-        ctx.setdefault("tick_size", float(self.instrument.price_tick))
-        ctx.setdefault("min_notional", float(self.instrument.min_notional))
+        ctx.setdefault("step_size", float(spec.quantity_step))
+        ctx.setdefault("tick_size", float(spec.price_tick))
+        ctx.setdefault("min_notional", float(spec.min_notional))
 
         decision = self.risk_manager.evaluate_order(
             symbol=intent.symbol,
@@ -115,7 +122,7 @@ class OrderExecutionService:
             qty = Decimal(str(pos.get("contracts")))
             side = "SELL" if str(pos.get("side", "LONG")).upper() in {"LONG", "BUY"} else "BUY"
             try:
-                norm_q = self.instrument.normalize_quantity(qty)
+                norm_q = self._resolve_instrument(sym).normalize_quantity(qty)
                 res = self.order_manager.execute_with_idempotency(
                     client=client,
                     symbol=sym,

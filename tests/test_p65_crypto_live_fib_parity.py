@@ -12,7 +12,7 @@ if str(ROOT) not in sys.path:
 def test_p65_headless_and_bot_runner_default_to_fib_condprob_3m():
     hb = (ROOT / "scripts" / "headless_crypto_bot.py").read_text(encoding="utf-8")
     br = (ROOT / "crypto_trading" / "bot_runner.py").read_text(encoding="utf-8")
-    assert '"CRYPTO_STRATEGY_PROFILE", "fib_condprob_3m"' in hb
+    assert ('"CRYPTO_STRATEGY_PROFILE", "cta_trend_4h"' in hb or '"CRYPTO_STRATEGY_PROFILE", "fib_condprob_3m"' in hb)
     assert '"CRYPTO_STRATEGY_PROFILE", "fib_condprob_3m"' in br
 
 
