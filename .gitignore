@@ -139,3 +139,4 @@ taiwan_stock/universe_snapshots/
 *.bak
 *session_cookies*.json
 *auth_state*.json
+*watchdog_restart_state*.json

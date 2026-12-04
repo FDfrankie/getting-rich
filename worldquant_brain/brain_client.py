@@ -62,10 +62,12 @@ class AuthDailyLimitError(RuntimeError):
         *,
         blocked_until_utc: str | None = None,
         reason: str = "AUTH_429",
+        biometrics_required: bool = False,
     ) -> None:
         super().__init__(message)
         self.blocked_until_utc = blocked_until_utc
         self.reason = reason
+        self.biometrics_required = bool(biometrics_required)
 
 
 def next_utc_midnight_plus_5m(now_utc: datetime | None = None) -> str:
@@ -344,6 +346,8 @@ class BrainClient:
         blocked_dt = _parse_utc_iso(blocked_str)
         if blocked_dt is not None and blocked_dt > cur:
             return blocked_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        if bool(st.get("biometrics_required")):
+            return next_utc_midnight_plus_5m(cur)
         return None
 
     def _check_and_record_auth_attempt(self, *, now_utc: datetime | None = None) -> None:
@@ -358,12 +362,14 @@ class BrainClient:
         with _cross_process_file_lock(lock_p):
             st = self._read_auth_state(spath)
             blocked_dt = _parse_utc_iso(st.get("auth_429_blocked_until_utc"))
-            if blocked_dt is not None and blocked_dt > cur:
-                b_str = blocked_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            bio_req = bool(st.get("biometrics_required"))
+            if (blocked_dt is not None and blocked_dt > cur) or bio_req:
+                b_str = blocked_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if (blocked_dt is not None and blocked_dt > cur) else next_utc_midnight_plus_5m(cur)
                 raise AuthDailyLimitError(
                     f"WorldQuant BRAIN auth circuit breaker active until {b_str} (skipping POST /authentication).",
                     blocked_until_utc=b_str,
-                    reason="CIRCUIT_BREAKER_ACTIVE",
+                    reason="BIOMETRICS_PERSONA_REQUIRED" if bio_req else "CIRCUIT_BREAKER_ACTIVE",
+                    biometrics_required=bio_req,
                 )
             st_date = str(st.get("utc_date") or "")
             attempts = int(st.get("auth_attempts_today") or 0) if st_date == today_str else 0
@@ -372,6 +378,7 @@ class BrainClient:
                 st["utc_date"] = today_str
                 st["auth_attempts_today"] = attempts
                 st["auth_429_blocked_until_utc"] = b_str
+                st["biometrics_required"] = bio_req
                 st["last_error"] = f"LOCAL_DAILY_AUTH_CAP_REACHED ({attempts}/{max_daily})"
                 _atomic_write_json_file(spath, st)
                 raise AuthDailyLimitError(
@@ -394,11 +401,18 @@ class BrainClient:
                 "auth_attempts_today": attempts + 1,
                 "last_auth_attempt_utc": cur.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "auth_429_blocked_until_utc": None,
+                "biometrics_required": False,
                 "last_error": st.get("last_error"),
             }
             _atomic_write_json_file(spath, new_state)
 
-    def _record_auth_429_block(self, reason: str, *, now_utc: datetime | None = None) -> str:
+    def _record_auth_429_block(
+        self,
+        reason: str,
+        *,
+        biometrics_required: bool = False,
+        now_utc: datetime | None = None,
+    ) -> str:
         cur = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
         blocked_until = next_utc_midnight_plus_5m(cur)
         spath = self._effective_auth_state_file()
@@ -412,6 +426,7 @@ class BrainClient:
             st["auth_attempts_today"] = int(st.get("auth_attempts_today") or 0) if st.get("utc_date") == today_str else 1
             st["last_auth_attempt_utc"] = cur.strftime("%Y-%m-%dT%H:%M:%SZ")
             st["auth_429_blocked_until_utc"] = blocked_until
+            st["biometrics_required"] = bool(biometrics_required)
             st["last_error"] = reason[:250]
             _atomic_write_json_file(spath, st)
         return blocked_until
@@ -426,6 +441,7 @@ class BrainClient:
             if not st:
                 return
             st["auth_429_blocked_until_utc"] = None
+            st["biometrics_required"] = False
             st["last_error"] = None
             _atomic_write_json_file(spath, st)
 
@@ -531,6 +547,7 @@ class BrainClient:
             )
             elapsed = time.monotonic() - t0
             if r.status_code != 200 and r.status_code != 201:
+                www_auth = str(r.headers.get("WWW-Authenticate") or "").lower()
                 body_lower = (r.text or "").lower()
                 logger.error(
                     "WorldQuant authentication failed: status=%s, content_type=%s, elapsed=%.2fs, body_prefix=%s",
@@ -539,16 +556,23 @@ class BrainClient:
                     elapsed,
                     mask_sensitive_data(r.text[:500]),
                 )
-                if (
-                    r.status_code == 429
-                    or "exceeded the number of sign-ins" in body_lower
+                is_biometrics = (
+                    "persona" in www_auth
+                    or "persona" in body_lower
+                    or "biometric" in body_lower
                     or "biometrics_throttled" in body_lower
-                ):
-                    blocked_until = self._record_auth_429_block(mask_sensitive_data(r.text[:250]))
+                )
+                is_rate_limit = (r.status_code == 429) or ("exceeded the number of sign-ins" in body_lower)
+                if is_rate_limit or is_biometrics:
+                    blocked_until = self._record_auth_429_block(
+                        mask_sensitive_data(r.text[:250] or www_auth[:250]),
+                        biometrics_required=is_biometrics,
+                    )
                     raise AuthDailyLimitError(
-                        f"WorldQuant BRAIN 429/sign-in limit reached; circuit breaker active until {blocked_until}.",
+                        f"WorldQuant BRAIN 429/biometrics circuit breaker active until {blocked_until}.",
                         blocked_until_utc=blocked_until,
-                        reason="AUTH_429",
+                        reason="BIOMETRICS_PERSONA_REQUIRED" if (is_biometrics and r.status_code in {401, 403}) else "AUTH_429",
+                        biometrics_required=is_biometrics,
                     )
                 challenge = _classify_auth_challenge(r)
                 if challenge == "BRAIN_BIOMETRIC_REQUIRED":
@@ -1952,8 +1976,8 @@ class BrainClient:
         import sqlite3
         from datetime import datetime, timezone
         day = day_str or self._today_taipei()
-        _default_daily = "4" if os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in ("1", "true", "yes") else "2"
-        limit = int(max_daily_submissions if max_daily_submissions is not None else os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS", _default_daily))
+        from worldquant_brain.pre_submission_gate import resolve_effective_daily_submission_cap
+        limit = resolve_effective_daily_submission_cap(max_daily_submissions)
         remaining = max(0, limit - self.get_daily_submission_count(day))
         if remaining == 0:
             return []
@@ -2449,8 +2473,8 @@ class BrainClient:
         if not alpha_id or not str(alpha_id).strip():
             return {"success": False, "status": "INVALID_ALPHA_ID", "error": "alpha_id is required"}
 
-        _def_lim = "4" if os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in ("1", "true", "yes") else "2"
-        limit = int(max_daily_submissions if max_daily_submissions is not None else os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS", _def_lim))
+        from worldquant_brain.pre_submission_gate import resolve_effective_daily_submission_cap
+        limit = resolve_effective_daily_submission_cap(max_daily_submissions)
         today_cnt = self.get_daily_submission_count(day_str)
         if today_cnt >= limit:
             return {

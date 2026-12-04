@@ -22,9 +22,11 @@ if str(PROJECT_ROOT) not in sys.path:
 from worldquant_brain.alpha_miner import extract_expression_skeleton
 from worldquant_brain.consultant_rules import (
     CONSULTANT_REGION_PROFILES,
+    assemble_superalpha_candidate_basket,
     build_consultant_overfit_probes,
     build_reserve_activation_and_port_plan,
     build_superalpha_selection_plan,
+    compute_dynamic_slot_allocation,
     compute_pyramid_coverage,
     tag_special_alpha_programs,
 )
@@ -280,6 +282,21 @@ def build_consultant_plans(
 
     os.makedirs(reserve_out_path.parent, exist_ok=True)
     _atomic_write_json(reserve_out_path, reserve_output)
+    _atomic_write_json(pyramid_out_path, pyramid_output)
+    basket_out_path = reserve_out_path.parent / "superalpha_basket_plan.json"
+    basket = assemble_superalpha_candidate_basket(
+        superalpha_pool,
+        max_alphas=10,
+        max_pairwise_corr=0.45,
+        skeleton_fn=extract_expression_skeleton,
+        output_path=basket_out_path,
+    )
+    pyramid_output["superalpha_basket_summary"] = {
+        "selected_count": basket["selected_count"],
+        "regions_represented": basket["regions_represented"],
+        "categories_represented": basket["categories_represented"],
+    }
+    pyramid_output["dynamic_slot_allocation"] = compute_dynamic_slot_allocation(submitted_list, total_slots=8)
     _atomic_write_json(pyramid_out_path, pyramid_output)
     return reserve_output, pyramid_output
 

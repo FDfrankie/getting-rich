@@ -367,6 +367,8 @@ def sync_vault_snapshot_to_drive(
     status_path = Path(status_json_path) if status_json_path is not None else (BASE_DIR / "data_persistence" / "brain_pending_status.json")
     _pyramid_cov: dict[str, Any] = {}
     _superalpha_ready_count = 0
+    _superalpha_basket_count = 0
+    _dynamic_slot_allocation: dict[str, Any] = {}
     _pyramid_plan_file = status_path.parent / "consultant_pyramid_and_superalpha_plan.json"
     if not _pyramid_plan_file.exists():
         _pyramid_plan_file = BASE_DIR / "data_persistence" / "consultant_pyramid_and_superalpha_plan.json"
@@ -376,6 +378,23 @@ def sync_vault_snapshot_to_drive(
             if isinstance(_plan_obj, dict):
                 _pyramid_cov = dict(_plan_obj.get("pyramid_coverage") or {})
                 _superalpha_ready_count = int((_plan_obj.get("superalpha_plan") or {}).get("selected_count", 0) or 0)
+                _dynamic_slot_allocation = dict(_plan_obj.get("dynamic_slot_allocation") or {})
+        except Exception:
+            pass
+    _basket_plan_file = status_path.parent / "superalpha_basket_plan.json"
+    if not _basket_plan_file.exists():
+        _basket_plan_file = BASE_DIR / "data_persistence" / "superalpha_basket_plan.json"
+    if _basket_plan_file.exists():
+        try:
+            _b_obj = json.loads(_basket_plan_file.read_text(encoding="utf-8"))
+            if isinstance(_b_obj, dict):
+                _superalpha_basket_count = int(_b_obj.get("selected_count", 0) or 0)
+        except Exception:
+            pass
+    if _cons_active and not _dynamic_slot_allocation:
+        try:
+            from worldquant_brain.consultant_rules import compute_dynamic_slot_allocation
+            _dynamic_slot_allocation = compute_dynamic_slot_allocation([], unlocked_regions=_regions_unlocked, total_slots=8)
         except Exception:
             pass
 
@@ -388,6 +407,8 @@ def sync_vault_snapshot_to_drive(
         "regions_unlocked": _regions_unlocked,
         "pyramid_coverage": _pyramid_cov,
         "superalpha_ready_count": _superalpha_ready_count,
+        "superalpha_basket_count": _superalpha_basket_count,
+        "dynamic_slot_allocation": _dynamic_slot_allocation,
         "pending_count": len(pending_alphas),
         "consultant_reserve_count": consultant_reserve_count,
         "archived_formulas_total": archived_formulas_total,
@@ -492,8 +513,8 @@ def run_headless_miner(
     auto_submit = os.getenv("BRAIN_AUTO_SUBMIT_ENABLED", "true").lower() == "true"
     submit_immediately = os.getenv("BRAIN_SUBMIT_IMMEDIATELY", "false").lower() == "true"
     flush_hour = int(os.getenv("BRAIN_DAILY_FLUSH_HOUR", "22") or "22")
-    _def_daily = "4" if is_consultant_mode() else "2"
-    max_daily = int(os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS", _def_daily) or _def_daily)
+    from worldquant_brain.pre_submission_gate import resolve_effective_daily_submission_cap, verify_four_gate_overfit_probe
+    max_daily = resolve_effective_daily_submission_cap()
     enable_local_pv = os.getenv("BRAIN_LOCAL_PV_SCREENING", "true").lower() == "true"
     allow_pv_dl = os.getenv("BRAIN_LOCAL_PV_AUTO_DOWNLOAD", "false").lower() == "true"
     local_screener = LocalCrossSectionalScreener() if enable_local_pv else None
@@ -807,6 +828,9 @@ def run_headless_miner(
                             _expr = str(_cand.get("expression") or "").strip()
                             if not _aid or not _expr or int(_cand.get("fail_count") or 0) > 0:
                                 continue
+                            _probe_ok, _ = verify_four_gate_overfit_probe(_cand)
+                            if not _probe_ok:
+                                continue
                             _st = client.stage_candidate_for_daily_selection(
                                 _aid,
                                 _expr,
@@ -906,9 +930,22 @@ def run_headless_miner(
                 exhausted = False
                 if time.monotonic() >= cooldown_until:
                     dispatch_cap = 1 if _consec_429["count"] > 0 else eff_workers
+                    _dyn_alloc: dict[str, Any] = {}
+                    _explore_targets: list[dict[str, Any]] = []
+                    _port_budget = dispatch_cap
+                    if is_consultant_mode():
+                        try:
+                            from worldquant_brain.consultant_rules import compute_dynamic_slot_allocation, sanitize_regional_sim_settings
+                            _dyn_alloc = compute_dynamic_slot_allocation([], total_slots=max(2, dispatch_cap))
+                            _explore_targets = list(_dyn_alloc.get("exploration_slots") or [])
+                            _port_budget = max(1, int(_dyn_alloc.get("refinement_and_port_slot_count", 1) or 1))
+                        except Exception:
+                            pass
+                    _port_dispatched_cycle = 0
                     while len(in_flight) < dispatch_cap and time.monotonic() < deadline:
-                        if consultant_port_queue:
+                        if consultant_port_queue and _port_dispatched_cycle < _port_budget:
                             batch = consultant_port_queue.pop(0)
+                            _port_dispatched_cycle += 1
                         else:
                             raw_size = eff_batch * 4 if (local_screener and pv_panel_ready) else eff_batch
                             batch = funnel.next_batch(datasets_fields, batch_size=raw_size)
@@ -925,10 +962,23 @@ def run_headless_miner(
                         elif len(batch) > eff_batch:
                             batch = batch[:eff_batch]
                         if is_consultant_mode():
-                            for _bi in batch:
+                            for _b_idx, _bi in enumerate(batch):
                                 _b_stage = str(_bi.get("stage") or "STAGE1").strip().upper()
+                                _b_sett = dict(_bi.get("settings") or {})
+                                if _b_stage == "STAGE1" and _explore_targets and not str(_bi.get("dataset_id") or "").startswith("port_"):
+                                    _tgt = _explore_targets[(stats["batches"] + _b_idx) % len(_explore_targets)]
+                                    _b_sett.setdefault("region", _tgt["region"])
+                                    if _b_sett.get("region") == "USA" and _tgt["region"] != "USA":
+                                        _b_sett["region"] = _tgt["region"]
+                                        _b_sett["universe"] = _tgt["universe"]
+                                        _b_sett["neutralization"] = _tgt["neutralization"]
+                                        _b_sett["maxTrade"] = _tgt["maxTrade"]
+                                    try:
+                                        _b_sett = sanitize_regional_sim_settings(_b_sett, consultant_mode=True, quick_mode=True)
+                                    except Exception:
+                                        pass
                                 _bi["settings"] = apply_consultant_quick_mode(
-                                    _bi.get("settings") or {},
+                                    _b_sett,
                                     quick_mode=(_b_stage == "STAGE1"),
                                 )
                         stats["mined"] += len(batch)

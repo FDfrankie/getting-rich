@@ -1,0 +1,109 @@
+{
+  "selected_count": 10,
+  "max_alphas": 10,
+  "max_pairwise_corr": 0.45,
+  "regions_represented": [
+    "USA"
+  ],
+  "categories_represented": [
+    "analyst",
+    "fundamental",
+    "option",
+    "other",
+    "pv"
+  ],
+  "selection_expression": "own && (self_correlation < 0.45) && (prod_correlation < 0.70) && (turnover < 0.30)",
+  "combo_expression": "1 / turnover",
+  "basket": [
+    {
+      "alpha_id": "RReoNlgn",
+      "region": "USA",
+      "category": "analyst",
+      "sharpe": 2.82,
+      "fitness": 2.4,
+      "turnover": 0.1414,
+      "expression": "0.5 * group_rank(ts_rank(operating_income / (equity + 0.001), 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / (close + 0.001), 126), industry)"
+    },
+    {
+      "alpha_id": "KPVMpdKl",
+      "region": "USA",
+      "category": "other",
+      "sharpe": 1.65,
+      "fitness": 1.56,
+      "turnover": 0.1406,
+      "expression": "ts_decay_linear(group_rank(ts_zscore(ts_delta(ts_backfill(vec_avg(nws18_relevance_fast_d1), 5) / cap, 2), 20), subindustry), 60)"
+    },
+    {
+      "alpha_id": "N1K3bW57",
+      "region": "USA",
+      "category": "fundamental",
+      "sharpe": 2.07,
+      "fitness": 1.37,
+      "turnover": 0.2059,
+      "expression": "group_rank(ts_scale(ts_backfill(cashflow_op, 60) / cap, 120), industry)"
+    },
+    {
+      "alpha_id": "A1LvEEWY",
+      "region": "USA",
+      "category": "option",
+      "sharpe": 2.08,
+      "fitness": 1.35,
+      "turnover": 0.2848,
+      "expression": "ts_decay_linear(group_rank(ts_zscore(ts_delta(ts_backfill(historical_volatility_120, 2) / cap, 2), 20), subindustry), 5)"
+    },
+    {
+      "alpha_id": "GrQ9E23P",
+      "region": "USA",
+      "category": "pv",
+      "sharpe": 1.6,
+      "fitness": 1.22,
+      "turnover": 0.1345,
+      "expression": "group_rank(ts_av_diff(ts_backfill(fn_allowance_for_doubtful_accounts_receivable_a, 60) / cap, 60), subindustry)"
+    },
+    {
+      "alpha_id": "mLKwLPr9",
+      "region": "USA",
+      "category": "analyst",
+      "sharpe": 2.46,
+      "fitness": 1.95,
+      "turnover": 0.1323,
+      "expression": "group_rank(ts_scale(ts_backfill(adj_net_income_median, 5) / cap, 120), subindustry)"
+    },
+    {
+      "alpha_id": "P0P2GAAx",
+      "region": "USA",
+      "category": "analyst",
+      "sharpe": 2.46,
+      "fitness": 1.92,
+      "turnover": 0.1664,
+      "expression": "group_rank(ts_rank(ts_backfill(adj_net_income_median, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)"
+    },
+    {
+      "alpha_id": "legvaRKA",
+      "region": "USA",
+      "category": "analyst",
+      "sharpe": 2.42,
+      "fitness": 1.91,
+      "turnover": 0.1332,
+      "expression": "group_rank(ts_scale(ts_backfill(adj_net_income_avg, 5) / cap, 120), subindustry)"
+    },
+    {
+      "alpha_id": "2rG7OjWZ",
+      "region": "USA",
+      "category": "analyst",
+      "sharpe": 2.42,
+      "fitness": 1.88,
+      "turnover": 0.1667,
+      "expression": "group_rank(ts_rank(ts_backfill(adj_net_income_avg, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)"
+    },
+    {
+      "alpha_id": "3qGPbZ6X",
+      "region": "USA",
+      "category": "analyst",
+      "sharpe": 2.27,
+      "fitness": 1.88,
+      "turnover": 0.1627,
+      "expression": "group_rank(ts_rank(ts_backfill(anl4_afv4_cfps_median, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)"
+    }
+  ]
+}

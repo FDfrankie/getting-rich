@@ -775,3 +775,255 @@ def build_reserve_activation_and_port_plan(
         "cross_region_port_jobs_count": len(port_jobs),
         "cross_region_port_jobs": port_jobs,
     }
+
+
+def _infer_pyramid_category(record: Mapping[str, Any]) -> str:
+    raw = str(
+        record.get("category")
+        or record.get("dataset_category")
+        or record.get("domain")
+        or record.get("dataset_id")
+        or ""
+    ).strip().lower()
+    for k in ("fundamental", "analyst", "model", "option", "risk", "macro", "pv", "news", "social"):
+        if k in raw:
+            return "other" if k in ("news", "social") else k
+    expr_low = str(record.get("expression") or "").lower()
+    if any(tok in expr_low for tok in ("est_eps", "anl4_", "adj_net_income", "analyst")):
+        return "analyst"
+    if any(tok in expr_low for tok in ("fscore_", "model16", "composite_factor", "mdl")):
+        return "model"
+    if any(tok in expr_low for tok in ("operating_income", "cashflow", "assets", "liabilities", "bookvalue", "cogs", "ebitda", "debt", "equity")):
+        return "fundamental"
+    if any(tok in expr_low for tok in ("implied_volatility", "historical_volatility", "pcr_oi", "breakeven")):
+        return "option"
+    if any(tok in expr_low for tok in ("beta_last_", "systematic_risk", "unsystematic_risk")):
+        return "risk"
+    if any(tok in expr_low for tok in ("returns", "close", "volume", "vwap", "high", "low")):
+        return "pv"
+    return "other"
+
+
+def compute_dynamic_slot_allocation(
+    submitted_records: Sequence[Mapping[str, Any]],
+    unlocked_regions: Sequence[str] | None = None,
+    total_slots: int = 8,
+) -> dict[str, Any]:
+    """P80: Dynamic 30-Pyramid Gap Allocator splitting 8 Consultant slots into ~60% (5) Explore vs ~40% (3) Refine/Port."""
+    cov = compute_pyramid_coverage(submitted_records)
+    allowed = tuple(
+        r.strip().upper()
+        for r in (unlocked_regions or parse_enabled_regions())
+        if str(r or "").strip().upper() in CONSULTANT_REGION_PROFILES
+    ) or tuple(CONSULTANT_REGION_PROFILES.keys())
+
+    tot = max(2, int(total_slots))
+    refine_cnt = max(1, int(round(tot * 0.375)))
+    explore_cnt = max(1, tot - refine_cnt)
+
+    # Low-crowding multiplier keeps saturated USA behind EUR/ASI/IND/TWN/KOR/GLB/HKG/JPN
+    ranked_targets: list[dict[str, Any]] = []
+    for t in cov.get("missing_targets", []):
+        reg = str(t.get("region") or "USA").strip().upper()
+        if reg not in allowed or reg not in CONSULTANT_REGION_PROFILES:
+            continue
+        prof = CONSULTANT_REGION_PROFILES[reg]
+        crowding_mult = 0.45 if reg == "USA" else 1.0
+        cat = str(t.get("category") or "fundamental").lower()
+        matching_ds = [d for d in prof.priority_datasets if cat in d.lower()]
+        if not matching_ds:
+            matching_ds = list(prof.priority_datasets[:2])
+        lo_d, hi_d = prof.recommended_decay_range
+        deficit = int(t.get("deficit") or 1)
+        pyr_mult = round(float(prof.pyramid_weight) * 10.0 * crowding_mult * (1.0 + 0.1 * deficit), 4)
+        ranked_targets.append({
+            "region": reg,
+            "category": cat,
+            "delay": int(t.get("delay", 1)),
+            "universe": prof.default_universe,
+            "neutralization": prof.preferred_neutralizations[0],
+            "recommended_decay": (lo_d + hi_d) // 2,
+            "maxTrade": "ON" if prof.require_max_trade_on else "OFF",
+            "deficit": deficit,
+            "pyramid_multiplier": pyr_mult,
+            "priority_datasets": tuple(matching_ds),
+            "mode": "STAGE1_QUICK",
+        })
+
+    if not ranked_targets:
+        for reg in allowed:
+            if reg not in CONSULTANT_REGION_PROFILES:
+                continue
+            prof = CONSULTANT_REGION_PROFILES[reg]
+            crowding_mult = 0.45 if reg == "USA" else 1.0
+            lo_d, hi_d = prof.recommended_decay_range
+            ranked_targets.append({
+                "region": reg,
+                "category": "fundamental",
+                "delay": 1,
+                "universe": prof.default_universe,
+                "neutralization": prof.preferred_neutralizations[0],
+                "recommended_decay": (lo_d + hi_d) // 2,
+                "maxTrade": "ON" if prof.require_max_trade_on else "OFF",
+                "deficit": 0,
+                "pyramid_multiplier": round(float(prof.pyramid_weight) * 10.0 * crowding_mult, 4),
+                "priority_datasets": prof.priority_datasets[:2],
+                "mode": "STAGE1_QUICK",
+            })
+
+    ranked_targets.sort(key=lambda x: (float(x["pyramid_multiplier"]), int(x["deficit"])), reverse=True)
+    exploration_slots: list[dict[str, Any]] = []
+    for idx in range(explore_cnt):
+        base_t = dict(ranked_targets[idx % len(ranked_targets)])
+        base_t["slot_index"] = idx + 1
+        exploration_slots.append(base_t)
+
+    refinement_slots: list[dict[str, Any]] = []
+    for idx in range(refine_cnt):
+        role = "STAGE2_FULL_NEAR_MISS" if idx < max(1, refine_cnt - 1) else "CONSULTANT_RESERVE_CROSS_REGION_PORT"
+        refinement_slots.append({
+            "slot_index": explore_cnt + idx + 1,
+            "role": role,
+            "simulationMode": "FULL" if role == "STAGE2_FULL_NEAR_MISS" else "QUICK",
+        })
+
+    return {
+        "total_slots": tot,
+        "exploration_slot_count": explore_cnt,
+        "refinement_and_port_slot_count": refine_cnt,
+        "exploration_ratio": round(explore_cnt / tot, 4),
+        "refinement_ratio": round(refine_cnt / tot, 4),
+        "exploration_slots": exploration_slots,
+        "refinement_and_port_slots": refinement_slots,
+        "coverage_summary": {
+            "filled_pyramids": cov["filled_pyramids"],
+            "total_blueprint_pyramids": cov["total_blueprint_pyramids"],
+            "coverage_ratio": cov["coverage_ratio"],
+            "uncovered_count": len(cov["missing_targets"]),
+        },
+    }
+
+
+def assemble_superalpha_candidate_basket(
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    max_alphas: int = 10,
+    max_pairwise_corr: float = 0.45,
+    skeleton_fn: Any = None,
+    output_path: Any = None,
+) -> dict[str, Any]:
+    """P80: Select up to 10 orthogonal, multi-region/category Value-Factor Alphas for SuperAlpha composition."""
+    qualified: list[dict[str, Any]] = []
+    for raw in candidates:
+        q = evaluate_consultant_alpha_quality(raw)
+        if not q["passed_value_factor"]:
+            continue
+        row = dict(raw)
+        sett = row.get("settings") if isinstance(row.get("settings"), Mapping) else {}
+        row["region"] = str(row.get("region") or sett.get("region") or "USA").strip().upper() or "USA"
+        row["category"] = _infer_pyramid_category(row)
+        row["_vf_score"] = round(float(row.get("fitness") or 0.0) * 1.5 + float(row.get("sharpe") or 0.0), 4)
+        qualified.append(row)
+
+    # Sort best candidates first as pool
+    qualified.sort(key=lambda r: (float(r.get("fitness") or 0.0), float(r.get("sharpe") or 0.0)), reverse=True)
+
+    selected: list[dict[str, Any]] = []
+    selected_raw: list[Mapping[str, Any]] = []
+    seen_skels: set[str] = set()
+    seen_reg_cat: set[tuple[str, str]] = set()
+    seen_regions: set[str] = set()
+    seen_cats: set[str] = set()
+    corr_limit = float(max_pairwise_corr)
+
+    def _pair_corr_ok(cand: Mapping[str, Any], picked: Sequence[Mapping[str, Any]]) -> bool:
+        cmap = cand.get("pairwise_corr") or cand.get("correlations") or {}
+        if isinstance(cmap, Mapping):
+            for p in picked:
+                pid = str(p.get("alpha_id") or p.get("brain_alpha_id") or "")
+                if pid and pid in cmap:
+                    try:
+                        if abs(float(cmap[pid])) >= corr_limit:
+                            return False
+                    except (TypeError, ValueError):
+                        pass
+        cid = str(cand.get("alpha_id") or cand.get("brain_alpha_id") or "")
+        for p in picked:
+            pmap = p.get("pairwise_corr") or p.get("correlations") or {}
+            if cid and isinstance(pmap, Mapping) and cid in pmap:
+                try:
+                    if abs(float(pmap[cid])) >= corr_limit:
+                        return False
+                except (TypeError, ValueError):
+                    pass
+        return True
+
+    pool = list(qualified)
+    while pool and len(selected) < max(1, int(max_alphas)):
+        best_idx = -1
+        best_rank: tuple[int, int, int, float, float] | None = None
+        for idx, cand in enumerate(pool):
+            expr = str(cand.get("expression") or "").strip()
+            skel = str(skeleton_fn(expr) or expr[:80]) if callable(skeleton_fn) else expr[:80]
+            if skel in seen_skels:
+                continue
+            if not _pair_corr_ok(cand, selected_raw):
+                continue
+            reg = str(cand["region"])
+            cat = str(cand["category"])
+            rank_key = (
+                1 if (reg, cat) not in seen_reg_cat else 0,
+                1 if reg not in seen_regions else 0,
+                1 if cat not in seen_cats else 0,
+                float(cand.get("fitness") or 0.0),
+                float(cand.get("sharpe") or 0.0),
+            )
+            if best_rank is None or rank_key > best_rank:
+                best_rank = rank_key
+                best_idx = idx
+        if best_idx < 0:
+            break
+        chosen = pool.pop(best_idx)
+        expr = str(chosen.get("expression") or "").strip()
+        skel = str(skeleton_fn(expr) or expr[:80]) if callable(skeleton_fn) else expr[:80]
+        seen_skels.add(skel)
+        seen_reg_cat.add((str(chosen["region"]), str(chosen["category"])))
+        seen_regions.add(str(chosen["region"]))
+        seen_cats.add(str(chosen["category"]))
+        selected_raw.append(chosen)
+        selected.append({
+            "alpha_id": str(chosen.get("alpha_id") or chosen.get("brain_alpha_id") or ""),
+            "region": chosen["region"],
+            "category": chosen["category"],
+            "sharpe": float(chosen.get("sharpe") or 0.0),
+            "fitness": float(chosen.get("fitness") or 0.0),
+            "turnover": float(chosen.get("turnover") or 0.0),
+            "expression": expr,
+        })
+
+    result = {
+        "selected_count": len(selected),
+        "max_alphas": int(max_alphas),
+        "max_pairwise_corr": corr_limit,
+        "regions_represented": sorted(seen_regions),
+        "categories_represented": sorted(seen_cats),
+        "selection_expression": f"own && (self_correlation < {corr_limit:.2f}) && (prod_correlation < 0.70) && (turnover < 0.30)",
+        "combo_expression": "1 / turnover",
+        "basket": selected,
+    }
+    if output_path is not None:
+        import json as _json_out
+        from pathlib import Path as _PathOut
+        p_out = _PathOut(output_path)
+        p_out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p_out.with_suffix(p_out.suffix + f".{os.getpid()}.tmp")
+        try:
+            tmp.write_text(_json_out.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, p_out)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+    return result

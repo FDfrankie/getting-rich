@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-12-04T08:42:50.376635+00:00",
+  "generated_at_utc": "2026-12-04T09:31:30.294526+00:00",
   "submitted_active_count": 14,
   "pyramid_coverage": {
     "total_blueprint_pyramids": 30,
@@ -1322,5 +1322,132 @@
         }
       ]
     }
-  ]
+  ],
+  "superalpha_basket_summary": {
+    "selected_count": 10,
+    "regions_represented": [
+      "USA"
+    ],
+    "categories_represented": [
+      "analyst",
+      "fundamental",
+      "option",
+      "other",
+      "pv"
+    ]
+  },
+  "dynamic_slot_allocation": {
+    "total_slots": 8,
+    "exploration_slot_count": 5,
+    "refinement_and_port_slot_count": 3,
+    "exploration_ratio": 0.625,
+    "refinement_ratio": 0.375,
+    "exploration_slots": [
+      {
+        "region": "GLB",
+        "category": "fundamental",
+        "delay": 1,
+        "universe": "TOP3000",
+        "neutralization": "COUNTRY",
+        "recommended_decay": 5,
+        "maxTrade": "OFF",
+        "deficit": 1,
+        "pyramid_multiplier": 1.76,
+        "priority_datasets": [
+          "fundamental6"
+        ],
+        "mode": "STAGE1_QUICK",
+        "slot_index": 1
+      },
+      {
+        "region": "GLB",
+        "category": "analyst",
+        "delay": 1,
+        "universe": "TOP3000",
+        "neutralization": "COUNTRY",
+        "recommended_decay": 5,
+        "maxTrade": "OFF",
+        "deficit": 1,
+        "pyramid_multiplier": 1.76,
+        "priority_datasets": [
+          "analyst69",
+          "analyst4"
+        ],
+        "mode": "STAGE1_QUICK",
+        "slot_index": 2
+      },
+      {
+        "region": "GLB",
+        "category": "other",
+        "delay": 1,
+        "universe": "TOP3000",
+        "neutralization": "COUNTRY",
+        "recommended_decay": 5,
+        "maxTrade": "OFF",
+        "deficit": 1,
+        "pyramid_multiplier": 1.76,
+        "priority_datasets": [
+          "model77",
+          "risk62"
+        ],
+        "mode": "STAGE1_QUICK",
+        "slot_index": 3
+      },
+      {
+        "region": "GLB",
+        "category": "model",
+        "delay": 1,
+        "universe": "TOP3000",
+        "neutralization": "COUNTRY",
+        "recommended_decay": 5,
+        "maxTrade": "OFF",
+        "deficit": 1,
+        "pyramid_multiplier": 1.76,
+        "priority_datasets": [
+          "model77"
+        ],
+        "mode": "STAGE1_QUICK",
+        "slot_index": 4
+      },
+      {
+        "region": "GLB",
+        "category": "pv",
+        "delay": 1,
+        "universe": "TOP3000",
+        "neutralization": "COUNTRY",
+        "recommended_decay": 5,
+        "maxTrade": "OFF",
+        "deficit": 1,
+        "pyramid_multiplier": 1.76,
+        "priority_datasets": [
+          "pv1"
+        ],
+        "mode": "STAGE1_QUICK",
+        "slot_index": 5
+      }
+    ],
+    "refinement_and_port_slots": [
+      {
+        "slot_index": 6,
+        "role": "STAGE2_FULL_NEAR_MISS",
+        "simulationMode": "FULL"
+      },
+      {
+        "slot_index": 7,
+        "role": "STAGE2_FULL_NEAR_MISS",
+        "simulationMode": "FULL"
+      },
+      {
+        "slot_index": 8,
+        "role": "CONSULTANT_RESERVE_CROSS_REGION_PORT",
+        "simulationMode": "QUICK"
+      }
+    ],
+    "coverage_summary": {
+      "filled_pyramids": 1,
+      "total_blueprint_pyramids": 30,
+      "coverage_ratio": 0.0333,
+      "uncovered_count": 29
+    }
+  }
 }

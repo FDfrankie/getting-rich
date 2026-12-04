@@ -1,8 +1,73 @@
 from __future__ import annotations
 
+import os
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import Any, Mapping
+
+
+REQUIRED_OVERFIT_4GATES: tuple[str, ...] = (
+    "sub_universe_robustness",
+    "delay_stability",
+    "neutralization_invariance",
+    "parameter_perturbation",
+)
+
+
+def resolve_effective_daily_submission_cap(
+    base_cap: int | None = None,
+    *,
+    consultant_mode: bool | None = None,
+) -> int:
+    """P80 Gradual Submission Rollout Guard: cap daily submissions by BRAIN_ROLLOUT_DAILY_CAP if set."""
+    is_cons = (
+        os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in {"1", "true", "yes"}
+        if consultant_mode is None
+        else bool(consultant_mode)
+    )
+    default_cap = 4 if is_cons else 2
+    if base_cap is None:
+        env_max = os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS", "").strip()
+        cap = int(env_max) if env_max else default_cap
+    else:
+        cap = int(base_cap)
+    cap = max(0, cap)
+    rollout_raw = os.getenv("BRAIN_ROLLOUT_DAILY_CAP", "").strip()
+    if rollout_raw:
+        try:
+            rollout_cap = int(rollout_raw)
+            if rollout_cap >= 0:
+                cap = min(cap, rollout_cap)
+        except ValueError:
+            pass
+    return cap
+
+
+def verify_four_gate_overfit_probe(record: Mapping[str, Any]) -> tuple[bool, tuple[str, ...]]:
+    """Verify all 4 Consultant Overfit Probe gates pass for reserve activation candidates."""
+    probes = record.get("overfit_probes") or record.get("overfit_probe_summary") or record.get("overfit_4gate_summary")
+    if isinstance(probes, Mapping):
+        if probes.get("all_passed") is True:
+            return True, ()
+        failed: list[str] = []
+        gates = probes.get("gates") if isinstance(probes.get("gates"), Mapping) else probes
+        for g in REQUIRED_OVERFIT_4GATES:
+            val = gates.get(g)
+            passed = val.get("passed") if isinstance(val, Mapping) else val
+            if passed is not True:
+                failed.append(g)
+        return len(failed) == 0, tuple(failed)
+    if isinstance(probes, list) and len(probes) >= 4:
+        passed_names = {
+            str(p.get("gate") or p.get("name") or "").strip().lower()
+            for p in probes
+            if isinstance(p, Mapping) and p.get("passed") is True
+        }
+        if all(g in passed_names for g in REQUIRED_OVERFIT_4GATES) or len(
+            [p for p in probes if isinstance(p, Mapping) and p.get("passed") is True]
+        ) >= 4:
+            return True, ()
+    return False, REQUIRED_OVERFIT_4GATES
 
 
 class GateVerdict(StrEnum):
@@ -152,6 +217,14 @@ def evaluate_pre_submission(
         ):
             if record.get(key) is not True:
                 reasons.append(code)
+
+    is_reserve_activation = bool(record.get("is_consultant_reserve")) or (
+        str(record.get("source") or "").strip().upper() == "CONSULTANT_RESERVE_LADDER"
+    )
+    if is_reserve_activation:
+        probe_ok, missing_gates = verify_four_gate_overfit_probe(record)
+        if not probe_ok:
+            reasons.append("OVERFIT_4GATE_PROBE_NOT_PASSED:" + ",".join(missing_gates))
 
     if automatic:
         if not bool(record.get("submit_ready")):
