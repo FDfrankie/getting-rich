@@ -1,8 +1,6 @@
 name: WorldQuant BRAIN Headless Miner
 
 on:
-  schedule:
-    - cron: "5 * * * *"
   workflow_dispatch:
     inputs:
       duration_minutes:

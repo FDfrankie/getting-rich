@@ -33,6 +33,17 @@ function Write-JsonAtomic([string]$path, $obj) {
     Move-Item -Path $tmp -Destination $path -Force
 }
 
+function Send-WebhookAlert([string]$title, [string]$content) {
+    $url = $env:ALERT_WEBHOOK_URL
+    if ([string]::IsNullOrWhiteSpace($url) -or $isDryRun) { return }
+    try {
+        $text = "**$title**`n$content"
+        if ($text.Length -gt 1900) { $text = $text.Substring(0, 1900) }
+        $body = @{ content = $text; text = $text } | ConvertTo-Json -Compress
+        Invoke-RestMethod -Uri $url.Trim() -Method Post -ContentType "application/json" -Body $body -TimeoutSec 8 | Out-Null
+    } catch {}
+}
+
 function Parse-UtcTimestamp([string]$raw) {
     if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
     try {
@@ -116,6 +127,7 @@ try {
                     $wdState.backoff_until_utc = $nextIso
                     Write-JsonAtomic $wdStatePath $wdState
                     Write-Audit "BACKOFF Quant_BrainMiner (crash_loop_count=$clCount, next_retry_utc=$nextIso)"
+                    Send-WebhookAlert "[CRITICAL] WATCHDOG_BACKOFF" "Quant_BrainMiner crash-loop backoff (count=$clCount, next_retry_utc=$nextIso)"
                 } else {
                     $recent += $nowUtc.ToString("yyyy-MM-ddTHH:mm:ssZ")
                     $wdState.restart_timestamps_utc = $recent

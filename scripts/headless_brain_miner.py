@@ -326,19 +326,6 @@ def sync_vault_snapshot_to_drive(
                 int((_vault_exp.get("summary") or {}).get("consultant_reserve_count", 0)),
             )
             out["formula_vault_written"] = True
-            if status_json_path is None:
-                obs_vault_json = BASE_DIR / "observability" / "qualified_alpha_formulas_vault.json"
-                if obs_vault_json.parent.exists():
-                    _obs_tmp = obs_vault_json.parent / f".{obs_vault_json.name}.{os.getpid()}.tmp"
-                    try:
-                        _obs_tmp.write_text(json.dumps(_vault_exp, ensure_ascii=False, indent=2), encoding="utf-8")
-                        os.replace(_obs_tmp, obs_vault_json)
-                    finally:
-                        if _obs_tmp.exists():
-                            try:
-                                _obs_tmp.unlink()
-                            except Exception:
-                                pass
             xlsx_out = (
                 (Path(status_json_path).parent / "worldquant_brain_qualified_alphas_latest.xlsx")
                 if status_json_path is not None

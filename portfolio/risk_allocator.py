@@ -56,6 +56,15 @@ class PortfolioRiskAllocator:
             return PortfolioAllocationDecision(False, symbol, 0.0, "NON_FINITE_INPUT")
         state = str(self.trading_state or "ACTIVE").strip().upper()
         if state == "HALTED":
+            try:
+                from notifications.alert_manager import AlertSeverity, notify_alert
+                notify_alert(
+                    "CRYPTO_PORTFOLIO_HALTED",
+                    f"Blocked {symbol}: PortfolioRiskAllocator state=HALTED (drawdown={current_drawdown_pct:.2%})",
+                    severity=AlertSeverity.CRITICAL,
+                )
+            except Exception:
+                pass
             return PortfolioAllocationDecision(False, symbol, 0.0, "TRADING_STATE_HALTED")
         current_sym = abs(float(active_positions_notional.get(symbol, 0.0)))
         req = max(0.0, float(requested_notional_usdt))
@@ -70,6 +79,15 @@ class PortfolioRiskAllocator:
             )
 
         if state == "REDUCING" or float(current_drawdown_pct) >= self.hard_drawdown_pct:
+            try:
+                from notifications.alert_manager import AlertSeverity, notify_alert
+                notify_alert(
+                    "CRYPTO_HARD_DRAWDOWN",
+                    f"Blocked {symbol}: state={state}, drawdown={float(current_drawdown_pct):.2%} >= hard={self.hard_drawdown_pct:.2%}",
+                    severity=AlertSeverity.CRITICAL,
+                )
+            except Exception:
+                pass
             return PortfolioAllocationDecision(False, symbol, 0.0, "DRAWDOWN_OR_REDUCING_BLOCK_NEW_RISK")
 
         if self.total_equity_usdt <= 0:
@@ -88,6 +106,16 @@ class PortfolioRiskAllocator:
 
         current_total = sum(abs(float(v)) for v in active_positions_notional.values())
         dd_scale = 0.5 if float(current_drawdown_pct) >= self.soft_drawdown_pct else 1.0
+        if dd_scale < 1.0:
+            try:
+                from notifications.alert_manager import AlertSeverity, notify_alert
+                notify_alert(
+                    "CRYPTO_SOFT_DRAWDOWN",
+                    f"Scaled {symbol} exposure 0.5x: drawdown={float(current_drawdown_pct):.2%} >= soft={self.soft_drawdown_pct:.2%}",
+                    severity=AlertSeverity.WARNING,
+                )
+            except Exception:
+                pass
         max_total_cap = self.total_equity_usdt * self.max_total_exposure_pct * dd_scale
         max_sym_cap = self.total_equity_usdt * self.max_single_symbol_pct * dd_scale
 

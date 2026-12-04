@@ -2,8 +2,6 @@ name: Crypto Multi-Coin & Taiwan Stock Cron
 
 on:
   schedule:
-    # 每小時第 15 分鐘執行一次多幣種策略掃描 (BTC/USDT, ETH/USDT, SOL/USDT)
-    - cron: "15 * * * *"
     # 台北時間週一至週五 08:00 (UTC 00:00) 盤前晨報
     - cron: "0 0 * * 1-5"
     # 台北時間週一至週五 16:40 (UTC 08:40) 盤後報告（確保 TWSE T86/融資融券已公布）
@@ -28,7 +26,7 @@ concurrency:
 
 jobs:
   crypto-multicoin-step:
-    if: github.event_name != 'workflow_dispatch' || inputs.run_crypto
+    if: github.event_name == 'workflow_dispatch' && inputs.run_crypto
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -68,7 +66,7 @@ jobs:
           adapter = None
           if has_testnet:
               from crypto_trading.testnet_client import BinanceTestnetClient
-              adapter = BinanceTestnetClient(settlement="USDC")
+              adapter = BinanceTestnetClient(settlement="USDT")
 
           recon = ReconciliationService()
           if adapter is not None:

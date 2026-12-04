@@ -429,6 +429,15 @@ class BrainClient:
             st["biometrics_required"] = bool(biometrics_required)
             st["last_error"] = reason[:250]
             _atomic_write_json_file(spath, st)
+        try:
+            from notifications.alert_manager import AlertSeverity, notify_alert
+            notify_alert(
+                "BRAIN_AUTH_429",
+                f"WorldQuant BRAIN auth circuit breaker tripped until {blocked_until} (biometrics={bool(biometrics_required)}): {reason[:160]}",
+                severity=AlertSeverity.CRITICAL,
+            )
+        except Exception:
+            pass
         return blocked_until
 
     def _clear_auth_429_block(self) -> None:
@@ -1203,7 +1212,6 @@ class BrainClient:
             json_targets = [_Path(p) for p in explicit_jsons]
         elif is_default_db:
             json_targets = [
-                root_dir / "observability" / "qualified_alpha_formulas_vault.json",
                 root_dir / "data_persistence" / "qualified_alpha_formulas_vault.json",
             ]
 

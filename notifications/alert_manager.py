@@ -88,3 +88,39 @@ def send_webhook_notification(
     payload = {"content": text, "text": text}
     resp = requests.post(webhook_url.strip(), json=payload, timeout=timeout)
     return 200 <= resp.status_code < 300
+
+
+_DEFAULT_ALERT_MANAGER = AlertManager(cooldown_seconds=300.0)
+
+
+def notify_alert(
+    category: str,
+    message: str,
+    *,
+    severity: AlertSeverity = AlertSeverity.WARNING,
+    details: dict[str, Any] | None = None,
+    webhook_url: str | None = None,
+    cooldown_seconds: float | None = None,
+    force: bool = False,
+) -> bool:
+    """Emit a deduplicated alert to ALERT_WEBHOOK_URL; safe no-op when webhook URL is unset."""
+    import os
+
+    url = (webhook_url if webhook_url is not None else os.getenv("ALERT_WEBHOOK_URL", "")).strip()
+    if not url:
+        return False
+    if cooldown_seconds is not None:
+        _DEFAULT_ALERT_MANAGER.cooldown_seconds = max(0.0, float(cooldown_seconds))
+    emitted = _DEFAULT_ALERT_MANAGER.emit(
+        category,
+        message,
+        severity=severity,
+        details=details,
+        force=force,
+    )
+    if not emitted:
+        return False
+    try:
+        return bool(send_webhook_notification(url, f"[{severity.value}] {category}", message))
+    except Exception:
+        return False

@@ -809,6 +809,42 @@ class CryptoTradingBot:
                 pass
 
         self._last_exec_df = df_exec
+        if (
+            btc_df is None
+            and str(getattr(self, "symbol", "")).upper() != "BTC/USDT"
+            and (
+                str(getattr(self.strategy, "name", "")).startswith("cta_donchian_trend")
+                or str(getattr(self.strategy, "preferred_timeframe", "")).lower() == "4h"
+            )
+        ):
+            try:
+                _now_btc = time.monotonic()
+                _cached_btc = getattr(self, "_cached_btc_4h_df", None)
+                _cached_btc_ts = float(getattr(self, "_cached_btc_4h_ts", 0.0) or 0.0)
+                if _cached_btc is None or (_now_btc - _cached_btc_ts) > 300.0:
+                    _btc_loader = getattr(self, "_btc_loader", None)
+                    if _btc_loader is None:
+                        _btc_loader = CryptoDataLoader(symbol="BTC/USDT")
+                        self._btc_loader = _btc_loader
+                    _lim_btc = max(250, len(df_exec))
+                    _fetched = None
+                    if hasattr(_btc_loader, "fetch_ohlcv_result"):
+                        _res_b = _btc_loader.fetch_ohlcv_result(
+                            limit=_lim_btc, timeframe="4h", allow_synthetic=_allow_syn, allow_cache=_allow_syn
+                        )
+                        _src_b = getattr(getattr(_res_b, "source", None), "value", str(getattr(_res_b, "source", "")))
+                        if _allow_syn or (not getattr(_res_b, "is_synthetic", False) and _src_b in ("LIVE", "EXCHANGE")):
+                            _fetched = _res_b.df
+                    elif hasattr(_btc_loader, "fetch_ohlcv"):
+                        _fetched = _btc_loader.fetch_ohlcv(limit=_lim_btc, timeframe="4h")
+                    if _fetched is not None and not _fetched.empty:
+                        self._cached_btc_4h_df = _fetched
+                        self._cached_btc_4h_ts = _now_btc
+                        _cached_btc = _fetched
+                if _cached_btc is not None and not _cached_btc.empty:
+                    btc_df = _cached_btc
+            except Exception:
+                pass
         if btc_df is not None:
             try:
                 df_strat = self.strategy.generate_signals(df_exec, btc_df=btc_df)
