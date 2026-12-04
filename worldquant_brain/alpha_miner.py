@@ -359,10 +359,26 @@ class ContinuousAlphaMiner:
             neut = default_neut
             trunc = 0.05
             why = "evidence_weighted_domain_default"
-        return {
+        _cons_mode = os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in ("1", "true", "yes")
+        _multi_reg = os.getenv("BRAIN_ENABLE_MULTI_REGION", "false").strip().lower() in ("1", "true", "yes")
+        region_val = "USA"
+        universe_val = "TOP3000"
+        max_trade_val = "OFF"
+        if _multi_reg:
+            try:
+                from worldquant_brain.consultant_rules import pick_pyramid_region_universe
+                _picked = pick_pyramid_region_universe(rng=rng if isinstance(rng, random.Random) else None)
+                region_val = str(_picked.get("region") or "USA")
+                universe_val = str(_picked.get("universe") or "TOP3000")
+                max_trade_val = str(_picked.get("maxTrade") or "OFF")
+                if not use_explore and region_val != "USA":
+                    neut = str(_picked.get("neutralization") or neut)
+            except Exception:
+                pass
+        cfg = {
             "instrumentType": "EQUITY",
-            "region": "USA",
-            "universe": "TOP3000",
+            "region": region_val,
+            "universe": universe_val,
             "delay": 1,
             "decay": decay,
             "neutralization": neut,
@@ -372,6 +388,7 @@ class ContinuousAlphaMiner:
             "nanHandling": "OFF",
             "language": "FASTEXPR",
             "visualization": False,
+            "maxTrade": max_trade_val,
             "_selection_audit": {
                 "exploration_probability": exp_prob,
                 "used_exploration": use_explore,
@@ -384,6 +401,16 @@ class ContinuousAlphaMiner:
                 "why_exploration_was_used": why,
             },
         }
+        if _multi_reg or _cons_mode:
+            try:
+                from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
+                _audit = cfg.pop("_selection_audit", None)
+                cfg = sanitize_regional_sim_settings(cfg, consultant_mode=_cons_mode)
+                if _audit is not None:
+                    cfg["_selection_audit"] = _audit
+            except Exception:
+                pass
+        return cfg
 
     def _legacy_generate_candidate_settings(self) -> dict[str, Any]:
         """Rotate proven WorldQuant BRAIN simulation settings (Neutralization, Decay, Truncation)."""
@@ -572,7 +599,10 @@ class ContinuousAlphaMiner:
         base_margin = float(np.random.uniform(12.0, 35.0))  # bps
 
         # 嚴格審核門檻
-        if base_sharpe >= 1.25 and base_turnover <= 0.70 and base_fitness >= 1.0:
+        _cons_mode = os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in ("1", "true", "yes")
+        _min_sh = 1.58 if _cons_mode else 1.25
+        _max_to = 0.30 if _cons_mode else 0.70
+        if base_sharpe >= _min_sh and base_turnover <= _max_to and base_fitness >= 1.0:
             return {
                 "name": expr_dict["name"],
                 "expression": expr_dict["expression"],
@@ -723,7 +753,32 @@ class ContinuousAlphaMiner:
         ], key_fn=lambda a: str(a.get("expression") or ""))
         for attempt in range(max_attempts):
             r = random.random()
-            if r < 0.12:
+            if r < 0.20:
+                try:
+                    from worldquant_brain.kb_v154_alpha_seeds import get_v154_seeds
+                    from worldquant_brain.multi_sim_client import is_consultant_mode as _is_cons_mode
+                    _cons_on = _is_cons_mode()
+                    _target_reg = os.getenv("BRAIN_ACTIVE_REGION", "USA").strip().upper() if _cons_on else "USA"
+                    _untried_v154 = [
+                        s for s in get_v154_seeds(region=_target_reg, dataset_id=domain, consultant_mode=_cons_on)
+                        if not self.has_tried_expression(s["expression"])
+                    ]
+                    if _untried_v154:
+                        _pick154 = random.choice(_untried_v154)
+                        _cand154 = {
+                            "name": _pick154["name"],
+                            "expression": _pick154["expression"],
+                            "domain": _pick154["domain"],
+                            "dataset_id": _pick154["dataset_id"],
+                        }
+                        _ok154, _ = validate_candidate_expression(_cand154["expression"])
+                        if _ok154:
+                            if mark_tried:
+                                self.mark_expression_tried(_cand154["expression"])
+                            return _cand154
+                except Exception as _v154_exc:
+                    _logger.debug("V154 KB seed selection skipped: %s", _v154_exc)
+            if r < 0.30:
                 untried_v129 = [
                     s for s in V129_INSTITUTIONAL_SURVEY_SEEDS
                     if (domain is None or domain == s.get("domain") or domain == s.get("dataset_id"))

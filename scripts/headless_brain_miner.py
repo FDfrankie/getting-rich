@@ -44,7 +44,13 @@ except ImportError:
 
 from worldquant_brain.alpha_vault import AlphaVault
 from worldquant_brain.brain_client import BrainClient
-from worldquant_brain.multi_sim_client import fetch_available_datasets, fetch_dataset_fields, simulate_multi_alpha
+from worldquant_brain.multi_sim_client import (
+    apply_consultant_quick_mode,
+    fetch_available_datasets,
+    fetch_dataset_fields,
+    is_consultant_mode,
+    simulate_multi_alpha,
+)
 from worldquant_brain.local_cs_screener import LocalCrossSectionalScreener, is_price_volume_only
 from worldquant_brain.two_stage_funnel import TwoStageAlphaFunnel, classify_verdict
 
@@ -80,6 +86,44 @@ def compute_rate_limit_backoff_sec(
     """Exponential backoff (60s -> 120s -> 240s -> 480s -> 900s cap) for consecutive BRAIN 429 throttles."""
     streak = max(1, int(consecutive_429_batches))
     return float(min(float(max_sec), float(base_sec) * (2 ** (streak - 1))))
+
+
+def authenticate_with_backoff(
+    client: Any,
+    *,
+    backoff_schedule: Sequence[float] = (900.0, 1800.0, 3600.0),
+    sleep_fn: Any = time.sleep,
+) -> bool:
+    """Authenticate BRAIN client with clean 429/BIOMETRICS_THROTTLED backoff to stop 5-min watchdog crash loops."""
+    if getattr(client, "is_authenticated", False):
+        return True
+    for idx in range(len(backoff_schedule) + 1):
+        try:
+            if bool(client.authenticate()):
+                return True
+            last_err = str(getattr(client, "last_auth_error", "") or "")
+            low = last_err.lower()
+            is_throttle = "429" in low or "biometrics_throttled" in low or "too many requests" in low or "rate" in low
+            if not is_throttle:
+                return False
+            err_text = last_err or "auth_throttled"
+        except Exception as exc:
+            err_text = str(exc)
+            low = err_text.lower()
+            is_throttle = "429" in low or "biometrics_throttled" in low or "too many requests" in low or "rate" in low
+            if not is_throttle:
+                print(f"[ERROR] WorldQuant BRAIN authentication error: {exc}", flush=True)
+                return False
+        if idx >= len(backoff_schedule):
+            print(f"[AUTH_THROTTLED_GIVEUP] Exhausted auth backoff ({err_text}); exiting cleanly.", flush=True)
+            return False
+        wait_sec = float(backoff_schedule[idx])
+        print(
+            f"[AUTH_429_BACKOFF] BRAIN auth throttled ({err_text}); sleeping {int(wait_sec)}s (attempt {idx + 1}/{len(backoff_schedule)})",
+            flush=True,
+        )
+        sleep_fn(wait_sec)
+    return False
 
 
 
@@ -131,7 +175,9 @@ def sync_vault_snapshot_to_drive(
                     "SELECT status, COUNT(*) FROM brain_candidate_pool GROUP BY status"
                 ).fetchall():
                     counts[str(st)] = int(cnt)
-                _order_mode = os.getenv("BRAIN_SUBMIT_ORDER", "worst_first").strip().lower()
+                _cons_active = is_consultant_mode()
+                _default_order = "cluster_ladder" if _cons_active else "worst_first"
+                _order_mode = os.getenv("BRAIN_SUBMIT_ORDER", _default_order).strip().lower() or _default_order
                 _order_sql = "ORDER BY fitness ASC, sharpe ASC, score ASC" if _order_mode == "worst_first" else "ORDER BY score DESC, sharpe DESC"
                 rows = conn.execute(
                     "SELECT alpha_id, sharpe, fitness, turnover, margin, score, candidate_date, created_at "
@@ -206,11 +252,39 @@ def sync_vault_snapshot_to_drive(
     except Exception as _vexc:
         print(f"[DRIVE_SYNC_WARN] Formula vault JSON export failed: {_vexc}")
 
+    _cons_active = is_consultant_mode()
+    _default_order = "cluster_ladder" if _cons_active else "worst_first"
+    _effective_order = os.getenv("BRAIN_SUBMIT_ORDER", _default_order).strip().lower() or _default_order
+    try:
+        from worldquant_brain.consultant_rules import parse_enabled_regions
+        _regions_unlocked = list(parse_enabled_regions()) if _cons_active else ["USA"]
+    except Exception:
+        _regions_unlocked = ["USA"]
+
+    status_path = Path(status_json_path) if status_json_path is not None else (BASE_DIR / "data_persistence" / "brain_pending_status.json")
+    _pyramid_cov: dict[str, Any] = {}
+    _superalpha_ready_count = 0
+    _pyramid_plan_file = status_path.parent / "consultant_pyramid_and_superalpha_plan.json"
+    if not _pyramid_plan_file.exists():
+        _pyramid_plan_file = BASE_DIR / "data_persistence" / "consultant_pyramid_and_superalpha_plan.json"
+    if _pyramid_plan_file.exists():
+        try:
+            _plan_obj = json.loads(_pyramid_plan_file.read_text(encoding="utf-8"))
+            if isinstance(_plan_obj, dict):
+                _pyramid_cov = dict(_plan_obj.get("pyramid_coverage") or {})
+                _superalpha_ready_count = int((_plan_obj.get("superalpha_plan") or {}).get("selected_count", 0) or 0)
+        except Exception:
+            pass
+
     payload = {
         "updated_at_utc": now_utc.isoformat(),
         "updated_at_taipei": now_tpe.strftime("%Y-%m-%d %H:%M:%S+08:00"),
         "source_db": str(src),
-        "submit_order": os.getenv("BRAIN_SUBMIT_ORDER", "worst_first").strip().lower() or "worst_first",
+        "consultant_mode": _cons_active,
+        "submit_order": _effective_order,
+        "regions_unlocked": _regions_unlocked,
+        "pyramid_coverage": _pyramid_cov,
+        "superalpha_ready_count": _superalpha_ready_count,
         "pending_count": len(pending_alphas),
         "consultant_reserve_count": consultant_reserve_count,
         "archived_formulas_total": archived_formulas_total,
@@ -220,7 +294,6 @@ def sync_vault_snapshot_to_drive(
         "pending_alphas": pending_alphas,
         "miner_stats": dict(miner_stats or {}),
     }
-    status_path = Path(status_json_path) if status_json_path is not None else (BASE_DIR / "data_persistence" / "brain_pending_status.json")
     try:
         status_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_json = status_path.parent / f".{status_path.name}.{os.getpid()}.tmp"
@@ -280,7 +353,8 @@ def run_headless_miner(
         return stats
 
     if not getattr(client, "is_authenticated", False):
-        if not client.authenticate():
+        _auth_sched = (2.0, 4.0) if float(duration_minutes) > 0.0 else (900.0, 1800.0, 3600.0)
+        if not authenticate_with_backoff(client, backoff_schedule=_auth_sched):
             print("[ERROR] WorldQuant BRAIN authentication returned False.")
             return stats
 
@@ -313,7 +387,8 @@ def run_headless_miner(
     auto_submit = os.getenv("BRAIN_AUTO_SUBMIT_ENABLED", "true").lower() == "true"
     submit_immediately = os.getenv("BRAIN_SUBMIT_IMMEDIATELY", "false").lower() == "true"
     flush_hour = int(os.getenv("BRAIN_DAILY_FLUSH_HOUR", "22") or "22")
-    max_daily = int(os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS", "2") or "2")
+    _def_daily = "4" if is_consultant_mode() else "2"
+    max_daily = int(os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS", _def_daily) or _def_daily)
     enable_local_pv = os.getenv("BRAIN_LOCAL_PV_SCREENING", "true").lower() == "true"
     allow_pv_dl = os.getenv("BRAIN_LOCAL_PV_AUTO_DOWNLOAD", "false").lower() == "true"
     local_screener = LocalCrossSectionalScreener() if enable_local_pv else None
@@ -435,7 +510,20 @@ def run_headless_miner(
                 if not getattr(client, "offline_mode", True) and hasattr(client, "check_local_active_self_correlation"):
                     try:
                         _reg = str((r.get("settings") or {}).get("region") or "USA").upper()
-                        _lsc = client.check_local_active_self_correlation(str(alpha_id), region=_reg, threshold=0.70)
+                        _sc_thresh = 0.70
+                        if is_consultant_mode():
+                            try:
+                                from worldquant_brain.consultant_rules import tag_special_alpha_programs
+                                _ptag = tag_special_alpha_programs(
+                                    str(r.get("expression") or ""),
+                                    sharpe=float(sharpe or 0.0),
+                                    region=_reg,
+                                )
+                                if _ptag.get("power_pool_eligible"):
+                                    _sc_thresh = 0.50
+                            except Exception:
+                                pass
+                        _lsc = client.check_local_active_self_correlation(str(alpha_id), region=_reg, threshold=_sc_thresh)
                         if isinstance(_lsc, dict) and _lsc.get("blocked"):
                             _skip_local_corr = True
                             print(
@@ -596,6 +684,56 @@ def run_headless_miner(
                 _maybe_sync_to_drive(force=True)
         except Exception as _dup_exc:
             print(f"[PENDING_DEDUP_SWEEP_WARN] {_dup_exc}")
+    # P79-v2: Load Consultant Reserve Activation & Cross-Region Porting queue in Consultant mode
+    consultant_port_queue: list[list[dict[str, Any]]] = []
+    if is_consultant_mode():
+        _port_plan_path = BASE_DIR / "data_persistence" / "consultant_reserve_port_plan.json"
+        if _port_plan_path.exists():
+            try:
+                import json as _json_plan
+                _rplan = _json_plan.loads(_port_plan_path.read_text(encoding="utf-8"))
+                if isinstance(_rplan, dict):
+                    if auto_submit and hasattr(client, "stage_candidate_for_daily_selection"):
+                        _staged_res = 0
+                        for _cand in (_rplan.get("submission_ladder") or _rplan.get("activation_candidates") or []):
+                            if _staged_res >= max_daily:
+                                break
+                            _aid = str(_cand.get("alpha_id") or "").strip()
+                            _expr = str(_cand.get("expression") or "").strip()
+                            if not _aid or not _expr or int(_cand.get("fail_count") or 0) > 0:
+                                continue
+                            _st = client.stage_candidate_for_daily_selection(
+                                _aid,
+                                _expr,
+                                float(_cand.get("sharpe") or 0.0),
+                                float(_cand.get("fitness") or 0.0),
+                                float(_cand.get("turnover") or 0.0),
+                                float(_cand.get("margin") or 0.0),
+                                settings=_cand.get("settings") if isinstance(_cand.get("settings"), dict) else None,
+                                source="CONSULTANT_RESERVE_LADDER",
+                            )
+                            if _st == "PENDING":
+                                _staged_res += 1
+                        if _staged_res > 0:
+                            print(f"[CONSULTANT_RESERVE_STAGED] Staged {_staged_res} top cluster_ladder reserve gem(s) for submit", flush=True)
+                    _raw_jobs = list(_rplan.get("cross_region_port_jobs") or [])[: max(eff_batch, eff_batch * 2)]
+                    _port_items = [
+                        {
+                            "expression": str(_jb.get("expression") or ""),
+                            "settings": apply_consultant_quick_mode(_jb.get("settings") or {}, quick_mode=True),
+                            "stage": "STAGE1",
+                            "dataset_id": f"port_{str(_jb.get('target_region') or 'GLB').lower()}",
+                        }
+                        for _jb in _raw_jobs
+                        if str(_jb.get("expression") or "").strip()
+                    ]
+                    for _i in range(0, len(_port_items), eff_batch):
+                        consultant_port_queue.append(_port_items[_i : _i + eff_batch])
+                    if consultant_port_queue:
+                        print(f"[CONSULTANT_CROSS_REGION_PORT] Queued {len(_port_items)} QUICK cross-region port jobs across {len(consultant_port_queue)} batch(es)", flush=True)
+            except Exception as _rp_exc:
+                print(f"[CONSULTANT_PLAN_LOAD_WARN] {_rp_exc}")
+
     # P34: Run immediate auto-submit flush on startup if past flush_hour (or submit_immediately=true)
     _flush_pending_if_due()
     with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="brain-multisim") as pool:
@@ -661,8 +799,11 @@ def run_headless_miner(
                 if time.monotonic() >= cooldown_until:
                     dispatch_cap = 1 if _consec_429["count"] > 0 else eff_workers
                     while len(in_flight) < dispatch_cap and time.monotonic() < deadline:
-                        raw_size = eff_batch * 4 if (local_screener and pv_panel_ready) else eff_batch
-                        batch = funnel.next_batch(datasets_fields, batch_size=raw_size)
+                        if consultant_port_queue:
+                            batch = consultant_port_queue.pop(0)
+                        else:
+                            raw_size = eff_batch * 4 if (local_screener and pv_panel_ready) else eff_batch
+                            batch = funnel.next_batch(datasets_fields, batch_size=raw_size)
                         if not batch:
                             exhausted = True
                             break
@@ -675,6 +816,13 @@ def run_headless_miner(
                                 batch = batch[:eff_batch]
                         elif len(batch) > eff_batch:
                             batch = batch[:eff_batch]
+                        if is_consultant_mode():
+                            for _bi in batch:
+                                _b_stage = str(_bi.get("stage") or "STAGE1").strip().upper()
+                                _bi["settings"] = apply_consultant_quick_mode(
+                                    _bi.get("settings") or {},
+                                    quick_mode=(_b_stage == "STAGE1"),
+                                )
                         stats["mined"] += len(batch)
                         stats["batches"] += 1
                         stage_tag = batch[0].get("stage", "STAGE1")

@@ -1,6 +1,6 @@
 # GEMINI.md — Antigravity Quant Engine 全專案架構、研究知識庫與 AI 協作終極手冊
 
-> **最後更新**：2026-12-04 03:35:00+08:00（整合至 **P77 完整版** + **KB v57 / v148 雙軌量化知識庫**）  
+> **最後更新**：2026-12-04 16:45:00+08:00（整合至 **P79-v2 Consultant Quant Factory 完整版** + **KB v63 / v154 雙軌量化知識庫**；Crypto 實盤含 **P78/P79 4h CTA**）  
 > **GitHub 倉庫**：`FDfrankie/getting-rich`（本機同步路徑：`G:\我的雲端硬碟\炒幣`）  
 > **適用對象**：所有 AI 模型（Gemini、Claude、GPT、Antigravity Agent）與人類量化工程師。閱讀本檔即可 100% 掌握專案目錄、資料庫結構、交易風控、WorldQuant BRAIN 挖礦與送出鐵律、頂尖交易員結構模仿加密貨幣引擎以及 Windows 排程維運規範。
 
@@ -30,8 +30,10 @@ G:\我的雲端硬碟\炒幣\
 ├── worldquant_brain/                              # WorldQuant BRAIN / IQC 2026 核心模組
 │   ├── brain_client.py                            # 官方 API 客戶端、Session 池重置(P60)、逆序送出、顧問庫與克隆清理
 │   ├── multi_sim_client.py                        # 全域 Bronze 3 槽 Semaphore + 2s 節流鎖(P60)、非數值欄位黑名單
-│   ├── alpha_miner.py                             # 連續挖礦引擎、V108 研究種子、巢狀 ts_decay_linear 封殺(P60)
-│   ├── alpha_vault.py / canonical_ast.py          # SQLite Alpha 倉庫、原子 JSON 匯出與 AST 結構雜湊
+│   ├── alpha_miner.py                             # 連續挖礦引擎、Multi-Region/Pyramid 設定、V108/V154 研究種子、巢狀 ts_decay_linear 封殺
+│   ├── consultant_rules.py                        # P78/P79-v2 Consultant 多區域、Value Factor、Pyramid、SuperAlpha、Reserve 跨區移植引擎
+│   ├── kb_v154_alpha_seeds.py                     # P79-v2 KB v154 量化金融研究種子（25 顆 0-error `<5` op 驗證）
+│   ├── alpha_vault.py / canonical_ast.py          # SQLite Alpha 倉庫（含 region 欄位遷移）、原子 JSON 匯出與 AST 結構雜湊
 │   ├── pre_submission_gate.py / iqc_scoring.py    # 官方提交硬門檻與 IQC 2026 三層評分
 │   └── sqlite_resilience.py                       # Windows Drive 鎖定隔離與安全重試連線
 ├── crypto_trading/                                # 加密貨幣自動化交易引擎
@@ -57,9 +59,9 @@ G:\我的雲端硬碟\炒幣\
 ├── tests/                                         # 離線 pytest / unittest 自動化驗證套件
 ├── docs/references/                               # 升級清單 Manifest 與文獻索引
 └── BRAIN_官方知識庫與研究紀錄/                      # Google Drive ID: 1kTr0HW48m6aQmL7SUECLj4BQ9F4RfmT8
-    ├── crypto_quant_kb_v57.json.gz                # ★ 12,343 篇加密貨幣量化前沿論文 (最新彙整；由 crypto_quant_kb_v13.json 升級)
-    ├── worldquant_brain_official_kb_v148_clean_quant.json.gz # ★ 最新版硬核量化 + 官方知識庫 (由 worldquant_brain_official_kb_v103_clean_quant.json.gz 升級)
-    ├── 歷史版本_archive/                          # 已歸檔之舊版 KB 快照與日期備份
+    ├── crypto_quant_kb_v63.json.gz                # ★ 最新版加密貨幣量化前沿知識庫 (由 crypto_quant_kb_v13.json -> v57 -> v63 演進；舊版已歸檔至 歷史版本_archive/)
+    ├── worldquant_brain_official_kb_v154_clean_quant.json.gz # ★ 最新版硬核量化 + Consultant 官方知識庫 (由 worldquant_brain_official_kb_v103_clean_quant.json.gz -> v148 -> v154 演進)
+    ├── 歷史版本_archive/                          # 已歸檔之舊版 KB 快照與日期備份 (含 v57 / v148 等)
     ├── WorldQuant BRAIN 官方指南與 Alpha 研究知識庫 (Google Doc, 135 章)
     └── 加密貨幣量化研究與 1m/3m 實戰知識庫 (Google Doc, 12 節)
 ```
@@ -70,16 +72,20 @@ G:\我的雲端硬碟\炒幣\
 - **嚴禁直接於 Google Drive 掛載路徑對 SQLite 進行高頻寫入**：所有雲端鏡像一律透過 `sqlite3.backup()` 或原子暫存檔 `os.replace()` 定期回寫至 `data_persistence/`，杜絕 `database is locked`。
 - **核心資料表（16 表架構）**：嚴禁將 `*.db*`、`.env`、`*.pkl` 納入 Git 版本控制。
 
-## 四、WorldQuant BRAIN 送出政策與 P60 關鍵護欄
+## 四、WorldQuant BRAIN 送出政策與 P60–P79-v2 關鍵護欄
 
-1. **Bronze 階段逆序送出與顧問保留庫（不可違反）**：
-   - 所有達標 Alpha 必須永久歸檔於 `qualified_alpha_archive` 與 `qualified_alpha_formulas_vault.json`。
-   - **顧問保留庫保護**：凡 `Sharpe >= 1.50` 或 `Fitness >= 1.20` 標記為 `CONSULTANT_RESERVE`（目前累計保護 120 顆，最高 Sharpe 2.82 / Fitness 2.40），嚴禁在無獎金的 Bronze 階段自動送出。
-   - **逆序送出 (`worst_first`)**：Bronze 每日自動送出（上限 `2` 顆，台北時間 22:00 flush）嚴格依 `ORDER BY fitness ASC, sharpe ASC, score ASC` 消耗最低分達標 Alpha。
-2. **P60 並發、連線與品質護欄**：
-   - **全域 3 槽硬上限**：`multi_sim_client.py` 採用行程級 `BoundedSemaphore(3)` 與 `>= 2.0s` 全域 POST 節流鎖，消除 429 風暴；Bronze 預設跳過 Multi-Sim 403 探測。
-   - **TLS Socket 自動重置**：`brain_client.py` 遇 `SSLError / ConnectionError` 立即重建執行緒局部 `requests.Session`（`HTTPAdapter(4,4)`）。
-   - **防克隆與中繼欄位封殺**：封殺巢狀 `ts_decay_linear(ts_decay_linear(...))` 克隆體與 `*_currency_code` 等非數值中繼欄位，開機自動執行 `sweep_duplicate_pending_clones()`。
+1. **Bronze vs Consultant 雙模式護欄（已修復 9 項相容性缺口）**：
+   - **Bronze 模式 (`BRAIN_CONSULTANT_MODE=false`)**：維持 `worst_first` 逆序送出、每日上限 `2` 顆、Multi-Sim 3 槽與 `CONSULTANT_RESERVE` 保護（`Sharpe >= 1.50` / `Fitness >= 1.20`）。
+   - **Consultant 模式 (`BRAIN_CONSULTANT_MODE=true`)**：
+     - 啟用 **11 區域多市場輪動**（`USA, GLB, EUR, ASI, JPN, CHN, IND, KOR, TWN, HKG, AMR`；`ASIA/JPN/IND` 等自動強制 `maxTrade="ON"`；注意 `.env` `BRAIN_REGIONS` 若出現 `JN` 應為 `JPN`）。
+     - **Value Factor 嚴格驗證 (`two_stage_funnel.py` / `brain_client.py`)**：D1 `Sharpe >= 1.58`、`Fitness >= 1.00`、`Turnover <= 0.30`（`IND <= 0.40`）、`Margin >= 5 bps`；介於 `1.25–1.58` 或換手 `0.30–0.70` 者自動導入 Stage-2 `NEAR_MISS` 壓縮修復。
+     - **Stage-1 `QUICK` / Stage-2 `FULL`**（`apply_consultant_quick_mode`）與 **8 槽並發 / `4` 顆/日 `cluster_ladder` 送出上限**；Power Pool 本地自相關閾值 `< 0.50`、Regular `< 0.70`（依 `region` 分區比對）。
+     - **429 `BIOMETRICS_THROTTLED` 退避保護**：`headless_brain_miner.py` 採用 `(900s, 1800s, 3600s)` 指數睡眠退避，杜絕每 5 分鐘被 Watchdog 觸發重啟風暴。
+2. **Reserve 活化、跨區移植與 Pyramid / SuperAlpha 行動計畫 (`scripts/build_consultant_action_plans.py`)**：
+   - 彙整 `consultant_retest_master_vault.json`（1,579 顆）與本地 Vault 生成 `data_persistence/consultant_reserve_port_plan.json`（`206` 顆可活化階梯、`104` 顆符合 Power Pool、`100` 筆 10 家族×10 區域跨區 `QUICK` 移植任務）與 `data_persistence/consultant_pyramid_and_superalpha_plan.json`（`30` 座 Pyramid 缺口追趕、`12` 顆正交 SuperAlpha 元件、Top-10 過擬合探針）。
+   - **送出開關嚴格尊重 `.env` (`BRAIN_AUTO_SUBMIT_ENABLED=false`)**：啟動時僅當 `auto_submit=true` 才將 Reserve 排入待送出佇列，否則僅執行跨區移植與探索模擬。
+3. **P60 並發、連線與品質護欄**：
+   - `multi_sim_client.py` 採用 `BoundedSemaphore`（Bronze 3 槽 / Consultant 8 槽）與 2s 全域 POST 節流鎖；`brain_client.py` TLS Socket 自動重置；封殺巢狀 `ts_decay_linear(...)` 與非數值中繼欄位；所有 `V154_KB_SURVEY_ALPHA_SEEDS`（25 顆）皆通過 `lint_fastexpr` 與 `< 5` op 驗證。
 
 ## 五、加密貨幣操盤獲利核心與 P65–P77 策略切換規範
 
@@ -98,7 +104,7 @@ G:\我的雲端硬碟\炒幣\
 ## 六、Windows 排程、測試與安全重啟鐵律
 
 1. **推送前測試（必須 100% 通過；2026-11-29 起標準直譯器為 miniconda，`C:\quant_envs\antigravity` 與 `G:\.quant_envs` 均不存在，排程亦已改用此直譯器）**：
-   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py tests/test_p66_brain_alpha_crypto_and_prejudge.py tests/test_p67_live_parity_and_event_funnel.py tests/test_p68_paper_state_persistence.py tests/test_p70_process_detection_and_clean_warnings.py tests/test_p71_fast_lazy_bot_startup.py tests/test_p72_kb_vpin_and_live_parity.py tests/test_p73_price_duration_and_paper_stop_parity.py tests/test_p74_fee_hurdle_and_timestamp_parity.py tests/test_p75_ls_crowding_and_restart_state_parity.py tests/test_p76_squeeze_reversal_guard.py tests/test_p77_net_positive_breakeven_lock.py`
+   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py tests/test_p66_brain_alpha_crypto_and_prejudge.py tests/test_p67_live_parity_and_event_funnel.py tests/test_p68_paper_state_persistence.py tests/test_p70_process_detection_and_clean_warnings.py tests/test_p71_fast_lazy_bot_startup.py tests/test_p72_kb_vpin_and_live_parity.py tests/test_p73_price_duration_and_paper_stop_parity.py tests/test_p74_fee_hurdle_and_timestamp_parity.py tests/test_p75_ls_crowding_and_restart_state_parity.py tests/test_p76_squeeze_reversal_guard.py tests/test_p77_net_positive_breakeven_lock.py tests/test_p78_consultant_multiregion_rules.py tests/test_p79_consultant_master_upgrade.py`
 2. **Git 提交規範**：永遠顯式指定 `git add <files...>`，嚴禁 `git add -A` 或 `git add .`。
 3. **乾淨重啟規範（僅在 `git push origin main` 成功後執行）**：
    ```powershell

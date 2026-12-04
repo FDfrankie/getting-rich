@@ -73,20 +73,46 @@ def generate_smart_settings(domain: str = "") -> dict[str, Any]:
         neuts = ["MARKET", "SECTOR", "SUBINDUSTRY", "INDUSTRY"]
 
     _delay = random.choice([0, 1]) if os.getenv("IQC_ENABLE_DELAY0", "false").lower() == "true" else 1
+    _cons = os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in ("1", "true", "yes")
+    _multi_reg = os.getenv("BRAIN_ENABLE_MULTI_REGION", "false").strip().lower() in ("1", "true", "yes")
+    _region = "USA"
+    _universe = random.choice(universes)
+    _neut = random.choice(neuts)
+    _decay = random.choice(decays)
+    _max_trade = "OFF"
+    if _multi_reg:
+        try:
+            from worldquant_brain.consultant_rules import pick_pyramid_region_universe, sanitize_regional_sim_settings
+            _picked = pick_pyramid_region_universe()
+            _region = str(_picked.get("region") or "USA")
+            _universe = str(_picked.get("universe") or _universe)
+            if "FUND" not in dom and "ANALYST" not in dom:
+                _decay = int(_picked.get("decay", _decay))
+            _neut = str(_picked.get("neutralization") or _neut)
+            _max_trade = str(_picked.get("maxTrade") or "OFF")
+        except Exception:
+            pass
     _cfg = {
         "instrumentType": "EQUITY",
-        "region": "USA",
-        "universe": random.choice(universes),
+        "region": _region,
+        "universe": _universe,
         "delay": _delay,
-        "decay": random.choice(decays),
-        "neutralization": random.choice(neuts),
+        "decay": _decay,
+        "neutralization": _neut,
         "truncation": random.choice([0.04, 0.05, 0.06]),
         "pasteurization": "ON",
         "unitHandling": "VERIFY",
         "nanHandling": "ON" if any(k in dom for k in ("FUND", "ANALYST", "OPT", "SENTIMENT", "NEWS", "COMBO", "MODEL")) else "OFF",
         "language": "FASTEXPR",
         "visualization": False,
+        "maxTrade": _max_trade,
     }
+    if _multi_reg or _cons:
+        try:
+            from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
+            _cfg = sanitize_regional_sim_settings(_cfg, consultant_mode=_cons)
+        except Exception:
+            pass
     if os.getenv("IQC_USE_TEST_PERIOD", "false").lower() == "true":
         _cfg["testPeriod"] = os.getenv("IQC_TEST_PERIOD", "P1Y")
     return _cfg
@@ -195,6 +221,11 @@ def precision_repair_near_miss(
     except Exception:
         _obj_actions = set()
 
+    _cons_mode = os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in ("1", "true", "yes")
+    _reg_u = str(base.get("region") or "USA").strip().upper() or "USA"
+    _to_trigger = (0.40 if _reg_u == "IND" else 0.30) if _cons_mode else 0.55
+    _sh_floor = 1.58 if _cons_mode else 1.25
+
     if "PRESERVE_TURNOVER_AND_STRESS_COST" in _obj_actions:
         repairs.append({
             "name": "Preserve_ProductiveTurnover_CostStress",
@@ -202,14 +233,19 @@ def precision_repair_near_miss(
             "settings": dict(base),
             "reason": "HIGH_TURNOVER_PRODUCTIVE_PRESERVED",
         })
-    elif "HIGH_TURNOVER" in failed or "APPLY_HUMP" in _obj_actions or turnover > 0.55:
+    elif (
+        "HIGH_TURNOVER" in failed
+        or any("TURNOVER" in c for c in failed)
+        or "APPLY_HUMP" in _obj_actions
+        or turnover > _to_trigger
+    ):
         s = dict(base)
         s["decay"] = min(10, max(6, int(base.get("decay", 4) or 4) + 2))
         repairs.append({
             "name": "Repair_WastefulTurnover_Hump",
             "expression": expr if expr.startswith("hump(") else f"hump({expr}, hump=0.0008)",
             "settings": s,
-            "reason": "WASTEFUL_TURNOVER_APPLY_HUMP",
+            "reason": "VALUE_FACTOR_TURNOVER_COMPRESSION" if (_cons_mode and turnover <= 0.70) else "WASTEFUL_TURNOVER_APPLY_HUMP",
         })
 
     if "LOWER_DECAY" in _obj_actions:
@@ -222,9 +258,19 @@ def precision_repair_near_miss(
             "reason": "LOW_TURNOVER_STALE_LOWER_DECAY",
         })
 
-    if "LOW_SHARPE" in failed or abs(sharpe) < 1.25:
+    if "LOW_SHARPE" in failed or any("SHARPE" in c for c in failed) or abs(sharpe) < _sh_floor:
         s = dict(base)
-        s["universe"] = "TOP1000" if str(base.get("universe", "TOP3000")) == "TOP3000" else "TOP500"
+        if _reg_u == "USA":
+            s["universe"] = "TOP1000" if str(base.get("universe", "TOP3000")) == "TOP3000" else "TOP500"
+        else:
+            try:
+                from worldquant_brain.consultant_rules import get_region_profile
+                _univs = get_region_profile(_reg_u).universes
+                _cur_u = str(base.get("universe") or _univs[0])
+                _alts = [u for u in _univs if u != _cur_u]
+                s["universe"] = _alts[0] if _alts else _univs[0]
+            except Exception:
+                pass
         s["neutralization"] = "INDUSTRY" if str(base.get("neutralization", "SUBINDUSTRY")) == "SUBINDUSTRY" else "SUBINDUSTRY"
         repairs.append({
             "name": f"Repair_Universe_{s['universe']}",

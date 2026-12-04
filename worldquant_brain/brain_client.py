@@ -673,11 +673,13 @@ class BrainClient:
     # ------------------------------------------------------------------
     @staticmethod
     def _submit_order_mode() -> str:
-        """Return 'worst_first' (Bronze default) or 'best_first' (Consultant mode)."""
+        """Return 'cluster_ladder' (Consultant default), 'best_first', or 'worst_first' (Bronze default)."""
+        valid = ("worst_first", "best_first", "cluster_ladder")
         if os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in ("1", "true", "yes"):
-            return os.getenv("BRAIN_SUBMIT_ORDER", "best_first").strip().lower() or "best_first"
+            mode = os.getenv("BRAIN_SUBMIT_ORDER", "cluster_ladder").strip().lower() or "cluster_ladder"
+            return mode if mode in valid else "cluster_ladder"
         mode = os.getenv("BRAIN_SUBMIT_ORDER", "worst_first").strip().lower()
-        return mode if mode in ("worst_first", "best_first") else "worst_first"
+        return mode if mode in valid else "worst_first"
 
     @staticmethod
     def _consultant_reserve_thresholds() -> tuple[bool, float, float]:
@@ -1296,7 +1298,10 @@ class BrainClient:
             return 0
         import sqlite3
 
+        is_cons = os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in ("1", "true", "yes")
         min_margin = float(os.getenv("BRAIN_MIN_MARGIN", "0.0005") or "0.0005")
+        if is_cons:
+            min_margin = max(0.0005, min_margin)
         url = f"{self.BASE_URL}/users/self/alphas"
         worst_first = self._submit_order_mode() == "worst_first"
         pass_orders = [
@@ -1356,7 +1361,7 @@ class BrainClient:
                 "limit": int(max(10, min(100, limit))),
                 "offset": 0,
                 "order": order_val,
-                "is.sharpe>": 1.2499,
+                "is.sharpe>": 1.5799 if is_cons else 1.2499,
                 "is.fitness>": 0.9999,
             }
             try:
@@ -1393,10 +1398,20 @@ class BrainClient:
                 if sh is None or fit is None or to is None:
                     continue
                 delay = int(sett.get("delay", 1) or 1)
-                min_sh = 2.00 if delay == 0 else 1.25
+                alpha_reg = str(sett.get("region") or "USA").strip().upper() or "USA"
+                min_sh = 2.00 if delay == 0 else (1.58 if is_cons else 1.25)
                 min_fit = 1.30 if delay == 0 else 1.00
+                max_to = 0.70
+                if is_cons and delay != 0:
+                    try:
+                        from worldquant_brain.consultant_rules import CONSULTANT_REGION_PROFILES, get_region_profile
+                        if alpha_reg not in CONSULTANT_REGION_PROFILES:
+                            continue
+                        max_to = float(get_region_profile(alpha_reg).max_turnover)
+                    except Exception:
+                        max_to = 0.40 if alpha_reg == "IND" else 0.30
                 norm_to = to / 100.0 if 2.0 < to <= 70.0 else to
-                if sh < min_sh or fit < min_fit or not (0.01 <= norm_to <= 0.70):
+                if sh < min_sh or fit < min_fit or not (0.01 <= norm_to <= max_to):
                     continue
                 if mg is not None:
                     norm_mg = mg / 10000.0 if mg > 0.5 else mg
@@ -1570,7 +1585,8 @@ class BrainClient:
         import sqlite3
         from datetime import datetime, timezone
         day = day_str or self._today_taipei()
-        limit = int(max_daily_submissions if max_daily_submissions is not None else os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS", "2"))
+        _default_daily = "4" if os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in ("1", "true", "yes") else "2"
+        limit = int(max_daily_submissions if max_daily_submissions is not None else os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS", _default_daily))
         remaining = max(0, limit - self.get_daily_submission_count(day))
         if remaining == 0:
             return []
@@ -1638,6 +1654,24 @@ class BrainClient:
                 )
             else:
                 eligible_rows.append(row)
+
+        # P79: In Consultant cluster_ladder mode, filter by Value Factor, rank families best_first,
+        # and order intra-family rungs ascending by +10% Sharpe step so correlated gems do not lock each other out.
+        if order_mode == "cluster_ladder" and eligible_rows:
+            try:
+                from worldquant_brain.consultant_rules import order_candidates_cluster_ladder
+                _as_dicts = [dict(r) for r in eligible_rows]
+                _ordered = order_candidates_cluster_ladder(
+                    _as_dicts,
+                    skeleton_fn=extract_expression_skeleton,
+                    sharpe_step_ratio=1.10,
+                    require_value_factor=True,
+                    interleave_families=True,
+                )
+                if _ordered:
+                    eligible_rows = _ordered
+            except Exception as _cl_exc:
+                logger.debug("cluster_ladder ordering fallback: %s", _cl_exc)
 
         # P43: In Bronze worst_first mode, prioritize likely-duplicate / redundant clones FIRST,
         # ordered by (dup_priority DESC, fitness ASC, sharpe ASC, score ASC).
@@ -1978,7 +2012,16 @@ class BrainClient:
             delay_val = int(settings_blk.get("delay", 1))
         except (TypeError, ValueError):
             delay_val = 1
-        min_sharpe = 2.00 if delay_val == 0 else 1.25
+        is_cons = os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in ("1", "true", "yes")
+        region_val = str(settings_blk.get("region") or "USA").strip().upper() or "USA"
+        max_to = 0.70
+        if is_cons and delay_val != 0:
+            try:
+                from worldquant_brain.consultant_rules import get_region_profile
+                max_to = float(get_region_profile(region_val).max_turnover)
+            except Exception:
+                max_to = 0.40 if region_val == "IND" else 0.30
+        min_sharpe = 2.00 if delay_val == 0 else (1.58 if is_cons else 1.25)
         min_fitness = 1.30 if delay_val == 0 else 1.00  # Official BRAIN KB 14220836385687
         if sharpe is not None and sharpe < min_sharpe:
             reasons.append(f"Sharpe {sharpe:.2f} < {min_sharpe:.2f} (delay={delay_val})")
@@ -1990,20 +2033,34 @@ class BrainClient:
             reasons.append("NEUTRALIZATION_NONE_WITHOUT_GROUP_NEUTRALIZE (Official BRAIN KB 13306223024151)")
         if turnover is not None:
             norm_to = turnover / 100.0 if 2.0 < turnover <= 70.0 else turnover
-            if not (0.01 <= norm_to <= 0.70):
-                reasons.append(f"Turnover {norm_to:.4f} outside [0.01, 0.70]")
+            if not (0.01 <= norm_to <= max_to):
+                reasons.append(f"Turnover {norm_to:.4f} outside [0.01, {max_to:.2f}]")
         if margin is not None:
             min_margin = float(os.getenv("BRAIN_MIN_MARGIN", "0.0005") or "0.0005")
+            if is_cons:
+                min_margin = max(0.0005, min_margin)
             norm_margin = margin / 10000.0 if margin > 0.5 else margin
             if norm_margin < min_margin:
                 reasons.append(f"Margin {norm_margin:.5f} < {min_margin:.4f} ({min_margin * 10000:.1f} bps)")
 
         if len(reasons) == 0 and not has_side_effect and not self.offline_mode:
-            region_val = str(settings_blk.get("region") or "USA").upper()
-            local_sc = self.check_local_active_self_correlation(alpha_id, region=region_val, threshold=0.70)
+            sc_thresh = 0.70
+            if is_cons:
+                try:
+                    from worldquant_brain.consultant_rules import tag_special_alpha_programs
+                    _prog = tag_special_alpha_programs(
+                        reg_expr,
+                        sharpe=float(sharpe or 0.0),
+                        region=region_val,
+                    )
+                    if _prog.get("power_pool_eligible"):
+                        sc_thresh = 0.50
+                except Exception:
+                    pass
+            local_sc = self.check_local_active_self_correlation(alpha_id, region=region_val, threshold=sc_thresh)
             if local_sc.get("blocked"):
                 reasons.append(
-                    f"LOCAL_ACTIVE_SELF_CORRELATION={local_sc['max_corr']:.4f} >= 0.70 (vs {local_sc['matched_alpha_id']})"
+                    f"LOCAL_ACTIVE_SELF_CORRELATION={local_sc['max_corr']:.4f} >= {sc_thresh:.2f} (vs {local_sc['matched_alpha_id']})"
                 )
 
         return {
@@ -2021,11 +2078,12 @@ class BrainClient:
         enforce_checks: bool = True,
         day_str: str | None = None,
     ) -> dict[str, Any]:
-        """Submit a simulated alpha to WorldQuant BRAIN (/alphas/{alpha_id}/submit) with strict IS-check gate and daily quota cap (default 2/day)."""
+        """Submit a simulated alpha to WorldQuant BRAIN (/alphas/{alpha_id}/submit) with strict IS-check gate and daily quota cap."""
         if not alpha_id or not str(alpha_id).strip():
             return {"success": False, "status": "INVALID_ALPHA_ID", "error": "alpha_id is required"}
 
-        limit = int(max_daily_submissions if max_daily_submissions is not None else os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS", "2"))
+        _def_lim = "4" if os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in ("1", "true", "yes") else "2"
+        limit = int(max_daily_submissions if max_daily_submissions is not None else os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS", _def_lim))
         today_cnt = self.get_daily_submission_count(day_str)
         if today_cnt >= limit:
             return {

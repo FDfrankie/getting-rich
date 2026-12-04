@@ -1132,9 +1132,12 @@ def apply_consultant_quick_mode(
     *,
     quick_mode: bool = False,
 ) -> dict[str, Any]:
-    """Enable simulationMode='QUICK' & visualization=False ONLY for Consultants in Stage-1 screening (KB #280)."""
+    """Enable simulationMode='QUICK' in Stage-1 screening and 'FULL' in Stage-2 for Consultants (KB #280)."""
     out = dict(settings or {})
-    if quick_mode and is_consultant_mode():
-        out["simulationMode"] = "QUICK"
-        out["visualization"] = False
+    if is_consultant_mode():
+        if quick_mode:
+            out["simulationMode"] = "QUICK"
+            out["visualization"] = False
+        else:
+            out["simulationMode"] = "FULL"
     return out

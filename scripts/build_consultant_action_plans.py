@@ -1,0 +1,301 @@
+"""Generate Consultant reserve activation, cross-region porting, Pyramid coverage, and SuperAlpha plans.
+
+Read-only script: never modifies alpha_vault.db or submits any Alpha to WorldQuant BRAIN.
+Outputs:
+  - data_persistence/consultant_reserve_port_plan.json
+  - data_persistence/consultant_pyramid_and_superalpha_plan.json
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from worldquant_brain.alpha_miner import extract_expression_skeleton
+from worldquant_brain.consultant_rules import (
+    CONSULTANT_REGION_PROFILES,
+    build_consultant_overfit_probes,
+    build_reserve_activation_and_port_plan,
+    build_superalpha_selection_plan,
+    compute_pyramid_coverage,
+    tag_special_alpha_programs,
+)
+
+
+def _atomic_write_json(path: Path, payload: Any) -> None:
+    tmp_path = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+DEFAULT_MASTER_VAULT = PROJECT_ROOT / "BRAIN_官方知識庫與研究紀錄" / "consultant_retest_master_vault.json"
+DEFAULT_FORMULA_VAULT = PROJECT_ROOT / "data_persistence" / "qualified_alpha_formulas_vault.json"
+DEFAULT_DB_PATH = Path(r"C:\quant_envs\state\alpha_vault.db")
+DEFAULT_RESERVE_PLAN_OUT = PROJECT_ROOT / "data_persistence" / "consultant_reserve_port_plan.json"
+DEFAULT_PYRAMID_PLAN_OUT = PROJECT_ROOT / "data_persistence" / "consultant_pyramid_and_superalpha_plan.json"
+
+
+def _load_json_safe(path: Path) -> Any:
+    if not path.exists():
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def _normalize_record(raw: dict[str, Any]) -> dict[str, Any]:
+    sett = raw.get("settings") if isinstance(raw.get("settings"), dict) else {}
+    region = str(raw.get("region") or sett.get("region") or "USA").strip().upper() or "USA"
+    universe = str(raw.get("universe") or sett.get("universe") or "TOP3000").strip().upper() or "TOP3000"
+    delay = int(raw.get("delay", sett.get("delay", 1)) or 1)
+    decay = int(raw.get("decay", sett.get("decay", 4)) or 4)
+    norm_sett = dict(sett)
+    norm_sett.setdefault("region", region)
+    norm_sett.setdefault("universe", universe)
+    norm_sett.setdefault("delay", delay)
+    norm_sett.setdefault("decay", decay)
+
+    to_val = float(raw.get("turnover") or 0.0)
+    if 2.0 < to_val <= 100.0:
+        to_val /= 100.0
+
+    mg_raw = raw.get("margin")
+    mg_val = float(mg_raw) if mg_raw is not None else 0.0
+
+    return {
+        "alpha_id": str(raw.get("alpha_id") or raw.get("brain_alpha_id") or "").strip(),
+        "status": str(raw.get("status") or raw.get("submit_status") or "").strip().upper(),
+        "tier": str(raw.get("tier") or "").strip().upper(),
+        "expression": str(raw.get("expression") or "").strip(),
+        "sharpe": float(raw.get("sharpe") or 0.0),
+        "fitness": float(raw.get("fitness") or 0.0),
+        "turnover": round(to_val, 6),
+        "margin": mg_val,
+        "sub_universe_sharpe": raw.get("sub_universe_sharpe"),
+        "fail_count": int(raw.get("fail_count") or 0),
+        "fail_checks": list(raw.get("fail_checks") or []),
+        "region": region,
+        "universe": universe,
+        "delay": delay,
+        "decay": decay,
+        "settings": norm_sett,
+        "dataset_id": str(raw.get("dataset_id") or "").strip(),
+    }
+
+
+def _read_db_readonly(db_path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read qualified_alpha_archive and submitted/candidate tables read-only."""
+    if not db_path.exists():
+        return [], []
+    archive_rows: list[dict[str, Any]] = []
+    submitted_rows: list[dict[str, Any]] = []
+    uri = f"file:{db_path.as_posix()}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+        conn.row_factory = sqlite3.Row
+    except Exception:
+        return [], []
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "qualified_alpha_archive" in tables:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(qualified_alpha_archive)").fetchall()}
+            for r in conn.execute("SELECT * FROM qualified_alpha_archive").fetchall():
+                d = dict(r)
+                sett = {}
+                if d.get("settings_json"):
+                    try:
+                        sett = json.loads(d["settings_json"])
+                    except Exception:
+                        sett = {}
+                if "region" in cols and d.get("region") and "region" not in sett:
+                    sett["region"] = d["region"]
+                d["settings"] = sett
+                norm = _normalize_record(d)
+                if norm["expression"]:
+                    archive_rows.append(norm)
+                    if norm["status"] in {"SUBMITTED", "ACTIVE"}:
+                        submitted_rows.append(norm)
+        if "alphas" in tables:
+            for r in conn.execute("SELECT * FROM alphas").fetchall():
+                d = dict(r)
+                norm = _normalize_record(d)
+                if norm["expression"] and norm["status"] in {"SUBMITTED", "ACTIVE"}:
+                    submitted_rows.append(norm)
+    except Exception:
+        pass
+    finally:
+        conn.close()
+    return archive_rows, submitted_rows
+
+
+def build_consultant_plans(
+    *,
+    master_vault_path: Path = DEFAULT_MASTER_VAULT,
+    formula_vault_path: Path = DEFAULT_FORMULA_VAULT,
+    db_path: Path = DEFAULT_DB_PATH,
+    reserve_out_path: Path = DEFAULT_RESERVE_PLAN_OUT,
+    pyramid_out_path: Path = DEFAULT_PYRAMID_PLAN_OUT,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    now_utc = datetime.now(timezone.utc).isoformat()
+    master_data = _load_json_safe(master_vault_path)
+    master_items = master_data.get("alphas", []) if isinstance(master_data, dict) else []
+    formula_data = _load_json_safe(formula_vault_path)
+    formula_items = (
+        formula_data
+        if isinstance(formula_data, list)
+        else (formula_data.get("alphas", []) if isinstance(formula_data, dict) else [])
+    )
+    db_archive, db_submitted = _read_db_readonly(db_path)
+
+    merged_by_id: dict[str, dict[str, Any]] = {}
+    for src in (db_archive, formula_items, master_items):
+        for raw in src:
+            if not isinstance(raw, dict):
+                continue
+            norm = _normalize_record(raw)
+            aid = norm["alpha_id"] or f"expr:{extract_expression_skeleton(norm['expression'])}"
+            if norm["expression"]:
+                merged_by_id[aid] = norm
+
+    submitted_map: dict[str, dict[str, Any]] = {}
+    reserve_pool: list[dict[str, Any]] = []
+    for aid, rec in merged_by_id.items():
+        if rec["status"] in {"SUBMITTED", "ACTIVE"} or rec["tier"] == "SUBMITTED_ACTIVE":
+            submitted_map[aid] = rec
+        else:
+            # Prefer 0-fail reserve or high-potential unsubmitted items for activation & SuperAlpha screening
+            if rec["fail_count"] == 0 or rec["sharpe"] >= 1.50 or rec["fitness"] >= 1.20:
+                reserve_pool.append(rec)
+    for rec in db_submitted:
+        aid = rec["alpha_id"] or f"expr:{extract_expression_skeleton(rec['expression'])}"
+        if aid not in submitted_map:
+            submitted_map[aid] = rec
+
+    submitted_list = list(submitted_map.values())
+    target_regions = tuple(r for r in CONSULTANT_REGION_PROFILES.keys() if r != "USA")
+    reserve_plan = build_reserve_activation_and_port_plan(
+        reserve_pool,
+        target_regions=target_regions,
+        skeleton_fn=extract_expression_skeleton,
+        max_port_families=10,
+    )
+
+    tagged_activation: list[dict[str, Any]] = []
+    power_pool_count = 0
+    atom_count = 0
+    for act in reserve_plan.get("submission_ladder", []):
+        tags = tag_special_alpha_programs(
+            act.get("expression", ""),
+            datasets_used=[act.get("dataset_id", "")] if act.get("dataset_id") else (),
+            sharpe=float(act.get("sharpe") or 0.0),
+            region=str((act.get("settings") or {}).get("region") or act.get("region") or "USA"),
+        )
+        if tags.get("power_pool_eligible"):
+            power_pool_count += 1
+        if tags.get("atom_eligible"):
+            atom_count += 1
+        enriched = dict(act)
+        enriched["program_tags"] = tags
+        tagged_activation.append(enriched)
+
+    port_jobs = list(reserve_plan.get("cross_region_port_jobs", []))
+    reserve_output = {
+        "generated_at_utc": now_utc,
+        "read_only_sources": {
+            "master_vault_exists": master_vault_path.exists(),
+            "formula_vault_exists": formula_vault_path.exists(),
+            "alpha_vault_db_exists": db_path.exists(),
+        },
+        "summary": {
+            "total_merged_alphas": len(merged_by_id),
+            "submitted_active_count": len(submitted_list),
+            "reserve_pool_scanned": len(reserve_pool),
+            "activation_ready_count": len(tagged_activation),
+            "submission_ladder_count": int(reserve_plan.get("submission_ladder_count", len(tagged_activation))),
+            "power_pool_eligible_count": power_pool_count,
+            "atom_eligible_count": atom_count,
+            "port_families_selected": int(reserve_plan.get("port_families_selected", 0)),
+            "cross_region_port_jobs_count": int(reserve_plan.get("cross_region_port_jobs_count", len(port_jobs))),
+        },
+        "activation_candidates": tagged_activation,
+        "submission_ladder": tagged_activation,
+        "cross_region_port_jobs": port_jobs,
+    }
+
+    pyramid_cov = compute_pyramid_coverage(submitted_list)
+    superalpha_pool = tagged_activation if tagged_activation else reserve_pool
+    superalpha_plan = build_superalpha_selection_plan(
+        superalpha_pool,
+        skeleton_fn=extract_expression_skeleton,
+        max_components=12,
+        combo_mode="low_turnover_fitness",
+    )
+
+    # Top 10 gems by fitness/sharpe for Consultant overfit-probe suite
+    top_sorted = sorted(
+        tagged_activation or reserve_pool,
+        key=lambda r: (float(r.get("fitness") or 0.0), float(r.get("sharpe") or 0.0)),
+        reverse=True,
+    )[:10]
+    overfit_probes = []
+    for gem in top_sorted:
+        probes = build_consultant_overfit_probes(
+            gem.get("expression", ""),
+            gem.get("settings") or {},
+        )
+        overfit_probes.append({
+            "alpha_id": gem.get("alpha_id", ""),
+            "sharpe": gem.get("sharpe", 0.0),
+            "fitness": gem.get("fitness", 0.0),
+            "turnover": gem.get("turnover", 0.0),
+            "expression": gem.get("expression", ""),
+            "probe_count": len(probes),
+            "probes": probes,
+        })
+
+    pyramid_output = {
+        "generated_at_utc": now_utc,
+        "submitted_active_count": len(submitted_list),
+        "pyramid_coverage": pyramid_cov,
+        "superalpha_plan": superalpha_plan,
+        "top_10_overfit_probes": overfit_probes,
+    }
+
+    os.makedirs(reserve_out_path.parent, exist_ok=True)
+    _atomic_write_json(reserve_out_path, reserve_output)
+    _atomic_write_json(pyramid_out_path, pyramid_output)
+    return reserve_output, pyramid_output
+
+
+def main() -> int:
+    reserve_out, pyramid_out = build_consultant_plans()
+    print(json.dumps({
+        "reserve_summary": reserve_out["summary"],
+        "pyramid_coverage_ratio": pyramid_out["pyramid_coverage"].get("coverage_ratio"),
+        "filled_pyramids": pyramid_out["pyramid_coverage"].get("filled_pyramids"),
+        "total_blueprint_pyramids": pyramid_out["pyramid_coverage"].get("total_blueprint_pyramids"),
+        "superalpha_selected_count": pyramid_out["superalpha_plan"].get("selected_count"),
+        "overfit_probe_alphas": len(pyramid_out["top_10_overfit_probes"]),
+    }, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

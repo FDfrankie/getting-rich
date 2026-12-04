@@ -917,7 +917,20 @@ def classify_verdict(
     if sharpe is None or fitness is None or turnover is None:
         return "REJECTED", str(result.get("error") or "MISSING_METRICS")
 
-    eff_min_sharpe = 2.00 if delay == 0 else float(min_sharpe)
+    is_cons = os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in ("1", "true", "yes")
+    reg = str(sett.get("region") or "USA").strip().upper() or "USA"
+    eff_max_turnover = float(max_turnover)
+    cons_min_sharpe = float(min_sharpe)
+    if is_cons and delay != 0:
+        try:
+            from worldquant_brain.consultant_rules import get_region_profile
+            prof = get_region_profile(reg)
+            eff_max_turnover = min(eff_max_turnover, float(prof.max_turnover))
+        except Exception:
+            eff_max_turnover = min(eff_max_turnover, 0.40 if reg == "IND" else 0.30)
+        cons_min_sharpe = max(cons_min_sharpe, 1.58)
+
+    eff_min_sharpe = 2.00 if delay == 0 else cons_min_sharpe
     eff_min_fitness = 1.30 if delay == 0 else float(min_fitness)  # Official BRAIN KB 14220836385687
     eff_nm_sharpe = max(float(near_miss_sharpe), 1.80) if delay == 0 else float(near_miss_sharpe)
 
@@ -933,12 +946,20 @@ def classify_verdict(
 
     reasons: list[str] = []
     if sh < eff_min_sharpe:
-        reasons.append(f"LOW_SHARPE({sh:.2f}<{eff_min_sharpe:.2f})")
+        if is_cons and delay != 0 and sh >= float(min_sharpe):
+            reasons.append(f"SHARPE_BELOW_CONSULTANT_1.58({sh:.2f}<{eff_min_sharpe:.2f})")
+        else:
+            reasons.append(f"LOW_SHARPE({sh:.2f}<{eff_min_sharpe:.2f})")
     if fit < eff_min_fitness:
         reasons.append(f"LOW_FITNESS({fit:.2f}<{eff_min_fitness:.2f})")
-    if not (min_turnover <= to <= max_turnover):
-        reasons.append(f"TURNOVER_OUT_OF_RANGE({to:.3f})")
+    if not (min_turnover <= to <= eff_max_turnover):
+        if is_cons and delay != 0 and eff_max_turnover < to <= float(max_turnover):
+            reasons.append(f"TURNOVER_ABOVE_VALUE_FACTOR({to:.3f}>{eff_max_turnover:.2f})")
+        else:
+            reasons.append(f"TURNOVER_OUT_OF_RANGE({to:.3f})")
     min_pass_margin = float(os.getenv("BRAIN_MIN_MARGIN", "0.0005") or "0.0005")
+    if is_cons:
+        min_pass_margin = max(0.0005, min_pass_margin)
     if norm_margin is not None and norm_margin < min_pass_margin:
         reasons.append(f"LOW_MARGIN({norm_margin:.5f})")
     if not checks_passed:

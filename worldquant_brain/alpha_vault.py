@@ -63,6 +63,7 @@ class AlphaVault:
             """)
             existing_cols = {r["name"] for r in cursor.execute("PRAGMA table_info(alphas)").fetchall()}
             migrations = [
+                ("region", "TEXT DEFAULT 'USA'"),
                 ("expression_hash", "TEXT"),
                 ("brain_simulation_id", "TEXT"),
                 ("brain_alpha_id", "TEXT"),
@@ -133,6 +134,7 @@ class AlphaVault:
         turnover: float,
         category: str = "Momentum",
         universe: str = "TOP3000",
+        region: str = "USA",
         decay: int = 4,
         delay: int = 1,
         returns: float = 0.0,
@@ -189,21 +191,23 @@ class AlphaVault:
             except Exception:
                 pass
             norm_margin = round(float(margin), 6) if margin is not None else None
+            reg_norm = str(region or "USA").strip().upper() or "USA"
             cursor.execute(
                 """
                 INSERT INTO alphas (
-                    name, expression, expression_hash, category, universe, decay, delay,
+                    name, expression, expression_hash, category, region, universe, decay, delay,
                     sharpe, fitness, turnover, returns, drawdown, margin,
                     status, tags, notes, created_at,
                     brain_simulation_id, brain_alpha_id, is_check_status,
                     self_correlation, production_correlation, official_metrics_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
                 (
                     name,
                     expr_clean,
                     expr_hash,
                     category,
+                    reg_norm,
                     universe,
                     decay,
                     delay,

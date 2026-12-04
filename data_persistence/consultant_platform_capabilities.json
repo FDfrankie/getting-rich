@@ -1,0 +1,352 @@
+{
+  "synced_at_utc": "2026-12-04T08:43:20.399944+00:00",
+  "source": "OFFLINE_FALLBACK_BIOMETRICS_THROTTLED",
+  "auth_status": "429 BIOMETRICS_THROTTLED on POST /authentication; complete browser biometric/login verification at platform.worldquantbrain.com or retry sync_consultant_platform_metadata.py after cooldown",
+  "consultant_mode": true,
+  "regions_unlocked": [
+    "USA",
+    "GLB",
+    "EUR",
+    "ASI",
+    "JPN",
+    "CHN",
+    "IND",
+    "KOR",
+    "TWN",
+    "HKG",
+    "DEU"
+  ],
+  "region_profiles": {
+    "USA": {
+      "region": "USA",
+      "universes": [
+        "TOP3000",
+        "TOP1000",
+        "TOP500",
+        "TOPSP500"
+      ],
+      "default_universe": "TOP3000",
+      "delays": [
+        1,
+        0
+      ],
+      "require_max_trade_on": false,
+      "max_turnover": 0.3,
+      "preferred_neutralizations": [
+        "SUBINDUSTRY",
+        "INDUSTRY",
+        "SECTOR",
+        "SLOW_AND_FAST",
+        "CROWDING",
+        "MARKET"
+      ],
+      "recommended_decay_range": [
+        0,
+        6
+      ],
+      "pyramid_weight": 0.25
+    },
+    "GLB": {
+      "region": "GLB",
+      "universes": [
+        "TOP3000",
+        "MINVOL1M"
+      ],
+      "default_universe": "TOP3000",
+      "delays": [
+        1
+      ],
+      "require_max_trade_on": false,
+      "max_turnover": 0.3,
+      "preferred_neutralizations": [
+        "COUNTRY",
+        "SUBINDUSTRY",
+        "INDUSTRY",
+        "SECTOR",
+        "MARKET"
+      ],
+      "recommended_decay_range": [
+        2,
+        8
+      ],
+      "pyramid_weight": 0.16
+    },
+    "EUR": {
+      "region": "EUR",
+      "universes": [
+        "TOP2500",
+        "TOP1200"
+      ],
+      "default_universe": "TOP2500",
+      "delays": [
+        1
+      ],
+      "require_max_trade_on": false,
+      "max_turnover": 0.3,
+      "preferred_neutralizations": [
+        "COUNTRY",
+        "SUBINDUSTRY",
+        "INDUSTRY",
+        "SECTOR"
+      ],
+      "recommended_decay_range": [
+        4,
+        10
+      ],
+      "pyramid_weight": 0.12
+    },
+    "ASI": {
+      "region": "ASI",
+      "universes": [
+        "MINVOL1M",
+        "MINVOL10M"
+      ],
+      "default_universe": "MINVOL1M",
+      "delays": [
+        1
+      ],
+      "require_max_trade_on": false,
+      "max_turnover": 0.3,
+      "preferred_neutralizations": [
+        "COUNTRY",
+        "SUBINDUSTRY",
+        "INDUSTRY",
+        "MARKET"
+      ],
+      "recommended_decay_range": [
+        2,
+        8
+      ],
+      "pyramid_weight": 0.14
+    },
+    "JPN": {
+      "region": "JPN",
+      "universes": [
+        "TOP1600",
+        "TOP1200"
+      ],
+      "default_universe": "TOP1600",
+      "delays": [
+        1
+      ],
+      "require_max_trade_on": false,
+      "max_turnover": 0.3,
+      "preferred_neutralizations": [
+        "SUBINDUSTRY",
+        "INDUSTRY",
+        "SECTOR",
+        "MARKET"
+      ],
+      "recommended_decay_range": [
+        4,
+        12
+      ],
+      "pyramid_weight": 0.1
+    },
+    "CHN": {
+      "region": "CHN",
+      "universes": [
+        "TOP2000U"
+      ],
+      "default_universe": "TOP2000U",
+      "delays": [
+        1,
+        0
+      ],
+      "require_max_trade_on": false,
+      "max_turnover": 0.3,
+      "preferred_neutralizations": [
+        "SUBINDUSTRY",
+        "INDUSTRY",
+        "SECTOR",
+        "MARKET"
+      ],
+      "recommended_decay_range": [
+        0,
+        6
+      ],
+      "pyramid_weight": 0.07
+    },
+    "IND": {
+      "region": "IND",
+      "universes": [
+        "TOP500"
+      ],
+      "default_universe": "TOP500",
+      "delays": [
+        1
+      ],
+      "require_max_trade_on": false,
+      "max_turnover": 0.4,
+      "preferred_neutralizations": [
+        "INDUSTRY",
+        "SUBINDUSTRY",
+        "SECTOR",
+        "MARKET"
+      ],
+      "recommended_decay_range": [
+        4,
+        10
+      ],
+      "pyramid_weight": 0.04
+    },
+    "KOR": {
+      "region": "KOR",
+      "universes": [
+        "TOP600",
+        "MINVOL1M"
+      ],
+      "default_universe": "TOP600",
+      "delays": [
+        1
+      ],
+      "require_max_trade_on": true,
+      "max_turnover": 0.3,
+      "preferred_neutralizations": [
+        "SUBINDUSTRY",
+        "INDUSTRY",
+        "SECTOR"
+      ],
+      "recommended_decay_range": [
+        8,
+        16
+      ],
+      "pyramid_weight": 0.04
+    },
+    "TWN": {
+      "region": "TWN",
+      "universes": [
+        "TOP500",
+        "MINVOL1M"
+      ],
+      "default_universe": "TOP500",
+      "delays": [
+        1
+      ],
+      "require_max_trade_on": true,
+      "max_turnover": 0.3,
+      "preferred_neutralizations": [
+        "SUBINDUSTRY",
+        "INDUSTRY",
+        "SECTOR"
+      ],
+      "recommended_decay_range": [
+        8,
+        16
+      ],
+      "pyramid_weight": 0.04
+    },
+    "HKG": {
+      "region": "HKG",
+      "universes": [
+        "TOP500",
+        "MINVOL1M"
+      ],
+      "default_universe": "TOP500",
+      "delays": [
+        1
+      ],
+      "require_max_trade_on": true,
+      "max_turnover": 0.3,
+      "preferred_neutralizations": [
+        "SUBINDUSTRY",
+        "INDUSTRY",
+        "SECTOR"
+      ],
+      "recommended_decay_range": [
+        8,
+        16
+      ],
+      "pyramid_weight": 0.02
+    },
+    "DEU": {
+      "region": "DEU",
+      "universes": [
+        "TOP300",
+        "TOP500"
+      ],
+      "default_universe": "TOP300",
+      "delays": [
+        1
+      ],
+      "require_max_trade_on": false,
+      "max_turnover": 0.3,
+      "preferred_neutralizations": [
+        "INDUSTRY",
+        "SECTOR",
+        "MARKET"
+      ],
+      "recommended_decay_range": [
+        4,
+        12
+      ],
+      "pyramid_weight": 0.02
+    }
+  },
+  "bronze_operator_count": 60,
+  "consultant_only_neutralizations": [
+    "CROWDING",
+    "FAST",
+    "REVERSION_AND_MOMENTUM",
+    "SLOW",
+    "SLOW_AND_FAST",
+    "STATISTICAL"
+  ],
+  "value_factor_thresholds": {
+    "min_sharpe_d1": 1.58,
+    "min_sharpe_d0": 2.0,
+    "min_fitness": 1.0,
+    "target_fitness": 1.2,
+    "min_turnover": 0.01,
+    "max_turnover": 0.3,
+    "max_turnover_ind": 0.4,
+    "min_margin_bps": 5.0,
+    "min_sub_super_sharpe_retention": 0.7,
+    "max_test_period_drop": 0.5,
+    "max_rank_sign_drop": 0.7,
+    "genius_max_ops": 5,
+    "genius_master_target_ops": 3,
+    "power_pool_min_sharpe": 1.0,
+    "power_pool_max_ops": 8,
+    "power_pool_max_fields": 3,
+    "power_pool_max_corr": 0.5,
+    "power_pool_ac_penalty_corr": 0.3,
+    "superalpha_max_pairwise_corr": 0.25
+  },
+  "genius_level_rules": {
+    "GOLD": {
+      "min_points": 10000,
+      "role": "Pre-Consultant / Conditional Consultant entry",
+      "max_concurrent_sims": 3,
+      "submit_strategy": "freeze_until_contract_signed"
+    },
+    "CONSULTANT_EXPERT": {
+      "role": "Research Consultant (Unlocked Multi-Region, 8 Sims, QUICK Mode, Atom, Power Pool, SuperAlpha)",
+      "max_concurrent_sims": 8,
+      "regular_per_day": 4,
+      "superalpha_per_day": 1,
+      "d0_per_month": 5,
+      "target_ops_per_alpha": 5,
+      "submit_strategy": "cluster_ladder"
+    },
+    "GENIUS_MASTER": {
+      "role": "Genius Master (30-Pyramid Blueprint across USA/GLB/ASI/JPN D1 + USA D0)",
+      "target_pyramids": 30,
+      "target_ops_per_alpha": 3,
+      "min_value_factor_margin_bps": 5.0,
+      "max_turnover": 0.3,
+      "min_sub_super_sharpe_retention": 0.7,
+      "power_pool_ac_corr_cap": 0.3,
+      "superalpha_pairwise_corr_cap": 0.25
+    },
+    "GENIUS_GRANDMASTER": {
+      "role": "Genius Grandmaster (Top-tier Combined Alpha Performance, ultra-clean <3 ops, multi-region OS durability)",
+      "target_ops_per_alpha": 3,
+      "min_value_factor_margin_bps": 8.0,
+      "max_turnover": 0.25,
+      "min_sub_super_sharpe_retention": 0.8,
+      "superalpha_pairwise_corr_cap": 0.2
+    }
+  },
+  "datasets_by_region": {}
+}
