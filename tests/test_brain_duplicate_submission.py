@@ -32,6 +32,8 @@ class TestBrainDuplicateSubmission(unittest.TestCase):
         )
 
     def tearDown(self):
+        self.queue.stop()
+        self.queue.join(timeout=1.0)
         self._td.cleanup()
 
     def test_duplicate_click_returns_same_job(self):

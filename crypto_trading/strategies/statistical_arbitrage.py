@@ -5,6 +5,9 @@ from crypto_trading.config import STRATEGY_PARAMS
 
 
 class StatisticalArbitrageStrategy:
+    ARCHIVED = True
+    RESEARCH_ONLY = True
+    DO_NOT_DEPLOY = True  # P91 quarantine: legacy stat-arb disabled for live deployment
     """
     統計套利與均值回歸策略 (Z-Score Mean Reversion)
     - 基於時間序列統計學檢驗 (Statistically Stationarity & Z-score)

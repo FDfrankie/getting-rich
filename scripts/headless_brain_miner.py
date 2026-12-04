@@ -37,8 +37,8 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 try:
-    from dotenv import load_dotenv
-    load_dotenv(BASE_DIR / ".env", override=False)
+    from data_persistence.env_loader import load_quant_dotenv
+    load_quant_dotenv(BASE_DIR, override=False)
 except ImportError:
     pass
 

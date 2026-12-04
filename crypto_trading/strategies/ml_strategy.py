@@ -20,6 +20,9 @@ from crypto_trading.strategies.momentum_breakout import BaseStrategy
 
 
 class MLAlphaStrategy(BaseStrategy):
+    ARCHIVED = True
+    RESEARCH_ONLY = True
+    DO_NOT_DEPLOY = True  # P91 quarantine: legacy ML strategy disabled for live deployment
     """
     機器學習預測 Alpha 策略
     - 透過提取多尺度動量、波動度估計值、微觀結構特徵

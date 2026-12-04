@@ -254,6 +254,9 @@ def evaluate_fastexpr_on_ohlcv(expression: str, df: pd.DataFrame) -> pd.Series:
 
 class BrainAlphaCryptoStrategy(BaseStrategy):
     """將 WorldQuant BRAIN Alpha 庫中的高分因子轉譯為加密貨幣多因子共振 + 條件機率操盤策略。"""
+    ARCHIVED = True
+    RESEARCH_ONLY = True
+    DO_NOT_DEPLOY = True  # P91 quarantine: unverified cross-track equity-factor bridge
 
     def __init__(
         self,

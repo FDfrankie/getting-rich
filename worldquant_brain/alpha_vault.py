@@ -24,7 +24,11 @@ class AlphaVault:
         DEFAULT_DB_PATH = _resolve_sqlite_path("BRAIN_DB_PATH", "alpha_vault.db", os.path.join(os.path.dirname(__file__), "alpha_vault.db"))
     except Exception:
         DEFAULT_DB_PATH = os.path.join(os.path.dirname(__file__), "alpha_vault.db")
-    DEFAULT_EXPORT_JSON = os.path.join(os.path.dirname(__file__), "verified_alphas.json")
+    DEFAULT_EXPORT_JSON = os.path.join(
+        os.path.dirname(os.path.dirname(__file__)),
+        "data_persistence",
+        "qualified_alpha_formulas_vault.json",
+    )
 
     def __init__(self, db_path: str | None = None):
         self.db_path = db_path or self.DEFAULT_DB_PATH

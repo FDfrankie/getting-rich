@@ -399,6 +399,29 @@ V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
         "expression": "-group_rank(group_backfill(vec_stddev(anl4_afv4_eps_mean), subindustry, 20), subindustry)",
         "paper_theme": "Vector Data Fields vec_stddev + group_backfill dispersion premium",
     },
+    # --- P91 Crypto -> BRAIN <4-op Pure-PV1 Non-US Pyramid Seeds ---
+    {
+        "name": "p91_pv1_gk_range_vol_stability",
+        "domain": "pv1",
+        "dataset_id": "pv1",
+        "regions": ("EUR", "GLB", "ASI", "JPN", "IND", "KOR", "TWN", "HKG", "DEU"),
+        "consultant_only": True,
+        "neutralization": "SUBINDUSTRY",
+        "decay": 6,
+        "expression": "group_neutralize(-rank(ts_std_dev(log(high / low), 20)), subindustry)",
+        "paper_theme": "Crypto-to-Equities Garman-Klass high-low range volatility stability (<4-op Pure PV1 Non-US Pyramid)",
+    },
+    {
+        "name": "p91_pv1_intraday_buying_pressure",
+        "domain": "pv1",
+        "dataset_id": "pv1",
+        "regions": ("EUR", "GLB", "ASI", "JPN", "IND", "KOR", "TWN", "HKG", "DEU"),
+        "consultant_only": True,
+        "neutralization": "SUBINDUSTRY",
+        "decay": 6,
+        "expression": "group_neutralize(rank(((close - low) - (high - close)) / (high - low + 0.001) * (volume / adv20)), subindustry)",
+        "paper_theme": "Crypto-to-Equities intraday buying-pressure volume surge (<4-op Pure PV1 Non-US Pyramid)",
+    },
 )
 
 

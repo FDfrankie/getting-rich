@@ -934,7 +934,7 @@ def _infer_pyramid_category(record: Mapping[str, Any]) -> str:
         return "analyst"
     if any(tok in expr_low for tok in ("fscore_", "model16", "composite_factor", "mdl")):
         return "model"
-    if any(tok in expr_low for tok in ("operating_income", "cashflow", "assets", "liabilities", "bookvalue", "cogs", "ebitda", "debt", "equity")):
+    if any(tok in expr_low for tok in ("fn_", "fnd", "operating_income", "cashflow", "assets", "liabilities", "bookvalue", "cogs", "ebitda", "debt", "equity")):
         return "fundamental"
     if any(tok in expr_low for tok in ("implied_volatility", "historical_volatility", "pcr_oi", "breakeven")):
         return "option"
@@ -1045,24 +1045,44 @@ def compute_dynamic_slot_allocation(
     }
 
 
+def _normalize_superalpha_family_key(expr: str, dataset_id: str = "") -> str:
+    """Collapse near-clone field/window variants (e.g. _median/_avg/_mean, window constants) into a canonical family key."""
+    s = re.sub(r"\s+", "", str(expr or "").lower())
+    if not s:
+        return f"ds:{str(dataset_id or '').strip().lower()}" if dataset_id else ""
+    s = re.sub(r"_(median|avg|mean|std|stddev|min|max)\b", "_AGG", s)
+    s = re.sub(r"\b\d+(?:\.\d+)?\b", "N", s)
+    return s
+
+
 def assemble_superalpha_candidate_basket(
     candidates: Sequence[Mapping[str, Any]],
     *,
     max_alphas: int = 10,
     max_pairwise_corr: float = 0.45,
+    max_per_family: int = 2,
+    max_ops: int = 5,
+    require_pairwise_corr: bool = True,
     skeleton_fn: Any = None,
     output_path: Any = None,
 ) -> dict[str, Any]:
-    """P80: Select up to 10 orthogonal, multi-region/category Value-Factor Alphas for SuperAlpha composition."""
+    """P80/P91: Select up to 10 orthogonal, multi-region/category <=5-op Value-Factor Alphas for SuperAlpha composition."""
     qualified: list[dict[str, Any]] = []
+    op_cap = max(1, int(max_ops))
+    fam_cap = max(1, int(max_per_family))
     for raw in candidates:
         q = evaluate_consultant_alpha_quality(raw)
         if not q["passed_value_factor"]:
+            continue
+        expr_raw = str(raw.get("expression") or "").strip()
+        if expr_raw and int(q.get("operator_count") or 0) > op_cap:
             continue
         row = dict(raw)
         sett = row.get("settings") if isinstance(row.get("settings"), Mapping) else {}
         row["region"] = str(row.get("region") or sett.get("region") or "USA").strip().upper() or "USA"
         row["category"] = _infer_pyramid_category(row)
+        row["_dataset_key"] = str(row.get("dataset_id") or "").strip().lower()
+        row["_family_key"] = _normalize_superalpha_family_key(expr_raw, row["_dataset_key"])
         row["_vf_score"] = round(float(row.get("fitness") or 0.0) * 1.5 + float(row.get("sharpe") or 0.0), 4)
         qualified.append(row)
 
@@ -1072,31 +1092,49 @@ def assemble_superalpha_candidate_basket(
     selected: list[dict[str, Any]] = []
     selected_raw: list[Mapping[str, Any]] = []
     seen_skels: set[str] = set()
+    family_counts: dict[str, int] = {}
+    dataset_counts: dict[str, int] = {}
     seen_reg_cat: set[tuple[str, str]] = set()
     seen_regions: set[str] = set()
     seen_cats: set[str] = set()
     corr_limit = float(max_pairwise_corr)
 
     def _pair_corr_ok(cand: Mapping[str, Any], picked: Sequence[Mapping[str, Any]]) -> bool:
+        if not picked:
+            return True
         cmap = cand.get("pairwise_corr") or cand.get("correlations") or {}
-        if isinstance(cmap, Mapping):
-            for p in picked:
-                pid = str(p.get("alpha_id") or p.get("brain_alpha_id") or "")
-                if pid and pid in cmap:
-                    try:
-                        if abs(float(cmap[pid])) >= corr_limit:
-                            return False
-                    except (TypeError, ValueError):
-                        pass
         cid = str(cand.get("alpha_id") or cand.get("brain_alpha_id") or "")
+        c_fam = str(cand.get("_family_key") or "")
+        c_reg = str(cand.get("region") or "")
+        c_cat = str(cand.get("category") or "")
+        c_ds = str(cand.get("_dataset_key") or "")
         for p in picked:
+            pid = str(p.get("alpha_id") or p.get("brain_alpha_id") or "")
             pmap = p.get("pairwise_corr") or p.get("correlations") or {}
-            if cid and isinstance(pmap, Mapping) and cid in pmap:
+            corr_val: float | None = None
+            if isinstance(cmap, Mapping) and pid and pid in cmap:
                 try:
-                    if abs(float(pmap[cid])) >= corr_limit:
-                        return False
+                    corr_val = float(cmap[pid])
                 except (TypeError, ValueError):
-                    pass
+                    corr_val = None
+            if corr_val is None and isinstance(pmap, Mapping) and cid and cid in pmap:
+                try:
+                    corr_val = float(pmap[cid])
+                except (TypeError, ValueError):
+                    corr_val = None
+            if corr_val is not None:
+                if abs(corr_val) >= corr_limit:
+                    return False
+            else:
+                # Fail-closed when pairwise correlation is missing: reject if strict mode OR same family/dataset/(region, category)
+                if require_pairwise_corr:
+                    return False
+                if c_fam and c_fam == str(p.get("_family_key") or ""):
+                    return False
+                if c_ds and c_ds == str(p.get("_dataset_key") or ""):
+                    return False
+                if (c_reg, c_cat) == (str(p.get("region") or ""), str(p.get("category") or "")):
+                    return False
         return True
 
     pool = list(qualified)
@@ -1106,7 +1144,13 @@ def assemble_superalpha_candidate_basket(
         for idx, cand in enumerate(pool):
             expr = str(cand.get("expression") or "").strip()
             skel = str(skeleton_fn(expr) or expr[:80]) if callable(skeleton_fn) else expr[:80]
+            fam = str(cand.get("_family_key") or skel)
+            ds_k = str(cand.get("_dataset_key") or "")
             if skel in seen_skels:
+                continue
+            if fam and fam in family_counts:
+                continue
+            if ds_k and dataset_counts.get(ds_k, 0) >= fam_cap:
                 continue
             if not _pair_corr_ok(cand, selected_raw):
                 continue
@@ -1127,7 +1171,13 @@ def assemble_superalpha_candidate_basket(
         chosen = pool.pop(best_idx)
         expr = str(chosen.get("expression") or "").strip()
         skel = str(skeleton_fn(expr) or expr[:80]) if callable(skeleton_fn) else expr[:80]
+        fam = str(chosen.get("_family_key") or skel)
+        ds_k = str(chosen.get("_dataset_key") or "")
         seen_skels.add(skel)
+        if fam:
+            family_counts[fam] = family_counts.get(fam, 0) + 1
+        if ds_k:
+            dataset_counts[ds_k] = dataset_counts.get(ds_k, 0) + 1
         seen_reg_cat.add((str(chosen["region"]), str(chosen["category"])))
         seen_regions.add(str(chosen["region"]))
         seen_cats.add(str(chosen["category"]))

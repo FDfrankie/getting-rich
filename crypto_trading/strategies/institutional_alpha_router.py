@@ -25,6 +25,9 @@ from crypto_trading.strategies.momentum_breakout import BaseStrategy
 
 class InstitutionalAlphaRouter(BaseStrategy):
     """Regime-Adaptive Institutional Crypto Strategy supporting 1m / 3m / 15m / 1h USDT-M perpetuals."""
+    ARCHIVED = True
+    RESEARCH_ONLY = True
+    DO_NOT_DEPLOY = True  # P91 quarantine: InstitutionalRouter failed OOS (-3.54% to -5.41%)
 
     def __init__(
         self,

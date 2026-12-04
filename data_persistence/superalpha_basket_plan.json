@@ -1,5 +1,5 @@
 {
-  "selected_count": 10,
+  "selected_count": 5,
   "max_alphas": 10,
   "max_pairwise_corr": 0.45,
   "regions_represented": [
@@ -52,58 +52,13 @@
       "expression": "ts_decay_linear(group_rank(ts_zscore(ts_delta(ts_backfill(historical_volatility_120, 2) / cap, 2), 20), subindustry), 5)"
     },
     {
-      "alpha_id": "GrQ9E23P",
+      "alpha_id": "mLaW2Zz1",
       "region": "USA",
       "category": "pv",
-      "sharpe": 1.6,
-      "fitness": 1.22,
-      "turnover": 0.1345,
-      "expression": "group_rank(ts_av_diff(ts_backfill(fn_allowance_for_doubtful_accounts_receivable_a, 60) / cap, 60), subindustry)"
-    },
-    {
-      "alpha_id": "mLKwLPr9",
-      "region": "USA",
-      "category": "analyst",
-      "sharpe": 2.46,
-      "fitness": 1.95,
-      "turnover": 0.1323,
-      "expression": "group_rank(ts_scale(ts_backfill(adj_net_income_median, 5) / cap, 120), subindustry)"
-    },
-    {
-      "alpha_id": "P0P2GAAx",
-      "region": "USA",
-      "category": "analyst",
-      "sharpe": 2.46,
-      "fitness": 1.92,
-      "turnover": 0.1664,
-      "expression": "group_rank(ts_rank(ts_backfill(adj_net_income_median, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)"
-    },
-    {
-      "alpha_id": "legvaRKA",
-      "region": "USA",
-      "category": "analyst",
-      "sharpe": 2.42,
-      "fitness": 1.91,
-      "turnover": 0.1332,
-      "expression": "group_rank(ts_scale(ts_backfill(adj_net_income_avg, 5) / cap, 120), subindustry)"
-    },
-    {
-      "alpha_id": "2rG7OjWZ",
-      "region": "USA",
-      "category": "analyst",
-      "sharpe": 2.42,
-      "fitness": 1.88,
-      "turnover": 0.1667,
-      "expression": "group_rank(ts_rank(ts_backfill(adj_net_income_avg, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)"
-    },
-    {
-      "alpha_id": "3qGPbZ6X",
-      "region": "USA",
-      "category": "analyst",
-      "sharpe": 2.27,
-      "fitness": 1.88,
-      "turnover": 0.1627,
-      "expression": "group_rank(ts_rank(ts_backfill(anl4_afv4_cfps_median, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)"
+      "sharpe": 1.63,
+      "fitness": 1.17,
+      "turnover": 0.1681,
+      "expression": "group_rank(ts_rank(ts_backfill(allowance_for_doubtful_accounts_2, 60) / (cap + 0.001), 126), subindustry)"
     }
   ]
 }

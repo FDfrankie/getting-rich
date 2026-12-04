@@ -428,6 +428,17 @@ _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {
             f"-group_rank(group_backfill(vec_stddev(anl4_afv4_eps_mean), {grp or 'subindustry'}, 20), {grp or 'subindustry'})",
         ),
     ],
+    # P91 Crypto -> BRAIN <4-op Pure-PV1 Non-US Pyramid Templates
+    "CRYPTO_PV1_NON_US_PYRAMID": [
+        lambda grp=None, transform=None: (
+            "P91_GK_Range_Vol_Stability_PV1",
+            f"group_neutralize(-rank(ts_std_dev(log(high / low), 20)), {grp or 'subindustry'})",
+        ),
+        lambda grp=None, transform=None: (
+            "P91_Intraday_Buying_Pressure_PV1",
+            f"group_neutralize(rank(((close - low) - (high - close)) / (high - low + 0.001) * (volume / adv20)), {grp or 'subindustry'})",
+        ),
+    ],
 }
 
 
@@ -435,6 +446,7 @@ _CONSULTANT_ONLY_FAMILIES: frozenset[str] = frozenset({
     "LOTTERY_MAX_EFFECT",
     "HIGHER_MOMENTS_SKEWNESS",
     "VECTOR_BACKFILL_COVERAGE",
+    "CRYPTO_PV1_NON_US_PYRAMID",
 })
 
 

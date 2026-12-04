@@ -20,6 +20,9 @@ from crypto_trading.lgbm_validation_gate import compute_rank_ic
 
 
 class BrainFeatureBridge:
+    ARCHIVED = True
+    RESEARCH_ONLY = True
+    DO_NOT_DEPLOY = True  # P91 quarantine: cross-track equities-to-crypto bridge disabled for live deployment
     def __init__(self, db_path: str | Path, lag: str = "1D") -> None:
         self.db_path = str(db_path)
         self.lag = pd.Timedelta(lag)

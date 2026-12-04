@@ -30,9 +30,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 try:
-    from dotenv import load_dotenv
+    from data_persistence.env_loader import load_quant_dotenv
 
-    load_dotenv(ROOT / ".env", override=False)
+    load_quant_dotenv(ROOT, override=False)
 except ImportError:
     pass
 

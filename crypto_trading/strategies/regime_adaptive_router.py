@@ -38,6 +38,9 @@ DEFAULT_LIQUID_UNIVERSE: tuple[str, ...] = (
 
 class RegimeAdaptiveRouter(BaseStrategy):
     """Strictly causal Trend (`DonchianTrend4hStrategy`) + Chop (`FibCondProbKLineStrategy`) + Carry/CS Neutral Router."""
+    ARCHIVED = True
+    RESEARCH_ONLY = True
+    DO_NOT_DEPLOY = True  # P91 quarantine: 4h chop Fib router failed OOS (-24% to -37%)
 
     def __init__(
         self,

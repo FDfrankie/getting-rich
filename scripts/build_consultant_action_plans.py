@@ -30,6 +30,7 @@ from worldquant_brain.consultant_rules import (
     compute_pyramid_coverage,
     tag_special_alpha_programs,
 )
+from worldquant_brain.pre_submission_gate import compute_deflated_sharpe_ratio
 
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
@@ -45,7 +46,45 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
             except OSError:
                 pass
 
+DEFAULT_PENDING_STATUS = PROJECT_ROOT / "data_persistence" / "brain_pending_status.json"
 DEFAULT_MASTER_VAULT = PROJECT_ROOT / "BRAIN_官方知識庫與研究紀錄" / "consultant_retest_master_vault.json"
+
+
+def infer_dataset_id_from_expression(expression: str) -> str:
+    """Backfill Brain dataset_id from expression field prefixes when archive metadata omits dataset_id."""
+    low = str(expression or "").lower()
+    if any(t in low for t in ("est_", "anl4_", "adj_net_income")):
+        return "analyst4"
+    if any(t in low for t in ("fn_", "fnd6_", "fnd2_", "fnd17_", "operating_income", "cashflow", "ebitda", "assets", "liabilities", "equity", "sga")):
+        return "fundamental6"
+    if any(t in low for t in ("iv_", "implied_volatility", "historical_volatility", "pcr_oi")):
+        return "option8"
+    if any(t in low for t in ("mdl", "fscore_")):
+        return "model16"
+    if any(t in low for t in ("news", "nws")):
+        return "news12"
+    if any(t in low for t in ("scl12_", "social")):
+        return "socialmedia12"
+    if any(t in low for t in ("rsk", "beta_last_")):
+        return "risk69"
+    if any(t in low for t in ("close", "open", "high", "low", "volume", "vwap", "adv20", "returns")):
+        return "pv1"
+    return ""
+
+
+def _resolve_historical_tried_total(pending_status_path: Path = DEFAULT_PENDING_STATUS) -> int:
+    data = _load_json_safe(pending_status_path)
+    if isinstance(data, dict):
+        for key in ("historical_tried_total", "total_tried", "simulations_tried_total"):
+            val = data.get(key)
+            if val is not None:
+                try:
+                    n = int(val)
+                    if n > 0:
+                        return n
+                except (TypeError, ValueError):
+                    pass
+    return 19972
 DEFAULT_FORMULA_VAULT = PROJECT_ROOT / "data_persistence" / "qualified_alpha_formulas_vault.json"
 DEFAULT_DB_PATH = Path(r"C:\quant_envs\state\alpha_vault.db")
 DEFAULT_RESERVE_PLAN_OUT = PROJECT_ROOT / "data_persistence" / "consultant_reserve_port_plan.json"
@@ -98,7 +137,7 @@ def _normalize_record(raw: dict[str, Any]) -> dict[str, Any]:
         "delay": delay,
         "decay": decay,
         "settings": norm_sett,
-        "dataset_id": str(raw.get("dataset_id") or "").strip(),
+        "dataset_id": str(raw.get("dataset_id") or "").strip() or infer_dataset_id_from_expression(str(raw.get("expression") or "")),
     }
 
 
@@ -205,18 +244,27 @@ def build_consultant_plans(
     tagged_activation: list[dict[str, Any]] = []
     power_pool_count = 0
     atom_count = 0
+    hist_trials = _resolve_historical_tried_total()
     for act in reserve_plan.get("submission_ladder", []):
+        ds_used = str(act.get("dataset_id") or "").strip() or infer_dataset_id_from_expression(act.get("expression", ""))
         tags = tag_special_alpha_programs(
             act.get("expression", ""),
-            datasets_used=[act.get("dataset_id", "")] if act.get("dataset_id") else (),
+            datasets_used=[ds_used] if ds_used else (),
             sharpe=float(act.get("sharpe") or 0.0),
             region=str((act.get("settings") or {}).get("region") or act.get("region") or "USA"),
+        )
+        dsr_info = compute_deflated_sharpe_ratio(
+            sharpe=float(act.get("sharpe") or 0.0),
+            n_trials=hist_trials,
         )
         if tags.get("power_pool_eligible"):
             power_pool_count += 1
         if tags.get("atom_eligible"):
             atom_count += 1
         enriched = dict(act)
+        enriched["dataset_id"] = ds_used
+        enriched["dsr_prob"] = dsr_info["dsr_prob"]
+        enriched["dsr_n_trials"] = hist_trials
         enriched["program_tags"] = tags
         tagged_activation.append(enriched)
 
@@ -238,6 +286,7 @@ def build_consultant_plans(
             "submission_ladder_count": int(reserve_plan.get("submission_ladder_count", len(tagged_activation))),
             "power_pool_eligible_count": power_pool_count,
             "atom_eligible_count": atom_count,
+            "dsr_n_trials": hist_trials,
             "port_families_selected": int(reserve_plan.get("port_families_selected", 0)),
             "cross_region_port_jobs_count": int(reserve_plan.get("cross_region_port_jobs_count", len(port_jobs))),
         },
@@ -293,6 +342,9 @@ def build_consultant_plans(
         superalpha_pool,
         max_alphas=10,
         max_pairwise_corr=0.45,
+        max_per_family=2,
+        max_ops=5,
+        require_pairwise_corr=False,
         skeleton_fn=extract_expression_skeleton,
         output_path=basket_out_path,
     )

@@ -29,6 +29,25 @@ def _resolve_default_timeframe() -> str:
     return "1h"
 
 
+def should_skip_rebalance_no_trade_band(
+    current_qty: float,
+    target_qty: float,
+    *,
+    band_pct: float = 0.20,
+    is_reduce_only: bool = False,
+    is_exit: bool = False,
+) -> bool:
+    """Whalley-Wilmott No-Trade Band: skip minor (<20%) same-side rebalance churn without blocking exits/SL."""
+    if is_reduce_only or is_exit:
+        return False
+    cur = abs(float(current_qty))
+    tgt = abs(float(target_qty))
+    if cur <= 1e-12 or tgt <= 1e-12:
+        return False
+    rel_delta = abs(tgt - cur) / max(cur, 1e-9)
+    return rel_delta < max(0.0, float(band_pct))
+
+
 class CryptoTradingBot:
     """
     虛擬貨幣自動操盤機器人核心
@@ -458,6 +477,24 @@ class CryptoTradingBot:
             if reduce_only and abs(float(self.position)) < min_qty:
                 self._reset_flat_state()
             self.log(f"⛔ [最小數量防護] {amount} < min_quantity {min_qty} ({self.symbol})，拒絕送單")
+            return False
+        same_side_rebalance = (
+            not reduce_only
+            and self.position > 0.0
+            and (
+                (self.position_side == "LONG" and order_side == "BUY")
+                or (self.position_side == "SHORT" and order_side == "SELL")
+            )
+        )
+        if same_side_rebalance and should_skip_rebalance_no_trade_band(
+            self.position,
+            self.position + amount,
+            band_pct=0.20,
+            is_reduce_only=reduce_only,
+        ):
+            self.log(
+                f"⏸️ [No-Trade Band] {self.symbol} 同向加碼幅度 < 20% ({self.position:.6f} -> {self.position + amount:.6f})，略過換手"
+            )
             return False
         _ex_connected = True if (self.exchange_adapter is None or getattr(self.exchange_adapter, "mock_mode", False)) else bool(getattr(self.exchange_adapter, "is_connected", True))
         risk_decision = self.risk_manager.evaluate_order(

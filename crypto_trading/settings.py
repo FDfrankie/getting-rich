@@ -6,8 +6,8 @@ Supports validated TradingMode: LOCAL_PAPER, BINANCE_TESTNET, BITUNIX_LIVE.
 from __future__ import annotations
 from pathlib import Path
 try:
-    from dotenv import load_dotenv
-    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
+    from data_persistence.env_loader import load_quant_dotenv
+    load_quant_dotenv(Path(__file__).resolve().parents[1], override=False)
 except ImportError:
     pass
 

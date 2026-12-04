@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-12-04T11:58:14.816585+00:00",
+  "generated_at_utc": "2026-12-04T21:31:41.067388+00:00",
   "submitted_active_count": 14,
   "pyramid_coverage": {
     "total_blueprint_pyramids": 30,
@@ -272,6 +272,7 @@
       "probes": [
         {
           "probe": "TEST_PERIOD_80_20",
+          "gate": "test_period_80_20",
           "expression": "0.5 * group_rank(ts_rank(operating_income / (equity + 0.001), 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / (close + 0.001), 126), industry)",
           "settings": {
             "region": "USA",
@@ -296,6 +297,7 @@
         },
         {
           "probe": "RANK_ROBUSTNESS",
+          "gate": "rank_robustness",
           "expression": "rank(0.5 * group_rank(ts_rank(operating_income / (equity + 0.001), 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / (close + 0.001), 126), industry))",
           "settings": {
             "region": "USA",
@@ -320,6 +322,7 @@
         },
         {
           "probe": "BINARY_SIGN_ROBUSTNESS",
+          "gate": "binary_sign_robustness",
           "expression": "sign(0.5 * group_rank(ts_rank(operating_income / (equity + 0.001), 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / (close + 0.001), 126), industry))",
           "settings": {
             "region": "USA",
@@ -344,6 +347,7 @@
         },
         {
           "probe": "DECAY_SMOOTH_NEIGHBOR",
+          "gate": "decay_smooth_neighbor",
           "expression": "0.5 * group_rank(ts_rank(operating_income / (equity + 0.001), 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / (close + 0.001), 126), industry)",
           "settings": {
             "region": "USA",
@@ -378,6 +382,7 @@
       "probes": [
         {
           "probe": "TEST_PERIOD_80_20",
+          "gate": "test_period_80_20",
           "expression": "group_rank(ts_scale(ts_backfill(adj_net_income_median, 5) / cap, 120), subindustry)",
           "settings": {
             "region": "USA",
@@ -402,6 +407,7 @@
         },
         {
           "probe": "RANK_ROBUSTNESS",
+          "gate": "rank_robustness",
           "expression": "rank(group_rank(ts_scale(ts_backfill(adj_net_income_median, 5) / cap, 120), subindustry))",
           "settings": {
             "region": "USA",
@@ -426,6 +432,7 @@
         },
         {
           "probe": "BINARY_SIGN_ROBUSTNESS",
+          "gate": "binary_sign_robustness",
           "expression": "sign(group_rank(ts_scale(ts_backfill(adj_net_income_median, 5) / cap, 120), subindustry))",
           "settings": {
             "region": "USA",
@@ -450,6 +457,7 @@
         },
         {
           "probe": "DECAY_SMOOTH_NEIGHBOR",
+          "gate": "decay_smooth_neighbor",
           "expression": "group_rank(ts_scale(ts_backfill(adj_net_income_median, 5) / cap, 120), subindustry)",
           "settings": {
             "region": "USA",
@@ -484,6 +492,7 @@
       "probes": [
         {
           "probe": "TEST_PERIOD_80_20",
+          "gate": "test_period_80_20",
           "expression": "group_rank(ts_rank(ts_backfill(adj_net_income_median, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)",
           "settings": {
             "region": "USA",
@@ -508,6 +517,7 @@
         },
         {
           "probe": "RANK_ROBUSTNESS",
+          "gate": "rank_robustness",
           "expression": "rank(group_rank(ts_rank(ts_backfill(adj_net_income_median, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry))",
           "settings": {
             "region": "USA",
@@ -532,6 +542,7 @@
         },
         {
           "probe": "BINARY_SIGN_ROBUSTNESS",
+          "gate": "binary_sign_robustness",
           "expression": "sign(group_rank(ts_rank(ts_backfill(adj_net_income_median, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry))",
           "settings": {
             "region": "USA",
@@ -556,6 +567,7 @@
         },
         {
           "probe": "DECAY_SMOOTH_NEIGHBOR",
+          "gate": "decay_smooth_neighbor",
           "expression": "group_rank(ts_rank(ts_backfill(adj_net_income_median, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)",
           "settings": {
             "region": "USA",
@@ -590,6 +602,7 @@
       "probes": [
         {
           "probe": "TEST_PERIOD_80_20",
+          "gate": "test_period_80_20",
           "expression": "group_rank(ts_scale(ts_backfill(adj_net_income_avg, 5) / cap, 120), subindustry)",
           "settings": {
             "region": "USA",
@@ -614,6 +627,7 @@
         },
         {
           "probe": "RANK_ROBUSTNESS",
+          "gate": "rank_robustness",
           "expression": "rank(group_rank(ts_scale(ts_backfill(adj_net_income_avg, 5) / cap, 120), subindustry))",
           "settings": {
             "region": "USA",
@@ -638,6 +652,7 @@
         },
         {
           "probe": "BINARY_SIGN_ROBUSTNESS",
+          "gate": "binary_sign_robustness",
           "expression": "sign(group_rank(ts_scale(ts_backfill(adj_net_income_avg, 5) / cap, 120), subindustry))",
           "settings": {
             "region": "USA",
@@ -662,6 +677,7 @@
         },
         {
           "probe": "DECAY_SMOOTH_NEIGHBOR",
+          "gate": "decay_smooth_neighbor",
           "expression": "group_rank(ts_scale(ts_backfill(adj_net_income_avg, 5) / cap, 120), subindustry)",
           "settings": {
             "region": "USA",
@@ -696,6 +712,7 @@
       "probes": [
         {
           "probe": "TEST_PERIOD_80_20",
+          "gate": "test_period_80_20",
           "expression": "group_rank(ts_rank(ts_backfill(adj_net_income_avg, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)",
           "settings": {
             "region": "USA",
@@ -720,6 +737,7 @@
         },
         {
           "probe": "RANK_ROBUSTNESS",
+          "gate": "rank_robustness",
           "expression": "rank(group_rank(ts_rank(ts_backfill(adj_net_income_avg, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry))",
           "settings": {
             "region": "USA",
@@ -744,6 +762,7 @@
         },
         {
           "probe": "BINARY_SIGN_ROBUSTNESS",
+          "gate": "binary_sign_robustness",
           "expression": "sign(group_rank(ts_rank(ts_backfill(adj_net_income_avg, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry))",
           "settings": {
             "region": "USA",
@@ -768,6 +787,7 @@
         },
         {
           "probe": "DECAY_SMOOTH_NEIGHBOR",
+          "gate": "decay_smooth_neighbor",
           "expression": "group_rank(ts_rank(ts_backfill(adj_net_income_avg, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)",
           "settings": {
             "region": "USA",
@@ -802,6 +822,7 @@
       "probes": [
         {
           "probe": "TEST_PERIOD_80_20",
+          "gate": "test_period_80_20",
           "expression": "group_rank(ts_rank(ts_backfill(anl4_afv4_cfps_median, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)",
           "settings": {
             "region": "USA",
@@ -826,6 +847,7 @@
         },
         {
           "probe": "RANK_ROBUSTNESS",
+          "gate": "rank_robustness",
           "expression": "rank(group_rank(ts_rank(ts_backfill(anl4_afv4_cfps_median, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry))",
           "settings": {
             "region": "USA",
@@ -850,6 +872,7 @@
         },
         {
           "probe": "BINARY_SIGN_ROBUSTNESS",
+          "gate": "binary_sign_robustness",
           "expression": "sign(group_rank(ts_rank(ts_backfill(anl4_afv4_cfps_median, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry))",
           "settings": {
             "region": "USA",
@@ -874,6 +897,7 @@
         },
         {
           "probe": "DECAY_SMOOTH_NEIGHBOR",
+          "gate": "decay_smooth_neighbor",
           "expression": "group_rank(ts_rank(ts_backfill(anl4_afv4_cfps_median, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)",
           "settings": {
             "region": "USA",
@@ -908,6 +932,7 @@
       "probes": [
         {
           "probe": "TEST_PERIOD_80_20",
+          "gate": "test_period_80_20",
           "expression": "group_rank(ts_rank(ts_backfill(anl4_afv4_eps_high, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)",
           "settings": {
             "region": "USA",
@@ -932,6 +957,7 @@
         },
         {
           "probe": "RANK_ROBUSTNESS",
+          "gate": "rank_robustness",
           "expression": "rank(group_rank(ts_rank(ts_backfill(anl4_afv4_eps_high, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry))",
           "settings": {
             "region": "USA",
@@ -956,6 +982,7 @@
         },
         {
           "probe": "BINARY_SIGN_ROBUSTNESS",
+          "gate": "binary_sign_robustness",
           "expression": "sign(group_rank(ts_rank(ts_backfill(anl4_afv4_eps_high, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry))",
           "settings": {
             "region": "USA",
@@ -980,6 +1007,7 @@
         },
         {
           "probe": "DECAY_SMOOTH_NEIGHBOR",
+          "gate": "decay_smooth_neighbor",
           "expression": "group_rank(ts_rank(ts_backfill(anl4_afv4_eps_high, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)",
           "settings": {
             "region": "USA",
@@ -1014,6 +1042,7 @@
       "probes": [
         {
           "probe": "TEST_PERIOD_80_20",
+          "gate": "test_period_80_20",
           "expression": "group_rank(ts_rank(ts_backfill(anl4_afv4_cfps_mean, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)",
           "settings": {
             "region": "USA",
@@ -1038,6 +1067,7 @@
         },
         {
           "probe": "RANK_ROBUSTNESS",
+          "gate": "rank_robustness",
           "expression": "rank(group_rank(ts_rank(ts_backfill(anl4_afv4_cfps_mean, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry))",
           "settings": {
             "region": "USA",
@@ -1062,6 +1092,7 @@
         },
         {
           "probe": "BINARY_SIGN_ROBUSTNESS",
+          "gate": "binary_sign_robustness",
           "expression": "sign(group_rank(ts_rank(ts_backfill(anl4_afv4_cfps_mean, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry))",
           "settings": {
             "region": "USA",
@@ -1086,6 +1117,7 @@
         },
         {
           "probe": "DECAY_SMOOTH_NEIGHBOR",
+          "gate": "decay_smooth_neighbor",
           "expression": "group_rank(ts_rank(ts_backfill(anl4_afv4_cfps_mean, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)",
           "settings": {
             "region": "USA",
@@ -1120,6 +1152,7 @@
       "probes": [
         {
           "probe": "TEST_PERIOD_80_20",
+          "gate": "test_period_80_20",
           "expression": "group_rank(ts_rank(ts_backfill(adj_net_income_median, 5) / cap, 126), subindustry)",
           "settings": {
             "region": "USA",
@@ -1144,6 +1177,7 @@
         },
         {
           "probe": "RANK_ROBUSTNESS",
+          "gate": "rank_robustness",
           "expression": "rank(group_rank(ts_rank(ts_backfill(adj_net_income_median, 5) / cap, 126), subindustry))",
           "settings": {
             "region": "USA",
@@ -1168,6 +1202,7 @@
         },
         {
           "probe": "BINARY_SIGN_ROBUSTNESS",
+          "gate": "binary_sign_robustness",
           "expression": "sign(group_rank(ts_rank(ts_backfill(adj_net_income_median, 5) / cap, 126), subindustry))",
           "settings": {
             "region": "USA",
@@ -1192,6 +1227,7 @@
         },
         {
           "probe": "DECAY_SMOOTH_NEIGHBOR",
+          "gate": "decay_smooth_neighbor",
           "expression": "group_rank(ts_rank(ts_backfill(adj_net_income_median, 5) / cap, 126), subindustry)",
           "settings": {
             "region": "USA",
@@ -1226,6 +1262,7 @@
       "probes": [
         {
           "probe": "TEST_PERIOD_80_20",
+          "gate": "test_period_80_20",
           "expression": "group_rank(ts_rank(ts_backfill(anl4_afv4_cfps_low, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)",
           "settings": {
             "region": "USA",
@@ -1250,6 +1287,7 @@
         },
         {
           "probe": "RANK_ROBUSTNESS",
+          "gate": "rank_robustness",
           "expression": "rank(group_rank(ts_rank(ts_backfill(anl4_afv4_cfps_low, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry))",
           "settings": {
             "region": "USA",
@@ -1274,6 +1312,7 @@
         },
         {
           "probe": "BINARY_SIGN_ROBUSTNESS",
+          "gate": "binary_sign_robustness",
           "expression": "sign(group_rank(ts_rank(ts_backfill(anl4_afv4_cfps_low, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry))",
           "settings": {
             "region": "USA",
@@ -1298,6 +1337,7 @@
         },
         {
           "probe": "DECAY_SMOOTH_NEIGHBOR",
+          "gate": "decay_smooth_neighbor",
           "expression": "group_rank(ts_rank(ts_backfill(anl4_afv4_cfps_low, 5) / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)",
           "settings": {
             "region": "USA",
@@ -1324,7 +1364,7 @@
     }
   ],
   "superalpha_basket_summary": {
-    "selected_count": 10,
+    "selected_count": 5,
     "regions_represented": [
       "USA"
     ],

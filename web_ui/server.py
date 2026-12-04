@@ -18,8 +18,8 @@ for _stream in (sys.stdout, sys.stderr):
             _logger.debug("web_ui/server.py:L14 suppressed exception: %s", _silent_exc)
 
 try:
-    from dotenv import load_dotenv
-    load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
+    from data_persistence.env_loader import load_quant_dotenv
+    load_quant_dotenv(Path(__file__).resolve().parent.parent, override=False)
 except Exception as _silent_exc:
     _logger.debug("web_ui/server.py:L20 suppressed exception: %s", _silent_exc)
 from datetime import datetime, timedelta, timezone

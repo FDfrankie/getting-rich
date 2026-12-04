@@ -35,6 +35,9 @@ from crypto_trading.strategies.perp_carry_basis_strategy import PerpCarryBasisSt
 
 
 class NativeCryptoEnsembleStrategy(BaseStrategy):
+    ARCHIVED = True
+    RESEARCH_ONLY = True
+    DO_NOT_DEPLOY = True  # P91 quarantine: NativeEnsemble 1h failed OOS Walk-Forward
     preferred_timeframe = "1h"
     cost_gated = True  # bot_runner must not apply the generic edge hurdle a second time
 

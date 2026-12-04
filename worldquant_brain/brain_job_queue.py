@@ -239,6 +239,7 @@ class BrainJobQueue:
         self._consecutive_429: int = 0
         self._rate_limit_until: float = 0.0
         self._effective_workers: int = self.num_workers
+        self._has_updated_at_col: bool = False
         self._init_persistence()
         self._restore_jobs()
         if self._pending_queue and not getattr(self.brain_client, "offline_mode", False):
@@ -274,6 +275,7 @@ class BrainJobQueue:
                 )"""
             )
             existing = {row[1] for row in conn.execute("PRAGMA table_info(brain_jobs)")}
+            self._has_updated_at_col = "updated_at" in existing
             for declaration in (
                 "priority INTEGER NOT NULL DEFAULT 20",
                 "source TEXT NOT NULL DEFAULT 'AUTO_MINING'", "requested_by TEXT",
@@ -319,8 +321,7 @@ class BrainJobQueue:
 
         def _op(conn: sqlite3.Connection) -> None:
             now_iso = datetime.now(timezone.utc).isoformat()
-            cols = {row[1] for row in conn.execute("PRAGMA table_info(brain_jobs)")}
-            if "updated_at" in cols:
+            if getattr(self, "_has_updated_at_col", False):
                 conn.execute(
                     """INSERT OR REPLACE INTO brain_jobs
                     (job_id, simulation_key, expression, settings_json, status, simulation_location, alpha_id, metrics_json, safe_error, created_at, updated_at, priority, source, requested_by, manual_note, simulation_only, queued_at, claimed_by, claimed_at)

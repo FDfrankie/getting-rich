@@ -21,6 +21,9 @@ except ImportError:
 
 
 class RLAlphaStrategy(BaseStrategy):
+    ARCHIVED = True
+    RESEARCH_ONLY = True
+    DO_NOT_DEPLOY = True  # P91 quarantine: crypto_ppo ARCHIVED
     """
     深度強化學習 (PPO) 自適應部位交易策略
     - 觀察當前多因子狀態、微觀結構以及自身帳戶部位損益狀態
