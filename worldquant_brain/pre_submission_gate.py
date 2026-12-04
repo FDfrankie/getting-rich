@@ -17,12 +17,33 @@ class SubmissionGatePolicy:
     minimum_fitness: float = 1.00
     minimum_turnover: float = 0.01
     maximum_turnover: float = 0.70
+    minimum_margin_bps: float = 0.0
     maximum_self_correlation: float = 0.70
     preferred_self_correlation: float = 0.45
     maximum_instrument_weight: float = 0.10
     require_official_source: bool = True
     require_official_checks: bool = True
     require_good_ready_for_automatic_submit: bool = False
+
+
+def consultant_submission_policy(region: str = "USA", *, delay: int = 1, is_power_pool: bool = False) -> SubmissionGatePolicy:
+    """P78: Official Consultant Value-Factor & Regional SubmissionGatePolicy."""
+    reg = str(region or "USA").strip().upper()
+    max_to = 0.40 if reg == "IND" else 0.30
+    min_sh = 1.00 if is_power_pool else (2.00 if int(delay) == 0 else 1.58)
+    max_corr = 0.50 if is_power_pool else 0.70
+    return SubmissionGatePolicy(
+        minimum_sharpe=min_sh,
+        minimum_fitness=1.00,
+        minimum_turnover=0.01,
+        maximum_turnover=max_to,
+        minimum_margin_bps=5.0,
+        maximum_self_correlation=max_corr,
+        preferred_self_correlation=0.30 if is_power_pool else 0.45,
+        maximum_instrument_weight=0.10,
+        require_official_source=True,
+        require_official_checks=True,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +112,13 @@ def evaluate_pre_submission(
 
     if sharpe is None or sharpe < min_sharpe:
         reasons.append("SHARPE_NOT_PASSED")
+    if p.minimum_margin_bps > 0.0:
+        _m = _number(record, "margin_bps")
+        if _m is None:
+            _m_raw = _number(record, "margin")
+            _m = (_m_raw * 10_000.0) if (_m_raw is not None and 0.0 <= _m_raw <= 0.1) else _m_raw
+        if _m is None or _m < p.minimum_margin_bps:
+            reasons.append("MARGIN_BELOW_VALUE_FACTOR_FLOOR")
     if fitness is None or fitness < p.minimum_fitness:
         reasons.append("FITNESS_NOT_PASSED")
     if turnover is None:

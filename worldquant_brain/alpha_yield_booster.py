@@ -328,28 +328,51 @@ def maybe_invert_negative_sharpe_candidate(
 REGION_UNIVERSE_POOL: tuple[tuple[str, str], ...] = (
     ("USA", "TOP3000"),
     ("USA", "TOP1000"),
-    ("EUR", "TOP2500"),
-    ("ASI", "MINVOL1M"),
+    ("USA", "TOPSP500"),
     ("GLB", "TOP3000"),
+    ("GLB", "MINVOL1M"),
+    ("EUR", "TOP2500"),
+    ("EUR", "TOP1200"),
+    ("ASI", "MINVOL1M"),
+    ("ASI", "MINVOL10M"),
+    ("JPN", "TOP1600"),
+    ("CHN", "TOP2000U"),
+    ("IND", "TOP500"),
+    ("KOR", "TOP600"),
+    ("TWN", "TOP500"),
+    ("HKG", "TOP500"),
 )
 
 ADVANCED_NEUTRALIZATIONS: tuple[str, ...] = (
     "SUBINDUSTRY",
     "INDUSTRY",
+    "COUNTRY",
+    "SLOW_AND_FAST",
     "CROWDING",
     "REVERSION_AND_MOMENTUM",
     "STATISTICAL",
 )
 
 
-def pick_low_crowding_region_settings(enable_multi_region: bool = False) -> dict[str, str]:
-    """Rotate across low-crowding regions (when enabled) and advanced risk-model neutralizations."""
-    if enable_multi_region or os.getenv("BRAIN_ENABLE_MULTI_REGION", "false").lower() == "true":
-        region, universe = random.choice(REGION_UNIVERSE_POOL)
-    else:
-        region, universe = "USA", random.choice(["TOP3000", "TOP1000", "TOP500"])
+def pick_low_crowding_region_settings(enable_multi_region: bool = False) -> dict[str, Any]:
+    """P78: Rotate across Consultant multi-region Pyramids with official universe/maxTrade/neutralization rules."""
+    multi = enable_multi_region or os.getenv("BRAIN_ENABLE_MULTI_REGION", "false").lower() == "true"
+    if multi:
+        try:
+            from worldquant_brain.consultant_rules import pick_pyramid_region_universe
+            return pick_pyramid_region_universe()
+        except Exception:
+            region, universe = random.choice(REGION_UNIVERSE_POOL)
+            neut = random.choice(ADVANCED_NEUTRALIZATIONS)
+            return {
+                "region": region,
+                "universe": universe,
+                "neutralization": neut,
+                "maxTrade": "ON" if region in {"KOR", "TWN", "HKG"} else "OFF",
+            }
+    region, universe = "USA", random.choice(["TOP3000", "TOP1000", "TOP500", "TOPSP500"])
     neut = random.choice(ADVANCED_NEUTRALIZATIONS)
-    return {"region": region, "universe": universe, "neutralization": neut}
+    return {"region": region, "universe": universe, "neutralization": neut, "maxTrade": "OFF"}
 
 
 def generate_decorrelation_variants(

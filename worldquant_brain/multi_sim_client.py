@@ -358,14 +358,20 @@ def min_decay_for_expression(expression: str, dataset_id: str = "") -> int:
 
 
 def sanitize_sim_settings(settings: Mapping[str, Any] | None = None, *, dataset_id: str = "") -> dict[str, Any]:
-    """Ensure simulation settings apply dataset-calibrated defaults and Bronze-safe neutralizations."""
+    """Ensure simulation settings apply dataset-calibrated defaults, Consultant regional rules, and Bronze-safe neutralizations."""
     merged = dict(DEFAULT_SIM_SETTINGS)
     if dataset_id:
         merged.update(default_sim_profile_for_dataset(dataset_id))
     if settings:
         merged.update(dict(settings))
+    cons = is_consultant_mode()
+    try:
+        from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
+        merged = sanitize_regional_sim_settings(merged, consultant_mode=cons)
+    except Exception:
+        pass
     neut = str(merged.get("neutralization") or "SUBINDUSTRY").strip().upper()
-    if not is_consultant_mode() and neut not in BRONZE_ALLOWED_NEUTRALIZATIONS:
+    if not cons and neut not in BRONZE_ALLOWED_NEUTRALIZATIONS:
         fallback = default_neutralization_for_dataset(dataset_id)
         logger.debug("Mapping unavailable neutralization %s -> %s (Bronze mode)", neut, fallback)
         merged["neutralization"] = fallback
