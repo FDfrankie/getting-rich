@@ -1104,10 +1104,16 @@ class CryptoTradingBot:
                         size = min(size, min(notional_caps) / current_price)
             if size >= _min_qty:
                 side = "BUY" if signal == 1 else "SELL"
-                _exec_px = _ambush_px if (_ambush_triggered and _ambush_px > 0) else current_price
-                if _ambush_triggered:
+                _entry_style = str(getattr(self.strategy, "entry_style", "") or "").strip().lower()
+                if _ambush_triggered and _ambush_px > 0:
+                    _exec_px = _ambush_px
                     reason = f"Fib 0.618 限價埋伏做多 ({_exec_px:.2f})" if signal == 1 else f"Fib 0.382 限價埋伏做空 ({_exec_px:.2f})"
+                elif _entry_style == "post_only_maker_pullback" and atr > 0:
+                    _pb_mult = float(getattr(self.strategy, "pullback_atr_mult", 0.20) or 0.20)
+                    _exec_px = max(1e-9, current_price - _pb_mult * atr) if signal == 1 else (current_price + _pb_mult * atr)
+                    reason = f"4h CTA Post-Only Maker 回撤掛單 ({_exec_px:.2f})"
                 else:
+                    _exec_px = current_price
                     reason = "條件機率+技術指標達標做多" if signal == 1 else "條件機率+技術指標達標做空"
                 self.execute_order(side, size, _exec_px, reason=reason, prefer_maker=True)
                 if self.position_side in ("LONG", "SHORT") and self.entry_price > 0:

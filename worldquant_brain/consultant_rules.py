@@ -476,13 +476,21 @@ def order_candidates_cluster_ladder(
             fam = str(row.get("ast_family_hash") or row.get("alpha_id") or expr[:64])
         families.setdefault(fam, []).append(row)
 
-    # Build +10% ascending Sharpe ladder inside each family
-    family_ladders: list[tuple[float, float, list[dict[str, Any]]]] = []
+    # Build +10% ascending Sharpe ladder inside each family with P81 DSR tie-breaking
+    from worldquant_brain.pre_submission_gate import compute_deflated_sharpe_ratio
+    family_ladders: list[tuple[float, float, float, list[dict[str, Any]]]] = []
     step = max(1.01, float(sharpe_step_ratio))
     for fam_rows in families.values():
+        n_fam_trials = max(len(fam_rows), max(int(r.get("n_trials") or r.get("family_trial_count") or 1) for r in fam_rows))
+        enriched_rows: list[dict[str, Any]] = []
+        for r in fam_rows:
+            rc = dict(r)
+            dsr = compute_deflated_sharpe_ratio(float(rc.get("sharpe") or 0.0), n_trials=n_fam_trials)
+            rc["dsr_prob"] = dsr["dsr_prob"]
+            enriched_rows.append(rc)
         asc = sorted(
-            fam_rows,
-            key=lambda r: (float(r.get("sharpe") or 0.0), float(r.get("fitness") or 0.0), float(r.get("score") or 0.0)),
+            enriched_rows,
+            key=lambda r: (float(r.get("sharpe") or 0.0), float(r.get("dsr_prob") or 0.0), float(r.get("fitness") or 0.0), float(r.get("score") or 0.0)),
         )
         # Keep the lowest qualifying base rung, then each subsequent rung >= prev * 1.10;
         # always preserve the family's peak Sharpe if it beats the last selected rung by >= +10%.
@@ -491,26 +499,27 @@ def order_candidates_cluster_ladder(
             if float(item.get("sharpe") or 0.0) >= float(ladder[-1].get("sharpe") or 0.0) * step - 1e-9:
                 ladder.append(item)
         peak_sharpe = max(float(r.get("sharpe") or 0.0) for r in asc)
+        peak_dsr = max(float(r.get("dsr_prob") or 0.0) for r in asc)
         peak_fitness = max(float(r.get("fitness") or 0.0) for r in asc)
         # If ladder only captured a weak base and skipped a much stronger peak (e.g. 1.60 vs 1.70 < +10%),
         # prefer the single strongest representative when only 1 rung can pass.
         if len(ladder) == 1 and peak_sharpe > float(ladder[0].get("sharpe") or 0.0):
             best_row = asc[-1]
             ladder = [best_row]
-        family_ladders.append((peak_sharpe, peak_fitness, ladder))
+        family_ladders.append((peak_sharpe, peak_dsr, peak_fitness, ladder))
 
-    # Rank families best_first by peak Sharpe & Fitness
-    family_ladders.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    # Rank families best_first by peak Sharpe, DSR probability & Fitness
+    family_ladders.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
 
     if not interleave_families:
         out: list[dict[str, Any]] = []
-        for _, _, lad in family_ladders:
+        for _, _, _, lad in family_ladders:
             out.extend(lad)
         return out
 
     # Round-robin across top families so daily 4-alpha quota diversifies across orthogonal families first
     out = []
-    queues = [list(lad) for _, _, lad in family_ladders]
+    queues = [list(lad) for _, _, _, lad in family_ladders]
     while any(queues):
         for q in queues:
             if q:

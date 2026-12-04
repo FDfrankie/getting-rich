@@ -9,12 +9,37 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import logging.handlers
 import os
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+
+class _FlushingRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    def emit(self, record: logging.LogRecord) -> None:
+        super().emit(record)
+        self.flush()
+
+
+def configure_crypto_bot_logger(log_path: str | Path | None = None) -> logging.Logger:
+    target = Path(log_path) if log_path else (Path(__file__).resolve().parent.parent / "data_persistence" / "headless_crypto_bot.log")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    log = logging.getLogger("HeadlessCryptoBot")
+    log.setLevel(logging.INFO)
+    if not any(isinstance(h, logging.handlers.RotatingFileHandler) and Path(getattr(h, "baseFilename", "")) == target for h in log.handlers):
+        handler = _FlushingRotatingFileHandler(
+            str(target),
+            maxBytes=5 * 1024 * 1024,
+            backupCount=3,
+            encoding="utf-8",
+        )
+        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+        log.addHandler(handler)
+    return log
 
 for _stream in (sys.stdout, sys.stderr):
     if _stream is not None and hasattr(_stream, "reconfigure"):
@@ -208,10 +233,12 @@ def run_headless_crypto(
     iterations: int | None = None,
     status_path: str | Path | None = None,
     manager: MultiSymbolBotManager | None = None,
+    log_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    # P65: Enforce Walk-Forward PASS champion Maker profile; allow per-symbol winner TF (BTC=5m, SOL=3m) when CRYPTO_EXEC_TIMEFRAME is unset
+    # P65/P81: Enforce active strategy profile; configure 5MB RotatingFileHandler so log is never 0 bytes
     os.environ.setdefault("CRYPTO_STRATEGY_PROFILE", "fib_condprob_3m")
     exec_tf = os.getenv("CRYPTO_EXEC_TIMEFRAME", "").strip() or None
+    bot_logger = configure_crypto_bot_logger(log_path=log_path)
     settings = get_settings()
     mode_str = str(getattr(settings, "trading_mode", "PAPER"))
     syms = symbols or parse_configured_symbols()
@@ -228,11 +255,12 @@ def run_headless_crypto(
         )
         / n_init
     )
-    print(
-        f"[CRYPTO_START] mode={mode_str} symbols={','.join(syms)} "
-        f"initial_equity={initial_eq:.2f} USDT heartbeat_file={out_path}",
-        flush=True,
+    start_msg = (
+        f"[CRYPTO_START] mode={mode_str} profile={os.getenv('CRYPTO_STRATEGY_PROFILE', '')} "
+        f"symbols={','.join(syms)} initial_equity={initial_eq:.2f} USDT heartbeat_file={out_path}"
     )
+    print(start_msg, flush=True)
+    bot_logger.info(start_msg)
 
     _export_interval = max(60.0, float(os.getenv("CRYPTO_PNL_EXPORT_INTERVAL_SEC", "300") or "300"))
     _last_export_ts = 0.0
@@ -243,7 +271,9 @@ def run_headless_crypto(
         try:
             mgr.step_all()
         except Exception as exc:
-            print(f"[CRYPTO_CYCLE_ERROR] cycle={cycle} error={exc}", flush=True)
+            err_msg = f"[CRYPTO_CYCLE_ERROR] cycle={cycle} error={exc}"
+            print(err_msg, flush=True)
+            bot_logger.error(err_msg)
         last_snap = build_pnl_snapshot(
             mgr,
             initial_total_equity=initial_eq,
@@ -258,13 +288,21 @@ def run_headless_crypto(
                 from scripts.export_crypto_pnl_to_drive import export_crypto_pnl_to_drive
                 export_crypto_pnl_to_drive()
             except Exception as _exp_exc:
-                print(f"[CRYPTO_PNL_EXPORT_WARN] {_exp_exc}", flush=True)
+                warn_msg = f"[CRYPTO_PNL_EXPORT_WARN] {_exp_exc}"
+                print(warn_msg, flush=True)
+                bot_logger.warning(warn_msg)
         sign = "+" if last_snap["pnl_usdt"] >= 0 else ""
-        print(
+        sym_details = " | ".join(
+            f"{s['symbol']}({s['strategy']}):side={s['position_side']},qty={s['position']},eq={s['equity_usdt']},fee={s['entry_fee_usdt']}"
+            for s in last_snap.get("symbols", [])
+        )
+        cycle_msg = (
             f"[CRYPTO_PNL] cycle={cycle} mode={mode_str} "
             f"equity={last_snap['total_equity_usdt']:.2f} USDT "
-            f"pnl={sign}{last_snap['pnl_usdt']:.2f} USDT ({sign}{last_snap['pnl_pct']:.2f}%)"
+            f"pnl={sign}{last_snap['pnl_usdt']:.2f} USDT ({sign}{last_snap['pnl_pct']:.2f}%) | {sym_details}"
         )
+        print(cycle_msg, flush=True)
+        bot_logger.info(cycle_msg)
         if iterations is not None and cycle >= iterations:
             break
         time.sleep(max(1.0, float(interval_sec)))

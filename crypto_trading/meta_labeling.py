@@ -464,3 +464,52 @@ class ResearchTrialRegistry:
     def count_trials(self) -> int:
         with sqlite3.connect(self.db_path) as conn:
             return int(conn.execute("SELECT COUNT(*) FROM research_trials").fetchone()[0])
+
+
+def compute_4h_meta_label_probability(
+    features_df: pd.DataFrame,
+    *,
+    model_path: str | Path | None = None,
+    manifest_path: str | Path | None = None,
+) -> pd.Series:
+    """P81: Causal 4h breakout Meta-Labeling probability scaler in [0.0, 1.0].
+
+    Uses `(OI_QUADRANT, FUNDING_RATE_8H, TOP_LS_ZSCORE, efficiency_ratio, btc_trend_align)` and
+    optionally loads an approved `crypto_lgbm` model; falls back gracefully to deterministic
+    causal probability in `[0.50, 1.00]` when no approved LightGBM artifact is active.
+    """
+    n = len(features_df)
+    if n == 0:
+        return pd.Series(dtype=float)
+
+    root = Path(__file__).resolve().parent.parent
+    m_path = Path(manifest_path) if manifest_path else (root / "data_persistence" / "models" / "crypto_lgbm_manifest.json")
+    w_path = Path(model_path) if model_path else (root / "data_persistence" / "models" / "crypto_lgbm_weights.joblib")
+    if m_path.exists() and w_path.exists():
+        try:
+            m_info = json.loads(m_path.read_text(encoding="utf-8"))
+            if bool(m_info.get("approved_for_inference")) and not bool(m_info.get("is_synthetic")):
+                import joblib
+                model = joblib.load(w_path)
+                req_cols = list(m_info.get("feature_columns") or [])
+                if req_cols and all(c in features_df.columns for c in req_cols) and hasattr(model, "predict_proba"):
+                    probs = model.predict_proba(features_df[req_cols].fillna(0.0))[:, 1]
+                    return pd.Series(np.clip(probs, 0.0, 1.0), index=features_df.index, dtype=float)
+        except Exception:
+            pass
+
+    # Deterministic causal Bayesian meta-probability from KB v63 derivatives + ER + BTC align
+    er = pd.to_numeric(features_df.get("efficiency_ratio", pd.Series(0.25, index=features_df.index)), errors="coerce").fillna(0.25)
+    fr = pd.to_numeric(features_df.get("FUNDING_RATE_8H", pd.Series(0.0, index=features_df.index)), errors="coerce").fillna(0.0)
+    ls_z = pd.to_numeric(features_df.get("TOP_LS_ZSCORE", pd.Series(0.0, index=features_df.index)), errors="coerce").fillna(0.0)
+    btc_align = pd.to_numeric(features_df.get("btc_trend_align", pd.Series(0, index=features_df.index)), errors="coerce").fillna(0.0)
+    oi_q = features_df.get("OI_QUADRANT", pd.Series("NEUTRAL", index=features_df.index)).astype(str).str.upper()
+
+    prob = np.full(n, 0.90, dtype=float)
+    prob = np.where((oi_q == "FRESH_LONG") | (oi_q == "FRESH_SHORT"), np.minimum(1.0, prob + 0.10), prob)
+    prob = np.where((oi_q == "SHORT_COVER") | (oi_q == "LIQ_FLUSH"), np.maximum(0.55, prob - 0.15), prob)
+    prob = np.where(er >= 0.30, np.minimum(1.0, prob + 0.05), prob)
+    prob = np.where(btc_align < 0, np.maximum(0.50, prob - 0.20), prob)
+    prob = np.where(fr.abs() > 0.0004, np.maximum(0.55, prob - 0.10), prob)
+    prob = np.where(ls_z.abs() > 2.5, np.maximum(0.60, prob - 0.08), prob)
+    return pd.Series(np.clip(prob, 0.0, 1.0), index=features_df.index, dtype=float)

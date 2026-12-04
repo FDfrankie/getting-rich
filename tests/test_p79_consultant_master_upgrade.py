@@ -263,7 +263,7 @@ def test_p79_v2_kb_v154_seeds_100pct_lint_clean():
     from worldquant_brain.fastexpr_linter import lint_fastexpr
     from worldquant_brain.kb_v154_alpha_seeds import V154_KB_SURVEY_ALPHA_SEEDS
 
-    assert len(V154_KB_SURVEY_ALPHA_SEEDS) == 25
+    assert len(V154_KB_SURVEY_ALPHA_SEEDS) >= 25
     for seed in V154_KB_SURVEY_ALPHA_SEEDS:
         lint = lint_fastexpr(seed["expression"], consultant_mode=bool(seed.get("consultant_only")))
         assert lint["ok"] is True, f"{seed['name']} errors={lint['errors']}"

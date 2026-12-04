@@ -291,6 +291,41 @@ V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
         "expression": "-1 * group_rank(ts_decay_linear(ts_delta(close, 5) / (close * (ts_std_dev(returns, 10) + 0.001)), 6), subindustry)",
         "paper_theme": "Volatility-scaled conditional reversal for CHN/ASI D0-D1 (Official KB #309)",
     },
+    # --- P81 KB v154 <5-op Peer Lead-Lag, Non-USA Intraday/Overnight, Options IV Skew/VRP/PEAD ---
+    {
+        "name": "v154_peer_supply_chain_leadlag_residual",
+        "domain": "pv1",
+        "dataset_id": "pv1",
+        "regions": ("USA", "GLB", "EUR", "ASI", "JPN"),
+        "consultant_only": True,
+        "neutralization": "SUBINDUSTRY",
+        "decay": 4,
+        "expression": "group_rank(ts_mean(returns, 5) - group_mean(ts_mean(returns, 5), 1, industry), subindustry)",
+        "paper_theme": "Peer & supply-chain lead-lag spillover residual targeting <0.50 Power Pool self-corr (KB v154)",
+    },
+    {
+        "name": "v154_nonusa_intraday_overnight_decomp",
+        "domain": "pv1",
+        "dataset_id": "pv1",
+        "regions": ("EUR", "ASI", "JPN", "KOR", "TWN"),
+        "consultant_only": True,
+        "neutralization": "COUNTRY",
+        "decay": 4,
+        "maxTrade": "ON",
+        "expression": "group_rank(ts_mean(close / open - 1, 20) - ts_mean(open / ts_delay(close, 1) - 1, 20), country)",
+        "paper_theme": "Non-USA intraday vs overnight session return decomposition (KB v154)",
+    },
+    {
+        "name": "v154_options_iv_skew_vrp_pead",
+        "domain": "option8",
+        "dataset_id": "option8",
+        "regions": ("USA", "GLB", "EUR"),
+        "consultant_only": True,
+        "neutralization": "INDUSTRY",
+        "decay": 6,
+        "expression": "group_rank(ts_mean(historical_volatility_60 - implied_volatility_mean_60, 10), sector)",
+        "paper_theme": "Options variance risk premium (VRP) net of realized volatility (KB v154)",
+    },
 )
 
 

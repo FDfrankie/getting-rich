@@ -344,6 +344,41 @@ _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {
             ),
         ),
     ],
+    # P81 KB v154 <5-op Consultant Templates (Peer Lead-Lag, Intraday/Overnight, Options VRP/PEAD)
+    "PEER_SUPPLY_CHAIN_LEADLAG": [
+        lambda grp=None, transform=None: (
+            "V154_PeerLeadLag_RetSpillover",
+            f"group_rank(ts_mean(returns, 5) - group_mean(ts_mean(returns, 5), 1, industry), {grp or 'subindustry'})",
+        ),
+        lambda grp=None, transform=None: (
+            "V154_SupplyChain_RevSpillover",
+            f"group_rank(ts_delta(ts_backfill(est_eps, 10), 20) - group_mean(ts_backfill(est_eps, 10), 1, sector), {grp or 'industry'})",
+        ),
+    ],
+    "INTRADAY_OVERNIGHT_DECOMP": [
+        lambda grp=None, transform=None: (
+            "V154_IntradayVsOvernight_Decomp",
+            f"group_rank(ts_mean(close / open - 1, 20) - ts_mean(open / ts_delay(close, 1) - 1, 20), {grp or 'country'})",
+        ),
+        lambda grp=None, transform=None: (
+            "V154_OvernightGapReversal",
+            f"group_rank(ts_sum(open / ts_delay(close, 1) - close / open, 15), {grp or 'industry'})",
+        ),
+    ],
+    "OPTIONS_IV_SKEW_VRP_PEAD": [
+        lambda grp=None, transform=None: (
+            "V154_Options_IV_Skew",
+            f"group_rank(ts_backfill(implied_volatility_put_60, 10) - ts_backfill(implied_volatility_call_60, 10), {grp or 'industry'})",
+        ),
+        lambda grp=None, transform=None: (
+            "V154_Options_VRP",
+            f"group_rank(ts_mean(historical_volatility_60 - implied_volatility_mean_60, 10), {grp or 'sector'})",
+        ),
+        lambda grp=None, transform=None: (
+            "V154_PEAD_SurpriseDecay",
+            f"group_rank(ts_decay_linear(ts_delta(est_eps, 10) / (close + 0.001), 6), {grp or 'subindustry'})",
+        ),
+    ],
 }
 
 

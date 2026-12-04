@@ -22,6 +22,19 @@ _LAZY_EXPORTS: dict[str, tuple[str, str, bool]] = {
     "RLAlphaStrategy": ("crypto_trading.strategies.rl_strategy", "RLAlphaStrategy", True),
 }
 
+ACTIVE_STRATEGIES: tuple[str, ...] = (
+    "DonchianTrend4hStrategy",
+    "FibCondProbKLineStrategy",
+    "ConditionalProbRLStrategy",
+    "InstitutionalAlphaRouter",
+)
+LEGACY_STRATEGIES: tuple[str, ...] = (
+    "MomentumBreakoutStrategy",
+    "StatisticalArbitrageStrategy",
+    "MLAlphaStrategy",
+    "RLAlphaStrategy",
+)
+
 __all__ = [
     "BaseStrategy",
     "BrainAlphaCryptoStrategy",

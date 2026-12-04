@@ -37,7 +37,8 @@ class PerpCarryBasisStrategy(BaseStrategy):
 
     @staticmethod
     def estimate_funding_and_basis(df: pd.DataFrame, crowded_funding_bps: float = 2.5) -> pd.DataFrame:
-        out = df.copy()
+        from crypto_trading.derivatives_data_loader import normalize_derivative_columns
+        out = normalize_derivative_columns(df)
         close = pd.to_numeric(out["Close"], errors="coerce")
         high = pd.to_numeric(out["High"], errors="coerce")
         low = pd.to_numeric(out["Low"], errors="coerce")

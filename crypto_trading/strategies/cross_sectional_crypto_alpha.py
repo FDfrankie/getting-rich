@@ -33,13 +33,15 @@ class CrossSectionalCryptoAlpha:
 
     def compute_target_weights(self, ohlcv_map: Mapping[str, pd.DataFrame]) -> dict[str, float]:
         """Return volatility-scaled, dollar-neutral target weights in [-max_w, +max_w] using ONLY causal data."""
+        from crypto_trading.derivatives_data_loader import normalize_derivative_columns
         closes: dict[str, pd.Series] = {}
         fundings: dict[str, pd.Series] = {}
         oi_chg: dict[str, pd.Series] = {}
 
-        for sym, df in ohlcv_map.items():
-            if df is None or len(df) < max(self.beta_window, self.mom_window) + 5:
+        for sym, raw_df in ohlcv_map.items():
+            if raw_df is None or len(raw_df) < max(self.beta_window, self.mom_window) + 5:
                 continue
+            df = normalize_derivative_columns(raw_df)
             c = pd.to_numeric(df["Close"], errors="coerce")
             if c.isna().tail(10).any():
                 continue

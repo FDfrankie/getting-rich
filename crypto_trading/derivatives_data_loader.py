@@ -137,6 +137,24 @@ def classify_oi_price_quadrant(price_ret: pd.Series, oi_change_pct: pd.Series) -
     return pd.Series(q, index=price_ret.index)
 
 
+def normalize_derivative_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """Ensure bidirectional alias columns (`FUNDING_RATE_8H` <-> `funding_rate`, `OPEN_INTEREST` <-> `open_interest`)."""
+    out = df.copy()
+    alias_pairs = (
+        ("FUNDING_RATE_8H", "funding_rate"),
+        ("OPEN_INTEREST", "open_interest"),
+        ("TOP_LS_RATIO", "top_ls_ratio"),
+    )
+    for upper_col, lower_col in alias_pairs:
+        has_u = upper_col in out.columns
+        has_l = lower_col in out.columns
+        if has_u and not has_l:
+            out[lower_col] = pd.to_numeric(out[upper_col], errors="coerce")
+        elif has_l and not has_u:
+            out[upper_col] = pd.to_numeric(out[lower_col], errors="coerce")
+    return out
+
+
 def enrich_ohlcv_with_derivatives(
     df: pd.DataFrame,
     funding_df: pd.DataFrame | None = None,
@@ -189,4 +207,4 @@ def enrich_ohlcv_with_derivatives(
     else:
         out["TOP_LS_ZSCORE"] = 0.0
 
-    return out
+    return normalize_derivative_columns(out)

@@ -137,6 +137,15 @@ data_persistence/models/legacy_unverified/
 taiwan_stock/universe_snapshots/
 *.tmp
 *.bak
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+*.db*
+*.pkl
+.env
 *session_cookies*.json
 *auth_state*.json
 *watchdog_restart_state*.json
+data_persistence/ohlcv_cache/
+data_persistence/market_cache/

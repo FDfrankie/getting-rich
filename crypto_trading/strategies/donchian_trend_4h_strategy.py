@@ -76,10 +76,14 @@ class DonchianTrend4hStrategy(BaseStrategy):
         self.bypass_external_regime_filter = True
         self.cost_gated = True
         self.min_history_bars = 250
-        self.requires_derivatives = False
+        self.requires_derivatives = True
         self.direct_vol_sizing = True
         self.min_signal_threshold = 0.15
         self.max_bar_jump_pct = 0.25
+        # P81 KB v63 Post-Only Maker pullback execution hints
+        self.entry_style = "post_only_maker_pullback"
+        self.pullback_atr_mult = 0.20
+        self.limit_timeout_minutes = 25
 
     def generate_signals(
         self,
@@ -87,9 +91,11 @@ class DonchianTrend4hStrategy(BaseStrategy):
         *,
         btc_df: pd.DataFrame | None = None,
     ) -> pd.DataFrame:
-        """Strictly causal Donchian(30/15) + EMA(20/60) + ER(20) + Vol-Target signal generator."""
-        del btc_df  # Unused; keeps multi-symbol / walkforward interface uniform
-        out = df.copy()
+        """Strictly causal Donchian(30/15) + EMA(20/60) + ER(20) + OI/Funding + BTC 4h Lead-Lag + Meta-Labeling."""
+        from crypto_trading.derivatives_data_loader import normalize_derivative_columns
+        from crypto_trading.meta_labeling import compute_4h_meta_label_probability
+
+        out = normalize_derivative_columns(df)
         warmup = max(self.slow_ema, self.entry_donchian, self.er_window)
         if out.empty or len(out) <= warmup:
             n_rows = len(out)
@@ -103,6 +109,11 @@ class DonchianTrend4hStrategy(BaseStrategy):
             out["exit_don_lo"] = np.nan
             out["efficiency_ratio"] = np.zeros(n_rows, dtype=np.float64)
             out["vol_leverage"] = np.full(n_rows, self.min_leverage_scale, dtype=np.float64)
+            out["btc_trend_align"] = np.zeros(n_rows, dtype=np.int8)
+            out["meta_prob"] = np.ones(n_rows, dtype=np.float64)
+            out["entry_style"] = self.entry_style
+            out["pullback_atr_mult"] = self.pullback_atr_mult
+            out["limit_timeout_minutes"] = self.limit_timeout_minutes
             out["exit_signal"] = np.zeros(n_rows, dtype=np.int8)
             out["signal"] = np.zeros(n_rows, dtype=np.float64)
             return out
@@ -148,8 +159,46 @@ class DonchianTrend4hStrategy(BaseStrategy):
             self.max_leverage_scale,
         )
 
+        # Causal derivatives columns (graceful neutral fallback if offline/absent)
+        if "OI_QUADRANT" in out.columns:
+            oi_quad = out["OI_QUADRANT"].fillna("NEUTRAL").astype(str).str.upper().to_numpy()
+        else:
+            oi_quad = np.full(n, "NEUTRAL", dtype=object)
+        fr_arr = (
+            pd.to_numeric(out["FUNDING_RATE_8H"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+            if "FUNDING_RATE_8H" in out.columns
+            else np.zeros(n, dtype=np.float64)
+        )
+
+        # Causal BTC 4h EMA(20/60) lead-lag direction (+1 bull, -1 bear, 0 neutral/self)
+        btc_dir = np.zeros(n, dtype=np.int8)
+        if btc_df is not None and not btc_df.empty and "Close" in btc_df.columns:
+            b_close = pd.to_numeric(btc_df["Close"], errors="coerce").ffill().bfill()
+            is_same_series = len(b_close) == n and np.allclose(b_close.to_numpy(dtype=np.float64), close, rtol=1e-6, atol=1e-6)
+            if not is_same_series and len(b_close) > self.slow_ema:
+                b_fast = b_close.ewm(span=self.fast_ema, adjust=False).mean()
+                b_slow = b_close.ewm(span=self.slow_ema, adjust=False).mean()
+                b_sig = pd.Series(np.where(b_fast > b_slow, 1, np.where(b_fast < b_slow, -1, 0)), index=btc_df.index, dtype=np.int8)
+                if "OpenTime" in out.columns and "OpenTime" in btc_df.columns:
+                    left_t = pd.DataFrame({"OpenTime": pd.to_numeric(out["OpenTime"], errors="coerce").fillna(0).astype("int64")})
+                    right_t = pd.DataFrame({
+                        "OpenTime": pd.to_numeric(btc_df["OpenTime"], errors="coerce").fillna(0).astype("int64"),
+                        "_btc_dir": b_sig.to_numpy(dtype=np.int8),
+                    }).sort_values("OpenTime")
+                    merged_b = pd.merge_asof(left_t.sort_values("OpenTime"), right_t, on="OpenTime", direction="backward")
+                    btc_dir = merged_b.reindex(left_t.sort_values("OpenTime").index)["_btc_dir"].fillna(0).to_numpy(dtype=np.int8)
+                    # Restore original order if out wasn't sorted
+                    if not left_t["OpenTime"].is_monotonic_increasing:
+                        tmp_map = pd.Series(merged_b["_btc_dir"].to_numpy(dtype=np.int8), index=left_t.sort_values("OpenTime").index)
+                        btc_dir = tmp_map.reindex(left_t.index).fillna(0).to_numpy(dtype=np.int8)
+                elif len(b_sig) == n:
+                    btc_dir = b_sig.to_numpy(dtype=np.int8)
+                else:
+                    btc_dir = b_sig.reindex(out.index, method="ffill").fillna(0).to_numpy(dtype=np.int8)
+
         signals = np.zeros(n, dtype=np.float64)
         exit_signals = np.zeros(n, dtype=np.int8)
+        btc_align = np.zeros(n, dtype=np.int8)
 
         for i in range(warmup, n):
             if not np.isnan(exit_lo[i]) and close[i] < exit_lo[i]:
@@ -162,9 +211,27 @@ class DonchianTrend4hStrategy(BaseStrategy):
             if er[i] < self.min_er:
                 continue
             if close[i] > don_hi[i] and ema_fast[i] > ema_slow[i]:
-                signals[i] = float(vol_lev[i])
+                scale = 1.0
+                q_i = str(oi_quad[i])
+                if q_i == "SHORT_COVER" or fr_arr[i] > 0.00025:
+                    scale *= 0.5
+                if btc_dir[i] < 0:
+                    btc_align[i] = -1
+                    scale *= 0.5
+                elif btc_dir[i] > 0:
+                    btc_align[i] = 1
+                signals[i] = float(vol_lev[i]) * scale
             elif close[i] < don_lo[i] and ema_fast[i] < ema_slow[i]:
-                signals[i] = -float(vol_lev[i])
+                scale = 1.0
+                q_i = str(oi_quad[i])
+                if q_i == "LIQ_FLUSH" or fr_arr[i] < -0.00025:
+                    scale *= 0.5
+                if btc_dir[i] > 0:
+                    btc_align[i] = -1
+                    scale *= 0.5
+                elif btc_dir[i] < 0:
+                    btc_align[i] = 1
+                signals[i] = -float(vol_lev[i]) * scale
 
         out["ATR"] = atr
         out["ATR_PCT"] = atr_pct
@@ -176,6 +243,20 @@ class DonchianTrend4hStrategy(BaseStrategy):
         out["exit_don_lo"] = exit_lo
         out["efficiency_ratio"] = er
         out["vol_leverage"] = vol_lev
+        out["btc_trend_align"] = btc_align
+
+        meta_probs = compute_4h_meta_label_probability(out).to_numpy(dtype=np.float64)
+        out["meta_prob"] = meta_probs
+        signals = np.where(signals != 0.0, signals * meta_probs, 0.0)
+
+        out["entry_style"] = self.entry_style
+        out["pullback_atr_mult"] = self.pullback_atr_mult
+        out["limit_timeout_minutes"] = self.limit_timeout_minutes
+        out["pullback_limit_price"] = np.where(
+            signals > 0.0,
+            np.maximum(1e-9, close - self.pullback_atr_mult * atr),
+            np.where(signals < 0.0, close + self.pullback_atr_mult * atr, np.nan),
+        )
         out["exit_signal"] = exit_signals
         out["signal"] = signals
         return out

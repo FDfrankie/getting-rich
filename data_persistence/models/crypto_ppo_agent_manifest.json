@@ -2,14 +2,14 @@
   "target": "crypto_ppo",
   "model_name": "crypto_ppo_agent",
   "version": "1.0.0",
-  "sha256": "062eb5a8e0bb98ac663f586476723d9554f442546763f635be3a167c2d26388b",
-  "weights_sha256": "062eb5a8e0bb98ac663f586476723d9554f442546763f635be3a167c2d26388b",
+  "sha256": "06efd3ca2381a1de273d2d692462721ec18b1230d72e001d49d9f8870a466704",
+  "weights_sha256": "06efd3ca2381a1de273d2d692462721ec18b1230d72e001d49d9f8870a466704",
   "framework": "pytorch_ppo",
-  "state_dim": 23,
+  "state_dim": 30,
   "action_dim": 1,
-  "trained_at": "2026-11-17T15:12:12.748761+00:00",
+  "trained_at": "2026-11-25T20:07:14.434081+00:00",
   "symbol": "BTC/USDT",
-  "timeframe": "1m",
+  "timeframe": "1h",
   "feature_columns": [
     "log_ret_1",
     "log_ret_3",
@@ -31,20 +31,28 @@
     "volume_zscore_24",
     "vwap_deviation_24",
     "hl_location",
-    "obv_slope_10"
+    "obv_slope_10",
+    "adx_14_norm",
+    "di_spread_14",
+    "supertrend_dist",
+    "squeeze_ratio_20",
+    "ichimoku_tk_spread",
+    "stoch_rsi_14",
+    "cmf_20"
   ],
   "data_source": "HISTORICAL_CACHE",
-  "total_bars": 90000,
-  "cache_file": "BTC_USDT_1m_180d.csv",
+  "total_bars": 4319,
+  "cache_file": "BTC_USDT_1h_180d.csv",
   "is_synthetic": false,
-  "deployment_stage": "QUARANTINED",
-  "oos_metrics": {
-    "oos_return_pct": -25.0,
-    "oos_sharpe": -113.666,
-    "test_bars": 22473
-  },
+  "deployment_stage": "ARCHIVED",
+  "archived_reason": "P81_SUPERSEDED_BY_4H_CTA_AND_LGBM_META_LABELER",
   "approved_for_inference": false,
   "approved_for_order_entry": false,
-  "validation_gate_version": "model-governance-v2",
-  "rejection_reason": "OOS_DRAWDOWN_STOP_AND_NEGATIVE_SHARPE"
+  "validation_gate_version": "ppo-governance-v2",
+  "rejection_reason": "OOS_DRAWDOWN_STOP_OR_NONPOSITIVE_PERFORMANCE",
+  "oos_metrics": {
+    "oos_return_pct": -0.36,
+    "oos_sharpe": -0.343,
+    "test_bars": 1053
+  }
 }

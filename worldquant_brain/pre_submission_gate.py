@@ -1,9 +1,50 @@
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import asdict, dataclass
 from enum import StrEnum
+from statistics import NormalDist
 from typing import Any, Mapping
+
+
+_EULER_MASCHERONI = 0.5772156649015329
+_NORM_DIST = NormalDist()
+
+
+def compute_deflated_sharpe_ratio(
+    sharpe: float,
+    n_trials: int,
+    n_obs: int = 1260,
+    skew: float = 0.0,
+    kurt: float = 3.0,
+    annualization: float = 252.0,
+) -> dict[str, float]:
+    """Bailey & Lopez de Prado (2014) Deflated Sharpe Ratio (DSR) probability & benchmark hurdle.
+
+    Converts annualized BRAIN Sharpe to per-observation Sharpe (`sharpe / sqrt(annualization)`) before
+    computing the non-normal Sharpe variance across `n_obs` bars and `n_trials` independent trials.
+    """
+    sr_ann = float(sharpe)
+    sr = sr_ann / math.sqrt(max(1.0, float(annualization)))
+    trials = max(1, int(n_trials))
+    obs = max(30, int(n_obs))
+    sr_var = max(1e-9, 1.0 - float(skew) * sr + ((float(kurt) - 1.0) / 4.0) * (sr ** 2))
+    sr_std = math.sqrt(sr_var / max(1, obs - 1))
+    if trials <= 1:
+        expected_max_sr = 0.0
+    else:
+        z1 = _NORM_DIST.inv_cdf(max(1e-6, min(1.0 - 1e-6, 1.0 - 1.0 / trials)))
+        z2 = _NORM_DIST.inv_cdf(max(1e-6, min(1.0 - 1e-6, 1.0 - 1.0 / (trials * math.e))))
+        expected_max_sr = sr_std * ((1.0 - _EULER_MASCHERONI) * z1 + _EULER_MASCHERONI * z2)
+    z_score = (sr - expected_max_sr) / max(1e-9, sr_std)
+    dsr_prob = _NORM_DIST.cdf(z_score)
+    return {
+        "dsr_prob": round(float(dsr_prob), 6),
+        "expected_max_sr": round(float(expected_max_sr * math.sqrt(max(1.0, float(annualization)))), 6),
+        "sr_std": round(float(sr_std), 6),
+        "z_score": round(float(z_score), 6),
+    }
 
 
 REQUIRED_OVERFIT_4GATES: tuple[str, ...] = (
@@ -225,6 +266,18 @@ def evaluate_pre_submission(
         probe_ok, missing_gates = verify_four_gate_overfit_probe(record)
         if not probe_ok:
             reasons.append("OVERFIT_4GATE_PROBE_NOT_PASSED:" + ",".join(missing_gates))
+
+    # P81: Bailey & Lopez de Prado DSR check (optional minimum_dsr_prob threshold)
+    dsr_info = compute_deflated_sharpe_ratio(
+        sharpe=float(sharpe or 0.0),
+        n_trials=int(record.get("n_trials") or record.get("family_trial_count") or 1),
+        n_obs=int(record.get("n_obs") or 1260),
+        skew=float(record.get("skew") or 0.0),
+        kurt=float(record.get("kurt") or 3.0),
+    )
+    min_dsr = _number(record, "minimum_dsr_prob")
+    if min_dsr is not None and dsr_info["dsr_prob"] < float(min_dsr):
+        reasons.append(f"DSR_BELOW_THRESHOLD({dsr_info['dsr_prob']:.3f}<{float(min_dsr):.3f})")
 
     if automatic:
         if not bool(record.get("submit_ready")):

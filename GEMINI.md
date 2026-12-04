@@ -1,6 +1,6 @@
 # GEMINI.md — Antigravity Quant Engine 全專案架構、研究知識庫與 AI 協作終極手冊
 
-> **最後更新**：2026-12-04 16:45:00+08:00（整合至 **P79-v2 Consultant Quant Factory 完整版** + **KB v63 / v154 雙軌量化知識庫**；Crypto 實盤含 **P78/P79 4h CTA**）  
+> **最後更新**：2026-12-04 17:45:00+08:00（整合至 **P81 雙軌量化 KB v63/v154 整合 × AI 可讀清單 × 倉庫瘦身**；Crypto 實盤含 **P78–P81 4h CTA**）  
 > **GitHub 倉庫**：`FDfrankie/getting-rich`（本機同步路徑：`G:\我的雲端硬碟\炒幣`）  
 > **適用對象**：所有 AI 模型（Gemini、Claude、GPT、Antigravity Agent）與人類量化工程師。閱讀本檔即可 100% 掌握專案目錄、資料庫結構、交易風控、WorldQuant BRAIN 挖礦與送出鐵律、頂尖交易員結構模仿加密貨幣引擎以及 Windows 排程維運規範。
 
@@ -25,23 +25,26 @@
 
 ```text
 G:\我的雲端硬碟\炒幣\
+├── PROJECT_MANIFEST.json                          # ★ AI 單一機器可讀真值清單 (< 8 KB)
 ├── GEMINI.md                                      # ★ 本檔：全專案 AI 協作架構手冊（唯一權威入口）
 ├── README.md                                      # 專案快速上手與常用指令總覽
 ├── worldquant_brain/                              # WorldQuant BRAIN / IQC 2026 核心模組
-│   ├── brain_client.py                            # 官方 API 客戶端、Session 池重置(P60)、逆序送出、顧問庫與克隆清理
-│   ├── multi_sim_client.py                        # 全域 Bronze 3 槽 Semaphore + 2s 節流鎖(P60)、非數值欄位黑名單
-│   ├── alpha_miner.py                             # 連續挖礦引擎、Multi-Region/Pyramid 設定、V108/V154 研究種子、巢狀 ts_decay_linear 封殺
-│   ├── consultant_rules.py                        # P78/P79-v2 Consultant 多區域、Value Factor、Pyramid、SuperAlpha、Reserve 跨區移植引擎
-│   ├── kb_v154_alpha_seeds.py                     # P79-v2 KB v154 量化金融研究種子（25 顆 0-error `<5` op 驗證）
+│   ├── brain_client.py                            # 官方 API 客戶端、Session 池重置(P60)、Cookie/429 UTC 斷路器(P79)、DSR/Persona 防護(P80-P81)
+│   ├── multi_sim_client.py                        # 全域 Bronze 3 槽 / Consultant 8 槽、2s 節流鎖(P60)、QUICK/FULL 切換
+│   ├── alpha_miner.py / alpha_template_expander.py # 連續挖礦引擎、V108/V154 研究種子、Peer Lead-Lag / Intraday-Overnight / Options VRP `<5`-op 模板(P81)
+│   ├── consultant_rules.py                        # P78–P81 Consultant 多區域、30-Pyramid 5:3 動態配置、SuperAlpha Top-10 正交籃、DSR 決勝
+│   ├── kb_v154_alpha_seeds.py                     # P79-v2/P81 KB v154 量化金融研究種子（28 顆 0-error `<5` op 驗證）
 │   ├── alpha_vault.py / canonical_ast.py          # SQLite Alpha 倉庫（含 region 欄位遷移）、原子 JSON 匯出與 AST 結構雜湊
-│   ├── pre_submission_gate.py / iqc_scoring.py    # 官方提交硬門檻與 IQC 2026 三層評分
+│   ├── pre_submission_gate.py / iqc_scoring.py    # 官方提交硬門檻、P80 Rollout/4-Gate、P81 Bailey & Lopez de Prado DSR 閘門
 │   └── sqlite_resilience.py                       # Windows Drive 鎖定隔離與安全重試連線
 ├── crypto_trading/                                # 加密貨幣自動化交易引擎
-│   ├── bot_runner.py                              # CryptoTradingBot（支援 fib_condprob_3m / condprob_3m / institutional_3m）
+│   ├── bot_runner.py                              # CryptoTradingBot（P81 支援 post_only_maker_pullback 限價掛單）
+│   ├── derivatives_data_loader.py                 # 因果衍生品載入 + P81 雙向欄位別名正規化 (FUNDING_RATE_8H <-> funding_rate)
+│   ├── meta_labeling.py                           # Triple-Barrier + P81 4h CTA 因果 Meta-Labeling (`crypto_ppo` 已標記 ARCHIVED)
 │   ├── multi_symbol_runner.py                     # MultiSymbolBotManager 多幣種並行與組合風控
 │   ├── settings.py / instruments.py               # TradingMode 驗證與幣種精度規格
-│   ├── risk_manager.py / regime_filter.py         # ATR 倉位、保本鎖、Chandelier 移動止盈、多時框濾網
 │   └── strategies/
+│       ├── donchian_trend_4h_strategy.py          # ★ P78–P81 主力 4h CTA 趨勢突破 (OI/Funding + BTC EMA + Maker 回撤 + Meta-Prob)
 │       ├── fib_condprob_kline_strategy.py         # ★ P61 費波那契埋伏 + 經驗貝氏 K 線 + 浮盈加碼 + 強弱輪動引擎
 │       ├── conditional_prob_rl_strategy.py        # Walk-Forward 過關 3m 條件機率引擎 (Sharpe 2.965)
 │       ├── institutional_alpha_router.py          # 機構多策略路由引擎 (3m MakerBNB Sharpe 1.696)
@@ -111,7 +114,7 @@ G:\我的雲端硬碟\炒幣\
 ## 六、Windows 排程、測試與安全重啟鐵律
 
 1. **推送前測試（必須 100% 通過；2026-11-29 起標準直譯器為 miniconda，`C:\quant_envs\antigravity` 與 `G:\.quant_envs` 均不存在，排程亦已改用此直譯器）**：
-   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p80_watchdog_backoff_and_dynamic_pyramid.py tests/test_p79_auth_429_hardening.py tests/test_p79_consultant_master_upgrade.py tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py tests/test_p66_brain_alpha_crypto_and_prejudge.py tests/test_p67_live_parity_and_event_funnel.py tests/test_p68_paper_state_persistence.py tests/test_p70_process_detection_and_clean_warnings.py tests/test_p71_fast_lazy_bot_startup.py tests/test_p72_kb_vpin_and_live_parity.py tests/test_p73_price_duration_and_paper_stop_parity.py tests/test_p74_fee_hurdle_and_timestamp_parity.py tests/test_p75_ls_crowding_and_restart_state_parity.py tests/test_p76_squeeze_reversal_guard.py tests/test_p77_net_positive_breakeven_lock.py tests/test_p78_consultant_multiregion_rules.py`
+   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p81_kb_dual_track_and_repo_manifest.py tests/test_p80_watchdog_backoff_and_dynamic_pyramid.py tests/test_p79_auth_429_hardening.py tests/test_p79_consultant_master_upgrade.py tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py tests/test_p66_brain_alpha_crypto_and_prejudge.py tests/test_p67_live_parity_and_event_funnel.py tests/test_p68_paper_state_persistence.py tests/test_p70_process_detection_and_clean_warnings.py tests/test_p71_fast_lazy_bot_startup.py tests/test_p72_kb_vpin_and_live_parity.py tests/test_p73_price_duration_and_paper_stop_parity.py tests/test_p74_fee_hurdle_and_timestamp_parity.py tests/test_p75_ls_crowding_and_restart_state_parity.py tests/test_p76_squeeze_reversal_guard.py tests/test_p77_net_positive_breakeven_lock.py tests/test_p78_consultant_multiregion_rules.py`
 2. **Git 提交規範**：永遠顯式指定 `git add <files...>`，嚴禁 `git add -A` 或 `git add .`。
 3. **乾淨重啟規範（僅在 `git push origin main` 成功後執行）**：
    ```powershell

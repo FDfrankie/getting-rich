@@ -503,15 +503,22 @@ def export_crypto_pnl_to_drive(
     ex_summary: dict[str, Any] | None = exchange_override
     if ex_summary is None and trading_mode == "LOCAL_PAPER":
         ex_summary = read_paper_heartbeat(heartbeat_path=heartbeat_path)
+    legacy_testnet_state: dict[str, Any] = {}
+    raw_bot_state = dict(sq_summary.get("bot_state") or {})
+    if trading_mode == "LOCAL_PAPER" and raw_bot_state:
+        is_legacy_testnet = str(raw_bot_state.get("execution_mode") or "").upper() == "BINANCE_TESTNET"
+        if is_legacy_testnet:
+            legacy_testnet_state = dict(raw_bot_state)
+            sq_summary["legacy_testnet_state"] = legacy_testnet_state
+            reconciled_state = {
+                "execution_mode": trading_mode,
+                "active_strategies": (ex_summary or {}).get("active_strategies") or [],
+                "monitored_symbols": (ex_summary or {}).get("monitored_symbols") or [],
+                "reconciled_from_legacy_testnet": True,
+            }
+            sq_summary["bot_state"] = reconciled_state
     if ex_summary is None:
         effective_exchange_mode = trading_mode
-        if (
-            effective_exchange_mode == "LOCAL_PAPER"
-            and str((sq_summary.get("bot_state") or {}).get("execution_mode") or "").upper() == "BINANCE_TESTNET"
-            and (os.getenv("BINANCE_TESTNET_API_KEY") or "").strip()
-            and (os.getenv("BINANCE_TESTNET_API_SECRET") or "").strip()
-        ):
-            effective_exchange_mode = "BINANCE_TESTNET"
         ex_summary = fetch_exchange_account_ro(effective_exchange_mode)
     models = read_model_statuses()
     bot_running, bot_pids = detect_crypto_bot_processes(heartbeat_path=heartbeat_path)
@@ -522,12 +529,15 @@ def export_crypto_pnl_to_drive(
         "updated_at_utc": now_utc.isoformat(),
         "updated_at_taipei": now_tpe.strftime("%Y-%m-%d %H:%M:%S+08:00"),
         "trading_mode": trading_mode,
+        "active_strategies": (ex_summary or {}).get("active_strategies") or [],
         "crypto_bot_running": bot_running,
         "crypto_bot_pids": bot_pids,
         "sqlite": sq_summary,
         "exchange": ex_summary,
         "models": models,
     }
+    if legacy_testnet_state:
+        payload["legacy_testnet_state"] = legacy_testnet_state
 
     out_json = Path(json_path) if json_path else (BASE_DIR / "data_persistence" / "crypto_pnl_status.json")
     out_md = Path(md_path) if md_path else (BASE_DIR / "data_persistence" / "CRYPTO_PNL_DASHBOARD.md")
