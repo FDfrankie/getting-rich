@@ -137,3 +137,5 @@ data_persistence/models/legacy_unverified/
 taiwan_stock/universe_snapshots/
 *.tmp
 *.bak
+*session_cookies*.json
+*auth_state*.json

@@ -48,7 +48,7 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
 
 
 def harvest_platform_capabilities(client: BrainClient) -> dict[str, Any]:
-    if not client.authenticate():
+    if not getattr(client, "is_authenticated", False) and not client.authenticate():
         raise RuntimeError("WorldQuant BRAIN authentication failed; check .env credentials.")
 
     base = client.BASE_URL.rstrip("/")

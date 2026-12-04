@@ -43,7 +43,7 @@ except ImportError:
     pass
 
 from worldquant_brain.alpha_vault import AlphaVault
-from worldquant_brain.brain_client import BrainClient
+from worldquant_brain.brain_client import AuthDailyLimitError, BrainClient, _parse_utc_iso, next_utc_midnight_plus_5m
 from worldquant_brain.multi_sim_client import (
     apply_consultant_quick_mode,
     fetch_available_datasets,
@@ -88,16 +88,103 @@ def compute_rate_limit_backoff_sec(
     return float(min(float(max_sec), float(base_sec) * (2 ** (streak - 1))))
 
 
+def wait_in_auth_standby(
+    blocked_until_utc: str | None,
+    *,
+    heartbeat_sec: float = 1800.0,
+    sleep_fn: Any = time.sleep,
+    now_fn: Any = None,
+    max_sleep_cycles: int | None = None,
+) -> bool:
+    """Sleep in Watchdog-safe standby until blocked_until_utc without spawning new /authentication storms."""
+    get_now = now_fn or (lambda: datetime.now(timezone.utc))
+    target_dt = _parse_utc_iso(blocked_until_utc) or _parse_utc_iso(next_utc_midnight_plus_5m(get_now()))
+    cycles = 0
+    while True:
+        cur = get_now()
+        if cur.tzinfo is None:
+            cur = cur.replace(tzinfo=timezone.utc)
+        remaining = (target_dt - cur).total_seconds()
+        if remaining <= 0:
+            print(f"[AUTH_429_STANDBY_RESUME] Reset window {target_dt.strftime('%Y-%m-%dT%H:%M:%SZ')} reached; resuming auth.", flush=True)
+            return True
+        if max_sleep_cycles is not None and cycles >= max_sleep_cycles:
+            return False
+        step = min(max(1.0, float(heartbeat_sec)), remaining)
+        print(
+            f"[AUTH_429_STANDBY] Auth 429 circuit breaker active until {target_dt.strftime('%Y-%m-%dT%H:%M:%SZ')} "
+            f"(remaining={int(remaining)}s); heartbeat sleep {int(step)}s (0 /authentication calls).",
+            flush=True,
+        )
+        sleep_fn(step)
+        cycles += 1
+
+
+def _maybe_sync_consultant_capabilities(client: Any, *, cap_path: Path | None = None) -> bool:
+    """One-shot post-auth metadata harvest reusing the already-authenticated BrainClient (0 extra auth calls)."""
+    if not is_consultant_mode() or getattr(client, "offline_mode", True) or not getattr(client, "is_authenticated", False):
+        return False
+    target = cap_path or (BASE_DIR / "data_persistence" / "consultant_platform_capabilities.json")
+    needs_sync = not target.exists()
+    if not needs_sync:
+        try:
+            age_sec = time.time() - target.stat().st_mtime
+            if age_sec > 86400.0:
+                needs_sync = True
+            else:
+                import json as _jcap
+                data = _jcap.loads(target.read_text(encoding="utf-8"))
+                if "OFFLINE_FALLBACK" in str(data.get("source") or ""):
+                    needs_sync = True
+        except Exception:
+            needs_sync = True
+    if not needs_sync:
+        return False
+    try:
+        from scripts.sync_consultant_platform_metadata import _atomic_write_json, harvest_platform_capabilities
+        snap = harvest_platform_capabilities(client)
+        _atomic_write_json(target, snap)
+        print(f"[P79_AUTO_CAP_SYNC] Synced {target.name} reusing miner session (0 extra /authentication calls).", flush=True)
+        return True
+    except Exception as exc:
+        print(f"[P79_AUTO_CAP_SYNC_WARN] Post-auth metadata sync skipped: {exc}", flush=True)
+        return False
+
+
 def authenticate_with_backoff(
     client: Any,
     *,
     backoff_schedule: Sequence[float] = (900.0, 1800.0, 3600.0),
     sleep_fn: Any = time.sleep,
+    standby_on_daily_limit: bool = False,
+    standby_heartbeat_sec: float = 1800.0,
+    now_fn: Any = None,
+    max_standby_cycles: int | None = None,
 ) -> bool:
-    """Authenticate BRAIN client with clean 429/BIOMETRICS_THROTTLED backoff to stop 5-min watchdog crash loops."""
+    """Authenticate BRAIN client with persisted-cookie reuse, UTC-midnight standby, and 429 backoff."""
     if getattr(client, "is_authenticated", False):
         return True
-    for idx in range(len(backoff_schedule) + 1):
+    standby_cycles_left = max_standby_cycles
+    idx = 0
+    while idx <= len(backoff_schedule):
+        if hasattr(client, "get_auth_blocked_until_utc"):
+            cur_dt = now_fn() if callable(now_fn) else None
+            blocked_until = client.get_auth_blocked_until_utc(now_utc=cur_dt)
+            if blocked_until:
+                if not standby_on_daily_limit:
+                    print(f"[AUTH_429_BLOCKED] Auth blocked until {blocked_until}; skipping login.", flush=True)
+                    return False
+                ok = wait_in_auth_standby(
+                    blocked_until,
+                    heartbeat_sec=standby_heartbeat_sec,
+                    sleep_fn=sleep_fn,
+                    now_fn=now_fn,
+                    max_sleep_cycles=standby_cycles_left,
+                )
+                if not ok:
+                    return False
+                idx = 0
+                continue
         try:
             if bool(client.authenticate()):
                 return True
@@ -107,6 +194,21 @@ def authenticate_with_backoff(
             if not is_throttle:
                 return False
             err_text = last_err or "auth_throttled"
+        except AuthDailyLimitError as dle:
+            if not standby_on_daily_limit:
+                print(f"[AUTH_429_BLOCKED] {dle}", flush=True)
+                return False
+            ok = wait_in_auth_standby(
+                dle.blocked_until_utc,
+                heartbeat_sec=standby_heartbeat_sec,
+                sleep_fn=sleep_fn,
+                now_fn=now_fn,
+                max_sleep_cycles=standby_cycles_left,
+            )
+            if not ok:
+                return False
+            idx = 0
+            continue
         except Exception as exc:
             err_text = str(exc)
             low = err_text.lower()
@@ -123,6 +225,7 @@ def authenticate_with_backoff(
             flush=True,
         )
         sleep_fn(wait_sec)
+        idx += 1
     return False
 
 
@@ -353,10 +456,12 @@ def run_headless_miner(
         return stats
 
     if not getattr(client, "is_authenticated", False):
-        _auth_sched = (2.0, 4.0) if float(duration_minutes) > 0.0 else (900.0, 1800.0, 3600.0)
-        if not authenticate_with_backoff(client, backoff_schedule=_auth_sched):
+        _is_daemon = float(duration_minutes) <= 0.0
+        _auth_sched = (2.0, 4.0) if not _is_daemon else (900.0, 1800.0, 3600.0)
+        if not authenticate_with_backoff(client, backoff_schedule=_auth_sched, standby_on_daily_limit=_is_daemon):
             print("[ERROR] WorldQuant BRAIN authentication returned False.")
             return stats
+    _maybe_sync_consultant_capabilities(client)
 
     if datasets:
         ds_list = list(datasets)
@@ -782,11 +887,14 @@ def run_headless_miner(
                     )
                     _consec_zero["count"] = 0
                     try:
-                        _sess = getattr(client, "session", None)
-                        if _sess is not None and hasattr(_sess, "cookies"):
-                            _sess.cookies.clear()
                         client.authenticated = False
-                        re_ok = bool(client.authenticate())
+                        re_ok = bool(
+                            authenticate_with_backoff(
+                                client,
+                                backoff_schedule=(2.0,) if not infinite else (900.0, 1800.0),
+                                standby_on_daily_limit=infinite,
+                            )
+                        )
                     except Exception:
                         re_ok = False
                     if not re_ok or _consec_zero["reauth_attempts"] >= 3:

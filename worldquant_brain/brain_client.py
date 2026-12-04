@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -10,7 +11,9 @@ import re
 import threading
 import time
 import traceback
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import requests
@@ -48,6 +51,117 @@ class BrainBiometricRequired(RuntimeError):
 
 class BrainWAFBlocked(RuntimeError):
     error_code = "BRAIN_WAF_BLOCKED"
+
+
+class AuthDailyLimitError(RuntimeError):
+    error_code = "BRAIN_AUTH_DAILY_LIMIT"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        blocked_until_utc: str | None = None,
+        reason: str = "AUTH_429",
+    ) -> None:
+        super().__init__(message)
+        self.blocked_until_utc = blocked_until_utc
+        self.reason = reason
+
+
+def next_utc_midnight_plus_5m(now_utc: datetime | None = None) -> str:
+    """Return ISO-8601 UTC timestamp for next UTC midnight + 5 minutes (YYYY-MM-DDT00:05:00Z)."""
+    cur = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    nxt = (cur + timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+    return nxt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_utc_iso(ts_str: str | None) -> datetime | None:
+    if not ts_str or not str(ts_str).strip():
+        return None
+    raw = str(ts_str).strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def _atomic_write_json_file(path: Path, payload: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+@contextlib.contextmanager
+def _cross_process_file_lock(lock_path: Path, timeout_sec: float = 5.0) -> Iterator[None]:
+    """Portable advisory lock across Windows (msvcrt) and POSIX (fcntl) with safe fallback."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lock_path, "a+b")
+    locked = False
+    deadline = time.monotonic() + max(0.2, float(timeout_sec))
+    try:
+        if fh.tell() == 0:
+            try:
+                fh.write(b"\0")
+                fh.flush()
+            except OSError:
+                pass
+        if os.name == "nt":
+            import msvcrt
+
+            while True:
+                try:
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    locked = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.05)
+        else:
+            import fcntl
+
+            while True:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.05)
+        yield
+    finally:
+        if locked:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        try:
+            fh.close()
+        except OSError:
+            pass
 
 
 def _classify_auth_challenge(response) -> str | None:
@@ -89,12 +203,16 @@ class BrainClient:
         timeout: float = 30.0,
         poll_interval: float = 5.0,
         session: requests.Session | None = None,
+        cookie_file: str | Path | None = None,
+        auth_state_file: str | Path | None = None,
     ) -> None:
         self.email = (os.getenv("BRAIN_EMAIL") or os.getenv("BRAIN_USERNAME")) if email is None else email
         self.password = os.getenv("BRAIN_PASSWORD") if password is None else password
         self.timeout = float(timeout)
         self.poll_interval = float(poll_interval)
         self._fixed_session: requests.Session | None = session
+        self._cookie_file_arg: str | Path | None = cookie_file
+        self._auth_state_file_arg: str | Path | None = auth_state_file
         self._thread_local = threading.local()
         self._auth_lock = threading.RLock()
         self._shared_cookies: dict[str, str] = {}
@@ -104,6 +222,212 @@ class BrainClient:
         from collections import OrderedDict
         self._submitted_max_size: int = 2000
         self._submitted: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+    @staticmethod
+    def _default_state_dir() -> Path:
+        env_dir = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip()
+        if env_dir:
+            return Path(env_dir)
+        if os.name == "nt":
+            return Path(r"C:\quant_envs\state")
+        return Path.home() / ".quant_envs" / "state"
+
+    def _effective_cookie_file(self) -> Path | None:
+        if self._cookie_file_arg is not None:
+            raw = str(self._cookie_file_arg).strip()
+            return Path(raw) if raw else None
+        env_p = os.getenv("BRAIN_SESSION_COOKIES_PATH", "").strip()
+        if env_p:
+            return Path(env_p)
+        if self._fixed_session is not None:
+            return None
+        return self._default_state_dir() / "brain_session_cookies.json"
+
+    def _effective_auth_state_file(self) -> Path | None:
+        if self._auth_state_file_arg is not None:
+            raw = str(self._auth_state_file_arg).strip()
+            return Path(raw) if raw else None
+        env_p = os.getenv("BRAIN_AUTH_STATE_PATH", "").strip()
+        if env_p:
+            return Path(env_p)
+        if self._fixed_session is not None:
+            return None
+        return self._default_state_dir() / "brain_auth_state.json"
+
+    @staticmethod
+    def _extract_session_cookies(sess: Any) -> dict[str, str]:
+        jar = getattr(sess, "cookies", None)
+        if jar is None:
+            return {}
+        if hasattr(jar, "get_dict"):
+            try:
+                return {str(k): str(v) for k, v in jar.get_dict().items() if v is not None}
+            except Exception:
+                return {}
+        if isinstance(jar, Mapping):
+            return {str(k): str(v) for k, v in jar.items() if v is not None}
+        try:
+            return {str(k): str(v) for k, v in dict(jar).items() if v is not None}
+        except Exception:
+            return {}
+
+    def _clear_session_cookies(self) -> None:
+        with self._auth_lock:
+            self._shared_cookies.clear()
+        jar = getattr(self.session, "cookies", None)
+        if jar is not None and hasattr(jar, "clear"):
+            try:
+                jar.clear()
+            except Exception:
+                pass
+
+    def _load_persisted_cookies(self) -> bool:
+        cpath = self._effective_cookie_file()
+        if cpath is None or not cpath.exists():
+            return False
+        try:
+            data = json.loads(cpath.read_text(encoding="utf-8"))
+        except Exception:
+            return False
+        cookies = data.get("cookies") if isinstance(data, dict) else None
+        if not isinstance(cookies, dict) or not cookies:
+            return False
+        clean_cookies = {str(k): str(v) for k, v in cookies.items() if v is not None and str(v) != ""}
+        if not clean_cookies:
+            return False
+        with self._auth_lock:
+            self._shared_cookies.update(clean_cookies)
+            jar = getattr(self.session, "cookies", None)
+            if jar is not None and hasattr(jar, "update"):
+                jar.update(clean_cookies)
+            if self._fixed_session is None:
+                self._auth_generation += 1
+                self._thread_local.auth_generation = self._auth_generation
+        return True
+
+    def _save_persisted_cookies(self) -> None:
+        cpath = self._effective_cookie_file()
+        if cpath is None:
+            return
+        cookies = self._extract_session_cookies(self.session)
+        if not cookies:
+            cookies = dict(self._shared_cookies)
+        if not cookies:
+            return
+        payload = {
+            "saved_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "cookies": cookies,
+        }
+        try:
+            _atomic_write_json_file(cpath, payload)
+        except Exception as exc:
+            logger.debug("Could not persist BRAIN session cookies: %s", exc)
+
+    def _read_auth_state(self, state_path: Path) -> dict[str, Any]:
+        if not state_path.exists():
+            return {}
+        try:
+            obj = json.loads(state_path.read_text(encoding="utf-8"))
+            return obj if isinstance(obj, dict) else {}
+        except Exception:
+            return {}
+
+    def get_auth_blocked_until_utc(self, *, now_utc: datetime | None = None) -> str | None:
+        spath = self._effective_auth_state_file()
+        if spath is None:
+            return None
+        cur = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        lock_p = spath.with_suffix(spath.suffix + ".lock")
+        with _cross_process_file_lock(lock_p):
+            st = self._read_auth_state(spath)
+        blocked_str = st.get("auth_429_blocked_until_utc")
+        blocked_dt = _parse_utc_iso(blocked_str)
+        if blocked_dt is not None and blocked_dt > cur:
+            return blocked_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return None
+
+    def _check_and_record_auth_attempt(self, *, now_utc: datetime | None = None) -> None:
+        spath = self._effective_auth_state_file()
+        if spath is None:
+            return
+        cur = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        today_str = cur.strftime("%Y-%m-%d")
+        max_daily = int(os.getenv("BRAIN_MAX_DAILY_AUTH_ATTEMPTS", "8") or "8")
+        cooldown_sec = float(os.getenv("BRAIN_MIN_AUTH_COOLDOWN_SEC", "120") or "120")
+        lock_p = spath.with_suffix(spath.suffix + ".lock")
+        with _cross_process_file_lock(lock_p):
+            st = self._read_auth_state(spath)
+            blocked_dt = _parse_utc_iso(st.get("auth_429_blocked_until_utc"))
+            if blocked_dt is not None and blocked_dt > cur:
+                b_str = blocked_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                raise AuthDailyLimitError(
+                    f"WorldQuant BRAIN auth circuit breaker active until {b_str} (skipping POST /authentication).",
+                    blocked_until_utc=b_str,
+                    reason="CIRCUIT_BREAKER_ACTIVE",
+                )
+            st_date = str(st.get("utc_date") or "")
+            attempts = int(st.get("auth_attempts_today") or 0) if st_date == today_str else 0
+            if attempts >= max_daily:
+                b_str = next_utc_midnight_plus_5m(cur)
+                st["utc_date"] = today_str
+                st["auth_attempts_today"] = attempts
+                st["auth_429_blocked_until_utc"] = b_str
+                st["last_error"] = f"LOCAL_DAILY_AUTH_CAP_REACHED ({attempts}/{max_daily})"
+                _atomic_write_json_file(spath, st)
+                raise AuthDailyLimitError(
+                    f"Local BRAIN daily auth cap reached ({attempts}/{max_daily}); blocked until {b_str}.",
+                    blocked_until_utc=b_str,
+                    reason="LOCAL_DAILY_CAP",
+                )
+            last_dt = _parse_utc_iso(st.get("last_auth_attempt_utc"))
+            if last_dt is not None and cooldown_sec > 0:
+                elapsed = (cur - last_dt).total_seconds()
+                if 0 <= elapsed < cooldown_sec:
+                    wait_until = (last_dt + timedelta(seconds=cooldown_sec)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    raise AuthDailyLimitError(
+                        f"BRAIN auth cooldown active ({int(cooldown_sec - elapsed)}s remaining until {wait_until}).",
+                        blocked_until_utc=wait_until,
+                        reason="AUTH_COOLDOWN",
+                    )
+            new_state = {
+                "utc_date": today_str,
+                "auth_attempts_today": attempts + 1,
+                "last_auth_attempt_utc": cur.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "auth_429_blocked_until_utc": None,
+                "last_error": st.get("last_error"),
+            }
+            _atomic_write_json_file(spath, new_state)
+
+    def _record_auth_429_block(self, reason: str, *, now_utc: datetime | None = None) -> str:
+        cur = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        blocked_until = next_utc_midnight_plus_5m(cur)
+        spath = self._effective_auth_state_file()
+        if spath is None:
+            return blocked_until
+        lock_p = spath.with_suffix(spath.suffix + ".lock")
+        with _cross_process_file_lock(lock_p):
+            st = self._read_auth_state(spath)
+            today_str = cur.strftime("%Y-%m-%d")
+            st["utc_date"] = today_str
+            st["auth_attempts_today"] = int(st.get("auth_attempts_today") or 0) if st.get("utc_date") == today_str else 1
+            st["last_auth_attempt_utc"] = cur.strftime("%Y-%m-%dT%H:%M:%SZ")
+            st["auth_429_blocked_until_utc"] = blocked_until
+            st["last_error"] = reason[:250]
+            _atomic_write_json_file(spath, st)
+        return blocked_until
+
+    def _clear_auth_429_block(self) -> None:
+        spath = self._effective_auth_state_file()
+        if spath is None:
+            return
+        lock_p = spath.with_suffix(spath.suffix + ".lock")
+        with _cross_process_file_lock(lock_p):
+            st = self._read_auth_state(spath)
+            if not st:
+                return
+            st["auth_429_blocked_until_utc"] = None
+            st["last_error"] = None
+            _atomic_write_json_file(spath, st)
 
 
     def _cache_submitted(self, key: str, result: dict[str, Any]) -> None:
@@ -169,6 +493,35 @@ class BrainClient:
     def authenticate(self) -> bool:
         if self.offline_mode:
             return False
+
+        # Validate persisted session cookies with lightweight GET /users/self before POST /authentication
+        self._load_persisted_cookies()
+        existing_cookies = self._extract_session_cookies(self.session)
+        if existing_cookies:
+            try:
+                probe = self.session.get(
+                    f"{self.BASE_URL}/users/self",
+                    timeout=min(self.timeout, 15.0),
+                )
+                if getattr(probe, "status_code", None) == 200:
+                    with self._auth_lock:
+                        self._shared_cookies.update(self._extract_session_cookies(self.session))
+                        if self._fixed_session is None:
+                            self._auth_generation += 1
+                            self._thread_local.auth_generation = self._auth_generation
+                        self.authenticated = True
+                    self._save_persisted_cookies()
+                    self._clear_auth_429_block()
+                    logger.info("Reused persisted WorldQuant BRAIN session cookies (0 POST /authentication calls)")
+                    return True
+                if getattr(probe, "status_code", None) == 401:
+                    logger.info("Persisted WorldQuant BRAIN cookies expired (HTTP 401); clearing before fresh login.")
+                    self._clear_session_cookies()
+            except Exception as probe_exc:
+                logger.debug("Session cookie preflight probe skipped: %s", probe_exc)
+
+        self._check_and_record_auth_attempt()
+
         t0 = time.monotonic()
         try:
             r = self.session.post(
@@ -178,6 +531,7 @@ class BrainClient:
             )
             elapsed = time.monotonic() - t0
             if r.status_code != 200 and r.status_code != 201:
+                body_lower = (r.text or "").lower()
                 logger.error(
                     "WorldQuant authentication failed: status=%s, content_type=%s, elapsed=%.2fs, body_prefix=%s",
                     r.status_code,
@@ -185,6 +539,17 @@ class BrainClient:
                     elapsed,
                     mask_sensitive_data(r.text[:500]),
                 )
+                if (
+                    r.status_code == 429
+                    or "exceeded the number of sign-ins" in body_lower
+                    or "biometrics_throttled" in body_lower
+                ):
+                    blocked_until = self._record_auth_429_block(mask_sensitive_data(r.text[:250]))
+                    raise AuthDailyLimitError(
+                        f"WorldQuant BRAIN 429/sign-in limit reached; circuit breaker active until {blocked_until}.",
+                        blocked_until_utc=blocked_until,
+                        reason="AUTH_429",
+                    )
                 challenge = _classify_auth_challenge(r)
                 if challenge == "BRAIN_BIOMETRIC_REQUIRED":
                     raise BrainBiometricRequired(
@@ -196,7 +561,7 @@ class BrainClient:
             with self._auth_lock:
                 if self._fixed_session is None:
                     try:
-                        self._shared_cookies.update(self.session.cookies.get_dict())
+                        self._shared_cookies.update(self._extract_session_cookies(self.session))
                         auth_hdr = self.session.headers.get("Authorization")
                         if auth_hdr:
                             self._shared_headers["Authorization"] = str(auth_hdr)
@@ -205,6 +570,8 @@ class BrainClient:
                     except Exception as _sync_exc:
                         logger.debug("Could not sync auth cookies across threads: %s", _sync_exc)
                 self.authenticated = True
+            self._save_persisted_cookies()
+            self._clear_auth_429_block()
             logger.info("WorldQuant authentication successful in %.2fs", elapsed)
             return True
         except Exception as e:
