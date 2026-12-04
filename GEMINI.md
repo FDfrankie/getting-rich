@@ -36,22 +36,26 @@ G:\我的雲端硬碟\炒幣\
 │   ├── kb_v154_alpha_seeds.py                     # P79-v2/P81 KB v154 量化金融研究種子（28 顆 0-error `<5` op 驗證）
 │   ├── alpha_vault.py / canonical_ast.py          # SQLite Alpha 倉庫（含 region 欄位遷移）、原子 JSON 匯出與 AST 結構雜湊
 │   ├── pre_submission_gate.py / iqc_scoring.py    # 官方提交硬門檻、P80 Rollout/4-Gate、P81 Bailey & Lopez de Prado DSR 閘門
+│   ├── local_alpha_prescreener.py                 # P89 嚴格延遲-1 本地 FastExpr 評估與自相關預篩器
 │   └── sqlite_resilience.py                       # Windows Drive 鎖定隔離與安全重試連線
 ├── crypto_trading/                                # 加密貨幣自動化交易引擎
-│   ├── bot_runner.py                              # CryptoTradingBot（P81 支援 post_only_maker_pullback 限價掛單）
+│   ├── bot_runner.py                              # CryptoTradingBot（P81/P88 per-bar `taker_ioc_crash` vs Maker 回撤限價掛單）
 │   ├── derivatives_data_loader.py                 # 因果衍生品載入 + P81 雙向欄位別名正規化 (FUNDING_RATE_8H <-> funding_rate)
 │   ├── mtf_structure.py                           # P87 嚴格因果多時框 1D/4H/1H 結構對齊、S/R 防撞牆與 RSI 背離濾網
 │   ├── meta_labeling.py                           # Triple-Barrier + P81 4h CTA 因果 Meta-Labeling (`crypto_ppo` 已標記 ARCHIVED)
 │   ├── multi_symbol_runner.py                     # MultiSymbolBotManager 多幣種並行與組合風控
 │   ├── settings.py / instruments.py               # TradingMode 驗證、8 幣種精確規格與 `OrderExecutionService` 動態精度解析（P81-Final）
 │   └── strategies/
-│       ├── donchian_trend_4h_strategy.py          # ★ P78–P87 主力 4h CTA 趨勢突破 (GK波動率 + Vol Squeeze + 4h Taker + Hurst/CUSUM + 週末降載 + Deribit DVOL/週五到期 + 1D MTF + Maker 回撤掛單 + Meta-Prob)
+│       ├── donchian_trend_4h_strategy.py          # ★ P78–P88 主力 4h CTA (GK波動率 + Vol Squeeze + Bounded Penalty>=0.50 + Fast-Crash `taker_ioc_crash` + 4h Taker + Hurst/CUSUM + 週末降載 + Deribit DVOL + 1D MTF + Meta-Prob)
 │       ├── regime_adaptive_router.py              # ★ P86 因果 Regime-Adaptive 雙引擎路由 (`ER/Hurst` TREND/CHOP 切換 + CrossSectional/Carry 中性籃)
 │       ├── fib_condprob_kline_strategy.py         # ★ P61 費波那契埋伏 + 經驗貝氏 K 線 + 浮盈加碼 + 強弱輪動引擎
 │       ├── conditional_prob_rl_strategy.py        # Walk-Forward 過關 3m 條件機率引擎 (Sharpe 2.965)
 │       ├── institutional_alpha_router.py          # 機構多策略路由引擎 (3m MakerBNB Sharpe 1.696)
+│       ├── perp_carry_basis_strategy.py           # 已標記 ARCHIVED / DO_NOT_DEPLOY (P88 審計凍結)
 │       └── momentum_breakout.py                   # 舊版基準策略（實盤停用，僅供介面繼承）
-├── portfolio/risk_allocator.py                    # 組合層級槓桿、波動率目標與敞口上限控制
+├── portfolio/
+│   ├── risk_allocator.py                          # 組合層級槓桿、Conformal 97.5% VaR 與 HRP 相關性折扣控制
+│   └── multi_engine_allocator.py                  # P90 多引擎組合最佳化與閒置資金 Carry 評估
 ├── data_persistence/                              # 雲端同步遙測與快照目錄（非熱寫入 DB 本體）
 │   ├── brain_pending_status.json / qualified_alpha_formulas_vault.json
 │   ├── crypto_pnl_status.json / CRYPTO_WALKFORWARD_PROFITABILITY_REPORT.*
@@ -60,9 +64,8 @@ G:\我的雲端硬碟\炒幣\
 ├── scripts/                                       # 24/7 背景服務、回測與雲端同步腳本
 │   ├── headless_brain_miner.py / headless_crypto_bot.py / watchdog_check.ps1
 │   ├── export_crypto_pnl_to_drive.py / backtest_crypto_usdt_walkforward.py
-│   └── p60/p61_*.zip (+ .sha256)                  # 經 SHA-256 驗證之部署升級包
+│   └── archive_zips/                              # 已應用並封存之歷史 p*.zip 升級包
 ├── tests/                                         # 離線 pytest / unittest 自動化驗證套件
-├── docs/references/                               # 升級清單 Manifest 與文獻索引
 └── BRAIN_官方知識庫與研究紀錄/                      # Google Drive ID: 1kTr0HW48m6aQmL7SUECLj4BQ9F4RfmT8
     ├── crypto_quant_kb_v63.json.gz                # ★ 最新版加密貨幣量化前沿知識庫 (由 crypto_quant_kb_v13.json -> v57 -> v63 演進；舊版已歸檔至 歷史版本_archive/)
     ├── worldquant_brain_official_kb_v154_clean_quant.json.gz # ★ 最新版硬核量化 + Consultant 官方知識庫 (由 worldquant_brain_official_kb_v103_clean_quant.json.gz -> v148 -> v154 演進)
@@ -117,10 +120,14 @@ G:\我的雲端硬碟\炒幣\
   - BRAIN Alpha 狀態與保留庫：`data_persistence/brain_pending_status.json`、`data_persistence/qualified_alpha_formulas_vault.json`
 - **BRAIN 送出凍結狀態（2026-11-30）**：`.env` 與 `.github/workflows/brain_miner.yml` 皆設為 `BRAIN_AUTO_SUBMIT_ENABLED=false`（已達 Gold 準備進合約，暫停自動送出 Alpha，僅持續挖礦歸檔）。
 
+4. **P88–P90 目標導向與組合/預篩護欄（自原 `docs/` 合併精華）**：
+   - **Objective-Aware Alpha Lane 預設配比**：`RETURN 30% / SHARPE 30% / CAPACITY 15% / BALANCED 25%`（隨機探索 `<= 10%`），高換手須區分有效週轉率，禁止僅以統一拉高 Decay 壓抑有效 Alpha；所有送出仍受官方硬閘門節制。
+   - **P88–P90 模組**：`worldquant_brain/local_alpha_prescreener.py`（嚴格 delay-1 本地 FastExpr 評估 + 自相關預篩）與 `portfolio/multi_engine_allocator.py`（多引擎權重配置 + 閒置資金 Carry 評估）。
+
 ## 六、Windows 排程、測試與安全重啟鐵律
 
 1. **推送前測試（必須 100% 通過；2026-11-29 起標準直譯器為 miniconda，`C:\quant_envs\antigravity` 與 `G:\.quant_envs` 均不存在，排程亦已改用此直譯器）**：
-   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p86_crypto_profitability_engine.py tests/test_mtf_structure.py tests/test_p85_wave1_brain_and_isolation.py tests/test_p85_wave2_crypto_exec_risk_math.py tests/test_p85_wave3_sqlite_webui_stocks_ci.py tests/test_p83_full_corpus_quant_weapons.py tests/test_p82_deep_logic_bugfixes.py tests/test_p81_final_closure.py tests/test_p81_hotfix_ci_and_alerts.py tests/test_p81_kb_dual_track_and_repo_manifest.py tests/test_p80_watchdog_backoff_and_dynamic_pyramid.py tests/test_p79_auth_429_hardening.py tests/test_p79_consultant_master_upgrade.py tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py tests/test_p66_brain_alpha_crypto_and_prejudge.py tests/test_p67_live_parity_and_event_funnel.py tests/test_p68_paper_state_persistence.py tests/test_p70_process_detection_and_clean_warnings.py tests/test_p71_fast_lazy_bot_startup.py tests/test_p72_kb_vpin_and_live_parity.py tests/test_p73_price_duration_and_paper_stop_parity.py tests/test_p74_fee_hurdle_and_timestamp_parity.py tests/test_p75_ls_crowding_and_restart_state_parity.py tests/test_p76_squeeze_reversal_guard.py tests/test_p77_net_positive_breakeven_lock.py tests/test_p78_consultant_multiregion_rules.py`
+   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p88_p90_master.py tests/test_p86_crypto_profitability_engine.py tests/test_mtf_structure.py tests/test_p85_wave1_brain_and_isolation.py tests/test_p85_wave2_crypto_exec_risk_math.py tests/test_p85_wave3_sqlite_webui_stocks_ci.py tests/test_p83_full_corpus_quant_weapons.py tests/test_p82_deep_logic_bugfixes.py tests/test_p81_final_closure.py tests/test_p81_hotfix_ci_and_alerts.py tests/test_p81_kb_dual_track_and_repo_manifest.py tests/test_p80_watchdog_backoff_and_dynamic_pyramid.py tests/test_p79_auth_429_hardening.py tests/test_p79_consultant_master_upgrade.py tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py tests/test_p66_brain_alpha_crypto_and_prejudge.py tests/test_p67_live_parity_and_event_funnel.py tests/test_p68_paper_state_persistence.py tests/test_p70_process_detection_and_clean_warnings.py tests/test_p71_fast_lazy_bot_startup.py tests/test_p72_kb_vpin_and_live_parity.py tests/test_p73_price_duration_and_paper_stop_parity.py tests/test_p74_fee_hurdle_and_timestamp_parity.py tests/test_p75_ls_crowding_and_restart_state_parity.py tests/test_p76_squeeze_reversal_guard.py tests/test_p77_net_positive_breakeven_lock.py tests/test_p78_consultant_multiregion_rules.py`
 2. **Git 提交規範**：永遠顯式指定 `git add <files...>`，嚴禁 `git add -A` 或 `git add .`。
 3. **乾淨重啟規範（僅在 `git push origin main` 成功後執行）**：
    ```powershell

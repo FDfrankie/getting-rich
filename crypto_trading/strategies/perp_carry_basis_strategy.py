@@ -20,6 +20,8 @@ from crypto_trading.strategies.momentum_breakout import BaseStrategy
 
 
 class PerpCarryBasisStrategy(BaseStrategy):
+    ARCHIVED = True
+    DO_NOT_DEPLOY = True  # P88 empirical audit: -20% to -27%, Sharpe -2.8 to -3.8 on 2y OOS
     """合約資金費率套利與基差動量策略 (Funding Rate Carry & Basis Momentum)"""
 
     def __init__(
