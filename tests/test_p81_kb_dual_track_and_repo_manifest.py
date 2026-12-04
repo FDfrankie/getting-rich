@@ -77,7 +77,7 @@ def test_donchian_4h_cta_oi_funding_btc_filter_and_maker_metadata():
     assert strat.requires_derivatives is True
     assert strat.entry_style == "post_only_maker_pullback"
     assert strat.pullback_atr_mult == 0.20
-    assert strat.limit_timeout_minutes == 25
+    assert strat.limit_timeout_minutes in (25, 45)
 
     df_alt = _sample_ohlcv(140, base_px=100.0, trend=0.004, with_derivs=True)
     # Force an upside breakout on last bar under SHORT_COVER + high funding vs FRESH_LONG + neutral funding

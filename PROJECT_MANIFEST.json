@@ -1,8 +1,15 @@
 {
-  "schema_version": "p83",
+  "schema_version": "p87",
   "project_name": "Antigravity Quant Engine",
   "repo": "FDfrankie/getting-rich",
-  "updated_at_taipei": "2026-12-04 19:55:00+08:00",
+  "updated_at_taipei": "2026-12-05 04:55:00+08:00",
+  "p86_p87_profitability_upgrades": {
+    "mtf_structure_engine": "crypto_trading/mtf_structure.py",
+    "regime_adaptive_router": "crypto_trading/strategies/regime_adaptive_router.py",
+    "approved_profiles_whitelist": "data_persistence/approved_crypto_profiles.json",
+    "maker_pullback_4h_limit_timeout_minutes": 45,
+    "vol_squeeze_ratio_threshold": 2.2
+  },
   "p83_weapons": {
     "crypto_kb_v63": [
       "garman_klass_range_vol",
@@ -41,9 +48,8 @@
     },
     "track_b_crypto": {
       "status": "ACTIVE_LIVE_PAPER",
-      "profile": "cta_trend_4h",
-      "symbols": ["ETH/USDT", "SOL/USDT"],
-      "timeframe": "4h",
+      "routing": "PREJUDGE_APPROVED_WHITELIST (data_persistence/approved_crypto_profiles.json)",
+      "top_promoted_profile": "condprob_3m @ ETHUSDT 3m",
       "kb_snapshot": "BRAIN_官方知識庫與研究紀錄/crypto_quant_kb_v63.json.gz"
     }
   },
@@ -57,8 +63,9 @@
     "scripts/crypto_strategy_prejudge.py"
   ],
   "active_strategies": {
-    "crypto_primary": "DonchianTrend4hStrategy (cta_trend_4h @ 4h)",
+    "crypto_primary": "condprob_3m @ ETHUSDT 3m (PROMOTE) / DonchianTrend4hStrategy Maker Pullback (BTC/ETH 4h PAPER_ONLY)",
     "crypto_secondary": [
+      "RegimeAdaptiveRouter",
       "FibCondProbKLineStrategy",
       "ConditionalProbRLStrategy",
       "InstitutionalAlphaRouter"
@@ -91,6 +98,7 @@
     "consultant_pyramid_superalpha_plan": "data_persistence/consultant_pyramid_and_superalpha_plan.json",
     "superalpha_basket_plan": "data_persistence/superalpha_basket_plan.json",
     "crypto_pnl_status": "data_persistence/crypto_pnl_status.json",
+    "crypto_approved_profiles": "data_persistence/approved_crypto_profiles.json",
     "crypto_walkforward_report": "data_persistence/CRYPTO_WALKFORWARD_PROFITABILITY_REPORT.md",
     "crypto_prejudge_report": "data_persistence/CRYPTO_STRATEGY_PREJUDGE_REPORT.md"
   },
@@ -99,5 +107,5 @@
     "BRAIN_官方知識庫與研究紀錄/crypto_quant_kb_v63.json.gz"
   ],
   "python_executable": "C:\\Users\\mis\\miniconda3\\python.exe",
-  "canonical_pytest_command": "C:\\Users\\mis\\miniconda3\\python.exe -m pytest -q tests/test_p85_wave1_brain_and_isolation.py tests/test_p85_wave2_crypto_exec_risk_math.py tests/test_p85_wave3_sqlite_webui_stocks_ci.py tests/test_p83_full_corpus_quant_weapons.py tests/test_p82_deep_logic_bugfixes.py tests/test_p81_final_closure.py tests/test_p81_hotfix_ci_and_alerts.py tests/test_p81_kb_dual_track_and_repo_manifest.py tests/test_p80_watchdog_backoff_and_dynamic_pyramid.py tests/test_p79_auth_429_hardening.py tests/test_p79_consultant_master_upgrade.py tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py tests/test_p66_brain_alpha_crypto_and_prejudge.py tests/test_p67_live_parity_and_event_funnel.py tests/test_p68_paper_state_persistence.py tests/test_p70_process_detection_and_clean_warnings.py tests/test_p71_fast_lazy_bot_startup.py tests/test_p72_kb_vpin_and_live_parity.py tests/test_p73_price_duration_and_paper_stop_parity.py tests/test_p74_fee_hurdle_and_timestamp_parity.py tests/test_p75_ls_crowding_and_restart_state_parity.py tests/test_p76_squeeze_reversal_guard.py tests/test_p77_net_positive_breakeven_lock.py tests/test_p78_consultant_multiregion_rules.py"
+  "canonical_pytest_command": "C:\\Users\\mis\\miniconda3\\python.exe -m pytest -q tests/test_p86_crypto_profitability_engine.py tests/test_mtf_structure.py tests/test_p85_wave1_brain_and_isolation.py tests/test_p85_wave2_crypto_exec_risk_math.py tests/test_p85_wave3_sqlite_webui_stocks_ci.py tests/test_p83_full_corpus_quant_weapons.py tests/test_p82_deep_logic_bugfixes.py tests/test_p81_final_closure.py tests/test_p81_hotfix_ci_and_alerts.py tests/test_p81_kb_dual_track_and_repo_manifest.py tests/test_p80_watchdog_backoff_and_dynamic_pyramid.py tests/test_p79_auth_429_hardening.py tests/test_p79_consultant_master_upgrade.py tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py tests/test_p66_brain_alpha_crypto_and_prejudge.py tests/test_p67_live_parity_and_event_funnel.py tests/test_p68_paper_state_persistence.py tests/test_p70_process_detection_and_clean_warnings.py tests/test_p71_fast_lazy_bot_startup.py tests/test_p72_kb_vpin_and_live_parity.py tests/test_p73_price_duration_and_paper_stop_parity.py tests/test_p74_fee_hurdle_and_timestamp_parity.py tests/test_p75_ls_crowding_and_restart_state_parity.py tests/test_p76_squeeze_reversal_guard.py tests/test_p77_net_positive_breakeven_lock.py tests/test_p78_consultant_multiregion_rules.py"
 }

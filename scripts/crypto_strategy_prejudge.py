@@ -29,7 +29,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="P66 Crypto Strategy Multi-Fold Pre-Judgment Gate")
     parser.add_argument("--symbols", nargs="+", default=["BTCUSDT", "ETHUSDT", "SOLUSDT"])
     parser.add_argument("--timeframes", nargs="+", default=["3m", "5m", "4h"])
-    parser.add_argument("--profiles", nargs="+", default=["fib_condprob", "condprob", "institutional_router", "cta_trend_4h"])
+    parser.add_argument("--profiles", nargs="+", default=["fib_condprob", "condprob", "institutional_router", "cta_trend_4h", "regime_adaptive"])
     parser.add_argument("--bars-3m", type=int, default=10000)
     parser.add_argument("--bars-4h", type=int, default=4400)
     parser.add_argument("--folds", type=int, default=3)
@@ -64,9 +64,9 @@ def main() -> int:
                 p_low = profile.strip().lower()
                 if p_low == "institutional_router" and tf != "3m":
                     continue
-                if p_low in ("cta_trend_4h", "cta_trend", "donchian_4h") and tf != "4h":
+                if p_low in ("cta_trend_4h", "cta_trend", "donchian_4h", "regime_adaptive", "regime_adaptive_router") and tf != "4h":
                     continue
-                if tf == "4h" and p_low not in ("cta_trend_4h", "cta_trend", "donchian_4h"):
+                if tf == "4h" and p_low not in ("cta_trend_4h", "cta_trend", "donchian_4h", "regime_adaptive", "regime_adaptive_router"):
                     continue
                 _, fee, slip, exec_mode = build_strategy_for_profile(profile, timeframe=tf)
                 factory = lambda _p=profile, _t=tf: build_strategy_for_profile(_p, timeframe=_t)[0]

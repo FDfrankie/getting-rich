@@ -177,6 +177,7 @@ def simulate_walkforward_oos(
     ambush_px = pd.to_numeric(sig_df.get("ambush_limit_price", pd.Series(0.0, index=sig_df.index)), errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
     ambush_dir = pd.to_numeric(sig_df.get("ambush_dir", pd.Series(0, index=sig_df.index)), errors="coerce").fillna(0).to_numpy(dtype=np.int8)
     ambush_size = pd.to_numeric(sig_df.get("ambush_size", pd.Series(0.0, index=sig_df.index)), errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+    pullback_px = pd.to_numeric(sig_df.get("pullback_limit_price", pd.Series(0.0, index=sig_df.index)), errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
     enable_pyramiding = bool(getattr(strategy, "enable_pyramiding", False))
     pyramid_add_frac = float(getattr(strategy, "pyramid_add_fraction", 0.50))
     trail_atr_mult = float(getattr(strategy, "trail_atr_mult", 0.0) or 0.0)
@@ -420,30 +421,33 @@ def simulate_walkforward_oos(
             bars_held += 1
 
         if pos == 0.0 and abs(target) >= 0.15 and can_open_fresh:
-            pos = target
-            entry_price = close[i]
-            entry_bar_idx = i
-            peak_fav_px = entry_price
-            fee_cost = abs(pos) * (fee_one_way + slippage_one_way)
-            cash_equity *= (1.0 - fee_cost)
-            total_fees += fee_cost
-            cur_rt_pnl = -fee_cost
-            ap = max(0.001, float(atr_pct[i]))
-            sl_dist_pct = ap * sl_atr_mult
-            if eff_max_sl_pct > 0.0:
-                sl_dist_pct = min(sl_dist_pct, eff_max_sl_pct)
-            partial_taken = False
-            if pos > 0:
-                hard_sl = entry_price * (1.0 - sl_dist_pct)
-                hard_tp = (entry_price * (1.0 + ap * tp_atr_mult)) if tp_atr_mult > 0.0 else 0.0
-                partial_tp_price = (entry_price * (1.0 + ap * partial_tp_mult)) if partial_tp_mult > 0.0 else 0.0
+            if execution_mode in ("MAKER_PULLBACK", "MAKER_ADAPTIVE") and pullback_px[i] > 0.0:
+                pending_ambush = (1 if target > 0 else -1, float(pullback_px[i]), abs(target), float(atr_pct[i]))
             else:
-                hard_sl = entry_price * (1.0 + sl_dist_pct)
-                hard_tp = (entry_price * (1.0 - ap * tp_atr_mult)) if tp_atr_mult > 0.0 else 0.0
-                partial_tp_price = (entry_price * (1.0 - ap * partial_tp_mult)) if partial_tp_mult > 0.0 else 0.0
+                pos = target
+                entry_price = close[i]
+                entry_bar_idx = i
+                peak_fav_px = entry_price
+                fee_cost = abs(pos) * (fee_one_way + slippage_one_way)
+                cash_equity *= (1.0 - fee_cost)
+                total_fees += fee_cost
+                cur_rt_pnl = -fee_cost
+                ap = max(0.001, float(atr_pct[i]))
+                sl_dist_pct = ap * sl_atr_mult
+                if eff_max_sl_pct > 0.0:
+                    sl_dist_pct = min(sl_dist_pct, eff_max_sl_pct)
+                partial_taken = False
+                if pos > 0:
+                    hard_sl = entry_price * (1.0 - sl_dist_pct)
+                    hard_tp = (entry_price * (1.0 + ap * tp_atr_mult)) if tp_atr_mult > 0.0 else 0.0
+                    partial_tp_price = (entry_price * (1.0 + ap * partial_tp_mult)) if partial_tp_mult > 0.0 else 0.0
+                else:
+                    hard_sl = entry_price * (1.0 + sl_dist_pct)
+                    hard_tp = (entry_price * (1.0 - ap * tp_atr_mult)) if tp_atr_mult > 0.0 else 0.0
+                    partial_tp_price = (entry_price * (1.0 - ap * partial_tp_mult)) if partial_tp_mult > 0.0 else 0.0
 
         # Arm resting Maker Limit Ambush at bar i close for evaluation on bar i+1
-        if pos == 0.0 and post_exit_cooldown == 0 and ambush_dir[i] != 0 and ambush_px[i] > 0.0 and target == 0.0:
+        if pos == 0.0 and pending_ambush is None and post_exit_cooldown == 0 and ambush_dir[i] != 0 and ambush_px[i] > 0.0 and target == 0.0:
             a_dir = int(ambush_dir[i])
             if locked_dir_until_reset == 0.0 or np.sign(a_dir) != locked_dir_until_reset:
                 a_sz = float(np.clip(ambush_size[i] * dd_throttle, 0.5, max_lev_cap))
@@ -764,18 +768,38 @@ def main() -> int:
             )
 
         df_4h = fetch_binance_usdt_klines(sym, "4h", args.bars_4h, cache_dir=cache_dir)
+        f_df_4h = fetch_funding_rate_history(sym, 500, cache_dir=cache_dir)
+        oi_df_4h = fetch_open_interest_history(sym, "5m", 500, cache_dir=cache_dir)
+        ls_df_4h = fetch_top_trader_ls_ratio(sym, "15m", 500, cache_dir=cache_dir)
+        df_4h_deriv = enrich_ohlcv_with_derivatives(df_4h, f_df_4h, oi_df_4h, ls_df_4h)
         results.append(
             simulate_walkforward_oos(
-                df_4h,
+                df_4h_deriv,
                 DonchianTrend4hStrategy(timeframe="4h"),
-                label="CTA_DonchianTrend_4h",
+                label="CTA_DonchianTrend_4h_Maker",
                 symbol=sym,
                 timeframe="4h",
-                fee_one_way=0.0005,
-                slippage_one_way=0.0003,
-                execution_mode="TAKER_STOP_CONSERVATIVE",
+                fee_one_way=0.0002,
+                slippage_one_way=0.00003,
+                execution_mode="MAKER_PULLBACK",
             )
         )
+        try:
+            from crypto_trading.strategies.regime_adaptive_router import RegimeAdaptiveRouter
+            results.append(
+                simulate_walkforward_oos(
+                    df_4h_deriv,
+                    RegimeAdaptiveRouter(timeframe="4h"),
+                    label="RegimeAdaptiveRouter_4h_Maker",
+                    symbol=sym,
+                    timeframe="4h",
+                    fee_one_way=0.0002,
+                    slippage_one_way=0.00003,
+                    execution_mode="MAKER_ADAPTIVE",
+                )
+            )
+        except Exception:
+            pass
 
     jp, mp = write_profitability_report(results, PROJECT_ROOT / "data_persistence")
     print(f"Wrote Walk-Forward Profitability Report: {jp} & {mp}")

@@ -167,19 +167,62 @@ try {
 
 if ($isDryRun) { exit 0 }
 
-# 2. Keep headless_crypto_bot.py running as a single instance on 2-year verified 4h CTA Trend profile (P78)
+# 2. Keep headless_crypto_bot.py running as a single instance on Prejudge-approved (strategy, symbol, tf) profiles (P86)
 try {
     $cryptoProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate -Descending)
     if ($cryptoProcs.Count -eq 0) {
-        $env:CRYPTO_STRATEGY_PROFILE = "cta_trend_4h"
-        $env:CRYPTO_BOT_SYMBOLS = "ETH/USDT,SOL/USDT"
-        $env:CRYPTO_SYMBOL_TIMEFRAMES = "ETH/USDT:4h,SOL/USDT:4h"
+        $chosenProfile = "cta_trend_4h"
+        $chosenSymbols = "ETH/USDT"
+        $chosenTfs = "ETH/USDT:4h"
+        $approvedJsonPath = "$dir\data_persistence\approved_crypto_profiles.json"
+        if (Test-Path $approvedJsonPath) {
+            try {
+                $apObj = Get-Content -Path $approvedJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                $eligible = @($apObj.profiles | Where-Object { $_.verdict -in @("PROMOTE", "PAPER_ONLY") })
+                $promoted = @($eligible | Where-Object { $_.verdict -eq "PROMOTE" })
+                $pool = if ($promoted.Count -gt 0) { $promoted } else { $eligible }
+                if ($pool.Count -gt 0) {
+                    $top = $pool | Sort-Object -Property @{Expression = { [double]$_.crypto_fitness }; Descending = $true } | Select-Object -First 1
+                    $topStrat = [string]$top.strategy_name
+                    $familyBase = $topStrat -replace '_(1m|3m|5m|15m|1h|4h)$', ''
+                    $sameFamily = @($pool | Where-Object {
+                        ([string]$_.strategy_name -replace '_(1m|3m|5m|15m|1h|4h)$', '') -eq $familyBase
+                    })
+                    if ($sameFamily.Count -eq 0) { $sameFamily = @($top) }
+                    $chosenProfile = $topStrat
+                    $symList = @()
+                    $tfList = @()
+                    foreach ($row in $sameFamily) {
+                        $sRaw = ([string]$row.symbol).ToUpper().Trim()
+                        if ($sRaw -and ($sRaw -notmatch '/') -and $sRaw.EndsWith("USDT") -and $sRaw.Length -gt 4) {
+                            $sNorm = $sRaw.Substring(0, $sRaw.Length - 4) + "/USDT"
+                        } else {
+                            $sNorm = $sRaw
+                        }
+                        $tfNorm = ([string]$row.timeframe).ToLower().Trim()
+                        if ($sNorm -and $tfNorm -and ($symList -notcontains $sNorm)) {
+                            $symList += $sNorm
+                            $tfList += "${sNorm}:${tfNorm}"
+                        }
+                    }
+                    if ($symList.Count -gt 0) {
+                        $chosenSymbols = ($symList -join ",")
+                        $chosenTfs = ($tfList -join ",")
+                    }
+                }
+            } catch {
+                Write-Audit "WARN Failed reading approved_crypto_profiles.json, using safe ETH 4h fallback: $($_.Exception.Message)"
+            }
+        }
+        $env:CRYPTO_STRATEGY_PROFILE = $chosenProfile
+        $env:CRYPTO_BOT_SYMBOLS = $chosenSymbols
+        $env:CRYPTO_SYMBOL_TIMEFRAMES = $chosenTfs
         $env:PYTHONIOENCODING = "utf-8"
         $env:PYTHONUTF8 = "1"
-        $botOut = "$dir\data_persistence\headless_crypto_bot.log"
+        $botOut = "$dir\data_persistence\headless_crypto_bot_stdout.log"
         $botErr = "$dir\data_persistence\headless_crypto_bot_err.log"
         $p = Start-Process -FilePath $pyExe -ArgumentList "-B -u `"$dir\scripts\headless_crypto_bot.py`"" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $botOut -RedirectStandardError $botErr -PassThru
-        Write-Audit "STARTED headless_crypto_bot.py PID=$($p.Id) profile=cta_trend_4h tf=ETH/SOL:4h"
+        Write-Audit "STARTED headless_crypto_bot.py PID=$($p.Id) profile=$chosenProfile syms=$chosenSymbols tf=$chosenTfs"
     } elseif ($cryptoProcs.Count -gt 1) {
         $cryptoProcs | Select-Object -Skip 1 | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         Write-Audit "DEDUP headless_crypto_bot.py (kept newest PID=$($cryptoProcs[0].ProcessId))"

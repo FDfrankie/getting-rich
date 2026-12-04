@@ -1,6 +1,6 @@
 # GEMINI.md — Antigravity Quant Engine 全專案架構、研究知識庫與 AI 協作終極手冊
 
-> **最後更新**：2026-12-04 19:55:00+08:00（整合至 **P83 全量語料庫 KB v63/v154 實戰武器庫：Garman-Klass/Taker/Hurst/CUSUM/Weekend/Deribit-DVOL/Conformal-VaR/HRP/Nested-OOS 與 11 區域 `<4`-op 因子/正交分群**；Crypto 實盤含 **P78–P83 4h CTA**）  
+> **最後更新**：2026-12-05 04:55:00+08:00（整合至 **P86/P87 Crypto Profitability Engine & Strictly Causal MTF (`1D/4H/1H`) + Prejudge 白名單路由 + Full Offline Remediation (P85)**；`approved_crypto_profiles.json` 嚴禁 `REJECT` 策略）  
 > **GitHub 倉庫**：`FDfrankie/getting-rich`（本機同步路徑：`G:\我的雲端硬碟\炒幣`）  
 > **適用對象**：所有 AI 模型（Gemini、Claude、GPT、Antigravity Agent）與人類量化工程師。閱讀本檔即可 100% 掌握專案目錄、資料庫結構、交易風控、WorldQuant BRAIN 挖礦與送出鐵律、頂尖交易員結構模仿加密貨幣引擎以及 Windows 排程維運規範。
 
@@ -40,11 +40,13 @@ G:\我的雲端硬碟\炒幣\
 ├── crypto_trading/                                # 加密貨幣自動化交易引擎
 │   ├── bot_runner.py                              # CryptoTradingBot（P81 支援 post_only_maker_pullback 限價掛單）
 │   ├── derivatives_data_loader.py                 # 因果衍生品載入 + P81 雙向欄位別名正規化 (FUNDING_RATE_8H <-> funding_rate)
+│   ├── mtf_structure.py                           # P87 嚴格因果多時框 1D/4H/1H 結構對齊、S/R 防撞牆與 RSI 背離濾網
 │   ├── meta_labeling.py                           # Triple-Barrier + P81 4h CTA 因果 Meta-Labeling (`crypto_ppo` 已標記 ARCHIVED)
 │   ├── multi_symbol_runner.py                     # MultiSymbolBotManager 多幣種並行與組合風控
 │   ├── settings.py / instruments.py               # TradingMode 驗證、8 幣種精確規格與 `OrderExecutionService` 動態精度解析（P81-Final）
 │   └── strategies/
-│       ├── donchian_trend_4h_strategy.py          # ★ P78–P83 主力 4h CTA 趨勢突破 (GK波動率 + 4h Taker + Hurst/CUSUM + 週末降載 + Deribit DVOL/週五到期 + Meta-Prob)
+│       ├── donchian_trend_4h_strategy.py          # ★ P78–P87 主力 4h CTA 趨勢突破 (GK波動率 + Vol Squeeze + 4h Taker + Hurst/CUSUM + 週末降載 + Deribit DVOL/週五到期 + 1D MTF + Maker 回撤掛單 + Meta-Prob)
+│       ├── regime_adaptive_router.py              # ★ P86 因果 Regime-Adaptive 雙引擎路由 (`ER/Hurst` TREND/CHOP 切換 + CrossSectional/Carry 中性籃)
 │       ├── fib_condprob_kline_strategy.py         # ★ P61 費波那契埋伏 + 經驗貝氏 K 線 + 浮盈加碼 + 強弱輪動引擎
 │       ├── conditional_prob_rl_strategy.py        # Walk-Forward 過關 3m 條件機率引擎 (Sharpe 2.965)
 │       ├── institutional_alpha_router.py          # 機構多策略路由引擎 (3m MakerBNB Sharpe 1.696)
@@ -103,13 +105,14 @@ G:\我的雲端硬碟\炒幣\
 
 - **實盤晉升硬門檻 (`backtest_crypto_usdt_walkforward.py`)**：`net_return > 0`、`Sharpe >= 1.00`、`Profit Factor >= 1.25`、`MaxDD <= 15.0%`、`Trades >= 15`（採嚴格 2bps 穿透 Maker 成交模型；最新實證 `SOLUSDT 3m +5.38% / Sharpe 9.25 / PF 3.61 / MaxDD 0.82%`、`BTCUSDT 5m +3.23% / Sharpe 4.84 / PF 1.60 / MaxDD 1.46%`）。
 - **環境變數切換 (`CRYPTO_STRATEGY_PROFILE`)**：
-  - `cta_trend_4h`（**P78–P81-Final 實盤與 `headless_crypto_bot.py` 預設**，60s 輪詢、只讀 `BTC/USDT 4h` Lead-Lag 基準、`ETH/USDT,SOL/USDT` 4h 運作、Watchdog 600s PnL 同步防寫競爭）。
-  - `fib_condprob_3m` / `fib_condprob_5m` / `elite_fib_3m`：P61–P77 頂尖交易員結構模仿引擎（15s 輪詢；費波那契埋伏 + 貝氏 K 線 + 保本浮盈加碼 + 2.75x 波動率目標槓桿 + 跨幣強弱輪動 + 15m Quarter-Hour OFI + 瀑布後降倉護欄 + P66 BRAIN 短週期反轉 Alpha + P72 VPIN+TFI 逆向毒流防護 + P73/P74 Price-Duration 強度縮放與 24 根死盤阻斷 + 6.0x 淨成本門檻 + P75 `TOP_LS_ZSCORE` 大戶擁擠反向縮放 + **P76 `3.0x ATR` 極端軋空／瀑布 V 轉防護** + **P77 `±12 bps` 淨正報酬保本鎖**）。
-  - `condprob_3m`：舊版 3m 條件機率引擎。
-  - `institutional_3m`：多因子機構路由版。
+   - `cta_trend_4h`（P78–P87 4h CTA Maker Pullback 引擎；只讀 `BTC/USDT 4h` Lead-Lag 基準，**Watchdog 改依 `approved_crypto_profiles.json` 白名單動態啟動**，自動排除 `REJECT` 如 `SOLUSDT 4h`；Watchdog 600s PnL 同步防寫競爭）。
+   - `regime_adaptive` / `regime_adaptive_router`：P86 因果 `ER(20)/Hurst(64)` 雙引擎路由（`TREND` 走 `DonchianTrend4hStrategy`，`CHOP` 走 `FibCondProbKLineStrategy`，支援 6–8 幣種 Carry/Cross-Sectional 中性配置）。
+   - `fib_condprob_3m` / `fib_condprob_5m` / `elite_fib_3m`：P61–P77 頂尖交易員結構模仿引擎（15s 輪詢；費波那契埋伏 + 貝氏 K 線 + 保本浮盈加碼 + 2.75x 波動率目標槓桿 + 跨幣強弱輪動 + 15m Quarter-Hour OFI + 瀑布後降倉護欄 + P66 BRAIN 短週期反轉 Alpha + P72 VPIN+TFI 逆向毒流防護 + P73/P74 Price-Duration 強度縮放與 24 根死盤阻斷 + 6.0x 淨成本門檻 + P75 `TOP_LS_ZSCORE` 大戶擁擠反向縮放 + **P76 `3.0x ATR` 極端軋空／瀑布 V 轉防護** + **P77 `±12 bps` 淨正報酬保本鎖**）。
+   - `condprob_3m`：舊版 3m 條件機率引擎（Prejudge 實證 `ETHUSDT 3m` 獲 `PROMOTE`）。
+   - `institutional_3m`：多因子機構路由版。
 - **G 槽即時報告（所有 AI 可直接檢視）**：
   - 加密貨幣 Walk-Forward OOS 回測：`data_persistence/CRYPTO_WALKFORWARD_PROFITABILITY_REPORT.md`（及 `.json`）
-  - 加密貨幣多折歷史預判報告：`data_persistence/CRYPTO_STRATEGY_PREJUDGE_REPORT.md`（及 `.json`，`crypto_trading/prejudge_gate.py` / `scripts/crypto_strategy_prejudge.py` 產出 `PROMOTE`/`PAPER_ONLY`/`REJECT` 判定與 Crypto Fitness）
+  - 加密貨幣多折歷史預判報告：`data_persistence/CRYPTO_STRATEGY_PREJUDGE_REPORT.md`（及 `.json` + `approved_crypto_profiles.json` 白名單）
   - 加密貨幣即時盈虧儀表板：`data_persistence/CRYPTO_PNL_DASHBOARD.md`（及 `crypto_pnl_status.json`）
   - BRAIN Alpha 狀態與保留庫：`data_persistence/brain_pending_status.json`、`data_persistence/qualified_alpha_formulas_vault.json`
 - **BRAIN 送出凍結狀態（2026-11-30）**：`.env` 與 `.github/workflows/brain_miner.yml` 皆設為 `BRAIN_AUTO_SUBMIT_ENABLED=false`（已達 Gold 準備進合約，暫停自動送出 Alpha，僅持續挖礦歸檔）。
@@ -117,7 +120,7 @@ G:\我的雲端硬碟\炒幣\
 ## 六、Windows 排程、測試與安全重啟鐵律
 
 1. **推送前測試（必須 100% 通過；2026-11-29 起標準直譯器為 miniconda，`C:\quant_envs\antigravity` 與 `G:\.quant_envs` 均不存在，排程亦已改用此直譯器）**：
-   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p85_wave1_brain_and_isolation.py tests/test_p85_wave2_crypto_exec_risk_math.py tests/test_p85_wave3_sqlite_webui_stocks_ci.py tests/test_p83_full_corpus_quant_weapons.py tests/test_p82_deep_logic_bugfixes.py tests/test_p81_final_closure.py tests/test_p81_hotfix_ci_and_alerts.py tests/test_p81_kb_dual_track_and_repo_manifest.py tests/test_p80_watchdog_backoff_and_dynamic_pyramid.py tests/test_p79_auth_429_hardening.py tests/test_p79_consultant_master_upgrade.py tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py tests/test_p66_brain_alpha_crypto_and_prejudge.py tests/test_p67_live_parity_and_event_funnel.py tests/test_p68_paper_state_persistence.py tests/test_p70_process_detection_and_clean_warnings.py tests/test_p71_fast_lazy_bot_startup.py tests/test_p72_kb_vpin_and_live_parity.py tests/test_p73_price_duration_and_paper_stop_parity.py tests/test_p74_fee_hurdle_and_timestamp_parity.py tests/test_p75_ls_crowding_and_restart_state_parity.py tests/test_p76_squeeze_reversal_guard.py tests/test_p77_net_positive_breakeven_lock.py tests/test_p78_consultant_multiregion_rules.py`
+   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p86_crypto_profitability_engine.py tests/test_mtf_structure.py tests/test_p85_wave1_brain_and_isolation.py tests/test_p85_wave2_crypto_exec_risk_math.py tests/test_p85_wave3_sqlite_webui_stocks_ci.py tests/test_p83_full_corpus_quant_weapons.py tests/test_p82_deep_logic_bugfixes.py tests/test_p81_final_closure.py tests/test_p81_hotfix_ci_and_alerts.py tests/test_p81_kb_dual_track_and_repo_manifest.py tests/test_p80_watchdog_backoff_and_dynamic_pyramid.py tests/test_p79_auth_429_hardening.py tests/test_p79_consultant_master_upgrade.py tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py tests/test_p66_brain_alpha_crypto_and_prejudge.py tests/test_p67_live_parity_and_event_funnel.py tests/test_p68_paper_state_persistence.py tests/test_p70_process_detection_and_clean_warnings.py tests/test_p71_fast_lazy_bot_startup.py tests/test_p72_kb_vpin_and_live_parity.py tests/test_p73_price_duration_and_paper_stop_parity.py tests/test_p74_fee_hurdle_and_timestamp_parity.py tests/test_p75_ls_crowding_and_restart_state_parity.py tests/test_p76_squeeze_reversal_guard.py tests/test_p77_net_positive_breakeven_lock.py tests/test_p78_consultant_multiregion_rules.py`
 2. **Git 提交規範**：永遠顯式指定 `git add <files...>`，嚴禁 `git add -A` 或 `git add .`。
 3. **乾淨重啟規範（僅在 `git push origin main` 成功後執行）**：
    ```powershell

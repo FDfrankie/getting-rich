@@ -46,6 +46,9 @@ def is_friday_expiry_gamma_window(ts: Any = None, *, window_hours: float = 2.0) 
     return (8.0 - w) <= hour_f <= (8.0 + w)
 
 
+is_deribit_expiry_gamma_window = is_friday_expiry_gamma_window
+
+
 def fetch_deribit_dvol_snapshot(
     currency: str = "BTC",
     *,

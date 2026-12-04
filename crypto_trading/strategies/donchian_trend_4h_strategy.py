@@ -85,10 +85,10 @@ class DonchianTrend4hStrategy(BaseStrategy):
         self.direct_vol_sizing = True
         self.min_signal_threshold = 0.15
         self.max_bar_jump_pct = 0.25
-        # P81 KB v63 Post-Only Maker pullback execution hints
+        # P81/P86 KB v63 Post-Only Maker pullback execution hints
         self.entry_style = "post_only_maker_pullback"
         self.pullback_atr_mult = 0.20
-        self.limit_timeout_minutes = 25
+        self.limit_timeout_minutes = 45 if self.timeframe == "4h" else 25
 
     def generate_signals(
         self,
@@ -123,6 +123,7 @@ class DonchianTrend4hStrategy(BaseStrategy):
             out["mtf_1d_dir"] = np.zeros(n_rows, dtype=np.int8)
             out["mtf_1d_rsi"] = np.full(n_rows, 50.0, dtype=np.float64)
             out["mtf_align_mult"] = np.ones(n_rows, dtype=np.float64)
+            out["vol_squeeze_ratio"] = np.ones(n_rows, dtype=np.float64)
             out["entry_style"] = self.entry_style
             out["pullback_atr_mult"] = self.pullback_atr_mult
             out["limit_timeout_minutes"] = self.limit_timeout_minutes
@@ -167,9 +168,19 @@ class DonchianTrend4hStrategy(BaseStrategy):
             hl_log = np.log(np.maximum(high, 1e-9) / np.maximum(low, 1e-9))
             co_log = np.log(np.maximum(close, 1e-9) / np.maximum(open_arr, 1e-9))
             gk_var_bar = np.maximum(0.0, 0.5 * (hl_log ** 2) - (2.0 * math.log(2.0) - 1.0) * (co_log ** 2))
-            gk_var_mean = pd.Series(gk_var_bar, index=out.index).rolling(48, min_periods=14).mean().fillna(0.0001).to_numpy(dtype=np.float64)
+            gk_s = pd.Series(gk_var_bar, index=out.index)
+            gk_short = gk_s.rolling(10, min_periods=5).mean().to_numpy(dtype=np.float64)
+            gk_var_mean = gk_s.rolling(48, min_periods=14).mean().fillna(0.0001).to_numpy(dtype=np.float64)
+            gk_baseline = gk_s.shift(5).rolling(48, min_periods=14).mean().fillna(0.0001).to_numpy(dtype=np.float64)
             gk_ann_vol = np.sqrt(np.maximum(gk_var_mean, 1e-10) * bars_per_year)
+            vol_squeeze_ratio = np.sqrt(np.maximum(gk_short, 0.0) / np.maximum(gk_baseline, 1e-10))
+            vol_squeeze_ratio = np.where(np.isfinite(vol_squeeze_ratio), vol_squeeze_ratio, 1.0)
         else:
+            r_sq = pd.Series(log_ret ** 2, index=out.index)
+            sq_short = r_sq.rolling(10, min_periods=5).mean().to_numpy(dtype=np.float64)
+            sq_long = r_sq.shift(5).rolling(48, min_periods=14).mean().fillna(0.0001).to_numpy(dtype=np.float64)
+            vol_squeeze_ratio = np.sqrt(np.maximum(sq_short, 0.0) / np.maximum(sq_long, 1e-10))
+            vol_squeeze_ratio = np.where(np.isfinite(vol_squeeze_ratio), vol_squeeze_ratio, 1.0)
             gk_ann_vol = (
                 pd.Series(log_ret, index=out.index).rolling(48, min_periods=14).std().fillna(0.01).to_numpy(dtype=np.float64)
                 * math.sqrt(bars_per_year)
@@ -342,6 +353,8 @@ class DonchianTrend4hStrategy(BaseStrategy):
                     scale *= 0.5
                 if dvol_z_arr[i] > 2.0 or is_expiry_win[i] or is_friday_expiry_gamma_window(out.index[i] if isinstance(out.index, pd.DatetimeIndex) else None):
                     scale *= 0.5
+                if vol_squeeze_ratio[i] > 2.2:
+                    scale *= 0.65
                 if self.enable_mtf_structure:
                     m_mtf = mtf_multiplier_at(mtf_feat, i, 1, float(close[i]))
                     mtf_align_mult[i] = m_mtf
@@ -365,6 +378,8 @@ class DonchianTrend4hStrategy(BaseStrategy):
                     scale *= 0.5
                 if dvol_z_arr[i] > 2.0 or is_expiry_win[i] or is_friday_expiry_gamma_window(out.index[i] if isinstance(out.index, pd.DatetimeIndex) else None):
                     scale *= 0.5
+                if vol_squeeze_ratio[i] > 2.2:
+                    scale *= 0.65
                 if self.enable_mtf_structure:
                     m_mtf = mtf_multiplier_at(mtf_feat, i, -1, float(close[i]))
                     mtf_align_mult[i] = m_mtf
@@ -381,6 +396,7 @@ class DonchianTrend4hStrategy(BaseStrategy):
         out["exit_don_lo"] = exit_lo
         out["efficiency_ratio"] = er
         out["gk_ann_vol"] = gk_ann_vol
+        out["vol_squeeze_ratio"] = vol_squeeze_ratio
         out["taker_imbalance"] = taker_imbalance
         out["hurst_exp"] = hurst_arr
         out["cusum_score"] = cusum_scores

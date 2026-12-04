@@ -22,6 +22,7 @@ from crypto_trading.strategies.conditional_prob_rl_strategy import ConditionalPr
 from crypto_trading.strategies.donchian_trend_4h_strategy import DonchianTrend4hStrategy
 from crypto_trading.strategies.fib_condprob_kline_strategy import FibCondProbKLineStrategy
 from crypto_trading.strategies.institutional_alpha_router import InstitutionalAlphaRouter
+from crypto_trading.strategies.regime_adaptive_router import RegimeAdaptiveRouter
 from scripts.backtest_crypto_usdt_walkforward import WalkForwardMetrics, simulate_walkforward_oos
 
 TZ_TAIPEI = timezone(timedelta(hours=8))
@@ -90,7 +91,9 @@ def build_strategy_for_profile(
     """Return (strategy, fee_one_way, slippage_one_way, execution_mode) for a named profile."""
     key = profile.strip().lower()
     if key in ("cta_trend_4h", "cta_trend", "donchian_4h", "donchian_trend_4h"):
-        return DonchianTrend4hStrategy(timeframe=timeframe), 0.0005, 0.0003, "TAKER_CONSERVATIVE"
+        return DonchianTrend4hStrategy(timeframe=timeframe), 0.0002, 0.00003, "MAKER_PULLBACK"
+    if key in ("regime_adaptive", "regime_adaptive_router", "regime_adaptive_4h"):
+        return RegimeAdaptiveRouter(timeframe=timeframe), 0.0002, 0.00003, "MAKER_ADAPTIVE"
     if key in ("fib_condprob", "fib_condprob_elite", "elite_fib"):
         return FibCondProbKLineStrategy(timeframe=timeframe, fee_roundtrip=0.0004, maker_mode=True), 0.0002, 0.00003, "MAKER_AMBUSH"
     if key in ("condprob", "condprob_maker"):
@@ -285,4 +288,48 @@ def write_prejudge_report(
             f"{r.folds_positive}/{r.folds_total} | {r.crypto_fitness:.2f} | **{r.verdict}** |"
         )
     _atomic_write(md_path, "\n".join(lines) + "\n")
+
+    # P86/P87: Atomically write Prejudge-approved (PROMOTE / PAPER_ONLY) whitelist; NEVER include REJECT pairs.
+    approved_rows = [r for r in reports if str(r.verdict).upper() in ("PROMOTE", "PAPER_ONLY")]
+    approved_rows.sort(
+        key=lambda r: (0 if str(r.verdict).upper() == "PROMOTE" else 1, -float(r.crypto_fitness), -float(r.full_sharpe))
+    )
+    approved_payload = {
+        "generated_at_taipei": ts,
+        "source": "CRYPTO_STRATEGY_PREJUDGE_REPORT.json",
+        "mtf_structure_defaults": {
+            "DonchianTrend4hStrategy": True,
+            "FibCondProbKLineStrategy": False,
+        },
+        "live_order_entry_approved": False,
+        "note": "PROMOTE/PAPER_ONLY profiles only; REJECT pairs are strictly excluded.",
+        "profiles": [
+            {
+                "strategy_name": r.strategy_name,
+                "symbol": r.symbol,
+                "timeframe": r.timeframe,
+                "execution_mode": r.execution_mode,
+                "verdict": r.verdict,
+                "crypto_fitness": r.crypto_fitness,
+                "full_net_return_pct": r.full_net_return_pct,
+                "full_profit_factor": r.full_profit_factor,
+                "full_sharpe": r.full_sharpe,
+                "full_max_drawdown_pct": r.full_max_drawdown_pct,
+                "full_trades": r.full_trades,
+                "folds_positive": r.folds_positive,
+                "folds_total": r.folds_total,
+            }
+            for r in approved_rows
+        ],
+    }
+    approved_path = out_dir / "approved_crypto_profiles.json"
+    _atomic_write(
+        approved_path,
+        json.dumps(
+            approved_payload,
+            indent=2,
+            ensure_ascii=False,
+            default=lambda o: o.item() if hasattr(o, "item") else str(o),
+        ),
+    )
     return json_path, md_path

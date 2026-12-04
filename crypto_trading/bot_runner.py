@@ -65,11 +65,18 @@ class CryptoTradingBot:
                     _resolved_strat = DonchianTrend4hStrategy(timeframe=_cta_tf)
                 except Exception:
                     _resolved_strat = None
-            elif _prof in ("fib_condprob_3m", "fib_condprob_5m", "fib_condprob_15m", "fib_3m", "elite_fib_3m"):
+            elif _prof in ("regime_adaptive", "regime_adaptive_router", "regime_adaptive_4h"):
+                try:
+                    from crypto_trading.strategies.regime_adaptive_router import RegimeAdaptiveRouter
+                    _ra_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or "4h"
+                    _resolved_strat = RegimeAdaptiveRouter(timeframe=_ra_tf)
+                except Exception:
+                    _resolved_strat = None
+            elif _prof in ("fib_condprob", "fib_condprob_3m", "fib_condprob_5m", "fib_condprob_15m", "fib_3m", "elite_fib_3m"):
                 try:
                     from crypto_trading.strategies.fib_condprob_kline_strategy import FibCondProbKLineStrategy
                     _tf_map = {
-                        "fib_condprob_3m": "3m", "fib_3m": "3m", "elite_fib_3m": "3m",
+                        "fib_condprob": "3m", "fib_condprob_3m": "3m", "fib_3m": "3m", "elite_fib_3m": "3m",
                         "fib_condprob_5m": "5m", "fib_condprob_15m": "15m",
                     }
                     _fib_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or _tf_map.get(_prof, "3m")
@@ -82,10 +89,12 @@ class CryptoTradingBot:
                     _resolved_strat = InstitutionalAlphaRouter(timeframe="3m", maker_mode=True)
                 except Exception:
                     _resolved_strat = None
-            elif _prof in ("condprob_3m", "default", ""):
+            elif _prof in ("condprob_3m", "condprob_5m", "condprob_15m", "condprob", "default", ""):
                 try:
                     from crypto_trading.strategies.conditional_prob_rl_strategy import ConditionalProbRLStrategy
-                    _resolved_strat = ConditionalProbRLStrategy(timeframe="3m", maker_mode=True)
+                    _c_tf_map = {"condprob_5m": "5m", "condprob_15m": "15m", "condprob_3m": "3m"}
+                    _c_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or _c_tf_map.get(_prof, "3m")
+                    _resolved_strat = ConditionalProbRLStrategy(timeframe=_c_tf, maker_mode=True)
                 except Exception:
                     _resolved_strat = None
             if _resolved_strat is None:
@@ -134,6 +143,7 @@ class CryptoTradingBot:
         self._jump_guard_streak: int = 0
         self._last_funding_slot: int | None = None
         self.total_funding_usdt: float = 0.0
+        self.pending_limit_order: dict[str, Any] | None = None
 
     def _cooldown_bars_for_timeframe(self) -> int:
         tf = str(getattr(self, "exec_timeframe", "3m") or "3m").strip().lower()
@@ -153,6 +163,7 @@ class CryptoTradingBot:
         self._entry_bar_ts = None
         self._peak_favorable_px = 0.0
         self._last_funding_slot = None
+        self.pending_limit_order = None
 
     def _record_close_state(self, closed_side: str) -> None:
         self._post_exit_cooldown = self._cooldown_bars_for_timeframe()
@@ -1267,11 +1278,20 @@ class CryptoTradingBot:
                 elif _entry_style == "post_only_maker_pullback" and atr > 0:
                     _pb_mult = float(getattr(self.strategy, "pullback_atr_mult", 0.20) or 0.20)
                     _exec_px = max(1e-9, current_price - _pb_mult * atr) if signal == 1 else (current_price + _pb_mult * atr)
+                    _lim_timeout = int(getattr(self.strategy, "limit_timeout_minutes", 45) or 45)
+                    self.pending_limit_order = {
+                        "symbol": self.symbol,
+                        "side": side,
+                        "limit_price": _exec_px,
+                        "timeout_minutes": _lim_timeout,
+                        "entry_style": _entry_style,
+                    }
                     reason = f"4h CTA Post-Only Maker 回撤掛單 ({_exec_px:.2f})"
                 else:
                     _exec_px = current_price
                     reason = "條件機率+技術指標達標做多" if signal == 1 else "條件機率+技術指標達標做空"
                 if self.execute_order(side, size, _exec_px, reason=reason, prefer_maker=True) is not False:
+                    self.pending_limit_order = None
                     if self.position_side in ("LONG", "SHORT") and self.entry_price > 0:
                         self._entry_bar_ts = curr_bar_ts
                         self._last_entry_bar_ts = curr_bar_ts

@@ -90,7 +90,17 @@ class LocalPersistenceService:
     3. 自動歷史備份 (sqlite3.backup())，杜絕狀態遺失
     """
 
-    def __init__(self, db_path: str = STATE_DB_PATH):
+    def __init__(self, db_path: str | None = None):
+        if db_path is None:
+            try:
+                from data_persistence.state_paths import resolve_sqlite_path
+                db_path = resolve_sqlite_path(
+                    "STATE_DB_PATH",
+                    "system_state.db",
+                    os.path.join(DATA_DIR, "system_state.db"),
+                )
+            except Exception:
+                db_path = os.environ.get("STATE_DB_PATH", "").strip() or STATE_DB_PATH
         self.db_path = db_path
         os.makedirs(DATA_DIR, exist_ok=True)
         os.makedirs(BACKUP_DIR, exist_ok=True)

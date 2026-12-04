@@ -30,6 +30,7 @@ def configure_crypto_bot_logger(log_path: str | Path | None = None) -> logging.L
     target.parent.mkdir(parents=True, exist_ok=True)
     log = logging.getLogger("HeadlessCryptoBot")
     log.setLevel(logging.INFO)
+    log.propagate = False
     if not any(isinstance(h, logging.handlers.RotatingFileHandler) and Path(getattr(h, "baseFilename", "")) == target for h in log.handlers):
         handler = _FlushingRotatingFileHandler(
             str(target),
@@ -40,6 +41,34 @@ def configure_crypto_bot_logger(log_path: str | Path | None = None) -> logging.L
         handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
         log.addHandler(handler)
     return log
+
+
+def _emit_log(bot_logger: logging.Logger, level: str, msg: str) -> None:
+    """Emit message once via file logger (or stdout fallback when no file handler exists)."""
+    has_file = any(isinstance(h, logging.FileHandler) for h in getattr(bot_logger, "handlers", []))
+    log_fn = getattr(bot_logger, level, bot_logger.info)
+    log_fn(msg)
+    if not has_file:
+        print(msg, flush=True)
+
+
+def load_approved_crypto_profiles(path: str | Path | None = None) -> list[dict[str, Any]]:
+    """Load non-REJECT crypto profiles from data_persistence/approved_crypto_profiles.json."""
+    target = Path(path) if path else (BASE_DIR / "data_persistence" / "approved_crypto_profiles.json")
+    if not target.exists():
+        return []
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    rows = raw.get("profiles") if isinstance(raw, dict) else None
+    if not isinstance(rows, list):
+        return []
+    return [
+        dict(r)
+        for r in rows
+        if isinstance(r, dict) and str(r.get("verdict") or "").strip().upper() in ("PROMOTE", "PAPER_ONLY")
+    ]
 
 for _stream in (sys.stdout, sys.stderr):
     if _stream is not None and hasattr(_stream, "reconfigure"):
@@ -284,8 +313,7 @@ def run_headless_crypto(
         f"[CRYPTO_START] mode={mode_str} profile={os.getenv('CRYPTO_STRATEGY_PROFILE', '')} "
         f"symbols={','.join(syms)} initial_equity={initial_eq:.2f} USDT heartbeat_file={out_path}"
     )
-    print(start_msg, flush=True)
-    bot_logger.info(start_msg)
+    _emit_log(bot_logger, "info", start_msg)
 
     _export_interval = max(60.0, float(os.getenv("CRYPTO_PNL_EXPORT_INTERVAL_SEC", "300") or "300"))
     _last_export_ts = 0.0
@@ -297,8 +325,7 @@ def run_headless_crypto(
             mgr.step_all()
         except Exception as exc:
             err_msg = f"[CRYPTO_CYCLE_ERROR] cycle={cycle} error={exc}"
-            print(err_msg, flush=True)
-            bot_logger.error(err_msg)
+            _emit_log(bot_logger, "error", err_msg)
         snap_ok = False
         try:
             last_snap = build_pnl_snapshot(
@@ -310,15 +337,13 @@ def run_headless_crypto(
             snap_ok = True
         except Exception as _snap_exc:
             snap_err = f"[CRYPTO_SNAPSHOT_ERROR] cycle={cycle} error={_snap_exc}"
-            print(snap_err, flush=True)
-            bot_logger.error(snap_err)
+            _emit_log(bot_logger, "error", snap_err)
         if snap_ok:
             try:
                 _atomic_write_json(out_path, last_snap)
             except Exception as _write_exc:
                 write_err = f"[CRYPTO_HEARTBEAT_WRITE_WARN] cycle={cycle} error={_write_exc}"
-                print(write_err, flush=True)
-                bot_logger.warning(write_err)
+                _emit_log(bot_logger, "warning", write_err)
         now_mono = time.monotonic()
         if _last_export_ts == 0.0 or (now_mono - _last_export_ts) >= _export_interval:
             _last_export_ts = now_mono
@@ -327,8 +352,7 @@ def run_headless_crypto(
                 export_crypto_pnl_to_drive()
             except Exception as _exp_exc:
                 warn_msg = f"[CRYPTO_PNL_EXPORT_WARN] {_exp_exc}"
-                print(warn_msg, flush=True)
-                bot_logger.warning(warn_msg)
+                _emit_log(bot_logger, "warning", warn_msg)
         if snap_ok:
             sign = "+" if last_snap["pnl_usdt"] >= 0 else ""
             sym_details = " | ".join(
@@ -340,8 +364,7 @@ def run_headless_crypto(
                 f"equity={last_snap['total_equity_usdt']:.2f} USDT "
                 f"pnl={sign}{last_snap['pnl_usdt']:.2f} USDT ({sign}{last_snap['pnl_pct']:.2f}%) | {sym_details}"
             )
-            print(cycle_msg, flush=True)
-            bot_logger.info(cycle_msg)
+            _emit_log(bot_logger, "info", cycle_msg)
         if iterations is not None and cycle >= iterations:
             break
         time.sleep(effective_interval)
