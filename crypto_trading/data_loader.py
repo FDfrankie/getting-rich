@@ -82,53 +82,82 @@ class CryptoDataLoader:
             try:
                 import requests as _requests
                 fapi_sym = target_symbol.replace("/", "").replace(":USDT", "").upper()
-                resp = _requests.get(
-                    "https://fapi.binance.com/fapi/v1/klines",
-                    params={"symbol": fapi_sym, "interval": target_timeframe, "limit": min(1500, limit + 1)},
-                    timeout=6.0,
-                )
-                if resp.status_code == 200:
-                    raw_rows = resp.json()
-                    if isinstance(raw_rows, list) and len(raw_rows) > 0:
-                        rows = [
-                            [
-                                int(r[0]),
-                                float(r[1]),
-                                float(r[2]),
-                                float(r[3]),
-                                float(r[4]),
-                                float(r[5]),
-                                float(r[9]),
-                            ]
-                            for r in raw_rows
-                        ]
-                        df = pd.DataFrame(
-                            rows,
-                            columns=["timestamp", "Open", "High", "Low", "Close", "Volume", "TakerBuyBaseVol"],
+                if limit <= 1500:
+                    resp = _requests.get(
+                        "https://fapi.binance.com/fapi/v1/klines",
+                        params={"symbol": fapi_sym, "interval": target_timeframe, "limit": min(1500, limit + 1)},
+                        timeout=6.0,
+                    )
+                    raw_rows = resp.json() if resp.status_code == 200 else None
+                else:
+                    raw_rows = []
+                    remaining = int(limit) + 1
+                    end_time: int | None = None
+                    while remaining > 0:
+                        chunk_lim = min(1500, remaining)
+                        q_params: dict[str, Any] = {
+                            "symbol": fapi_sym,
+                            "interval": target_timeframe,
+                            "limit": chunk_lim,
+                        }
+                        if end_time is not None:
+                            q_params["endTime"] = end_time
+                        resp = _requests.get(
+                            "https://fapi.binance.com/fapi/v1/klines",
+                            params=q_params,
+                            timeout=8.0,
                         )
-                        df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
-                        df.set_index("timestamp", inplace=True)
-                        if len(df) > 0:
-                            last_open = df.index[-1].to_pydatetime()
-                            if last_open.tzinfo is None:
-                                last_open = last_open.replace(tzinfo=timezone.utc)
-                            last_close = last_open + delta.to_pytimedelta()
-                            if last_close > now_utc:
-                                df = df.iloc[:-1]
-                        if len(df) > limit:
-                            df = df.iloc[-limit:]
-                        if len(df) > 0:
-                            if validate:
-                                ok, reason = validate_ohlcv(df, timeframe=target_timeframe, now_utc=now_utc)
-                                if not ok:
-                                    raise DataQualityError(f"Remote OHLCV failed data quality check: {reason}")
-                            return OHLCVResult(
-                                df=df,
-                                source=DataSource.LIVE,
-                                symbol=target_symbol,
-                                timeframe=target_timeframe,
-                                is_synthetic=False,
-                            )
+                        if resp.status_code != 200:
+                            break
+                        batch = resp.json()
+                        if not isinstance(batch, list) or not batch:
+                            break
+                        raw_rows = batch + raw_rows
+                        end_time = int(batch[0][0]) - 1
+                        remaining -= len(batch)
+                        if len(batch) < chunk_lim:
+                            break
+                if isinstance(raw_rows, list) and len(raw_rows) > 0:
+                    rows = [
+                        [
+                            int(r[0]),
+                            float(r[1]),
+                            float(r[2]),
+                            float(r[3]),
+                            float(r[4]),
+                            float(r[5]),
+                            float(r[9]),
+                        ]
+                        for r in raw_rows
+                    ]
+                    df = pd.DataFrame(
+                        rows,
+                        columns=["timestamp", "Open", "High", "Low", "Close", "Volume", "TakerBuyBaseVol"],
+                    )
+                    df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
+                    df.set_index("timestamp", inplace=True)
+                    df = df[~df.index.duplicated(keep="last")].sort_index()
+                    if len(df) > 0:
+                        last_open = df.index[-1].to_pydatetime()
+                        if last_open.tzinfo is None:
+                            last_open = last_open.replace(tzinfo=timezone.utc)
+                        last_close = last_open + delta.to_pytimedelta()
+                        if last_close > now_utc:
+                            df = df.iloc[:-1]
+                    if len(df) > limit:
+                        df = df.iloc[-limit:]
+                    if len(df) > 0:
+                        if validate:
+                            ok, reason = validate_ohlcv(df, timeframe=target_timeframe, now_utc=now_utc)
+                            if not ok:
+                                raise DataQualityError(f"Remote OHLCV failed data quality check: {reason}")
+                        return OHLCVResult(
+                            df=df,
+                            source=DataSource.LIVE,
+                            symbol=target_symbol,
+                            timeframe=target_timeframe,
+                            is_synthetic=False,
+                        )
             except DataQualityError:
                 raise
             except Exception:

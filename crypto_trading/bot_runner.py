@@ -58,7 +58,14 @@ class CryptoTradingBot:
             import os as _os
             _prof = _os.getenv("CRYPTO_STRATEGY_PROFILE", "fib_condprob_3m").strip().lower()
             _resolved_strat = None
-            if _prof in ("fib_condprob_3m", "fib_condprob_5m", "fib_condprob_15m", "fib_3m", "elite_fib_3m"):
+            if _prof in ("cta_trend_4h", "donchian_4h", "donchian_trend_4h", "cta_4h"):
+                try:
+                    from crypto_trading.strategies.donchian_trend_4h_strategy import DonchianTrend4hStrategy
+                    _cta_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or "4h"
+                    _resolved_strat = DonchianTrend4hStrategy(timeframe=_cta_tf)
+                except Exception:
+                    _resolved_strat = None
+            elif _prof in ("fib_condprob_3m", "fib_condprob_5m", "fib_condprob_15m", "fib_3m", "elite_fib_3m"):
                 try:
                     from crypto_trading.strategies.fib_condprob_kline_strategy import FibCondProbKLineStrategy
                     _tf_map = {
@@ -119,10 +126,14 @@ class CryptoTradingBot:
         self._bars_held: int = 0
         self._post_exit_cooldown: int = 0
         self._locked_dir_until_reset: int = 0
+        self._peak_favorable_px: float = 0.0
+        self._cached_exec_df: Any = None
+        self._cached_deriv_ts: float = 0.0
+        self._cached_ls_df: Any = None
 
     def _cooldown_bars_for_timeframe(self) -> int:
         tf = str(getattr(self, "exec_timeframe", "3m") or "3m").strip().lower()
-        return {"1m": 20, "3m": 15, "5m": 10, "15m": 6, "1h": 4}.get(tf, 10)
+        return {"1m": 20, "3m": 15, "5m": 10, "15m": 6, "1h": 4, "4h": 2}.get(tf, 10)
 
     def _record_close_state(self, closed_side: str) -> None:
         self._post_exit_cooldown = self._cooldown_bars_for_timeframe()
@@ -130,6 +141,7 @@ class CryptoTradingBot:
         self._bars_held = 0
         self._entry_bar_ts = None
         self.pyramided = False
+        self._peak_favorable_px = 0.0
 
     def log(self, msg: str):
         line = f"[{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')}] {msg}"
@@ -148,16 +160,26 @@ class CryptoTradingBot:
     def _init_or_ratchet_stops(self, side: str, price: float, atr: float) -> None:
         """Anchor stop-loss at entry (capped at max_stop_loss_pct) and only trail favorably."""
         pos_risk = self.risk_manager.calculate_position_size(price, atr)
-        max_dist = price * self.max_stop_loss_pct
+        _eff_max_sl_pct = float(getattr(self.strategy, "max_stop_loss_pct", 0.0) or self.max_stop_loss_pct)
+        max_dist = price * _eff_max_sl_pct
         _strat_sl_mult = float(getattr(self.strategy, "sl_atr_mult", 0.0) or 0.0)
+        _has_explicit_tp_attr = hasattr(self.strategy, "tp_atr_mult")
         _strat_tp_mult = float(getattr(self.strategy, "tp_atr_mult", 0.0) or 0.0)
+        _strat_trail_mult = float(getattr(self.strategy, "trail_atr_mult", 0.0) or 0.0)
         if side == "LONG":
             raw_sl = (price - _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else float(pos_risk["stop_loss_long"])
-            target_tp = (price + _strat_tp_mult * atr) if (_strat_tp_mult > 0 and atr > 0) else float(pos_risk["take_profit_long"])
+            if _has_explicit_tp_attr and _strat_tp_mult <= 0.0:
+                target_tp = 0.0
+            else:
+                target_tp = (price + _strat_tp_mult * atr) if (_strat_tp_mult > 0 and atr > 0) else float(pos_risk["take_profit_long"])
             capped_sl = max(raw_sl, price - max_dist)
             if self.active_stop_loss <= 0.0:
+                self._peak_favorable_px = price
                 self.active_stop_loss = capped_sl
                 self.active_take_profit = target_tp
+            elif _strat_trail_mult > 0.0 and atr > 0:
+                self._peak_favorable_px = max(float(getattr(self, "_peak_favorable_px", 0.0) or self.entry_price or price), price)
+                self.active_stop_loss = max(self.active_stop_loss, self._peak_favorable_px - _strat_trail_mult * atr)
             else:
                 # Hold initial entry-anchored SL until Stage 1 Break-Even (>=1.6*ATR) or Stage 2 Chandelier (>=2.8*ATR)
                 if self.entry_price > 0 and atr > 0:
@@ -170,11 +192,19 @@ class CryptoTradingBot:
                         self.active_stop_loss = max(self.active_stop_loss, price - 1.5 * atr)
         elif side == "SHORT":
             raw_sl = (price + _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else float(pos_risk["stop_loss_short"])
-            target_tp = (price - _strat_tp_mult * atr) if (_strat_tp_mult > 0 and atr > 0) else float(pos_risk["take_profit_short"])
+            if _has_explicit_tp_attr and _strat_tp_mult <= 0.0:
+                target_tp = 0.0
+            else:
+                target_tp = (price - _strat_tp_mult * atr) if (_strat_tp_mult > 0 and atr > 0) else float(pos_risk["take_profit_short"])
             capped_sl = min(raw_sl, price + max_dist)
             if self.active_stop_loss <= 0.0:
+                self._peak_favorable_px = price
                 self.active_stop_loss = capped_sl
                 self.active_take_profit = target_tp
+            elif _strat_trail_mult > 0.0 and atr > 0:
+                _prev_pk = float(getattr(self, "_peak_favorable_px", 0.0) or 0.0)
+                self._peak_favorable_px = min(_prev_pk, price) if _prev_pk > 0.0 else min(self.entry_price or price, price)
+                self.active_stop_loss = min(self.active_stop_loss, self._peak_favorable_px + _strat_trail_mult * atr)
             else:
                 # Hold initial entry-anchored SL until Stage 1 Break-Even (>=1.6*ATR) or Stage 2 Chandelier (>=2.8*ATR)
                 if self.entry_price > 0 and atr > 0:
@@ -580,7 +610,7 @@ class CryptoTradingBot:
             self.sync.record_order(
                 symbol=self.symbol,
                 side=order_side,
-                order_type="MARKET",
+                order_type=_ot,
                 price=current_price,
                 amount=close_amount,
                 status="FILLED",
@@ -649,7 +679,7 @@ class CryptoTradingBot:
             self.sync.record_order(
                 symbol=self.symbol,
                 side=order_side,
-                order_type="MARKET",
+                order_type=_ot,
                 price=current_price,
                 amount=amount,
                 status="FILLED",
@@ -693,34 +723,88 @@ class CryptoTradingBot:
         """單次決策迴圈步進 (整合高階趨勢濾網 Hierarchical Regime Filter 與成本門檻)"""
         # 1. 分離高低時框資料：實盤與模擬盤皆強制使用即時交易所行情，嚴禁回退至過期 CSV 快取或合成價 (如 67272.3)
         import os as _os
+        import pandas as _pd
         _allow_syn = _os.getenv("CRYPTO_ALLOW_SYNTHETIC_IN_BOT", "false").strip().lower() == "true"
         _tf_exec = getattr(self, "exec_timeframe", "5m")
+        _req_limit = max(1000, int(getattr(self.strategy, "min_history_bars", 1000) or 1000))
+        _bypass_regime = bool(getattr(self.strategy, "bypass_external_regime_filter", False))
+        _use_inc_cache = (
+            _req_limit > 1000
+            and getattr(self, "_cached_exec_df", None) is not None
+            and len(self._cached_exec_df) >= (_req_limit - 50)
+        )
+        _fetch_limit = 100 if _use_inc_cache else _req_limit
+        df_high = None
         try:
             if hasattr(self.loader, "fetch_ohlcv_result"):
                 res_exec = self.loader.fetch_ohlcv_result(
-                    limit=1000, timeframe=_tf_exec, allow_synthetic=_allow_syn, allow_cache=_allow_syn
-                )
-                res_high = self.loader.fetch_ohlcv_result(
-                    limit=100, timeframe="1h", allow_synthetic=_allow_syn, allow_cache=_allow_syn
+                    limit=_fetch_limit, timeframe=_tf_exec, allow_synthetic=_allow_syn, allow_cache=_allow_syn
                 )
                 _src_exec = getattr(getattr(res_exec, "source", None), "value", str(getattr(res_exec, "source", "")))
-                _src_high = getattr(getattr(res_high, "source", None), "value", str(getattr(res_high, "source", "")))
                 if not _allow_syn and (
                     getattr(res_exec, "is_synthetic", False)
-                    or getattr(res_high, "is_synthetic", False)
                     or _src_exec not in ("LIVE", "EXCHANGE")
-                    or _src_high not in ("LIVE", "EXCHANGE")
                 ):
-                    self.log(f"⚠️ [拒絕非即時行情，跳過本輪] {self.symbol}: exec={_src_exec}, high={_src_high}")
+                    self.log(f"⚠️ [拒絕非即時行情，跳過本輪] {self.symbol}: exec={_src_exec}")
                     return
                 df_exec = res_exec.df
-                df_high = res_high.df
+                if not _bypass_regime:
+                    res_high = self.loader.fetch_ohlcv_result(
+                        limit=100, timeframe="1h", allow_synthetic=_allow_syn, allow_cache=_allow_syn
+                    )
+                    _src_high = getattr(getattr(res_high, "source", None), "value", str(getattr(res_high, "source", "")))
+                    if not _allow_syn and (
+                        getattr(res_high, "is_synthetic", False)
+                        or _src_high not in ("LIVE", "EXCHANGE")
+                    ):
+                        self.log(f"⚠️ [拒絕非即時行情，跳過本輪] {self.symbol}: exec={_src_exec}, high={_src_high}")
+                        return
+                    df_high = res_high.df
             else:
-                df_exec = self.loader.fetch_ohlcv(limit=1000, timeframe=_tf_exec, allow_synthetic=_allow_syn)
-                df_high = self.loader.fetch_ohlcv(limit=100, timeframe="1h", allow_synthetic=_allow_syn)
+                df_exec = self.loader.fetch_ohlcv(limit=_fetch_limit, timeframe=_tf_exec, allow_synthetic=_allow_syn)
+                if not _bypass_regime:
+                    df_high = self.loader.fetch_ohlcv(limit=100, timeframe="1h", allow_synthetic=_allow_syn)
         except Exception as _feed_exc:
             self.log(f"⚠️ [行情暫時不可用，跳過本輪] {self.symbol}: {_feed_exc}")
             return
+
+        if _req_limit > 1000 and df_exec is not None and not df_exec.empty:
+            if _use_inc_cache and self._cached_exec_df is not None:
+                df_exec = _pd.concat([self._cached_exec_df, df_exec])
+                df_exec = df_exec[~df_exec.index.duplicated(keep="last")].sort_index().tail(_req_limit)
+            self._cached_exec_df = df_exec.copy()
+
+        if (
+            getattr(self.strategy, "requires_derivatives", False)
+            and df_exec is not None
+            and len(df_exec) >= 30
+            and "TOP_LS_ZSCORE" not in df_exec.columns
+            and isinstance(df_exec.index, _pd.DatetimeIndex)
+        ):
+            try:
+                _now_m = time.monotonic()
+                if self._cached_ls_df is None or (_now_m - float(getattr(self, "_cached_deriv_ts", 0.0) or 0.0)) >= 900.0:
+                    from crypto_trading.derivatives_data_loader import fetch_top_trader_ls_ratio
+                    _fapi_sym = self.symbol.replace("/", "").replace(":USDT", "").upper()
+                    self._cached_ls_df = fetch_top_trader_ls_ratio(_fapi_sym, period="15m", limit=500)
+                    self._cached_deriv_ts = _now_m
+                _ls_df = self._cached_ls_df
+                if _ls_df is not None and not _ls_df.empty and "TOP_LS_RATIO" in _ls_df.columns:
+                    _orig_idx = df_exec.index
+                    _tmp = df_exec.copy()
+                    _tmp["_open_ms"] = (_pd.to_datetime(_orig_idx, utc=True).astype("int64") // 1_000_000)
+                    _l_sorted = _ls_df[["OpenTime", "TOP_LS_RATIO"]].copy()
+                    _l_sorted["OpenTime"] = _pd.to_numeric(_l_sorted["OpenTime"], errors="coerce").astype("int64")
+                    _l_sorted = _l_sorted.sort_values("OpenTime")
+                    _merged = _pd.merge_asof(_tmp.sort_values("_open_ms"), _l_sorted, left_on="_open_ms", right_on="OpenTime", direction="backward")
+                    _ls_s = _pd.to_numeric(_merged["TOP_LS_RATIO"], errors="coerce").ffill().fillna(1.0)
+                    _mu = _ls_s.rolling(60, min_periods=10).mean()
+                    _sd = _ls_s.rolling(60, min_periods=10).std().replace(0, float("nan"))
+                    _z = ((_ls_s - _mu) / _sd).fillna(0.0).clip(-4.0, 4.0)
+                    df_exec = df_exec.copy()
+                    df_exec["TOP_LS_ZSCORE"] = _z.to_numpy()
+            except Exception:
+                pass
 
         self._last_exec_df = df_exec
         if btc_df is not None:
@@ -766,9 +850,13 @@ class CryptoTradingBot:
         else:
             atr = current_price * 0.004
 
-        # 1.1 高階時框 (1h) 市場狀態檢驗與信號濾波 (傳入獨立 df_high)
-        regime_info = self.regime_filter.detect_regime(df_high)
-        signal = self.regime_filter.filter_micro_signal(raw_signal, regime_info)
+        # 1.1 高階時框 (1h) 市場狀態檢驗與信號濾波 (若策略自帶高時框濾網則略過外部濾網)
+        if _bypass_regime or df_high is None:
+            regime_info = {"regime": "STRATEGY_MANAGED", "sizing_multiplier": 1.0, "allow_long": True, "allow_short": True}
+            signal = raw_signal
+        else:
+            regime_info = self.regime_filter.detect_regime(df_high)
+            signal = self.regime_filter.filter_micro_signal(raw_signal, regime_info)
 
         # 1.2 自癒空倉狀態：若 position 歸零或低於最小下單量，立即重置為 FLAT（防 -4003 迴圈）
         try:
@@ -874,7 +962,30 @@ class CryptoTradingBot:
                 self._record_close_state(_closed_side)
                 return
 
-        # 3. 處理策略開平倉信號 (支援 signal == 1 多, signal == -1 空, 反向確認平倉)
+        # 3. 處理策略開平倉信號 (支援 Donchian 通道離場、signal == 1 多, signal == -1 空, 反向確認平倉)
+        _exit_sig = int(curr.get("exit_signal", 0) or 0) if "exit_signal" in curr.index else 0
+        if self.position_side == "LONG" and self.position >= _min_qty and _exit_sig == 1:
+            self.execute_order(
+                "SELL",
+                self.position,
+                current_price,
+                reason="策略通道離場信號 (Donchian Exit)",
+                reduce_only=True,
+                prefer_maker=False,
+            )
+            self._record_close_state("LONG")
+            return
+        if self.position_side == "SHORT" and self.position >= _min_qty and _exit_sig == -1:
+            self.execute_order(
+                "BUY",
+                self.position,
+                current_price,
+                reason="策略通道離場信號 (Donchian Exit)",
+                reduce_only=True,
+                prefer_maker=False,
+            )
+            self._record_close_state("SHORT")
+            return
         if self.position_side == "LONG" and self.position >= _min_qty and signal == -1:
             self.execute_order(
                 "SELL",

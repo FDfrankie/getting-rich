@@ -98,6 +98,7 @@ def build_pnl_snapshot(
         per_symbol.append(
             {
                 "symbol": sym,
+                "strategy": str(row.get("strategy") or ""),
                 "position_side": str(row.get("position_side") or "FLAT"),
                 "position": round(pos, 6),
                 "entry_price": round(entry, 4),

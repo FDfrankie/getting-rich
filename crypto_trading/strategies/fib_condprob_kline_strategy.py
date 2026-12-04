@@ -274,6 +274,8 @@ class FibCondProbKLineStrategy(BaseStrategy):
         self.post_cascade_shock_atr_mult = 3.5
         self.adverse_ofi_block_threshold = 0.65
         self.max_hold_bars = int({"1m": 120, "3m": 80, "5m": 60, "15m": 40, "1h": 24}.get(self.timeframe, 80))
+        self.min_history_bars = 3000
+        self.requires_derivatives = True
 
     def _ls_crowd_multiplier(self, direction: int, ls_z_val: float) -> float:
         dir_ls = float(direction) * float(ls_z_val)

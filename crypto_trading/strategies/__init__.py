@@ -17,6 +17,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str, bool]] = {
     "BrainAlphaCryptoStrategy": ("crypto_trading.strategies.brain_alpha_strategy", "BrainAlphaCryptoStrategy", False),
     "PerpCarryBasisStrategy": ("crypto_trading.strategies.perp_carry_basis_strategy", "PerpCarryBasisStrategy", False),
     "ConditionalProbRLStrategy": ("crypto_trading.strategies.conditional_prob_rl_strategy", "ConditionalProbRLStrategy", False),
+    "DonchianTrend4hStrategy": ("crypto_trading.strategies.donchian_trend_4h_strategy", "DonchianTrend4hStrategy", False),
     "MLAlphaStrategy": ("crypto_trading.strategies.ml_strategy", "MLAlphaStrategy", True),
     "RLAlphaStrategy": ("crypto_trading.strategies.rl_strategy", "RLAlphaStrategy", True),
 }
@@ -26,6 +27,7 @@ __all__ = [
     "BrainAlphaCryptoStrategy",
     "PerpCarryBasisStrategy",
     "ConditionalProbTechStrategy",
+    "DonchianTrend4hStrategy",
     "MLAlphaStrategy",
     "MomentumBreakoutStrategy",
     "RLAlphaStrategy",

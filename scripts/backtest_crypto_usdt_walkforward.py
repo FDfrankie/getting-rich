@@ -32,6 +32,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from crypto_trading.strategies.conditional_prob_rl_strategy import ConditionalProbRLStrategy
 from crypto_trading.strategies.institutional_alpha_router import InstitutionalAlphaRouter
 from crypto_trading.strategies.fib_condprob_kline_strategy import FibCondProbKLineStrategy
+from crypto_trading.strategies.donchian_trend_4h_strategy import DonchianTrend4hStrategy
 from crypto_trading.derivatives_data_loader import (
     enrich_ohlcv_with_derivatives,
     fetch_funding_rate_history,
@@ -58,6 +59,7 @@ BARS_PER_YEAR: dict[str, float] = {
     "5m": 105120.0,
     "15m": 35040.0,
     "1h": 8760.0,
+    "4h": 2190.0,
 }
 
 
@@ -159,11 +161,13 @@ def simulate_walkforward_oos(
     low = pd.to_numeric(sig_df["Low"], errors="coerce").to_numpy(dtype=np.float64)
     atr_pct = pd.to_numeric(sig_df.get("ATR_PCT", pd.Series(0.003, index=sig_df.index)), errors="coerce").fillna(0.003).to_numpy(dtype=np.float64)
     signals = pd.to_numeric(sig_df["signal"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+    exit_signals = pd.to_numeric(sig_df.get("exit_signal", pd.Series(0, index=sig_df.index)), errors="coerce").fillna(0).to_numpy(dtype=np.int8)
     ambush_px = pd.to_numeric(sig_df.get("ambush_limit_price", pd.Series(0.0, index=sig_df.index)), errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
     ambush_dir = pd.to_numeric(sig_df.get("ambush_dir", pd.Series(0, index=sig_df.index)), errors="coerce").fillna(0).to_numpy(dtype=np.int8)
     ambush_size = pd.to_numeric(sig_df.get("ambush_size", pd.Series(0.0, index=sig_df.index)), errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
     enable_pyramiding = bool(getattr(strategy, "enable_pyramiding", False))
     pyramid_add_frac = float(getattr(strategy, "pyramid_add_fraction", 0.50))
+    trail_atr_mult = float(getattr(strategy, "trail_atr_mult", 0.0) or 0.0)
     max_lev_cap = float(getattr(strategy, "max_leverage_scale", 1.35))
     pyramided = False
     breakeven_locked = False
@@ -173,7 +177,7 @@ def simulate_walkforward_oos(
 
     n = len(sig_df)
     start_i = min(max(100, warmup_bars), max(1, n - 50))
-    bars_per_8h = max(1.0, (8.0 * 60.0) / {"1m": 1.0, "3m": 3.0, "5m": 5.0, "15m": 15.0, "1h": 60.0}.get(timeframe, 3.0))
+    bars_per_8h = max(1.0, (8.0 * 60.0) / {"1m": 1.0, "3m": 3.0, "5m": 5.0, "15m": 15.0, "1h": 60.0, "4h": 240.0}.get(timeframe, 3.0))
     funding_per_bar = funding_rate_8h / bars_per_8h
 
     equity = 1.0
@@ -190,10 +194,13 @@ def simulate_walkforward_oos(
     hard_tp = 0.0
     partial_tp_price = 0.0
     partial_taken = False
+    entry_bar_idx = -1
+    peak_fav_px = 0.0
+    cur_rt_pnl = 0.0
     # P55 Bugfix: Prevent phantom immediate re-entry on stale signal after intrabar SL/TP exit
     locked_dir_until_reset = 0.0
     post_exit_cooldown = 0
-    cooldown_after_exit = {"1m": 20, "3m": 15, "5m": 10, "15m": 6, "1h": 4}.get(timeframe, 10)
+    cooldown_after_exit = {"1m": 20, "3m": 15, "5m": 10, "15m": 6, "1h": 4, "4h": 2}.get(timeframe, 10)
     trade_returns: list[float] = []
     bar_returns: list[float] = []
 
@@ -204,17 +211,20 @@ def simulate_walkforward_oos(
         dd_throttle = 0.65 if cur_dd_pct >= 4.0 else 1.0
         target = float(np.clip(signals[i] * dd_throttle, -max_lev_cap, max_lev_cap))
 
-        # 1. Check intrabar hard SL / TP + P54 50% Partial Maker TP + Break-Even Lock & Profit Ratchet
+        # 1. Check intrabar hard SL / TP + P54 50% Partial Maker TP + Break-Even Lock & Chandelier Profit Ratchet
         if pos != 0.0:
             exited = False
+            is_stop_exit = False
             exit_p = close[i]
+            same_bar_fill = (i == entry_bar_idx)
             ap_i = max(0.0008, float(atr_pct[i]))
             atr_abs = entry_price * ap_i
             if pos > 0:
                 if low[i] <= hard_sl:
                     exit_p = hard_sl
                     exited = True
-                else:
+                    is_stop_exit = True
+                elif not same_bar_fill:
                     # P54 50% Partial Maker TP lock + instant Break-Even Lock on remaining 50% runner
                     if (not partial_taken) and partial_tp_price > 0 and high[i] >= partial_tp_price:
                         half_pos = pos * 0.5
@@ -224,13 +234,16 @@ def simulate_walkforward_oos(
                         equity *= (1.0 + net_part)
                         gross_pnl_sum += raw_part
                         total_fees += fee_part
-                        trade_returns.append(net_part)
+                        cur_rt_pnl += net_part
                         pos -= half_pos
                         partial_taken = True
                         hard_sl = max(hard_sl, entry_price * 1.0012)
-                    if high[i] >= hard_tp:
+                    if hard_tp > 0.0 and high[i] >= hard_tp:
                         exit_p = hard_tp
                         exited = True
+                    elif trail_atr_mult > 0.0:
+                        peak_fav_px = max(peak_fav_px, high[i]) if peak_fav_px > 0.0 else high[i]
+                        hard_sl = max(hard_sl, peak_fav_px - trail_atr_mult * atr_abs)
                     else:
                         gain = high[i] - entry_price
                         if gain >= 1.6 * atr_abs:
@@ -244,6 +257,7 @@ def simulate_walkforward_oos(
                                 fee_add = add_sz * fee_one_way
                                 equity *= (1.0 - fee_add)
                                 total_fees += fee_add
+                                cur_rt_pnl -= fee_add
                                 pos = new_pos
                                 hard_sl = max(hard_sl, entry_price * 1.0012)
                                 pyramided = True
@@ -253,7 +267,8 @@ def simulate_walkforward_oos(
                 if high[i] >= hard_sl:
                     exit_p = hard_sl
                     exited = True
-                else:
+                    is_stop_exit = True
+                elif not same_bar_fill:
                     if (not partial_taken) and partial_tp_price > 0 and low[i] <= partial_tp_price:
                         half_pos = pos * 0.5
                         raw_part = half_pos * ((partial_tp_price - entry_price) / entry_price)
@@ -262,31 +277,50 @@ def simulate_walkforward_oos(
                         equity *= (1.0 + net_part)
                         gross_pnl_sum += raw_part
                         total_fees += fee_part
-                        trade_returns.append(net_part)
+                        cur_rt_pnl += net_part
                         pos -= half_pos
                         partial_taken = True
                         hard_sl = min(hard_sl, entry_price * 0.9988)
-                    if low[i] <= hard_tp:
+                    if hard_tp > 0.0 and low[i] <= hard_tp:
                         exit_p = hard_tp
                         exited = True
+                    elif trail_atr_mult > 0.0:
+                        peak_fav_px = min(peak_fav_px, low[i]) if peak_fav_px > 0.0 else low[i]
+                        hard_sl = min(hard_sl, peak_fav_px + trail_atr_mult * atr_abs)
                     else:
                         gain = entry_price - low[i]
                         if gain >= 1.6 * atr_abs:
                             hard_sl = min(hard_sl, entry_price * 0.9988)
+                            breakeven_locked = True
+                        if enable_pyramiding and breakeven_locked and (not pyramided) and target < 0:
+                            add_sz = min(max_lev_cap - abs(pos), abs(pos) * pyramid_add_frac)
+                            if add_sz > 0.05:
+                                new_pos = pos - add_sz
+                                entry_price = (abs(pos) * entry_price + add_sz * close[i]) / abs(new_pos)
+                                fee_add = add_sz * fee_one_way
+                                equity *= (1.0 - fee_add)
+                                total_fees += fee_add
+                                cur_rt_pnl -= fee_add
+                                pos = new_pos
+                                hard_sl = min(hard_sl, entry_price * 0.9988)
+                                pyramided = True
                         if gain >= 2.8 * atr_abs:
                             hard_sl = min(hard_sl, low[i] + 1.5 * atr_abs)
 
             if exited:
                 raw_r = pos * ((exit_p - entry_price) / entry_price)
-                # SL exit crosses spread (Taker), Break-Even / TP exit rests as Maker when profitable
-                is_loss_stop = (pos > 0 and exit_p < entry_price) or (pos < 0 and exit_p > entry_price)
-                exit_fee = (0.0005 + slippage_one_way) if is_loss_stop else fee_one_way
+                # All stop exits (SL / BE / Chandelier trail) cross spread as Taker + slippage; TP rests as Maker
+                exit_fee = (0.0005 + max(slippage_one_way, 0.0003)) if is_stop_exit else fee_one_way
                 fee_cost = abs(pos) * exit_fee
                 net_r = raw_r - fee_cost
                 equity *= (1.0 + net_r)
                 gross_pnl_sum += raw_r
                 total_fees += fee_cost
-                trade_returns.append(net_r)
+                cur_rt_pnl += net_r
+                trade_returns.append(cur_rt_pnl)
+                cur_rt_pnl = 0.0
+                peak_fav_px = 0.0
+                entry_bar_idx = -1
                 locked_dir_until_reset = 1.0 if pos > 0 else -1.0
                 post_exit_cooldown = cooldown_after_exit
                 pos = 0.0
@@ -305,11 +339,10 @@ def simulate_walkforward_oos(
         if post_exit_cooldown > 0:
             post_exit_cooldown -= 1
 
-        # 2. P62 Fix: Rebalance / Close on opposite signal or timeout (never 1-bar flash-close hold_until_sl_tp positions on target==0)
-        _should_signal_close = (
-            (target * pos < 0)
-            or (bars_held >= max_hold_bars if hold_until_sl_tp else (target == 0.0))
-        )
+        # 2. P62/P78 Fix: Rebalance / Close on opposite signal, Donchian channel exit, or timeout (disabled when max_hold_bars <= 0)
+        _chan_exit = (pos > 0 and exit_signals[i] == 1) or (pos < 0 and exit_signals[i] == -1)
+        _timeout_exit = (max_hold_bars > 0 and bars_held >= max_hold_bars) if hold_until_sl_tp else (target == 0.0)
+        _should_signal_close = (target * pos < 0) or _chan_exit or _timeout_exit
         if pos != 0.0 and _should_signal_close:
             raw_r = pos * ((close[i] - entry_price) / entry_price)
             fee_cost = abs(pos) * (fee_one_way + slippage_one_way)
@@ -317,9 +350,14 @@ def simulate_walkforward_oos(
             equity *= (1.0 + net_r)
             gross_pnl_sum += raw_r
             total_fees += fee_cost
-            trade_returns.append(net_r)
+            cur_rt_pnl += net_r
+            trade_returns.append(cur_rt_pnl)
+            cur_rt_pnl = 0.0
+            peak_fav_px = 0.0
+            entry_bar_idx = -1
             pos = 0.0
             entry_price = 0.0
+            partial_taken = False
 
         can_open_fresh = (post_exit_cooldown == 0) and (locked_dir_until_reset == 0.0 or (target * locked_dir_until_reset < 0))
         if pos == 0.0:
@@ -340,44 +378,51 @@ def simulate_walkforward_oos(
                 a_sz = float(np.clip(ambush_size[i] * dd_throttle, 0.5, max_lev_cap))
                 pos = float(a_dir) * a_sz
                 entry_price = a_px
+                entry_bar_idx = i + 1
+                peak_fav_px = entry_price
                 ap_i = max(0.0008, float(atr_pct[i]))
                 atr_abs = entry_price * ap_i
                 if pos > 0:
                     hard_sl = entry_price - sl_atr_mult * atr_abs
-                    hard_tp = entry_price + tp_atr_mult * atr_abs
-                    partial_tp_price = entry_price + partial_tp_mult * atr_abs
+                    hard_tp = (entry_price + tp_atr_mult * atr_abs) if tp_atr_mult > 0.0 else 0.0
+                    partial_tp_price = (entry_price + partial_tp_mult * atr_abs) if partial_tp_mult > 0.0 else 0.0
                 else:
                     hard_sl = entry_price + sl_atr_mult * atr_abs
-                    hard_tp = entry_price - tp_atr_mult * atr_abs
-                    partial_tp_price = entry_price - partial_tp_mult * atr_abs
+                    hard_tp = (entry_price - tp_atr_mult * atr_abs) if tp_atr_mult > 0.0 else 0.0
+                    partial_tp_price = (entry_price - partial_tp_mult * atr_abs) if partial_tp_mult > 0.0 else 0.0
                 partial_taken = False
                 fee_in = abs(pos) * fee_one_way  # Pure Maker, ZERO slippage!
                 equity *= (1.0 - fee_in)
                 total_fees += fee_in
+                cur_rt_pnl = -fee_in
                 locked_dir_until_reset = 0.0
                 bars_held = 0
         if pos == 0.0 and abs(target) >= 0.15 and can_open_fresh:
             pos = target
             entry_price = close[i]
+            entry_bar_idx = i
+            peak_fav_px = entry_price
             fee_cost = abs(pos) * (fee_one_way + slippage_one_way)
             equity *= (1.0 - fee_cost)
             total_fees += fee_cost
+            cur_rt_pnl = -fee_cost
             ap = max(0.001, float(atr_pct[i]))
             partial_taken = False
             if pos > 0:
                 hard_sl = entry_price * (1.0 - ap * sl_atr_mult)
-                hard_tp = entry_price * (1.0 + ap * tp_atr_mult)
-                partial_tp_price = entry_price * (1.0 + ap * partial_tp_mult)
+                hard_tp = (entry_price * (1.0 + ap * tp_atr_mult)) if tp_atr_mult > 0.0 else 0.0
+                partial_tp_price = (entry_price * (1.0 + ap * partial_tp_mult)) if partial_tp_mult > 0.0 else 0.0
             else:
                 hard_sl = entry_price * (1.0 + ap * sl_atr_mult)
-                hard_tp = entry_price * (1.0 - ap * tp_atr_mult)
-                partial_tp_price = entry_price * (1.0 - ap * partial_tp_mult)
+                hard_tp = (entry_price * (1.0 - ap * tp_atr_mult)) if tp_atr_mult > 0.0 else 0.0
+                partial_tp_price = (entry_price * (1.0 - ap * partial_tp_mult)) if partial_tp_mult > 0.0 else 0.0
 
         # 3. Accrue perpetual funding cost on open position
         if pos != 0.0:
             f_cost = pos * funding_per_bar  # longs pay positive funding, shorts receive
             equity *= (1.0 - f_cost)
             total_funding += f_cost
+            cur_rt_pnl -= f_cost
 
         peak_equity = max(peak_equity, equity)
         dd = (peak_equity - equity) / peak_equity if peak_equity > 0 else 0.0
@@ -392,7 +437,8 @@ def simulate_walkforward_oos(
         equity *= (1.0 + net_r)
         gross_pnl_sum += raw_r
         total_fees += fee_cost
-        trade_returns.append(net_r)
+        cur_rt_pnl += net_r
+        trade_returns.append(cur_rt_pnl)
 
     wins = [r for r in trade_returns if r > 0]
     losses = [abs(r) for r in trade_returns if r < 0]
@@ -497,6 +543,7 @@ def main() -> int:
     parser.add_argument("--bars-1m", type=int, default=15000)
     parser.add_argument("--bars-3m", type=int, default=10000)
     parser.add_argument("--bars-1h", type=int, default=2000)
+    parser.add_argument("--bars-4h", type=int, default=4400)
     args = parser.parse_args()
 
     cache_dir = PROJECT_ROOT / "data_persistence" / "market_cache"
@@ -619,6 +666,20 @@ def main() -> int:
                     execution_mode="MAKER_FIRST",
                 )
             )
+
+        df_4h = fetch_binance_usdt_klines(sym, "4h", args.bars_4h, cache_dir=cache_dir)
+        results.append(
+            simulate_walkforward_oos(
+                df_4h,
+                DonchianTrend4hStrategy(timeframe="4h"),
+                label="CTA_DonchianTrend_4h",
+                symbol=sym,
+                timeframe="4h",
+                fee_one_way=0.0005,
+                slippage_one_way=0.0003,
+                execution_mode="TAKER_STOP_CONSERVATIVE",
+            )
+        )
 
     jp, mp = write_profitability_report(results, PROJECT_ROOT / "data_persistence")
     print(f"Wrote Walk-Forward Profitability Report: {jp} & {mp}")

@@ -19,6 +19,7 @@ from typing import Any, Callable
 import pandas as pd
 
 from crypto_trading.strategies.conditional_prob_rl_strategy import ConditionalProbRLStrategy
+from crypto_trading.strategies.donchian_trend_4h_strategy import DonchianTrend4hStrategy
 from crypto_trading.strategies.fib_condprob_kline_strategy import FibCondProbKLineStrategy
 from crypto_trading.strategies.institutional_alpha_router import InstitutionalAlphaRouter
 from scripts.backtest_crypto_usdt_walkforward import WalkForwardMetrics, simulate_walkforward_oos
@@ -88,6 +89,8 @@ def build_strategy_for_profile(
 ) -> tuple[Any, float, float, str]:
     """Return (strategy, fee_one_way, slippage_one_way, execution_mode) for a named profile."""
     key = profile.strip().lower()
+    if key in ("cta_trend_4h", "cta_trend", "donchian_4h", "donchian_trend_4h"):
+        return DonchianTrend4hStrategy(timeframe=timeframe), 0.0005, 0.0003, "TAKER_CONSERVATIVE"
     if key in ("fib_condprob", "fib_condprob_elite", "elite_fib"):
         return FibCondProbKLineStrategy(timeframe=timeframe, fee_roundtrip=0.0004, maker_mode=True), 0.0002, 0.00003, "MAKER_AMBUSH"
     if key in ("condprob", "condprob_maker"):

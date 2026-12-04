@@ -122,10 +122,11 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
                 price = float(d.get("price") or 0.0) if has_price else 0.0
                 exch_id = str(d.get("exchange_order_id") or "") if has_exch_id else ""
                 amount = float(d.get("amount") or 0.0)
-                # trade_logs has no exchange_order_id column, so also match unit-test fixtures
-                # (round test prices with exactly 1.0 unit) instead of requiring a PAPER_ prefix.
-                if price in (45000.0, 50000.0, 55000.0) and (
-                    exch_id.startswith("PAPER_") or (not exch_id and amount == 1.0)
+                reason_l = str(d.get("reason") or "").strip().lower()
+                # Filter unit-test fixture rows (explicit 'unit_test' reason or round fixture price/qty pairs)
+                if reason_l == "unit_test" or (
+                    price in (45000.0, 50000.0, 55000.0, 65000.0)
+                    and (exch_id.startswith("PAPER_") or (not exch_id and amount in (0.01, 1.0)))
                 ):
                     filtered_test_rows_count += 1
                     continue
@@ -155,8 +156,15 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
         total_fees_usdt = 0.0
         if "orders" in tables:
             try:
+                order_cols = {r[1] for r in conn.execute("PRAGMA table_info(orders)").fetchall()}
+                reason_clause = "AND LOWER(COALESCE(reason, '')) != 'unit_test' " if "reason" in order_cols else ""
+                fixture_clause = (
+                    "AND NOT (price IN (45000.0, 50000.0, 55000.0, 65000.0) AND amount IN (0.01, 1.0))"
+                    if "amount" in order_cols
+                    else "AND (exchange_order_id NOT LIKE 'PAPER_%' OR price NOT IN (45000.0, 50000.0, 55000.0))"
+                )
                 fee_row = conn.execute(
-                    "SELECT COALESCE(SUM(fee), 0.0) FROM orders WHERE status = 'FILLED' AND (exchange_order_id NOT LIKE 'PAPER_%' OR price NOT IN (45000.0, 50000.0, 55000.0))"
+                    f"SELECT COALESCE(SUM(fee), 0.0) FROM orders WHERE status = 'FILLED' {reason_clause}{fixture_clause}"
                 ).fetchone()
                 total_fees_usdt = float(fee_row[0] or 0.0) if fee_row else 0.0
             except Exception:
@@ -226,6 +234,10 @@ def read_paper_heartbeat(heartbeat_path: Path | None = None) -> dict[str, Any] |
             }
         )
 
+    active_strategies = sorted({str(s.get("strategy") or "").strip() for s in syms if str(s.get("strategy") or "").strip()})
+    monitored_symbols = [str(s.get("symbol") or "").strip() for s in syms if str(s.get("symbol") or "").strip()]
+    session_pnl_usdt = round(float(hb.get("pnl_usdt") or 0.0), 4)
+
     return {
         "trading_mode": "LOCAL_PAPER",
         "connected": True,
@@ -233,6 +245,9 @@ def read_paper_heartbeat(heartbeat_path: Path | None = None) -> dict[str, Any] |
         "total_equity_usdt": total_eq,
         "free_balance_usdt": free_bal,
         "unrealized_pnl_usdt": total_upnl,
+        "session_pnl_usdt": session_pnl_usdt,
+        "active_strategies": active_strategies,
+        "monitored_symbols": monitored_symbols,
         "open_positions": open_positions,
         "exchange_error": None,
     }
@@ -418,6 +433,8 @@ def render_dashboard_md(payload: dict[str, Any]) -> str:
         "| Metric | Value |",
         "|---|---|",
         f"| Total Equity (USDT) | `{ex.get('total_equity_usdt')}` |",
+        f"| Active Paper Session PnL (USDT) | `{ex.get('session_pnl_usdt')}` |",
+        f"| Active Strategy / Symbols | `{', '.join(ex.get('active_strategies') or []) or 'N/A'}` / `{', '.join(ex.get('monitored_symbols') or []) or 'N/A'}` |",
         f"| Free Balance (USDT) | `{ex.get('free_balance_usdt')}` |",
         f"| Unrealized PnL (USDT) | `{ex.get('unrealized_pnl_usdt')}` |",
         f"| Settlement Currency | `USDT` (VIP0 Maker 0.02% / Taker 0.05%) |",

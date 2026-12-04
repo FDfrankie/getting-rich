@@ -71,6 +71,17 @@ def _is_rate_or_auth_cooldown(text: str) -> bool:
     return "429" in low or "rate" in low or "rate_limited" in low or "too many requests" in low or "captcha" in low or "authentication" in low
 
 
+def compute_rate_limit_backoff_sec(
+    consecutive_429_batches: int,
+    *,
+    base_sec: float = 60.0,
+    max_sec: float = 900.0,
+) -> float:
+    """Exponential backoff (60s -> 120s -> 240s -> 480s -> 900s cap) for consecutive BRAIN 429 throttles."""
+    streak = max(1, int(consecutive_429_batches))
+    return float(min(float(max_sec), float(base_sec) * (2 ** (streak - 1))))
+
+
 
 def sync_vault_snapshot_to_drive(
     vault_db_path: str | Path,
@@ -496,13 +507,15 @@ def run_headless_miner(
         )
         if batch_completed == 0 and batch_failed > 0:
             if all_rate_limited:
-                # 429 rate-limit is handled via cooldown_until; do NOT clear cookies or trip auth circuit breaker
+                # 429 rate-limit is handled via exponential cooldown_until; do NOT clear cookies or trip auth circuit breaker
+                _consec_429["count"] += 1
                 hit_cooldown = True
             else:
                 _consec_zero["count"] += 1
                 _consec_zero["last_err"] = sample_error
         elif batch_completed > 0:
             _consec_zero["count"] = 0
+            _consec_429["count"] = 0
         return hit_cooldown
 
     _last_harvest_ts: dict[str, float] = {"ts": 0.0}
@@ -559,6 +572,7 @@ def run_headless_miner(
                 print(f"[FLUSH_FAILED_REMOVED] Alpha {aid} permanently rejected ({reason})")
 
     _consec_zero: dict[str, Any] = {"count": 0, "last_err": "", "reauth_attempts": 0}
+    _consec_429: dict[str, int] = {"count": 0}
     in_flight: list[Future[list[dict[str, Any]]]] = []
     cooldown_until = 0.0
     auth_blocked = False
@@ -600,15 +614,19 @@ def run_headless_miner(
                                 _handle_batch_results(batch_res)
                                 auth_blocked = True
                             elif _handle_batch_results(batch_res):
-                                cooldown_until = max(cooldown_until, time.monotonic() + 60.0)
-                                print("[COOLDOWN] Hit BRAIN 429/auth throttle; pausing new dispatches for 60s")
+                                wait_s = compute_rate_limit_backoff_sec(max(1, _consec_429["count"]))
+                                cooldown_until = max(cooldown_until, time.monotonic() + wait_s)
+                                print(f"[COOLDOWN] Hit BRAIN 429/auth throttle (streak={_consec_429['count']}); pausing new dispatches for {int(wait_s)}s")
                         except Exception as exc:
                             stats["failed"] += 1
                             print(f"[BATCH_ERROR] {exc}")
                             if "captcha" in str(exc).lower():
                                 auth_blocked = True
                             elif _is_rate_or_auth_cooldown(str(exc)):
-                                cooldown_until = max(cooldown_until, time.monotonic() + 60.0)
+                                _consec_429["count"] += 1
+                                wait_s = compute_rate_limit_backoff_sec(_consec_429["count"])
+                                cooldown_until = max(cooldown_until, time.monotonic() + wait_s)
+                                print(f"[COOLDOWN] Hit BRAIN 429/auth exception (streak={_consec_429['count']}); pausing new dispatches for {int(wait_s)}s")
                     else:
                         still_running.append(fut)
                 in_flight = still_running
@@ -641,7 +659,8 @@ def run_headless_miner(
 
                 exhausted = False
                 if time.monotonic() >= cooldown_until:
-                    while len(in_flight) < eff_workers and time.monotonic() < deadline:
+                    dispatch_cap = 1 if _consec_429["count"] > 0 else eff_workers
+                    while len(in_flight) < dispatch_cap and time.monotonic() < deadline:
                         raw_size = eff_batch * 4 if (local_screener and pv_panel_ready) else eff_batch
                         batch = funnel.next_batch(datasets_fields, batch_size=raw_size)
                         if not batch:
