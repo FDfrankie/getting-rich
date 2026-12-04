@@ -11,6 +11,7 @@ try:
 except ImportError:
     pass
 
+import math
 import os
 import warnings
 from enum import Enum
@@ -48,10 +49,16 @@ class Settings:
             )
 
         # Credentials (all default to empty string, no non-empty default)
-        self.binance_api_key = self._env.get("BINANCE_API_KEY", "") or self._env.get("BINANCE_TESTNET_API_KEY", "")
-        self.binance_api_secret = self._env.get("BINANCE_API_SECRET", "") or self._env.get(
-            "BINANCE_TESTNET_API_SECRET", ""
-        )
+        raw_binance_main_key = self._env.get("BINANCE_API_KEY", "")
+        raw_binance_main_secret = self._env.get("BINANCE_API_SECRET", "")
+        raw_binance_test_key = self._env.get("BINANCE_TESTNET_API_KEY", "")
+        raw_binance_test_secret = self._env.get("BINANCE_TESTNET_API_SECRET", "")
+        if self.trading_mode == TradingMode.BINANCE_TESTNET:
+            self.binance_api_key = raw_binance_test_key or raw_binance_main_key
+            self.binance_api_secret = raw_binance_test_secret or raw_binance_main_secret
+        else:
+            self.binance_api_key = raw_binance_main_key or raw_binance_test_key
+            self.binance_api_secret = raw_binance_main_secret or raw_binance_test_secret
         self.bitunix_api_key = self._env.get("BITUNIX_API_KEY", "")
         self.bitunix_api_secret = self._env.get("BITUNIX_API_SECRET", "")
 
@@ -60,10 +67,16 @@ class Settings:
         self.live_operator_ack_version = self._env.get("LIVE_OPERATOR_ACK_VERSION", "")
         self.allow_manual_testnet_order = self._env.get("ALLOW_MANUAL_TESTNET_ORDER", "").strip().upper()
 
-        self.max_order_notional_usdt = self._float_or_zero(self._env.get("MAX_ORDER_NOTIONAL_USDT", "0"))
-        self.max_total_exposure_usdt = self._float_or_zero(self._env.get("MAX_TOTAL_EXPOSURE_USDT", "0"))
-        self.max_daily_loss_usdt = self._float_or_zero(self._env.get("MAX_DAILY_LOSS_USDT", "0"))
-        self.max_leverage = self._float_or_zero(self._env.get("MAX_LEVERAGE", "0"))
+        self.max_order_notional_usdt = self._parse_finite_float(
+            "MAX_ORDER_NOTIONAL_USDT", self._env.get("MAX_ORDER_NOTIONAL_USDT", "0")
+        )
+        self.max_total_exposure_usdt = self._parse_finite_float(
+            "MAX_TOTAL_EXPOSURE_USDT", self._env.get("MAX_TOTAL_EXPOSURE_USDT", "0")
+        )
+        self.max_daily_loss_usdt = self._parse_finite_float(
+            "MAX_DAILY_LOSS_USDT", self._env.get("MAX_DAILY_LOSS_USDT", "0")
+        )
+        self.max_leverage = self._parse_finite_float("MAX_LEVERAGE", self._env.get("MAX_LEVERAGE", "0"))
 
         # Brain / auxiliary
         self.brain_simulation_enabled = self._env.get("BRAIN_SIMULATION_ENABLED", "false").lower() == "true"
@@ -75,9 +88,22 @@ class Settings:
     @staticmethod
     def _float_or_zero(val: str) -> float:
         try:
-            return float(val)
+            f = float(val)
+            return f if math.isfinite(f) else 0.0
         except (ValueError, TypeError):
             return 0.0
+
+    @staticmethod
+    def _parse_finite_float(name: str, val: str | float | int | None) -> float:
+        if val is None or (isinstance(val, str) and not val.strip()):
+            return 0.0
+        try:
+            f = float(val)
+        except (ValueError, TypeError):
+            return 0.0
+        if not math.isfinite(f):
+            raise ValueError(f"Invalid non-finite numeric setting for {name}: {val!r}")
+        return f
 
     @property
     def is_live(self) -> bool:
@@ -92,7 +118,35 @@ class Settings:
         )
 
     def _validate(self) -> None:
+        for attr_name in (
+            "max_order_notional_usdt",
+            "max_total_exposure_usdt",
+            "max_daily_loss_usdt",
+            "max_leverage",
+        ):
+            val = getattr(self, attr_name, 0.0)
+            if not math.isfinite(float(val)):
+                raise ValueError(f"Settings.{attr_name} must be finite, got {val!r}")
+
+        raw_main_key = self._env.get("BINANCE_API_KEY", "")
+        raw_test_key = self._env.get("BINANCE_TESTNET_API_KEY", "")
+        raw_test_secret = self._env.get("BINANCE_TESTNET_API_SECRET", "")
+        testnet_flags = [
+            k
+            for k in ("TESTNET", "USE_TESTNET", "BINANCE_TESTNET", "BITUNIX_TESTNET")
+            if str(self._env.get(k, "")).strip().lower() in ("true", "1", "yes", "on")
+        ]
+
         if self.trading_mode == TradingMode.BITUNIX_LIVE:
+            if testnet_flags:
+                raise ValueError(f"BITUNIX_LIVE cannot be combined with testnet flags: {testnet_flags}")
+            bitunix_url = str(self._env.get("BITUNIX_BASE_URL", "")).strip().lower()
+            if "testnet" in bitunix_url or "sandbox" in bitunix_url:
+                raise ValueError("BITUNIX_LIVE cannot use a testnet or sandbox BITUNIX_BASE_URL")
+            if self.bitunix_api_key and raw_test_key and self.bitunix_api_key == raw_test_key:
+                raise ValueError("BITUNIX_LIVE cannot reuse BINANCE_TESTNET_API_KEY")
+            if self.bitunix_api_secret and raw_test_secret and self.bitunix_api_secret == raw_test_secret:
+                raise ValueError("BITUNIX_LIVE cannot reuse BINANCE_TESTNET_API_SECRET")
             if self.enable_live_trading != "I_UNDERSTAND_THE_RISK":
                 raise ValueError("BITUNIX_LIVE requires ENABLE_LIVE_TRADING='I_UNDERSTAND_THE_RISK'")
             if not self.bitunix_api_key or not self.bitunix_api_secret:
@@ -109,6 +163,21 @@ class Settings:
                 raise ValueError("BITUNIX_LIVE requires MAX_DAILY_LOSS_USDT > 0")
             if self.max_leverage <= 0:
                 raise ValueError("BITUNIX_LIVE requires MAX_LEVERAGE > 0")
+        elif self.trading_mode == TradingMode.BINANCE_TESTNET:
+            if str(self._env.get("BINANCE_MAINNET", "")).strip().lower() in ("true", "1", "yes", "on"):
+                raise ValueError("BINANCE_TESTNET cannot be combined with BINANCE_MAINNET=true")
+            if raw_main_key and not raw_test_key:
+                warnings.warn(
+                    "BINANCE_TESTNET is falling back to BINANCE_API_KEY because BINANCE_TESTNET_API_KEY is unset; verify key is not a mainnet key.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+            elif raw_main_key and raw_test_key and raw_main_key == raw_test_key:
+                warnings.warn(
+                    "BINANCE_API_KEY matches BINANCE_TESTNET_API_KEY; verify mainnet and testnet credentials are separated.",
+                    UserWarning,
+                    stacklevel=3,
+                )
 
 
 _DEFAULT_SETTINGS: Settings | None = None

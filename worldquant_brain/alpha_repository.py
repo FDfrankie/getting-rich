@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -45,7 +46,8 @@ class AlphaRepository:
         evidence: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
-        with self.store.connect() as conn:
+        with closing(self.store.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM alphas WHERE alpha_id=?", (alpha_id,)).fetchone()
             if not row:
                 raise KeyError(f"Alpha not found: {alpha_id}")

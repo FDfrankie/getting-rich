@@ -227,6 +227,7 @@ CONSULTANT_VALUE_FACTOR_THRESHOLDS: dict[str, Any] = {
     "min_sharpe_d1": 1.58,
     "min_sharpe_d0": 2.00,
     "min_fitness": 1.00,
+    "min_fitness_d0": 1.30,
     "target_fitness": 1.20,
     "min_turnover": 0.01,
     "max_turnover": 0.30,
@@ -345,6 +346,18 @@ def count_expression_operators(expression: str, *, exclude_backfill: bool = True
     return len(calls)
 
 
+def _resolve_delay(record: Mapping[str, Any], default: int = 1) -> int:
+    raw = record.get("delay")
+    if raw is None and isinstance(record.get("settings"), Mapping):
+        raw = record["settings"].get("delay")
+    if raw is None:
+        return default
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return default
+
+
 def evaluate_consultant_alpha_quality(
     record: Mapping[str, Any],
     *,
@@ -354,13 +367,16 @@ def evaluate_consultant_alpha_quality(
     """Evaluate an Alpha against Consultant Value Factor, Genius simplicity, and regional rules."""
     reg = str(region or record.get("region") or (record.get("settings") or {}).get("region") or "USA").strip().upper()
     prof = get_region_profile(reg)
-    delay = int(record.get("delay", (record.get("settings") or {}).get("delay", 1)) or 1)
+    delay = _resolve_delay(record, default=1)
     sharpe = float(record.get("sharpe") or 0.0)
     fitness = float(record.get("fitness") or 0.0)
     to_raw = float(record.get("turnover") or 0.0)
     turnover = to_raw / 100.0 if 2.0 < to_raw <= 100.0 else to_raw
-    margin_raw = float(record.get("margin") or 0.0)
-    margin_bps = margin_raw * 10_000.0 if 0.0 <= margin_raw <= 0.1 else margin_raw
+    if record.get("margin_bps") is not None:
+        margin_bps = float(record.get("margin_bps") or 0.0)
+    else:
+        margin_raw = float(record.get("margin") or 0.0)
+        margin_bps = margin_raw * 10_000.0 if abs(margin_raw) < 0.5 else margin_raw
     sub_sharpe = record.get("sub_universe_sharpe")
     expr = str(record.get("expression") or "")
     op_count = count_expression_operators(expr, exclude_backfill=True)
@@ -368,11 +384,16 @@ def evaluate_consultant_alpha_quality(
     min_sharpe = CONSULTANT_VALUE_FACTOR_THRESHOLDS["power_pool_min_sharpe"] if is_power_pool else (
         prof.min_sharpe_d0 if delay == 0 else prof.min_sharpe_d1
     )
+    min_fitness = (
+        CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_fitness_d0"]
+        if delay == 0
+        else CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_fitness"]
+    )
     reasons: list[str] = []
     if sharpe < min_sharpe:
         reasons.append(f"SHARPE_BELOW_CONSULTANT_FLOOR:{sharpe:.2f}<{min_sharpe:.2f}")
-    if fitness < CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_fitness"]:
-        reasons.append(f"FITNESS_BELOW_FLOOR:{fitness:.2f}<1.00")
+    if fitness < min_fitness:
+        reasons.append(f"FITNESS_BELOW_FLOOR:{fitness:.2f}<{min_fitness:.2f}")
     if not (CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_turnover"] <= turnover <= prof.max_turnover):
         reasons.append(f"TURNOVER_OUT_OF_VALUE_FACTOR_RANGE:{turnover:.4f}>{prof.max_turnover:.2f}")
     if margin_bps < CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_margin_bps"]:
@@ -569,16 +590,32 @@ def tag_special_alpha_programs(
     domain: str = "",
 ) -> dict[str, Any]:
     """Classify an Alpha for Power Pool and Atom Alpha eligibility and generate mandatory Power Pool rationales."""
+    from worldquant_brain.canonical_ast import parse_fastexpr
+
     expr = str(expression or "")
-    calls = [c.lower() for c in _CALL_RE.findall(expr)]
-    counted_ops = [c for c in calls if c not in {"ts_backfill", "group_backfill"}]
-    op_set = set(calls)
-    idents = re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", expr)
     kwargs = {"std", "hump", "driver", "range", "lag", "rettype", "k", "ignore", "dense", "true", "false", "nan"}
-    unique_fields = sorted({
-        t for t in idents
-        if t.lower() not in op_set and t.lower() not in _ATOM_EXCLUDED_GROUPS and t.lower() not in kwargs
-    })
+    ast_res = parse_fastexpr(expr)
+    if ast_res.parse_ok:
+        counted_ops = [
+            op_name
+            for op_name, cnt in ast_res.operator_multiset.items()
+            if op_name not in {"ts_backfill", "group_backfill"}
+            for _ in range(cnt)
+        ]
+        op_set = set(ast_res.operator_multiset.keys())
+        unique_fields = sorted(
+            f for f in ast_res.fields
+            if f.lower() not in _ATOM_EXCLUDED_GROUPS and f.lower() not in kwargs
+        )
+    else:
+        calls = [c.lower() for c in _CALL_RE.findall(expr)]
+        counted_ops = [c for c in calls if c not in {"ts_backfill", "group_backfill"}]
+        op_set = set(calls)
+        idents = re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", expr)
+        unique_fields = sorted({
+            t for t in idents
+            if t.lower() not in op_set and t.lower() not in _ATOM_EXCLUDED_GROUPS and t.lower() not in kwargs
+        })
 
     # Atom check: strictly 1 dataset & no hidden pv1 trap (inst_pnl/convert) in non-pv1 alphas
     ds_norm = sorted({str(d).strip().lower() for d in datasets_used if str(d).strip()})
@@ -625,7 +662,7 @@ def compute_pyramid_coverage(
     for a in submitted_alphas:
         sett = a.get("settings") or {}
         reg = str(a.get("region") or sett.get("region") or "USA").strip().upper()
-        delay = int(a.get("delay", sett.get("delay", 1)) or 1)
+        delay = _resolve_delay(a, default=1)
         cat_raw = str(a.get("category") or a.get("dataset_category") or a.get("domain") or "other").strip().lower()
         cat = "other"
         for k in ("fundamental", "analyst", "model", "option", "risk", "macro", "pv", "news", "social"):
@@ -718,10 +755,10 @@ def build_consultant_overfit_probes(
     base = sanitize_regional_sim_settings(settings or {}, consultant_mode=True, quick_mode=False)
     decay = int(base.get("decay", 4) or 4)
     return [
-        {"probe": "TEST_PERIOD_80_20", "expression": expr, "settings": {**base, "testPeriod": "P2Y"}},
-        {"probe": "RANK_ROBUSTNESS", "expression": f"rank({expr})", "settings": dict(base)},
-        {"probe": "BINARY_SIGN_ROBUSTNESS", "expression": f"sign({expr})", "settings": dict(base)},
-        {"probe": "DECAY_SMOOTH_NEIGHBOR", "expression": expr, "settings": {**base, "decay": max(0, decay + 1)}},
+        {"probe": "TEST_PERIOD_80_20", "gate": "test_period_80_20", "expression": expr, "settings": {**base, "testPeriod": "P2Y"}},
+        {"probe": "RANK_ROBUSTNESS", "gate": "rank_robustness", "expression": f"rank({expr})", "settings": dict(base)},
+        {"probe": "BINARY_SIGN_ROBUSTNESS", "gate": "binary_sign_robustness", "expression": f"sign({expr})", "settings": dict(base)},
+        {"probe": "DECAY_SMOOTH_NEIGHBOR", "gate": "decay_smooth_neighbor", "expression": expr, "settings": {**base, "decay": max(0, decay + 1)}},
     ]
 
 

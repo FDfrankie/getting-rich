@@ -52,9 +52,10 @@ class PerpCarryBasisStrategy(BaseStrategy):
 
         # Real funding_rate when present; otherwise Binance clamped funding proxy (He et al., arXiv:2212.06888v7)
         # Phi(p) = clamp(iota - p, -gamma, +gamma) + p, with iota = 1.0 bps, gamma = 5.0 bps
-        used_proxy = "funding_rate" not in out.columns
+        used_proxy = "FUNDING_RATE_8H" not in out.columns and "funding_rate" not in out.columns
         if not used_proxy:
-            funding_bps = pd.to_numeric(out["funding_rate"], errors="coerce").fillna(1.0) * 10000.0
+            fr_col = "FUNDING_RATE_8H" if "FUNDING_RATE_8H" in out.columns else "funding_rate"
+            funding_bps = (pd.to_numeric(out[fr_col], errors="coerce") * 10000.0).fillna(1.0)
         else:
             prem_bps = basis_bps.ewm(span=8, adjust=False).mean()
             iota_bps, gamma_bps = 1.0, 5.0
@@ -91,7 +92,7 @@ class PerpCarryBasisStrategy(BaseStrategy):
     def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
         out = self.estimate_funding_and_basis(df, crowded_funding_bps=self.crowded_funding_bps)
         alpha = out["perp_carry_alpha"]
-        win = min(168, max(24, len(out) // 3))
+        win = 168
         rmean = alpha.rolling(win, min_periods=20).mean()
         rstd = alpha.rolling(win, min_periods=20).std(ddof=1).fillna(1.0) + 1e-8
         z = ((alpha - rmean) / rstd).fillna(0.0).to_numpy()

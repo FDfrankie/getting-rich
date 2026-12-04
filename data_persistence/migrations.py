@@ -1,9 +1,12 @@
 """Versioned schema migration framework for all 20 required Antigravity Quant tables (SQLite & PostgreSQL)."""
 from __future__ import annotations
 
+import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any
+
+from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl, ensure_table_columns
 
 REQUIRED_TABLES: tuple[str, ...] = (
     "alphas",
@@ -45,19 +48,48 @@ CREATE TABLE IF NOT EXISTS alphas (
     expression TEXT NOT NULL,
     expression_hash TEXT NOT NULL UNIQUE,
     ast_family_hash TEXT,
+    category TEXT,
+    region TEXT NOT NULL DEFAULT 'USA',
+    universe TEXT NOT NULL DEFAULT 'TOP3000',
+    decay INTEGER NOT NULL DEFAULT 4,
+    delay INTEGER NOT NULL DEFAULT 1,
     status TEXT NOT NULL,
     brain_simulation_id TEXT,
     brain_alpha_id TEXT,
     sharpe REAL,
     fitness REAL,
     turnover REAL,
+    returns REAL,
+    margin REAL,
     margin_bps REAL,
     drawdown REAL,
     is_check_status TEXT,
     self_correlation REAL,
+    production_correlation REAL,
     submission_utility REAL,
     utility_components_json TEXT,
+    official_metrics_at TEXT,
     submitted_at TEXT,
+    rejection_code TEXT,
+    rejection_reason TEXT,
+    quality_class TEXT NOT NULL DEFAULT 'UNVERIFIED',
+    quality_score REAL,
+    good_ready INTEGER NOT NULL DEFAULT 0,
+    submit_ready INTEGER NOT NULL DEFAULT 0,
+    metrics_source TEXT NOT NULL DEFAULT 'UNKNOWN',
+    official_simulation_id TEXT,
+    max_instrument_weight REAL,
+    sub_universe_passed INTEGER,
+    weight_test_passed INTEGER,
+    ranked_sharpe_passed INTEGER,
+    bias_test_passed INTEGER,
+    quality_report_json TEXT,
+    evaluated_at TEXT,
+    robustness_status TEXT NOT NULL DEFAULT 'NOT_EVALUATED',
+    robustness_score REAL,
+    promotion_ready INTEGER NOT NULL DEFAULT 0,
+    blueprint_id TEXT,
+    blueprint_hash TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -199,14 +231,21 @@ CREATE TABLE IF NOT EXISTS brain_submission_score_attribution (
 
 CREATE TABLE IF NOT EXISTS audit_events (
     event_id TEXT PRIMARY KEY,
-    event_type TEXT NOT NULL,
-    actor TEXT NOT NULL,
+    event_type TEXT NOT NULL DEFAULT '',
+    occurred_at TEXT NOT NULL DEFAULT '',
+    component TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL DEFAULT '',
+    correlation_id TEXT,
+    entity_type TEXT,
     entity_id TEXT,
+    outcome TEXT NOT NULL DEFAULT '',
     previous_state TEXT,
     next_state TEXT,
     reason TEXT,
     payload_json TEXT,
-    created_at TEXT NOT NULL
+    details_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS dataset_manifests (
@@ -380,25 +419,80 @@ CREATE TABLE IF NOT EXISTS alpha_robustness_reports (
 
 CREATE TABLE IF NOT EXISTS research_lessons (
     lesson_id TEXT PRIMARY KEY,
-    family TEXT NOT NULL,
-    data_domain TEXT NOT NULL,
-    failure_gate TEXT NOT NULL,
+    family TEXT NOT NULL DEFAULT '',
+    hypothesis_family TEXT NOT NULL DEFAULT '',
+    data_domain TEXT NOT NULL DEFAULT '',
+    failure_gate TEXT NOT NULL DEFAULT '',
+    lesson_type TEXT NOT NULL DEFAULT 'PREFER_FIX',
+    recommendation TEXT NOT NULL DEFAULT '',
     effective_fix TEXT,
-    ineffective_fixes_json TEXT NOT NULL,
-    evidence_run_ids_json TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    preferred_fix TEXT,
+    ineffective_fixes_json TEXT NOT NULL DEFAULT '[]',
+    blocked_fixes_json TEXT NOT NULL DEFAULT '[]',
+    fallback_fixes_json TEXT NOT NULL DEFAULT '[]',
+    evidence_run_ids_json TEXT NOT NULL DEFAULT '[]',
+    supporting_evidence_ids_json TEXT NOT NULL DEFAULT '[]',
+    supporting_experiment_ids_json TEXT NOT NULL DEFAULT '[]',
+    sample_size INTEGER NOT NULL DEFAULT 0,
+    confidence REAL NOT NULL DEFAULT 0.0,
+    expected_sharpe_delta REAL,
+    expected_fitness_delta REAL,
+    expected_turnover_delta REAL,
+    expected_correlation_delta REAL,
+    applicable_region TEXT,
+    applicable_universe TEXT,
+    applicable_delay INTEGER,
+    policy_version TEXT NOT NULL DEFAULT 'v1',
+    valid_from TEXT NOT NULL DEFAULT '',
+    valid_until TEXT,
+    lesson_status TEXT NOT NULL DEFAULT 'ACTIVE',
+    superseded_by TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT ''
 );
 """
 
 
+def _ensure_schema_migrations_text_pk(conn: sqlite3.Connection) -> None:
+    """Safely migrate legacy schema_migrations(version INTEGER PRIMARY KEY) to TEXT PRIMARY KEY."""
+    cols = conn.execute("PRAGMA table_info(schema_migrations)").fetchall()
+    if not cols:
+        return
+    ver_col = next((c for c in cols if str(c[1]).lower() == "version"), None)
+    if ver_col is not None and str(ver_col[2] or "").strip().upper() != "TEXT":
+        with conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS schema_migrations_v2 (
+                    version TEXT PRIMARY KEY,
+                    applied_at TEXT NOT NULL,
+                    description TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations_v2 (version, applied_at, description)
+                SELECT CAST(version AS TEXT), applied_at, description FROM schema_migrations
+                """
+            )
+            conn.execute("DROP TABLE schema_migrations")
+            conn.execute("ALTER TABLE schema_migrations_v2 RENAME TO schema_migrations")
+
 
 def apply_sqlite_migrations(conn: sqlite3.Connection) -> dict[str, Any]:
     now = datetime.now(timezone.utc).isoformat()
+    _ensure_schema_migrations_text_pk(conn)
+    conn.executescript(SQLITE_DDL)
     with conn:
-        conn.executescript(SQLITE_DDL)
+        ensure_schema_from_ddl(conn, SQLITE_DDL)
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations (version, applied_at, description) VALUES (?, ?, ?)",
             ("20261118_001_batches_a_to_j", now, "Full 20-table production governance schema"),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version, applied_at, description) VALUES (?, ?, ?)",
+            ("20261119_002_blueprint_robustness", now, "Blueprint, robustness, and research lesson tables"),
         )
     tables = {
         r[0]
@@ -436,16 +530,10 @@ ALPHA_VAULT_QUALITY_COLUMNS: tuple[tuple[str, str], ...] = (
 
 def apply_alpha_vault_quality_columns(conn: sqlite3.Connection, table_name: str = "alphas") -> list[str]:
     """Idempotently add 004_alpha_quality + robustness columns without blind duplicate ALTER TABLE."""
-    existing = {r[1] for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
-    if not existing:
-        return []
-    added: list[str] = []
+    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", table_name):
+        raise ValueError(f"Invalid SQLite table name: {table_name!r}")
     with conn:
-        for col_name, col_def in ALPHA_VAULT_QUALITY_COLUMNS:
-            if col_name not in existing:
-                conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}")
-                added.append(col_name)
-    return added
+        return ensure_table_columns(conn, table_name, dict(ALPHA_VAULT_QUALITY_COLUMNS))
 
 
 def rollback_phase_blueprint_robustness(conn: sqlite3.Connection) -> dict[str, Any]:

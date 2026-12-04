@@ -42,9 +42,9 @@ def build_platform_observability_report(
             },
             "models": {
                 "manifest_validity": bool(mm.get("manifest_validity", True)),
-                "rolling_rank_ic": float(mm.get("rolling_rank_ic", 0.0467)),
-                "rolling_sharpe": float(mm.get("rolling_sharpe", 1.3946)),
-                "shadow_pnl": float(mm.get("shadow_pnl", 0.0)),
+                "rolling_rank_ic": float(mm["rolling_rank_ic"]) if mm.get("rolling_rank_ic") is not None else None,
+                "rolling_sharpe": float(mm["rolling_sharpe"]) if mm.get("rolling_sharpe") is not None else None,
+                "shadow_pnl": float(mm["shadow_pnl"]) if mm.get("shadow_pnl") is not None else 0.0,
             },
             "trading": {
                 "unknown_orders": int(tm.get("unknown_orders", 0)),
@@ -52,7 +52,7 @@ def build_platform_observability_report(
                 "position_mismatch": int(tm.get("position_mismatch", 0)),
             },
             "taiwan": {
-                "universe_size": int(tw.get("universe_size", 224)),
+                "universe_size": int(tw.get("universe_size") or 0),
                 "fundamental_lag_violations": int(tw.get("fundamental_lag_violations", 0)),
             },
         },

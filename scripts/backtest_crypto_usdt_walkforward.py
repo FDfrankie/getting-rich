@@ -151,12 +151,24 @@ def simulate_walkforward_oos(
     tp_atr_mult: float | None = None,
     sl_atr_mult: float | None = None,
     execution_mode: str = "MAKER_FIRST",
+    max_stop_loss_pct: float | None = None,
 ) -> WalkForwardMetrics:
-    """Strictly causal bar-by-bar OOS simulation with intrabar hard SL/TP, fees & funding."""
+    """Strictly causal bar-by-bar OOS simulation with intrabar hard SL/TP, MTM equity, gap-through SL & funding."""
+    from crypto_trading.settings import RISK_PARAMS
+
     tp_atr_mult = float(tp_atr_mult if tp_atr_mult is not None else getattr(strategy, "tp_atr_mult", 4.0))
     sl_atr_mult = float(sl_atr_mult if sl_atr_mult is not None else getattr(strategy, "sl_atr_mult", 2.0))
+    _default_max_sl = float(RISK_PARAMS.get("max_stop_loss_pct", 0.035))
+    _strat_max_sl = float(getattr(strategy, "max_stop_loss_pct", 0.0) or 0.0)
+    eff_max_sl_pct = float(max_stop_loss_pct if max_stop_loss_pct is not None else (_strat_max_sl if _strat_max_sl > 0.0 else _default_max_sl))
+
     sig_df = strategy.generate_signals(df)
     close = pd.to_numeric(sig_df["Close"], errors="coerce").to_numpy(dtype=np.float64)
+    open_arr = (
+        pd.to_numeric(sig_df["Open"], errors="coerce").fillna(sig_df["Close"]).to_numpy(dtype=np.float64)
+        if "Open" in sig_df.columns
+        else close
+    )
     high = pd.to_numeric(sig_df["High"], errors="coerce").to_numpy(dtype=np.float64)
     low = pd.to_numeric(sig_df["Low"], errors="coerce").to_numpy(dtype=np.float64)
     atr_pct = pd.to_numeric(sig_df.get("ATR_PCT", pd.Series(0.003, index=sig_df.index)), errors="coerce").fillna(0.003).to_numpy(dtype=np.float64)
@@ -180,7 +192,8 @@ def simulate_walkforward_oos(
     bars_per_8h = max(1.0, (8.0 * 60.0) / {"1m": 1.0, "3m": 3.0, "5m": 5.0, "15m": 15.0, "1h": 60.0, "4h": 240.0}.get(timeframe, 3.0))
     funding_per_bar = funding_rate_8h / bars_per_8h
 
-    equity = 1.0
+    cash_equity = 1.0
+    mtm_equity = 1.0
     peak_equity = 1.0
     max_dd = 0.0
     gross_pnl_sum = 0.0
@@ -197,6 +210,7 @@ def simulate_walkforward_oos(
     entry_bar_idx = -1
     peak_fav_px = 0.0
     cur_rt_pnl = 0.0
+    pending_ambush: tuple[int, float, float, float] | None = None
     # P55 Bugfix: Prevent phantom immediate re-entry on stale signal after intrabar SL/TP exit
     locked_dir_until_reset = 0.0
     post_exit_cooldown = 0
@@ -205,13 +219,46 @@ def simulate_walkforward_oos(
     bar_returns: list[float] = []
 
     for i in range(start_i, n - 1):
-        prev_eq = equity
-        # Signal generated at bar i close executes at bar i close (strictly causal) -> realized on bar i+1
-        cur_dd_pct = (peak_equity - equity) / max(peak_equity, 1e-9) * 100.0
+        prev_mtm_eq = mtm_equity
+        cur_dd_pct = (peak_equity - mtm_equity) / max(peak_equity, 1e-9) * 100.0
         dd_throttle = 0.65 if cur_dd_pct >= 4.0 else 1.0
         target = float(np.clip(signals[i] * dd_throttle, -max_lev_cap, max_lev_cap))
+        opened_via_ambush_this_bar = False
 
-        # 1. Check intrabar hard SL / TP + P54 50% Partial Maker TP + Break-Even Lock & Chandelier Profit Ratchet
+        # 0. P61 Elite Mechanic #1: Evaluate resting Maker Limit Ambush armed at bar i-1 on bar i (0 slippage, Maker fee only)
+        if pos == 0.0 and pending_ambush is not None:
+            a_dir, a_px, a_sz, ap_arm = pending_ambush
+            pending_ambush = None
+            _pen = float(os.getenv("BACKTEST_MAKER_PENETRATION_BPS", "2.0") or "2.0") / 10000.0
+            _through = (low[i] <= a_px * (1.0 - _pen)) if a_dir > 0 else (high[i] >= a_px * (1.0 + _pen))
+            if _through and (locked_dir_until_reset == 0.0 or np.sign(a_dir) != locked_dir_until_reset):
+                pos = float(a_dir) * a_sz
+                entry_price = a_px
+                entry_bar_idx = i
+                opened_via_ambush_this_bar = True
+                peak_fav_px = entry_price
+                ap_i = max(0.0008, float(ap_arm))
+                sl_dist_pct = ap_i * sl_atr_mult
+                if eff_max_sl_pct > 0.0:
+                    sl_dist_pct = min(sl_dist_pct, eff_max_sl_pct)
+                atr_abs = entry_price * ap_i
+                if pos > 0:
+                    hard_sl = entry_price * (1.0 - sl_dist_pct)
+                    hard_tp = (entry_price + tp_atr_mult * atr_abs) if tp_atr_mult > 0.0 else 0.0
+                    partial_tp_price = (entry_price + partial_tp_mult * atr_abs) if partial_tp_mult > 0.0 else 0.0
+                else:
+                    hard_sl = entry_price * (1.0 + sl_dist_pct)
+                    hard_tp = (entry_price - tp_atr_mult * atr_abs) if tp_atr_mult > 0.0 else 0.0
+                    partial_tp_price = (entry_price - partial_tp_mult * atr_abs) if partial_tp_mult > 0.0 else 0.0
+                partial_taken = False
+                fee_in = abs(pos) * fee_one_way  # Pure Maker, ZERO slippage!
+                cash_equity *= (1.0 - fee_in)
+                total_fees += fee_in
+                cur_rt_pnl = -fee_in
+                locked_dir_until_reset = 0.0
+                bars_held = 0
+
+        # 1. Check intrabar hard SL (with gap-through Open fill) / TP + P54 50% Partial Maker TP + Break-Even Lock & Chandelier Profit Ratchet
         if pos != 0.0:
             exited = False
             is_stop_exit = False
@@ -221,7 +268,7 @@ def simulate_walkforward_oos(
             atr_abs = entry_price * ap_i
             if pos > 0:
                 if low[i] <= hard_sl:
-                    exit_p = hard_sl
+                    exit_p = hard_sl if same_bar_fill else min(open_arr[i], hard_sl)
                     exited = True
                     is_stop_exit = True
                 elif not same_bar_fill:
@@ -231,7 +278,7 @@ def simulate_walkforward_oos(
                         raw_part = half_pos * ((partial_tp_price - entry_price) / entry_price)
                         fee_part = abs(half_pos) * fee_one_way
                         net_part = raw_part - fee_part
-                        equity *= (1.0 + net_part)
+                        cash_equity *= (1.0 + net_part)
                         gross_pnl_sum += raw_part
                         total_fees += fee_part
                         cur_rt_pnl += net_part
@@ -255,7 +302,7 @@ def simulate_walkforward_oos(
                                 new_pos = pos + add_sz
                                 entry_price = (pos * entry_price + add_sz * close[i]) / new_pos
                                 fee_add = add_sz * fee_one_way
-                                equity *= (1.0 - fee_add)
+                                cash_equity *= (1.0 - fee_add)
                                 total_fees += fee_add
                                 cur_rt_pnl -= fee_add
                                 pos = new_pos
@@ -263,9 +310,11 @@ def simulate_walkforward_oos(
                                 pyramided = True
                         if gain >= 2.8 * atr_abs:
                             hard_sl = max(hard_sl, high[i] - 1.5 * atr_abs)
+                    if eff_max_sl_pct > 0.0:
+                        hard_sl = max(hard_sl, entry_price * (1.0 - eff_max_sl_pct))
             else:
                 if high[i] >= hard_sl:
-                    exit_p = hard_sl
+                    exit_p = hard_sl if same_bar_fill else max(open_arr[i], hard_sl)
                     exited = True
                     is_stop_exit = True
                 elif not same_bar_fill:
@@ -274,7 +323,7 @@ def simulate_walkforward_oos(
                         raw_part = half_pos * ((partial_tp_price - entry_price) / entry_price)
                         fee_part = abs(half_pos) * fee_one_way
                         net_part = raw_part - fee_part
-                        equity *= (1.0 + net_part)
+                        cash_equity *= (1.0 + net_part)
                         gross_pnl_sum += raw_part
                         total_fees += fee_part
                         cur_rt_pnl += net_part
@@ -298,7 +347,7 @@ def simulate_walkforward_oos(
                                 new_pos = pos - add_sz
                                 entry_price = (abs(pos) * entry_price + add_sz * close[i]) / abs(new_pos)
                                 fee_add = add_sz * fee_one_way
-                                equity *= (1.0 - fee_add)
+                                cash_equity *= (1.0 - fee_add)
                                 total_fees += fee_add
                                 cur_rt_pnl -= fee_add
                                 pos = new_pos
@@ -306,6 +355,8 @@ def simulate_walkforward_oos(
                                 pyramided = True
                         if gain >= 2.8 * atr_abs:
                             hard_sl = min(hard_sl, low[i] + 1.5 * atr_abs)
+                    if eff_max_sl_pct > 0.0:
+                        hard_sl = min(hard_sl, entry_price * (1.0 + eff_max_sl_pct))
 
             if exited:
                 raw_r = pos * ((exit_p - entry_price) / entry_price)
@@ -313,7 +364,7 @@ def simulate_walkforward_oos(
                 exit_fee = (0.0005 + max(slippage_one_way, 0.0003)) if is_stop_exit else fee_one_way
                 fee_cost = abs(pos) * exit_fee
                 net_r = raw_r - fee_cost
-                equity *= (1.0 + net_r)
+                cash_equity *= (1.0 + net_r)
                 gross_pnl_sum += raw_r
                 total_fees += fee_cost
                 cur_rt_pnl += net_r
@@ -326,10 +377,11 @@ def simulate_walkforward_oos(
                 pos = 0.0
                 entry_price = 0.0
                 partial_taken = False
-                peak_equity = max(peak_equity, equity)
-                dd = (peak_equity - equity) / peak_equity if peak_equity > 0 else 0.0
+                mtm_equity = cash_equity
+                peak_equity = max(peak_equity, mtm_equity)
+                dd = (peak_equity - mtm_equity) / peak_equity if peak_equity > 0 else 0.0
                 max_dd = max(max_dd, dd)
-                bar_returns.append((equity - prev_eq) / prev_eq if prev_eq > 0 else 0.0)
+                bar_returns.append((mtm_equity - prev_mtm_eq) / prev_mtm_eq if prev_mtm_eq > 0 else 0.0)
                 continue
 
         # Unlock stale direction once strategy signal returns to FLAT or flips opposite
@@ -347,7 +399,7 @@ def simulate_walkforward_oos(
             raw_r = pos * ((close[i] - entry_price) / entry_price)
             fee_cost = abs(pos) * (fee_one_way + slippage_one_way)
             net_r = raw_r - fee_cost
-            equity *= (1.0 + net_r)
+            cash_equity *= (1.0 + net_r)
             gross_pnl_sum += raw_r
             total_fees += fee_cost
             cur_rt_pnl += net_r
@@ -366,79 +418,80 @@ def simulate_walkforward_oos(
             bars_held = 0
         else:
             bars_held += 1
-        # P61 Elite Mechanic #1: Resting Maker Limit Ambush Fill on bar i+1 (0 slippage, Maker fee only)
-        if pos == 0.0 and post_exit_cooldown == 0 and ambush_dir[i] != 0 and ambush_px[i] > 0.0 and target == 0.0:
-            a_dir = int(ambush_dir[i])
-            a_px = float(ambush_px[i])
-            # Conservative maker-fill model: a touch is NOT a fill (queue position + adverse selection).
-            # Require price to trade THROUGH the resting level by MAKER_PENETRATION_BPS.
-            _pen = float(os.getenv("BACKTEST_MAKER_PENETRATION_BPS", "2.0") or "2.0") / 10000.0
-            _through = (low[i + 1] <= a_px * (1.0 - _pen)) if a_dir > 0 else (high[i + 1] >= a_px * (1.0 + _pen))
-            if _through and (locked_dir_until_reset == 0.0 or np.sign(a_dir) != locked_dir_until_reset):
-                a_sz = float(np.clip(ambush_size[i] * dd_throttle, 0.5, max_lev_cap))
-                pos = float(a_dir) * a_sz
-                entry_price = a_px
-                entry_bar_idx = i + 1
-                peak_fav_px = entry_price
-                ap_i = max(0.0008, float(atr_pct[i]))
-                atr_abs = entry_price * ap_i
-                if pos > 0:
-                    hard_sl = entry_price - sl_atr_mult * atr_abs
-                    hard_tp = (entry_price + tp_atr_mult * atr_abs) if tp_atr_mult > 0.0 else 0.0
-                    partial_tp_price = (entry_price + partial_tp_mult * atr_abs) if partial_tp_mult > 0.0 else 0.0
-                else:
-                    hard_sl = entry_price + sl_atr_mult * atr_abs
-                    hard_tp = (entry_price - tp_atr_mult * atr_abs) if tp_atr_mult > 0.0 else 0.0
-                    partial_tp_price = (entry_price - partial_tp_mult * atr_abs) if partial_tp_mult > 0.0 else 0.0
-                partial_taken = False
-                fee_in = abs(pos) * fee_one_way  # Pure Maker, ZERO slippage!
-                equity *= (1.0 - fee_in)
-                total_fees += fee_in
-                cur_rt_pnl = -fee_in
-                locked_dir_until_reset = 0.0
-                bars_held = 0
+
         if pos == 0.0 and abs(target) >= 0.15 and can_open_fresh:
             pos = target
             entry_price = close[i]
             entry_bar_idx = i
             peak_fav_px = entry_price
             fee_cost = abs(pos) * (fee_one_way + slippage_one_way)
-            equity *= (1.0 - fee_cost)
+            cash_equity *= (1.0 - fee_cost)
             total_fees += fee_cost
             cur_rt_pnl = -fee_cost
             ap = max(0.001, float(atr_pct[i]))
+            sl_dist_pct = ap * sl_atr_mult
+            if eff_max_sl_pct > 0.0:
+                sl_dist_pct = min(sl_dist_pct, eff_max_sl_pct)
             partial_taken = False
             if pos > 0:
-                hard_sl = entry_price * (1.0 - ap * sl_atr_mult)
+                hard_sl = entry_price * (1.0 - sl_dist_pct)
                 hard_tp = (entry_price * (1.0 + ap * tp_atr_mult)) if tp_atr_mult > 0.0 else 0.0
                 partial_tp_price = (entry_price * (1.0 + ap * partial_tp_mult)) if partial_tp_mult > 0.0 else 0.0
             else:
-                hard_sl = entry_price * (1.0 + ap * sl_atr_mult)
+                hard_sl = entry_price * (1.0 + sl_dist_pct)
                 hard_tp = (entry_price * (1.0 - ap * tp_atr_mult)) if tp_atr_mult > 0.0 else 0.0
                 partial_tp_price = (entry_price * (1.0 - ap * partial_tp_mult)) if partial_tp_mult > 0.0 else 0.0
+
+        # Arm resting Maker Limit Ambush at bar i close for evaluation on bar i+1
+        if pos == 0.0 and post_exit_cooldown == 0 and ambush_dir[i] != 0 and ambush_px[i] > 0.0 and target == 0.0:
+            a_dir = int(ambush_dir[i])
+            if locked_dir_until_reset == 0.0 or np.sign(a_dir) != locked_dir_until_reset:
+                a_sz = float(np.clip(ambush_size[i] * dd_throttle, 0.5, max_lev_cap))
+                pending_ambush = (a_dir, float(ambush_px[i]), a_sz, float(atr_pct[i]))
 
         # 3. Accrue perpetual funding cost on open position
         if pos != 0.0:
             f_cost = pos * funding_per_bar  # longs pay positive funding, shorts receive
-            equity *= (1.0 - f_cost)
+            cash_equity *= (1.0 - f_cost)
             total_funding += f_cost
             cur_rt_pnl -= f_cost
 
-        peak_equity = max(peak_equity, equity)
-        dd = (peak_equity - equity) / peak_equity if peak_equity > 0 else 0.0
+        # 4. Mark-to-Market unrealized PnL & intrabar worst-case High/Low Drawdown
+        if pos != 0.0 and entry_price > 0.0:
+            unrealized_r = pos * ((close[i] - entry_price) / entry_price)
+            mtm_equity = cash_equity * max(0.0, 1.0 + unrealized_r)
+            if entry_bar_idx < i or opened_via_ambush_this_bar:
+                worst_px = low[i] if pos > 0 else high[i]
+                worst_unreal_r = pos * ((worst_px - entry_price) / entry_price)
+                worst_mtm = cash_equity * max(0.0, 1.0 + worst_unreal_r)
+                if peak_equity > 0:
+                    max_dd = max(max_dd, (peak_equity - worst_mtm) / peak_equity)
+        else:
+            mtm_equity = cash_equity
+
+        peak_equity = max(peak_equity, mtm_equity)
+        dd = (peak_equity - mtm_equity) / peak_equity if peak_equity > 0 else 0.0
         max_dd = max(max_dd, dd)
-        bar_returns.append((equity - prev_eq) / prev_eq if prev_eq > 0 else 0.0)
+        bar_returns.append((mtm_equity - prev_mtm_eq) / prev_mtm_eq if prev_mtm_eq > 0 else 0.0)
 
     # Mark-to-market close at final bar
     if pos != 0.0 and entry_price > 0:
+        prev_mtm_eq = mtm_equity
         raw_r = pos * ((close[-1] - entry_price) / entry_price)
         fee_cost = abs(pos) * (fee_one_way + slippage_one_way)
         net_r = raw_r - fee_cost
-        equity *= (1.0 + net_r)
+        cash_equity *= (1.0 + net_r)
+        mtm_equity = cash_equity
         gross_pnl_sum += raw_r
         total_fees += fee_cost
         cur_rt_pnl += net_r
         trade_returns.append(cur_rt_pnl)
+        peak_equity = max(peak_equity, mtm_equity)
+        dd = (peak_equity - mtm_equity) / peak_equity if peak_equity > 0 else 0.0
+        max_dd = max(max_dd, dd)
+        bar_returns.append((mtm_equity - prev_mtm_eq) / prev_mtm_eq if prev_mtm_eq > 0 else 0.0)
+
+    equity = cash_equity
 
     wins = [r for r in trade_returns if r > 0]
     losses = [abs(r) for r in trade_returns if r < 0]
@@ -446,7 +499,7 @@ def simulate_walkforward_oos(
     pf = (sum(wins) / sum(losses)) if losses else (99.0 if wins else 0.0)
 
     br = np.array(bar_returns, dtype=np.float64)
-    std_r = float(np.std(br)) if len(br) > 1 else 0.0
+    std_r = float(np.std(br, ddof=1)) if len(br) > 1 else 0.0
     bpy = BARS_PER_YEAR.get(timeframe, 175200.0)
     sharpe = (float(np.mean(br)) / std_r * math.sqrt(bpy)) if std_r > 1e-12 else 0.0
     net_ret_pct = (equity - 1.0) * 100.0

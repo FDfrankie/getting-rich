@@ -54,23 +54,30 @@ def harvest_platform_capabilities(client: BrainClient) -> dict[str, Any]:
     base = client.BASE_URL.rstrip("/")
     sess = client.session
 
-    user_info: dict[str, Any] = {}
     r_user = sess.get(f"{base}/users/self", timeout=20)
-    if r_user.status_code == 200:
-        user_info = r_user.json() or {}
+    if r_user.status_code != 200:
+        raise RuntimeError(
+            f"GET /users/self failed with HTTP {r_user.status_code}: {getattr(r_user, 'text', '')[:200]}"
+        )
+    user_info: dict[str, Any] = r_user.json() or {}
 
-    operators: list[dict[str, Any]] = []
     r_ops = sess.get(f"{base}/operators", timeout=20)
-    if r_ops.status_code == 200:
-        raw_ops = r_ops.json()
-        if isinstance(raw_ops, list):
-            operators = raw_ops
-        elif isinstance(raw_ops, dict):
-            operators = list(raw_ops.get("results") or [])
+    if r_ops.status_code != 200:
+        raise RuntimeError(
+            f"GET /operators failed with HTTP {r_ops.status_code}: {getattr(r_ops, 'text', '')[:200]}"
+        )
+    operators: list[dict[str, Any]] = []
+    raw_ops = r_ops.json()
+    if isinstance(raw_ops, list):
+        operators = raw_ops
+    elif isinstance(raw_ops, dict):
+        operators = list(raw_ops.get("results") or [])
 
     unlocked_op_names = sorted({str(o.get("name") or "") for o in operators if o.get("name")})
 
     regions_summary: dict[str, Any] = {}
+    max_dataset_pages = 25
+    page_limit = 50
     for reg_code, prof in CONSULTANT_REGION_PROFILES.items():
         reg_entry: dict[str, Any] = {
             "default_universe": prof.default_universe,
@@ -81,30 +88,65 @@ def harvest_platform_capabilities(client: BrainClient) -> dict[str, Any]:
             "accessible": False,
         }
         try:
-            params = {
-                "instrumentType": "EQUITY",
-                "region": reg_code,
-                "delay": 1,
-                "universe": prof.default_universe,
-                "limit": 50,
-                "offset": 0,
-            }
-            r_ds = sess.get(f"{base}/data-sets", params=params, timeout=20)
-            if r_ds.status_code == 200:
+            all_results: list[dict[str, Any]] = []
+            seen_ds_ids: set[str] = set()
+            total_count: int | None = None
+            offset = 0
+            next_url: str | None = None
+            for page_idx in range(max_dataset_pages):
+                if next_url:
+                    url = f"{base}{next_url}" if next_url.startswith("/") else next_url
+                    r_ds = sess.get(url, timeout=20)
+                else:
+                    params = {
+                        "instrumentType": "EQUITY",
+                        "region": reg_code,
+                        "delay": 1,
+                        "universe": prof.default_universe,
+                        "limit": page_limit,
+                        "offset": offset,
+                    }
+                    r_ds = sess.get(f"{base}/data-sets", params=params, timeout=20)
+                if r_ds.status_code != 200:
+                    if page_idx > 0:
+                        reg_entry["error"] = f"HTTP {r_ds.status_code} on page {page_idx + 1}"
+                    else:
+                        reg_entry["error"] = f"HTTP {r_ds.status_code}"
+                    break
                 payload = r_ds.json() or {}
                 results = payload.get("results") or []
-                reg_entry["accessible"] = len(results) > 0
-                reg_entry["datasets_count"] = int(payload.get("count") or len(results))
-                reg_entry["datasets_d1"] = [
-                    {
-                        "id": d.get("id"),
-                        "name": d.get("name"),
-                        "category": (d.get("category") or {}).get("id") if isinstance(d.get("category"), dict) else d.get("category"),
-                        "valueScore": d.get("valueScore"),
-                        "fieldCount": d.get("fieldCount"),
-                    }
-                    for d in results
-                ]
+                if total_count is None and payload.get("count") is not None:
+                    total_count = int(payload.get("count") or 0)
+                if not results:
+                    break
+                for d in results:
+                    ds_id = str(d.get("id") or "")
+                    if ds_id:
+                        if ds_id in seen_ds_ids:
+                            continue
+                        seen_ds_ids.add(ds_id)
+                    all_results.append(d)
+                raw_next = payload.get("next")
+                next_url = str(raw_next).strip() if raw_next else None
+                if next_url:
+                    continue
+                offset += len(results)
+                if total_count is not None and len(all_results) >= total_count:
+                    break
+                if len(results) < page_limit:
+                    break
+            reg_entry["accessible"] = len(all_results) > 0
+            reg_entry["datasets_count"] = int(total_count if total_count is not None else len(all_results))
+            reg_entry["datasets_d1"] = [
+                {
+                    "id": d.get("id"),
+                    "name": d.get("name"),
+                    "category": (d.get("category") or {}).get("id") if isinstance(d.get("category"), dict) else d.get("category"),
+                    "valueScore": d.get("valueScore"),
+                    "fieldCount": d.get("fieldCount"),
+                }
+                for d in all_results
+            ]
         except Exception as exc:
             reg_entry["error"] = str(exc)
         regions_summary[reg_code] = reg_entry
@@ -128,7 +170,11 @@ def harvest_platform_capabilities(client: BrainClient) -> dict[str, Any]:
 
 def main() -> int:
     client = BrainClient()
-    snap = harvest_platform_capabilities(client)
+    try:
+        snap = harvest_platform_capabilities(client)
+    except Exception as exc:
+        print(f"[P79_SYNC_ERR] {exc}", file=sys.stderr)
+        return 1
     out_path = ROOT / "data_persistence" / "consultant_platform_capabilities.json"
     _atomic_write_json(out_path, snap)
     print(

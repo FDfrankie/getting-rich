@@ -20,7 +20,7 @@ services:
     runtime: docker
     plan: starter
     region: singapore
-    startCommand: python -m worldquant_brain.worker_main
+    startCommand: python scripts/headless_brain_miner.py --duration-minutes 0 --workers 2 --batch-size 5
     envVars:
       - key: DATABASE_URL
         fromDatabase:
@@ -32,7 +32,7 @@ services:
     name: antigravity-taiwan-universe
     runtime: docker
     schedule: "20 7 * * 1-5"
-    startCommand: python scripts/sync_taiwan_universe.py
+    startCommand: python -m taiwan_stock.universe_registry
     envVars:
       - key: DATABASE_URL
         fromDatabase:

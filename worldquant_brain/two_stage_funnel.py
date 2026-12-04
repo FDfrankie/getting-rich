@@ -464,21 +464,21 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
     {
         "name": "v9_pv13_customer_return_sig",
         "dataset_id": "pv13",
-        "expression": "group_neutralize(ts_decay_linear(rank(ts_backfill(pv13_custretsig_retsig, 5)), 5), pv13_h2_sector)",
+        "expression": "group_neutralize(ts_decay_linear(rank(ts_backfill(pv13_custretsig_retsig, 5)), 5), densify(pv13_h2_sector))",
         "neutralization": "SECTOR",
         "decay": 2,
     },
     {
         "name": "v9_pv13_competitor_pagerank_rev",
         "dataset_id": "pv13",
-        "expression": "group_neutralize(-rank(ts_backfill(pv13_com_page_rank, 20)) * rank(ts_delta(close, 5) / (close + 0.001)), pv13_1l_scibr)",
+        "expression": "group_neutralize(-rank(ts_backfill(pv13_com_page_rank, 20)) * rank(ts_delta(close, 5) / (close + 0.001)), densify(pv13_1l_scibr))",
         "neutralization": "INDUSTRY",
         "decay": 4,
     },
     {
         "name": "v9_pv13_hits_authority_mom",
         "dataset_id": "pv13",
-        "expression": "group_neutralize(rank(ts_backfill(pv13_com_rk_au, 20)) * rank(ts_zscore(returns, 20)), pv13_h2_sector)",
+        "expression": "group_neutralize(rank(ts_backfill(pv13_com_rk_au, 20)) * rank(ts_zscore(returns, 20)), densify(pv13_h2_sector))",
         "neutralization": "SECTOR",
         "decay": 4,
     },
@@ -761,13 +761,22 @@ _TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 def _sim_hash(expression: str, settings: Mapping[str, Any]) -> str:
     from worldquant_brain.canonical_ast import parse_fastexpr
 
+    raw_decay = settings.get("decay")
+    decay_val = int(raw_decay) if raw_decay is not None else 4
+    raw_trunc = settings.get("truncation")
+    trunc_val = round(float(raw_trunc), 4) if raw_trunc is not None else 0.08
+    raw_delay = settings.get("delay")
+    delay_val = int(raw_delay) if raw_delay is not None else 1
+
     norm = {
         "expr": parse_fastexpr(expression).canonical_expression,
-        "neutralization": str(settings.get("neutralization", "SUBINDUSTRY")).upper(),
-        "decay": int(settings.get("decay", 4) or 0),
-        "truncation": round(float(settings.get("truncation", 0.08) or 0.08), 4),
-        "universe": str(settings.get("universe", "TOP3000")).upper(),
-        "delay": int(settings.get("delay", 1) or 1),
+        "region": str(settings.get("region") or "USA").strip().upper(),
+        "neutralization": str(settings.get("neutralization") or "SUBINDUSTRY").strip().upper(),
+        "decay": decay_val,
+        "truncation": trunc_val,
+        "universe": str(settings.get("universe") or "TOP3000").strip().upper(),
+        "delay": delay_val,
+        "maxTrade": str(settings.get("maxTrade") or "OFF").strip().upper(),
     }
     return hashlib.sha256(json.dumps(norm, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -1534,13 +1543,14 @@ class TwoStageAlphaFunnel:
                     s_sett["universe"] = str(seed["universe"])
                 if seed.get("nanHandling"):
                     s_sett["nanHandling"] = str(seed["nanHandling"])
+                raw_dec = s_sett.get("decay")
+                s_sett["decay"] = max(int(raw_dec) if raw_dec is not None else 0, min_decay_for_expression(s_expr, s_ds))
                 sh_e = _sim_hash(s_expr, s_sett)
                 if self._is_tried(conn, sh_e):
                     continue
                 if self._is_repelled_by_reference(s_expr, submitted_skels, failure_toks):
                     self._mark_tried(conn, sh_e, s_expr, s_sett, "REPELLED", s_ds)
                     continue
-                s_sett["decay"] = max(int(s_sett.get("decay", 0) or 0), min_decay_for_expression(s_expr, s_ds))
                 if not lint_fastexpr(s_expr, s_sett).get("ok", False):
                     self._mark_tried(conn, sh_e, s_expr, s_sett, "LINT_BLOCKED", s_ds)
                     continue

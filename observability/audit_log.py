@@ -10,18 +10,39 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
-_SECRET = re.compile(r"(?i)(password|secret|token|authorization|api[_-]?key)")
+_SECRET = re.compile(
+    r"(?i)(password|passwd|secret|token|authorization|api[_-]?key|cookie|set[-_]?cookie|credential|private[-_]?key)"
+)
+_URL_CREDS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+):([^/\s@]*)@")
+_URL_USER_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+)@")
+_BEARER_RE = re.compile(r"(?i)\b(Bearer)\s+[A-Za-z0-9\-._~+/]+=*")
+_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?\b")
+_COOKIE_HDR_RE = re.compile(r"(?i)\b((?:set-)?cookie)\s*:\s*[^\r\n]+")
+
+
+def _scrub_str(text: str) -> str:
+    text = _URL_CREDS_RE.sub(r"\1***:***@", text)
+    text = _URL_USER_RE.sub(r"\1***@", text)
+    text = _BEARER_RE.sub(r"\1 ***", text)
+    text = _JWT_RE.sub("***", text)
+    text = _COOKIE_HDR_RE.sub(r"\1: ***", text)
+    return text
 
 
 def scrub(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {str(k): ("***" if _SECRET.search(str(k)) else scrub(v)) for k, v in value.items()}
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return [scrub(v) for v in value]
+    if isinstance(value, str):
+        return _scrub_str(value)
     return value
 
 
 class AuditLog:
+    @staticmethod
+    def scrub(value: Any) -> Any:
+        return scrub(value)
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = str(db_path)
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -55,7 +76,7 @@ class AuditLog:
               entity_type: str | None = None, entity_id: str | None = None) -> str:
         event_id = uuid.uuid4().hex
         now_iso = datetime.now(timezone.utc).isoformat()
-        details_str = json.dumps(scrub(details or {}), sort_keys=True, ensure_ascii=False)
+        details_str = json.dumps(scrub(details or {}), sort_keys=True, ensure_ascii=False, default=str)
         from worldquant_brain.sqlite_resilience import managed_connection
         with managed_connection(self.db_path, timeout=30.0) as conn:
             conn.execute(

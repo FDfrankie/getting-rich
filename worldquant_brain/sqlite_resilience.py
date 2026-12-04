@@ -8,6 +8,7 @@ import random
 import sqlite3
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Callable, Iterator, TypeVar
 
 _logger = logging.getLogger(__name__)
@@ -74,7 +75,7 @@ def execute_with_sqlite_retry(
     raise RuntimeError("execute_with_sqlite_retry exhausted without result")
 
 
-_CLOUD_SYNC_TOKENS = ("google drive", "我的雲端硬碟", "googledrive", "google", "onedrive", "dropbox")
+_CLOUD_SYNC_TOKENS = ("google drive", "我的雲端硬碟", "googledrive", "onedrive", "dropbox")
 
 
 def _is_cloud_synced_path(db_path: str) -> bool:
@@ -95,6 +96,7 @@ def _configure_connection(
     pragmas = [
         f"PRAGMA busy_timeout = {int(timeout * 1000)}",
         "PRAGMA synchronous = NORMAL",
+        "PRAGMA wal_autocheckpoint = 1000",
         "PRAGMA cache_size = -64000",
         "PRAGMA temp_store = MEMORY",
         "PRAGMA journal_size_limit = 67108864",
@@ -142,6 +144,7 @@ def managed_connection(
         except Exception as _exc:
             _logger.debug("sqlite_resilience close exception: %s", _exc)
 
+_SQL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _DDL_TABLE_RE = re.compile(
     r'CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+["`\[]?([A-Za-z_][A-Za-z0-9_]*)["`\]]?\s*\(',
     re.IGNORECASE,
@@ -259,7 +262,7 @@ def _extract_tables_from_ddl(ddl_sql: str) -> dict[str, dict[str, str]]:
                 continue
             parts = item.split(None, 1)
             col_name = parts[0].strip('"`[]')
-            if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", col_name):
+            if not _SQL_IDENT_RE.match(col_name):
                 continue
             col_def = parts[1].strip() if len(parts) > 1 else "TEXT"
             cols[col_name] = _sanitize_add_column_def(col_def)
@@ -274,8 +277,11 @@ def ensure_table_columns(
     expected_columns: dict[str, str],
 ) -> list[str]:
     """Auto-migrate missing columns onto an existing SQLite table without failing on legacy DBs."""
-    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", table_name):
+    if not _SQL_IDENT_RE.match(table_name):
         raise ValueError(f"Invalid SQLite table name: {table_name!r}")
+    for col_name in expected_columns:
+        if not _SQL_IDENT_RE.match(col_name):
+            raise ValueError(f"Invalid SQLite column name: {col_name!r}")
     cur = conn.execute(f"PRAGMA table_info({table_name})")
     existing = {str(row[1]) for row in cur.fetchall()}
     if not existing:
@@ -322,7 +328,12 @@ def ensure_schema_from_ddl(
 
 def open_sqlite_wal(db_path: str | Path, *, timeout: float = 30.0) -> sqlite3.Connection:
     """Open a SQLite connection configured with WAL mode, NORMAL sync, and busy_timeout."""
-    conn = sqlite3.connect(str(db_path), timeout=timeout)
+    db_str = str(db_path)
+    if db_str and db_str != ":memory:":
+        parent = os.path.dirname(os.path.abspath(db_str))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+    conn = sqlite3.connect(db_str, timeout=timeout)
     conn.row_factory = sqlite3.Row
-    _configure_connection(conn, str(db_path), timeout=timeout)
+    _configure_connection(conn, db_str, timeout=timeout)
     return conn

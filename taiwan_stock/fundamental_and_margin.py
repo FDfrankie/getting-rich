@@ -89,7 +89,7 @@ def parse_twse_margin_payload(payload: dict[str, Any]) -> dict[str, dict[str, fl
             "margin_change_lots": curr_margin - prev_margin,
             "short_balance_lots": curr_short,
             "short_change_lots": curr_short - prev_short,
-            "short_margin_ratio": round(curr_short / (curr_margin + 1e-6), 4),
+            "short_margin_ratio": round(curr_short / curr_margin, 4) if curr_margin > 0.0 and curr_short >= 0.0 else 0.0,
         }
     return out
 

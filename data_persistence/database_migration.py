@@ -1,10 +1,25 @@
 import os
 import sqlite3
+import time
+import uuid
+from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any
 
 from data_persistence.gdrive_sync import _DB_LOCK, BACKUP_DIR, STATE_DB_PATH
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
+
+
+def _replace_with_retry(src_path: str, dst_path: str, *, attempts: int = 5, base_delay: float = 0.05) -> None:
+    """Atomically replace dst_path with retry on transient Windows PermissionError."""
+    for attempt in range(max(1, attempts)):
+        try:
+            os.replace(src_path, dst_path)
+            return
+        except PermissionError:
+            if attempt >= attempts - 1:
+                raise
+            time.sleep(base_delay * (2 ** attempt))
 
 
 class DatabaseMigrationManager:
@@ -25,26 +40,38 @@ class DatabaseMigrationManager:
 
     def get_connection(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=15.0)
+        conn.execute("PRAGMA busy_timeout = 15000;")
         conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA synchronous = FULL;")
+        conn.execute("PRAGMA wal_autocheckpoint = 1000;")
         conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("PRAGMA busy_timeout = 15000;")
         return conn
 
     def backup_database(self, prefix: str = "migration") -> str:
         """升級前線上熱備份 (sqlite3.backup())"""
         ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         backup_file = os.path.join(self.backup_dir, f"{prefix}_backup_{ts}.db")
+        tmp_file = os.path.join(
+            self.backup_dir, f".{prefix}_backup_{ts}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        )
         with _DB_LOCK:
             if os.path.exists(self.db_path):
-                src_conn = sqlite3.connect(self.db_path, timeout=15.0)
-                dst_conn = sqlite3.connect(backup_file)
-                src_conn.backup(dst_conn)
-                dst_conn.close()
-                src_conn.close()
+                try:
+                    with closing(sqlite3.connect(self.db_path, timeout=15.0)) as src_conn:
+                        src_conn.execute("PRAGMA busy_timeout = 15000;")
+                        with closing(sqlite3.connect(tmp_file, timeout=15.0)) as dst_conn:
+                            src_conn.backup(dst_conn)
+                    _replace_with_retry(tmp_file, backup_file)
+                finally:
+                    if os.path.exists(tmp_file):
+                        try:
+                            os.unlink(tmp_file)
+                        except OSError:
+                            pass
             else:
                 # 若主 DB 尚未存在，建立空檔案備份
-                open(backup_file, "w").close()
+                with open(backup_file, "w", encoding="utf-8"):
+                    pass
         return backup_file
 
     def restore_database(self, backup_file: str) -> bool:
@@ -52,21 +79,42 @@ class DatabaseMigrationManager:
         if not os.path.exists(backup_file):
             raise FileNotFoundError(f"Backup file not found: {backup_file}")
         with _DB_LOCK:
-            src_conn = sqlite3.connect(backup_file)
-            dst_conn = sqlite3.connect(self.db_path, timeout=15.0)
-            src_conn.backup(dst_conn)
-            dst_conn.close()
-            src_conn.close()
+            with closing(sqlite3.connect(backup_file, timeout=15.0)) as src_conn:
+                with closing(sqlite3.connect(self.db_path, timeout=15.0)) as dst_conn:
+                    dst_conn.execute("PRAGMA busy_timeout = 15000;")
+                    src_conn.backup(dst_conn)
         return True
 
     def init_migration_table(self, conn: sqlite3.Connection):
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS schema_migrations (
-                version INTEGER PRIMARY KEY,
-                description TEXT NOT NULL,
-                applied_at TEXT NOT NULL
-            )
-        """)
+        cols = conn.execute("PRAGMA table_info(schema_migrations)").fetchall()
+        if cols:
+            ver_col = next((c for c in cols if str(c[1]).lower() == "version"), None)
+            if ver_col is not None and str(ver_col[2] or "").strip().upper() != "TEXT":
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS schema_migrations_v2 (
+                        version TEXT PRIMARY KEY,
+                        description TEXT NOT NULL,
+                        applied_at TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO schema_migrations_v2 (version, description, applied_at)
+                    SELECT CAST(version AS TEXT), description, applied_at FROM schema_migrations
+                    """
+                )
+                conn.execute("DROP TABLE schema_migrations")
+                conn.execute("ALTER TABLE schema_migrations_v2 RENAME TO schema_migrations")
+        else:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version TEXT PRIMARY KEY,
+                    description TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                )
+            """)
         conn.commit()
 
     def get_applied_versions(self, conn: sqlite3.Connection) -> list[int]:
@@ -89,28 +137,31 @@ class DatabaseMigrationManager:
         每筆 migration 前先 backup，遇錯可安全還原
         """
         backup_file = self.backup_database(prefix="pre_migration")
-        conn = self.get_connection()
-        self.init_migration_table(conn)
-        applied = set(self.get_applied_versions(conn))
-
         migrations = [
             (1, "Create core trading tables", self._migration_v1),
             (2, "Create idempotency and manual control tables", self._migration_v2),
             (3, "Add reconciliation indices and constraints", self._migration_v3),
         ]
 
-        newly_applied = []
+        newly_applied: list[int] = []
         try:
-            for ver, desc, func in migrations:
-                if ver not in applied:
-                    func(conn)
-                    conn.execute(
-                        "INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)",
-                        (ver, desc, datetime.now(timezone.utc).isoformat()),
-                    )
-                    conn.commit()
-                    newly_applied.append(ver)
-            conn.close()
+            with closing(self.get_connection()) as conn:
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                self.init_migration_table(conn)
+                applied = set(self.get_applied_versions(conn))
+
+                for ver, desc, func in migrations:
+                    if ver not in applied:
+                        if not conn.in_transaction:
+                            conn.execute("BEGIN IMMEDIATE")
+                        func(conn)
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)",
+                            (str(ver), desc, datetime.now(timezone.utc).isoformat()),
+                        )
+                        conn.commit()
+                        newly_applied.append(ver)
             return {
                 "success": True,
                 "backup_file": backup_file,
@@ -118,28 +169,33 @@ class DatabaseMigrationManager:
                 "current_version": max(applied.union(newly_applied)) if (applied or newly_applied) else 0,
             }
         except Exception as e:
-            conn.close()
-            # 自動還原
+            # 自動還原 (連線已由 closing() 關閉)
             self.restore_database(backup_file)
             return {"success": False, "error": str(e), "restored_from": backup_file}
 
     def _migration_v1(self, conn: sqlite3.Connection):
-        cur = conn.cursor()
-        cur.execute("""
+        ddl = """
             CREATE TABLE IF NOT EXISTS bot_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 timestamp TEXT NOT NULL,
                 message TEXT NOT NULL
-            )
-        """)
-        cur.execute("""
+            );
             CREATE TABLE IF NOT EXISTS bot_state (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
                 updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-            )
-        """)
-        cur.execute("""
+            );
+            CREATE TABLE IF NOT EXISTS post_mortems (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                entry_price REAL,
+                exit_price REAL,
+                loss_amount REAL,
+                loss_pct REAL,
+                cause_analysis TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS orders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 exchange_order_id TEXT,
@@ -153,9 +209,7 @@ class DatabaseMigrationManager:
                 status TEXT NOT NULL,
                 reason TEXT,
                 timestamp TEXT NOT NULL
-            )
-        """)
-        cur.execute("""
+            );
             CREATE TABLE IF NOT EXISTS positions (
                 symbol TEXT PRIMARY KEY,
                 side TEXT NOT NULL,
@@ -164,21 +218,34 @@ class DatabaseMigrationManager:
                 unrealized_pnl REAL,
                 leverage INTEGER DEFAULT 1,
                 updated_at TEXT NOT NULL
-            )
-        """)
-        cur.execute("""
+            );
+            CREATE TABLE IF NOT EXISTS trade_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                symbol TEXT NOT NULL,
+                action TEXT NOT NULL,
+                side TEXT NOT NULL,
+                price REAL NOT NULL,
+                amount REAL NOT NULL,
+                pnl REAL,
+                pnl_pct REAL,
+                reason TEXT,
+                timestamp TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS account_equity (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 total_equity REAL NOT NULL,
                 balance_usdt REAL NOT NULL,
                 unrealized_pnl REAL NOT NULL,
                 timestamp TEXT NOT NULL
-            )
-        """)
+            );
+        """
+        cur = conn.cursor()
+        for stmt in (s.strip() for s in ddl.split(";") if s.strip()):
+            cur.execute(stmt)
+        ensure_schema_from_ddl(conn, ddl)
 
     def _migration_v2(self, conn: sqlite3.Connection):
-        cur = conn.cursor()
-        cur.execute("""
+        ddl = """
             CREATE TABLE IF NOT EXISTS idempotent_orders (
                 client_order_id TEXT PRIMARY KEY,
                 idempotency_key TEXT UNIQUE NOT NULL,
@@ -192,9 +259,7 @@ class DatabaseMigrationManager:
                 error_message TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
-            )
-        """)
-        cur.execute("""
+            );
             CREATE TABLE IF NOT EXISTS manual_overrides (
                 symbol TEXT PRIMARY KEY,
                 is_locked INTEGER NOT NULL DEFAULT 1,
@@ -204,8 +269,12 @@ class DatabaseMigrationManager:
                 stop_loss_price REAL,
                 take_profit_price REAL,
                 updated_at TEXT NOT NULL
-            )
-        """)
+            );
+        """
+        cur = conn.cursor()
+        for stmt in (s.strip() for s in ddl.split(";") if s.strip()):
+            cur.execute(stmt)
+        ensure_schema_from_ddl(conn, ddl)
 
     def _migration_v3(self, conn: sqlite3.Connection):
         cur = conn.cursor()

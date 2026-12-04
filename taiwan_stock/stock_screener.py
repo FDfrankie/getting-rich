@@ -5,7 +5,11 @@ import pandas as pd
 import yfinance as yf
 
 from taiwan_stock.config import DEFAULT_WATCHLIST, PARAMS
-from taiwan_stock.universe_registry import TaiwanUniverseRegistry, build_yuanta_style_quote_panel
+from taiwan_stock.universe_registry import (
+    TaiwanUniverseRegistry,
+    build_yuanta_style_quote_panel,
+    get_taiwan_tick_size,
+)
 
 
 class StockScreener:
@@ -156,19 +160,12 @@ class StockScreener:
 
             def _snap_twse_tick(px: float) -> float:
                 p_val = max(float(px), 0.01)
-                if p_val < 10:
-                    tick = 0.01
-                elif p_val < 50:
-                    tick = 0.05
-                elif p_val < 100:
-                    tick = 0.1
-                elif p_val < 500:
-                    tick = 0.5
-                elif p_val < 1000:
-                    tick = 1.0
-                else:
-                    tick = 5.0
-                return round(round(p_val / tick) * tick, 2)
+                tick = get_taiwan_tick_size(p_val)
+                snapped = round(round(p_val / tick) * tick, 2)
+                new_tick = get_taiwan_tick_size(max(snapped, 0.01))
+                if new_tick != tick:
+                    snapped = round(round(snapped / new_tick) * new_tick, 2)
+                return snapped
 
             atr = curr["ATR"] if not np.isnan(curr["ATR"]) else (curr["Close"] * 0.03)
             suggested_stop_loss = _snap_twse_tick(curr["Close"] - (atr * PARAMS["atr_stop_loss_multiplier"]))
@@ -206,7 +203,7 @@ class StockScreener:
                 "is_weak": len(bearish_signals) > 0 or (curr["MA5"] < curr["MA20"]),
                 "adv5_twd": round(adv5_twd, 0),
                 "is_disposition": bool(meta.get("is_disposition") or meta.get("is_full_delivery")),
-                "meets_threshold": blended_score >= 55 and suit.get("verdict_code") != "CAUTION" and (adv5_twd >= float(PARAMS.get("min_adv5_twd", 10_000_000.0)) if adv5_twd > 0 else True) and (not bool(meta.get("is_disposition") or meta.get("is_full_delivery"))),
+                "meets_threshold": blended_score >= 55 and suit.get("verdict_code") != "CAUTION" and float(curr["Volume"]) > 0.0 and adv5_twd >= float(PARAMS.get("min_adv5_twd", 10_000_000.0)) and (not bool(meta.get("is_disposition") or meta.get("is_full_delivery"))),
                 "stop_loss": suggested_stop_loss,
                 "target_price": suggested_target,
                 "risk_reward_ratio": "1 : 2.0",

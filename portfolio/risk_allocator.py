@@ -64,6 +64,21 @@ def compute_conformal_var_leverage_cap(
     }
 
 
+def _normalize_symbol(symbol: str) -> str:
+    """Strip exchange settlement suffixes (e.g. 'BTC/USDT:USDT' -> 'BTC/USDT') and normalize case."""
+    s = str(symbol or "").strip().upper()
+    if ":" in s:
+        s = s.split(":", 1)[0]
+    return s
+
+
+def _is_finite_number(val: Any) -> bool:
+    try:
+        return math.isfinite(float(val))
+    except (TypeError, ValueError):
+        return False
+
+
 def apply_correlation_discount(
     symbol: str,
     requested_notional: float,
@@ -74,22 +89,58 @@ def apply_correlation_discount(
     proposed_side: str = "LONG",
 ) -> dict[str, Any]:
     """HRP / Pairwise Correlation Discount preventing hidden multi-coin stacked bets."""
+    if not _is_finite_number(requested_notional) or not _is_finite_number(corr_threshold):
+        return {
+            "adjusted_notional": 0.0,
+            "discount_factor": 0.0,
+            "correlated_peers": [],
+            "error": "NON_FINITE_INPUT",
+        }
     req = max(0.0, float(requested_notional))
     if not corr_matrix or not active_positions:
         return {"adjusted_notional": req, "discount_factor": 1.0, "correlated_peers": []}
 
-    sym_u = str(symbol or "").strip().upper()
+    sym_u = _normalize_symbol(symbol)
     side_sign = -1.0 if str(proposed_side or "LONG").strip().upper() == "SHORT" else 1.0
     corr_sum = 0.0
     peers: list[dict[str, Any]] = []
 
-    sym_row = corr_matrix.get(sym_u) or corr_matrix.get(symbol) or {}
+    norm_corr: dict[str, dict[str, float]] = {}
+    for rk, row in corr_matrix.items():
+        if not isinstance(row, Mapping):
+            return {
+                "adjusted_notional": 0.0,
+                "discount_factor": 0.0,
+                "correlated_peers": [],
+                "error": "INVALID_CORR_MATRIX",
+            }
+        rk_norm = _normalize_symbol(rk)
+        dest_row = norm_corr.setdefault(rk_norm, {})
+        for ck, rho_val in row.items():
+            if not _is_finite_number(rho_val):
+                return {
+                    "adjusted_notional": 0.0,
+                    "discount_factor": 0.0,
+                    "correlated_peers": [],
+                    "error": "NON_FINITE_INPUT",
+                }
+            dest_row[_normalize_symbol(ck)] = float(rho_val)
+
+    norm_positions: dict[str, float] = {}
     for other, pos_val in active_positions.items():
-        other_u = str(other or "").strip().upper()
-        if other_u == sym_u:
-            continue
-        p_f = float(pos_val or 0.0)
-        if abs(p_f) <= 0.0:
+        if pos_val is not None and not _is_finite_number(pos_val):
+            return {
+                "adjusted_notional": 0.0,
+                "discount_factor": 0.0,
+                "correlated_peers": [],
+                "error": "NON_FINITE_INPUT",
+            }
+        other_u = _normalize_symbol(other)
+        norm_positions[other_u] = norm_positions.get(other_u, 0.0) + float(pos_val or 0.0)
+
+    sym_row = norm_corr.get(sym_u, {})
+    for other_u, p_f in norm_positions.items():
+        if other_u == sym_u or abs(p_f) <= 0.0:
             continue
         # Only discount same-direction directional stacking (positive signed positions default same side)
         other_sign = -1.0 if p_f < 0.0 else 1.0
@@ -97,14 +148,11 @@ def apply_correlation_discount(
             continue
         rho = sym_row.get(other_u)
         if rho is None:
-            rho = sym_row.get(other)
-        if rho is None:
-            other_row = corr_matrix.get(other_u) or corr_matrix.get(other) or {}
-            rho = other_row.get(sym_u, other_row.get(symbol, 0.0))
-        rho_f = float(rho or 0.0)
+            rho = norm_corr.get(other_u, {}).get(sym_u, 0.0)
+        rho_f = float(rho)
         if rho_f > float(corr_threshold):
             corr_sum += rho_f
-            peers.append({"symbol": other, "rho": round(rho_f, 4)})
+            peers.append({"symbol": other_u, "rho": round(rho_f, 4)})
 
     discount_factor = 1.0 / (1.0 + max(0.0, corr_sum))
     return {
@@ -136,7 +184,8 @@ class PortfolioRiskAllocator:
         soft_drawdown_pct: float = 0.08,
         hard_drawdown_pct: float = 0.15,
     ) -> None:
-        self.total_equity_usdt = max(0.0, float(total_equity_usdt))
+        eq = float(total_equity_usdt)
+        self.total_equity_usdt = max(0.0, eq) if math.isfinite(eq) else eq
         self.max_open_positions = max(1, int(max_open_positions))
         self.max_total_exposure_pct = max(0.1, float(max_total_exposure_pct))
         self.max_single_symbol_pct = max(0.05, float(max_single_symbol_pct))
@@ -163,36 +212,34 @@ class PortfolioRiskAllocator:
         returns_series: Sequence[float] | Any = None,
         proposed_side: str = "LONG",
     ) -> PortfolioAllocationDecision:
-        if not math.isfinite(float(requested_notional_usdt)) or not math.isfinite(float(current_drawdown_pct)):
+        if (
+            not _is_finite_number(requested_notional_usdt)
+            or not _is_finite_number(current_drawdown_pct)
+            or not _is_finite_number(self.total_equity_usdt)
+            or not _is_finite_number(min_notional_usdt)
+        ):
             return PortfolioAllocationDecision(False, symbol, 0.0, "NON_FINITE_INPUT")
-        state = str(self.trading_state or "ACTIVE").strip().upper()
-        if state == "HALTED":
-            try:
-                from notifications.alert_manager import AlertSeverity, notify_alert
-                notify_alert(
-                    "CRYPTO_PORTFOLIO_HALTED",
-                    f"Blocked {symbol}: PortfolioRiskAllocator state=HALTED (drawdown={current_drawdown_pct:.2%})",
-                    severity=AlertSeverity.CRITICAL,
-                )
-            except Exception:
-                pass
-            return PortfolioAllocationDecision(False, symbol, 0.0, "TRADING_STATE_HALTED")
-        current_sym = abs(float(active_positions_notional.get(symbol, 0.0)))
+
+        norm_sym = _normalize_symbol(symbol)
+        norm_positions: dict[str, float] = {}
+        for k, v in (active_positions_notional or {}).items():
+            if not _is_finite_number(v):
+                return PortfolioAllocationDecision(False, symbol, 0.0, "NON_FINITE_INPUT")
+            nk = _normalize_symbol(k)
+            norm_positions[nk] = norm_positions.get(nk, 0.0) + float(v)
+
+        if corr_matrix:
+            for row in corr_matrix.values():
+                if not isinstance(row, Mapping):
+                    return PortfolioAllocationDecision(False, symbol, 0.0, "INVALID_CORR_MATRIX")
+                for rho in row.values():
+                    if not _is_finite_number(rho):
+                        return PortfolioAllocationDecision(False, symbol, 0.0, "NON_FINITE_INPUT")
+
+        current_sym = abs(norm_positions.get(norm_sym, 0.0))
         req = max(0.0, float(requested_notional_usdt))
-        if not is_reduce_only and req > 0.0:
-            if corr_matrix:
-                corr_adj = apply_correlation_discount(
-                    symbol,
-                    req,
-                    active_positions_notional,
-                    corr_matrix,
-                    proposed_side=proposed_side,
-                )
-                req = float(corr_adj["adjusted_notional"])
-            if returns_series is not None:
-                cvar_info = compute_conformal_var_leverage_cap(returns_series)
-                var_cap_notional = self.total_equity_usdt * float(cvar_info["leverage_cap"])
-                req = min(req, var_cap_notional)
+
+        # Reduce-only closes MUST bypass HALTED / REDUCING / hard-drawdown halts
         if is_reduce_only:
             if current_sym <= 0.0:
                 return PortfolioAllocationDecision(False, symbol, 0.0, "REDUCE_ONLY_NO_POSITION")
@@ -202,6 +249,19 @@ class PortfolioRiskAllocator:
                 approved_notional_usdt=round(min(req, current_sym), 2),
                 reason="REDUCE_ONLY_EXEMPT",
             )
+
+        state = str(self.trading_state or "ACTIVE").strip().upper()
+        if state == "HALTED":
+            try:
+                from notifications.alert_manager import AlertSeverity, notify_alert
+                notify_alert(
+                    "CRYPTO_PORTFOLIO_HALTED",
+                    f"Blocked {symbol}: PortfolioRiskAllocator state=HALTED (drawdown={float(current_drawdown_pct):.2%})",
+                    severity=AlertSeverity.CRITICAL,
+                )
+            except Exception:
+                pass
+            return PortfolioAllocationDecision(False, symbol, 0.0, "TRADING_STATE_HALTED")
 
         if state == "REDUCING" or float(current_drawdown_pct) >= self.hard_drawdown_pct:
             try:
@@ -215,13 +275,28 @@ class PortfolioRiskAllocator:
                 pass
             return PortfolioAllocationDecision(False, symbol, 0.0, "DRAWDOWN_OR_REDUCING_BLOCK_NEW_RISK")
 
+        if req > 0.0:
+            if corr_matrix:
+                corr_adj = apply_correlation_discount(
+                    symbol,
+                    req,
+                    norm_positions,
+                    corr_matrix,
+                    proposed_side=proposed_side,
+                )
+                if corr_adj.get("error"):
+                    return PortfolioAllocationDecision(False, symbol, 0.0, str(corr_adj["error"]))
+                req = float(corr_adj["adjusted_notional"])
+            if returns_series is not None:
+                cvar_info = compute_conformal_var_leverage_cap(returns_series)
+                var_cap_notional = self.total_equity_usdt * float(cvar_info["leverage_cap"])
+                req = min(req, var_cap_notional)
+
         if self.total_equity_usdt <= 0:
             return PortfolioAllocationDecision(False, symbol, 0.0, "ZERO_EQUITY")
 
-        if not math.isfinite(self.total_equity_usdt):
-            return PortfolioAllocationDecision(False, symbol, 0.0, "NON_FINITE_INPUT")
-        open_syms = {k for k, v in active_positions_notional.items() if abs(float(v)) > 0}
-        if symbol not in open_syms and len(open_syms) >= self.max_open_positions:
+        open_syms = {k for k, v in norm_positions.items() if abs(v) > 0}
+        if norm_sym not in open_syms and len(open_syms) >= self.max_open_positions:
             return PortfolioAllocationDecision(
                 allowed=False,
                 symbol=symbol,
@@ -229,7 +304,7 @@ class PortfolioRiskAllocator:
                 reason=f"MAX_OPEN_POSITIONS_REACHED:{len(open_syms)}/{self.max_open_positions}",
             )
 
-        current_total = sum(abs(float(v)) for v in active_positions_notional.values())
+        current_total = sum(abs(v) for v in norm_positions.values())
         dd_scale = 0.5 if float(current_drawdown_pct) >= self.soft_drawdown_pct else 1.0
         if dd_scale < 1.0:
             try:

@@ -2,9 +2,44 @@
 from __future__ import annotations
 
 import os
-import shutil
 import sqlite3
+import time
+import uuid
+from contextlib import closing
 from pathlib import Path
+
+
+def _replace_with_retry(src_path: Path, dst_path: Path, *, attempts: int = 5, base_delay: float = 0.05) -> None:
+    """Atomically replace dst_path with retry on transient Windows PermissionError."""
+    for attempt in range(max(1, attempts)):
+        try:
+            os.replace(src_path, dst_path)
+            return
+        except PermissionError:
+            if attempt >= attempts - 1:
+                raise
+            time.sleep(base_delay * (2 ** attempt))
+
+
+def _atomic_sqlite_backup(src_db: Path, dst_db: Path, *, timeout: float = 10.0) -> None:
+    """Snapshot a SQLite database safely via sqlite3.backup() and atomic replace."""
+    dst_db.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dst_db.parent / f".{dst_db.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        with closing(sqlite3.connect(str(src_db), timeout=timeout)) as src_conn:
+            try:
+                src_conn.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
+            except sqlite3.OperationalError:
+                pass
+            with closing(sqlite3.connect(str(tmp_path), timeout=timeout)) as dst_conn:
+                src_conn.backup(dst_conn)
+        _replace_with_retry(tmp_path, dst_db)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
 
 
 def is_cloud_synced_path(path: str | Path) -> bool:
@@ -21,6 +56,10 @@ def resolve_sqlite_path(
 ) -> str:
     """Return env override if set; otherwise use non-synced local dir on Windows cloud-synced repos."""
     override = os.getenv(env_var, "").strip()
+    if not override and env_var == "BRAIN_DB_PATH":
+        override = os.getenv("ALPHA_VAULT_DB_PATH", "").strip()
+    elif not override and env_var == "ALPHA_VAULT_DB_PATH":
+        override = os.getenv("BRAIN_DB_PATH", "").strip()
     if override:
         return override
 
@@ -39,7 +78,7 @@ def resolve_sqlite_path(
     target = target_dir / default_filename
     if not target.exists() and legacy.exists():
         try:
-            shutil.copy2(legacy, target)
+            _atomic_sqlite_backup(legacy, target, timeout=15.0)
         except Exception:
             return str(legacy)
     return str(target)
@@ -51,15 +90,6 @@ def backup_sqlite_to_drive(local_db_path: str | Path, backup_dir: str | Path, fi
     if not src_path.exists() or str(local_db_path) == ":memory:":
         return None
     dest_dir = Path(backup_dir)
-    dest_dir.mkdir(parents=True, exist_ok=True)
     dest_path = dest_dir / (filename or src_path.name)
-    tmp_path = dest_dir / f".{dest_path.name}.tmp"
-    src_conn = sqlite3.connect(str(src_path), timeout=10.0)
-    dst_conn = sqlite3.connect(str(tmp_path), timeout=10.0)
-    try:
-        src_conn.backup(dst_conn)
-    finally:
-        dst_conn.close()
-        src_conn.close()
-    os.replace(tmp_path, dest_path)
+    _atomic_sqlite_backup(src_path, dest_path, timeout=10.0)
     return str(dest_path)

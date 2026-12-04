@@ -117,7 +117,7 @@ V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
         "consultant_only": False,
         "neutralization": "INDUSTRY",
         "decay": 2,
-        "expression": "group_rank(ts_backfill((book_value + 0.3 * sga_expense) / cap, 60), industry)",
+        "expression": "group_rank(ts_backfill((equity + 0.3 * sga) / cap, 60), industry)",
         "paper_theme": "Intangible & organizational capital value factor revival (FAJ/JFE 2025-2026)",
     },
     # --- 3. Analyst Revision & Sticky Expectations (JBFA 2025 / JFE 2026) ---
@@ -307,7 +307,7 @@ V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
         "name": "v154_nonusa_intraday_overnight_decomp",
         "domain": "pv1",
         "dataset_id": "pv1",
-        "regions": ("EUR", "ASI", "JPN", "KOR", "TWN"),
+        "regions": ("EUR", "ASI", "GLB"),
         "consultant_only": True,
         "neutralization": "COUNTRY",
         "decay": 4,

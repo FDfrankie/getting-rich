@@ -56,20 +56,27 @@ class AuthManager:
             return session
 
     def validate_csrf(self, session_id: str, csrf_token: str) -> bool:
+        if not session_id or not csrf_token or not isinstance(csrf_token, str):
+            return False
         session = self.get_session(session_id)
         if not session:
             return False
-        return hmac.compare_digest(session.get("csrf_token", ""), csrf_token)
+        expected = session.get("csrf_token")
+        if not expected or not isinstance(expected, str):
+            return False
+        return hmac.compare_digest(expected, csrf_token)
 
     def check_permission(self, session_id: str | None, required_role: str) -> bool:
+        role_hierarchy = {Role.VIEWER: 1, Role.OPERATOR: 2, Role.ADMIN: 3}
+        if required_role not in role_hierarchy:
+            return False
         session = self.get_session(session_id)
         if not session:
             # 預設訪客僅擁有 VIEWER 唯讀權限
             return required_role == Role.VIEWER
 
         role = session.get("role", Role.VIEWER)
-        role_hierarchy = {Role.VIEWER: 1, Role.OPERATOR: 2, Role.ADMIN: 3}
-        return role_hierarchy.get(role, 0) >= role_hierarchy.get(required_role, 1)
+        return role_hierarchy.get(role, 0) >= role_hierarchy[required_role]
 
 
 auth_manager = AuthManager()

@@ -1,11 +1,14 @@
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
 import sys
 import threading
 import time
+
+_logger = logging.getLogger(__name__)
 
 for _stream in (sys.stdout, sys.stderr):
     if _stream is not None and hasattr(_stream, "reconfigure"):
@@ -78,8 +81,6 @@ except ImportError:
     RLAlphaStrategy = None
 
 from taiwan_stock.universe_registry import DEFAULT_POPULAR_WATCHLIST, MARKET_INDICES, POPULAR_WATCHLIST_IS_FULL_UNIVERSE, TaiwanUniverseRegistry, build_yuanta_style_quote_panel
-import logging
-_logger = logging.getLogger(__name__)
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
 from observability.telemetry import build_platform_observability_report
 from worldquant_brain.candidate_utility import evaluate_candidate
@@ -106,6 +107,7 @@ STATE_DB_PATH = os.path.join(DATA_DIR, "system_state.db")
 # 全域狀態管理者 (背景常駐 Background Worker)
 class QuantAppContext:
     def __init__(self):
+        self._state_lock = threading.RLock()
         self.market_analyzer = MarketAnalyzer()
         self.stock_screener = StockScreener()
         self.report_gen = ReportGenerator()
@@ -164,6 +166,10 @@ class QuantAppContext:
                 self.active_bot.reconciliation_service = self.reconciliation_service
         else:
             # Fallback placeholder when heavy ML/RL bot is unavailable
+            class _DummySync:
+                def get_recent_orders(self, limit: int = 20):
+                    return []
+
             class _DummyBot:
                 def __init__(self, symbol):
                     self.symbol = symbol
@@ -172,6 +178,7 @@ class QuantAppContext:
                     self.balance_usdt = INITIAL_BALANCE_USDT
                     self.entry_price = 0.0
                     self.exchange_adapter = None
+                    self.sync = _DummySync()
 
                 def step(self):
                     pass
@@ -280,12 +287,14 @@ class QuantAppContext:
         獲取大盤多空結構計算結果，實施 60 秒快取保護並強制與報告共用同一份結果
         """
         now = time.time()
-        if not force_refresh and self.last_taiwan_market and (now - self.last_taiwan_calc_time < 60):
-            return self.last_taiwan_market
+        with self._state_lock:
+            if not force_refresh and self.last_taiwan_market and (now - self.last_taiwan_calc_time < 60):
+                return self.last_taiwan_market
 
         res = self.market_analyzer.analyze()
-        self.last_taiwan_market = res
-        self.last_taiwan_calc_time = now
+        with self._state_lock:
+            self.last_taiwan_market = res
+            self.last_taiwan_calc_time = time.time()
         return res
 
     def get_taiwan_screener_detailed(self, force_refresh: bool = False) -> dict[str, Any]:
@@ -293,11 +302,13 @@ class QuantAppContext:
         獲取台股選股詳細清單 (含選股透明度與空頭避險閉環)
         """
         now = time.time()
-        if not force_refresh and self.last_taiwan_screener_detailed and (now - self.last_taiwan_calc_time < 60):
-            return self.last_taiwan_screener_detailed
+        with self._state_lock:
+            if not force_refresh and self.last_taiwan_screener_detailed and (now - self.last_taiwan_calc_time < 60):
+                return self.last_taiwan_screener_detailed
 
         detailed = self.stock_screener.run_screener_detailed()
-        self.last_taiwan_screener_detailed = detailed
+        with self._state_lock:
+            self.last_taiwan_screener_detailed = detailed
         return detailed
 
     def _parse_recon_snapshot(self, now: datetime) -> ReconciliationSnapshot:
@@ -438,9 +449,14 @@ class QuantAppContext:
         """寫入記憶體並同步持久化到 SQLite 磁碟"""
         ts = _now_taipei().strftime("%H:%M:%S")
         formatted = f"[{ts}] {msg}"
-        self.bot_logs.append(formatted)
-        if len(self.bot_logs) > 120:
-            self.bot_logs.pop(0)
+        with self._state_lock:
+            self.bot_logs.append(formatted)
+            if len(self.bot_logs) > 120:
+                self.bot_logs.pop(0)
+            strat_name = self.bot_strategy_name
+            exec_mode = self.execution_mode
+            bot_pos = self.active_bot.position
+            bot_bal = self.active_bot.balance_usdt
 
         # 寫入磁碟 SQLite
         try:
@@ -450,19 +466,19 @@ class QuantAppContext:
             cur.execute("INSERT INTO bot_logs (timestamp, message) VALUES (?, ?)", (ts, msg))
             cur.execute(
                 "REPLACE INTO bot_state (key, value, updated_at) VALUES ('bot_strategy_name', ?, ?)",
-                (self.bot_strategy_name, now_dt),
+                (strat_name, now_dt),
             )
             cur.execute(
                 "REPLACE INTO bot_state (key, value, updated_at) VALUES ('execution_mode', ?, ?)",
-                (self.execution_mode, now_dt),
+                (exec_mode, now_dt),
             )
             cur.execute(
                 "REPLACE INTO bot_state (key, value, updated_at) VALUES ('position', ?, ?)",
-                (str(self.active_bot.position), now_dt),
+                (str(bot_pos), now_dt),
             )
             cur.execute(
                 "REPLACE INTO bot_state (key, value, updated_at) VALUES ('balance_usdt', ?, ?)",
-                (str(self.active_bot.balance_usdt), now_dt),
+                (str(bot_bal), now_dt),
             )
             conn.commit()
             conn.close()
@@ -470,11 +486,14 @@ class QuantAppContext:
             _logger.debug("web_ui/server.py:L467 suppressed exception: %s", _silent_exc)
 
     def switch_bot_strategy(self, strat_name: str):
-        self.bot_strategy_name = strat_name
+        with self._state_lock:
+            self.bot_strategy_name = strat_name
+            exec_mode = self.execution_mode
+            cur_bot = self.active_bot
         adapter = (
             self.testnet_client
-            if self.execution_mode == "BINANCE_TESTNET"
-            else (self.bitunix_client if self.execution_mode == "BITUNIX_LIVE" else None)
+            if exec_mode == "BINANCE_TESTNET"
+            else (self.bitunix_client if exec_mode == "BITUNIX_LIVE" else None)
         )
         lgbm_path = os.path.join(DATA_DIR, "models", "crypto_lgbm_weights.joblib")
         ppo_path = os.path.join(DATA_DIR, "models", "crypto_ppo_agent.pt")
@@ -498,22 +517,24 @@ class QuantAppContext:
         else:
             strat = MomentumBreakoutStrategy()
         if CryptoTradingBot is not None:
-            prev_bal = float(getattr(self.active_bot, "balance_usdt", INITIAL_BALANCE_USDT) or INITIAL_BALANCE_USDT)
-            prev_pos = float(getattr(self.active_bot, "position", 0.0) or 0.0)
-            self.active_bot = CryptoTradingBot(symbol=self.active_bot.symbol, strategy=strat, exchange_adapter=adapter)
-            self.active_bot.reconciliation_service = self.reconciliation_service
-            self.active_bot.balance_usdt = prev_bal
-            self.active_bot.position = prev_pos
-            rm = getattr(self.active_bot, "risk_manager", None)
-            if rm is not None and prev_bal > 0:
-                if hasattr(rm, "reanchor_capital"):
-                    rm.reanchor_capital(prev_bal)
-                else:
-                    rm.initial_capital = prev_bal
-                    rm.peak_capital = prev_bal
-                    rm.current_capital = prev_bal
-                    rm.is_halted = False
-            self._risk_capital_anchored = False
+            with self._state_lock:
+                prev_bal = float(getattr(cur_bot, "balance_usdt", INITIAL_BALANCE_USDT) or INITIAL_BALANCE_USDT)
+                prev_pos = float(getattr(cur_bot, "position", 0.0) or 0.0)
+                new_bot = CryptoTradingBot(symbol=cur_bot.symbol, strategy=strat, exchange_adapter=adapter)
+                new_bot.reconciliation_service = self.reconciliation_service
+                new_bot.balance_usdt = prev_bal
+                new_bot.position = prev_pos
+                rm = getattr(new_bot, "risk_manager", None)
+                if rm is not None and prev_bal > 0:
+                    if hasattr(rm, "reanchor_capital"):
+                        rm.reanchor_capital(prev_bal)
+                    else:
+                        rm.initial_capital = prev_bal
+                        rm.peak_capital = prev_bal
+                        rm.current_capital = prev_bal
+                        rm.is_halted = False
+                self.active_bot = new_bot
+                self._risk_capital_anchored = False
         self.add_log(f"已切換操盤策略至: 【{strat_name.upper()} 策略】(自動掛載優化權重)")
 
     def _record_brain_experiment_started(self, job) -> None:
@@ -995,30 +1016,37 @@ class QuantAppContext:
         last_reconcile_time = 0
         while True:
             try:
-                self.heartbeats["trading_bot"] = time.time()
-                self.heartbeats["taiwan_scheduler"] = time.time()
-                if not getattr(self, "_tw_full_universe_checked", False):
-                    self._tw_full_universe_checked = True
+                with self._state_lock:
+                    self.heartbeats["trading_bot"] = time.time()
+                    self.heartbeats["taiwan_scheduler"] = time.time()
+                    tw_checked = getattr(self, "_tw_full_universe_checked", False)
+                    if not tw_checked:
+                        self._tw_full_universe_checked = True
+                if not tw_checked:
                     try:
-                        if hasattr(self, "taiwan_screener") and hasattr(self.taiwan_screener, "registry"):
-                            reg = self.taiwan_screener.registry
-                            if hasattr(reg, "count_active_equities") and reg.count_active_equities() < 1000 and hasattr(reg, "sync_official_universe"):
-                                threading.Thread(target=reg.sync_official_universe, daemon=True).start()
+                        reg = getattr(self, "tw_universe", None)
+                        if reg is not None and hasattr(reg, "current_equities") and hasattr(reg, "sync_from_official_apis"):
+                            if len(reg.current_equities(limit=2500)) < 1000:
+                                threading.Thread(target=reg.sync_from_official_apis, daemon=True).start()
                     except Exception as _silent_exc:
-                        _logger.debug("web_ui/server.py:L999 suppressed exception: %s", _silent_exc)
-                self.heartbeats["gdrive_sync"] = time.time()
+                        _logger.debug("web_ui/server.py:L1007 suppressed exception: %s", _silent_exc)
+                with self._state_lock:
+                    self.heartbeats["gdrive_sync"] = time.time()
+                    is_running = self.bot_running
+                    exec_mode = self.execution_mode
+                    bot = self.active_bot
 
-                if self.bot_running:
+                if is_running:
                     # 依當前執行模式同步 Adapter
-                    if self.execution_mode == "BINANCE_TESTNET":
-                        self.active_bot.exchange_adapter = self.testnet_client
-                    elif self.execution_mode == "BITUNIX_LIVE":
-                        self.active_bot.exchange_adapter = self.bitunix_client
+                    if exec_mode == "BINANCE_TESTNET":
+                        bot.exchange_adapter = self.testnet_client
+                    elif exec_mode == "BITUNIX_LIVE":
+                        bot.exchange_adapter = self.bitunix_client
                     else:
-                        self.active_bot.exchange_adapter = None
+                        bot.exchange_adapter = None
 
                     # 執行一次策略掃描與真實下單判定 (含多幣種副節點)
-                    self.active_bot.step()
+                    bot.step()
                     mgr = getattr(self, "bot_manager", None)
                     if mgr is not None:
                         for _msym, _mbot in mgr.bots.items():
@@ -1184,11 +1212,14 @@ class QuantAppContext:
             self.miner_thread.start()
 
     def start_bot(self):
-        self.bot_running = True
-        self.add_log(f"自動操盤機器人已設定為【積極運轉】(策略: {self.bot_strategy_name.upper()})")
+        with self._state_lock:
+            self.bot_running = True
+            strat = self.bot_strategy_name
+        self.add_log(f"自動操盤機器人已設定為【積極運轉】(策略: {strat.upper()})")
 
     def stop_bot(self):
-        self.bot_running = False
+        with self._state_lock:
+            self.bot_running = False
         self.add_log("自動操盤機器人已切換為【待命暫停】。")
 
 
@@ -1196,8 +1227,18 @@ APP_STATE = QuantAppContext()
 
 
 class AppAPIHandler(SimpleHTTPRequestHandler):
+    timeout = 15.0
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=STATIC_DIR, **kwargs)
+
+    def setup(self):
+        if getattr(self, "request", None) is not None and hasattr(self.request, "settimeout"):
+            try:
+                self.request.settimeout(15.0)
+            except Exception as exc:
+                _logger.debug("Request socket settimeout skipped: %s", exc)
+        super().setup()
 
     def _allowed_cors_origin(self) -> str:
         origin = (self.headers.get("Origin") or "").strip() if getattr(self, "headers", None) else ""
@@ -1210,25 +1251,51 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
             return origin
         return next(iter(allowed), "http://127.0.0.1:8999")
 
+    @staticmethod
+    def _extract_hostname(host_header: str) -> str:
+        raw = (host_header or "").strip()
+        if not raw:
+            return ""
+        if raw.startswith("["):
+            return raw[1:].split("]", 1)[0].strip().lower()
+        return raw.split(":", 1)[0].strip().lower()
+
     def _check_write_auth(self, path: str) -> bool:
-        protected = {
-            "/api/crypto/order",
-            "/api/crypto/close_all",
-            "/api/crypto/switch_mode",
-            "/api/crypto/bot_control",
-            "/api/brain/submit_direct",
-        }
-        if path not in protected:
-            return True
-        host = os.getenv("HOST", "127.0.0.1").strip()
+        """Default-deny authentication + CSRF check for ALL mutating HTTP routes."""
+        local_addrs = {"127.0.0.1", "localhost", "::1"}
         auth_req_env = os.getenv("WEB_UI_AUTH_REQUIRED", "").strip().lower()
-        auth_required = (auth_req_env == "true") or (auth_req_env != "false" and host not in {"127.0.0.1", "localhost", "::1"})
+        env_host = os.getenv("HOST", "127.0.0.1").strip().lower()
+
+        srv_addr = getattr(getattr(self, "server", None), "server_address", None)
+        if isinstance(srv_addr, (tuple, list)) and len(srv_addr) >= 1 and isinstance(srv_addr[0], str) and srv_addr[0].strip():
+            bind_host = srv_addr[0].strip().lower()
+        else:
+            bind_host = env_host
+
+        cli_addr = getattr(self, "client_address", None)
+        client_ip = (
+            cli_addr[0].strip().lower()
+            if (isinstance(cli_addr, (tuple, list)) and len(cli_addr) >= 1 and isinstance(cli_addr[0], str))
+            else ""
+        )
+
+        raw_host_hdr = (self.headers.get("Host") or "").strip() if getattr(self, "headers", None) else ""
+        host_hdr_name = self._extract_hostname(raw_host_hdr)
+
+        is_local_only = (
+            (bind_host in local_addrs)
+            and (client_ip in local_addrs)
+            and (not raw_host_hdr or host_hdr_name in local_addrs)
+        )
+        auth_required = (auth_req_env == "true") or (auth_req_env != "false" and not is_local_only)
         if not auth_required:
             return True
+
         from web_ui.auth import Role, auth_manager
         token = (self.headers.get("X-Session-Token") or "").strip() if getattr(self, "headers", None) else ""
         csrf = (self.headers.get("X-CSRF-Token") or "").strip() if getattr(self, "headers", None) else ""
-        if not token or not auth_manager.check_permission(token, Role.OPERATOR) or not auth_manager.validate_csrf(token, csrf):
+        if not token or not csrf or not auth_manager.check_permission(token, Role.OPERATOR) or not auth_manager.validate_csrf(token, csrf):
+            _logger.warning("Blocked unauthorized mutating request path=%s client=%s bind=%s", path, client_ip, bind_host)
             self._send_error_json("UNAUTHORIZED", "Operator session and valid CSRF token required", status=403)
             return False
         return True
@@ -1240,8 +1307,8 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Access-Control-Allow-Origin", self._allowed_cors_origin())
         self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Session-Token, X-CSRF-Token")
         self.send_header("Content-Length", str(len(body)))
         try:
             self.end_headers()
@@ -1262,9 +1329,21 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Access-Control-Allow-Origin", self._allowed_cors_origin())
         self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Session-Token, X-CSRF-Token")
         self.end_headers()
+
+    def do_PUT(self):
+        parsed = urlparse(self.path)
+        if not self._check_write_auth(parsed.path):
+            return
+        return self._send_error_json("METHOD_NOT_ALLOWED", "PUT method is not supported", status=405)
+
+    def do_DELETE(self):
+        parsed = urlparse(self.path)
+        if not self._check_write_auth(parsed.path):
+            return
+        return self._send_error_json("METHOD_NOT_ALLOWED", "DELETE method is not supported", status=405)
 
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -1572,20 +1651,25 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/status" or path == "/health" or path == "/api/health":
             now_ts = time.time()
+            with APP_STATE._state_lock:
+                bot_running = APP_STATE.bot_running
+                bot_strategy = APP_STATE.bot_strategy_name
+                exec_mode = APP_STATE.execution_mode
+                hbs = dict(APP_STATE.heartbeats)
             return self._send_json_response(
                 {
                     "status": "online",
                     "time": _now_taipei().strftime("%Y-%m-%d %H:%M:%S"),
-                    "bot_running": APP_STATE.bot_running,
-                    "bot_strategy": APP_STATE.bot_strategy_name,
-                    "execution_mode": APP_STATE.execution_mode,
+                    "bot_running": bot_running,
+                    "bot_strategy": bot_strategy,
+                    "execution_mode": exec_mode,
                     "watchdog": {
-                        "trading_bot": "OK" if (now_ts - APP_STATE.heartbeats["trading_bot"] < 30) else "LAGGING",
-                        "alpha_miner": "OK" if (now_ts - APP_STATE.heartbeats["alpha_miner"] < 90) else "LAGGING",
+                        "trading_bot": "OK" if (now_ts - hbs["trading_bot"] < 30) else "LAGGING",
+                        "alpha_miner": "OK" if (now_ts - hbs["alpha_miner"] < 90) else "LAGGING",
                         "taiwan_scheduler": "OK"
-                        if (now_ts - APP_STATE.heartbeats["taiwan_scheduler"] < 60)
+                        if (now_ts - hbs["taiwan_scheduler"] < 60)
                         else "LAGGING",
-                        "gdrive_sync": "OK" if (now_ts - APP_STATE.heartbeats["gdrive_sync"] < 60) else "LAGGING",
+                        "gdrive_sync": "OK" if (now_ts - hbs["gdrive_sync"] < 60) else "LAGGING",
                         "total_alphas_mined": APP_STATE.alpha_miner.total_mined,
                         "total_alphas_accepted": APP_STATE.alpha_miner.total_accepted,
                     },
@@ -1606,8 +1690,9 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
                     },
                 )
                 return self._send_json_response({"success": True, "data": obs})
-            except Exception as e:
-                return self._send_json_response({"success": False, "error": str(e)}, status=500)
+            except Exception:
+                _logger.exception("GET /api/observability failed")
+                return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
                 # API: Antigravity Taiwan Market Map (UI1-UI8: 完整覆蓋統計、多維產業聚合、共享 Snapshot ID)
         if path == "/api/taiwan/heatmap":
@@ -1676,8 +1761,9 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
                     "excluded_count": max(0, len(all_items) - len(rendered_items)),
                     "sectors": sector_summaries,
                 })
-            except Exception as e:
-                return self._send_json_response({"success": False, "error": str(e)}, status=500)
+            except Exception:
+                _logger.exception("GET /api/taiwan/heatmap failed")
+                return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
         # API: 台股全市場上市櫃標的搜尋與產業分類清單 (支援 TWSE/TPEx 官方同步)
         if path == "/api/taiwan/universe":
@@ -1744,16 +1830,18 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
                     info = {}
                 panel = build_yuanta_style_quote_panel(df, sym, meta=meta, fundamentals=info)
                 return self._send_json_response({"success": True, "data": panel})
-            except Exception as e:
-                return self._send_json_response({"success": False, "error": str(e)}, status=500)
+            except Exception:
+                _logger.exception("GET /api/taiwan/quote failed")
+                return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
         # API: 台股大盤診斷
         if path == "/api/taiwan/market":
             try:
                 res = APP_STATE.get_taiwan_market_analysis()
                 return self._send_json_response({"success": True, "data": res})
-            except Exception as e:
-                return self._send_json_response({"success": False, "error": str(e)}, status=500)
+            except Exception:
+                _logger.exception("GET /api/taiwan/market failed")
+                return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
         # API: 台股精選選股池與 ML 排序 (含選股透明度統計)
         if path == "/api/taiwan/screener":
@@ -1769,8 +1857,9 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
                         "defense_hedges": detailed["defense_hedges"],
                     }
                 )
-            except Exception as e:
-                return self._send_json_response({"success": False, "error": str(e)}, status=500)
+            except Exception:
+                _logger.exception("GET /api/taiwan/screener failed")
+                return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
         # API: 台股晨報獲取 (強制共用同一份後端大盤計算快取與透明度數據)
         if path == "/api/taiwan/report":
@@ -1778,34 +1867,47 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
             # 確保大盤計算結果已生成
             market_info = APP_STATE.get_taiwan_market_analysis()
 
-            if not APP_STATE.last_taiwan_report:
+            with APP_STATE._state_lock:
+                cur_rep = APP_STATE.last_taiwan_report
+                cur_html = APP_STATE.last_taiwan_html
+
+            if not cur_rep:
                 try:
-                    APP_STATE.last_taiwan_report = APP_STATE.report_gen.generate(cached_market_info=market_info)
+                    cur_rep = APP_STATE.report_gen.generate(cached_market_info=market_info)
+                    with APP_STATE._state_lock:
+                        APP_STATE.last_taiwan_report = cur_rep
                 except Exception as _silent_exc:
                     _logger.debug("web_ui/server.py:L1745 suppressed exception: %s", _silent_exc)
 
-            if not APP_STATE.last_taiwan_html:
+            if not cur_html:
                 try:
-                    APP_STATE.last_taiwan_html = APP_STATE.report_gen.generate_html_report(
+                    cur_html = APP_STATE.report_gen.generate_html_report(
                         cached_market_info=market_info
                     )
+                    with APP_STATE._state_lock:
+                        APP_STATE.last_taiwan_html = cur_html
                 except Exception as _silent_exc:
                     _logger.debug("web_ui/server.py:L1753 suppressed exception: %s", _silent_exc)
 
             return self._send_json_response(
                 {
                     "success": True,
-                    "content": APP_STATE.last_taiwan_report or "尚無已生成報告，請點擊「生成晨報」按鈕。",
-                    "html_content": APP_STATE.last_taiwan_html or "",
+                    "content": cur_rep or "尚無已生成報告，請點擊「生成晨報」按鈕。",
+                    "html_content": cur_html or "",
                 }
             )
 
         # API: 加密貨幣即時行情與帳戶狀態 (支援 本地沙盒, 幣安合約測試網, Bitunix 實盤)
         if path == "/api/crypto/account":
             try:
-                mode = APP_STATE.execution_mode
+                with APP_STATE._state_lock:
+                    mode = APP_STATE.execution_mode
+                    bot = APP_STATE.active_bot
+                    bot_running = APP_STATE.bot_running
+                    bot_strategy = APP_STATE.bot_strategy_name
+                    logs_snap = list(APP_STATE.bot_logs[-50:])
                 if mode == "BITUNIX_LIVE":
-                    ticker = APP_STATE.bitunix_client.fetch_ticker(APP_STATE.active_bot.symbol)
+                    ticker = APP_STATE.bitunix_client.fetch_ticker(bot.symbol)
                     bal = APP_STATE.bitunix_client.fetch_balance()
                     positions = APP_STATE.bitunix_client.fetch_positions()
                     curr_price = ticker.get("last")
@@ -1815,19 +1917,19 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
                             "success": True,
                             "mode": "BITUNIX_LIVE",
                             "exchange": "bitunix",
-                            "symbol": APP_STATE.active_bot.symbol,
+                            "symbol": bot.symbol,
                             "current_price": curr_price,
                             "total_equity": bal.get("total_equity"),
                             "free_balance": bal.get("free_balance"),
                             "unrealized_pnl": unrealized_pnl,
                             "positions": positions,
-                            "bot_running": APP_STATE.bot_running,
-                            "strategy": APP_STATE.bot_strategy_name,
-                            "logs": APP_STATE.bot_logs[-50:],
+                            "bot_running": bot_running,
+                            "strategy": bot_strategy,
+                            "logs": logs_snap,
                         }
                     )
                 elif mode == "BINANCE_TESTNET":
-                    ticker = APP_STATE.testnet_client.fetch_ticker(APP_STATE.active_bot.symbol)
+                    ticker = APP_STATE.testnet_client.fetch_ticker(bot.symbol)
                     curr_price = ticker.get("last")
                     bal = APP_STATE.testnet_client.fetch_balance()
                     positions = APP_STATE.testnet_client.fetch_positions()
@@ -1837,7 +1939,7 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
                             "success": True,
                             "mode": "BINANCE_TESTNET",
                             "exchange": "binance_futures",
-                            "symbol": APP_STATE.active_bot.symbol,
+                            "symbol": bot.symbol,
                             "current_price": curr_price,
                             "total_equity": bal.get("total_equity"),
                             "free_balance": bal.get("free_balance"),
@@ -1845,15 +1947,14 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
                             "settlement_currency": bal.get("settlement_currency", "USDC"),
                             "zero_fee_usdc": bal.get("zero_fee_usdc", True),
                             "positions": positions,
-                            "bot_running": APP_STATE.bot_running,
-                            "strategy": APP_STATE.bot_strategy_name,
-                            "logs": APP_STATE.bot_logs[-50:],
+                            "bot_running": bot_running,
+                            "strategy": bot_strategy,
+                            "logs": logs_snap,
                         }
                     )
                 else:  # PAPER_SANDBOX
-                    ticker = APP_STATE.testnet_client.fetch_ticker(APP_STATE.active_bot.symbol)
+                    ticker = APP_STATE.testnet_client.fetch_ticker(bot.symbol)
                     curr_price = ticker.get("last")
-                    bot = APP_STATE.active_bot
                     equity = bot.get_equity(curr_price if curr_price is not None else (bot.entry_price or 0.0))
                     if curr_price is None:
                         unrealized_pnl = None
@@ -1876,13 +1977,14 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
                             "position_side": bot.position_side,
                             "position_amount": round(bot.position, 4),
                             "entry_price": bot.entry_price,
-                            "bot_running": APP_STATE.bot_running,
-                            "strategy": APP_STATE.bot_strategy_name,
-                            "logs": APP_STATE.bot_logs[-50:],
+                            "bot_running": bot_running,
+                            "strategy": bot_strategy,
+                            "logs": logs_snap,
                         }
                     )
-            except Exception as e:
-                return self._send_json_response({"success": False, "error": str(e)}, status=500)
+            except Exception:
+                _logger.exception("GET /api/crypto/account failed")
+                return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
         # API: 加密貨幣歷史 K 線數據 (專供 TradingView Lightweight Charts 繪製)
         if path == "/api/crypto/klines":
@@ -1960,11 +2062,17 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
 
                 # 買賣標記 (Markers) 與 持倉 SL/TP 線 (從持久化訂單與交易歷史真實獲取，杜絕寫死假點位)
                 markers = []
-                bot = APP_STATE.active_bot
+                with APP_STATE._state_lock:
+                    bot = APP_STATE.active_bot
                 if not is_taiwan and len(candles) > 0:
                     earliest_chart_ts = candles[0]["time"]
                     latest_chart_ts = candles[-1]["time"]
-                    recent_orders = bot.sync.get_recent_orders(limit=20)
+                    sync_obj = getattr(bot, "sync", None)
+                    recent_orders = (
+                        sync_obj.get_recent_orders(limit=20)
+                        if sync_obj is not None and hasattr(sync_obj, "get_recent_orders")
+                        else []
+                    )
                     for ord_item in recent_orders:
                         try:
                             # 轉換 ISO/標準時間為 unix timestamp
@@ -2005,8 +2113,9 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
                         "trade_lines": trade_lines,
                     }
                 )
-            except Exception as e:
-                return self._send_json_response({"success": False, "error": str(e)}, status=500)
+            except Exception:
+                _logger.exception("GET /api/crypto/klines failed")
+                return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
         # API: Alpha Blueprint 研究契約清單與單筆查詢 (Stage 10)
         if path == "/api/brain/blueprints":
@@ -2115,13 +2224,27 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
         path = parsed.path
         if not self._check_write_auth(path):
             return
-        length = int(self.headers.get("Content-Length", 0))
+        raw_len = self.headers.get("Content-Length") if getattr(self, "headers", None) else None
+        if raw_len is None or str(raw_len).strip() == "":
+            return self._send_error_json("LENGTH_REQUIRED", "Content-Length header is required", status=411)
+        try:
+            length = int(str(raw_len).strip())
+        except (TypeError, ValueError):
+            return self._send_error_json("INVALID_CONTENT_LENGTH", "Invalid Content-Length header", status=400)
+        if length < 0:
+            return self._send_error_json("INVALID_CONTENT_LENGTH", "Negative Content-Length header", status=400)
+        if length > 1_048_576:
+            return self._send_error_json("PAYLOAD_TOO_LARGE", "Request payload exceeds 1 MiB limit", status=413)
         post_data = {}
         if length > 0:
+            raw_body = self.rfile.read(length)
+            if len(raw_body) > 1_048_576:
+                return self._send_error_json("PAYLOAD_TOO_LARGE", "Request payload exceeds 1 MiB limit", status=413)
             try:
-                post_data = json.loads(self.rfile.read(length).decode("utf-8"))
+                parsed_body = json.loads(raw_body.decode("utf-8"))
+                post_data = parsed_body if isinstance(parsed_body, dict) else {}
             except Exception:
-                post_data = {}
+                return self._send_error_json("INVALID_JSON", "Malformed JSON request body", status=400)
 
         # 觸發台股報告生成 (強制同步更新大盤與報告，杜絕分數打架)
         if path == "/api/taiwan/generate_report":
@@ -2132,16 +2255,19 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
                 html_rep = APP_STATE.report_gen.generate_html_report(
                     session_type=session_type, cached_market_info=market_info
                 )
-                APP_STATE.last_taiwan_report = rep
-                APP_STATE.last_taiwan_html = html_rep
+                with APP_STATE._state_lock:
+                    APP_STATE.last_taiwan_report = rep
+                    APP_STATE.last_taiwan_html = html_rep
                 return self._send_json_response({"success": True, "content": rep, "html_content": html_rep})
-            except Exception as e:
-                return self._send_json_response({"success": False, "error": str(e)}, status=500)
+            except Exception:
+                _logger.exception("POST /api/taiwan/generate_report failed")
+                return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
         # 切換執行模式 (本地沙盒 vs 幣安合約 Testnet vs Bitunix 實盤)
         if path == "/api/crypto/switch_mode":
             mode = post_data.get("mode", "BINANCE_TESTNET")
-            APP_STATE.execution_mode = mode
+            with APP_STATE._state_lock:
+                APP_STATE.execution_mode = mode
             APP_STATE.add_log(f"已切換加密操盤模式為: 【{mode}】")
             return self._send_json_response({"success": True, "mode": mode})
 
@@ -2149,29 +2275,36 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
         if path == "/api/crypto/bot_control":
             action = post_data.get("action")
             strat = post_data.get("strategy")
-            if strat and strat != APP_STATE.bot_strategy_name:
+            with APP_STATE._state_lock:
+                cur_strat = APP_STATE.bot_strategy_name
+            if strat and strat != cur_strat:
                 APP_STATE.switch_bot_strategy(strat)
 
             if action == "start":
                 APP_STATE.start_bot()
             elif action == "stop":
                 APP_STATE.stop_bot()
+            with APP_STATE._state_lock:
+                bot_running = APP_STATE.bot_running
+                bot_strategy = APP_STATE.bot_strategy_name
             return self._send_json_response(
                 {
                     "success": True,
-                    "bot_running": APP_STATE.bot_running,
-                    "strategy": APP_STATE.bot_strategy_name,
+                    "bot_running": bot_running,
+                    "strategy": bot_strategy,
                 }
             )
 
         # 加密貨幣手動下單 / 平倉
         if path == "/api/crypto/order":
             action = post_data.get("action")
+            with APP_STATE._state_lock:
+                exec_mode = APP_STATE.execution_mode
+                bot = APP_STATE.active_bot
             if action == "partial_close":
                 pct = float(post_data.get("pct", 0.5))
-                symbol = post_data.get("symbol", APP_STATE.active_bot.symbol)
-                bot = APP_STATE.active_bot
-                if APP_STATE.execution_mode == "BINANCE_TESTNET":
+                symbol = post_data.get("symbol", bot.symbol)
+                if exec_mode == "BINANCE_TESTNET":
                     positions = APP_STATE.testnet_client.fetch_positions() or []
                     for pos in positions:
                         contracts = abs(float(pos.get("contracts") or pos.get("positionAmt") or 0.0))
@@ -2193,23 +2326,23 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
 
             side = post_data.get("side", "buy").upper()
             amount = float(post_data.get("amount", 0.01))
-            symbol = post_data.get("symbol", APP_STATE.active_bot.symbol)
+            symbol = post_data.get("symbol", bot.symbol)
             order_type = str(post_data.get("order_type", "market")).lower()
             limit_price = post_data.get("price")
             leverage = post_data.get("leverage")
-            if leverage and APP_STATE.execution_mode == "BINANCE_TESTNET" and getattr(APP_STATE.testnet_client, "exchange", None):
+            if leverage and exec_mode == "BINANCE_TESTNET" and getattr(APP_STATE.testnet_client, "exchange", None):
                 try:
                     APP_STATE.testnet_client.exchange.fapiPrivatePostLeverage({"symbol": symbol.replace("/", ""), "leverage": int(leverage)})
                 except Exception as _silent_exc:
                     _logger.debug("web_ui/server.py:L2164 suppressed exception: %s", _silent_exc)
 
-            if APP_STATE.execution_mode == "BITUNIX_LIVE":
+            if exec_mode == "BITUNIX_LIVE":
                 res = APP_STATE.bitunix_client.create_order(
                     symbol=symbol, side=side, order_type=order_type, amount=amount
                 )
                 APP_STATE.add_log(f"Bitunix 實盤下單回報: {res.get('message')}")
                 return self._send_json_response(res)
-            elif APP_STATE.execution_mode == "BINANCE_TESTNET":
+            elif exec_mode == "BINANCE_TESTNET":
                 res = APP_STATE.testnet_client.create_order(
                     symbol=symbol, side=side, order_type=order_type, amount=amount, price=float(limit_price) if (order_type == "limit" and limit_price) else None
                 )
@@ -2218,7 +2351,7 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
             else:  # PAPER_SANDBOX
                 ticker = APP_STATE.testnet_client.fetch_ticker(symbol)
                 price = ticker["last"]
-                APP_STATE.active_bot.execute_paper_order(side, amount, price, reason="Web UI 手動下單")
+                bot.execute_paper_order(side, amount, price, reason="Web UI 手動下單")
                 APP_STATE.add_log(f"沙盒訂單成交: {side} {amount} {symbol} @ {price:.2f}")
                 return self._send_json_response(
                     {
@@ -2229,16 +2362,18 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
 
         # 加密貨幣一鍵平倉
         if path == "/api/crypto/close_all":
-            if APP_STATE.execution_mode == "BITUNIX_LIVE":
+            with APP_STATE._state_lock:
+                exec_mode = APP_STATE.execution_mode
+                bot = APP_STATE.active_bot
+            if exec_mode == "BITUNIX_LIVE":
                 res = APP_STATE.bitunix_client.close_all_positions()
                 APP_STATE.add_log("Bitunix 實盤一鍵全平倉完成")
                 return self._send_json_response(res)
-            elif APP_STATE.execution_mode == "BINANCE_TESTNET":
+            elif exec_mode == "BINANCE_TESTNET":
                 res = APP_STATE.testnet_client.close_all_positions()
                 APP_STATE.add_log(f"幣安合約 Testnet 一鍵平倉: {res.get('message')}")
                 return self._send_json_response(res)
             else:  # PAPER_SANDBOX
-                bot = APP_STATE.active_bot
                 if bot.position > 0:
                     ticker = APP_STATE.testnet_client.fetch_ticker(bot.symbol)
                     bot.execute_paper_order(
@@ -2398,8 +2533,9 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
                                 deleted = True
                     APP_STATE.add_log(f"⚠️ [BRAIN 驗證失敗已刪除] Alpha {brain_alpha_id} ({_sub_st}: {sub_res.get('error')}) 已從清單移除")
                 return self._send_json_response({"success": False, "alpha_id": brain_alpha_id, "deleted_from_vault": deleted, "message": f"未通過官方提交檢查或已達每日上限 [{_sub_st}]: {sub_res.get('error')}", "result": sub_res})
-            except Exception as exc:
-                return self._send_error_json("SUBMIT_DIRECT_FAILED", str(exc), status=500)
+            except Exception:
+                _logger.exception("POST /api/brain/submit_direct failed")
+                return self._send_error_json("SUBMIT_DIRECT_FAILED", "Direct submission failed", status=500)
 
         if path == "/api/brain/simulations/manual":
             try:
@@ -2421,6 +2557,7 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
                     "simulation_only": True, "status": job.status.value,
                 }, status=202)
             except Exception as exc:
+                _logger.exception("POST /api/brain/simulations/manual failed")
                 return self._send_error_json("MANUAL_QUEUE_FAILED", type(exc).__name__, status=500)
 
         # 🚀 POST /api/brain/simulations：建立非同步送測 job (符合 docs/BRAIN_WEB_API_ASYNC_FIX_SPEC.md)
@@ -2451,6 +2588,7 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
                     status=202,
                 )
             except Exception:
+                _logger.exception("POST /api/brain/simulations failed")
                 return self._send_error_json("INTERNAL_SERVER_ERROR", "建立送測作業失敗", status=500)
 
         # 🚀 一鍵自動送出至 Quant 測試 (向後相容舊端點，升級為 202 非同步 job 回應)
@@ -2491,6 +2629,7 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
                     status=202,
                 )
             except Exception as e:
+                _logger.exception("POST /api/brain/test_alpha failed")
                 return self._send_error_json(
                     "INTERNAL_SERVER_ERROR",
                     f"WorldQuant 模擬請求處理失敗: {type(e).__name__}",
@@ -2512,6 +2651,7 @@ def run_server(port: int | None = None, host: str = "0.0.0.0"):
     ThreadingHTTPServer.allow_reuse_address = True
     ThreadingHTTPServer.daemon_threads = True
     httpd = ThreadingHTTPServer(server_address, AppAPIHandler)
+    httpd.timeout = 15.0
     print(f"🚀 [Web UI Server] 服務已在 http://localhost:{port} 啟動！")
     print(f"📱 手機與局域網訪問可使用 http://[您的區域網路IP]:{port}")
     try:

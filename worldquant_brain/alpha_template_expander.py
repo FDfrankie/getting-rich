@@ -431,6 +431,13 @@ _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {
 }
 
 
+_CONSULTANT_ONLY_FAMILIES: frozenset[str] = frozenset({
+    "LOTTERY_MAX_EFFECT",
+    "HIGHER_MOMENTS_SKEWNESS",
+    "VECTOR_BACKFILL_COVERAGE",
+})
+
+
 def generate_diverse_domain_candidate(
     domain: str | None = None,
     *,
@@ -438,8 +445,15 @@ def generate_diverse_domain_candidate(
     transform: str | None = None,
 ) -> dict[str, str]:
     """Generate a structurally diverse FASTEXPR candidate across 40+ sub-families."""
-    domains = list(_TEMPLATE_FAMILIES.keys())
-    dom = domain if domain in _TEMPLATE_FAMILIES else random.choice(domains)
+    from worldquant_brain.multi_sim_client import is_consultant_mode
+
+    if domain in _TEMPLATE_FAMILIES:
+        dom = domain
+    else:
+        domains = list(_TEMPLATE_FAMILIES.keys())
+        if not is_consultant_mode():
+            domains = [d for d in domains if d not in _CONSULTANT_ONLY_FAMILIES]
+        dom = random.choice(domains)
     builder = random.choice(_TEMPLATE_FAMILIES[dom])
     grp = neutralization.lower() if (neutralization and neutralization.lower() in ("subindustry", "industry", "sector")) else None
     name, expr = builder(grp=grp, transform=transform)

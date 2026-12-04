@@ -452,12 +452,28 @@ class BrainJobQueue:
             logger.debug("worldquant_brain/brain_job_queue.py:L345 suppressed exception: %s", _silent_exc)
 
     def _start_worker(self) -> None:
-        self._worker_threads = [t for t in self._worker_threads if t.is_alive()]
-        while len(self._worker_threads) < self.num_workers:
-            t = threading.Thread(target=self._worker_loop, daemon=True)
-            t.start()
-            self._worker_threads.append(t)
-        self._worker_thread = self._worker_threads[0] if self._worker_threads else None
+        with self._lock:
+            self._running = True
+            self._worker_threads = [t for t in self._worker_threads if t.is_alive()]
+            while len(self._worker_threads) < self.num_workers:
+                t = threading.Thread(target=self._worker_loop, daemon=True)
+                t.start()
+                self._worker_threads.append(t)
+            self._worker_thread = self._worker_threads[0] if self._worker_threads else None
+
+    def _get_active_job_by_key_locked(self, key: str) -> BrainSimulationJob | None:
+        """Check _key_to_job_id under self._lock; caller must hold self._lock."""
+        if key in self._key_to_job_id:
+            existing_id = self._key_to_job_id[key]
+            job = self._jobs.get(existing_id)
+            if job is not None and job.status not in (
+                BrainJobStatus.FAILED,
+                BrainJobStatus.TIMEOUT,
+                BrainJobStatus.AUTH_FAILED,
+            ):
+                return job
+            self._key_to_job_id.pop(key, None)
+        return None
 
     def create_job(
         self,
@@ -471,16 +487,16 @@ class BrainJobQueue:
     ) -> tuple[BrainSimulationJob, bool]:
         key = compute_simulation_key(expression, settings)
         with self._lock:
-            if key in self._key_to_job_id:
-                existing_id = self._key_to_job_id[key]
-                job = self._jobs.get(existing_id)
-                if job is not None and job.status not in (BrainJobStatus.FAILED, BrainJobStatus.TIMEOUT, BrainJobStatus.AUTH_FAILED):
-                    return job, False
-                self._key_to_job_id.pop(key, None)
+            existing_job = self._get_active_job_by_key_locked(key)
+            if existing_job is not None:
+                return existing_job, False
 
         cached = self._lookup_simulation_cache(key)
         if cached is not None:
             with self._lock:
+                existing_job = self._get_active_job_by_key_locked(key)
+                if existing_job is not None:
+                    return existing_job, False
                 job_id = f"cached_{key[:16]}_{int(time.time())}"
                 job = BrainSimulationJob(
                     job_id=job_id,
@@ -504,6 +520,10 @@ class BrainJobQueue:
             ok_expr, bad_reason = True, "OK"
 
         with self._lock:
+            existing_job = self._get_active_job_by_key_locked(key)
+            if existing_job is not None:
+                return existing_job, False
+
             if not ok_expr:
                 job_id = f"rej_{key[:16]}_{int(time.time())}"
                 bad_job = BrainSimulationJob(
@@ -532,6 +552,8 @@ class BrainJobQueue:
                 return bad_job, False
 
             job_id = f"job_{key[:16]}_{int(time.time())}"
+            if job_id in self._jobs:
+                job_id = f"{job_id}_{len(self._jobs)}"
             job = BrainSimulationJob(
                 job_id=job_id,
                 simulation_key=key,
@@ -554,13 +576,14 @@ class BrainJobQueue:
 
     def start(self) -> None:
         with self._lock:
+            self._running = True
             if any(t.is_alive() for t in self._worker_threads):
                 return
-            self._running = True
             self._start_worker()
 
     def stop(self) -> None:
-        self._running = False
+        with self._lock:
+            self._running = False
 
     def join(self, timeout: float = 2.0) -> None:
         for t in list(self._worker_threads):
@@ -720,6 +743,12 @@ class BrainJobQueue:
                 with self._lock:
                     job.status = BrainJobStatus.FAILED
                     job.safe_error = sanitize_error(e)
+                self._persist_job(job)
+                if callable(getattr(self, "on_fail_callback", None)):
+                    try:
+                        self.on_fail_callback(job)
+                    except Exception as _silent_exc:
+                        logger.debug("worldquant_brain/brain_job_queue.py offline on_fail_callback suppressed: %s", _silent_exc)
             return
 
         # Online mode: submit simulation
@@ -731,6 +760,7 @@ class BrainJobQueue:
                     with self._lock:
                         job.status = BrainJobStatus.AUTH_FAILED
                         job.safe_error = f"WorldQuant 認證失敗: {sanitize_error(auth_err)}"
+                    self._persist_job(job)
                     return
 
             payload = {
@@ -757,6 +787,7 @@ class BrainJobQueue:
                 with self._lock:
                     job.status = BrainJobStatus.AUTH_FAILED
                     job.safe_error = f"WorldQuant 授權失敗 (HTTP {resp.status_code})"
+                self._persist_job(job)
                 return
 
             if resp.status_code not in (200, 201, 202):
@@ -808,13 +839,24 @@ class BrainJobQueue:
                     with self._lock:
                         job.status = BrainJobStatus.AUTH_FAILED
                         job.safe_error = f"WorldQuant 輪詢認證失敗 (HTTP {poll_resp.status_code})"
+                    self._persist_job(job)
                     return
 
                 poll_resp.raise_for_status()
                 poll_data = poll_resp.json() if poll_resp.content else {}
                 state = str(poll_data.get("status") or poll_data.get("state") or "").upper()
+                has_warning_alpha = (
+                    state == "WARNING"
+                    and bool(poll_data.get("alpha") or poll_data.get("alpha_id") or poll_data.get("sharpe") is not None)
+                )
 
-                if state in ("COMPLETE", "COMPLETED"):
+                if state in ("COMPLETE", "COMPLETED") or has_warning_alpha:
+                    if state == "WARNING":
+                        logger.warning(
+                            "BRAIN simulation finished with WARNING (extracting alpha=%s): %s",
+                            poll_data.get("alpha") or poll_data.get("alpha_id"),
+                            poll_data.get("message") or "",
+                        )
                     real_alpha_id = poll_data.get("alpha") or poll_data.get("alpha_id")
                     metrics_source = dict(poll_data)
                     checks_passed = True
@@ -885,7 +927,7 @@ class BrainJobQueue:
                             logger.debug("worldquant_brain/brain_job_queue.py:L761 suppressed exception: %s", _silent_exc)
                     return
 
-                if state in {"ERROR", "FAILED", "CANCELLED", "CANCELED"}:
+                if state in {"ERROR", "FAILED", "CANCELLED", "CANCELED", "WARNING"}:
                     err_msg = poll_data.get("message") or poll_data.get("error") or f"Simulation {state}"
                     raise RuntimeError(f"Simulation {state}: {err_msg}")
 
@@ -896,14 +938,15 @@ class BrainJobQueue:
             with self._lock:
                 job.status = BrainJobStatus.TIMEOUT
                 job.safe_error = "BRAIN simulation polling exceeded 1800 seconds"
+            self._persist_job(job)
 
         except Exception as e:
             with self._lock:
+                job.status = BrainJobStatus.FAILED
                 job.safe_error = sanitize_error(e)
+            self._persist_job(job)
             if callable(getattr(self, "on_fail_callback", None)):
                 try:
                     self.on_fail_callback(job)
                 except Exception as _silent_exc:
                     logger.debug("worldquant_brain/brain_job_queue.py:L783 suppressed exception: %s", _silent_exc)
-            with self._lock:
-                job.status = BrainJobStatus.FAILED

@@ -47,9 +47,10 @@ class SQLiteRepository:
     def connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute("PRAGMA wal_autocheckpoint=1000")
         return conn
 
     def acquire_advisory_lock(self, namespace: str, key: str, owner: str, ttl_seconds: int = 1800) -> bool:
@@ -60,6 +61,7 @@ class SQLiteRepository:
         cutoff = (now_dt - timedelta(seconds=max(1, int(ttl_seconds)))).isoformat()
         with self._lock_guard:
             with closing(self.connect()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
                 conn.execute("DELETE FROM advisory_locks WHERE lock_id=? AND acquired_at < ?", (lock_id, cutoff))
                 try:
                     conn.execute(
@@ -74,6 +76,7 @@ class SQLiteRepository:
         lock_id = advisory_lock_key(namespace, key)
         with self._lock_guard:
             with closing(self.connect()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
                 conn.execute("DELETE FROM advisory_locks WHERE lock_id=? AND owner=?", (lock_id, owner))
 
     def upsert_alpha(self, alpha: Mapping[str, Any]) -> dict[str, Any]:
@@ -82,6 +85,7 @@ class SQLiteRepository:
         alpha_id = str(alpha.get("alpha_id") or alpha.get("name") or f"alpha_{expr_hash[:12]}")
         now = datetime.now(timezone.utc).isoformat()
         with closing(self.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute("SELECT * FROM alphas WHERE expression_hash=?", (expr_hash,)).fetchone()
             if existing:
                 return dict(existing) | {"idempotent_duplicate": True}
@@ -125,18 +129,22 @@ class SQLiteRepository:
             return False, None
         run_id = uuid.uuid4().hex
         now = datetime.now(timezone.utc).isoformat()
-        with closing(self.connect()) as conn, conn:
-            try:
-                conn.execute(
-                    """
-                    INSERT INTO brain_scheduler_runs (taipei_date, run_id, scheduled_at, claimed_at, claimed_by, status)
-                    VALUES (?, ?, ?, ?, ?, 'CLAIMED')
-                    """,
-                    (taipei_date, run_id, scheduled_at, now, worker_id),
-                )
-                return True, run_id
-            except sqlite3.IntegrityError:
-                return False, None
+        try:
+            with closing(self.connect()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO brain_scheduler_runs (taipei_date, run_id, scheduled_at, claimed_at, claimed_by, status)
+                        VALUES (?, ?, ?, ?, ?, 'CLAIMED')
+                        """,
+                        (taipei_date, run_id, scheduled_at, now, worker_id),
+                    )
+                    return True, run_id
+                except sqlite3.IntegrityError:
+                    return False, None
+        finally:
+            self.release_advisory_lock("scheduler_daily", taipei_date, worker_id)
 
     def record_audit_event(
         self,
@@ -151,6 +159,7 @@ class SQLiteRepository:
         event_id = uuid.uuid4().hex
         now = datetime.now(timezone.utc).isoformat()
         with closing(self.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 """
                 INSERT INTO audit_events (event_id, event_type, actor, entity_id, previous_state, next_state, reason, payload_json, created_at)

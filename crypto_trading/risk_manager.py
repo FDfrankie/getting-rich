@@ -101,9 +101,14 @@ class RiskManager:
         self.daily_pnl += float(pnl_usdt)
         return self.daily_pnl
 
+    def record_daily_pnl(self, pnl_usdt: float, *, now: datetime | None = None) -> float:
+        """Alias for record_realized_pnl preserving UTC midnight rollover."""
+        return self.record_realized_pnl(pnl_usdt, now=now)
+
     def reanchor_capital(self, capital: float, *, defensive: bool = False) -> None:
         """Re-anchor initial, peak, and current capital when syncing balance or recovering after cooldown."""
-        if capital is not None and float(capital) > 0:
+        import math
+        if capital is not None and math.isfinite(float(capital)) and float(capital) > 0:
             c = float(capital)
             self.initial_capital = c
             self.peak_capital = c
@@ -113,26 +118,36 @@ class RiskManager:
             self.defensive_mode = bool(defensive)
             self._halt_logged = False
             self._capital_anchored = True
+            self.daily_pnl = 0.0
+            self.daily_pnl_utc_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     def update_capital(self, new_capital: float, *, now: datetime | None = None) -> bool:
         """更新資金並檢查分級回撤與自動冷卻復原（避免永久鎖死）"""
+        import math
         from datetime import timezone
         curr_time = now or datetime.now(timezone.utc)
-        if not self._capital_anchored and self.peak_capital == 10000.0 and 0 < new_capital < 9000.0:
-            self.reanchor_capital(new_capital)
-            return True
+        try:
+            cap_val = float(new_capital)
+        except (TypeError, ValueError):
+            cap_val = float("nan")
+        if not math.isfinite(cap_val) or cap_val <= 0.0:
+            self.is_halted = True
+            if self.halted_at is None:
+                self.halted_at = curr_time
+            return False
+
         self._capital_anchored = True
 
         # Auto-recovery after circuit-breaker cooldown window expires
         if self.is_halted and self.halted_at is not None and self.cooldown_hours > 0:
             elapsed_h = (curr_time - self.halted_at).total_seconds() / 3600.0
-            if elapsed_h >= self.cooldown_hours and new_capital > 0:
-                self.reanchor_capital(new_capital, defensive=True)
+            if elapsed_h >= self.cooldown_hours and cap_val > 0:
+                self.reanchor_capital(cap_val, defensive=True)
                 return True
 
-        self.current_capital = new_capital
-        if new_capital > self.peak_capital:
-            self.peak_capital = new_capital
+        self.current_capital = cap_val
+        if cap_val > self.peak_capital:
+            self.peak_capital = cap_val
             self.defensive_mode = False
 
         drawdown = (self.peak_capital - self.current_capital) / max(self.peak_capital, 1e-9)
@@ -352,38 +367,52 @@ class RiskManager:
 
         # 7. 名義金額、Tick、Step 與持倉限額
         import math
-        if not math.isfinite(float(amount)) or float(amount) <= 0.0:
+        try:
+            amt_f = float(amount)
+        except (TypeError, ValueError):
+            amt_f = float("nan")
+        try:
+            prc_f = float(price)
+        except (TypeError, ValueError):
+            prc_f = float("nan")
+
+        amt_valid = math.isfinite(amt_f) and amt_f > 0.0
+        prc_valid = math.isfinite(prc_f) and prc_f > 0.0
+        if not amt_valid:
             reasons.append(f"INVALID_QUANTITY: Amount {amount} must be strictly positive")
-        if not math.isfinite(float(price)) or float(price) <= 0.0:
+        if not prc_valid:
             reasons.append(f"INVALID_PRICE: Price {price} must be strictly positive")
 
-        notional = float(amount) * float(price)
-        min_not = ctx.get("min_notional", self.min_notional)
-        if notional < min_not:
-            reasons.append(f"Notional value {notional:.2f} < minimum required {min_not:.2f}")
-
         min_qty = float(ctx.get("min_quantity", 0.0) or 0.0)
-        step_size = ctx.get("step_size", 0.001)
-        if step_size > 0 and math.isfinite(float(amount)) and float(amount) > 0.0:
+        step_size = float(ctx.get("step_size", 0.001) or 0.0)
+        quantized_amt = amt_f if amt_valid else 0.0
+        if step_size > 0 and amt_valid:
             from decimal import Decimal, ROUND_DOWN
-            d_amt = Decimal(str(amount))
+            d_amt = Decimal(str(amt_f))
             d_step = Decimal(str(step_size))
             if ctx.get("auto_quantize_step", True):
                 q_amt = float((d_amt / d_step).to_integral_value(rounding=ROUND_DOWN) * d_step)
                 if q_amt <= 0 or (min_qty > 0 and q_amt < min_qty):
                     reasons.append(f"INVALID_QUANTITY: Amount {amount} quantizes to {q_amt} under step_size {step_size}")
+                    quantized_amt = 0.0
                 else:
                     amount = q_amt
+                    quantized_amt = q_amt
             else:
                 rem = d_amt % d_step
                 if rem != Decimal("0"):
                     reasons.append(f"Amount {amount} violates step_size {step_size}")
-                if min_qty > 0 and float(amount) < min_qty:
+                if min_qty > 0 and amt_f < min_qty:
                     reasons.append(f"INVALID_QUANTITY: Amount {amount} < min_quantity {min_qty}")
 
-        tick_size = ctx.get("tick_size", 0.01)
-        if tick_size > 0:
-            remainder_p = price % tick_size
+        notional = (quantized_amt * prc_f) if prc_valid else 0.0
+        min_not = float(ctx.get("min_notional", self.min_notional) or 0.0)
+        if notional < min_not:
+            reasons.append(f"Notional value {notional:.2f} < minimum required {min_not:.2f}")
+
+        tick_size = float(ctx.get("tick_size", 0.01) or 0.0)
+        if tick_size > 0 and prc_valid:
+            remainder_p = prc_f % tick_size
             if round(remainder_p, 6) != 0 and round(abs(remainder_p - tick_size), 6) != 0:
                 reasons.append(f"Price {price} violates tick_size {tick_size}")
 
@@ -392,10 +421,51 @@ class RiskManager:
         if not is_reduce_only and open_positions >= self.max_open_positions:
             reasons.append(f"Max open positions count reached ({open_positions} >= {self.max_open_positions})")
 
-        total_exposure = ctx.get("total_exposure_notional", 0.0) + (0.0 if is_reduce_only else notional)
+        base_exposure = float(ctx.get("total_exposure_notional", 0.0) or 0.0)
+        if not math.isfinite(base_exposure):
+            reasons.append("INVALID_EXPOSURE: total_exposure_notional must be finite")
+            base_exposure = 0.0
+        total_exposure = base_exposure + (0.0 if is_reduce_only else notional)
         max_exposure = self.current_capital * self.max_exposure_pct
         if not is_reduce_only and total_exposure > max_exposure:
             reasons.append(f"Total exposure {total_exposure:.2f} exceeds cap {max_exposure:.2f}")
+
+        is_live_mode = (
+            mode == TradingMode.BITUNIX_LIVE
+            or str(mode).upper() == "BITUNIX_LIVE"
+            or bool(getattr(settings, "is_live", False))
+        )
+        eff_max_leverage = float(self.max_leverage)
+        settings_max_lev = float(getattr(settings, "max_leverage", 0.0) or 0.0)
+        if is_live_mode and settings_max_lev > 0:
+            eff_max_leverage = min(eff_max_leverage, settings_max_lev)
+
+        if not is_reduce_only and eff_max_leverage > 0:
+            req_lev_raw = ctx.get("leverage")
+            if req_lev_raw is not None:
+                try:
+                    req_lev = float(req_lev_raw)
+                except (TypeError, ValueError):
+                    req_lev = float("inf")
+                if not math.isfinite(req_lev) or req_lev <= 0 or req_lev > eff_max_leverage:
+                    reasons.append(f"Requested leverage {req_lev_raw}x exceeds max_leverage {eff_max_leverage}x")
+            if self.current_capital > 0:
+                implied_leverage = total_exposure / self.current_capital
+                if implied_leverage > eff_max_leverage + 1e-9:
+                    reasons.append(f"Implied leverage {implied_leverage:.2f}x exceeds max_leverage {eff_max_leverage}x")
+
+        # Live Settings notional / exposure / daily loss caps
+        if is_live_mode and not is_reduce_only:
+            s_max_order = float(getattr(settings, "max_order_notional_usdt", 0.0) or 0.0)
+            if s_max_order > 0 and notional > s_max_order:
+                reasons.append(f"Order notional {notional:.2f} exceeds live MAX_ORDER_NOTIONAL_USDT ({s_max_order:.2f})")
+            s_max_exp = float(getattr(settings, "max_total_exposure_usdt", 0.0) or 0.0)
+            if s_max_exp > 0 and total_exposure > s_max_exp:
+                reasons.append(f"Total exposure {total_exposure:.2f} exceeds live MAX_TOTAL_EXPOSURE_USDT ({s_max_exp:.2f})")
+        if is_live_mode:
+            s_max_daily = float(getattr(settings, "max_daily_loss_usdt", 0.0) or 0.0)
+            if s_max_daily > 0 and self.daily_pnl < -s_max_daily:
+                reasons.append(f"Daily loss {self.daily_pnl:.2f} exceeds live MAX_DAILY_LOSS_USDT (-{s_max_daily:.2f})")
 
         # 8. 決策輸出 (Fail-Closed)
         if not reasons:

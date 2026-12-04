@@ -247,28 +247,51 @@ class DonchianTrend4hStrategy(BaseStrategy):
         # Causal BTC 4h EMA(20/60) lead-lag direction (+1 bull, -1 bear, 0 neutral/self)
         btc_dir = np.zeros(n, dtype=np.int8)
         if btc_df is not None and not btc_df.empty and "Close" in btc_df.columns:
-            b_close = pd.to_numeric(btc_df["Close"], errors="coerce").ffill().bfill()
+            b_work = btc_df
+            if "OpenTime" in b_work.columns:
+                b_ot = pd.to_numeric(b_work["OpenTime"], errors="coerce")
+                if not b_ot.is_monotonic_increasing:
+                    b_work = b_work.assign(_b_ot=b_ot).sort_values("_b_ot", kind="mergesort")
+            b_close = pd.to_numeric(b_work["Close"], errors="coerce").ffill().bfill()
             is_same_series = len(b_close) == n and np.allclose(b_close.to_numpy(dtype=np.float64), close, rtol=1e-6, atol=1e-6)
             if not is_same_series and len(b_close) > self.slow_ema:
                 b_fast = b_close.ewm(span=self.fast_ema, adjust=False).mean()
                 b_slow = b_close.ewm(span=self.slow_ema, adjust=False).mean()
-                b_sig = pd.Series(np.where(b_fast > b_slow, 1, np.where(b_fast < b_slow, -1, 0)), index=btc_df.index, dtype=np.int8)
-                if "OpenTime" in out.columns and "OpenTime" in btc_df.columns:
-                    left_t = pd.DataFrame({"OpenTime": pd.to_numeric(out["OpenTime"], errors="coerce").fillna(0).astype("int64")})
-                    right_t = pd.DataFrame({
-                        "OpenTime": pd.to_numeric(btc_df["OpenTime"], errors="coerce").fillna(0).astype("int64"),
-                        "_btc_dir": b_sig.to_numpy(dtype=np.int8),
-                    }).sort_values("OpenTime")
-                    merged_b = pd.merge_asof(left_t.sort_values("OpenTime"), right_t, on="OpenTime", direction="backward")
-                    btc_dir = merged_b.reindex(left_t.sort_values("OpenTime").index)["_btc_dir"].fillna(0).to_numpy(dtype=np.int8)
-                    # Restore original order if out wasn't sorted
-                    if not left_t["OpenTime"].is_monotonic_increasing:
-                        tmp_map = pd.Series(merged_b["_btc_dir"].to_numpy(dtype=np.int8), index=left_t.sort_values("OpenTime").index)
-                        btc_dir = tmp_map.reindex(left_t.index).fillna(0).to_numpy(dtype=np.int8)
+                b_sig = pd.Series(np.where(b_fast > b_slow, 1, np.where(b_fast < b_slow, -1, 0)), index=b_work.index, dtype=np.int8)
+                if "OpenTime" in out.columns and "OpenTime" in b_work.columns:
+                    left_t = pd.DataFrame(
+                        {
+                            "OpenTime": pd.to_numeric(out["OpenTime"], errors="coerce").fillna(0).astype("int64").to_numpy(),
+                            "_pos": np.arange(n, dtype=np.int64),
+                        }
+                    ).sort_values("OpenTime", kind="mergesort")
+                    right_t = pd.DataFrame(
+                        {
+                            "OpenTime": pd.to_numeric(b_work["OpenTime"], errors="coerce").fillna(0).astype("int64").to_numpy(),
+                            "_btc_dir": b_sig.to_numpy(dtype=np.int8),
+                        }
+                    ).sort_values("OpenTime", kind="mergesort")
+                    merged_b = pd.merge_asof(left_t, right_t, on="OpenTime", direction="backward")
+                    btc_dir[merged_b["_pos"].to_numpy(dtype=np.int64)] = (
+                        pd.to_numeric(merged_b["_btc_dir"], errors="coerce").fillna(0).to_numpy(dtype=np.int8)
+                    )
+                elif isinstance(out.index, pd.DatetimeIndex) and isinstance(b_work.index, pd.DatetimeIndex):
+                    l_ts = out.index.tz_localize("UTC") if out.index.tz is None else out.index.tz_convert("UTC")
+                    r_ts = b_work.index.tz_localize("UTC") if b_work.index.tz is None else b_work.index.tz_convert("UTC")
+                    left_t = pd.DataFrame(
+                        {"_ts": pd.to_datetime(l_ts, utc=True).as_unit("ns"), "_pos": np.arange(n, dtype=np.int64)}
+                    ).sort_values("_ts", kind="mergesort")
+                    right_t = pd.DataFrame(
+                        {"_ts": pd.to_datetime(r_ts, utc=True).as_unit("ns"), "_btc_dir": b_sig.to_numpy(dtype=np.int8)}
+                    ).sort_values("_ts", kind="mergesort")
+                    merged_b = pd.merge_asof(left_t, right_t, on="_ts", direction="backward")
+                    btc_dir[merged_b["_pos"].to_numpy(dtype=np.int64)] = (
+                        pd.to_numeric(merged_b["_btc_dir"], errors="coerce").fillna(0).to_numpy(dtype=np.int8)
+                    )
                 elif len(b_sig) == n:
                     btc_dir = b_sig.to_numpy(dtype=np.int8)
                 else:
-                    btc_dir = b_sig.reindex(out.index, method="ffill").fillna(0).to_numpy(dtype=np.int8)
+                    btc_dir = b_sig.sort_index().reindex(out.index, method="ffill").fillna(0).to_numpy(dtype=np.int8)
 
         signals = np.zeros(n, dtype=np.float64)
         exit_signals = np.zeros(n, dtype=np.int8)

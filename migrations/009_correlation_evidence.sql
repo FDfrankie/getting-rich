@@ -29,15 +29,17 @@ CREATE TABLE IF NOT EXISTS alpha_correlation_evidence (
     operator_overlap REAL,
     scope TEXT NOT NULL DEFAULT 'OWN_ALPHA_POOL',
     raw_response_json TEXT NOT NULL DEFAULT '{}',
-    checked_at TEXT NOT NULL,
-    UNIQUE (
-        candidate_alpha_id,
-        compared_alpha_id,
-        correlation_type,
-        correlation_source,
-        pnl_period_start,
-        pnl_period_end
-    )
+    checked_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_correlation_evidence_dedup
+ON alpha_correlation_evidence (
+    candidate_alpha_id,
+    COALESCE(compared_alpha_id, ''),
+    correlation_type,
+    correlation_source,
+    COALESCE(pnl_period_start, ''),
+    COALESCE(pnl_period_end, '')
 );
 
 CREATE INDEX IF NOT EXISTS idx_correlation_candidate

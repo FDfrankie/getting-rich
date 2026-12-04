@@ -74,7 +74,7 @@ try {
     if ($env:QUANT_FORCE_ZERO_MINERS -eq "1") {
         $minerProcs = @()
     } else {
-        $minerProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match "headless_brain_miner\.py" } | Sort-Object CreationDate -Descending)
+        $minerProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_brain_miner\.py(?:\s|["'']|$)' } | Sort-Object CreationDate -Descending)
     }
     if ($minerProcs.Count -eq 0) {
         $nowUtc = [DateTimeOffset]::UtcNow
@@ -140,9 +140,26 @@ try {
                 }
             }
         }
-    } elseif ($minerProcs.Count -gt 1) {
-        $minerProcs | Select-Object -Skip 1 | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        Write-Audit "DEDUP Quant_BrainMiner (kept newest PID=$($minerProcs[0].ProcessId))"
+    } else {
+        if ($minerProcs.Count -gt 1) {
+            $minerProcs | Select-Object -Skip 1 | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Write-Audit "DEDUP Quant_BrainMiner (kept newest PID=$($minerProcs[0].ProcessId))"
+        }
+        $activeProc = $minerProcs[0]
+        if ($null -ne $activeProc.CreationDate -and ((Get-Date) - $activeProc.CreationDate).TotalMinutes -gt 20) {
+            if (Test-Path $wdStatePath) {
+                try {
+                    $loaded = Get-Content -Path $wdStatePath -Raw -Encoding UTF8 | ConvertFrom-Json
+                    $curCl = [int]($loaded.crash_loop_count)
+                    $curRt = if ($null -ne $loaded.restart_timestamps_utc) { @($loaded.restart_timestamps_utc) } else { @() }
+                    if ($curCl -gt 0 -or $null -ne $loaded.backoff_until_utc -or $curRt.Count -gt 0) {
+                        $wdState = @{ restart_timestamps_utc = @(); backoff_until_utc = $null; crash_loop_count = 0 }
+                        Write-JsonAtomic $wdStatePath $wdState
+                        Write-Audit "RESET Quant_BrainMiner crash_loop_count=0 (uptime>20m, PID=$($activeProc.ProcessId))"
+                    }
+                } catch {}
+            }
+        }
     }
 } catch {
     Write-Audit "ERR BrainMiner watchdog: $($_.Exception.Message)"
@@ -152,7 +169,7 @@ if ($isDryRun) { exit 0 }
 
 # 2. Keep headless_crypto_bot.py running as a single instance on 2-year verified 4h CTA Trend profile (P78)
 try {
-    $cryptoProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match "headless_crypto_bot\.py" } | Sort-Object CreationDate -Descending)
+    $cryptoProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate -Descending)
     if ($cryptoProcs.Count -eq 0) {
         $env:CRYPTO_STRATEGY_PROFILE = "cta_trend_4h"
         $env:CRYPTO_BOT_SYMBOLS = "ETH/USDT,SOL/USDT"

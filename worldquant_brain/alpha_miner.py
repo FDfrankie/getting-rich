@@ -271,7 +271,7 @@ def validate_candidate_expression(expression: str, extra_invalid_fields: set[str
         if locked_ops:
             return False, f"LOCKED_BRONZE_OPERATOR:{locked_ops[0]}"
     except Exception as _bronze_exc:
-        logger.debug("find_locked_bronze_operators check skipped: %s", _bronze_exc)
+        _logger.debug("find_locked_bronze_operators check skipped: %s", _bronze_exc)
 
     return True, "OK"
 
@@ -373,8 +373,8 @@ class ContinuousAlphaMiner:
                 max_trade_val = str(_picked.get("maxTrade") or "OFF")
                 if not use_explore and region_val != "USA":
                     neut = str(_picked.get("neutralization") or neut)
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.debug("Pyramid region selection fallback used: %s", exc)
         cfg = {
             "instrumentType": "EQUITY",
             "region": region_val,
@@ -408,8 +408,8 @@ class ContinuousAlphaMiner:
                 cfg = sanitize_regional_sim_settings(cfg, consultant_mode=_cons_mode)
                 if _audit is not None:
                     cfg["_selection_audit"] = _audit
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.debug("Regional sim settings sanitization fallback used: %s", exc)
         return cfg
 
     def _legacy_generate_candidate_settings(self) -> dict[str, Any]:

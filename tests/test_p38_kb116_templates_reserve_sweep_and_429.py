@@ -53,10 +53,14 @@ def test_p38_startup_sweep_protects_legacy_pending_gems_before_flush_hour(tmp_pa
 
 
 def test_p38_all_official_kb_templates_are_bronze_unlocked_and_hygienic() -> None:
+    from worldquant_brain.alpha_template_expander import _CONSULTANT_ONLY_FAMILIES
+
     assert "OFFICIAL_KB_LOW_CORR" in _TEMPLATE_FAMILIES
     assert len(_TEMPLATE_FAMILIES["OFFICIAL_KB_LOW_CORR"]) >= 7
 
     for dom, builders in _TEMPLATE_FAMILIES.items():
+        if dom in _CONSULTANT_ONLY_FAMILIES:
+            continue
         for builder in builders:
             for tr in (None, "WINSORIZE_BEFORE_RANK", "LIQUIDITY_TIERED_DECAY"):
                 name, expr = builder(grp="industry", transform=tr)

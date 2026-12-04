@@ -30,11 +30,13 @@ def generate_idempotency_key(
     amount: float | Decimal,
     price: float | Decimal | None,
     client_tag: str = "",
+    reduce_only: bool = False,
 ) -> str:
     norm_amt = Decimal(str(amount)).normalize()
     norm_prc = Decimal(str(price if price is not None else 0)).normalize()
     bucket = client_tag or f"bucket_{int(time.time() // 5)}"
-    raw = f"{symbol}_{side.upper()}_{order_type.upper()}_{norm_amt:f}_{norm_prc:f}_{bucket}"
+    ro_flag = "RO1" if reduce_only else "RO0"
+    raw = f"{symbol}_{side.upper()}_{order_type.upper()}_{norm_amt:f}_{norm_prc:f}_{ro_flag}_{bucket}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -48,39 +50,49 @@ class OrderManager:
 
     def __init__(self, db_path: str = STATE_DB_PATH):
         self.db_path = db_path
+        self._mem_conn: sqlite3.Connection | None = None
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
+        if str(self.db_path) == ":memory:":
+            if self._mem_conn is None:
+                self._mem_conn = sqlite3.connect(":memory:", timeout=15.0, check_same_thread=False)
+            return self._mem_conn
         conn = sqlite3.connect(self.db_path, timeout=15.0)
-        if str(self.db_path) != ":memory:":
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
-            conn.execute("PRAGMA busy_timeout=15000")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout=15000")
         return conn
+
+    def _close_conn(self, conn: sqlite3.Connection | None) -> None:
+        if conn is not None and conn is not self._mem_conn:
+            conn.close()
 
     def _init_db(self):
         with _DB_LOCK:
             conn = self._connect()
-            cur = conn.cursor()
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS idempotent_orders (
-                    client_order_id TEXT PRIMARY KEY,
-                    idempotency_key TEXT UNIQUE NOT NULL,
-                    exchange_order_id TEXT,
-                    symbol TEXT NOT NULL,
-                    side TEXT NOT NULL,
-                    order_type TEXT NOT NULL,
-                    amount REAL NOT NULL,
-                    price REAL,
-                    state TEXT NOT NULL,
-                    error_message TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                )
-            """)
-            ensure_schema_from_ddl(cur.connection, '\n                CREATE TABLE IF NOT EXISTS idempotent_orders (\n                    client_order_id TEXT PRIMARY KEY,\n                    idempotency_key TEXT UNIQUE NOT NULL,\n                    exchange_order_id TEXT,\n                    symbol TEXT NOT NULL,\n                    side TEXT NOT NULL,\n                    order_type TEXT NOT NULL,\n                    amount REAL NOT NULL,\n                    price REAL,\n                    state TEXT NOT NULL,\n                    error_message TEXT,\n                    created_at TEXT NOT NULL,\n                    updated_at TEXT NOT NULL\n                )\n            ')
-            conn.commit()
-            conn.close()
+            try:
+                cur = conn.cursor()
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS idempotent_orders (
+                        client_order_id TEXT PRIMARY KEY,
+                        idempotency_key TEXT UNIQUE NOT NULL,
+                        exchange_order_id TEXT,
+                        symbol TEXT NOT NULL,
+                        side TEXT NOT NULL,
+                        order_type TEXT NOT NULL,
+                        amount REAL NOT NULL,
+                        price REAL,
+                        state TEXT NOT NULL,
+                        error_message TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                """)
+                ensure_schema_from_ddl(cur.connection, '\n                CREATE TABLE IF NOT EXISTS idempotent_orders (\n                    client_order_id TEXT PRIMARY KEY,\n                    idempotency_key TEXT UNIQUE NOT NULL,\n                    exchange_order_id TEXT,\n                    symbol TEXT NOT NULL,\n                    side TEXT NOT NULL,\n                    order_type TEXT NOT NULL,\n                    amount REAL NOT NULL,\n                    price REAL,\n                    state TEXT NOT NULL,\n                    error_message TEXT,\n                    created_at TEXT NOT NULL,\n                    updated_at TEXT NOT NULL\n                )\n            ')
+                conn.commit()
+            finally:
+                self._close_conn(conn)
 
     def claim_order(
         self,
@@ -91,6 +103,7 @@ class OrderManager:
         price: float | None = None,
         client_order_id: str | None = None,
         client_tag: str = "",
+        reduce_only: bool = False,
     ) -> dict[str, Any]:
         """
         在 DB 登記並宣稱該筆訂單 (claim -> SUBMITTING)
@@ -101,7 +114,7 @@ class OrderManager:
             client_order_id
             or f"ord_{int(time.time() * 1000)}_{hashlib.md5(f'{symbol}_{amount}_{time.time()}'.encode()).hexdigest()[:8]}"
         )
-        ikey = generate_idempotency_key(symbol, side, order_type, amount, price, client_tag)
+        ikey = generate_idempotency_key(symbol, side, order_type, amount, price, client_tag, reduce_only=reduce_only)
 
         with _DB_LOCK:
             conn = self._connect()
@@ -150,7 +163,7 @@ class OrderManager:
                     "message": f"冪等攔截：重複的訂單請求 (idempotency_key={ikey})",
                 }
             finally:
-                conn.close()
+                self._close_conn(conn)
 
     def update_order_state(
         self,
@@ -181,18 +194,20 @@ class OrderManager:
                 conn.commit()
                 return cur.rowcount > 0
             finally:
-                conn.close()
+                self._close_conn(conn)
 
     def get_order(self, client_order_id: str) -> dict[str, Any] | None:
         with _DB_LOCK:
             conn = self._connect()
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT client_order_id, idempotency_key, exchange_order_id, symbol, side, order_type, amount, price, state, error_message, created_at, updated_at FROM idempotent_orders WHERE client_order_id = ?",
-                (client_order_id,),
-            )
-            row = cur.fetchone()
-            conn.close()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT client_order_id, idempotency_key, exchange_order_id, symbol, side, order_type, amount, price, state, error_message, created_at, updated_at FROM idempotent_orders WHERE client_order_id = ?",
+                    (client_order_id,),
+                )
+                row = cur.fetchone()
+            finally:
+                self._close_conn(conn)
             if not row:
                 return None
             return {
@@ -239,7 +254,15 @@ class OrderManager:
                 "error": err_msg,
                 "message": err_msg,
             }
-        claim_res = self.claim_order(symbol, side, order_type, amount, price, client_tag=client_tag)
+        claim_res = self.claim_order(
+            symbol,
+            side,
+            order_type,
+            amount,
+            price,
+            client_tag=client_tag,
+            reduce_only=reduce_only,
+        )
         if not claim_res["claimed"]:
             return claim_res
 
@@ -281,7 +304,7 @@ class OrderManager:
                 )
                 new_state = (
                     OrderState.FILLED
-                    if (res.get("order", {}).get("status") == "closed" or order_type.upper() == "MARKET")
+                    if (_nested.get("status") == "closed" or order_type.upper() == "MARKET")
                     else OrderState.ACKNOWLEDGED
                 )
                 self.update_order_state(cid, new_state, exchange_order_id=ex_oid)

@@ -441,12 +441,14 @@ def compute_submission_utility(inp: IQCCandidateInput, official_quality_norm: fl
         + 0.20 * (inp.universe_stability if inp.universe_stability is not None else 0.0)
         + 0.20 * (inp.regime_stability if inp.regime_stability is not None else 0.0)
     )
+    sc_pot = inp.self_correlation if inp.self_correlation is not None else 0.5
+    sc_low = inp.self_correlation if inp.self_correlation is not None else 0.7
     iq_pot = _clamp(
         0.4 * (1.0 if str(inp.universe).upper() in {"TOP1000", "TOP500", "TOPSP500"} else 0.5)
-        + 0.6 * (1.0 - _clamp((inp.self_correlation or 0.5) / 0.70))
+        + 0.6 * (1.0 - _clamp(sc_pot / 0.70))
     )
     div_gain = _clamp(0.5 * inp.structural_novelty + 0.5 * inp.dataset_gap_value)
-    low_corr = 1.0 - _clamp((inp.self_correlation or 0.7) / 0.70)
+    low_corr = 1.0 - _clamp(sc_low / 0.70)
     gap = _clamp(inp.delay_universe_gap_value)
 
     turnover_pen = _clamp(max(0.0, inp.delta_merged_turnover) / 0.05)
@@ -772,7 +774,7 @@ def plan_daily_submissions(
         reverse=True,
     )
 
-    remaining_slots = max(0, min(max_daily, 3) - max(0, submitted_today))
+    remaining_slots = max(0, int(max_daily) - max(0, int(submitted_today)))
     selected: list[IQCCandidateReport] = []
     family_counts: dict[str, int] = {}
     slice_counts: dict[tuple[str, str, int], int] = {}

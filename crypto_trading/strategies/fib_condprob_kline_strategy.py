@@ -29,6 +29,8 @@ BARS_PER_YEAR_MAP: dict[str, float] = {
     "5m": 105120.0,
     "15m": 35040.0,
     "1h": 8760.0,
+    "4h": 2190.0,
+    "1d": 365.0,
 }
 
 
@@ -174,6 +176,8 @@ def compute_relative_strength_multiplier(
     """Strictly causal cross-symbol Relative Strength rotation scaler (leaders for Longs, laggards for Shorts)."""
     if btc_close is None or idx < lookback or len(btc_close) <= idx:
         return 1.0
+    if (not np.isfinite(btc_close[idx])) or (not np.isfinite(btc_close[idx - lookback])) or btc_close[idx - lookback] <= 0.0:
+        return 1.0
     sym_ret = (close[idx] - close[idx - lookback]) / max(close[idx - lookback], 1e-9)
     btc_ret = (btc_close[idx] - btc_close[idx - lookback]) / max(btc_close[idx - lookback], 1e-9)
     rs = sym_ret - btc_ret
@@ -312,8 +316,45 @@ class FibCondProbKLineStrategy(BaseStrategy):
         n = len(close)
 
         btc_close: np.ndarray | None = None
-        if btc_df is not None and "Close" in btc_df.columns and len(btc_df) >= n:
-            btc_close = pd.to_numeric(btc_df["Close"], errors="coerce").ffill().bfill().to_numpy(dtype=np.float64)[-n:]
+        if btc_df is not None and not btc_df.empty and "Close" in btc_df.columns:
+            btc_c_raw = pd.to_numeric(btc_df["Close"], errors="coerce")
+            if "OpenTime" in out.columns and "OpenTime" in btc_df.columns:
+                left_t = pd.DataFrame(
+                    {"_ts": pd.to_numeric(out["OpenTime"], errors="coerce").astype("float64"), "_pos": np.arange(n, dtype=np.int64)}
+                ).dropna(subset=["_ts"]).sort_values("_ts", kind="mergesort")
+                right_t = pd.DataFrame(
+                    {"_ts": pd.to_numeric(btc_df["OpenTime"], errors="coerce").astype("float64"), "_btc_close": btc_c_raw.to_numpy(dtype=np.float64)}
+                ).dropna(subset=["_ts"]).sort_values("_ts", kind="mergesort")
+                right_t["_btc_close"] = right_t["_btc_close"].ffill()
+                right_t = right_t.dropna(subset=["_btc_close"])
+                if not left_t.empty and not right_t.empty:
+                    merged = pd.merge_asof(left_t, right_t, on="_ts", direction="backward")
+                    btc_close = np.full(n, np.nan, dtype=np.float64)
+                    btc_close[merged["_pos"].to_numpy(dtype=np.int64)] = merged["_btc_close"].to_numpy(dtype=np.float64)
+            elif "Timestamp" in out.columns and "Timestamp" in btc_df.columns:
+                l_ts = pd.to_datetime(out["Timestamp"], utc=True, errors="coerce").dt.as_unit("ns")
+                r_ts = pd.to_datetime(btc_df["Timestamp"], utc=True, errors="coerce").dt.as_unit("ns")
+                left_t = pd.DataFrame({"_ts": l_ts, "_pos": np.arange(n, dtype=np.int64)}).dropna(subset=["_ts"]).sort_values("_ts", kind="mergesort")
+                right_t = pd.DataFrame({"_ts": r_ts, "_btc_close": btc_c_raw.to_numpy(dtype=np.float64)}).dropna(subset=["_ts"]).sort_values("_ts", kind="mergesort")
+                right_t["_btc_close"] = right_t["_btc_close"].ffill()
+                right_t = right_t.dropna(subset=["_btc_close"])
+                if not left_t.empty and not right_t.empty:
+                    merged = pd.merge_asof(left_t, right_t, on="_ts", direction="backward")
+                    btc_close = np.full(n, np.nan, dtype=np.float64)
+                    btc_close[merged["_pos"].to_numpy(dtype=np.int64)] = merged["_btc_close"].to_numpy(dtype=np.float64)
+            elif isinstance(out.index, pd.DatetimeIndex) and isinstance(btc_df.index, pd.DatetimeIndex):
+                l_idx = out.index.tz_localize("UTC") if out.index.tz is None else out.index.tz_convert("UTC")
+                r_idx = btc_df.index.tz_localize("UTC") if btc_df.index.tz is None else btc_df.index.tz_convert("UTC")
+                left_t = pd.DataFrame({"_ts": pd.to_datetime(l_idx, utc=True).as_unit("ns"), "_pos": np.arange(n, dtype=np.int64)}).dropna(subset=["_ts"]).sort_values("_ts", kind="mergesort")
+                right_t = pd.DataFrame({"_ts": pd.to_datetime(r_idx, utc=True).as_unit("ns"), "_btc_close": btc_c_raw.to_numpy(dtype=np.float64)}).dropna(subset=["_ts"]).sort_values("_ts", kind="mergesort")
+                right_t["_btc_close"] = right_t["_btc_close"].ffill()
+                right_t = right_t.dropna(subset=["_btc_close"])
+                if not left_t.empty and not right_t.empty:
+                    merged = pd.merge_asof(left_t, right_t, on="_ts", direction="backward")
+                    btc_close = np.full(n, np.nan, dtype=np.float64)
+                    btc_close[merged["_pos"].to_numpy(dtype=np.int64)] = merged["_btc_close"].to_numpy(dtype=np.float64)
+            elif len(btc_df) == n:
+                btc_close = btc_c_raw.ffill().to_numpy(dtype=np.float64)
 
         # Causal ATR(14) & realized annualized volatility for dynamic vol-targeted leverage
         prev_c = np.concatenate(([close[0]], close[:-1]))
@@ -462,7 +503,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
                     st[0] += 1.0
                     st[2] += realized_ret_bps
                 else:
-                    st[3] += abs(min(0.0, realized_ret_bps)) + fee_bps
+                    st[3] += abs(min(0.0, realized_ret_bps))
 
             if i < max(60, h + 10):
                 continue

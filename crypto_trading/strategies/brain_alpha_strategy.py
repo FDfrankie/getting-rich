@@ -118,12 +118,25 @@ def evaluate_fastexpr_on_ohlcv(expression: str, df: pd.DataFrame) -> pd.Series:
         sx = x if isinstance(x, pd.Series) else pd.Series(x, index=df.index, dtype=float)
         if lag > 0:
             sx = sx.shift(int(lag))
-        cov = sy.rolling(max(3, int(d)), min_periods=3).cov(sx)
-        var = sx.rolling(max(3, int(d)), min_periods=3).var().replace(0, np.nan)
-        beta = (cov / var).fillna(0.0)
-        alpha = ts_mean(sy, d) - beta * ts_mean(sx, d)
-        resid = sy - (alpha + beta * sx)
-        return resid.fillna(0.0) if rettype == 0 else beta
+        w = max(3, int(d))
+        cov = sy.rolling(w, min_periods=3).cov(sx)
+        var_x = sx.rolling(w, min_periods=3).var().replace(0, np.nan)
+        beta = (cov / var_x).fillna(0.0)
+        mean_y = sy.rolling(w, min_periods=3).mean()
+        mean_x = sx.rolling(w, min_periods=3).mean()
+        alpha = mean_y - beta * mean_x
+        yhat = alpha + beta * sx
+        rt = int(rettype)
+        if rt == 1:
+            return alpha.fillna(0.0)
+        if rt == 2:
+            return beta.fillna(0.0)
+        if rt == 3:
+            return yhat.fillna(0.0)
+        if rt == 6:
+            var_y = sy.rolling(w, min_periods=3).var().replace(0, np.nan)
+            return ((cov ** 2) / (var_x * var_y)).clip(0.0, 1.0).fillna(0.0)
+        return (sy - yhat).fillna(0.0)
 
     def signed_power(x: Any, p: float = 2.0) -> pd.Series:
         s = x if isinstance(x, pd.Series) else pd.Series(x, index=df.index, dtype=float)
@@ -151,21 +164,30 @@ def evaluate_fastexpr_on_ohlcv(expression: str, df: pd.DataFrame) -> pd.Series:
     def ts_argmax(x: Any, d: int = 20) -> pd.Series:
         s = x if isinstance(x, pd.Series) else pd.Series(x, index=df.index, dtype=float)
         w = max(2, int(d))
-        return s.rolling(w, min_periods=1).apply(lambda arr: float(np.argmax(arr)), raw=True).fillna(0.0)
+        return s.rolling(w, min_periods=1).apply(
+            lambda arr: 0.0 if np.all(np.isnan(arr)) else float(len(arr) - 1 - int(np.nanargmax(arr))),
+            raw=True,
+        ).fillna(0.0)
 
     def ts_argmin(x: Any, d: int = 20) -> pd.Series:
         s = x if isinstance(x, pd.Series) else pd.Series(x, index=df.index, dtype=float)
         w = max(2, int(d))
-        return s.rolling(w, min_periods=1).apply(lambda arr: float(np.argmin(arr)), raw=True).fillna(0.0)
+        return s.rolling(w, min_periods=1).apply(
+            lambda arr: 0.0 if np.all(np.isnan(arr)) else float(len(arr) - 1 - int(np.nanargmin(arr))),
+            raw=True,
+        ).fillna(0.0)
 
     def trade_when(cond: Any, alpha_val: Any, exit_val: Any = -1) -> pd.Series:
         c = cond if isinstance(cond, pd.Series) else pd.Series(cond, index=df.index)
         a = alpha_val if isinstance(alpha_val, pd.Series) else pd.Series(alpha_val, index=df.index, dtype=float)
-        mask = c.astype(bool)
-        if isinstance(exit_val, (int, float)) and exit_val <= 0:
-            return a.where(mask).ffill().fillna(0.0)
-        e = exit_val if isinstance(exit_val, pd.Series) else pd.Series(exit_val, index=df.index, dtype=float)
-        return a.where(mask, e)
+        mask = c.fillna(False).astype(bool)
+        a_clean = pd.to_numeric(a, errors="coerce").replace([np.inf, -np.inf], np.nan)
+        if isinstance(exit_val, (int, float, np.number)) and float(exit_val) <= 0.0:
+            return a_clean.where(mask).ffill().fillna(0.0)
+        ex_ser = exit_val if isinstance(exit_val, pd.Series) else pd.Series(exit_val, index=df.index)
+        ex = ex_ser.fillna(False).astype(bool)
+        marked = a_clean.where(mask).mask(ex, np.inf).ffill()
+        return marked.replace(np.inf, 0.0).fillna(0.0)
 
     def scale(x: Any, a: float = 1.0) -> pd.Series:
         s = x if isinstance(x, pd.Series) else pd.Series(x, index=df.index, dtype=float)
@@ -207,6 +229,8 @@ def evaluate_fastexpr_on_ohlcv(expression: str, df: pd.DataFrame) -> pd.Series:
         "ts_skewness": ts_skewness,
         "ts_argmax": ts_argmax,
         "ts_argmin": ts_argmin,
+        "ts_arg_max": ts_argmax,
+        "ts_arg_min": ts_argmin,
         "trade_when": trade_when,
         "scale": scale,
         "signed_power": signed_power,

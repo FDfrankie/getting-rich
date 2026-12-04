@@ -2,8 +2,11 @@ import hashlib
 import json
 import os
 import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Iterator
 
 
 class AlphaVault:
@@ -37,8 +40,41 @@ class AlphaVault:
         from worldquant_brain.sqlite_resilience import open_sqlite_wal
         return open_sqlite_wal(self.db_path, timeout=30.0)
 
+    @contextmanager
+    def _managed_conn(self, *, immediate_write: bool = False) -> Iterator[sqlite3.Connection]:
+        """Yield a SQLite connection with optional BEGIN IMMEDIATE and guaranteed close()."""
+        if self._shared_conn is not None:
+            conn = self._shared_conn
+            if immediate_write and not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                if conn.in_transaction:
+                    conn.commit()
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
+            return
+
+        from worldquant_brain.sqlite_resilience import open_sqlite_wal
+
+        conn = open_sqlite_wal(self.db_path, timeout=30.0)
+        try:
+            if immediate_write:
+                conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            if conn.in_transaction:
+                conn.commit()
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        finally:
+            conn.close()
+
     def _init_db(self):
-        with self._get_connection() as conn:
+        with self._managed_conn(immediate_write=True) as conn:
             cursor = conn.cursor()
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS alphas (
@@ -165,7 +201,7 @@ class AlphaVault:
             norm_turnover = turnover
         now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
-        with self._get_connection() as conn:
+        with self._managed_conn(immediate_write=True) as conn:
             cursor = conn.cursor()
             expr_clean = expression.strip()
             expr_hash = self._canonical_expression_hash(expr_clean)
@@ -255,7 +291,7 @@ class AlphaVault:
             params.append(category)
         query += " ORDER BY sharpe DESC, fitness DESC"
 
-        with self._get_connection() as conn:
+        with self._managed_conn(immediate_write=False) as conn:
             cursor = conn.cursor()
             cursor.execute(query, params)
             rows = cursor.fetchall()
@@ -263,7 +299,7 @@ class AlphaVault:
 
     def delete_alpha(self, alpha_id: int) -> bool:
         """刪除指定 Alpha"""
-        with self._get_connection() as conn:
+        with self._managed_conn(immediate_write=True) as conn:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM alphas WHERE id = ?", (alpha_id,))
             conn.commit()
@@ -279,11 +315,20 @@ class AlphaVault:
         parent = os.path.dirname(os.path.abspath(target))
         if parent:
             os.makedirs(parent, exist_ok=True)
-        tmp_path = os.path.join(parent, f".{os.path.basename(target)}.{os.getpid()}.tmp")
+        tmp_path = os.path.join(parent, f".{os.path.basename(target)}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
         try:
             with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(alphas, f, indent=2, ensure_ascii=False)
-            os.replace(tmp_path, target)
+                f.flush()
+                os.fsync(f.fileno())
+            for attempt in range(5):
+                try:
+                    os.replace(tmp_path, target)
+                    break
+                except PermissionError:
+                    if attempt >= 4:
+                        raise
+                    time.sleep(0.05 * (2 ** attempt))
         finally:
             if os.path.exists(tmp_path):
                 try:

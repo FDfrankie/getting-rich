@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import shutil
+import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("ModelGovernance")
@@ -106,17 +107,57 @@ class ArtifactRegistry:
         try:
             with open(manifest_path, "r", encoding="utf-8") as f:
                 manifest_data = json.load(f)
+            if not isinstance(manifest_data, dict):
+                raise TypeError("manifest root must be a JSON object")
             manifest = ModelManifest.from_dict(manifest_data)
         except (json.JSONDecodeError, KeyError, TypeError, ValueError):
             dest = os.path.join(self.legacy_unverified_dir, f"invalid_manifest_{os.path.basename(artifact_path)}")
             _transfer(artifact_path, dest)
             return False, f"INVALID_MANIFEST_QUARANTINED_TO_{dest}"
 
+        if manifest.weights_only is not True:
+            dest = os.path.join(self.legacy_unverified_dir, f"unsafe_weights_only_{os.path.basename(artifact_path)}")
+            _transfer(artifact_path, dest)
+            return False, f"WEIGHTS_ONLY_REQUIRED_QUARANTINED_TO_{dest}"
+
         actual_sha = compute_file_sha256(artifact_path)
         if actual_sha != manifest.weights_sha256:
             dest = os.path.join(self.legacy_unverified_dir, f"tampered_{os.path.basename(artifact_path)}")
             _transfer(artifact_path, dest)
             return False, f"SHA256_MISMATCH_QUARANTINED_TO_{dest}"
+
+        if str(manifest.framework or "").strip().lower() == "pytorch":
+            with open(artifact_path, "rb") as _fh:
+                _head = _fh.read(4)
+            _is_torch_binary = (
+                _head[:2] == b"PK"
+                or _head[:1] == b"\x80"
+                or (
+                    _head[:1] in (b"c", b"(", b"}", b"]")
+                    and str(artifact_path).lower().endswith((".pt", ".pth", ".pkl", ".bin"))
+                )
+            )
+            torch_mod = sys.modules.get("torch")
+            if torch_mod is None and _is_torch_binary:
+                try:
+                    import torch as torch_mod  # type: ignore[no-redef]
+                except Exception:
+                    torch_mod = None
+            _is_mocked_loader = (
+                torch_mod is not None
+                and getattr(getattr(torch_mod, "load", None), "__module__", "") != "torch.serialization"
+            )
+            if torch_mod is not None and (_is_torch_binary or _is_mocked_loader):
+                try:
+                    torch_mod.load(artifact_path, map_location="cpu", weights_only=True)
+                except Exception:
+                    dest = os.path.join(self.legacy_unverified_dir, f"unsafe_pickle_{os.path.basename(artifact_path)}")
+                    _transfer(artifact_path, dest)
+                    return False, f"UNSAFE_ARTIFACT_QUARANTINED_TO_{dest}"
+            elif _is_torch_binary and _head[:2] != b"PK":
+                dest = os.path.join(self.legacy_unverified_dir, f"unsafe_pickle_{os.path.basename(artifact_path)}")
+                _transfer(artifact_path, dest)
+                return False, f"UNSAFE_ARTIFACT_QUARANTINED_TO_{dest}"
 
         return True, "TRUSTED"
 
@@ -131,13 +172,29 @@ def validate_ppo_action_distribution(
     """
     import math
 
-    # Clean probabilities
-    total = sum(action_probabilities)
-    if total <= 0:
+    if not action_probabilities:
         return False, 0.0
 
-    probs = [p / total for p in action_probabilities]
-    entropy = -sum(p * math.log(p + 1e-12) for p in probs if p > 0)
+    cleaned: List[float] = []
+    for p in action_probabilities:
+        if isinstance(p, bool):
+            return False, 0.0
+        try:
+            pf = float(p)
+        except (TypeError, ValueError):
+            return False, 0.0
+        if not math.isfinite(pf) or pf < 0.0:
+            return False, 0.0
+        cleaned.append(pf)
+
+    total = sum(cleaned)
+    if not math.isfinite(total) or total <= 0.0:
+        return False, 0.0
+
+    probs = [p / total for p in cleaned]
+    entropy = -sum(p * math.log(p + 1e-12) for p in probs if p > 0.0)
+    if not math.isfinite(entropy):
+        return False, 0.0
 
     # If entropy is lower than threshold, distribution has collapsed
     is_valid = entropy >= min_entropy_threshold
@@ -206,13 +263,16 @@ def validate_model_manifest(
         return ManifestDecision(False, "MANIFEST_MISSING", str(manifest_path), {})
     try:
         raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        manifest = normalize_manifest_fields(raw_manifest) if isinstance(raw_manifest, dict) else raw_manifest
+        if not isinstance(raw_manifest, dict):
+            return ManifestDecision(False, "MANIFEST_INVALID", "manifest root must be a JSON object", {})
+        manifest = normalize_manifest_fields(raw_manifest)
     except Exception as exc:
         return ManifestDecision(False, "MANIFEST_INVALID", type(exc).__name__, {})
 
     if manifest.get("is_synthetic") or manifest.get("synthetic_data"):
         return ManifestDecision(False, "SYNTHETIC_MODEL_QUARANTINED", "synthetic_data", manifest)
-    if manifest.get("deployment_stage") in {"RESEARCH_ONLY", "QUARANTINED", "REJECTED"}:
+    stage = str(manifest.get("deployment_stage") or "").strip().upper()
+    if stage in {"RESEARCH_ONLY", "QUARANTINED", "REJECTED"}:
         return ManifestDecision(False, "MODEL_QUARANTINED", str(manifest.get("rejection_reason", "stage")), manifest)
     if require_inference_approval and manifest.get("approved_for_inference") is not True:
         return ManifestDecision(False, "INFERENCE_NOT_APPROVED", "explicit approval missing or false", manifest)

@@ -111,18 +111,30 @@ class OrderExecutionService:
         if client is None or not hasattr(client, "fetch_positions"):
             return {"status": "FAILED", "closed": [], "failed": ["CLIENT_UNAVAILABLE"]}
         positions = client.fetch_positions() or []
-        targets = [p for p in positions if float(p.get("contracts", 0) or 0) > 0 and (symbol is None or p.get("symbol") == symbol)]
+        target_display = self._resolve_instrument(symbol).display_symbol if symbol is not None else None
+        targets: list[tuple[dict[str, Any], float, InstrumentSpec]] = []
+        for p in positions:
+            contracts_val = float(p.get("contracts", 0) or 0)
+            if abs(contracts_val) <= 0:
+                continue
+            raw_sym = str(p.get("symbol") or symbol or "BTC/USDT")
+            spec = self._resolve_instrument(raw_sym)
+            if symbol is not None and p.get("symbol") != symbol and spec.display_symbol != target_display:
+                continue
+            targets.append((p, contracts_val, spec))
         if not targets:
             return {"status": "COMPLETE", "closed": [], "failed": [], "message": "No open positions to flatten"}
 
         closed = []
         failed = []
-        for pos in targets:
-            sym = str(pos.get("symbol") or symbol or "BTC/USDT")
-            qty = Decimal(str(pos.get("contracts")))
-            side = "SELL" if str(pos.get("side", "LONG")).upper() in {"LONG", "BUY"} else "BUY"
+        for pos, contracts_val, spec in targets:
+            sym = spec.display_symbol
+            qty = abs(Decimal(str(pos.get("contracts"))))
+            raw_side = str(pos.get("side", "") or "").upper()
+            is_short = contracts_val < 0 or raw_side in {"SHORT", "SELL"}
+            side = "BUY" if is_short else "SELL"
             try:
-                norm_q = self._resolve_instrument(sym).normalize_quantity(qty)
+                norm_q = spec.normalize_quantity(qty)
                 res = self.order_manager.execute_with_idempotency(
                     client=client,
                     symbol=sym,
@@ -191,7 +203,13 @@ def build_binance_futures_order_params(
         params["timeInForce"] = "GTX" if post_only else "GTC"
     if hedge_mode:
         # Binance Futures rejects reduceOnly in Hedge Mode; use explicit positionSide instead
-        params["positionSide"] = (closing_position_side or ("LONG" if str(side).upper() == "SELL" else "SHORT")).upper()
+        if closing_position_side:
+            pos_side = str(closing_position_side).upper()
+        elif reduce_only:
+            pos_side = "LONG" if str(side).upper() == "SELL" else "SHORT"
+        else:
+            pos_side = "LONG" if str(side).upper() == "BUY" else "SHORT"
+        params["positionSide"] = pos_side
     elif reduce_only:
         params["reduceOnly"] = "true"
     return endpoint, params

@@ -4,7 +4,7 @@ Tracks context-specific AST edit motifs, gate-specific repair outcomes,
 Beta-Binomial posteriors, Wilson lower bounds, and asymmetric veto levels.
 """
 from __future__ import annotations
-from worldquant_brain.pareto_archive import stable_id
+from worldquant_brain.pareto_archive import ObjectiveLane, stable_id
 
 import hashlib
 import json

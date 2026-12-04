@@ -1,11 +1,70 @@
 import json
 import os
-import shutil
 import sqlite3
 import threading
+import time
+import uuid
+from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
+
+
+def _replace_with_retry(src_path: str, dst_path: str, *, attempts: int = 5, base_delay: float = 0.05) -> None:
+    """Atomically replace dst_path with retry on transient Windows PermissionError."""
+    for attempt in range(max(1, attempts)):
+        try:
+            os.replace(src_path, dst_path)
+            return
+        except PermissionError:
+            if attempt >= attempts - 1:
+                raise
+            time.sleep(base_delay * (2 ** attempt))
+
+
+def _atomic_sqlite_backup(src_db: str, dst_db: str, *, timeout: float = 30.0) -> None:
+    """Create a consistent SQLite snapshot via sqlite3.backup() and atomic os.replace()."""
+    dst_abs = os.path.abspath(dst_db)
+    parent = os.path.dirname(dst_abs)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = os.path.join(parent, f".{os.path.basename(dst_abs)}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with closing(sqlite3.connect(src_db, timeout=timeout)) as src_conn:
+            try:
+                src_conn.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
+            except sqlite3.OperationalError:
+                pass
+            with closing(sqlite3.connect(tmp_path, timeout=timeout)) as dst_conn:
+                src_conn.backup(dst_conn, pages=200, sleep=0.1)
+        _replace_with_retry(tmp_path, dst_abs)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _atomic_write_json(target_path: str, payload: Any) -> None:
+    """Write JSON atomically via unique .tmp + flush + fsync + os.replace()."""
+    target_abs = os.path.abspath(target_path)
+    parent = os.path.dirname(target_abs)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = os.path.join(parent, f".{os.path.basename(target_abs)}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        _replace_with_retry(tmp_path, target_abs)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data_persistence")
@@ -40,103 +99,103 @@ class LocalPersistenceService:
     def get_connection(self):
         """獲取帶有超時、WAL 與外鍵保護的 SQLite 連線"""
         conn = sqlite3.connect(self.db_path, timeout=25.0)
+        conn.execute("PRAGMA busy_timeout = 25000;")
         conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA synchronous = NORMAL;")
+        conn.execute("PRAGMA wal_autocheckpoint = 1000;")
         conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("PRAGMA busy_timeout = 25000;")
         return conn
 
     def init_db(self):
         with _DB_LOCK:
             try:
-                conn = self.get_connection()
-                cur = conn.cursor()
-                cur.execute("""
-                    CREATE TABLE IF NOT EXISTS bot_logs (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        timestamp TEXT NOT NULL,
-                        message TEXT NOT NULL
-                    )
-                """)
-                ensure_schema_from_ddl(cur.connection, '\n                    CREATE TABLE IF NOT EXISTS bot_logs (\n                        id INTEGER PRIMARY KEY AUTOINCREMENT,\n                        timestamp TEXT NOT NULL,\n                        message TEXT NOT NULL\n                    )\n                ')
-                cur.execute("""
-                    CREATE TABLE IF NOT EXISTS bot_state (
-                        key TEXT PRIMARY KEY,
-                        value TEXT NOT NULL,
-                        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-                    )
-                """)
-                ensure_schema_from_ddl(cur.connection, "\n                    CREATE TABLE IF NOT EXISTS bot_state (\n                        key TEXT PRIMARY KEY,\n                        value TEXT NOT NULL,\n                        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))\n                    )\n                ")
-                cur.execute("""
-                    CREATE TABLE IF NOT EXISTS post_mortems (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        date TEXT NOT NULL,
-                        symbol TEXT NOT NULL,
-                        entry_price REAL,
-                        exit_price REAL,
-                        loss_amount REAL,
-                        loss_pct REAL,
-                        cause_analysis TEXT NOT NULL,
-                        created_at TEXT NOT NULL
-                    )
-                """)
-                ensure_schema_from_ddl(cur.connection, '\n                    CREATE TABLE IF NOT EXISTS post_mortems (\n                        id INTEGER PRIMARY KEY AUTOINCREMENT,\n                        date TEXT NOT NULL,\n                        symbol TEXT NOT NULL,\n                        entry_price REAL,\n                        exit_price REAL,\n                        loss_amount REAL,\n                        loss_pct REAL,\n                        cause_analysis TEXT NOT NULL,\n                        created_at TEXT NOT NULL\n                    )\n                ')
-                cur.execute("""
-                    CREATE TABLE IF NOT EXISTS orders (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        exchange_order_id TEXT,
-                        symbol TEXT NOT NULL,
-                        side TEXT NOT NULL,
-                        order_type TEXT NOT NULL,
-                        price REAL NOT NULL,
-                        amount REAL NOT NULL,
-                        cost REAL,
-                        fee REAL,
-                        status TEXT NOT NULL,
-                        reason TEXT,
-                        timestamp TEXT NOT NULL
-                    )
-                """)
-                ensure_schema_from_ddl(cur.connection, '\n                    CREATE TABLE IF NOT EXISTS orders (\n                        id INTEGER PRIMARY KEY AUTOINCREMENT,\n                        exchange_order_id TEXT,\n                        symbol TEXT NOT NULL,\n                        side TEXT NOT NULL,\n                        order_type TEXT NOT NULL,\n                        price REAL NOT NULL,\n                        amount REAL NOT NULL,\n                        cost REAL,\n                        fee REAL,\n                        status TEXT NOT NULL,\n                        reason TEXT,\n                        timestamp TEXT NOT NULL\n                    )\n                ')
-                cur.execute("""
-                    CREATE TABLE IF NOT EXISTS positions (
-                        symbol TEXT PRIMARY KEY,
-                        side TEXT NOT NULL,
-                        contracts REAL NOT NULL,
-                        entry_price REAL NOT NULL,
-                        unrealized_pnl REAL,
-                        leverage INTEGER DEFAULT 1,
-                        updated_at TEXT NOT NULL
-                    )
-                """)
-                ensure_schema_from_ddl(cur.connection, '\n                    CREATE TABLE IF NOT EXISTS positions (\n                        symbol TEXT PRIMARY KEY,\n                        side TEXT NOT NULL,\n                        contracts REAL NOT NULL,\n                        entry_price REAL NOT NULL,\n                        unrealized_pnl REAL,\n                        leverage INTEGER DEFAULT 1,\n                        updated_at TEXT NOT NULL\n                    )\n                ')
-                cur.execute("""
-                    CREATE TABLE IF NOT EXISTS trade_logs (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        symbol TEXT NOT NULL,
-                        action TEXT NOT NULL,
-                        side TEXT NOT NULL,
-                        price REAL NOT NULL,
-                        amount REAL NOT NULL,
-                        pnl REAL,
-                        pnl_pct REAL,
-                        reason TEXT,
-                        timestamp TEXT NOT NULL
-                    )
-                """)
-                ensure_schema_from_ddl(cur.connection, '\n                    CREATE TABLE IF NOT EXISTS trade_logs (\n                        id INTEGER PRIMARY KEY AUTOINCREMENT,\n                        symbol TEXT NOT NULL,\n                        action TEXT NOT NULL,\n                        side TEXT NOT NULL,\n                        price REAL NOT NULL,\n                        amount REAL NOT NULL,\n                        pnl REAL,\n                        pnl_pct REAL,\n                        reason TEXT,\n                        timestamp TEXT NOT NULL\n                    )\n                ')
-                cur.execute("""
-                    CREATE TABLE IF NOT EXISTS account_equity (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        total_equity REAL NOT NULL,
-                        balance_usdt REAL NOT NULL,
-                        unrealized_pnl REAL NOT NULL,
-                        timestamp TEXT NOT NULL
-                    )
-                """)
-                ensure_schema_from_ddl(cur.connection, '\n                    CREATE TABLE IF NOT EXISTS account_equity (\n                        id INTEGER PRIMARY KEY AUTOINCREMENT,\n                        total_equity REAL NOT NULL,\n                        balance_usdt REAL NOT NULL,\n                        unrealized_pnl REAL NOT NULL,\n                        timestamp TEXT NOT NULL\n                    )\n                ')
-                conn.commit()
-                conn.close()
+                with closing(self.get_connection()) as conn, conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    cur = conn.cursor()
+                    cur.execute("""
+                        CREATE TABLE IF NOT EXISTS bot_logs (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            timestamp TEXT NOT NULL,
+                            message TEXT NOT NULL
+                        )
+                    """)
+                    ensure_schema_from_ddl(cur.connection, '\n                    CREATE TABLE IF NOT EXISTS bot_logs (\n                        id INTEGER PRIMARY KEY AUTOINCREMENT,\n                        timestamp TEXT NOT NULL,\n                        message TEXT NOT NULL\n                    )\n                ')
+                    cur.execute("""
+                        CREATE TABLE IF NOT EXISTS bot_state (
+                            key TEXT PRIMARY KEY,
+                            value TEXT NOT NULL,
+                            updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+                        )
+                    """)
+                    ensure_schema_from_ddl(cur.connection, "\n                    CREATE TABLE IF NOT EXISTS bot_state (\n                        key TEXT PRIMARY KEY,\n                        value TEXT NOT NULL,\n                        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))\n                    )\n                ")
+                    cur.execute("""
+                        CREATE TABLE IF NOT EXISTS post_mortems (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            date TEXT NOT NULL,
+                            symbol TEXT NOT NULL,
+                            entry_price REAL,
+                            exit_price REAL,
+                            loss_amount REAL,
+                            loss_pct REAL,
+                            cause_analysis TEXT NOT NULL,
+                            created_at TEXT NOT NULL
+                        )
+                    """)
+                    ensure_schema_from_ddl(cur.connection, '\n                    CREATE TABLE IF NOT EXISTS post_mortems (\n                        id INTEGER PRIMARY KEY AUTOINCREMENT,\n                        date TEXT NOT NULL,\n                        symbol TEXT NOT NULL,\n                        entry_price REAL,\n                        exit_price REAL,\n                        loss_amount REAL,\n                        loss_pct REAL,\n                        cause_analysis TEXT NOT NULL,\n                        created_at TEXT NOT NULL\n                    )\n                ')
+                    cur.execute("""
+                        CREATE TABLE IF NOT EXISTS orders (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            exchange_order_id TEXT,
+                            symbol TEXT NOT NULL,
+                            side TEXT NOT NULL,
+                            order_type TEXT NOT NULL,
+                            price REAL NOT NULL,
+                            amount REAL NOT NULL,
+                            cost REAL,
+                            fee REAL,
+                            status TEXT NOT NULL,
+                            reason TEXT,
+                            timestamp TEXT NOT NULL
+                        )
+                    """)
+                    ensure_schema_from_ddl(cur.connection, '\n                    CREATE TABLE IF NOT EXISTS orders (\n                        id INTEGER PRIMARY KEY AUTOINCREMENT,\n                        exchange_order_id TEXT,\n                        symbol TEXT NOT NULL,\n                        side TEXT NOT NULL,\n                        order_type TEXT NOT NULL,\n                        price REAL NOT NULL,\n                        amount REAL NOT NULL,\n                        cost REAL,\n                        fee REAL,\n                        status TEXT NOT NULL,\n                        reason TEXT,\n                        timestamp TEXT NOT NULL\n                    )\n                ')
+                    cur.execute("""
+                        CREATE TABLE IF NOT EXISTS positions (
+                            symbol TEXT PRIMARY KEY,
+                            side TEXT NOT NULL,
+                            contracts REAL NOT NULL,
+                            entry_price REAL NOT NULL,
+                            unrealized_pnl REAL,
+                            leverage INTEGER DEFAULT 1,
+                            updated_at TEXT NOT NULL
+                        )
+                    """)
+                    ensure_schema_from_ddl(cur.connection, '\n                    CREATE TABLE IF NOT EXISTS positions (\n                        symbol TEXT PRIMARY KEY,\n                        side TEXT NOT NULL,\n                        contracts REAL NOT NULL,\n                        entry_price REAL NOT NULL,\n                        unrealized_pnl REAL,\n                        leverage INTEGER DEFAULT 1,\n                        updated_at TEXT NOT NULL\n                    )\n                ')
+                    cur.execute("""
+                        CREATE TABLE IF NOT EXISTS trade_logs (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            symbol TEXT NOT NULL,
+                            action TEXT NOT NULL,
+                            side TEXT NOT NULL,
+                            price REAL NOT NULL,
+                            amount REAL NOT NULL,
+                            pnl REAL,
+                            pnl_pct REAL,
+                            reason TEXT,
+                            timestamp TEXT NOT NULL
+                        )
+                    """)
+                    ensure_schema_from_ddl(cur.connection, '\n                    CREATE TABLE IF NOT EXISTS trade_logs (\n                        id INTEGER PRIMARY KEY AUTOINCREMENT,\n                        symbol TEXT NOT NULL,\n                        action TEXT NOT NULL,\n                        side TEXT NOT NULL,\n                        price REAL NOT NULL,\n                        amount REAL NOT NULL,\n                        pnl REAL,\n                        pnl_pct REAL,\n                        reason TEXT,\n                        timestamp TEXT NOT NULL\n                    )\n                ')
+                    cur.execute("""
+                        CREATE TABLE IF NOT EXISTS account_equity (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            total_equity REAL NOT NULL,
+                            balance_usdt REAL NOT NULL,
+                            unrealized_pnl REAL NOT NULL,
+                            timestamp TEXT NOT NULL
+                        )
+                    """)
+                    ensure_schema_from_ddl(cur.connection, '\n                    CREATE TABLE IF NOT EXISTS account_equity (\n                        id INTEGER PRIMARY KEY AUTOINCREMENT,\n                        total_equity REAL NOT NULL,\n                        balance_usdt REAL NOT NULL,\n                        unrealized_pnl REAL NOT NULL,\n                        timestamp TEXT NOT NULL\n                    )\n                ')
             except Exception as e:
                 print(f"[!] LocalPersistenceService 資料庫初始化失敗: {e}")
 
@@ -144,24 +203,21 @@ class LocalPersistenceService:
         try:
             val_str = json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value
             now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-            conn = self.get_connection()
-            cur = conn.cursor()
-            cur.execute(
-                "REPLACE INTO bot_state (key, value, updated_at) VALUES (?, ?, ?)",
-                (key, val_str, now_str),
-            )
-            conn.commit()
-            conn.close()
+            with closing(self.get_connection()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    "REPLACE INTO bot_state (key, value, updated_at) VALUES (?, ?, ?)",
+                    (key, val_str, now_str),
+                )
         except Exception as e:
             print(f"[!] 儲存狀態失敗 ({key}): {e}")
 
     def get_state(self, key: str, default: Any = None) -> Any:
         try:
-            conn = self.get_connection()
-            cur = conn.cursor()
-            cur.execute("SELECT value FROM bot_state WHERE key = ?", (key,))
-            row = cur.fetchone()
-            conn.close()
+            with closing(self.get_connection()) as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT value FROM bot_state WHERE key = ?", (key,))
+                row = cur.fetchone()
             if row:
                 try:
                     return json.loads(row[0])
@@ -174,27 +230,24 @@ class LocalPersistenceService:
     def add_log(self, message: str):
         try:
             now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-            conn = self.get_connection()
-            cur = conn.cursor()
-            cur.execute(
-                "INSERT INTO bot_logs (timestamp, message) VALUES (?, ?)",
-                (now_str, message),
-            )
-            conn.commit()
-            conn.close()
+            with closing(self.get_connection()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    "INSERT INTO bot_logs (timestamp, message) VALUES (?, ?)",
+                    (now_str, message),
+                )
         except Exception as e:
             print(f"[!] 寫入資料庫日誌失敗: {e}")
 
     def get_logs(self, limit: int = 50) -> list:
         try:
-            conn = self.get_connection()
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT timestamp, message FROM bot_logs ORDER BY id DESC LIMIT ?",
-                (limit,),
-            )
-            rows = cur.fetchall()
-            conn.close()
+            with closing(self.get_connection()) as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT timestamp, message FROM bot_logs ORDER BY id DESC LIMIT ?",
+                    (limit,),
+                )
+                rows = cur.fetchall()
             return [f"[{r[0]}] {r[1]}" for r in reversed(rows)]
         except Exception:
             return []
@@ -211,42 +264,39 @@ class LocalPersistenceService:
         try:
             now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
             today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            conn = self.get_connection()
-            cur = conn.cursor()
-            cur.execute(
-                """
-                INSERT INTO post_mortems (date, symbol, entry_price, exit_price, loss_amount, loss_pct, cause_analysis, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-                (
-                    today_str,
-                    symbol,
-                    entry_price,
-                    exit_price,
-                    loss_amount,
-                    loss_pct,
-                    cause_analysis,
-                    now_str,
-                ),
-            )
-            conn.commit()
-            conn.close()
+            with closing(self.get_connection()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    """
+                    INSERT INTO post_mortems (date, symbol, entry_price, exit_price, loss_amount, loss_pct, cause_analysis, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                    (
+                        today_str,
+                        symbol,
+                        entry_price,
+                        exit_price,
+                        loss_amount,
+                        loss_pct,
+                        cause_analysis,
+                        now_str,
+                    ),
+                )
         except Exception as e:
             print(f"[!] 記錄檢討失敗: {e}")
 
     def get_recent_post_mortems(self, limit: int = 10) -> list:
         try:
-            conn = self.get_connection()
-            cur = conn.cursor()
-            cur.execute(
-                """
-                SELECT id, date, symbol, entry_price, exit_price, loss_amount, loss_pct, cause_analysis, created_at
-                FROM post_mortems ORDER BY id DESC LIMIT ?
-            """,
-                (limit,),
-            )
-            rows = cur.fetchall()
-            conn.close()
+            with closing(self.get_connection()) as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """
+                    SELECT id, date, symbol, entry_price, exit_price, loss_amount, loss_pct, cause_analysis, created_at
+                    FROM post_mortems ORDER BY id DESC LIMIT ?
+                """,
+                    (limit,),
+                )
+                rows = cur.fetchall()
             return [
                 {
                     "id": r[0],
@@ -279,29 +329,27 @@ class LocalPersistenceService:
     ):
         try:
             now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-            conn = self.get_connection()
-            cur = conn.cursor()
-            cur.execute(
-                """
-                INSERT INTO orders (exchange_order_id, symbol, side, order_type, price, amount, cost, fee, status, reason, timestamp)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-                (
-                    exchange_order_id,
-                    symbol,
-                    side,
-                    order_type,
-                    price,
-                    amount,
-                    cost,
-                    fee,
-                    status,
-                    reason,
-                    now_str,
-                ),
-            )
-            conn.commit()
-            conn.close()
+            with closing(self.get_connection()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    """
+                    INSERT INTO orders (exchange_order_id, symbol, side, order_type, price, amount, cost, fee, status, reason, timestamp)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                    (
+                        exchange_order_id,
+                        symbol,
+                        side,
+                        order_type,
+                        price,
+                        amount,
+                        cost,
+                        fee,
+                        status,
+                        reason,
+                        now_str,
+                    ),
+                )
         except Exception as e:
             print(f"[!] 記錄訂單失敗: {e}")
 
@@ -316,35 +364,33 @@ class LocalPersistenceService:
     ):
         try:
             now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-            conn = self.get_connection()
-            cur = conn.cursor()
-            if contracts <= 0:
-                cur.execute("DELETE FROM positions WHERE symbol = ?", (symbol,))
-            else:
-                cur.execute(
-                    """
-                    INSERT INTO positions (symbol, side, contracts, entry_price, unrealized_pnl, leverage, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(symbol) DO UPDATE SET
-                        side = excluded.side,
-                        contracts = excluded.contracts,
-                        entry_price = excluded.entry_price,
-                        unrealized_pnl = excluded.unrealized_pnl,
-                        leverage = excluded.leverage,
-                        updated_at = excluded.updated_at
-                """,
-                    (
-                        symbol,
-                        side,
-                        contracts,
-                        entry_price,
-                        unrealized_pnl,
-                        leverage,
-                        now_str,
-                    ),
-                )
-            conn.commit()
-            conn.close()
+            with closing(self.get_connection()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                if contracts <= 0:
+                    conn.execute("DELETE FROM positions WHERE symbol = ?", (symbol,))
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO positions (symbol, side, contracts, entry_price, unrealized_pnl, leverage, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(symbol) DO UPDATE SET
+                            side = excluded.side,
+                            contracts = excluded.contracts,
+                            entry_price = excluded.entry_price,
+                            unrealized_pnl = excluded.unrealized_pnl,
+                            leverage = excluded.leverage,
+                            updated_at = excluded.updated_at
+                    """,
+                        (
+                            symbol,
+                            side,
+                            contracts,
+                            entry_price,
+                            unrealized_pnl,
+                            leverage,
+                            now_str,
+                        ),
+                    )
         except Exception as e:
             print(f"[!] 更新部位失敗: {e}")
 
@@ -353,13 +399,12 @@ class LocalPersistenceService:
 
     def get_positions(self) -> list:
         try:
-            conn = self.get_connection()
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT symbol, side, contracts, entry_price, unrealized_pnl, leverage, updated_at FROM positions"
-            )
-            rows = cur.fetchall()
-            conn.close()
+            with closing(self.get_connection()) as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT symbol, side, contracts, entry_price, unrealized_pnl, leverage, updated_at FROM positions"
+                )
+                rows = cur.fetchall()
             return [
                 {
                     "symbol": r[0],
@@ -388,33 +433,30 @@ class LocalPersistenceService:
     ):
         try:
             now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-            conn = self.get_connection()
-            cur = conn.cursor()
-            cur.execute(
-                """
-                INSERT INTO trade_logs (symbol, action, side, price, amount, pnl, pnl_pct, reason, timestamp)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-                (symbol, action, side, price, amount, pnl, pnl_pct, reason, now_str),
-            )
-            conn.commit()
-            conn.close()
+            with closing(self.get_connection()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    """
+                    INSERT INTO trade_logs (symbol, action, side, price, amount, pnl, pnl_pct, reason, timestamp)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                    (symbol, action, side, price, amount, pnl, pnl_pct, reason, now_str),
+                )
         except Exception as e:
             print(f"[!] 記錄成交明細失敗: {e}")
 
     def get_trade_logs(self, limit: int = 50) -> list:
         try:
-            conn = self.get_connection()
-            cur = conn.cursor()
-            cur.execute(
-                """
-                SELECT id, symbol, action, side, price, amount, pnl, pnl_pct, reason, timestamp
-                FROM trade_logs ORDER BY id DESC LIMIT ?
-            """,
-                (limit,),
-            )
-            rows = cur.fetchall()
-            conn.close()
+            with closing(self.get_connection()) as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """
+                    SELECT id, symbol, action, side, price, amount, pnl, pnl_pct, reason, timestamp
+                    FROM trade_logs ORDER BY id DESC LIMIT ?
+                """,
+                    (limit,),
+                )
+                rows = cur.fetchall()
             return [
                 {
                     "id": r[0],
@@ -436,33 +478,30 @@ class LocalPersistenceService:
     def record_equity(self, total_equity: float, balance_usdt: float, unrealized_pnl: float = 0.0):
         try:
             now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-            conn = self.get_connection()
-            cur = conn.cursor()
-            cur.execute(
-                """
-                INSERT INTO account_equity (total_equity, balance_usdt, unrealized_pnl, timestamp)
-                VALUES (?, ?, ?, ?)
-            """,
-                (total_equity, balance_usdt, unrealized_pnl, now_str),
-            )
-            conn.commit()
-            conn.close()
+            with closing(self.get_connection()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    """
+                    INSERT INTO account_equity (total_equity, balance_usdt, unrealized_pnl, timestamp)
+                    VALUES (?, ?, ?, ?)
+                """,
+                    (total_equity, balance_usdt, unrealized_pnl, now_str),
+                )
         except Exception as e:
             print(f"[!] 記錄權益歷史失敗: {e}")
 
     def get_equity_curve(self, limit: int = 100) -> list:
         try:
-            conn = self.get_connection()
-            cur = conn.cursor()
-            cur.execute(
-                """
-                SELECT total_equity, balance_usdt, unrealized_pnl, timestamp
-                FROM account_equity ORDER BY id DESC LIMIT ?
-            """,
-                (limit,),
-            )
-            rows = cur.fetchall()
-            conn.close()
+            with closing(self.get_connection()) as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """
+                    SELECT total_equity, balance_usdt, unrealized_pnl, timestamp
+                    FROM account_equity ORDER BY id DESC LIMIT ?
+                """,
+                    (limit,),
+                )
+                rows = cur.fetchall()
             return [
                 {
                     "total_equity": r[0],
@@ -477,17 +516,16 @@ class LocalPersistenceService:
 
     def get_orders(self, limit: int = 50) -> list:
         try:
-            conn = self.get_connection()
-            cur = conn.cursor()
-            cur.execute(
-                """
-                SELECT id, exchange_order_id, symbol, side, order_type, price, amount, cost, fee, status, reason, timestamp
-                FROM orders ORDER BY id DESC LIMIT ?
-            """,
-                (limit,),
-            )
-            rows = cur.fetchall()
-            conn.close()
+            with closing(self.get_connection()) as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """
+                    SELECT id, exchange_order_id, symbol, side, order_type, price, amount, cost, fee, status, reason, timestamp
+                    FROM orders ORDER BY id DESC LIMIT ?
+                """,
+                    (limit,),
+                )
+                rows = cur.fetchall()
             return [
                 {
                     "id": r[0],
@@ -513,13 +551,12 @@ class LocalPersistenceService:
 
     def export_snapshot_json(self) -> str:
         try:
-            conn = self.get_connection()
-            cur = conn.cursor()
-            cur.execute("SELECT key, value, updated_at FROM bot_state")
-            state_dict = {r[0]: {"value": r[1], "updated_at": r[2]} for r in cur.fetchall()}
-            cur.execute("SELECT timestamp, message FROM bot_logs ORDER BY id DESC LIMIT 100")
-            logs = [{"timestamp": r[0], "message": r[1]} for r in cur.fetchall()]
-            conn.close()
+            with closing(self.get_connection()) as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT key, value, updated_at FROM bot_state")
+                state_dict = {r[0]: {"value": r[1], "updated_at": r[2]} for r in cur.fetchall()}
+                cur.execute("SELECT timestamp, message FROM bot_logs ORDER BY id DESC LIMIT 100")
+                logs = [{"timestamp": r[0], "message": r[1]} for r in cur.fetchall()]
 
             payload = {
                 "exported_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
@@ -527,8 +564,7 @@ class LocalPersistenceService:
                 "recent_logs": logs,
                 "recent_post_mortems": self.get_recent_post_mortems(10),
             }
-            with open(SNAPSHOT_JSON_PATH, "w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, indent=2)
+            _atomic_write_json(SNAPSHOT_JSON_PATH, payload)
             return SNAPSHOT_JSON_PATH
         except Exception as e:
             print(f"[!] 匯出快照失敗: {e}")
@@ -539,16 +575,7 @@ class LocalPersistenceService:
             if os.path.exists(self.db_path):
                 ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
                 backup_file = os.path.join(BACKUP_DIR, f"state_backup_{ts}.db")
-                try:
-                    src_conn = sqlite3.connect(self.db_path, timeout=30.0)
-                    dst_conn = sqlite3.connect(backup_file, timeout=30.0)
-                    try:
-                        src_conn.backup(dst_conn, pages=200, sleep=0.1)
-                    finally:
-                        dst_conn.close()
-                        src_conn.close()
-                except Exception:
-                    shutil.copy2(self.db_path, backup_file)
+                _atomic_sqlite_backup(self.db_path, backup_file, timeout=30.0)
                 existing = sorted([os.path.join(BACKUP_DIR, f) for f in os.listdir(BACKUP_DIR) if f.endswith(".db")])
                 if len(existing) > 10:
                     for old_file in existing[:-10]:
@@ -570,22 +597,30 @@ class LocalPersistenceService:
         snapshot_file = self.export_snapshot_json()
 
         if creds_json and folder_id:
+            upload_snapshot = os.path.join(
+                BACKUP_DIR, f".upload_system_state.{os.getpid()}.{uuid.uuid4().hex[:8]}.db"
+            )
             try:
                 from google.oauth2 import service_account
                 from googleapiclient.discovery import build
                 from googleapiclient.http import MediaFileUpload
 
-                info = json.loads(creds_json) if creds_json.startswith("{") else json.load(open(creds_json))
+                if creds_json.startswith("{"):
+                    info = json.loads(creds_json)
+                else:
+                    with open(creds_json, "r", encoding="utf-8") as cf:
+                        info = json.load(cf)
                 credentials = service_account.Credentials.from_service_account_info(
                     info, scopes=["https://www.googleapis.com/auth/drive"]
                 )
                 service = build("drive", "v3", credentials=credentials)
 
+                _atomic_sqlite_backup(self.db_path, upload_snapshot, timeout=30.0)
                 query = f"name = 'system_state.db' and '{folder_id}' in parents and trashed = false"
                 response = service.files().list(q=query, spaces="drive", fields="files(id, name)").execute()
                 files = response.get("files", [])
 
-                media = MediaFileUpload(self.db_path, mimetype="application/x-sqlite3", resumable=True)
+                media = MediaFileUpload(upload_snapshot, mimetype="application/x-sqlite3", resumable=True)
                 if files:
                     file_id = files[0]["id"]
                     service.files().update(fileId=file_id, media_body=media).execute()
@@ -603,6 +638,12 @@ class LocalPersistenceService:
                     "error": str(e),
                     "snapshot": snapshot_file,
                 }
+            finally:
+                if os.path.exists(upload_snapshot):
+                    try:
+                        os.unlink(upload_snapshot)
+                    except OSError:
+                        pass
         else:
             self.create_rolling_backup()
             return {

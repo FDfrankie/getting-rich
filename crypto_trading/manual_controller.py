@@ -18,8 +18,9 @@ class ManualPositionController:
     6. 所有手動操作走結構化事件與風控檢驗
     """
 
-    def __init__(self, db_path: str = STATE_DB_PATH):
+    def __init__(self, db_path: str = STATE_DB_PATH, risk_manager: Any | None = None):
         self.db_path = db_path
+        self.risk_manager = risk_manager
         self._init_db()
 
     def _init_db(self):
@@ -195,39 +196,151 @@ class ManualPositionController:
             "take_profit": take_profit,
         }
 
-    def manual_close_position(self, client, symbol: str, current_position: dict[str, Any]) -> dict[str, Any]:
-        """單筆全平"""
+    def _execute_reduce_only(
+        self,
+        client,
+        symbol: str,
+        current_position: dict[str, Any],
+        amount: float,
+        *,
+        action: str,
+        lock_reason: str,
+        qty_key: str,
+    ) -> dict[str, Any]:
+        """Route manual close/reduce through RiskManager(is_reduce_only=True) with strict reduce_only=True."""
+        from crypto_trading.risk_manager import RiskManager
+
         now = datetime.now(timezone.utc).isoformat()
-        contracts = float(current_position.get("contracts", 0.0))
-        side = current_position.get("side", "LONG").upper()
-        close_side = "SELL" if side == "LONG" else "BUY"
+        side = str(current_position.get("side", "LONG")).strip().upper()
+        close_side = "SELL" if side in ("LONG", "BUY") else "BUY"
+
+        ref_price: float | None = None
+        for pkey in ("mark_price", "entry_price", "price"):
+            if pkey in current_position and current_position[pkey] is not None:
+                ref_price = float(current_position[pkey])
+                break
+        if ref_price is None and client is not None and hasattr(client, "fetch_ticker"):
+            try:
+                ticker = client.fetch_ticker(symbol)
+                if isinstance(ticker, dict):
+                    raw_px = ticker.get("last") if ticker.get("last") is not None else ticker.get("price")
+                    if raw_px is not None:
+                        ref_price = float(raw_px)
+            except Exception:
+                ref_price = None
+        if ref_price is None:
+            ref_price = 1.0
+
+        step_size = 0.001
+        tick_size = 0.01
+        try:
+            from crypto_trading.instrument_registry import get_instrument_spec
+
+            spec = get_instrument_spec(symbol)
+            step_size = float(spec.quantity_step)
+            tick_size = float(spec.price_tick)
+        except Exception:
+            pass
+
+        exchange_connected = True
+        if client is not None and not getattr(client, "mock_mode", False):
+            exchange_connected = bool(getattr(client, "is_connected", True))
+
+        rm = self.risk_manager if self.risk_manager is not None else RiskManager(db_path=self.db_path)
+        decision = rm.evaluate_order(
+            symbol=symbol,
+            side=close_side,
+            order_type="MARKET",
+            amount=float(amount),
+            price=ref_price,
+            is_reduce_only=True,
+            context={
+                "data_source": "MANUAL_CONTROLLER",
+                "data_timestamp": now,
+                "data_quality_passed": True,
+                "reconciliation_fresh": True,
+                "has_unknown_orders": False,
+                "exchange_connected": exchange_connected,
+                "step_size": step_size,
+                "tick_size": tick_size,
+                "min_notional": 0.0,
+            },
+        )
+        if not decision.allowed:
+            return {
+                "success": False,
+                "symbol": symbol,
+                qty_key: 0.0,
+                "error": "RISK_REJECTED",
+                "reasons": decision.reasons,
+            }
 
         if hasattr(client, "create_order"):
             try:
-                res = client.create_order(symbol=symbol, side=close_side, order_type="MARKET", amount=contracts, reduce_only=True)
-            except TypeError:
-                res = client.create_order(symbol=symbol, side=close_side, order_type="MARKET", amount=contracts)
+                res = client.create_order(
+                    symbol=symbol,
+                    side=close_side,
+                    order_type="MARKET",
+                    amount=float(amount),
+                    reduce_only=True,
+                )
+            except Exception as exc:
+                return {
+                    "success": False,
+                    "symbol": symbol,
+                    qty_key: 0.0,
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
         else:
-            res = {"success": True, "message": "Simulated close"}
+            res = {"success": True, "message": f"Simulated {action.lower()}"}
 
+        if not isinstance(res, dict) or not bool(res.get("success")):
+            return {
+                "success": False,
+                "symbol": symbol,
+                qty_key: 0.0,
+                "error": (res.get("error") or res.get("message") or "ORDER_FAILED")
+                if isinstance(res, dict)
+                else "INVALID_RESPONSE",
+                "raw_response": res,
+            }
+
+        meta = (
+            f"Full close of {side} {float(amount)}"
+            if action == "CLOSE_POSITION"
+            else f"Partial reduce of {side} by {float(amount)}"
+        )
         with _DB_LOCK:
             conn = sqlite3.connect(self.db_path, timeout=15.0)
             cur = conn.cursor()
             cur.execute(
-                "INSERT INTO manual_events (symbol, action, amount, price, metadata, timestamp) VALUES (?, 'CLOSE_POSITION', ?, NULL, ?, ?)",
-                (symbol, contracts, f"Full close of {side} {contracts}", now),
+                "INSERT INTO manual_events (symbol, action, amount, price, metadata, timestamp) VALUES (?, ?, ?, NULL, ?, ?)",
+                (symbol, action, float(amount), meta, now),
             )
             conn.commit()
             conn.close()
 
         # 鎖定手動接管以防 Bot 立即反向開倉
-        self.lock_symbol(symbol, reason="manual_full_close", ttl_seconds=1800)
+        self.lock_symbol(symbol, reason=lock_reason, ttl_seconds=1800)
         return {
-            "success": res.get("success", True),
+            "success": True,
             "symbol": symbol,
-            "closed_contracts": contracts,
+            qty_key: float(amount),
             "raw_response": res,
         }
+
+    def manual_close_position(self, client, symbol: str, current_position: dict[str, Any]) -> dict[str, Any]:
+        """單筆全平"""
+        contracts = float(current_position.get("contracts", 0.0))
+        return self._execute_reduce_only(
+            client,
+            symbol,
+            current_position,
+            contracts,
+            action="CLOSE_POSITION",
+            lock_reason="manual_full_close",
+            qty_key="closed_contracts",
+        )
 
     def manual_reduce_position(
         self,
@@ -237,38 +350,12 @@ class ManualPositionController:
         reduce_amount: float,
     ) -> dict[str, Any]:
         """部分減倉"""
-        now = datetime.now(timezone.utc).isoformat()
-        side = current_position.get("side", "LONG").upper()
-        close_side = "SELL" if side == "LONG" else "BUY"
-
-        if hasattr(client, "create_order"):
-            try:
-                res = client.create_order(symbol=symbol, side=close_side, order_type="MARKET", amount=reduce_amount, reduce_only=True)
-            except TypeError:
-                res = client.create_order(symbol=symbol, side=close_side, order_type="MARKET", amount=reduce_amount)
-        else:
-            res = {"success": True, "message": "Simulated reduce"}
-
-        with _DB_LOCK:
-            conn = sqlite3.connect(self.db_path, timeout=15.0)
-            cur = conn.cursor()
-            cur.execute(
-                "INSERT INTO manual_events (symbol, action, amount, price, metadata, timestamp) VALUES (?, 'REDUCE_POSITION', ?, NULL, ?, ?)",
-                (
-                    symbol,
-                    reduce_amount,
-                    f"Partial reduce of {side} by {reduce_amount}",
-                    now,
-                ),
-            )
-            conn.commit()
-            conn.close()
-
-        # 保持手動鎖定
-        self.lock_symbol(symbol, reason="manual_partial_reduce", ttl_seconds=1800)
-        return {
-            "success": res.get("success", True),
-            "symbol": symbol,
-            "reduced_amount": reduce_amount,
-            "raw_response": res,
-        }
+        return self._execute_reduce_only(
+            client,
+            symbol,
+            current_position,
+            float(reduce_amount),
+            action="REDUCE_POSITION",
+            lock_reason="manual_partial_reduce",
+            qty_key="reduced_amount",
+        )

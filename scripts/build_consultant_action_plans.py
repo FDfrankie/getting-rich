@@ -159,11 +159,14 @@ def build_consultant_plans(
     master_data = _load_json_safe(master_vault_path)
     master_items = master_data.get("alphas", []) if isinstance(master_data, dict) else []
     formula_data = _load_json_safe(formula_vault_path)
-    formula_items = (
-        formula_data
-        if isinstance(formula_data, list)
-        else (formula_data.get("alphas", []) if isinstance(formula_data, dict) else [])
-    )
+    formula_items: list[dict[str, Any]] = []
+    if isinstance(formula_data, list):
+        formula_items.extend(x for x in formula_data if isinstance(x, dict))
+    elif isinstance(formula_data, dict):
+        for _vault_key in ("consultant_reserve", "bronze_submittable_worst_first", "submitted", "alphas"):
+            _bucket = formula_data.get(_vault_key)
+            if isinstance(_bucket, list):
+                formula_items.extend(x for x in _bucket if isinstance(x, dict))
     db_archive, db_submitted = _read_db_readonly(db_path)
 
     merged_by_id: dict[str, dict[str, Any]] = {}

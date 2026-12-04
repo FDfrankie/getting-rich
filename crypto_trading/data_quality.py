@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import numpy as np
 import pandas as pd
 
 
@@ -76,6 +77,14 @@ def validate_ohlcv(
     closes = df["Close"].to_numpy()
     volumes = df["Volume"].to_numpy()
 
+    if not (
+        np.isfinite(opens).all()
+        and np.isfinite(highs).all()
+        and np.isfinite(lows).all()
+        and np.isfinite(closes).all()
+        and np.isfinite(volumes).all()
+    ):
+        return False, "Data quality violation: Non-finite (NaN/Inf) OHLCV values found"
     if (highs < lows).any():
         return False, "Data quality violation: High < Low found"
     if (highs < opens).any():

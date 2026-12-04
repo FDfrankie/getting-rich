@@ -72,7 +72,10 @@ class InstitutionalAlphaRouter(BaseStrategy):
         df: pd.DataFrame,
         btc_df: pd.DataFrame | None = None,
     ) -> pd.DataFrame:
-        out = self.cond_prob.compute_regime_states(df)
+        from crypto_trading.derivatives_data_loader import normalize_derivative_columns
+
+        df_norm = normalize_derivative_columns(df)
+        out = self.cond_prob.compute_regime_states(df_norm)
         close = pd.to_numeric(out["Close"], errors="coerce")
         high = pd.to_numeric(out["High"], errors="coerce")
         low = pd.to_numeric(out["Low"], errors="coerce")
@@ -110,24 +113,61 @@ class InstitutionalAlphaRouter(BaseStrategy):
 
         # 4. Cross-Asset BTC Lead-Lag Confirmation (strictly causal)
         if btc_df is not None and len(btc_df) > 20 and "Close" in btc_df.columns:
-            btc_c = pd.to_numeric(btc_df["Close"], errors="coerce")
+            btc_work = btc_df
+            if "OpenTime" in btc_work.columns:
+                b_ot = pd.to_numeric(btc_work["OpenTime"], errors="coerce")
+                if not b_ot.is_monotonic_increasing:
+                    btc_work = btc_work.assign(_b_ot=b_ot).sort_values("_b_ot", kind="mergesort")
+            btc_c = pd.to_numeric(btc_work["Close"], errors="coerce")
             btc_ret5 = btc_c.pct_change(5).fillna(0.0)
             btc_ema_f = btc_c.ewm(span=12, adjust=False, min_periods=6).mean()
             btc_ema_s = btc_c.ewm(span=36, adjust=False, min_periods=12).mean()
             btc_dir = np.sign((btc_ema_f - btc_ema_s).fillna(0.0))
-            if "OpenTime" in out.columns and "OpenTime" in btc_df.columns:
+            n_out = len(out)
+            if "OpenTime" in out.columns and "OpenTime" in btc_work.columns:
                 tmp_btc = pd.DataFrame(
                     {
-                        "OpenTime": pd.to_numeric(btc_df["OpenTime"], errors="coerce").astype("int64"),
+                        "OpenTime": pd.to_numeric(btc_work["OpenTime"], errors="coerce").fillna(0).astype("int64").to_numpy(),
                         "BTC_RET5": btc_ret5.to_numpy(dtype=np.float64),
                         "BTC_DIR": btc_dir.to_numpy(dtype=np.float64),
                     }
-                ).sort_values("OpenTime")
-                out_sorted = out.sort_values("OpenTime").reset_index(drop=True)
-                merged = pd.merge_asof(out_sorted, tmp_btc, on="OpenTime", direction="backward")
-                out["BTC_RET5"] = merged["BTC_RET5"].fillna(0.0).to_numpy()
-                out["BTC_DIR"] = merged["BTC_DIR"].fillna(0.0).to_numpy()
-            elif len(btc_df) == len(out):
+                ).sort_values("OpenTime", kind="mergesort")
+                left_t = pd.DataFrame(
+                    {
+                        "OpenTime": pd.to_numeric(out["OpenTime"], errors="coerce").fillna(0).astype("int64").to_numpy(),
+                        "_pos": np.arange(n_out, dtype=np.int64),
+                    }
+                ).sort_values("OpenTime", kind="mergesort")
+                merged = pd.merge_asof(left_t, tmp_btc, on="OpenTime", direction="backward")
+                pos_idx = merged["_pos"].to_numpy(dtype=np.int64)
+                btc_ret5_arr = np.zeros(n_out, dtype=np.float64)
+                btc_dir_arr = np.zeros(n_out, dtype=np.float64)
+                btc_ret5_arr[pos_idx] = pd.to_numeric(merged["BTC_RET5"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+                btc_dir_arr[pos_idx] = pd.to_numeric(merged["BTC_DIR"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+                out["BTC_RET5"] = btc_ret5_arr
+                out["BTC_DIR"] = btc_dir_arr
+            elif isinstance(out.index, pd.DatetimeIndex) and isinstance(btc_work.index, pd.DatetimeIndex):
+                l_idx = out.index.tz_localize("UTC") if out.index.tz is None else out.index.tz_convert("UTC")
+                r_idx = btc_work.index.tz_localize("UTC") if btc_work.index.tz is None else btc_work.index.tz_convert("UTC")
+                tmp_btc = pd.DataFrame(
+                    {
+                        "_ts": pd.to_datetime(r_idx, utc=True).as_unit("ns"),
+                        "BTC_RET5": btc_ret5.to_numpy(dtype=np.float64),
+                        "BTC_DIR": btc_dir.to_numpy(dtype=np.float64),
+                    }
+                ).sort_values("_ts", kind="mergesort")
+                left_t = pd.DataFrame(
+                    {"_ts": pd.to_datetime(l_idx, utc=True).as_unit("ns"), "_pos": np.arange(n_out, dtype=np.int64)}
+                ).sort_values("_ts", kind="mergesort")
+                merged = pd.merge_asof(left_t, tmp_btc, on="_ts", direction="backward")
+                pos_idx = merged["_pos"].to_numpy(dtype=np.int64)
+                btc_ret5_arr = np.zeros(n_out, dtype=np.float64)
+                btc_dir_arr = np.zeros(n_out, dtype=np.float64)
+                btc_ret5_arr[pos_idx] = pd.to_numeric(merged["BTC_RET5"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+                btc_dir_arr[pos_idx] = pd.to_numeric(merged["BTC_DIR"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+                out["BTC_RET5"] = btc_ret5_arr
+                out["BTC_DIR"] = btc_dir_arr
+            elif len(btc_work) == len(out):
                 out["BTC_RET5"] = btc_ret5.to_numpy()
                 out["BTC_DIR"] = btc_dir.to_numpy()
             else:
@@ -160,9 +200,14 @@ class InstitutionalAlphaRouter(BaseStrategy):
         df: pd.DataFrame,
         btc_df: pd.DataFrame | None = None,
     ) -> pd.DataFrame:
-        out = self.compute_microstructure_features(df, btc_df=btc_df)
+        from crypto_trading.derivatives_data_loader import normalize_derivative_columns
+
+        df_norm = normalize_derivative_columns(df)
+        out = self.compute_microstructure_features(df_norm, btc_df=btc_df)
         # Obtain causal Bayesian posterior from ConditionalProbRLStrategy
-        cp_df = self.cond_prob.generate_signals(df)
+        cp_df = self.cond_prob.generate_signals(df_norm)
+        if not cp_df.index.equals(out.index) and cp_df.index.is_unique and out.index.is_unique:
+            cp_df = cp_df.reindex(out.index)
         p_long = pd.to_numeric(cp_df["cond_prob_long"], errors="coerce").fillna(0.5).to_numpy(dtype=np.float64)
         p_short = pd.to_numeric(cp_df["cond_prob_short"], errors="coerce").fillna(0.5).to_numpy(dtype=np.float64)
         cp_sig = pd.to_numeric(cp_df["signal"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)

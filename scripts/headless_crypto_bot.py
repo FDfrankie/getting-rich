@@ -67,7 +67,15 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
     try:
         tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, path)
+        backoffs = (0.05, 0.10, 0.20)
+        for attempt in range(4):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if attempt >= 3:
+                    raise
+                time.sleep(backoffs[attempt])
     finally:
         if tmp.exists():
             try:
@@ -291,13 +299,26 @@ def run_headless_crypto(
             err_msg = f"[CRYPTO_CYCLE_ERROR] cycle={cycle} error={exc}"
             print(err_msg, flush=True)
             bot_logger.error(err_msg)
-        last_snap = build_pnl_snapshot(
-            mgr,
-            initial_total_equity=initial_eq,
-            cycle=cycle,
-            trading_mode=mode_str,
-        )
-        _atomic_write_json(out_path, last_snap)
+        snap_ok = False
+        try:
+            last_snap = build_pnl_snapshot(
+                mgr,
+                initial_total_equity=initial_eq,
+                cycle=cycle,
+                trading_mode=mode_str,
+            )
+            snap_ok = True
+        except Exception as _snap_exc:
+            snap_err = f"[CRYPTO_SNAPSHOT_ERROR] cycle={cycle} error={_snap_exc}"
+            print(snap_err, flush=True)
+            bot_logger.error(snap_err)
+        if snap_ok:
+            try:
+                _atomic_write_json(out_path, last_snap)
+            except Exception as _write_exc:
+                write_err = f"[CRYPTO_HEARTBEAT_WRITE_WARN] cycle={cycle} error={_write_exc}"
+                print(write_err, flush=True)
+                bot_logger.warning(write_err)
         now_mono = time.monotonic()
         if _last_export_ts == 0.0 or (now_mono - _last_export_ts) >= _export_interval:
             _last_export_ts = now_mono
@@ -308,18 +329,19 @@ def run_headless_crypto(
                 warn_msg = f"[CRYPTO_PNL_EXPORT_WARN] {_exp_exc}"
                 print(warn_msg, flush=True)
                 bot_logger.warning(warn_msg)
-        sign = "+" if last_snap["pnl_usdt"] >= 0 else ""
-        sym_details = " | ".join(
-            f"{s['symbol']}({s['strategy']}):side={s['position_side']},qty={s['position']},eq={s['equity_usdt']},fee={s['entry_fee_usdt']}"
-            for s in last_snap.get("symbols", [])
-        )
-        cycle_msg = (
-            f"[CRYPTO_PNL] cycle={cycle} mode={mode_str} "
-            f"equity={last_snap['total_equity_usdt']:.2f} USDT "
-            f"pnl={sign}{last_snap['pnl_usdt']:.2f} USDT ({sign}{last_snap['pnl_pct']:.2f}%) | {sym_details}"
-        )
-        print(cycle_msg, flush=True)
-        bot_logger.info(cycle_msg)
+        if snap_ok:
+            sign = "+" if last_snap["pnl_usdt"] >= 0 else ""
+            sym_details = " | ".join(
+                f"{s['symbol']}({s['strategy']}):side={s['position_side']},qty={s['position']},eq={s['equity_usdt']},fee={s['entry_fee_usdt']}"
+                for s in last_snap.get("symbols", [])
+            )
+            cycle_msg = (
+                f"[CRYPTO_PNL] cycle={cycle} mode={mode_str} "
+                f"equity={last_snap['total_equity_usdt']:.2f} USDT "
+                f"pnl={sign}{last_snap['pnl_usdt']:.2f} USDT ({sign}{last_snap['pnl_pct']:.2f}%) | {sym_details}"
+            )
+            print(cycle_msg, flush=True)
+            bot_logger.info(cycle_msg)
         if iterations is not None and cycle >= iterations:
             break
         time.sleep(effective_interval)

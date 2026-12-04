@@ -113,13 +113,13 @@ class OrderState(StrEnum):
 
 _ALLOWED_TRANSITIONS: dict[OrderState, frozenset[OrderState]] = {
     OrderState.CREATED: frozenset({OrderState.SENT, OrderState.REJECTED, OrderState.CANCELLED}),
-    OrderState.SENT: frozenset({OrderState.ACKNOWLEDGED, OrderState.FILLED, OrderState.REJECTED, OrderState.UNKNOWN}),
-    OrderState.ACKNOWLEDGED: frozenset({OrderState.PARTIALLY_FILLED, OrderState.FILLED, OrderState.CANCEL_PENDING, OrderState.CANCELLED, OrderState.UNKNOWN}),
-    OrderState.PARTIALLY_FILLED: frozenset({OrderState.PARTIALLY_FILLED, OrderState.FILLED, OrderState.CANCEL_PENDING, OrderState.CANCELLED, OrderState.UNKNOWN}),
-    OrderState.CANCEL_PENDING: frozenset({OrderState.CANCELLED, OrderState.FILLED, OrderState.UNKNOWN}),
+    OrderState.SENT: frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTIALLY_FILLED, OrderState.FILLED, OrderState.REJECTED, OrderState.EXPIRED, OrderState.UNKNOWN}),
+    OrderState.ACKNOWLEDGED: frozenset({OrderState.PARTIALLY_FILLED, OrderState.FILLED, OrderState.CANCEL_PENDING, OrderState.CANCELLED, OrderState.EXPIRED, OrderState.UNKNOWN}),
+    OrderState.PARTIALLY_FILLED: frozenset({OrderState.PARTIALLY_FILLED, OrderState.FILLED, OrderState.CANCEL_PENDING, OrderState.CANCELLED, OrderState.EXPIRED, OrderState.UNKNOWN}),
+    OrderState.CANCEL_PENDING: frozenset({OrderState.CANCELLED, OrderState.FILLED, OrderState.EXPIRED, OrderState.UNKNOWN}),
     OrderState.UNKNOWN: frozenset({OrderState.RECONCILING}),
-    OrderState.RECONCILING: frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTIALLY_FILLED, OrderState.FILLED, OrderState.CANCELLED, OrderState.REJECTED, OrderState.EXPIRED}),
-    OrderState.EXPIRED: frozenset(),
+    OrderState.RECONCILING: frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTIALLY_FILLED, OrderState.FILLED, OrderState.CANCELLED, OrderState.REJECTED, OrderState.EXPIRED, OrderState.UNKNOWN}),
+    OrderState.EXPIRED: frozenset({OrderState.UNKNOWN}),
     OrderState.FILLED: frozenset(),
     OrderState.CANCELLED: frozenset(),
     OrderState.REJECTED: frozenset(),
@@ -152,7 +152,7 @@ class OrderRecord:
     @property
     def can_create_replacement_order(self) -> bool:
         """Never allow creating a replacement order while original is UNKNOWN or RECONCILING."""
-        return self.state in (OrderState.REJECTED, OrderState.CANCELLED)
+        return self.state in (OrderState.REJECTED, OrderState.CANCELLED, OrderState.EXPIRED)
 
 
 # ---------------------------------------------------------------------------
@@ -166,19 +166,36 @@ class CentralRateLimitBudget:
         self.weight_limit = max(1, int(weight_limit_per_min))
         self._lock = threading.Lock()
         self.used_weight: int = 0
+        self._window_start: float | None = None
         self.retry_after_until: float = 0.0
         self.banned_until: float = 0.0
 
-    def can_spend(self, weight: int = 1, *, now: float | None = None) -> tuple[bool, float]:
+    def _rollover_window_locked(self, t: float) -> None:
+        if self._window_start is None:
+            self._window_start = t
+        elif (t - self._window_start) >= 60.0:
+            self.used_weight = 0
+            self._window_start = t
+
+    def can_spend(self, weight: int = 1, *, now: float | None = None, reserve: bool = True) -> tuple[bool, float]:
         t = time.monotonic() if now is None else float(now)
+        w = max(0, int(weight))
         with self._lock:
+            self._rollover_window_locked(t)
             if t < self.banned_until:
                 return False, self.banned_until - t
             if t < self.retry_after_until:
                 return False, self.retry_after_until - t
-            if self.used_weight + weight > self.weight_limit:
-                return False, 5.0
+            if self.used_weight + w > self.weight_limit:
+                wait_sec = max(0.1, 60.0 - (t - self._window_start)) if self._window_start is not None else 5.0
+                return False, wait_sec
+            if reserve and w > 0:
+                self.used_weight += w
             return True, 0.0
+
+    def reserve(self, weight: int = 1, *, now: float | None = None) -> tuple[bool, float]:
+        """Atomically check and deduct API weight from the current 60s window."""
+        return self.can_spend(weight, now=now, reserve=True)
 
     def record_response(
         self,
@@ -190,8 +207,9 @@ class CentralRateLimitBudget:
     ) -> None:
         t = time.monotonic() if now is None else float(now)
         with self._lock:
+            self._rollover_window_locked(t)
             if used_weight_header is not None:
-                self.used_weight = int(used_weight_header)
+                self.used_weight = max(0, int(used_weight_header))
             if status_code == 429:
                 wait = max(1.0, float(retry_after_seconds or 30.0))
                 self.retry_after_until = max(self.retry_after_until, t + wait)

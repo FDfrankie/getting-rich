@@ -19,6 +19,24 @@ from typing import Any
 from crypto_trading.settings import Settings, TradingMode, get_settings
 
 
+def _format_bitunix_symbol(symbol: str) -> str:
+    """Normalize symbol for Bitunix REST API (e.g. 'ETH/USDT:USDT' -> 'ETHUSDT')."""
+    s = str(symbol or "").strip().upper()
+    if ":" in s:
+        s = s.split(":", 1)[0]
+    return s.replace("/", "").replace("-", "").replace("_", "")
+
+
+def _normalize_bitunix_hold_side(raw_side: Any) -> str | None:
+    """Normalize Bitunix holdSide ('1'/'LONG'/'BUY' -> 'LONG', '2'/'SHORT'/'SELL' -> 'SHORT')."""
+    tok = str(raw_side or "").strip().upper()
+    if tok in ("1", "LONG", "BUY"):
+        return "LONG"
+    if tok in ("2", "SHORT", "SELL"):
+        return "SHORT"
+    return None
+
+
 class BitunixClient:
     def __init__(
         self,
@@ -70,7 +88,7 @@ class BitunixClient:
         non-live mode the method returns an explicit OFFLINE result instead of
         synthesizing a tradable price.
         """
-        clean_symbol = symbol.replace("/", "").upper()
+        clean_symbol = _format_bitunix_symbol(symbol)
 
         def offline(reason: str) -> dict[str, Any]:
             return {
@@ -141,14 +159,53 @@ class BitunixClient:
             headers = self._get_headers()
             resp = requests.get(url, headers=headers, timeout=5)
             if resp.status_code == 200:
-                d = resp.json().get("data", {})
-                equity = float(d.get("totalMargin", 0.0))
-                free = float(d.get("availableMargin", 0.0))
+                payload = resp.json()
+                if not isinstance(payload, dict) or payload.get("code") != 0:
+                    err_code = payload.get("code") if isinstance(payload, dict) else None
+                    err_msg = payload.get("msg") if isinstance(payload, dict) else "Invalid JSON payload"
+                    return {
+                        "mode": "BITUNIX_ERROR",
+                        "exchange": "bitunix",
+                        "code": err_code,
+                        "error": f"API code {err_code}: {err_msg}",
+                        "total_equity": None,
+                        "free_balance": None,
+                    }
+                raw_data = payload.get("data")
+                d: dict[str, Any] | None = None
+                if isinstance(raw_data, list):
+                    for item in raw_data:
+                        if isinstance(item, dict) and str(item.get("marginCoin") or "").strip().upper() == "USDT":
+                            d = item
+                            break
+                    if d is None and len(raw_data) == 1 and isinstance(raw_data[0], dict) and not raw_data[0].get("marginCoin"):
+                        d = raw_data[0]
+                elif isinstance(raw_data, dict):
+                    mc = str(raw_data.get("marginCoin") or "").strip().upper()
+                    if not mc or mc == "USDT":
+                        d = raw_data
+                if not isinstance(d, dict):
+                    return {
+                        "mode": "BITUNIX_ERROR",
+                        "exchange": "bitunix",
+                        "error": "BITUNIX_USDT_ACCOUNT_NOT_FOUND",
+                        "total_equity": None,
+                        "free_balance": None,
+                    }
+                raw_equity = d.get("totalMargin")
+                if raw_equity is None:
+                    raw_equity = d.get("margin", d.get("balance", 0.0))
+                raw_free = d.get("availableMargin")
+                if raw_free is None:
+                    raw_free = d.get("available", 0.0)
+                equity = float(raw_equity or 0.0)
+                free = float(raw_free or 0.0)
                 return {
                     "mode": "BITUNIX_LIVE_CONNECTED",
                     "exchange": "bitunix",
                     "total_equity": round(equity, 2),
                     "free_balance": round(free, 2),
+                    "margin_coin": str(d.get("marginCoin") or "USDT").strip().upper(),
                     "data": d,
                 }
             return {
@@ -179,19 +236,31 @@ class BitunixClient:
             headers = self._get_headers()
             resp = requests.get(url, headers=headers, timeout=5)
             if resp.status_code == 200:
-                raw_positions = resp.json().get("data", [])
+                payload = resp.json()
+                if not isinstance(payload, dict):
+                    return []
+                if "code" in payload and payload.get("code") != 0:
+                    return []
+                raw_positions = payload.get("data", []) or []
                 results = []
                 for p in raw_positions:
-                    contracts = float(p.get("total", 0.0))
+                    if not isinstance(p, dict):
+                        continue
+                    contracts = float(p.get("total", p.get("qty", 0.0)) or 0.0)
                     if contracts > 0:
+                        norm_side = _normalize_bitunix_hold_side(
+                            p.get("holdSide") or p.get("positionSide") or p.get("side")
+                        )
+                        if norm_side is None:
+                            continue
                         results.append(
                             {
                                 "symbol": p.get("symbol"),
-                                "side": "LONG" if p.get("holdSide") == "1" else "SHORT",
+                                "side": norm_side,
                                 "contracts": contracts,
-                                "entry_price": float(p.get("openPrice", 0.0)),
-                                "unrealized_pnl": float(p.get("unrealizedPnl", 0.0)),
-                                "leverage": int(p.get("leverage", 1)),
+                                "entry_price": float(p.get("openPrice", 0.0) or 0.0),
+                                "unrealized_pnl": float(p.get("unrealizedPnl", 0.0) or 0.0),
+                                "leverage": int(float(p.get("leverage", 1) or 1)),
                                 "exchange": "bitunix",
                             }
                         )
@@ -215,7 +284,7 @@ class BitunixClient:
         """
         side = side.upper()
         order_type = order_type.upper()
-        clean_symbol = symbol.replace("/", "").upper()
+        clean_symbol = _format_bitunix_symbol(symbol)
 
         if not self.is_live:
             ticker = self.fetch_ticker(symbol)

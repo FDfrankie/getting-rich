@@ -85,32 +85,121 @@ class ReconciliationService:
                 discrepancies.append(f"Position mismatch on {s}: local={loc}, remote={rem}")
 
         # 2. 訂單狀態與未結清掛單比對
-        remote_order_ids = {str(ro.get("id") or ro.get("orderId")): ro for ro in remote_orders}
+        def _map_remote_order_state(raw_status: str) -> OrderState:
+            st = str(raw_status or "").strip().lower()
+            if st in ("closed", "filled"):
+                return OrderState.FILLED
+            if st in ("rejected",):
+                return OrderState.REJECTED
+            if st in ("canceled", "cancelled", "expired"):
+                return OrderState.CANCELLED
+            if st in ("partially_filled",):
+                return OrderState.PARTIALLY_FILLED
+            if st in ("open", "new", "accepted", "pending", "acknowledged"):
+                return OrderState.ACKNOWLEDGED
+            return OrderState.UNKNOWN
+
+        remote_order_ids: dict[str, dict[str, Any]] = {}
+        remote_by_cid: dict[str, dict[str, Any]] = {}
+        for ro in (remote_orders or []):
+            roid = str(ro.get("id") or ro.get("orderId") or "").strip()
+            rcid = str(ro.get("clientOrderId") or ro.get("client_order_id") or "").strip()
+            if roid:
+                remote_order_ids[roid] = ro
+            if rcid:
+                remote_by_cid[rcid] = ro
+
+        inflight_states = {OrderState.SUBMITTING.value, OrderState.UNKNOWN.value}
+        active_local_states = {
+            OrderState.CREATED.value,
+            OrderState.SUBMITTING.value,
+            OrderState.ACKNOWLEDGED.value,
+            OrderState.PARTIALLY_FILLED.value,
+            OrderState.CANCEL_PENDING.value,
+            OrderState.UNKNOWN.value,
+        }
+        terminal_mapped_states = {OrderState.FILLED, OrderState.REJECTED, OrderState.CANCELLED}
+
         order_diffs = []
-        for lo in local_orders:
-            ex_id = str(lo.get("exchange_order_id") or "")
+        unresolved_unknown_count = 0
+        for lo in (local_orders or []):
+            ex_id = str(lo.get("exchange_order_id") or "").strip()
+            cid = str(lo.get("client_order_id") or "").strip()
             state = lo.get("state")
-            if state in [OrderState.SUBMITTING.value, OrderState.UNKNOWN.value]:
-                if ex_id and ex_id in remote_order_ids:
-                    ro = remote_order_ids[ex_id]
-                    r_status = str(ro.get("status") or "").lower()
-                    if self.order_manager is not None and lo.get("client_order_id"):
-                        target_st = (
-                            OrderState.FILLED if r_status in ("closed", "filled")
-                            else (OrderState.CANCELLED if r_status in ("canceled", "cancelled") else OrderState.ACKNOWLEDGED)
-                        )
+            ro = remote_order_ids.get(ex_id) if ex_id else None
+            if ro is None and cid:
+                ro = remote_by_cid.get(cid)
+
+            if state in inflight_states:
+                if ro is not None:
+                    r_status = str(ro.get("status") or "")
+                    target_st = _map_remote_order_state(r_status)
+                    resolved_ex_id = ex_id or str(ro.get("id") or ro.get("orderId") or "").strip() or None
+                    if self.order_manager is not None and cid:
                         try:
-                            self.order_manager.update_order_state(str(lo["client_order_id"]), target_st, exchange_order_id=ex_id)
+                            self.order_manager.update_order_state(cid, target_st, exchange_order_id=resolved_ex_id)
                         except Exception:
                             pass
                     order_diffs.append(
                         {
-                            "client_order_id": lo.get("client_order_id"),
+                            "client_order_id": cid or lo.get("client_order_id"),
                             "resolved_state": ro.get("status"),
+                            "mapped_state": target_st.value,
                         }
                     )
                 else:
+                    unresolved_unknown_count += 1
                     discrepancies.append(f"In-flight order {lo.get('client_order_id')} not confirmed by exchange")
+            elif state in active_local_states and ro is not None:
+                r_status = str(ro.get("status") or "")
+                target_st = _map_remote_order_state(r_status)
+                if target_st in terminal_mapped_states:
+                    resolved_ex_id = ex_id or str(ro.get("id") or ro.get("orderId") or "").strip() or None
+                    if self.order_manager is not None and cid:
+                        try:
+                            self.order_manager.update_order_state(cid, target_st, exchange_order_id=resolved_ex_id)
+                        except Exception:
+                            pass
+                    order_diffs.append(
+                        {
+                            "client_order_id": cid or lo.get("client_order_id"),
+                            "resolved_state": ro.get("status"),
+                            "mapped_state": target_st.value,
+                        }
+                    )
+
+        # 2a. 偵測孤兒遠端掛單 (遠端仍為開放狀態，但不在本地 OrderManager active/submitted 集合中)
+        local_active_ex_ids = {
+            str(lo.get("exchange_order_id") or "").strip()
+            for lo in (local_orders or [])
+            if lo.get("exchange_order_id") and (lo.get("state") in active_local_states or not lo.get("state"))
+        }
+        local_active_cids = {
+            str(lo.get("client_order_id") or "").strip()
+            for lo in (local_orders or [])
+            if lo.get("client_order_id") and (lo.get("state") in active_local_states or not lo.get("state"))
+        }
+        terminal_remote_statuses = {"filled", "closed", "canceled", "cancelled", "rejected", "expired"}
+        orphan_remote_orders: list[dict[str, Any]] = []
+        for ro in (remote_orders or []):
+            r_status_l = str(ro.get("status") or "").strip().lower()
+            if r_status_l in terminal_remote_statuses:
+                continue
+            roid = str(ro.get("id") or ro.get("orderId") or "").strip()
+            rcid = str(ro.get("clientOrderId") or ro.get("client_order_id") or "").strip()
+            if (roid and roid in local_active_ex_ids) or (rcid and rcid in local_active_cids):
+                continue
+            sym_ro = _normalize_recon_symbol(str(ro.get("symbol") or ""))
+            orphan_info = {
+                "exchange_order_id": roid,
+                "client_order_id": rcid,
+                "symbol": sym_ro,
+                "status": ro.get("status") or "OPEN",
+            }
+            orphan_remote_orders.append(orphan_info)
+            discrepancies.append(
+                f"Orphan remote open order detected: {roid or rcid or 'UNKNOWN_ID'} ({sym_ro} {orphan_info['status']})"
+            )
 
         # 2b. 偵測交易所強制平倉 / ADL / 結算風險事件單 (Binance autoclose-/adl_autoclose)
         exchange_risk_events: list[dict[str, Any]] = []
@@ -140,7 +229,9 @@ class ReconciliationService:
             "is_reconciled": self.is_reconciled,
             "timestamp": self.last_reconciled_time,
             "discrepancy_count": len(discrepancies),
-            "unknown_order_count": sum(1 for lo in local_orders if lo.get("state") in (OrderState.UNKNOWN.value, OrderState.SUBMITTING.value) and str(lo.get("exchange_order_id") or "") not in remote_order_ids),
+            "unknown_order_count": unresolved_unknown_count,
+            "orphan_order_count": len(orphan_remote_orders),
+            "orphan_remote_orders": orphan_remote_orders,
             "discrepancies": discrepancies,
             "position_diffs": pos_diffs,
             "order_resolutions": order_diffs,

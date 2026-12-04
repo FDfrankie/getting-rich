@@ -8,8 +8,8 @@ class MockExecutionClient:
     def __init__(self):
         self.orders = []
 
-    def create_order(self, symbol, side, order_type, amount, price=None):
-        self.orders.append({"symbol": symbol, "side": side, "type": order_type, "amount": amount})
+    def create_order(self, symbol, side, order_type, amount, price=None, reduce_only=False, **kwargs):
+        self.orders.append({"symbol": symbol, "side": side, "type": order_type, "amount": amount, "reduce_only": reduce_only})
         return {"success": True, "order_id": f"mock_ex_{len(self.orders)}"}
 
 

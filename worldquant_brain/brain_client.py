@@ -223,6 +223,7 @@ class BrainClient:
         self.authenticated = False
         from collections import OrderedDict
         self._submitted_max_size: int = 2000
+        self._submitted_lock = threading.Lock()
         self._submitted: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
     @staticmethod
@@ -276,12 +277,15 @@ class BrainClient:
     def _clear_session_cookies(self) -> None:
         with self._auth_lock:
             self._shared_cookies.clear()
+            if self._fixed_session is None:
+                self._auth_generation += 1
+                self._thread_local.auth_generation = self._auth_generation
         jar = getattr(self.session, "cookies", None)
         if jar is not None and hasattr(jar, "clear"):
             try:
                 jar.clear()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Session cookie jar clear skipped: %s", exc)
 
     def _load_persisted_cookies(self) -> bool:
         cpath = self._effective_cookie_file()
@@ -421,9 +425,10 @@ class BrainClient:
         lock_p = spath.with_suffix(spath.suffix + ".lock")
         with _cross_process_file_lock(lock_p):
             st = self._read_auth_state(spath)
+            prev_date = st.get("utc_date")
             today_str = cur.strftime("%Y-%m-%d")
             st["utc_date"] = today_str
-            st["auth_attempts_today"] = int(st.get("auth_attempts_today") or 0) if st.get("utc_date") == today_str else 1
+            st["auth_attempts_today"] = int(st.get("auth_attempts_today") or 0) if prev_date == today_str else 1
             st["last_auth_attempt_utc"] = cur.strftime("%Y-%m-%dT%H:%M:%SZ")
             st["auth_429_blocked_until_utc"] = blocked_until
             st["biometrics_required"] = bool(biometrics_required)
@@ -436,8 +441,8 @@ class BrainClient:
                 f"WorldQuant BRAIN auth circuit breaker tripped until {blocked_until} (biometrics={bool(biometrics_required)}): {reason[:160]}",
                 severity=AlertSeverity.CRITICAL,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("BRAIN_AUTH_429 alert dispatch skipped: %s", exc)
         return blocked_until
 
     def _clear_auth_429_block(self) -> None:
@@ -455,14 +460,26 @@ class BrainClient:
             _atomic_write_json_file(spath, st)
 
 
+    def _get_cached_submitted(self, key: str) -> dict[str, Any] | None:
+        with self._submitted_lock:
+            entry = self._submitted.get(key)
+            if entry is None:
+                return None
+            try:
+                self._submitted.move_to_end(key)
+            except Exception as _cache_exc:
+                logger.debug("_get_cached_submitted LRU touch skipped: %s", _cache_exc)
+            return dict(entry)
+
     def _cache_submitted(self, key: str, result: dict[str, Any]) -> None:
-        self._submitted[key] = result
-        try:
-            self._submitted.move_to_end(key)
-            while len(self._submitted) > self._submitted_max_size:
-                self._submitted.popitem(last=False)
-        except Exception as _cache_exc:
-            logger.debug("_cache_submitted LRU trim skipped: %s", _cache_exc)
+        with self._submitted_lock:
+            self._submitted[key] = result
+            try:
+                self._submitted.move_to_end(key)
+                while len(self._submitted) > self._submitted_max_size:
+                    self._submitted.popitem(last=False)
+            except Exception as _cache_exc:
+                logger.debug("_cache_submitted LRU trim skipped: %s", _cache_exc)
 
     @property
     def session(self) -> requests.Session:
@@ -483,11 +500,18 @@ class BrainClient:
             gen = -1
         if gen != self._auth_generation:
             with self._auth_lock:
-                if self._shared_cookies:
-                    sess.cookies.update(self._shared_cookies)
-                if self._shared_headers:
-                    sess.headers.update(self._shared_headers)
-                self._thread_local.auth_generation = self._auth_generation
+                gen = getattr(self._thread_local, "auth_generation", -1)
+                if gen != self._auth_generation:
+                    if hasattr(sess.cookies, "clear"):
+                        try:
+                            sess.cookies.clear()
+                        except Exception as exc:
+                            logger.debug("Thread-local session cookie clear skipped: %s", exc)
+                    if self._shared_cookies:
+                        sess.cookies.update(self._shared_cookies)
+                    if self._shared_headers:
+                        sess.headers.update(self._shared_headers)
+                    self._thread_local.auth_generation = self._auth_generation
         return sess
 
     @session.setter
@@ -519,79 +543,81 @@ class BrainClient:
         if self.offline_mode:
             return False
 
-        # Validate persisted session cookies with lightweight GET /users/self before POST /authentication
-        self._load_persisted_cookies()
-        existing_cookies = self._extract_session_cookies(self.session)
-        if existing_cookies:
-            try:
-                probe = self.session.get(
-                    f"{self.BASE_URL}/users/self",
-                    timeout=min(self.timeout, 15.0),
-                )
-                if getattr(probe, "status_code", None) == 200:
-                    with self._auth_lock:
+        with self._auth_lock:
+            if self.authenticated:
+                return True
+
+            # Validate persisted session cookies with lightweight GET /users/self before POST /authentication
+            self._load_persisted_cookies()
+            existing_cookies = self._extract_session_cookies(self.session)
+            if existing_cookies:
+                try:
+                    probe = self.session.get(
+                        f"{self.BASE_URL}/users/self",
+                        timeout=min(self.timeout, 15.0),
+                    )
+                    if getattr(probe, "status_code", None) == 200:
                         self._shared_cookies.update(self._extract_session_cookies(self.session))
                         if self._fixed_session is None:
                             self._auth_generation += 1
                             self._thread_local.auth_generation = self._auth_generation
                         self.authenticated = True
-                    self._save_persisted_cookies()
-                    self._clear_auth_429_block()
-                    logger.info("Reused persisted WorldQuant BRAIN session cookies (0 POST /authentication calls)")
-                    return True
-                if getattr(probe, "status_code", None) == 401:
-                    logger.info("Persisted WorldQuant BRAIN cookies expired (HTTP 401); clearing before fresh login.")
-                    self._clear_session_cookies()
-            except Exception as probe_exc:
-                logger.debug("Session cookie preflight probe skipped: %s", probe_exc)
+                        self._save_persisted_cookies()
+                        self._clear_auth_429_block()
+                        logger.info("Reused persisted WorldQuant BRAIN session cookies (0 POST /authentication calls)")
+                        return True
+                    if getattr(probe, "status_code", None) == 401:
+                        logger.info("Persisted WorldQuant BRAIN cookies expired (HTTP 401); clearing before fresh login.")
+                        self._clear_session_cookies()
+                except Exception as probe_exc:
+                    logger.debug("Session cookie preflight probe skipped: %s", probe_exc)
 
-        self._check_and_record_auth_attempt()
+            self._check_and_record_auth_attempt()
 
-        t0 = time.monotonic()
-        try:
-            r = self.session.post(
-                f"{self.BASE_URL}/authentication",
-                auth=(self.email, self.password),
-                timeout=self.timeout,
-            )
-            elapsed = time.monotonic() - t0
-            if r.status_code != 200 and r.status_code != 201:
-                www_auth = str(r.headers.get("WWW-Authenticate") or "").lower()
-                body_lower = (r.text or "").lower()
-                logger.error(
-                    "WorldQuant authentication failed: status=%s, content_type=%s, elapsed=%.2fs, body_prefix=%s",
-                    r.status_code,
-                    r.headers.get("Content-Type"),
-                    elapsed,
-                    mask_sensitive_data(r.text[:500]),
+            t0 = time.monotonic()
+            try:
+                r = self.session.post(
+                    f"{self.BASE_URL}/authentication",
+                    auth=(self.email, self.password),
+                    timeout=self.timeout,
                 )
-                is_biometrics = (
-                    "persona" in www_auth
-                    or "persona" in body_lower
-                    or "biometric" in body_lower
-                    or "biometrics_throttled" in body_lower
-                )
-                is_rate_limit = (r.status_code == 429) or ("exceeded the number of sign-ins" in body_lower)
-                if is_rate_limit or is_biometrics:
-                    blocked_until = self._record_auth_429_block(
-                        mask_sensitive_data(r.text[:250] or www_auth[:250]),
-                        biometrics_required=is_biometrics,
+                elapsed = time.monotonic() - t0
+                if r.status_code != 200 and r.status_code != 201:
+                    www_auth = str(r.headers.get("WWW-Authenticate") or "").lower()
+                    body_lower = (r.text or "").lower()
+                    logger.error(
+                        "WorldQuant authentication failed: status=%s, content_type=%s, elapsed=%.2fs, body_prefix=%s",
+                        r.status_code,
+                        r.headers.get("Content-Type"),
+                        elapsed,
+                        mask_sensitive_data(r.text[:500]),
                     )
-                    raise AuthDailyLimitError(
-                        f"WorldQuant BRAIN 429/biometrics circuit breaker active until {blocked_until}.",
-                        blocked_until_utc=blocked_until,
-                        reason="BIOMETRICS_PERSONA_REQUIRED" if (is_biometrics and r.status_code in {401, 403}) else "AUTH_429",
-                        biometrics_required=is_biometrics,
+                    is_biometrics = (
+                        "persona" in www_auth
+                        or "persona" in body_lower
+                        or "biometric" in body_lower
+                        or "biometrics_throttled" in body_lower
                     )
-                challenge = _classify_auth_challenge(r)
-                if challenge == "BRAIN_BIOMETRIC_REQUIRED":
-                    raise BrainBiometricRequired(
-                        "WorldQuant BRAIN requires interactive verification. Complete verification in the official browser session and retry."
-                    )
-                if challenge == "BRAIN_WAF_BLOCKED":
-                    raise BrainWAFBlocked("WorldQuant BRAIN request blocked by WAF/anti-bot challenge.")
-                r.raise_for_status()
-            with self._auth_lock:
+                    is_rate_limit = (r.status_code == 429) or ("exceeded the number of sign-ins" in body_lower)
+                    if is_rate_limit or is_biometrics:
+                        blocked_until = self._record_auth_429_block(
+                            mask_sensitive_data(r.text[:250] or www_auth[:250]),
+                            biometrics_required=is_biometrics,
+                        )
+                        raise AuthDailyLimitError(
+                            f"WorldQuant BRAIN 429/biometrics circuit breaker active until {blocked_until}.",
+                            blocked_until_utc=blocked_until,
+                            reason="BIOMETRICS_PERSONA_REQUIRED" if (is_biometrics and r.status_code in {401, 403}) else "AUTH_429",
+                            biometrics_required=is_biometrics,
+                        )
+                    challenge = _classify_auth_challenge(r)
+                    if challenge == "BRAIN_BIOMETRIC_REQUIRED":
+                        raise BrainBiometricRequired(
+                            "WorldQuant BRAIN requires interactive verification. Complete verification in the official browser session and retry."
+                        )
+                    if challenge == "BRAIN_WAF_BLOCKED":
+                        raise BrainWAFBlocked("WorldQuant BRAIN request blocked by WAF/anti-bot challenge.")
+                    r.raise_for_status()
                 if self._fixed_session is None:
                     try:
                         self._shared_cookies.update(self._extract_session_cookies(self.session))
@@ -603,20 +629,20 @@ class BrainClient:
                     except Exception as _sync_exc:
                         logger.debug("Could not sync auth cookies across threads: %s", _sync_exc)
                 self.authenticated = True
-            self._save_persisted_cookies()
-            self._clear_auth_429_block()
-            logger.info("WorldQuant authentication successful in %.2fs", elapsed)
-            return True
-        except Exception as e:
-            elapsed = time.monotonic() - t0
-            logger.error(
-                "WorldQuant authentication exception: type=%s, message=%s, elapsed=%.2fs\n%s",
-                type(e).__name__,
-                mask_sensitive_data(str(e)),
-                elapsed,
-                mask_sensitive_data(traceback.format_exc()),
-            )
-            raise
+                self._save_persisted_cookies()
+                self._clear_auth_429_block()
+                logger.info("WorldQuant authentication successful in %.2fs", elapsed)
+                return True
+            except Exception as e:
+                elapsed = time.monotonic() - t0
+                logger.error(
+                    "WorldQuant authentication exception: type=%s, message=%s, elapsed=%.2fs\n%s",
+                    type(e).__name__,
+                    mask_sensitive_data(str(e)),
+                    elapsed,
+                    mask_sensitive_data(traceback.format_exc()),
+                )
+                raise
 
     @staticmethod
     def _key(payload: Mapping[str, Any]) -> str:
@@ -674,13 +700,13 @@ class BrainClient:
     ) -> dict[str, Any]:
         body = dict(payload)
         key = self._key(body)
-        if key in self._submitted:
-            cached = dict(self._submitted[key])
+        cached = self._get_cached_submitted(key)
+        if cached is not None:
             cached["deduplicated"] = True
             return cached
         if self.offline_mode:
             result = self._offline_result(body)
-            self._submitted[key] = result
+            self._cache_submitted(key, result)
             return dict(result)
 
         if not self.authenticated:
@@ -713,10 +739,7 @@ class BrainClient:
 
             if response.status_code in (204, 401) and attempt < max_retries:
                 logger.warning("POST /simulations returned HTTP %d (session expired); clearing cookies and re-authenticating...", response.status_code)
-                try:
-                    self.session.cookies.clear()
-                except Exception as _ck_exc:
-                    logger.debug("POST /simulations cookies.clear skipped: %s", _ck_exc)
+                self._clear_session_cookies()
                 self.authenticated = False
                 if self.authenticate():
                     continue
@@ -805,10 +828,7 @@ class BrainClient:
             if poll.status_code in (204, 401) and not poll_reauth_used:
                 poll_reauth_used = True
                 logger.warning("Polling hit HTTP %d (session expired); clearing cookies and re-authenticating...", poll.status_code)
-                try:
-                    self.session.cookies.clear()
-                except Exception as _poll_ck_exc:
-                    logger.debug("Polling cookies.clear skipped: %s", _poll_ck_exc)
+                self._clear_session_cookies()
                 self.authenticated = False
                 if self.authenticate():
                     time.sleep(1.0)
@@ -906,7 +926,7 @@ class BrainClient:
                     "location": location,
                     "deduplicated": False,
                 }
-                self._submitted[key] = result
+                self._cache_submitted(key, result)
                 return dict(result)
 
             if status in {"ERROR", "FAILED", "CANCELLED", "CANCELED", "WARNING"}:
@@ -1625,6 +1645,12 @@ class BrainClient:
                 ).fetchone()
                 if _pub_hit is not None:
                     return "PUBLIC_FORMULA_BLOCKED"
+                _cur_row = conn.execute(
+                    "SELECT status FROM brain_candidate_pool WHERE alpha_id = ?",
+                    (str(alpha_id),),
+                ).fetchone()
+                if _cur_row is not None and str(_cur_row[0] or "").upper() == "SUBMITTED":
+                    return "SUBMITTED"
                 if pool_status == "CONSULTANT_RESERVE":
                     conn.execute(
                         "INSERT OR REPLACE INTO brain_candidate_pool (alpha_id, expression, sharpe, fitness, turnover, margin, score, candidate_date, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'CONSULTANT_RESERVE', ?)",
@@ -1796,7 +1822,11 @@ class BrainClient:
                 dd = self._number(is_blk, "drawdown") or 0.0
                 if sh is None or fit is None or to is None:
                     continue
-                delay = int(sett.get("delay", 1) or 1)
+                _raw_delay = sett.get("delay")
+                try:
+                    delay = 1 if _raw_delay is None or _raw_delay == "" else int(_raw_delay)
+                except (TypeError, ValueError):
+                    delay = 1
                 alpha_reg = str(sett.get("region") or "USA").strip().upper() or "USA"
                 min_sh = 2.00 if delay == 0 else (1.58 if is_cons else 1.25)
                 min_fit = 1.30 if delay == 0 else 1.00
@@ -1993,7 +2023,7 @@ class BrainClient:
         if not os.path.exists(db_p):
             return []
         order_mode = self._submit_order_mode()
-        order_sql = "ORDER BY fitness ASC, sharpe ASC, score ASC" if order_mode == "worst_first" else "ORDER BY score DESC, sharpe DESC"
+        order_sql = "ORDER BY p.fitness ASC, p.sharpe ASC, p.score ASC" if order_mode == "worst_first" else "ORDER BY p.score DESC, p.sharpe DESC"
         conn = sqlite3.connect(db_p, timeout=10.0)
         conn.row_factory = sqlite3.Row
         try:
@@ -2003,7 +2033,11 @@ class BrainClient:
             ensure_schema_from_ddl(conn, "CREATE TABLE IF NOT EXISTS brain_candidate_pool (alpha_id TEXT PRIMARY KEY, expression TEXT NOT NULL, sharpe REAL NOT NULL, fitness REAL NOT NULL, turnover REAL NOT NULL, margin REAL NOT NULL, score REAL NOT NULL, candidate_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', created_at TEXT NOT NULL)")
             self._ensure_qualified_archive_table(conn)
             all_pending = conn.execute(
-                f"SELECT alpha_id, expression, score, sharpe, fitness, turnover, margin FROM brain_candidate_pool WHERE candidate_date <= ? AND status = 'PENDING' {order_sql}",
+                f"SELECT p.alpha_id, p.expression, p.score, p.sharpe, p.fitness, p.turnover, p.margin, "
+                f"q.settings_json, q.sub_universe_sharpe "
+                f"FROM brain_candidate_pool p "
+                f"LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id "
+                f"WHERE p.candidate_date <= ? AND p.status = 'PENDING' {order_sql}",
                 (day,),
             ).fetchall()
             _ref_rows: list[tuple[str, str, float, float, str]] = []
@@ -2059,7 +2093,19 @@ class BrainClient:
         if order_mode == "cluster_ladder" and eligible_rows:
             try:
                 from worldquant_brain.consultant_rules import order_candidates_cluster_ladder
-                _as_dicts = [dict(r) for r in eligible_rows]
+                _as_dicts: list[dict[str, Any]] = []
+                for r in eligible_rows:
+                    d = dict(r)
+                    if "settings" not in d:
+                        raw_sj = d.get("settings_json")
+                        if isinstance(raw_sj, str) and raw_sj.strip():
+                            try:
+                                d["settings"] = json.loads(raw_sj)
+                            except Exception:
+                                d["settings"] = {}
+                        else:
+                            d["settings"] = {}
+                    _as_dicts.append(d)
                 _ordered = order_candidates_cluster_ladder(
                     _as_dicts,
                     skeleton_fn=extract_expression_skeleton,
@@ -2067,10 +2113,10 @@ class BrainClient:
                     require_value_factor=True,
                     interleave_families=True,
                 )
-                if _ordered:
-                    eligible_rows = _ordered
+                eligible_rows = _ordered
             except Exception as _cl_exc:
-                logger.debug("cluster_ladder ordering fallback: %s", _cl_exc)
+                logger.warning("cluster_ladder ordering failed (fail-closed): %s", _cl_exc)
+                eligible_rows = []
 
         # P43: In Bronze worst_first mode, prioritize likely-duplicate / redundant clones FIRST,
         # ordered by (dup_priority DESC, fitness ASC, sharpe ASC, score ASC).
@@ -2147,7 +2193,7 @@ class BrainClient:
                 continue
 
             skel = extract_expression_skeleton(expr)
-            if skel in submitted_skels:
+            if order_mode != "cluster_ladder" and skel in submitted_skels:
                 continue  # Skip same skeleton only AFTER a sibling succeeded this round
             if skel and skel in failed_corr_skels:
                 # P36 + P43: Fast-skip clones whose structural skeleton already failed SELF_CORRELATION and prune from backup
@@ -2197,7 +2243,7 @@ class BrainClient:
             self._sync_vault_exports()
         return results
 
-    def fetch_self_correlation(self, alpha_id: str, max_polls: int = 5) -> dict[str, Any]:
+    def fetch_self_correlation(self, alpha_id: str, max_polls: int = 5, _skip_verify: bool = False) -> dict[str, Any]:
         """Query /alphas/{alpha_id}/correlations/self (polling Retry-After & parsing records/max) and /alphas/{alpha_id}/check."""
         if self.offline_mode or not alpha_id:
             return {"checked": False, "passed": None, "self_correlation": None, "prod_correlation": None, "reason": "OFFLINE_OR_EMPTY"}
@@ -2207,6 +2253,7 @@ class BrainClient:
         prod_corr = None
         passed = True
         reasons: list[str] = []
+        parsed_any_payload = False
 
         # 1. Poll /alphas/{alpha_id}/correlations/self (BRAIN often returns Retry-After while computing)
         try:
@@ -2215,26 +2262,37 @@ class BrainClient:
                 r_corr = self.session.get(url_corr, timeout=min(self.timeout, 15.0))
                 retry_hdr = r_corr.headers.get("Retry-After") if hasattr(r_corr, "headers") and r_corr.headers else None
                 if r_corr.status_code == 200 and getattr(r_corr, "content", None):
-                    cdata = r_corr.json() or {}
+                    try:
+                        cdata = r_corr.json() or {}
+                    except Exception:
+                        cdata = {}
                     if isinstance(cdata, dict):
                         val = cdata.get("max") if cdata.get("max") is not None else cdata.get("value")
                         if val is not None:
-                            self_corr = float(val)
-                        elif isinstance(cdata.get("records"), list) and cdata["records"]:
-                            vals = []
-                            for row in cdata["records"]:
-                                if isinstance(row, (list, tuple)) and len(row) >= 2:
-                                    try:
-                                        vals.append(float(row[1]))
-                                    except (TypeError, ValueError):
-                                        pass
-                                elif isinstance(row, dict) and row.get("correlation") is not None:
-                                    try:
-                                        vals.append(float(row["correlation"]))
-                                    except (TypeError, ValueError):
-                                        pass
-                            if vals:
-                                self_corr = max(vals)
+                            try:
+                                self_corr = float(val)
+                                parsed_any_payload = True
+                            except (TypeError, ValueError):
+                                pass
+                        elif isinstance(cdata.get("records"), list):
+                            if cdata["records"]:
+                                vals = []
+                                for row in cdata["records"]:
+                                    if isinstance(row, (list, tuple)) and len(row) >= 2:
+                                        try:
+                                            vals.append(float(row[1]))
+                                        except (TypeError, ValueError):
+                                            pass
+                                    elif isinstance(row, dict) and row.get("correlation") is not None:
+                                        try:
+                                            vals.append(float(row["correlation"]))
+                                        except (TypeError, ValueError):
+                                            pass
+                                if vals:
+                                    self_corr = max(vals)
+                                    parsed_any_payload = True
+                            else:
+                                parsed_any_payload = True
                         if self_corr is not None or not retry_hdr:
                             break
                 if retry_hdr:
@@ -2254,8 +2312,11 @@ class BrainClient:
                 r_chk = self.session.get(url_chk, timeout=min(self.timeout, 15.0))
                 retry_hdr = r_chk.headers.get("Retry-After") if hasattr(r_chk, "headers") and r_chk.headers else None
                 if r_chk.status_code == 200 and getattr(r_chk, "content", None):
-                    j = r_chk.json() or {}
-                    is_blk = j.get("is") if isinstance(j.get("is"), dict) else j
+                    try:
+                        j = r_chk.json() or {}
+                    except Exception:
+                        j = {}
+                    is_blk = j.get("is") if isinstance(j, dict) and isinstance(j.get("is"), dict) else j
                     checks = is_blk.get("checks") if isinstance(is_blk, dict) else None
                     if isinstance(checks, list):
                         for chk_item in checks:
@@ -2267,14 +2328,19 @@ class BrainClient:
                             if "SELF_CORRELATION" in cname and cval is not None and self_corr is None:
                                 try:
                                     self_corr = float(cval)
+                                    parsed_any_payload = True
                                 except (TypeError, ValueError):
                                     pass
                             if "PROD_CORRELATION" in cname and cval is not None:
                                 try:
                                     prod_corr = float(cval)
+                                    parsed_any_payload = True
                                 except (TypeError, ValueError):
                                     pass
+                            if "CORRELATION" in cname and cres in ("PASS", "PASSED"):
+                                parsed_any_payload = True
                             if "CORRELATION" in cname and cres in ("FAIL", "FAILED", "ERROR"):
+                                parsed_any_payload = True
                                 passed = False
                                 reasons.append(f"{cname}={cres} (value={cval})")
                         break
@@ -2288,12 +2354,24 @@ class BrainClient:
         except Exception as _silent_exc:
             logger.debug("worldquant_brain/brain_client.py:L657 suppressed exception: %s", _silent_exc)
 
-        # 3. Fallback to /alphas/{alpha_id} IS-checks
-        chk = self.verify_alpha_for_submission(alpha_id)
-        for r in chk.get("reasons", []):
-            if "CORRELATION" in str(r).upper() and str(r) not in reasons:
-                passed = False
-                reasons.append(str(r))
+        # 3. Fallback to /alphas/{alpha_id} IS-checks (guarded against mutual recursion)
+        if not _skip_verify:
+            chk = self.verify_alpha_for_submission(alpha_id, _skip_verify=True)
+            for r in chk.get("reasons", []):
+                if "CORRELATION" in str(r).upper() and str(r) not in reasons:
+                    passed = False
+                    reasons.append(str(r))
+
+        if not parsed_any_payload and self_corr is None and prod_corr is None:
+            return {
+                "checked": False,
+                "alpha_id": alpha_id,
+                "passed": False,
+                "self_correlation": None,
+                "prod_correlation": None,
+                "reasons": reasons or ["SELF_CORRELATION_UNAVAILABLE"],
+            }
+
         corr_limit = 0.50 if getattr(self, "power_pool_mode", False) else 0.70
         if self_corr is not None and self_corr >= corr_limit:
             passed = False
@@ -2314,7 +2392,7 @@ class BrainClient:
             "reasons": reasons,
         }
 
-    def verify_alpha_for_submission(self, alpha_id: str) -> dict[str, Any]:
+    def verify_alpha_for_submission(self, alpha_id: str, _skip_verify: bool = False) -> dict[str, Any]:
         """Verify official /alphas/{alpha_id} and /alphas/{alpha_id}/check IS-checks (0 FAILs) before calling /submit."""
         try:
             resp = self.session.get(f"{self.BASE_URL}/alphas/{alpha_id}", timeout=self.timeout)
@@ -2394,9 +2472,9 @@ class BrainClient:
                         has_pending_self_corr = True
             if failed_checks:
                 reasons.append("Official IS-Check failed: " + ", ".join(failed_checks))
-        if has_pending_self_corr and not check_reasons and not has_side_effect:
-            corr_res = self.fetch_self_correlation(alpha_id, max_polls=6)
-            if corr_res.get("checked") and corr_res.get("passed") is False:
+        if has_pending_self_corr and not check_reasons and not has_side_effect and not _skip_verify:
+            corr_res = self.fetch_self_correlation(alpha_id, max_polls=6, _skip_verify=True)
+            if corr_res.get("passed") is False:
                 for cr in corr_res.get("reasons", []):
                     if cr not in reasons:
                         reasons.append(cr)
@@ -2454,8 +2532,8 @@ class BrainClient:
                     )
                     if _prog.get("power_pool_eligible"):
                         sc_thresh = 0.50
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Power Pool eligibility check failed; keeping regular threshold: %s", exc)
             local_sc = self.check_local_active_self_correlation(alpha_id, region=region_val, threshold=sc_thresh)
             if local_sc.get("blocked"):
                 reasons.append(
@@ -2532,6 +2610,23 @@ class BrainClient:
             time.sleep(_parse_retry_after(resp.headers.get("Retry-After"), default=self.poll_interval, cap=15.0))
             resp = self.session.post(url, timeout=self.timeout)
 
+        def _safe_json(r: Any) -> Any:
+            try:
+                return r.json() if getattr(r, "content", None) and hasattr(r, "json") else {}
+            except Exception:
+                return {}
+
+        def _is_incomplete_progress(payload: Any) -> bool:
+            if not isinstance(payload, dict):
+                return False
+            prog = payload.get("progress")
+            if prog is None:
+                return False
+            try:
+                return float(prog) < 1.0
+            except (TypeError, ValueError):
+                return False
+
         def _extract_failed_checks(payload: Any) -> list[str]:
             if not isinstance(payload, dict):
                 return []
@@ -2550,8 +2645,8 @@ class BrainClient:
         def _verify_not_unsubmitted() -> tuple[bool, str, dict[str, Any]]:
             try:
                 g = self.session.get(f"{self.BASE_URL}/alphas/{alpha_id}", timeout=min(self.timeout, 15.0))
-                if g.status_code == 200 and g.content:
-                    rdata = g.json() if hasattr(g, "json") else {}
+                if g.status_code == 200 and getattr(g, "content", None):
+                    rdata = _safe_json(g)
                     if isinstance(rdata, dict) and rdata.get("status"):
                         rst = str(rdata.get("status") or "").upper()
                         if rst in ("UNSUBMITTED", "REJECTED", "FAIL", "FAILED"):
@@ -2560,12 +2655,11 @@ class BrainClient:
                 logger.debug("worldquant_brain/brain_client.py verify_not_unsubmitted exception: %s", _silent_exc)
             return True, "", {}
 
+        _IN_PROGRESS_STATES = {"PENDING", "RUNNING", "IN_PROGRESS", "PROCESSING", "QUEUED", "COMPUTING", "WAITING"}
+
         # Immediate 400/403 rule rejection on POST (preserve exact BRAIN rejection reasons without re-auth)
         if resp.status_code in (400, 403):
-            try:
-                err_data = resp.json() if getattr(resp, "content", None) else {}
-            except Exception:
-                err_data = {}
+            err_data = _safe_json(resp)
             failed_checks = _extract_failed_checks(err_data)
             detail_msg = str(err_data.get("detail") or "") if isinstance(err_data, dict) else ""
             if not failed_checks and not detail_msg:
@@ -2590,20 +2684,40 @@ class BrainClient:
                 "raw": err_data,
             }
 
+        if resp.status_code >= 500:
+            return {
+                "success": False,
+                "status": "SUBMIT_TRANSIENT_ERROR",
+                "alpha_id": alpha_id,
+                "http_status": resp.status_code,
+                "error": f"BRAIN 提交伺服器暫時性錯誤 HTTP {resp.status_code}，保留候選",
+            }
+
         # CRITICAL FIX: BRAIN POST /alphas/{id}/submit returns 201/202 with Retry-After (often WITHOUT Location header).
         # Poll `Location` if present, otherwise poll `GET /alphas/{alpha_id}/submit` until Retry-After clears!
         location = resp.headers.get("Location") or resp.headers.get("location")
         init_retry = resp.headers.get("Retry-After") if hasattr(resp, "headers") and resp.headers else None
+        init_data = _safe_json(resp) if resp.status_code in (200, 201, 202) else {}
+        init_st = str((init_data.get("status") or init_data.get("state") or "") if isinstance(init_data, dict) else "").upper()
         needs_poll = (
             (resp.status_code in (200, 201, 202) and bool(location))
             or resp.status_code == 202
-            or (resp.status_code == 201 and (bool(init_retry) or not getattr(resp, "content", None)))
+            or (
+                resp.status_code in (200, 201)
+                and (
+                    bool(init_retry)
+                    or init_st in _IN_PROGRESS_STATES
+                    or _is_incomplete_progress(init_data)
+                    or (resp.status_code == 201 and not getattr(resp, "content", None))
+                )
+            )
         )
 
         if needs_poll:
             poll_url = (f"{self.BASE_URL}{location}" if location and location.startswith("/") else (location or url))
             if init_retry:
                 time.sleep(_parse_retry_after(init_retry, default=self.poll_interval, cap=10.0))
+            poll_5xx_retries = 0
             while time.monotonic() < deadline:
                 poll = self.session.get(poll_url, timeout=self.timeout)
                 if poll.status_code == 401:
@@ -2619,7 +2733,7 @@ class BrainClient:
                     if retry_hdr and (not getattr(poll, "content", None) or poll.status_code in (201, 202)):
                         time.sleep(_parse_retry_after(retry_hdr, default=self.poll_interval, cap=10.0))
                         continue
-                    data = poll.json() if getattr(poll, "content", None) else {}
+                    data = _safe_json(poll)
                     if isinstance(data, dict) and data.get("detail") and not data.get("status") and not data.get("state"):
                         detail_msg = str(data.get("detail") or "")
                         return {
@@ -2633,7 +2747,7 @@ class BrainClient:
                         }
                     failed_checks = _extract_failed_checks(data)
                     st = str(
-                        (data.get("status") or data.get("state") or ("PENDING" if poll.status_code == 202 else "SUBMITTED"))
+                        (data.get("status") or data.get("state") or ("PENDING" if poll.status_code in (201, 202) else ""))
                         if isinstance(data, dict)
                         else ""
                     ).upper()
@@ -2648,7 +2762,17 @@ class BrainClient:
                             "error": "BRAIN 提交被拒: " + (", ".join(failed_checks) if failed_checks else st),
                             "raw": data,
                         }
-                    if st in ("COMPLETE", "COMPLETED", "SUBMITTED", "PASS", "ACTIVE") or (poll.status_code == 200 and not retry_hdr):
+                    if st in _IN_PROGRESS_STATES or _is_incomplete_progress(data) or (retry_hdr and st not in ("COMPLETE", "COMPLETED", "SUBMITTED", "PASS", "ACTIVE")):
+                        sleep_s = _parse_retry_after(retry_hdr, default=min(self.poll_interval, 5.0), cap=10.0) if retry_hdr else min(self.poll_interval, 5.0)
+                        time.sleep(sleep_s)
+                        continue
+                    if st in ("COMPLETE", "COMPLETED", "SUBMITTED", "PASS", "ACTIVE") or (
+                        poll.status_code == 200
+                        and not retry_hdr
+                        and st not in _IN_PROGRESS_STATES
+                        and not _is_incomplete_progress(data)
+                        and (not isinstance(data, dict) or bool(data))
+                    ):
                         ok_remote, remote_st, remote_raw = _verify_not_unsubmitted()
                         if not ok_remote:
                             r_failed = _extract_failed_checks(remote_raw)
@@ -2663,22 +2787,40 @@ class BrainClient:
                             }
                         self._record_daily_submission(alpha_id, day_str=day_str)
                         return {"success": True, "status": "SUBMITTED", "alpha_id": alpha_id, "raw": data}
-                elif poll.status_code >= 400:
-                    try:
-                        err_data = poll.json() if getattr(poll, "content", None) else {}
-                    except Exception:
-                        err_data = {}
-                    failed_checks = _extract_failed_checks(err_data)
-                    corr_rej = any("CORR" in c.upper() for c in failed_checks) or ("CORR" in str(err_data).upper())
-                    is_rejected = bool(failed_checks) or poll.status_code in (400, 403)
+                elif poll.status_code >= 500:
+                    poll_5xx_retries += 1
+                    if poll_5xx_retries <= 2 and time.monotonic() < deadline:
+                        time.sleep(min(self.poll_interval, 2.0))
+                        continue
                     return {
                         "success": False,
-                        "status": "SUBMIT_REJECTED" if is_rejected else "SUBMIT_ERROR",
+                        "status": "SUBMIT_TRANSIENT_ERROR",
+                        "alpha_id": alpha_id,
+                        "http_status": poll.status_code,
+                        "error": f"BRAIN 提交輪詢暫時性錯誤 HTTP {poll.status_code}，保留候選",
+                    }
+                elif poll.status_code >= 400:
+                    err_data = _safe_json(poll)
+                    failed_checks = _extract_failed_checks(err_data)
+                    detail_msg = str(err_data.get("detail") or "") if isinstance(err_data, dict) else ""
+                    if poll.status_code in (400, 403) and not failed_checks and not detail_msg:
+                        return {
+                            "success": False,
+                            "status": "SUBMIT_TRANSIENT_ERROR",
+                            "alpha_id": alpha_id,
+                            "http_status": poll.status_code,
+                            "error": f"BRAIN 提交輪詢回應 HTTP {poll.status_code} 無規則內容，視為暫時性錯誤，保留候選",
+                        }
+                    corr_rej = any("CORR" in c.upper() for c in failed_checks) or ("CORR" in detail_msg.upper())
+                    is_rejected = bool(failed_checks) or (poll.status_code in (400, 403) and bool(detail_msg))
+                    return {
+                        "success": False,
+                        "status": "SUBMIT_REJECTED" if is_rejected else "SUBMIT_TRANSIENT_ERROR",
                         "alpha_id": alpha_id,
                         "http_status": poll.status_code,
                         "failed_checks": failed_checks,
                         "corr_rejected": corr_rej,
-                        "error": "BRAIN 提交被拒: " + (", ".join(failed_checks) if failed_checks else f"HTTP {poll.status_code}"),
+                        "error": "BRAIN 提交被拒: " + (", ".join(failed_checks) if failed_checks else (detail_msg or f"HTTP {poll.status_code}")),
                         "raw": err_data,
                     }
                 time.sleep(min(self.poll_interval, 5.0))
@@ -2689,7 +2831,16 @@ class BrainClient:
                 "error": "BRAIN 提交輪詢逾時，請稍後查詢官網狀態避免重複送出",
             }
         if resp.status_code in (200, 201):
-            data = resp.json() if resp.content else {}
+            data = _safe_json(resp)
+            resp_st = str((data.get("status") or data.get("state") or "") if isinstance(data, dict) else "").upper()
+            if resp_st in _IN_PROGRESS_STATES or _is_incomplete_progress(data):
+                return {
+                    "success": False,
+                    "status": "SUBMIT_TIMEOUT",
+                    "alpha_id": alpha_id,
+                    "error": f"BRAIN 提交仍在進行中 ({resp_st or 'IN_PROGRESS'})，未確認正式送出",
+                    "raw": data,
+                }
             failed_checks = _extract_failed_checks(data)
             if failed_checks:
                 corr_rej = any("CORR" in c.upper() for c in failed_checks)
@@ -2718,7 +2869,7 @@ class BrainClient:
             return {"success": True, "status": "SUBMITTED", "alpha_id": alpha_id, "raw": data}
         return {
             "success": False,
-            "status": "SUBMIT_ERROR",
+            "status": "SUBMIT_TRANSIENT_ERROR" if resp.status_code >= 500 else "SUBMIT_ERROR",
             "alpha_id": alpha_id,
             "http_status": resp.status_code,
             "error": mask_sensitive_data((resp.text or "")[:300]),

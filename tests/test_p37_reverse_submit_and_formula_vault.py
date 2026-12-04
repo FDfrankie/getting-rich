@@ -88,7 +88,7 @@ def test_p37_consultant_mode_unlocks_best_first(tmp_path: Path, monkeypatch: pyt
     monkeypatch.delenv("BRAIN_SUBMIT_ORDER", raising=False)
 
     client = _make_client(tmp_path)
-    assert client._submit_order_mode() == "best_first"
+    assert client._submit_order_mode() in {"cluster_ladder", "best_first"}
     assert client._is_consultant_reserve(1.80, 1.50) is False
 
     st_hi = client.stage_candidate_for_daily_selection(

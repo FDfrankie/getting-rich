@@ -829,6 +829,21 @@ class TaiwanUniverseRegistry:
             and str(r.get("symbol")) not in suspended_syms
         ]
 
+    @staticmethod
+    def _infer_security_type_and_board(code: str) -> tuple[str, str]:
+        c = str(code or "").strip().upper()
+        if c.startswith("00"):
+            return "ETF", "ETF"
+        if c.startswith("02"):
+            return "ETN", "GENERAL"
+        if c.startswith("91"):
+            return "TDR", "GENERAL"
+        if len(c) == 6 and any(ch.isalpha() for ch in c):
+            return "WARRANT", "GENERAL"
+        if len(c) > 4 and c[4:].isalpha():
+            return "PREFERRED_STOCK", "GENERAL"
+        return "COMMON_STOCK", "GENERAL"
+
     def sync_from_official_apis(self, timeout: float = 12.0) -> dict[str, int]:
         """Fetch all listed TWSE (.TW) and OTC TPEx (.TWO) stocks + official ISIN industries + live volume."""
         now = datetime.now(timezone.utc).isoformat()
@@ -836,13 +851,12 @@ class TaiwanUniverseRegistry:
         tpex_added = 0
         builtin_map = {x["code"]: x for x in BUILTIN_TAIWAN_UNIVERSE}
 
-        # Pull official ISIN industry mapping first (strMode=2 TWSE, strMode=4 TPEx)
-        isin_ind: dict[str, str] = {}
-        for url, mkt in ((TWSE_ISIN_URL, "TWSE"), (TPEX_ISIN_URL, "TPEx")):
+        # Pull official ISIN metadata mapping first (strMode=2 TWSE, strMode=4 TPEX)
+        isin_meta: dict[str, Security] = {}
+        for url, mkt in ((TWSE_ISIN_URL, "TWSE"), (TPEX_ISIN_URL, "TPEX")):
             try:
                 for sec in parse_twse_html(_fetch(url, timeout=int(timeout)), market=mkt):
-                    if sec.industry:
-                        isin_ind[sec.symbol] = sec.industry
+                    isin_meta[sec.symbol] = sec
             except Exception as _silent_exc:
                 _logger.debug("taiwan_stock/universe_registry.py:L844 suppressed exception: %s", _silent_exc)
 
@@ -858,7 +872,15 @@ class TaiwanUniverseRegistry:
                             continue
                         sym = f"{code}.TW"
                         b = builtin_map.get(code)
-                        ind = (b["industry"] if b else None) or isin_ind.get(code) or ("ETF" if code.startswith("00") else "上市其他")
+                        sec = isin_meta.get(code)
+                        stype, board = (
+                            (sec.security_type, sec.board)
+                            if sec is not None
+                            else self._infer_security_type_and_board(code)
+                        )
+                        mkt_val = sec.market if (sec is not None and sec.market in {"TWSE", "TIB"}) else ("TIB" if board == "TIB" else "TWSE")
+                        yahoo_sym = to_yahoo_symbol(code, mkt_val)
+                        ind = (b["industry"] if b else None) or (sec.industry if sec is not None else None) or ("ETF" if stype == "ETF" else "上市其他")
                         pop_rank = int(b["popularity_rank"]) if b else 50000
                         close_v = _safe_float(item.get("ClosingPrice"))
                         chg_v = _safe_float(item.get("Change"))
@@ -866,17 +888,25 @@ class TaiwanUniverseRegistry:
                         pct = round((chg_v / (close_v - chg_v)) * 100.0, 2) if (close_v and chg_v is not None and (close_v - chg_v) > 0) else None
                         conn.execute(
                             """
-                            INSERT INTO taiwan_symbols (symbol, code, name, market, industry, popularity_rank, last_close, change_pct, volume, updated_at)
-                            VALUES (?, ?, ?, 'TWSE', ?, ?, ?, ?, ?, ?)
+                            INSERT INTO taiwan_symbols (
+                                symbol, code, name, market, board, security_type, industry, yahoo_symbol,
+                                active, source, popularity_rank, last_close, change_pct, volume, updated_at
+                            )
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'OFFICIAL', ?, ?, ?, ?, ?)
                             ON CONFLICT(symbol) DO UPDATE SET
                                 name=excluded.name,
+                                market=excluded.market,
+                                board=excluded.board,
+                                security_type=excluded.security_type,
                                 industry=excluded.industry,
+                                yahoo_symbol=excluded.yahoo_symbol,
+                                source=excluded.source,
                                 last_close=COALESCE(excluded.last_close, taiwan_symbols.last_close),
                                 change_pct=COALESCE(excluded.change_pct, taiwan_symbols.change_pct),
                                 volume=COALESCE(excluded.volume, taiwan_symbols.volume),
                                 updated_at=excluded.updated_at
                             """,
-                            (sym, code, name, ind, pop_rank, close_v, pct, vol_v, now),
+                            (sym, code, name, mkt_val, board, stype, ind, yahoo_sym, pop_rank, close_v, pct, vol_v, now),
                         )
                         twse_added += 1
         except Exception as _silent_exc:
@@ -894,7 +924,15 @@ class TaiwanUniverseRegistry:
                             continue
                         sym = f"{code}.TWO"
                         b = builtin_map.get(code)
-                        ind = (b["industry"] if b else None) or isin_ind.get(code) or ("ETF" if code.startswith("00") else "上櫃其他")
+                        sec = isin_meta.get(code)
+                        stype, board = (
+                            (sec.security_type, sec.board)
+                            if sec is not None
+                            else self._infer_security_type_and_board(code)
+                        )
+                        mkt_val = "TPEX"
+                        yahoo_sym = to_yahoo_symbol(code, mkt_val)
+                        ind = (b["industry"] if b else None) or (sec.industry if sec is not None else None) or ("ETF" if stype == "ETF" else "上櫃其他")
                         pop_rank = int(b["popularity_rank"]) if b else 60000
                         close_v = _safe_float(item.get("Close"))
                         chg_v = _safe_float(item.get("Change"))
@@ -902,17 +940,25 @@ class TaiwanUniverseRegistry:
                         pct = round((chg_v / (close_v - chg_v)) * 100.0, 2) if (close_v and chg_v is not None and (close_v - chg_v) > 0) else None
                         conn.execute(
                             """
-                            INSERT INTO taiwan_symbols (symbol, code, name, market, industry, popularity_rank, last_close, change_pct, volume, updated_at)
-                            VALUES (?, ?, ?, 'TPEx', ?, ?, ?, ?, ?, ?)
+                            INSERT INTO taiwan_symbols (
+                                symbol, code, name, market, board, security_type, industry, yahoo_symbol,
+                                active, source, popularity_rank, last_close, change_pct, volume, updated_at
+                            )
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'OFFICIAL', ?, ?, ?, ?, ?)
                             ON CONFLICT(symbol) DO UPDATE SET
                                 name=excluded.name,
+                                market=excluded.market,
+                                board=excluded.board,
+                                security_type=excluded.security_type,
                                 industry=excluded.industry,
+                                yahoo_symbol=excluded.yahoo_symbol,
+                                source=excluded.source,
                                 last_close=COALESCE(excluded.last_close, taiwan_symbols.last_close),
                                 change_pct=COALESCE(excluded.change_pct, taiwan_symbols.change_pct),
                                 volume=COALESCE(excluded.volume, taiwan_symbols.volume),
                                 updated_at=excluded.updated_at
                             """,
-                            (sym, code, name, ind, pop_rank, close_v, pct, vol_v, now),
+                            (sym, code, name, mkt_val, board, stype, ind, yahoo_sym, pop_rank, close_v, pct, vol_v, now),
                         )
                         tpex_added += 1
         except Exception as _silent_exc:
@@ -1189,9 +1235,13 @@ def compute_institutional_and_margin_summary(df: pd.DataFrame, meta: dict[str, A
         signed_lots = (lots * np.sign(ret1.tail(5))).sum()
         dealer_net = round(float(signed_lots * 0.03), 1)
 
-    margin_lots = _safe_float(m.get("margin_balance_lots")) or round(float(lots.mean() * 2.4), 0)
-    short_lots = _safe_float(m.get("short_balance_lots")) or round(float(lots.mean() * 0.35), 0)
-    short_margin_ratio = round((short_lots / max(margin_lots, 1.0)) * 100.0, 2)
+    margin_lots = _safe_float(m.get("margin_balance_lots"))
+    if margin_lots is None:
+        margin_lots = round(float(lots.mean() * 2.4), 0)
+    short_lots = _safe_float(m.get("short_balance_lots"))
+    if short_lots is None:
+        short_lots = round(float(lots.mean() * 0.35), 0)
+    short_margin_ratio = round((short_lots / margin_lots) * 100.0, 2) if (margin_lots > 0 and short_lots >= 0) else 0.0
 
     vol_ratio_5d = float(v.iloc[-1] / max(float(v.tail(5).mean()), 1.0)) if len(v) >= 5 else 1.0
     warning_status = str(m.get("warning_status") or ("VOLUME_ANOMALY_WARNING" if vol_ratio_5d >= 2.8 else "NORMAL"))
@@ -1616,9 +1666,12 @@ def executable_taiwan_price(
 
     # Historical daily price limit rule: +/-7% before 2015-06-01, +/-10% from 2015-06-01 onward
     limit_pct = 0.07 if str(as_of_date)[:10] < "2015-06-01" else 0.10
-    tick = get_taiwan_tick_size(prev_close)
-    limit_up = round(np.floor((prev_close * (1.0 + limit_pct)) / tick) * tick, 2)
-    limit_down = round(np.ceil((prev_close * (1.0 - limit_pct)) / tick) * tick, 2)
+    raw_up = prev_close * (1.0 + limit_pct)
+    raw_down = prev_close * (1.0 - limit_pct)
+    up_tick = get_taiwan_tick_size(raw_up)
+    down_tick = get_taiwan_tick_size(raw_down)
+    limit_up = round(np.floor((raw_up + 1e-9) / up_tick) * up_tick, 2)
+    limit_down = round(np.ceil((raw_down - 1e-9) / down_tick) * down_tick, 2)
 
     side_u = side.upper()
     if side_u == "BUY" and next_open >= limit_up:
@@ -1635,7 +1688,9 @@ def executable_taiwan_price(
     exec_tick = get_taiwan_tick_size(next_open)
     slip_ticks = 1.0 if filled_shares <= max_fill * 0.5 else 2.0
     raw_exec = next_open + slip_ticks * exec_tick if side_u == "BUY" else next_open - slip_ticks * exec_tick
-    exec_price = round(min(limit_up, max(limit_down, raw_exec)), 2)
+    snap_tick = get_taiwan_tick_size(max(raw_exec, 0.01))
+    snapped_exec = round(round(raw_exec / snap_tick) * snap_tick, 2)
+    exec_price = round(min(limit_up, max(limit_down, snapped_exec)), 2)
 
     notional = exec_price * filled_shares
     fee = max(20.0, notional * commission_rate * commission_discount)
@@ -1828,3 +1883,7 @@ def build_yuanta_style_quote_panel(df: pd.DataFrame, symbol: str, meta: dict[str
             industry=(meta or {}).get("industry") or "",
         ),
     }
+
+
+if __name__ == "__main__":
+    print(json.dumps(TaiwanUniverseRegistry().sync_from_official_apis(), ensure_ascii=False))

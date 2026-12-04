@@ -48,6 +48,12 @@ def compute_deflated_sharpe_ratio(
 
 
 REQUIRED_OVERFIT_4GATES: tuple[str, ...] = (
+    "test_period_80_20",
+    "rank_robustness",
+    "binary_sign_robustness",
+    "decay_smooth_neighbor",
+)
+LEGACY_OVERFIT_4GATES: tuple[str, ...] = (
     "sub_universe_robustness",
     "delay_stability",
     "neutralization_invariance",
@@ -90,24 +96,37 @@ def verify_four_gate_overfit_probe(record: Mapping[str, Any]) -> tuple[bool, tup
     if isinstance(probes, Mapping):
         if probes.get("all_passed") is True:
             return True, ()
-        failed: list[str] = []
         gates = probes.get("gates") if isinstance(probes.get("gates"), Mapping) else probes
-        for g in REQUIRED_OVERFIT_4GATES:
-            val = gates.get(g)
+        norm_gates = {str(k).strip().lower(): v for k, v in gates.items()}
+        gate_set = (
+            LEGACY_OVERFIT_4GATES
+            if (not any(g in norm_gates for g in REQUIRED_OVERFIT_4GATES) and any(g in norm_gates for g in LEGACY_OVERFIT_4GATES))
+            else REQUIRED_OVERFIT_4GATES
+        )
+        failed: list[str] = []
+        for g in gate_set:
+            val = norm_gates.get(g)
             passed = val.get("passed") if isinstance(val, Mapping) else val
             if passed is not True:
                 failed.append(g)
         return len(failed) == 0, tuple(failed)
-    if isinstance(probes, list) and len(probes) >= 4:
+    if isinstance(probes, list):
         passed_names = {
-            str(p.get("gate") or p.get("name") or "").strip().lower()
+            str(p.get("gate") or p.get("probe") or p.get("name") or "").strip().lower()
             for p in probes
             if isinstance(p, Mapping) and p.get("passed") is True
         }
-        if all(g in passed_names for g in REQUIRED_OVERFIT_4GATES) or len(
-            [p for p in probes if isinstance(p, Mapping) and p.get("passed") is True]
-        ) >= 4:
+        if all(g in passed_names for g in REQUIRED_OVERFIT_4GATES):
             return True, ()
+        if all(g in passed_names for g in LEGACY_OVERFIT_4GATES):
+            return True, ()
+        gate_set = (
+            LEGACY_OVERFIT_4GATES
+            if (not (passed_names & set(REQUIRED_OVERFIT_4GATES)) and (passed_names & set(LEGACY_OVERFIT_4GATES)))
+            else REQUIRED_OVERFIT_4GATES
+        )
+        missing = tuple(g for g in gate_set if g not in passed_names)
+        return False, missing
     return False, REQUIRED_OVERFIT_4GATES
 
 
@@ -136,11 +155,13 @@ def consultant_submission_policy(region: str = "USA", *, delay: int = 1, is_powe
     """P78: Official Consultant Value-Factor & Regional SubmissionGatePolicy."""
     reg = str(region or "USA").strip().upper()
     max_to = 0.40 if reg == "IND" else 0.30
-    min_sh = 1.00 if is_power_pool else (2.00 if int(delay) == 0 else 1.58)
+    delay_int = int(delay)
+    min_sh = 1.00 if is_power_pool else (2.00 if delay_int == 0 else 1.58)
+    min_fit = 1.30 if delay_int == 0 else 1.00
     max_corr = 0.50 if is_power_pool else 0.70
     return SubmissionGatePolicy(
         minimum_sharpe=min_sh,
-        minimum_fitness=1.00,
+        minimum_fitness=min_fit,
         minimum_turnover=0.01,
         maximum_turnover=max_to,
         minimum_margin_bps=5.0,
@@ -181,9 +202,29 @@ def evaluate_pre_submission(
     policy: SubmissionGatePolicy | None = None,
     automatic: bool = False,
 ) -> SubmissionGateResult:
+    _raw_delay = record.get("delay")
+    if _raw_delay is None and isinstance(record.get("settings"), Mapping):
+        _raw_delay = record["settings"].get("delay")
+    try:
+        delay_val = int(_raw_delay) if _raw_delay is not None else 1
+    except (TypeError, ValueError):
+        delay_val = 1
+
+    is_cons = os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in {"1", "true", "yes"}
     if policy is not None:
         p = policy
-    elif str(record.get("delay", "")).strip() == "0" or record.get("delay") == 0:
+    elif is_cons:
+        _reg = str(
+            record.get("region")
+            or (record.get("settings") or {}).get("region")
+            or "USA"
+        ).strip().upper() or "USA"
+        p = consultant_submission_policy(
+            region=_reg,
+            delay=delay_val,
+            is_power_pool=bool(record.get("is_power_pool")),
+        )
+    elif delay_val == 0:
         p = SubmissionGatePolicy(minimum_sharpe=2.0, minimum_fitness=1.30)
     else:
         p = SubmissionGatePolicy()
@@ -210,11 +251,8 @@ def evaluate_pre_submission(
     if prod_corr is None:
         prod_corr = _number(record, "prod_correlation")
     max_weight = _number(record, "max_instrument_weight")
-    try:
-        delay_val = int(record.get("delay", 1))
-    except (TypeError, ValueError):
-        delay_val = 1
     min_sharpe = max(p.minimum_sharpe, 2.00) if delay_val == 0 else p.minimum_sharpe
+    min_fitness = max(p.minimum_fitness, 1.30) if delay_val == 0 else p.minimum_fitness
 
     if sharpe is None or sharpe < min_sharpe:
         reasons.append("SHARPE_NOT_PASSED")
@@ -222,10 +260,10 @@ def evaluate_pre_submission(
         _m = _number(record, "margin_bps")
         if _m is None:
             _m_raw = _number(record, "margin")
-            _m = (_m_raw * 10_000.0) if (_m_raw is not None and 0.0 <= _m_raw <= 0.1) else _m_raw
+            _m = (_m_raw * 10_000.0) if (_m_raw is not None and abs(_m_raw) < 0.5) else _m_raw
         if _m is None or _m < p.minimum_margin_bps:
             reasons.append("MARGIN_BELOW_VALUE_FACTOR_FLOOR")
-    if fitness is None or fitness < p.minimum_fitness:
+    if fitness is None or fitness < min_fitness:
         reasons.append("FITNESS_NOT_PASSED")
     if turnover is None:
         reasons.append("TURNOVER_NOT_PASSED")

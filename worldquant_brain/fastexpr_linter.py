@@ -11,9 +11,13 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
-from worldquant_brain.multi_sim_client import find_locked_bronze_operators, is_consultant_mode
+from worldquant_brain.multi_sim_client import BRONZE_UNLOCKED_OPERATORS, is_consultant_mode
 
-_BARE_VEC_FIELD_RE = re.compile(r"(?<!vec_avg\()(?<!vec_sum\()(?<!vec_max\()(?<!vec_min\()\b(vec_[a-zA-Z0-9_]+)\b")
+_BARE_VEC_FIELD_RE = re.compile(
+    r"(?<!vec_avg\()(?<!vec_sum\()(?<!vec_max\()(?<!vec_min\()"
+    r"(?<!vec_stddev\()(?<!vec_count\()(?<!vec_ir\()"
+    r"\b(vec_[a-zA-Z0-9_]+)\b(?!\s*\()"
+)
 _FAST_DELTA_RE = re.compile(r"\bts_delta\s*\([^()]*,\s*([1-5])\s*\)", re.IGNORECASE)
 _PLACEHOLDER_RE = re.compile(
     r"(\{[a-zA-Z0-9_]+\}|\bPLACEHOLDER\b|\bTODO\b|\bTBD\b|\bP05_FIELD\b|\bALT_0[78]\b|\bFIELD_NAME\b)",
@@ -148,7 +152,8 @@ def lint_fastexpr(
 
     # FE08 / FE09: Bronze Base 66-op compatibility & Genius-only operator flag
     if not is_cons:
-        locked = find_locked_bronze_operators(expr)
+        calls = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", expr)
+        locked = sorted({c for c in calls if c.lower() not in BRONZE_UNLOCKED_OPERATORS})
         if locked:
             genius_hits = [op for op in locked if op.lower() in _GENIUS_ONLY_OPS]
             if genius_hits:

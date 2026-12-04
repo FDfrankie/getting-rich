@@ -281,14 +281,24 @@ class BinanceTestnetClient:
                 amt = float(p.get("positionAmt", 0.0))
                 if abs(amt) > 0:
                     sym = p.get("symbol", "")
+                    inferred_side = "LONG" if amt > 0 else "SHORT"
+                    raw_pos_side = str(
+                        p.get("positionSide")
+                        or (p.get("info", {}).get("positionSide") if isinstance(p.get("info"), dict) else "")
+                        or ""
+                    ).strip().upper()
+                    pos_side = raw_pos_side if raw_pos_side in ("LONG", "SHORT", "BOTH") else inferred_side
+                    is_hedge = raw_pos_side in ("LONG", "SHORT")
                     positions.append(
                         {
                             "symbol": sym,
-                            "side": "LONG" if amt > 0 else "SHORT",
+                            "side": inferred_side,
+                            "positionSide": pos_side,
+                            "hedge_mode": is_hedge,
                             "contracts": abs(amt),
                             "entry_price": float(p.get("entryPrice", 0.0)),
                             "unrealized_pnl": float(p.get("unRealizedProfit", 0.0)),
-                            "leverage": int(p.get("leverage", 1)),
+                            "leverage": int(float(p.get("leverage", 1) or 1)),
                             "zero_fee": "USDC" in sym,
                         }
                     )
@@ -306,32 +316,51 @@ class BinanceTestnetClient:
         target_symbol = self.format_symbol(symbol)
         raw_symbol = self._to_raw_symbol(symbol)
 
-        # 1. 抓取真實委託簿深度 (L2 order book)
+        # 1. 抓取真實委託簿深度 (L2 order book) — 空簿或失敗一律 fail-closed
         if self.exchange and self.is_connected:
             try:
                 ob = self.exchange.fapiPublicGetDepth({"symbol": raw_symbol, "limit": 5})
-                bids = ob.get("bids", [])
-                asks = ob.get("asks", [])
-                if bids and asks:
-                    best_bid = float(bids[0][0])
-                    best_ask = float(asks[0][0])
-                    bid_depth_top5 = sum(float(b[1]) for b in bids[:5])
-                    ask_depth_top5 = sum(float(a[1]) for a in asks[:5])
-                    spread_pct = ((best_ask - best_bid) / best_bid) * 100.0
-                    passed = spread_pct <= max_spread_pct and min(bid_depth_top5, ask_depth_top5) > 0.01
+                bids = ob.get("bids", []) if isinstance(ob, dict) else []
+                asks = ob.get("asks", []) if isinstance(ob, dict) else []
+                if not bids or not asks:
                     return {
-                        "passed": passed,
+                        "passed": False,
                         "symbol": target_symbol,
-                        "best_bid": best_bid,
-                        "best_ask": best_ask,
-                        "spread_pct": round(spread_pct, 4),
-                        "bid_depth_top5": round(bid_depth_top5, 4),
-                        "ask_depth_top5": round(ask_depth_top5, 4),
+                        "spread_pct": None,
+                        "bid_depth_top5": 0.0,
+                        "ask_depth_top5": 0.0,
                         "max_spread_pct": max_spread_pct,
-                        "reason": "OK"
-                        if passed
-                        else f"USDC盤口價差過大 ({spread_pct:.3f}% > {max_spread_pct}%) 或深度不足，防禦拒絕市價委託",
+                        "reason": "ORDERBOOK_EMPTY",
                     }
+                best_bid = float(bids[0][0])
+                best_ask = float(asks[0][0])
+                if best_bid <= 0 or best_ask <= 0 or best_ask < best_bid:
+                    return {
+                        "passed": False,
+                        "symbol": target_symbol,
+                        "spread_pct": None,
+                        "bid_depth_top5": 0.0,
+                        "ask_depth_top5": 0.0,
+                        "max_spread_pct": max_spread_pct,
+                        "reason": "INVALID_ORDERBOOK_PRICES",
+                    }
+                bid_depth_top5 = sum(float(b[1]) for b in bids[:5])
+                ask_depth_top5 = sum(float(a[1]) for a in asks[:5])
+                spread_pct = ((best_ask - best_bid) / best_bid) * 100.0
+                passed = spread_pct <= max_spread_pct and min(bid_depth_top5, ask_depth_top5) > 0.01
+                return {
+                    "passed": passed,
+                    "symbol": target_symbol,
+                    "best_bid": best_bid,
+                    "best_ask": best_ask,
+                    "spread_pct": round(spread_pct, 4),
+                    "bid_depth_top5": round(bid_depth_top5, 4),
+                    "ask_depth_top5": round(ask_depth_top5, 4),
+                    "max_spread_pct": max_spread_pct,
+                    "reason": "OK"
+                    if passed
+                    else f"USDC盤口價差過大 ({spread_pct:.3f}% > {max_spread_pct}%) 或深度不足，防禦拒絕市價委託",
+                }
             except Exception as exc:
                 return {
                     "passed": False,
@@ -343,10 +372,42 @@ class BinanceTestnetClient:
                     "reason": f"ORDERBOOK_FETCH_FAILED:{type(exc).__name__}",
                 }
 
-        # 離線模擬/沙盒深度守護回報
+        if not self.mock_mode:
+            return {
+                "passed": False,
+                "symbol": target_symbol,
+                "spread_pct": None,
+                "bid_depth_top5": 0.0,
+                "ask_depth_top5": 0.0,
+                "max_spread_pct": max_spread_pct,
+                "reason": "EXCHANGE_NOT_CONNECTED",
+            }
+
+        # 離線模擬/沙盒深度守護回報 (僅限 mock_mode)
         ticker = self.fetch_ticker(target_symbol)
-        best_bid = ticker.get("bid", ticker["last"] * 0.9999)
-        best_ask = ticker.get("ask", ticker["last"] * 1.0001)
+        last_px = ticker.get("last")
+        if last_px is None or float(last_px) <= 0:
+            return {
+                "passed": False,
+                "symbol": target_symbol,
+                "spread_pct": None,
+                "bid_depth_top5": 0.0,
+                "ask_depth_top5": 0.0,
+                "max_spread_pct": max_spread_pct,
+                "reason": "MOCK_TICKER_UNAVAILABLE",
+            }
+        best_bid = float(ticker.get("bid") or float(last_px) * 0.9999)
+        best_ask = float(ticker.get("ask") or float(last_px) * 1.0001)
+        if best_bid <= 0 or best_ask <= 0:
+            return {
+                "passed": False,
+                "symbol": target_symbol,
+                "spread_pct": None,
+                "bid_depth_top5": 0.0,
+                "ask_depth_top5": 0.0,
+                "max_spread_pct": max_spread_pct,
+                "reason": "INVALID_MOCK_SPREAD",
+            }
         spread_pct = ((best_ask - best_bid) / best_bid) * 100.0
         passed = spread_pct <= max_spread_pct
         return {
@@ -417,8 +478,9 @@ class BinanceTestnetClient:
         raw_symbol = self._to_raw_symbol(symbol)
         fee_rate = 0.0 if self.settlement == "USDC" else (0.0002 if (order_type == "LIMIT" and post_only) else 0.0005)
 
-        # 檢查 USDC Liquidity Guard (若為 USDC 市價單)
-        if "USDC" in self.settlement and order_type == "MARKET":
+        # 檢查 USDC Liquidity Guard (若為 USDC 市價單；減倉/平倉或 SL 單豁免，避免無法平倉)
+        is_closing_order = bool(reduce_only) or bool(closing_position_side and str(closing_position_side).strip())
+        if "USDC" in self.settlement and order_type == "MARKET" and not is_closing_order:
             guard = self.check_liquidity_guard(symbol)
             if not guard["passed"]:
                 return {
@@ -555,16 +617,31 @@ class BinanceTestnetClient:
             count = len(self._mock_positions)
             self._mock_positions.clear()
         else:
-            try:
-                from crypto_trading.order_execution_service import build_binance_futures_order_params
+            from crypto_trading.order_execution_service import build_binance_futures_order_params
 
+            failed_errors: list[str] = []
+            try:
                 positions = self.fetch_positions()
-                for pos in positions:
+            except Exception as e:
+                print(f"[!] 幣安合約測試網一鍵平倉異常: {e}")
+                return {
+                    "success": False,
+                    "closed_count": 0,
+                    "error": str(e),
+                    "message": f"[幣安合約測試網] 一鍵平倉失敗: {e}",
+                }
+
+            for pos in positions:
+                try:
                     raw_sym = pos["symbol"]
                     pos_side = str(pos.get("side") or "LONG").upper()
                     side = "SELL" if pos_side == "LONG" else "BUY"
                     amt = pos["contracts"]
-                    is_hedge = bool(pos.get("hedge_mode") or str(pos.get("positionSide") or "").upper() in ("LONG", "SHORT"))
+                    is_hedge = (
+                        bool(pos["hedge_mode"])
+                        if "hedge_mode" in pos
+                        else (str(pos.get("positionSide") or "").upper() in ("LONG", "SHORT"))
+                    )
                     _ep, close_params = build_binance_futures_order_params(
                         symbol=raw_sym,
                         side=side,
@@ -576,13 +653,17 @@ class BinanceTestnetClient:
                     )
                     self.exchange.fapiPrivatePostOrder(close_params)
                     count += 1
-            except Exception as e:
-                print(f"[!] 幣安合約測試網一鍵平倉異常: {e}")
+                except Exception as e:
+                    print(f"[!] 幣安合約測試網平倉 {pos.get('symbol')} 異常: {e}")
+                    failed_errors.append(f"{pos.get('symbol')}: {e}")
+
+            if failed_errors:
                 return {
                     "success": False,
                     "closed_count": count,
-                    "error": str(e),
-                    "message": f"[幣安合約測試網] 一鍵平倉失敗: {e}",
+                    "errors": failed_errors,
+                    "error": "; ".join(failed_errors),
+                    "message": f"[幣安合約測試網] 一鍵平倉部分或全部失敗 ({len(failed_errors)} 筆錯誤)",
                 }
 
         return {

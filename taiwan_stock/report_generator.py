@@ -21,10 +21,25 @@ import pandas as pd
 import yfinance as yf
 
 from data_persistence.gdrive_sync import GDrivePersistenceSync
+from model_governance.governance import validate_model_manifest
 from taiwan_stock.config import DEFAULT_WATCHLIST, REPORTS_DIR
 from taiwan_stock.market_analyzer import MarketAnalyzer
 from taiwan_stock.ml_ranker import TaiwanStockMLRanker
 from taiwan_stock.stock_screener import StockScreener
+
+
+def _esc(val: object) -> str:
+    return html.escape(str(val), quote=True)
+
+
+def _resolve_session_slug(session_type: str, now_dt: datetime) -> str:
+    s_txt = str(session_type or "")
+    s_low = s_txt.lower()
+    if "盤後" in s_txt or "afternoon" in s_low or "post" in s_low or "pm" in s_low:
+        return "pm"
+    if "盤前" in s_txt or "morning" in s_low or "pre" in s_low or "am" in s_low:
+        return "am"
+    return "pm" if now_dt.hour >= 12 else "am"
 
 
 class ReportGenerator:
@@ -56,9 +71,44 @@ class ReportGenerator:
         self._last_snapshot = snap
         return snap
 
+    def _compute_ml_rankings_df(self, stock_data_map: dict[str, pd.DataFrame], model_saved_path: str) -> tuple[pd.DataFrame, bool]:
+        if os.path.exists(model_saved_path):
+            decision = validate_model_manifest(model_saved_path, require_inference_approval=True)
+            if decision.allowed:
+                ranker = TaiwanStockMLRanker.load_model(model_saved_path)
+                return ranker.predict_rankings(stock_data_map), False
+        rows = []
+        for s, df_s in stock_data_map.items():
+            c = float(df_s["Close"].iloc[-1])
+            ma20 = float(df_s["Close"].rolling(20).mean().iloc[-1])
+            bias = (c - ma20) / ma20 if ma20 > 0 else 0.0
+            delta = df_s["Close"].diff()
+            gain = delta.clip(lower=0).rolling(14).mean().iloc[-1]
+            loss = (-delta.clip(upper=0)).rolling(14).mean().iloc[-1]
+            rsi = 100.0 - (100.0 / (1.0 + (gain / (loss + 1e-9))))
+            fwd_ret = bias * 0.5
+            rows.append(
+                {
+                    "symbol": s,
+                    "current_price": c,
+                    "predicted_fwd_5d_ret_pct": fwd_ret * 100.0,
+                    "bias_ma20": bias * 100.0,
+                    "rsi_14": rsi,
+                }
+            )
+        rank_df = (
+            pd.DataFrame(rows)
+            .sort_values("predicted_fwd_5d_ret_pct", ascending=False)
+            .reset_index(drop=True)
+        )
+        rank_df["rank"] = range(1, len(rank_df) + 1)
+        return rank_df, True
+
     def generate(self, session_type: str = "盤前晨報", cached_market_info: dict = None) -> str:
-        today_str = datetime.now(_TAIPEI_TZ).strftime("%Y-%m-%d")
-        now_time_str = datetime.now(_TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S")
+        now_dt = datetime.now(_TAIPEI_TZ)
+        today_str = now_dt.strftime("%Y-%m-%d")
+        now_time_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        session_slug = _resolve_session_slug(session_type, now_dt)
 
         snap = self.collect_report_snapshot(session_type=session_type, cached_market_info=cached_market_info)
         if snap.status != 'VALID':
@@ -148,37 +198,7 @@ class ReportGenerator:
                     stock_data_map[sym] = h
 
             if stock_data_map:
-                if os.path.exists(model_saved_path):
-                    ranker = TaiwanStockMLRanker.load_model(model_saved_path)
-                    rank_df = ranker.predict_rankings(stock_data_map)
-                else:
-                    is_fallback = True
-                    # RULE_BASED fallback
-                    rows = []
-                    for s, df_s in stock_data_map.items():
-                        c = float(df_s["Close"].iloc[-1])
-                        ma20 = float(df_s["Close"].rolling(20).mean().iloc[-1])
-                        bias = (c - ma20) / ma20 if ma20 > 0 else 0.0
-                        delta = df_s["Close"].diff()
-                        gain = delta.clip(lower=0).rolling(14).mean().iloc[-1]
-                        loss = (-delta.clip(upper=0)).rolling(14).mean().iloc[-1]
-                        rsi = 100.0 - (100.0 / (1.0 + (gain / (loss + 1e-9))))
-                        fwd_ret = bias * 0.5
-                        rows.append(
-                            {
-                                "symbol": s,
-                                "current_price": c,
-                                "predicted_fwd_5d_ret_pct": fwd_ret * 100.0,
-                                "bias_ma20": bias * 100.0,
-                                "rsi_14": rsi,
-                            }
-                        )
-                    rank_df = (
-                        pd.DataFrame(rows)
-                        .sort_values("predicted_fwd_5d_ret_pct", ascending=False)
-                        .reset_index(drop=True)
-                    )
-                    rank_df["rank"] = range(1, len(rank_df) + 1)
+                rank_df, is_fallback = self._compute_ml_rankings_df(stock_data_map, model_saved_path)
 
                 badge_str = "【RULE_BASED fallback】" if is_fallback else "【LightGBM ML 預測】"
                 report_lines.extend(
@@ -233,8 +253,8 @@ class ReportGenerator:
 
         report_content = "\n".join(report_lines)
 
-        # 寫入歷史報告存檔
-        report_filename = f"morning_report_{today_str}.md"
+        # 寫入歷史報告存檔 (區分盤前 am / 盤後 pm 避免同日覆寫)
+        report_filename = f"morning_report_{today_str}_{session_slug}.md"
         report_path = os.path.join(REPORTS_DIR, report_filename)
         with open(report_path, "w", encoding="utf-8") as f:
             f.write(report_content)
@@ -284,14 +304,14 @@ class ReportGenerator:
                     <div>
                         <div class="flex items-center space-x-2">
                             <span class="px-2.5 py-0.5 rounded-full text-xs font-bold {badge_class}">{light_icon}</span>
-                            <span class="text-xs text-slate-400 font-mono">📅 最後交易日: {last_trade_date}</span>
+                            <span class="text-xs text-slate-400 font-mono">📅 最後交易日: {_esc(last_trade_date)}</span>
                         </div>
-                        <h2 class="text-2xl font-black mt-2 text-white tracking-wide">台股量化決策報告【{session_type}】</h2>
-                        <p class="text-xs text-slate-400 mt-1">產出時間: {now_time_str} (Asia/Taipei) | Antigravity AI Quantitative Core</p>
+                        <h2 class="text-2xl font-black mt-2 text-white tracking-wide">台股量化決策報告【{_esc(session_type)}】</h2>
+                        <p class="text-xs text-slate-400 mt-1">產出時間: {_esc(now_time_str)} (Asia/Taipei) | Antigravity AI Quantitative Core</p>
                     </div>
                     <div class="text-right bg-slate-950/60 p-3 rounded-xl border border-slate-800">
                         <span class="text-[11px] text-slate-400">大盤多空能量指數</span>
-                        <div class="text-2xl font-black text-rose-400">{score} <span class="text-xs text-slate-400">/ 100</span></div>
+                        <div class="text-2xl font-black text-rose-400">{_esc(score)} <span class="text-xs text-slate-400">/ 100</span></div>
                     </div>
                 </div>
             </div>
@@ -300,19 +320,19 @@ class ReportGenerator:
             <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div class="bg-slate-900/90 border border-slate-800 p-4 rounded-xl">
                     <span class="text-xs text-slate-400">加權指數最新點位</span>
-                    <div class="text-xl font-bold text-white mt-1">{market_info.get("latest_close", "N/A")} <span class="text-xs {"text-rose-400" if market_info.get("change_pct", 0) >= 0 else "text-emerald-400"}">({market_info.get("change_pct", 0):+0.2f}%)</span></div>
-                    <div class="text-[11px] text-slate-500 mt-1">MA5: {market_info.get("ma5")} | MA20: {market_info.get("ma20")}</div>
-                    <div class="text-[11px] text-indigo-400 mt-0.5">{ma_pattern}</div>
+                    <div class="text-xl font-bold text-white mt-1">{_esc(market_info.get("latest_close", "N/A"))} <span class="text-xs {"text-rose-400" if market_info.get("change_pct", 0) >= 0 else "text-emerald-400"}">({market_info.get("change_pct", 0):+0.2f}%)</span></div>
+                    <div class="text-[11px] text-slate-500 mt-1">MA5: {_esc(market_info.get("ma5"))} | MA20: {_esc(market_info.get("ma20"))}</div>
+                    <div class="text-[11px] text-indigo-400 mt-0.5">{_esc(ma_pattern)}</div>
                 </div>
                 <div class="bg-slate-900/90 border border-slate-800 p-4 rounded-xl">
                     <span class="text-xs text-slate-400">市場狀態判定</span>
-                    <div class="text-xl font-bold text-amber-400 mt-1">【{regime}】</div>
-                    <div class="text-[11px] text-slate-500 mt-1">20日年化波動率: {market_info.get("volatility_20d", 0)}%</div>
-                    <div class="text-[11px] text-emerald-400 mt-0.5">量能: {market_info.get("volume_status", "正常")}</div>
+                    <div class="text-xl font-bold text-amber-400 mt-1">【{_esc(regime)}】</div>
+                    <div class="text-[11px] text-slate-500 mt-1">20日年化波動率: {_esc(market_info.get("volatility_20d", 0))}%</div>
+                    <div class="text-[11px] text-emerald-400 mt-0.5">量能: {_esc(market_info.get("volume_status", "正常"))}</div>
                 </div>
                 <div class="bg-slate-900/90 border border-slate-800 p-4 rounded-xl">
                     <span class="text-xs text-slate-400">今日操盤方針</span>
-                    <div class="text-xs text-slate-200 mt-1.5 leading-relaxed bg-slate-950 p-2 rounded border border-slate-800/80">{market_info.get("suggestion", "順勢而為，控制總部位風險。")}</div>
+                    <div class="text-xs text-slate-200 mt-1.5 leading-relaxed bg-slate-950 p-2 rounded border border-slate-800/80">{_esc(market_info.get("suggestion", "順勢而為，控制總部位風險。"))}</div>
                 </div>
             </div>
 
@@ -354,20 +374,20 @@ class ReportGenerator:
                 change_color = "text-rose-400 font-bold" if p["change_pct"] >= 0 else "text-emerald-400 font-bold"
                 sigs = " ".join(
                     [
-                        f"<span class='px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] mr-1'>{s}</span>"
+                        f"<span class='px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] mr-1'>{_esc(s)}</span>"
                         for s in p["signals"]
                     ]
                 )
                 html_out += f"""
                             <tr class="hover:bg-slate-800/40 transition">
-                                <td class="py-2.5 px-3 font-bold text-white font-sans">{p["symbol"]} <span class="text-[10px] text-amber-400">(觀察中)</span></td>
-                                <td class="py-2.5 px-3 text-slate-200">${p["close"]}</td>
+                                <td class="py-2.5 px-3 font-bold text-white font-sans">{_esc(p["symbol"])} <span class="text-[10px] text-amber-400">(觀察中)</span></td>
+                                <td class="py-2.5 px-3 text-slate-200">${_esc(p["close"])}</td>
                                 <td class="py-2.5 px-3 {change_color}">{p["change_pct"]:+0.2f}%</td>
-                                <td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded-full bg-slate-800 text-amber-400 font-bold">{p["score"]}分</span></td>
+                                <td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded-full bg-slate-800 text-amber-400 font-bold">{_esc(p["score"])}分</span></td>
                                 <td class="py-2.5 px-3 font-sans">{sigs}</td>
-                                <td class="py-2.5 px-3 text-emerald-400">${p["stop_loss"]}</td>
-                                <td class="py-2.5 px-3 text-amber-300">${p["target_price"]}</td>
-                                <td class="py-2.5 px-3 text-slate-400 font-bold">{p["risk_reward_ratio"]}</td>
+                                <td class="py-2.5 px-3 text-emerald-400">${_esc(p["stop_loss"])}</td>
+                                <td class="py-2.5 px-3 text-amber-300">${_esc(p["target_price"])}</td>
+                                <td class="py-2.5 px-3 text-slate-400 font-bold">{_esc(p["risk_reward_ratio"])}</td>
                             </tr>
                 """
         else:
@@ -375,31 +395,33 @@ class ReportGenerator:
                 change_color = "text-rose-400 font-bold" if p["change_pct"] >= 0 else "text-emerald-400 font-bold"
                 sigs = " ".join(
                     [
-                        f"<span class='px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px] mr-1'>{s}</span>"
+                        f"<span class='px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px] mr-1'>{_esc(s)}</span>"
                         for s in p["signals"]
                     ]
                 )
                 html_out += f"""
                             <tr class="hover:bg-slate-800/40 transition">
-                                <td class="py-2.5 px-3 font-bold text-white font-sans">{p["symbol"]}</td>
-                                <td class="py-2.5 px-3 text-slate-200">${p["close"]}</td>
+                                <td class="py-2.5 px-3 font-bold text-white font-sans">{_esc(p["symbol"])}</td>
+                                <td class="py-2.5 px-3 text-slate-200">${_esc(p["close"])}</td>
                                 <td class="py-2.5 px-3 {change_color}">{p["change_pct"]:+0.2f}%</td>
-                                <td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 font-bold">{p["score"]}分</span></td>
+                                <td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 font-bold">{_esc(p["score"])}分</span></td>
                                 <td class="py-2.5 px-3 font-sans">{sigs}</td>
-                                <td class="py-2.5 px-3 text-emerald-400">${p["stop_loss"]}</td>
-                                <td class="py-2.5 px-3 text-amber-300">${p["target_price"]}</td>
-                                <td class="py-2.5 px-3 text-indigo-300 font-bold">{p["risk_reward_ratio"]}</td>
+                                <td class="py-2.5 px-3 text-emerald-400">${_esc(p["stop_loss"])}</td>
+                                <td class="py-2.5 px-3 text-amber-300">${_esc(p["target_price"])}</td>
+                                <td class="py-2.5 px-3 text-indigo-300 font-bold">{_esc(p["risk_reward_ratio"])}</td>
                             </tr>
                 """
 
-        # 空頭防禦避險標的表格
-        if defense_hedges:
-            html_out += """
+        html_out += """
                         </tbody>
                     </table>
                 </div>
             </div>
+        """
 
+        # 空頭防禦避險標的表格
+        if defense_hedges:
+            html_out += """
             <!-- 空頭防禦與轉弱標的表格 -->
             <div class="bg-slate-900/90 border border-rose-500/30 rounded-xl p-4">
                 <div class="flex items-center justify-between mb-3">
@@ -423,10 +445,10 @@ class ReportGenerator:
             for d in defense_hedges:
                 html_out += f"""
                             <tr class="hover:bg-slate-800/40 transition">
-                                <td class="py-2.5 px-3 font-bold text-amber-300 font-sans">{d["symbol"]}</td>
-                                <td class="py-2.5 px-3 text-slate-200">${d["close"]}</td>
+                                <td class="py-2.5 px-3 font-bold text-amber-300 font-sans">{_esc(d["symbol"])}</td>
+                                <td class="py-2.5 px-3 text-slate-200">${_esc(d["close"])}</td>
                                 <td class="py-2.5 px-3 {"text-rose-400" if d["change_pct"] >= 0 else "text-emerald-400"} font-bold">{d["change_pct"]:+0.2f}%</td>
-                                <td class="py-2.5 px-3 text-slate-300 font-sans">{d["reason"]}</td>
+                                <td class="py-2.5 px-3 text-slate-300 font-sans">{_esc(d["reason"])}</td>
                             </tr>
                 """
             html_out += """
@@ -453,36 +475,7 @@ class ReportGenerator:
                     stock_data_map[sym] = h
 
             if stock_data_map:
-                if os.path.exists(model_saved_path):
-                    ranker = TaiwanStockMLRanker.load_model(model_saved_path)
-                    rank_df = ranker.predict_rankings(stock_data_map)
-                else:
-                    is_html_fallback = True
-                    rows = []
-                    for s, df_s in stock_data_map.items():
-                        c = float(df_s["Close"].iloc[-1])
-                        ma20 = float(df_s["Close"].rolling(20).mean().iloc[-1])
-                        bias = (c - ma20) / ma20 if ma20 > 0 else 0.0
-                        delta = df_s["Close"].diff()
-                        gain = delta.clip(lower=0).rolling(14).mean().iloc[-1]
-                        loss = (-delta.clip(upper=0)).rolling(14).mean().iloc[-1]
-                        rsi = 100.0 - (100.0 / (1.0 + (gain / (loss + 1e-9))))
-                        fwd_ret = bias * 0.5
-                        rows.append(
-                            {
-                                "symbol": s,
-                                "current_price": c,
-                                "predicted_fwd_5d_ret_pct": fwd_ret * 100.0,
-                                "bias_ma20": bias * 100.0,
-                                "rsi_14": rsi,
-                            }
-                        )
-                    rank_df = (
-                        pd.DataFrame(rows)
-                        .sort_values("predicted_fwd_5d_ret_pct", ascending=False)
-                        .reset_index(drop=True)
-                    )
-                    rank_df["rank"] = range(1, len(rank_df) + 1)
+                rank_df, is_html_fallback = self._compute_ml_rankings_df(stock_data_map, model_saved_path)
 
                 badge_tag = (
                     '<span class="text-xs px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold">RULE_BASED fallback</span>'
@@ -519,8 +512,8 @@ class ReportGenerator:
                     html_out += f"""
                                 <tr class="hover:bg-slate-800/40 transition">
                                     <td class="py-2.5 px-3 font-bold text-indigo-400 font-sans">#{int(r["rank"])}</td>
-                                    <td class="py-2.5 px-3 font-bold text-white font-sans">{r["symbol"]}</td>
-                                    <td class="py-2.5 px-3 text-slate-200">${r["current_price"]}</td>
+                                    <td class="py-2.5 px-3 font-bold text-white font-sans">{_esc(r["symbol"])}</td>
+                                    <td class="py-2.5 px-3 text-slate-200">${_esc(r["current_price"])}</td>
                                     <td class="py-2.5 px-3 {ret_color} font-bold">{ret_val:+0.2f}%</td>
                                     <td class="py-2.5 px-3 text-slate-300">{float(r["bias_ma20"]):+0.2f}%</td>
                                     <td class="py-2.5 px-3 text-slate-300">{float(r["rsi_14"]):.1f}</td>
@@ -574,13 +567,13 @@ class ReportGenerator:
             for pm in post_mortems:
                 html_out += f"""
                             <tr class="hover:bg-slate-800/40 transition">
-                                <td class="py-2.5 px-3 text-slate-300 font-sans">{pm["date"]}</td>
-                                <td class="py-2.5 px-3 font-bold text-white font-sans">{pm["symbol"]}</td>
-                                <td class="py-2.5 px-3 text-slate-200">${pm["entry_price"]}</td>
-                                <td class="py-2.5 px-3 text-slate-200">${pm["exit_price"]}</td>
+                                <td class="py-2.5 px-3 text-slate-300 font-sans">{_esc(pm["date"])}</td>
+                                <td class="py-2.5 px-3 font-bold text-white font-sans">{_esc(pm["symbol"])}</td>
+                                <td class="py-2.5 px-3 text-slate-200">${_esc(pm["entry_price"])}</td>
+                                <td class="py-2.5 px-3 text-slate-200">${_esc(pm["exit_price"])}</td>
                                 <td class="py-2.5 px-3 text-emerald-400 font-bold">-${abs(pm["loss_amount"]):.2f}</td>
                                 <td class="py-2.5 px-3 text-emerald-400 font-bold">{pm["loss_pct"]:+.2f}%</td>
-                                <td class="py-2.5 px-3 text-slate-300 font-sans">{pm["cause_analysis"]}</td>
+                                <td class="py-2.5 px-3 text-slate-300 font-sans">{_esc(pm["cause_analysis"])}</td>
                             </tr>
                 """
         html_out += """

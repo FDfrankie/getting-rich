@@ -315,7 +315,7 @@ def precision_repair_near_miss(
     if float(sharpe) <= -1.05:
         repairs.append({
             "name": "Repair_NegativeSharpe_SignFlip",
-            "expression": expr[5:].strip() if expr.startswith("-1 * ") else f"-1 * ({expr})",
+            "expression": _flip_expression_sign(expr),
             "settings": dict(base),
             "reason": "NEGATIVE_SHARPE_SIGN_FLIP",
         })
@@ -353,6 +353,47 @@ def precision_repair_near_miss(
     return repairs
 
 
+def _flip_expression_sign(expression: str) -> str:
+    """Safely flip the sign of an entire FastExpr without partial-term or paren corruption."""
+    clean = (expression or "").strip()
+    if clean.startswith("-1 * (") and clean.endswith(")"):
+        depth = 0
+        balanced_outer = True
+        for idx, ch in enumerate(clean[5:], start=5):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and idx < len(clean) - 1:
+                    balanced_outer = False
+                    break
+        if balanced_outer and depth == 0:
+            return clean[6:-1].strip()
+    return f"-1 * ({clean})"
+
+
+def _replace_rank_with_winsorize_zscore(expr: str) -> str:
+    """Replace the first rank(...) call with winsorize(zscore(...), std=4) using balanced paren depth."""
+    import re as _re
+
+    m = _re.search(r"\brank\s*\(", expr)
+    if not m:
+        return expr
+    depth = 1
+    i = m.end()
+    while i < len(expr) and depth > 0:
+        if expr[i] == "(":
+            depth += 1
+        elif expr[i] == ")":
+            depth -= 1
+        i += 1
+    if depth != 0:
+        return expr
+    close_idx = i - 1
+    inner = expr[m.end():close_idx]
+    return f"{expr[:m.start()]}winsorize(zscore({inner}), std=4){expr[close_idx + 1:]}"
+
+
 def maybe_invert_negative_sharpe_candidate(
     expression: str,
     metrics: dict[str, Any],
@@ -364,10 +405,7 @@ def maybe_invert_negative_sharpe_candidate(
     sharpe = float(metrics.get("sharpe") or 0.0)
     turnover = float(metrics.get("turnover") or 1.0)
     if sharpe <= -abs(min_abs_sharpe) and turnover <= max_turnover:
-        clean = expression.strip()
-        if clean.startswith("-1 * (") and clean.endswith(")"):
-            return clean[6:-1].strip()
-        return f"-1 * ({clean})"
+        return _flip_expression_sign(expression)
     return None
 
 
@@ -464,7 +502,7 @@ def generate_decorrelation_variants(
     elif _re.search(r"\bts_zscore\s*\(", expr):
         _add("Decorr_OpSub_TsRank", _re.sub(r"\bts_zscore\s*\(", "ts_rank(", expr, count=1), dict(base), "CORR_OP_SUBSTITUTION_TS_RANK")
     elif _re.search(r"\brank\s*\(", expr):
-        _add("Decorr_OpSub_Zscore", _re.sub(r"\brank\s*\(", "winsorize(zscore(", expr, count=1).replace(")", "), std=4)", 1) if expr.count(")") >= 1 else expr, dict(base), "CORR_OP_SUBSTITUTION_ZSCORE")
+        _add("Decorr_OpSub_Zscore", _replace_rank_with_winsorize_zscore(expr), dict(base), "CORR_OP_SUBSTITUTION_ZSCORE")
 
     # Pillar 3: Meaningful Bronze-safe grouping & neutralization rotation (including verified pv13_h2_sector group)
     cur_neut = str(base.get("neutralization") or "SUBINDUSTRY").upper()
@@ -518,13 +556,14 @@ def evaluate_overfitting_robustness(
     binary_test_sharpe: float | None = None,
 ) -> dict[str, Any]:
     """Evaluate official BRAIN overfitting redlines (>50% Test Period drop, >70% Rank/Binary drop)."""
-    base = abs(float(is_sharpe))
+    base = float(is_sharpe)
+    if base <= 1e-9:
+        return {"robust": False, "overfitting_flags": ["NON_POSITIVE_IS_SHARPE"]}
     flags: list[str] = []
-    if base > 1e-9:
-        if test_period_sharpe is not None and (base - float(test_period_sharpe)) / base > 0.50:
-            flags.append("TEST_PERIOD_DROP_OVER_50PCT")
-        if rank_test_sharpe is not None and (base - float(rank_test_sharpe)) / base > 0.70:
-            flags.append("RANK_TEST_DROP_OVER_70PCT")
-        if binary_test_sharpe is not None and (base - float(binary_test_sharpe)) / base > 0.70:
-            flags.append("BINARY_TEST_DROP_OVER_70PCT")
+    if test_period_sharpe is not None and (base - float(test_period_sharpe)) / base > 0.50:
+        flags.append("TEST_PERIOD_DROP_OVER_50PCT")
+    if rank_test_sharpe is not None and (base - float(rank_test_sharpe)) / base > 0.70:
+        flags.append("RANK_TEST_DROP_OVER_70PCT")
+    if binary_test_sharpe is not None and (base - float(binary_test_sharpe)) / base > 0.70:
+        flags.append("BINARY_TEST_DROP_OVER_70PCT")
     return {"robust": len(flags) == 0, "overfitting_flags": flags}

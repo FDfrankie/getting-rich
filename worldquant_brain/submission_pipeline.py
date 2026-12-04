@@ -16,11 +16,12 @@ import sqlite3
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional
 
 from worldquant_brain.alpha_repository import AlphaRepository
 from worldquant_brain.daily_candidate_selector import SelectionBatch, select_daily_candidates
@@ -177,17 +178,19 @@ class BrainAutoSubmitGate:
 
     def record_submission(self, alpha_id: str, submission_key: str, status: str = "SUBMITTED", error: Optional[str] = None):
         with self._lock:
-            self._submitted_keys.add(submission_key)
-            try:
-                from zoneinfo import ZoneInfo
-                _cur_day = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
-            except Exception:
-                _cur_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            if getattr(self, "_quota_day", None) != _cur_day:
-                self._quota_day = _cur_day
-                self._submitted_today = 0
-            self._submitted_today += 1
-            self._last_submitted_at = time.time()
+            is_submitted = str(status or "").strip().upper() == "SUBMITTED"
+            if is_submitted:
+                self._submitted_keys.add(submission_key)
+                try:
+                    from zoneinfo import ZoneInfo
+                    _cur_day = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+                except Exception:
+                    _cur_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                if getattr(self, "_quota_day", None) != _cur_day:
+                    self._quota_day = _cur_day
+                    self._submitted_today = 0
+                self._submitted_today += 1
+                self._last_submitted_at = time.time()
             entry = {
                 "alpha_id": alpha_id,
                 "submission_key": submission_key,
@@ -271,8 +274,11 @@ class SubmissionService:
 
         for sel in batch.selected:
             alpha_id = sel.alpha_id
-            record = cand_by_id.get(alpha_id, {})
-            if enforce_gate and record:
+            record = cand_by_id.get(alpha_id)
+            if enforce_gate:
+                if not record:
+                    gate_blocked_ids.append(alpha_id)
+                    continue
                 gate = evaluate_pre_submission(record)
                 if gate.verdict != GateVerdict.PASS:
                     gate_blocked_ids.append(alpha_id)
@@ -357,12 +363,17 @@ class SubmitAllAvailablePolicy:
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self.initialize()
 
-    def connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path, timeout=10)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=10000")
-        return conn
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=10000")
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def initialize(self) -> None:
         with self.connect() as conn:

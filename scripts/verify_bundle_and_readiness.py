@@ -23,41 +23,65 @@ def evaluate_readiness(root: Path = BASE_DIR) -> dict[str, Any]:
     hash_mismatches: list[str] = []
     verified_files = 0
 
-    if manifest_path.exists():
-        m = json.loads(manifest_path.read_text(encoding="utf-8"))
-        for rel, info in (m.get("files") or {}).items():
-            fp = root / rel
-            if not fp.exists():
-                hash_mismatches.append(f"MISSING:{rel}")
-                continue
-            if sha256_path(fp) != info.get("sha256"):
-                hash_mismatches.append(f"HASH_MISMATCH:{rel}")
-            else:
-                verified_files += 1
+    if not manifest_path.exists():
+        hash_mismatches.append("MISSING:BUNDLE_MANIFEST.json")
+    else:
+        try:
+            m = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception:
+            m = None
+        files_map = m.get("files") if isinstance(m, dict) else None
+        if not isinstance(files_map, dict) or not files_map:
+            hash_mismatches.append("INVALID:BUNDLE_MANIFEST.json")
+        else:
+            for rel, info in files_map.items():
+                if not isinstance(info, dict) or not info.get("sha256"):
+                    hash_mismatches.append(f"INVALID_ENTRY:{rel}")
+                    continue
+                fp = root / rel
+                if not fp.exists():
+                    hash_mismatches.append(f"MISSING:{rel}")
+                    continue
+                if sha256_path(fp) != info.get("sha256"):
+                    hash_mismatches.append(f"HASH_MISMATCH:{rel}")
+                else:
+                    verified_files += 1
 
-    # Check Universe readiness
+    # Check Universe readiness (fail-closed if artifact is missing or invalid)
     univ_cov_path = root / "reports" / "taiwan_universe_coverage.json"
-    univ_status = "READY_TO_MERGE"
+    univ_status = "MISSING_OR_INVALID"
     if univ_cov_path.exists():
-        uc = json.loads(univ_cov_path.read_text(encoding="utf-8"))
-        if uc.get("full_universe_gate") not in {"PASS"}:
-            univ_status = "PARTIAL_OR_NETWORK_BLOCKED"
+        try:
+            uc = json.loads(univ_cov_path.read_text(encoding="utf-8"))
+        except Exception:
+            uc = None
+        if isinstance(uc, dict):
+            if uc.get("full_universe_gate") == "PASS":
+                univ_status = "READY_TO_MERGE"
+            else:
+                univ_status = "PARTIAL_OR_NETWORK_BLOCKED"
 
-    # Check Model readiness
+    # Check Model readiness (fail-closed if artifact is missing or invalid)
     lgbm_rep_path = root / "reports" / "lgbm_validation_gate_report.json"
-    model_status = "RESEARCH_ONLY"
+    model_status = "MISSING_OR_INVALID"
     if lgbm_rep_path.exists():
-        lr = json.loads(lgbm_rep_path.read_text(encoding="utf-8"))
-        if lr.get("gate_passed") is True:
-            model_status = "PAPER_CANDIDATE_READY"
+        try:
+            lr = json.loads(lgbm_rep_path.read_text(encoding="utf-8"))
+        except Exception:
+            lr = None
+        if isinstance(lr, dict):
+            if lr.get("gate_passed") is True:
+                model_status = "PAPER_CANDIDATE_READY"
+            else:
+                model_status = "RESEARCH_ONLY"
 
     ui_status = "READY_TO_MERGE" if (root / "web_ui" / "static" / "index.html").exists() else "BLOCKED"
-    bundle_ok = len(hash_mismatches) == 0
+    bundle_ok = len(hash_mismatches) == 0 and verified_files > 0
 
     overall = (
         "READY_TO_MERGE_MAIN"
         if (bundle_ok and univ_status == "READY_TO_MERGE" and ui_status == "READY_TO_MERGE")
-        else ("BLOCKED" if not bundle_ok else "PARTIAL_READY")
+        else ("BLOCKED" if (not bundle_ok or univ_status == "MISSING_OR_INVALID") else "PARTIAL_READY")
     )
     report = {
         "evaluated_at": datetime.now(timezone.utc).isoformat(),

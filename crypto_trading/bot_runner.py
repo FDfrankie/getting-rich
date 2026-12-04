@@ -139,6 +139,21 @@ class CryptoTradingBot:
         tf = str(getattr(self, "exec_timeframe", "3m") or "3m").strip().lower()
         return {"1m": 20, "3m": 15, "5m": 10, "15m": 6, "1h": 4, "4h": 2}.get(tf, 10)
 
+    def _reset_flat_state(self) -> None:
+        """Reset all position-scoped fields cleanly when position reaches FLAT."""
+        self.position = 0.0
+        self.position_side = "FLAT"
+        self.entry_price = 0.0
+        self.entry_fee_usdt = 0.0
+        self.active_stop_loss = 0.0
+        self.active_take_profit = 0.0
+        self.partial_tp_taken = False
+        self.pyramided = False
+        self._bars_held = 0
+        self._entry_bar_ts = None
+        self._peak_favorable_px = 0.0
+        self._last_funding_slot = None
+
     def _record_close_state(self, closed_side: str) -> None:
         self._post_exit_cooldown = self._cooldown_bars_for_timeframe()
         self._locked_dir_until_reset = 1 if closed_side == "LONG" else (-1 if closed_side == "SHORT" else 0)
@@ -330,7 +345,7 @@ class CryptoTradingBot:
             else:
                 sl_exec_px = current_price if ((current_price <= self.active_stop_loss) if is_long else (current_price >= self.active_stop_loss)) else self.active_stop_loss
             side_label = "多頭" if is_long else "空頭"
-            self.execute_order(
+            executed = self.execute_order(
                 close_side,
                 self.position,
                 sl_exec_px,
@@ -338,8 +353,10 @@ class CryptoTradingBot:
                 reduce_only=True,
                 prefer_maker=False,
             )
-            self._record_close_state(side)
-            return True
+            if executed is not False:
+                self._record_close_state(side)
+                return True
+            return False
 
         if (
             partial_tp_mult > 0
@@ -351,7 +368,7 @@ class CryptoTradingBot:
             partial_hit = (fav_px >= partial_tp_px) if is_long else (fav_px <= partial_tp_px)
             if partial_hit:
                 side_label = "多頭" if is_long else "空頭"
-                self.execute_order(
+                executed = self.execute_order(
                     close_side,
                     self.position * 0.5,
                     partial_tp_px,
@@ -359,18 +376,20 @@ class CryptoTradingBot:
                     reduce_only=True,
                     prefer_maker=True,
                 )
-                self.partial_tp_taken = True
-                self.active_stop_loss = (
-                    max(self.active_stop_loss, self.entry_price * 1.0012)
-                    if is_long
-                    else min(self.active_stop_loss, self.entry_price * 0.9988)
-                )
-                return True
+                if executed is not False:
+                    self.partial_tp_taken = True
+                    self.active_stop_loss = (
+                        max(self.active_stop_loss, self.entry_price * 1.0012)
+                        if is_long
+                        else min(self.active_stop_loss, self.entry_price * 0.9988)
+                    )
+                    return True
+                return False
 
         tp_hit = self.active_take_profit > 0 and ((fav_px >= self.active_take_profit) if is_long else (fav_px <= self.active_take_profit))
         if tp_hit:
             side_label = "多頭" if is_long else "空頭"
-            self.execute_order(
+            executed = self.execute_order(
                 close_side,
                 self.position,
                 self.active_take_profit,
@@ -378,8 +397,10 @@ class CryptoTradingBot:
                 reduce_only=True,
                 prefer_maker=True,
             )
-            self._record_close_state(side)
-            return True
+            if executed is not False:
+                self._record_close_state(side)
+                return True
+            return False
 
         self._init_or_ratchet_stops(side, fav_px, atr)
         return False
@@ -392,11 +413,11 @@ class CryptoTradingBot:
         reason: str,
         reduce_only: bool = False,
         prefer_maker: bool = True,
-    ):
+    ) -> bool:
         """下單撮合：先經 manual_override 防護，再走 RiskManager 閘道與 OrderManager 冪等下單"""
         if self.manual_controller.is_symbol_locked(self.symbol):
             self.log(f"🛡️ [手動接管防護] {self.symbol} 處於 manual_override 鎖定狀態，Bot 策略下單被抑制！")
-            return
+            return False
 
         order_side = side.upper()
         # 集中式 RiskManager 檢驗
@@ -411,28 +432,22 @@ class CryptoTradingBot:
         min_qty = float(_spec.min_quantity)
         if not math.isfinite(float(amount)) or float(amount) <= 0.0:
             if reduce_only and abs(float(self.position)) < min_qty:
-                self.position = 0.0
-                self.position_side = "FLAT"
-                self.entry_price = 0.0
+                self._reset_flat_state()
             self.log(f"⛔ [數量防護] 攔截無效下單數量 {amount} {self.symbol} (防 -4003)")
-            return
+            return False
         try:
             amount = float(_spec.normalize_quantity(amount))
             current_price = float(_spec.normalize_price(current_price))
         except ValueError as exc:
             if reduce_only and abs(float(self.position)) < min_qty:
-                self.position = 0.0
-                self.position_side = "FLAT"
-                self.entry_price = 0.0
+                self._reset_flat_state()
             self.log(f"⛔ [精度防護] {self.symbol} 數量/價格正規化失敗: {exc}")
-            return
+            return False
         if amount <= 0.0 or amount < min_qty:
             if reduce_only and abs(float(self.position)) < min_qty:
-                self.position = 0.0
-                self.position_side = "FLAT"
-                self.entry_price = 0.0
+                self._reset_flat_state()
             self.log(f"⛔ [最小數量防護] {amount} < min_quantity {min_qty} ({self.symbol})，拒絕送單")
-            return
+            return False
         _ex_connected = True if (self.exchange_adapter is None or getattr(self.exchange_adapter, "mock_mode", False)) else bool(getattr(self.exchange_adapter, "is_connected", True))
         risk_decision = self.risk_manager.evaluate_order(
             symbol=self.symbol,
@@ -459,7 +474,7 @@ class CryptoTradingBot:
             self.log(
                 f"⛔ [風控閘道攔截] {order_side} {amount:.4f} {self.symbol} 被拒絕: {', '.join(risk_decision.reasons)}"
             )
-            return
+            return False
 
         # 1. 若有對接真實 Testnet 或 Bitunix Adapter，且處於活動狀態
         if self.exchange_adapter:
@@ -531,14 +546,16 @@ class CryptoTradingBot:
                         or (self.position_side == "SHORT" and order_side == "BUY")
                     ):
                         # 平倉
-                        close_ratio = min(1.0, float(amount) / max(float(self.position), float(amount), 1e-12))
+                        close_amount = min(self.position, amount) if self.position > 0 else amount
+                        close_ratio = min(1.0, float(close_amount) / max(float(self.position), float(close_amount), 1e-12))
                         closed_entry_fee = float(getattr(self, "entry_fee_usdt", 0.0)) * close_ratio
                         gross_pnl = (
-                            (fill_price - self.entry_price) * amount
+                            (fill_price - self.entry_price) * close_amount
                             if self.position_side == "LONG"
-                            else (self.entry_price - fill_price) * amount
+                            else (self.entry_price - fill_price) * close_amount
                         )
                         pnl = gross_pnl - _order_fee - closed_entry_fee
+                        self.balance_usdt += gross_pnl - _order_fee
                         if hasattr(self, "risk_manager") and hasattr(self.risk_manager, "record_realized_pnl"):
                             self.risk_manager.record_realized_pnl(pnl)
                         pnl_pct = (
@@ -551,14 +568,14 @@ class CryptoTradingBot:
                             )
                         )
                         self.log(
-                            f"🔴 [交易所部位平倉] {amount:.4f} {self.symbol} @ {fill_price:.2f} | 損益: {pnl:+.2f} USDT | 原因: {reason}"
+                            f"🔴 [交易所部位平倉] {close_amount:.4f} {self.symbol} @ {fill_price:.2f} | 損益: {pnl:+.2f} USDT | 原因: {reason}"
                         )
                         self.sync.record_trade_log(
                             symbol=self.symbol,
                             action="CLOSE",
                             side=order_side,
                             price=fill_price,
-                            amount=amount,
+                            amount=close_amount,
                             pnl=pnl,
                             pnl_pct=pnl_pct,
                             reason=reason,
@@ -572,16 +589,10 @@ class CryptoTradingBot:
                                 loss_pct=pnl_pct,
                                 cause_analysis=f"真實交易所平倉: {reason}",
                             )
-                        self.position = max(0.0, self.position - amount)
+                        self.position = max(0.0, self.position - close_amount)
                         self.entry_fee_usdt = max(0.0, float(getattr(self, "entry_fee_usdt", 0.0)) - closed_entry_fee)
-                        if self.position == 0.0:
-                            self.position_side = "FLAT"
-                            self.entry_price = 0.0
-                            self.entry_fee_usdt = 0.0
-                            self.active_stop_loss = 0.0
-                            self.active_take_profit = 0.0
-                            self.partial_tp_taken = False
-                            self.pyramided = False
+                        if self.position <= 1e-12 or self.position < min_qty:
+                            self._reset_flat_state()
                         self.sync.update_position(
                             symbol=self.symbol,
                             side=self.position_side,
@@ -590,6 +601,7 @@ class CryptoTradingBot:
                         )
                     else:
                         # 開倉或同向加碼
+                        self.balance_usdt -= _order_fee
                         new_side = "LONG" if order_side == "BUY" else "SHORT"
                         if self.position > 0 and self.position_side == new_side and self.entry_price > 0:
                             new_total = self.position + amount
@@ -617,7 +629,7 @@ class CryptoTradingBot:
                             amount=amount,
                             reason=reason,
                         )
-                    return
+                    return True
                 else:
                     err_reason = res.get("error") or res.get("message") or "未知錯誤"
                     self.log(
@@ -635,13 +647,14 @@ class CryptoTradingBot:
                         fee=0.0,
                         reason=f"REJECTED: {err_reason}",
                     )
-                    return
+                    return False
             except Exception as e:
                 self.log(f"⚠️ [交易所下單異常] {e}。保持原狀，嚴禁污染本地沙盒！")
-                return
+                return False
 
         # 2. 僅在純沙盒模式 (exchange_adapter is None) 呼叫內部沙盒 Paper Order 記帳
-        self.execute_paper_order(side, amount, current_price, reason, reduce_only=reduce_only, prefer_maker=prefer_maker)
+        paper_res = self.execute_paper_order(side, amount, current_price, reason, reduce_only=reduce_only, prefer_maker=prefer_maker)
+        return True if paper_res is None else bool(paper_res)
 
     def execute_paper_order(
         self,
@@ -651,11 +664,9 @@ class CryptoTradingBot:
         reason: str,
         reduce_only: bool = False,
         prefer_maker: bool = True,
-    ):
+    ) -> bool:
         """執行合約保證金模擬訂單撮合 (支援 USDT Maker 0.02% / Taker 0.05% 手續費與淨損益入帳)"""
-        cost = amount * current_price
         _ot = "LIMIT" if prefer_maker else "MARKET"
-        fee = self._compute_order_fee(cost, order_type=_ot, post_only=prefer_maker)
         order_side = side.upper()
 
         is_closing = (
@@ -666,6 +677,8 @@ class CryptoTradingBot:
 
         if is_closing and self.position > 0:
             close_amount = min(self.position, amount)
+            cost = close_amount * current_price
+            fee = self._compute_order_fee(cost, order_type=_ot, post_only=prefer_maker)
             close_ratio = close_amount / max(self.position, close_amount)
             closed_entry_fee = float(getattr(self, "entry_fee_usdt", 0.0)) * close_ratio
             gross_pnl = (
@@ -722,23 +735,22 @@ class CryptoTradingBot:
 
             self.position = max(0.0, self.position - close_amount)
             self.entry_fee_usdt = max(0.0, float(getattr(self, "entry_fee_usdt", 0.0)) - closed_entry_fee)
-            if self.position == 0.0:
-                self.position_side = "FLAT"
-                self.entry_price = 0.0
-                self.entry_fee_usdt = 0.0
-                self.active_stop_loss = 0.0
-                self.active_take_profit = 0.0
-                self.partial_tp_taken = False
-                self.pyramided = False
-                self._last_funding_slot = None
+            if self.position <= 1e-12:
+                self._reset_flat_state()
             self.sync.update_position_record(
                 symbol=self.symbol,
                 side=self.position_side,
                 contracts=self.position,
                 entry_price=self.entry_price,
             )
+            return True
+        elif reduce_only:
+            self.log(f"⚠️ [模擬減倉略過] {self.symbol} 目前無持倉可減倉 (reduce_only=True)")
+            return False
         else:
             # 開倉或同向加碼 (做多或做空)
+            cost = amount * current_price
+            fee = self._compute_order_fee(cost, order_type=_ot, post_only=prefer_maker)
             self.balance_usdt -= fee
             new_side = "LONG" if order_side == "BUY" else "SHORT"
             if self.position > 0 and self.position_side == new_side and self.entry_price > 0:
@@ -783,6 +795,7 @@ class CryptoTradingBot:
                 amount=amount,
                 reason=reason,
             )
+            return True
 
     def get_equity(self, current_price: float) -> float:
         """合約淨值計算：equity = wallet_balance + unrealized_pnl"""
@@ -949,15 +962,6 @@ class CryptoTradingBot:
         else:
             df_strat = self.strategy.generate_signals(df_exec)
         curr = df_strat.iloc[-1]
-        curr_bar_ts = df_strat.index[-1]
-        is_new_bar = (self._last_bar_ts is None) or (curr_bar_ts != self._last_bar_ts)
-        if is_new_bar:
-            if self._last_bar_ts is not None:
-                if self._post_exit_cooldown > 0:
-                    self._post_exit_cooldown -= 1
-                if self.position_side != "FLAT":
-                    self._bars_held += 1
-            self._last_bar_ts = curr_bar_ts
         current_price = float(curr["Close"])
         bar_open = float(curr.get("Open", current_price))
         bar_high = float(curr.get("High", current_price))
@@ -965,9 +969,21 @@ class CryptoTradingBot:
         _prev_px = float(getattr(self, "last_price", 0.0) or 0.0)
         _tf_jump_caps = {"1m": 0.08, "3m": 0.08, "5m": 0.10, "15m": 0.12, "1h": 0.15, "4h": 0.25, "1d": 0.35}
         _jump_cap = float(getattr(self.strategy, "max_bar_jump_pct", 0.0) or _tf_jump_caps.get(str(_tf_exec).lower(), 0.08))
+        _in_pos_sl_breached = (
+            self.position_side in ("LONG", "SHORT")
+            and abs(float(self.position)) > 0.0
+            and float(getattr(self, "active_stop_loss", 0.0) or 0.0) > 0.0
+            and (
+                (current_price <= self.active_stop_loss)
+                if self.position_side == "LONG"
+                else (current_price >= self.active_stop_loss)
+            )
+        )
         if _prev_px > 0 and abs(current_price - _prev_px) / _prev_px > _jump_cap:
             _last_jg_px = float(getattr(self, "_jump_guard_last_px", 0.0) or 0.0)
-            if _last_jg_px > 0 and abs(current_price - _last_jg_px) / _last_jg_px <= 0.01:
+            if (_last_jg_px > 0 and abs(current_price - _last_jg_px) / _last_jg_px <= 0.01) or (
+                _in_pos_sl_breached and int(getattr(self, "_jump_guard_streak", 0) or 0) >= 1
+            ):
                 self._jump_guard_streak = int(getattr(self, "_jump_guard_streak", 0) or 0) + 1
             else:
                 self._jump_guard_last_px = current_price
@@ -982,6 +998,15 @@ class CryptoTradingBot:
         else:
             self._jump_guard_streak = 0
             self._jump_guard_last_px = 0.0
+        curr_bar_ts = df_strat.index[-1]
+        is_new_bar = (self._last_bar_ts is None) or (curr_bar_ts != self._last_bar_ts)
+        if is_new_bar:
+            if self._last_bar_ts is not None:
+                if self._post_exit_cooldown > 0:
+                    self._post_exit_cooldown -= 1
+                if self.position_side != "FLAT":
+                    self._bars_held += 1
+            self._last_bar_ts = curr_bar_ts
         self.last_price = current_price
         self._accrue_paper_funding_if_due(curr_bar_ts, current_price, curr)
         _raw_sig_f = float(curr["signal"])
@@ -1016,9 +1041,7 @@ class CryptoTradingBot:
         except Exception:
             _min_qty = 1e-6
         if self.position_side != "FLAT" and abs(float(self.position)) < _min_qty:
-            self.position = 0.0
-            self.position_side = "FLAT"
-            self.entry_price = 0.0
+            self._reset_flat_state()
 
         # 計算當前總資產淨值 (合約保證金會計)
         total_equity = self.get_equity(current_price)
@@ -1074,22 +1097,22 @@ class CryptoTradingBot:
                     add_qty = min(add_qty, max_add_qty)
                 if add_qty >= _min_qty:
                     add_side = "BUY" if is_long_pos else "SELL"
-                    self.execute_order(
+                    if self.execute_order(
                         add_side,
                         add_qty,
                         current_price,
                         reason="保本鎖後浮盈加碼 (Profit-Locked Pyramid)",
                         reduce_only=False,
                         prefer_maker=True,
-                    )
-                    self.pyramided = True
-                    if self.entry_price > 0:
-                        self.active_stop_loss = (
-                            max(self.active_stop_loss, self.entry_price * 1.0012)
-                            if is_long_pos
-                            else min(self.active_stop_loss, self.entry_price * 0.9988)
-                        )
-                    return
+                    ) is not False:
+                        self.pyramided = True
+                        if self.entry_price > 0:
+                            self.active_stop_loss = (
+                                max(self.active_stop_loss, self.entry_price * 1.0012)
+                                if is_long_pos
+                                else min(self.active_stop_loss, self.entry_price * 0.9988)
+                            )
+                        return
 
         # 2.1 持倉超時平倉 (max_hold_bars parity with Walk-Forward simulator)
         if (
@@ -1101,63 +1124,63 @@ class CryptoTradingBot:
             if _max_hold > 0 and self._bars_held >= _max_hold:
                 _closed_side = self.position_side
                 _close_side = "SELL" if _closed_side == "LONG" else "BUY"
-                self.execute_order(
+                if self.execute_order(
                     _close_side,
                     self.position,
                     current_price,
                     reason=f"持倉超時平倉 ({self._bars_held}/{_max_hold} bars)",
                     reduce_only=True,
                     prefer_maker=True,
-                )
-                self._record_close_state(_closed_side)
-                return
+                ) is not False:
+                    self._record_close_state(_closed_side)
+                    return
 
         # 3. 處理策略開平倉信號 (支援 Donchian 通道離場、signal == 1 多, signal == -1 空, 反向確認平倉)
         _exit_sig = int(curr.get("exit_signal", 0) or 0) if "exit_signal" in curr.index else 0
         if self.position_side == "LONG" and self.position >= _min_qty and _exit_sig == 1:
-            self.execute_order(
+            if self.execute_order(
                 "SELL",
                 self.position,
                 current_price,
                 reason="策略通道離場信號 (Donchian Exit)",
                 reduce_only=True,
                 prefer_maker=False,
-            )
-            self._record_close_state("LONG")
-            return
+            ) is not False:
+                self._record_close_state("LONG")
+                return
         if self.position_side == "SHORT" and self.position >= _min_qty and _exit_sig == -1:
-            self.execute_order(
+            if self.execute_order(
                 "BUY",
                 self.position,
                 current_price,
                 reason="策略通道離場信號 (Donchian Exit)",
                 reduce_only=True,
                 prefer_maker=False,
-            )
-            self._record_close_state("SHORT")
-            return
+            ) is not False:
+                self._record_close_state("SHORT")
+                return
         if self.position_side == "LONG" and self.position >= _min_qty and signal == -1:
-            self.execute_order(
+            if self.execute_order(
                 "SELL",
                 self.position,
                 current_price,
                 reason="策略反向空頭信號確認平多",
                 reduce_only=True,
                 prefer_maker=True,
-            )
-            self._record_close_state("LONG")
-            return
+            ) is not False:
+                self._record_close_state("LONG")
+                return
         if self.position_side == "SHORT" and self.position >= _min_qty and signal == 1:
-            self.execute_order(
+            if self.execute_order(
                 "BUY",
                 self.position,
                 current_price,
                 reason="策略反向多頭信號確認平空",
                 reduce_only=True,
                 prefer_maker=True,
-            )
-            self._record_close_state("SHORT")
-            return
+            ) is not False:
+                self._record_close_state("SHORT")
+                return
 
         # P65/P72: Check causal resting Fibonacci limit ambush armed on previous closed bar (require 2bps penetration + cooldown/bar dedup)
         _ambush_triggered = False
@@ -1248,13 +1271,13 @@ class CryptoTradingBot:
                 else:
                     _exec_px = current_price
                     reason = "條件機率+技術指標達標做多" if signal == 1 else "條件機率+技術指標達標做空"
-                self.execute_order(side, size, _exec_px, reason=reason, prefer_maker=True)
-                if self.position_side in ("LONG", "SHORT") and self.entry_price > 0:
-                    self._entry_bar_ts = curr_bar_ts
-                    self._last_entry_bar_ts = curr_bar_ts
-                    self._bars_held = 0
-                    self._locked_dir_until_reset = 0
-                    self._init_or_ratchet_stops(self.position_side, self.entry_price, atr)
+                if self.execute_order(side, size, _exec_px, reason=reason, prefer_maker=True) is not False:
+                    if self.position_side in ("LONG", "SHORT") and self.entry_price > 0:
+                        self._entry_bar_ts = curr_bar_ts
+                        self._last_entry_bar_ts = curr_bar_ts
+                        self._bars_held = 0
+                        self._locked_dir_until_reset = 0
+                        self._init_or_ratchet_stops(self.position_side, self.entry_price, atr)
         elif (
             signal == 0
             and self.position_side != "FLAT"
@@ -1263,14 +1286,14 @@ class CryptoTradingBot:
         ):
             _closed_side = self.position_side
             close_side = "SELL" if _closed_side == "LONG" else "BUY"
-            self.execute_order(
+            if self.execute_order(
                 close_side,
                 self.position,
                 current_price,
                 reason="策略離場信號",
                 reduce_only=True,
-            )
-            self._record_close_state(_closed_side)
+            ) is not False:
+                self._record_close_state(_closed_side)
 
     def run_loop(self, iterations: int | None = None, sleep_sec: int = 2):
         """啟動監聽迴圈 (支援 iterations=None 無限常駐背景操盤)"""

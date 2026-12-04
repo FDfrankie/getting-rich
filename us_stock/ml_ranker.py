@@ -20,6 +20,13 @@ class USStockMLRanker:
         self.model: Any = None
 
     @staticmethod
+    def _to_utc_naive_index(idx: Any) -> pd.DatetimeIndex:
+        dt_idx = pd.to_datetime(idx)
+        if dt_idx.tz is not None:
+            dt_idx = dt_idx.tz_convert("UTC").tz_localize(None)
+        return dt_idx
+
+    @staticmethod
     def extract_price_features(
         df: pd.DataFrame,
         pit_fundamentals: pd.DataFrame | None = None,
@@ -27,8 +34,8 @@ class USStockMLRanker:
         form4_filings: list[dict[str, object]] | None = None,
     ) -> pd.DataFrame:
         out = df.copy()
-        if not isinstance(out.index, pd.DatetimeIndex):
-            out.index = pd.to_datetime(out.index)
+        orig_idx_name = out.index.name
+        out.index = USStockMLRanker._to_utc_naive_index(out.index)
         out = out.sort_index()
         c = pd.to_numeric(out["Close"], errors="coerce")
         v = pd.to_numeric(out["Volume"], errors="coerce")
@@ -53,16 +60,23 @@ class USStockMLRanker:
                 if col in pit_fundamentals.columns
             ]
             if fcols:
-                f_aligned = pit_fundamentals[fcols].sort_index()
-                idx_name = out.index.name or "index"
-                f_idx_name = f_aligned.index.name or "index"
-                merged = pd.merge_asof(
-                    out.reset_index().rename(columns={idx_name: "_dt"}),
-                    f_aligned.reset_index().rename(columns={f_idx_name: "_dt"}),
-                    on="_dt",
-                    direction="backward",
-                ).set_index("_dt")
-                out = merged
+                f_aligned = pit_fundamentals[fcols].copy()
+                f_aligned.index = USStockMLRanker._to_utc_naive_index(f_aligned.index)
+                f_aligned = f_aligned[f_aligned.index.notna()].sort_index()
+                if not f_aligned.empty:
+                    out_left = out.copy()
+                    out_left["_dt"] = out_left.index
+                    f_right = f_aligned.copy()
+                    f_right["_dt"] = f_right.index
+                    merged = pd.merge_asof(
+                        out_left.sort_values("_dt", kind="mergesort"),
+                        f_right.sort_values("_dt", kind="mergesort"),
+                        on="_dt",
+                        direction="backward",
+                        allow_exact_matches=False,
+                    ).set_index("_dt")
+                    merged.index.name = orig_idx_name
+                    out = merged
 
         if quarterly_eps_records:
             from us_stock.sec_edgar_client import compute_pead_sue_score
@@ -149,7 +163,7 @@ class USStockMLRanker:
             for sym, df in price_map.items():
                 if df is not None and not df.empty and col in df.columns:
                     s = pd.to_numeric(df[col], errors="coerce")
-                    s.index = pd.to_datetime(df.index)
+                    s.index = USStockMLRanker._to_utc_naive_index(df.index)
                     series_dict[sym] = s
             if series_dict:
                 wide[key] = pd.DataFrame(series_dict).sort_index()

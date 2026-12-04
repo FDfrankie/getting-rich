@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -65,6 +66,7 @@ def _run_watchdog_dry(tmp_path: Path, env_extra: dict[str, str]) -> tuple[int, s
     return proc.returncode, text
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell required")
 def test_watchdog_skips_restart_when_auth_cooldown_or_biometrics_active(tmp_path: Path):
     auth_file = tmp_path / "brain_auth_state.json"
     wd_file = tmp_path / "watchdog_restart_state.json"
@@ -106,6 +108,7 @@ def test_watchdog_skips_restart_when_auth_cooldown_or_biometrics_active(tmp_path
     assert "SKIPPED Quant_BrainMiner (AUTH_COOLDOWN_ACTIVE)" in log_txt2
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell required")
 def test_watchdog_crash_loop_exponential_backoff_30m_60m_120m(tmp_path: Path):
     auth_file = tmp_path / "missing_auth.json"
     wd_file = tmp_path / "watchdog_restart_state.json"

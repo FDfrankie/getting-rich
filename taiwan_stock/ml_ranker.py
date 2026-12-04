@@ -306,15 +306,22 @@ class TaiwanStockMLRanker:
             **self.last_split_info,
         }
 
-    def predict_rankings(self, stock_data_map: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
+    def predict_rankings(
+        self,
+        stock_data_map: Mapping[str, pd.DataFrame],
+        t86_map: Mapping[str, Mapping[Any, Any]] | None = None,
+    ) -> pd.DataFrame:
         if self.model is None:
             raise RuntimeError("請先呼叫 train_model()")
         panels: list[pd.DataFrame] = []
+        tmap = t86_map or {}
         for symbol, raw in stock_data_map.items():
             if raw is None or raw.empty:
                 continue
-            feat = self.extract_features(raw)
-            feat["symbol"] = str(symbol)
+            sym_str = str(symbol)
+            t86_sym = tmap.get(sym_str) or tmap.get(sym_str.split(".")[0])
+            feat = self.extract_features(raw, t86_by_date=t86_sym)
+            feat["symbol"] = sym_str
             panels.append(feat)
         if not panels:
             return pd.DataFrame(
@@ -334,6 +341,10 @@ class TaiwanStockMLRanker:
         ):
             if col in combined.columns:
                 combined[f"cs_rank_{col}"] = combined.groupby(level=0)[col].rank(pct=True)
+
+        for req_col in self.feature_cols:
+            if req_col not in combined.columns:
+                combined[req_col] = np.nan
 
         rows = []
         for symbol, grp in combined.groupby("symbol", sort=False):

@@ -368,8 +368,8 @@ def sanitize_sim_settings(settings: Mapping[str, Any] | None = None, *, dataset_
     try:
         from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
         merged = sanitize_regional_sim_settings(merged, consultant_mode=cons)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Regional sim settings sanitization fallback used: %s", exc)
     neut = str(merged.get("neutralization") or "SUBINDUSTRY").strip().upper()
     if not cons and neut not in BRONZE_ALLOWED_NEUTRALIZATIONS:
         fallback = default_neutralization_for_dataset(dataset_id)
@@ -435,8 +435,13 @@ def strip_universe_flag_backfill(expression: str) -> str:
     return _SCI_EPS_RE.sub(_sci_to_decimal, out)
 
 
-def build_sim_payload(expression: str, settings: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    merged = sanitize_sim_settings(settings)
+def build_sim_payload(
+    expression: str,
+    settings: Mapping[str, Any] | None = None,
+    *,
+    dataset_id: str = "",
+) -> dict[str, Any]:
+    merged = sanitize_sim_settings(settings, dataset_id=dataset_id)
     return {
         "type": "REGULAR",
         "settings": merged,
@@ -754,8 +759,14 @@ def _simulate_single_fallback(
     if n_items == 0:
         return []
 
-    raw_conc = int(os.getenv("BRAIN_BRONZE_CONCURRENCY", "3") or "3")
-    max_workers = max(1, min(3, raw_conc, n_items))
+    slot_cap = bronze_max_concurrent_sims()
+    raw_bronze_env = os.getenv("BRAIN_BRONZE_CONCURRENCY")
+    if not is_consultant_mode() and raw_bronze_env:
+        try:
+            slot_cap = min(slot_cap, max(1, int(raw_bronze_env)))
+        except (TypeError, ValueError):
+            pass
+    max_workers = max(1, min(slot_cap, n_items))
     # Preserve deterministic sequential execution when item_delay_seconds == 0 and mock/test expects strict ordering,
     # or run concurrently across up to 3 Bronze simulation slots.
     neut_lock = threading.Lock()
@@ -894,8 +905,8 @@ def simulate_multi_alpha(
             {
                 "success": False,
                 "status": "OFFLINE",
-                "expression": str(it.get("expression") or ""),
-                "settings": dict(it.get("settings") or DEFAULT_SIM_SETTINGS),
+                "expression": strip_universe_flag_backfill(str(it.get("expression") or "")),
+                "settings": sanitize_sim_settings(it.get("settings"), dataset_id=str(it.get("dataset_id") or "")),
                 "stage": it.get("stage", "STAGE1"),
                 "dataset_id": it.get("dataset_id", ""),
                 "error": "offline_mode=True",
@@ -914,20 +925,29 @@ def simulate_multi_alpha(
             item_delay_seconds=fallback_item_delay,
         )
 
-    # Single-item fallback uses regular single simulation
+    # Single-item path uses regular single simulation with consistent sanitization & global semaphore guard
     if len(items) == 1:
         it = items[0]
-        res = client.simulate_alpha(
-            str(it.get("expression") or ""),
-            settings=it.get("settings") or DEFAULT_SIM_SETTINGS,
-            max_wait_seconds=max_wait_seconds,
-            poll_interval=poll_interval,
-        )
-        out = dict(res)
-        out.setdefault("expression", str(it.get("expression") or ""))
-        out.setdefault("settings", dict(it.get("settings") or DEFAULT_SIM_SETTINGS))
+        dataset_id = str(it.get("dataset_id") or "")
+        expr = strip_universe_flag_backfill(str(it.get("expression") or ""))
+        sett = sanitize_sim_settings(it.get("settings"), dataset_id=dataset_id)
+        _sem = _get_global_sim_semaphore()
+        with _sem:
+            if fallback_item_delay > 0:
+                _pace_global_sim_post(min(api_min_spacing_seconds(), max(fallback_item_delay, 2.0)))
+            res = client.simulate_alpha(
+                expr,
+                settings=sett,
+                max_wait_seconds=max_wait_seconds,
+                poll_interval=poll_interval,
+            )
+        out = dict(res) if isinstance(res, Mapping) else {"success": False, "status": "FAILED", "error": str(res)}
+        out.setdefault("expression", expr)
+        out.setdefault("settings", sett)
         out["stage"] = it.get("stage", "STAGE1")
-        out["dataset_id"] = it.get("dataset_id", "")
+        out["dataset_id"] = dataset_id
+        if it.get("probe") is not None:
+            out.setdefault("probe", it.get("probe"))
         return [out]
 
     if not _ensure_authenticated(client, force_refresh=False):
@@ -935,8 +955,8 @@ def simulate_multi_alpha(
             {
                 "success": False,
                 "status": "AUTH_FAILED",
-                "expression": str(it.get("expression") or ""),
-                "settings": dict(it.get("settings") or DEFAULT_SIM_SETTINGS),
+                "expression": strip_universe_flag_backfill(str(it.get("expression") or "")),
+                "settings": sanitize_sim_settings(it.get("settings"), dataset_id=str(it.get("dataset_id") or "")),
                 "stage": it.get("stage", "STAGE1"),
                 "dataset_id": it.get("dataset_id", ""),
                 "error": "BRAIN authentication failed",
@@ -945,44 +965,94 @@ def simulate_multi_alpha(
         ]
 
     base_url = getattr(client, "BASE_URL", "https://api.worldquantbrain.com")
-    payloads = [build_sim_payload(str(it.get("expression") or ""), it.get("settings")) for it in items]
+    payloads = [
+        build_sim_payload(
+            str(it.get("expression") or ""),
+            it.get("settings"),
+            dataset_id=str(it.get("dataset_id") or ""),
+        )
+        for it in items
+    ]
 
-    resp = _request_with_retry(client, "POST", f"{base_url}/simulations", json_body=payloads)
-    code = int(getattr(resp, "status_code", 0) or 0)
-    location = resp.headers.get("Location") or resp.headers.get("location") if resp is not None else None
-    resp_text = str(getattr(resp, "text", "") or "") if resp is not None else ""
+    _fallback_needed = False
+    _fallback_code = 0
+    parent_data: dict[str, Any] = {}
+    _sem = _get_global_sim_semaphore()
+    with _sem:
+        if fallback_item_delay > 0:
+            _pace_global_sim_post()
+        resp = _request_with_retry(client, "POST", f"{base_url}/simulations", json_body=payloads)
+        code = int(getattr(resp, "status_code", 0) or 0)
+        location = resp.headers.get("Location") or resp.headers.get("location") if resp is not None else None
+        resp_text = str(getattr(resp, "text", "") or "") if resp is not None else ""
 
-    if code == 401 or _is_auth_rate_or_captcha_error(resp_text):
-        err_msg = f"Multi-sim auth/CAPTCHA blocked (HTTP {code})"
-        return [
-            {
-                "success": False,
-                "status": "AUTH_FAILED",
-                "expression": payloads[idx]["regular"],
-                "settings": payloads[idx]["settings"],
-                "stage": items[idx].get("stage", "STAGE1"),
-                "dataset_id": items[idx].get("dataset_id", ""),
-                "error": err_msg,
-            }
-            for idx in range(len(items))
-        ]
-    if code == 429 or _is_rate_limit_error(resp_text):
-        err_msg = f"Multi-sim rate-limited (HTTP {code}: 429 Too Many Requests)"
-        return [
-            {
-                "success": False,
-                "status": "RATE_LIMITED",
-                "expression": payloads[idx]["regular"],
-                "settings": payloads[idx]["settings"],
-                "stage": items[idx].get("stage", "STAGE1"),
-                "dataset_id": items[idx].get("dataset_id", ""),
-                "error": err_msg,
-            }
-            for idx in range(len(items))
-        ]
+        if code == 401 or _is_auth_rate_or_captcha_error(resp_text):
+            err_msg = f"Multi-sim auth/CAPTCHA blocked (HTTP {code})"
+            return [
+                {
+                    "success": False,
+                    "status": "AUTH_FAILED",
+                    "expression": payloads[idx]["regular"],
+                    "settings": payloads[idx]["settings"],
+                    "stage": items[idx].get("stage", "STAGE1"),
+                    "dataset_id": items[idx].get("dataset_id", ""),
+                    "error": err_msg,
+                }
+                for idx in range(len(items))
+            ]
+        if code == 429 or _is_rate_limit_error(resp_text):
+            err_msg = f"Multi-sim rate-limited (HTTP {code}: 429 Too Many Requests)"
+            return [
+                {
+                    "success": False,
+                    "status": "RATE_LIMITED",
+                    "expression": payloads[idx]["regular"],
+                    "settings": payloads[idx]["settings"],
+                    "stage": items[idx].get("stage", "STAGE1"),
+                    "dataset_id": items[idx].get("dataset_id", ""),
+                    "error": err_msg,
+                }
+                for idx in range(len(items))
+            ]
 
-    if code in (400, 403) or (code in (200, 201, 202) and not location):
-        if code == 403:
+        if code in (400, 403) or (code in (200, 201, 202) and not location):
+            _fallback_needed = True
+            _fallback_code = code
+        elif code not in (200, 201, 202) or not location:
+            err_msg = f"Multi-sim POST failed (HTTP {code})"
+            return [
+                {
+                    "success": False,
+                    "status": "SUBMIT_ERROR",
+                    "expression": payloads[idx]["regular"],
+                    "settings": payloads[idx]["settings"],
+                    "stage": items[idx].get("stage", "STAGE1"),
+                    "dataset_id": items[idx].get("dataset_id", ""),
+                    "error": err_msg,
+                }
+                for idx in range(len(items))
+            ]
+        else:
+            if location.startswith("/"):
+                location = f"{base_url}{location}"
+
+            deadline = time.monotonic() + float(max_wait_seconds)
+            while time.monotonic() < deadline:
+                poll = _request_with_retry(client, "GET", location, max_retries=2)
+                p_code = int(getattr(poll, "status_code", 0) or 0)
+                if p_code == 200 and getattr(poll, "content", None):
+                    pdata = poll.json() if hasattr(poll, "json") else {}
+                    if isinstance(pdata, Mapping):
+                        parent_data = dict(pdata)
+                        status = str(parent_data.get("status") or "").upper()
+                        if status in ("COMPLETE", "COMPLETED", "WARNING", "ERROR", "FAIL", "FAILED"):
+                            break
+                retry_after = poll.headers.get("Retry-After") if poll is not None else None
+                sleep_s = float(retry_after) if retry_after else float(poll_interval)
+                time.sleep(min(max(sleep_s, 0.05), 30.0))
+
+    if _fallback_needed:
+        if _fallback_code == 403:
             try:
                 setattr(client, "_multi_sim_forbidden", True)
                 setattr(client, "_multi_sim_forbidden_reason", "FEATURE_NOT_ENTITLED")
@@ -990,7 +1060,7 @@ def simulate_multi_alpha(
                 logger.debug("worldquant_brain/multi_sim_client.py:L542 suppressed exception: %s", _silent_exc)
         logger.warning(
             "Multi-sim POST returned HTTP %s without Location; falling back to single-alpha simulation for %d items",
-            code,
+            _fallback_code,
             len(items),
         )
         return _simulate_single_fallback(
@@ -1000,40 +1070,6 @@ def simulate_multi_alpha(
             poll_interval=poll_interval,
             item_delay_seconds=fallback_item_delay,
         )
-
-    if code not in (200, 201, 202) or not location:
-        err_msg = f"Multi-sim POST failed (HTTP {code})"
-        return [
-            {
-                "success": False,
-                "status": "SUBMIT_ERROR",
-                "expression": payloads[idx]["regular"],
-                "settings": payloads[idx]["settings"],
-                "stage": items[idx].get("stage", "STAGE1"),
-                "dataset_id": items[idx].get("dataset_id", ""),
-                "error": err_msg,
-            }
-            for idx in range(len(items))
-        ]
-
-    if location.startswith("/"):
-        location = f"{base_url}{location}"
-
-    deadline = time.monotonic() + float(max_wait_seconds)
-    parent_data: dict[str, Any] = {}
-    while time.monotonic() < deadline:
-        poll = _request_with_retry(client, "GET", location, max_retries=2)
-        p_code = int(getattr(poll, "status_code", 0) or 0)
-        if p_code == 200 and getattr(poll, "content", None):
-            pdata = poll.json() if hasattr(poll, "json") else {}
-            if isinstance(pdata, Mapping):
-                parent_data = dict(pdata)
-                status = str(parent_data.get("status") or "").upper()
-                if status in ("COMPLETE", "COMPLETED", "WARNING", "ERROR", "FAIL", "FAILED"):
-                    break
-        retry_after = poll.headers.get("Retry-After") if poll is not None else None
-        sleep_s = float(retry_after) if retry_after else float(poll_interval)
-        time.sleep(min(max(sleep_s, 0.05), 30.0))
 
     children = parent_data.get("children")
     if not isinstance(children, list) or not children:

@@ -7,13 +7,18 @@ from __future__ import annotations
 
 import html
 import logging
-from datetime import datetime, time
+import math
+from datetime import datetime, time, timedelta, timezone, tzinfo
 from typing import Any, Dict, List, Optional
-from zoneinfo import ZoneInfo
+
+try:
+    from zoneinfo import ZoneInfo
+
+    TAIPEI_TZ: tzinfo = ZoneInfo("Asia/Taipei")
+except Exception:
+    TAIPEI_TZ = timezone(timedelta(hours=8), name="Asia/Taipei")
 
 logger = logging.getLogger("TaiwanStockResearch")
-
-TAIPEI_TZ = ZoneInfo("Asia/Taipei")
 
 # Inverse / Leveraged ETF filter list
 INVERSE_LEVERAGED_ETFS = {
@@ -58,19 +63,40 @@ def compute_cross_sectional_rank_ic(
             "status_message": f"Watchlist Ranking, Universe Size={universe_size}",
         }
 
-    # Compute ranks
-    sorted_preds = sorted(common_symbols, key=lambda s: predictions[s])
-    pred_ranks = {s: r + 1 for r, s in enumerate(sorted_preds)}
-
-    # If benchmark_return given, subtract
     adj_returns = {s: actual_returns[s] - (benchmark_return or 0.0) for s in common_symbols}
-    sorted_returns = sorted(common_symbols, key=lambda s: adj_returns[s])
-    ret_ranks = {s: r + 1 for r, s in enumerate(sorted_returns)}
+    pred_vals = [float(predictions[s]) for s in common_symbols]
+    ret_vals = [float(adj_returns[s]) for s in common_symbols]
 
-    # Spearman correlation: 1 - (6 * sum(d^2)) / (n * (n^2 - 1))
-    d_sq_sum = sum((pred_ranks[s] - ret_ranks[s]) ** 2 for s in common_symbols)
-    n = universe_size
-    rank_ic = 1.0 - (6.0 * d_sq_sum) / (n * (n**2 - 1))
+    rank_ic = 0.0
+    if len(set(pred_vals)) > 1 and len(set(ret_vals)) > 1:
+        try:
+            from scipy.stats import spearmanr
+
+            res_corr = spearmanr(pred_vals, ret_vals)
+            corr_val = float(res_corr.statistic if hasattr(res_corr, "statistic") else res_corr[0])
+            rank_ic = 0.0 if math.isnan(corr_val) else corr_val
+        except Exception:
+            def _avg_ranks(vals: List[float]) -> List[float]:
+                indexed = sorted(enumerate(vals), key=lambda x: x[1])
+                ranks = [0.0] * len(vals)
+                i = 0
+                while i < len(indexed):
+                    j = i
+                    while j + 1 < len(indexed) and indexed[j + 1][1] == indexed[i][1]:
+                        j += 1
+                    avg_r = (i + j) / 2.0 + 1.0
+                    for k in range(i, j + 1):
+                        ranks[indexed[k][0]] = avg_r
+                    i = j + 1
+                return ranks
+
+            pr = _avg_ranks(pred_vals)
+            rr = _avg_ranks(ret_vals)
+            mp = sum(pr) / len(pr)
+            mr = sum(rr) / len(rr)
+            num = sum((a - mp) * (b - mr) for a, b in zip(pr, rr))
+            den = math.sqrt(sum((a - mp) ** 2 for a in pr) * sum((b - mr) ** 2 for b in rr))
+            rank_ic = (num / den) if den > 1e-12 else 0.0
 
     return {
         "rank_ic": round(rank_ic, 4),
@@ -89,7 +115,7 @@ class TaiwanDualSessionScheduler:
     - No artificial '100% discipline' on missing records.
     """
 
-    def __init__(self, tz: ZoneInfo = TAIPEI_TZ) -> None:
+    def __init__(self, tz: tzinfo = TAIPEI_TZ) -> None:
         self.tz = tz
 
     def get_current_time(self) -> datetime:

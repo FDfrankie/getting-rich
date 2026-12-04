@@ -309,16 +309,16 @@ def sync_vault_snapshot_to_drive(
     try:
         from worldquant_brain.brain_client import WorldQuantBrainClient
         _exp_client = WorldQuantBrainClient()
-        _exp_client._quota_db_override = str(src)
-        vault_json_path = (
-            (Path(status_json_path).parent / "qualified_alpha_formulas_vault.json")
-            if status_json_path is not None
-            else (BASE_DIR / "data_persistence" / "qualified_alpha_formulas_vault.json")
-        )
-        # Ensure _quota_db() points to src during export
         _orig_quota_db = _exp_client._quota_db
-        _exp_client._quota_db = lambda: str(src)
         try:
+            _exp_client._quota_db_override = str(src)
+            vault_json_path = (
+                (Path(status_json_path).parent / "qualified_alpha_formulas_vault.json")
+                if status_json_path is not None
+                else (BASE_DIR / "data_persistence" / "qualified_alpha_formulas_vault.json")
+            )
+            # Ensure _quota_db() points to src during export
+            _exp_client._quota_db = lambda: str(src)
             _vault_exp = _exp_client.export_qualified_formula_vault(output_path=vault_json_path)
             archived_formulas_total = int((_vault_exp.get("summary") or {}).get("total_archived", 0))
             consultant_reserve_count = max(
@@ -339,6 +339,12 @@ def sync_vault_snapshot_to_drive(
                 print(f"[DRIVE_SYNC_WARN] Backup XLSX export failed: {_xexc}")
         finally:
             _exp_client._quota_db = _orig_quota_db
+            try:
+                _sess = getattr(_exp_client, "session", None)
+                if _sess is not None and hasattr(_sess, "close"):
+                    _sess.close()
+            except Exception:
+                pass
     except Exception as _vexc:
         print(f"[DRIVE_SYNC_WARN] Formula vault JSON export failed: {_vexc}")
 
@@ -688,6 +694,24 @@ def run_headless_miner(
                         print(f"[CONSULTANT_RESERVE_SAVED] Alpha {alpha_id} ({r.get('stage')}) Sharpe={sharpe:.2f} Fitness={fitness:.2f} protected for Consultant")
                     else:
                         print(f"[PENDING_STAGED] Alpha {alpha_id} ({r.get('stage')}) Sharpe={sharpe:.2f} Fitness={fitness:.2f}")
+            else:
+                if hasattr(client, "archive_qualified_alpha"):
+                    _arch_res = client.archive_qualified_alpha(
+                        str(alpha_id),
+                        str(r.get("expression") or ""),
+                        float(sharpe),
+                        float(fitness),
+                        float(turnover),
+                        float(margin or 0.0),
+                        settings=r.get("settings") if isinstance(r.get("settings"), dict) else None,
+                        returns=float(r.get("returns") or 0.0),
+                        drawdown=float(r.get("drawdown") or 0.0),
+                        source="MINER_AUTO_SUBMIT_OFF",
+                    )
+                    if _arch_res == "CONSULTANT_RESERVE":
+                        print(f"[CONSULTANT_RESERVE_ARCHIVED] Alpha {alpha_id} ({r.get('stage')}) Sharpe={sharpe:.2f} Fitness={fitness:.2f} archived (auto_submit=false)")
+                    else:
+                        print(f"[QUALIFIED_ARCHIVED] Alpha {alpha_id} ({r.get('stage')}) Sharpe={sharpe:.2f} Fitness={fitness:.2f} tier={_arch_res} archived (auto_submit=false)")
 
         err_suffix = f" | sample_err={sample_error}" if (batch_failed > 0 and sample_error) else ""
         print(
@@ -716,6 +740,7 @@ def run_headless_miner(
                 _consec_zero["last_err"] = sample_error
         elif batch_completed > 0:
             _consec_zero["count"] = 0
+            _consec_zero["reauth_attempts"] = 0
             _consec_429["count"] = 0
         return hit_cooldown
 
@@ -851,7 +876,11 @@ def run_headless_miner(
                 print(f"[CONSULTANT_PLAN_LOAD_WARN] {_rp_exc}")
 
     # P34: Run immediate auto-submit flush on startup if past flush_hour (or submit_immediately=true)
-    _flush_pending_if_due()
+    try:
+        _flush_pending_if_due()
+    except Exception as _fexc:
+        print(f"[FLUSH_STARTUP_ERROR] {_fexc}")
+        time.sleep(5.0)
     with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="brain-multisim") as pool:
         try:
             while time.monotonic() < deadline and not auth_blocked:
@@ -935,12 +964,22 @@ def run_headless_miner(
                             _port_dispatched_cycle += 1
                         else:
                             raw_size = eff_batch * 4 if (local_screener and pv_panel_ready) else eff_batch
-                            batch = funnel.next_batch(datasets_fields, batch_size=raw_size)
+                            try:
+                                batch = funnel.next_batch(datasets_fields, batch_size=raw_size)
+                            except Exception as _nb_exc:
+                                print(f"[FUNNEL_NEXT_BATCH_ERROR] {_nb_exc}")
+                                time.sleep(5.0)
+                                break
                         if not batch:
                             exhausted = True
                             break
                         if local_screener and pv_panel_ready and any(is_price_volume_only(str(x.get("expression") or "")) for x in batch):
-                            screened = local_screener.screen_batch(batch, top_k=eff_batch, allow_download=False)
+                            screened: list[dict[str, Any]] = []
+                            try:
+                                screened = local_screener.screen_batch(batch, top_k=eff_batch, allow_download=False)
+                            except Exception as _sc_exc:
+                                print(f"[LOCAL_PV_SCREEN_ERROR] {_sc_exc}")
+                                time.sleep(5.0)
                             if screened:
                                 print(f"[LOCAL_PV_SCREEN] Filtered {len(batch)} -> {len(screened)} top PV/mixed candidates")
                                 batch = screened
@@ -954,8 +993,8 @@ def run_headless_miner(
                                 _b_sett = dict(_bi.get("settings") or {})
                                 if _b_stage == "STAGE1" and _explore_targets and not str(_bi.get("dataset_id") or "").startswith("port_"):
                                     _tgt = _explore_targets[(stats["batches"] + _b_idx) % len(_explore_targets)]
-                                    _b_sett.setdefault("region", _tgt["region"])
-                                    if _b_sett.get("region") == "USA" and _tgt["region"] != "USA":
+                                    _cur_reg = str(_b_sett.get("region") or "").strip().upper()
+                                    if _cur_reg in ("", "USA") and (_cur_reg == "" or _tgt["region"] != "USA"):
                                         _b_sett["region"] = _tgt["region"]
                                         _b_sett["universe"] = _tgt["universe"]
                                         _b_sett["neutralization"] = _tgt["neutralization"]
@@ -976,7 +1015,11 @@ def run_headless_miner(
                         in_flight.append(pool.submit(simulate_multi_alpha, client, batch))
 
                 prev_sub = stats["submitted"]
-                _flush_pending_if_due()
+                try:
+                    _flush_pending_if_due()
+                except Exception as _fl_exc:
+                    print(f"[FLUSH_ERROR] {_fl_exc}")
+                    time.sleep(5.0)
                 _maybe_sync_to_drive(force=(stats["submitted"] != prev_sub))
 
                 if exhausted and not in_flight:
@@ -994,7 +1037,10 @@ def run_headless_miner(
                 except Exception:
                     pass
             if not auth_blocked:
-                _flush_pending_if_due()
+                try:
+                    _flush_pending_if_due()
+                except Exception as _fl_exc:
+                    print(f"[FLUSH_FINAL_ERROR] {_fl_exc}")
             _maybe_sync_to_drive(force=True)
 
     print(f"[SUMMARY] {stats} | funnel={funnel.summary()}")
@@ -1007,10 +1053,10 @@ def main() -> int:
     _single_mode = os.getenv("BRAIN_DISABLE_MULTI_SIM", "false").lower() == "true"
     _default_workers = "3" if _single_mode else "2"
     _default_batch = "2" if _single_mode else "5"
-    parser.add_argument("--workers", type=int, default=int(os.getenv("BRAIN_MULTI_SIM_WORKERS", _default_workers)))
-    parser.add_argument("--batch-size", type=int, default=int(os.getenv("BRAIN_MULTI_SIM_BATCH_SIZE", _default_batch)))
+    parser.add_argument("--workers", type=int, default=int((os.getenv("BRAIN_MULTI_SIM_WORKERS") or _default_workers).strip() or _default_workers))
+    parser.add_argument("--batch-size", type=int, default=int((os.getenv("BRAIN_MULTI_SIM_BATCH_SIZE") or _default_batch).strip() or _default_batch))
     parser.add_argument("--datasets", type=str, default="")
-    parser.add_argument("--seed-sharpe", type=float, default=float(os.getenv("BRAIN_SEED_SHARPE_THRESHOLD", "1.15") or "1.15"))
+    parser.add_argument("--seed-sharpe", type=float, default=float((os.getenv("BRAIN_SEED_SHARPE_THRESHOLD") or "1.15").strip() or "1.15"))
     args = parser.parse_args()
     ds_list = [d.strip() for d in args.datasets.split(",") if d.strip()] or None
     run_headless_miner(

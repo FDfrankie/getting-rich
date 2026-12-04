@@ -6,6 +6,7 @@ and avoiding string-based guesswork like '"BTC" in close_df'.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_DOWN
 
@@ -100,17 +101,31 @@ class InstrumentSpec:
     min_quantity: Decimal
     min_notional: Decimal
 
+    @staticmethod
+    def _parse_positive_finite(value: Decimal | str | float, field_name: str) -> Decimal:
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(f"{field_name} must be finite, got {value!r}")
+        try:
+            dec = value if isinstance(value, Decimal) else Decimal(str(value))
+        except Exception as exc:
+            raise ValueError(f"invalid {field_name}: {value!r}") from exc
+        if not dec.is_finite() or dec <= 0:
+            raise ValueError(f"{field_name} must be finite and positive, got {value!r}")
+        return dec
+
     def normalize_price(self, value: Decimal | str | float) -> Decimal:
-        price = Decimal(str(value))
-        if price <= 0:
-            raise ValueError("price must be positive")
-        return (price / self.price_tick).to_integral_value(rounding=ROUND_DOWN) * self.price_tick
+        price = self._parse_positive_finite(value, "price")
+        normalized = (price / self.price_tick).to_integral_value(rounding=ROUND_DOWN) * self.price_tick
+        if normalized <= 0:
+            raise ValueError(f"price {value!r} truncated to non-positive under tick {self.price_tick}")
+        return normalized
 
     def normalize_quantity(self, value: Decimal | str | float) -> Decimal:
-        quantity = Decimal(str(value))
-        if quantity <= 0:
-            raise ValueError("quantity must be positive")
-        return (quantity / self.quantity_step).to_integral_value(rounding=ROUND_DOWN) * self.quantity_step
+        quantity = self._parse_positive_finite(value, "quantity")
+        normalized = (quantity / self.quantity_step).to_integral_value(rounding=ROUND_DOWN) * self.quantity_step
+        if normalized <= 0:
+            raise ValueError(f"quantity {value!r} truncated to non-positive under step {self.quantity_step}")
+        return normalized
 
     def validate_order(self, quantity: Decimal, price: Decimal) -> None:
         if quantity < self.min_quantity:

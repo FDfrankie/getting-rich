@@ -81,7 +81,7 @@ class CryptoDataLoader:
         if ccxt is not None and type(getattr(ccxt, "binance", None)).__name__ == "type":
             try:
                 import requests as _requests
-                fapi_sym = target_symbol.replace("/", "").replace(":USDT", "").upper()
+                fapi_sym = target_symbol.split(":", 1)[0].replace("/", "").upper()
                 if limit <= 1500:
                     resp = _requests.get(
                         "https://fapi.binance.com/fapi/v1/klines",
@@ -108,6 +108,7 @@ class CryptoDataLoader:
                             timeout=8.0,
                         )
                         if resp.status_code != 200:
+                            raw_rows = None
                             break
                         batch = resp.json()
                         if not isinstance(batch, list) or not batch:
@@ -202,6 +203,8 @@ class CryptoDataLoader:
                         timeframe=target_timeframe,
                         is_synthetic=False,
                     )
+        except DataQualityError:
+            raise
         except Exception as e:
             ccxt_err = e
 

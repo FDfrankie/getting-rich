@@ -110,7 +110,8 @@ class ICStabilityLinearWrapper:
 
     def fit(self, X: np.ndarray, y: np.ndarray) -> "ICStabilityLinearWrapper":
         X_arr = np.asarray(X, dtype=float)
-        y_arr = np.asarray(y, dtype=float)
+        X_arr = np.where(np.isinf(X_arr), np.nan, X_arr)
+        y_arr = np.nan_to_num(np.asarray(y, dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
         n = len(X_arr)
         split = max(10, int(n * 0.75))
         X1, y1 = X_arr[:split], y_arr[:split]
@@ -311,6 +312,12 @@ def make_purged_walk_forward_folds(
     return folds
 
 
+def _sanitize_feature_matrix(df_slice: pd.DataFrame, feature_cols: list[str]) -> np.ndarray:
+    """Convert +/-inf to NaN before LightGBM / wrapper fit & predict."""
+    arr = df_slice[feature_cols].to_numpy(dtype=np.float64, copy=True)
+    return np.where(np.isinf(arr), np.nan, arr)
+
+
 def run_validation_gate(
     panel_df: pd.DataFrame,
     feature_cols: list[str],
@@ -337,9 +344,12 @@ def run_validation_gate(
         df, timestamp_col=timestamp_col, purge_bars=purge_bars, embargo_bars=embargo_bars
     )
     model_global = model_factory()
-    model_global.fit(train_df[feature_cols].to_numpy(), train_df[target_col].to_numpy())
-    val_preds = model_global.predict(val_df[feature_cols].to_numpy())
-    test_preds = model_global.predict(test_df[feature_cols].to_numpy())
+    model_global.fit(
+        _sanitize_feature_matrix(train_df, feature_cols),
+        np.nan_to_num(train_df[target_col].to_numpy(dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0),
+    )
+    val_preds = model_global.predict(_sanitize_feature_matrix(val_df, feature_cols))
+    test_preds = model_global.predict(_sanitize_feature_matrix(test_df, feature_cols))
 
     global_val_ic = compute_rank_ic(val_preds, val_df[target_col].to_numpy())
     global_test_ic = compute_rank_ic(test_preds, test_df[target_col].to_numpy())
@@ -370,47 +380,67 @@ def run_validation_gate(
             "per_symbol": {sym: r for sym, r in zip(sorted(test_eval_df[symbol_col].unique()), per_sym)},
         }
 
-    # 2. Purged Walk-Forward (5 Folds)
+    # 2. Purged Walk-Forward (5 Folds) — group evaluation per symbol to prevent same-timestamp cross-symbol leakage
     wf_folds = make_purged_walk_forward_folds(
         df, timestamp_col=timestamp_col, n_folds=5, purge_bars=purge_bars, embargo_bars=embargo_bars
     )
     wf_results = []
     for idx, (f_train, f_test) in enumerate(wf_folds, start=1):
         m = model_factory()
-        m.fit(f_train[feature_cols].to_numpy(), f_train[target_col].to_numpy())
-        p = m.predict(f_test[feature_cols].to_numpy())
-        ic = compute_rank_ic(p, f_test[target_col].to_numpy())
-        cost_base = evaluate_positions_with_costs(
-            f_test[timestamp_col],
-            p,
-            f_test[forward_1bar_col].to_numpy(),
-            scenario=scenarios[0],
-            use_hysteresis=use_hysteresis,
-            entry_z=entry_z,
-            exit_z=exit_z,
-            max_holding_bars=max_holding_bars,
-            bars_per_8h=bars_per_8h,
+        m.fit(
+            _sanitize_feature_matrix(f_train, feature_cols),
+            np.nan_to_num(f_train[target_col].to_numpy(dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0),
         )
+        p = m.predict(_sanitize_feature_matrix(f_test, feature_cols))
+        ic = compute_rank_ic(p, f_test[target_col].to_numpy())
+        f_eval_df = f_test[[timestamp_col, symbol_col, forward_1bar_col]].copy()
+        f_eval_df["pred"] = p
+        per_sym_wf = [
+            evaluate_positions_with_costs(
+                sub[timestamp_col],
+                sub["pred"].to_numpy(),
+                sub[forward_1bar_col].to_numpy(),
+                scenario=scenarios[0],
+                use_hysteresis=use_hysteresis,
+                entry_z=entry_z,
+                exit_z=exit_z,
+                max_holding_bars=max_holding_bars,
+                bars_per_8h=bars_per_8h,
+            )
+            for _, sub in f_eval_df.groupby(symbol_col)
+        ]
+        avg_wf_sharpe = round(float(np.mean([r["daily_sharpe"] for r in per_sym_wf])), 4) if per_sym_wf else 0.0
+        avg_wf_ret = round(float(np.mean([r["net_return_pct"] for r in per_sym_wf])), 4) if per_sym_wf else 0.0
         wf_results.append(
             {
                 "fold": idx,
                 "train_rows": len(f_train),
                 "test_rows": len(f_test),
                 "rank_ic": round(ic, 6),
-                "base_daily_sharpe": cost_base["daily_sharpe"],
-                "base_net_return_pct": cost_base["net_return_pct"],
+                "base_daily_sharpe": avg_wf_sharpe,
+                "base_net_return_pct": avg_wf_ret,
             }
         )
 
-    # 3. Leave-One-Asset-Out (LOAO)
+    # 3. Leave-One-Asset-Out (LOAO) — strictly restricted to train_df vs test_df (never full df)
     loao_results = {}
     symbols = sorted(df[symbol_col].unique())
     for held_out in symbols:
-        tr = df[df[symbol_col] != held_out]
-        te = df[df[symbol_col] == held_out]
+        tr = train_df[train_df[symbol_col] != held_out]
+        te = test_df[test_df[symbol_col] == held_out]
+        if tr.empty or te.empty:
+            loao_results[held_out] = {
+                "rank_ic": 0.0,
+                "base_daily_sharpe": 0.0,
+                "base_net_return_pct": 0.0,
+            }
+            continue
         m = model_factory()
-        m.fit(tr[feature_cols].to_numpy(), tr[target_col].to_numpy())
-        p = m.predict(te[feature_cols].to_numpy())
+        m.fit(
+            _sanitize_feature_matrix(tr, feature_cols),
+            np.nan_to_num(tr[target_col].to_numpy(dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0),
+        )
+        p = m.predict(_sanitize_feature_matrix(te, feature_cols))
         ic = compute_rank_ic(p, te[target_col].to_numpy())
         base_eval = evaluate_positions_with_costs(
             te[timestamp_col],

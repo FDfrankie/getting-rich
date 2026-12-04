@@ -16,6 +16,54 @@ import numpy as np
 import pandas as pd
 
 
+def _normalize_epoch_ms_series(s: pd.Series) -> pd.Series:
+    """Normalize numeric epoch timestamps (s/ms/us/ns) to millisecond floats, preserving NaNs."""
+    num = pd.to_numeric(s, errors="coerce")
+    arr = num.to_numpy(dtype=np.float64, copy=True)
+    finite_mask = np.isfinite(arr)
+    if np.any(finite_mask):
+        ns_mask = finite_mask & (np.abs(arr) >= 1e17)
+        us_mask = finite_mask & (np.abs(arr) >= 1e14) & (np.abs(arr) < 1e17)
+        if np.any(ns_mask):
+            arr[ns_mask] = np.floor(arr[ns_mask] / 1_000_000.0)
+        if np.any(us_mask):
+            arr[us_mask] = np.floor(arr[us_mask] / 1_000.0)
+    return pd.Series(arr, index=s.index)
+
+
+def _extract_opentime_ms(df: pd.DataFrame) -> pd.Series | None:
+    """Derive millisecond UTC OpenTime from OpenTime column, DatetimeIndex, or timestamp column."""
+    if "OpenTime" in df.columns:
+        return _normalize_epoch_ms_series(df["OpenTime"])
+    if isinstance(df.index, pd.DatetimeIndex) or pd.api.types.is_datetime64_any_dtype(df.index):
+        dt_idx = pd.to_datetime(df.index, utc=True, errors="coerce")
+        ns_arr = dt_idx.as_unit("ns").asi8
+        ms_vals = np.where(dt_idx.isna(), np.nan, (ns_arr // 1_000_000).astype(np.float64))
+        return pd.Series(ms_vals, index=df.index)
+    for col in ("timestamp", "datetime"):
+        if col in df.columns:
+            col_s = df[col]
+            if pd.api.types.is_numeric_dtype(col_s):
+                return _normalize_epoch_ms_series(col_s)
+            dt_col = pd.to_datetime(col_s, utc=True, errors="coerce")
+            if dt_col.notna().any():
+                ns_arr = dt_col.dt.as_unit("ns").asi8
+                ms_vals = np.where(dt_col.isna(), np.nan, (ns_arr // 1_000_000).astype(np.float64))
+                return pd.Series(ms_vals, index=df.index)
+    return None
+
+
+def _prepare_deriv_frame(src_df: pd.DataFrame, value_col: str) -> pd.DataFrame:
+    """Normalize OpenTime to ms int64, drop NaN timestamps before casting, and sort."""
+    sub = src_df[["OpenTime", value_col]].copy()
+    sub["OpenTime"] = _normalize_epoch_ms_series(sub["OpenTime"])
+    sub = sub.dropna(subset=["OpenTime"])
+    if sub.empty:
+        return pd.DataFrame(columns=["OpenTime", value_col])
+    sub["OpenTime"] = sub["OpenTime"].astype("int64")
+    return sub.drop_duplicates("OpenTime", keep="last").sort_values("OpenTime").reset_index(drop=True)
+
+
 def _http_get_json(url: str, timeout: int = 15) -> list[dict[str, Any]]:
     req = urllib.request.Request(url, headers={"User-Agent": "AntigravityQuant-P54/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -42,7 +90,11 @@ def fetch_funding_rate_history(
         df = pd.DataFrame(rows)
         if df.empty:
             return pd.DataFrame(columns=["OpenTime", "FUNDING_RATE_8H"])
-        df["OpenTime"] = pd.to_numeric(df["fundingTime"], errors="coerce").astype("int64")
+        df["OpenTime"] = _normalize_epoch_ms_series(df["fundingTime"])
+        df = df.dropna(subset=["OpenTime"])
+        if df.empty:
+            return pd.DataFrame(columns=["OpenTime", "FUNDING_RATE_8H"])
+        df["OpenTime"] = df["OpenTime"].astype("int64")
         df["FUNDING_RATE_8H"] = pd.to_numeric(df["fundingRate"], errors="coerce").fillna(0.0)
         df = df[["OpenTime", "FUNDING_RATE_8H"]].drop_duplicates("OpenTime").sort_values("OpenTime").reset_index(drop=True)
         if cache_dir is not None:
@@ -73,7 +125,11 @@ def fetch_open_interest_history(
         df = pd.DataFrame(rows)
         if df.empty:
             return pd.DataFrame(columns=["OpenTime", "OPEN_INTEREST"])
-        df["OpenTime"] = pd.to_numeric(df["timestamp"], errors="coerce").astype("int64")
+        df["OpenTime"] = _normalize_epoch_ms_series(df["timestamp"])
+        df = df.dropna(subset=["OpenTime"])
+        if df.empty:
+            return pd.DataFrame(columns=["OpenTime", "OPEN_INTEREST"])
+        df["OpenTime"] = df["OpenTime"].astype("int64")
         df["OPEN_INTEREST"] = pd.to_numeric(df["sumOpenInterestValue"], errors="coerce").fillna(0.0)
         df = df[["OpenTime", "OPEN_INTEREST"]].drop_duplicates("OpenTime").sort_values("OpenTime").reset_index(drop=True)
         if cache_dir is not None:
@@ -104,7 +160,11 @@ def fetch_top_trader_ls_ratio(
         df = pd.DataFrame(rows)
         if df.empty:
             return pd.DataFrame(columns=["OpenTime", "TOP_LS_RATIO"])
-        df["OpenTime"] = pd.to_numeric(df["timestamp"], errors="coerce").astype("int64")
+        df["OpenTime"] = _normalize_epoch_ms_series(df["timestamp"])
+        df = df.dropna(subset=["OpenTime"])
+        if df.empty:
+            return pd.DataFrame(columns=["OpenTime", "TOP_LS_RATIO"])
+        df["OpenTime"] = df["OpenTime"].astype("int64")
         df["TOP_LS_RATIO"] = pd.to_numeric(df["longShortRatio"], errors="coerce").fillna(1.0)
         df = df[["OpenTime", "TOP_LS_RATIO"]].drop_duplicates("OpenTime").sort_values("OpenTime").reset_index(drop=True)
         if cache_dir is not None:
@@ -160,51 +220,112 @@ def enrich_ohlcv_with_derivatives(
     funding_df: pd.DataFrame | None = None,
     oi_df: pd.DataFrame | None = None,
     ls_df: pd.DataFrame | None = None,
+    *,
+    funding_tolerance_ms: int = 12 * 3600 * 1000,
+    oi_tolerance_ms: int = 8 * 3600 * 1000,
+    ls_tolerance_ms: int = 8 * 3600 * 1000,
 ) -> pd.DataFrame:
     """Causally attach Funding Rate, Open Interest, OI-Price Quadrant & Top Trader L/S Z-score."""
+    orig_index = df.index
     out = df.copy()
-    if "OpenTime" not in out.columns:
+    ot_ms = _extract_opentime_ms(out)
+    if ot_ms is None or out.empty or not ot_ms.notna().any():
         out["FUNDING_RATE_8H"] = 0.0001
         out["OI_CHANGE_PCT"] = 0.0
         out["OI_QUADRANT"] = "NEUTRAL"
         out["TOP_LS_ZSCORE"] = 0.0
-        return out
+        out.index = orig_index
+        return normalize_derivative_columns(out)
 
-    out["OpenTime"] = pd.to_numeric(out["OpenTime"], errors="coerce").astype("int64")
-    out = out.sort_values("OpenTime").reset_index(drop=True)
+    out["__orig_pos__"] = np.arange(len(out), dtype=np.int64)
+    out["__ot_ms__"] = ot_ms.to_numpy(dtype=np.float64)
 
-    if funding_df is not None and not funding_df.empty:
-        f_sorted = funding_df[["OpenTime", "FUNDING_RATE_8H"]].copy()
-        f_sorted["OpenTime"] = pd.to_numeric(f_sorted["OpenTime"], errors="coerce").astype("int64")
-        f_sorted = f_sorted.sort_values("OpenTime")
-        out = pd.merge_asof(out, f_sorted, on="OpenTime", direction="backward")
-        out["FUNDING_RATE_8H"] = pd.to_numeric(out["FUNDING_RATE_8H"], errors="coerce").fillna(0.0001)
+    valid = out[out["__ot_ms__"].notna()].copy()
+    valid["OpenTime"] = valid["__ot_ms__"].astype("int64")
+    valid = valid.sort_values("OpenTime").reset_index(drop=True)
+
+    f_sorted = (
+        _prepare_deriv_frame(funding_df, "FUNDING_RATE_8H")
+        if (funding_df is not None and not funding_df.empty and "OpenTime" in funding_df.columns and "FUNDING_RATE_8H" in funding_df.columns)
+        else pd.DataFrame(columns=["OpenTime", "FUNDING_RATE_8H"])
+    )
+    if not f_sorted.empty:
+        valid = pd.merge_asof(
+            valid,
+            f_sorted,
+            on="OpenTime",
+            direction="backward",
+            tolerance=int(funding_tolerance_ms),
+        )
+        valid["FUNDING_RATE_8H"] = pd.to_numeric(valid["FUNDING_RATE_8H"], errors="coerce").fillna(0.0001)
     else:
-        out["FUNDING_RATE_8H"] = 0.0001
+        valid["FUNDING_RATE_8H"] = 0.0001
 
-    if oi_df is not None and not oi_df.empty:
-        o_sorted = oi_df[["OpenTime", "OPEN_INTEREST"]].copy()
-        o_sorted["OpenTime"] = pd.to_numeric(o_sorted["OpenTime"], errors="coerce").astype("int64")
-        o_sorted = o_sorted.sort_values("OpenTime")
-        out = pd.merge_asof(out, o_sorted, on="OpenTime", direction="backward")
-        oi_s = pd.to_numeric(out["OPEN_INTEREST"], errors="coerce").ffill().fillna(0.0)
-        out["OI_CHANGE_PCT"] = oi_s.pct_change(5).replace([np.inf, -np.inf], 0.0).fillna(0.0)
+    o_sorted = (
+        _prepare_deriv_frame(oi_df, "OPEN_INTEREST")
+        if (oi_df is not None and not oi_df.empty and "OpenTime" in oi_df.columns and "OPEN_INTEREST" in oi_df.columns)
+        else pd.DataFrame(columns=["OpenTime", "OPEN_INTEREST"])
+    )
+    if not o_sorted.empty:
+        valid = pd.merge_asof(
+            valid,
+            o_sorted,
+            on="OpenTime",
+            direction="backward",
+            tolerance=int(oi_tolerance_ms),
+        )
+        oi_s = pd.to_numeric(valid["OPEN_INTEREST"], errors="coerce")
+        valid["OI_CHANGE_PCT"] = oi_s.pct_change(5).replace([np.inf, -np.inf], 0.0).fillna(0.0)
     else:
-        out["OI_CHANGE_PCT"] = 0.0
+        valid["OI_CHANGE_PCT"] = 0.0
 
-    close_s = pd.to_numeric(out["Close"], errors="coerce")
-    out["OI_QUADRANT"] = classify_oi_price_quadrant(close_s.pct_change(5).fillna(0.0), out["OI_CHANGE_PCT"])
+    close_s = pd.to_numeric(valid["Close"], errors="coerce")
+    valid["OI_QUADRANT"] = classify_oi_price_quadrant(close_s.pct_change(5).fillna(0.0), valid["OI_CHANGE_PCT"])
 
-    if ls_df is not None and not ls_df.empty:
-        l_sorted = ls_df[["OpenTime", "TOP_LS_RATIO"]].copy()
-        l_sorted["OpenTime"] = pd.to_numeric(l_sorted["OpenTime"], errors="coerce").astype("int64")
-        l_sorted = l_sorted.sort_values("OpenTime")
-        out = pd.merge_asof(out, l_sorted, on="OpenTime", direction="backward")
-        ls_s = pd.to_numeric(out["TOP_LS_RATIO"], errors="coerce").ffill().fillna(1.0)
+    l_sorted = (
+        _prepare_deriv_frame(ls_df, "TOP_LS_RATIO")
+        if (ls_df is not None and not ls_df.empty and "OpenTime" in ls_df.columns and "TOP_LS_RATIO" in ls_df.columns)
+        else pd.DataFrame(columns=["OpenTime", "TOP_LS_RATIO"])
+    )
+    if not l_sorted.empty:
+        valid = pd.merge_asof(
+            valid,
+            l_sorted,
+            on="OpenTime",
+            direction="backward",
+            tolerance=int(ls_tolerance_ms),
+        )
+        ls_s = pd.to_numeric(valid["TOP_LS_RATIO"], errors="coerce").fillna(1.0)
         mu = ls_s.rolling(60, min_periods=10).mean()
         sd = ls_s.rolling(60, min_periods=10).std().replace(0, np.nan)
-        out["TOP_LS_ZSCORE"] = ((ls_s - mu) / sd).fillna(0.0).clip(-4.0, 4.0)
+        valid["TOP_LS_ZSCORE"] = ((ls_s - mu) / sd).fillna(0.0).clip(-4.0, 4.0)
     else:
-        out["TOP_LS_ZSCORE"] = 0.0
+        valid["TOP_LS_ZSCORE"] = 0.0
 
-    return normalize_derivative_columns(out)
+    if len(valid) == len(out):
+        valid = valid.sort_values("__orig_pos__")
+        valid = valid.drop(columns=["__orig_pos__", "__ot_ms__"])
+        valid.index = orig_index
+        return normalize_derivative_columns(valid)
+
+    # Re-attach valid merged derivative columns onto full DataFrame (rows with NaT/NaN timestamps keep neutral defaults)
+    attach_cols = ["__orig_pos__", "OpenTime", "FUNDING_RATE_8H", "OI_CHANGE_PCT", "OI_QUADRANT", "TOP_LS_ZSCORE"]
+    for opt_col in ("OPEN_INTEREST", "TOP_LS_RATIO"):
+        if opt_col in valid.columns:
+            attach_cols.append(opt_col)
+    merged_back = out.drop(columns=["__ot_ms__"]).merge(
+        valid[attach_cols],
+        on="__orig_pos__",
+        how="left",
+        suffixes=("_orig", ""),
+    )
+    if "OpenTime_orig" in merged_back.columns:
+        merged_back["OpenTime"] = merged_back["OpenTime"].combine_first(merged_back["OpenTime_orig"])
+        merged_back = merged_back.drop(columns=["OpenTime_orig"])
+    merged_back["FUNDING_RATE_8H"] = merged_back["FUNDING_RATE_8H"].fillna(0.0001)
+    merged_back["OI_CHANGE_PCT"] = merged_back["OI_CHANGE_PCT"].fillna(0.0)
+    merged_back["OI_QUADRANT"] = merged_back["OI_QUADRANT"].fillna("NEUTRAL")
+    merged_back["TOP_LS_ZSCORE"] = merged_back["TOP_LS_ZSCORE"].fillna(0.0)
+    merged_back = merged_back.sort_values("__orig_pos__").drop(columns=["__orig_pos__"])
+    merged_back.index = orig_index
+    return normalize_derivative_columns(merged_back)

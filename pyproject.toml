@@ -42,8 +42,15 @@ target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "W"]
-ignore = ["E501", "E402", "E741", "F811"]
+ignore = ["E501", "E402", "E741"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 norecursedirs = [".git", "quant_envs", "temp", ".antigravity-stage0", ".post_v5_backups", ".patch_backups", ".venv", "dist"]
+markers = [
+    "live: tests requiring live external API access",
+    "brain_live: tests requiring live WorldQuant BRAIN authentication",
+    "binance_testnet_live: tests requiring live Binance Testnet credentials",
+    "bitunix_live: tests requiring live Bitunix exchange access",
+    "e2e: end-to-end integration tests",
+]

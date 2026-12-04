@@ -1144,6 +1144,27 @@
 
   <!-- 前端互動 JavaScript 邏輯 -->
   <script>
+    function escapeHtml(val) {
+      if (val === null || val === undefined) return '';
+      return String(val)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function renderSandboxedReportHtml(container, htmlContent) {
+      if (!container) return;
+      container.textContent = '';
+      const iframe = document.createElement('iframe');
+      iframe.setAttribute('sandbox', '');
+      iframe.setAttribute('referrerpolicy', 'no-referrer');
+      iframe.className = 'w-full min-h-[420px] rounded-xl border border-slate-800 bg-slate-950';
+      iframe.srcdoc = String(htmlContent || '');
+      container.appendChild(iframe);
+    }
+
     let currentTab = 'crypto';
     let isBotRunning = false;
 
@@ -1484,7 +1505,7 @@
         const q = d.data;
         const isUp = q.change >= 0;
         const colorCls = isUp ? "text-rose-400" : "text-emerald-400";
-        const setEl = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+        const setEl = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text === null || text === undefined ? '' : String(text); };
         setEl("yuantaStockName", `${q.name} (${q.symbol})`);
         setEl("yuantaIndustryBadge", q.industry || "台股");
         setEl("yuantaPocPrice", `$${q.volume_profile?.poc_price ?? "--"}`);
@@ -1508,12 +1529,12 @@
         if (obBox) {
           const maxVol = Math.max(1, ...bids.map(b => b.volume), ...asks.map(a => a.volume));
           const bidHtml = bids.map(b => {
-            const w = Math.min(100, Math.round((b.volume / maxVol) * 100));
-            return `<div class="relative flex justify-between px-1 rounded overflow-hidden"><div class="absolute inset-y-0 right-0 bg-rose-500/20" style="width:${w}%"></div><span class="relative text-slate-300">${b.volume}張</span><span class="relative text-rose-400 font-bold">${b.price.toFixed(2)}</span></div>`;
+            const w = Math.min(100, Math.round((Number(b.volume) / maxVol) * 100)) || 0;
+            return `<div class="relative flex justify-between px-1 rounded overflow-hidden"><div class="absolute inset-y-0 right-0 bg-rose-500/20" style="width:${w}%"></div><span class="relative text-slate-300">${escapeHtml(b.volume)}張</span><span class="relative text-rose-400 font-bold">${escapeHtml(Number(b.price).toFixed(2))}</span></div>`;
           }).join("");
           const askHtml = asks.map(a => {
-            const w = Math.min(100, Math.round((a.volume / maxVol) * 100));
-            return `<div class="relative flex justify-between px-1 rounded overflow-hidden"><div class="absolute inset-y-0 left-0 bg-emerald-500/20" style="width:${w}%"></div><span class="relative text-emerald-400 font-bold">${a.price.toFixed(2)}</span><span class="relative text-slate-300">${a.volume}張</span></div>`;
+            const w = Math.min(100, Math.round((Number(a.volume) / maxVol) * 100)) || 0;
+            return `<div class="relative flex justify-between px-1 rounded overflow-hidden"><div class="absolute inset-y-0 left-0 bg-emerald-500/20" style="width:${w}%"></div><span class="relative text-emerald-400 font-bold">${escapeHtml(Number(a.price).toFixed(2))}</span><span class="relative text-slate-300">${escapeHtml(a.volume)}張</span></div>`;
           }).join("");
           obBox.innerHTML = `<div class="space-y-0.5 pr-1 border-r border-slate-800">${bidHtml}</div><div class="space-y-0.5 pl-1">${askHtml}</div>`;
         }
@@ -1552,11 +1573,11 @@
         }
         const reasonsEl = document.getElementById("yuantaBuyReasons");
         if (reasonsEl) {
-          reasonsEl.innerHTML = (s.reasons || ["指標中性整理"]).map(r => `<li>${r}</li>`).join("");
+          reasonsEl.innerHTML = (s.reasons || ["指標中性整理"]).map(r => `<li>${escapeHtml(r)}</li>`).join("");
         }
         const risksEl = document.getElementById("yuantaRiskNotes");
         if (risksEl) {
-          risksEl.innerHTML = (s.risk_notes || ["請嚴設停損紀律"]).map(r => `<li>${r}</li>`).join("");
+          risksEl.innerHTML = (s.risk_notes || ["請嚴設停損紀律"]).map(r => `<li>${escapeHtml(r)}</li>`).join("");
         }
 
         const im = q.institutional_and_margin || {};
@@ -1665,16 +1686,16 @@
             const chg = Number(it.change_pct || 0);
             const bg = _hmTileColorClass(chg);
             const spanCls = (sz !== 'mono' && idx === 0) ? 'col-span-2 py-1.5' : 'p-1';
-            return `<button type="button" onclick="selectTaiwanStock('${it.symbol}')" class="${bg} ${spanCls} border rounded text-left hover:brightness-125 transition truncate">
-              <div class="font-bold text-white truncate">${it.name}</div>
-              <div class="font-mono text-[9px] text-slate-200">${it.code} ${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%</div>
+            return `<button type="button" data-symbol="${escapeHtml(it.symbol)}" onclick="selectTaiwanStock(this.dataset.symbol)" class="${bg} ${spanCls} border rounded text-left hover:brightness-125 transition truncate">
+              <div class="font-bold text-white truncate">${escapeHtml(it.name)}</div>
+              <div class="font-mono text-[9px] text-slate-200">${escapeHtml(it.code)} ${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%</div>
             </button>`;
           }).join('');
           const twRet = Number(sec.turnover_weighted_return || 0);
           return `<div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2 space-y-1.5">
             <div class="flex items-center justify-between border-b border-slate-800 pb-1">
-              <span class="font-bold text-slate-200 truncate">${sec.industry}</span>
-              <span class="font-mono text-[9px] text-slate-400">量權:${twRet >= 0 ? '+' : ''}${twRet}% | 漲跌:${sec.advance_count}/${sec.decline_count}</span>
+              <span class="font-bold text-slate-200 truncate">${escapeHtml(sec.industry)}</span>
+              <span class="font-mono text-[9px] text-slate-400">量權:${twRet >= 0 ? '+' : ''}${twRet}% | 漲跌:${Number(sec.advance_count || 0)}/${Number(sec.decline_count || 0)}</span>
             </div>
             <div class="grid grid-cols-2 gap-1">${tiles}</div>
           </div>`;
@@ -1699,7 +1720,7 @@
             const idxSel = document.getElementById("twIndexSelect");
             if (idxSel) {
               const curIdx = idxSel.value;
-              idxSel.innerHTML = d.indices.map(ix => `<option value="${ix.symbol}">${ix.symbol} (${ix.name} - ${ix.tag})</option>`).join("");
+              idxSel.innerHTML = d.indices.map(ix => `<option value="${escapeHtml(ix.symbol)}">${escapeHtml(ix.symbol)} (${escapeHtml(ix.name)} - ${escapeHtml(ix.tag)})</option>`).join("");
               if (curIdx) idxSel.value = curIdx;
             }
           }
@@ -1707,7 +1728,7 @@
             const indSel = document.getElementById("twIndustrySelect");
             if (indSel) {
               const curInd = industry || "ALL";
-              indSel.innerHTML = `<option value="ALL">全部產業與ETF (依熱門度排序)</option>` + d.industries.map(x => `<option value="${x.industry}">${x.industry} (${x.count})</option>`).join("");
+              indSel.innerHTML = `<option value="ALL">全部產業與ETF (依熱門度排序)</option>` + d.industries.map(x => `<option value="${escapeHtml(x.industry)}">${escapeHtml(x.industry)} (${Number(x.count || 0)})</option>`).join("");
               indSel.value = curInd;
             }
           }
@@ -1715,7 +1736,7 @@
             const sel = document.getElementById("twChartSymbolSelect");
             if (sel) {
               const prev = sel.value;
-              sel.innerHTML = d.items.map((it, idx) => `<option value="${it.symbol}">#${idx + 1} ${it.symbol} (${it.name} - ${it.industry})</option>`).join("");
+              sel.innerHTML = d.items.map((it, idx) => `<option value="${escapeHtml(it.symbol)}">#${idx + 1} ${escapeHtml(it.symbol)} (${escapeHtml(it.name)} - ${escapeHtml(it.industry)})</option>`).join("");
               if (autoSelect) {
                 selectTaiwanStock(d.items[0].symbol);
               } else if (prev && Array.from(sel.options).some(o => o.value === prev)) {
@@ -1895,7 +1916,7 @@
           // 日誌
           if (d.logs && d.logs.length > 0) {
             const logBox = document.getElementById('cryptoLogs');
-            logBox.innerHTML = d.logs.map(l => `<div>${l}</div>`).join('');
+            logBox.innerHTML = d.logs.map(l => `<div>${escapeHtml(l)}</div>`).join('');
             logBox.scrollTop = logBox.scrollHeight;
           }
         }
@@ -2056,10 +2077,11 @@
         const d = await res.json();
         if (d.success) {
           document.getElementById('taiwanReportView').innerText = d.content;
+          const htmlView = document.getElementById('taiwanReportHtmlView');
           if (d.html_content) {
-            document.getElementById('taiwanReportHtmlView').innerHTML = d.html_content;
+            renderSandboxedReportHtml(htmlView, d.html_content);
           } else {
-            document.getElementById('taiwanReportHtmlView').innerText = d.content;
+            htmlView.textContent = d.content || '';
           }
         }
       } catch (e) {
@@ -2077,25 +2099,25 @@
           let html = '';
           html += `
             <div class="flex items-center justify-between text-[11px] text-slate-400 bg-slate-950 p-2 rounded-lg border border-slate-800 mb-2">
-              <span>已掃描 <strong class="text-white">${d.scanned_count || 15}</strong> 檔</span>
-              <span>符合突破門檻: <strong class="${d.qualified_count > 0 ? 'text-emerald-400' : 'text-amber-400'}">${d.qualified_count || 0}</strong> 檔</span>
+              <span>已掃描 <strong class="text-white">${Number(d.scanned_count || 15)}</strong> 檔</span>
+              <span>符合突破門檻: <strong class="${Number(d.qualified_count) > 0 ? 'text-emerald-400' : 'text-amber-400'}">${Number(d.qualified_count || 0)}</strong> 檔</span>
             </div>
           `;
 
           if (d.picks && d.picks.length > 0) {
             html += d.picks.map(p => `
-              <div onclick="selectTaiwanStock('${p.symbol}')" class="cursor-pointer hover:border-indigo-500/50 transition bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
+              <div data-symbol="${escapeHtml(p.symbol)}" onclick="selectTaiwanStock(this.dataset.symbol)" class="cursor-pointer hover:border-indigo-500/50 transition bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
                 <div>
                   <div class="flex items-center space-x-1.5">
-                    <span class="font-bold text-sm text-white">${p.symbol}</span>
+                    <span class="font-bold text-sm text-white">${escapeHtml(p.symbol)}</span>
                     <span class="text-[10px] px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-300">📈 點擊即時看盤</span>
                   </div>
-                  <span class="text-xs text-slate-400">$${p.close} (${p.change_pct > 0 ? '+' : ''}${p.change_pct}%)</span>
-                  <div class="text-[10px] text-slate-400 mt-1">${p.signals ? p.signals.join(', ') : '突破均線'}</div>
+                  <span class="text-xs text-slate-400">$${escapeHtml(p.close)} (${Number(p.change_pct) > 0 ? '+' : ''}${escapeHtml(p.change_pct)}%)</span>
+                  <div class="text-[10px] text-slate-400 mt-1">${p.signals ? escapeHtml(p.signals.join(', ')) : '突破均線'}</div>
                 </div>
                 <div class="text-right">
-                  <span class="text-xs font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400">評分 ${p.score}</span>
-                  <div class="text-[10px] text-slate-400 mt-1">目標: $${p.target_price} | 停損: $${p.stop_loss}</div>
+                  <span class="text-xs font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400">評分 ${escapeHtml(p.score)}</span>
+                  <div class="text-[10px] text-slate-400 mt-1">目標: $${escapeHtml(p.target_price)} | 停損: $${escapeHtml(p.stop_loss)}</div>
                 </div>
               </div>
             `).join('');
@@ -2107,18 +2129,18 @@
             `;
             if (d.near_picks && d.near_picks.length > 0) {
               html += d.near_picks.map(p => `
-                <div onclick="selectTaiwanStock('${p.symbol}')" class="cursor-pointer hover:border-amber-500/50 transition bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
+                <div data-symbol="${escapeHtml(p.symbol)}" onclick="selectTaiwanStock(this.dataset.symbol)" class="cursor-pointer hover:border-amber-500/50 transition bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
                   <div>
                     <div class="flex items-center space-x-1.5">
-                      <span class="font-bold text-sm text-slate-200">${p.symbol}</span>
+                      <span class="font-bold text-sm text-slate-200">${escapeHtml(p.symbol)}</span>
                       <span class="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300">觀察名單</span>
                     </div>
-                    <span class="text-xs text-slate-400">$${p.close} (${p.change_pct > 0 ? '+' : ''}${p.change_pct}%)</span>
-                    <div class="text-[10px] text-slate-400 mt-1">${p.signals ? p.signals.join(', ') : '盤整中'}</div>
+                    <span class="text-xs text-slate-400">$${escapeHtml(p.close)} (${Number(p.change_pct) > 0 ? '+' : ''}${escapeHtml(p.change_pct)}%)</span>
+                    <div class="text-[10px] text-slate-400 mt-1">${p.signals ? escapeHtml(p.signals.join(', ')) : '盤整中'}</div>
                   </div>
                   <div class="text-right">
-                    <span class="text-xs font-bold px-2 py-0.5 rounded bg-slate-800 text-amber-400">評分 ${p.score}</span>
-                    <div class="text-[10px] text-slate-400 mt-1">防守: $${p.stop_loss}</div>
+                    <span class="text-xs font-bold px-2 py-0.5 rounded bg-slate-800 text-amber-400">評分 ${escapeHtml(p.score)}</span>
+                    <div class="text-[10px] text-slate-400 mt-1">防守: $${escapeHtml(p.stop_loss)}</div>
                   </div>
                 </div>
               `).join('');
@@ -2134,14 +2156,14 @@
                   <span>🛡️ 空頭避險與轉弱監控 (點擊看盤)</span>
                 </div>
                 ${d.defense_hedges.map(h => `
-                  <div onclick="selectTaiwanStock('${h.symbol.split(' ')[0]}')" class="cursor-pointer hover:border-rose-500/50 transition bg-slate-950 border border-slate-800/80 rounded-xl p-2.5 flex items-center justify-between text-xs mb-1.5">
+                  <div data-symbol="${escapeHtml(String(h.symbol || '').split(' ')[0])}" onclick="selectTaiwanStock(this.dataset.symbol)" class="cursor-pointer hover:border-rose-500/50 transition bg-slate-950 border border-slate-800/80 rounded-xl p-2.5 flex items-center justify-between text-xs mb-1.5">
                     <div>
-                      <span class="font-bold text-amber-300">${h.symbol}</span>
-                      <div class="text-[10px] text-slate-400 mt-0.5">${h.reason}</div>
+                      <span class="font-bold text-amber-300">${escapeHtml(h.symbol)}</span>
+                      <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml(h.reason)}</div>
                     </div>
                     <div class="text-right">
-                      <span class="text-white font-mono">$${h.close}</span>
-                      <span class="text-[10px] ml-1.5 ${h.change_pct >= 0 ? 'text-rose-400' : 'text-emerald-400'} font-bold">(${h.change_pct > 0 ? '+' : ''}${h.change_pct}%)</span>
+                      <span class="text-white font-mono">$${escapeHtml(h.close)}</span>
+                      <span class="text-[10px] ml-1.5 ${Number(h.change_pct) >= 0 ? 'text-rose-400' : 'text-emerald-400'} font-bold">(${Number(h.change_pct) > 0 ? '+' : ''}${escapeHtml(h.change_pct)}%)</span>
                     </div>
                   </div>
                 `).join('')}
@@ -2169,13 +2191,15 @@
         if (d.success) {
           view.innerText = d.content;
           if (d.html_content) {
-            htmlView.innerHTML = d.html_content;
+            renderSandboxedReportHtml(htmlView, d.html_content);
+          } else {
+            htmlView.textContent = d.content || '';
           }
           fetchTaiwanMarket();
         }
       } catch (e) {
         view.innerText = "生成失敗，請檢視終端機記錄。";
-        htmlView.innerText = "生成失敗，請稍後重試。";
+        htmlView.textContent = "生成失敗，請稍後重試。";
       }
     }
 
@@ -2199,12 +2223,12 @@
       const st = String(a.status || '').toUpperCase();
       const rawId = String(a.brain_alpha_id || a.name || '').replace(/^BRAIN_/, '');
       if (st === 'BRAIN_COMPLETE' || st === 'SUBMISSION_CANDIDATE' || st === 'IS_CHECK_PASSED') {
-        return `<button onclick="submitDirectAlpha('${a.id}', '${rawId}')" class="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold transition">🚀 驗證並正式 Submit（不重跑模擬）</button>`;
+        return `<button data-vault-id="${escapeHtml(a.id)}" data-brain-id="${escapeHtml(rawId)}" onclick="submitDirectAlpha(this.dataset.vaultId, this.dataset.brainId)" class="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold transition">🚀 驗證並正式 Submit（不重跑模擬）</button>`;
       }
       if (st === 'SUBMITTED') {
         return `<span class="text-[10px] text-emerald-400 font-bold">✅ 已正式提交</span>`;
       }
-      return `<button onclick="testAlpha('${a.id}', '${encodeURIComponent(a.expression)}', 'worldquant')" class="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-bold transition">🧪 送往 BRAIN 模擬</button>`;
+      return `<button data-vault-id="${escapeHtml(a.id)}" data-expr="${escapeHtml(encodeURIComponent(a.expression || ''))}" onclick="testAlpha(this.dataset.vaultId, this.dataset.expr, 'worldquant')" class="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-bold transition">🧪 送往 BRAIN 模擬</button>`;
     }
 
     async function syncBrainChallengeScore(forceRefresh = false) {
@@ -2260,21 +2284,21 @@
             const fails = (inner.expected_failure_modes || []).join(', ') || 'NONE';
             return `<div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3 space-y-1.5">
               <div class="flex items-center justify-between">
-                <span class="font-bold text-indigo-300">${b.blueprint_id} (${b.family})</span>
-                <span class="font-mono text-[10px] text-slate-400">SHA:${(b.blueprint_hash || '').slice(0, 8)}</span>
+                <span class="font-bold text-indigo-300">${escapeHtml(b.blueprint_id)} (${escapeHtml(b.family)})</span>
+                <span class="font-mono text-[10px] text-slate-400">SHA:${escapeHtml((b.blueprint_hash || '').slice(0, 8))}</span>
               </div>
-              <div class="font-bold text-white">${b.title}</div>
-              <div class="text-[11px] text-slate-300"><strong>經濟假說:</strong> ${b.rationale}</div>
-              <div class="text-[11px] text-emerald-300"><strong>可證偽主張:</strong> ${b.falsifiable_claim}</div>
-              <div class="text-[10px] font-mono text-amber-300">預期失效模式: ${fails}</div>
-              <div class="text-[10px] font-mono bg-slate-950 p-1.5 rounded text-slate-300 truncate">${inner.expression_template || ''}</div>
+              <div class="font-bold text-white">${escapeHtml(b.title)}</div>
+              <div class="text-[11px] text-slate-300"><strong>經濟假說:</strong> ${escapeHtml(b.rationale)}</div>
+              <div class="text-[11px] text-emerald-300"><strong>可證偽主張:</strong> ${escapeHtml(b.falsifiable_claim)}</div>
+              <div class="text-[10px] font-mono text-amber-300">預期失效模式: ${escapeHtml(fails)}</div>
+              <div class="text-[10px] font-mono bg-slate-950 p-1.5 rounded text-slate-300 truncate">${escapeHtml(inner.expression_template || '')}</div>
             </div>`;
           }).join('');
         }
         const lBox = document.getElementById('brainResearchLessonsBox');
         if (lBox && lsData.success) {
           if (lsData.lessons && lsData.lessons.length > 0) {
-            lBox.innerHTML = lsData.lessons.map(l => `<div>[${l.family} / ${l.data_domain}] Gate: <strong class="text-rose-400">${l.failure_gate}</strong> | 有效修正: <strong class="text-emerald-300">${l.effective_fix || 'N/A'}</strong> | 已攔截無效微調: ${(l.ineffective_fixes || []).join(', ')}</div>`).join('');
+            lBox.innerHTML = lsData.lessons.map(l => `<div>[${escapeHtml(l.family)} / ${escapeHtml(l.data_domain)}] Gate: <strong class="text-rose-400">${escapeHtml(l.failure_gate)}</strong> | 有效修正: <strong class="text-emerald-300">${escapeHtml(l.effective_fix || 'N/A')}</strong> | 已攔截無效微調: ${escapeHtml((l.ineffective_fixes || []).join(', '))}</div>`).join('');
           }
         }
       } catch (e) {
@@ -2290,7 +2314,7 @@
         const d = await res.json();
         if (d.success) {
           const s = d.stats || {};
-          document.getElementById('brainTotalAlphas').innerHTML = `${d.count ?? 0} <span class="text-xs font-normal text-slate-400">組</span>`;
+          document.getElementById('brainTotalAlphas').innerHTML = `${Number(d.count ?? 0)} <span class="text-xs font-normal text-slate-400">組</span>`;
           document.getElementById('brainAvgSharpe').innerText = Number(s.avg_sharpe || 0).toFixed(2);
           document.getElementById('brainAvgFitness').innerText = Number(s.avg_fitness || 0).toFixed(2);
           document.getElementById('brainAvgTurnover').innerText = `${Number(s.avg_turnover_pct || 0).toFixed(2)}%`;
@@ -2309,18 +2333,18 @@
             return `
             <div class="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-1.5">
               <div class="flex items-center justify-between">
-                <span class="font-bold text-xs text-amber-300">${alphaIdLabel}</span>
-                <span class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-bold">${a.status}</span>
+                <span class="font-bold text-xs text-amber-300">${escapeHtml(alphaIdLabel)}</span>
+                <span class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-bold">${escapeHtml(a.status)}</span>
               </div>
-              <div class="font-mono text-[11px] text-slate-300 bg-slate-950 p-2 rounded">${a.expression}</div>
+              <div class="font-mono text-[11px] text-slate-300 bg-slate-950 p-2 rounded">${escapeHtml(a.expression)}</div>
               <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-400">
-                <span>Sharpe: <strong class="text-emerald-400">${a.sharpe}</strong></span>
-                <span>Fitness: <strong class="text-indigo-400">${a.fitness}</strong></span>
+                <span>Sharpe: <strong class="text-emerald-400">${escapeHtml(a.sharpe)}</strong></span>
+                <span>Fitness: <strong class="text-indigo-400">${escapeHtml(a.fitness)}</strong></span>
                 <span>Turnover: <strong class="text-slate-200">${(Number(a.turnover) * 100).toFixed(2)}%</strong></span>
-                <span>Margin: <strong class="text-slate-200">${marginText}</strong></span>
-                <span>IS-Check: <strong class="text-slate-200">${isChk}</strong></span>
-                <span>Self-Corr: <strong class="text-slate-200">${selfCorr}</strong></span>
-                <span class="text-slate-500 ml-auto">${a.created_at}</span>
+                <span>Margin: <strong class="text-slate-200">${escapeHtml(marginText)}</strong></span>
+                <span>IS-Check: <strong class="text-slate-200">${escapeHtml(isChk)}</strong></span>
+                <span>Self-Corr: <strong class="text-slate-200">${escapeHtml(selfCorr)}</strong></span>
+                <span class="text-slate-500 ml-auto">${escapeHtml(a.created_at)}</span>
               </div>
               <div class="flex items-center space-x-2 pt-1 border-t border-slate-800/80">
                 ${renderAlphaActionButton(a)}

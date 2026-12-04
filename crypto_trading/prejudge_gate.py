@@ -138,7 +138,8 @@ def prejudge_strategy(
     if df is None or df.empty:
         raise ValueError("Input OHLCV DataFrame is empty")
 
-    btc_full = None if (btc_df is None or symbol.upper() == "BTCUSDT") else btc_df
+    norm_sym = str(symbol or "").upper().replace("/", "").replace("-", "").replace("_", "").split(":")[0].strip()
+    btc_full = None if (btc_df is None or norm_sym == "BTCUSDT") else btc_df
     full_strat = _bind_btc_lead(strategy_factory(), btc_full)
     full_metrics = simulate_walkforward_oos(
         df,
@@ -164,11 +165,31 @@ def prejudge_strategy(
         slice_start = max(0, f_start - warmup_bars)
         fold_df = df.iloc[slice_start:f_end].copy()
         fold_warmup = max(100, f_start - slice_start)
-        btc_slice = (
-            btc_full.iloc[slice_start:f_end].copy()
-            if (btc_full is not None and len(btc_full) >= f_end)
-            else None
-        )
+        btc_slice: pd.DataFrame | None = None
+        if btc_full is not None and not btc_full.empty:
+            if "OpenTime" in fold_df.columns and "OpenTime" in btc_full.columns:
+                fold_ot = pd.to_numeric(fold_df["OpenTime"], errors="coerce").dropna()
+                btc_ot = pd.to_numeric(btc_full["OpenTime"], errors="coerce")
+                if not fold_ot.empty:
+                    t_min, t_max = fold_ot.min(), fold_ot.max()
+                    cand_btc = btc_full[(btc_ot >= t_min) & (btc_ot <= t_max)].copy()
+                    btc_slice = cand_btc if not cand_btc.empty else None
+            elif "Timestamp" in fold_df.columns and "Timestamp" in btc_full.columns:
+                fold_ts = pd.to_datetime(fold_df["Timestamp"], utc=True, errors="coerce").dropna()
+                btc_ts = pd.to_datetime(btc_full["Timestamp"], utc=True, errors="coerce")
+                if not fold_ts.empty:
+                    t_min, t_max = fold_ts.min(), fold_ts.max()
+                    cand_btc = btc_full[(btc_ts >= t_min) & (btc_ts <= t_max)].copy()
+                    btc_slice = cand_btc if not cand_btc.empty else None
+            elif isinstance(fold_df.index, pd.DatetimeIndex) and isinstance(btc_full.index, pd.DatetimeIndex):
+                f_idx = fold_df.index.tz_localize("UTC") if fold_df.index.tz is None else fold_df.index.tz_convert("UTC")
+                b_idx = btc_full.index.tz_localize("UTC") if btc_full.index.tz is None else btc_full.index.tz_convert("UTC")
+                if len(f_idx) > 0:
+                    t_min, t_max = f_idx.min(), f_idx.max()
+                    cand_btc = btc_full[(b_idx >= t_min) & (b_idx <= t_max)].copy()
+                    btc_slice = cand_btc if not cand_btc.empty else None
+            elif len(btc_full) >= f_end:
+                btc_slice = btc_full.iloc[slice_start:f_end].copy()
         fold_strat = _bind_btc_lead(strategy_factory(), btc_slice)
         fm = simulate_walkforward_oos(
             fold_df,
