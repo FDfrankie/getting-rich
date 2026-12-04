@@ -486,6 +486,49 @@ def simulate_walkforward_oos(
     )
 
 
+def evaluate_double_oos_nested_gate(
+    inner_metrics: WalkForwardMetrics,
+    outer_metrics: WalkForwardMetrics,
+    *,
+    min_sharpe_ratio: float = 0.60,
+    min_pf_ratio: float = 0.70,
+    max_dd_expansion: float = 1.50,
+) -> dict[str, Any]:
+    """P83 Double Out-of-Sample (Nested Walk-Forward) stability gate preventing overfit promotion."""
+    inner_sharpe = float(inner_metrics.sharpe_annualized)
+    outer_sharpe = float(outer_metrics.sharpe_annualized)
+    inner_pf = float(inner_metrics.profit_factor)
+    outer_pf = float(outer_metrics.profit_factor)
+    inner_dd = max(0.25, float(inner_metrics.max_drawdown_pct))
+    outer_dd = float(outer_metrics.max_drawdown_pct)
+
+    sharpe_ratio = outer_sharpe / inner_sharpe if inner_sharpe > 0 else (1.0 if outer_sharpe > 0 else 0.0)
+    pf_ratio = outer_pf / inner_pf if inner_pf > 0 else (1.0 if outer_pf > 0 else 0.0)
+    dd_expansion = outer_dd / inner_dd
+
+    reasons: list[str] = []
+    if not inner_metrics.gate_passed:
+        reasons.append("inner_oos_gate_failed")
+    if not outer_metrics.gate_passed:
+        reasons.append("outer_oos_gate_failed")
+    if sharpe_ratio < float(min_sharpe_ratio):
+        reasons.append(f"sharpe_stability_ratio={sharpe_ratio:.2f}<{min_sharpe_ratio}")
+    if pf_ratio < float(min_pf_ratio):
+        reasons.append(f"pf_stability_ratio={pf_ratio:.2f}<{min_pf_ratio}")
+    if dd_expansion > float(max_dd_expansion):
+        reasons.append(f"dd_expansion_ratio={dd_expansion:.2f}>{max_dd_expansion}")
+
+    passed = len(reasons) == 0
+    return {
+        "nested_promote_passed": passed,
+        "verdict": "PROMOTE" if passed else "REJECT_OVERFIT",
+        "sharpe_stability_ratio": round(sharpe_ratio, 4),
+        "pf_stability_ratio": round(pf_ratio, 4),
+        "dd_expansion_ratio": round(dd_expansion, 4),
+        "reasons": reasons,
+    }
+
+
 def write_profitability_report(
     results: list[WalkForwardMetrics],
     out_dir: pathlib.Path,

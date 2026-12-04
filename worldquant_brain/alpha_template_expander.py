@@ -379,6 +379,55 @@ _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {
             f"group_rank(ts_decay_linear(ts_delta(est_eps, 10) / (close + 0.001), 6), {grp or 'subindustry'})",
         ),
     ],
+    # P83 Global 11-Region <4-op Consultant Full-Corpus Weapons
+    "LOTTERY_MAX_EFFECT": [
+        lambda grp=None, transform=None: (
+            "P83_Lottery_Max_Reversal",
+            "-rank(ts_max(returns, 20))",
+        ),
+        lambda grp=None, transform=None: (
+            "P83_Lottery_Max_Group",
+            f"group_rank(-ts_max(returns, 20), {grp or 'industry'})",
+        ),
+    ],
+    "IDIOSYNCRATIC_VOL_IVOL": [
+        lambda grp=None, transform=None: (
+            "P83_IVOL_Residual",
+            f"-rank(ts_std_dev(group_neutralize(returns, {grp or 'subindustry'}), 60))",
+        ),
+    ],
+    "AMIHUD_ILLIQUIDITY": [
+        lambda grp=None, transform=None: (
+            "P83_Amihud_Illiq",
+            "rank(ts_mean(abs(returns) / (volume * close + 0.0001), 20))",
+        ),
+        lambda grp=None, transform=None: (
+            "P83_Amihud_Illiq_Sector",
+            f"group_rank(ts_mean(abs(returns) / (volume * close + 0.0001), 20), {grp or 'sector'})",
+        ),
+    ],
+    "HIGHER_MOMENTS_SKEWNESS": [
+        lambda grp=None, transform=None: (
+            "P83_Higher_Moments_Skew",
+            "-rank(ts_skewness(returns, 60))",
+        ),
+    ],
+    "ACCRUALS_X_REVISION": [
+        lambda grp=None, transform=None: (
+            "P83_Accruals_x_Revision",
+            "rank(ts_backfill((cashflow_op - net_income) / (cap + 0.001), 60)) + rank(ts_delta(ts_backfill(est_eps, 20), 20) / (close + 0.001))",
+        ),
+    ],
+    "VECTOR_BACKFILL_COVERAGE": [
+        lambda grp=None, transform=None: (
+            "P83_VecAvg_TsBackfill",
+            f"group_rank(ts_backfill(vec_avg(anl4_afv4_eps_mean), 20), {grp or 'sector'})",
+        ),
+        lambda grp=None, transform=None: (
+            "P83_VecStddev_GroupBackfill",
+            f"-group_rank(group_backfill(vec_stddev(anl4_afv4_eps_mean), {grp or 'subindustry'}, 20), {grp or 'subindustry'})",
+        ),
+    ],
 }
 
 

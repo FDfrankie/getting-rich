@@ -924,9 +924,26 @@ class CryptoTradingBot:
                     btc_df = _cached_btc
             except Exception:
                 pass
-        if btc_df is not None:
+        dvol_z: float | None = None
+        if str(getattr(self.strategy, "preferred_timeframe", "") or "") == "4h" or "cta_donchian_trend" in str(getattr(self.strategy, "name", "") or ""):
             try:
-                df_strat = self.strategy.generate_signals(df_exec, btc_df=btc_df)
+                from crypto_trading.deribit_vol_loader import fetch_deribit_dvol_snapshot
+                _allow_net = not bool(os.getenv("PYTEST_CURRENT_TEST"))
+                _dvol_snap = fetch_deribit_dvol_snapshot("BTC", allow_network=_allow_net)
+                dvol_z = float(_dvol_snap.get("dvol_zscore", 0.0))
+            except Exception:
+                dvol_z = None
+
+        import inspect
+        _gen_params = inspect.signature(self.strategy.generate_signals).parameters
+        _gen_kwargs: dict[str, Any] = {}
+        if btc_df is not None and "btc_df" in _gen_params:
+            _gen_kwargs["btc_df"] = btc_df
+        if dvol_z is not None and "dvol_zscore" in _gen_params:
+            _gen_kwargs["dvol_zscore"] = dvol_z
+        if _gen_kwargs:
+            try:
+                df_strat = self.strategy.generate_signals(df_exec, **_gen_kwargs)
             except TypeError:
                 df_strat = self.strategy.generate_signals(df_exec)
         else:

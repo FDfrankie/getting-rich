@@ -3,7 +3,115 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Mapping
+from typing import Any, Mapping, Sequence
+
+
+def compute_conformal_var_leverage_cap(
+    returns_series: Sequence[float] | Any,
+    *,
+    target_alpha: float = 0.025,
+    max_tail_loss_pct: float = 0.04,
+    decay: float = 0.94,
+    min_leverage: float = 0.25,
+    max_leverage: float = 3.0,
+) -> dict[str, Any]:
+    """Regime-weighted Conformal 97.5% Tail-Risk VaR dynamic leverage cap."""
+    import numpy as np
+
+    try:
+        arr = np.asarray(list(returns_series), dtype=np.float64)
+        arr = arr[np.isfinite(arr)]
+    except Exception:
+        arr = np.asarray([], dtype=np.float64)
+
+    n = int(len(arr))
+    if n < 5:
+        return {
+            "conformal_var_pct": 0.0,
+            "leverage_cap": 1.0,
+            "sample_size": n,
+            "regime_vol_ratio": 1.0,
+        }
+
+    losses = np.maximum(0.0, -arr)
+    alpha = max(1e-4, min(0.25, float(target_alpha)))
+    q_target = 1.0 - alpha
+    # Finite-sample conformal correction: ceil((n + 1) * (1 - alpha)) / n capped <= 1.0
+    q_conformal = min(1.0, max(q_target, math.ceil((n + 1) * q_target) / max(1, n)))
+
+    exponents = np.arange(n - 1, -1, -1, dtype=np.float64)
+    weights = np.power(max(0.5, min(0.999, float(decay))), exponents)
+    weights /= np.sum(weights)
+
+    order = np.argsort(losses, kind="mergesort")
+    sorted_losses = losses[order]
+    cum_w = np.cumsum(weights[order])
+    idx = int(np.searchsorted(cum_w, q_conformal, side="left"))
+    idx = min(max(0, idx), n - 1)
+    conformal_var = float(sorted_losses[idx])
+
+    recent_vol = float(np.std(arr[-min(n, 10):])) if n >= 5 else 0.01
+    full_vol = float(np.std(arr)) if n >= 5 else 0.01
+    vol_ratio = recent_vol / max(full_vol, 1e-8)
+
+    raw_cap = float(max_tail_loss_pct) / max(conformal_var, 1e-4)
+    lev_cap = max(float(min_leverage), min(float(max_leverage), raw_cap))
+    return {
+        "conformal_var_pct": round(conformal_var, 6),
+        "leverage_cap": round(lev_cap, 4),
+        "sample_size": n,
+        "regime_vol_ratio": round(vol_ratio, 4),
+    }
+
+
+def apply_correlation_discount(
+    symbol: str,
+    requested_notional: float,
+    active_positions: Mapping[str, float],
+    corr_matrix: Mapping[str, Mapping[str, float]] | None,
+    *,
+    corr_threshold: float = 0.75,
+    proposed_side: str = "LONG",
+) -> dict[str, Any]:
+    """HRP / Pairwise Correlation Discount preventing hidden multi-coin stacked bets."""
+    req = max(0.0, float(requested_notional))
+    if not corr_matrix or not active_positions:
+        return {"adjusted_notional": req, "discount_factor": 1.0, "correlated_peers": []}
+
+    sym_u = str(symbol or "").strip().upper()
+    side_sign = -1.0 if str(proposed_side or "LONG").strip().upper() == "SHORT" else 1.0
+    corr_sum = 0.0
+    peers: list[dict[str, Any]] = []
+
+    sym_row = corr_matrix.get(sym_u) or corr_matrix.get(symbol) or {}
+    for other, pos_val in active_positions.items():
+        other_u = str(other or "").strip().upper()
+        if other_u == sym_u:
+            continue
+        p_f = float(pos_val or 0.0)
+        if abs(p_f) <= 0.0:
+            continue
+        # Only discount same-direction directional stacking (positive signed positions default same side)
+        other_sign = -1.0 if p_f < 0.0 else 1.0
+        if other_sign != side_sign:
+            continue
+        rho = sym_row.get(other_u)
+        if rho is None:
+            rho = sym_row.get(other)
+        if rho is None:
+            other_row = corr_matrix.get(other_u) or corr_matrix.get(other) or {}
+            rho = other_row.get(sym_u, other_row.get(symbol, 0.0))
+        rho_f = float(rho or 0.0)
+        if rho_f > float(corr_threshold):
+            corr_sum += rho_f
+            peers.append({"symbol": other, "rho": round(rho_f, 4)})
+
+    discount_factor = 1.0 / (1.0 + max(0.0, corr_sum))
+    return {
+        "adjusted_notional": round(req * discount_factor, 2),
+        "discount_factor": round(discount_factor, 4),
+        "correlated_peers": peers,
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +159,9 @@ class PortfolioRiskAllocator:
         is_reduce_only: bool = False,
         min_notional_usdt: float = 0.0,
         current_drawdown_pct: float = 0.0,
+        corr_matrix: Mapping[str, Mapping[str, float]] | None = None,
+        returns_series: Sequence[float] | Any = None,
+        proposed_side: str = "LONG",
     ) -> PortfolioAllocationDecision:
         if not math.isfinite(float(requested_notional_usdt)) or not math.isfinite(float(current_drawdown_pct)):
             return PortfolioAllocationDecision(False, symbol, 0.0, "NON_FINITE_INPUT")
@@ -68,6 +179,20 @@ class PortfolioRiskAllocator:
             return PortfolioAllocationDecision(False, symbol, 0.0, "TRADING_STATE_HALTED")
         current_sym = abs(float(active_positions_notional.get(symbol, 0.0)))
         req = max(0.0, float(requested_notional_usdt))
+        if not is_reduce_only and req > 0.0:
+            if corr_matrix:
+                corr_adj = apply_correlation_discount(
+                    symbol,
+                    req,
+                    active_positions_notional,
+                    corr_matrix,
+                    proposed_side=proposed_side,
+                )
+                req = float(corr_adj["adjusted_notional"])
+            if returns_series is not None:
+                cvar_info = compute_conformal_var_leverage_cap(returns_series)
+                var_cap_notional = self.total_equity_usdt * float(cvar_info["leverage_cap"])
+                req = min(req, var_cap_notional)
         if is_reduce_only:
             if current_sym <= 0.0:
                 return PortfolioAllocationDecision(False, symbol, 0.0, "REDUCE_ONLY_NO_POSITION")

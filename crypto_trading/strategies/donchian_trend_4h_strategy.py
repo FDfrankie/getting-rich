@@ -34,7 +34,7 @@ BARS_PER_YEAR_MAP: dict[str, float] = {
 
 
 class DonchianTrend4hStrategy(BaseStrategy):
-    """P78 4h CTA Donchian Breakout + EMA Trend + Kaufman ER + Vol-Targeted Sizing."""
+    """P78/P83 4h CTA Donchian Breakout + Garman-Klass Vol + Taker Flow + Hurst/CUSUM + Weekend/Deribit Guards."""
 
     def __init__(
         self,
@@ -51,6 +51,7 @@ class DonchianTrend4hStrategy(BaseStrategy):
         target_ann_vol: float = 0.25,
         min_leverage_scale: float = 0.20,
         max_leverage_scale: float = 1.0,
+        hurst_window: int = 64,
     ) -> None:
         self.timeframe = str(timeframe or "4h").strip().lower()
         self.preferred_timeframe = self.timeframe
@@ -70,6 +71,7 @@ class DonchianTrend4hStrategy(BaseStrategy):
         self.target_ann_vol = float(target_ann_vol)
         self.min_leverage_scale = float(min_leverage_scale)
         self.max_leverage_scale = float(max_leverage_scale)
+        self.hurst_window = max(16, int(hurst_window))
         self.hold_until_sl_tp = True
         self.max_hold_bars = 0  # No arbitrary timeout on multi-week trends
         self.enable_pyramiding = False
@@ -90,8 +92,10 @@ class DonchianTrend4hStrategy(BaseStrategy):
         df: pd.DataFrame,
         *,
         btc_df: pd.DataFrame | None = None,
+        dvol_zscore: float | None = None,
     ) -> pd.DataFrame:
-        """Strictly causal Donchian(30/15) + EMA(20/60) + ER(20) + OI/Funding + BTC 4h Lead-Lag + Meta-Labeling."""
+        """Strictly causal Donchian(30/15) + EMA(20/60) + ER(20) + P83 Garman-Klass/Taker/Hurst/CUSUM/Weekend/Deribit."""
+        from crypto_trading.deribit_vol_loader import is_friday_expiry_gamma_window
         from crypto_trading.derivatives_data_loader import normalize_derivative_columns
         from crypto_trading.meta_labeling import compute_4h_meta_label_probability
 
@@ -149,15 +153,85 @@ class DonchianTrend4hStrategy(BaseStrategy):
 
         log_ret = np.log(np.maximum(close, 1e-9) / np.maximum(prev_c.to_numpy(dtype=np.float64), 1e-9))
         bars_per_year = BARS_PER_YEAR_MAP.get(self.timeframe, 2190.0)
-        ann_vol = (
-            pd.Series(log_ret, index=out.index).rolling(48, min_periods=14).std().fillna(0.01).to_numpy(dtype=np.float64)
-            * math.sqrt(bars_per_year)
-        )
+        # P83: Garman-Klass range volatility (falls back gracefully to close-to-close if Open missing/invalid)
+        if "Open" in out.columns:
+            open_arr = pd.to_numeric(out["Open"], errors="coerce").fillna(close_s).to_numpy(dtype=np.float64)
+            hl_log = np.log(np.maximum(high, 1e-9) / np.maximum(low, 1e-9))
+            co_log = np.log(np.maximum(close, 1e-9) / np.maximum(open_arr, 1e-9))
+            gk_var_bar = np.maximum(0.0, 0.5 * (hl_log ** 2) - (2.0 * math.log(2.0) - 1.0) * (co_log ** 2))
+            gk_var_mean = pd.Series(gk_var_bar, index=out.index).rolling(48, min_periods=14).mean().fillna(0.0001).to_numpy(dtype=np.float64)
+            gk_ann_vol = np.sqrt(np.maximum(gk_var_mean, 1e-10) * bars_per_year)
+        else:
+            gk_ann_vol = (
+                pd.Series(log_ret, index=out.index).rolling(48, min_periods=14).std().fillna(0.01).to_numpy(dtype=np.float64)
+                * math.sqrt(bars_per_year)
+            )
         vol_lev = np.clip(
-            self.target_ann_vol / np.maximum(ann_vol, 0.15),
+            self.target_ann_vol / np.maximum(gk_ann_vol, 0.15),
             self.min_leverage_scale,
             self.max_leverage_scale,
         )
+
+        # P83: 4h native Taker Imbalance = 2 * (taker_buy / vol) - 1
+        taker_col = "taker_buy_base_volume" if "taker_buy_base_volume" in out.columns else (
+            "TakerBuyBaseVol" if "TakerBuyBaseVol" in out.columns else None
+        )
+        if taker_col is not None and "Volume" in out.columns:
+            tbv = pd.to_numeric(out[taker_col], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+            vol_arr = pd.to_numeric(out["Volume"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+            taker_imbalance = np.where(
+                vol_arr > 0.0,
+                np.clip(2.0 * (tbv / np.maximum(vol_arr, 1e-9)) - 1.0, -1.0, 1.0),
+                0.0,
+            )
+        else:
+            taker_imbalance = np.zeros(n, dtype=np.float64)
+
+        # P83: Causal Rolling Hurst Exponent (variance ratio over hurst_window) + Symmetric CUSUM
+        r1_s = pd.Series(log_ret, index=out.index)
+        r4_s = r1_s.rolling(4, min_periods=4).sum()
+        var1 = r1_s.rolling(self.hurst_window, min_periods=16).var()
+        var4 = r4_s.rolling(self.hurst_window, min_periods=16).var()
+        vr = (var4 / (4.0 * np.maximum(var1, 1e-12))).replace([np.inf, -np.inf], np.nan)
+        hurst_arr = (0.5 + 0.5 * np.log2(np.maximum(vr, 1e-6))).fillna(0.5).clip(0.1, 0.9).to_numpy(dtype=np.float64)
+
+        r_std = r1_s.rolling(self.er_window, min_periods=10).std().fillna(0.01).to_numpy(dtype=np.float64)
+        z_ret = log_ret / np.maximum(r_std, 1e-6)
+        cusum_scores = np.zeros(n, dtype=np.float64)
+        c_pos = 0.0
+        c_neg = 0.0
+        for idx in range(1, n):
+            c_pos = max(0.0, c_pos + z_ret[idx] - 0.5)
+            c_neg = min(0.0, c_neg + z_ret[idx] + 0.5)
+            cusum_scores[idx] = max(c_pos, -c_neg)
+            if cusum_scores[idx] > 3.0:
+                c_pos = 0.0
+                c_neg = 0.0
+
+        # P83: UTC weekday & Friday expiry gamma window arrays
+        if isinstance(out.index, pd.DatetimeIndex):
+            dt_idx = out.index.tz_localize("UTC") if out.index.tz is None else out.index.tz_convert("UTC")
+        elif "OpenTime" in out.columns:
+            ot_num = pd.to_numeric(out["OpenTime"], errors="coerce").fillna(0.0)
+            unit = "ms" if float(ot_num.max() or 0.0) > 1e12 else "s"
+            dt_idx = pd.DatetimeIndex(pd.to_datetime(ot_num, unit=unit, utc=True, errors="coerce"))
+        else:
+            dt_idx = None
+
+        if dt_idx is not None:
+            is_weekend = np.asarray(dt_idx.weekday >= 5, dtype=bool)
+            hour_arr = np.asarray(dt_idx.hour, dtype=np.float64) + np.asarray(dt_idx.minute, dtype=np.float64) / 60.0
+            is_expiry_win = np.asarray((dt_idx.weekday == 4) & (hour_arr >= 6.0) & (hour_arr <= 10.0), dtype=bool)
+        else:
+            is_weekend = np.zeros(n, dtype=bool)
+            is_expiry_win = np.zeros(n, dtype=bool)
+
+        if dvol_zscore is not None:
+            dvol_z_arr = np.full(n, float(dvol_zscore), dtype=np.float64)
+        elif "DVOL_ZSCORE" in out.columns:
+            dvol_z_arr = pd.to_numeric(out["DVOL_ZSCORE"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+        else:
+            dvol_z_arr = np.zeros(n, dtype=np.float64)
 
         # Causal derivatives columns (graceful neutral fallback if offline/absent)
         if "OI_QUADRANT" in out.columns:
@@ -220,6 +294,14 @@ class DonchianTrend4hStrategy(BaseStrategy):
                     scale *= 0.5
                 elif btc_dir[i] > 0:
                     btc_align[i] = 1
+                if taker_imbalance[i] < 0.0:
+                    scale *= 0.5
+                if hurst_arr[i] < 0.46:
+                    scale *= 0.5
+                if is_weekend[i] and not (taker_imbalance[i] > 0.0 and q_i == "FRESH_LONG"):
+                    scale *= 0.5
+                if dvol_z_arr[i] > 2.0 or is_expiry_win[i] or is_friday_expiry_gamma_window(out.index[i] if isinstance(out.index, pd.DatetimeIndex) else None):
+                    scale *= 0.5
                 signals[i] = float(vol_lev[i]) * scale
             elif close[i] < don_lo[i] and ema_fast[i] < ema_slow[i]:
                 scale = 1.0
@@ -231,6 +313,14 @@ class DonchianTrend4hStrategy(BaseStrategy):
                     scale *= 0.5
                 elif btc_dir[i] < 0:
                     btc_align[i] = 1
+                if taker_imbalance[i] > 0.0:
+                    scale *= 0.5
+                if hurst_arr[i] < 0.46:
+                    scale *= 0.5
+                if is_weekend[i] and not (taker_imbalance[i] < 0.0 and q_i == "FRESH_SHORT"):
+                    scale *= 0.5
+                if dvol_z_arr[i] > 2.0 or is_expiry_win[i] or is_friday_expiry_gamma_window(out.index[i] if isinstance(out.index, pd.DatetimeIndex) else None):
+                    scale *= 0.5
                 signals[i] = -float(vol_lev[i]) * scale
 
         out["ATR"] = atr
@@ -242,6 +332,12 @@ class DonchianTrend4hStrategy(BaseStrategy):
         out["exit_don_hi"] = exit_hi
         out["exit_don_lo"] = exit_lo
         out["efficiency_ratio"] = er
+        out["gk_ann_vol"] = gk_ann_vol
+        out["taker_imbalance"] = taker_imbalance
+        out["hurst_exp"] = hurst_arr
+        out["cusum_score"] = cusum_scores
+        out["is_utc_weekend"] = is_weekend
+        out["dvol_zscore"] = dvol_z_arr
         out["vol_leverage"] = vol_lev
         out["btc_trend_align"] = btc_align
 

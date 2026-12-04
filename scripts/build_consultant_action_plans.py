@@ -229,6 +229,8 @@ def build_consultant_plans(
             "total_merged_alphas": len(merged_by_id),
             "submitted_active_count": len(submitted_list),
             "reserve_pool_scanned": len(reserve_pool),
+            "orthogonal_cluster_count": int(reserve_plan.get("orthogonal_cluster_count", 0)),
+            "orthogonal_selected_count": int(reserve_plan.get("orthogonal_selected_count", 0)),
             "activation_ready_count": len(tagged_activation),
             "submission_ladder_count": int(reserve_plan.get("submission_ladder_count", len(tagged_activation))),
             "power_pool_eligible_count": power_pool_count,

@@ -725,6 +725,91 @@ def build_consultant_overfit_probes(
     ]
 
 
+def cluster_orthogonal_reserve_alphas(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    max_per_cluster: int = 2,
+    jaccard_threshold: float = 0.55,
+    skeleton_fn: Any = None,
+) -> dict[str, Any]:
+    """Group reserve Alphas into orthogonal structural clusters and select top Value Factor x DSR representatives."""
+    import re
+
+    _BOILERPLATE_TOKENS = {
+        "n", "rank", "group_rank", "group_neutralize", "group_zscore", "group_scale",
+        "ts_backfill", "group_backfill", "ts_rank", "ts_mean", "ts_std_dev",
+        "ts_decay_linear", "ts_delta", "subindustry", "industry", "sector",
+        "market", "country", "cap", "close", "returns", "volume",
+    }
+
+    def _tokens(expr: str, row: Mapping[str, Any]) -> set[str]:
+        skel = str(skeleton_fn(expr) or expr) if callable(skeleton_fn) else expr
+        all_toks = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", skel.lower()))
+        core_toks = all_toks - _BOILERPLATE_TOKENS
+        toks = core_toks if core_toks else all_toks
+        ds = str(row.get("dataset_id") or "").strip().lower()
+        if ds:
+            toks.add(f"ds:{ds}")
+        return toks or {"empty"}
+
+    def _score(row: Mapping[str, Any]) -> float:
+        q = evaluate_consultant_alpha_quality(row)
+        sh = float(row.get("sharpe") or 0.0)
+        fit = float(row.get("fitness") or 0.0)
+        dsr = float(row.get("dsr") or 0.0)
+        vf_bonus = 2.0 if q.get("value_factor_passed") else 1.0
+        dsr_mult = 1.0 + max(0.0, dsr)
+        return round((max(0.0, fit) * 1.5 + max(0.0, sh)) * vf_bonus * dsr_mult, 6)
+
+    ranked = sorted(records, key=_score, reverse=True)
+    clusters: list[dict[str, Any]] = []  # {id, sig, tokens, members}
+    for row in ranked:
+        expr = str(row.get("expression") or "").strip()
+        if not expr:
+            continue
+        reg = str((row.get("settings") or {}).get("region") or row.get("region") or "USA").strip().upper()
+        cat = _infer_pyramid_category(row)
+        sig = (reg, cat)
+        toks = _tokens(expr, row)
+
+        matched_cluster = None
+        for cl in clusters:
+            if cl["sig"] != sig:
+                continue
+            ref_toks = cl["tokens"]
+            inter = len(toks & ref_toks)
+            union = max(1, len(toks | ref_toks))
+            if (inter / union) >= float(jaccard_threshold):
+                matched_cluster = cl
+                break
+
+        if matched_cluster is None:
+            cid = f"ORTHO_{len(clusters) + 1:04d}_{reg}_{cat}"
+            clusters.append({"id": cid, "sig": sig, "tokens": toks, "members": [row]})
+        else:
+            matched_cluster["members"].append(row)
+
+    selected: list[dict[str, Any]] = []
+    cap = max(1, int(max_per_cluster))
+    for cl in clusters:
+        csize = len(cl["members"])
+        for rank_idx, member in enumerate(cl["members"][:cap]):
+            enriched = dict(member)
+            enriched["orthogonal_cluster_id"] = cl["id"]
+            enriched["cluster_size"] = csize
+            enriched["cluster_rank"] = rank_idx + 1
+            enriched["cluster_composite_score"] = _score(member)
+            selected.append(enriched)
+
+    selected.sort(key=lambda r: float(r.get("cluster_composite_score") or 0.0), reverse=True)
+    return {
+        "input_count": len(records),
+        "orthogonal_cluster_count": len(clusters),
+        "selected_count": len(selected),
+        "selected": selected,
+    }
+
+
 def build_reserve_activation_and_port_plan(
     reserve_alphas: Sequence[Mapping[str, Any]],
     *,
@@ -732,9 +817,16 @@ def build_reserve_activation_and_port_plan(
     skeleton_fn: Any = None,
     max_port_families: int = 10,
 ) -> dict[str, Any]:
-    """Filter backed-up consultant_reserve gems for cluster_ladder submission AND cross-region transfer porting."""
-    ladder = order_candidates_cluster_ladder(
+    """Filter backed-up consultant_reserve gems through orthogonal clustering, cluster_ladder & cross-region porting."""
+    ortho_res = cluster_orthogonal_reserve_alphas(
         reserve_alphas,
+        max_per_cluster=2,
+        jaccard_threshold=0.55,
+        skeleton_fn=skeleton_fn,
+    )
+    clustered_pool = ortho_res["selected"] if ortho_res["selected"] else list(reserve_alphas)
+    ladder = order_candidates_cluster_ladder(
+        clustered_pool,
         skeleton_fn=skeleton_fn,
         sharpe_step_ratio=1.10,
         require_value_factor=True,
@@ -778,6 +870,9 @@ def build_reserve_activation_and_port_plan(
             break
 
     return {
+        "input_reserve_count": int(ortho_res["input_count"]),
+        "orthogonal_cluster_count": int(ortho_res["orthogonal_cluster_count"]),
+        "orthogonal_selected_count": int(ortho_res["selected_count"]),
         "submission_ladder_count": len(ladder),
         "submission_ladder": ladder,
         "port_families_selected": len(seen_fams),
