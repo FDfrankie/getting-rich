@@ -42,7 +42,7 @@ PARAMS = {
 REPORT_SCHEDULE_TIME = "08:00"
 
 # 報告儲存目錄
-REPORTS_DIR = os.path.join(os.path.dirname(__file__), "reports")
+REPORTS_DIR = os.getenv("REPORTS_DIR", "").strip() or os.path.join(os.path.dirname(__file__), "reports")
 os.makedirs(REPORTS_DIR, exist_ok=True)
 
 # 外部推播設定 (可填入 LINE Notify Token 或 Discord Webhook URL)

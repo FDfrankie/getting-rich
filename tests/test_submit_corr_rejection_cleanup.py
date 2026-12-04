@@ -24,6 +24,16 @@ class _FakeResp:
 
 
 class TestSubmitCorrRejectionCleanup(unittest.TestCase):
+    def setUp(self) -> None:
+        self._env_patch = patch.dict(
+            os.environ,
+            {"BRAIN_AUTO_SUBMIT_ENABLED": "true", "BRAIN_RESERVE_PROTECT_ENABLED": "false"},
+        )
+        self._env_patch.start()
+
+    def tearDown(self) -> None:
+        self._env_patch.stop()
+
     def _make_client(self, tmpdir: str) -> BrainClient:
         with patch.dict(os.environ, {"BRAIN_EMAIL": "u@example.com", "BRAIN_PASSWORD": "pw"}):
             c = BrainClient(poll_interval=0.01)

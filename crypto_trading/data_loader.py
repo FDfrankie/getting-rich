@@ -234,8 +234,9 @@ class CryptoDataLoader:
                         cdf.set_index(ts_col, inplace=True)
                     cdf.rename(columns={"open": "Open", "high": "High", "low": "Low", "close": "Close", "volume": "Volume"}, inplace=True)
                     req_cols = ["Open", "High", "Low", "Close", "Volume"]
+                    opt_cols = [c for c in ("TakerBuyBaseVol", "taker_buy_base_volume", "OpenTime") if c in cdf.columns]
                     if all(c in cdf.columns for c in req_cols) and len(cdf) >= 20:
-                        cdf = cdf[req_cols].tail(limit)
+                        cdf = cdf[req_cols + opt_cols].tail(limit)
                         if validate:
                             ok, reason = validate_ohlcv(cdf, timeframe=target_timeframe, now_utc=now_utc)
                             if not ok:

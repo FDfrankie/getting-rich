@@ -4,8 +4,11 @@ Connects trained PPO Agent into the BacktestEngine and BotRunner.
 Supports continuous position weight [-1.0, 1.0] discretization or direct sizing.
 """
 
+from __future__ import annotations
+
 import json
 import os
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -77,7 +80,13 @@ class RLAlphaStrategy(BaseStrategy):
             return True
         return True
 
-    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+    def generate_signals(
+        self,
+        df: pd.DataFrame,
+        *,
+        btc_df: pd.DataFrame | None = None,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
         df = df.copy()
         if not self.is_ready:
             df["signal"] = 0.0

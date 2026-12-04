@@ -25,6 +25,7 @@ PV_FIELDS = {"close", "open", "high", "low", "volume", "vwap", "returns"}
 NON_PV_MARKERS = (
     "operating_", "sales", "assets", "liabilities", "debt", "equity", "ebitda",
     "cap", "target_price", "eps_consensus", "opt6_", "scl12_", "fnd", "anl", "news",
+    "mdl", "oth", "insd", "rsk", "mac", "adv", "sharesout",
 )
 
 DEFAULT_US_TICKERS: tuple[str, ...] = (

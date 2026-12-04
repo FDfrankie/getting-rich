@@ -54,15 +54,17 @@ class OrderManager:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
+        from quant_core.db import open_managed_connection
+
         if str(self.db_path) == ":memory:":
             if self._mem_conn is None:
-                self._mem_conn = sqlite3.connect(":memory:", timeout=15.0, check_same_thread=False)
+                self._mem_conn = open_managed_connection(
+                    ":memory:",
+                    timeout=15.0,
+                    check_same_thread=False,
+                )
             return self._mem_conn
-        conn = sqlite3.connect(self.db_path, timeout=15.0)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA busy_timeout=15000")
-        return conn
+        return open_managed_connection(self.db_path, timeout=15.0)
 
     def _close_conn(self, conn: sqlite3.Connection | None) -> None:
         if conn is not None and conn is not self._mem_conn:

@@ -92,7 +92,13 @@ class ConditionalProbTechStrategy(BaseStrategy):
         out["state_coarse"] = [f"{t}|{r}" for t, r in zip(trend, rsi_zone)]
         return out
 
-    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+    def generate_signals(
+        self,
+        df: pd.DataFrame,
+        *,
+        btc_df: pd.DataFrame | None = None,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
         out = self.compute_technical_states(df)
         close = pd.to_numeric(out["Close"], errors="coerce").to_numpy(dtype=np.float64)
         fine_states = out["state_fine"].tolist()

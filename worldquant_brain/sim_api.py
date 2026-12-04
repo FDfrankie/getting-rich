@@ -1,0 +1,575 @@
+"""WorldQuant BRAIN simulation, polling, dataset metadata, and PnL API mixin."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import time
+from collections.abc import Mapping
+from typing import Any
+
+import requests
+from worldquant_brain.auth_session import BrainBiometricRequired, BrainWAFBlocked, _parse_retry_after, mask_sensitive_data
+from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
+
+logger = logging.getLogger("BrainClient")
+
+
+class BrainSimAPIMixin:
+    """Simulation submission, polling, dataset/field/operator APIs, and alpha PnL helpers."""
+
+    @staticmethod
+    def _key(payload: Mapping[str, Any]) -> str:
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        ).hexdigest()
+
+    @staticmethod
+    def _number(obj: Mapping[str, Any], *names: str) -> float | None:
+        stack = [obj]
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, dict):
+                lowered = {str(k).lower(): v for k, v in cur.items()}
+                for n in names:
+                    if n.lower() in lowered:
+                        val = lowered[n.lower()]
+                        if val is not None:
+                            try:
+                                f_val = float(val)
+                                import math
+
+                                if not math.isnan(f_val) and not math.isinf(f_val):
+                                    return f_val
+                            except (TypeError, ValueError):
+                                pass
+                stack.extend(v for v in cur.values() if isinstance(v, (dict, list)))
+            elif isinstance(cur, list):
+                stack.extend(cur)
+        return None
+
+    def _offline_result(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "success": False,
+            "status": "OFFLINE",
+            "submitted": False,
+            "simulation_id": None,
+            "alpha_id": None,
+            "sharpe": None,
+            "fitness": None,
+            "turnover": None,
+            "margin": None,
+            "message": "WorldQuant 線上模擬未完成",
+            "error": "BRAIN_EMAIL/BRAIN_PASSWORD 未設定，未送出任何網路請求。",
+            "error_code": "OFFLINE_CREDENTIALS_MISSING",
+            "retryable": False,
+            "request": dict(payload),
+        }
+
+    def submit_and_poll_simulation(
+        self,
+        payload: Mapping[str, Any],
+        poll_interval: float | None = None,
+        max_wait_seconds: float = 1800.0,
+    ) -> dict[str, Any]:
+        body = dict(payload)
+        key = self._key(body)
+        cached = self._get_cached_submitted(key)
+        if cached is not None:
+            cached["deduplicated"] = True
+            return cached
+        if self.offline_mode:
+            result = self._offline_result(body)
+            self._cache_submitted(key, result)
+            return dict(result)
+
+        if not self.authenticated:
+            self.authenticate()
+
+        # Submit simulation with retry/exponential backoff for 429/5xx
+        submit_url = f"{self.BASE_URL}/simulations"
+        response = None
+        max_retries = 3
+        for attempt in range(max_retries + 1):
+            t0 = time.monotonic()
+            try:
+                response = self.session.post(submit_url, json=body, timeout=self.timeout)
+                elapsed = time.monotonic() - t0
+            except Exception as e:
+                elapsed = time.monotonic() - t0
+                logger.error(
+                    "WorldQuant POST /simulations connection failed (attempt %d): type=%s, message=%s, elapsed=%.2fs",
+                    attempt,
+                    type(e).__name__,
+                    mask_sensitive_data(str(e)),
+                    elapsed,
+                )
+                if attempt >= max_retries:
+                    raise
+                if isinstance(e, (requests.exceptions.SSLError, requests.exceptions.ConnectionError, requests.exceptions.ChunkedEncodingError)):
+                    self._reset_thread_session()
+                time.sleep(2**attempt)
+                continue
+
+            if response.status_code in (204, 401) and attempt < max_retries:
+                logger.warning("POST /simulations returned HTTP %d (session expired); clearing cookies and re-authenticating...", response.status_code)
+                self._clear_session_cookies()
+                self.authenticated = False
+                if self.authenticate():
+                    continue
+                response.raise_for_status()
+            if response.status_code == 429:
+                hdr_ra = _parse_retry_after(response.headers.get("Retry-After"), default=float(2 ** (attempt + 1)), cap=30.0)
+                retry_after = min(30.0, max(hdr_ra, float(2 ** (attempt + 1))))
+                logger.warning("POST /simulations hit 429 rate limit. Retry-After: %.1fs", retry_after)
+                if attempt >= max_retries:
+                    response.raise_for_status()
+                time.sleep(retry_after)
+                continue
+            elif response.status_code in (502, 503, 504):
+                logger.warning(
+                    "POST /simulations server error %d. Retrying in %ds...",
+                    response.status_code,
+                    2**attempt,
+                )
+                if attempt >= max_retries:
+                    response.raise_for_status()
+                time.sleep(2**attempt)
+                continue
+            break
+
+        if response is None:
+            raise RuntimeError("WorldQuant /simulations response is None")
+
+        if response.status_code not in (200, 201, 202):
+            logger.error(
+                "WorldQuant /simulations failed: status=%s, content_type=%s, body_prefix=%s",
+                response.status_code,
+                response.headers.get("Content-Type"),
+                mask_sensitive_data(response.text[:500]),
+            )
+            response.raise_for_status()
+
+        location = response.headers.get("Location") or response.headers.get("location")
+        if not location:
+            # Check if simulation_id or location in response body
+            body_dict = {}
+            try:
+                body_dict = response.json() if response.content else {}
+            except Exception as _silent_exc:
+                logger.debug("worldquant_brain/brain_client.py:L258 suppressed exception: %s", _silent_exc)
+            loc = body_dict.get("location") or body_dict.get("id")
+            if loc:
+                location = loc if str(loc).startswith("http") else f"{self.BASE_URL}/simulations/{loc}"
+
+        if not location:
+            raise RuntimeError(
+                f"WorldQuant /simulations 未回傳 Location header 或 ID (status={response.status_code}, body={mask_sensitive_data(response.text[:500])})"
+            )
+
+        if location.startswith("/"):
+            location = f"{self.BASE_URL}{location}"
+
+        interval = self.poll_interval if poll_interval is None else float(poll_interval)
+        deadline = time.monotonic() + float(max_wait_seconds)
+        last: dict[str, Any] = {}
+        poll_net_errors = 0
+        poll_reauth_used = False
+
+        # Poll simulation
+        while True:
+            if time.monotonic() > deadline:
+                logger.error("WorldQuant simulation polling TIMEOUT; Location=%s", location)
+                raise TimeoutError(f"BRAIN simulation polling 超過 {max_wait_seconds} 秒；Location={location}")
+
+            t0 = time.monotonic()
+            try:
+                poll = self.session.get(location, timeout=self.timeout)
+                poll_net_errors = 0
+            except Exception as poll_exc:
+                poll_net_errors += 1
+                logger.warning(
+                    "WorldQuant simulation poll connection error (%d/4): %s",
+                    poll_net_errors,
+                    mask_sensitive_data(str(poll_exc)),
+                )
+                if poll_net_errors >= 4:
+                    raise
+                time.sleep(min(15.0, interval * poll_net_errors))
+                continue
+            elapsed = time.monotonic() - t0
+
+            if poll.status_code in (204, 401) and not poll_reauth_used:
+                poll_reauth_used = True
+                logger.warning("Polling hit HTTP %d (session expired); clearing cookies and re-authenticating...", poll.status_code)
+                self._clear_session_cookies()
+                self.authenticated = False
+                if self.authenticate():
+                    time.sleep(1.0)
+                    continue
+            if poll.status_code == 429:
+                retry_header = poll.headers.get("Retry-After")
+                sleep_sec = _parse_retry_after(retry_header, default=interval, cap=30.0)
+                logger.warning("Polling hit 429. Retry-After: %.1fs", sleep_sec)
+                time.sleep(max(interval, sleep_sec))
+                continue
+            elif poll.status_code in (502, 503, 504):
+                logger.warning("Polling server error %d. Retrying in %.1fs", poll.status_code, interval)
+                time.sleep(interval)
+                continue
+
+            poll.raise_for_status()
+            last = poll.json() if poll.content else {}
+            status = str(last.get("status") or last.get("state") or "").upper()
+
+            if status in ("COMPLETE", "COMPLETED") or (status == "WARNING" and last.get("alpha")):
+                if status == "WARNING":
+                    logger.warning(
+                        "WorldQuant simulation finished with WARNING (extracting alpha=%s): %s",
+                        last.get("alpha"),
+                        last.get("message") or "",
+                    )
+                sim_id = last.get("id") or location.rstrip("/").split("/")[-1]
+                alpha_id = last.get("alpha") or last.get("alpha_id") or sim_id
+                
+                # If metrics are not in the simulation object, fetch the alpha object (with transient retry)
+                alpha_data = {}
+                if last.get("alpha"):
+                    alpha_url = f"{self.BASE_URL}/alphas/{last['alpha']}"
+                    for _a_try in range(3):
+                        try:
+                            alpha_resp = self.session.get(alpha_url, timeout=self.timeout)
+                            if alpha_resp.status_code == 200 and getattr(alpha_resp, "content", None):
+                                alpha_data = alpha_resp.json() or {}
+                                break
+                            if alpha_resp.status_code in (429, 502, 503, 504) and _a_try < 2:
+                                time.sleep(2.0 * (_a_try + 1))
+                                continue
+                            break
+                        except Exception as e:
+                            logger.warning("Failed to fetch alpha record %s (try %d/3): %s", last["alpha"], _a_try + 1, e)
+                            if _a_try < 2:
+                                time.sleep(2.0 * (_a_try + 1))
+
+                metrics_source = dict(last)
+                if alpha_data:
+                    metrics_source.update(alpha_data)
+                    if "is" in alpha_data and isinstance(alpha_data["is"], dict):
+                        metrics_source.update(alpha_data["is"])
+
+                sharpe = self._number(metrics_source, "sharpe")
+                fitness = self._number(metrics_source, "fitness")
+                turnover = self._number(metrics_source, "turnover")
+                margin = self._number(metrics_source, "margin")
+                returns_val = self._number(metrics_source, "returns")
+                drawdown_val = self._number(metrics_source, "drawdown")
+
+                # P21 vertical fix: extract official IS-checks so single-sim fallback populates checks_passed/failed_checks
+                checks_raw = metrics_source.get("checks")
+                failed_checks: list[str] = []
+                if isinstance(checks_raw, list):
+                    for chk in checks_raw:
+                        if isinstance(chk, Mapping):
+                            res_st = str(chk.get("result") or "").upper()
+                            if res_st in ("FAIL", "FAILED", "ERROR"):
+                                failed_checks.append(str(chk.get("name") or chk.get("message") or "CHECK_FAILED"))
+                    checks_passed = len(failed_checks) == 0
+                else:
+                    checks_passed = False
+
+                has_valid_metrics = (sharpe is not None) and (fitness is not None)
+                result = {
+                    "success": has_valid_metrics,
+                    "status": "COMPLETED" if has_valid_metrics else "FAILED",
+                    "submitted": True,
+                    "simulation_id": sim_id,
+                    "alpha_id": alpha_id,
+                    "sharpe": sharpe,
+                    "fitness": fitness,
+                    "turnover": turnover,
+                    "margin": margin,
+                    "returns": returns_val,
+                    "drawdown": drawdown_val,
+                    "checks_passed": checks_passed,
+                    "failed_checks": failed_checks,
+                    "message": "Alpha 模擬成功完成"
+                    if has_valid_metrics
+                    else "模擬完成但未取得有效 Sharpe/Fitness 指標",
+                    "error": None if has_valid_metrics else "Missing Sharpe or Fitness in simulation result",
+                    "raw": alpha_data or last,
+                    "location": location,
+                    "deduplicated": False,
+                }
+                self._cache_submitted(key, result)
+                return dict(result)
+
+            if status in {"ERROR", "FAILED", "CANCELLED", "CANCELED", "WARNING"}:
+                err_msg = last.get("message") or last.get("error") or f"Simulation {status}"
+                logger.error(
+                    "WorldQuant simulation failed: status=%s, location=%s, body_prefix=%s",
+                    status,
+                    location,
+                    mask_sensitive_data(str(last)[:500]),
+                )
+                raise RuntimeError(f"WorldQuant simulation {status}: {err_msg}")
+
+            retry = poll.headers.get("Retry-After")
+            sleep_time = float(retry) if retry else interval
+            time.sleep(sleep_time)
+
+    def simulate_alpha(
+        self,
+        expression: str,
+        settings: Mapping[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        from worldquant_brain.multi_sim_client import strip_universe_flag_backfill
+        clean_expr = strip_universe_flag_backfill(expression)
+        payload = {
+            "type": "REGULAR",
+            "settings": dict(
+                settings
+                or {
+                    "instrumentType": "EQUITY",
+                    "region": "USA",
+                    "universe": "TOP3000",
+                    "delay": 1,
+                    "decay": 4,
+                    "neutralization": "SUBINDUSTRY",
+                    "truncation": 0.08,
+                    "pasteurization": "ON",
+                    "unitHandling": "VERIFY",
+                    "nanHandling": "OFF",
+                    "language": "FASTEXPR",
+                    "visualization": False,
+                }
+            ),
+            "regular": clean_expr,
+        }
+        return self.submit_and_poll_simulation(payload, **kwargs)
+
+    def fetch_challenge_score(self) -> dict[str, Any]:
+        """Fetch authenticated user's Challenge score, daily score, rank, and progress toward 10,000 points
+        corresponding to https://platform.worldquantbrain.com/competition/challenge.
+        """
+        if self.offline_mode:
+            return {
+                "success": False,
+                "status": "OFFLINE",
+                "error": "BRAIN_EMAIL/BRAIN_PASSWORD 未設定，無法連線抓取 Challenge 分數",
+            }
+        if not self.is_authenticated and not self.authenticate():
+            return {"success": False, "status": "AUTH_FAILED", "error": "BRAIN 登入認證失敗"}
+
+        candidate_endpoints = (
+            f"{self.BASE_URL}/users/self/competitions/challenge",
+            f"{self.BASE_URL}/competitions/challenge",
+            f"{self.BASE_URL}/users/self",
+        )
+        merged_payload: dict[str, Any] = {}
+        last_status = 0
+        hit_endpoint = None
+
+        for url in candidate_endpoints:
+            try:
+                resp = self.session.get(url, timeout=self.timeout)
+                last_status = resp.status_code
+                if resp.status_code in (401, 403):
+                    self.authenticated = False
+                    if self.authenticate():
+                        resp = self.session.get(url, timeout=self.timeout)
+                        last_status = resp.status_code
+                if resp.status_code == 200 and resp.content:
+                    data = resp.json()
+                    if isinstance(data, dict):
+                        merged_payload.update(data)
+                        if hit_endpoint is None:
+                            hit_endpoint = url
+                        # Stop early if we found explicit score fields
+                        if any(k in data for k in ("totalScore", "total_score", "score", "dailyScore", "daily_score")):
+                            break
+            except Exception:
+                continue
+
+        if not merged_payload:
+            return {
+                "success": False,
+                "status": "ENDPOINT_UNAVAILABLE",
+                "http_status": last_status,
+                "error": f"無法從 BRAIN Challenge API 取得分數資料 (HTTP {last_status})",
+            }
+
+        return {
+            "success": True,
+            "status": "OK",
+            "endpoint": hit_endpoint,
+            "payload": merged_payload,
+        }
+
+    def ensure_novelty_survey_tables(self, conn) -> None:
+        """Create the 6 idempotent novelty, survey, budget, and correlation precheck tables."""
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS public_expression_denylist (
+                exact_hash TEXT PRIMARY KEY,
+                normalized_hash TEXT NOT NULL,
+                structural_hash TEXT NOT NULL,
+                expression TEXT NOT NULL,
+                source_title TEXT,
+                source_url TEXT,
+                license TEXT,
+                fields_json TEXT,
+                operators_json TEXT,
+                family TEXT,
+                imported_at TEXT NOT NULL
+            )
+            """
+        )
+        ensure_schema_from_ddl(conn, '\n            CREATE TABLE IF NOT EXISTS public_expression_denylist (\n                exact_hash TEXT PRIMARY KEY,\n                normalized_hash TEXT NOT NULL,\n                structural_hash TEXT NOT NULL,\n                expression TEXT NOT NULL,\n                source_title TEXT,\n                source_url TEXT,\n                license TEXT,\n                fields_json TEXT,\n                operators_json TEXT,\n                family TEXT,\n                imported_at TEXT NOT NULL\n            )\n            ')
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS alpha_fingerprints (
+                alpha_id TEXT PRIMARY KEY,
+                exact_hash TEXT NOT NULL,
+                normalized_hash TEXT NOT NULL,
+                structural_hash TEXT NOT NULL,
+                fields_json TEXT,
+                operators_json TEXT,
+                family TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        ensure_schema_from_ddl(conn, '\n            CREATE TABLE IF NOT EXISTS alpha_fingerprints (\n                alpha_id TEXT PRIMARY KEY,\n                exact_hash TEXT NOT NULL,\n                normalized_hash TEXT NOT NULL,\n                structural_hash TEXT NOT NULL,\n                fields_json TEXT,\n                operators_json TEXT,\n                family TEXT,\n                created_at TEXT NOT NULL\n            )\n            ')
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS field_catalog (
+                field_id TEXT PRIMARY KEY,
+                dataset_id TEXT,
+                category TEXT,
+                field_type TEXT,
+                description TEXT,
+                region TEXT,
+                universe TEXT,
+                delay INTEGER,
+                coverage REAL,
+                alpha_count INTEGER,
+                user_count INTEGER,
+                update_frequency TEXT,
+                availability TEXT,
+                metadata_hash TEXT NOT NULL,
+                last_probed_at TEXT,
+                vector_reducer_required INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        ensure_schema_from_ddl(conn, '\n            CREATE TABLE IF NOT EXISTS field_catalog (\n                field_id TEXT PRIMARY KEY,\n                dataset_id TEXT,\n                category TEXT,\n                field_type TEXT,\n                description TEXT,\n                region TEXT,\n                universe TEXT,\n                delay INTEGER,\n                coverage REAL,\n                alpha_count INTEGER,\n                user_count INTEGER,\n                update_frequency TEXT,\n                availability TEXT,\n                metadata_hash TEXT NOT NULL,\n                last_probed_at TEXT,\n                vector_reducer_required INTEGER NOT NULL DEFAULT 0\n            )\n            ')
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS field_probe_cache (
+                field_id TEXT PRIMARY KEY,
+                metadata_hash TEXT NOT NULL,
+                long_count INTEGER,
+                short_count INTEGER,
+                turnover REAL,
+                nan_ratio REAL,
+                probed_at TEXT NOT NULL
+            )
+            """
+        )
+        ensure_schema_from_ddl(conn, '\n            CREATE TABLE IF NOT EXISTS field_probe_cache (\n                field_id TEXT PRIMARY KEY,\n                metadata_hash TEXT NOT NULL,\n                long_count INTEGER,\n                short_count INTEGER,\n                turnover REAL,\n                nan_ratio REAL,\n                probed_at TEXT NOT NULL\n            )\n            ')
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS simulation_queue_decisions (
+                decision_id TEXT PRIMARY KEY,
+                candidate_id TEXT NOT NULL,
+                blueprint_family TEXT,
+                admitted INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                priority_score REAL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        ensure_schema_from_ddl(conn, '\n            CREATE TABLE IF NOT EXISTS simulation_queue_decisions (\n                decision_id TEXT PRIMARY KEY,\n                candidate_id TEXT NOT NULL,\n                blueprint_family TEXT,\n                admitted INTEGER NOT NULL,\n                reason TEXT NOT NULL,\n                priority_score REAL,\n                created_at TEXT NOT NULL\n            )\n            ')
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS correlation_prechecks (
+                precheck_id TEXT PRIMARY KEY,
+                candidate_id TEXT NOT NULL,
+                local_corr REAL NOT NULL,
+                shares_raw_fields INTEGER NOT NULL DEFAULT 0,
+                decision TEXT NOT NULL,
+                allowed_for_brain INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        ensure_schema_from_ddl(conn, '\n            CREATE TABLE IF NOT EXISTS correlation_prechecks (\n                precheck_id TEXT PRIMARY KEY,\n                candidate_id TEXT NOT NULL,\n                local_corr REAL NOT NULL,\n                shares_raw_fields INTEGER NOT NULL DEFAULT 0,\n                decision TEXT NOT NULL,\n                allowed_for_brain INTEGER NOT NULL,\n                created_at TEXT NOT NULL\n            )\n            ')
+        try:
+            from worldquant_brain.alpha_novelty import seed_public_denylist
+            seed_public_denylist(conn)
+        except Exception as _silent_exc:
+            logger.debug("worldquant_brain/brain_client.py:L1152 suppressed exception: %s", _silent_exc)
+
+    def fetch_data_fields(
+        self,
+        *,
+        region: str = "USA",
+        universe: str = "TOP3000",
+        delay: int = 1,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Fetch available data fields from WorldQuant BRAIN /data-fields endpoint."""
+        if self.offline_mode:
+            return []
+        if not self.is_authenticated and not self.authenticate():
+            return []
+        try:
+            resp = self.session.get(
+                f"{self.BASE_URL}/data-fields",
+                params={
+                    "instrumentType": "EQUITY",
+                    "region": region,
+                    "universe": universe,
+                    "delay": int(delay),
+                    "limit": int(limit),
+                    "offset": int(offset),
+                },
+                timeout=min(self.timeout, 20.0),
+            )
+            if resp.status_code != 200:
+                return []
+            payload = resp.json() or {}
+            results = payload.get("results") if isinstance(payload, dict) else []
+            return list(results) if isinstance(results, list) else []
+        except Exception:
+            return []
+
+    def fetch_alpha_pnl(self, alpha_id: str) -> list[float]:
+        """Fetch daily PnL series from /alphas/{alpha_id}/recordsets/pnl for local correlation prechecks."""
+        if self.offline_mode or not alpha_id:
+            return []
+        if not self.is_authenticated and not self.authenticate():
+            return []
+        try:
+            resp = self.session.get(
+                f"{self.BASE_URL}/alphas/{alpha_id}/recordsets/pnl",
+                timeout=min(self.timeout, 20.0),
+            )
+            if resp.status_code != 200:
+                return []
+            data = resp.json() or {}
+            records = data.get("records") if isinstance(data, dict) else []
+            out: list[float] = []
+            for row in (records or []):
+                if isinstance(row, (list, tuple)) and len(row) >= 2:
+                    try:
+                        out.append(float(row[1]))
+                    except (TypeError, ValueError):
+                        pass
+            return out
+        except Exception:
+            return []

@@ -202,6 +202,7 @@ class InstitutionalAlphaRouter(BaseStrategy):
         self,
         df: pd.DataFrame,
         btc_df: pd.DataFrame | None = None,
+        **kwargs: Any,
     ) -> pd.DataFrame:
         from crypto_trading.derivatives_data_loader import normalize_derivative_columns
 

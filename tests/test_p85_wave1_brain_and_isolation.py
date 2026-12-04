@@ -209,5 +209,7 @@ def test_p85_wave1_rules_linter_booster_iqc_and_scripts():
     assert "-ErrorAction Stop" in wd
     assert "crash_loop_count = 0" in wd
 
-    hm = (ROOT / "scripts" / "headless_brain_miner.py").read_text(encoding="utf-8")
+    hm = (ROOT / "scripts" / "headless_brain_miner.py").read_text(encoding="utf-8") + "\n" + (
+        ROOT / "worldquant_brain" / "miner_service.py"
+    ).read_text(encoding="utf-8")
     assert "MINER_AUTO_SUBMIT_OFF" in hm

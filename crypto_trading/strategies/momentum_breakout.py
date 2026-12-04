@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from typing import Any
+
 import numpy as np
 import pandas as pd
 
@@ -7,7 +11,13 @@ from crypto_trading.config import STRATEGY_PARAMS
 class BaseStrategy:
     """策略基底介面"""
 
-    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+    def generate_signals(
+        self,
+        df: pd.DataFrame,
+        *,
+        btc_df: pd.DataFrame | None = None,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
         raise NotImplementedError
 
 
@@ -27,7 +37,13 @@ class MomentumBreakoutStrategy(BaseStrategy):
         self.window = window
         self.std_multiplier = std_multiplier
 
-    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+    def generate_signals(
+        self,
+        df: pd.DataFrame,
+        *,
+        btc_df: pd.DataFrame | None = None,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
         df = df.copy()
         close = df["Close"]
         high = df["High"]

@@ -3,7 +3,6 @@ import json
 import logging
 import os
 from pathlib import Path
-import sqlite3
 import sys
 import threading
 import time
@@ -81,6 +80,9 @@ except ImportError:
     RLAlphaStrategy = None
 
 from taiwan_stock.universe_registry import DEFAULT_POPULAR_WATCHLIST, MARKET_INDICES, POPULAR_WATCHLIST_IS_FULL_UNIVERSE, TaiwanUniverseRegistry, build_yuanta_style_quote_panel
+from quant_core.settings import get_bool_env, get_int_env, is_auto_submit_enabled
+from web_ui.control_routes import ControlRoutesMixin
+from web_ui.telemetry_reader import TelemetryReaderMixin
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
 from observability.telemetry import build_platform_observability_report
 from worldquant_brain.candidate_utility import evaluate_candidate
@@ -99,13 +101,12 @@ from observability.audit_log import AuditLog
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
-DATA_DIR = os.path.join(BASE_DIR, "data_persistence")
+DATA_DIR = os.getenv("DATA_DIR", "").strip() or os.path.join(BASE_DIR, "data_persistence")
 os.makedirs(DATA_DIR, exist_ok=True)
-STATE_DB_PATH = os.path.join(DATA_DIR, "system_state.db")
-
+STATE_DB_PATH = os.getenv("STATE_DB_PATH", "").strip() or os.path.join(DATA_DIR, "system_state.db")
 
 # 全域狀態管理者 (背景常駐 Background Worker)
-class QuantAppContext:
+class QuantAppContext(TelemetryReaderMixin):
     def __init__(self):
         self._state_lock = threading.RLock()
         self.market_analyzer = MarketAnalyzer()
@@ -219,271 +220,6 @@ class QuantAppContext:
         # 啟動初始對帳與常駐背景工作線程 (無論瀏覽器是否開啟均 24hr 運作)
         self._run_reconciliation_sync()
         self._start_background_worker()
-
-    def _init_persistence(self):
-        """初始化日誌與部位持久化資料庫"""
-        try:
-            conn = sqlite3.connect(STATE_DB_PATH)
-            cur = conn.cursor()
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS bot_logs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    timestamp TEXT NOT NULL,
-                    message TEXT NOT NULL
-                )
-            """)
-            ensure_schema_from_ddl(cur.connection, '\n                CREATE TABLE IF NOT EXISTS bot_logs (\n                    id INTEGER PRIMARY KEY AUTOINCREMENT,\n                    timestamp TEXT NOT NULL,\n                    message TEXT NOT NULL\n                )\n            ')
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS bot_state (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL,
-                    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-                )
-            """)
-            ensure_schema_from_ddl(cur.connection, "\n                CREATE TABLE IF NOT EXISTS bot_state (\n                    key TEXT PRIMARY KEY,\n                    value TEXT NOT NULL,\n                    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))\n                )\n            ")
-            conn.commit()
-            conn.close()
-        except Exception as e:
-            print(f"[!] 初始化持久化資料庫異常: {e}")
-
-    def _load_persisted_state(self):
-        """從磁碟載入歷史日誌與最後狀態"""
-        try:
-            conn = sqlite3.connect(STATE_DB_PATH)
-            cur = conn.cursor()
-            cur.execute("SELECT timestamp, message FROM bot_logs ORDER BY id DESC LIMIT 50")
-            rows = cur.fetchall()
-            if rows:
-                self.bot_logs = [f"[{r[0]}] {r[1]}" for r in reversed(rows)]
-            else:
-                self.bot_logs = [f"[{_now_taipei().strftime('%H:%M:%S')}] 系統常駐核心已就緒，雲端背景運算常駐啟動。"]
-
-            cur.execute("SELECT key, value FROM bot_state")
-            for k, v in cur.fetchall():
-                if k == "bot_strategy_name":
-                    self.bot_strategy_name = v
-                elif k == "execution_mode":
-                    self.execution_mode = v
-                elif k == "position":
-                    self.active_bot.position = float(v)
-                elif k == "balance_usdt":
-                    b_val = float(v)
-                    self.active_bot.balance_usdt = b_val
-                    rm = getattr(self.active_bot, "risk_manager", None)
-                    if rm is not None and b_val > 0:
-                        if hasattr(rm, "reanchor_capital"):
-                            rm.reanchor_capital(b_val)
-                        else:
-                            rm.initial_capital = b_val
-                            rm.peak_capital = b_val
-                            rm.current_capital = b_val
-                            rm.is_halted = False
-            conn.close()
-        except Exception as e:
-            print(f"[!] 載入持久化狀態失敗: {e}")
-
-    def get_taiwan_market_analysis(self, force_refresh: bool = False) -> dict[str, Any]:
-        """
-        獲取大盤多空結構計算結果，實施 60 秒快取保護並強制與報告共用同一份結果
-        """
-        now = time.time()
-        with self._state_lock:
-            if not force_refresh and self.last_taiwan_market and (now - self.last_taiwan_calc_time < 60):
-                return self.last_taiwan_market
-
-        res = self.market_analyzer.analyze()
-        with self._state_lock:
-            self.last_taiwan_market = res
-            self.last_taiwan_calc_time = time.time()
-        return res
-
-    def get_taiwan_screener_detailed(self, force_refresh: bool = False) -> dict[str, Any]:
-        """
-        獲取台股選股詳細清單 (含選股透明度與空頭避險閉環)
-        """
-        now = time.time()
-        with self._state_lock:
-            if not force_refresh and self.last_taiwan_screener_detailed and (now - self.last_taiwan_calc_time < 60):
-                return self.last_taiwan_screener_detailed
-
-        detailed = self.stock_screener.run_screener_detailed()
-        with self._state_lock:
-            self.last_taiwan_screener_detailed = detailed
-        return detailed
-
-    def _parse_recon_snapshot(self, now: datetime) -> ReconciliationSnapshot:
-        recon_svc = getattr(self, "reconciliation_service", None)
-        if recon_svc is None or not callable(getattr(recon_svc, "get_latest_result", None)):
-            return ReconciliationSnapshot("NEVER_RUN", 0, None)
-        latest_rec = recon_svc.get_latest_result()
-        if not isinstance(latest_rec, dict):
-            return ReconciliationSnapshot("NEVER_RUN", 0, None)
-        raw_ts = latest_rec.get("completed_at")
-        comp_at: datetime | None = None
-        if isinstance(raw_ts, datetime):
-            comp_at = raw_ts if raw_ts.tzinfo else raw_ts.replace(tzinfo=timezone.utc)
-        elif isinstance(raw_ts, str):
-            try:
-                parsed = datetime.fromisoformat(raw_ts)
-                comp_at = parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-            except Exception:
-                comp_at = None
-        if comp_at is None:
-            return ReconciliationSnapshot("NEVER_RUN", 0, None)
-        age = (now - comp_at).total_seconds()
-        disc = int(latest_rec.get("discrepancy_count", 0))
-        if age > 30:
-            st = "STALE"
-        elif int(latest_rec.get("unknown_order_count", 0)) > 0:
-            st = "UNKNOWN_ORDERS"
-        elif not latest_rec.get("in_sync", False):
-            st = "DRIFT"
-        else:
-            st = "OK"
-        return ReconciliationSnapshot(st, disc, comp_at)
-
-    def build_trading_snapshot(self) -> TradingSnapshot:
-        now = datetime.now(timezone.utc)
-        raw_mode = getattr(self, "execution_mode", TradingMode.LOCAL_PAPER)
-        if isinstance(raw_mode, TradingMode):
-            req_mode = raw_mode
-        elif str(raw_mode) in {m.value for m in TradingMode}:
-            req_mode = TradingMode(str(raw_mode))
-        else:
-            req_mode = TradingMode.LOCAL_PAPER
-
-        recon_snap = self._parse_recon_snapshot(now)
-
-        if req_mode == TradingMode.BINANCE_TESTNET:
-            t0 = time.perf_counter()
-            probe_fn = getattr(self.testnet_client, "probe_authenticated_connection", None)
-            is_connected = bool(getattr(self.testnet_client, "is_connected", False)) and not bool(getattr(self.testnet_client, "mock_mode", True))
-            if callable(probe_fn):
-                probe = probe_fn()
-                is_connected = bool(getattr(probe, "authenticated", False))
-            if not is_connected:
-                ctx = RuntimeTradingContext.degraded_from_remote(
-                    TradingMode.BINANCE_TESTNET,
-                    account_id="testnet-degraded",
-                    venue="BINANCE_TESTNET",
-                    reason="TESTNET_AUTH_OR_CONNECTION_UNAVAILABLE",
-                    connection_state=ConnectionState.AUTH_FAILED,
-                )
-                return TradingSnapshot(
-                    context=ctx,
-                    connection=ConnectionSnapshot("BINANCE_TESTNET", False, False, None, None, "AUTH_FAILED", "Remote testnet unavailable; no fake values shown"),
-                    market=MarketSnapshot(self.active_bot.symbol, self.active_bot.symbol, "PERPETUAL", "USDT", None, None, "UNAVAILABLE", None, None),
-                    account=AccountSnapshot(None, None, None, None, None, None, None, "USDT", source="UNAVAILABLE", timestamp=None),
-                    positions=(),
-                    open_orders=(),
-                    reconciliation=recon_snap,
-                    risk=RiskSnapshot(False, ("VIEW", "CANCEL_ENTRY_ORDERS", "REDUCE_ONLY", "CLOSE_ALL"), ("TESTNET_UNAVAILABLE",)),
-                    configured_strategy=self.bot_strategy_name,
-                    effective_strategy=self.bot_strategy_name,
-                    model_id=None,
-                ).validated()
-
-            t = self.testnet_client.fetch_ticker(self.active_bot.symbol)
-            b = self.testnet_client.fetch_balance()
-            ps = self.testnet_client.fetch_positions()
-            oo_fn = getattr(self.testnet_client, "fetch_open_orders", None)
-            open_orders = tuple(oo_fn(self.active_bot.symbol) or ()) if callable(oo_fn) else ()
-            latency_ms = round((time.perf_counter() - t0) * 1000)
-
-            last_p = t.get("last")
-            price = Decimal(str(last_p)) if last_p is not None else None
-            # 使用即時收到的報價時間，避免 Binance 撮合撮合事件時間間隔大於 5 秒觸發 MARKET_DATA_STALE
-            mkt_ts = now
-            stale_s = 0.0
-            ts_src = "RECEIVE_TIME"
-
-            acc = normalize_binance_balance(b, default_currency=str(b.get("settlement_currency", "USDT")), now=now)
-            pos_snaps = normalize_remote_positions(ps, self.active_bot.symbol, "BINANCE_TESTNET", now)
-            ctx = RuntimeTradingContext(
-                requested_mode=TradingMode.BINANCE_TESTNET,
-                effective_mode=TradingMode.BINANCE_TESTNET,
-                environment_id="testnet",
-                account_id="binance-testnet",
-                venue="BINANCE_TESTNET",
-                connection_state=ConnectionState.AUTHENTICATED,
-            )
-            return TradingSnapshot(
-                context=ctx,
-                connection=ConnectionSnapshot("BINANCE_TESTNET", True, True, latency_ms, now),
-                market=MarketSnapshot(self.active_bot.symbol, self.active_bot.symbol, "PERPETUAL", acc.currency, price, price, "EXCHANGE_REST", mkt_ts, stale_s, ts_src),
-                account=acc,
-                positions=pos_snaps,
-                open_orders=open_orders,
-                reconciliation=recon_snap,
-                risk=RiskSnapshot(True, ("VIEW", "OPEN_LONG", "OPEN_SHORT", "REDUCE_ONLY", "CLOSE_ALL"), ()),
-                configured_strategy=self.bot_strategy_name,
-                effective_strategy=self.bot_strategy_name,
-                model_id=None,
-            ).validated()
-
-        # LOCAL_PAPER: dedicated MarketDataService + PaperBroker (never uses mock testnet balance)
-        ctx = RuntimeTradingContext.local_paper()
-        mds = getattr(self, "market_data_service", None) or MarketDataService(getattr(self, "public_market_adapter", None))
-        broker = getattr(self, "paper_broker", None) or PaperBroker(self.active_bot)
-        tick = mds.get_latest_tick(self.active_bot.symbol, now=now)
-        stale_s = max(0.0, (now - tick.event_time).total_seconds()) if tick.event_time else None
-        pos_snaps = broker.fetch_positions(tick.price, now=now)
-        open_orders = broker.fetch_open_orders()
-        acc_snap = broker.account_snapshot(pos_snaps, now=now)
-        paper_recon = broker.reconcile(now=now)
-        return TradingSnapshot(
-            context=ctx,
-            connection=ConnectionSnapshot("LOCAL", True, True, 0, now),
-            market=MarketSnapshot(self.active_bot.symbol, self.active_bot.symbol, "PERPETUAL", "USDT", tick.price, tick.price, tick.source, tick.event_time, stale_s, tick.timestamp_source),
-            account=acc_snap,
-            positions=pos_snaps,
-            open_orders=open_orders,
-            reconciliation=paper_recon,
-            risk=RiskSnapshot(True, ("VIEW", "OPEN_LONG", "OPEN_SHORT", "REDUCE_ONLY", "CLOSE_ALL"), ()),
-            configured_strategy=self.bot_strategy_name,
-            effective_strategy=self.bot_strategy_name,
-            model_id=None,
-        ).validated()
-
-    def add_log(self, msg: str):
-        """寫入記憶體並同步持久化到 SQLite 磁碟"""
-        ts = _now_taipei().strftime("%H:%M:%S")
-        formatted = f"[{ts}] {msg}"
-        with self._state_lock:
-            self.bot_logs.append(formatted)
-            if len(self.bot_logs) > 120:
-                self.bot_logs.pop(0)
-            strat_name = self.bot_strategy_name
-            exec_mode = self.execution_mode
-            bot_pos = self.active_bot.position
-            bot_bal = self.active_bot.balance_usdt
-
-        # 寫入磁碟 SQLite
-        try:
-            now_dt = _now_taipei().strftime("%Y-%m-%d %H:%M:%S")
-            conn = sqlite3.connect(STATE_DB_PATH)
-            cur = conn.cursor()
-            cur.execute("INSERT INTO bot_logs (timestamp, message) VALUES (?, ?)", (ts, msg))
-            cur.execute(
-                "REPLACE INTO bot_state (key, value, updated_at) VALUES ('bot_strategy_name', ?, ?)",
-                (strat_name, now_dt),
-            )
-            cur.execute(
-                "REPLACE INTO bot_state (key, value, updated_at) VALUES ('execution_mode', ?, ?)",
-                (exec_mode, now_dt),
-            )
-            cur.execute(
-                "REPLACE INTO bot_state (key, value, updated_at) VALUES ('position', ?, ?)",
-                (str(bot_pos), now_dt),
-            )
-            cur.execute(
-                "REPLACE INTO bot_state (key, value, updated_at) VALUES ('balance_usdt', ?, ?)",
-                (str(bot_bal), now_dt),
-            )
-            conn.commit()
-            conn.close()
-        except Exception as _silent_exc:
-            _logger.debug("web_ui/server.py:L467 suppressed exception: %s", _silent_exc)
 
     def switch_bot_strategy(self, strat_name: str):
         with self._state_lock:
@@ -875,7 +611,7 @@ class QuantAppContext:
                     is_check_status="PASS",
                     self_correlation=float(self_corr_val) if self_corr_val is not None else None,
                 )
-                if os.getenv("BRAIN_AUTO_SUBMIT_ENABLED", "false").lower() == "true":
+                if is_auto_submit_enabled():
                     self.brain_client.stage_candidate_for_daily_selection(
                         str(alpha_id), job.expression, float(sharpe), float(fitness), float(turnover), float(margin or 0.0),
                         self_correlation=self_corr_val,
@@ -935,7 +671,7 @@ class QuantAppContext:
         while True:
             try:
                 self.heartbeats["alpha_miner"] = time.time()
-                if os.getenv("BRAIN_DISABLE_WEB_UI_MINER", "false").lower() == "true":
+                if get_bool_env("BRAIN_DISABLE_WEB_UI_MINER", default=False):
                     time.sleep(5.0)
                     continue
                 if os.getenv("BRAIN_SIMULATION_ENABLED", "").lower() == "true" and not self.brain_client.offline_mode:
@@ -992,7 +728,7 @@ class QuantAppContext:
                                 self._last_budget_skip_log_ts = _now_m
                                 self.add_log(f"ℹ️ [BRAIN 挖礦節流] 候選未進佇列: {budget_dec.reason} (queue={self.brain_job_queue.queue_depth()})")
                             break
-                    if os.getenv("BRAIN_AUTO_SUBMIT_ENABLED", "false").lower() == "true":
+                    if is_auto_submit_enabled():
                         taipei_now = _now_taipei()
                         max_daily = int(os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS", "2") or "2")
                         claim = self.brain_scheduler.claim_due_run(worker_id=f"web-{os.getpid()}", now=taipei_now)
@@ -1222,11 +958,9 @@ class QuantAppContext:
             self.bot_running = False
         self.add_log("自動操盤機器人已切換為【待命暫停】。")
 
-
 APP_STATE = QuantAppContext()
 
-
-class AppAPIHandler(SimpleHTTPRequestHandler):
+class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
     timeout = 15.0
 
     def __init__(self, *args, **kwargs):
@@ -1239,111 +973,6 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
             except Exception as exc:
                 _logger.debug("Request socket settimeout skipped: %s", exc)
         super().setup()
-
-    def _allowed_cors_origin(self) -> str:
-        origin = (self.headers.get("Origin") or "").strip() if getattr(self, "headers", None) else ""
-        raw_allow = os.getenv(
-            "WEB_UI_ALLOWED_ORIGINS",
-            "http://127.0.0.1:8999,http://localhost:8999,http://127.0.0.1:8000,http://localhost:8000",
-        )
-        allowed = {o.strip() for o in raw_allow.split(",") if o.strip()}
-        if origin and origin in allowed:
-            return origin
-        return next(iter(allowed), "http://127.0.0.1:8999")
-
-    @staticmethod
-    def _extract_hostname(host_header: str) -> str:
-        raw = (host_header or "").strip()
-        if not raw:
-            return ""
-        if raw.startswith("["):
-            return raw[1:].split("]", 1)[0].strip().lower()
-        return raw.split(":", 1)[0].strip().lower()
-
-    def _check_write_auth(self, path: str) -> bool:
-        """Default-deny authentication + CSRF check for ALL mutating HTTP routes."""
-        local_addrs = {"127.0.0.1", "localhost", "::1"}
-        auth_req_env = os.getenv("WEB_UI_AUTH_REQUIRED", "").strip().lower()
-        env_host = os.getenv("HOST", "127.0.0.1").strip().lower()
-
-        srv_addr = getattr(getattr(self, "server", None), "server_address", None)
-        if isinstance(srv_addr, (tuple, list)) and len(srv_addr) >= 1 and isinstance(srv_addr[0], str) and srv_addr[0].strip():
-            bind_host = srv_addr[0].strip().lower()
-        else:
-            bind_host = env_host
-
-        cli_addr = getattr(self, "client_address", None)
-        client_ip = (
-            cli_addr[0].strip().lower()
-            if (isinstance(cli_addr, (tuple, list)) and len(cli_addr) >= 1 and isinstance(cli_addr[0], str))
-            else ""
-        )
-
-        raw_host_hdr = (self.headers.get("Host") or "").strip() if getattr(self, "headers", None) else ""
-        host_hdr_name = self._extract_hostname(raw_host_hdr)
-
-        is_local_only = (
-            (bind_host in local_addrs)
-            and (client_ip in local_addrs)
-            and (not raw_host_hdr or host_hdr_name in local_addrs)
-        )
-        auth_required = (auth_req_env == "true") or (auth_req_env != "false" and not is_local_only)
-        if not auth_required:
-            return True
-
-        from web_ui.auth import Role, auth_manager
-        token = (self.headers.get("X-Session-Token") or "").strip() if getattr(self, "headers", None) else ""
-        csrf = (self.headers.get("X-CSRF-Token") or "").strip() if getattr(self, "headers", None) else ""
-        if not token or not csrf or not auth_manager.check_permission(token, Role.OPERATOR) or not auth_manager.validate_csrf(token, csrf):
-            _logger.warning("Blocked unauthorized mutating request path=%s client=%s bind=%s", path, client_ip, bind_host)
-            self._send_error_json("UNAUTHORIZED", "Operator session and valid CSRF token required", status=403)
-            return False
-        return True
-
-    def _send_json_response(self, data: dict[str, Any], status: int = 200):
-        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", self._allowed_cors_origin())
-        self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Session-Token, X-CSRF-Token")
-        self.send_header("Content-Length", str(len(body)))
-        try:
-            self.end_headers()
-            self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            pass
-
-    def _send_error_json(self, code: str, message: str, status: int = 400, retryable: bool = False):
-        return self._send_json_response(
-            {
-                "ok": False,
-                "error": {"code": code, "message": message, "retryable": retryable},
-            },
-            status=status,
-        )
-
-    def do_OPTIONS(self):
-        self.send_response(200)
-        self.send_header("Access-Control-Allow-Origin", self._allowed_cors_origin())
-        self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Session-Token, X-CSRF-Token")
-        self.end_headers()
-
-    def do_PUT(self):
-        parsed = urlparse(self.path)
-        if not self._check_write_auth(parsed.path):
-            return
-        return self._send_error_json("METHOD_NOT_ALLOWED", "PUT method is not supported", status=405)
-
-    def do_DELETE(self):
-        parsed = urlparse(self.path)
-        if not self._check_write_auth(parsed.path):
-            return
-        return self._send_error_json("METHOD_NOT_ALLOWED", "DELETE method is not supported", status=405)
 
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -2219,433 +1848,12 @@ class AppAPIHandler(SimpleHTTPRequestHandler):
 
         return super().do_GET()
 
-    def do_POST(self):
-        parsed = urlparse(self.path)
-        path = parsed.path
-        if not self._check_write_auth(path):
-            return
-        raw_len = self.headers.get("Content-Length") if getattr(self, "headers", None) else None
-        if raw_len is None or str(raw_len).strip() == "":
-            return self._send_error_json("LENGTH_REQUIRED", "Content-Length header is required", status=411)
-        try:
-            length = int(str(raw_len).strip())
-        except (TypeError, ValueError):
-            return self._send_error_json("INVALID_CONTENT_LENGTH", "Invalid Content-Length header", status=400)
-        if length < 0:
-            return self._send_error_json("INVALID_CONTENT_LENGTH", "Negative Content-Length header", status=400)
-        if length > 1_048_576:
-            return self._send_error_json("PAYLOAD_TOO_LARGE", "Request payload exceeds 1 MiB limit", status=413)
-        post_data = {}
-        if length > 0:
-            raw_body = self.rfile.read(length)
-            if len(raw_body) > 1_048_576:
-                return self._send_error_json("PAYLOAD_TOO_LARGE", "Request payload exceeds 1 MiB limit", status=413)
-            try:
-                parsed_body = json.loads(raw_body.decode("utf-8"))
-                post_data = parsed_body if isinstance(parsed_body, dict) else {}
-            except Exception:
-                return self._send_error_json("INVALID_JSON", "Malformed JSON request body", status=400)
-
-        # 觸發台股報告生成 (強制同步更新大盤與報告，杜絕分數打架)
-        if path == "/api/taiwan/generate_report":
-            try:
-                session_type = post_data.get("session_type", "盤前晨報")
-                market_info = APP_STATE.get_taiwan_market_analysis(force_refresh=True)
-                rep = APP_STATE.report_gen.generate(session_type=session_type, cached_market_info=market_info)
-                html_rep = APP_STATE.report_gen.generate_html_report(
-                    session_type=session_type, cached_market_info=market_info
-                )
-                with APP_STATE._state_lock:
-                    APP_STATE.last_taiwan_report = rep
-                    APP_STATE.last_taiwan_html = html_rep
-                return self._send_json_response({"success": True, "content": rep, "html_content": html_rep})
-            except Exception:
-                _logger.exception("POST /api/taiwan/generate_report failed")
-                return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
-
-        # 切換執行模式 (本地沙盒 vs 幣安合約 Testnet vs Bitunix 實盤)
-        if path == "/api/crypto/switch_mode":
-            mode = post_data.get("mode", "BINANCE_TESTNET")
-            with APP_STATE._state_lock:
-                APP_STATE.execution_mode = mode
-            APP_STATE.add_log(f"已切換加密操盤模式為: 【{mode}】")
-            return self._send_json_response({"success": True, "mode": mode})
-
-        # 啟動 / 暫停機器人
-        if path == "/api/crypto/bot_control":
-            action = post_data.get("action")
-            strat = post_data.get("strategy")
-            with APP_STATE._state_lock:
-                cur_strat = APP_STATE.bot_strategy_name
-            if strat and strat != cur_strat:
-                APP_STATE.switch_bot_strategy(strat)
-
-            if action == "start":
-                APP_STATE.start_bot()
-            elif action == "stop":
-                APP_STATE.stop_bot()
-            with APP_STATE._state_lock:
-                bot_running = APP_STATE.bot_running
-                bot_strategy = APP_STATE.bot_strategy_name
-            return self._send_json_response(
-                {
-                    "success": True,
-                    "bot_running": bot_running,
-                    "strategy": bot_strategy,
-                }
-            )
-
-        # 加密貨幣手動下單 / 平倉
-        if path == "/api/crypto/order":
-            action = post_data.get("action")
-            with APP_STATE._state_lock:
-                exec_mode = APP_STATE.execution_mode
-                bot = APP_STATE.active_bot
-            if action == "partial_close":
-                pct = float(post_data.get("pct", 0.5))
-                symbol = post_data.get("symbol", bot.symbol)
-                if exec_mode == "BINANCE_TESTNET":
-                    positions = APP_STATE.testnet_client.fetch_positions() or []
-                    for pos in positions:
-                        contracts = abs(float(pos.get("contracts") or pos.get("positionAmt") or 0.0))
-                        if contracts > 0:
-                            close_qty = round(contracts * pct, 4)
-                            pos_side = str(pos.get("side") or "LONG").upper()
-                            close_side = "SELL" if pos_side == "LONG" else "BUY"
-                            res = APP_STATE.testnet_client.create_order(symbol=symbol, side=close_side, order_type="market", amount=close_qty)
-                            APP_STATE.add_log(f"幣安 Testnet 部分減倉 ({int(pct*100)}%): {close_side} {close_qty} {symbol}")
-                            return self._send_json_response(res)
-                    return self._send_json_response({"success": False, "message": "目前無持倉可減倉"})
-                elif bot.position > 0:
-                    close_qty = round(bot.position * pct, 4)
-                    ticker = APP_STATE.testnet_client.fetch_ticker(bot.symbol)
-                    bot.execute_paper_order("SELL", close_qty, ticker.get("last") or bot.entry_price, reason="Web UI 部分減倉")
-                    APP_STATE.add_log(f"沙盒部分減倉 ({int(pct*100)}%): {close_qty} {bot.symbol}")
-                    return self._send_json_response({"success": True, "message": f"已完成 {int(pct*100)}% 減倉"})
-                return self._send_json_response({"success": False, "message": "目前無持倉可減倉"})
-
-            side = post_data.get("side", "buy").upper()
-            amount = float(post_data.get("amount", 0.01))
-            symbol = post_data.get("symbol", bot.symbol)
-            order_type = str(post_data.get("order_type", "market")).lower()
-            limit_price = post_data.get("price")
-            leverage = post_data.get("leverage")
-            if leverage and exec_mode == "BINANCE_TESTNET" and getattr(APP_STATE.testnet_client, "exchange", None):
-                try:
-                    APP_STATE.testnet_client.exchange.fapiPrivatePostLeverage({"symbol": symbol.replace("/", ""), "leverage": int(leverage)})
-                except Exception as _silent_exc:
-                    _logger.debug("web_ui/server.py:L2164 suppressed exception: %s", _silent_exc)
-
-            if exec_mode == "BITUNIX_LIVE":
-                res = APP_STATE.bitunix_client.create_order(
-                    symbol=symbol, side=side, order_type=order_type, amount=amount
-                )
-                APP_STATE.add_log(f"Bitunix 實盤下單回報: {res.get('message')}")
-                return self._send_json_response(res)
-            elif exec_mode == "BINANCE_TESTNET":
-                res = APP_STATE.testnet_client.create_order(
-                    symbol=symbol, side=side, order_type=order_type, amount=amount, price=float(limit_price) if (order_type == "limit" and limit_price) else None
-                )
-                APP_STATE.add_log(f"幣安合約 Testnet 下單回報: {res.get('message')}")
-                return self._send_json_response(res)
-            else:  # PAPER_SANDBOX
-                ticker = APP_STATE.testnet_client.fetch_ticker(symbol)
-                price = ticker["last"]
-                bot.execute_paper_order(side, amount, price, reason="Web UI 手動下單")
-                APP_STATE.add_log(f"沙盒訂單成交: {side} {amount} {symbol} @ {price:.2f}")
-                return self._send_json_response(
-                    {
-                        "success": True,
-                        "message": f"沙盒訂單已成交: {side} {amount} {symbol}",
-                    }
-                )
-
-        # 加密貨幣一鍵平倉
-        if path == "/api/crypto/close_all":
-            with APP_STATE._state_lock:
-                exec_mode = APP_STATE.execution_mode
-                bot = APP_STATE.active_bot
-            if exec_mode == "BITUNIX_LIVE":
-                res = APP_STATE.bitunix_client.close_all_positions()
-                APP_STATE.add_log("Bitunix 實盤一鍵全平倉完成")
-                return self._send_json_response(res)
-            elif exec_mode == "BINANCE_TESTNET":
-                res = APP_STATE.testnet_client.close_all_positions()
-                APP_STATE.add_log(f"幣安合約 Testnet 一鍵平倉: {res.get('message')}")
-                return self._send_json_response(res)
-            else:  # PAPER_SANDBOX
-                if bot.position > 0:
-                    ticker = APP_STATE.testnet_client.fetch_ticker(bot.symbol)
-                    bot.execute_paper_order(
-                        "SELL",
-                        bot.position,
-                        ticker["last"],
-                        reason="Web UI 一鍵全數平倉",
-                    )
-                APP_STATE.add_log("UI 執行一鍵平倉完成 (沙盒部位結清)")
-                return self._send_json_response({"success": True, "message": "沙盒持倉已全部結清！"})
-
-        # WorldQuant BRAIN: 提交與儲存 Alpha
-        # POST /api/brain/challenge_score：手動觸發從 BRAIN Challenge 同步或匯入 JSON 快照
-        if path == "/api/brain/challenge_score":
-            payload_in = post_data.get("payload")
-            if isinstance(payload_in, dict) and payload_in:
-                snap = APP_STATE.brain_score_tracker.record(
-                    parse_score_payload(payload_in, source="MANUAL_CHALLENGE_IMPORT")
-                )
-                return self._send_json_response({"success": True, "source": "MANUAL_CHALLENGE_IMPORT", "snapshot": snap.raw_payload})
-            res = APP_STATE.brain_client.fetch_challenge_score()
-            if res.get("success") and isinstance(res.get("payload"), dict):
-                snap = APP_STATE.brain_score_tracker.record(
-                    parse_score_payload(res["payload"], source="AUTHENTICATED_CHALLENGE_API")
-                )
-                return self._send_json_response({"success": True, "source": "AUTHENTICATED_CHALLENGE_API", "endpoint": res.get("endpoint")})
-            return self._send_json_response({"success": False, "error": res.get("error", "無法連線取得 Challenge 分數"), "status": res.get("status")}, status=200)
-
-        # POST /api/brain/iqc/recalculate：僅從後端可信 Vault 重算 IQC 評分（忽略任何用戶端傳入指標，並依 input_snapshot_hash 冪等）
-        if path == "/api/brain/iqc/recalculate":
-            from worldquant_brain.iqc_scoring import (
-                IQC_POLICY_VERSION,
-                IQCScoringRepository,
-                build_iqc_input_from_trusted_record,
-                evaluate_iqc_candidate,
-            )
-            aid = str((post_data or {}).get("alpha_id") or "").strip()
-            vault_rows = APP_STATE.alpha_vault.list_alphas()
-            repo = IQCScoringRepository(APP_STATE.alpha_vault.db_path)
-            if aid:
-                target = None
-                for row in vault_rows:
-                    if str(row.get("id")) == aid or str(row.get("brain_alpha_id")) == aid or str(row.get("name")) == f"BRAIN_{aid}":
-                        target = dict(row)
-                        break
-                if target is None:
-                    return self._send_error_json("ALPHA_NOT_FOUND", f"找不到 Alpha: {aid}", status=404)
-                rep = evaluate_iqc_candidate(build_iqc_input_from_trusted_record(target))
-                audit_id, created = repo.save_report_if_changed(rep)
-                return self._send_json_response({
-                    "ok": True,
-                    "audit_id": audit_id,
-                    "audit_created": created,
-                    **rep.to_dict(),
-                })
-            recalculated = []
-            for row in vault_rows:
-                rep = evaluate_iqc_candidate(build_iqc_input_from_trusted_record(dict(row)))
-                audit_id, created = repo.save_report_if_changed(rep)
-                item = rep.to_dict()
-                item["audit_id"] = audit_id
-                item["audit_created"] = created
-                recalculated.append(item)
-            return self._send_json_response({
-                "ok": True,
-                "policy_version": IQC_POLICY_VERSION,
-                "count": len(recalculated),
-                "candidates": recalculated,
-            })
-
-        if path == "/api/brain/submit_alpha":
-            name = post_data.get("name", "Custom_Alpha")
-            expr = post_data.get("expression", "").strip()
-            sharpe = float(post_data.get("sharpe", 1.35))
-            fitness = float(post_data.get("fitness", 1.15))
-            turnover = float(post_data.get("turnover", 25.0))
-            category = post_data.get("category", "Momentum")
-            notes = post_data.get("notes", "")
-            brain_alpha_id = str(post_data.get("brain_alpha_id") or post_data.get("alpha_id") or "").strip()
-
-            res = APP_STATE.alpha_vault.save_alpha(
-                name=name,
-                expression=expr,
-                sharpe=sharpe,
-                fitness=fitness,
-                turnover=turnover,
-                category=category,
-                notes=notes,
-            )
-            if not res.get("success"):
-                res["brain_submit"] = {
-                    "success": False,
-                    "status": "QUALIFICATION_FAILED",
-                    "error": res.get("message", "未達 BRAIN 門檻，已攔截提交"),
-                }
-                return self._send_json_response(res)
-
-            if brain_alpha_id:
-                brain_submit_res = APP_STATE.brain_client.submit_alpha(brain_alpha_id, enforce_checks=True)
-                res["brain_submit"] = brain_submit_res
-                _sub_status = str(brain_submit_res.get("status") or "")
-                _is_rejected = (
-                    _sub_status in ("SUBMISSION_CHECK_FAILED", "SUBMIT_REJECTED")
-                    or bool(brain_submit_res.get("corr_rejected"))
-                    or ("CORR" in str(brain_submit_res.get("error") or "").upper())
-                )
-                if brain_submit_res.get("success") or _is_rejected:
-                    vault_id_to_del = post_data.get("vault_id") or res.get("alpha_id")
-                    if vault_id_to_del is not None and str(vault_id_to_del).isdigit():
-                        APP_STATE.alpha_vault.delete_alpha(int(vault_id_to_del))
-                    for _va in APP_STATE.alpha_vault.list_alphas():
-                        if str(_va.get("brain_alpha_id") or "") == brain_alpha_id or str(_va.get("name") or "") == f"BRAIN_{brain_alpha_id}":
-                            APP_STATE.alpha_vault.delete_alpha(int(_va["id"]))
-                    res["deleted_from_vault"] = True
-                    if brain_submit_res.get("success"):
-                        res["message"] = f"Alpha 已通過官方 IS-Check 正式提交至 WorldQuant BRAIN (ID: {brain_alpha_id})，並已從清單移除！"
-                    else:
-                        res["message"] = f"Alpha 未通過官方驗證或相關性門檻 ({brain_submit_res.get('error')})，已自動從清單移除！"
-                else:
-                    res["deleted_from_vault"] = False
-                    res["message"] = f"Alpha 模擬資料已保留，但官方提交未完成 [{_sub_status}]: {brain_submit_res.get('error')}"
-            return self._send_json_response(res)
-
-        # POST /api/brain/submit_direct：對已有官方 brain_alpha_id 的因子直接執行 IS-Check + 正式 Submit（不再重跑 Simulate），送出成功即從清單移除
-        if path == "/api/brain/submit_direct":
-            try:
-                brain_alpha_id = str(post_data.get("brain_alpha_id") or post_data.get("alpha_id") or "").strip()
-                if brain_alpha_id.startswith("BRAIN_"):
-                    brain_alpha_id = brain_alpha_id[len("BRAIN_"):]
-                vault_id = post_data.get("vault_id")
-                if not brain_alpha_id:
-                    return self._send_error_json("MISSING_BRAIN_ALPHA_ID", "缺少官方 BRAIN Alpha ID，請先執行模擬", status=400)
-                max_daily = int(os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS", "2") or "2")
-                sub_res = APP_STATE.brain_client.submit_alpha(brain_alpha_id, max_daily_submissions=max_daily, enforce_checks=True)
-                if sub_res.get("success"):
-                    if vault_id is not None and str(vault_id).isdigit():
-                        APP_STATE.alpha_vault.delete_alpha(int(vault_id))
-                    for _va in APP_STATE.alpha_vault.list_alphas():
-                        if str(_va.get("brain_alpha_id") or "") == brain_alpha_id or str(_va.get("name") or "") == f"BRAIN_{brain_alpha_id}":
-                            APP_STATE.alpha_vault.delete_alpha(int(_va["id"]))
-                    APP_STATE.add_log(f"🏆 [BRAIN 直接正式送出成功] Alpha {brain_alpha_id} 已通過官方驗證並正式送出，已移出清單！")
-                    return self._send_json_response({"success": True, "alpha_id": brain_alpha_id, "message": f"Alpha {brain_alpha_id} 已正式送出至 WorldQuant BRAIN 並從清單移除！", "result": sub_res})
-                _sub_st = str(sub_res.get("status") or "")
-                _should_delete = (
-                    _sub_st in ("SUBMISSION_CHECK_FAILED", "SUBMIT_REJECTED")
-                    or bool(sub_res.get("corr_rejected"))
-                    or ("CORR" in str(sub_res.get("error") or "").upper())
-                )
-                deleted = False
-                if _should_delete:
-                    if vault_id is not None and str(vault_id).isdigit():
-                        if APP_STATE.alpha_vault.delete_alpha(int(vault_id)):
-                            deleted = True
-                    for _va in APP_STATE.alpha_vault.list_alphas():
-                        if str(_va.get("brain_alpha_id") or "") == brain_alpha_id or str(_va.get("name") or "") == f"BRAIN_{brain_alpha_id}":
-                            if APP_STATE.alpha_vault.delete_alpha(int(_va["id"])):
-                                deleted = True
-                    APP_STATE.add_log(f"⚠️ [BRAIN 驗證失敗已刪除] Alpha {brain_alpha_id} ({_sub_st}: {sub_res.get('error')}) 已從清單移除")
-                return self._send_json_response({"success": False, "alpha_id": brain_alpha_id, "deleted_from_vault": deleted, "message": f"未通過官方提交檢查或已達每日上限 [{_sub_st}]: {sub_res.get('error')}", "result": sub_res})
-            except Exception:
-                _logger.exception("POST /api/brain/submit_direct failed")
-                return self._send_error_json("SUBMIT_DIRECT_FAILED", "Direct submission failed", status=500)
-
-        if path == "/api/brain/simulations/manual":
-            try:
-                expr = str(post_data.get("expression") or "").strip()
-                if not expr:
-                    return self._send_error_json("INVALID_EXPRESSION", "Alpha expression is required", status=400)
-                requested_by = str(post_data.get("requested_by") or "manual-ui")
-                priority = max(80, min(100, int(post_data.get("priority", 100))))
-                job, is_new = APP_STATE.brain_job_queue.create_job(
-                    expr, settings=post_data.get("settings"), auto_submit=False,
-                    priority=priority, source="MANUAL", requested_by=requested_by,
-                    manual_note=post_data.get("manual_note"), simulation_only=True,
-                )
-                if is_new:
-                    APP_STATE._record_brain_experiment_started(job)
-                return self._send_json_response({
-                    "success": True, "created": is_new, "job_id": job.job_id,
-                    "priority": job.priority, "source": job.source,
-                    "simulation_only": True, "status": job.status.value,
-                }, status=202)
-            except Exception as exc:
-                _logger.exception("POST /api/brain/simulations/manual failed")
-                return self._send_error_json("MANUAL_QUEUE_FAILED", type(exc).__name__, status=500)
-
-        # 🚀 POST /api/brain/simulations：建立非同步送測 job (符合 docs/BRAIN_WEB_API_ASYNC_FIX_SPEC.md)
-        if path == "/api/brain/simulations":
-            try:
-                expr = post_data.get("expression") or post_data.get("regular") or ""
-                if not expr or not expr.strip():
-                    return self._send_error_json("INVALID_EXPRESSION", "Alpha 表達式不可為空", status=400)
-
-                settings = post_data.get("settings")
-                vault_id = post_data.get("vault_id")
-                auto_submit = bool(post_data.get("auto_submit", vault_id is not None))
-                job, is_new = APP_STATE.brain_job_queue.create_job(
-                    expr, settings, vault_id=int(vault_id) if vault_id is not None else None, auto_submit=auto_submit
-                )
-                APP_STATE.add_log(
-                    f"🚀 [Quant 測試佇列] Alpha Job {job.job_id} ({'新增' if is_new else '去重複用'}) 已排入"
-                )
-
-                return self._send_json_response(
-                    {
-                        "ok": True,
-                        "status": job.status.value if hasattr(job.status, "value") else str(job.status),
-                        "job_id": job.job_id,
-                        "simulation_key": job.simulation_key,
-                        "next_poll_seconds": APP_STATE.brain_job_queue.default_poll_interval,
-                    },
-                    status=202,
-                )
-            except Exception:
-                _logger.exception("POST /api/brain/simulations failed")
-                return self._send_error_json("INTERNAL_SERVER_ERROR", "建立送測作業失敗", status=500)
-
-        # 🚀 一鍵自動送出至 Quant 測試 (向後相容舊端點，升級為 202 非同步 job 回應)
-        if path == "/api/brain/test_alpha":
-            try:
-                post_data.get("alpha_id")
-                expr = post_data.get("expression", "")
-                target_engine = post_data.get("target_engine", "worldquant")
-
-                if target_engine == "crypto_bot":
-                    return self._send_error_json(
-                        "UNSUPPORTED_ENGINE",
-                        "股票橫截面 FASTEXPR 因子不適用於單一加密貨幣時間序列，該功能已禁用。",
-                        status=400,
-                    )
-
-                if not expr or not expr.strip():
-                    return self._send_error_json("INVALID_EXPRESSION", "Alpha 表達式不可為空", status=400)
-
-                vault_id = post_data.get("vault_id") or post_data.get("alpha_id")
-                auto_submit = bool(post_data.get("auto_submit", True))
-                job, is_new = APP_STATE.brain_job_queue.create_job(
-                    expr, vault_id=int(vault_id) if vault_id is not None and str(vault_id).isdigit() else None, auto_submit=auto_submit
-                )
-                APP_STATE.add_log(f"🚀 [Quant 測試送出] Job {job.job_id} 已排入非同步背景輪詢")
-
-                return self._send_json_response(
-                    {
-                        "ok": True,
-                        "success": True,
-                        "target_engine": "WorldQuant BRAIN",
-                        "status": job.status.value if hasattr(job.status, "value") else str(job.status),
-                        "job_id": job.job_id,
-                        "simulation_key": job.simulation_key,
-                        "next_poll_seconds": APP_STATE.brain_job_queue.default_poll_interval,
-                        "message": "已成功將該 Alpha 送出至非同步模擬佇列！",
-                    },
-                    status=202,
-                )
-            except Exception as e:
-                _logger.exception("POST /api/brain/test_alpha failed")
-                return self._send_error_json(
-                    "INTERNAL_SERVER_ERROR",
-                    f"WorldQuant 模擬請求處理失敗: {type(e).__name__}",
-                    status=500,
-                )
-
-        return self._send_error_json("NOT_FOUND", "Endpoint not found", status=404)
-
-
 # 向後相容測試導入別名
 QuantRequestHandler = AppAPIHandler
 
-
 def run_server(port: int | None = None, host: str = "0.0.0.0"):
     if port is None:
-        port = int(os.getenv("PORT", "8000"))
+        port = get_int_env("PORT", 8000)
     os.makedirs(STATIC_DIR, exist_ok=True)
     server_address = (host, port)
     ThreadingHTTPServer.allow_reuse_address = True
@@ -2660,7 +1868,6 @@ def run_server(port: int | None = None, host: str = "0.0.0.0"):
         print("\n🛑 伺服器正在優雅關閉...")
         APP_STATE.stop_bot()
         httpd.server_close()
-
 
 if __name__ == "__main__":
     run_server()

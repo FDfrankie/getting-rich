@@ -178,6 +178,7 @@ class RegimeAdaptiveRouter(BaseStrategy):
         dvol_zscore: float | None = None,
         htf_df: pd.DataFrame | None = None,
         universe_dfs: Mapping[str, pd.DataFrame] | None = None,
+        **kwargs: Any,
     ) -> pd.DataFrame:
         """Route causally per bar across TREND / CHOP / TRANSITION regimes."""
         out = df.copy()

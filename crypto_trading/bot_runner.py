@@ -1,3 +1,5 @@
+import logging
+import os
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -6,6 +8,8 @@ from crypto_trading.config import DEFAULT_SYMBOL, INITIAL_BALANCE_USDT
 from crypto_trading.settings import RISK_PARAMS, USDT_M_MAKER_FEE_PCT, USDT_M_TAKER_FEE_PCT
 from crypto_trading.settings import TradingMode, get_settings
 from crypto_trading.data_loader import CryptoDataLoader
+from crypto_trading.paper_broker import PaperBrokerMixin
+from crypto_trading.position_lifecycle import PositionLifecycleMixin
 from crypto_trading.strategies.momentum_breakout import BaseStrategy
 from crypto_trading.manual_controller import ManualPositionController
 from crypto_trading.order_manager import OrderManager
@@ -13,6 +17,7 @@ from crypto_trading.regime_filter import HierarchicalRegimeFilter
 from crypto_trading.risk_manager import RiskManager
 from data_persistence.gdrive_sync import LocalPersistenceService
 
+_logger = logging.getLogger(__name__)
 
 def _resolve_default_timeframe() -> str:
     import json
@@ -24,10 +29,9 @@ def _resolve_default_timeframe() -> str:
             tf = str(data.get("recommended_timeframe", "")).strip()
             if tf in {"1m", "3m", "5m", "15m", "1h", "1d"}:
                 return tf
-        except Exception:
-            pass
+        except Exception as exc:
+            _logger.warning("Failed reading mtf_conditional_prob_benchmark.json: %s", exc)
     return "1h"
-
 
 def should_skip_rebalance_no_trade_band(
     current_qty: float,
@@ -47,8 +51,7 @@ def should_skip_rebalance_no_trade_band(
     rel_delta = abs(tgt - cur) / max(cur, 1e-9)
     return rel_delta < max(0.0, float(band_pct))
 
-
-class CryptoTradingBot:
+class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
     """
     虛擬貨幣自動操盤機器人核心
     支援：
@@ -164,276 +167,12 @@ class CryptoTradingBot:
         self.total_funding_usdt: float = 0.0
         self.pending_limit_order: dict[str, Any] | None = None
 
-    def _cooldown_bars_for_timeframe(self) -> int:
-        tf = str(getattr(self, "exec_timeframe", "3m") or "3m").strip().lower()
-        return {"1m": 20, "3m": 15, "5m": 10, "15m": 6, "1h": 4, "4h": 2}.get(tf, 10)
-
-    def _reset_flat_state(self) -> None:
-        """Reset all position-scoped fields cleanly when position reaches FLAT."""
-        self.position = 0.0
-        self.position_side = "FLAT"
-        self.entry_price = 0.0
-        self.entry_fee_usdt = 0.0
-        self.active_stop_loss = 0.0
-        self.active_take_profit = 0.0
-        self.partial_tp_taken = False
-        self.pyramided = False
-        self._bars_held = 0
-        self._entry_bar_ts = None
-        self._peak_favorable_px = 0.0
-        self._last_funding_slot = None
-        self.pending_limit_order = None
-
-    def _record_close_state(self, closed_side: str) -> None:
-        self._post_exit_cooldown = self._cooldown_bars_for_timeframe()
-        self._locked_dir_until_reset = 1 if closed_side == "LONG" else (-1 if closed_side == "SHORT" else 0)
-        self._bars_held = 0
-        self._entry_bar_ts = None
-        self.pyramided = False
-        self._peak_favorable_px = 0.0
-
-    def _accrue_paper_funding_if_due(self, bar_ts: Any, current_price: float, curr_row: Any = None) -> float:
-        """Causal 8h perpetual funding settlement for LOCAL_PAPER positions across UTC 00/08/16 boundaries."""
-        import math
-        if self.exchange_adapter is not None or self.position_side not in ("LONG", "SHORT"):
-            return 0.0
-        if float(self.position) <= 0.0 or float(current_price) <= 0.0:
-            return 0.0
-
-        dt_utc: datetime | None = None
-        try:
-            if hasattr(bar_ts, "to_pydatetime"):
-                dt_utc = bar_ts.to_pydatetime()
-            elif isinstance(bar_ts, datetime):
-                dt_utc = bar_ts
-            elif isinstance(bar_ts, (int, float)):
-                ts_num = float(bar_ts)
-                if ts_num > 1e12:
-                    ts_num /= 1000.0
-                dt_utc = datetime.fromtimestamp(ts_num, tz=timezone.utc)
-            elif bar_ts is not None:
-                s_ts = str(bar_ts).strip()
-                if s_ts.endswith("Z"):
-                    s_ts = s_ts[:-1] + "+00:00"
-                dt_utc = datetime.fromisoformat(s_ts)
-        except Exception:
-            return 0.0
-
-        if dt_utc is None:
-            return 0.0
-        if dt_utc.tzinfo is None:
-            dt_utc = dt_utc.replace(tzinfo=timezone.utc)
-        else:
-            dt_utc = dt_utc.astimezone(timezone.utc)
-
-        slot = int(dt_utc.timestamp() // (8 * 3600))
-        prev_slot = getattr(self, "_last_funding_slot", None)
-        if prev_slot is None:
-            self._last_funding_slot = slot
-            return 0.0
-        if slot <= prev_slot:
-            return 0.0
-
-        n_periods = slot - prev_slot
-        rate = 0.0001
-        if curr_row is not None:
-            for col in ("FUNDING_RATE_8H", "funding_rate", "fundingRate"):
-                try:
-                    raw_val = curr_row.get(col) if hasattr(curr_row, "get") else curr_row[col]
-                except Exception:
-                    raw_val = None
-                if raw_val is not None:
-                    try:
-                        f_val = float(raw_val)
-                        if math.isfinite(f_val):
-                            rate = f_val
-                            break
-                    except (TypeError, ValueError):
-                        pass
-
-        notional = float(self.position) * float(current_price)
-        funding_pnl = (-notional * rate * n_periods) if self.position_side == "LONG" else (notional * rate * n_periods)
-        self.balance_usdt += funding_pnl
-        self.total_funding_usdt = float(getattr(self, "total_funding_usdt", 0.0)) + funding_pnl
-        self._last_funding_slot = slot
-        self.log(
-            f"💸 [模擬合約資金費率結算] {self.symbol} ({self.position_side}) x{n_periods}期 rate={rate:+.5f} | 結算: {funding_pnl:+.4f} USDT | 餘額: {self.balance_usdt:.2f}"
-        )
-        return funding_pnl
-
     def log(self, msg: str):
         line = f"[{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')}] {msg}"
         self.trade_logs.append(line)
         if len(self.trade_logs) > 1000:
             self.trade_logs = self.trade_logs[-500:]
         print(line)
-
-    def _compute_order_fee(self, notional: float, *, order_type: str, post_only: bool) -> float:
-        """Calculate USDT-M Futures fee: 0.02% Maker (LIMIT+post_only) vs 0.05% Taker (MARKET)."""
-        if "USDC" in self.symbol.upper():
-            return 0.0
-        rate = self.maker_fee_pct if (order_type.upper() == "LIMIT" and post_only) else self.taker_fee_pct
-        return float(notional) * rate
-
-    def _init_or_ratchet_stops(self, side: str, price: float, atr: float) -> None:
-        """Anchor stop-loss at entry (capped at max_stop_loss_pct) and only trail favorably."""
-        pos_risk = self.risk_manager.calculate_position_size(price, atr)
-        _eff_max_sl_pct = float(getattr(self.strategy, "max_stop_loss_pct", 0.0) or self.max_stop_loss_pct)
-        max_dist = price * _eff_max_sl_pct
-        _strat_sl_mult = float(getattr(self.strategy, "sl_atr_mult", 0.0) or 0.0)
-        _has_explicit_tp_attr = hasattr(self.strategy, "tp_atr_mult")
-        _strat_tp_mult = float(getattr(self.strategy, "tp_atr_mult", 0.0) or 0.0)
-        _strat_trail_mult = float(getattr(self.strategy, "trail_atr_mult", 0.0) or 0.0)
-        if side == "LONG":
-            raw_sl = (price - _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else float(pos_risk["stop_loss_long"])
-            if _has_explicit_tp_attr and _strat_tp_mult <= 0.0:
-                target_tp = 0.0
-            else:
-                target_tp = (price + _strat_tp_mult * atr) if (_strat_tp_mult > 0 and atr > 0) else float(pos_risk["take_profit_long"])
-            capped_sl = max(raw_sl, price - max_dist)
-            if self.active_stop_loss <= 0.0:
-                self._peak_favorable_px = price
-                self.active_stop_loss = capped_sl
-                self.active_take_profit = target_tp
-            elif _strat_trail_mult > 0.0 and atr > 0:
-                self._peak_favorable_px = max(float(getattr(self, "_peak_favorable_px", 0.0) or self.entry_price or price), price)
-                self.active_stop_loss = max(self.active_stop_loss, self._peak_favorable_px - _strat_trail_mult * atr)
-            else:
-                # Hold initial entry-anchored SL until Stage 1 Break-Even (>=1.6*ATR) or Stage 2 Chandelier (>=2.8*ATR)
-                if self.entry_price > 0 and atr > 0:
-                    gain = price - self.entry_price
-                    if gain >= 1.6 * atr:
-                        # Stage 1: Net-Positive Break-Even Lock covering Maker(2bp)+Taker(5bp)+Slip(3bp)=10bp (+12 bps)
-                        self.active_stop_loss = max(self.active_stop_loss, self.entry_price * 1.0012)
-                    if gain >= 2.8 * atr:
-                        # Stage 2: Chandelier Profit Ratchet (lock trend runner)
-                        self.active_stop_loss = max(self.active_stop_loss, price - 1.5 * atr)
-        elif side == "SHORT":
-            raw_sl = (price + _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else float(pos_risk["stop_loss_short"])
-            if _has_explicit_tp_attr and _strat_tp_mult <= 0.0:
-                target_tp = 0.0
-            else:
-                target_tp = (price - _strat_tp_mult * atr) if (_strat_tp_mult > 0 and atr > 0) else float(pos_risk["take_profit_short"])
-            capped_sl = min(raw_sl, price + max_dist)
-            if self.active_stop_loss <= 0.0:
-                self._peak_favorable_px = price
-                self.active_stop_loss = capped_sl
-                self.active_take_profit = target_tp
-            elif _strat_trail_mult > 0.0 and atr > 0:
-                _prev_pk = float(getattr(self, "_peak_favorable_px", 0.0) or 0.0)
-                self._peak_favorable_px = min(_prev_pk, price) if _prev_pk > 0.0 else min(self.entry_price or price, price)
-                self.active_stop_loss = min(self.active_stop_loss, self._peak_favorable_px + _strat_trail_mult * atr)
-            else:
-                # Hold initial entry-anchored SL until Stage 1 Break-Even (>=1.6*ATR) or Stage 2 Chandelier (>=2.8*ATR)
-                if self.entry_price > 0 and atr > 0:
-                    gain = self.entry_price - price
-                    if gain >= 1.6 * atr:
-                        # Stage 1: Net-Positive Break-Even Lock covering Maker(2bp)+Taker(5bp)+Slip(3bp)=10bp (-12 bps)
-                        self.active_stop_loss = min(self.active_stop_loss, self.entry_price * 0.9988)
-                    if gain >= 2.8 * atr:
-                        # Stage 2: Chandelier Profit Ratchet
-                        self.active_stop_loss = min(self.active_stop_loss, price + 1.5 * atr)
-
-    def _manage_open_position(
-        self,
-        *,
-        side: str,
-        current_price: float,
-        bar_high: float,
-        bar_low: float,
-        atr: float,
-        min_qty: float,
-        partial_tp_mult: float,
-        use_intrabar: bool,
-        bar_open: float | None = None,
-    ) -> bool:
-        """Manage hard SL, 50% Maker partial TP, full Maker TP, Break-Even & Chandelier ratchets."""
-        is_long = side == "LONG"
-        close_side = "SELL" if is_long else "BUY"
-        if self.active_stop_loss <= 0.0:
-            self._init_or_ratchet_stops(side, self.entry_price, atr)
-
-        sl_trigger_px = (min(current_price, bar_low) if is_long else max(current_price, bar_high)) if use_intrabar else current_price
-        fav_px = (max(current_price, bar_high) if is_long else min(current_price, bar_low)) if use_intrabar else current_price
-
-        sl_hit = (sl_trigger_px <= self.active_stop_loss) if is_long else (sl_trigger_px >= self.active_stop_loss)
-        if sl_hit:
-            if self.exchange_adapter is None:
-                stop_slip = 0.0003
-                if is_long:
-                    if bar_open is not None and bar_open <= self.active_stop_loss:
-                        sl_exec_px = bar_open
-                    else:
-                        worst_px = min(current_price, bar_low) if use_intrabar else current_price
-                        sl_exec_px = min(self.active_stop_loss, max(worst_px, self.active_stop_loss * (1.0 - stop_slip)))
-                else:
-                    if bar_open is not None and bar_open >= self.active_stop_loss:
-                        sl_exec_px = bar_open
-                    else:
-                        worst_px = max(current_price, bar_high) if use_intrabar else current_price
-                        sl_exec_px = max(self.active_stop_loss, min(worst_px, self.active_stop_loss * (1.0 + stop_slip)))
-            else:
-                sl_exec_px = current_price if ((current_price <= self.active_stop_loss) if is_long else (current_price >= self.active_stop_loss)) else self.active_stop_loss
-            side_label = "多頭" if is_long else "空頭"
-            executed = self.execute_order(
-                close_side,
-                self.position,
-                sl_exec_px,
-                reason=f"觸發{side_label}棘輪停損 ({self.active_stop_loss:.2f})",
-                reduce_only=True,
-                prefer_maker=False,
-            )
-            if executed is not False:
-                self._record_close_state(side)
-                return True
-            return False
-
-        if (
-            partial_tp_mult > 0
-            and not getattr(self, "partial_tp_taken", False)
-            and atr > 0
-            and self.position >= min_qty * 2
-        ):
-            partial_tp_px = (self.entry_price + partial_tp_mult * atr) if is_long else (self.entry_price - partial_tp_mult * atr)
-            partial_hit = (fav_px >= partial_tp_px) if is_long else (fav_px <= partial_tp_px)
-            if partial_hit:
-                side_label = "多頭" if is_long else "空頭"
-                executed = self.execute_order(
-                    close_side,
-                    self.position * 0.5,
-                    partial_tp_px,
-                    reason=f"達到{side_label} {partial_tp_mult:.1f}x ATR 分批止盈 50% (Maker)",
-                    reduce_only=True,
-                    prefer_maker=True,
-                )
-                if executed is not False:
-                    self.partial_tp_taken = True
-                    self.active_stop_loss = (
-                        max(self.active_stop_loss, self.entry_price * 1.0012)
-                        if is_long
-                        else min(self.active_stop_loss, self.entry_price * 0.9988)
-                    )
-                    return True
-                return False
-
-        tp_hit = self.active_take_profit > 0 and ((fav_px >= self.active_take_profit) if is_long else (fav_px <= self.active_take_profit))
-        if tp_hit:
-            side_label = "多頭" if is_long else "空頭"
-            executed = self.execute_order(
-                close_side,
-                self.position,
-                self.active_take_profit,
-                reason=f"達到{side_label}策略目標停利 ({self.active_take_profit:.2f})",
-                reduce_only=True,
-                prefer_maker=True,
-            )
-            if executed is not False:
-                self._record_close_state(side)
-                return True
-            return False
-
-        self._init_or_ratchet_stops(side, fav_px, atr)
-        return False
 
     def execute_order(
         self,
@@ -704,157 +443,6 @@ class CryptoTradingBot:
         paper_res = self.execute_paper_order(side, amount, current_price, reason, reduce_only=reduce_only, prefer_maker=prefer_maker)
         return True if paper_res is None else bool(paper_res)
 
-    def execute_paper_order(
-        self,
-        side: str,
-        amount: float,
-        current_price: float,
-        reason: str,
-        reduce_only: bool = False,
-        prefer_maker: bool = True,
-    ) -> bool:
-        """執行合約保證金模擬訂單撮合 (支援 USDT Maker 0.02% / Taker 0.05% 手續費與淨損益入帳)"""
-        _ot = "LIMIT" if prefer_maker else "MARKET"
-        order_side = side.upper()
-
-        is_closing = (
-            reduce_only
-            or (self.position_side == "LONG" and order_side == "SELL")
-            or (self.position_side == "SHORT" and order_side == "BUY")
-        )
-
-        if is_closing and self.position > 0:
-            close_amount = min(self.position, amount)
-            cost = close_amount * current_price
-            fee = self._compute_order_fee(cost, order_type=_ot, post_only=prefer_maker)
-            close_ratio = close_amount / max(self.position, close_amount)
-            closed_entry_fee = float(getattr(self, "entry_fee_usdt", 0.0)) * close_ratio
-            gross_pnl = (
-                (current_price - self.entry_price) * close_amount
-                if self.position_side == "LONG"
-                else (self.entry_price - current_price) * close_amount
-            )
-            pnl = gross_pnl - fee - closed_entry_fee
-            pnl_pct = (
-                ((current_price - self.entry_price) / self.entry_price * 100.0)
-                if (self.entry_price > 0 and self.position_side == "LONG")
-                else (((self.entry_price - current_price) / self.entry_price * 100.0) if self.entry_price > 0 else 0.0)
-            )
-
-            self.balance_usdt += gross_pnl - fee
-            if hasattr(self, "risk_manager") and hasattr(self.risk_manager, "record_realized_pnl"):
-                self.risk_manager.record_realized_pnl(pnl)
-            self.log(
-                f"🔴 [模擬合約平倉] {close_amount:.4f} {self.symbol} ({self.position_side}) @ {current_price:.2f} | 損益: {pnl:+.2f} USDT (手續費: {fee:.2f}) | 原因: {reason}"
-            )
-
-            self.sync.record_order(
-                symbol=self.symbol,
-                side=order_side,
-                order_type=_ot,
-                price=current_price,
-                amount=close_amount,
-                status="FILLED",
-                exchange_order_id=f"PAPER_{int(time.time() * 1000)}",
-                cost=cost,
-                fee=fee,
-                reason=reason,
-            )
-            self.sync.record_trade_log(
-                symbol=self.symbol,
-                action="CLOSE",
-                side=order_side,
-                price=current_price,
-                amount=close_amount,
-                pnl=pnl,
-                pnl_pct=pnl_pct,
-                reason=reason,
-            )
-
-            if pnl < 0:
-                self.sync.record_post_mortem(
-                    symbol=self.symbol,
-                    entry_price=self.entry_price,
-                    exit_price=current_price,
-                    loss_amount=pnl,
-                    loss_pct=pnl_pct,
-                    cause_analysis=f"平倉觸發原因: {reason}",
-                )
-
-            self.position = max(0.0, self.position - close_amount)
-            self.entry_fee_usdt = max(0.0, float(getattr(self, "entry_fee_usdt", 0.0)) - closed_entry_fee)
-            if self.position <= 1e-12:
-                self._reset_flat_state()
-            self.sync.update_position_record(
-                symbol=self.symbol,
-                side=self.position_side,
-                contracts=self.position,
-                entry_price=self.entry_price,
-            )
-            return True
-        elif reduce_only:
-            self.log(f"⚠️ [模擬減倉略過] {self.symbol} 目前無持倉可減倉 (reduce_only=True)")
-            return False
-        else:
-            # 開倉或同向加碼 (做多或做空)
-            cost = amount * current_price
-            fee = self._compute_order_fee(cost, order_type=_ot, post_only=prefer_maker)
-            self.balance_usdt -= fee
-            new_side = "LONG" if order_side == "BUY" else "SHORT"
-            if self.position > 0 and self.position_side == new_side and self.entry_price > 0:
-                new_total = self.position + amount
-                self.entry_price = (self.position * self.entry_price + amount * current_price) / new_total
-                self.entry_fee_usdt = float(getattr(self, "entry_fee_usdt", 0.0)) + fee
-                self.position = new_total
-            else:
-                self.position += amount
-                self.position_side = new_side
-                self.entry_price = current_price
-                self.entry_fee_usdt = fee
-                self.partial_tp_taken = False
-                self.pyramided = False
-            self.log(
-                f"🟢 [模擬合約開倉] {order_side} {amount:.4f} {self.symbol} @ {current_price:.2f} | 名義價值: {cost:.2f} USDT (手續費: {fee:.2f}) | 原因: {reason}"
-            )
-
-            self.sync.record_order(
-                symbol=self.symbol,
-                side=order_side,
-                order_type=_ot,
-                price=current_price,
-                amount=amount,
-                status="FILLED",
-                exchange_order_id=f"PAPER_{int(time.time() * 1000)}",
-                cost=cost,
-                fee=fee,
-                reason=reason,
-            )
-            self.sync.update_position_record(
-                symbol=self.symbol,
-                side=self.position_side,
-                contracts=self.position,
-                entry_price=self.entry_price,
-            )
-            self.sync.record_trade_log(
-                symbol=self.symbol,
-                action="OPEN",
-                side=order_side,
-                price=current_price,
-                amount=amount,
-                reason=reason,
-            )
-            return True
-
-    def get_equity(self, current_price: float) -> float:
-        """合約淨值計算：equity = wallet_balance + unrealized_pnl"""
-        if self.position_side == "LONG" and self.entry_price > 0:
-            unrealized_pnl = (current_price - self.entry_price) * self.position
-        elif self.position_side == "SHORT" and self.entry_price > 0:
-            unrealized_pnl = (self.entry_price - current_price) * self.position
-        else:
-            unrealized_pnl = 0.0
-        return self.balance_usdt + unrealized_pnl
-
     def step(
         self,
         *,
@@ -945,9 +533,8 @@ class CryptoTradingBot:
                     _z = ((_ls_s - _mu) / _sd).fillna(0.0).clip(-4.0, 4.0)
                     df_exec = df_exec.copy()
                     df_exec["TOP_LS_ZSCORE"] = _z.to_numpy()
-            except Exception:
-                pass
-
+            except Exception as _exc:
+                _logger.debug('Suppressed non-fatal exception: %s', _exc)
         self._last_exec_df = df_exec
         if (
             btc_df is None
@@ -983,8 +570,8 @@ class CryptoTradingBot:
                         _cached_btc = _fetched
                 if _cached_btc is not None and not _cached_btc.empty:
                     btc_df = _cached_btc
-            except Exception:
-                pass
+            except Exception as _exc:
+                _logger.debug('Suppressed non-fatal exception: %s', _exc)
         dvol_z: float | None = None
         if str(getattr(self.strategy, "preferred_timeframe", "") or "") == "4h" or "cta_donchian_trend" in str(getattr(self.strategy, "name", "") or ""):
             try:
@@ -1096,9 +683,8 @@ class CryptoTradingBot:
         self.risk_manager.update_capital(total_equity)
         try:
             self.sync.record_equity(total_equity, self.balance_usdt, total_equity - self.balance_usdt)
-        except Exception:
-            pass
-
+        except Exception as _exc:
+            _logger.debug('Suppressed non-fatal exception: %s', _exc)
         # 2. 判斷是否有停損或平倉信號 (棘輪式移動停損：先檢查硬停損再檢查掛單 Maker 分批/全額停利；同根進場 K 棒不觸發盤中高低點掃損)
         _partial_tp_mult = float(getattr(self.strategy, "partial_tp_atr_mult", 0.0) or 0.0)
         _use_intrabar = (self._entry_bar_ts is None) or (curr_bar_ts != self._entry_bar_ts)
@@ -1264,15 +850,23 @@ class CryptoTradingBot:
             and (self._locked_dir_until_reset == 0 or signal != self._locked_dir_until_reset)
         )
         if signal in (1, -1) and self.position_side == "FLAT" and _can_open_fresh:
+            _row_style = str(curr.get("entry_style", "") or "").strip().lower() if hasattr(curr, "get") else ""
+            _entry_style = _row_style or str(getattr(self.strategy, "entry_style", "") or "").strip().lower()
+            _prefer_maker = not (_entry_style == "taker_ioc_crash" and not (_ambush_triggered and _ambush_px > 0))
+
             # 3.1 進場成本門檻檢驗 (當策略提供 expected_edge 且未自帶 cost_gated 時)
             if not getattr(self.strategy, "cost_gated", False) and "expected_edge" in curr.index:
                 try:
                     _edge_val = float(curr["expected_edge"])
-                    from crypto_trading.execution_cost_filter import evaluate_cost_barrier
-                    if not evaluate_cost_barrier(expected_return=_edge_val).trade_allowed:
+                    from crypto_trading.execution_cost_filter import evaluate_usdt_cost_barrier
+                    if not evaluate_usdt_cost_barrier(
+                        expected_return=_edge_val,
+                        entry_mode="maker" if _prefer_maker else "taker",
+                        exit_mode="maker",
+                    ).trade_allowed:
                         return
-                except Exception:
-                    pass
+                except Exception as _cost_exc:
+                    self.log(f"[COST_BARRIER_WARN] expected_edge check skipped: {_cost_exc}")
 
             notional_caps = []
             if max_notional_usdt is not None and float(max_notional_usdt) > 0:
@@ -1308,9 +902,7 @@ class CryptoTradingBot:
                         size = min(size, min(notional_caps) / current_price)
             if size >= _min_qty:
                 side = "BUY" if signal == 1 else "SELL"
-                # P88: Per-bar entry_style (immediate taker_ioc_crash vs non-phantom Maker pullback)
-                _row_style = str(curr.get("entry_style", "") or "").strip().lower() if hasattr(curr, "get") else ""
-                _entry_style = _row_style or str(getattr(self.strategy, "entry_style", "") or "").strip().lower()
+                # P88/P92: Per-bar entry_style (immediate taker_ioc_crash vs Post-Only Maker pullback)
                 _prefer_maker = True
                 if _ambush_triggered and _ambush_px > 0:
                     _exec_px = _ambush_px
@@ -1336,13 +928,15 @@ class CryptoTradingBot:
                     _exec_px = current_price
                     reason = "條件機率+技術指標達標做多" if signal == 1 else "條件機率+技術指標達標做空"
                 if self.execute_order(side, size, _exec_px, reason=reason, prefer_maker=_prefer_maker) is not False:
-                    self.pending_limit_order = None
                     if self.position_side in ("LONG", "SHORT") and self.entry_price > 0:
+                        self.pending_limit_order = None
                         self._entry_bar_ts = curr_bar_ts
                         self._last_entry_bar_ts = curr_bar_ts
                         self._bars_held = 0
                         self._locked_dir_until_reset = 0
                         self._init_or_ratchet_stops(self.position_side, self.entry_price, atr)
+                else:
+                    self.pending_limit_order = None
         elif (
             signal == 0
             and self.position_side != "FLAT"
@@ -1383,7 +977,6 @@ class CryptoTradingBot:
             time.sleep(sleep_sec)
 
         self.log("✅ 機器人週期自檢完畢，處於隨時可常駐監聽狀態。")
-
 
 if __name__ == "__main__":
     bot = CryptoTradingBot()

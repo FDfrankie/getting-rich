@@ -341,6 +341,13 @@ def guarded_submit(
     policy: SubmissionGatePolicy | None = None,
     automatic: bool = False,
 ) -> dict[str, Any]:
+    from quant_core.settings import is_auto_submit_enabled
+    if not is_auto_submit_enabled():
+        return {
+            "success": False,
+            "status": "SUBMISSION_FROZEN",
+            "error": "BRAIN_AUTO_SUBMIT_ENABLED != true (SUBMISSION_FROZEN)",
+        }
     gate = evaluate_pre_submission(record, policy=policy, automatic=automatic)
     if not gate.eligible:
         return {"success": False, "status": "BLOCKED", "error": "PRE_SUBMISSION_GATE_FAILED", "gate": gate.to_dict()}

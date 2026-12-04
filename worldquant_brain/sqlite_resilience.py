@@ -75,7 +75,7 @@ def execute_with_sqlite_retry(
     raise RuntimeError("execute_with_sqlite_retry exhausted without result")
 
 
-_CLOUD_SYNC_TOKENS = ("google drive", "我的雲端硬碟", "googledrive", "onedrive", "dropbox")
+_CLOUD_SYNC_TOKENS = ("google drive", "my drive", "我的雲端硬碟", "googledrive", "onedrive", "dropbox")
 
 
 def _is_cloud_synced_path(db_path: str) -> bool:

@@ -1,0 +1,136 @@
+"""Unified fail-closed settings center for Antigravity Quant Engine.
+
+Loads ``C:\\quant_envs\\secrets\\.env`` (or ``QUANT_SECRETS_ENV_PATH``) first,
+falling back to workspace ``.env`` when secrets file is absent.
+All high-risk automation switches default strictly to False (Fail-Closed).
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from data_persistence.env_loader import (
+    DEFAULT_SECRETS_ENV_PATH,
+    load_quant_dotenv,
+    resolve_quant_env_path,
+)
+
+_TRUE_TOKENS = frozenset({"1", "true", "yes", "on"})
+_FALSE_TOKENS = frozenset({"0", "false", "no", "off"})
+
+
+def get_env(name: str, default: str = "") -> str:
+    val = os.getenv(name)
+    if val is None:
+        return default
+    stripped = str(val).strip()
+    return stripped if stripped else default
+
+
+def get_bool_env(name: str, default: bool = False) -> bool:
+    """Fail-Closed boolean parser; missing/empty/unrecognized values return ``default`` (False)."""
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return bool(default)
+    token = str(raw).strip().lower()
+    if token in _TRUE_TOKENS:
+        return True
+    if token in _FALSE_TOKENS:
+        return False
+    return bool(default)
+
+
+def get_int_env(name: str, default: int = 0) -> int:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return int(default)
+    try:
+        return int(str(raw).strip())
+    except ValueError:
+        return int(default)
+
+
+def get_float_env(name: str, default: float = 0.0) -> float:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return float(default)
+    try:
+        return float(str(raw).strip())
+    except ValueError:
+        return float(default)
+
+
+def is_auto_submit_enabled() -> bool:
+    """Fail-Closed switch controlling WorldQuant BRAIN alpha submissions (default False)."""
+    return get_bool_env("BRAIN_AUTO_SUBMIT_ENABLED", default=False)
+
+
+def is_consultant_mode_enabled() -> bool:
+    """Whether WorldQuant BRAIN Consultant multi-region mode is enabled (default False)."""
+    return get_bool_env("BRAIN_CONSULTANT_MODE", default=False)
+
+
+def is_reserve_protect_enabled() -> bool:
+    """Whether Consultant Reserve protection override is explicitly requested (default False)."""
+    return get_bool_env("BRAIN_RESERVE_PROTECT_ENABLED", default=False)
+
+
+def is_multi_region_enabled() -> bool:
+    return get_bool_env("BRAIN_ENABLE_MULTI_REGION", default=False)
+
+
+@dataclass(frozen=True, slots=True)
+class QuantSettings:
+    brain_auto_submit_enabled: bool
+    brain_consultant_mode: bool
+    brain_reserve_protect_enabled: bool
+    brain_enable_multi_region: bool
+    brain_reserve_min_sharpe: float
+    brain_reserve_min_fitness: float
+    brain_submit_order: str
+    trading_mode: str
+    webui_host: str
+    webui_port: int
+    data_dir: str
+    reports_dir: str
+    local_state_dir: str
+
+
+def get_settings() -> QuantSettings:
+    repo_root = Path(__file__).resolve().parents[1]
+    default_data_dir = str(repo_root / "data_persistence")
+    default_reports_dir = str(repo_root / "taiwan_stock" / "reports")
+    default_local_state = r"C:\quant_envs\state"
+    return QuantSettings(
+        brain_auto_submit_enabled=is_auto_submit_enabled(),
+        brain_consultant_mode=is_consultant_mode_enabled(),
+        brain_reserve_protect_enabled=is_reserve_protect_enabled(),
+        brain_enable_multi_region=is_multi_region_enabled(),
+        brain_reserve_min_sharpe=get_float_env("BRAIN_RESERVE_MIN_SHARPE", 1.50),
+        brain_reserve_min_fitness=get_float_env("BRAIN_RESERVE_MIN_FITNESS", 1.20),
+        brain_submit_order=get_env("BRAIN_SUBMIT_ORDER", "cluster_ladder").lower(),
+        trading_mode=get_env("TRADING_MODE", "LOCAL_PAPER").upper(),
+        webui_host=get_env("HOST", "127.0.0.1"),
+        webui_port=get_int_env("PORT", 8000),
+        data_dir=get_env("DATA_DIR", default_data_dir),
+        reports_dir=get_env("REPORTS_DIR", default_reports_dir),
+        local_state_dir=get_env("QUANT_LOCAL_STATE_DIR", default_local_state),
+    )
+
+
+__all__ = [
+    "DEFAULT_SECRETS_ENV_PATH",
+    "QuantSettings",
+    "get_bool_env",
+    "get_env",
+    "get_float_env",
+    "get_int_env",
+    "get_settings",
+    "is_auto_submit_enabled",
+    "is_consultant_mode_enabled",
+    "is_multi_region_enabled",
+    "is_reserve_protect_enabled",
+    "load_quant_dotenv",
+    "resolve_quant_env_path",
+]

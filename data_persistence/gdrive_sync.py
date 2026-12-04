@@ -67,7 +67,7 @@ def _atomic_write_json(target_path: str, payload: Any) -> None:
                 pass
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR = os.path.join(BASE_DIR, "data_persistence")
+DATA_DIR = os.getenv("DATA_DIR", "").strip() or os.path.join(BASE_DIR, "data_persistence")
 BACKUP_DIR = os.path.join(DATA_DIR, "backups")
 try:
     from data_persistence.state_paths import resolve_sqlite_path as _resolve_sqlite_path

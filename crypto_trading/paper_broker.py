@@ -4,7 +4,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
+import logging
+import math
+import time
 from typing import Any
+
+_logger = logging.getLogger(__name__)
 
 from crypto_trading.trading_snapshot import (
     AccountSnapshot,
@@ -132,3 +137,234 @@ class PaperBroker:
         ts = now or datetime.now(timezone.utc)
         self._last_reconciled_at = ts
         return ReconciliationSnapshot("OK", 0, ts, ())
+
+
+class PaperBrokerMixin:
+    """LOCAL_PAPER accounting, fee computation, funding settlement, and mark-to-market equity."""
+
+    def _accrue_paper_funding_if_due(self, bar_ts: Any, current_price: float, curr_row: Any = None) -> float:
+        """Causal 8h perpetual funding settlement for LOCAL_PAPER positions across UTC 00/08/16 boundaries."""
+        if self.exchange_adapter is not None or self.position_side not in ("LONG", "SHORT"):
+            return 0.0
+        if float(self.position) <= 0.0 or float(current_price) <= 0.0:
+            return 0.0
+
+        dt_utc: datetime | None = None
+        try:
+            if hasattr(bar_ts, "to_pydatetime"):
+                dt_utc = bar_ts.to_pydatetime()
+            elif isinstance(bar_ts, datetime):
+                dt_utc = bar_ts
+            elif isinstance(bar_ts, (int, float)):
+                ts_num = float(bar_ts)
+                if ts_num > 1e12:
+                    ts_num /= 1000.0
+                dt_utc = datetime.fromtimestamp(ts_num, tz=timezone.utc)
+            elif bar_ts is not None:
+                s_ts = str(bar_ts).strip()
+                if s_ts.endswith("Z"):
+                    s_ts = s_ts[:-1] + "+00:00"
+                dt_utc = datetime.fromisoformat(s_ts)
+        except Exception as exc:
+            _logger.debug("Funding bar timestamp parse skipped (%r): %s", bar_ts, exc)
+            return 0.0
+
+        if dt_utc is None:
+            return 0.0
+        if dt_utc.tzinfo is None:
+            dt_utc = dt_utc.replace(tzinfo=timezone.utc)
+        else:
+            dt_utc = dt_utc.astimezone(timezone.utc)
+
+        slot = int(dt_utc.timestamp() // (8 * 3600))
+        prev_slot = getattr(self, "_last_funding_slot", None)
+        if prev_slot is None:
+            self._last_funding_slot = slot
+            return 0.0
+        if slot <= prev_slot:
+            return 0.0
+
+        n_periods = slot - prev_slot
+        rate = 0.0001
+        if curr_row is not None:
+            for col in ("FUNDING_RATE_8H", "funding_rate", "fundingRate"):
+                try:
+                    raw_val = curr_row.get(col) if hasattr(curr_row, "get") else curr_row[col]
+                except (KeyError, IndexError, TypeError, AttributeError):
+                    raw_val = None
+                if raw_val is not None:
+                    try:
+                        f_val = float(raw_val)
+                        if math.isfinite(f_val):
+                            rate = f_val
+                            break
+                    except (TypeError, ValueError) as exc:
+                        _logger.debug("Invalid funding column %s=%r: %s", col, raw_val, exc)
+
+        notional = float(self.position) * float(current_price)
+        funding_pnl = (-notional * rate * n_periods) if self.position_side == "LONG" else (notional * rate * n_periods)
+        self.balance_usdt += funding_pnl
+        self.total_funding_usdt = float(getattr(self, "total_funding_usdt", 0.0)) + funding_pnl
+        self._last_funding_slot = slot
+        self.log(
+            f"💸 [模擬合約資金費率結算] {self.symbol} ({self.position_side}) x{n_periods}期 rate={rate:+.5f} | 結算: {funding_pnl:+.4f} USDT | 餘額: {self.balance_usdt:.2f}"
+        )
+        return funding_pnl
+
+    def _compute_order_fee(self, notional: float, *, order_type: str, post_only: bool) -> float:
+        """Calculate USDT-M Futures fee: 0.02% Maker (LIMIT+post_only) vs 0.05% Taker (MARKET)."""
+        if "USDC" in self.symbol.upper():
+            return 0.0
+        rate = self.maker_fee_pct if (order_type.upper() == "LIMIT" and post_only) else self.taker_fee_pct
+        return float(notional) * rate
+
+    def execute_paper_order(
+        self,
+        side: str,
+        amount: float,
+        current_price: float,
+        reason: str,
+        reduce_only: bool = False,
+        prefer_maker: bool = True,
+    ) -> bool:
+        """執行合約保證金模擬訂單撮合 (支援 USDT Maker 0.02% / Taker 0.05% 手續費與淨損益入帳)"""
+        _ot = "LIMIT" if prefer_maker else "MARKET"
+        order_side = side.upper()
+
+        is_closing = (
+            reduce_only
+            or (self.position_side == "LONG" and order_side == "SELL")
+            or (self.position_side == "SHORT" and order_side == "BUY")
+        )
+
+        if is_closing and self.position > 0:
+            close_amount = min(self.position, amount)
+            cost = close_amount * current_price
+            fee = self._compute_order_fee(cost, order_type=_ot, post_only=prefer_maker)
+            close_ratio = close_amount / max(self.position, close_amount)
+            closed_entry_fee = float(getattr(self, "entry_fee_usdt", 0.0)) * close_ratio
+            gross_pnl = (
+                (current_price - self.entry_price) * close_amount
+                if self.position_side == "LONG"
+                else (self.entry_price - current_price) * close_amount
+            )
+            pnl = gross_pnl - fee - closed_entry_fee
+            pnl_pct = (
+                ((current_price - self.entry_price) / self.entry_price * 100.0)
+                if (self.entry_price > 0 and self.position_side == "LONG")
+                else (((self.entry_price - current_price) / self.entry_price * 100.0) if self.entry_price > 0 else 0.0)
+            )
+
+            self.balance_usdt += gross_pnl - fee
+            if hasattr(self, "risk_manager") and hasattr(self.risk_manager, "record_realized_pnl"):
+                self.risk_manager.record_realized_pnl(pnl)
+            self.log(
+                f"🔴 [模擬合約平倉] {close_amount:.4f} {self.symbol} ({self.position_side}) @ {current_price:.2f} | 損益: {pnl:+.2f} USDT (手續費: {fee:.2f}) | 原因: {reason}"
+            )
+
+            self.sync.record_order(
+                symbol=self.symbol,
+                side=order_side,
+                order_type=_ot,
+                price=current_price,
+                amount=close_amount,
+                status="FILLED",
+                exchange_order_id=f"PAPER_{int(time.time() * 1000)}",
+                cost=cost,
+                fee=fee,
+                reason=reason,
+            )
+            self.sync.record_trade_log(
+                symbol=self.symbol,
+                action="CLOSE",
+                side=order_side,
+                price=current_price,
+                amount=close_amount,
+                pnl=pnl,
+                pnl_pct=pnl_pct,
+                reason=reason,
+            )
+
+            if pnl < 0:
+                self.sync.record_post_mortem(
+                    symbol=self.symbol,
+                    entry_price=self.entry_price,
+                    exit_price=current_price,
+                    loss_amount=pnl,
+                    loss_pct=pnl_pct,
+                    cause_analysis=f"平倉觸發原因: {reason}",
+                )
+
+            self.position = max(0.0, self.position - close_amount)
+            self.entry_fee_usdt = max(0.0, float(getattr(self, "entry_fee_usdt", 0.0)) - closed_entry_fee)
+            if self.position <= 1e-12:
+                self._reset_flat_state()
+            self.sync.update_position_record(
+                symbol=self.symbol,
+                side=self.position_side,
+                contracts=self.position,
+                entry_price=self.entry_price,
+            )
+            return True
+        elif reduce_only:
+            self.log(f"⚠️ [模擬減倉略過] {self.symbol} 目前無持倉可減倉 (reduce_only=True)")
+            return False
+        else:
+            # 開倉或同向加碼 (做多或做空)
+            cost = amount * current_price
+            fee = self._compute_order_fee(cost, order_type=_ot, post_only=prefer_maker)
+            self.balance_usdt -= fee
+            new_side = "LONG" if order_side == "BUY" else "SHORT"
+            if self.position > 0 and self.position_side == new_side and self.entry_price > 0:
+                new_total = self.position + amount
+                self.entry_price = (self.position * self.entry_price + amount * current_price) / new_total
+                self.entry_fee_usdt = float(getattr(self, "entry_fee_usdt", 0.0)) + fee
+                self.position = new_total
+            else:
+                self.position += amount
+                self.position_side = new_side
+                self.entry_price = current_price
+                self.entry_fee_usdt = fee
+                self.partial_tp_taken = False
+                self.pyramided = False
+            self.log(
+                f"🟢 [模擬合約開倉] {order_side} {amount:.4f} {self.symbol} @ {current_price:.2f} | 名義價值: {cost:.2f} USDT (手續費: {fee:.2f}) | 原因: {reason}"
+            )
+
+            self.sync.record_order(
+                symbol=self.symbol,
+                side=order_side,
+                order_type=_ot,
+                price=current_price,
+                amount=amount,
+                status="FILLED",
+                exchange_order_id=f"PAPER_{int(time.time() * 1000)}",
+                cost=cost,
+                fee=fee,
+                reason=reason,
+            )
+            self.sync.update_position_record(
+                symbol=self.symbol,
+                side=self.position_side,
+                contracts=self.position,
+                entry_price=self.entry_price,
+            )
+            self.sync.record_trade_log(
+                symbol=self.symbol,
+                action="OPEN",
+                side=order_side,
+                price=current_price,
+                amount=amount,
+                reason=reason,
+            )
+            return True
+
+    def get_equity(self, current_price: float) -> float:
+        """合約淨值計算：equity = wallet_balance + unrealized_pnl"""
+        if self.position_side == "LONG" and self.entry_price > 0:
+            unrealized_pnl = (current_price - self.entry_price) * self.position
+        elif self.position_side == "SHORT" and self.entry_price > 0:
+            unrealized_pnl = (self.entry_price - current_price) * self.position
+        else:
+            unrealized_pnl = 0.0
+        return self.balance_usdt + unrealized_pnl

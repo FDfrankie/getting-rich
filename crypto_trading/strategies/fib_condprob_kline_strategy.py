@@ -297,7 +297,13 @@ class FibCondProbKLineStrategy(BaseStrategy):
             return self.ls_crowd_boost_mult
         return 1.0
 
-    def generate_signals(self, df: pd.DataFrame, *, btc_df: pd.DataFrame | None = None) -> pd.DataFrame:
+    def generate_signals(
+        self,
+        df: pd.DataFrame,
+        *,
+        btc_df: pd.DataFrame | None = None,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
         """Strictly causal bar-by-bar signal + resting Fibonacci ambush limit + vol-targeted leverage generator."""
         out = df.copy()
         if out.empty or len(out) < 30:

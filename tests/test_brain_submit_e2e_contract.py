@@ -26,6 +26,17 @@ def _resp(status: int, json_data=None, headers=None, text=""):
 
 
 class TestBrainSubmitAndProtocolE2E(unittest.TestCase):
+    def setUp(self) -> None:
+        import os as _os
+        self._env_patch = patch.dict(
+            _os.environ,
+            {"BRAIN_AUTO_SUBMIT_ENABLED": "true", "BRAIN_RESERVE_PROTECT_ENABLED": "false"},
+        )
+        self._env_patch.start()
+
+    def tearDown(self) -> None:
+        self._env_patch.stop()
+
     def test_submit_201_without_location_polls_submit_endpoint_and_succeeds(self) -> None:
         mock_sess = MagicMock()
         mock_sess.post.return_value = _resp(201, None, headers={"Retry-After": "0.1"})

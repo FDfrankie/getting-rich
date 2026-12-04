@@ -10,6 +10,16 @@ from worldquant_brain.brain_job_queue import BrainJobQueue, BrainJobStatus
 
 
 class TestBrainSubmitPatch(unittest.TestCase):
+    def setUp(self):
+        self._env_patch = patch.dict(
+            os.environ,
+            {"BRAIN_AUTO_SUBMIT_ENABLED": "true", "BRAIN_RESERVE_PROTECT_ENABLED": "false"},
+        )
+        self._env_patch.start()
+
+    def tearDown(self):
+        self._env_patch.stop()
+
     def test_submit_alpha_offline_returns_offline(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             with patch.dict(os.environ, {"BRAIN_EMAIL": "", "BRAIN_PASSWORD": ""}):

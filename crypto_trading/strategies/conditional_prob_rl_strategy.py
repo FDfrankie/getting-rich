@@ -434,7 +434,13 @@ class ConditionalProbRLStrategy(BaseStrategy):
             win_short = 1.0 if fwd < -fee_rt else 0.0
         return float(win_long), float(win_short), float(fwd)
 
-    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+    def generate_signals(
+        self,
+        df: pd.DataFrame,
+        *,
+        btc_df: pd.DataFrame | None = None,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
         out = self.compute_regime_states(df)
         close = pd.to_numeric(out["Close"], errors="coerce").to_numpy(dtype=np.float64)
         high = pd.to_numeric(out["High"], errors="coerce").to_numpy(dtype=np.float64)

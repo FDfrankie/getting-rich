@@ -410,7 +410,9 @@ class ResearchTrialRegistry:
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = str(db_path)
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.db_path) as conn:
+        from quant_core.db import managed_connection
+
+        with managed_connection(self.db_path, immediate_write=True) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS research_trials (
@@ -440,7 +442,9 @@ class ResearchTrialRegistry:
         trial_id = uuid.uuid4().hex
         cfg_hash = hashlib.sha256(json.dumps(dict(config), sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
         now = datetime.now(timezone.utc).isoformat()
-        with sqlite3.connect(self.db_path) as conn:
+        from quant_core.db import managed_connection
+
+        with managed_connection(self.db_path, immediate_write=True) as conn:
             conn.execute(
                 """
                 INSERT INTO research_trials (
@@ -462,7 +466,9 @@ class ResearchTrialRegistry:
         return trial_id
 
     def count_trials(self) -> int:
-        with sqlite3.connect(self.db_path) as conn:
+        from quant_core.db import managed_connection
+
+        with managed_connection(self.db_path) as conn:
             return int(conn.execute("SELECT COUNT(*) FROM research_trials").fetchone()[0])
 
 

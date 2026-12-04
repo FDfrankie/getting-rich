@@ -21,6 +21,7 @@ Upgrades over V1:
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -85,7 +86,13 @@ class NativeCryptoEnsembleStrategy(BaseStrategy):
         self.sl_atr_mult: float = 2.0
         self.last_diagnostics: dict = {}
 
-    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+    def generate_signals(
+        self,
+        df: pd.DataFrame,
+        *,
+        btc_df: pd.DataFrame | None = None,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
         out = df.copy()
         n = len(out)
         close = pd.to_numeric(out["Close"], errors="coerce")

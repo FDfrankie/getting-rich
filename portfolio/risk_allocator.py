@@ -1,9 +1,12 @@
 """Portfolio-level risk allocator across multiple crypto symbols (BTC, ETH, SOL, etc.)."""
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
+
+_logger = logging.getLogger(__name__)
 
 
 def compute_conformal_var_leverage_cap(
@@ -259,8 +262,8 @@ class PortfolioRiskAllocator:
                     f"Blocked {symbol}: PortfolioRiskAllocator state=HALTED (drawdown={float(current_drawdown_pct):.2%})",
                     severity=AlertSeverity.CRITICAL,
                 )
-            except Exception:
-                pass
+            except Exception as _alert_exc:
+                _logger.warning("notify_alert failed for CRYPTO_PORTFOLIO_HALTED (%s): %s", symbol, _alert_exc)
             return PortfolioAllocationDecision(False, symbol, 0.0, "TRADING_STATE_HALTED")
 
         if state == "REDUCING" or float(current_drawdown_pct) >= self.hard_drawdown_pct:
@@ -271,8 +274,8 @@ class PortfolioRiskAllocator:
                     f"Blocked {symbol}: state={state}, drawdown={float(current_drawdown_pct):.2%} >= hard={self.hard_drawdown_pct:.2%}",
                     severity=AlertSeverity.CRITICAL,
                 )
-            except Exception:
-                pass
+            except Exception as _alert_exc:
+                _logger.warning("notify_alert failed for CRYPTO_HARD_DRAWDOWN (%s): %s", symbol, _alert_exc)
             return PortfolioAllocationDecision(False, symbol, 0.0, "DRAWDOWN_OR_REDUCING_BLOCK_NEW_RISK")
 
         if req > 0.0:
@@ -314,8 +317,8 @@ class PortfolioRiskAllocator:
                     f"Scaled {symbol} exposure 0.5x: drawdown={float(current_drawdown_pct):.2%} >= soft={self.soft_drawdown_pct:.2%}",
                     severity=AlertSeverity.WARNING,
                 )
-            except Exception:
-                pass
+            except Exception as _alert_exc:
+                _logger.warning("notify_alert failed for CRYPTO_SOFT_DRAWDOWN (%s): %s", symbol, _alert_exc)
         max_total_cap = self.total_equity_usdt * self.max_total_exposure_pct * dd_scale
         max_sym_cap = self.total_equity_usdt * self.max_single_symbol_pct * dd_scale
 

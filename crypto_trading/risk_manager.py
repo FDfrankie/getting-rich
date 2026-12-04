@@ -349,15 +349,15 @@ class RiskManager:
         db_path = self.db_path or ctx.get("db_path")
         if db_path:
             try:
-                test_conn = sqlite3.connect(db_path, timeout=1.0)
-                test_cur = test_conn.cursor()
-                test_cur.execute("CREATE TABLE IF NOT EXISTS _db_write_probe (ts TEXT)")
-                test_cur.execute(
-                    "INSERT INTO _db_write_probe VALUES (?)",
-                    (datetime.now(timezone.utc).isoformat(),),
-                )
-                test_conn.commit()
-                test_conn.close()
+                from quant_core.db import managed_connection
+
+                with managed_connection(str(db_path), timeout=1.0, immediate_write=True) as test_conn:
+                    test_cur = test_conn.cursor()
+                    test_cur.execute("CREATE TABLE IF NOT EXISTS _db_write_probe (ts TEXT)")
+                    test_cur.execute(
+                        "INSERT INTO _db_write_probe VALUES (?)",
+                        (datetime.now(timezone.utc).isoformat(),),
+                    )
             except Exception as e:
                 reasons.append(f"Database write probe failed: {e}")
 

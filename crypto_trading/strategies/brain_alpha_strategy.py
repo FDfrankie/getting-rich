@@ -288,7 +288,13 @@ class BrainAlphaCryptoStrategy(BaseStrategy):
         )
         return scored[: self.max_alphas]
 
-    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+    def generate_signals(
+        self,
+        df: pd.DataFrame,
+        *,
+        btc_df: pd.DataFrame | None = None,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
         out = self.cond_prob.generate_signals(df)
         alphas = self._select_active_alphas()
         self.active_alphas_summary = [

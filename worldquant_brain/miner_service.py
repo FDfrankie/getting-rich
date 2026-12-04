@@ -1,0 +1,1076 @@
+#!/usr/bin/env python3
+"""Standalone High-Throughput Multi-Simulation WorldQuant BRAIN Alpha Miner.
+
+Closed-loop workflow:
+  1. Generate & batch-simulate via Multi-Simulation API using experience-guided
+     TwoStageAlphaFunnel (learns from past PASSED / REJECTED / SUBMIT_FAILED).
+  2. Three-way verdict per simulated alpha (no pre-filtering on self-correlation):
+       - PASSED -> Saved to AlphaVault (app list) and staged in daily Pending pool
+         waiting for end-of-day (22:00 Taipei) submission.
+       - NEAR_MISS -> Promoted for Stage 2 fine-tuning (sign-flip, neut/decay/trunc, smoothing).
+       - REJECTED -> Recorded in funnel_reference_db with explicit reason.
+  3. End-of-day flush (`flush_daily_candidates`):
+       - Submits highest-scoring pending alphas.
+       - If submission fails (including self-correlation), records SUBMIT_FAILED + reason
+         in funnel_reference_db and removes the alpha from AlphaVault (app list).
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+import time
+from quant_core.db import managed_connection
+from quant_core.settings import get_bool_env, get_float_env, get_int_env, is_auto_submit_enabled
+from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Sequence
+
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+        except Exception as _exc:
+            _logger.debug('Suppressed non-fatal exception: %s', _exc)
+BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+try:
+    from quant_core.settings import load_quant_dotenv
+    load_quant_dotenv(BASE_DIR, override=False)
+except ImportError:
+    pass
+
+from worldquant_brain.alpha_vault import AlphaVault
+from worldquant_brain.brain_client import AuthDailyLimitError, BrainClient, _parse_utc_iso, next_utc_midnight_plus_5m
+from worldquant_brain.multi_sim_client import (
+    apply_consultant_quick_mode,
+    fetch_available_datasets,
+    fetch_dataset_fields,
+    is_consultant_mode,
+    simulate_multi_alpha,
+)
+from worldquant_brain.local_cs_screener import LocalCrossSectionalScreener, is_price_volume_only
+from worldquant_brain.two_stage_funnel import TwoStageAlphaFunnel, classify_verdict
+
+_logger = logging.getLogger("HeadlessBrainMiner")
+
+# Live-verified USA TOP3000 D1 unlocked datasets ordered by Value Score & low crowding (2026-11-28)
+DEFAULT_DATASETS: tuple[str, ...] = (
+    "univ1",
+    "model16",
+    "socialmedia8",
+    "model51",
+    "news18",
+    "socialmedia12",
+    "option9",
+    "fundamental2",
+    "pv13",
+    "news12",
+    "option8",
+    "analyst4",
+    "fundamental6",
+)
+
+
+def _is_rate_or_auth_cooldown(text: str) -> bool:
+    low = (text or "").lower()
+    return "429" in low or "rate" in low or "rate_limited" in low or "too many requests" in low or "captcha" in low or "authentication" in low
+
+
+def compute_rate_limit_backoff_sec(
+    consecutive_429_batches: int,
+    *,
+    base_sec: float = 60.0,
+    max_sec: float = 900.0,
+) -> float:
+    """Exponential backoff (60s -> 120s -> 240s -> 480s -> 900s cap) for consecutive BRAIN 429 throttles."""
+    streak = max(1, int(consecutive_429_batches))
+    return float(min(float(max_sec), float(base_sec) * (2 ** (streak - 1))))
+
+
+def wait_in_auth_standby(
+    blocked_until_utc: str | None,
+    *,
+    heartbeat_sec: float = 1800.0,
+    sleep_fn: Any = time.sleep,
+    now_fn: Any = None,
+    max_sleep_cycles: int | None = None,
+) -> bool:
+    """Sleep in Watchdog-safe standby until blocked_until_utc without spawning new /authentication storms."""
+    get_now = now_fn or (lambda: datetime.now(timezone.utc))
+    target_dt = _parse_utc_iso(blocked_until_utc) or _parse_utc_iso(next_utc_midnight_plus_5m(get_now()))
+    cycles = 0
+    while True:
+        cur = get_now()
+        if cur.tzinfo is None:
+            cur = cur.replace(tzinfo=timezone.utc)
+        remaining = (target_dt - cur).total_seconds()
+        if remaining <= 0:
+            print(f"[AUTH_429_STANDBY_RESUME] Reset window {target_dt.strftime('%Y-%m-%dT%H:%M:%SZ')} reached; resuming auth.", flush=True)
+            return True
+        if max_sleep_cycles is not None and cycles >= max_sleep_cycles:
+            return False
+        step = min(max(1.0, float(heartbeat_sec)), remaining)
+        print(
+            f"[AUTH_429_STANDBY] Auth 429 circuit breaker active until {target_dt.strftime('%Y-%m-%dT%H:%M:%SZ')} "
+            f"(remaining={int(remaining)}s); heartbeat sleep {int(step)}s (0 /authentication calls).",
+            flush=True,
+        )
+        sleep_fn(step)
+        cycles += 1
+
+
+def _maybe_sync_consultant_capabilities(client: Any, *, cap_path: Path | None = None) -> bool:
+    """One-shot post-auth metadata harvest reusing the already-authenticated BrainClient (0 extra auth calls)."""
+    if not is_consultant_mode() or getattr(client, "offline_mode", True) or not getattr(client, "is_authenticated", False):
+        return False
+    target = cap_path or (BASE_DIR / "data_persistence" / "consultant_platform_capabilities.json")
+    needs_sync = not target.exists()
+    if not needs_sync:
+        try:
+            age_sec = time.time() - target.stat().st_mtime
+            if age_sec > 86400.0:
+                needs_sync = True
+            else:
+                import json as _jcap
+                data = _jcap.loads(target.read_text(encoding="utf-8"))
+                if "OFFLINE_FALLBACK" in str(data.get("source") or ""):
+                    needs_sync = True
+        except Exception:
+            needs_sync = True
+    if not needs_sync:
+        return False
+    try:
+        from scripts.sync_consultant_platform_metadata import _atomic_write_json, harvest_platform_capabilities
+        snap = harvest_platform_capabilities(client)
+        _atomic_write_json(target, snap)
+        print(f"[P79_AUTO_CAP_SYNC] Synced {target.name} reusing miner session (0 extra /authentication calls).", flush=True)
+        return True
+    except Exception as exc:
+        print(f"[P79_AUTO_CAP_SYNC_WARN] Post-auth metadata sync skipped: {exc}", flush=True)
+        return False
+
+
+def authenticate_with_backoff(
+    client: Any,
+    *,
+    backoff_schedule: Sequence[float] = (900.0, 1800.0, 3600.0),
+    sleep_fn: Any = time.sleep,
+    standby_on_daily_limit: bool = False,
+    standby_heartbeat_sec: float = 1800.0,
+    now_fn: Any = None,
+    max_standby_cycles: int | None = None,
+) -> bool:
+    """Authenticate BRAIN client with persisted-cookie reuse, UTC-midnight standby, and 429 backoff."""
+    if getattr(client, "is_authenticated", False):
+        return True
+    standby_cycles_left = max_standby_cycles
+    idx = 0
+    while idx <= len(backoff_schedule):
+        if hasattr(client, "get_auth_blocked_until_utc"):
+            cur_dt = now_fn() if callable(now_fn) else None
+            blocked_until = client.get_auth_blocked_until_utc(now_utc=cur_dt)
+            if blocked_until:
+                if not standby_on_daily_limit:
+                    print(f"[AUTH_429_BLOCKED] Auth blocked until {blocked_until}; skipping login.", flush=True)
+                    return False
+                ok = wait_in_auth_standby(
+                    blocked_until,
+                    heartbeat_sec=standby_heartbeat_sec,
+                    sleep_fn=sleep_fn,
+                    now_fn=now_fn,
+                    max_sleep_cycles=standby_cycles_left,
+                )
+                if not ok:
+                    return False
+                idx = 0
+                continue
+        try:
+            if bool(client.authenticate()):
+                return True
+            last_err = str(getattr(client, "last_auth_error", "") or "")
+            low = last_err.lower()
+            is_throttle = "429" in low or "biometrics_throttled" in low or "too many requests" in low or "rate" in low
+            if not is_throttle:
+                return False
+            err_text = last_err or "auth_throttled"
+        except AuthDailyLimitError as dle:
+            if not standby_on_daily_limit:
+                print(f"[AUTH_429_BLOCKED] {dle}", flush=True)
+                return False
+            ok = wait_in_auth_standby(
+                dle.blocked_until_utc,
+                heartbeat_sec=standby_heartbeat_sec,
+                sleep_fn=sleep_fn,
+                now_fn=now_fn,
+                max_sleep_cycles=standby_cycles_left,
+            )
+            if not ok:
+                return False
+            idx = 0
+            continue
+        except Exception as exc:
+            err_text = str(exc)
+            low = err_text.lower()
+            is_throttle = "429" in low or "biometrics_throttled" in low or "too many requests" in low or "rate" in low
+            if not is_throttle:
+                print(f"[ERROR] WorldQuant BRAIN authentication error: {exc}", flush=True)
+                return False
+        if idx >= len(backoff_schedule):
+            print(f"[AUTH_THROTTLED_GIVEUP] Exhausted auth backoff ({err_text}); exiting cleanly.", flush=True)
+            return False
+        wait_sec = float(backoff_schedule[idx])
+        print(
+            f"[AUTH_429_BACKOFF] BRAIN auth throttled ({err_text}); sleeping {int(wait_sec)}s (attempt {idx + 1}/{len(backoff_schedule)})",
+            flush=True,
+        )
+        sleep_fn(wait_sec)
+        idx += 1
+    return False
+
+
+
+def sync_vault_snapshot_to_drive(
+    vault_db_path: str | Path,
+    *,
+    mirror_dir: str | Path | None = None,
+    status_json_path: str | Path | None = None,
+    miner_stats: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Safely mirror local SQLite vault to Google Drive via sqlite3.backup() and write atomic pending status JSON."""
+    import json
+    import sqlite3
+    from datetime import datetime, timezone, timedelta
+
+    src = Path(vault_db_path)
+    out: dict[str, Any] = {"db_mirrored": False, "status_written": False, "pending_count": 0}
+    if str(vault_db_path) == ":memory:" or not src.exists():
+        return out
+
+    target_dir = Path(mirror_dir) if mirror_dir is not None else (BASE_DIR / "worldquant_brain")
+    target_db = target_dir / "alpha_vault.db"
+    try:
+        if src.resolve() != target_db.resolve():
+            from data_persistence.state_paths import backup_sqlite_to_drive
+            mirrored = backup_sqlite_to_drive(src, target_dir, filename="alpha_vault.db")
+            out["db_mirrored"] = bool(mirrored)
+    except Exception as exc:
+        print(f"[DRIVE_SYNC_WARN] SQLite mirror failed: {exc}")
+
+    # Build lightweight atomic JSON snapshot of candidate pool & pending alphas
+    counts: dict[str, int] = {}
+    pending_alphas: list[dict[str, Any]] = []
+    historical_tried_total = 0
+    historical_ref_counts: dict[str, int] = {}
+    try:
+        with managed_connection(str(src), timeout=5.0, readonly=True) as conn:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "funnel_tried" in tables:
+                historical_tried_total = int(conn.execute("SELECT COUNT(*) FROM funnel_tried").fetchone()[0] or 0)
+            elif "brain_tried_expressions" in tables:
+                historical_tried_total = int(conn.execute("SELECT COUNT(*) FROM brain_tried_expressions").fetchone()[0] or 0)
+            if "funnel_reference_db" in tables:
+                for oc, cnt in conn.execute("SELECT outcome, COUNT(*) FROM funnel_reference_db GROUP BY outcome").fetchall():
+                    historical_ref_counts[str(oc)] = int(cnt)
+            if "brain_candidate_pool" in tables:
+                for st, cnt in conn.execute(
+                    "SELECT status, COUNT(*) FROM brain_candidate_pool GROUP BY status"
+                ).fetchall():
+                    counts[str(st)] = int(cnt)
+                _cons_active = is_consultant_mode()
+                _default_order = "cluster_ladder" if _cons_active else "worst_first"
+                _order_mode = os.getenv("BRAIN_SUBMIT_ORDER", _default_order).strip().lower() or _default_order
+                _order_sql = "ORDER BY fitness ASC, sharpe ASC, score ASC" if _order_mode == "worst_first" else "ORDER BY score DESC, sharpe DESC"
+                rows = conn.execute(
+                    "SELECT alpha_id, sharpe, fitness, turnover, margin, score, candidate_date, created_at "
+                    f"FROM brain_candidate_pool WHERE UPPER(status)='PENDING' {_order_sql}"
+                ).fetchall()
+                for r in rows:
+                    pending_alphas.append({
+                        "alpha_id": r[0],
+                        "sharpe": r[1],
+                        "fitness": r[2],
+                        "turnover": r[3],
+                        "margin": r[4],
+                        "score": r[5],
+                        "candidate_date": r[6],
+                        "created_at": r[7],
+                    })
+    except Exception as exc:
+        print(f"[DRIVE_SYNC_WARN] Status query failed: {exc}")
+
+    now_utc = datetime.now(timezone.utc)
+    now_tpe = now_utc.astimezone(timezone(timedelta(hours=8)))
+    archived_formulas_total = 0
+    consultant_reserve_count = int(counts.get("CONSULTANT_RESERVE", 0))
+    try:
+        from worldquant_brain.brain_client import WorldQuantBrainClient
+        _exp_client = WorldQuantBrainClient()
+        _orig_quota_db = _exp_client._quota_db
+        try:
+            _exp_client._quota_db_override = str(src)
+            vault_json_path = (
+                (Path(status_json_path).parent / "qualified_alpha_formulas_vault.json")
+                if status_json_path is not None
+                else (BASE_DIR / "data_persistence" / "qualified_alpha_formulas_vault.json")
+            )
+            # Ensure _quota_db() points to src during export
+            _exp_client._quota_db = lambda: str(src)
+            _vault_exp = _exp_client.export_qualified_formula_vault(output_path=vault_json_path)
+            archived_formulas_total = int((_vault_exp.get("summary") or {}).get("total_archived", 0))
+            consultant_reserve_count = max(
+                consultant_reserve_count,
+                int((_vault_exp.get("summary") or {}).get("consultant_reserve_count", 0)),
+            )
+            out["formula_vault_written"] = True
+            xlsx_out = (
+                (Path(status_json_path).parent / "worldquant_brain_qualified_alphas_latest.xlsx")
+                if status_json_path is not None
+                else (BASE_DIR / "BRAIN_官方知識庫與研究紀錄" / "worldquant_brain_qualified_alphas_latest.xlsx")
+            )
+            try:
+                from scripts.backfill_brain_passed_alphas import export_vault_to_xlsx
+                export_vault_to_xlsx(_vault_exp, xlsx_out)
+                out["xlsx_written"] = True
+            except Exception as _xexc:
+                print(f"[DRIVE_SYNC_WARN] Backup XLSX export failed: {_xexc}")
+        finally:
+            _exp_client._quota_db = _orig_quota_db
+            try:
+                _sess = getattr(_exp_client, "session", None)
+                if _sess is not None and hasattr(_sess, "close"):
+                    _sess.close()
+            except Exception as _exc:
+                _logger.debug('Suppressed non-fatal exception: %s', _exc)
+    except Exception as _vexc:
+        print(f"[DRIVE_SYNC_WARN] Formula vault JSON export failed: {_vexc}")
+
+    _cons_active = is_consultant_mode()
+    _default_order = "cluster_ladder" if _cons_active else "worst_first"
+    _effective_order = os.getenv("BRAIN_SUBMIT_ORDER", _default_order).strip().lower() or _default_order
+    try:
+        from worldquant_brain.consultant_rules import parse_enabled_regions
+        _regions_unlocked = list(parse_enabled_regions()) if _cons_active else ["USA"]
+    except Exception:
+        _regions_unlocked = ["USA"]
+
+    status_path = Path(status_json_path) if status_json_path is not None else (BASE_DIR / "data_persistence" / "brain_pending_status.json")
+    _pyramid_cov: dict[str, Any] = {}
+    _superalpha_ready_count = 0
+    _superalpha_basket_count = 0
+    _dynamic_slot_allocation: dict[str, Any] = {}
+    _pyramid_plan_file = status_path.parent / "consultant_pyramid_and_superalpha_plan.json"
+    if not _pyramid_plan_file.exists():
+        _pyramid_plan_file = BASE_DIR / "data_persistence" / "consultant_pyramid_and_superalpha_plan.json"
+    if _pyramid_plan_file.exists():
+        try:
+            _plan_obj = json.loads(_pyramid_plan_file.read_text(encoding="utf-8"))
+            if isinstance(_plan_obj, dict):
+                _pyramid_cov = dict(_plan_obj.get("pyramid_coverage") or {})
+                _superalpha_ready_count = int((_plan_obj.get("superalpha_plan") or {}).get("selected_count", 0) or 0)
+                _dynamic_slot_allocation = dict(_plan_obj.get("dynamic_slot_allocation") or {})
+        except Exception as _exc:
+            _logger.debug('Suppressed non-fatal exception: %s', _exc)
+    _basket_plan_file = status_path.parent / "superalpha_basket_plan.json"
+    if not _basket_plan_file.exists():
+        _basket_plan_file = BASE_DIR / "data_persistence" / "superalpha_basket_plan.json"
+    if _basket_plan_file.exists():
+        try:
+            _b_obj = json.loads(_basket_plan_file.read_text(encoding="utf-8"))
+            if isinstance(_b_obj, dict):
+                _superalpha_basket_count = int(_b_obj.get("selected_count", 0) or 0)
+        except Exception as _exc:
+            _logger.debug('Suppressed non-fatal exception: %s', _exc)
+    if _cons_active and not _dynamic_slot_allocation:
+        try:
+            from worldquant_brain.consultant_rules import compute_dynamic_slot_allocation
+            _dynamic_slot_allocation = compute_dynamic_slot_allocation([], unlocked_regions=_regions_unlocked, total_slots=8)
+        except Exception as _exc:
+            _logger.debug('Suppressed non-fatal exception: %s', _exc)
+    payload = {
+        "updated_at_utc": now_utc.isoformat(),
+        "updated_at_taipei": now_tpe.strftime("%Y-%m-%d %H:%M:%S+08:00"),
+        "source_db": str(src),
+        "consultant_mode": _cons_active,
+        "submit_order": _effective_order,
+        "regions_unlocked": _regions_unlocked,
+        "pyramid_coverage": _pyramid_cov,
+        "superalpha_ready_count": _superalpha_ready_count,
+        "superalpha_basket_count": _superalpha_basket_count,
+        "dynamic_slot_allocation": _dynamic_slot_allocation,
+        "pending_count": len(pending_alphas),
+        "consultant_reserve_count": consultant_reserve_count,
+        "archived_formulas_total": archived_formulas_total,
+        "candidate_pool_counts": counts,
+        "historical_tried_total": historical_tried_total,
+        "historical_reference_counts": historical_ref_counts,
+        "pending_alphas": pending_alphas,
+        "miner_stats": dict(miner_stats or {}),
+    }
+    try:
+        status_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_json = status_path.parent / f".{status_path.name}.{os.getpid()}.tmp"
+        try:
+            tmp_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp_json, status_path)
+        finally:
+            if tmp_json.exists():
+                try:
+                    tmp_json.unlink()
+                except Exception as _exc:
+                    _logger.debug('Suppressed non-fatal exception: %s', _exc)
+        out["status_written"] = True
+        out["pending_count"] = len(pending_alphas)
+    except Exception as exc:
+        print(f"[DRIVE_SYNC_WARN] Status JSON write failed: {exc}")
+    return out
+
+
+def run_headless_miner(
+    *,
+    duration_minutes: float = 38.0,
+    target_queue_depth: int = 6,
+    num_workers: int = 1,
+    batch_size: int = 5,
+    datasets: Sequence[str] | None = None,
+    seed_sharpe_threshold: float = 1.15,
+    brain_client: BrainClient | None = None,
+    vault_db_path: str | Path | None = None,
+) -> dict[str, int]:
+    """Run standalone Multi-Simulation Two-Stage Alpha Miner.
+
+    Pass duration_minutes=0 for continuous 24/7 daemon mode.
+    """
+    print(
+        f"[MINER_BOOT] pid={os.getpid()} started_utc={datetime.now(timezone.utc).isoformat()} "
+        f"workers={num_workers} batch_size={batch_size} duration_min={duration_minutes}",
+        flush=True,
+    )
+    vault = AlphaVault(str(vault_db_path)) if vault_db_path else AlphaVault()
+    client = brain_client or BrainClient()
+    stats = {
+        "mined": 0,
+        "batches": 0,
+        "completed": 0,
+        "seeds_promoted": 0,
+        "accepted": 0,
+        "rejected": 0,
+        "submitted": 0,
+        "submit_failed_deleted": 0,
+        "refined": 0,
+        "failed": 0,
+    }
+
+    if getattr(client, "offline_mode", True):
+        print("[ERROR] BRAIN_EMAIL / BRAIN_PASSWORD not configured (offline_mode=True). Exiting.")
+        return stats
+
+    if not getattr(client, "is_authenticated", False):
+        _is_daemon = float(duration_minutes) <= 0.0
+        _auth_sched = (2.0, 4.0) if not _is_daemon else (900.0, 1800.0, 3600.0)
+        if not authenticate_with_backoff(client, backoff_schedule=_auth_sched, standby_on_daily_limit=_is_daemon):
+            print("[ERROR] WorldQuant BRAIN authentication returned False.")
+            return stats
+    _maybe_sync_consultant_capabilities(client)
+
+    if datasets:
+        ds_list = list(datasets)
+    else:
+        discovered = fetch_available_datasets(client)
+        if discovered:
+            ds_list = [d["id"] for d in discovered]
+            print("[AUTO_DATASETS] Discovered from BRAIN /data-sets (by valueScore & uncrowdedness):", ", ".join(f"{d['id']}(vs={d['value_score']:g},alphas={d['alpha_count']})" for d in discovered[:10]))
+        else:
+            ds_list = list(DEFAULT_DATASETS)
+    funnel = TwoStageAlphaFunnel(vault.db_path, seed_sharpe_threshold=seed_sharpe_threshold)
+
+    datasets_fields: dict[str, list[str]] = {}
+    for ds_id in ds_list:
+        fields = fetch_dataset_fields(client, ds_id, limit=80)
+        if fields:
+            datasets_fields[ds_id] = fields
+            print(f"[DISCOVERY] Dataset {ds_id}: loaded {len(fields)} candidate fields")
+
+    if not datasets_fields:
+        print("[WARN] No dataset fields available to screen. Exiting.")
+        return stats
+
+    eff_workers = max(1, int(num_workers))
+    eff_batch = max(2, min(10, int(batch_size)))
+    infinite = float(duration_minutes) <= 0.0
+    deadline = float("inf") if infinite else (time.monotonic() + max(0.05, float(duration_minutes)) * 60.0)
+    auto_submit = is_auto_submit_enabled()
+    submit_immediately = get_bool_env("BRAIN_SUBMIT_IMMEDIATELY", default=False)
+    flush_hour = get_int_env("BRAIN_DAILY_FLUSH_HOUR", 22)
+    from worldquant_brain.pre_submission_gate import resolve_effective_daily_submission_cap, verify_four_gate_overfit_probe
+    max_daily = resolve_effective_daily_submission_cap()
+    enable_local_pv = get_bool_env("BRAIN_LOCAL_PV_SCREENING", default=True)
+    allow_pv_dl = get_bool_env("BRAIN_LOCAL_PV_AUTO_DOWNLOAD", default=False)
+    local_screener = LocalCrossSectionalScreener() if enable_local_pv else None
+    pv_panel_ready = bool(local_screener and local_screener.has_panel())
+    if local_screener and not pv_panel_ready and allow_pv_dl:
+        pv_panel_ready = local_screener.load_or_fetch_panel(allow_download=True) is not None
+    print(
+        f"[MINER_CONFIG] vault_db={vault.db_path} auto_submit={auto_submit} "
+        f"submit_immediately={submit_immediately} flush_hour={flush_hour} max_daily={max_daily} "
+        f"local_pv_screener={enable_local_pv} pv_panel_ready={pv_panel_ready}"
+    )
+    _last_flush_wait_hour: dict[str, int | None] = {"hour": None}
+    _sync_interval = max(30.0, get_float_env("BRAIN_DRIVE_SYNC_INTERVAL_SEC", 180.0))
+    _sync_enabled = os.getenv("BRAIN_DRIVE_SYNC_ENABLED", "true").lower() == "true" and vault_db_path is None
+    _last_drive_sync: dict[str, float] = {"ts": 0.0}
+
+    def _maybe_sync_to_drive(force: bool = False) -> None:
+        if not _sync_enabled:
+            return
+        now_ts = time.monotonic()
+        if not force and (now_ts - _last_drive_sync["ts"]) < _sync_interval:
+            return
+        _last_drive_sync["ts"] = now_ts
+        res = sync_vault_snapshot_to_drive(vault.db_path, miner_stats=stats)
+        if res.get("status_written"):
+            print(f"[DRIVE_SYNC] Mirrored vault={res.get('db_mirrored')} pending={res.get('pending_count')}")
+
+    _maybe_sync_to_drive(force=True)
+
+    def _remove_from_app_list(alpha_id: str) -> None:
+        for a in vault.list_alphas():
+            if a.get("brain_alpha_id") == alpha_id or a.get("name") == f"BRAIN_{alpha_id}":
+                vault.delete_alpha(int(a["id"]))
+
+    def _handle_batch_results(results: list[dict[str, Any]]) -> bool:
+        hit_cooldown = False
+        ing = funnel.ingest_results(results)
+        stats["seeds_promoted"] += ing["promoted"]
+        stats["rejected"] += ing["rejected"]
+        if ing["promoted"] > 0:
+            print(f"[NEAR_MISS_PROMOTE] Promoted {ing['promoted']} near-miss seed(s) for fine-tuning")
+
+        batch_completed = 0
+        batch_failed = 0
+        sample_error = ""
+        for r in results:
+            if not r.get("success"):
+                stats["failed"] += 1
+                batch_failed += 1
+                err_s = str(r.get("error") or r.get("status") or "").strip()
+                if err_s and not sample_error:
+                    sample_error = err_s[:140]
+                if _is_rate_or_auth_cooldown(err_s):
+                    hit_cooldown = True
+                continue
+            stats["completed"] += 1
+            batch_completed += 1
+            if r.get("stage") == "STAGE2":
+                stats["refined"] += 1
+            try:
+                from worldquant_brain.shadow_writeback import record_simulation_shadow
+                record_simulation_shadow(
+                    vault.db_path,
+                    expression=str(r.get("expression") or ""),
+                    settings=r.get("settings") if isinstance(r.get("settings"), dict) else None,
+                    metrics={
+                        "sharpe": r.get("sharpe"),
+                        "fitness": r.get("fitness"),
+                        "turnover": r.get("turnover"),
+                        "margin": r.get("margin"),
+                        "checks_passed": r.get("checks_passed"),
+                    },
+                    alpha_id=str(r.get("alpha_id") or "") or None,
+                    dataset_id=str(r.get("dataset_id") or ""),
+                )
+            except Exception as _exc:
+                _logger.debug('Suppressed non-fatal exception: %s', _exc)
+            alpha_id = r.get("alpha_id")
+            sharpe = r.get("sharpe")
+            fitness = r.get("fitness")
+            turnover = r.get("turnover") if r.get("turnover") is not None else 0.25
+            margin = r.get("margin")
+            if not alpha_id or sharpe is None or fitness is None:
+                continue
+
+            verdict, _reason = classify_verdict(r, near_miss_sharpe=seed_sharpe_threshold)
+            norm_margin = (
+                float(margin) / 10000.0
+                if (margin is not None and float(margin) > 0.5)
+                else (float(margin) if margin is not None else None)
+            )
+            min_margin = get_float_env("BRAIN_MIN_MARGIN", 0.0005)
+            qualified = (
+                verdict == "PASSED"
+                and (norm_margin is None or norm_margin >= min_margin)
+                and vault.passes_qualification(float(sharpe), float(fitness), float(turnover))
+            )
+            if not qualified:
+                continue
+
+            # Ignore self-correlation upfront: keep in AlphaVault (app list) and stage into daily Pending pool
+            stats["accepted"] += 1
+            vault.save_alpha(
+                name=f"BRAIN_{alpha_id}",
+                expression=str(r.get("expression") or ""),
+                sharpe=float(sharpe),
+                fitness=float(fitness),
+                turnover=float(turnover),
+                margin=float(margin or 0.0),
+                category="BRAIN_COMPLETE",
+                notes=f"alpha_id={alpha_id} ({r.get('stage')}/{r.get('dataset_id')})",
+                status_override="BRAIN_COMPLETE",
+                brain_alpha_id=str(alpha_id),
+                is_check_status="PASS",
+            )
+            if auto_submit:
+                _skip_local_corr = False
+                if not getattr(client, "offline_mode", True) and hasattr(client, "check_local_active_self_correlation"):
+                    try:
+                        _reg = str((r.get("settings") or {}).get("region") or "USA").upper()
+                        _sc_thresh = 0.70
+                        if is_consultant_mode():
+                            try:
+                                from worldquant_brain.consultant_rules import tag_special_alpha_programs
+                                _ptag = tag_special_alpha_programs(
+                                    str(r.get("expression") or ""),
+                                    sharpe=float(sharpe or 0.0),
+                                    region=_reg,
+                                )
+                                if _ptag.get("power_pool_eligible"):
+                                    _sc_thresh = 0.50
+                            except Exception as _exc:
+                                _logger.debug('Suppressed non-fatal exception: %s', _exc)
+                        _lsc = client.check_local_active_self_correlation(str(alpha_id), region=_reg, threshold=_sc_thresh)
+                        if isinstance(_lsc, dict) and _lsc.get("blocked"):
+                            _skip_local_corr = True
+                            print(
+                                f"[LOCAL_SELF_CORR_SKIP] Alpha {alpha_id} skipped staging: "
+                                f"local_corr={_lsc.get('max_corr')} vs {_lsc.get('matched_alpha_id')}"
+                            )
+                            if hasattr(funnel, "enqueue_decorrelation_rescue"):
+                                _dc_n = funnel.enqueue_decorrelation_rescue(
+                                    expression=str(r.get("expression") or ""),
+                                    settings=r.get("settings") if isinstance(r.get("settings"), dict) else None,
+                                    dataset_id=str(r.get("dataset_id") or ""),
+                                    probe=str(r.get("probe") or ""),
+                                    priority_sharpe=abs(float(sharpe)),
+                                )
+                                if _dc_n > 0:
+                                    print(f"[DECORR_RESCUE_QUEUED] Enqueued {_dc_n} de-correlation variant(s) for {alpha_id}")
+                    except Exception as _exc:
+                        _logger.debug('Suppressed non-fatal exception: %s', _exc)
+                if _skip_local_corr:
+                    # P37: Even if skipped due to local corr, permanently archive its formula!
+                    if hasattr(client, "archive_qualified_alpha"):
+                        client.archive_qualified_alpha(
+                            str(alpha_id),
+                            str(r.get("expression") or ""),
+                            float(sharpe),
+                            float(fitness),
+                            float(turnover),
+                            float(margin or 0.0),
+                            settings=r.get("settings") if isinstance(r.get("settings"), dict) else None,
+                            returns=float(r.get("returns") or 0.0),
+                            drawdown=float(r.get("drawdown") or 0.0),
+                            submit_status="LOCAL_CORR_ARCHIVED",
+                            source="MINER_LOCAL_CORR",
+                        )
+                else:
+                    _st_res = client.stage_candidate_for_daily_selection(
+                        str(alpha_id),
+                        str(r.get("expression") or ""),
+                        float(sharpe),
+                        float(fitness),
+                        float(turnover),
+                        float(margin or 0.0),
+                        settings=r.get("settings") if isinstance(r.get("settings"), dict) else None,
+                        returns=float(r.get("returns") or 0.0),
+                        drawdown=float(r.get("drawdown") or 0.0),
+                        source="MINER",
+                    )
+                    if _st_res == "CONSULTANT_RESERVE":
+                        print(f"[CONSULTANT_RESERVE_SAVED] Alpha {alpha_id} ({r.get('stage')}) Sharpe={sharpe:.2f} Fitness={fitness:.2f} protected for Consultant")
+                    else:
+                        print(f"[PENDING_STAGED] Alpha {alpha_id} ({r.get('stage')}) Sharpe={sharpe:.2f} Fitness={fitness:.2f}")
+            else:
+                if hasattr(client, "archive_qualified_alpha"):
+                    _arch_res = client.archive_qualified_alpha(
+                        str(alpha_id),
+                        str(r.get("expression") or ""),
+                        float(sharpe),
+                        float(fitness),
+                        float(turnover),
+                        float(margin or 0.0),
+                        settings=r.get("settings") if isinstance(r.get("settings"), dict) else None,
+                        returns=float(r.get("returns") or 0.0),
+                        drawdown=float(r.get("drawdown") or 0.0),
+                        source="MINER_AUTO_SUBMIT_OFF",
+                    )
+                    if _arch_res == "CONSULTANT_RESERVE":
+                        print(f"[CONSULTANT_RESERVE_ARCHIVED] Alpha {alpha_id} ({r.get('stage')}) Sharpe={sharpe:.2f} Fitness={fitness:.2f} archived (auto_submit=false)")
+                    else:
+                        print(f"[QUALIFIED_ARCHIVED] Alpha {alpha_id} ({r.get('stage')}) Sharpe={sharpe:.2f} Fitness={fitness:.2f} tier={_arch_res} archived (auto_submit=false)")
+
+        err_suffix = f" | sample_err={sample_error}" if (batch_failed > 0 and sample_error) else ""
+        print(
+            f"[BATCH_RESULT] batch_size={len(results)} (ok={batch_completed}, fail={batch_failed}) | totals: mined={stats['mined']} "
+            f"completed={stats['completed']} failed={stats['failed']} "
+            f"accepted={stats['accepted']} submitted={stats['submitted']}{err_suffix}"
+        )
+        all_rate_limited = (
+            batch_completed == 0
+            and batch_failed > 0
+            and all(
+                str(r.get("status") or "").upper() == "RATE_LIMITED"
+                or "429" in str(r.get("error") or "").lower()
+                or "too many requests" in str(r.get("error") or "").lower()
+                for r in results
+                if not r.get("success")
+            )
+        )
+        if batch_completed == 0 and batch_failed > 0:
+            if all_rate_limited:
+                # 429 rate-limit is handled via exponential cooldown_until; do NOT clear cookies or trip auth circuit breaker
+                _consec_429["count"] += 1
+                hit_cooldown = True
+            else:
+                _consec_zero["count"] += 1
+                _consec_zero["last_err"] = sample_error
+        elif batch_completed > 0:
+            _consec_zero["count"] = 0
+            _consec_zero["reauth_attempts"] = 0
+            _consec_429["count"] = 0
+        return hit_cooldown
+
+    _last_harvest_ts: dict[str, float] = {"ts": 0.0}
+
+    def _flush_pending_if_due() -> None:
+        if not auto_submit:
+            return
+        taipei_now = datetime.now(timezone(timedelta(hours=8)))
+        if client.get_daily_submission_count() >= max_daily:
+            return
+        if not submit_immediately and flush_hour >= 0 and taipei_now.hour < flush_hour:
+            if _last_flush_wait_hour["hour"] != taipei_now.hour:
+                _last_flush_wait_hour["hour"] = taipei_now.hour
+                print(
+                    f"[FLUSH_WAITING] Taipei time {taipei_now.strftime('%H:%M')} < "
+                    f"BRAIN_DAILY_FLUSH_HOUR={flush_hour}; staged alphas remain in candidate pool "
+                    f"(set BRAIN_SUBMIT_IMMEDIATELY=true or BRAIN_DAILY_FLUSH_HOUR=-1 to submit right away)"
+                )
+            return
+        # P34: Harvest qualified UNSUBMITTED backlog from BRAIN at most once every 15 minutes
+        if hasattr(client, "harvest_unsubmitted_candidates") and (time.monotonic() - _last_harvest_ts["ts"] >= 900.0):
+            _last_harvest_ts["ts"] = time.monotonic()
+            try:
+                harvested = client.harvest_unsubmitted_candidates(limit=50)
+                if harvested > 0:
+                    print(f"[BACKLOG_HARVESTED] Staged {harvested} qualified UNSUBMITTED alpha(s) from BRAIN for auto-submit")
+            except Exception as _hexc:
+                print(f"[BACKLOG_HARVEST_WARN] {_hexc}")
+        flushed = client.flush_daily_candidates(max_daily_submissions=max_daily)
+        for sr in (flushed or []):
+            aid = str(sr.get("alpha_id") or "")
+            if sr.get("success"):
+                stats["submitted"] += 1
+                funnel.mark_submitted(alpha_id=aid)
+                _remove_from_app_list(aid)
+                if hasattr(client, "cache_submitted_alpha_pnl"):
+                    try:
+                        client.cache_submitted_alpha_pnl(aid, region=str(sr.get("region") or "USA"))
+                    except Exception as _exc:
+                        _logger.debug('Suppressed non-fatal exception: %s', _exc)
+                print(f"[FLUSH_SUBMITTED] Alpha {aid} submitted & removed from pending list")
+            else:
+                st = str(sr.get("status") or "SUBMIT_ERROR")
+                reason = str(sr.get("error") or ", ".join(sr.get("failed_checks") or []) or st)
+                permanent_fail = st in ("SUBMIT_REJECTED", "SUBMISSION_CHECK_FAILED")
+                if not permanent_fail:
+                    print(f"[FLUSH_TRANSIENT_KEEP] Alpha {aid} kept PENDING ({st}: {reason})")
+                    if st in ("DAILY_QUOTA_REACHED", "OFFLINE", "AUTH_FAILED"):
+                        break
+                    continue
+                funnel.mark_submit_failed(alpha_id=aid, reason=f"{st}:{reason}")
+                _remove_from_app_list(aid)
+                stats["submit_failed_deleted"] += 1
+                print(f"[FLUSH_FAILED_REMOVED] Alpha {aid} permanently rejected ({reason})")
+
+    _consec_zero: dict[str, Any] = {"count": 0, "last_err": "", "reauth_attempts": 0}
+    _consec_429: dict[str, int] = {"count": 0}
+    in_flight: list[Future[list[dict[str, Any]]]] = []
+    cooldown_until = 0.0
+    auth_blocked = False
+    # P38: Immediately sweep & archive any legacy PENDING Consultant-Reserve gems (>=1.50 Sharpe / >=1.20 Fitness) on startup
+    if hasattr(client, "sweep_consultant_reserve"):
+        try:
+            _swept = int(client.sweep_consultant_reserve() or 0)
+            if _swept > 0:
+                print(f"[CONSULTANT_RESERVE_STARTUP_SWEEP] Protected & archived {_swept} high-scoring PENDING alpha(s)")
+                _maybe_sync_to_drive(force=True)
+        except Exception as _sw_exc:
+            print(f"[CONSULTANT_RESERVE_SWEEP_WARN] {_sw_exc}")
+    # P60: Immediately sweep nested ts_decay_linear clones & metadata-field junk from PENDING on startup
+    if hasattr(client, "sweep_duplicate_pending_clones"):
+        try:
+            _dup_res = client.sweep_duplicate_pending_clones() or {}
+            _n_dup = int(_dup_res.get("dedup_skipped", 0) or 0)
+            _n_inv = int(_dup_res.get("invalid_removed", 0) or 0)
+            if _n_dup > 0 or _n_inv > 0:
+                print(f"[PENDING_DEDUP_STARTUP_SWEEP] Cleaned {_n_dup} structural clone(s) & {_n_inv} invalid metadata alpha(s)")
+                _maybe_sync_to_drive(force=True)
+        except Exception as _dup_exc:
+            print(f"[PENDING_DEDUP_SWEEP_WARN] {_dup_exc}")
+    # P79-v2: Load Consultant Reserve Activation & Cross-Region Porting queue in Consultant mode
+    consultant_port_queue: list[list[dict[str, Any]]] = []
+    if is_consultant_mode():
+        _port_plan_path = BASE_DIR / "data_persistence" / "consultant_reserve_port_plan.json"
+        if _port_plan_path.exists():
+            try:
+                import json as _json_plan
+                _rplan = _json_plan.loads(_port_plan_path.read_text(encoding="utf-8"))
+                if isinstance(_rplan, dict):
+                    if auto_submit and hasattr(client, "stage_candidate_for_daily_selection"):
+                        _staged_res = 0
+                        for _cand in (_rplan.get("submission_ladder") or _rplan.get("activation_candidates") or []):
+                            if _staged_res >= max_daily:
+                                break
+                            _aid = str(_cand.get("alpha_id") or "").strip()
+                            _expr = str(_cand.get("expression") or "").strip()
+                            if not _aid or not _expr or int(_cand.get("fail_count") or 0) > 0:
+                                continue
+                            _probe_ok, _ = verify_four_gate_overfit_probe(_cand)
+                            if not _probe_ok:
+                                continue
+                            _st = client.stage_candidate_for_daily_selection(
+                                _aid,
+                                _expr,
+                                float(_cand.get("sharpe") or 0.0),
+                                float(_cand.get("fitness") or 0.0),
+                                float(_cand.get("turnover") or 0.0),
+                                float(_cand.get("margin") or 0.0),
+                                settings=_cand.get("settings") if isinstance(_cand.get("settings"), dict) else None,
+                                source="CONSULTANT_RESERVE_LADDER",
+                            )
+                            if _st == "PENDING":
+                                _staged_res += 1
+                        if _staged_res > 0:
+                            print(f"[CONSULTANT_RESERVE_STAGED] Staged {_staged_res} top cluster_ladder reserve gem(s) for submit", flush=True)
+                    _raw_jobs = list(_rplan.get("cross_region_port_jobs") or [])[: max(eff_batch, eff_batch * 2)]
+                    _port_items = [
+                        {
+                            "expression": str(_jb.get("expression") or ""),
+                            "settings": apply_consultant_quick_mode(_jb.get("settings") or {}, quick_mode=True),
+                            "stage": "STAGE1",
+                            "dataset_id": f"port_{str(_jb.get('target_region') or 'GLB').lower()}",
+                        }
+                        for _jb in _raw_jobs
+                        if str(_jb.get("expression") or "").strip()
+                    ]
+                    for _i in range(0, len(_port_items), eff_batch):
+                        consultant_port_queue.append(_port_items[_i : _i + eff_batch])
+                    if consultant_port_queue:
+                        print(f"[CONSULTANT_CROSS_REGION_PORT] Queued {len(_port_items)} QUICK cross-region port jobs across {len(consultant_port_queue)} batch(es)", flush=True)
+            except Exception as _rp_exc:
+                print(f"[CONSULTANT_PLAN_LOAD_WARN] {_rp_exc}")
+
+    # P34: Run immediate auto-submit flush on startup if past flush_hour (or submit_immediately=true)
+    try:
+        _flush_pending_if_due()
+    except Exception as _fexc:
+        print(f"[FLUSH_STARTUP_ERROR] {_fexc}")
+        time.sleep(5.0)
+    with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="brain-multisim") as pool:
+        try:
+            while time.monotonic() < deadline and not auth_blocked:
+                still_running: list[Future[list[dict[str, Any]]]] = []
+                for fut in in_flight:
+                    if fut.done():
+                        try:
+                            batch_res = fut.result()
+                            if any(
+                                str(r.get("status") or "").upper() == "AUTH_FAILED"
+                                or "captcha" in str(r.get("error") or "").lower()
+                                for r in (batch_res or [])
+                            ):
+                                _handle_batch_results(batch_res)
+                                auth_blocked = True
+                            elif _handle_batch_results(batch_res):
+                                wait_s = compute_rate_limit_backoff_sec(max(1, _consec_429["count"]))
+                                cooldown_until = max(cooldown_until, time.monotonic() + wait_s)
+                                print(f"[COOLDOWN] Hit BRAIN 429/auth throttle (streak={_consec_429['count']}); pausing new dispatches for {int(wait_s)}s")
+                        except Exception as exc:
+                            stats["failed"] += 1
+                            print(f"[BATCH_ERROR] {exc}")
+                            if "captcha" in str(exc).lower():
+                                auth_blocked = True
+                            elif _is_rate_or_auth_cooldown(str(exc)):
+                                _consec_429["count"] += 1
+                                wait_s = compute_rate_limit_backoff_sec(_consec_429["count"])
+                                cooldown_until = max(cooldown_until, time.monotonic() + wait_s)
+                                print(f"[COOLDOWN] Hit BRAIN 429/auth exception (streak={_consec_429['count']}); pausing new dispatches for {int(wait_s)}s")
+                    else:
+                        still_running.append(fut)
+                in_flight = still_running
+
+                if auth_blocked:
+                    print("[AUTH_COOLDOWN] Authentication rate-limited or CAPTCHA required by WorldQuant BRAIN; stopping headless miner to protect account.")
+                    break
+
+                if _consec_zero["count"] >= 3:
+                    _consec_zero["reauth_attempts"] += 1
+                    print(
+                        f"[CONSEC_FAIL_RECOVERY] {_consec_zero['count']} consecutive zero-success batches "
+                        f"(attempt #{_consec_zero['reauth_attempts']}, err={_consec_zero['last_err']}); "
+                        f"clearing cookies, re-authenticating, and cooling down 120s"
+                    )
+                    _consec_zero["count"] = 0
+                    try:
+                        client.authenticated = False
+                        re_ok = bool(
+                            authenticate_with_backoff(
+                                client,
+                                backoff_schedule=(2.0,) if not infinite else (900.0, 1800.0),
+                                standby_on_daily_limit=infinite,
+                            )
+                        )
+                    except Exception:
+                        re_ok = False
+                    if not re_ok or _consec_zero["reauth_attempts"] >= 3:
+                        print("[CIRCUIT_BREAKER] Re-authentication failed or repeated consecutive zero-success batches; stopping safely without burning search space.")
+                        auth_blocked = True
+                        break
+                    cooldown_until = max(cooldown_until, time.monotonic() + 120.0)
+
+                exhausted = False
+                if time.monotonic() >= cooldown_until:
+                    dispatch_cap = 1 if _consec_429["count"] > 0 else eff_workers
+                    _dyn_alloc: dict[str, Any] = {}
+                    _explore_targets: list[dict[str, Any]] = []
+                    _port_budget = dispatch_cap
+                    if is_consultant_mode():
+                        try:
+                            from worldquant_brain.consultant_rules import compute_dynamic_slot_allocation, sanitize_regional_sim_settings
+                            _dyn_alloc = compute_dynamic_slot_allocation([], total_slots=max(2, dispatch_cap))
+                            _explore_targets = list(_dyn_alloc.get("exploration_slots") or [])
+                            _port_budget = max(1, int(_dyn_alloc.get("refinement_and_port_slot_count", 1) or 1))
+                        except Exception as _exc:
+                            _logger.debug('Suppressed non-fatal exception: %s', _exc)
+                    _port_dispatched_cycle = 0
+                    while len(in_flight) < dispatch_cap and time.monotonic() < deadline:
+                        if consultant_port_queue and _port_dispatched_cycle < _port_budget:
+                            batch = consultant_port_queue.pop(0)
+                            _port_dispatched_cycle += 1
+                        else:
+                            raw_size = eff_batch * 4 if (local_screener and pv_panel_ready) else eff_batch
+                            try:
+                                batch = funnel.next_batch(datasets_fields, batch_size=raw_size)
+                            except Exception as _nb_exc:
+                                print(f"[FUNNEL_NEXT_BATCH_ERROR] {_nb_exc}")
+                                time.sleep(5.0)
+                                break
+                        if not batch:
+                            exhausted = True
+                            break
+                        if local_screener and pv_panel_ready and any(is_price_volume_only(str(x.get("expression") or "")) for x in batch):
+                            screened: list[dict[str, Any]] = []
+                            try:
+                                screened = local_screener.screen_batch(batch, top_k=eff_batch, allow_download=False)
+                            except Exception as _sc_exc:
+                                print(f"[LOCAL_PV_SCREEN_ERROR] {_sc_exc}")
+                                time.sleep(5.0)
+                            if screened:
+                                print(f"[LOCAL_PV_SCREEN] Filtered {len(batch)} -> {len(screened)} top PV/mixed candidates")
+                                batch = screened
+                            else:
+                                batch = batch[:eff_batch]
+                        elif len(batch) > eff_batch:
+                            batch = batch[:eff_batch]
+                        if is_consultant_mode():
+                            for _b_idx, _bi in enumerate(batch):
+                                _b_stage = str(_bi.get("stage") or "STAGE1").strip().upper()
+                                _b_sett = dict(_bi.get("settings") or {})
+                                if _b_stage == "STAGE1" and _explore_targets and not str(_bi.get("dataset_id") or "").startswith("port_"):
+                                    _tgt = _explore_targets[(stats["batches"] + _b_idx) % len(_explore_targets)]
+                                    _cur_reg = str(_b_sett.get("region") or "").strip().upper()
+                                    if (
+                                        is_price_volume_only(str(_bi.get("expression") or ""))
+                                        and _cur_reg in ("", "USA")
+                                        and (_cur_reg == "" or _tgt["region"] != "USA")
+                                    ):
+                                        _b_sett["region"] = _tgt["region"]
+                                        _b_sett["universe"] = _tgt["universe"]
+                                        _b_sett["neutralization"] = _tgt["neutralization"]
+                                        _b_sett["maxTrade"] = _tgt["maxTrade"]
+                                    try:
+                                        _b_sett = sanitize_regional_sim_settings(_b_sett, consultant_mode=True, quick_mode=True)
+                                    except Exception as _exc:
+                                        _logger.debug('Suppressed non-fatal exception: %s', _exc)
+                                _bi["settings"] = apply_consultant_quick_mode(
+                                    _b_sett,
+                                    quick_mode=(_b_stage == "STAGE1"),
+                                )
+                        stats["mined"] += len(batch)
+                        stats["batches"] += 1
+                        stage_tag = batch[0].get("stage", "STAGE1")
+                        ds_tag = batch[0].get("dataset_id", "")
+                        print(f"[MULTI_SIM] Dispatching {stage_tag} batch #{stats['batches']} ({len(batch)} alphas, ds={ds_tag})")
+                        in_flight.append(pool.submit(simulate_multi_alpha, client, batch))
+
+                prev_sub = stats["submitted"]
+                try:
+                    _flush_pending_if_due()
+                except Exception as _fl_exc:
+                    print(f"[FLUSH_ERROR] {_fl_exc}")
+                    time.sleep(5.0)
+                _maybe_sync_to_drive(force=(stats["submitted"] != prev_sub))
+
+                if exhausted and not in_flight:
+                    print("[DONE] All configured dataset fields and seeds exhausted.")
+                    break
+                time.sleep(1.5)
+        finally:
+            for fut in in_flight:
+                if auth_blocked:
+                    fut.cancel()
+                if fut.cancelled():
+                    continue
+                try:
+                    _handle_batch_results(fut.result(timeout=5.0 if auth_blocked else 15.0))
+                except Exception as _exc:
+                    _logger.debug('Suppressed non-fatal exception: %s', _exc)
+            if not auth_blocked:
+                try:
+                    _flush_pending_if_due()
+                except Exception as _fl_exc:
+                    print(f"[FLUSH_FINAL_ERROR] {_fl_exc}")
+            _maybe_sync_to_drive(force=True)
+
+    print(f"[SUMMARY] {stats} | funnel={funnel.summary()}")
+    return stats
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Standalone Multi-Simulation WorldQuant BRAIN Alpha Miner")
+    parser.add_argument("--duration-minutes", type=float, default=0.0, help="0 = run 24/7 continuously")
+    _single_mode = get_bool_env("BRAIN_DISABLE_MULTI_SIM", default=False)
+    _default_workers = "3" if _single_mode else "2"
+    _default_batch = "2" if _single_mode else "5"
+    parser.add_argument("--workers", type=int, default=int((os.getenv("BRAIN_MULTI_SIM_WORKERS") or _default_workers).strip() or _default_workers))
+    parser.add_argument("--batch-size", type=int, default=int((os.getenv("BRAIN_MULTI_SIM_BATCH_SIZE") or _default_batch).strip() or _default_batch))
+    parser.add_argument("--datasets", type=str, default="")
+    parser.add_argument("--seed-sharpe", type=float, default=float((os.getenv("BRAIN_SEED_SHARPE_THRESHOLD") or "1.15").strip() or "1.15"))
+    args = parser.parse_args()
+    ds_list = [d.strip() for d in args.datasets.split(",") if d.strip()] or None
+    run_headless_miner(
+        duration_minutes=args.duration_minutes,
+        num_workers=args.workers,
+        batch_size=args.batch_size,
+        datasets=ds_list,
+        seed_sharpe_threshold=args.seed_sharpe,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

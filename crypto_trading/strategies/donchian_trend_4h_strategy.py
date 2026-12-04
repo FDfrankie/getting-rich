@@ -109,9 +109,9 @@ class DonchianTrend4hStrategy(BaseStrategy):
         btc_df: pd.DataFrame | None = None,
         dvol_zscore: float | None = None,
         htf_df: pd.DataFrame | None = None,
+        **kwargs: Any,
     ) -> pd.DataFrame:
         """Strictly causal Donchian(30/15) + Fast-Crash + Bounded Additive Risk Scaling + 1D MTF."""
-        from crypto_trading.deribit_vol_loader import is_friday_expiry_gamma_window
         from crypto_trading.derivatives_data_loader import normalize_derivative_columns
         from crypto_trading.meta_labeling import compute_4h_meta_label_probability
         from crypto_trading.mtf_structure import build_causal_htf_features, mtf_multiplier_at
@@ -156,9 +156,10 @@ class DonchianTrend4hStrategy(BaseStrategy):
         n = len(close)
 
         prev_c = close_s.shift(1).fillna(float(close[0]))
+        prev_c_arr = prev_c.to_numpy(dtype=np.float64)
         tr = np.maximum(
             high - low,
-            np.maximum(np.abs(high - prev_c.to_numpy(dtype=np.float64)), np.abs(low - prev_c.to_numpy(dtype=np.float64))),
+            np.maximum(np.abs(high - prev_c_arr), np.abs(low - prev_c_arr)),
         )
         atr = pd.Series(tr, index=out.index).ewm(span=self.atr_span, adjust=False).mean().to_numpy(dtype=np.float64)
         atr_pct = np.clip(atr / np.maximum(close, 1e-9), 0.001, 0.15)
@@ -323,7 +324,6 @@ class DonchianTrend4hStrategy(BaseStrategy):
             is_std_short = close[i] < don_lo[i] and ema_fast[i] < ema_slow[i]
             is_fast_crash = (
                 self.fast_crash_entry
-                and (not is_std_short)
                 and close[i] < don_lo[i]
                 and close[i] < ema_fast[i]
                 and er[i] >= self.fast_crash_min_er
@@ -357,7 +357,6 @@ class DonchianTrend4hStrategy(BaseStrategy):
                 or (d == -1 and (q_i == "LIQ_FLUSH" or fr_arr[i] < -0.00025))
                 or (dvol_z_arr[i] > 2.0)
                 or bool(is_expiry_win[i])
-                or is_friday_expiry_gamma_window(out.index[i] if isinstance(out.index, pd.DatetimeIndex) else None)
                 or wknd_unconf
             )
             if crowded:
@@ -373,7 +372,12 @@ class DonchianTrend4hStrategy(BaseStrategy):
                     pen_sum += 0.20
 
             raw_pen[i] = max(0.50, 1.0 - pen_sum)
-            if is_fast_crash or (d == -1 and er[i] >= 0.32 and taker_imbalance[i] <= -0.15):
+            bar_drop_atr = (prev_c_arr[i] - close[i]) / max(atr[i], 1e-9)
+            if d == -1 and (
+                is_fast_crash
+                or bar_drop_atr >= 1.2
+                or (er[i] >= 0.32 and taker_imbalance[i] <= -0.15)
+            ):
                 entry_styles[i] = "taker_ioc_crash"
 
         out["ATR"] = atr

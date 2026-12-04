@@ -24,9 +24,14 @@ class AlphaVault:
         DEFAULT_DB_PATH = _resolve_sqlite_path("BRAIN_DB_PATH", "alpha_vault.db", os.path.join(os.path.dirname(__file__), "alpha_vault.db"))
     except Exception:
         DEFAULT_DB_PATH = os.path.join(os.path.dirname(__file__), "alpha_vault.db")
-    DEFAULT_EXPORT_JSON = os.path.join(
+    _REPO_DEFAULT_EXPORT_JSON = os.path.join(
         os.path.dirname(os.path.dirname(__file__)),
         "data_persistence",
+        "qualified_alpha_formulas_vault.json",
+    )
+    DEFAULT_EXPORT_JSON = os.path.join(
+        os.getenv("DATA_DIR", "").strip()
+        or os.path.join(os.path.dirname(os.path.dirname(__file__)), "data_persistence"),
         "qualified_alpha_formulas_vault.json",
     )
 
@@ -314,7 +319,15 @@ class AlphaVault:
 
     def export_to_json(self, file_path: str | None = None) -> str:
         """將倉庫 Alpha 原子性導出為標準 JSON（防 Drive 同步讀到半寫入殘檔）"""
-        target = file_path or self.DEFAULT_EXPORT_JSON
+        if file_path is not None:
+            target = file_path
+        else:
+            cls_default = self.DEFAULT_EXPORT_JSON
+            env_data_dir = os.getenv("DATA_DIR", "").strip()
+            if env_data_dir and os.path.abspath(cls_default) == os.path.abspath(self._REPO_DEFAULT_EXPORT_JSON):
+                target = os.path.join(env_data_dir, "qualified_alpha_formulas_vault.json")
+            else:
+                target = cls_default
         alphas = self.list_alphas()
         parent = os.path.dirname(os.path.abspath(target))
         if parent:

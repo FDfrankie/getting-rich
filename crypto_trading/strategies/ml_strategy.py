@@ -7,9 +7,12 @@ Signal Output:
   0: Flat / Neutral
 """
 
+from __future__ import annotations
+
 import json
 import os
 import re
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -66,7 +69,13 @@ class MLAlphaStrategy(BaseStrategy):
         summary = self.trainer.walk_forward_train(df_train)
         return summary
 
-    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+    def generate_signals(
+        self,
+        df: pd.DataFrame,
+        *,
+        btc_df: pd.DataFrame | None = None,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
         df = df.copy()
         if self.trainer is None:
             # 未載入合格模型與 manifest 時，回傳 0 (Hold) 並標記 MODEL_UNAVAILABLE，禁止現場 fit_on_data 偷看數據

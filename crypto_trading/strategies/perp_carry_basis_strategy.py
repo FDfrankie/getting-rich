@@ -92,7 +92,13 @@ class PerpCarryBasisStrategy(BaseStrategy):
         out["perp_carry_alpha"] = raw_alpha.fillna(0.0)
         return out
 
-    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+    def generate_signals(
+        self,
+        df: pd.DataFrame,
+        *,
+        btc_df: pd.DataFrame | None = None,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
         out = self.estimate_funding_and_basis(df, crowded_funding_bps=self.crowded_funding_bps)
         alpha = out["perp_carry_alpha"]
         win = 168

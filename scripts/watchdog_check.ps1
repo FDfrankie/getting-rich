@@ -7,6 +7,19 @@ $dir = Split-Path -Parent $PSScriptRoot
 if (Test-Path "$dir\data_persistence\watchdog.paused") { exit 0 }
 $isDryRun = $DryRun.IsPresent -or ($env:QUANT_WATCHDOG_DRY_RUN -eq "1")
 
+$wdMutexName = "Global\AntigravityQuantWatchdog"
+$wdMutex = [System.Threading.Mutex]::new($false, $wdMutexName)
+$wdMutexAcquired = $false
+try {
+    try {
+        $wdMutexAcquired = $wdMutex.WaitOne(0)
+    } catch [System.Threading.AbandonedMutexException] {
+        $wdMutexAcquired = $true
+    }
+    if (-not $wdMutexAcquired) {
+        exit 0
+    }
+
 $auditLog = if ($env:QUANT_WATCHDOG_AUDIT_LOG) { $env:QUANT_WATCHDOG_AUDIT_LOG } else { "$dir\data_persistence\watchdog_audit.log" }
 $authStatePath = if ($env:QUANT_AUTH_STATE_PATH) { $env:QUANT_AUTH_STATE_PATH } else { "C:\quant_envs\state\brain_auth_state.json" }
 $wdStatePath = if ($env:QUANT_WATCHDOG_STATE_PATH) { $env:QUANT_WATCHDOG_STATE_PATH } else { "C:\quant_envs\state\watchdog_restart_state.json" }
@@ -247,4 +260,10 @@ try {
     }
 } catch {
     Write-Audit "ERR PnL sync: $($_.Exception.Message)"
+}
+} finally {
+    if ($wdMutexAcquired) {
+        try { $wdMutex.ReleaseMutex() } catch {}
+    }
+    $wdMutex.Dispose()
 }

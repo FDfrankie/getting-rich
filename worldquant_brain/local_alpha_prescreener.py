@@ -354,10 +354,12 @@ def enqueue_prescreened_candidates(db_path: str | Path, results: list[LocalPreSc
     passing = [r for r in results if r.passed]
     if not passing:
         return 0
+    from quant_core.db import managed_connection
+
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc).isoformat()
     inserted = 0
-    with sqlite3.connect(str(db_path)) as conn:
+    with managed_connection(str(db_path), immediate_write=True) as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS local_prescreened_alphas (
                 expr_hash TEXT PRIMARY KEY,

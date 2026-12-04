@@ -137,6 +137,7 @@ def test_pyramid_coverage_superalpha_overfit_and_reserve_porting():
 def test_p79_v2_apply_consultant_quick_vs_full_mode(monkeypatch):
     from worldquant_brain.multi_sim_client import apply_consultant_quick_mode
 
+    monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "true")
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
     s1 = apply_consultant_quick_mode({"region": "GLB"}, quick_mode=True)
     assert s1["simulationMode"] == "QUICK"
@@ -165,6 +166,7 @@ def test_p79_v2_classify_verdict_consultant_value_factor_vs_bronze(monkeypatch):
     v_brz, _ = classify_verdict(sample)
     assert v_brz == "PASSED"
 
+    monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "true")
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
     v_con, r_con = classify_verdict(sample)
     assert v_con == "NEAR_MISS"
@@ -205,6 +207,7 @@ def test_p79_v2_alpha_vault_region_migration_and_save(tmp_path):
 def test_p79_v2_brain_client_consultant_daily_cap_and_submit_order(monkeypatch):
     from worldquant_brain.brain_client import WorldQuantBrainClient
 
+    monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "true")
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
     monkeypatch.delenv("BRAIN_SUBMIT_ORDER", raising=False)
     monkeypatch.delenv("BRAIN_MAX_DAILY_SUBMISSIONS", raising=False)
@@ -234,6 +237,7 @@ def test_p79_v2_yield_booster_and_miner_multi_region(monkeypatch):
     from worldquant_brain.alpha_miner import ContinuousAlphaMiner
     from worldquant_brain.alpha_yield_booster import generate_smart_settings, precision_repair_near_miss
 
+    monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "true")
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
     monkeypatch.setenv("BRAIN_ENABLE_MULTI_REGION", "true")
     monkeypatch.delenv("BRAIN_REGIONS", raising=False)
