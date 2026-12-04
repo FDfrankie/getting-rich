@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import time
 from typing import Any, Callable
 
 from crypto_trading.bot_runner import CryptoTradingBot
@@ -66,6 +67,17 @@ def attach_bot_safety_context(bot: CryptoTradingBot, reconciliation_service: Any
     return bot
 
 
+def _btc_benchmark_ttl_sec(timeframe: str) -> float:
+    tf = str(timeframe or "").strip().lower()
+    if tf in {"1h", "2h", "4h", "6h", "12h", "1d"}:
+        return 180.0
+    if tf in {"15m", "30m"}:
+        return 60.0
+    if tf in {"1m", "3m", "5m"}:
+        return 30.0
+    return 60.0
+
+
 class MultiSymbolBotManager:
     """Coordinates independent CryptoTradingBot instances with portfolio-level risk allocation."""
 
@@ -84,6 +96,7 @@ class MultiSymbolBotManager:
         self.reconciliation_service = reconciliation_service
         self.portfolio_allocator = portfolio_allocator or PortfolioRiskAllocator()
         self.bots: dict[str, CryptoTradingBot] = {}
+        self._btc_df_ttl_cache: dict[str, tuple[float, Any]] = {}
         for sym in self.symbols:
             strat = strategy_factory(sym) if callable(strategy_factory) else None
             sym_tf = resolve_symbol_timeframe(sym, exec_timeframe)
@@ -186,13 +199,21 @@ class MultiSymbolBotManager:
                         if btc_bot is not None and str(getattr(btc_bot, "exec_timeframe", "")) == bot_tf and getattr(btc_bot, "_last_exec_df", None) is not None:
                             btc_df = btc_bot._last_exec_df
                         else:
-                            try:
-                                from crypto_trading.data_loader import CryptoDataLoader
-                                btc_df = CryptoDataLoader("BTC/USDT").fetch_ohlcv(
-                                    limit=1000, timeframe=bot_tf, allow_synthetic=False, allow_cache=False
-                                )
-                            except Exception:
-                                btc_df = None
+                            ttl_sec = _btc_benchmark_ttl_sec(bot_tf)
+                            now_mono = time.monotonic()
+                            cached_entry = self._btc_df_ttl_cache.get(bot_tf)
+                            if cached_entry is not None and (now_mono - cached_entry[0]) < ttl_sec:
+                                btc_df = cached_entry[1]
+                            else:
+                                try:
+                                    from crypto_trading.data_loader import CryptoDataLoader
+                                    btc_df = CryptoDataLoader("BTC/USDT").fetch_ohlcv(
+                                        limit=1000, timeframe=bot_tf, allow_synthetic=False, allow_cache=False
+                                    )
+                                    if btc_df is not None and not getattr(btc_df, "empty", False):
+                                        self._btc_df_ttl_cache[bot_tf] = (now_mono, btc_df)
+                                except Exception:
+                                    btc_df = cached_entry[1] if cached_entry is not None else None
                         btc_df_cache[bot_tf] = btc_df
 
                 try:

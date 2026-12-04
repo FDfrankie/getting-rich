@@ -19,6 +19,32 @@ from crypto_trading.config import (
 )
 
 
+def _is_ambiguous_timeout_error(exc: BaseException) -> bool:
+    """Detect network/timeout errors whose remote exchange outcome may already be accepted (-1007, 502/503/504, TimeoutError)."""
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    cls_name = type(exc).__name__
+    if any(tok in cls_name for tok in ("Timeout", "NetworkError", "Connection")):
+        return True
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in (
+            "-1007",
+            "timed out",
+            "timeout",
+            "502",
+            "503",
+            "504",
+            "bad gateway",
+            "service unavailable",
+            "gateway timeout",
+            "connection reset",
+            "connection aborted",
+        )
+    )
+
+
 class BinanceTestnetClient:
     """
     幣安官方合約/現貨測試網 (Binance Futures & Spot Testnet) 串接模組
@@ -477,9 +503,19 @@ class BinanceTestnetClient:
                 "message": f"[幣安官方合約測試網] 訂單成功送出 (ID: {order.get('orderId') or order.get('algoId')}, 狀態: {order.get('status')})",
             }
         except Exception as e:
-            # 真實遠端下單若拋出異常，應如實回傳 success: False，杜絕異常假成功
+            if _is_ambiguous_timeout_error(e):
+                return {
+                    "success": False,
+                    "ambiguous_timeout": True,
+                    "mode": "OFFICIAL_BINANCE_TESTNET_TIMEOUT",
+                    "message": f"[幣安官方合約測試網] 下單請求逾時或網路異常(狀態未知): {e!s}",
+                    "error": str(e),
+                    "details": str(e),
+                }
+            # 真實遠端下單若拋出明確業務拒絕異常，應如實回傳 success: False 與 ambiguous_timeout: False
             return {
                 "success": False,
+                "ambiguous_timeout": False,
                 "mode": "OFFICIAL_BINANCE_TESTNET_ERROR",
                 "message": f"[幣安官方合約測試網] 委託下單失敗: {e!s}",
                 "error": str(e),

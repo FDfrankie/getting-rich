@@ -1,6 +1,6 @@
 # GEMINI.md — Antigravity Quant Engine 全專案架構、研究知識庫與 AI 協作終極手冊
 
-> **最後更新**：2026-12-04 17:45:00+08:00（整合至 **P81 雙軌量化 KB v63/v154 整合 × AI 可讀清單 × 倉庫瘦身**；Crypto 實盤含 **P78–P81 4h CTA**）  
+> **最後更新**：2026-12-04 18:27:00+08:00（整合至 **P82 深層風控/逾時狀態機/分批手續費/資金費率/WAL佇列/BTC快取修復**；Crypto 實盤含 **P78–P82 4h CTA**）  
 > **GitHub 倉庫**：`FDfrankie/getting-rich`（本機同步路徑：`G:\我的雲端硬碟\炒幣`）  
 > **適用對象**：所有 AI 模型（Gemini、Claude、GPT、Antigravity Agent）與人類量化工程師。閱讀本檔即可 100% 掌握專案目錄、資料庫結構、交易風控、WorldQuant BRAIN 挖礦與送出鐵律、頂尖交易員結構模仿加密貨幣引擎以及 Windows 排程維運規範。
 
@@ -117,7 +117,7 @@ G:\我的雲端硬碟\炒幣\
 ## 六、Windows 排程、測試與安全重啟鐵律
 
 1. **推送前測試（必須 100% 通過；2026-11-29 起標準直譯器為 miniconda，`C:\quant_envs\antigravity` 與 `G:\.quant_envs` 均不存在，排程亦已改用此直譯器）**：
-   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p81_final_closure.py tests/test_p81_hotfix_ci_and_alerts.py tests/test_p81_kb_dual_track_and_repo_manifest.py tests/test_p80_watchdog_backoff_and_dynamic_pyramid.py tests/test_p79_auth_429_hardening.py tests/test_p79_consultant_master_upgrade.py tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py tests/test_p66_brain_alpha_crypto_and_prejudge.py tests/test_p67_live_parity_and_event_funnel.py tests/test_p68_paper_state_persistence.py tests/test_p70_process_detection_and_clean_warnings.py tests/test_p71_fast_lazy_bot_startup.py tests/test_p72_kb_vpin_and_live_parity.py tests/test_p73_price_duration_and_paper_stop_parity.py tests/test_p74_fee_hurdle_and_timestamp_parity.py tests/test_p75_ls_crowding_and_restart_state_parity.py tests/test_p76_squeeze_reversal_guard.py tests/test_p77_net_positive_breakeven_lock.py tests/test_p78_consultant_multiregion_rules.py`
+   `C:\Users\mis\miniconda3\python.exe -m pytest -q tests/test_p82_deep_logic_bugfixes.py tests/test_p81_final_closure.py tests/test_p81_hotfix_ci_and_alerts.py tests/test_p81_kb_dual_track_and_repo_manifest.py tests/test_p80_watchdog_backoff_and_dynamic_pyramid.py tests/test_p79_auth_429_hardening.py tests/test_p79_consultant_master_upgrade.py tests/test_p60_alpha_quality_and_crypto_upgrade.py tests/test_p61_fib_condprob_kline_and_docs.py tests/test_p62_ambush_hold_and_all_in_one.py tests/test_p63_official_dataset_operator_utilization.py tests/test_p64_v109_dual_track_upgrade.py tests/test_p65_crypto_live_fib_parity.py tests/test_p66_brain_alpha_crypto_and_prejudge.py tests/test_p67_live_parity_and_event_funnel.py tests/test_p68_paper_state_persistence.py tests/test_p70_process_detection_and_clean_warnings.py tests/test_p71_fast_lazy_bot_startup.py tests/test_p72_kb_vpin_and_live_parity.py tests/test_p73_price_duration_and_paper_stop_parity.py tests/test_p74_fee_hurdle_and_timestamp_parity.py tests/test_p75_ls_crowding_and_restart_state_parity.py tests/test_p76_squeeze_reversal_guard.py tests/test_p77_net_positive_breakeven_lock.py tests/test_p78_consultant_multiregion_rules.py`
 2. **Git 提交規範**：永遠顯式指定 `git add <files...>`，嚴禁 `git add -A` 或 `git add .`。
 3. **乾淨重啟規範（僅在 `git push origin main` 成功後執行）**：
    ```powershell

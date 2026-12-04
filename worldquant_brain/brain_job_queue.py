@@ -33,6 +33,68 @@ class BrainJobStatus(str, Enum):
     COMPLETE = "COMPLETED"  # Backwards compatibility alias
 
 
+_BRONZE_DEFAULT_SIM_SETTINGS: dict[str, Any] = {
+    "instrumentType": "EQUITY",
+    "region": "USA",
+    "universe": "TOP3000",
+    "delay": 1,
+    "decay": 4,
+    "neutralization": "SUBINDUSTRY",
+    "truncation": 0.08,
+    "pasteurization": "ON",
+    "unitHandling": "VERIFY",
+    "nanHandling": "OFF",
+    "language": "FASTEXPR",
+    "visualization": False,
+}
+
+_REGION_DEFAULT_UNIVERSE: dict[str, str] = {
+    "USA": "TOP3000",
+    "GLB": "TOP3000",
+    "EUR": "TOP2500",
+    "ASI": "MINVOL1M",
+    "JPN": "TOP1600",
+    "CHN": "TOP2000U",
+    "IND": "TOP500",
+    "KOR": "TOP600",
+    "TWN": "TOP500",
+    "HKG": "TOP800",
+    "AMR": "TOP600",
+}
+
+
+def resolve_default_simulation_settings() -> dict[str, Any]:
+    """Return mode-aware default simulation settings (Consultant multi-region vs Bronze USA/TOP3000)."""
+    base = dict(_BRONZE_DEFAULT_SIM_SETTINGS)
+    consultant = os.getenv("BRAIN_CONSULTANT_MODE", "").strip().lower() in ("1", "true", "yes", "on")
+    if not consultant:
+        return base
+
+    region = os.getenv("BRAIN_DEFAULT_REGION", "").strip().upper()
+    if region == "JN":
+        region = "JPN"
+    try:
+        from worldquant_brain.consultant_rules import (
+            get_region_profile,
+            parse_enabled_regions,
+            sanitize_regional_sim_settings,
+        )
+        if not region:
+            regions = parse_enabled_regions()
+            region = regions[0] if regions else "EUR"
+        prof = get_region_profile(region)
+        base["region"] = prof.region
+        base["universe"] = prof.default_universe
+        return sanitize_regional_sim_settings(base, consultant_mode=True)
+    except Exception:
+        if not region:
+            regions_env = [r.strip().upper() for r in os.getenv("BRAIN_REGIONS", "").split(",") if r.strip()]
+            region = regions_env[0] if regions_env else "EUR"
+        base["region"] = region
+        base["universe"] = _REGION_DEFAULT_UNIVERSE.get(region, "TOP3000")
+        return base
+
+
 class BrainSimulationJob:
     def __init__(
         self,
@@ -44,20 +106,7 @@ class BrainSimulationJob:
         self.job_id: str = job_id
         self.simulation_key: str = simulation_key
         self.expression: str = expression
-        self.settings: dict[str, Any] = settings or {
-            "instrumentType": "EQUITY",
-            "region": "USA",
-            "universe": "TOP3000",
-            "delay": 1,
-            "decay": 4,
-            "neutralization": "SUBINDUSTRY",
-            "truncation": 0.08,
-            "pasteurization": "ON",
-            "unitHandling": "VERIFY",
-            "nanHandling": "OFF",
-            "language": "FASTEXPR",
-            "visualization": False,
-        }
+        self.settings: dict[str, Any] = dict(settings) if settings else resolve_default_simulation_settings()
         self.status: BrainJobStatus = BrainJobStatus.QUEUED
         self.created_at: str = datetime.now(timezone.utc).isoformat()
         self.simulation_location: str | None = None
@@ -201,52 +250,53 @@ class BrainJobQueue:
         if not self.db_path or self.db_path == ":memory:":
             return
         os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
-        conn = sqlite3.connect(self.db_path, timeout=10.0)
-        try:
-            with conn:
-                conn.execute(
-                    """CREATE TABLE IF NOT EXISTS brain_jobs (
-                        job_id TEXT PRIMARY KEY,
-                        simulation_key TEXT NOT NULL,
-                        expression TEXT NOT NULL,
-                        settings_json TEXT NOT NULL,
-                        status TEXT NOT NULL,
-                        simulation_location TEXT,
-                        alpha_id TEXT,
-                        metrics_json TEXT,
-                        safe_error TEXT,
-                        created_at TEXT NOT NULL,
-                        priority INTEGER NOT NULL DEFAULT 20,
-                        source TEXT NOT NULL DEFAULT 'AUTO_MINING',
-                        requested_by TEXT, manual_note TEXT,
-                        simulation_only INTEGER NOT NULL DEFAULT 1,
-                        queued_at TEXT, claimed_by TEXT, claimed_at TEXT
-                    )"""
-                )
-                existing = {row[1] for row in conn.execute("PRAGMA table_info(brain_jobs)")}
-                for declaration in (
-                    "priority INTEGER NOT NULL DEFAULT 20",
-                    "source TEXT NOT NULL DEFAULT 'AUTO_MINING'", "requested_by TEXT",
-                    "manual_note TEXT", "simulation_only INTEGER NOT NULL DEFAULT 1",
-                    "queued_at TEXT", "claimed_by TEXT", "claimed_at TEXT",
-                ):
-                    if declaration.split()[0] not in existing:
-                        conn.execute(f"ALTER TABLE brain_jobs ADD COLUMN {declaration}")
-                conn.execute("UPDATE brain_jobs SET queued_at=COALESCE(queued_at, created_at)")
-                conn.execute("CREATE INDEX IF NOT EXISTS ix_brain_jobs_priority ON brain_jobs(status, priority DESC, queued_at ASC)")
-                conn.execute(
-                    """CREATE TABLE IF NOT EXISTS brain_simulation_cache (
-                        simulation_key TEXT PRIMARY KEY,
-                        expression TEXT NOT NULL,
-                        alpha_id TEXT,
-                        simulation_location TEXT,
-                        metrics_json TEXT,
-                        status TEXT NOT NULL,
-                        cached_at TEXT NOT NULL
-                    )"""
-                )
-        finally:
-            conn.close()
+        from worldquant_brain.sqlite_resilience import _configure_connection, execute_with_sqlite_retry
+
+        def _op(conn: sqlite3.Connection) -> None:
+            _configure_connection(conn, self.db_path, 15.0)
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS brain_jobs (
+                    job_id TEXT PRIMARY KEY,
+                    simulation_key TEXT NOT NULL,
+                    expression TEXT NOT NULL,
+                    settings_json TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    simulation_location TEXT,
+                    alpha_id TEXT,
+                    metrics_json TEXT,
+                    safe_error TEXT,
+                    created_at TEXT NOT NULL,
+                    priority INTEGER NOT NULL DEFAULT 20,
+                    source TEXT NOT NULL DEFAULT 'AUTO_MINING',
+                    requested_by TEXT, manual_note TEXT,
+                    simulation_only INTEGER NOT NULL DEFAULT 1,
+                    queued_at TEXT, claimed_by TEXT, claimed_at TEXT
+                )"""
+            )
+            existing = {row[1] for row in conn.execute("PRAGMA table_info(brain_jobs)")}
+            for declaration in (
+                "priority INTEGER NOT NULL DEFAULT 20",
+                "source TEXT NOT NULL DEFAULT 'AUTO_MINING'", "requested_by TEXT",
+                "manual_note TEXT", "simulation_only INTEGER NOT NULL DEFAULT 1",
+                "queued_at TEXT", "claimed_by TEXT", "claimed_at TEXT",
+            ):
+                if declaration.split()[0] not in existing:
+                    conn.execute(f"ALTER TABLE brain_jobs ADD COLUMN {declaration}")
+            conn.execute("UPDATE brain_jobs SET queued_at=COALESCE(queued_at, created_at)")
+            conn.execute("CREATE INDEX IF NOT EXISTS ix_brain_jobs_priority ON brain_jobs(status, priority DESC, queued_at ASC)")
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS brain_simulation_cache (
+                    simulation_key TEXT PRIMARY KEY,
+                    expression TEXT NOT NULL,
+                    alpha_id TEXT,
+                    simulation_location TEXT,
+                    metrics_json TEXT,
+                    status TEXT NOT NULL,
+                    cached_at TEXT NOT NULL
+                )"""
+            )
+
+        execute_with_sqlite_retry(self.db_path, _op, timeout=15.0)
 
     def _persist_job(self, job: BrainSimulationJob) -> None:
         if not self.db_path or self.db_path == ":memory:":
@@ -334,9 +384,13 @@ class BrainJobQueue:
     def _restore_jobs(self) -> None:
         if not self.db_path or self.db_path == ":memory:" or not os.path.exists(self.db_path):
             return
-        conn = sqlite3.connect(self.db_path, timeout=10.0)
-        conn.row_factory = sqlite3.Row
-        try:
+        from worldquant_brain.sqlite_resilience import _configure_connection, execute_with_sqlite_retry
+
+        def _op(conn: sqlite3.Connection) -> tuple[list[BrainSimulationJob], list[str]]:
+            _configure_connection(conn, self.db_path, 15.0)
+            conn.row_factory = sqlite3.Row
+            restored_jobs: list[BrainSimulationJob] = []
+            pending_ids: list[str] = []
             rows = conn.execute("SELECT * FROM brain_jobs ORDER BY created_at DESC LIMIT 200").fetchall()
             for r in rows:
                 job = BrainSimulationJob(
@@ -365,7 +419,6 @@ class BrainJobQueue:
                 except ValueError:
                     job.status = BrainJobStatus.FAILED
                 if job.status in (BrainJobStatus.QUEUED, BrainJobStatus.SUBMITTED, BrainJobStatus.RUNNING):
-                    # Expire zombie jobs that were already claimed in a previous run or queued > 2 hours ago
                     is_stale = bool(job.claimed_at)
                     if not is_stale and job.created_at:
                         try:
@@ -379,18 +432,24 @@ class BrainJobQueue:
                         job.safe_error = "EXPIRED_ZOMBIE_JOB_ON_RESTART"
                         try:
                             conn.execute("UPDATE brain_jobs SET status = ?, safe_error = ? WHERE job_id = ?", (job.status.value, job.safe_error, job.job_id))
-                            conn.commit()
                         except Exception as _silent_exc:
                             logger.debug("worldquant_brain/brain_job_queue.py:L338 suppressed exception: %s", _silent_exc)
                     else:
-                        self._pending_queue.append(job.job_id)
+                        pending_ids.append(job.job_id)
+                restored_jobs.append(job)
+            return restored_jobs, pending_ids
+
+        try:
+            restored_jobs, pending_ids = execute_with_sqlite_retry(self.db_path, _op, timeout=15.0)
+            for job in restored_jobs:
                 self._jobs[job.job_id] = job
                 if job.status not in (BrainJobStatus.FAILED, BrainJobStatus.TIMEOUT, BrainJobStatus.AUTH_FAILED):
                     self._key_to_job_id[job.simulation_key] = job.job_id
+            for jid in pending_ids:
+                if jid not in self._pending_queue:
+                    self._pending_queue.append(jid)
         except Exception as _silent_exc:
             logger.debug("worldquant_brain/brain_job_queue.py:L345 suppressed exception: %s", _silent_exc)
-        finally:
-            conn.close()
 
     def _start_worker(self) -> None:
         self._worker_threads = [t for t in self._worker_threads if t.is_alive()]
@@ -559,9 +618,11 @@ class BrainJobQueue:
         if not self.db_path or self.db_path == ":memory:" or not os.path.exists(self.db_path):
             return None
         try:
-            conn = sqlite3.connect(self.db_path, timeout=5.0)
-            conn.row_factory = sqlite3.Row
-            try:
+            from worldquant_brain.sqlite_resilience import _configure_connection, execute_with_sqlite_retry
+
+            def _op(conn: sqlite3.Connection) -> dict[str, Any] | None:
+                _configure_connection(conn, self.db_path, 10.0)
+                conn.row_factory = sqlite3.Row
                 row = conn.execute(
                     "SELECT alpha_id, simulation_location, metrics_json, status, cached_at FROM brain_simulation_cache WHERE simulation_key = ?",
                     (simulation_key,),
@@ -575,8 +636,8 @@ class BrainJobQueue:
                     "status": row["status"],
                     "cached_at": row["cached_at"],
                 }
-            finally:
-                conn.close()
+
+            return execute_with_sqlite_retry(self.db_path, _op, timeout=10.0)
         except Exception:
             return None
 

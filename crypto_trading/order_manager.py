@@ -294,6 +294,15 @@ class OrderManager:
                 }
             else:
                 err_msg = res.get("message") or res.get("error") or "Order rejected"
+                if res.get("ambiguous_timeout"):
+                    self.update_order_state(cid, OrderState.UNKNOWN, error_message=err_msg)
+                    return {
+                        "success": False,
+                        "client_order_id": cid,
+                        "state": OrderState.UNKNOWN.value,
+                        "error": err_msg,
+                        "message": "下單呼叫超時或網路異常，已鎖定 UNKNOWN 狀態，請向遠端交易所對帳確認，切勿盲目重送",
+                    }
                 self.update_order_state(cid, OrderState.REJECTED, error_message=err_msg)
                 return {
                     "success": False,

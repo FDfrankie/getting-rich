@@ -132,6 +132,8 @@ class CryptoTradingBot:
         self._cached_ls_df: Any = None
         self._jump_guard_last_px: float = 0.0
         self._jump_guard_streak: int = 0
+        self._last_funding_slot: int | None = None
+        self.total_funding_usdt: float = 0.0
 
     def _cooldown_bars_for_timeframe(self) -> int:
         tf = str(getattr(self, "exec_timeframe", "3m") or "3m").strip().lower()
@@ -144,6 +146,75 @@ class CryptoTradingBot:
         self._entry_bar_ts = None
         self.pyramided = False
         self._peak_favorable_px = 0.0
+
+    def _accrue_paper_funding_if_due(self, bar_ts: Any, current_price: float, curr_row: Any = None) -> float:
+        """Causal 8h perpetual funding settlement for LOCAL_PAPER positions across UTC 00/08/16 boundaries."""
+        import math
+        if self.exchange_adapter is not None or self.position_side not in ("LONG", "SHORT"):
+            return 0.0
+        if float(self.position) <= 0.0 or float(current_price) <= 0.0:
+            return 0.0
+
+        dt_utc: datetime | None = None
+        try:
+            if hasattr(bar_ts, "to_pydatetime"):
+                dt_utc = bar_ts.to_pydatetime()
+            elif isinstance(bar_ts, datetime):
+                dt_utc = bar_ts
+            elif isinstance(bar_ts, (int, float)):
+                ts_num = float(bar_ts)
+                if ts_num > 1e12:
+                    ts_num /= 1000.0
+                dt_utc = datetime.fromtimestamp(ts_num, tz=timezone.utc)
+            elif bar_ts is not None:
+                s_ts = str(bar_ts).strip()
+                if s_ts.endswith("Z"):
+                    s_ts = s_ts[:-1] + "+00:00"
+                dt_utc = datetime.fromisoformat(s_ts)
+        except Exception:
+            return 0.0
+
+        if dt_utc is None:
+            return 0.0
+        if dt_utc.tzinfo is None:
+            dt_utc = dt_utc.replace(tzinfo=timezone.utc)
+        else:
+            dt_utc = dt_utc.astimezone(timezone.utc)
+
+        slot = int(dt_utc.timestamp() // (8 * 3600))
+        prev_slot = getattr(self, "_last_funding_slot", None)
+        if prev_slot is None:
+            self._last_funding_slot = slot
+            return 0.0
+        if slot <= prev_slot:
+            return 0.0
+
+        n_periods = slot - prev_slot
+        rate = 0.0001
+        if curr_row is not None:
+            for col in ("FUNDING_RATE_8H", "funding_rate", "fundingRate"):
+                try:
+                    raw_val = curr_row.get(col) if hasattr(curr_row, "get") else curr_row[col]
+                except Exception:
+                    raw_val = None
+                if raw_val is not None:
+                    try:
+                        f_val = float(raw_val)
+                        if math.isfinite(f_val):
+                            rate = f_val
+                            break
+                    except (TypeError, ValueError):
+                        pass
+
+        notional = float(self.position) * float(current_price)
+        funding_pnl = (-notional * rate * n_periods) if self.position_side == "LONG" else (notional * rate * n_periods)
+        self.balance_usdt += funding_pnl
+        self.total_funding_usdt = float(getattr(self, "total_funding_usdt", 0.0)) + funding_pnl
+        self._last_funding_slot = slot
+        self.log(
+            f"💸 [模擬合約資金費率結算] {self.symbol} ({self.position_side}) x{n_periods}期 rate={rate:+.5f} | 結算: {funding_pnl:+.4f} USDT | 餘額: {self.balance_usdt:.2f}"
+        )
+        return funding_pnl
 
     def log(self, msg: str):
         line = f"[{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')}] {msg}"
@@ -460,12 +531,16 @@ class CryptoTradingBot:
                         or (self.position_side == "SHORT" and order_side == "BUY")
                     ):
                         # 平倉
+                        close_ratio = min(1.0, float(amount) / max(float(self.position), float(amount), 1e-12))
+                        closed_entry_fee = float(getattr(self, "entry_fee_usdt", 0.0)) * close_ratio
                         gross_pnl = (
                             (fill_price - self.entry_price) * amount
                             if self.position_side == "LONG"
                             else (self.entry_price - fill_price) * amount
                         )
-                        pnl = gross_pnl - _order_fee - float(getattr(self, "entry_fee_usdt", 0.0))
+                        pnl = gross_pnl - _order_fee - closed_entry_fee
+                        if hasattr(self, "risk_manager") and hasattr(self.risk_manager, "record_realized_pnl"):
+                            self.risk_manager.record_realized_pnl(pnl)
                         pnl_pct = (
                             ((fill_price - self.entry_price) / self.entry_price * 100.0)
                             if (self.entry_price > 0 and self.position_side == "LONG")
@@ -498,6 +573,7 @@ class CryptoTradingBot:
                                 cause_analysis=f"真實交易所平倉: {reason}",
                             )
                         self.position = max(0.0, self.position - amount)
+                        self.entry_fee_usdt = max(0.0, float(getattr(self, "entry_fee_usdt", 0.0)) - closed_entry_fee)
                         if self.position == 0.0:
                             self.position_side = "FLAT"
                             self.entry_price = 0.0
@@ -605,6 +681,8 @@ class CryptoTradingBot:
             )
 
             self.balance_usdt += gross_pnl - fee
+            if hasattr(self, "risk_manager") and hasattr(self.risk_manager, "record_realized_pnl"):
+                self.risk_manager.record_realized_pnl(pnl)
             self.log(
                 f"🔴 [模擬合約平倉] {close_amount:.4f} {self.symbol} ({self.position_side}) @ {current_price:.2f} | 損益: {pnl:+.2f} USDT (手續費: {fee:.2f}) | 原因: {reason}"
             )
@@ -652,6 +730,7 @@ class CryptoTradingBot:
                 self.active_take_profit = 0.0
                 self.partial_tp_taken = False
                 self.pyramided = False
+                self._last_funding_slot = None
             self.sync.update_position_record(
                 symbol=self.symbol,
                 side=self.position_side,
@@ -887,6 +966,7 @@ class CryptoTradingBot:
             self._jump_guard_streak = 0
             self._jump_guard_last_px = 0.0
         self.last_price = current_price
+        self._accrue_paper_funding_if_due(curr_bar_ts, current_price, curr)
         _raw_sig_f = float(curr["signal"])
         if self._locked_dir_until_reset != 0:
             if abs(_raw_sig_f) < 0.15 or (_raw_sig_f * self._locked_dir_until_reset < 0):

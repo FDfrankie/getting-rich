@@ -81,7 +81,25 @@ class RiskManager:
         self._halt_logged = False
         self._capital_anchored = False
         self.daily_pnl = 0.0
+        self.daily_pnl_utc_date: str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         self.db_path = db_path
+
+    def _maybe_reset_daily_pnl(self, *, now: datetime | None = None) -> None:
+        curr_dt = now or datetime.now(timezone.utc)
+        if curr_dt.tzinfo is None:
+            curr_dt = curr_dt.replace(tzinfo=timezone.utc)
+        else:
+            curr_dt = curr_dt.astimezone(timezone.utc)
+        utc_date = curr_dt.strftime("%Y-%m-%d")
+        if utc_date != self.daily_pnl_utc_date:
+            self.daily_pnl = 0.0
+            self.daily_pnl_utc_date = utc_date
+
+    def record_realized_pnl(self, pnl_usdt: float, *, now: datetime | None = None) -> float:
+        """Accumulate realized PnL and reset automatically across UTC midnight rollover."""
+        self._maybe_reset_daily_pnl(now=now)
+        self.daily_pnl += float(pnl_usdt)
+        return self.daily_pnl
 
     def reanchor_capital(self, capital: float, *, defensive: bool = False) -> None:
         """Re-anchor initial, peak, and current capital when syncing balance or recovering after cooldown."""
@@ -263,6 +281,7 @@ class RiskManager:
             reasons.append("BITUNIX_LIVE is locked without user confirmation token")
 
         # 2. 回撤與每日虧損熔斷
+        self._maybe_reset_daily_pnl()
         drawdown = (self.peak_capital - self.current_capital) / (self.peak_capital + 1e-9)
         if self.is_halted or drawdown >= self.max_drawdown_limit:
             reasons.append(
