@@ -52,6 +52,7 @@ class DonchianTrend4hStrategy(BaseStrategy):
         min_leverage_scale: float = 0.20,
         max_leverage_scale: float = 1.0,
         hurst_window: int = 64,
+        enable_mtf_structure: bool = True,
     ) -> None:
         self.timeframe = str(timeframe or "4h").strip().lower()
         self.preferred_timeframe = self.timeframe
@@ -72,6 +73,8 @@ class DonchianTrend4hStrategy(BaseStrategy):
         self.min_leverage_scale = float(min_leverage_scale)
         self.max_leverage_scale = float(max_leverage_scale)
         self.hurst_window = max(16, int(hurst_window))
+        # P87: Strictly causal 1D HTF structure alignment (trend / anti-wall / RSI exhaustion)
+        self.enable_mtf_structure = bool(enable_mtf_structure)
         self.hold_until_sl_tp = True
         self.max_hold_bars = 0  # No arbitrary timeout on multi-week trends
         self.enable_pyramiding = False
@@ -93,11 +96,13 @@ class DonchianTrend4hStrategy(BaseStrategy):
         *,
         btc_df: pd.DataFrame | None = None,
         dvol_zscore: float | None = None,
+        htf_df: pd.DataFrame | None = None,
     ) -> pd.DataFrame:
         """Strictly causal Donchian(30/15) + EMA(20/60) + ER(20) + P83 Garman-Klass/Taker/Hurst/CUSUM/Weekend/Deribit."""
         from crypto_trading.deribit_vol_loader import is_friday_expiry_gamma_window
         from crypto_trading.derivatives_data_loader import normalize_derivative_columns
         from crypto_trading.meta_labeling import compute_4h_meta_label_probability
+        from crypto_trading.mtf_structure import build_causal_htf_features, mtf_multiplier_at
 
         out = normalize_derivative_columns(df)
         warmup = max(self.slow_ema, self.entry_donchian, self.er_window)
@@ -115,6 +120,9 @@ class DonchianTrend4hStrategy(BaseStrategy):
             out["vol_leverage"] = np.full(n_rows, self.min_leverage_scale, dtype=np.float64)
             out["btc_trend_align"] = np.zeros(n_rows, dtype=np.int8)
             out["meta_prob"] = np.ones(n_rows, dtype=np.float64)
+            out["mtf_1d_dir"] = np.zeros(n_rows, dtype=np.int8)
+            out["mtf_1d_rsi"] = np.full(n_rows, 50.0, dtype=np.float64)
+            out["mtf_align_mult"] = np.ones(n_rows, dtype=np.float64)
             out["entry_style"] = self.entry_style
             out["pullback_atr_mult"] = self.pullback_atr_mult
             out["limit_timeout_minutes"] = self.limit_timeout_minutes
@@ -293,6 +301,15 @@ class DonchianTrend4hStrategy(BaseStrategy):
                 else:
                     btc_dir = b_sig.sort_index().reindex(out.index, method="ffill").fillna(0).to_numpy(dtype=np.int8)
 
+        # P87: Strictly causal 1D HTF structure (shifted one completed day before backward merge_asof)
+        htf_src = htf_df if (htf_df is not None and not htf_df.empty) else out
+        try:
+            mtf_1d = build_causal_htf_features(htf_src, "1D", target=out)
+        except Exception:
+            mtf_1d = build_causal_htf_features(out.iloc[0:0], "1D", target=out)
+        mtf_feat = {c: mtf_1d[c].to_numpy() for c in mtf_1d.columns}
+        mtf_align_mult = np.ones(n, dtype=np.float64)
+
         signals = np.zeros(n, dtype=np.float64)
         exit_signals = np.zeros(n, dtype=np.int8)
         btc_align = np.zeros(n, dtype=np.int8)
@@ -325,7 +342,11 @@ class DonchianTrend4hStrategy(BaseStrategy):
                     scale *= 0.5
                 if dvol_z_arr[i] > 2.0 or is_expiry_win[i] or is_friday_expiry_gamma_window(out.index[i] if isinstance(out.index, pd.DatetimeIndex) else None):
                     scale *= 0.5
-                signals[i] = float(vol_lev[i]) * scale
+                if self.enable_mtf_structure:
+                    m_mtf = mtf_multiplier_at(mtf_feat, i, 1, float(close[i]))
+                    mtf_align_mult[i] = m_mtf
+                    scale *= m_mtf
+                signals[i] = float(np.clip(float(vol_lev[i]) * scale, -self.max_leverage_scale, self.max_leverage_scale))
             elif close[i] < don_lo[i] and ema_fast[i] < ema_slow[i]:
                 scale = 1.0
                 q_i = str(oi_quad[i])
@@ -344,7 +365,11 @@ class DonchianTrend4hStrategy(BaseStrategy):
                     scale *= 0.5
                 if dvol_z_arr[i] > 2.0 or is_expiry_win[i] or is_friday_expiry_gamma_window(out.index[i] if isinstance(out.index, pd.DatetimeIndex) else None):
                     scale *= 0.5
-                signals[i] = -float(vol_lev[i]) * scale
+                if self.enable_mtf_structure:
+                    m_mtf = mtf_multiplier_at(mtf_feat, i, -1, float(close[i]))
+                    mtf_align_mult[i] = m_mtf
+                    scale *= m_mtf
+                signals[i] = float(np.clip(-float(vol_lev[i]) * scale, -self.max_leverage_scale, self.max_leverage_scale))
 
         out["ATR"] = atr
         out["ATR_PCT"] = atr_pct
@@ -363,10 +388,14 @@ class DonchianTrend4hStrategy(BaseStrategy):
         out["dvol_zscore"] = dvol_z_arr
         out["vol_leverage"] = vol_lev
         out["btc_trend_align"] = btc_align
+        out["mtf_1d_dir"] = mtf_feat["htf_trend_dir"].astype(np.int8)
+        out["mtf_1d_rsi"] = mtf_feat["htf_rsi"].astype(np.float64)
+        out["mtf_align_mult"] = mtf_align_mult
 
         meta_probs = compute_4h_meta_label_probability(out).to_numpy(dtype=np.float64)
         out["meta_prob"] = meta_probs
         signals = np.where(signals != 0.0, signals * meta_probs, 0.0)
+        signals = np.clip(signals, -self.max_leverage_scale, self.max_leverage_scale)
 
         out["entry_style"] = self.entry_style
         out["pullback_atr_mult"] = self.pullback_atr_mult

@@ -8,6 +8,7 @@ Integrates four elite-trader structural advantages in 100% strictly causal code:
 """
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any
@@ -234,6 +235,9 @@ class FibCondProbKLineStrategy(BaseStrategy):
         squeeze_ema_span: int = 8,
         squeeze_ret_bars: int = 6,
         squeeze_atr_mult: float = 3.0,
+        # P87 anti-overfit A/B gate: MTF degraded OOS Crypto Fitness on ETH 3m (6.70->4.22), SOL 3m (9.86->4.70)
+        # so Fib defaults OFF (opt-in only). See data_persistence/CRYPTO_WALKFORWARD_PROFITABILITY_REPORT.md.
+        enable_mtf_structure: bool = False,
     ) -> None:
         self.timeframe = str(timeframe or "3m").strip().lower()
         self.preferred_timeframe = self.timeframe
@@ -271,6 +275,10 @@ class FibCondProbKLineStrategy(BaseStrategy):
         self.squeeze_ema_span = int(squeeze_ema_span)
         self.squeeze_ret_bars = int(squeeze_ret_bars)
         self.squeeze_atr_mult = float(squeeze_atr_mult)
+        # P87: Strictly causal 1h + 4h HTF structure alignment (geometric-mean multiplier in [0.45, 1.15])
+        self.enable_mtf_structure = bool(enable_mtf_structure)
+        self.mtf_mult_floor = 0.45
+        self.mtf_mult_cap = 1.15
         self.hold_until_sl_tp = True
         # P64 / V109: Post-cascade thin-depth throttle (JFDA 2026, arXiv:2607.27070) & Quarter-Hour OFI bias (arXiv:2607.09426)
         self.post_cascade_cooldown_bars = 20
@@ -306,6 +314,9 @@ class FibCondProbKLineStrategy(BaseStrategy):
             out["price_dur_mult"] = 1.0
             out["ls_crowd_mult"] = 1.0
             out["squeeze_block"] = 0
+            out["mtf_1h_dir"] = 0
+            out["mtf_4h_dir"] = 0
+            out["mtf_align_mult"] = 1.0
             return out
 
         open_ = pd.to_numeric(out["Open"], errors="coerce").ffill().bfill().to_numpy(dtype=np.float64)
@@ -490,6 +501,29 @@ class FibCondProbKLineStrategy(BaseStrategy):
         squeeze_dn = (close < ema_sq) & (ema_sq_slope3 < 0.0) & (ret_sq < -self.squeeze_atr_mult * atr_pct)
         squeeze_block = np.zeros(n, dtype=np.int8)
 
+        # P87: Strictly causal 1h / 4h HTF structure (each shifted one completed HTF bar before backward merge_asof)
+        from crypto_trading.mtf_structure import build_causal_htf_features, mtf_multiplier_at
+
+        try:
+            mtf_1h = build_causal_htf_features(out, "1h")
+            mtf_4h = build_causal_htf_features(out, "4h")
+        except Exception:
+            mtf_1h = build_causal_htf_features(out.iloc[0:0], "1h", target=out)
+            mtf_4h = build_causal_htf_features(out.iloc[0:0], "4h", target=out)
+        mtf1h_feat = {c: mtf_1h[c].to_numpy() for c in mtf_1h.columns}
+        mtf4h_feat = {c: mtf_4h[c].to_numpy() for c in mtf_4h.columns}
+        mtf_align_mult = np.ones(n, dtype=np.float64)
+
+        def _mtf_mult(idx: int, direction: int) -> float:
+            if not self.enable_mtf_structure:
+                return 1.0
+            m1h = mtf_multiplier_at(mtf1h_feat, idx, direction, float(close[idx]))
+            m4h = mtf_multiplier_at(mtf4h_feat, idx, direction, float(close[idx]))
+            g = math.sqrt(max(m1h, 0.0) * max(m4h, 0.0))
+            if not math.isfinite(g):
+                return 1.0
+            return float(min(self.mtf_mult_cap, max(self.mtf_mult_floor, g)))
+
         for i in range(n):
             # 1. Update Bayesian table strictly from COMPLETED past outcomes (i - h -> i)
             past_i = i - h
@@ -565,6 +599,10 @@ class FibCondProbKLineStrategy(BaseStrategy):
                     ambush_px[i] = float(fib_618_px[i])
                     ambush_dir[i] = 1
                     ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult * brain_ambush_mult * pd_mult * ls_m, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
+                    if self.enable_mtf_structure:
+                        m_mtf = _mtf_mult(i, int(ambush_dir[i]))
+                        mtf_align_mult[i] = m_mtf
+                        ambush_size[i] = float(np.clip(ambush_size[i] * m_mtf, 0.0, self.max_leverage_scale))
                 elif (
                     cur_reg == -1
                     and ofi_ema[i] <= 0.05
@@ -580,6 +618,10 @@ class FibCondProbKLineStrategy(BaseStrategy):
                     ambush_px[i] = float(fib_382_px[i])
                     ambush_dir[i] = -1
                     ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult * brain_ambush_mult * pd_mult * ls_m, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
+                    if self.enable_mtf_structure:
+                        m_mtf = _mtf_mult(i, int(ambush_dir[i]))
+                        mtf_align_mult[i] = m_mtf
+                        ambush_size[i] = float(np.clip(ambush_size[i] * m_mtf, 0.0, self.max_leverage_scale))
 
             # 3. Evaluate K-Line + Fibonacci Conditional Probability confirmation
             if is_dead_chop:
@@ -639,6 +681,10 @@ class FibCondProbKLineStrategy(BaseStrategy):
                 ls_crowd_mult_arr[i] = ls_m
                 raw_size = vol_lev[i] * (0.75 + 1.25 * kelly_f) * rs_mult * qh_mult * cascade_mult * v129_mult * brain_mult * pd_mult * ls_m
                 size = float(np.clip(raw_size, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
+                if self.enable_mtf_structure:
+                    m_mtf = _mtf_mult(i, cur_dir)
+                    mtf_align_mult[i] = m_mtf
+                    size = float(np.clip(size * m_mtf, 0.0, self.max_leverage_scale))
                 signals[i] = float(cur_dir) * size
 
         out["ATR_PCT"] = atr_pct
@@ -664,5 +710,8 @@ class FibCondProbKLineStrategy(BaseStrategy):
         out["price_dur_mult"] = price_dur_mult
         out["ls_crowd_mult"] = ls_crowd_mult_arr
         out["squeeze_block"] = squeeze_block
+        out["mtf_1h_dir"] = mtf1h_feat["htf_trend_dir"].astype(np.int8)
+        out["mtf_4h_dir"] = mtf4h_feat["htf_trend_dir"].astype(np.int8)
+        out["mtf_align_mult"] = mtf_align_mult
         out["signal"] = signals
         return out
