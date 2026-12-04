@@ -77,6 +77,9 @@ class DonchianTrend4hStrategy(BaseStrategy):
         self.cost_gated = True
         self.min_history_bars = 250
         self.requires_derivatives = False
+        self.direct_vol_sizing = True
+        self.min_signal_threshold = 0.15
+        self.max_bar_jump_pct = 0.25
 
     def generate_signals(
         self,

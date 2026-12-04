@@ -130,6 +130,8 @@ class CryptoTradingBot:
         self._cached_exec_df: Any = None
         self._cached_deriv_ts: float = 0.0
         self._cached_ls_df: Any = None
+        self._jump_guard_last_px: float = 0.0
+        self._jump_guard_streak: int = 0
 
     def _cooldown_bars_for_timeframe(self) -> int:
         tf = str(getattr(self, "exec_timeframe", "3m") or "3m").strip().lower()
@@ -829,17 +831,32 @@ class CryptoTradingBot:
         bar_high = float(curr.get("High", current_price))
         bar_low = float(curr.get("Low", current_price))
         _prev_px = float(getattr(self, "last_price", 0.0) or 0.0)
-        if _prev_px > 0 and abs(current_price - _prev_px) / _prev_px > 0.08:
-            self.log(
-                f"⚠️ [PRICE_JUMP_GUARD] {self.symbol} 單輪跳價過大 ({_prev_px:.2f} -> {current_price:.2f})，跳過本輪以防假價成交"
-            )
-            return
+        _tf_jump_caps = {"1m": 0.08, "3m": 0.08, "5m": 0.10, "15m": 0.12, "1h": 0.15, "4h": 0.25, "1d": 0.35}
+        _jump_cap = float(getattr(self.strategy, "max_bar_jump_pct", 0.0) or _tf_jump_caps.get(str(_tf_exec).lower(), 0.08))
+        if _prev_px > 0 and abs(current_price - _prev_px) / _prev_px > _jump_cap:
+            _last_jg_px = float(getattr(self, "_jump_guard_last_px", 0.0) or 0.0)
+            if _last_jg_px > 0 and abs(current_price - _last_jg_px) / _last_jg_px <= 0.01:
+                self._jump_guard_streak = int(getattr(self, "_jump_guard_streak", 0) or 0) + 1
+            else:
+                self._jump_guard_last_px = current_price
+                self._jump_guard_streak = 1
+            if self._jump_guard_streak < 2:
+                self.log(
+                    f"⚠️ [PRICE_JUMP_GUARD] {self.symbol} 單輪跳價過大 ({_prev_px:.2f} -> {current_price:.2f}, cap={_jump_cap*100:.0f}%)，暫跳過一次待確認"
+                )
+                return
+            self._jump_guard_streak = 0
+            self._jump_guard_last_px = 0.0
+        else:
+            self._jump_guard_streak = 0
+            self._jump_guard_last_px = 0.0
         self.last_price = current_price
         _raw_sig_f = float(curr["signal"])
         if self._locked_dir_until_reset != 0:
             if abs(_raw_sig_f) < 0.15 or (_raw_sig_f * self._locked_dir_until_reset < 0):
                 self._locked_dir_until_reset = 0
-        raw_signal = 1 if _raw_sig_f >= 0.25 else (-1 if _raw_sig_f <= -0.25 else 0)
+        _sig_thr = float(getattr(self.strategy, "min_signal_threshold", 0.15) or 0.15)
+        raw_signal = 1 if _raw_sig_f >= _sig_thr else (-1 if _raw_sig_f <= -_sig_thr else 0)
         # P65: Read ATR_PCT * Close when strategy emits ATR_PCT (fixes 10x fake 2% ATR fallback on 3m bars)
         _atr_raw = curr.get("ATR", 0.0) if "ATR" in curr.index else 0.0
         _atr_pct_raw = curr.get("ATR_PCT", 0.0) if "ATR_PCT" in curr.index else 0.0
@@ -1053,26 +1070,38 @@ class CryptoTradingBot:
                 except Exception:
                     pass
 
-            pos_plan = self.risk_manager.calculate_position_size(current_price, atr)
-            _regime_mult = max(0.35, min(1.25, float((regime_info or {}).get("sizing_multiplier", 1.0) or 1.0)))
-            size = float(pos_plan["size"]) * _regime_mult
-            # 3.2 強制套用 PortfolioRiskAllocator 上限與可用保證金上限 (防 -2019 Margin insufficient)
             notional_caps = []
             if max_notional_usdt is not None and float(max_notional_usdt) > 0:
                 notional_caps.append(float(max_notional_usdt))
             if free_balance_usdt is not None and float(free_balance_usdt) >= 0:
                 notional_caps.append(float(free_balance_usdt) * 0.90)
-            if notional_caps and current_price > 0:
-                cap_qty = min(notional_caps) / current_price
-                size = min(size, cap_qty)
-            if _ambush_triggered:
-                size = size * _ambush_scale
+
+            if getattr(self.strategy, "direct_vol_sizing", False) and (not _ambush_triggered) and current_price > 0:
+                if self.risk_manager.is_halted:
+                    size = 0.0
+                else:
+                    _def_mult = 0.5 if getattr(self.risk_manager, "defensive_mode", False) else 1.0
+                    _lev_cap = float(getattr(self.strategy, "max_leverage_scale", 1.0) or 1.0)
+                    _target_lev = min(abs(_raw_sig_f), _lev_cap) * _def_mult
+                    size = (total_equity * _target_lev) / current_price
                 if notional_caps and current_price > 0:
                     size = min(size, min(notional_caps) / current_price)
-            elif abs(_raw_sig_f) > 0.0 and abs(_raw_sig_f) != 1.0:
-                size = size * max(0.35, min(2.0, abs(_raw_sig_f)))
+            else:
+                pos_plan = self.risk_manager.calculate_position_size(current_price, atr)
+                _regime_mult = max(0.35, min(1.25, float((regime_info or {}).get("sizing_multiplier", 1.0) or 1.0)))
+                size = float(pos_plan["size"]) * _regime_mult
+                # 3.2 強制套用 PortfolioRiskAllocator 上限與可用保證金上限 (防 -2019 Margin insufficient)
                 if notional_caps and current_price > 0:
-                    size = min(size, min(notional_caps) / current_price)
+                    cap_qty = min(notional_caps) / current_price
+                    size = min(size, cap_qty)
+                if _ambush_triggered:
+                    size = size * _ambush_scale
+                    if notional_caps and current_price > 0:
+                        size = min(size, min(notional_caps) / current_price)
+                elif abs(_raw_sig_f) > 0.0 and abs(_raw_sig_f) != 1.0:
+                    size = size * max(0.35, min(2.0, abs(_raw_sig_f)))
+                    if notional_caps and current_price > 0:
+                        size = min(size, min(notional_caps) / current_price)
             if size >= _min_qty:
                 side = "BUY" if signal == 1 else "SELL"
                 _exec_px = _ambush_px if (_ambush_triggered and _ambush_px > 0) else current_price
