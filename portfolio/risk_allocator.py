@@ -9,6 +9,9 @@ from typing import Any, Mapping, Sequence
 _logger = logging.getLogger(__name__)
 
 
+DEFAULT_DUST_NOTIONAL_USDT: float = 5.0
+
+
 def compute_conformal_var_leverage_cap(
     returns_series: Sequence[float] | Any,
     *,
@@ -36,7 +39,11 @@ def compute_conformal_var_leverage_cap(
             "regime_vol_ratio": 1.0,
         }
 
-    losses = np.maximum(0.0, -arr)
+    _side_s = -1.0 if str(locals().get("proposed_side", "LONG") or "LONG").strip().upper() in ("SHORT", "SELL") else 1.0
+    arr = arr[np.isfinite(arr)]
+    if arr.size == 0:
+        return 1.0
+    losses = np.maximum(0.0, -(_side_s * arr))
     alpha = max(1e-4, min(0.25, float(target_alpha)))
     q_target = 1.0 - alpha
     # Finite-sample conformal correction: ceil((n + 1) * (1 - alpha)) / n capped <= 1.0
@@ -385,9 +392,6 @@ def compute_hrp_herc_weights(
     clipped = {s: max(float(min_weight), min(float(max_weight), w)) for s, w in raw.items()}
     ctot = sum(clipped.values())
     return {s: round(w / ctot, 6) for s, w in clipped.items()}
-
-
-DEFAULT_DUST_NOTIONAL_USDT: float = 5.0
 
 
 def compute_wasserstein_cvar_cap(

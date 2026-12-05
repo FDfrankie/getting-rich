@@ -231,14 +231,20 @@ class ControlRoutesMixin:
                 symbol = post_data.get("symbol", bot.symbol)
                 if exec_mode == "BINANCE_TESTNET":
                     positions = APP_STATE.testnet_client.fetch_positions() or []
+                    _target_sym = str(symbol or "").replace("/", "").upper()
                     for pos in positions:
+                        _pos_sym = str(pos.get("symbol") or "").replace("/", "").upper()
+                        if _target_sym and _pos_sym and _pos_sym != _target_sym:
+                            continue  # P103: Never close a different symbol's position!
                         contracts = abs(float(pos.get("contracts") or pos.get("positionAmt") or 0.0))
                         if contracts > 0:
                             close_qty = round(contracts * pct, 4)
                             pos_side = str(pos.get("side") or "LONG").upper()
                             close_side = "SELL" if pos_side == "LONG" else "BUY"
-                            res = APP_STATE.testnet_client.create_order(symbol=symbol, side=close_side, order_type="market", amount=close_qty)
-                            APP_STATE.add_log(f"幣安 Testnet 部分減倉 ({int(pct*100)}%): {close_side} {close_qty} {symbol}")
+                            res = APP_STATE.testnet_client.create_order(
+                                symbol=symbol, side=close_side, order_type="market", amount=close_qty, reduce_only=True
+                            )
+                            APP_STATE.add_log(f"幣安 Testnet 部分減倉 ({int(pct*100)}%): {close_side} {close_qty} {symbol} (reduce_only=True)")
                             return self._send_json_response(res)
                     return self._send_json_response({"success": False, "message": "目前無持倉可減倉"})
                 elif bot.position > 0:

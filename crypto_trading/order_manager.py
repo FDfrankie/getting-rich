@@ -374,16 +374,17 @@ class OrderManager:
                 try:
                     if symbol:
                         row = conn.execute(
-                            "SELECT 1 FROM order_idempotency WHERE symbol = ? AND state = ? LIMIT 1",
+                            "SELECT 1 FROM idempotent_orders WHERE symbol = ? AND state = ? LIMIT 1",
                             (str(symbol), OrderState.UNKNOWN.value),
                         ).fetchone()
                     else:
                         row = conn.execute(
-                            "SELECT 1 FROM order_idempotency WHERE state = ? LIMIT 1",
+                            "SELECT 1 FROM idempotent_orders WHERE state = ? LIMIT 1",
                             (OrderState.UNKNOWN.value,),
                         ).fetchone()
                     return row is not None
                 finally:
                     self._close_conn(conn)
-        except Exception:
-            return False
+        except Exception as exc:
+            logger.error("has_unknown_orders DB error (Fail-Closed -> True): %s", exc)
+            return True

@@ -271,8 +271,14 @@ try {
     $hbFile = "$dir\data_persistence\crypto_bot_heartbeat.json"
     if ((Test-Path $hbFile) -and ($cryptoProcs.Count -gt 0)) {
         $hbAge = ((Get-Date) - (Get-Item $hbFile).LastWriteTime).TotalSeconds
-        if ($hbAge -gt 900) {
-            Write-Audit "STALE crypto_bot_heartbeat.json (age=$([int]$hbAge)s > 900s) -> recycling hung crypto bot"
+        $procUptime = 9999
+        try {
+            if ($cryptoProcs[0].CreationDate) {
+                $procUptime = ((Get-Date) - $cryptoProcs[0].CreationDate).TotalSeconds
+            }
+        } catch {}
+        if ($hbAge -gt 900 -and $procUptime -gt 180) {
+            Write-Audit "STALE crypto_bot_heartbeat.json (age=$([int]$hbAge)s > 900s, uptime=$([int]$procUptime)s) -> recycling hung crypto bot"
             $cryptoProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         }
     }

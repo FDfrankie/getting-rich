@@ -90,12 +90,14 @@ class MultiSymbolBotManager:
         reconciliation_service: Any | None = None,
         exec_timeframe: str | None = None,
         portfolio_allocator: PortfolioRiskAllocator | None = None,
+        secondary_profiles: list[dict[str, Any]] | None = None,
     ) -> None:
         self.symbols = parse_configured_symbols(",".join(symbols) if symbols else None)
         self.exchange_adapter = exchange_adapter
         self.reconciliation_service = reconciliation_service
         self.portfolio_allocator = portfolio_allocator or PortfolioRiskAllocator()
         self.bots: dict[str, CryptoTradingBot] = {}
+        self._secondary_last_step_ts: dict[str, float] = {}
         self._btc_df_ttl_cache: dict[str, tuple[float, Any]] = {}
         for sym in self.symbols:
             strat = strategy_factory(sym) if callable(strategy_factory) else None
@@ -108,6 +110,36 @@ class MultiSymbolBotManager:
             )
             attach_bot_safety_context(bot, reconciliation_service)
             self.bots[sym] = bot
+
+        # P103: Mount secondary strategy families (e.g., cta_trend_4h on BTC/USDT:4h, ETH/USDT:4h)
+        for prof in (secondary_profiles or []):
+            if not isinstance(prof, dict):
+                continue
+            p_sym = str(prof.get("symbol") or "").strip().upper()
+            p_tf = str(prof.get("timeframe") or "4h").strip().lower()
+            p_strat_name = str(prof.get("strategy") or "cta_trend_4h").strip().lower()
+            if not p_sym:
+                continue
+            slot_key = f"{p_sym}@{p_tf}:{p_strat_name}"
+            if slot_key in self.bots:
+                continue
+            p_strat = None
+            if "cta_trend_4h" in p_strat_name or "donchian" in p_strat_name:
+                try:
+                    from crypto_trading.strategies.donchian_trend_4h_strategy import DonchianTrend4hStrategy
+                    p_strat = DonchianTrend4hStrategy()
+                except Exception:
+                    p_strat = None
+            elif callable(strategy_factory):
+                p_strat = strategy_factory(p_sym)
+            sec_bot = CryptoTradingBot(
+                symbol=p_sym,
+                strategy=p_strat,
+                exchange_adapter=exchange_adapter,
+                exec_timeframe=p_tf,
+            )
+            attach_bot_safety_context(sec_bot, reconciliation_service)
+            self.bots[slot_key] = sec_bot
 
     @property
     def primary_symbol(self) -> str:

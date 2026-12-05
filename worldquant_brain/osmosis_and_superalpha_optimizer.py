@@ -35,41 +35,83 @@ def build_superalpha_basket(
     *,
     max_ops: int = SUPERALPHA_MAX_OPS,
     min_selections: int = SUPERALPHA_MIN_SELECTIONS,
-    max_pairwise_corr: float = 0.55,
-    max_count: int = 25,
+    max_pairwise_corr: float = 0.45,
+    max_count: int = 20,
+    pairwise_corr_matrix: Mapping[tuple[str, str], float] | None = None,
+    require_pairwise_matrix: bool = False,
 ) -> SuperAlphaBasketResult:
-    """Greedily select an orthogonal SuperAlpha basket strictly under the 8,000-op ceiling."""
+    """P103: Strictly group by (region, universe, delay), enforce 10-20 alphas, <=8,000 ops, 2%-40% turnover & pairwise corr < 0.45."""
     reasons: list[str] = []
-    ranked = sorted(
-        candidates,
-        key=lambda c: (float(c.get("fitness", 0.0)) * 0.5 + float(c.get("sharpe", 0.0)) * 0.5),
-        reverse=True,
-    )
-    selected: list[Mapping[str, Any]] = []
-    seen_skeletons: set[str] = set()
-    total_ops = 0
+    # Group by (region, universe, delay) and select best cohort
+    cohorts: dict[tuple[str, str, int], list[Mapping[str, Any]]] = {}
+    for c in candidates:
+        sett = c.get("settings") if isinstance(c.get("settings"), Mapping) else {}
+        if str(c.get("simulationMode") or sett.get("simulationMode") or "").upper() == "QUICK":
+            continue
+        reg = str(c.get("region") or sett.get("region") or "USA").strip().upper()
+        uni = str(c.get("universe") or sett.get("universe") or "TOP3000").strip().upper()
+        try:
+            dly = int(c.get("delay") if c.get("delay") is not None else sett.get("delay", 1))
+        except (TypeError, ValueError):
+            dly = 1
+        cohorts.setdefault((reg, uni, dly), []).append(c)
 
-    for c in ranked:
-        if len(selected) >= max_count:
-            break
-        if str(c.get("simulationMode") or (c.get("settings") or {}).get("simulationMode") or "").upper() == "QUICK":
-            continue
-        tv = float(c.get("turnover", 0.0))
-        if tv < SUPERALPHA_MIN_TURNOVER or tv > SUPERALPHA_MAX_TURNOVER:
-            continue
-        corr = float(c.get("self_correlation", 0.0))
-        if corr >= max_pairwise_corr:
-            continue
-        ops = int(c.get("ops_count") or estimate_ops_count(str(c.get("expression") or "")))
-        if total_ops + ops > max_ops:
-            continue
-        skel = str(c.get("skeleton") or c.get("alpha_id") or "")
-        if skel and skel in seen_skeletons:
-            continue
-        selected.append(c)
-        if skel:
-            seen_skeletons.add(skel)
-        total_ops += ops
+    best_selected: list[Mapping[str, Any]] = []
+    best_ops = 0
+    for _key, cohort_items in sorted(cohorts.items(), key=lambda kv: len(kv[1]), reverse=True):
+        ranked = sorted(
+            cohort_items,
+            key=lambda c: (float(c.get("fitness", 0.0)) * 0.5 + float(c.get("sharpe", 0.0)) * 0.5),
+            reverse=True,
+        )
+        cur_sel: list[Mapping[str, Any]] = []
+        seen_skels: set[str] = set()
+        cur_ops = 0
+        for c in ranked:
+            if len(cur_sel) >= min(20, max_count):
+                break
+            tv = float(c.get("turnover", 0.0))
+            if tv < SUPERALPHA_MIN_TURNOVER or tv > SUPERALPHA_MAX_TURNOVER:
+                continue
+            aid = str(c.get("alpha_id") or "")
+            if pairwise_corr_matrix is not None:
+                corr_ok = True
+                for prev in cur_sel:
+                    pid = str(prev.get("alpha_id") or "")
+                    pair_val = pairwise_corr_matrix.get((aid, pid))
+                    if pair_val is None:
+                        pair_val = pairwise_corr_matrix.get((pid, aid))
+                    if pair_val is None:
+                        if require_pairwise_matrix:
+                            corr_ok = False
+                            break
+                    elif abs(float(pair_val)) >= max_pairwise_corr:
+                        corr_ok = False
+                        break
+                if not corr_ok:
+                    continue
+            elif require_pairwise_matrix:
+                continue
+            else:
+                corr = float(c.get("self_correlation", 0.0))
+                if corr >= max_pairwise_corr:
+                    continue
+            ops = int(c.get("ops_count") or estimate_ops_count(str(c.get("expression") or "")))
+            if cur_ops + ops > max_ops:
+                continue
+            skel = str(c.get("skeleton") or aid)
+            if skel and skel in seen_skels:
+                continue
+            cur_sel.append(c)
+            if skel:
+                seen_skels.add(skel)
+            cur_ops += ops
+        if len(cur_sel) > len(best_selected):
+            best_selected = cur_sel
+            best_ops = cur_ops
+
+    selected = best_selected
+    total_ops = best_ops
 
     if len(selected) < min_selections:
         reasons.append(f"SUPERALPHA_UNDER_MIN_SELECTIONS ({len(selected)} < {min_selections})")

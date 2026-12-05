@@ -238,7 +238,7 @@ def evaluate_fastexpr(
     template = panel["close"]
     panel = dict(panel)
     if "adv20" not in panel and "volume" in panel and "close" in panel:
-        panel["adv20"] = (panel["volume"].astype(float) * panel["close"].astype(float)).rolling(20, min_periods=5).mean()
+        panel["adv20"] = panel["volume"].astype(float).rolling(20, min_periods=5).mean()
     if "returns" not in panel and "close" in panel:
         panel["returns"] = panel["close"].astype(float).pct_change().fillna(0.0)
 

@@ -806,6 +806,7 @@ def _simulate_single_fallback(
                 "settings": sett,
                 "stage": stage,
                 "dataset_id": dataset_id,
+                "job_id": str(it.get("job_id") or ""),
                 "error": abort_info["error"] or "Aborted due to upstream auth/rate-limit",
             }
 
@@ -820,6 +821,7 @@ def _simulate_single_fallback(
                 "settings": sett,
                 "stage": stage,
                 "dataset_id": dataset_id,
+                "job_id": str(it.get("job_id") or ""),
                 "error": f"Neutralization {item_neut} is not available (cached)",
             }
 
@@ -842,6 +844,7 @@ def _simulate_single_fallback(
             out.setdefault("settings", sett)
             out["stage"] = stage
             out["dataset_id"] = dataset_id
+            out["job_id"] = str(it.get("job_id") or "")
             if it.get("probe") is not None:
                 out.setdefault("probe", it.get("probe"))
             err_text = str(out.get("error") or "")
@@ -875,6 +878,7 @@ def _simulate_single_fallback(
                 "settings": sett,
                 "stage": stage,
                 "dataset_id": dataset_id,
+                "job_id": str(it.get("job_id") or ""),
                 "error": err_text,
             }
 

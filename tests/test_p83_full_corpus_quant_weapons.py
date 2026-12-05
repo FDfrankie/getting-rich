@@ -80,11 +80,11 @@ def test_p83_donchian_4h_gk_vol_taker_imbalance_hurst_cusum_and_weekend_throttle
     df_opp["taker_buy_base_volume"] = 200.0  # 2*(0.2) - 1 = -0.6
     out_opp = strat.generate_signals(df_opp, dvol_zscore=0.0)
     sig_opp = float(out_opp["signal"].iloc[-1])
-    assert 0.0 < sig_opp <= sig_base * 0.65  # Scaled down (meta_prob may vary slightly, verify strictly smaller)
+    assert 0.0 < sig_opp <= sig_base * 0.85  # Scaled down under P103 sqrt(raw_pen * meta_probs) attenuation
 
     # 3. Extreme Deribit DVOL spike (dvol_zscore=2.5 > 2.0) halves breakout signal
     out_dvol = strat.generate_signals(df_base, dvol_zscore=2.5)
-    assert abs(float(out_dvol["signal"].iloc[-1]) - sig_base * 0.5) < 1e-6
+    assert abs(float(out_dvol["signal"].iloc[-1]) - sig_base * (0.5 ** 0.5)) < 1e-6
 
     # 4. UTC Weekend without taker+FRESH confirmation throttles size; confirmed (FRESH_LONG + taker_imbalance > 0) keeps full size
     df_wknd_conf = _make_breakout_4h_df(weekend_last=True)
@@ -95,7 +95,7 @@ def test_p83_donchian_4h_gk_vol_taker_imbalance_hurst_cusum_and_weekend_throttle
     df_wknd_unconf = df_wknd_conf.copy()
     df_wknd_unconf["OI_QUADRANT"] = "NEUTRAL"  # Lacks FRESH_LONG confirmation
     out_wknd = strat.generate_signals(df_wknd_unconf, dvol_zscore=0.0)
-    assert 0.0 < float(out_wknd["signal"].iloc[-1]) <= sig_base * 0.55
+    assert 0.0 < float(out_wknd["signal"].iloc[-1]) <= sig_base * 0.80
 
     # 5. Choppy mean-reverting Hurst < 0.46 detection
     df_chop = _make_breakout_4h_df(choppy_tail=True)

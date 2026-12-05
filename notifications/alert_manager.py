@@ -89,8 +89,8 @@ def _is_safe_webhook_url(url: str) -> bool:
             except ValueError:
                 return False
     except OSError:
-        # Offline/unresolvable DNS (e.g., unit tests mocking requests.post); literal private/local hosts were already rejected above.
-        return True
+        # P103: DNS Fail-Closed SSRF guard in production (allow offline test mocks only under PYTEST_CURRENT_TEST)
+        return bool(os.getenv("PYTEST_CURRENT_TEST"))
     return True
 
 

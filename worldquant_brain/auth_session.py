@@ -546,8 +546,11 @@ class BrainAuthSessionMixin:
             _auth_ts = float(getattr(self, "_auth_obtained_at_monotonic", 0.0) or 0.0)
             _jwt_exp = float(getattr(self, "_jwt_exp_epoch", 0.0) or 0.0)
             _jwt_fresh = (_jwt_exp <= 0.0) or (time.time() < (_jwt_exp - 600.0))
-            if self.authenticated and _jwt_fresh and (_auth_ts <= 0.0 or (time.monotonic() - _auth_ts) < _ttl_sec):
+            _last_probe = float(getattr(self, "_last_jwt_probe_monotonic", 0.0) or 0.0)
+            _probe_throttled = (not _jwt_fresh) and (_last_probe > 0.0) and ((time.monotonic() - _last_probe) < 120.0)
+            if self.authenticated and (_jwt_fresh or _probe_throttled) and (_auth_ts <= 0.0 or (time.monotonic() - _auth_ts) < _ttl_sec):
                 return True
+            self._last_jwt_probe_monotonic = time.monotonic()
             if self.authenticated and _auth_ts > 0.0 and (time.monotonic() - _auth_ts) >= _ttl_sec:
                 logger.info("BRAIN session TTL (%.0fs) reached; re-validating via GET /users/self.", _ttl_sec)
                 self.authenticated = False
@@ -580,8 +583,8 @@ class BrainAuthSessionMixin:
                     if _pcode == 401:
                         logger.info("Persisted WorldQuant BRAIN cookies expired (HTTP 401); clearing before fresh login.")
                         self._clear_session_cookies()
-                    elif _pcode in (429, 500, 502, 503, 504):
-                        logger.warning("GET /users/self transient HTTP %s; skipping POST /authentication to protect daily quota.", _pcode)
+                    elif _pcode != 200:
+                        logger.warning("GET /users/self non-401 HTTP %s; skipping POST /authentication to protect daily quota.", _pcode)
                         return False
                 except Exception as probe_exc:
                     self.last_auth_error = f"PREFLIGHT_TRANSIENT_{type(probe_exc).__name__}"

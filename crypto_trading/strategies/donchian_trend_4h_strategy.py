@@ -403,12 +403,29 @@ class DonchianTrend4hStrategy(BaseStrategy):
         out["mtf_align_mult"] = mtf_align_mult
         out["fast_crash_triggered"] = fast_crash_flags
 
+        # P103: Write raw_dir to out["signal"] BEFORE meta-labeling so funding/direction alignment is accurate
+        out["signal"] = raw_dir.astype(np.float64)
         meta_probs = compute_4h_meta_label_probability(out).to_numpy(dtype=np.float64)
         out["meta_prob"] = meta_probs
 
-        # Decoupled magnitude floor (>= 0.20 > min_signal_threshold 0.15) so valid breakouts are NEVER silently dropped
-        mag = np.clip(vol_lev * raw_pen * meta_probs, max(0.20, self.min_signal_threshold + 0.05), self.max_leverage_scale)
-        signals = np.where(raw_dir != 0, raw_dir.astype(np.float64) * mag, 0.0)
+        # P103: Wire quant_core.shared_factors (signed_amihud / VoV) as soft liquidity-regime scaler
+        _sf_mult = np.ones(len(out), dtype=np.float64)
+        try:
+            from quant_core.shared_factors import rolling_skewness_and_vov, signed_amihud
+            _amihud = signed_amihud(close_s, pd.to_numeric(out.get("Volume", 1.0), errors="coerce").fillna(1.0))
+            _skew, _vov = rolling_skewness_and_vov(close_s.pct_change().fillna(0.0))
+            out["shared_signed_amihud"] = _amihud.to_numpy(dtype=np.float64)
+            out["shared_vov"] = _vov.to_numpy(dtype=np.float64)
+            _vov_arr = np.nan_to_num(_vov.to_numpy(dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+            _sf_mult = np.where(_vov_arr > 0.05, 0.85, 1.0)
+        except Exception:
+            pass
+
+        # P103: Enforce meta_prob >= 0.50 gate (unless fast_crash_flags == 1) & geometric mean scaling
+        meta_gate = (meta_probs >= 0.50) | (fast_crash_flags == 1)
+        geom_scale = np.sqrt(np.clip(raw_pen, 0.0, 4.0) * np.clip(meta_probs, 0.0, 1.0))
+        mag = np.clip(vol_lev * geom_scale * _sf_mult, max(0.20, self.min_signal_threshold + 0.05), self.max_leverage_scale)
+        signals = np.where((raw_dir != 0) & meta_gate, raw_dir.astype(np.float64) * mag, 0.0)
 
         out["entry_style"] = entry_styles
         out["pullback_atr_mult"] = self.pullback_atr_mult

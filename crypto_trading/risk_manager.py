@@ -346,17 +346,17 @@ class RiskManager:
         if ctx.get("has_unknown_orders", False):
             reasons.append("There are UNKNOWN / in-flight orders waiting for remote resolution")
 
-        # 5. DB 可寫性檢查
+        # 5. DB 可寫性檢查 (P103: reduce_only 救命平倉一律跳過 DB 探針，且開倉改單列 REPLACE INTO 不膨脹)
         db_path = self.db_path or ctx.get("db_path")
-        if db_path:
+        if db_path and not is_reduce_only:
             try:
                 from quant_core.db import managed_connection
 
                 with managed_connection(str(db_path), timeout=1.0, immediate_write=True) as test_conn:
                     test_cur = test_conn.cursor()
-                    test_cur.execute("CREATE TABLE IF NOT EXISTS _db_write_probe (ts TEXT)")
+                    test_cur.execute("CREATE TABLE IF NOT EXISTS _db_write_probe (id INTEGER PRIMARY KEY, ts TEXT)")
                     test_cur.execute(
-                        "INSERT INTO _db_write_probe VALUES (?)",
+                        "INSERT OR REPLACE INTO _db_write_probe (id, ts) VALUES (1, ?)",
                         (datetime.now(timezone.utc).isoformat(),),
                     )
             except Exception as e:
@@ -488,8 +488,7 @@ class RiskManager:
                 r
                 for r in reasons
                 if (
-                    "Database write probe" in r
-                    or "Exchange connectivity" in r
+                    "Exchange connectivity" in r
                     or "INVALID_QUANTITY" in r
                     or "INVALID_PRICE" in r
                     or "quantizes to 0" in r
@@ -643,9 +642,12 @@ def compute_cvar_position_cap(
     alpha: float = 0.05,
     max_cvar_pct: float = 0.03,
     min_scale: float = 0.20,
+    proposed_side: str = "LONG",
 ) -> float:
-    """Compute position scale cap in [min_scale, 1.0] from historical Expected Shortfall (CVaR)."""
-    vals = sorted(float(r) for r in returns_window if r is not None)
+    """P103: Direction-aware, NaN-safe CVaR cap (SHORT flips return sign so crashes are profit, not tail loss)."""
+    import math
+    side_sign = -1.0 if str(proposed_side or "LONG").strip().upper() in ("SHORT", "SELL") else 1.0
+    vals = sorted(side_sign * float(r) for r in returns_window if r is not None and math.isfinite(float(r)))
     if len(vals) < 10:
         return 1.0
     k = max(1, int(len(vals) * float(alpha)))

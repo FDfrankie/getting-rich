@@ -28,6 +28,11 @@ for _stream in (sys.stdout, sys.stderr):
             pass
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _resolve_data_dir() -> Path:
+    env_dir = os.getenv("DATA_DIR", "").strip()
+    return Path(env_dir) if env_dir else (BASE_DIR / "data_persistence")
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
@@ -81,7 +86,7 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
         resolve_sqlite_path(
             "STATE_DB_PATH",
             "system_state.db",
-            BASE_DIR / "data_persistence" / "system_state.db",
+            _resolve_data_dir() / "system_state.db",
         )
     )
     if not Path(resolved).exists():
@@ -203,7 +208,7 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
 
 def read_paper_heartbeat(heartbeat_path: Path | None = None) -> dict[str, Any] | None:
     """Read live LOCAL_PAPER account & open-position snapshot from crypto_bot_heartbeat.json."""
-    path = Path(heartbeat_path) if heartbeat_path else (BASE_DIR / "data_persistence" / "crypto_bot_heartbeat.json")
+    path = Path(heartbeat_path) if heartbeat_path else (_resolve_data_dir() / "crypto_bot_heartbeat.json")
     if not path.exists():
         return None
     try:
@@ -348,7 +353,7 @@ def fetch_exchange_account_ro(trading_mode: str) -> dict[str, Any]:
 
 
 def read_model_statuses() -> dict[str, Any]:
-    models_dir = BASE_DIR / "data_persistence" / "models"
+    models_dir = _resolve_data_dir() / "models"
     result: dict[str, Any] = {}
     for key, fname in (
         ("crypto_lgbm", "crypto_lgbm_manifest.json"),
@@ -392,7 +397,7 @@ def detect_crypto_bot_processes(heartbeat_path: Path | None = None) -> tuple[boo
     except Exception:
         pass
 
-    hb_p = Path(heartbeat_path) if heartbeat_path else (BASE_DIR / "data_persistence" / "crypto_bot_heartbeat.json")
+    hb_p = Path(heartbeat_path) if heartbeat_path else (_resolve_data_dir() / "crypto_bot_heartbeat.json")
     hb_fresh = False
     hb_pids: list[int] = []
     if hb_p.exists():
@@ -548,8 +553,8 @@ def export_crypto_pnl_to_drive(
     if legacy_testnet_state:
         payload["legacy_testnet_state"] = legacy_testnet_state
 
-    out_json = Path(json_path) if json_path else (BASE_DIR / "data_persistence" / "crypto_pnl_status.json")
-    out_md = Path(md_path) if md_path else (BASE_DIR / "data_persistence" / "CRYPTO_PNL_DASHBOARD.md")
+    out_json = Path(json_path) if json_path else (_resolve_data_dir() / "crypto_pnl_status.json")
+    out_md = Path(md_path) if md_path else (_resolve_data_dir() / "CRYPTO_PNL_DASHBOARD.md")
     _atomic_write_json(out_json, payload)
     _atomic_write_text(out_md, render_dashboard_md(payload))
     return payload

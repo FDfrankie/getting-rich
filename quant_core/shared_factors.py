@@ -1,40 +1,51 @@
-"""P100 Cross-Domain Shared Factors (WorldQuant BRAIN <-> Crypto USDT-M).
-
-Stateless, strictly causal vectorized indicators shared between:
-  - Crypto Crash-Cascade & Cross-Sectional Weakest-Coin Selection
-  - WorldQuant BRAIN 10-Region Alpha Factory
-"""
+"""Cross-domain causal shared factors for both Crypto (1D Series) and BRAIN Alpha (2D DataFrame)."""
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
 
 
-def signed_amihud(close: pd.Series, volume: pd.Series, *, span: int = 6, z_window: int = 48) -> pd.Series:
-    """Signed Amihud illiquidity Z-score: Z < -2.0 flags sell-pressure into liquidity vacuum."""
+def signed_amihud(
+    close: pd.Series | pd.DataFrame,
+    volume: pd.Series | pd.DataFrame,
+    window: int = 20,
+) -> pd.Series | pd.DataFrame:
+    """Strictly causal Signed Amihud illiquidity: sign(ret) * |ret| / (close * volume + eps)."""
     ret = close.pct_change().fillna(0.0)
-    dollar_vol = (close.abs() * volume.abs()).replace(0.0, np.nan)
-    raw = (ret / (dollar_vol + 1e-9)).replace([np.inf, -np.inf], np.nan).fillna(0.0)
-    ema = raw.ewm(span=max(2, int(span)), adjust=False).mean()
-    mu = ema.rolling(z_window, min_periods=10).mean()
-    sd = ema.rolling(z_window, min_periods=10).std().replace(0.0, np.nan)
-    return ((ema - mu) / sd).replace([np.inf, -np.inf], np.nan).fillna(0.0).clip(-6.0, 6.0)
+    dollar_vol = (close.astype(float) * volume.astype(float)).clip(lower=0.0)
+    raw = np.sign(ret) * (ret.abs() / (dollar_vol + 1e-9))
+    return raw.rolling(window, min_periods=max(2, window // 4)).mean().fillna(0.0)
 
 
-def rolling_skewness_and_vov(close: pd.Series, *, window: int = 24) -> tuple[pd.Series, pd.Series]:
-    """Causal rolling return skewness and volatility-of-volatility (VoV)."""
-    ret = close.pct_change().fillna(0.0)
-    skew = ret.rolling(window, min_periods=max(8, window // 2)).skew().fillna(0.0)
-    vol = ret.rolling(window, min_periods=max(8, window // 2)).std()
-    vov = (vol.rolling(window, min_periods=max(8, window // 2)).std() / vol.replace(0.0, np.nan)).fillna(0.0)
+def rolling_skewness_and_vov(
+    returns: pd.Series | pd.DataFrame,
+    window: int = 20,
+) -> tuple[pd.Series | pd.DataFrame, pd.Series | pd.DataFrame]:
+    """Strictly causal rolling skewness and Volatility-of-Volatility (VoV)."""
+    min_p = max(5, window // 2)
+    skew = returns.rolling(window, min_periods=min_p).skew().fillna(0.0)
+    vol = returns.rolling(window, min_periods=min_p).std().fillna(0.0)
+    vov = vol.rolling(window, min_periods=min_p).std().fillna(0.0)
     return skew, vov
 
 
-def btc_beta_residual(alt_close: pd.Series, btc_close: pd.Series, *, window: int = 48) -> pd.Series:
-    """Rolling OLS residual return of an altcoin relative to BTC (negative = weakest short candidate)."""
-    r_alt = alt_close.pct_change().fillna(0.0)
-    r_btc = btc_close.pct_change().fillna(0.0)
-    cov = r_alt.rolling(window, min_periods=12).cov(r_btc)
-    var = r_btc.rolling(window, min_periods=12).var().replace(0.0, np.nan)
-    beta = (cov / var).fillna(1.0).clip(-3.0, 5.0)
-    return (r_alt - beta * r_btc).fillna(0.0)
+def benchmark_beta_residual(
+    asset_returns: pd.Series | pd.DataFrame,
+    bench_returns: pd.Series,
+    window: int = 24,
+) -> pd.Series | pd.DataFrame:
+    """Strictly causal rolling residual return orthogonal to benchmark (BTC or Market)."""
+    min_p = max(6, window // 3)
+    var_b = bench_returns.rolling(window, min_periods=min_p).var().replace(0.0, np.nan)
+    if isinstance(asset_returns, pd.DataFrame):
+        cov = asset_returns.rolling(window, min_periods=min_p).cov(bench_returns)
+        beta = cov.div(var_b, axis=0).fillna(0.0)
+        return (asset_returns - beta.mul(bench_returns, axis=0)).fillna(0.0)
+    cov = asset_returns.rolling(window, min_periods=min_p).cov(bench_returns)
+    beta = (cov / var_b).fillna(0.0)
+    return (asset_returns - beta * bench_returns).fillna(0.0)
+
+
+btc_beta_residual = benchmark_beta_residual
+
+__all__ = ["signed_amihud", "rolling_skewness_and_vov", "benchmark_beta_residual", "btc_beta_residual"]

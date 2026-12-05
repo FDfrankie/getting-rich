@@ -969,7 +969,8 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
     def setup(self):
         if getattr(self, "request", None) is not None and hasattr(self.request, "settimeout"):
             try:
-                self.request.settimeout(15.0)
+                _req_path = str(getattr(self, "path", "") or "")
+                self.request.settimeout(None if _req_path.startswith("/api/events/stream") else 15.0)
             except Exception as exc:
                 _logger.debug("Request socket settimeout skipped: %s", exc)
         super().setup()
@@ -1851,7 +1852,7 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
 # 向後相容測試導入別名
 QuantRequestHandler = AppAPIHandler
 
-def run_server(port: int | None = None, host: str = "0.0.0.0"):
+def run_server(port: int | None = None, host: str = "127.0.0.1"):
     if port is None:
         port = get_int_env("PORT", 8000)
     os.makedirs(STATIC_DIR, exist_ok=True)

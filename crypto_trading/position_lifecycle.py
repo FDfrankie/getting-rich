@@ -59,15 +59,15 @@ class PositionLifecycleMixin:
                 self._peak_favorable_px = max(float(getattr(self, "_peak_favorable_px", 0.0) or self.entry_price or price), price)
                 self.active_stop_loss = max(self.active_stop_loss, self._peak_favorable_px - _strat_trail_mult * atr)
             else:
-                # Hold initial entry-anchored SL until Stage 1 Break-Even (>=1.6*ATR) or Stage 2 Chandelier (>=2.8*ATR)
+                # P103: Always track _peak_favorable_px; Stage 1 BE >=1.6*ATR, Stage 2 Peak Chandelier Profit Ratchet >=2.2*ATR (2.5*ATR on >6*ATR wave)
+                self._peak_favorable_px = max(float(getattr(self, "_peak_favorable_px", 0.0) or self.entry_price or price), price)
                 if self.entry_price > 0 and atr > 0:
-                    gain = price - self.entry_price
+                    gain = self._peak_favorable_px - self.entry_price
                     if gain >= 1.6 * atr:
-                        # P97 Stage 1: Net-Positive Break-Even Lock covering Taker(5bp)+Taker(5bp)+Slip(3bp)+Funding (+16 bps)
                         self.active_stop_loss = max(self.active_stop_loss, self.entry_price * 1.0016)
-                    if gain >= 2.8 * atr:
-                        # Stage 2: Chandelier Profit Ratchet (lock trend runner)
-                        self.active_stop_loss = max(self.active_stop_loss, price - 1.5 * atr)
+                    if gain >= 2.2 * atr:
+                        _ch_mult = 2.5 if gain >= 6.0 * atr else 1.5
+                        self.active_stop_loss = max(self.active_stop_loss, self._peak_favorable_px - _ch_mult * atr)
         elif side == "SHORT":
             raw_sl = (price + _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else float(pos_risk["stop_loss_short"])
             if _has_explicit_tp_attr and _strat_tp_mult <= 0.0:
@@ -84,15 +84,16 @@ class PositionLifecycleMixin:
                 self._peak_favorable_px = min(_prev_pk, price) if _prev_pk > 0.0 else min(self.entry_price or price, price)
                 self.active_stop_loss = min(self.active_stop_loss, self._peak_favorable_px + _strat_trail_mult * atr)
             else:
-                # Hold initial entry-anchored SL until Stage 1 Break-Even (>=1.6*ATR) or Stage 2 Chandelier (>=2.8*ATR)
+                # P103: Always track _peak_favorable_px; Stage 1 BE >=1.6*ATR, Stage 2 Peak Chandelier >=2.2*ATR (2.5*ATR on >6*ATR crash wave)
+                _prev_pk = float(getattr(self, "_peak_favorable_px", 0.0) or 0.0)
+                self._peak_favorable_px = min(_prev_pk, price) if _prev_pk > 0.0 else min(self.entry_price or price, price)
                 if self.entry_price > 0 and atr > 0:
-                    gain = self.entry_price - price
+                    gain = self.entry_price - self._peak_favorable_px
                     if gain >= 1.6 * atr:
-                        # Stage 1: Net-Positive Break-Even Lock covering Maker(2bp)+Taker(5bp)+Slip(3bp)=10bp (-12 bps)
                         self.active_stop_loss = min(self.active_stop_loss, self.entry_price * 0.9984)
-                    if gain >= 2.8 * atr:
-                        # Stage 2: Chandelier Profit Ratchet
-                        self.active_stop_loss = min(self.active_stop_loss, price + 1.5 * atr)
+                    if gain >= 2.2 * atr:
+                        _ch_mult = 2.5 if gain >= 6.0 * atr else 1.5
+                        self.active_stop_loss = min(self.active_stop_loss, self._peak_favorable_px + _ch_mult * atr)
 
     def _manage_open_position(
         self,
@@ -175,6 +176,8 @@ class PositionLifecycleMixin:
                 )
                 if executed is not False:
                     self.partial_tp_taken = True
+                    # P103: Uncap remaining 50% runner so crash/trend waves ride Chandelier without fixed TP ceiling
+                    self.active_take_profit = 0.0
                     self.active_stop_loss = (
                         max(self.active_stop_loss, self.entry_price * 1.0016)
                         if is_long
