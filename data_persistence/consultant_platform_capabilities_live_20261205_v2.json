@@ -1,0 +1,345 @@
+{
+  "synced_at_taipei": "2026-12-05 15:35:00+08:00",
+  "source": "LIVE_FULL_AUDIT_FJ10089_GOLD_CONSULTANT_V2",
+  "account_id": "FJ10089",
+  "genius_level": "Gold",
+  "biometrics_interval_hours": 4,
+  "regions_unlocked": [
+    "USA",
+    "JPN",
+    "AMR",
+    "GBR",
+    "EUR",
+    "DEU",
+    "ASI",
+    "IND",
+    "GLB",
+    "CHN"
+  ],
+  "regions_locked_grand_master": [
+    "KOR",
+    "TWN",
+    "HKG"
+  ],
+  "region_profiles": {
+    "USA": {
+      "default_universe": "TOP3000",
+      "universes": [
+        "TOP3000",
+        "TOP2000",
+        "TOP1000",
+        "TOP500",
+        "TOP200",
+        "TOPSP500"
+      ],
+      "delays": [
+        1,
+        0
+      ],
+      "d1_datasets": 291,
+      "d0_datasets": 124,
+      "max_trade_required": false,
+      "neutralizations": [
+        "NONE",
+        "REVERSION_AND_MOMENTUM",
+        "STATISTICAL",
+        "CROWDING",
+        "FAST",
+        "SLOW",
+        "MARKET",
+        "SECTOR",
+        "INDUSTRY",
+        "SUBINDUSTRY",
+        "SLOW_AND_FAST"
+      ]
+    },
+    "JPN": {
+      "default_universe": "TOP1600",
+      "universes": [
+        "TOP1600",
+        "TOP1200"
+      ],
+      "delays": [
+        1
+      ],
+      "d1_datasets": 206,
+      "max_trade_required": true,
+      "top_multiplier": 1.7
+    },
+    "AMR": {
+      "default_universe": "TOP600",
+      "universes": [
+        "TOP600"
+      ],
+      "delays": [
+        1
+      ],
+      "d1_datasets": 203,
+      "max_trade_required": false,
+      "top_multiplier": 1.8
+    },
+    "GBR": {
+      "default_universe": "TOP700",
+      "universes": [
+        "TOP700"
+      ],
+      "delays": [
+        1
+      ],
+      "d1_datasets": 177,
+      "max_trade_required": false,
+      "top_multiplier": 1.6
+    },
+    "EUR": {
+      "default_universe": "TOP2500",
+      "universes": [
+        "TOP2500",
+        "TOP1200",
+        "TOP800",
+        "TOP400",
+        "ILLIQUID_MINVOL1M"
+      ],
+      "delays": [
+        1
+      ],
+      "d1_datasets": 174,
+      "max_trade_required": false,
+      "top_multiplier": 1.5,
+      "country_neut": true
+    },
+    "DEU": {
+      "default_universe": "TOP500",
+      "universes": [
+        "TOP500"
+      ],
+      "delays": [
+        1
+      ],
+      "d1_datasets": 172,
+      "max_trade_required": false,
+      "top_multiplier": 1.8
+    },
+    "ASI": {
+      "default_universe": "MINVOL1M",
+      "universes": [
+        "MINVOL1M",
+        "ILLIQUID_MINVOL1M"
+      ],
+      "delays": [
+        1
+      ],
+      "d1_datasets": 157,
+      "max_trade_required": true,
+      "top_multiplier": 1.5,
+      "country_neut": true,
+      "robust_retention_min": 0.9,
+      "japan_robust_sharpe_min": 1.0
+    },
+    "IND": {
+      "default_universe": "TOP500",
+      "universes": [
+        "TOP500"
+      ],
+      "delays": [
+        1
+      ],
+      "d1_datasets": 141,
+      "max_trade_required": false,
+      "top_multiplier": 1.4
+    },
+    "GLB": {
+      "default_universe": "TOP3000",
+      "universes": [
+        "TOP3000",
+        "MINVOL1M",
+        "TOPDIV3000"
+      ],
+      "delays": [
+        1
+      ],
+      "d1_datasets": 136,
+      "max_trade_required": false,
+      "top_multiplier": 1.4,
+      "country_neut": true,
+      "subregion_sharpe_min": {
+        "AMER": 1.0,
+        "APAC": 1.0,
+        "EMEA": 1.0
+      }
+    },
+    "CHN": {
+      "default_universe": "TOP2000U",
+      "universes": [
+        "TOP2000U"
+      ],
+      "delays": [
+        1,
+        0
+      ],
+      "d1_datasets": 75,
+      "max_trade_required": false,
+      "top_multiplier": 1.9,
+      "unsupported_neutralizations": [
+        "COUNTRY",
+        "STATISTICAL"
+      ],
+      "d1_cutoffs": {
+        "sharpe": 2.08,
+        "returns": 0.08,
+        "fitness": 1.0
+      },
+      "d0_cutoffs": {
+        "sharpe": 3.5,
+        "returns": 0.12,
+        "fitness": 1.5
+      },
+      "robust_retention_min": 0.4
+    }
+  },
+  "unlocked_operators_count": 85,
+  "unlocked_operators": [
+    "!=",
+    "<",
+    "<=",
+    "==",
+    ">",
+    ">=",
+    "abs",
+    "add",
+    "and",
+    "bucket",
+    "days_from_last_change",
+    "densify",
+    "divide",
+    "group_backfill",
+    "group_cartesian_product",
+    "group_extra",
+    "group_mean",
+    "group_neutralize",
+    "group_rank",
+    "group_scale",
+    "group_zscore",
+    "hump",
+    "if_else",
+    "inst_pnl",
+    "inverse",
+    "is_nan",
+    "kth_element",
+    "last_diff_value",
+    "log",
+    "max",
+    "min",
+    "multiply",
+    "normalize",
+    "not",
+    "or",
+    "power",
+    "quantile",
+    "rank",
+    "regression_proj",
+    "reverse",
+    "scale",
+    "sigmoid",
+    "sign",
+    "signed_power",
+    "sqrt",
+    "subtract",
+    "tanh",
+    "trade_when",
+    "ts_arg_max",
+    "ts_arg_min",
+    "ts_av_diff",
+    "ts_backfill",
+    "ts_corr",
+    "ts_count_nans",
+    "ts_covariance",
+    "ts_decay_linear",
+    "ts_delay",
+    "ts_delta",
+    "ts_entropy",
+    "ts_mean",
+    "ts_min_diff",
+    "ts_min_max_cps",
+    "ts_min_max_diff",
+    "ts_product",
+    "ts_quantile",
+    "ts_rank",
+    "ts_regression",
+    "ts_scale",
+    "ts_skewness",
+    "ts_std_dev",
+    "ts_step",
+    "ts_sum",
+    "ts_target_tvr_decay",
+    "ts_zscore",
+    "vec_avg",
+    "vec_count",
+    "vec_max",
+    "vec_min",
+    "vec_range",
+    "vec_stddev",
+    "vec_sum",
+    "vector_neut",
+    "vector_proj",
+    "winsorize",
+    "zscore"
+  ],
+  "submission_cutoffs_official": {
+    "non_chn_d1": {
+      "sharpe_gt": 1.58,
+      "fitness_gt": 1.0,
+      "turnover": [
+        0.01,
+        0.7
+      ],
+      "usa_os_weight_lt": 0.08,
+      "is_weight_lt": 0.1,
+      "corr_lt": 0.7
+    },
+    "non_chn_d0": {
+      "sharpe_gt": 2.69,
+      "fitness_gt": 1.5,
+      "turnover": [
+        0.01,
+        0.7
+      ]
+    },
+    "chn_d1": {
+      "sharpe_ge": 2.08,
+      "returns_ge": 0.08,
+      "fitness_ge": 1.0,
+      "robust_retention_ge": 0.4
+    },
+    "chn_d0": {
+      "sharpe_ge": 3.5,
+      "returns_ge": 0.12,
+      "fitness_ge": 1.5
+    },
+    "single_dataset_atom": {
+      "skips_is_ladder": true,
+      "last_2y_sharpe_d1": 2.38,
+      "last_2y_sharpe_d0": 3.96,
+      "low_to_lt_30pct_mult": 0.85
+    },
+    "power_pool": {
+      "sharpe_ge": 1.0,
+      "max_total_ops": 8,
+      "excluded_ops": [
+        "ts_backfill",
+        "group_backfill"
+      ],
+      "max_unique_fields": 3,
+      "corr_lt": 0.5,
+      "min_desc_chars": 100
+    },
+    "superalpha": {
+      "turnover": [
+        0.02,
+        0.4
+      ],
+      "min_selection_limit": 10,
+      "max_total_ops": 8000,
+      "daily_cap": 1
+    }
+  }
+}

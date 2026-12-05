@@ -184,9 +184,9 @@ def test_p82_brain_job_queue_wal_resilience_and_consultant_defaults(tmp_path: Pa
     assert c_settings["region"] == "ASI"
     assert c_settings["universe"] == "MINVOL1M"
 
-    monkeypatch.setenv("BRAIN_REGIONS", "KOR")
+    monkeypatch.setenv("BRAIN_REGIONS", "JPN")
     k_settings = resolve_default_simulation_settings()
-    assert k_settings["region"] == "KOR"
+    assert k_settings["region"] == "JPN"
     assert k_settings["maxTrade"] == "ON"
 
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "false")

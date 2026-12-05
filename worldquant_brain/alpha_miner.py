@@ -266,12 +266,19 @@ def validate_candidate_expression(expression: str, extra_invalid_fields: set[str
             return False, f"METADATA_FIELD:{tok}"
 
     try:
-        from worldquant_brain.multi_sim_client import find_locked_bronze_operators
-        locked_ops = find_locked_bronze_operators(expr)
-        if locked_ops:
-            return False, f"LOCKED_BRONZE_OPERATOR:{locked_ops[0]}"
+        from worldquant_brain.multi_sim_client import find_locked_bronze_operators, is_consultant_mode
+        if is_consultant_mode():
+            from worldquant_brain.consultant_rules import GOLD_UNLOCKED_OPERATORS
+            gold_calls = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", expr)
+            locked_gold = sorted({c for c in gold_calls if c.lower() not in GOLD_UNLOCKED_OPERATORS})
+            if locked_gold:
+                return False, f"LOCKED_GOLD_OPERATOR:{locked_gold[0]}"
+        else:
+            locked_ops = find_locked_bronze_operators(expr)
+            if locked_ops:
+                return False, f"LOCKED_BRONZE_OPERATOR:{locked_ops[0]}"
     except Exception as _bronze_exc:
-        _logger.debug("find_locked_bronze_operators check skipped: %s", _bronze_exc)
+        _logger.debug("locked operator check skipped: %s", _bronze_exc)
 
     return True, "OK"
 

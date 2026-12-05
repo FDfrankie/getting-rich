@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import ast
 import math
 import os
+import re
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from statistics import NormalDist
@@ -136,6 +138,66 @@ class GateVerdict(StrEnum):
     WAIT = "WAIT"
 
 
+OFFICIAL_SUBMISSION_CUTOFFS: dict[str, Any] = {
+    "non_chn_d1": {
+        "sharpe_gt": 1.58,
+        "fitness_gt": 1.00,
+        "min_turnover": 0.01,
+        "max_turnover": 0.70,
+        "max_is_weight": 0.10,
+        "max_usa_os_weight": 0.08,
+        "max_corr": 0.70,
+        "sharpe_corr_override_mult": 1.10,
+    },
+    "non_chn_d0": {
+        "sharpe_gt": 2.69,
+        "fitness_gt": 1.50,
+        "min_turnover": 0.01,
+        "max_turnover": 0.70,
+    },
+    "chn_d1": {
+        "sharpe_ge": 2.08,
+        "returns_ge": 0.08,
+        "fitness_ge": 1.00,
+        "robust_retention_ge": 0.40,
+    },
+    "chn_d0": {
+        "sharpe_ge": 3.50,
+        "returns_ge": 0.12,
+        "fitness_ge": 1.50,
+    },
+    "glb": {"subregion_sharpe_ge": {"AMER": 1.0, "APAC": 1.0, "EMEA": 1.0}},
+    "asi": {"robust_retention_ge": 0.90, "japan_robust_sharpe_ge": 1.0},
+}
+
+ATOM_CUTOFFS: dict[str, Any] = {
+    "skips_is_ladder": True,
+    "last_2y_sharpe_d1": 2.38,
+    "last_2y_sharpe_d0": 3.96,
+    "low_turnover_threshold": 0.30,
+    "low_turnover_multiplier": 0.85,
+    "pv1_implicit_ops": ("inst_pnl", "convert"),
+}
+
+POWER_POOL_CUTOFFS: dict[str, Any] = {
+    "min_sharpe": 1.00,
+    "max_total_ops": 8,
+    "excluded_operators": ("ts_backfill", "group_backfill"),
+    "max_unique_fields": 3,
+    "grouping_fields": ("country", "industry", "subindustry", "currency", "market", "sector", "exchange"),
+    "max_corr": 0.50,
+    "min_description_chars": 100,
+}
+
+SUPERALPHA_LIMITS: dict[str, Any] = {
+    "min_turnover": 0.02,
+    "max_turnover": 0.40,
+    "min_selection_limit": 10,
+    "max_total_ops": 8000,
+    "daily_cap": 1,
+}
+
+
 @dataclass(frozen=True, slots=True)
 class SubmissionGatePolicy:
     minimum_sharpe: float = 1.25
@@ -146,28 +208,88 @@ class SubmissionGatePolicy:
     maximum_self_correlation: float = 0.70
     preferred_self_correlation: float = 0.45
     maximum_instrument_weight: float = 0.10
+    maximum_usa_os_weight: float = 0.08
+    minimum_returns: float = 0.0
+    minimum_robust_retention: float = 0.0
+    minimum_japan_robust_sharpe: float = 0.0
+    minimum_glb_subregion_sharpe: float = 0.0
+    strict_sharpe_gt: bool = False
+    strict_fitness_gt: bool = False
     require_official_source: bool = True
     require_official_checks: bool = True
     require_good_ready_for_automatic_submit: bool = False
 
 
-def consultant_submission_policy(region: str = "USA", *, delay: int = 1, is_power_pool: bool = False) -> SubmissionGatePolicy:
-    """P78: Official Consultant Value-Factor & Regional SubmissionGatePolicy."""
+def consultant_submission_policy(
+    region: str = "USA",
+    *,
+    delay: int = 1,
+    is_power_pool: bool = False,
+    is_superalpha: bool = False,
+) -> SubmissionGatePolicy:
+    """Official P94 Consultant Submission Tests cutoffs by region, delay, and pool type."""
     reg = str(region or "USA").strip().upper()
-    max_to = 0.40 if reg == "IND" else 0.30
     delay_int = int(delay)
-    min_sh = 1.00 if is_power_pool else (2.00 if delay_int == 0 else 1.58)
-    min_fit = 1.30 if delay_int == 0 else 1.00
-    max_corr = 0.50 if is_power_pool else 0.70
+    if is_superalpha:
+        return SubmissionGatePolicy(
+            minimum_sharpe=1.58,
+            minimum_fitness=1.00,
+            minimum_turnover=SUPERALPHA_LIMITS["min_turnover"],
+            maximum_turnover=SUPERALPHA_LIMITS["max_turnover"],
+            minimum_margin_bps=5.0,
+            maximum_self_correlation=0.70,
+            preferred_self_correlation=0.25,
+            maximum_instrument_weight=0.10,
+            require_official_source=True,
+            require_official_checks=True,
+        )
+    if is_power_pool:
+        return SubmissionGatePolicy(
+            minimum_sharpe=POWER_POOL_CUTOFFS["min_sharpe"],
+            minimum_fitness=1.00,
+            minimum_turnover=0.01,
+            maximum_turnover=0.70,
+            minimum_margin_bps=0.0,
+            maximum_self_correlation=POWER_POOL_CUTOFFS["max_corr"],
+            preferred_self_correlation=0.30,
+            maximum_instrument_weight=0.10,
+            require_official_source=True,
+            require_official_checks=True,
+        )
+    if reg == "CHN":
+        c_cfg = OFFICIAL_SUBMISSION_CUTOFFS["chn_d0"] if delay_int == 0 else OFFICIAL_SUBMISSION_CUTOFFS["chn_d1"]
+        return SubmissionGatePolicy(
+            minimum_sharpe=float(c_cfg["sharpe_ge"]),
+            minimum_fitness=float(c_cfg["fitness_ge"]),
+            minimum_turnover=0.01,
+            maximum_turnover=0.70,
+            minimum_margin_bps=0.0,
+            maximum_self_correlation=0.70,
+            preferred_self_correlation=0.45,
+            maximum_instrument_weight=0.10,
+            minimum_returns=float(c_cfg["returns_ge"]),
+            minimum_robust_retention=float(c_cfg.get("robust_retention_ge", 0.0)),
+            strict_sharpe_gt=False,
+            strict_fitness_gt=False,
+            require_official_source=True,
+            require_official_checks=True,
+        )
+    nc_cfg = OFFICIAL_SUBMISSION_CUTOFFS["non_chn_d0"] if delay_int == 0 else OFFICIAL_SUBMISSION_CUTOFFS["non_chn_d1"]
     return SubmissionGatePolicy(
-        minimum_sharpe=min_sh,
-        minimum_fitness=min_fit,
-        minimum_turnover=0.01,
-        maximum_turnover=max_to,
-        minimum_margin_bps=5.0,
-        maximum_self_correlation=max_corr,
-        preferred_self_correlation=0.30 if is_power_pool else 0.45,
+        minimum_sharpe=float(nc_cfg["sharpe_gt"]),
+        minimum_fitness=float(nc_cfg["fitness_gt"]),
+        minimum_turnover=float(nc_cfg["min_turnover"]),
+        maximum_turnover=float(nc_cfg["max_turnover"]),
+        minimum_margin_bps=0.0,
+        maximum_self_correlation=0.70,
+        preferred_self_correlation=0.45,
         maximum_instrument_weight=0.10,
+        maximum_usa_os_weight=0.08 if reg == "USA" else 0.10,
+        minimum_robust_retention=0.90 if reg == "ASI" else 0.0,
+        minimum_japan_robust_sharpe=1.0 if reg == "ASI" else 0.0,
+        minimum_glb_subregion_sharpe=1.0 if reg == "GLB" else 0.0,
+        strict_sharpe_gt=True,
+        strict_fitness_gt=True,
         require_official_source=True,
         require_official_checks=True,
     )
@@ -196,6 +318,160 @@ def _number(record: Mapping[str, Any], key: str) -> float | None:
         return None
 
 
+def _normalize_turnover(turnover: float | None) -> float | None:
+    if turnover is None:
+        return None
+    return turnover / 100.0 if 2.0 < turnover <= 100.0 else turnover
+
+
+def _extract_ops_and_fields(expression: str) -> tuple[int, int]:
+    expr = str(expression or "").strip()
+    if not expr:
+        return 0, 0
+    excluded_ops = set(POWER_POOL_CUTOFFS["excluded_operators"])
+    grouping_fields = set(POWER_POOL_CUTOFFS["grouping_fields"])
+    try:
+        tree = ast.parse(expr, mode="eval")
+        op_count = 0
+        fields: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                fn = node.func.id
+                if fn not in excluded_ops:
+                    op_count += 1
+            elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow)):
+                op_count += 1
+            elif isinstance(node, ast.Compare):
+                op_count += 1
+            elif isinstance(node, ast.Name):
+                fields.add(node.id)
+        func_names = {
+            node.func.id
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        }
+        keywords = {"True", "False", "None", "nan", "inf"}
+        data_fields = {f for f in fields if f not in func_names and f not in grouping_fields and f not in keywords}
+        return op_count, len(data_fields)
+    except SyntaxError:
+        calls = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", expr)
+        counted_calls = [c for c in calls if c not in excluded_ops]
+        tokens = set(re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", expr))
+        call_set = set(calls)
+        data_fields = {t for t in tokens if t not in call_set and t not in grouping_fields}
+        return len(counted_calls), len(data_fields)
+
+
+def evaluate_atom_submission(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Enforce official Consultant Single-Dataset ATOM cutoffs."""
+    reasons: list[str] = []
+    delay_val = int(record.get("delay") if record.get("delay") is not None else 1)
+    norm_to = _normalize_turnover(_number(record, "turnover"))
+    base_2y = float(
+        ATOM_CUTOFFS["last_2y_sharpe_d0"] if delay_val == 0 else ATOM_CUTOFFS["last_2y_sharpe_d1"]
+    )
+    if norm_to is not None and norm_to < float(ATOM_CUTOFFS["low_turnover_threshold"]):
+        req_2y = round(base_2y * float(ATOM_CUTOFFS["low_turnover_multiplier"]), 4)
+    else:
+        req_2y = base_2y
+
+    last_2y = _number(record, "last_2y_sharpe")
+    if last_2y is None or last_2y < req_2y:
+        reasons.append("ATOM_LAST_2Y_SHARPE_NOT_PASSED")
+
+    expr = str(record.get("expression") or "")
+    has_pv1_ops = bool(re.search(r"\b(inst_pnl|convert)\s*\(", expr))
+    raw_ds = record.get("datasets_used") or record.get("datasets") or (
+        [record["dataset_id"]] if record.get("dataset_id") else []
+    )
+    datasets = {str(d).strip().lower() for d in raw_ds if str(d).strip()}
+    if len(datasets) > 1:
+        reasons.append("ATOM_MULTIPLE_DATASETS")
+    if has_pv1_ops and any(not d.startswith("pv1") for d in datasets):
+        reasons.append("ATOM_MIXED_WITH_PV1")
+
+    return {
+        "eligible": not reasons,
+        "reasons": tuple(reasons),
+        "skips_is_ladder": bool(ATOM_CUTOFFS["skips_is_ladder"]),
+        "required_last_2y_sharpe": req_2y,
+        "implicit_pv1": has_pv1_ops,
+    }
+
+
+def evaluate_power_pool_submission(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Enforce official Power Pool cutoffs (Sharpe >= 1.0, <=8 ops, <=3 fields, corr < 0.50, desc >= 100)."""
+    reasons: list[str] = []
+    sharpe = _number(record, "sharpe")
+    if sharpe is None or sharpe < float(POWER_POOL_CUTOFFS["min_sharpe"]):
+        reasons.append("POWER_POOL_SHARPE_NOT_PASSED")
+
+    expr = str(record.get("expression") or "").strip()
+    if expr:
+        op_count, field_count = _extract_ops_and_fields(expr)
+    else:
+        op_count = int(record.get("operator_count") or 0)
+        field_count = int(record.get("unique_field_count") or 0)
+
+    if op_count > int(POWER_POOL_CUTOFFS["max_total_ops"]):
+        reasons.append("POWER_POOL_TOO_MANY_OPS")
+    if field_count > int(POWER_POOL_CUTOFFS["max_unique_fields"]):
+        reasons.append("POWER_POOL_TOO_MANY_FIELDS")
+
+    self_corr = _number(record, "self_correlation")
+    if self_corr is None:
+        reasons.append("SELF_CORRELATION_NOT_VERIFIED")
+    elif self_corr >= float(POWER_POOL_CUTOFFS["max_corr"]):
+        reasons.append("POWER_POOL_CORR_NOT_PASSED")
+
+    desc = str(record.get("description") or "").strip()
+    if len(desc) < int(POWER_POOL_CUTOFFS["min_description_chars"]):
+        reasons.append("POWER_POOL_DESCRIPTION_TOO_SHORT")
+
+    return {
+        "eligible": not reasons,
+        "reasons": tuple(reasons),
+        "operator_count": op_count,
+        "unique_field_count": field_count,
+        "description_length": len(desc),
+    }
+
+
+def evaluate_superalpha_submission(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Enforce official SuperAlpha limits (2%-40% turnover, >=10 selections, <=8000 ops, daily cap=1)."""
+    reasons: list[str] = []
+    norm_to = _normalize_turnover(_number(record, "turnover"))
+    if (
+        norm_to is None
+        or norm_to < float(SUPERALPHA_LIMITS["min_turnover"])
+        or norm_to > float(SUPERALPHA_LIMITS["max_turnover"])
+    ):
+        reasons.append("SUPERALPHA_TURNOVER_NOT_PASSED")
+
+    sel_limit = _number(record, "selection_limit")
+    if sel_limit is None or sel_limit < float(SUPERALPHA_LIMITS["min_selection_limit"]):
+        reasons.append("SUPERALPHA_SELECTION_LIMIT_NOT_PASSED")
+
+    total_ops = _number(record, "total_ops")
+    if total_ops is None:
+        total_ops = _number(record, "total_operators")
+    if total_ops is not None and total_ops > float(SUPERALPHA_LIMITS["max_total_ops"]):
+        reasons.append("SUPERALPHA_TOTAL_OPS_EXCEEDED")
+
+    daily_cap = record.get("daily_cap")
+    daily_used = _number(record, "daily_submissions_used")
+    if daily_cap is not None and int(daily_cap) != int(SUPERALPHA_LIMITS["daily_cap"]):
+        reasons.append("SUPERALPHA_DAILY_CAP_INVALID")
+    if daily_used is not None and int(daily_used) >= int(SUPERALPHA_LIMITS["daily_cap"]):
+        reasons.append("SUPERALPHA_DAILY_CAP_EXCEEDED")
+
+    return {
+        "eligible": not reasons,
+        "reasons": tuple(reasons),
+        "daily_cap": int(SUPERALPHA_LIMITS["daily_cap"]),
+    }
+
+
 def evaluate_pre_submission(
     record: Mapping[str, Any],
     *,
@@ -210,22 +486,30 @@ def evaluate_pre_submission(
     except (TypeError, ValueError):
         delay_val = 1
 
+    _reg = str(
+        record.get("region")
+        or (record.get("settings") or {}).get("region")
+        or "USA"
+    ).strip().upper() or "USA"
+    is_power_pool = bool(record.get("is_power_pool"))
+    is_superalpha = bool(record.get("is_superalpha"))
     is_cons = os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in {"1", "true", "yes"}
     if policy is not None:
         p = policy
     elif is_cons:
-        _reg = str(
-            record.get("region")
-            or (record.get("settings") or {}).get("region")
-            or "USA"
-        ).strip().upper() or "USA"
         p = consultant_submission_policy(
             region=_reg,
             delay=delay_val,
-            is_power_pool=bool(record.get("is_power_pool")),
+            is_power_pool=is_power_pool,
+            is_superalpha=is_superalpha,
         )
     elif delay_val == 0:
-        p = SubmissionGatePolicy(minimum_sharpe=2.0, minimum_fitness=1.30)
+        p = SubmissionGatePolicy(
+            minimum_sharpe=2.69,
+            minimum_fitness=1.50,
+            strict_sharpe_gt=True,
+            strict_fitness_gt=True,
+        )
     else:
         p = SubmissionGatePolicy()
     reasons: list[str] = []
@@ -251,10 +535,16 @@ def evaluate_pre_submission(
     if prod_corr is None:
         prod_corr = _number(record, "prod_correlation")
     max_weight = _number(record, "max_instrument_weight")
-    min_sharpe = max(p.minimum_sharpe, 2.00) if delay_val == 0 else p.minimum_sharpe
-    min_fitness = max(p.minimum_fitness, 1.30) if delay_val == 0 else p.minimum_fitness
 
-    if sharpe is None or sharpe < min_sharpe:
+    if delay_val == 0 and not is_power_pool:
+        _d0_sharpe = 3.50 if _reg == "CHN" else 2.69
+        min_sharpe = max(p.minimum_sharpe, _d0_sharpe)
+        min_fitness = max(p.minimum_fitness, 1.50)
+    else:
+        min_sharpe = p.minimum_sharpe
+        min_fitness = p.minimum_fitness
+
+    if sharpe is None or (sharpe <= min_sharpe if p.strict_sharpe_gt else sharpe < min_sharpe):
         reasons.append("SHARPE_NOT_PASSED")
     if p.minimum_margin_bps > 0.0:
         _m = _number(record, "margin_bps")
@@ -263,21 +553,37 @@ def evaluate_pre_submission(
             _m = (_m_raw * 10_000.0) if (_m_raw is not None and abs(_m_raw) < 0.5) else _m_raw
         if _m is None or _m < p.minimum_margin_bps:
             reasons.append("MARGIN_BELOW_VALUE_FACTOR_FLOOR")
-    if fitness is None or fitness < min_fitness:
+    if fitness is None or (fitness <= min_fitness if p.strict_fitness_gt else fitness < min_fitness):
         reasons.append("FITNESS_NOT_PASSED")
     if turnover is None:
         reasons.append("TURNOVER_NOT_PASSED")
     else:
-        norm_to = turnover / 100.0 if 2.0 < turnover <= 70.0 else turnover
-        if not (p.minimum_turnover <= norm_to <= p.maximum_turnover):
+        norm_to = _normalize_turnover(turnover)
+        if norm_to is None or not (p.minimum_turnover <= norm_to <= p.maximum_turnover):
             reasons.append("TURNOVER_NOT_PASSED")
-    corr_cap = 0.50 if bool(record.get("is_power_pool")) else p.maximum_self_correlation
+
+    corr_cap = 0.50 if is_power_pool else p.maximum_self_correlation
+    corr_alpha_sh = _number(record, "correlated_alpha_sharpe")
+    if corr_alpha_sh is None:
+        corr_alpha_sh = _number(record, "max_correlated_sharpe")
+    override_allowed = (not is_power_pool) and (
+        (corr_alpha_sh is not None and sharpe is not None and sharpe >= corr_alpha_sh * 1.10)
+        or (bool(record.get("sharpe_corr_override_allowed")) and sharpe is not None and sharpe >= min_sharpe * 1.10)
+    )
     if self_corr is None:
         reasons.append("SELF_CORRELATION_NOT_VERIFIED")
-    elif self_corr >= corr_cap:
+    elif self_corr >= corr_cap and not override_allowed:
         reasons.append("SELF_CORRELATION_NOT_PASSED")
     if prod_corr is not None and prod_corr >= 0.70:
-        reasons.append("PROD_CORRELATION_NOT_PASSED")
+        corr_prod_sh = _number(record, "correlated_prod_sharpe")
+        if corr_prod_sh is None:
+            corr_prod_sh = corr_alpha_sh
+        prod_override = (not is_power_pool) and (
+            (corr_prod_sh is not None and sharpe is not None and sharpe >= corr_prod_sh * 1.10)
+            or (bool(record.get("sharpe_corr_override_allowed")) and sharpe is not None and sharpe >= min_sharpe * 1.10)
+        )
+        if not prod_override:
+            reasons.append("PROD_CORRELATION_NOT_PASSED")
 
     official_checks_verified = bool(
         record.get("is_checks_passed") is True or str(record.get("is_check_status") or "").upper() == "PASS"
@@ -288,6 +594,42 @@ def evaluate_pre_submission(
     elif max_weight >= p.maximum_instrument_weight:
         reasons.append("MAX_WEIGHT_NOT_PASSED")
 
+    os_weight = _number(record, "os_max_instrument_weight")
+    if os_weight is not None and os_weight >= p.maximum_usa_os_weight:
+        reasons.append("USA_OS_MAX_WEIGHT_NOT_PASSED")
+
+    if p.minimum_returns > 0.0:
+        returns_val = _number(record, "returns")
+        if returns_val is None or returns_val < p.minimum_returns:
+            reasons.append("RETURNS_NOT_PASSED")
+
+    if p.minimum_robust_retention > 0.0:
+        retention = _number(record, "robust_retention")
+        if retention is None:
+            retention = _number(record, "robust_sharpe_retention")
+        if retention is not None and retention > 1.5:
+            retention = retention / 100.0
+        if retention is None or retention < p.minimum_robust_retention:
+            reasons.append("ROBUST_RETENTION_NOT_PASSED")
+
+    if p.minimum_japan_robust_sharpe > 0.0:
+        jpn_sh = _number(record, "japan_robust_sharpe")
+        if jpn_sh is None or jpn_sh < p.minimum_japan_robust_sharpe:
+            reasons.append("ASI_JAPAN_ROBUST_SHARPE_NOT_PASSED")
+
+    if p.minimum_glb_subregion_sharpe > 0.0:
+        sub_map = record.get("subregion_sharpes") or record.get("glb_subregion_sharpes")
+        if isinstance(sub_map, Mapping):
+            for sub_reg in ("AMER", "APAC", "EMEA"):
+                raw_sub = sub_map.get(sub_reg)
+                try:
+                    sub_val = float(raw_sub) if raw_sub is not None else None
+                except (TypeError, ValueError):
+                    sub_val = None
+                if sub_val is None or sub_val < p.minimum_glb_subregion_sharpe:
+                    reasons.append("GLB_SUBREGION_SHARPE_NOT_PASSED")
+                    break
+
     if p.require_official_checks and not official_checks_verified:
         for key, code in (
             ("weight_test_passed", "WEIGHT_TEST_NOT_PASSED"),
@@ -296,6 +638,18 @@ def evaluate_pre_submission(
         ):
             if record.get(key) is not True:
                 reasons.append(code)
+
+    if bool(record.get("is_atom")):
+        atom_res = evaluate_atom_submission(record)
+        reasons.extend(atom_res["reasons"])
+
+    if is_power_pool and ("description" in record or automatic):
+        pp_res = evaluate_power_pool_submission(record)
+        reasons.extend(pp_res["reasons"])
+
+    if is_superalpha:
+        sa_res = evaluate_superalpha_submission(record)
+        reasons.extend(sa_res["reasons"])
 
     is_reserve_activation = bool(record.get("is_consultant_reserve")) or (
         str(record.get("source") or "").strip().upper() == "CONSULTANT_RESERVE_LADDER"

@@ -4,13 +4,16 @@ from __future__ import annotations
 from worldquant_brain.consultant_rules import (
     CONSULTANT_REGION_PROFILES,
     GOLD_CONSULTANT_REGIONS,
+    GOLD_UNLOCKED_OPERATORS,
     GRAND_MASTER_ONLY_REGIONS,
     GRAND_MASTER_REGION_PROFILES,
     POWER_POOL_LIMITS,
     get_region_profile,
     parse_enabled_regions,
+    sanitize_regional_sim_settings,
     tag_special_alpha_programs,
 )
+from worldquant_brain.fastexpr_linter import lint_fastexpr
 
 
 def test_gold_consultant_10_regions_and_grand_master_split(monkeypatch) -> None:
@@ -24,9 +27,26 @@ def test_gold_consultant_10_regions_and_grand_master_split(monkeypatch) -> None:
         assert locked_reg not in CONSULTANT_REGION_PROFILES
         assert get_region_profile(locked_reg).require_max_trade_on is True
 
-    assert "RAM" in CONSULTANT_REGION_PROFILES["USA"].preferred_neutralizations
+    assert "REVERSION_AND_MOMENTUM" in CONSULTANT_REGION_PROFILES["USA"].preferred_neutralizations
     assert "TOP2000" in CONSULTANT_REGION_PROFILES["USA"].universes
     assert "TOP200" in CONSULTANT_REGION_PROFILES["USA"].universes
+    assert "TOP700" in CONSULTANT_REGION_PROFILES["GBR"].universes
+    assert "TOP500" in CONSULTANT_REGION_PROFILES["DEU"].universes
+    assert CONSULTANT_REGION_PROFILES["JPN"].require_max_trade_on is True
+    assert CONSULTANT_REGION_PROFILES["ASI"].require_max_trade_on is True
+    assert "COUNTRY" in CONSULTANT_REGION_PROFILES["CHN"].unsupported_neutralizations
+    assert "STATISTICAL" in CONSULTANT_REGION_PROFILES["CHN"].unsupported_neutralizations
+
+    san_chn = sanitize_regional_sim_settings(
+        {"region": "CHN", "neutralization": "COUNTRY"},
+        consultant_mode=True,
+    )
+    assert san_chn["neutralization"] not in {"COUNTRY", "STATISTICAL"}
+    san_usa = sanitize_regional_sim_settings(
+        {"region": "USA", "neutralization": "RAM"},
+        consultant_mode=True,
+    )
+    assert san_usa["neutralization"] == "REVERSION_AND_MOMENTUM"
 
     monkeypatch.setenv("BRAIN_REGIONS", "USA,GLB,KOR,AMR,GBR,TWN,HKG")
     parsed = parse_enabled_regions()
@@ -35,6 +55,22 @@ def test_gold_consultant_10_regions_and_grand_master_split(monkeypatch) -> None:
     monkeypatch.delenv("BRAIN_REGIONS", raising=False)
     monkeypatch.setenv("BRAIN_ENABLE_MULTI_REGION", "true")
     assert parse_enabled_regions() == GOLD_CONSULTANT_REGIONS
+
+
+def test_gold_85_unlocked_operators_and_linter_gate() -> None:
+    assert len(GOLD_UNLOCKED_OPERATORS) == 85
+    for locked_op in (
+        "regression_neut",
+        "ts_ir",
+        "ts_decay_exp_window",
+        "clamp",
+        "keep",
+        "convert",
+    ):
+        assert locked_op not in GOLD_UNLOCKED_OPERATORS
+        res = lint_fastexpr(f"rank({locked_op}(close, 5))", consultant_mode=True)
+        assert res["ok"] is False
+        assert any("FE08" in err for err in res["errors"]), (locked_op, res)
 
 
 def test_power_pool_limits_and_backfill_grouping_exclusions() -> None:

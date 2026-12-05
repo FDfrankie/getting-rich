@@ -234,7 +234,7 @@ def test_assemble_superalpha_candidate_basket_orthogonality_and_diversity(tmp_pa
         {"alpha_id": "A1", "region": "USA", "category": "fundamental", "sharpe": 2.4, "fitness": 2.2, "turnover": 0.14, "margin": 0.0012, "expression": "rank(cashflow_op / cap)"},
         {"alpha_id": "A2_CORR", "region": "EUR", "category": "analyst", "sharpe": 2.3, "fitness": 1.9, "turnover": 0.12, "margin": 0.0015, "expression": "rank(est_eps / close)", "pairwise_corr": {"A1": 0.62}},
         {"alpha_id": "A3_ORTHO", "region": "EUR", "category": "analyst", "sharpe": 2.1, "fitness": 1.5, "turnover": 0.16, "margin": 0.0011, "expression": "group_rank(est_eps / cap, country)", "pairwise_corr": {"A1": 0.18}},
-        {"alpha_id": "A4_ASI", "region": "ASI", "category": "model", "sharpe": 1.95, "fitness": 1.4, "turnover": 0.19, "margin": 0.0010, "expression": "group_rank(fscore_bfl_total, country)", "pairwise_corr": {"A1": 0.12, "A3_ORTHO": 0.21}},
+        {"alpha_id": "A4_ASI", "region": "ASI", "category": "model", "sharpe": 1.95, "fitness": 1.4, "turnover": 0.19, "margin": 0.0010, "settings": {"maxTrade": "ON"}, "expression": "group_rank(fscore_bfl_total, country)", "pairwise_corr": {"A1": 0.12, "A3_ORTHO": 0.21}},
     ]
     out_file = tmp_path / "superalpha_basket_plan.json"
     basket = assemble_superalpha_candidate_basket(cands, max_alphas=10, max_pairwise_corr=0.45, output_path=out_file)

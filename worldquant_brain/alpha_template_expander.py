@@ -383,11 +383,11 @@ _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {
     "LOTTERY_MAX_EFFECT": [
         lambda grp=None, transform=None: (
             "P83_Lottery_Max_Reversal",
-            "-rank(ts_max(returns, 20))",
+            "-rank(ts_skewness(returns, 20))",
         ),
         lambda grp=None, transform=None: (
             "P83_Lottery_Max_Group",
-            f"group_rank(-ts_max(returns, 20), {grp or 'industry'})",
+            f"group_rank(-ts_skewness(returns, 20), {grp or 'industry'})",
         ),
     ],
     "IDIOSYNCRATIC_VOL_IVOL": [

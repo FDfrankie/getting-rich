@@ -43,8 +43,8 @@ def test_ind_universe_and_turnover_cap():
     sett = sanitize_regional_sim_settings({"region": "IND", "universe": "TOP3000"}, consultant_mode=True)
     assert sett["universe"] == "TOP500"
     pol = consultant_submission_policy("IND")
-    assert pol.maximum_turnover == 0.40
-    assert pol.minimum_margin_bps == 5.0
+    assert pol.maximum_turnover == 0.70
+    assert pol.minimum_margin_bps == 0.0
 
 
 def test_bronze_mode_forces_usa_and_3_concurrency(monkeypatch):
@@ -105,6 +105,8 @@ def test_evaluate_consultant_alpha_quality_value_factor_and_genius():
 
 
 def test_consultant_pre_submission_gate_enforces_margin_and_turnover():
+    from worldquant_brain.pre_submission_gate import SubmissionGatePolicy
+
     pol = consultant_submission_policy("USA", delay=1)
     base = {
         "brain_alpha_id": "RReoNlgn",
@@ -120,8 +122,16 @@ def test_consultant_pre_submission_gate_enforces_margin_and_turnover():
         "delay": 1,
     }
     assert evaluate_pre_submission(base, policy=pol).eligible is True
+    vf_pol = SubmissionGatePolicy(
+        minimum_sharpe=pol.minimum_sharpe,
+        minimum_fitness=pol.minimum_fitness,
+        minimum_turnover=pol.minimum_turnover,
+        maximum_turnover=0.30,
+        minimum_margin_bps=5.0,
+        maximum_self_correlation=pol.maximum_self_correlation,
+    )
     low_margin = dict(base, margin=0.0002)
-    r_low = evaluate_pre_submission(low_margin, policy=pol)
+    r_low = evaluate_pre_submission(low_margin, policy=vf_pol)
     assert r_low.eligible is False
     assert "MARGIN_BELOW_VALUE_FACTOR_FLOOR" in r_low.reasons
 

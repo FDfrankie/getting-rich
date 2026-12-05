@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
+from worldquant_brain.consultant_rules import GOLD_UNLOCKED_OPERATORS, get_region_profile
 from worldquant_brain.multi_sim_client import BRONZE_UNLOCKED_OPERATORS, is_consultant_mode
 
 _BARE_VEC_FIELD_RE = re.compile(
@@ -36,7 +37,8 @@ _GENIUS_ONLY_OPS: frozenset[str] = frozenset({
 })
 _VALID_NEUTRALIZATIONS: frozenset[str] = frozenset({
     "NONE", "MARKET", "SECTOR", "INDUSTRY", "SUBINDUSTRY",
-    "CROWDING", "FAST", "SLOW", "SLOW_AND_FAST", "STATISTICAL", "COUNTRY",
+    "CROWDING", "FAST", "SLOW", "SLOW_AND_FAST", "STATISTICAL",
+    "REVERSION_AND_MOMENTUM", "COUNTRY",
 })
 _TS_WINDOW_OPS: tuple[str, ...] = (
     "ts_rank", "ts_scale", "ts_zscore", "ts_delta", "ts_mean", "ts_std_dev",
@@ -150,9 +152,9 @@ def lint_fastexpr(
         errors.append("FE05: literal division by zero")
         rules.append("FE05")
 
-    # FE08 / FE09: Bronze Base 66-op compatibility & Genius-only operator flag
+    # FE08 / FE09: Bronze 66-op vs Live 85-op Gold Consultant whitelist
+    calls = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", expr)
     if not is_cons:
-        calls = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", expr)
         locked = sorted({c for c in calls if c.lower() not in BRONZE_UNLOCKED_OPERATORS})
         if locked:
             genius_hits = [op for op in locked if op.lower() in _GENIUS_ONLY_OPS]
@@ -163,6 +165,11 @@ def lint_fastexpr(
             if other_locked:
                 errors.append(f"FE08: locked non-Bronze operator(s): {other_locked}")
                 rules.append("FE08")
+    else:
+        locked_gold = sorted({c for c in calls if c.lower() not in GOLD_UNLOCKED_OPERATORS})
+        if locked_gold:
+            errors.append(f"FE08: locked non-Gold Consultant operator(s): {locked_gold}")
+            rules.append("FE08")
 
     # FE10: Positive integer time-series windows
     for op_name in _TS_WINDOW_OPS:
@@ -180,8 +187,12 @@ def lint_fastexpr(
     # FE11: Neutralization & truncation bounds
     if sett:
         neut = str(sett.get("neutralization") or "").strip().upper()
+        reg = str(sett.get("region") or "").strip().upper()
         if neut and neut not in _VALID_NEUTRALIZATIONS:
             errors.append(f"FE11: invalid neutralization '{neut}'")
+            rules.append("FE11")
+        elif reg and neut and neut in get_region_profile(reg).unsupported_neutralizations:
+            errors.append(f"FE11: neutralization '{neut}' is unsupported in region {reg}")
             rules.append("FE11")
         trunc = sett.get("truncation")
         if trunc is not None:

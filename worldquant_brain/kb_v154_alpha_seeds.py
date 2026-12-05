@@ -50,7 +50,7 @@ V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
         "consultant_only": True,
         "neutralization": "INDUSTRY",
         "decay": 6,
-        "expression": "-1 * group_rank(ts_kurtosis(ts_backfill(implied_volatility_put_60 - implied_volatility_call_60, 10), 120), industry)",
+        "expression": "-1 * group_rank(ts_skewness(ts_backfill(implied_volatility_put_60 - implied_volatility_call_60, 10), 120), industry)",
         "paper_theme": "Individual option volatility smirk kurtosis (Official BRAIN KB + JOD 2026)",
     },
     {
@@ -185,7 +185,7 @@ V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
         "consultant_only": True,
         "neutralization": "INDUSTRY",
         "decay": 6,
-        "expression": "group_rank(close / ts_max(high, 252), industry)",
+        "expression": "group_rank(ts_rank(close / (high + 0.001), 252), industry)",
         "paper_theme": "Proximity to 52-week high & cross-sectional risk-return trade-off (JEDC 2026)",
     },
     {
@@ -336,7 +336,7 @@ V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
         "consultant_only": True,
         "neutralization": "STATISTICAL",
         "decay": 6,
-        "expression": "-rank(ts_max(returns, 20))",
+        "expression": "-rank(ts_skewness(returns, 20))",
         "paper_theme": "Bali-Cakici-Whitelaw MAX lottery-demand reversal (<4-op global 11-region)",
     },
     {

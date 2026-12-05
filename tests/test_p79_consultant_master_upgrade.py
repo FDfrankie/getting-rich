@@ -70,8 +70,8 @@ def test_genius_levels_and_regional_sanitization():
     assert kor["maxTrade"] == "ON"
     pol = consultant_submission_policy("USA", delay=1)
     assert pol.minimum_sharpe == 1.58
-    assert pol.maximum_turnover == 0.30
-    assert pol.minimum_margin_bps == 5.0
+    assert pol.maximum_turnover == 0.70
+    assert pol.minimum_margin_bps == 0.0
 
 
 def test_power_pool_and_atom_auto_tagger():
@@ -324,4 +324,4 @@ def test_p79_v2_action_plans_json_present_and_populated():
     assert p_plan["superalpha_plan"]["selected_count"] >= 8
     assert len(p_plan["top_10_overfit_probes"]) == 10
     assert len(cap["regions_unlocked"]) == 10
-    assert len(cap.get("regions_locked_grand_master_only", [])) == 3
+    assert len(cap.get("regions_locked_grand_master") or cap.get("regions_locked_grand_master_only", [])) == 3
