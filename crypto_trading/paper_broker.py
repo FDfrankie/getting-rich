@@ -368,3 +368,13 @@ class PaperBrokerMixin:
         else:
             unrealized_pnl = 0.0
         return self.balance_usdt + unrealized_pnl
+
+
+def passes_net_edge_hurdle(
+    expected_edge_bps: float,
+    round_trip_cost_bps: float,
+    *,
+    hurdle_mult: float = 2.5,
+) -> bool:
+    """P98 Profit-Max: Require expected edge >= 2.5x round-trip fee+slippage before entry."""
+    return float(expected_edge_bps) >= max(0.0, float(round_trip_cost_bps)) * float(hurdle_mult)

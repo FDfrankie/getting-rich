@@ -447,6 +447,8 @@ _CONSULTANT_ONLY_FAMILIES: frozenset[str] = frozenset({
     "HIGHER_MOMENTS_SKEWNESS",
     "VECTOR_BACKFILL_COVERAGE",
     "CRYPTO_PV1_NON_US_PYRAMID",
+    "POWER_POOL_CLEAN_P99",
+    "GOLD_UNUSED_OPS_P99",
 })
 
 
@@ -474,3 +476,21 @@ def generate_diverse_domain_candidate(
 
 def list_template_family_count() -> int:
     return sum(len(v) for v in _TEMPLATE_FAMILIES.values())
+
+
+# ---------------------------------------------------------------------------
+# P99 Template Families: Power-Pool-Clean (Zero Backfill) & Unused Gold Operators
+# ---------------------------------------------------------------------------
+_TEMPLATE_FAMILIES["POWER_POOL_CLEAN_P99"] = [
+    lambda grp=None, transform=None: ("p99_pp_clean_vwap_z60", "group_rank(ts_zscore(vwap / close, 60), subindustry)"),
+    lambda grp=None, transform=None: ("p99_pp_clean_tvr_decay15", "ts_target_tvr_decay(group_neutralize(rank(-returns), industry), 0.15)"),
+    lambda grp=None, transform=None: ("p99_pp_clean_delta_std", "group_rank(ts_delta(close, 20) / (ts_std_dev(close, 60) + 0.001), subindustry)"),
+]
+
+_TEMPLATE_FAMILIES["GOLD_UNUSED_OPS_P99"] = [
+    lambda grp=None, transform=None: ("p99_gold_vector_neut", "group_neutralize(vector_neut(rank(ts_delta(close, 5)), rank(volume)), subindustry)"),
+    lambda grp=None, transform=None: ("p99_gold_regression_proj", "group_rank(regression_proj(rank(returns), rank(ts_std_dev(returns, 60))), industry)"),
+    lambda grp=None, transform=None: ("p99_gold_ts_entropy", "group_rank(-ts_entropy(returns, 20) * ts_rank(close / vwap, 63), industry)"),
+    lambda grp=None, transform=None: ("p99_gold_arg_max_min", "group_rank(ts_arg_max(high, 60) - ts_arg_min(low, 60), subindustry)"),
+    lambda grp=None, transform=None: ("p99_gold_ts_cov", "group_rank(ts_covariance(returns, log(volume + 1), 60), subindustry)"),
+]

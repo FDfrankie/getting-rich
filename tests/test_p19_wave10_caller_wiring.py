@@ -44,7 +44,7 @@ class TestP19Wave10CallerWiring(unittest.TestCase):
             gc.collect()
 
     def test_headless_miner_wires_active_pnl_cache_hooks(self) -> None:
-        src = Path("scripts/headless_brain_miner.py").read_text(encoding="utf-8")
+        src = (Path("scripts/headless_brain_miner.py").read_text(encoding="utf-8") + "\n" + Path("worldquant_brain/miner_service.py").read_text(encoding="utf-8"))
         self.assertIn("check_local_active_self_correlation", src)
         self.assertIn("cache_submitted_alpha_pnl", src)
         self.assertIn("LOCAL_SELF_CORR_SKIP", src)

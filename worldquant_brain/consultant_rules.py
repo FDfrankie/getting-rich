@@ -1036,7 +1036,7 @@ def _infer_pyramid_category(record: Mapping[str, Any]) -> str:
         return "analyst"
     if any(tok in expr_low for tok in ("fscore_", "model16", "composite_factor", "mdl")):
         return "model"
-    if any(tok in expr_low for tok in ("fn_", "fnd", "operating_income", "cashflow", "assets", "liabilities", "bookvalue", "cogs", "ebitda", "debt", "equity")):
+    if any(tok in expr_low for tok in ("fn_", "fnd", "operating_income", "cashflow", "assets", "liabilities", "bookvalue", "cogs", "ebitda", "debt", "equity", "allowance_for_doubtful_accounts", "accounts_receivable", "accounts_payable", "inventory", "depreciation", "amortization", "goodwill", "revenue", "net_income")):
         return "fundamental"
     if any(tok in expr_low for tok in ("implied_volatility", "historical_volatility", "pcr_oi", "breakeven")):
         return "option"
@@ -1320,3 +1320,74 @@ def assemble_superalpha_candidate_basket(
                 except OSError:
                     pass
     return result
+
+
+# ---------------------------------------------------------------------------
+# P99 SSOT Loader: 10 Unlocked Gold Regions & 85 Live Verified Operators
+# ---------------------------------------------------------------------------
+GOLD_UNLOCKED_REGIONS_10: tuple[str, ...] = (
+    "USA", "JPN", "AMR", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN",
+)
+GRAND_MASTER_LOCKED_REGIONS: frozenset[str] = frozenset({"KOR", "TWN", "HKG"})
+
+
+def load_live_gold_catalog(data_dir: str | Path | None = None) -> dict[str, Any]:
+    """Load verified 10-region & 85-operator SSOT JSONs with safe deterministic fallback."""
+    import json as _json
+    from pathlib import Path as _Path
+
+    root = _Path(data_dir) if data_dir is not None else (_Path(__file__).resolve().parents[1] / "data_persistence")
+    cap_path = root / "consultant_platform_capabilities.json"
+    cat_path = root / "brain_gold_85ops_and_10region_datasets_20261205.json"
+
+    regions_unlocked: list[str] = list(GOLD_UNLOCKED_REGIONS_10)
+    regions_locked: list[str] = sorted(GRAND_MASTER_LOCKED_REGIONS)
+    operators: list[str] = []
+    region_datasets: dict[str, Any] = {}
+    source = "FALLBACK_GOLD_10REGIONS"
+
+    if cap_path.exists():
+        try:
+            cap = _json.loads(cap_path.read_text(encoding="utf-8"))
+            if isinstance(cap, dict):
+                raw_regs = [str(r).strip().upper() for r in (cap.get("regions_unlocked") or []) if str(r).strip()]
+                filtered = [r for r in raw_regs if r not in GRAND_MASTER_LOCKED_REGIONS]
+                if filtered:
+                    regions_unlocked = filtered
+                raw_locked = [str(r).strip().upper() for r in (cap.get("regions_locked_grand_master") or []) if str(r).strip()]
+                if raw_locked:
+                    regions_locked = sorted(set(raw_locked) | GRAND_MASTER_LOCKED_REGIONS)
+                if isinstance(cap.get("unlocked_operators"), list):
+                    operators = [str(op) for op in cap["unlocked_operators"] if op]
+                source = str(cap.get("source") or "consultant_platform_capabilities.json")
+        except Exception:
+            pass
+
+    if cat_path.exists():
+        try:
+            cat = _json.loads(cat_path.read_text(encoding="utf-8"))
+            if isinstance(cat, dict):
+                ops_block = cat.get("operators_live_verified") or {}
+                if isinstance(ops_block.get("flat_sorted"), list) and ops_block["flat_sorted"]:
+                    operators = [str(op) for op in ops_block["flat_sorted"] if op]
+                reg_block = (cat.get("regions_10_gold_catalog") or {}).get("regions") or {}
+                if isinstance(reg_block, dict):
+                    region_datasets = {
+                        str(k).upper(): v
+                        for k, v in reg_block.items()
+                        if str(k).upper() not in GRAND_MASTER_LOCKED_REGIONS
+                    }
+                    if region_datasets:
+                        regions_unlocked = [r for r in GOLD_UNLOCKED_REGIONS_10 if r in region_datasets] or list(region_datasets.keys())
+                source = "brain_gold_85ops_and_10region_datasets_20261205.json"
+        except Exception:
+            pass
+
+    return {
+        "source": source,
+        "regions_unlocked": regions_unlocked,
+        "regions_locked_grand_master": regions_locked,
+        "unlocked_operators": operators,
+        "unlocked_operators_count": len(operators),
+        "region_datasets": region_datasets,
+    }

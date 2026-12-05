@@ -130,7 +130,7 @@ def fetch_open_interest_history(
         if df.empty:
             return pd.DataFrame(columns=["OpenTime", "OPEN_INTEREST"])
         df["OpenTime"] = df["OpenTime"].astype("int64")
-        df["OPEN_INTEREST"] = pd.to_numeric(df["sumOpenInterestValue"], errors="coerce").fillna(0.0)
+        df["OPEN_INTEREST"] = pd.to_numeric(df["sumOpenInterestValue"], errors="coerce").replace(0.0, np.nan)
         df = df[["OpenTime", "OPEN_INTEREST"]].drop_duplicates("OpenTime").sort_values("OpenTime").reset_index(drop=True)
         if cache_dir is not None:
             df.to_csv(cache_dir / f"{symbol}_oi_{valid_period}_{limit}.csv", index=False)
@@ -275,7 +275,7 @@ def enrich_ohlcv_with_derivatives(
             tolerance=int(oi_tolerance_ms),
         )
         oi_s = pd.to_numeric(valid["OPEN_INTEREST"], errors="coerce")
-        valid["OI_CHANGE_PCT"] = oi_s.pct_change(5).replace([np.inf, -np.inf], 0.0).fillna(0.0)
+        valid["OI_CHANGE_PCT"] = oi_s.replace(0.0, np.nan).pct_change(5, fill_method=None).replace([np.inf, -np.inf], np.nan).fillna(0.0)
     else:
         valid["OI_CHANGE_PCT"] = 0.0
 

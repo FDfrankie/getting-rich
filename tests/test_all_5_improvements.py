@@ -44,7 +44,7 @@ class _AlwaysBuyStrategy(BaseStrategy):
 class TestAll5Improvements(unittest.TestCase):
     def test_1_brain_auto_submit_and_evidence_repo(self) -> None:
         gate = BrainAutoSubmitGate()
-        with patch.dict(os.environ, {SUBMIT_ACK_ENV: REQUIRED_SUBMIT_ACK}):
+        with patch.dict(os.environ, {SUBMIT_ACK_ENV: REQUIRED_SUBMIT_ACK, "BRAIN_AUTO_SUBMIT_ENABLED": "true"}):
             ok, reason = gate.can_submit(
                 "k1",
                 {"sharpe": 1.6, "fitness": 1.2, "turnover": 0.2, "margin": 0.002},

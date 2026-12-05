@@ -57,7 +57,7 @@ def _isolate_per_test_auth_and_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
             except OSError:
                 pass
 
-    t_state = tmp_path / "state"
+    t_state = tmp_path / "antigravity_pytest_state"
     t_data = tmp_path / "data_persistence"
     t_reports = tmp_path / "reports"
     t_state.mkdir(parents=True, exist_ok=True)
@@ -67,6 +67,11 @@ def _isolate_per_test_auth_and_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     monkeypatch.setenv("QUANT_LOCAL_STATE_DIR", str(t_state))
     monkeypatch.setenv("DATA_DIR", str(t_data))
     monkeypatch.setenv("REPORTS_DIR", str(t_reports))
+    monkeypatch.setenv("STATE_DB_PATH", str(t_state / "system_state.db"))
+    monkeypatch.setenv("BRAIN_DB_PATH", str(t_state / "alpha_vault.db"))
+    monkeypatch.setenv("ALPHA_VAULT_DB_PATH", str(t_state / "alpha_vault.db"))
+    monkeypatch.setenv("BRAIN_SESSION_COOKIES_PATH", str(t_state / "brain_session_cookies.json"))
+    monkeypatch.setenv("BRAIN_AUTH_STATE_PATH", str(t_state / "brain_auth_state.json"))
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "false")
     monkeypatch.setenv("BRAIN_ENABLE_MULTI_REGION", "false")
     monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "false")
@@ -85,6 +90,12 @@ def _isolate_per_test_auth_and_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
                 vault_cls,
                 "DEFAULT_EXPORT_JSON",
                 str(t_data / "qualified_alpha_formulas_vault.json"),
+                raising=False,
+            )
+            monkeypatch.setattr(
+                vault_cls,
+                "DEFAULT_DB_PATH",
+                str(t_state / "alpha_vault.db"),
                 raising=False,
             )
 

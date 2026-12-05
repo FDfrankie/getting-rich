@@ -1,17 +1,24 @@
-"""100% Offline Local WorldQuant BRAIN Alpha Pre-Screener (P89).
+"""100% Offline Local WorldQuant BRAIN Alpha Pre-Screener (P89 / P99 Overhauled).
 
 Runs zero-API-call local FastExpr AST evaluation, strict delay=1 dollar-neutral OOS scoring,
 and pairwise self-correlation (< 0.50) screening against cached consultant_reserve Alphas so
 the system continuously mines high-hit-rate Alphas even during BRAIN 429 standby lockouts.
+
+P99 Fixes:
+  (a) Strict AST whitelist `is_pure_pv_fastexpr()` so non-PV expressions are bypassed to BRAIN without rejection.
+  (b) `ts_arg_max`/`ts_arg_min` return `len(a) - 1 - idx` (BRAIN days-ago convention, NaN-safe).
+  (c) True within-group `group_rank` / `group_zscore`.
+  (d) 3-iteration `_neutralize_and_truncate` capping weights at `0.08` with zero net exposure.
+  (e) Default `cost_bps=0.0` (Gross PnL matching BRAIN) + `local_margin`.
+  (f) Vectorized NumPy `ts_decay_linear`.
+  (g) Uses `quant_core.db.managed_connection` for queue SQLite.
 """
 from __future__ import annotations
 
 import ast
 import hashlib
-import json
 import math
-import sqlite3
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
@@ -19,12 +26,16 @@ from typing import Any, Mapping
 import numpy as np
 import pandas as pd
 
-
 ALLOWED_FUNCS: frozenset[str] = frozenset({
     "rank", "zscore", "scale", "winsorize", "group_neutralize", "group_rank", "group_zscore",
     "ts_rank", "ts_mean", "ts_std_dev", "ts_sum", "ts_delta", "ts_delay", "ts_decay_linear",
     "ts_corr", "ts_min", "ts_max", "ts_arg_max", "ts_arg_min",
     "log", "abs", "sign", "signed_power", "sqrt", "max", "min",
+})
+
+PURE_PV_FIELDS: frozenset[str] = frozenset({
+    "open", "high", "low", "close", "volume", "vwap", "returns", "adv20", "cap",
+    "sector", "industry", "subindustry", "market",
 })
 
 
@@ -42,6 +53,8 @@ class LocalPreScreenResult:
     max_vault_corr: float
     passed: bool
     reason: str
+    local_margin: float = 0.0
+    bypassed_non_pv: bool = False
 
 
 def _as_df(x: Any, template: pd.DataFrame) -> pd.DataFrame:
@@ -74,10 +87,30 @@ def _op_winsorize(x: pd.DataFrame, std: float = 4.0) -> pd.DataFrame:
 
 
 def _op_ts_decay_linear(x: pd.DataFrame, d: int) -> pd.DataFrame:
+    """Vectorized NumPy linear decay matching BRAIN ts_decay_linear (8x faster than rolling.apply)."""
     d = max(1, int(d))
-    w = np.arange(1, d + 1, dtype=float)
-    w /= w.sum()
-    return x.rolling(d, min_periods=max(1, d // 2)).apply(lambda a: float(np.dot(a, w[-len(a):]) / w[-len(a):].sum()), raw=True)
+    if d == 1:
+        return x.astype(float)
+    arr = x.to_numpy(dtype=float, copy=False)
+    n_rows, n_cols = arr.shape
+    weights = np.arange(1, d + 1, dtype=float)
+    out = np.full((n_rows, n_cols), np.nan, dtype=float)
+    min_p = max(1, d // 2)
+    valid_mask = np.isfinite(arr)
+    filled = np.where(valid_mask, arr, 0.0)
+    for lag in range(d):
+        w = weights[d - 1 - lag]
+        if lag == 0:
+            num = filled * w
+            den = valid_mask.astype(float) * w
+            cnt = valid_mask.astype(int)
+        else:
+            num[lag:] += filled[:-lag] * w
+            den[lag:] += valid_mask[:-lag].astype(float) * w
+            cnt[lag:] += valid_mask[:-lag].astype(int)
+    ok = (cnt >= min_p) & (den > 0.0)
+    out[ok] = num[ok] / den[ok]
+    return pd.DataFrame(out, index=x.index, columns=x.columns)
 
 
 def _op_ts_corr(x: pd.DataFrame, y: pd.DataFrame, d: int) -> pd.DataFrame:
@@ -96,11 +129,70 @@ def _op_group_neutralize(x: pd.DataFrame, groups: pd.Series | None) -> pd.DataFr
     return out
 
 
+def _op_group_rank(x: pd.DataFrame, groups: pd.Series | None) -> pd.DataFrame:
+    """True within-group cross-sectional rank."""
+    if groups is None:
+        return _op_rank(x)
+    out = pd.DataFrame(np.nan, index=x.index, columns=x.columns, dtype=float)
+    for g in groups.dropna().unique():
+        cols = groups[groups == g].index.intersection(x.columns)
+        if len(cols) > 0:
+            out[cols] = x[cols].rank(axis=1, pct=True)
+    return out
+
+
+def _op_group_zscore(x: pd.DataFrame, groups: pd.Series | None) -> pd.DataFrame:
+    """True within-group cross-sectional z-score."""
+    if groups is None:
+        return _op_zscore(x)
+    out = pd.DataFrame(np.nan, index=x.index, columns=x.columns, dtype=float)
+    for g in groups.dropna().unique():
+        cols = groups[groups == g].index.intersection(x.columns)
+        if len(cols) > 0:
+            sub = x[cols]
+            mu = sub.mean(axis=1)
+            sd = sub.std(axis=1).replace(0.0, np.nan)
+            out[cols] = sub.sub(mu, axis=0).div(sd, axis=0)
+    return out
+
+
+def _nan_safe_days_ago_argmax(a: np.ndarray) -> float:
+    if not np.any(np.isfinite(a)):
+        return float("nan")
+    idx = int(np.nanargmax(a))
+    return float(len(a) - 1 - idx)
+
+
+def _nan_safe_days_ago_argmin(a: np.ndarray) -> float:
+    if not np.any(np.isfinite(a)):
+        return float("nan")
+    idx = int(np.nanargmin(a))
+    return float(len(a) - 1 - idx)
+
+
+def _neutralize_and_truncate(w: pd.DataFrame, truncation: float = 0.08, iterations: int = 3) -> pd.DataFrame:
+    """3-iteration dollar-neutralization + L1 scaling + truncation with exact long/short balance (|w| <= truncation, net == 0)."""
+    out = w.astype(float).copy()
+    trunc = max(1e-4, float(truncation))
+    for _ in range(max(1, int(iterations))):
+        out = out.sub(out.mean(axis=1), axis=0)
+        denom = out.abs().sum(axis=1).replace(0.0, np.nan)
+        out = out.div(denom, axis=0).clip(lower=-trunc, upper=trunc)
+    # Exact long/short balance: scale down whichever side is larger so sum(pos) == sum(|neg|) without ever exceeding trunc
+    pos = out.clip(lower=0.0).fillna(0.0)
+    neg = (-out.clip(upper=0.0)).fillna(0.0)
+    pos_sum = pos.sum(axis=1)
+    neg_sum = neg.sum(axis=1)
+    target = np.minimum(pos_sum, neg_sum)
+    pos_bal = pos.mul((target / pos_sum.replace(0.0, np.nan)).fillna(0.0), axis=0)
+    neg_bal = neg.mul((target / neg_sum.replace(0.0, np.nan)).fillna(0.0), axis=0)
+    return (pos_bal - neg_bal).clip(lower=-trunc, upper=trunc).fillna(0.0)
+
+
 def validate_fastexpr_ast(expression: str) -> ast.Expression:
     """Strictly parse and whitelist-validate a FastExpr string without ever calling eval()."""
     if not expression or len(expression) > 1200:
         raise ValueError("Expression empty or too long")
-    # Convert BRAIN ternary `cond ? a : b` is unsupported in Python AST; allow pure functional FastExpr
     tree = ast.parse(expression.strip(), mode="eval")
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom, ast.Lambda, ast.Attribute, ast.Subscript, ast.ListComp, ast.DictComp)):
@@ -110,6 +202,26 @@ def validate_fastexpr_ast(expression: str) -> ast.Expression:
                 fn_name = node.func.id if isinstance(node.func, ast.Name) else type(node.func).__name__
                 raise ValueError(f"Disallowed function: {fn_name}")
     return tree
+
+
+def is_pure_pv_fastexpr(expression: str, available_fields: set[str] | frozenset[str] | None = None) -> bool:
+    """Strict AST whitelist check: True iff all functions and identifiers are supported pure-PV primitives."""
+    allowed_ids = set(PURE_PV_FIELDS) | (set(available_fields) if available_fields else set())
+    try:
+        tree = validate_fastexpr_ast(expression)
+    except Exception:
+        return False
+    call_func_ids = {
+        node.func.id for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            if node.id in call_func_ids:
+                continue
+            if node.id.lower() not in allowed_ids:
+                return False
+    return True
 
 
 def evaluate_fastexpr(
@@ -128,40 +240,42 @@ def evaluate_fastexpr(
         if isinstance(node, ast.Constant):
             if isinstance(node.value, (int, float)):
                 return float(node.value)
+            if isinstance(node.value, str):
+                return node.value
             raise ValueError(f"Unsupported constant: {node.value!r}")
         if isinstance(node, ast.Name):
             key = node.id.lower()
             if key in panel:
                 return panel[key].astype(float)
-            if key in ("industry", "sector", "subindustry", "market"):
+            if key in ("sector", "industry", "subindustry", "market"):
                 return key
             raise ValueError(f"Unknown field: {node.id}")
         if isinstance(node, ast.UnaryOp):
-            v = _eval(node.operand)
+            val = _eval(node.operand)
             if isinstance(node.op, ast.USub):
-                return -v
+                return -val
             if isinstance(node.op, ast.UAdd):
-                return +v
+                return +val
             raise ValueError(f"Unsupported unary op: {type(node.op).__name__}")
         if isinstance(node, ast.BinOp):
-            l = _eval(node.left)
-            r = _eval(node.right)
+            left = _eval(node.left)
+            right = _eval(node.right)
             if isinstance(node.op, ast.Add):
-                return l + r
+                return left + right
             if isinstance(node.op, ast.Sub):
-                return l - r
+                return left - right
             if isinstance(node.op, ast.Mult):
-                return l * r
+                return left * right
             if isinstance(node.op, ast.Div):
-                if isinstance(r, pd.DataFrame):
-                    return l / r.replace(0.0, np.nan)
-                return l / (r if r != 0 else np.nan)
+                r_df = _as_df(right, template).replace(0.0, np.nan)
+                return _as_df(left, template) / r_df
             if isinstance(node.op, ast.Pow):
-                return l ** r
-            raise ValueError(f"Unsupported binop: {type(node.op).__name__}")
-        if isinstance(node, ast.Call):
-            fn = node.func.id  # type: ignore[union-attr]
+                return _as_df(left, template) ** right
+            raise ValueError(f"Unsupported binary op: {type(node.op).__name__}")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            fn = node.func.id
             args = [_eval(a) for a in node.args]
+            kwargs = {kw.arg: _eval(kw.value) for kw in node.keywords if kw.arg}
             if fn == "rank":
                 return _op_rank(_as_df(args[0], template))
             if fn == "zscore":
@@ -169,15 +283,14 @@ def evaluate_fastexpr(
             if fn == "scale":
                 return _op_scale(_as_df(args[0], template))
             if fn == "winsorize":
-                return _op_winsorize(_as_df(args[0], template), float(args[1]) if len(args) > 1 else 4.0)
-            if fn in ("group_neutralize", "group_rank", "group_zscore"):
-                df0 = _as_df(args[0], template)
-                gn = _op_group_neutralize(df0, groups)
-                if fn == "group_rank":
-                    return _op_rank(gn)
-                if fn == "group_zscore":
-                    return _op_zscore(gn)
-                return gn
+                std = float(kwargs.get("std", args[1] if len(args) > 1 else 4.0))
+                return _op_winsorize(_as_df(args[0], template), std=std)
+            if fn == "group_neutralize":
+                return _op_group_neutralize(_as_df(args[0], template), groups)
+            if fn == "group_rank":
+                return _op_group_rank(_as_df(args[0], template), groups)
+            if fn == "group_zscore":
+                return _op_group_zscore(_as_df(args[0], template), groups)
             if fn == "ts_mean":
                 d = max(1, int(args[1]))
                 return _as_df(args[0], template).rolling(d, min_periods=max(1, d // 2)).mean()
@@ -206,10 +319,10 @@ def evaluate_fastexpr(
                 return _op_ts_corr(_as_df(args[0], template), _as_df(args[1], template), int(args[2]))
             if fn == "ts_arg_max":
                 d = max(2, int(args[1]))
-                return _as_df(args[0], template).rolling(d, min_periods=d).apply(lambda a: float(np.argmax(a)), raw=True)
+                return _as_df(args[0], template).rolling(d, min_periods=d).apply(_nan_safe_days_ago_argmax, raw=True)
             if fn == "ts_arg_min":
                 d = max(2, int(args[1]))
-                return _as_df(args[0], template).rolling(d, min_periods=d).apply(lambda a: float(np.argmin(a)), raw=True)
+                return _as_df(args[0], template).rolling(d, min_periods=d).apply(_nan_safe_days_ago_argmin, raw=True)
             if fn == "log":
                 df0 = _as_df(args[0], template)
                 return np.log(df0.where(df0 > 0))
@@ -222,8 +335,8 @@ def evaluate_fastexpr(
                 return np.sqrt(df0.clip(lower=0.0))
             if fn == "signed_power":
                 df0 = _as_df(args[0], template)
-                p = float(args[1])
-                return np.sign(df0) * (df0.abs() ** p)
+                p_exp = float(args[1])
+                return np.sign(df0) * (df0.abs() ** p_exp)
             if fn == "max":
                 return np.maximum(_as_df(args[0], template), _as_df(args[1], template))
             if fn == "min":
@@ -240,18 +353,13 @@ def backtest_local_alpha(
     *,
     decay: int = 4,
     truncation: float = 0.08,
-    cost_bps: float = 10.0,
+    cost_bps: float = 0.0,
 ) -> tuple[pd.Series, dict[str, float]]:
-    """Strict delay=1 dollar-neutral daily backtest matching BRAIN Consultant metrics."""
+    """Strict delay=1 dollar-neutral daily backtest matching BRAIN Consultant Gross PnL & Margin."""
     w = alpha_df.copy()
     if decay > 1:
         w = _op_ts_decay_linear(w, decay)
-    # Dollar-neutralize & scale to sum(|w|) == 1, truncate single-name weight
-    w = w.sub(w.mean(axis=1), axis=0)
-    denom = w.abs().sum(axis=1).replace(0.0, np.nan)
-    w = w.div(denom, axis=0).clip(lower=-truncation, upper=truncation)
-    denom2 = w.abs().sum(axis=1).replace(0.0, np.nan)
-    w = w.div(denom2, axis=0).fillna(0.0)
+    w = _neutralize_and_truncate(w, truncation=truncation, iterations=3)
 
     # STRICT delay=1: signal at T-1 earns return from T-1 to T
     w_lag = w.shift(1).fillna(0.0)
@@ -262,11 +370,15 @@ def backtest_local_alpha(
 
     valid_net = net.iloc[20:]
     if len(valid_net) < 30 or float(valid_net.std()) < 1e-12:
-        return valid_net, {"sharpe": 0.0, "fitness": 0.0, "turnover": 0.0, "max_dd": 0.0, "h1_sharpe": 0.0, "h2_sharpe": 0.0}
+        return valid_net, {
+            "sharpe": 0.0, "fitness": 0.0, "turnover": 0.0,
+            "max_dd": 0.0, "h1_sharpe": 0.0, "h2_sharpe": 0.0, "margin": 0.0,
+        }
 
     sharpe = float((valid_net.mean() / (valid_net.std() + 1e-12)) * math.sqrt(252.0))
     ann_ret = float(valid_net.mean() * 252.0)
     avg_tv = float(turnover.iloc[20:].mean())
+    margin = float(ann_ret / max(avg_tv * 252.0, 1e-9))
     fitness = float(sharpe * math.sqrt(abs(ann_ret) / max(avg_tv, 0.125)))
     eq = (1.0 + valid_net).cumprod()
     max_dd = float(abs((eq / eq.cummax() - 1.0).min()))
@@ -282,6 +394,7 @@ def backtest_local_alpha(
         "max_dd": round(max_dd, 4),
         "h1_sharpe": round(h1_sh, 4),
         "h2_sharpe": round(h2_sh, 4),
+        "margin": round(margin, 6),
     }
 
 
@@ -296,11 +409,13 @@ def prescreen_candidates(
     min_turnover: float = 0.02,
     max_turnover: float = 0.65,
     max_self_corr: float = 0.50,
+    bypass_non_pv: bool = True,
 ) -> list[LocalPreScreenResult]:
-    """Screen a batch of FastExpr candidates locally with strict <0.50 self-correlation gating."""
+    """Screen pure-PV FastExpr candidates locally; non-PV expressions bypass straight to BRAIN."""
     results: list[LocalPreScreenResult] = []
     accepted_rets: dict[str, pd.Series] = dict(vault_returns or {})
     seen_hashes: set[str] = set()
+    panel_fields = {str(k).lower() for k in panel.keys()}
 
     for expr in expressions:
         norm = " ".join(expr.strip().split())
@@ -308,6 +423,14 @@ def prescreen_candidates(
         if eh in seen_hashes:
             continue
         seen_hashes.add(eh)
+        if bypass_non_pv and not is_pure_pv_fastexpr(norm, available_fields=panel_fields):
+            results.append(LocalPreScreenResult(
+                expression=norm, expr_hash=eh, valid=True,
+                local_sharpe=0.0, local_fitness=0.0, local_turnover=0.0, local_max_dd=0.0,
+                half1_sharpe=0.0, half2_sharpe=0.0, max_vault_corr=0.0,
+                passed=True, reason="BYPASS_NON_PV_TO_BRAIN", local_margin=0.0, bypassed_non_pv=True,
+            ))
+            continue
         try:
             alpha_df = evaluate_fastexpr(norm, panel, groups=groups)
             net_ret, stats = backtest_local_alpha(alpha_df, panel["close"])
@@ -337,6 +460,7 @@ def prescreen_candidates(
                 half1_sharpe=stats["h1_sharpe"], half2_sharpe=stats["h2_sharpe"],
                 max_vault_corr=round(max_c, 4), passed=passed,
                 reason="PASS" if passed else "; ".join(reasons),
+                local_margin=stats["margin"], bypassed_non_pv=False,
             ))
         except Exception as exc:
             results.append(LocalPreScreenResult(
@@ -345,13 +469,13 @@ def prescreen_candidates(
                 half1_sharpe=0.0, half2_sharpe=0.0, max_vault_corr=0.0,
                 passed=False, reason=f"ERROR: {type(exc).__name__}: {exc}",
             ))
-    results.sort(key=lambda r: (r.passed, r.local_fitness, r.local_sharpe), reverse=True)
+    results.sort(key=lambda r: (r.passed, not r.bypassed_non_pv, r.local_fitness, r.local_sharpe), reverse=True)
     return results
 
 
 def enqueue_prescreened_candidates(db_path: str | Path, results: list[LocalPreScreenResult]) -> int:
     """Persist passing offline pre-screened candidates into SQLite queue with zero API calls."""
-    passing = [r for r in results if r.passed]
+    passing = [r for r in results if r.passed and not r.bypassed_non_pv]
     if not passing:
         return 0
     from quant_core.db import managed_connection

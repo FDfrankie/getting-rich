@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -194,12 +195,13 @@ class TestBrainSubmitAndProtocolE2E(unittest.TestCase):
 
             mirror_dir = td_p / "drive_mirror"
             status_json = td_p / "drive_status" / "brain_pending_status.json"
-            res = sync_vault_snapshot_to_drive(
-                local_db,
-                mirror_dir=mirror_dir,
-                status_json_path=status_json,
-                miner_stats={"mined": 10, "accepted": 1},
-            )
+            with patch.dict(os.environ, {"BRAIN_MIRROR_SQLITE_TO_DRIVE": "true"}):
+                res = sync_vault_snapshot_to_drive(
+                    local_db,
+                    mirror_dir=mirror_dir,
+                    status_json_path=status_json,
+                    miner_stats={"mined": 10, "accepted": 1},
+                )
             self.assertTrue(res["db_mirrored"])
             self.assertTrue(res["status_written"])
             self.assertEqual(res["pending_count"], 1)

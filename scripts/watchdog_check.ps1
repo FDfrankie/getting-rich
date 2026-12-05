@@ -7,7 +7,7 @@ $dir = Split-Path -Parent $PSScriptRoot
 if (Test-Path "$dir\data_persistence\watchdog.paused") { exit 0 }
 $isDryRun = $DryRun.IsPresent -or ($env:QUANT_WATCHDOG_DRY_RUN -eq "1")
 
-$wdMutexName = "Global\AntigravityQuantWatchdog"
+$wdMutexName = if ($isDryRun) { "Local\AntigravityQuantWatchdogDryRun_$PID" } else { "Global\AntigravityQuantWatchdog" }
 $wdMutex = [System.Threading.Mutex]::new($false, $wdMutexName)
 $wdMutexAcquired = $false
 try {
@@ -87,7 +87,7 @@ try {
     if ($env:QUANT_FORCE_ZERO_MINERS -eq "1") {
         $minerProcs = @()
     } else {
-        $minerProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_brain_miner\.py(?:\s|["'']|$)' } | Sort-Object CreationDate -Descending)
+        $minerProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_brain_miner\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
     }
     if ($minerProcs.Count -eq 0) {
         $nowUtc = [DateTimeOffset]::UtcNow
@@ -156,7 +156,7 @@ try {
     } else {
         if ($minerProcs.Count -gt 1) {
             $minerProcs | Select-Object -Skip 1 | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-            Write-Audit "DEDUP Quant_BrainMiner (kept newest PID=$($minerProcs[0].ProcessId))"
+            Write-Audit "DEDUP Quant_BrainMiner (kept oldest stable PID=$($minerProcs[0].ProcessId))"
         }
         $activeProc = $minerProcs[0]
         if ($null -ne $activeProc.CreationDate -and ((Get-Date) - $activeProc.CreationDate).TotalMinutes -gt 20) {
@@ -182,11 +182,11 @@ if ($isDryRun) { exit 0 }
 
 # 2. Keep headless_crypto_bot.py running as a single instance on Prejudge-approved (strategy, symbol, tf) profiles (P86)
 try {
-    $cryptoProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate -Descending)
+    $cryptoProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
     if ($cryptoProcs.Count -eq 0) {
         $chosenProfile = "cta_trend_4h"
-        $chosenSymbols = "ETH/USDT"
-        $chosenTfs = "ETH/USDT:4h"
+        $chosenSymbols = "ETH/USDT,BTC/USDT"
+        $chosenTfs = "ETH/USDT:4h,BTC/USDT:4h"
         $approvedJsonPath = "$dir\data_persistence\approved_crypto_profiles.json"
         if (Test-Path $approvedJsonPath) {
             try {
@@ -230,6 +230,8 @@ try {
         $env:CRYPTO_STRATEGY_PROFILE = $chosenProfile
         $env:CRYPTO_BOT_SYMBOLS = $chosenSymbols
         $env:CRYPTO_SYMBOL_TIMEFRAMES = $chosenTfs
+        $env:CRYPTO_MULTI_FAMILY_ENABLED = "true"
+        $env:CRYPTO_SECONDARY_PROFILES = "cta_trend_4h:ETH/USDT:4h,cta_trend_4h:BTC/USDT:4h"
         $env:PYTHONIOENCODING = "utf-8"
         $env:PYTHONUTF8 = "1"
         $botOut = "$dir\data_persistence\headless_crypto_bot_stdout.log"
@@ -238,7 +240,7 @@ try {
         Write-Audit "STARTED headless_crypto_bot.py PID=$($p.Id) profile=$chosenProfile syms=$chosenSymbols tf=$chosenTfs"
     } elseif ($cryptoProcs.Count -gt 1) {
         $cryptoProcs | Select-Object -Skip 1 | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        Write-Audit "DEDUP headless_crypto_bot.py (kept newest PID=$($cryptoProcs[0].ProcessId))"
+        Write-Audit "DEDUP headless_crypto_bot.py (kept oldest stable PID=$($cryptoProcs[0].ProcessId))"
     }
 } catch {
     Write-Audit "ERR CryptoBot watchdog: $($_.Exception.Message)"
@@ -260,6 +262,38 @@ try {
     }
 } catch {
     Write-Audit "ERR PnL sync: $($_.Exception.Message)"
+}
+
+# 4. P98 Heartbeat Freshness Monitor & Drive Hygiene (keep SQLite & caches out of Google Drive)
+try {
+    $hbFile = "$dir\data_persistence\crypto_bot_heartbeat.json"
+    if ((Test-Path $hbFile) -and ($cryptoProcs.Count -gt 0)) {
+        $hbAge = ((Get-Date) - (Get-Item $hbFile).LastWriteTime).TotalSeconds
+        if ($hbAge -gt 900) {
+            Write-Audit "STALE crypto_bot_heartbeat.json (age=$([int]$hbAge)s > 900s) -> recycling hung crypto bot"
+            $cryptoProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    $cloudVaultDb = "$dir\worldquant_brain\alpha_vault.db"
+    if (Test-Path $cloudVaultDb) {
+        $localStateDir = "C:\quant_envs\state"
+        if (-not (Test-Path $localStateDir)) { New-Item -ItemType Directory -Path $localStateDir -Force | Out-Null }
+        $localVaultDb = "$localStateDir\alpha_vault.db"
+        if (-not (Test-Path $localVaultDb)) {
+            Move-Item -Path $cloudVaultDb -Destination $localVaultDb -Force -ErrorAction SilentlyContinue
+            Write-Audit "MOVED cloud worldquant_brain\alpha_vault.db -> $localVaultDb"
+        } else {
+            Remove-Item -Path $cloudVaultDb -Force -ErrorAction SilentlyContinue
+            Write-Audit "CLEANED duplicate cloud worldquant_brain\alpha_vault.db (canonical at $localVaultDb)"
+        }
+    }
+    foreach ($cacheDir in @("$dir\.pytest_cache", "$dir\quant_core\__pycache__", "$dir\worldquant_brain\__pycache__", "$dir\crypto_trading\__pycache__")) {
+        if (Test-Path $cacheDir) {
+            Remove-Item -Path $cacheDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+} catch {
+    Write-Audit "ERR P98 hygiene/heartbeat: $($_.Exception.Message)"
 }
 } finally {
     if ($wdMutexAcquired) {

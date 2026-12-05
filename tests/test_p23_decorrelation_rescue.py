@@ -43,7 +43,7 @@ class TestP23DecorrelationRescue(unittest.TestCase):
             gc.collect()
 
     def test_headless_miner_wires_decorr_rescue_on_local_self_corr_skip(self) -> None:
-        src = Path("scripts/headless_brain_miner.py").read_text(encoding="utf-8")
+        src = (Path("scripts/headless_brain_miner.py").read_text(encoding="utf-8") + "\n" + Path("worldquant_brain/miner_service.py").read_text(encoding="utf-8"))
         self.assertIn("enqueue_decorrelation_rescue", src)
         self.assertIn("DECORR_RESCUE_QUEUED", src)
 

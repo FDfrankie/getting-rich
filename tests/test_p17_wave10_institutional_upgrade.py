@@ -30,13 +30,14 @@ class TestP17Wave10InstitutionalUpgrade(unittest.TestCase):
 
     def test_pick_low_crowding_region_settings(self) -> None:
         from worldquant_brain.alpha_yield_booster import ADVANCED_NEUTRALIZATIONS, pick_low_crowding_region_settings
+        from worldquant_brain.consultant_rules import GOLD_CONSULTANT_REGIONS
 
         s_usa = pick_low_crowding_region_settings(enable_multi_region=False)
         self.assertEqual(s_usa["region"], "USA")
         self.assertIn(s_usa["neutralization"], ADVANCED_NEUTRALIZATIONS)
 
         s_multi = pick_low_crowding_region_settings(enable_multi_region=True)
-        self.assertIn(s_multi["region"], {"USA", "EUR", "ASI", "GLB"})
+        self.assertIn(s_multi["region"], set(GOLD_CONSULTANT_REGIONS))
 
     def test_binance_algo_order_hedge_mode_gtx_and_risk_event_detection(self) -> None:
         from crypto_trading.order_execution_service import (

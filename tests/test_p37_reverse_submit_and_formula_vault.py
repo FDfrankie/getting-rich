@@ -21,6 +21,7 @@ def _make_client(tmp_path: Path) -> WorldQuantBrainClient:
 
 
 def test_p37_bronze_reverse_submit_and_consultant_reserve_protection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "true")
     monkeypatch.delenv("BRAIN_CONSULTANT_MODE", raising=False)
     monkeypatch.setenv("BRAIN_SUBMIT_ORDER", "worst_first")
     monkeypatch.setenv("BRAIN_RESERVE_MIN_SHARPE", "1.50")
@@ -84,6 +85,7 @@ def test_p37_bronze_reverse_submit_and_consultant_reserve_protection(tmp_path: P
 
 
 def test_p37_consultant_mode_unlocks_best_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "true")
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
     monkeypatch.delenv("BRAIN_SUBMIT_ORDER", raising=False)
 

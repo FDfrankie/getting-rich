@@ -174,7 +174,7 @@ class TestP21VerticalAlphaE2E(unittest.TestCase):
         self.assertTrue(AlphaVault.passes_qualification(1.80, 1.30, 22.0))
 
     def test_headless_miner_rate_limit_does_not_trip_consec_zero(self) -> None:
-        src = Path("scripts/headless_brain_miner.py").read_text(encoding="utf-8")
+        src = (Path("scripts/headless_brain_miner.py").read_text(encoding="utf-8") + "\n" + Path("worldquant_brain/miner_service.py").read_text(encoding="utf-8"))
         self.assertIn("all_rate_limited", src)
         self.assertIn("do NOT clear cookies or trip auth circuit breaker", src)
 

@@ -147,7 +147,7 @@ class TestP3HardeningFixes(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         checked_files = [
             "worldquant_brain/sqlite_resilience.py",
-            "worldquant_brain/brain_client.py",
+            "worldquant_brain/brain_client.py", "worldquant_brain/auth_session.py", "worldquant_brain/sim_api.py", "worldquant_brain/submit_api.py",
             "worldquant_brain/brain_job_queue.py",
             "worldquant_brain/alpha_miner.py",
             "worldquant_brain/multi_sim_client.py",
@@ -192,7 +192,7 @@ class TestP3HardeningFixes(unittest.TestCase):
 
     def test_headless_miner_supports_submit_immediately_env(self) -> None:
         repo_root = Path(__file__).resolve().parent.parent
-        src = (repo_root / "scripts/headless_brain_miner.py").read_text(encoding="utf-8")
+        src = ((repo_root / "scripts/headless_brain_miner.py").read_text(encoding="utf-8") + "\n" + (repo_root / "worldquant_brain/miner_service.py").read_text(encoding="utf-8"))
         self.assertIn("BRAIN_SUBMIT_IMMEDIATELY", src)
         self.assertIn("[MINER_CONFIG]", src)
         self.assertIn("[FLUSH_WAITING]", src)

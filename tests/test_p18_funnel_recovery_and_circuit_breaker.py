@@ -75,7 +75,7 @@ class TestP18FunnelRecoveryAndCircuitBreaker(unittest.TestCase):
             self.assertEqual(res["deleted_ref"], 1)
 
     def test_headless_miner_has_circuit_breaker_and_sample_error_logging(self) -> None:
-        src = Path("scripts/headless_brain_miner.py").read_text(encoding="utf-8")
+        src = (Path("scripts/headless_brain_miner.py").read_text(encoding="utf-8") + "\n" + Path("worldquant_brain/miner_service.py").read_text(encoding="utf-8"))
         self.assertIn("CONSEC_FAIL_RECOVERY", src)
         self.assertIn("CIRCUIT_BREAKER", src)
         self.assertIn("sample_err=", src)

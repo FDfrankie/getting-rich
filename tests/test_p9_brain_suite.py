@@ -88,14 +88,14 @@ class TestAlphaStatusMigration(unittest.TestCase):
 
 
 class TestBrainAutoSubmitGate(unittest.TestCase):
-    @patch.dict(os.environ, {SUBMIT_ACK_ENV: REQUIRED_SUBMIT_ACK, KILL_SWITCH_ENV: "0"})
+    @patch.dict(os.environ, {SUBMIT_ACK_ENV: REQUIRED_SUBMIT_ACK, KILL_SWITCH_ENV: "0", "BRAIN_AUTO_SUBMIT_ENABLED": "true"})
     def test_auto_submit_gate(self):
         gate = BrainAutoSubmitGate()
         valid = {"sharpe": 1.60, "fitness": 1.30, "margin": 0.0020, "turnover": 0.25}
         can_submit, reason = gate.can_submit("key_test_1", valid, correlation=0.3)
         self.assertTrue(can_submit)
 
-    @patch.dict(os.environ, {SUBMIT_ACK_ENV: "", KILL_SWITCH_ENV: "0"})
+    @patch.dict(os.environ, {SUBMIT_ACK_ENV: "", KILL_SWITCH_ENV: "0", "BRAIN_AUTO_SUBMIT_ENABLED": "true"})
     def test_gate_fails_without_ack(self):
         gate = BrainAutoSubmitGate()
         valid = {"sharpe": 1.60, "fitness": 1.30, "margin": 0.0020, "turnover": 0.25}
@@ -105,7 +105,7 @@ class TestBrainAutoSubmitGate(unittest.TestCase):
 
 
 class TestBrainSubmissionIdempotency(unittest.TestCase):
-    @patch.dict(os.environ, {SUBMIT_ACK_ENV: REQUIRED_SUBMIT_ACK, KILL_SWITCH_ENV: "0"})
+    @patch.dict(os.environ, {SUBMIT_ACK_ENV: REQUIRED_SUBMIT_ACK, KILL_SWITCH_ENV: "0", "BRAIN_AUTO_SUBMIT_ENABLED": "true"})
     def test_submission_idempotency(self):
         gate = BrainAutoSubmitGate(cooldown_seconds=0.0)
         valid = {"sharpe": 1.60, "fitness": 1.30, "margin": 0.0020, "turnover": 0.25}
@@ -129,7 +129,7 @@ class TestBrainSubmissionRecovery(unittest.TestCase):
 
 
 class TestBrainSubmissionQuota(unittest.TestCase):
-    @patch.dict(os.environ, {SUBMIT_ACK_ENV: REQUIRED_SUBMIT_ACK, KILL_SWITCH_ENV: "0"})
+    @patch.dict(os.environ, {SUBMIT_ACK_ENV: REQUIRED_SUBMIT_ACK, KILL_SWITCH_ENV: "0", "BRAIN_AUTO_SUBMIT_ENABLED": "true"})
     def test_quota_limit(self):
         gate = BrainAutoSubmitGate(daily_quota=2, cooldown_seconds=0.0)
         valid = {"sharpe": 1.60, "fitness": 1.30, "margin": 0.0020, "turnover": 0.25}
@@ -151,7 +151,7 @@ class TestBrainSubmissionQuota(unittest.TestCase):
 
 
 class TestBrainSubmissionKillSwitch(unittest.TestCase):
-    @patch.dict(os.environ, {SUBMIT_ACK_ENV: REQUIRED_SUBMIT_ACK, KILL_SWITCH_ENV: "1"})
+    @patch.dict(os.environ, {SUBMIT_ACK_ENV: REQUIRED_SUBMIT_ACK, KILL_SWITCH_ENV: "1", "BRAIN_AUTO_SUBMIT_ENABLED": "true"})
     def test_kill_switch(self):
         gate = BrainAutoSubmitGate()
         valid = {"sharpe": 1.60, "fitness": 1.30, "margin": 0.0020, "turnover": 0.25}

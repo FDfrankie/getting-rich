@@ -124,6 +124,7 @@ def test_bot_runner_reversal_exit_present():
 
 def test_headless_brain_miner_boot_banner_and_single_export():
     p = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "headless_brain_miner.py"
-    text = p.read_text(encoding="utf-8")
+    p_svc = pathlib.Path(__file__).resolve().parents[1] / "worldquant_brain" / "miner_service.py"
+    text = p.read_text(encoding="utf-8") + "\n" + (p_svc.read_text(encoding="utf-8") if p_svc.exists() else "")
     assert "[MINER_BOOT]" in text
     assert "os.getpid()" in text

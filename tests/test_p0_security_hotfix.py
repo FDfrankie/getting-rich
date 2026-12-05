@@ -136,6 +136,9 @@ class TestP0SecurityHotfix(unittest.TestCase):
     def test_web_ui_server_wires_auth_and_removes_wildcard_cors(self) -> None:
         root = Path(__file__).resolve().parents[1]
         src = (root / "web_ui/server.py").read_text(encoding="utf-8")
+        _ctrl_p = root / "web_ui/control_routes.py"
+        if _ctrl_p.exists():
+            src = src + "\n" + _ctrl_p.read_text(encoding="utf-8")
         self.assertNotIn('"Access-Control-Allow-Origin", "*"', src)
         self.assertIn("def _check_write_auth(", src)
         self.assertIn("from web_ui.auth import Role, auth_manager", src)

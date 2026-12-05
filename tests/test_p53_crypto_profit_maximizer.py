@@ -44,7 +44,12 @@ def test_p53_breakeven_ratchet_prevents_winner_reversal_loss() -> None:
 
 
 def test_p53_bot_runner_preserves_fractional_signals_and_has_breakeven_lock() -> None:
-    src = (pathlib.Path(__file__).resolve().parents[1] / "crypto_trading" / "bot_runner.py").read_text(encoding="utf-8")
+    root = pathlib.Path(__file__).resolve().parents[1]
+    src = (
+        (root / "crypto_trading" / "bot_runner.py").read_text(encoding="utf-8")
+        + "\n"
+        + (root / "crypto_trading" / "position_lifecycle.py").read_text(encoding="utf-8")
+    )
     assert ("_raw_sig_f >= _sig_thr" in src or "_raw_sig_f >= 0.25" in src)
     assert "Break-Even Lock" in src
     assert "Chandelier Profit Ratchet" in src

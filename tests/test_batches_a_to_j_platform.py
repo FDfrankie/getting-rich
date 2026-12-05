@@ -121,27 +121,31 @@ def test_batch_c_utility_v1_daily_top2_80_20_and_score_attribution(tmp_path: Pat
     assert batch.rejected_ids == ("D_dup",)
 
     # Submission service & DirectSubmitService retain records without deleting
-    sub_svc = SubmissionService(tmp_path / "sub.db", top_k=2)
-    out = sub_svc.execute_daily_top_k(cands, lambda aid: {"success": True, "status": "SUBMITTED", "brain_alpha_id": aid})
-    assert out["submitted_ids"] == ["A_best", "B_second"]
-    assert out["retained_pending_ids"] == ["C_third"]
+    import os
+    from unittest.mock import patch
 
-    ds = DirectSubmitService(lambda aid: {"success": True, "status": "SUBMITTED"})
-    d_res = ds.submit_existing_alpha({
-        "brain_alpha_id": "WpX123",
-        "simulation_id": "sim_wpx123",
-        "status": "BRAIN_COMPLETE",
-        "metrics_source": "WORLDQUANT_BRAIN",
-        "sharpe": 1.8,
-        "fitness": 1.3,
-        "turnover": 0.2,
-        "self_correlation": 0.25,
-        "max_instrument_weight": 0.05,
-        "weight_test_passed": True,
-        "sub_universe_passed": True,
-        "bias_test_passed": True,
-    })
-    assert d_res["success"] is True and d_res["retained_in_vault"] is True
+    with patch.dict(os.environ, {"BRAIN_AUTO_SUBMIT_ENABLED": "true"}):
+        sub_svc = SubmissionService(tmp_path / "sub.db", top_k=2)
+        out = sub_svc.execute_daily_top_k(cands, lambda aid: {"success": True, "status": "SUBMITTED", "brain_alpha_id": aid})
+        assert out["submitted_ids"] == ["A_best", "B_second"]
+        assert out["retained_pending_ids"] == ["C_third"]
+
+        ds = DirectSubmitService(lambda aid: {"success": True, "status": "SUBMITTED"})
+        d_res = ds.submit_existing_alpha({
+            "brain_alpha_id": "WpX123",
+            "simulation_id": "sim_wpx123",
+            "status": "BRAIN_COMPLETE",
+            "metrics_source": "WORLDQUANT_BRAIN",
+            "sharpe": 1.8,
+            "fitness": 1.3,
+            "turnover": 0.2,
+            "self_correlation": 0.25,
+            "max_instrument_weight": 0.05,
+            "weight_test_passed": True,
+            "sub_universe_passed": True,
+            "bias_test_passed": True,
+        })
+        assert d_res["success"] is True and d_res["retained_in_vault"] is True
 
     # Score attribution & DST-aware New York refresh
     winter_refresh = score_refresh_at_for_taipei_date("2026-01-15", 3)

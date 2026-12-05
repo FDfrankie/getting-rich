@@ -347,3 +347,60 @@ class PortfolioRiskAllocator:
             approved_notional_usdt=round(approved, 2),
             reason="APPROVED" if approved >= req - 1e-6 else "SCALED_TO_PORTFOLIO_CAP",
         )
+
+
+# ---------------------------------------------------------------------------
+# P98 Portfolio Profit-Max: HAR Nonlinear Shrinkage, HRP/HERC & Wasserstein-CVaR
+# ---------------------------------------------------------------------------
+def compute_hrp_herc_weights(
+    returns_matrix: dict[str, list[float]],
+    *,
+    shrinkage: float = 0.20,
+    min_weight: float = 0.05,
+    max_weight: float = 0.65,
+) -> dict[str, float]:
+    """Inverse-variance / HRP-style regularized allocation with linear-to-diagonal covariance shrinkage."""
+    symbols = [s for s, vals in returns_matrix.items() if vals and len(vals) >= 5]
+    if not symbols:
+        return {}
+    if len(symbols) == 1:
+        return {symbols[0]: 1.0}
+    n = min(len(returns_matrix[s]) for s in symbols)
+    import math
+    means = {s: sum(returns_matrix[s][-n:]) / n for s in symbols}
+    variances = {}
+    for s in symbols:
+        xs = returns_matrix[s][-n:]
+        mu = means[s]
+        var = sum((x - mu) ** 2 for x in xs) / max(1, n - 1)
+        variances[s] = max(1e-10, var)
+    avg_var = sum(variances.values()) / len(variances)
+    shrunk_var = {
+        s: (1.0 - float(shrinkage)) * variances[s] + float(shrinkage) * avg_var
+        for s in symbols
+    }
+    inv_v = {s: 1.0 / math.sqrt(shrunk_var[s]) for s in symbols}
+    tot = sum(inv_v.values())
+    raw = {s: inv_v[s] / tot for s in symbols}
+    clipped = {s: max(float(min_weight), min(float(max_weight), w)) for s, w in raw.items()}
+    ctot = sum(clipped.values())
+    return {s: round(w / ctot, 6) for s, w in clipped.items()}
+
+
+def compute_wasserstein_cvar_cap(
+    returns_series: list[float],
+    *,
+    epsilon: float = 0.005,
+    alpha: float = 0.05,
+    max_cvar: float = 0.04,
+) -> float:
+    """Distributionally robust Wasserstein-1 CVaR leverage multiplier (adds epsilon/alpha ambiguity buffer)."""
+    vals = sorted(float(x) for x in returns_series if x is not None)
+    if len(vals) < 10:
+        return 1.0
+    k = max(1, int(len(vals) * float(alpha)))
+    emp_cvar = abs(min(0.0, sum(vals[:k]) / k))
+    robust_cvar = emp_cvar + float(epsilon) / max(1e-6, float(alpha))
+    if robust_cvar <= float(max_cvar):
+        return 1.0
+    return round(max(0.20, min(1.0, float(max_cvar) / robust_cvar)), 6)

@@ -256,7 +256,9 @@ def sync_vault_snapshot_to_drive(
     target_dir = Path(mirror_dir) if mirror_dir is not None else (BASE_DIR / "worldquant_brain")
     target_db = target_dir / "alpha_vault.db"
     try:
-        if src.resolve() != target_db.resolve():
+        # P98: Keep SQLite hot writes strictly out of Google Drive; only mirror binary DB if explicitly opted-in.
+        _allow_db_mirror = get_bool_env("BRAIN_MIRROR_SQLITE_TO_DRIVE", default=False)
+        if _allow_db_mirror and src.resolve() != target_db.resolve():
             from data_persistence.state_paths import backup_sqlite_to_drive
             mirrored = backup_sqlite_to_drive(src, target_dir, filename="alpha_vault.db")
             out["db_mirrored"] = bool(mirrored)
@@ -354,11 +356,14 @@ def sync_vault_snapshot_to_drive(
     _cons_active = is_consultant_mode()
     _default_order = "cluster_ladder" if _cons_active else "worst_first"
     _effective_order = os.getenv("BRAIN_SUBMIT_ORDER", _default_order).strip().lower() or _default_order
+    _GM_LOCKED_REGIONS = {"KOR", "TWN", "HKG"}
+    _CONSULTANT_10_REGIONS = ["USA", "JPN", "AMR", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN"]
     try:
         from worldquant_brain.consultant_rules import parse_enabled_regions
-        _regions_unlocked = list(parse_enabled_regions()) if _cons_active else ["USA"]
+        _parsed_regs = [r for r in list(parse_enabled_regions()) if str(r).upper() not in _GM_LOCKED_REGIONS]
+        _regions_unlocked = (_parsed_regs or _CONSULTANT_10_REGIONS) if _cons_active else ["USA"]
     except Exception:
-        _regions_unlocked = ["USA"]
+        _regions_unlocked = list(_CONSULTANT_10_REGIONS) if _cons_active else ["USA"]
 
     status_path = Path(status_json_path) if status_json_path is not None else (BASE_DIR / "data_persistence" / "brain_pending_status.json")
     _pyramid_cov: dict[str, Any] = {}
@@ -373,6 +378,11 @@ def sync_vault_snapshot_to_drive(
             _plan_obj = json.loads(_pyramid_plan_file.read_text(encoding="utf-8"))
             if isinstance(_plan_obj, dict):
                 _pyramid_cov = dict(_plan_obj.get("pyramid_coverage") or {})
+                if isinstance(_pyramid_cov.get("missing_targets"), list):
+                    _pyramid_cov["missing_targets"] = [
+                        t for t in _pyramid_cov["missing_targets"]
+                        if not any(gm in str(t).upper() for gm in _GM_LOCKED_REGIONS)
+                    ]
                 _superalpha_ready_count = int((_plan_obj.get("superalpha_plan") or {}).get("selected_count", 0) or 0)
                 _dynamic_slot_allocation = dict(_plan_obj.get("dynamic_slot_allocation") or {})
         except Exception as _exc:
@@ -390,7 +400,8 @@ def sync_vault_snapshot_to_drive(
     if _cons_active and not _dynamic_slot_allocation:
         try:
             from worldquant_brain.consultant_rules import compute_dynamic_slot_allocation
-            _dynamic_slot_allocation = compute_dynamic_slot_allocation([], unlocked_regions=_regions_unlocked, total_slots=8)
+            _real_vault_alphas = list(pending_alphas or [])
+            _dynamic_slot_allocation = compute_dynamic_slot_allocation(_real_vault_alphas, unlocked_regions=_regions_unlocked, total_slots=8)
         except Exception as _exc:
             _logger.debug('Suppressed non-fatal exception: %s', _exc)
     payload = {
@@ -625,6 +636,29 @@ def run_headless_miner(
                 brain_alpha_id=str(alpha_id),
                 is_check_status="PASS",
             )
+            from worldquant_brain.pre_submission_gate import is_quick_simulation as _is_quick_sim
+            _rec_settings = r.get("settings") if isinstance(r.get("settings"), dict) else {}
+            _is_quick_pass = _is_quick_sim({"settings": _rec_settings, "simulationMode": r.get("simulationMode")}) or (
+                str(r.get("stage") or "").upper() == "STAGE1" and _cons_active
+            )
+            if _is_quick_pass:
+                _full_sett = dict(_rec_settings)
+                _full_sett["simulationMode"] = "FULL"
+                stage2_full_promote_queue.append(
+                    {
+                        "expression": str(r.get("expression") or ""),
+                        "settings": _full_sett,
+                        "stage": "STAGE2_FULL_PROMOTE",
+                        "dataset_id": str(r.get("dataset_id") or "quick_promote"),
+                        "source_quick_alpha_id": str(alpha_id),
+                    }
+                )
+                print(
+                    f"[STAGE2_FULL_PROMOTE_QUEUED] Quick alpha {alpha_id} (Sharpe={sharpe:.2f}, Fitness={fitness:.2f}) "
+                    "queued for mandatory FULL 10Y IS simulation (blocked from direct reserve/submit)",
+                    flush=True,
+                )
+                continue
             if auto_submit:
                 _skip_local_corr = False
                 if not getattr(client, "offline_mode", True) and hasattr(client, "check_local_active_self_correlation"):
@@ -825,6 +859,19 @@ def run_headless_miner(
             print(f"[PENDING_DEDUP_SWEEP_WARN] {_dup_exc}")
     # P79-v2: Load Consultant Reserve Activation & Cross-Region Porting queue in Consultant mode
     consultant_port_queue: list[list[dict[str, Any]]] = []
+    stage2_full_promote_queue: list[dict[str, Any]] = []  # P98: Mandatory QUICK -> FULL promote queue
+    reserve_retest_engine = None
+    if is_consultant_mode():
+        try:
+            from worldquant_brain.reserve_retest_engine import ReserveRetestEngine
+            reserve_retest_engine = ReserveRetestEngine(vault_db_path)
+            if reserve_retest_engine.pending_count() == 0:
+                _res_pool = reserve_retest_engine.load_reserve_pool()
+                if _res_pool:
+                    _seeded_n = reserve_retest_engine.seed_jobs(_res_pool)
+                    print(f"[RESERVE_RETEST_ENGINE] Seeded {_seeded_n} persistent retest/10-region/ortho jobs from {len(_res_pool)} reserve alphas", flush=True)
+        except Exception as _rre_exc:
+            print(f"[RESERVE_RETEST_ENGINE_WARN] {_rre_exc}")
     if is_consultant_mode():
         _port_plan_path = BASE_DIR / "data_persistence" / "consultant_reserve_port_plan.json"
         if _port_plan_path.exists():
@@ -881,7 +928,7 @@ def run_headless_miner(
         _flush_pending_if_due()
     except Exception as _fexc:
         print(f"[FLUSH_STARTUP_ERROR] {_fexc}")
-        time.sleep(5.0)
+        time.sleep(1.0)
     with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="brain-multisim") as pool:
         try:
             while time.monotonic() < deadline and not auth_blocked:
@@ -961,7 +1008,17 @@ def run_headless_miner(
                             _logger.debug('Suppressed non-fatal exception: %s', _exc)
                     _port_dispatched_cycle = 0
                     while len(in_flight) < dispatch_cap and time.monotonic() < deadline:
-                        if consultant_port_queue and _port_dispatched_cycle < _port_budget:
+                        if stage2_full_promote_queue:
+                            _promo_batch = [stage2_full_promote_queue.pop(0) for _ in range(min(eff_batch, len(stage2_full_promote_queue)))]
+                            for _pi in _promo_batch:
+                                _ps = dict(_pi.get("settings") or {})
+                                _ps["simulationMode"] = "FULL"
+                                _pi["settings"] = _ps
+                            batch = _promo_batch
+                        elif reserve_retest_engine is not None and _port_dispatched_cycle < _port_budget and reserve_retest_engine.pending_count() > 0:
+                            batch = reserve_retest_engine.pop_next_batch(batch_size=eff_batch)
+                            _port_dispatched_cycle += 1
+                        elif consultant_port_queue and _port_dispatched_cycle < _port_budget:
                             batch = consultant_port_queue.pop(0)
                             _port_dispatched_cycle += 1
                         else:
@@ -970,22 +1027,26 @@ def run_headless_miner(
                                 batch = funnel.next_batch(datasets_fields, batch_size=raw_size)
                             except Exception as _nb_exc:
                                 print(f"[FUNNEL_NEXT_BATCH_ERROR] {_nb_exc}")
-                                time.sleep(5.0)
+                                time.sleep(1.0)
                                 break
                         if not batch:
                             exhausted = True
                             break
-                        if local_screener and pv_panel_ready and any(is_price_volume_only(str(x.get("expression") or "")) for x in batch):
-                            screened: list[dict[str, Any]] = []
+                        if pv_panel_ready and batch:
                             try:
-                                screened = local_screener.screen_batch(batch, top_k=eff_batch, allow_download=False)
+                                _pv_panel = getattr(local_screener, "_panel", None) if local_screener is not None else None
+                                if _pv_panel:
+                                    _pre_len = len(batch)
+                                    batch = prescreen_pure_pv_batch_if_ready(batch, _pv_panel)
+                                    if len(batch) < _pre_len:
+                                        print(f"[P99_LOCAL_PRESCREEN] Filtered {_pre_len} -> {len(batch)} (pure-PV screened, non-PV bypassed)", flush=True)
+                                elif local_screener is not None and any(is_price_volume_only(str(x.get("expression") or "")) for x in batch):
+                                    _sc = local_screener.screen_batch(batch, top_k=eff_batch, allow_download=False)
+                                    if _sc:
+                                        batch = _sc
                             except Exception as _sc_exc:
-                                print(f"[LOCAL_PV_SCREEN_ERROR] {_sc_exc}")
-                                time.sleep(5.0)
-                            if screened:
-                                print(f"[LOCAL_PV_SCREEN] Filtered {len(batch)} -> {len(screened)} top PV/mixed candidates")
-                                batch = screened
-                            else:
+                                print(f"[P99_LOCAL_PRESCREEN_WARN] {_sc_exc}")
+                            if len(batch) > eff_batch:
                                 batch = batch[:eff_batch]
                         elif len(batch) > eff_batch:
                             batch = batch[:eff_batch]
@@ -1026,7 +1087,7 @@ def run_headless_miner(
                     _flush_pending_if_due()
                 except Exception as _fl_exc:
                     print(f"[FLUSH_ERROR] {_fl_exc}")
-                    time.sleep(5.0)
+                    time.sleep(1.0)
                 _maybe_sync_to_drive(force=(stats["submitted"] != prev_sub))
 
                 if exhausted and not in_flight:
@@ -1058,8 +1119,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Standalone Multi-Simulation WorldQuant BRAIN Alpha Miner")
     parser.add_argument("--duration-minutes", type=float, default=0.0, help="0 = run 24/7 continuously")
     _single_mode = get_bool_env("BRAIN_DISABLE_MULTI_SIM", default=False)
-    _default_workers = "3" if _single_mode else "2"
-    _default_batch = "2" if _single_mode else "5"
+    _default_workers = "3" if _single_mode else ("4" if is_consultant_mode() else "2")
+    _default_batch = "2" if (_single_mode or is_consultant_mode()) else "5"
     parser.add_argument("--workers", type=int, default=int((os.getenv("BRAIN_MULTI_SIM_WORKERS") or _default_workers).strip() or _default_workers))
     parser.add_argument("--batch-size", type=int, default=int((os.getenv("BRAIN_MULTI_SIM_BATCH_SIZE") or _default_batch).strip() or _default_batch))
     parser.add_argument("--datasets", type=str, default="")
@@ -1078,3 +1139,69 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+# ---------------------------------------------------------------------------
+# P99 Per-Region Native Field Cache (24h TTL) & Local Prescreener Bridge
+# ---------------------------------------------------------------------------
+def resolve_region_fields_cache_path() -> Path:
+    state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR", r"C:\quant_envs\state"))
+    return state_dir / "region_fields_cache.json"
+
+
+def load_region_fields_cache(ttl_seconds: int = 86400) -> dict[str, dict[str, list[str]]]:
+    """Load cached per-region native datasets->fields mapping if within 24h TTL."""
+    import json as _json
+    import time as _time
+
+    fp = resolve_region_fields_cache_path()
+    if not fp.exists():
+        return {}
+    try:
+        obj = _json.loads(fp.read_text(encoding="utf-8"))
+        ts = float(obj.get("updated_at_epoch", 0.0) or 0.0)
+        if (_time.time() - ts) > float(ttl_seconds):
+            return {}
+        data = obj.get("regions")
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_region_fields_cache(region_datasets_fields: dict[str, dict[str, list[str]]]) -> None:
+    """Atomically persist per-region native fields cache outside Google Drive."""
+    import json as _json
+    import time as _time
+
+    fp = resolve_region_fields_cache_path()
+    try:
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        tmp = fp.with_suffix(".json.tmp")
+        tmp.write_text(
+            _json.dumps({"updated_at_epoch": _time.time(), "regions": region_datasets_fields}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        tmp.replace(fp)
+    except Exception:
+        pass
+
+
+def prescreen_pure_pv_batch_if_ready(
+    batch: list[dict[str, Any]],
+    panel: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Filter pure-PV expressions via local_alpha_prescreener while bypassing non-PV expressions straight to BRAIN."""
+    if not batch or not panel:
+        return batch
+    try:
+        from worldquant_brain.local_alpha_prescreener import is_pure_pv_fastexpr, prescreen_candidates
+    except Exception:
+        return batch
+    pv_items = [b for b in batch if is_pure_pv_fastexpr(str(b.get("expression") or ""))]
+    non_pv_items = [b for b in batch if not is_pure_pv_fastexpr(str(b.get("expression") or ""))]
+    if not pv_items:
+        return batch
+    res_list = prescreen_candidates([str(b.get("expression") or "") for b in pv_items], panel, bypass_non_pv=True)
+    passed_exprs = {r.expression for r in res_list if r.passed}
+    kept_pv = [b for b in pv_items if " ".join(str(b.get("expression") or "").strip().split()) in passed_exprs]
+    return non_pv_items + kept_pv

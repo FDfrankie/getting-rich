@@ -1,0 +1,307 @@
+r"""P99 Persistent Reserve Re-Test, 10-Region Porting & Orthogonal Evolution Engine.
+
+Eliminates the legacy 10-job cap and auto_submit=False bypass by maintaining a persistent
+SQLite `reserve_retest_queue` on `C:\quant_envs\state\alpha_vault.db` (via quant_core.db.managed_connection).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from quant_core.db import managed_connection
+from worldquant_brain.consultant_rules import (
+    GOLD_UNLOCKED_REGIONS_10,
+    GRAND_MASTER_LOCKED_REGIONS,
+    sanitize_regional_sim_settings,
+)
+
+DEFAULT_RETEST_MASTER_VAULT = (
+    Path(__file__).resolve().parents[1]
+    / "BRAIN_官方知識庫與研究紀錄"
+    / "consultant_retest_master_vault.json"
+)
+
+
+def _canonical_skeleton(expr: str) -> str:
+    s = re.sub(r"\s+", "", str(expr or "").lower())
+    s = re.sub(r"\d+(?:\.\d+)?", "N", s)
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()[:16]
+
+
+def _strip_ts_backfill(expr: str) -> str:
+    """Remove ts_backfill(x, N) wrapper to produce Power-Pool-Clean variant."""
+    return re.sub(r"ts_backfill\(\s*([^,()]+)\s*,\s*\d+\s*\)", r"\1", str(expr or ""))
+
+
+def _job_id(job_type: str, region: str, expression: str, sim_mode: str) -> str:
+    raw = f"{job_type}|{region.upper()}|{sim_mode.upper()}|{expression.strip()}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+class ReserveRetestEngine:
+    """Persistent scheduler for RESERVE_FULL_RETEST, RESERVE_10REGION_PORT, and RESERVE_ORTHO_EVOLVE."""
+
+    def __init__(self, db_path: str | Path) -> None:
+        self.db_path = str(db_path)
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with managed_connection(self.db_path, immediate_write=True) as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS reserve_retest_queue (
+                    job_id TEXT PRIMARY KEY,
+                    job_type TEXT NOT NULL,
+                    source_alpha_id TEXT NOT NULL DEFAULT '',
+                    target_region TEXT NOT NULL DEFAULT 'USA',
+                    simulation_mode TEXT NOT NULL DEFAULT 'FULL',
+                    expression TEXT NOT NULL,
+                    settings_json TEXT NOT NULL,
+                    priority REAL NOT NULL DEFAULT 1.0,
+                    status TEXT NOT NULL DEFAULT 'PENDING',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_rrq_status_prio ON reserve_retest_queue(status, priority DESC)"
+            )
+            conn.commit()
+
+    def load_reserve_pool(
+        self,
+        *,
+        master_vault_json: str | Path | None = None,
+        min_sharpe: float = 1.50,
+        min_fitness: float = 1.20,
+    ) -> list[dict[str, Any]]:
+        """Aggregate high-scoring Reserve alphas from SQLite + master JSON, deduplicated by AST skeleton."""
+        rows: list[dict[str, Any]] = []
+        try:
+            with managed_connection(self.db_path, readonly=True) as conn:
+                tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "brain_candidate_pool" in tables:
+                    q = conn.execute(
+                        """
+                        SELECT alpha_id, expression, sharpe, fitness, turnover, settings_json
+                        FROM brain_candidate_pool
+                        WHERE status IN ('CONSULTANT_RESERVE', 'PENDING', 'SUBMITTED')
+                          AND (sharpe >= ? OR fitness >= ?)
+                        ORDER BY fitness DESC, sharpe DESC
+                        """,
+                        (float(min_sharpe), float(min_fitness)),
+                    ).fetchall()
+                    for aid, expr, sh, fit, tv, sjson in q:
+                        if not expr:
+                            continue
+                        sett = {}
+                        if sjson:
+                            try:
+                                sett = json.loads(sjson)
+                            except Exception:
+                                sett = {}
+                        rows.append(
+                            {
+                                "alpha_id": str(aid or ""),
+                                "expression": str(expr),
+                                "sharpe": float(sh or 0.0),
+                                "fitness": float(fit or 0.0),
+                                "turnover": float(tv or 0.0),
+                                "region": str((sett or {}).get("region") or "USA").upper(),
+                                "settings": sett if isinstance(sett, dict) else {},
+                            }
+                        )
+        except Exception:
+            pass
+
+        mj = Path(master_vault_json) if master_vault_json is not None else DEFAULT_RETEST_MASTER_VAULT
+        if mj.exists():
+            try:
+                raw_json = json.loads(mj.read_text(encoding="utf-8"))
+                items = raw_json if isinstance(raw_json, list) else (raw_json.get("alphas") or raw_json.get("records") or [])
+                for it in items:
+                    if not isinstance(it, Mapping):
+                        continue
+                    sh = float(it.get("sharpe") or 0.0)
+                    fit = float(it.get("fitness") or 0.0)
+                    expr = str(it.get("expression") or "").strip()
+                    if expr and (sh >= min_sharpe or fit >= min_fitness):
+                        sett = dict(it.get("settings") or {}) if isinstance(it.get("settings"), Mapping) else {}
+                        rows.append(
+                            {
+                                "alpha_id": str(it.get("alpha_id") or ""),
+                                "expression": expr,
+                                "sharpe": sh,
+                                "fitness": fit,
+                                "turnover": float(it.get("turnover") or 0.0),
+                                "region": str(it.get("region") or sett.get("region") or "USA").upper(),
+                                "settings": sett,
+                            }
+                        )
+            except Exception:
+                pass
+
+        rows.sort(key=lambda r: (r["fitness"], r["sharpe"]), reverse=True)
+        deduped: list[dict[str, Any]] = []
+        seen_skel: set[str] = set()
+        for r in rows:
+            sk = _canonical_skeleton(r["expression"])
+            if sk not in seen_skel:
+                seen_skel.add(sk)
+                r["skeleton"] = sk
+                deduped.append(r)
+        return deduped
+
+    def seed_jobs(
+        self,
+        reserve_alphas: Sequence[Mapping[str, Any]],
+        *,
+        unlocked_regions: Sequence[str] | None = None,
+        max_full_retest: int = 200,
+        max_port_sources: int = 120,
+        max_ortho_pairs: int = 60,
+    ) -> int:
+        """Populate reserve_retest_queue with RESERVE_FULL_RETEST, RESERVE_10REGION_PORT, and RESERVE_ORTHO_EVOLVE jobs."""
+        regs = [
+            str(r).strip().upper()
+            for r in (unlocked_regions or GOLD_UNLOCKED_REGIONS_10)
+            if str(r).strip().upper() not in GRAND_MASTER_LOCKED_REGIONS
+        ]
+        if not regs:
+            regs = list(GOLD_UNLOCKED_REGIONS_10)
+
+        now = datetime.now(timezone.utc).isoformat()
+        jobs: list[tuple[str, str, str, str, str, str, str, float]] = []
+
+        # (a) RESERVE_FULL_RETEST — original region FULL re-simulation with clean Consultant settings
+        for r in list(reserve_alphas)[:max_full_retest]:
+            expr = str(r.get("expression") or "").strip()
+            if not expr:
+                continue
+            orig_reg = str(r.get("region") or (r.get("settings") or {}).get("region") or "USA").upper()
+            if orig_reg in GRAND_MASTER_LOCKED_REGIONS:
+                orig_reg = "USA"
+            clean_expr = _strip_ts_backfill(expr)
+            if float(r.get("turnover") or 0.0) > 0.30 and "ts_target_tvr_decay" not in clean_expr:
+                clean_expr = f"ts_target_tvr_decay({clean_expr}, 0.18)"
+            sett = sanitize_regional_sim_settings(
+                {**dict(r.get("settings") or {}), "region": orig_reg, "simulationMode": "FULL"},
+                consultant_mode=True,
+                quick_mode=False,
+            )
+            sett["simulationMode"] = "FULL"
+            prio = round(float(r.get("fitness") or 0.0) * 1.5 + float(r.get("sharpe") or 0.0) + 10.0, 4)
+            jid = _job_id("RESERVE_FULL_RETEST", orig_reg, clean_expr, "FULL")
+            jobs.append((jid, "RESERVE_FULL_RETEST", str(r.get("alpha_id") or ""), orig_reg, "FULL", clean_expr, json.dumps(sett), prio))
+
+        # (b) RESERVE_10REGION_PORT — port across all 9 non-origin unlocked Gold regions (QUICK probe -> FULL promote)
+        for r in list(reserve_alphas)[:max_port_sources]:
+            expr = str(r.get("expression") or "").strip()
+            if not expr:
+                continue
+            orig_reg = str(r.get("region") or (r.get("settings") or {}).get("region") or "USA").upper()
+            base_prio = float(r.get("fitness") or 0.0) * 1.2 + float(r.get("sharpe") or 0.0)
+            for tgt in regs:
+                if tgt == orig_reg or tgt in GRAND_MASTER_LOCKED_REGIONS:
+                    continue
+                sett = sanitize_regional_sim_settings(
+                    {"region": tgt, "delay": 1, "simulationMode": "QUICK"},
+                    consultant_mode=True,
+                    quick_mode=True,
+                )
+                if tgt in ("JPN", "ASI"):
+                    sett["maxTrade"] = "ON"
+                if tgt in ("EUR", "ASI", "GLB"):
+                    sett["neutralization"] = "COUNTRY"
+                elif tgt == "CHN" and str(sett.get("neutralization") or "").upper() in ("COUNTRY", "STATISTICAL"):
+                    sett["neutralization"] = "SUBINDUSTRY"
+                sett["simulationMode"] = "QUICK"
+                jid = _job_id("RESERVE_10REGION_PORT", tgt, expr, "QUICK")
+                jobs.append((jid, "RESERVE_10REGION_PORT", str(r.get("alpha_id") or ""), tgt, "QUICK", expr, json.dumps(sett), round(base_prio + 5.0, 4)))
+
+        # (c) RESERVE_ORTHO_EVOLVE — pairwise orthogonal synthesis of distinct-skeleton top reserves
+        top_list = list(reserve_alphas)[: max(2, int(max_ortho_pairs ** 0.5) + 8)]
+        pairs_added = 0
+        for i in range(len(top_list)):
+            if pairs_added >= max_ortho_pairs:
+                break
+            for j in range(i + 1, len(top_list)):
+                if pairs_added >= max_ortho_pairs:
+                    break
+                a, b = top_list[i], top_list[j]
+                ea, eb = _strip_ts_backfill(str(a.get("expression") or "").strip()), _strip_ts_backfill(str(b.get("expression") or "").strip())
+                if not ea or not eb or ea == eb:
+                    continue
+                reg = str(a.get("region") or "USA").upper()
+                if reg in GRAND_MASTER_LOCKED_REGIONS:
+                    reg = "USA"
+                sett = sanitize_regional_sim_settings({"region": reg, "delay": 1, "simulationMode": "FULL"}, consultant_mode=True, quick_mode=False)
+                sett["simulationMode"] = "FULL"
+                prio = round((float(a.get("sharpe") or 0.0) + float(b.get("sharpe") or 0.0)) * 0.5 + 7.0, 4)
+                for synth_expr in (
+                    f"group_neutralize(vector_neut(rank({ea}), rank({eb})), subindustry)",
+                    f"group_neutralize(regression_proj(rank({ea}), rank({eb})), industry)",
+                    f"0.5 * group_rank({ea}, subindustry) + 0.5 * group_rank({eb}, subindustry)",
+                ):
+                    jid = _job_id("RESERVE_ORTHO_EVOLVE", reg, synth_expr, "FULL")
+                    jobs.append((jid, "RESERVE_ORTHO_EVOLVE", f"{a.get('alpha_id','')}+{b.get('alpha_id','')}", reg, "FULL", synth_expr, json.dumps(sett), prio))
+                pairs_added += 1
+
+        inserted = 0
+        with managed_connection(self.db_path, immediate_write=True) as conn:
+            for row in jobs:
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO reserve_retest_queue
+                    (job_id, job_type, source_alpha_id, target_region, simulation_mode, expression, settings_json, priority, status, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)
+                    """,
+                    (*row, now, now),
+                )
+                inserted += cur.rowcount
+            conn.commit()
+        return inserted
+
+    def pop_next_batch(self, batch_size: int = 2) -> list[dict[str, Any]]:
+        """Atomically claim the next highest-priority PENDING batch from reserve_retest_queue."""
+        now = datetime.now(timezone.utc).isoformat()
+        claimed: list[dict[str, Any]] = []
+        with managed_connection(self.db_path, immediate_write=True) as conn:
+            rows = conn.execute(
+                """
+                SELECT job_id, job_type, source_alpha_id, target_region, simulation_mode, expression, settings_json
+                FROM reserve_retest_queue
+                WHERE status = 'PENDING'
+                ORDER BY priority DESC, created_at ASC
+                LIMIT ?
+                """,
+                (max(1, int(batch_size)),),
+            ).fetchall()
+            for jid, jtype, src_id, reg, smode, expr, sjson in rows:
+                conn.execute(
+                    "UPDATE reserve_retest_queue SET status = 'DISPATCHED', updated_at = ? WHERE job_id = ?",
+                    (now, jid),
+                )
+                sett = json.loads(sjson) if sjson else {"region": reg, "simulationMode": smode}
+                claimed.append(
+                    {
+                        "job_id": jid,
+                        "expression": expr,
+                        "settings": sett,
+                        "stage": "STAGE2_FULL_PROMOTE" if smode == "FULL" else "STAGE1",
+                        "dataset_id": f"{jtype.lower()}_{reg.lower()}",
+                        "source_alpha_id": src_id,
+                    }
+                )
+            conn.commit()
+        return claimed
+
+    def pending_count(self) -> int:
+        with managed_connection(self.db_path, readonly=True) as conn:
+            row = conn.execute("SELECT COUNT(*) FROM reserve_retest_queue WHERE status = 'PENDING'").fetchone()
+            return int(row[0] or 0) if row else 0

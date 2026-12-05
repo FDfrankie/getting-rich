@@ -16,6 +16,11 @@ from data_persistence.env_loader import (
     resolve_quant_env_path,
 )
 
+try:
+    load_quant_dotenv()
+except Exception:
+    pass
+
 _TRUE_TOKENS = frozenset({"1", "true", "yes", "on"})
 _FALSE_TOKENS = frozenset({"0", "false", "no", "off"})
 

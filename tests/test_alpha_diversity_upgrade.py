@@ -54,7 +54,7 @@ class TestAlphaDiversityUpgrade(unittest.TestCase):
         db_file = str(pathlib.Path(tempfile.mkdtemp()) / "pool.db")
         bc = BrainClient(email="test@example.com", password="secret")
         bc.quota_db_path = db_file
-        with patch.dict(os.environ, {"BRAIN_SUBMIT_ORDER": "best_first", "BRAIN_RESERVE_MIN_SHARPE": "99", "BRAIN_RESERVE_MIN_FITNESS": "99"}):
+        with patch.dict(os.environ, {"BRAIN_AUTO_SUBMIT_ENABLED": "true", "BRAIN_SUBMIT_ORDER": "best_first", "BRAIN_RESERVE_MIN_SHARPE": "99", "BRAIN_RESERVE_MIN_FITNESS": "99"}):
             bc.stage_candidate_for_daily_selection(
                 "A1",
                 "ts_decay_linear(group_neutralize(rank(debt / (abs(equity) + 0.001)), industry), 5)",
@@ -140,7 +140,7 @@ class TestAlphaDiversityUpgrade(unittest.TestCase):
         bc = BrainClient(email="test@example.com", password="secret")
         bc.quota_db_path = db_file
         bc.authenticated = True
-        with patch.dict(os.environ, {"BRAIN_SUBMIT_ORDER": "best_first", "BRAIN_RESERVE_MIN_SHARPE": "99", "BRAIN_RESERVE_MIN_FITNESS": "99"}):
+        with patch.dict(os.environ, {"BRAIN_AUTO_SUBMIT_ENABLED": "true", "BRAIN_SUBMIT_ORDER": "best_first", "BRAIN_RESERVE_MIN_SHARPE": "99", "BRAIN_RESERVE_MIN_FITNESS": "99"}):
             bc.stage_candidate_for_daily_selection("YEST_TOP", "group_neutralize(rank(debt / (abs(equity) + 0.001)), industry)", 1.36, 1.21, 0.022, 0.002, day_str="2026-11-18")
             # Force insert a second clone from yesterday with lower score
             conn = sqlite3.connect(db_file)

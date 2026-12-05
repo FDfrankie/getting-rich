@@ -777,6 +777,7 @@ def _sim_hash(expression: str, settings: Mapping[str, Any]) -> str:
         "universe": str(settings.get("universe") or "TOP3000").strip().upper(),
         "delay": delay_val,
         "maxTrade": str(settings.get("maxTrade") or "OFF").strip().upper(),
+        "simulationMode": str(settings.get("simulationMode") or "FULL").strip().upper(),
     }
     return hashlib.sha256(json.dumps(norm, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -2006,3 +2007,217 @@ class TwoStageAlphaFunnel:
             "top_rl_arms": rl_rows,
             "datasets": ds_rows,
         }
+
+
+# ---------------------------------------------------------------------------
+# P98 Consultant Profit-Max: 12.5% / 30% Turnover Kink & IPS Reward
+# ---------------------------------------------------------------------------
+def compute_turnover_kink_penalty(turnover: float) -> float:
+    """Piecewise turnover penalty reflecting BRAIN Fitness denominator & Consultant IPS kink at 12.5% and 30%."""
+    tv = max(0.0, float(turnover))
+    if tv < 0.01:
+        return 0.50
+    if tv <= 0.125:
+        return 0.0
+    if tv <= 0.30:
+        return 0.85 * ((tv - 0.125) / 0.175)
+    return 0.85 + 2.20 * ((tv - 0.30) / 0.40)
+
+
+def compute_ips_reward(
+    *,
+    sharpe: float,
+    fitness: float,
+    turnover: float,
+    returns: float = 0.0,
+    sub_universe_sharpe: float = 0.0,
+    is_power_pool: bool = False,
+    is_atom: bool = False,
+) -> float:
+    """Estimate Consultant IPS-aligned reward with 12.5%/30% turnover kink and Power Pool/ATOM bonuses."""
+    sh = float(sharpe)
+    fit = float(fitness)
+    ret = float(returns)
+    sub_sh = float(sub_universe_sharpe)
+    penalty = compute_turnover_kink_penalty(turnover)
+    base = 0.50 * sh + 0.35 * fit + 0.15 * max(0.0, sub_sh) + 0.80 * max(0.0, ret)
+    bonus = (0.25 if is_power_pool else 0.0) + (0.20 if is_atom else 0.0)
+    return round(base + bonus - penalty, 6)
+
+
+# ---------------------------------------------------------------------------
+# P99 4-Track High-Yield Alpha Generation Engine
+# ---------------------------------------------------------------------------
+POWER_POOL_CLEAN_PROBES: tuple[tuple[str, str], ...] = (
+    # Track A (35%): Zero ts_backfill, zero group_backfill, <=3 fields, <=8 total ops
+    ("pp_clean_z60_sub", "group_rank(ts_zscore({f}, 60), subindustry)"),
+    ("pp_clean_rank126_ind", "group_rank(ts_rank({f}, 126), industry)"),
+    ("pp_clean_delta20_std60", "group_rank(ts_delta({f}, 20) / (ts_std_dev({f}, 60) + 0.001), subindustry)"),
+    ("pp_clean_tvr_decay15", "ts_target_tvr_decay(group_neutralize(rank({f}), industry), 0.15)"),
+    ("pp_clean_cap_norm_tvr", "ts_target_tvr_decay(group_rank({f} / (cap + 0.001), subindustry), 0.18)"),
+    ("pp_clean_av_diff60", "group_rank(ts_av_diff({f}, 60), industry)"),
+    ("pp_clean_scale120_sub", "group_rank(ts_scale({f}, 120), subindustry)"),
+    ("pp_clean_decay10_neg", "ts_decay_linear(group_rank(-{f}, subindustry), 10)"),
+)
+
+GOLD_UNUSED_OP_PROBES: tuple[tuple[str, str], ...] = (
+    # Track C (15%): Activate previously unused Gold operators
+    ("gold_vector_neut_ret", "group_neutralize(vector_neut(rank({f}), rank(returns)), subindustry)"),
+    ("gold_regression_proj_vol", "group_rank(regression_proj(rank({f}), rank(ts_std_dev(returns, 60))), industry)"),
+    ("gold_vector_proj_cap", "group_rank(vector_proj(rank({f}), rank(cap)), subindustry)"),
+    ("gold_ts_entropy_filter", "group_rank(-ts_entropy(returns, 20) * ts_rank({f}, 63), industry)"),
+    ("gold_arg_max_min_spread", "group_rank(ts_arg_max({f}, 60) - ts_arg_min({f}, 60), subindustry)"),
+    ("gold_ts_cov_ret60", "group_rank(ts_covariance({f}, returns, 60), subindustry)"),
+    ("gold_tvr_decay18_neut", "ts_target_tvr_decay(group_neutralize(ts_zscore({f}, 63), subindustry), 0.18)"),
+)
+
+VECTOR_AGG_OPS: tuple[str, ...] = ("vec_avg", "vec_max", "vec_min", "vec_range", "vec_stddev", "vec_count")
+
+
+def classify_field_semantic_role(field_name: str, field_type: str = "") -> str:
+    """Classify a BRAIN data field into an economic role for Track B multi-field pairing."""
+    fn = str(field_name or "").strip().lower()
+    ft = str(field_type or "").strip().upper()
+    if ft == "VECTOR" or fn.startswith("vec_") or "_vec" in fn:
+        return "vector"
+    if any(k in fn for k in ("roe", "roa", "margin", "ebit", "ebitda", "income", "profit", "gross")):
+        return "profitability"
+    if any(k in fn for k in ("cash", "fcf", "ocf", "capex", "dividend")):
+        return "cashflow"
+    if any(k in fn for k in ("cap", "ev", "book", "sales", "rev", "price", "pe", "pb", "val")):
+        return "valuation"
+    if any(k in fn for k in ("est_", "eps", "anl", "analyst", "target", "rec", "revise", "surprise")):
+        return "revision"
+    if any(k in fn for k in ("iv", "implied", "skew", "put", "call", "opt", "gamma", "delta")):
+        return "option_iv"
+    if any(k in fn for k in ("vol", "std", "var", "beta", "risk", "sigma")):
+        return "volatility"
+    if any(k in fn for k in ("adv", "volume", "turnover", "liq", "spread", "vwap", "close")):
+        return "liquidity"
+    return "generic"
+
+
+def build_four_track_candidates(
+    fields: list[str | Mapping[str, Any]],
+    *,
+    region: str = "USA",
+    dataset_id: str = "fundamental6",
+    near_miss_alphas: list[Mapping[str, Any]] | None = None,
+    limit: int = 24,
+) -> list[dict[str, Any]]:
+    """Generate a 4-track high-yield candidate batch (35% Track A PP-Clean, 35% Track B Economic Pair,
+    15% Track C Unused Gold Ops, 15% Track D Near-Miss Orthogonal Synthesis).
+    """
+    norm_fields: list[tuple[str, str]] = []
+    for item in fields or []:
+        if isinstance(item, Mapping):
+            fname = str(item.get("id") or item.get("name") or "").strip()
+            ftype = str(item.get("type") or "").strip().upper()
+        else:
+            fname = str(item or "").strip()
+            ftype = ""
+        if fname:
+            norm_fields.append((fname, classify_field_semantic_role(fname, ftype)))
+
+    by_role: dict[str, list[str]] = {}
+    for fname, role in norm_fields:
+        by_role.setdefault(role, []).append(fname)
+
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _push(track: str, name: str, expr: str, pp_clean: bool = False) -> None:
+        if expr in seen or len(out) >= limit:
+            return
+        seen.add(expr)
+        out.append(
+            {
+                "track": track,
+                "name": name,
+                "expression": expr,
+                "region": str(region).upper(),
+                "dataset_id": str(dataset_id),
+                "power_pool_clean": pp_clean,
+            }
+        )
+
+    # Track A (35%): Power-Pool-Clean (ZERO ts_backfill / group_backfill)
+    n_a = max(1, int(round(limit * 0.35)))
+    non_vec = [f for f, r in norm_fields if r != "vector"] or [f for f, _ in norm_fields]
+    for idx, f in enumerate(non_vec):
+        if len(out) >= n_a:
+            break
+        pname, tmpl = POWER_POOL_CLEAN_PROBES[idx % len(POWER_POOL_CLEAN_PROBES)]
+        _push("TRACK_A_PP_CLEAN", f"{pname}_{idx}", tmpl.format(f=f), pp_clean=True)
+
+    # Track B (35%): Economic Multi-Field Pairing & VECTOR Aggregation
+    n_b_target = len(out) + max(1, int(round(limit * 0.35)))
+    # 1) VECTOR fields with vec_avg/vec_max/vec_min/vec_range/vec_stddev/vec_count
+    for v_idx, vf in enumerate(by_role.get("vector", [])):
+        if len(out) >= n_b_target:
+            break
+        vop = VECTOR_AGG_OPS[v_idx % len(VECTOR_AGG_OPS)]
+        _push("TRACK_B_ECONOMIC_PAIR", f"vec_{vop}_{v_idx}", f"group_rank(ts_zscore({vop}({vf}), 60), subindustry)", pp_clean=True)
+    # 2) Profitability / Cashflow vs Valuation
+    qual_fields = by_role.get("profitability", []) + by_role.get("cashflow", [])
+    val_fields = by_role.get("valuation", [])
+    for qi, qf in enumerate(qual_fields):
+        if len(out) >= n_b_target:
+            break
+        vf = val_fields[qi % len(val_fields)] if val_fields else "cap"
+        _push(
+            "TRACK_B_ECONOMIC_PAIR",
+            f"econ_qual_val_{qi}",
+            f"group_rank(ts_rank({qf} / (abs({vf}) + 0.001), 126), subindustry)",
+            pp_clean=True,
+        )
+    # 3) Revision x Low-Vol / Option IV
+    rev_fields = by_role.get("revision", [])
+    iv_fields = by_role.get("option_iv", []) + by_role.get("volatility", [])
+    for ri, rf in enumerate(rev_fields):
+        if len(out) >= n_b_target:
+            break
+        if iv_fields:
+            ivf = iv_fields[ri % len(iv_fields)]
+            expr = f"rank(ts_delta({rf}, 20)) * rank(-ts_zscore({ivf}, 60))"
+        else:
+            expr = f"group_rank(ts_zscore({rf}, 63), industry) * (1 - 0.5 * rank(ts_std_dev(returns, 60)))"
+        _push("TRACK_B_ECONOMIC_PAIR", f"econ_rev_vol_{ri}", expr, pp_clean=False)
+    # 4) Pairwise fallback across distinct non-vector fields
+    for i in range(0, max(0, len(non_vec) - 1)):
+        if len(out) >= n_b_target:
+            break
+        f1, f2 = non_vec[i], non_vec[(i + 1) % len(non_vec)]
+        if f1 != f2:
+            _push(
+                "TRACK_B_ECONOMIC_PAIR",
+                f"econ_ratio_{i}",
+                f"ts_target_tvr_decay(group_neutralize(rank({f1} / (abs({f2}) + 0.001)), industry), 0.15)",
+                pp_clean=True,
+            )
+
+    # Track C (15%): Unused Gold Operators
+    n_c_target = len(out) + max(1, int(round(limit * 0.15)))
+    for idx, f in enumerate(non_vec):
+        if len(out) >= n_c_target:
+            break
+        gname, gtmpl = GOLD_UNUSED_OP_PROBES[idx % len(GOLD_UNUSED_OP_PROBES)]
+        _push("TRACK_C_GOLD_OPS", f"{gname}_{idx}", gtmpl.format(f=f), pp_clean=False)
+
+    # Track D (15%): Near-Miss Orthogonal Synthesis & Turnover Repair
+    nm = [a for a in (near_miss_alphas or []) if str(a.get("expression") or "").strip()]
+    for i in range(len(nm)):
+        if len(out) >= limit:
+            break
+        expr_a = str(nm[i]["expression"]).strip()
+        tv_a = float(nm[i].get("turnover", 0.0) or 0.0)
+        if tv_a > 0.30:
+            _push("TRACK_D_NEARMISS_SYNTH", f"nm_tvr_repair_{i}", f"ts_target_tvr_decay(hump({expr_a}, hump=0.001), 0.20)")
+        if i + 1 < len(nm):
+            expr_b = str(nm[i + 1]["expression"]).strip()
+            if expr_a != expr_b:
+                _push("TRACK_D_NEARMISS_SYNTH", f"nm_vec_neut_{i}", f"group_neutralize(vector_neut(rank({expr_a}), rank({expr_b})), subindustry)")
+                _push("TRACK_D_NEARMISS_SYNTH", f"nm_reg_proj_{i}", f"group_neutralize(regression_proj(rank({expr_a}), rank({expr_b})), industry)")
+                _push("TRACK_D_NEARMISS_SYNTH", f"nm_blend_{i}", f"0.5 * group_rank({expr_a}, subindustry) + 0.5 * group_rank({expr_b}, subindustry)")
+
+    return out[:limit]

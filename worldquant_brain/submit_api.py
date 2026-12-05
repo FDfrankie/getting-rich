@@ -1537,6 +1537,14 @@ class BrainSubmitAPIMixin:
 
         is_block = data.get("is") if isinstance(data.get("is"), dict) else data
         reasons: list[str] = list(check_reasons)
+        try:
+            from worldquant_brain.pre_submission_gate import is_quick_simulation
+            _quick_msg_hit = "quick simulate" in str(data.get("is", {})).lower() or "quick simulate" in str(check_reasons).lower()
+            if is_quick_simulation(data) or _quick_msg_hit:
+                if "BLOCKED_QUICK_SIM_ONLY" not in reasons:
+                    reasons.append("BLOCKED_QUICK_SIM_ONLY")
+        except Exception as _silent_exc:
+            logger.debug("is_quick_simulation check failed: %s", _silent_exc)
 
         checks = is_block.get("checks") if isinstance(is_block, dict) else None
         has_pending_self_corr = False
@@ -1675,9 +1683,14 @@ class BrainSubmitAPIMixin:
         if enforce_checks:
             chk = self.verify_alpha_for_submission(str(alpha_id).strip())
             if not chk.get("passed", True):
+                _chk_reasons = list(chk.get("reasons") or [])
+                _is_quick_only = "BLOCKED_QUICK_SIM_ONLY" in _chk_reasons or any("quick simulate" in str(x).lower() for x in _chk_reasons)
+                _fail_status = "NEEDS_FULL_SIMULATE" if _is_quick_only else "SUBMISSION_CHECK_FAILED"
                 return {
                     "success": False,
-                    "status": "SUBMISSION_CHECK_FAILED",
+                    "status": _fail_status,
+                    "retryable": False,
+                    "needs_full_simulate": _is_quick_only,
                     "alpha_id": alpha_id,
                     "reasons": chk.get("reasons", []),
                     "error": "未通過 WorldQuant BRAIN 提交前檢核: " + "; ".join(chk.get("reasons", [])),

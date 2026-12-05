@@ -281,6 +281,7 @@ class RiskManager:
         price: float,
         is_reduce_only: bool = False,
         context: dict[str, Any] | None = None,
+        now: datetime | None = None,
     ) -> RiskDecision:
         """
         全域唯一下單風控入口 (Centralized Risk Gate)
@@ -296,7 +297,7 @@ class RiskManager:
             reasons.append("BITUNIX_LIVE is locked without user confirmation token")
 
         # 2. 回撤與每日虧損熔斷
-        self._maybe_reset_daily_pnl()
+        self._maybe_reset_daily_pnl(now=now)
         drawdown = (self.peak_capital - self.current_capital) / (self.peak_capital + 1e-9)
         if self.is_halted or drawdown >= self.max_drawdown_limit:
             reasons.append(
@@ -603,3 +604,53 @@ class RiskManager:
             "liq_to_stop_ratio": round(liq_dist / stop_dist, 2),
             **audit_fields,
         }
+
+
+# ---------------------------------------------------------------------------
+# P98 Crypto Profit-Max: KL-Shrunk Fractional Kelly, HMM Posterior Throttle & CVaR Cap
+# ---------------------------------------------------------------------------
+def compute_kl_shrunk_kelly_fraction(
+    win_prob: float,
+    payoff_ratio: float,
+    n_samples: int = 30,
+    *,
+    prior_prob: float = 0.50,
+    kl_alpha: float = 15.0,
+    kelly_mult: float = 0.25,
+    max_fraction: float = 0.25,
+) -> float:
+    """Empirical-Bayes KL-shrunk fractional Kelly sizing to prevent small-sample over-betting."""
+    n = max(0, int(n_samples))
+    b = max(1e-6, float(payoff_ratio))
+    p_hat = max(0.01, min(0.99, float(win_prob)))
+    p_shrunk = (n * p_hat + float(kl_alpha) * float(prior_prob)) / (n + float(kl_alpha))
+    q = 1.0 - p_shrunk
+    raw_kelly = (p_shrunk * b - q) / b
+    if raw_kelly <= 0.0:
+        return 0.0
+    return round(min(float(max_fraction), raw_kelly * float(kelly_mult)), 6)
+
+
+def compute_hmm_posterior_throttle(p_high_vol: float, *, min_scale: float = 0.25) -> float:
+    """Continuous regime throttle from HMM high-volatility posterior p_high in [0, 1]."""
+    p = max(0.0, min(1.0, float(p_high_vol)))
+    return round(max(float(min_scale), 1.0 - (1.0 - float(min_scale)) * p), 6)
+
+
+def compute_cvar_position_cap(
+    returns_window: list[float] | tuple[float, ...],
+    *,
+    alpha: float = 0.05,
+    max_cvar_pct: float = 0.03,
+    min_scale: float = 0.20,
+) -> float:
+    """Compute position scale cap in [min_scale, 1.0] from historical Expected Shortfall (CVaR)."""
+    vals = sorted(float(r) for r in returns_window if r is not None)
+    if len(vals) < 10:
+        return 1.0
+    k = max(1, int(len(vals) * float(alpha)))
+    tail = vals[:k]
+    cvar = abs(min(0.0, sum(tail) / len(tail)))
+    if cvar <= 1e-9 or cvar <= float(max_cvar_pct):
+        return 1.0
+    return round(max(float(min_scale), min(1.0, float(max_cvar_pct) / cvar)), 6)

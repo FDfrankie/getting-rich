@@ -1,9 +1,11 @@
 """Comprehensive offline verification tests for all 14 files in antigravity_complete_enhancements."""
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from crypto_trading.risk_manager import RiskManager
 from crypto_trading.walk_forward_guard import (
@@ -44,33 +46,34 @@ class TestAntigravityEnhancements(unittest.TestCase):
             return {"success": True, "status": "SUBMITTED"}
 
         svc = DirectSubmitService(_submit)
-        blocked = svc.submit_existing_alpha({
-            "brain_alpha_id": "ALPHA_BAD",
-            "metrics_source": "LOCAL_PROXY",
-            "sharpe": 1.8,
-            "fitness": 1.4,
-            "turnover": 0.2,
-        })
-        self.assertFalse(blocked["success"])
-        self.assertIn("PRE_SUBMISSION_GATE", blocked["error"])
-        self.assertEqual(called["count"], 0)
+        with patch.dict(os.environ, {"BRAIN_AUTO_SUBMIT_ENABLED": "true"}):
+            blocked = svc.submit_existing_alpha({
+                "brain_alpha_id": "ALPHA_BAD",
+                "metrics_source": "LOCAL_PROXY",
+                "sharpe": 1.8,
+                "fitness": 1.4,
+                "turnover": 0.2,
+            })
+            self.assertFalse(blocked["success"])
+            self.assertIn("PRE_SUBMISSION_GATE", blocked["error"])
+            self.assertEqual(called["count"], 0)
 
-        passed = svc.submit_existing_alpha({
-            "brain_alpha_id": "ALPHA_GOOD",
-            "official_simulation_id": "SIM_GOOD",
-            "metrics_source": "WORLDQUANT_BRAIN",
-            "status": "BRAIN_COMPLETE",
-            "sharpe": 1.75,
-            "fitness": 1.30,
-            "turnover": 0.22,
-            "self_correlation": 0.35,
-            "max_instrument_weight": 0.04,
-            "weight_test_passed": True,
-            "sub_universe_passed": True,
-            "bias_test_passed": True,
-        })
-        self.assertTrue(passed["success"])
-        self.assertEqual(called["count"], 1)
+            passed = svc.submit_existing_alpha({
+                "brain_alpha_id": "ALPHA_GOOD",
+                "official_simulation_id": "SIM_GOOD",
+                "metrics_source": "WORLDQUANT_BRAIN",
+                "status": "BRAIN_COMPLETE",
+                "sharpe": 1.75,
+                "fitness": 1.30,
+                "turnover": 0.22,
+                "self_correlation": 0.35,
+                "max_instrument_weight": 0.04,
+                "weight_test_passed": True,
+                "sub_universe_passed": True,
+                "bias_test_passed": True,
+            })
+            self.assertTrue(passed["success"])
+            self.assertEqual(called["count"], 1)
 
     def test_submission_service_gates_candidates(self) -> None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:

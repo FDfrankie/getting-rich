@@ -73,6 +73,7 @@ def _read_xlsx_sheets(xlsx_path: Path) -> dict[str, list[list[str]]]:
 def test_p43_worst_first_prioritizes_likely_duplicates_and_allows_clones_in_bronze(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "true")
     monkeypatch.delenv("BRAIN_CONSULTANT_MODE", raising=False)
     monkeypatch.setenv("BRAIN_SUBMIT_ORDER", "worst_first")
     monkeypatch.setenv("BRAIN_RESERVE_MIN_SHARPE", "1.50")
@@ -122,6 +123,7 @@ def test_p43_worst_first_prioritizes_likely_duplicates_and_allows_clones_in_bron
 def test_p43_rejected_alpha_pruned_from_backup_and_never_rearchived(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "true")
     monkeypatch.delenv("BRAIN_CONSULTANT_MODE", raising=False)
     monkeypatch.setenv("BRAIN_SUBMIT_ORDER", "worst_first")
     monkeypatch.setenv("BRAIN_RESERVE_MIN_SHARPE", "1.50")
@@ -209,6 +211,7 @@ def test_p43_rejected_alpha_pruned_from_backup_and_never_rearchived(
 def test_p43_submitted_alpha_removed_from_xlsx_and_consultant_reserve_protected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "true")
     monkeypatch.delenv("BRAIN_CONSULTANT_MODE", raising=False)
     monkeypatch.setenv("BRAIN_SUBMIT_ORDER", "worst_first")
     monkeypatch.setenv("BRAIN_RESERVE_MIN_SHARPE", "1.50")

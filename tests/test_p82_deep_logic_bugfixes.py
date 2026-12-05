@@ -20,7 +20,7 @@ def test_p82_risk_manager_daily_pnl_and_utc_midnight_reset():
     from crypto_trading.bot_runner import CryptoTradingBot
     from crypto_trading.risk_manager import RiskManager
 
-    t_day1 = datetime(2026, 12, 4, 18, 0, tzinfo=timezone.utc)
+    t_day1 = datetime.now(timezone.utc).replace(hour=18, minute=0, second=0, microsecond=0)
     t_day2 = t_day1 + timedelta(days=1)
 
     rm = RiskManager(initial_capital=10000.0)
@@ -49,7 +49,7 @@ def test_p82_risk_manager_daily_pnl_and_utc_midnight_reset():
 
     # UTC midnight rollover resets daily_pnl cleanly
     assert rm.record_realized_pnl(10.0, now=t_day2) == 10.0
-    assert rm.daily_pnl_utc_date == "2026-12-05"
+    assert rm.daily_pnl_utc_date == t_day2.strftime("%Y-%m-%d")
 
     # Bot paper close wires realized PnL into RiskManager.daily_pnl
     bot = CryptoTradingBot(symbol="ETH/USDT", exec_timeframe="4h")

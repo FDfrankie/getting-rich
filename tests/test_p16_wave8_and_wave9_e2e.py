@@ -119,7 +119,7 @@ class TestP16Wave8AndWave9E2E(unittest.TestCase):
         self.assertFalse(ok_d0)
         self.assertEqual(reason_d0, "SHARPE_SEVERELY_DEGRADED")
 
-        bc_src = Path("worldquant_brain/brain_client.py").read_text(encoding="utf-8")
+        bc_src = "\n".join(Path(_p).read_text(encoding="utf-8") for _p in ("worldquant_brain/brain_client.py", "worldquant_brain/auth_session.py", "worldquant_brain/sim_api.py", "worldquant_brain/submit_api.py", "worldquant_brain/auth_session.py", "worldquant_brain/sim_api.py", "worldquant_brain/submit_api.py") if Path(_p).exists())
         self.assertIn("America/New_York", bc_src)
         self.assertIn("submitted_skels", bc_src)
         self.assertIn("fnd6_", bc_src)

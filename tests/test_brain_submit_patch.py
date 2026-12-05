@@ -35,16 +35,17 @@ class TestBrainSubmitPatch(unittest.TestCase):
             auth_resp = MagicMock(status_code=201)
             check_ok_resp = MagicMock(
                 status_code=200,
-                content=b'{"is":{"sharpe":1.65,"fitness":1.3,"turnover":0.25,"margin":0.0018,"checks":[{"name":"SELF_CORRELATION","result":"PASS"}]}}',
+                content=b'{"status":"ACTIVE","is":{"sharpe":1.65,"fitness":1.3,"turnover":0.25,"margin":0.0018,"checks":[{"name":"SELF_CORRELATION","result":"PASS"}]}}',
             )
             check_ok_resp.json.return_value = {
+                "status": "ACTIVE",
                 "is": {
                     "sharpe": 1.65,
                     "fitness": 1.30,
                     "turnover": 0.25,
                     "margin": 0.0018,
                     "checks": [{"name": "SELF_CORRELATION", "result": "PASS"}],
-                }
+                },
             }
             sess.get.return_value = check_ok_resp
             sub_resp = MagicMock(status_code=200, headers={}, content=b'{"status":"COMPLETE"}')
@@ -111,8 +112,8 @@ class TestBrainSubmitPatch(unittest.TestCase):
                 MagicMock(status_code=200, headers={}, content=b'{"status":"COMPLETE"}'),
                 MagicMock(status_code=200, headers={}, content=b'{"status":"COMPLETE"}'),
             ]
-            ok_resp = MagicMock(status_code=200, content=b'{"is":{"sharpe":1.7,"fitness":1.4,"turnover":0.2,"margin":0.002}}')
-            ok_resp.json.return_value = {"is": {"sharpe": 1.7, "fitness": 1.4, "turnover": 0.2, "margin": 0.002}}
+            ok_resp = MagicMock(status_code=200, content=b'{"status":"ACTIVE","is":{"sharpe":1.7,"fitness":1.4,"turnover":0.2,"margin":0.002}}')
+            ok_resp.json.return_value = {"status": "ACTIVE", "is": {"sharpe": 1.7, "fitness": 1.4, "turnover": 0.2, "margin": 0.002}}
             sess.get.return_value = ok_resp
 
             c = BrainClient(email="u@example.com", password="pw", session=sess)

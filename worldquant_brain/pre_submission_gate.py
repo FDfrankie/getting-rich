@@ -362,9 +362,30 @@ def _extract_ops_and_fields(expression: str) -> tuple[int, int]:
         return len(counted_calls), len(data_fields)
 
 
+
+def is_quick_simulation(record: Mapping[str, Any]) -> bool:
+    """Return True if an alpha metadata record came from Quick Simulate (ineligible for BRAIN submission)."""
+    if not isinstance(record, Mapping):
+        return False
+    if record.get("is_quick_sim") is True or record.get("quick_mode") is True:
+        return True
+    settings = record.get("settings") if isinstance(record.get("settings"), Mapping) else {}
+    for raw in (
+        record.get("simulationMode"),
+        record.get("simulation_mode"),
+        settings.get("simulationMode"),
+        settings.get("simulation_mode"),
+    ):
+        if str(raw or "").strip().upper() == "QUICK":
+            return True
+    return False
+
+
 def evaluate_atom_submission(record: Mapping[str, Any]) -> dict[str, Any]:
     """Enforce official Consultant Single-Dataset ATOM cutoffs."""
     reasons: list[str] = []
+    if is_quick_simulation(record):
+        reasons.append("BLOCKED_QUICK_SIM_ONLY")
     delay_val = int(record.get("delay") if record.get("delay") is not None else 1)
     norm_to = _normalize_turnover(_number(record, "turnover"))
     base_2y = float(
@@ -404,6 +425,8 @@ def evaluate_atom_submission(record: Mapping[str, Any]) -> dict[str, Any]:
 def evaluate_power_pool_submission(record: Mapping[str, Any]) -> dict[str, Any]:
     """Enforce official Power Pool cutoffs (Sharpe >= 1.0, <=8 ops, <=3 fields, corr < 0.50, desc >= 100)."""
     reasons: list[str] = []
+    if is_quick_simulation(record):
+        reasons.append("BLOCKED_QUICK_SIM_ONLY")
     sharpe = _number(record, "sharpe")
     if sharpe is None or sharpe < float(POWER_POOL_CUTOFFS["min_sharpe"]):
         reasons.append("POWER_POOL_SHARPE_NOT_PASSED")
@@ -442,6 +465,8 @@ def evaluate_power_pool_submission(record: Mapping[str, Any]) -> dict[str, Any]:
 def evaluate_superalpha_submission(record: Mapping[str, Any]) -> dict[str, Any]:
     """Enforce official SuperAlpha limits (2%-40% turnover, >=10 selections, <=8000 ops, daily cap=1)."""
     reasons: list[str] = []
+    if is_quick_simulation(record):
+        reasons.append("BLOCKED_QUICK_SIM_ONLY")
     norm_to = _normalize_turnover(_number(record, "turnover"))
     if (
         norm_to is None
@@ -515,6 +540,8 @@ def evaluate_pre_submission(
     else:
         p = SubmissionGatePolicy()
     reasons: list[str] = []
+    if is_quick_simulation(record):
+        reasons.append("BLOCKED_QUICK_SIM_ONLY")
     alpha_id = str(record.get("brain_alpha_id") or record.get("alpha_id") or "").strip() or None
     simulation_id = str(record.get("official_simulation_id") or record.get("simulation_id") or "").strip() or None
 

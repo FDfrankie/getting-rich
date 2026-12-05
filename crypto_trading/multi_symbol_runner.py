@@ -254,3 +254,30 @@ class MultiSymbolBotManager:
                 "strategy": type(bot.strategy).__name__,
             })
         return summary
+
+
+def resolve_approved_multi_family_profiles(
+    approved_profiles: list[dict[str, Any]],
+    *,
+    include_paper_only: bool = True,
+) -> list[dict[str, Any]]:
+    """P98: Allow concurrent multi-family execution (e.g. cta_trend_4h @ ETH/BTC + condprob @ SOL/ETH)."""
+    allowed_verdicts = {"PROMOTE", "PAPER_ONLY"} if include_paper_only else {"PROMOTE"}
+    seen: set[tuple[str, str, str]] = set()
+    out: list[dict[str, Any]] = []
+    for row in approved_profiles or []:
+        if not isinstance(row, dict):
+            continue
+        verdict = str(row.get("verdict") or row.get("status") or "").strip().upper()
+        if verdict and verdict not in allowed_verdicts:
+            continue
+        strat = str(row.get("strategy") or row.get("profile") or "").strip()
+        sym = str(row.get("symbol") or "").strip().upper()
+        tf = str(row.get("timeframe") or row.get("tf") or "").strip().lower()
+        if not (strat and sym and tf):
+            continue
+        key = (strat, sym, tf)
+        if key not in seen:
+            seen.add(key)
+            out.append({"strategy": strat, "symbol": sym, "timeframe": tf, "verdict": verdict or "PROMOTE"})
+    return out

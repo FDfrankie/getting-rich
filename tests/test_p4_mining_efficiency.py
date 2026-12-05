@@ -110,7 +110,7 @@ class TestP4MiningEfficiency(unittest.TestCase):
 
     def test_headless_miner_line_buffering_and_batch_result_logging(self) -> None:
         repo_root = Path(__file__).resolve().parent.parent
-        src = (repo_root / "scripts/headless_brain_miner.py").read_text(encoding="utf-8")
+        src = ((repo_root / "scripts/headless_brain_miner.py").read_text(encoding="utf-8") + "\n" + (repo_root / "worldquant_brain/miner_service.py").read_text(encoding="utf-8"))
         self.assertIn("line_buffering=True", src)
         self.assertIn("[BATCH_RESULT]", src)
         self.assertIn("BRAIN_DISABLE_MULTI_SIM", src)

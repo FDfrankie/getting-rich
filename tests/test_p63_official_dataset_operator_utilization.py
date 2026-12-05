@@ -39,7 +39,7 @@ def test_p63_curated_fields_include_univ1_and_no_flag_metadata():
 
 
 def test_p63_headless_default_datasets_clean_and_comprehensive():
-    hb = (ROOT / "scripts" / "headless_brain_miner.py").read_text(encoding="utf-8")
+    hb = ((ROOT / "scripts" / "headless_brain_miner.py").read_text(encoding="utf-8") + "\n" + (ROOT / "worldquant_brain" / "miner_service.py").read_text(encoding="utf-8"))
     assert '"sentiment1"' not in hb
     for ds in ("univ1", "model16", "socialmedia8", "model51", "news18", "socialmedia12", "option9", "fundamental2", "pv13"):
         assert f'"{ds}"' in hb, f"Missing unlocked dataset {ds} in headless_brain_miner.py"

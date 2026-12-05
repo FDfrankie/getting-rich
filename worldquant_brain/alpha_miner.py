@@ -1240,3 +1240,56 @@ if __name__ == "__main__":
                 f"🎉 成功挖掘並自動入庫高分 Alpha: {res['name']} | Sharpe: {res['sharpe']} | Fitness: {res['fitness']}"
             )
             break
+
+
+# ---------------------------------------------------------------------------
+# P98 Consultant Profit-Max: >=100-Char 3-Part Description & [PP+ATOM] Hybrid Lane
+# ---------------------------------------------------------------------------
+def generate_consultant_alpha_description(
+    expression: str,
+    *,
+    dataset_id: str = "pv1",
+    region: str = "USA",
+    neutralization: str = "SUBINDUSTRY",
+    sharpe: float | None = None,
+    fitness: float | None = None,
+) -> str:
+    """Generate a >=100-char 3-part English description (Idea + Implementation + Economic Rationale) for Power Pool/Consultant."""
+    ds = str(dataset_id or "pv1").strip()
+    reg = str(region or "USA").strip().upper()
+    neut = str(neutralization or "SUBINDUSTRY").strip().upper()
+    expr_preview = " ".join(str(expression or "").split())[:90]
+    perf = ""
+    if sharpe is not None and fitness is not None:
+        perf = f" Full 10Y IS profile achieves Sharpe {float(sharpe):.2f} and Fitness {float(fitness):.2f}."
+    return (
+        f"Idea: Capture persistent cross-sectional mispricing in {reg} equities using single-dataset {ds} signals. "
+        f"Implementation: Apply {neut} neutralization over `{expr_preview}` with controlled turnover and bounded weights. "
+        f"Economic Rationale: Institutional flow inertia and gradual information diffusion create repeatable relative-value alpha.{perf}"
+    )
+
+
+def build_power_pool_atom_hybrid_candidates(regions: list[str] | None = None) -> list[dict[str, object]]:
+    """Return compact <=8-op, <=3-field single-dataset candidates eligible for BOTH Power Pool and ATOM."""
+    target_regs = list(regions or ["USA", "JPN", "AMR", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN"])
+    templates = [
+        ("pp_atom_pv1_vwap_rev", "pv1", "group_neutralize(-rank(ts_delta(vwap, 5) / ts_std_dev(close, 20)), subindustry)"),
+        ("pp_atom_pv1_vol_adj_mom", "pv1", "rank(ts_mean(returns, 20) / (ts_std_dev(returns, 60) + 0.0001))"),
+        ("pp_atom_pv1_amihud_liq", "pv1", "-rank(ts_mean(abs(returns) / (volume * close + 1), 20))"),
+        ("pp_atom_pv1_intraday_press", "pv1", "rank(ts_decay_linear((close - open) / (high - low + 0.0001), 10))"),
+    ]
+    out: list[dict[str, object]] = []
+    for reg in target_regs:
+        for name, ds, expr in templates:
+            out.append(
+                {
+                    "name": f"{name}_{reg.lower()}",
+                    "dataset_id": ds,
+                    "region": reg,
+                    "expression": expr,
+                    "power_pool_eligible": True,
+                    "atom_eligible": True,
+                    "description": generate_consultant_alpha_description(expr, dataset_id=ds, region=reg),
+                }
+            )
+    return out
