@@ -132,7 +132,11 @@ class BrainSubmitAPIMixin:
                 "CREATE TABLE IF NOT EXISTS brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)"
             )
             ensure_schema_from_ddl(conn, 'CREATE TABLE IF NOT EXISTS brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)')
-            cur = conn.execute("SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date = ?", (day,))
+            self._ensure_daily_submission_pool_columns(conn)
+            cur = conn.execute(
+                "SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date = ? AND COALESCE(UPPER(submission_type), 'REGULAR') = 'REGULAR'",
+                (day,),
+            )
             return int(cur.fetchone()[0])
         finally:
             conn.close()
@@ -1328,7 +1332,7 @@ class BrainSubmitAPIMixin:
                 _err_low = str(res.get("error") or status_val or "").lower()
                 _quota_or_bio = any(
                     k in _err_low
-                    for k in ("limit", "quota", "maximum", "per day", "per month", "too many", "cap", "exceeded", "reached", "biometric", "persona")
+                    for k in ("limit", "quota", "maximum", "per day", "per month", "too many", "cap", "exceeded", "reached", "biometric", "persona", "unavailable", "fetch_error", "timeout", "http_5", "http_429")
                 )
                 try:
                     if _quota_or_bio or ("needs_full_simulate" in _err_low):
@@ -2077,3 +2081,22 @@ class BrainSubmitAPIMixin:
             finally:
                 conn2.close()
         return res
+
+    def patch_alpha_description(self, alpha_id: str, description: str) -> dict[str, Any]:
+        """P103: Write >=100-char three-part Power Pool description via PATCH /alphas/{id}."""
+        desc = str(description or "").strip()
+        if len(desc) < 100:
+            return {"success": False, "status": "DESCRIPTION_TOO_SHORT", "length": len(desc)}
+        if self.offline_mode:
+            return {"success": True, "status": "OFFLINE_SKIPPED", "alpha_id": alpha_id}
+        if not self.is_authenticated and not self.authenticate():
+            return {"success": False, "status": "AUTH_FAILED", "alpha_id": alpha_id}
+        try:
+            r = self.session.patch(
+                f"{self.BASE_URL}/alphas/{alpha_id}",
+                json={"regular": {"description": desc}},
+                timeout=min(self.timeout, 20.0),
+            )
+            return {"success": r.status_code in (200, 204), "status_code": r.status_code, "alpha_id": alpha_id}
+        except Exception as exc:
+            return {"success": False, "status": "PATCH_ERROR", "error": str(exc), "alpha_id": alpha_id}

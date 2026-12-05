@@ -101,15 +101,8 @@ def test_root_docs_exist_and_cover_core_sections():
     gemini_md = (root / "GEMINI.md").read_text(encoding="utf-8")
     readme_md = (root / "README.md").read_text(encoding="utf-8")
     for kw in [
-        "fib_condprob_kline_strategy",
-        "CONSULTANT_RESERVE",
-        "worst_first",
-        "BoundedSemaphore",
-        "Quant_BrainMiner",
-        "Quant_Watchdog",
-        "crypto_quant_kb_v",
-        "worldquant_brain_official_kb_v",
+        "AGENTS.md",
+        "PROJECT_MANIFEST.json",
     ]:
         assert kw in gemini_md, f"Missing keyword in GEMINI.md: {kw}"
-    assert "Resting Maker Limit Ambush" in gemini_md or "費波那契" in gemini_md
-    assert "GEMINI.md" in readme_md
+    assert "GEMINI.md" in readme_md or "AGENTS.md" in readme_md

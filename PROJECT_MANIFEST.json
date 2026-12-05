@@ -15,9 +15,9 @@
     "CHN"
   ],
   "locked_regions": [
+    "HKG",
     "KOR",
-    "TWN",
-    "HKG"
+    "TWN"
   ],
   "runtime_switches": {
     "brain_max_concurrent_sims": 8,
@@ -25,7 +25,8 @@
     "brain_max_daily_signins": 4,
     "brain_min_signin_gap_sec": 900,
     "brain_auto_submit_default": false,
-    "crypto_settlement_currency": "USDT"
+    "crypto_settlement_currency": "USDT",
+    "crypto_pyramider_enabled": true
   },
   "package_py_counts": {
     "worldquant_brain": 72,
@@ -33,7 +34,7 @@
     "portfolio": 3,
     "quant_core": 4,
     "data_persistence": 6,
-    "web_ui": 6,
+    "web_ui": 7,
     "observability": 3,
     "notifications": 2,
     "scripts": 25

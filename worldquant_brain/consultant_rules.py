@@ -1399,17 +1399,36 @@ def load_live_gold_catalog(data_dir: str | Path | None = None) -> dict[str, Any]
 def get_quarter_submission_days_status(
     submission_dates_iso: Sequence[str],
     *,
-    quarter_prefix: str = "2026-1",
+    quarter_prefix: str | None = None,
     required_days: int = 20,
-    today_iso: str = "2026-12-05",
+    today_iso: str | None = None,
 ) -> dict[str, Any]:
-    """Track distinct submission days in the active quarter toward the 20-day Consultant Quarterly Payment threshold."""
-    from datetime import date as _date
-    distinct_days = sorted({str(d)[:10] for d in submission_dates_iso if str(d).startswith(quarter_prefix)})
+    """P103: Dynamically compute active quarter boundaries in America/New_York toward the 20-day Quarterly Payment threshold."""
+    from datetime import date as _date, datetime as _dt, timedelta as _td, timezone as _tz
+    if today_iso:
+        t_dt = _date.fromisoformat(str(today_iso)[:10])
+    else:
+        try:
+            from zoneinfo import ZoneInfo
+            t_dt = _dt.now(ZoneInfo("America/New_York")).date()
+        except Exception:
+            t_dt = _dt.now(_tz(_td(hours=-5))).date()
+    q_idx = (t_dt.month - 1) // 3
+    q_start_m = q_idx * 3 + 1
+    q_end_m = q_start_m + 2
+    q_start = _date(t_dt.year, q_start_m, 1)
+    q_end = (_date(t_dt.year + 1, 1, 1) - _td(days=1)) if q_end_m == 12 else (_date(t_dt.year, q_end_m + 1, 1) - _td(days=1))
+
+    if quarter_prefix:
+        distinct_days = sorted({str(d)[:10] for d in submission_dates_iso if str(d).startswith(quarter_prefix)})
+    else:
+        distinct_days = sorted({
+            str(d)[:10]
+            for d in submission_dates_iso
+            if len(str(d)) >= 10 and q_start.isoformat() <= str(d)[:10] <= q_end.isoformat()
+        })
     done = len(distinct_days)
     remaining_needed = max(0, int(required_days) - done)
-    t_dt = _date.fromisoformat(str(today_iso)[:10])
-    q_end = _date(t_dt.year, 12, 31)
     days_left = max(0, (q_end - t_dt).days)
     return {
         "distinct_days_completed": done,
@@ -1418,4 +1437,6 @@ def get_quarter_submission_days_status(
         "calendar_days_left": days_left,
         "buffer_days": days_left - remaining_needed,
         "on_track": days_left >= remaining_needed,
+        "quarter_start": q_start.isoformat(),
+        "quarter_end": q_end.isoformat(),
     }

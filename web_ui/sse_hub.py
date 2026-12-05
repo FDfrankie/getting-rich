@@ -1,0 +1,63 @@
+"""Thread-safe standard-library SSEHub for Web UI War Room (P103)."""
+from __future__ import annotations
+
+import json
+import queue
+import threading
+import time
+from collections import deque
+from typing import Any
+
+
+class SSEHub:
+    def __init__(self, *, ring_size: int = 100, max_clients: int = 32) -> None:
+        self.ring_size = max(10, int(ring_size))
+        self.max_clients = max(1, int(max_clients))
+        self._lock = threading.Lock()
+        self._ring: deque[tuple[int, str]] = deque(maxlen=self.ring_size)
+        self._clients: list[queue.Queue[str]] = []
+        self._seq: int = 0
+
+    def publish(self, event: str, payload: dict[str, Any]) -> int:
+        with self._lock:
+            self._seq += 1
+            seq = self._seq
+            msg = f"id: {seq}\nevent: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            self._ring.append((seq, msg))
+            dead: list[queue.Queue[str]] = []
+            for q in self._clients:
+                try:
+                    q.put_nowait(msg)
+                except queue.Full:
+                    try:
+                        q.get_nowait()
+                        q.put_nowait(msg)
+                    except Exception:
+                        dead.append(q)
+            for d in dead:
+                if d in self._clients:
+                    self._clients.remove(d)
+            return seq
+
+    def subscribe(self, last_event_id: int = 0) -> queue.Queue[str]:
+        q: queue.Queue[str] = queue.Queue(maxsize=self.ring_size)
+        with self._lock:
+            if len(self._clients) >= self.max_clients:
+                self._clients.pop(0)
+            for seq, msg in self._ring:
+                if seq > last_event_id:
+                    try:
+                        q.put_nowait(msg)
+                    except queue.Full:
+                        break
+            self._clients.append(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue[str]) -> None:
+        with self._lock:
+            if q in self._clients:
+                self._clients.remove(q)
+
+    @staticmethod
+    def keepalive_frame() -> str:
+        return f": keepalive {int(time.time())}\n\n"

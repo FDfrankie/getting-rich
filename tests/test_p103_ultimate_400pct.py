@@ -112,3 +112,44 @@ def test_order_manager_and_auth_and_prescreener_and_pnl_fixes() -> None:
     pnl = (BASE_DIR / "scripts/export_crypto_pnl_to_drive.py").read_text(encoding="utf-8")
     assert 'os.getenv("DATA_DIR"' in pnl
     assert _is_safe_webhook_url("http://127.0.0.1/hook") is False
+
+
+def test_0014_audit_regressions_fixed() -> None:
+    from web_ui.sse_hub import SSEHub
+    from worldquant_brain.consultant_rules import get_quarter_submission_days_status
+    from worldquant_brain.two_stage_funnel import classify_field_semantic_role
+
+    # 1. No vec_avg(vec_avg(...)) double wrapping
+    assert classify_field_semantic_role("VEC:anl4_est") == "vector"
+    assert classify_field_semantic_role("vec_avg(anl4_est)") != "vector"
+
+    # 2. Regular-only quota filter in submit_api.py
+    sa = (BASE_DIR / "worldquant_brain/submit_api.py").read_text(encoding="utf-8")
+    assert "COALESCE(UPPER(submission_type), 'REGULAR') = 'REGULAR'" in sa
+    assert "def patch_alpha_description(" in sa
+
+    # 3. reserve_retest_engine has enqueue_job()
+    rre = (BASE_DIR / "worldquant_brain/reserve_retest_engine.py").read_text(encoding="utf-8")
+    assert "def enqueue_job(" in rre
+
+    # 4. BrainClient has db_path parameter
+    bc = (BASE_DIR / "worldquant_brain/brain_client.py").read_text(encoding="utf-8")
+    assert "self.db_path" in bc
+
+    # 5. Dynamic quarter dates (no hardcoded 2026-12-05)
+    q = get_quarter_submission_days_status(["2027-01-10", "2027-01-12"], today_iso="2027-02-01")
+    assert q["distinct_days_completed"] == 2
+    assert q["quarter_end"] == "2027-03-31"
+
+    # 6. SSEHub publish/subscribe
+    hub = SSEHub()
+    q_sub = hub.subscribe()
+    hub.publish("crypto.pyramid", {"level": 3})
+    assert "crypto.pyramid" in q_sub.get_nowait()
+
+    # 7. Thin README.md & GEMINI.md SSOT pointers
+    readme = (BASE_DIR / "README.md").read_text(encoding="utf-8")
+    gemini = (BASE_DIR / "GEMINI.md").read_text(encoding="utf-8")
+    assert len(readme.splitlines()) < 60 and "AGENTS.md" in readme
+    assert len(gemini.splitlines()) <= 80 and "AGENTS.md" in gemini
+    assert "11 區域" not in gemini

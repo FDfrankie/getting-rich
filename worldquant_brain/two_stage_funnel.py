@@ -1586,7 +1586,7 @@ class TwoStageAlphaFunnel:
                     if str(_ft_ds or "").lower() == "univ1" or not _ft_fields:
                         continue
                     _clean_fields = [
-                        (f"vec_avg({str(f)[4:].strip()})" if str(f).upper().startswith("VEC:") else f)
+                        f  # P103: Keep VEC: raw so Lane B wraps vec_* exactly once (fixes vec_avg(vec_avg()) regression)
                         for f in _ft_fields
                         if not is_obscure_footnote_field(f)
                         and not (
@@ -1609,7 +1609,22 @@ class TwoStageAlphaFunnel:
                         near_miss_alphas=_nm_rows,
                         limit=max(4, batch_size * 2),
                     )
-                    for _fc in _ft_cands:
+                    # P103: Round-robin interleave tracks rotated by _lane_cursor so Track B/C/D are never starved
+                    _by_track: dict[str, list[dict[str, Any]]] = {}
+                    for _cand in _ft_cands:
+                        _tk = str(_cand.get("track") or _cand.get("stage") or "A")
+                        _by_track.setdefault(_tk, []).append(_cand)
+                    _tkeys = list(_by_track.keys())
+                    if _tkeys:
+                        _rot = _lane_cursor % len(_tkeys)
+                        _tkeys = _tkeys[_rot:] + _tkeys[:_rot]
+                    _interleaved: list[dict[str, Any]] = []
+                    _max_len = max((len(v) for v in _by_track.values()), default=0)
+                    for _idx in range(_max_len):
+                        for _tk in _tkeys:
+                            if _idx < len(_by_track[_tk]):
+                                _interleaved.append(_by_track[_tk][_idx])
+                    for _fc in _interleaved:
                         if len(out) >= _p99_out_limit or _p99_added >= _p99_cap:
                             break
                         _fexpr = str(_fc.get("expression") or "").strip()
@@ -2149,7 +2164,7 @@ def classify_field_semantic_role(field_name: str, field_type: str = "") -> str:
     """Classify a BRAIN data field into an economic role for Track B multi-field pairing."""
     fn = str(field_name or "").strip().lower()
     ft = str(field_type or "").strip().upper()
-    if ft == "VECTOR" or fn.startswith(("vec:", "vec_")) or "_vec" in fn:
+    if "(" not in fn and (ft == "VECTOR" or fn.startswith(("vec:", "vec_")) or "_vec" in fn):
         return "vector"
     if any(k in fn for k in ("roe", "roa", "margin", "ebit", "ebitda", "income", "profit", "gross")):
         return "profitability"
@@ -2219,7 +2234,7 @@ def build_four_track_candidates(
 
     # Track A (35%): Power-Pool-Clean (ZERO ts_backfill / group_backfill)
     n_a = max(1, int(round(limit * 0.35)))
-    non_vec = [f for f, r in norm_fields if r != "vector"] or [f for f, _ in norm_fields]
+    non_vec = [f for f, r in norm_fields if r != "vector"] or [f"vec_avg({f})" for f, _ in norm_fields]
     for idx, f in enumerate(non_vec):
         if len(out) >= n_a:
             break

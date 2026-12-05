@@ -370,3 +370,29 @@ class ReserveRetestEngine:
                 (st, now, str(job_id)),
             )
             conn.commit()
+
+    def enqueue_job(
+        self,
+        *,
+        expression: str,
+        settings: Mapping[str, Any],
+        job_type: str = "STAGE2_FULL_PROMOTE",
+        priority: float = 99.0,
+        source_alpha_id: str = "",
+    ) -> str:
+        """P103: Persist QUICK->FULL or high-priority retest jobs directly into reserve_retest_queue."""
+        import hashlib, json
+        from datetime import datetime, timezone
+        expr_clean = str(expression or "").strip()
+        sett_dict = dict(settings or {})
+        job_id = hashlib.sha256(f"{job_type}|{expr_clean}|{json.dumps(sett_dict, sort_keys=True)}".encode("utf-8")).hexdigest()[:24]
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT OR IGNORE INTO reserve_retest_queue
+                   (job_id, source_alpha_id, expression, settings_json, job_type, priority, status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)""",
+                (job_id, str(source_alpha_id), expr_clean, json.dumps(sett_dict, sort_keys=True), str(job_type), float(priority), now_iso, now_iso),
+            )
+            conn.commit()
+        return job_id

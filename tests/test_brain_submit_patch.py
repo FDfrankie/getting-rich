@@ -13,7 +13,11 @@ class TestBrainSubmitPatch(unittest.TestCase):
     def setUp(self):
         self._env_patch = patch.dict(
             os.environ,
-            {"BRAIN_AUTO_SUBMIT_ENABLED": "true", "BRAIN_RESERVE_PROTECT_ENABLED": "false"},
+            {
+                "BRAIN_AUTO_SUBMIT_ENABLED": "true",
+                "BRAIN_RESERVE_PROTECT_ENABLED": "false",
+                "BRAIN_MAX_DAILY_SUBMISSIONS": "2",
+            },
         )
         self._env_patch.start()
 

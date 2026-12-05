@@ -46,6 +46,7 @@ class BrainClient(BrainAuthSessionMixin, BrainSimAPIMixin, BrainSubmitAPIMixin):
         session: requests.Session | None = None,
         cookie_file: str | Path | None = None,
         auth_state_file: str | Path | None = None,
+        db_path: str | Path | None = None,
     ) -> None:
         self.email = (os.getenv("BRAIN_EMAIL") or os.getenv("BRAIN_USERNAME")) if email is None else email
         self.password = os.getenv("BRAIN_PASSWORD") if password is None else password
@@ -54,6 +55,7 @@ class BrainClient(BrainAuthSessionMixin, BrainSimAPIMixin, BrainSubmitAPIMixin):
         self._fixed_session: requests.Session | None = session
         self._cookie_file_arg: str | Path | None = cookie_file
         self._auth_state_file_arg: str | Path | None = auth_state_file
+        self.db_path: str = str(db_path) if db_path else str(self._quota_db())
         self._thread_local = threading.local()
         self._auth_lock = threading.RLock()
         self._shared_cookies: dict[str, str] = {}
