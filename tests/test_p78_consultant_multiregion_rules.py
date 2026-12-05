@@ -19,8 +19,11 @@ from worldquant_brain.pre_submission_gate import consultant_submission_policy, e
 
 
 def test_all_11_consultant_regions_registered():
-    expected = {"USA", "GLB", "EUR", "ASI", "JPN", "CHN", "IND", "KOR", "TWN", "HKG", "DEU"}
-    assert expected.issubset(set(CONSULTANT_REGION_PROFILES.keys()))
+    from worldquant_brain.consultant_rules import GRAND_MASTER_REGION_PROFILES
+
+    expected_gold = {"USA", "GLB", "EUR", "ASI", "JPN", "CHN", "AMR", "IND", "DEU", "GBR"}
+    assert expected_gold.issubset(set(CONSULTANT_REGION_PROFILES.keys()))
+    assert {"KOR", "TWN", "HKG"} == set(GRAND_MASTER_REGION_PROFILES.keys())
     assert CONSULTANT_PAYOUT_LIMITS["regular_per_day"] == 4
     assert CONSULTANT_PAYOUT_LIMITS["d0_per_month"] == 5
     assert CONSULTANT_PAYOUT_LIMITS["max_concurrent_sims"] == 8

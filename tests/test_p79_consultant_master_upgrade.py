@@ -60,9 +60,12 @@ def test_v154_kb_seeds_filter_bronze_vs_consultant_and_regions():
 
 
 def test_genius_levels_and_regional_sanitization():
+    from worldquant_brain.consultant_rules import GRAND_MASTER_REGION_PROFILES
+
     assert "GENIUS_MASTER" in GENIUS_LEVEL_RULES
     assert GENIUS_LEVEL_RULES["GENIUS_MASTER"]["target_pyramids"] == 30
-    assert len(CONSULTANT_REGION_PROFILES) == 11
+    assert len(CONSULTANT_REGION_PROFILES) == 10
+    assert len(GRAND_MASTER_REGION_PROFILES) == 3
     kor = sanitize_regional_sim_settings({"region": "KOR", "maxTrade": "OFF"}, consultant_mode=True)
     assert kor["maxTrade"] == "ON"
     pol = consultant_submission_policy("USA", delay=1)
@@ -125,13 +128,15 @@ def test_pyramid_coverage_superalpha_overfit_and_reserve_porting():
     assert len(probes) == 4
     assert probes[0]["settings"]["testPeriod"] == "P2Y"
 
-    plan = build_reserve_activation_and_port_plan(reserves, target_regions=("GLB", "KOR", "IND"), skeleton_fn=lambda e: e)
+    plan = build_reserve_activation_and_port_plan(reserves, target_regions=("GLB", "AMR", "IND"), skeleton_fn=lambda e: e)
     assert plan["submission_ladder_count"] == 2
     assert plan["cross_region_port_jobs_count"] == 6
-    kor_jobs = [j for j in plan["cross_region_port_jobs"] if j["target_region"] == "KOR"]
-    assert all(j["settings"]["maxTrade"] == "ON" and j["settings"]["simulationMode"] == "QUICK" for j in kor_jobs)
+    amr_jobs = [j for j in plan["cross_region_port_jobs"] if j["target_region"] == "AMR"]
+    assert all(j["settings"]["universe"] == "TOP600" and j["settings"]["simulationMode"] == "QUICK" for j in amr_jobs)
     ind_jobs = [j for j in plan["cross_region_port_jobs"] if j["target_region"] == "IND"]
     assert all(j["settings"]["universe"] == "TOP500" for j in ind_jobs)
+    locked_plan = build_reserve_activation_and_port_plan(reserves, target_regions=("GLB", "KOR", "IND"), skeleton_fn=lambda e: e)
+    assert not any(j["target_region"] == "KOR" for j in locked_plan["cross_region_port_jobs"])
 
 
 def test_p79_v2_apply_consultant_quick_vs_full_mode(monkeypatch):
@@ -318,4 +323,5 @@ def test_p79_v2_action_plans_json_present_and_populated():
     assert p_plan["pyramid_coverage"]["total_blueprint_pyramids"] >= 25
     assert p_plan["superalpha_plan"]["selected_count"] >= 8
     assert len(p_plan["top_10_overfit_probes"]) == 10
-    assert len(cap["regions_unlocked"]) == 11
+    assert len(cap["regions_unlocked"]) == 10
+    assert len(cap.get("regions_locked_grand_master_only", [])) == 3

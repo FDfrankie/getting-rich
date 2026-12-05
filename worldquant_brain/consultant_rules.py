@@ -34,13 +34,21 @@ class RegionProfile:
     notes: str = ""
 
 
+GOLD_CONSULTANT_REGIONS: tuple[str, ...] = (
+    "USA", "GLB", "EUR", "ASI", "CHN", "JPN", "AMR", "IND", "DEU", "GBR",
+)
+GRAND_MASTER_ONLY_REGIONS: tuple[str, ...] = ("KOR", "TWN", "HKG")
+
 CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
     "USA": RegionProfile(
         region="USA",
-        universes=("TOP3000", "TOP1000", "TOP500", "TOPSP500"),
+        universes=("TOP3000", "TOP2000", "TOP1000", "TOP500", "TOP200", "TOPSP500"),
         default_universe="TOP3000",
         delays=(1, 0),
-        preferred_neutralizations=("SUBINDUSTRY", "INDUSTRY", "SECTOR", "SLOW_AND_FAST", "CROWDING", "MARKET"),
+        preferred_neutralizations=(
+            "SUBINDUSTRY", "INDUSTRY", "SECTOR", "SLOW_AND_FAST",
+            "CROWDING", "FAST", "SLOW", "STATISTICAL", "RAM", "MARKET",
+        ),
         require_max_trade_on=False,
         max_turnover=0.30,
         min_sharpe_d1=1.58,
@@ -48,8 +56,8 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
         recommended_decay_range=(0, 6),
         required_sub_checks=("SUB_UNIVERSE_SHARPE",),
         priority_datasets=("fundamental6", "analyst4", "model16", "model51", "option8", "option9", "risk69", "macro38", "news12", "socialmedia12", "pv1"),
-        pyramid_weight=0.25,
-        notes="Core 8 D1 + 2 D0 Pyramids; Slow/Fast & Crowding neutralization unlocked for Consultants.",
+        pyramid_weight=0.24,
+        notes="Core 8 D1 + 2 D0 Pyramids; Slow/Fast, Crowding, Statistical & RAM neutralizations unlocked for Gold Consultants.",
     ),
     "GLB": RegionProfile(
         region="GLB",
@@ -80,7 +88,7 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
         recommended_decay_range=(4, 10),
         required_sub_checks=("SUB_UNIVERSE_SHARPE",),
         priority_datasets=("fundamental6", "analyst4", "model77", "other", "pv1"),
-        pyramid_weight=0.12,
+        pyramid_weight=0.14,
         notes="Multi-country/multi-exchange; prioritize COUNTRY/exchange group_neutralize & winsorize/quantile smoothing.",
     ),
     "ASI": RegionProfile(
@@ -99,22 +107,6 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
         pyramid_weight=0.14,
         notes="5 D1 Pyramids; must pass LOW_ASI_JPN_SHARPE >= 1.0; short lookbacks & liquidity/investability control.",
     ),
-    "JPN": RegionProfile(
-        region="JPN",
-        universes=("TOP1600", "TOP1200"),
-        default_universe="TOP1600",
-        delays=(1,),
-        preferred_neutralizations=("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"),
-        require_max_trade_on=False,
-        max_turnover=0.30,
-        min_sharpe_d1=1.58,
-        min_sharpe_d0=2.00,
-        recommended_decay_range=(4, 12),
-        required_sub_checks=("SUB_UNIVERSE_SHARPE",),
-        priority_datasets=("fundamental6", "analyst37", "other401", "other463", "fundamental65", "pv1"),
-        pyramid_weight=0.10,
-        notes="5 D1 Pyramids (Fundamental6, Analyst37, Other401/463, Fundamental65, PV).",
-    ),
     "CHN": RegionProfile(
         region="CHN",
         universes=("TOP2000U",),
@@ -128,8 +120,40 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
         recommended_decay_range=(0, 6),
         required_sub_checks=("SUB_UNIVERSE_SHARPE",),
         priority_datasets=("pv1", "fundamental6", "analyst4", "model16"),
-        pyramid_weight=0.07,
+        pyramid_weight=0.12,
         notes="Strong D1 & D0 alpha market; volatility-peak conditional reversal effective.",
+    ),
+    "JPN": RegionProfile(
+        region="JPN",
+        universes=("TOP1600", "TOP1200"),
+        default_universe="TOP1600",
+        delays=(1,),
+        preferred_neutralizations=("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"),
+        require_max_trade_on=False,
+        max_turnover=0.30,
+        min_sharpe_d1=1.58,
+        min_sharpe_d0=2.00,
+        recommended_decay_range=(4, 12),
+        required_sub_checks=("SUB_UNIVERSE_SHARPE",),
+        priority_datasets=("fundamental6", "analyst37", "other401", "other463", "fundamental65", "pv1"),
+        pyramid_weight=0.08,
+        notes="5 D1 Pyramids (Fundamental6, Analyst37, Other401/463, Fundamental65, PV).",
+    ),
+    "AMR": RegionProfile(
+        region="AMR",
+        universes=("TOP600",),
+        default_universe="TOP600",
+        delays=(1,),
+        preferred_neutralizations=("COUNTRY", "SUBINDUSTRY", "INDUSTRY", "SECTOR"),
+        require_max_trade_on=False,
+        max_turnover=0.30,
+        min_sharpe_d1=1.58,
+        min_sharpe_d0=2.00,
+        recommended_decay_range=(4, 10),
+        required_sub_checks=("SUB_UNIVERSE_SHARPE",),
+        priority_datasets=("fundamental6", "analyst4", "pv1"),
+        pyramid_weight=0.04,
+        notes="Americas region unlocked at Gold Consultant tier.",
     ),
     "IND": RegionProfile(
         region="IND",
@@ -147,54 +171,6 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
         pyramid_weight=0.04,
         notes="TOP500 universe, 40% turnover cap, liquid subset Sharpe >= 1.0.",
     ),
-    "KOR": RegionProfile(
-        region="KOR",
-        universes=("TOP600", "MINVOL1M"),
-        default_universe="TOP600",
-        delays=(1,),
-        preferred_neutralizations=("SUBINDUSTRY", "INDUSTRY", "SECTOR"),
-        require_max_trade_on=True,
-        max_turnover=0.30,
-        min_sharpe_d1=1.58,
-        min_sharpe_d0=2.00,
-        recommended_decay_range=(8, 16),
-        required_sub_checks=("INVESTABILITY_CONSTRAINED_MAX_TRADE_ON",),
-        priority_datasets=("model26", "other176", "risk72", "fundamental6", "pv1"),
-        pyramid_weight=0.04,
-        notes="MANDATORY maxTrade=ON; longer decay (8-16) and 60/120 windows recommended.",
-    ),
-    "TWN": RegionProfile(
-        region="TWN",
-        universes=("TOP500", "MINVOL1M"),
-        default_universe="TOP500",
-        delays=(1,),
-        preferred_neutralizations=("SUBINDUSTRY", "INDUSTRY", "SECTOR"),
-        require_max_trade_on=True,
-        max_turnover=0.30,
-        min_sharpe_d1=1.58,
-        min_sharpe_d0=2.00,
-        recommended_decay_range=(8, 16),
-        required_sub_checks=("INVESTABILITY_CONSTRAINED_MAX_TRADE_ON",),
-        priority_datasets=("other423", "model25", "fundamental94", "fundamental6", "pv1"),
-        pyramid_weight=0.04,
-        notes="MANDATORY maxTrade=ON; longer decay (8-16) and 60/120 windows recommended.",
-    ),
-    "HKG": RegionProfile(
-        region="HKG",
-        universes=("TOP500", "MINVOL1M"),
-        default_universe="TOP500",
-        delays=(1,),
-        preferred_neutralizations=("SUBINDUSTRY", "INDUSTRY", "SECTOR"),
-        require_max_trade_on=True,
-        max_turnover=0.30,
-        min_sharpe_d1=1.58,
-        min_sharpe_d0=2.00,
-        recommended_decay_range=(8, 16),
-        required_sub_checks=("INVESTABILITY_CONSTRAINED_MAX_TRADE_ON",),
-        priority_datasets=("fundamental6", "analyst4", "pv1"),
-        pyramid_weight=0.02,
-        notes="MANDATORY maxTrade=ON; longer decay (8-16) and 60/120 windows recommended.",
-    ),
     "DEU": RegionProfile(
         region="DEU",
         universes=("TOP300", "TOP500"),
@@ -211,6 +187,73 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
         pyramid_weight=0.02,
         notes="German single-market region; insider (insd_) + analyst14 (anl14_) datasets strong.",
     ),
+    "GBR": RegionProfile(
+        region="GBR",
+        universes=("TOP300", "TOP500"),
+        default_universe="TOP300",
+        delays=(1,),
+        preferred_neutralizations=("INDUSTRY", "SECTOR", "MARKET"),
+        require_max_trade_on=False,
+        max_turnover=0.30,
+        min_sharpe_d1=1.58,
+        min_sharpe_d0=2.00,
+        recommended_decay_range=(4, 12),
+        required_sub_checks=("SUB_UNIVERSE_SHARPE",),
+        priority_datasets=("fundamental6", "analyst4", "pv1"),
+        pyramid_weight=0.02,
+        notes="UK region unlocked at Gold Consultant tier.",
+    ),
+}
+
+GRAND_MASTER_REGION_PROFILES: dict[str, RegionProfile] = {
+    "KOR": RegionProfile(
+        region="KOR",
+        universes=("TOP600", "MINVOL1M"),
+        default_universe="TOP600",
+        delays=(1,),
+        preferred_neutralizations=("SUBINDUSTRY", "INDUSTRY", "SECTOR"),
+        require_max_trade_on=True,
+        max_turnover=0.30,
+        min_sharpe_d1=1.58,
+        min_sharpe_d0=2.00,
+        recommended_decay_range=(8, 16),
+        required_sub_checks=("INVESTABILITY_CONSTRAINED_MAX_TRADE_ON",),
+        priority_datasets=("model26", "other176", "risk72", "fundamental6", "pv1"),
+        pyramid_weight=0.04,
+        notes="Grand Master tier only; MANDATORY maxTrade=ON; longer decay (8-16).",
+    ),
+    "TWN": RegionProfile(
+        region="TWN",
+        universes=("TOP500", "MINVOL1M"),
+        default_universe="TOP500",
+        delays=(1,),
+        preferred_neutralizations=("SUBINDUSTRY", "INDUSTRY", "SECTOR"),
+        require_max_trade_on=True,
+        max_turnover=0.30,
+        min_sharpe_d1=1.58,
+        min_sharpe_d0=2.00,
+        recommended_decay_range=(8, 16),
+        required_sub_checks=("INVESTABILITY_CONSTRAINED_MAX_TRADE_ON",),
+        priority_datasets=("other423", "model25", "fundamental94", "fundamental6", "pv1"),
+        pyramid_weight=0.04,
+        notes="Grand Master tier only; MANDATORY maxTrade=ON; longer decay (8-16).",
+    ),
+    "HKG": RegionProfile(
+        region="HKG",
+        universes=("TOP500", "MINVOL1M"),
+        default_universe="TOP500",
+        delays=(1,),
+        preferred_neutralizations=("SUBINDUSTRY", "INDUSTRY", "SECTOR"),
+        require_max_trade_on=True,
+        max_turnover=0.30,
+        min_sharpe_d1=1.58,
+        min_sharpe_d0=2.00,
+        recommended_decay_range=(8, 16),
+        required_sub_checks=("INVESTABILITY_CONSTRAINED_MAX_TRADE_ON",),
+        priority_datasets=("fundamental6", "analyst4", "pv1"),
+        pyramid_weight=0.02,
+        notes="Grand Master tier only; MANDATORY maxTrade=ON; longer decay (8-16).",
+    ),
 }
 
 CONSULTANT_PAYOUT_LIMITS: dict[str, Any] = {
@@ -221,6 +264,15 @@ CONSULTANT_PAYOUT_LIMITS: dict[str, Any] = {
     "max_concurrent_sims": 8,
     "correlation_poll_interval_sec": 35.0,
     "weight_factor_live_pool_lag_months": 6,
+}
+
+POWER_POOL_LIMITS: dict[str, Any] = {
+    "min_sharpe": 1.0,
+    "max_total_operators": 8,
+    "excluded_operators": ("ts_backfill", "group_backfill"),
+    "max_unique_fields": 3,
+    "grouping_fields": ("country", "industry", "subindustry", "currency", "market", "sector", "exchange"),
+    "max_corr": 0.50,
 }
 
 CONSULTANT_VALUE_FACTOR_THRESHOLDS: dict[str, Any] = {
@@ -238,10 +290,10 @@ CONSULTANT_VALUE_FACTOR_THRESHOLDS: dict[str, Any] = {
     "max_rank_sign_drop": 0.70,
     "genius_max_ops": 5,
     "genius_master_target_ops": 3,
-    "power_pool_min_sharpe": 1.00,
-    "power_pool_max_ops": 8,
-    "power_pool_max_fields": 3,
-    "power_pool_max_corr": 0.50,
+    "power_pool_min_sharpe": POWER_POOL_LIMITS["min_sharpe"],
+    "power_pool_max_ops": POWER_POOL_LIMITS["max_total_operators"],
+    "power_pool_max_fields": POWER_POOL_LIMITS["max_unique_fields"],
+    "power_pool_max_corr": POWER_POOL_LIMITS["max_corr"],
     "power_pool_ac_penalty_corr": 0.30,
     "superalpha_max_pairwise_corr": 0.25,
 }
@@ -251,7 +303,11 @@ _CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 
 def get_region_profile(region: str | None) -> RegionProfile:
     key = str(region or "USA").strip().upper()
-    return CONSULTANT_REGION_PROFILES.get(key, CONSULTANT_REGION_PROFILES["USA"])
+    if key in CONSULTANT_REGION_PROFILES:
+        return CONSULTANT_REGION_PROFILES[key]
+    if key in GRAND_MASTER_REGION_PROFILES:
+        return GRAND_MASTER_REGION_PROFILES[key]
+    return CONSULTANT_REGION_PROFILES["USA"]
 
 
 def parse_enabled_regions(regions_csv: str | None = None) -> tuple[str, ...]:
@@ -265,7 +321,7 @@ def parse_enabled_regions(regions_csv: str | None = None) -> tuple[str, ...]:
         if parsed:
             return parsed
     if os.getenv("BRAIN_ENABLE_MULTI_REGION", "false").strip().lower() in {"1", "true", "yes"}:
-        return ("USA", "GLB", "EUR", "ASI", "JPN", "CHN", "IND", "KOR", "TWN", "HKG")
+        return GOLD_CONSULTANT_REGIONS
     return ("USA",)
 
 
@@ -594,27 +650,29 @@ def tag_special_alpha_programs(
 
     expr = str(expression or "")
     kwargs = {"std", "hump", "driver", "range", "lag", "rettype", "k", "ignore", "dense", "true", "false", "nan"}
+    excluded_ops = set(POWER_POOL_LIMITS["excluded_operators"])
+    grouping_excl = _ATOM_EXCLUDED_GROUPS | set(POWER_POOL_LIMITS["grouping_fields"])
     ast_res = parse_fastexpr(expr)
     if ast_res.parse_ok:
         counted_ops = [
             op_name
             for op_name, cnt in ast_res.operator_multiset.items()
-            if op_name not in {"ts_backfill", "group_backfill"}
+            if op_name not in excluded_ops
             for _ in range(cnt)
         ]
         op_set = set(ast_res.operator_multiset.keys())
         unique_fields = sorted(
             f for f in ast_res.fields
-            if f.lower() not in _ATOM_EXCLUDED_GROUPS and f.lower() not in kwargs
+            if f.lower() not in grouping_excl and f.lower() not in kwargs
         )
     else:
         calls = [c.lower() for c in _CALL_RE.findall(expr)]
-        counted_ops = [c for c in calls if c not in {"ts_backfill", "group_backfill"}]
+        counted_ops = [c for c in calls if c not in excluded_ops]
         op_set = set(calls)
         idents = re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", expr)
         unique_fields = sorted({
             t for t in idents
-            if t.lower() not in op_set and t.lower() not in _ATOM_EXCLUDED_GROUPS and t.lower() not in kwargs
+            if t.lower() not in op_set and t.lower() not in grouping_excl and t.lower() not in kwargs
         })
 
     # Atom check: strictly 1 dataset & no hidden pv1 trap (inst_pnl/convert) in non-pv1 alphas
@@ -625,11 +683,11 @@ def tag_special_alpha_programs(
 
     # Power Pool check: Sharpe >= 1.0, ops <= 8 (excl. backfill), unique_fields <= 3, corr < 0.50
     corr = power_pool_correlation if power_pool_correlation is not None else self_correlation
-    corr_ok = (corr is None) or (abs(float(corr)) < 0.50)
+    corr_ok = (corr is None) or (abs(float(corr)) < POWER_POOL_LIMITS["max_corr"])
     pp_eligible = (
-        float(sharpe) >= 1.0
-        and len(counted_ops) <= 8
-        and 1 <= len(unique_fields) <= 3
+        float(sharpe) >= POWER_POOL_LIMITS["min_sharpe"]
+        and len(counted_ops) <= POWER_POOL_LIMITS["max_total_operators"]
+        and 1 <= len(unique_fields) <= POWER_POOL_LIMITS["max_unique_fields"]
         and corr_ok
     )
 
@@ -850,7 +908,7 @@ def cluster_orthogonal_reserve_alphas(
 def build_reserve_activation_and_port_plan(
     reserve_alphas: Sequence[Mapping[str, Any]],
     *,
-    target_regions: Sequence[str] = ("GLB", "EUR", "ASI", "JPN", "CHN", "IND", "KOR", "TWN", "HKG"),
+    target_regions: Sequence[str] = ("GLB", "EUR", "ASI", "CHN", "JPN", "AMR", "IND", "DEU", "GBR"),
     skeleton_fn: Any = None,
     max_port_families: int = 10,
 ) -> dict[str, Any]:
