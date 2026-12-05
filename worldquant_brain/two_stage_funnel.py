@@ -1567,20 +1567,28 @@ class TwoStageAlphaFunnel:
                     }
                 )
                 econ_added += 1
-            # P99: Inject 4-track high-yield candidates (PP-Clean, Economic Multi-Field, Gold Ops, Near-Miss Ortho)
-            _p99_cap = min(2, max(1, batch_size // 3))
+            # P102: Interleaved GEN_LANE_A..D injection (removes _p99_cap=2 starvation & preserves VEC: for Lane B)
+            _lane_weights_raw = os.getenv("BRAIN_LANE_WEIGHTS", "1,1,1,1")
+            _p99_cap = (
+                max(4, min(batch_size, int(batch_size * 0.6)))
+                if batch_size > 6
+                else min(max(1, int(batch_size * 0.6)), max(1, batch_size - 2))
+            )
             _p99_added = 0
-            if len(out) < batch_size and _p99_added < _p99_cap:
+            _lane_cursor = getattr(self, "_gen_lane_cursor", 0)
+            self._gen_lane_cursor = _lane_cursor + 1
+            _p99_out_limit = batch_size if batch_size > 6 else max(1, batch_size - 1)
+            if len(out) < _p99_out_limit and _p99_added < _p99_cap:
                 _p99_region = str(self.base_settings.get("region") or "USA").upper()
                 for _ft_ds, _ft_fields in datasets_fields.items():
-                    if len(out) >= batch_size or _p99_added >= _p99_cap:
+                    if len(out) >= _p99_out_limit or _p99_added >= _p99_cap:
                         break
                     if str(_ft_ds or "").lower() == "univ1" or not _ft_fields:
                         continue
                     _clean_fields = [
-                        f for f in _ft_fields
+                        (f"vec_avg({str(f)[4:].strip()})" if str(f).upper().startswith("VEC:") else f)
+                        for f in _ft_fields
                         if not is_obscure_footnote_field(f)
-                        and not str(f).upper().startswith("VEC:")
                         and not (
                             _field_family_prefix(str(f))
                             and self._weak_prefix_counts.get((_ft_ds, _field_family_prefix(str(f))), 0)
@@ -1602,7 +1610,7 @@ class TwoStageAlphaFunnel:
                         limit=max(4, batch_size * 2),
                     )
                     for _fc in _ft_cands:
-                        if len(out) >= batch_size or _p99_added >= _p99_cap:
+                        if len(out) >= _p99_out_limit or _p99_added >= _p99_cap:
                             break
                         _fexpr = str(_fc.get("expression") or "").strip()
                         if not _fexpr:

@@ -267,6 +267,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         if self.exchange_adapter:
             try:
                 _exec_order_type = "limit" if prefer_maker else "market"
+                _tif = "GTX" if prefer_maker else "IOC"
                 res = self.order_manager.execute_with_idempotency(
                     client=self.exchange_adapter,
                     symbol=self.symbol,
@@ -275,6 +276,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     amount=amount,
                     price=current_price,
                     reduce_only=reduce_only,
+                    post_only=bool(prefer_maker),
+                    time_in_force=_tif,
                 )
                 if res.get("success", False):
                     _raw = res.get("raw") if isinstance(res.get("raw"), dict) else {}
@@ -292,6 +295,14 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         or _nested_order.get("id")
                         or f"MOCK_{int(time.time() * 1000)}"
                     )
+                    _ord_state = str(res.get("state") or "").upper()
+                    _filled_qty = res.get("filled_qty")
+                    if _ord_state == "ACKNOWLEDGED" or (_filled_qty is not None and float(_filled_qty) <= 0.0):
+                        self.last_order_info = res
+                        self.log(
+                            f"⏳ [委託掛單待成交] {order_side} {amount:.4f} {self.symbol} @ {current_price:.2f} | state={_ord_state} | order_id={order_id} (嚴禁預先入帳)"
+                        )
+                        return False
                     _raw_px = (
                         _nested_order.get("avgPrice")
                         or _nested_order.get("price")
@@ -615,14 +626,17 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             )
         )
         if _prev_px > 0 and abs(current_price - _prev_px) / _prev_px > _jump_cap:
-            _last_jg_px = float(getattr(self, "_jump_guard_last_px", 0.0) or 0.0)
-            if (_last_jg_px > 0 and abs(current_price - _last_jg_px) / _last_jg_px <= 0.01) or (
-                _in_pos_sl_breached and int(getattr(self, "_jump_guard_streak", 0) or 0) >= 1
-            ):
-                self._jump_guard_streak = int(getattr(self, "_jump_guard_streak", 0) or 0) + 1
+            if _in_pos_sl_breached:
+                self._jump_guard_streak = 2  # P102: 持倉觸損 0 輪延遲立即放行
             else:
-                self._jump_guard_last_px = current_price
-                self._jump_guard_streak = 1
+                _last_jg_px = float(getattr(self, "_jump_guard_last_px", 0.0) or 0.0)
+                _same_dir_cascade = _last_jg_px > 0 and ((current_price - _prev_px) * (_last_jg_px - _prev_px) > 0)
+                if (_last_jg_px > 0 and abs(current_price - _last_jg_px) / _last_jg_px <= 0.01) or _same_dir_cascade:
+                    self._jump_guard_streak = int(getattr(self, "_jump_guard_streak", 0) or 0) + 1
+                    self._jump_guard_last_px = current_price
+                else:
+                    self._jump_guard_last_px = current_price
+                    self._jump_guard_streak = 1
             if self._jump_guard_streak < 2:
                 self.log(
                     f"⚠️ [PRICE_JUMP_GUARD] {self.symbol} 單輪跳價過大 ({_prev_px:.2f} -> {current_price:.2f}, cap={_jump_cap*100:.0f}%)，暫跳過一次待確認"
@@ -798,23 +812,27 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 "SELL",
                 self.position,
                 current_price,
-                reason="策略反向空頭信號確認平多",
+                reason="策略反向空頭信號確認平多 (P102 零冷卻反手)",
                 reduce_only=True,
-                prefer_maker=True,
+                prefer_maker=False,
             ) is not False:
                 self._record_close_state("LONG")
-                return
+                self._post_exit_cooldown = 0
+                self._locked_dir_until_reset = 0
+                self._last_entry_bar_ts = None
         if self.position_side == "SHORT" and self.position >= _min_qty and signal == 1:
             if self.execute_order(
                 "BUY",
                 self.position,
                 current_price,
-                reason="策略反向多頭信號確認平空",
+                reason="策略反向多頭信號確認平空 (P102 零冷卻反手)",
                 reduce_only=True,
-                prefer_maker=True,
+                prefer_maker=False,
             ) is not False:
                 self._record_close_state("SHORT")
-                return
+                self._post_exit_cooldown = 0
+                self._locked_dir_until_reset = 0
+                self._last_entry_bar_ts = None
 
         # P65/P72: Check causal resting Fibonacci limit ambush armed on previous closed bar (require 2bps penetration + cooldown/bar dedup)
         _ambush_triggered = False
@@ -907,11 +925,11 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 if _ambush_triggered and _ambush_px > 0:
                     _exec_px = _ambush_px
                     reason = f"Fib 0.618 限價埋伏做多 ({_exec_px:.2f})" if signal == 1 else f"Fib 0.382 限價埋伏做空 ({_exec_px:.2f})"
-                elif _entry_style == "taker_ioc_crash":
-                    _exec_px = current_price
+                elif _entry_style == "taker_ioc_crash" or (signal == -1 and atr > 0 and (bar_open - current_price) >= 1.5 * atr):
+                    _exec_px = current_price * (0.9975 if signal == -1 else 1.0025)
                     _prefer_maker = False
                     self.pending_limit_order = None
-                    reason = f"P88 急殺突破 IOC/Taker 追空 ({_exec_px:.2f})"
+                    reason = f"P102 急殺突破保護價 IOC 追擊 ({_exec_px:.2f})"
                 elif _entry_style == "post_only_maker_pullback" and atr > 0:
                     # P88: No phantom paper price-improvement; execute at realistic current_price
                     _exec_px = current_price

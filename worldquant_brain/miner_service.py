@@ -675,6 +675,17 @@ def run_headless_miner(
             if _is_quick_pass:
                 _full_sett = dict(_rec_settings)
                 _full_sett["simulationMode"] = "FULL"
+                if reserve_retest_engine is not None and hasattr(reserve_retest_engine, "enqueue_job"):
+                    try:
+                        reserve_retest_engine.enqueue_job(
+                            expression=str(r.get("expression") or ""),
+                            settings=_full_sett,
+                            job_type="STAGE2_FULL_PROMOTE",
+                            priority=99.0,
+                            source_alpha_id=str(alpha_id),
+                        )
+                    except Exception:
+                        pass
                 stage2_full_promote_queue.append(
                     {
                         "expression": str(r.get("expression") or ""),
@@ -1075,7 +1086,12 @@ def run_headless_miner(
                         if not batch:
                             exhausted = True
                             break
-                        if pv_panel_ready and batch:
+                        _has_protected_job = any(
+                            bool(x.get("job_id")) or str(x.get("stage") or "").upper() == "STAGE2_FULL_PROMOTE"
+                            for x in batch
+                            if isinstance(x, Mapping)
+                        )
+                        if pv_panel_ready and batch and not _has_protected_job:
                             try:
                                 _pv_panel = getattr(local_screener, "_panel", None) if local_screener is not None else None
                                 if _pv_panel is None and local_screener is not None:

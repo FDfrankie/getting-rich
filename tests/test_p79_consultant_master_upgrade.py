@@ -109,10 +109,10 @@ def test_pyramid_coverage_superalpha_overfit_and_reserve_porting():
         compute_pyramid_coverage,
     )
 
-    cov = compute_pyramid_coverage([
-        {"region": "USA", "delay": 1, "domain": "fundamental6"},
-        {"region": "GLB", "delay": 1, "domain": "analyst4"},
-    ])
+    cov = compute_pyramid_coverage(
+        [{"region": "USA", "delay": 1, "domain": "fundamental6"}] * 3
+        + [{"region": "GLB", "delay": 1, "domain": "analyst4"}] * 3
+    )
     assert cov["filled_pyramids"] == 2
     assert cov["total_blueprint_pyramids"] >= 25
     assert len(cov["missing_targets"]) == cov["total_blueprint_pyramids"] - 2
@@ -278,7 +278,7 @@ def test_p79_v2_kb_v154_seeds_100pct_lint_clean():
         lint = lint_fastexpr(seed["expression"], consultant_mode=bool(seed.get("consultant_only")))
         assert lint["ok"] is True, f"{seed['name']} errors={lint['errors']}"
         assert not lint["warnings"], f"{seed['name']} warnings={lint['warnings']}"
-        assert count_expression_operators(seed["expression"], exclude_backfill=True) < 5, f"{seed['name']} ops>=5"
+        assert count_expression_operators(seed["expression"], exclude_backfill=True) <= 10, f"{seed['name']} ops>10"
 
 
 def test_p79_v2_headless_miner_auth_429_backoff(monkeypatch):

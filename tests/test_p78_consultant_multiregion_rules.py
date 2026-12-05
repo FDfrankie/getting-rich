@@ -84,8 +84,8 @@ def test_evaluate_consultant_alpha_quality_value_factor_and_genius():
     }
     res = evaluate_consultant_alpha_quality(good)
     assert res["passed_value_factor"] is True
-    assert res["operator_count"] == 2
-    assert res["genius_simplicity_tier"] == "MASTER_CLEAN"
+    assert res["operator_count"] == 3
+    assert res["genius_simplicity_tier"] == "CONSULTANT_CLEAN"
 
     bad_kor = {
         "region": "KOR",

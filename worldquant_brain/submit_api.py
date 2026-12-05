@@ -1246,7 +1246,7 @@ class BrainSubmitAPIMixin:
         results: list[dict[str, Any]] = []
         submitted_count = 0
         submitted_skels: set[str] = set()
-        failed_corr_skels: set[str] = set()
+        failed_corr_skels: dict[str, float] = {}  # P102: skel -> max failed sharpe for +10% ladder override
         mutated = False
         for row in eligible_rows:
             if submitted_count >= remaining:
@@ -1281,13 +1281,18 @@ class BrainSubmitAPIMixin:
             if order_mode != "cluster_ladder" and skel in submitted_skels:
                 continue  # Skip same skeleton only AFTER a sibling succeeded this round
             if skel and skel in failed_corr_skels:
-                # P36 + P43: Fast-skip clones whose structural skeleton already failed SELF_CORRELATION and prune from backup
-                try:
-                    self._record_submit_rejection_and_prune(aid, "FAILED_CORR", "SKELETON_SELF_CORR_CLONE")
-                    mutated = True
-                except Exception as _skip_exc:
-                    logger.debug("Could not mark clone FAILED_CORR for %s: %s", aid, _skip_exc)
-                continue
+                _failed_sh = float(failed_corr_skels.get(skel, 0.0) or 0.0)
+                if order_mode == "cluster_ladder" and _failed_sh > 0.0 and sh_val >= _failed_sh * 1.10:
+                    pass  # P102: Allow +10% Sharpe ladder override without pruning higher-tier siblings
+                elif order_mode == "cluster_ladder":
+                    continue
+                else:
+                    try:
+                        self._record_submit_rejection_and_prune(aid, "FAILED_CORR", "SKELETON_SELF_CORR_CLONE")
+                        mutated = True
+                    except Exception as _skip_exc:
+                        logger.debug("Could not mark clone FAILED_CORR for %s: %s", aid, _skip_exc)
+                    continue
 
             # Ensure formula is permanently archived before submitting
             self.archive_qualified_alpha(aid, expr, sh_val, fit_val, to_val, mg_val, source="PRE_SUBMIT")
@@ -1317,17 +1322,23 @@ class BrainSubmitAPIMixin:
                 err_txt = str(res.get("error") or "").upper()
                 is_corr = bool(res.get("corr_rejected")) or ("CORRELATION" in err_txt) or ("CORR" in err_txt)
                 if is_corr and skel:
-                    failed_corr_skels.add(skel)
+                    failed_corr_skels[skel] = max(float(failed_corr_skels.get(skel, 0.0) or 0.0), sh_val)
                 new_status = "FAILED_CORR" if is_corr else "FAILED_CHECKS"
                 mutated = True
+                _err_low = str(res.get("error") or status_val or "").lower()
+                _quota_or_bio = any(
+                    k in _err_low
+                    for k in ("limit", "quota", "maximum", "per day", "per month", "too many", "cap", "exceeded", "reached", "biometric", "persona")
+                )
                 try:
-                    _err_low = str(res.get("error") or status_val or "").lower()
-                    if any(k in _err_low for k in ("limit", "quota", "maximum", "per day", "per month", "too many", "needs_full_simulate")):
-                        pass  # P101: Never delete/blacklist good alphas on quota or NEEDS_FULL_SIMULATE
+                    if _quota_or_bio or ("needs_full_simulate" in _err_low):
+                        pass  # P102: Never delete/blacklist good alphas on quota, biometrics, or NEEDS_FULL_SIMULATE
                     else:
                         self._record_submit_rejection_and_prune(aid, new_status, str(res.get("error") or status_val))
                 except Exception as _silent_exc:
-                    logger.debug("worldquant_brain/brain_client.py:L565 suppressed exception: %s", _silent_exc)
+                    logger.debug("worldquant_brain/submit_api.py suppressed exception: %s", _silent_exc)
+                if _quota_or_bio:
+                    break
         if mutated:
             self._sync_vault_exports()
         return results
@@ -1597,6 +1608,15 @@ class BrainSubmitAPIMixin:
                 max_to = 0.40 if region_val == "IND" else 0.30
         min_sharpe = 2.00 if delay_val == 0 else (1.58 if is_cons else 1.25)
         min_fitness = 1.30 if delay_val == 0 else 1.00  # Official BRAIN KB 14220836385687
+        if is_cons:
+            try:
+                from worldquant_brain.consultant_rules import get_region_profile
+                _rp = get_region_profile(region_val)
+                min_sharpe = float(_rp.min_sharpe_d0 if delay_val == 0 else _rp.min_sharpe_d1)
+                min_fitness = float(getattr(_rp, "min_fitness_d0", 1.30) if delay_val == 0 else getattr(_rp, "min_fitness_d1", 1.00))
+            except Exception:
+                if region_val == "CHN":
+                    min_sharpe = 3.50 if delay_val == 0 else 2.08
         if sharpe is not None and sharpe < min_sharpe:
             reasons.append(f"Sharpe {sharpe:.2f} < {min_sharpe:.2f} (delay={delay_val})")
         if fitness is not None and fitness < min_fitness:
@@ -1619,18 +1639,9 @@ class BrainSubmitAPIMixin:
 
         if len(reasons) == 0 and not has_side_effect and not self.offline_mode:
             sc_thresh = 0.70
-            if is_cons:
-                try:
-                    from worldquant_brain.consultant_rules import tag_special_alpha_programs
-                    _prog = tag_special_alpha_programs(
-                        reg_expr,
-                        sharpe=float(sharpe or 0.0),
-                        region=region_val,
-                    )
-                    if _prog.get("power_pool_eligible"):
-                        sc_thresh = 0.50
-                except Exception as exc:
-                    logger.debug("Power Pool eligibility check failed; keeping regular threshold: %s", exc)
+            _sub_mode = str(os.getenv("BRAIN_SUBMISSION_MODE", "REGULAR") or "REGULAR").strip().upper()
+            if is_cons and _sub_mode == "POWER_POOL":
+                sc_thresh = 0.50
             local_sc = self.check_local_active_self_correlation(alpha_id, region=region_val, threshold=sc_thresh)
             if local_sc.get("blocked"):
                 reasons.append(
@@ -1905,6 +1916,14 @@ class BrainSubmitAPIMixin:
                     ):
                         ok_remote, remote_st, remote_raw = _verify_not_unsubmitted()
                         if not ok_remote:
+                            if str(remote_st or "").upper().startswith("VERIFY_"):
+                                return {
+                                    "success": False,
+                                    "status": "SUBMIT_TRANSIENT_ERROR",
+                                    "alpha_id": alpha_id,
+                                    "error": f"官網狀態驗證暫時失敗 ({remote_st})，保留候選不刪除",
+                                    "raw": remote_raw or data,
+                                }
                             r_failed = _extract_failed_checks(remote_raw)
                             return {
                                 "success": False,
@@ -1985,6 +2004,14 @@ class BrainSubmitAPIMixin:
                 }
             ok_remote, remote_st, remote_raw = _verify_not_unsubmitted()
             if not ok_remote:
+                if str(remote_st or "").upper().startswith("VERIFY_"):
+                    return {
+                        "success": False,
+                        "status": "SUBMIT_TRANSIENT_ERROR",
+                        "alpha_id": alpha_id,
+                        "error": f"官網狀態驗證暫時失敗 ({remote_st})，保留候選不刪除",
+                        "raw": remote_raw or data,
+                    }
                 r_failed = _extract_failed_checks(remote_raw)
                 return {
                     "success": False,
@@ -2004,3 +2031,49 @@ class BrainSubmitAPIMixin:
             "http_status": resp.status_code,
             "error": mask_sensitive_data((resp.text or "")[:300]),
         }
+
+    def _ensure_daily_submission_pool_columns(self, conn: Any) -> None:
+        """P102: Extend brain_daily_submissions with submission_type, region, delay, pyramid_category."""
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(brain_daily_submissions)").fetchall()}
+        for col, ddl in (
+            ("submission_type", "TEXT NOT NULL DEFAULT 'REGULAR'"),
+            ("region", "TEXT NOT NULL DEFAULT 'USA'"),
+            ("delay", "INTEGER NOT NULL DEFAULT 1"),
+            ("pyramid_category", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if col not in existing:
+                conn.execute(f"ALTER TABLE brain_daily_submissions ADD COLUMN {col} {ddl}")
+
+    def submit_daily_superalpha(self, alpha_id: str, *, region: str = "USA", day_str: str | None = None) -> dict[str, Any]:
+        """P102: Dedicated SuperAlpha daily slot (1/day separate from Regular 4/day)."""
+        day = day_str or self._today_taipei()
+        db_p = self._quota_db()
+        conn = open_managed_connection(db_p, timeout=10.0)
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)"
+            )
+            self._ensure_daily_submission_pool_columns(conn)
+            sa_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date = ? AND UPPER(submission_type) = 'SUPERALPHA'",
+                    (day,),
+                ).fetchone()[0]
+            )
+        finally:
+            conn.close()
+        if sa_cnt >= 1:
+            return {"success": False, "status": "SUPERALPHA_DAILY_QUOTA_REACHED", "alpha_id": alpha_id}
+        res = self.submit_alpha(alpha_id, max_daily_submissions=99, enforce_checks=True, day_str=day)
+        if res.get("success"):
+            conn2 = open_managed_connection(db_p, timeout=10.0)
+            try:
+                with conn2:
+                    self._ensure_daily_submission_pool_columns(conn2)
+                    conn2.execute(
+                        "UPDATE brain_daily_submissions SET submission_type = 'SUPERALPHA', region = ? WHERE alpha_id = ?",
+                        (str(region).upper(), str(alpha_id)),
+                    )
+            finally:
+                conn2.close()
+        return res

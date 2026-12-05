@@ -1,0 +1,16 @@
+.git
+.env
+.env.*
+!.env.example
+**/__pycache__
+*.pyc
+*.pyo
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.zip
+*.sha256
+data_persistence/market_cache/
+crypto_trading/data_cache/
+BRAIN_官方知識庫與研究紀錄/

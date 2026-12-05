@@ -15,7 +15,19 @@ import os
 import faulthandler
 import sys
 
-faulthandler.enable()
+_CRASH_LOG_FH = None
+try:
+    import tempfile as _tf_mod
+    _crash_log_path = (
+        Path(_tf_mod.gettempdir()) / "crypto_bot_crash_pytest.log"
+        if os.getenv("PYTEST_CURRENT_TEST")
+        else (Path(__file__).resolve().parent.parent / "data_persistence" / "crypto_bot_crash.log")
+    )
+    _crash_log_path.parent.mkdir(parents=True, exist_ok=True)
+    _CRASH_LOG_FH = open(_crash_log_path, "a", encoding="utf-8")
+    faulthandler.enable(file=_CRASH_LOG_FH, all_threads=True)
+except Exception:
+    faulthandler.enable()
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -300,7 +312,19 @@ def run_headless_crypto(
     mode_str = str(getattr(settings, "trading_mode", "PAPER"))
     syms = symbols or parse_configured_symbols()
     out_path = Path(status_path) if status_path else (BASE_DIR / "data_persistence" / "crypto_bot_heartbeat.json")
-    mgr = manager or MultiSymbolBotManager(symbols=syms, exec_timeframe=exec_tf)
+    _secondary_profiles: list[dict[str, Any]] = []
+    try:
+        from crypto_trading.multi_symbol_runner import parse_secondary_family_profiles_from_env
+        _secondary_profiles = parse_secondary_family_profiles_from_env()
+    except Exception:
+        _secondary_profiles = []
+    if manager is not None:
+        mgr = manager
+    else:
+        try:
+            mgr = MultiSymbolBotManager(symbols=syms, exec_timeframe=exec_tf, secondary_profiles=_secondary_profiles)
+        except TypeError:
+            mgr = MultiSymbolBotManager(symbols=syms, exec_timeframe=exec_tf)
     restored_init = restore_paper_state_from_heartbeat(mgr, out_path, mode_str) if manager is None else None
 
     initial_rows = mgr.status_summary()

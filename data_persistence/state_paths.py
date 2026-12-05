@@ -43,7 +43,7 @@ def _atomic_sqlite_backup(src_db: Path, dst_db: Path, *, timeout: float = 10.0) 
 
 
 def is_cloud_synced_path(path: str | Path) -> bool:
-    s = str(path).lower()
+    s = os.path.abspath(str(path)).lower()
     return any(tok in s for tok in ("google drive", "my drive", "我的雲端硬碟", "googledrive", "gdrive", "onedrive", "dropbox"))
 
 
@@ -79,7 +79,9 @@ def resolve_sqlite_path(
     if not target.exists() and legacy.exists():
         try:
             _atomic_sqlite_backup(legacy, target, timeout=15.0)
-        except Exception:
+        except Exception as exc:
+            if is_cloud_synced_path(legacy):
+                raise RuntimeError(f"Fail-Closed: refused SQLite fallback onto cloud-synced path {legacy}: {exc}") from exc
             return str(legacy)
     return str(target)
 

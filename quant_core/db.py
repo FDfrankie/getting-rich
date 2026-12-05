@@ -22,7 +22,7 @@ _logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 _CLOUD_SYNC_TOKENS: tuple[str, ...] = (
-    "google drive",
+    "google drive", "gdrive",
     "my drive",
     "我的雲端硬碟",
     "googledrive",
@@ -186,7 +186,17 @@ def managed_connection(
     )
     try:
         if not readonly:
-            conn.execute("BEGIN IMMEDIATE" if immediate_write else "BEGIN")
+            _begin_sql = "BEGIN IMMEDIATE" if immediate_write else "BEGIN"
+            for _attempt in range(max(1, int(max_retries))):
+                try:
+                    conn.execute(_begin_sql)
+                    break
+                except sqlite3.OperationalError as _op_err:
+                    if "locked" not in str(_op_err).lower() and "busy" not in str(_op_err).lower():
+                        raise
+                    if _attempt >= max(1, int(max_retries)) - 1:
+                        raise
+                    time.sleep(base_delay * (2 ** _attempt))
         yield conn
         if not readonly and conn.in_transaction:
             conn.execute("COMMIT")

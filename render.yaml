@@ -14,7 +14,7 @@ services:
       - key: PAPER_TRADING
         value: "True"
       - key: DEFAULT_SETTLEMENT_CURRENCY
-        value: "USDC"
+        value: "USDT"
       - key: RENDER_LIGHTWEIGHT_INFERENCE
         value: "True"
       - key: BRAIN_SIMULATION_ENABLED
@@ -22,12 +22,14 @@ services:
       - key: BRAIN_AUTO_SUBMIT_ENABLED
         value: "false"
       - key: BRAIN_QUEUE_WORKERS
-        value: "2"
+        value: "8"
       - key: BRAIN_MAX_DAILY_SUBMISSIONS
-        value: "2"
+        value: "4"
       - key: BRAIN_DAILY_FLUSH_HOUR
         value: "22"
       - key: BRAIN_EMAIL
         sync: false
       - key: BRAIN_PASSWORD
+        sync: false
+      - key: WEB_UI_API_TOKEN
         sync: false

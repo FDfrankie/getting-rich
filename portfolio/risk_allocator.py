@@ -387,6 +387,9 @@ def compute_hrp_herc_weights(
     return {s: round(w / ctot, 6) for s, w in clipped.items()}
 
 
+DEFAULT_DUST_NOTIONAL_USDT: float = 5.0
+
+
 def compute_wasserstein_cvar_cap(
     returns_series: list[float],
     *,

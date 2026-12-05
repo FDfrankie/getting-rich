@@ -42,6 +42,38 @@ def _job_id(job_type: str, region: str, expression: str, sim_mode: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
+UNIVERSAL_CROSS_REGION_FIELDS: frozenset[str] = frozenset({
+    "open", "high", "low", "close", "volume", "vwap", "returns", "adv20", "sharesout", "cap",
+    "market", "sector", "industry", "subindustry", "country", "exchange",
+})
+
+
+def _strip_ts_backfill_balanced(expr: str) -> str:
+    """P102: Balanced-parenthesis stripper for ts_backfill(x, N) -> x."""
+    s = str(expr or "")
+    needle = "ts_backfill("
+    while needle in s:
+        idx = s.find(needle)
+        start = idx + len(needle)
+        depth = 1
+        comma_pos = -1
+        end = start
+        while end < len(s) and depth > 0:
+            ch = s[end]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            elif ch == "," and depth == 1 and comma_pos == -1:
+                comma_pos = end
+            end += 1
+        if depth != 0:
+            break
+        inner = s[start : (comma_pos if comma_pos != -1 else end - 1)].strip()
+        s = s[:idx] + inner + s[end:]
+    return s
+
+
 class ReserveRetestEngine:
     """Persistent scheduler for RESERVE_FULL_RETEST, RESERVE_10REGION_PORT, and RESERVE_ORTHO_EVOLVE."""
 

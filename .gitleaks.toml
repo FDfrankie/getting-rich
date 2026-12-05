@@ -1,3 +1,6 @@
+[extend]
+useDefault = true
+
 [allowlist]
 description = "Permitted paths and secret exceptions"
 paths = [
@@ -7,8 +10,13 @@ paths = [
 
 [[rules]]
 id = "generic-api-key"
-description = "Generic API Key rule"
-regex = '''(?i)(api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token)[\s]*[=:]\s*['\"][0-9a-zA-Z\-_]{16,}['\"]'''
+description = "Generic API Key rule (quoted or unquoted)"
+regex = '''(?i)(api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|brain_password)[\s]*[=:]\s*['"]?[0-9a-zA-Z\-_]{16,}['"]?'''
+
+[[rules]]
+id = "jwt-bearer-token"
+description = "Hardcoded JWT token"
+regex = '''eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}'''
 
 [[rules]]
 id = "sec-private-key"

@@ -79,7 +79,7 @@ def test_p91_superalpha_fail_closed_corr_skeleton_dedup_fn_category_and_op_cap()
             "fitness": 1.6,
             "turnover": 0.14,
             "margin": 0.0012,
-            "expression": "group_neutralize(-rank(ts_std_dev(log(high / low), 20)), subindustry)",
+            "expression": "group_neutralize(rank(ts_std_dev(returns, 20)), subindustry)",
             "pairwise_corr": {"A_BASE": 0.15},
         },
     ]

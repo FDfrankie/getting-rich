@@ -24,7 +24,8 @@ dependencies = [
     "yfinance>=0.2.30",
     "beautifulsoup4>=4.12.0",
     "gymnasium>=0.29.0",
-    "python-dotenv>=1.0.0"
+    "python-dotenv>=1.0.0",
+    "psutil>=5.9.0"
 ]
 
 [project.optional-dependencies]
@@ -34,7 +35,7 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["crypto_trading*", "taiwan_stock*", "us_stock*", "worldquant_brain*", "data_persistence*", "web_ui*", "model_governance*", "notifications*", "observability*", "portfolio*"]
+include = ["crypto_trading*", "taiwan_stock*", "us_stock*", "worldquant_brain*", "data_persistence*", "web_ui*", "model_governance*", "notifications*", "observability*", "portfolio*", "quant_core*"]
 
 [tool.ruff]
 line-length = 120

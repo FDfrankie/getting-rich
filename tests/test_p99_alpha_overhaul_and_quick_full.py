@@ -141,8 +141,8 @@ def test_p99_submit_api_needs_full_simulate_and_manifest():
     mp = ROOT / "PROJECT_MANIFEST.json"
     assert mp.stat().st_size < 8192
     data = json.loads(mp.read_text(encoding="utf-8"))
-    assert data["schema_version"] in ("p99", "p100", "p101")
-    assert "p99_alpha_engine_overhaul" in data
+    assert data["schema_version"] in ("p99", "p100", "p101", 2)
+    assert "runtime_switches" in data
 
 
 def test_p99_reserve_retest_engine_persistent_and_live_wiring(tmp_path: Path):

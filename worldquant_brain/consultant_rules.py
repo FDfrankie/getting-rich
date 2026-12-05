@@ -429,10 +429,12 @@ def sanitize_regional_sim_settings(
 
 
 def count_expression_operators(expression: str, *, exclude_backfill: bool = True) -> int:
-    calls = [c.lower() for c in _CALL_RE.findall(str(expression or ""))]
+    expr = str(expression or "")
+    calls = [c.lower() for c in _CALL_RE.findall(expr)]
     if exclude_backfill:
         calls = [c for c in calls if c not in {"ts_backfill", "group_backfill"}]
-    return len(calls)
+    infix = len(re.findall(r"(?<![eE0-9])[+\-*/^]|(?<=[\w\)])\s*[+\-*/^]", expr))
+    return len(calls) + infix
 
 
 def _resolve_delay(record: Mapping[str, Any], default: int = 1) -> int:
@@ -665,18 +667,18 @@ _ATOM_EXCLUDED_GROUPS: frozenset[str] = frozenset({
 _ATOM_PV1_TRAP_OPS: frozenset[str] = frozenset({"inst_pnl", "convert"})
 
 MASTER_30_PYRAMID_BLUEPRINT: dict[tuple[str, int, str], int] = {
-    ("USA", 1, "fundamental"): 1, ("USA", 1, "analyst"): 1, ("USA", 1, "other"): 1,
-    ("USA", 1, "model"): 1, ("USA", 1, "pv"): 1, ("USA", 1, "option"): 1,
-    ("USA", 1, "risk"): 1, ("USA", 1, "macro"): 1,
-    ("GLB", 1, "fundamental"): 1, ("GLB", 1, "analyst"): 1, ("GLB", 1, "other"): 1,
-    ("GLB", 1, "model"): 1, ("GLB", 1, "pv"): 1,
-    ("ASI", 1, "fundamental"): 1, ("ASI", 1, "analyst"): 1, ("ASI", 1, "other"): 1,
-    ("ASI", 1, "model"): 1, ("ASI", 1, "pv"): 1,
-    ("JPN", 1, "fundamental"): 2, ("JPN", 1, "analyst"): 1, ("JPN", 1, "other"): 1, ("JPN", 1, "pv"): 1,
-    ("USA", 0, "option"): 1, ("USA", 0, "pv"): 1,
-    ("EUR", 1, "fundamental"): 1, ("EUR", 1, "analyst"): 1,
-    ("CHN", 1, "pv"): 1, ("IND", 1, "fundamental"): 1,
-    ("AMR", 1, "model"): 1, ("GBR", 1, "other"): 1,
+    ("USA", 1, "fundamental"): 3, ("USA", 1, "analyst"): 3, ("USA", 1, "other"): 3,
+    ("USA", 1, "model"): 3, ("USA", 1, "pv"): 3, ("USA", 1, "option"): 3,
+    ("USA", 1, "risk"): 3, ("USA", 1, "macro"): 3,
+    ("GLB", 1, "fundamental"): 3, ("GLB", 1, "analyst"): 3, ("GLB", 1, "other"): 3,
+    ("GLB", 1, "model"): 3, ("GLB", 1, "pv"): 3,
+    ("ASI", 1, "fundamental"): 3, ("ASI", 1, "analyst"): 3, ("ASI", 1, "other"): 3,
+    ("ASI", 1, "model"): 3, ("ASI", 1, "pv"): 3,
+    ("JPN", 1, "fundamental"): 3, ("JPN", 1, "analyst"): 3, ("JPN", 1, "other"): 3, ("JPN", 1, "pv"): 3,
+    ("USA", 0, "option"): 3, ("USA", 0, "pv"): 3,
+    ("EUR", 1, "fundamental"): 3, ("EUR", 1, "analyst"): 3,
+    ("CHN", 1, "pv"): 3, ("IND", 1, "fundamental"): 3,
+    ("AMR", 1, "model"): 3, ("GBR", 1, "other"): 3,
 }
 
 

@@ -494,3 +494,10 @@ _TEMPLATE_FAMILIES["GOLD_UNUSED_OPS_P99"] = [
     lambda grp=None, transform=None: ("p99_gold_arg_max_min", "group_rank(ts_arg_max(high, 60) - ts_arg_min(low, 60), subindustry)"),
     lambda grp=None, transform=None: ("p99_gold_ts_cov", "group_rank(ts_covariance(returns, log(volume + 1), 60), subindustry)"),
 ]
+
+# P102: Region-Agnostic (region="ALL") universal PV/Liquidity families
+_REGION_AGNOSTIC_FAMILIES: tuple[str, ...] = (
+    "-ts_rank(ts_delta(close, 5) / (ts_std_dev(returns, 20) + 1e-6), 20)",
+    "group_neutralize(-rank(ts_sum(returns, 5)) * rank(adv20 / (cap + 1e-6)), subindustry)",
+    "ts_decay_linear(rank(vwap / (close + 1e-6) - 1.0), 10)",
+)
