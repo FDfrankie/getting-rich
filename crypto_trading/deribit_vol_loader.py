@@ -62,7 +62,8 @@ def fetch_deribit_dvol_snapshot(
     if ccy not in ("BTC", "ETH"):
         ccy = "BTC"
     expiry_win = is_friday_expiry_gamma_window(now)
-    cache_key = ccy
+    _hour_bucket = int(_to_utc_datetime(now).timestamp() // 3600)
+    cache_key = f"{ccy}_{_hour_bucket}" 
     now_mono = time.monotonic()
     cached = _DVOL_CACHE.get(cache_key)
     if cached is not None and (now_mono - cached[0]) < max(1.0, float(ttl_sec)):
@@ -86,7 +87,9 @@ def fetch_deribit_dvol_snapshot(
             "from_cache": False,
         }
 
-    end_ms = int(time.time() * 1000)
+    # P97 Fix: Anchor DVOL query end_ms to passed `now` timestamp (eliminates backtest lookahead leakage)
+    _anchor_dt = _to_utc_datetime(now)
+    end_ms = int(_anchor_dt.timestamp() * 1000)
     start_ms = end_ms - 14 * 24 * 3600 * 1000
     url = f"{_DERIBIT_DVOL_URL}?currency={ccy}&start_timestamp={start_ms}&end_timestamp={end_ms}&resolution=3600"
     try:

@@ -63,8 +63,8 @@ class PositionLifecycleMixin:
                 if self.entry_price > 0 and atr > 0:
                     gain = price - self.entry_price
                     if gain >= 1.6 * atr:
-                        # Stage 1: Net-Positive Break-Even Lock covering Maker(2bp)+Taker(5bp)+Slip(3bp)=10bp (+12 bps)
-                        self.active_stop_loss = max(self.active_stop_loss, self.entry_price * 1.0012)
+                        # P97 Stage 1: Net-Positive Break-Even Lock covering Taker(5bp)+Taker(5bp)+Slip(3bp)+Funding (+16 bps)
+                        self.active_stop_loss = max(self.active_stop_loss, self.entry_price * 1.0016)
                     if gain >= 2.8 * atr:
                         # Stage 2: Chandelier Profit Ratchet (lock trend runner)
                         self.active_stop_loss = max(self.active_stop_loss, price - 1.5 * atr)
@@ -88,8 +88,8 @@ class PositionLifecycleMixin:
                 if self.entry_price > 0 and atr > 0:
                     gain = self.entry_price - price
                     if gain >= 1.6 * atr:
-                        # Stage 1: Net-Positive Break-Even Lock covering Maker(2bp)+Taker(5bp)+Slip(3bp)=10bp (-12 bps)
-                        self.active_stop_loss = min(self.active_stop_loss, self.entry_price * 0.9988)
+                        # P97 Stage 1: Net-Positive Break-Even Lock covering Taker(5bp)+Taker(5bp)+Slip(3bp)+Funding (-16 bps)
+                        self.active_stop_loss = min(self.active_stop_loss, self.entry_price * 0.9984)
                     if gain >= 2.8 * atr:
                         # Stage 2: Chandelier Profit Ratchet
                         self.active_stop_loss = min(self.active_stop_loss, price + 1.5 * atr)
@@ -113,7 +113,14 @@ class PositionLifecycleMixin:
         if self.active_stop_loss <= 0.0:
             self._init_or_ratchet_stops(side, self.entry_price, atr)
 
-        sl_trigger_px = (min(current_price, bar_low) if is_long else max(current_price, bar_high)) if use_intrabar else current_price
+        # P97 Fix: When stop-loss has already been ratcheted to break-even/profit, NEVER use stale
+        # intrabar bar_low/bar_high from earlier in the same bar (prevents false stop-outs on 2s polls).
+        _sl_is_ratcheted = (
+            (is_long and self.entry_price > 0 and self.active_stop_loss >= self.entry_price)
+            or ((not is_long) and self.entry_price > 0 and self.active_stop_loss <= self.entry_price)
+        )
+        _eff_intrabar_sl = use_intrabar and (not _sl_is_ratcheted)
+        sl_trigger_px = (min(current_price, bar_low) if is_long else max(current_price, bar_high)) if _eff_intrabar_sl else current_price
         fav_px = (max(current_price, bar_high) if is_long else min(current_price, bar_low)) if use_intrabar else current_price
 
         sl_hit = (sl_trigger_px <= self.active_stop_loss) if is_long else (sl_trigger_px >= self.active_stop_loss)
@@ -169,9 +176,9 @@ class PositionLifecycleMixin:
                 if executed is not False:
                     self.partial_tp_taken = True
                     self.active_stop_loss = (
-                        max(self.active_stop_loss, self.entry_price * 1.0012)
+                        max(self.active_stop_loss, self.entry_price * 1.0016)
                         if is_long
-                        else min(self.active_stop_loss, self.entry_price * 0.9988)
+                        else min(self.active_stop_loss, self.entry_price * 0.9984)
                     )
                     return True
                 return False
@@ -192,7 +199,8 @@ class PositionLifecycleMixin:
                 return True
             return False
 
-        self._init_or_ratchet_stops(side, fav_px, atr)
+        # P97 Fix: Ratchet stops using live current_price instead of intrabar wick spike fav_px
+        self._init_or_ratchet_stops(side, current_price, atr)
         return False
 
 

@@ -63,15 +63,15 @@ def _run_breakeven_stopout_case(side: str, tmp_path: pathlib.Path, monkeypatch) 
     bot._entry_bar_ts = idx[38]
     bot._init_or_ratchet_stops(side, 100.0, 1.0)
 
-    # Bar 40 reaches 1.7x ATR favorable excursion (< 2.5x partial TP) -> Stage 1 Break-Even Lock activates at +-12bps
+    # Bar 40 reaches 1.65x ATR live Close (< 2.5x partial TP) -> Stage 1 Break-Even Lock activates at +-16bps
     if side == "LONG":
-        df.loc[idx[40], ["Open", "High", "Low", "Close"]] = [100.5, 101.7, 100.4, 101.4]
+        df.loc[idx[40], ["Open", "High", "Low", "Close"]] = [100.5, 101.7, 100.4, 101.65]
     else:
-        df.loc[idx[40], ["Open", "High", "Low", "Close"]] = [99.5, 99.6, 98.3, 98.6]
+        df.loc[idx[40], ["Open", "High", "Low", "Close"]] = [99.5, 99.6, 98.3, 98.35]
     _df_holder["df"] = df.iloc[:41]
     bot.step()
 
-    expected_be = 100.0 * (1.0012 if side == "LONG" else 0.9988)
+    expected_be = 100.0 * (1.0016 if side == "LONG" else 0.9984)
     assert bot.position_side == side
     assert abs(bot.active_stop_loss - expected_be) < 1e-6
 

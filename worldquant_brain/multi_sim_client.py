@@ -370,7 +370,19 @@ def sanitize_sim_settings(settings: Mapping[str, Any] | None = None, *, dataset_
         merged = sanitize_regional_sim_settings(merged, consultant_mode=cons)
     except Exception as exc:
         logger.debug("Regional sim settings sanitization fallback used: %s", exc)
+        # Built-in P96 fail-safe regional & enum guardrails
+        _reg_fb = str(merged.get("region") or "USA").strip().upper()
+        _neut_fb = str(merged.get("neutralization") or "SUBINDUSTRY").strip().upper()
+        if _neut_fb == "RAM":
+            _neut_fb = "REVERSION_AND_MOMENTUM"
+        if _reg_fb == "CHN" and _neut_fb in ("COUNTRY", "STATISTICAL"):
+            _neut_fb = "SUBINDUSTRY"
+        merged["neutralization"] = _neut_fb
+        if _reg_fb in ("JPN", "ASI"):
+            merged["maxTrade"] = "ON"
     neut = str(merged.get("neutralization") or "SUBINDUSTRY").strip().upper()
+    if neut == "RAM":
+        neut = "REVERSION_AND_MOMENTUM" 
     if not cons and neut not in BRONZE_ALLOWED_NEUTRALIZATIONS:
         fallback = default_neutralization_for_dataset(dataset_id)
         logger.debug("Mapping unavailable neutralization %s -> %s (Bronze mode)", neut, fallback)
@@ -472,7 +484,7 @@ def _extract_alpha_metrics(alpha_data: Mapping[str, Any]) -> dict[str, Any]:
         "margin": float(margin) if margin is not None else None,
         "returns": float(returns) if returns is not None else None,
         "drawdown": float(drawdown) if drawdown is not None else None,
-        "checks_passed": len(failed_checks) == 0,
+        "checks_passed": bool(isinstance(checks, list) and len(checks) > 0 and len(failed_checks) == 0),
         "failed_checks": failed_checks,
     }
 
@@ -497,7 +509,7 @@ def _request_with_retry(
                 continue
             raise
         code = int(getattr(resp, "status_code", 0) or 0)
-        if code in (204, 401) and attempt == 0:
+        if code == 401 and attempt == 0:
             if _ensure_authenticated(client, force_refresh=True):
                 continue
             return resp
@@ -507,8 +519,12 @@ def _request_with_retry(
             resp_text = str(getattr(resp, "text", "") or "")
             if _is_auth_rate_or_captcha_error(resp_text) or attempt >= max_retries:
                 return resp
-            retry_after = float(resp.headers.get("Retry-After") or (5.0 * (attempt + 1)))
-            time.sleep(min(retry_after, 60.0))
+            raw_ra = resp.headers.get("Retry-After")
+            try:
+                retry_after = float(raw_ra) if raw_ra else (5.0 * (attempt + 1))
+            except (TypeError, ValueError):
+                retry_after = 5.0 * (attempt + 1)
+            time.sleep(min(max(1.0, retry_after), 60.0))
             continue
         if code in (500, 502, 503, 504) and attempt < max_retries:
             time.sleep(min(2.0 * (2**attempt), 30.0))
@@ -638,7 +654,10 @@ def fetch_dataset_fields(
     offset = 0
     page_size = min(50, max(10, int(limit)))
 
-    while len(fields) < limit:
+    max_pages = 200
+    pages_fetched = 0
+    while len(fields) < limit and offset < 10000 and pages_fetched < max_pages:
+        pages_fetched += 1
         params = {
             "dataset.id": dataset_id,
             "delay": int(delay),

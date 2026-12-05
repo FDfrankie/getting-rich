@@ -106,6 +106,8 @@ class OrderManager:
         client_order_id: str | None = None,
         client_tag: str = "",
         reduce_only: bool = False,
+        post_only: bool = False,
+        time_in_force: str | None = None,
     ) -> dict[str, Any]:
         """
         在 DB 登記並宣稱該筆訂單 (claim -> SUBMITTING)
@@ -237,6 +239,8 @@ class OrderManager:
         price: float | None = None,
         client_tag: str = "",
         reduce_only: bool = False,
+        post_only: bool = False,
+        time_in_force: str | None = None,
     ) -> dict[str, Any]:
         """
         執行安全冪等下單流程：
@@ -266,7 +270,7 @@ class OrderManager:
             reduce_only=reduce_only,
         )
         if not claim_res["claimed"]:
-            return claim_res
+            return {"success": False, **claim_res}
 
         cid = claim_res["client_order_id"]
         try:
@@ -281,6 +285,13 @@ class OrderManager:
                     kwargs["reduce_only"] = bool(reduce_only)
                 if has_varkw or "client_order_id" in params:
                     kwargs["client_order_id"] = cid
+                if post_only and str(order_type).upper() == "LIMIT":
+                    if has_varkw or "post_only" in params:
+                        kwargs["post_only"] = True
+                    if has_varkw or "time_in_force" in params:
+                        kwargs["time_in_force"] = time_in_force or "GTX"
+                elif time_in_force and (has_varkw or "time_in_force" in params):
+                    kwargs["time_in_force"] = time_in_force
                 res = fn(**kwargs)
             elif hasattr(client, "place_order"):
                 fn = client.place_order
@@ -291,6 +302,13 @@ class OrderManager:
                     kwargs["reduce_only"] = bool(reduce_only)
                 if has_varkw or "client_order_id" in params:
                     kwargs["client_order_id"] = cid
+                if post_only and str(order_type).upper() == "LIMIT":
+                    if has_varkw or "post_only" in params:
+                        kwargs["post_only"] = True
+                    if has_varkw or "time_in_force" in params:
+                        kwargs["time_in_force"] = time_in_force or "GTX"
+                elif time_in_force and (has_varkw or "time_in_force" in params):
+                    kwargs["time_in_force"] = time_in_force
                 res = fn(**kwargs)
             else:
                 raise AttributeError("Client does not have create_order or place_order method")

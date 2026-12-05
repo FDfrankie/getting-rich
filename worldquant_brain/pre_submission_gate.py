@@ -387,7 +387,9 @@ def evaluate_atom_submission(record: Mapping[str, Any]) -> dict[str, Any]:
     datasets = {str(d).strip().lower() for d in raw_ds if str(d).strip()}
     if len(datasets) > 1:
         reasons.append("ATOM_MULTIPLE_DATASETS")
-    if has_pv1_ops and any(not d.startswith("pv1") for d in datasets):
+    if not datasets:
+        reasons.append("ATOM_MISSING_DATASET")
+    if has_pv1_ops and any(d != "pv1" for d in datasets):
         reasons.append("ATOM_MIXED_WITH_PV1")
 
     return {
@@ -619,7 +621,9 @@ def evaluate_pre_submission(
 
     if p.minimum_glb_subregion_sharpe > 0.0:
         sub_map = record.get("subregion_sharpes") or record.get("glb_subregion_sharpes")
-        if isinstance(sub_map, Mapping):
+        if not isinstance(sub_map, Mapping):
+            reasons.append("GLB_SUBREGION_SHARPE_MISSING")
+        else:
             for sub_reg in ("AMER", "APAC", "EMEA"):
                 raw_sub = sub_map.get(sub_reg)
                 try:
@@ -643,7 +647,7 @@ def evaluate_pre_submission(
         atom_res = evaluate_atom_submission(record)
         reasons.extend(atom_res["reasons"])
 
-    if is_power_pool and ("description" in record or automatic):
+    if is_power_pool:
         pp_res = evaluate_power_pool_submission(record)
         reasons.extend(pp_res["reasons"])
 

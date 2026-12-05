@@ -315,7 +315,13 @@ class BrainSimAPIMixin:
                 raise RuntimeError(f"WorldQuant simulation {status}: {err_msg}")
 
             retry = poll.headers.get("Retry-After")
-            sleep_time = float(retry) if retry else interval
+            if retry:
+                try:
+                    sleep_time = min(max(0.5, float(retry)), 60.0)
+                except (TypeError, ValueError):
+                    sleep_time = interval
+            else:
+                sleep_time = interval
             time.sleep(sleep_time)
 
     def simulate_alpha(
@@ -324,27 +330,12 @@ class BrainSimAPIMixin:
         settings: Mapping[str, Any] | None = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        from worldquant_brain.multi_sim_client import strip_universe_flag_backfill
+        from worldquant_brain.multi_sim_client import sanitize_sim_settings, strip_universe_flag_backfill
         clean_expr = strip_universe_flag_backfill(expression)
+        safe_settings = sanitize_sim_settings(settings)
         payload = {
             "type": "REGULAR",
-            "settings": dict(
-                settings
-                or {
-                    "instrumentType": "EQUITY",
-                    "region": "USA",
-                    "universe": "TOP3000",
-                    "delay": 1,
-                    "decay": 4,
-                    "neutralization": "SUBINDUSTRY",
-                    "truncation": 0.08,
-                    "pasteurization": "ON",
-                    "unitHandling": "VERIFY",
-                    "nanHandling": "OFF",
-                    "language": "FASTEXPR",
-                    "visualization": False,
-                }
-            ),
+            "settings": safe_settings,
             "regular": clean_expr,
         }
         return self.submit_and_poll_simulation(payload, **kwargs)

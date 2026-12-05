@@ -208,10 +208,10 @@ def test_p73_profit_locked_pyramiding_requires_breakeven_and_averages_entry(tmp_
     assert len(orders) == 0
     assert bot.pyramided is False
 
-    # Next bar rallies to High=101.7 (>= 1.6*ATR) -> Break-Even SL locks >= 100.06, same-bar or next-bar signal=1.0 triggers +50% pyramid (qty=10)
+    # Next bar rallies to Close=101.65 (>= 1.6*ATR) -> Break-Even SL locks >= 100.16, signal=1.0 triggers +50% pyramid (qty=10)
     df.loc[idx[40], "Open"] = 101.0
     df.loc[idx[40], "High"] = 101.7
-    df.loc[idx[40], "Close"] = 101.5
+    df.loc[idx[40], "Close"] = 101.65
     _set_df(bot, df.iloc[:41])
     bot.step()
     assert len(orders) == 1
@@ -220,8 +220,8 @@ def test_p73_profit_locked_pyramiding_requires_breakeven_and_averages_entry(tmp_
     assert abs(orders[0]["amount"] - 10.0) < 1e-6
     assert bot.pyramided is True
     assert abs(bot.position - 30.0) < 1e-6
-    # Weighted avg entry = (20*100.0 + 10*101.5) / 30 = 100.50; SL re-locked >= 100.50 * 1.0004
-    assert abs(bot.entry_price - 100.50) < 1e-4
+    # Weighted avg entry = (20*100.0 + 10*101.65) / 30 = 100.55; SL re-locked >= 100.55 * 1.0004
+    assert abs(bot.entry_price - 100.55) < 1e-4
     assert bot.active_stop_loss >= bot.entry_price * 1.0004 - 1e-6
 
     # Subsequent bar holding above Break-Even SL (below 2.5x ATR partial TP) with confirming signal must NOT pyramid a second time

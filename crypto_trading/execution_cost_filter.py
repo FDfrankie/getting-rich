@@ -275,8 +275,10 @@ def evaluate_usdt_cost_barrier(
         use_bnb_discount=use_bnb_discount,
     )
     is_maker_entry = str(entry_mode).lower() == "maker"
-    eff_spread = 0.00005 if (spread_cost is None and is_maker_entry) else (0.0001 if spread_cost is None else float(spread_cost))
-    eff_slip = 0.00005 if (slippage is None and is_maker_entry) else (0.00025 if slippage is None else float(slippage))
+    is_maker_exit = str(exit_mode).lower() == "maker"
+    is_both_maker = is_maker_entry and is_maker_exit
+    eff_spread = 0.00005 if (spread_cost is None and is_both_maker) else (0.00015 if spread_cost is None else float(spread_cost))
+    eff_slip = 0.00005 if (slippage is None and is_both_maker) else (0.00030 if slippage is None else float(slippage))
     return evaluate_cost_barrier(
         expected_return=expected_return,
         explicit_fee=rt_fee,

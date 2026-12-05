@@ -16,7 +16,7 @@ from worldquant_brain.multi_sim_client import BRONZE_UNLOCKED_OPERATORS, is_cons
 
 _BARE_VEC_FIELD_RE = re.compile(
     r"(?<!vec_avg\()(?<!vec_sum\()(?<!vec_max\()(?<!vec_min\()"
-    r"(?<!vec_stddev\()(?<!vec_count\()(?<!vec_ir\()"
+    r"(?<!vec_stddev\()(?<!vec_count\()(?<!vec_range\()"
     r"\b(vec_[a-zA-Z0-9_]+)\b(?!\s*\()"
 )
 _FAST_DELTA_RE = re.compile(r"\bts_delta\s*\([^()]*,\s*([1-5])\s*\)", re.IGNORECASE)
@@ -47,6 +47,7 @@ _TS_WINDOW_OPS: tuple[str, ...] = (
 )
 _GROUP_OPS: tuple[str, ...] = (
     "group_neutralize", "group_rank", "group_zscore", "group_scale", "group_mean", "group_backfill",
+    "group_extra", "group_cartesian_product",
 )
 
 
@@ -143,7 +144,7 @@ def lint_fastexpr(
     # FE04: Bare vec_* array fields must be reduced via vec_avg()/vec_sum()
     for m in _BARE_VEC_FIELD_RE.finditer(expr):
         tok = m.group(1)
-        if tok.lower() not in {"vec_avg", "vec_sum", "vec_max", "vec_min", "vec_stddev", "vec_count", "vec_ir"}:
+        if tok.lower() not in {"vec_avg", "vec_sum", "vec_max", "vec_min", "vec_stddev", "vec_count", "vec_range"}:
             errors.append(f"FE04: vector field '{tok}' must be reduced via vec_avg()/vec_sum()")
             rules.append("FE04")
 

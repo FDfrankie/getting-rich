@@ -115,8 +115,9 @@ class BeliefStateContextualRLPolicy:
 
     def q_values(self, state_vec: np.ndarray, current_pos: float) -> np.ndarray:
         raw_q = self.weights @ state_vec
+        # P97 Fix: online_finetune_step already trains on net-of-cost reward; apply turnover_penalty only at inference
         switch_cost = np.array(
-            [abs(a - current_pos) * (self.cost_one_way + self.turnover_penalty) for a in self.actions],
+            [abs(a - current_pos) * (0.5 * self.turnover_penalty) for a in self.actions],
             dtype=np.float64,
         )
         return raw_q - switch_cost
@@ -631,21 +632,19 @@ class ConditionalProbRLStrategy(BaseStrategy):
                 else:
                     target_pos = pos
 
-            # Maker Adverse-Selection Guard (arXiv:2502.18625):
-            # Do not enter passive LONG into extreme sell cascade (OFI < -0.75) or SHORT into extreme buy cascade
-            if self.maker_mode and pos == 0.0:
+            # P97 Fix: Apply all P53 entry guards to BOTH new entries (pos == 0) AND reversals (pos * target_pos < 0)
+            _is_new_or_flip = (pos == 0.0 and target_pos != 0.0) or (pos * target_pos < 0.0)
+            if self.maker_mode and _is_new_or_flip:
                 if target_pos > 0 and ofi_arr[i] < -0.75:
                     target_pos = 0.0
                 elif target_pos < 0 and ofi_arr[i] > 0.75:
                     target_pos = 0.0
 
-            # P53 Weapon 1: Dead-Chop & Panic-Cascade Regime Filter (skip bottom-quartile low-vol chop & extreme liquidation panics)
-            if pos == 0.0 and target_pos != 0.0:
+            if _is_new_or_flip and target_pos != 0.0:
                 if vol_reg[i] < -0.25 or vol_reg[i] > 2.50:
                     target_pos = 0.0
 
-            # P53 Weapon 2: HTF Directional Alignment + VWAP Pullback-to-Trend Filter (never chase > +1.8 ATR extended spikes!)
-            if self.require_htf_alignment and pos == 0.0:
+            if self.require_htf_alignment and _is_new_or_flip and target_pos != 0.0:
                 if target_pos > 0:
                     if htf_trend_z_arr[i] < 0.25 or vwap_dev_arr[i] > 1.80:
                         target_pos = 0.0
@@ -653,16 +652,15 @@ class ConditionalProbRLStrategy(BaseStrategy):
                     if htf_trend_z_arr[i] > -0.25 or vwap_dev_arr[i] < -1.80:
                         target_pos = 0.0
 
-            # P53 Weapon 3: High-Conviction Net Expectancy + OFI Confirmation Gate
-            if pos == 0.0 and target_pos > 0:
+            if _is_new_or_flip and target_pos > 0:
                 if ev_net_long < self.min_edge_threshold or p_long < 0.54 or ofi_arr[i] < -0.25:
                     target_pos = 0.0
-            elif pos == 0.0 and target_pos < 0:
+            elif _is_new_or_flip and target_pos < 0:
                 if ev_net_short < self.min_edge_threshold or p_short < 0.54 or ofi_arr[i] > 0.25:
                     target_pos = 0.0
 
-            # P53 Weapon 4: Conformal Half-Kelly Conviction Scaling (size up A+ setups up to 1.35x, shrink B/high-vol setups)
-            if target_pos != 0.0:
+            # P97 Fix: Only run Conformal Half-Kelly sizing on new entries or reversals (prevents per-bar micro-churning fees!)
+            if _is_new_or_flip and target_pos != 0.0:
                 edge_aligned = ev_net_long if target_pos > 0 else ev_net_short
                 ofi_aligned = ofi_arr[i] if target_pos > 0 else -ofi_arr[i]
                 kelly_boost = 1.0
@@ -672,6 +670,9 @@ class ConditionalProbRLStrategy(BaseStrategy):
                     kelly_boost = 0.60
                 vol_scale = min(1.0, 0.010 / float(atr_pct[i])) if atr_pct[i] > 0.012 else 1.0
                 target_pos = round(float(np.clip(target_pos * kelly_boost * vol_scale, -1.35, 1.35)), 2)
+            elif (not _is_new_or_flip) and pos != 0.0 and target_pos != 0.0:
+                # Hold existing size steady without micro-rebalancing churn
+                target_pos = pos
 
             if abs(target_pos - pos) >= 0.25 or (target_pos == 0.0 and pos != 0.0):
                 if (pos == 0.0 and target_pos != 0.0) or (pos * target_pos < 0):

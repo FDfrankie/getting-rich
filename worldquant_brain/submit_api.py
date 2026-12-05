@@ -1090,6 +1090,9 @@ class BrainSubmitAPIMixin:
         P37: Defaults to reverse order ('worst_first': fitness ASC, sharpe ASC, score ASC)
         and enforces defense-in-depth Consultant Reserve protection (Sharpe >= 1.50 or Fitness >= 1.20).
         """
+        if not is_auto_submit_enabled():
+            logger.info("flush_daily_candidates skipped: BRAIN_AUTO_SUBMIT_ENABLED=false (submission frozen).")
+            return []
         from datetime import datetime, timezone
         day = day_str or self._today_taipei()
         from worldquant_brain.pre_submission_gate import resolve_effective_daily_submission_cap
@@ -1587,7 +1590,7 @@ class BrainSubmitAPIMixin:
         if neut_val == "NONE" and "group_neutralize(" not in reg_expr and "group_normalize(" not in reg_expr:
             reasons.append("NEUTRALIZATION_NONE_WITHOUT_GROUP_NEUTRALIZE (Official BRAIN KB 13306223024151)")
         if turnover is not None:
-            norm_to = turnover / 100.0 if 2.0 < turnover <= 70.0 else turnover
+            norm_to = turnover / 100.0 if 2.0 < turnover <= 100.0 else turnover
             if not (0.01 <= norm_to <= max_to):
                 reasons.append(f"Turnover {norm_to:.4f} outside [0.01, {max_to:.2f}]")
         if margin is not None:
@@ -1738,9 +1741,11 @@ class BrainSubmitAPIMixin:
                         rst = str(rdata.get("status") or "").upper()
                         if rst in ("UNSUBMITTED", "REJECTED", "FAIL", "FAILED"):
                             return False, rst, rdata
+                        return True, rst, rdata
+                return False, f"VERIFY_HTTP_{getattr(g, 'status_code', 0)}", {}
             except Exception as _silent_exc:
-                logger.debug("worldquant_brain/brain_client.py verify_not_unsubmitted exception: %s", _silent_exc)
-            return True, "", {}
+                logger.warning("verify_not_unsubmitted failed (fail-closed): %s", _silent_exc)
+                return False, "VERIFY_NETWORK_ERROR", {}
 
         _IN_PROGRESS_STATES = {"PENDING", "RUNNING", "IN_PROGRESS", "PROCESSING", "QUEUED", "COMPUTING", "WAITING"}
 

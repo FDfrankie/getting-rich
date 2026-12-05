@@ -319,7 +319,9 @@ class BrainAuthSessionMixin:
         blocked_dt = _parse_utc_iso(blocked_str)
         if blocked_dt is not None and blocked_dt > cur:
             return blocked_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-        if bool(st.get("biometrics_required")):
+        st_date = str(st.get("utc_date") or "")
+        today_str = cur.strftime("%Y-%m-%d")
+        if bool(st.get("biometrics_required")) and (st_date == today_str):
             return next_utc_midnight_plus_5m(cur)
         return None
 
@@ -335,7 +337,11 @@ class BrainAuthSessionMixin:
         with _cross_process_file_lock(lock_p):
             st = self._read_auth_state(spath)
             blocked_dt = _parse_utc_iso(st.get("auth_429_blocked_until_utc"))
-            bio_req = bool(st.get("biometrics_required"))
+            st_date_chk = str(st.get("utc_date") or "")
+            bio_req = bool(st.get("biometrics_required")) and (st_date_chk == today_str)
+            if not bio_req and bool(st.get("biometrics_required")):
+                st["biometrics_required"] = False
+                _atomic_write_json_file(spath, st)
             if (blocked_dt is not None and blocked_dt > cur) or bio_req:
                 b_str = blocked_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if (blocked_dt is not None and blocked_dt > cur) else next_utc_midnight_plus_5m(cur)
                 raise AuthDailyLimitError(
@@ -491,8 +497,13 @@ class BrainAuthSessionMixin:
             return False
 
         with self._auth_lock:
-            if self.authenticated:
+            _ttl_sec = get_float_env("BRAIN_SESSION_TTL_SEC", 13800.0)
+            _auth_ts = float(getattr(self, "_auth_obtained_at_monotonic", 0.0) or 0.0)
+            if self.authenticated and (_auth_ts <= 0.0 or (time.monotonic() - _auth_ts) < _ttl_sec):
                 return True
+            if self.authenticated and _auth_ts > 0.0 and (time.monotonic() - _auth_ts) >= _ttl_sec:
+                logger.info("BRAIN session TTL (%.0fs) reached; re-validating via GET /users/self.", _ttl_sec)
+                self.authenticated = False
 
             # Validate persisted session cookies with lightweight GET /users/self before POST /authentication
             self._load_persisted_cookies()
@@ -509,13 +520,18 @@ class BrainAuthSessionMixin:
                             self._auth_generation += 1
                             self._thread_local.auth_generation = self._auth_generation
                         self.authenticated = True
+                        self._auth_obtained_at_monotonic = time.monotonic()
                         self._save_persisted_cookies()
                         self._clear_auth_429_block()
                         logger.info("Reused persisted WorldQuant BRAIN session cookies (0 POST /authentication calls)")
                         return True
-                    if getattr(probe, "status_code", None) == 401:
+                    _pcode = int(getattr(probe, "status_code", 0) or 0)
+                    if _pcode == 401:
                         logger.info("Persisted WorldQuant BRAIN cookies expired (HTTP 401); clearing before fresh login.")
                         self._clear_session_cookies()
+                    elif _pcode in (429, 500, 502, 503, 504):
+                        logger.warning("GET /users/self transient HTTP %s; skipping POST /authentication to protect daily quota.", _pcode)
+                        return False
                 except Exception as probe_exc:
                     logger.debug("Session cookie preflight probe skipped: %s", probe_exc)
 

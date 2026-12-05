@@ -138,6 +138,9 @@ class BrainAutoSubmitGate:
         correlation: float = 0.0,
         alpha_record: Optional[Dict[str, Any]] = None,
     ) -> tuple[bool, str]:
+        from quant_core.settings import is_auto_submit_enabled
+        if not is_auto_submit_enabled():
+            return False, "SUBMISSION_FROZEN"
         if self.is_kill_switch_active():
             return False, "KILL_SWITCH_ACTIVE"
 
@@ -214,6 +217,9 @@ class DirectSubmitService:
         *,
         enforce_gate: bool = True,
     ) -> dict[str, Any]:
+        from quant_core.settings import is_auto_submit_enabled
+        if not is_auto_submit_enabled():
+            return {"success": False, "error": "SUBMISSION_FROZEN", "status": "SUBMISSION_FROZEN"}
         brain_alpha_id = str(alpha_record.get("brain_alpha_id") or "").strip()
         if not brain_alpha_id:
             return {"success": False, "error": "MISSING_BRAIN_ALPHA_ID"}
@@ -260,6 +266,9 @@ class SubmissionService:
         formal_submission_count: int = 0,
         enforce_gate: bool = True,
     ) -> dict[str, Any]:
+        from quant_core.settings import is_auto_submit_enabled
+        if not is_auto_submit_enabled():
+            return {"submitted_ids": [], "failed_ids": [], "gate_blocked_ids": [], "status": "SUBMISSION_FROZEN"}
         cand_list = list(candidates)
         cand_by_id = {
             str(c.get("alpha_id") or c.get("brain_alpha_id") or c.get("id") or ""): dict(c)

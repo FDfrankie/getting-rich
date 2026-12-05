@@ -76,8 +76,68 @@ def harvest_platform_capabilities(client: BrainClient) -> dict[str, Any]:
     unlocked_op_names = sorted({str(o.get("name") or "") for o in operators if o.get("name")})
 
     regions_summary: dict[str, Any] = {}
-    max_dataset_pages = 25
+    import time as _time
+    max_dataset_pages = 60
     page_limit = 50
+
+    def _fetch_datasets_for_delay(reg_c: str, univ: str, delay_v: int) -> tuple[list[dict[str, Any]], int | None, str | None]:
+        all_res: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        tot_cnt: int | None = None
+        off = 0
+        nxt_url: str | None = None
+        err_msg: str | None = None
+        for p_idx in range(max_dataset_pages):
+            r_ds = None
+            for attempt in range(4):
+                if nxt_url:
+                    url = f"{base}{nxt_url}" if nxt_url.startswith("/") else nxt_url
+                    r_ds = sess.get(url, timeout=20)
+                else:
+                    params = {
+                        "instrumentType": "EQUITY",
+                        "region": reg_c,
+                        "delay": int(delay_v),
+                        "universe": univ,
+                        "limit": page_limit,
+                        "offset": off,
+                    }
+                    r_ds = sess.get(f"{base}/data-sets", params=params, timeout=20)
+                if r_ds.status_code == 429 and attempt < 3:
+                    try:
+                        ra = float(r_ds.headers.get("Retry-After") or (3.0 * (attempt + 1)))
+                    except (TypeError, ValueError):
+                        ra = 3.0 * (attempt + 1)
+                    _time.sleep(min(max(1.0, ra), 30.0))
+                    continue
+                break
+            if r_ds is None or r_ds.status_code != 200:
+                err_msg = f"HTTP {getattr(r_ds, 'status_code', 0)} on page {p_idx + 1}"
+                break
+            pl = r_ds.json() or {}
+            res = pl.get("results") or []
+            if tot_cnt is None and pl.get("count") is not None:
+                tot_cnt = int(pl.get("count") or 0)
+            if not res:
+                break
+            for d in res:
+                ds_id = str(d.get("id") or "")
+                if ds_id:
+                    if ds_id in seen_ids:
+                        continue
+                    seen_ids.add(ds_id)
+                all_res.append(d)
+            raw_nxt = pl.get("next")
+            nxt_url = str(raw_nxt).strip() if raw_nxt else None
+            if nxt_url:
+                continue
+            off += len(res)
+            if tot_cnt is not None and len(all_res) >= tot_cnt:
+                break
+            if len(res) < page_limit:
+                break
+        return all_res, tot_cnt, err_msg
+
     for reg_code, prof in CONSULTANT_REGION_PROFILES.items():
         reg_entry: dict[str, Any] = {
             "default_universe": prof.default_universe,
@@ -137,6 +197,21 @@ def harvest_platform_capabilities(client: BrainClient) -> dict[str, Any]:
                     break
             reg_entry["accessible"] = len(all_results) > 0
             reg_entry["datasets_count"] = int(total_count if total_count is not None else len(all_results))
+            if reg_code == "USA":
+                d0_res, d0_tot, d0_err = _fetch_datasets_for_delay("USA", prof.default_universe, 0)
+                reg_entry["datasets_d0_count"] = int(d0_tot if d0_tot is not None else len(d0_res))
+                reg_entry["datasets_d0"] = [
+                    {
+                        "id": d.get("id"),
+                        "name": d.get("name"),
+                        "category": (d.get("category") or {}).get("id") if isinstance(d.get("category"), dict) else d.get("category"),
+                        "valueScore": d.get("valueScore"),
+                        "fieldCount": d.get("fieldCount"),
+                    }
+                    for d in d0_res
+                ]
+                if d0_err:
+                    reg_entry["d0_error"] = d0_err
             reg_entry["datasets_d1"] = [
                 {
                     "id": d.get("id"),

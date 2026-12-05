@@ -115,10 +115,17 @@ def _classify_verdict(
         reasons.append(f"folds_positive {folds_pos}/{len(folds)} < {req_pos}")
     if crypto_fitness < 1.25:
         reasons.append(f"crypto_fitness {crypto_fitness:.2f} < 1.25")
+    # P97 Fee-Drag Guard: reject high fee-to-gross-profit churn
+    _gross = float(getattr(full, "gross_return_pct", 0.0) or 0.0)
+    _fees = float(getattr(full, "total_fees_pct", 0.0) or 0.0)
+    _fee_drag_ok = True
+    if _gross > 0.0 and _fees > 0.40 * _gross:
+        _fee_drag_ok = False
+        reasons.append(f"fee_drag_excessive ({_fees:.2f}% > 40% of gross {_gross:.2f}%)")
 
-    if full.gate_passed and folds_pos >= req_pos and full.sharpe_annualized >= 1.50 and crypto_fitness >= 1.25:
+    if full.gate_passed and _fee_drag_ok and folds_pos >= req_pos and full.sharpe_annualized >= 1.50 and crypto_fitness >= 1.25:
         return "PROMOTE", []
-    if full.net_return_pct > 0.0 and full.sharpe_annualized >= 0.80 and (full.gate_passed or folds_pos >= req_pos):
+    if full.gate_passed and _fee_drag_ok and full.net_return_pct > 0.0 and full.sharpe_annualized >= 0.80 and folds_pos >= req_pos:
         return "PAPER_ONLY", reasons
     return "REJECT", reasons
 

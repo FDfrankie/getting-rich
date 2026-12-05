@@ -55,8 +55,9 @@ def test_v154_kb_seeds_filter_bronze_vs_consultant_and_regions():
     assert all(not s.get("consultant_only") for s in usa_bronze)
     glb_cons = get_v154_seeds(region="GLB", consultant_mode=True)
     assert any("group_cartesian_product" in s["expression"] for s in glb_cons)
-    kor_seeds = get_v154_seeds(region="KOR", consultant_mode=True)
-    assert len(kor_seeds) >= 2
+    jpn_seeds = get_v154_seeds(region="JPN", consultant_mode=True)
+    assert len(jpn_seeds) >= 2
+    assert get_v154_seeds(region="KOR", consultant_mode=True) == []
 
 
 def test_genius_levels_and_regional_sanitization():

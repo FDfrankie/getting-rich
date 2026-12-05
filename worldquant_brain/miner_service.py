@@ -28,6 +28,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
+_logger = logging.getLogger("HeadlessBrainMiner")
+
 for _stream in (sys.stdout, sys.stderr):
     if _stream is not None and hasattr(_stream, "reconfigure"):
         try:
@@ -951,7 +953,8 @@ def run_headless_miner(
                     if is_consultant_mode():
                         try:
                             from worldquant_brain.consultant_rules import compute_dynamic_slot_allocation, sanitize_regional_sim_settings
-                            _dyn_alloc = compute_dynamic_slot_allocation([], total_slots=max(2, dispatch_cap))
+                            from worldquant_brain.consultant_rules import GOLD_CONSULTANT_REGIONS
+                            _dyn_alloc = compute_dynamic_slot_allocation([], unlocked_regions=list(GOLD_CONSULTANT_REGIONS), total_slots=max(2, dispatch_cap))
                             _explore_targets = list(_dyn_alloc.get("exploration_slots") or [])
                             _port_budget = max(1, int(_dyn_alloc.get("refinement_and_port_slot_count", 1) or 1))
                         except Exception as _exc:
@@ -1014,7 +1017,8 @@ def run_headless_miner(
                         stats["batches"] += 1
                         stage_tag = batch[0].get("stage", "STAGE1")
                         ds_tag = batch[0].get("dataset_id", "")
-                        print(f"[MULTI_SIM] Dispatching {stage_tag} batch #{stats['batches']} ({len(batch)} alphas, ds={ds_tag})")
+                        _b_reg = str((batch[0].get("settings") or {}).get("region") or "USA")
+                        print(f"[MULTI_SIM] Dispatching {stage_tag} batch #{stats['batches']} ({len(batch)} alphas, region={_b_reg}, ds={ds_tag})", flush=True)
                         in_flight.append(pool.submit(simulate_multi_alpha, client, batch))
 
                 prev_sub = stats["submitted"]

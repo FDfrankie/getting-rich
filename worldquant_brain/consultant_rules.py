@@ -478,10 +478,22 @@ def evaluate_consultant_alpha_quality(
         else CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_fitness"]
     )
     reasons: list[str] = []
-    if sharpe < min_sharpe:
-        reasons.append(f"SHARPE_BELOW_CONSULTANT_FLOOR:{sharpe:.2f}<{min_sharpe:.2f}")
-    if fitness < min_fitness:
-        reasons.append(f"FITNESS_BELOW_FLOOR:{fitness:.2f}<{min_fitness:.2f}")
+    if reg == "CHN":
+        if sharpe < min_sharpe:
+            reasons.append(f"SHARPE_BELOW_CONSULTANT_FLOOR:{sharpe:.2f}<{min_sharpe:.2f}")
+        if fitness < min_fitness:
+            reasons.append(f"FITNESS_BELOW_FLOOR:{fitness:.2f}<{min_fitness:.2f}")
+        _ret_val = float(record.get("returns") or 0.0) if record.get("returns") is not None else None
+        _min_ret = 0.12 if int(delay) == 0 else 0.08
+        if _ret_val is not None:
+            _norm_ret = _ret_val / 100.0 if _ret_val > 1.5 else _ret_val
+            if _norm_ret < _min_ret:
+                reasons.append(f"CHN_RETURNS_BELOW_FLOOR:{_norm_ret:.4f}<{_min_ret:.2f}")
+    else:
+        if sharpe <= min_sharpe:
+            reasons.append(f"SHARPE_BELOW_CONSULTANT_FLOOR:{sharpe:.2f}<={min_sharpe:.2f}")
+        if fitness <= min_fitness:
+            reasons.append(f"FITNESS_BELOW_FLOOR:{fitness:.2f}<={min_fitness:.2f}")
     if not (CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_turnover"] <= turnover <= prof.max_turnover):
         reasons.append(f"TURNOVER_OUT_OF_VALUE_FACTOR_RANGE:{turnover:.4f}>{prof.max_turnover:.2f}")
     if margin_bps < CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_margin_bps"]:
@@ -663,7 +675,7 @@ MASTER_30_PYRAMID_BLUEPRINT: dict[tuple[str, int, str], int] = {
     ("USA", 0, "option"): 1, ("USA", 0, "pv"): 1,
     ("EUR", 1, "fundamental"): 1, ("EUR", 1, "analyst"): 1,
     ("CHN", 1, "pv"): 1, ("IND", 1, "fundamental"): 1,
-    ("KOR", 1, "model"): 1, ("TWN", 1, "other"): 1,
+    ("AMR", 1, "model"): 1, ("GBR", 1, "other"): 1,
 }
 
 
@@ -710,7 +722,7 @@ def tag_special_alpha_programs(
     # Atom check: strictly 1 dataset & no hidden pv1 trap (inst_pnl/convert) in non-pv1 alphas
     ds_norm = sorted({str(d).strip().lower() for d in datasets_used if str(d).strip()})
     has_pv1_trap = bool(op_set & _ATOM_PV1_TRAP_OPS)
-    is_non_pv1 = bool(ds_norm) and any(not d.startswith("pv") for d in ds_norm)
+    is_non_pv1 = bool(ds_norm) and any(d != "pv1" for d in ds_norm)
     atom_eligible = (len(ds_norm) == 1) and not (is_non_pv1 and has_pv1_trap)
 
     # Power Pool check: Sharpe >= 1.0, ops <= 8 (excl. backfill), unique_fields <= 3, corr < 0.50
@@ -883,8 +895,8 @@ def cluster_orthogonal_reserve_alphas(
         q = evaluate_consultant_alpha_quality(row)
         sh = float(row.get("sharpe") or 0.0)
         fit = float(row.get("fitness") or 0.0)
-        dsr = float(row.get("dsr") or 0.0)
-        vf_bonus = 2.0 if q.get("value_factor_passed") else 1.0
+        dsr = float(row.get("dsr_prob") if row.get("dsr_prob") is not None else (row.get("dsr") or 0.0))
+        vf_bonus = 2.0 if (q.get("passed_value_factor") or q.get("value_factor_passed")) else 1.0
         dsr_mult = 1.0 + max(0.0, dsr)
         return round((max(0.0, fit) * 1.5 + max(0.0, sh)) * vf_bonus * dsr_mult, 6)
 
