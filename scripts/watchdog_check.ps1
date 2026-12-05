@@ -181,6 +181,8 @@ try {
 if ($isDryRun) { exit 0 }
 
 # 2. Keep headless_crypto_bot.py running as a single instance on Prejudge-approved (strategy, symbol, tf) profiles (P86)
+$env:BRAIN_AUTO_SUBMIT_ENABLED = "false"
+$cryptoProcs = @()
 try {
     $cryptoProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
     if ($cryptoProcs.Count -eq 0) {

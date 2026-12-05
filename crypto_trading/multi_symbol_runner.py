@@ -281,3 +281,20 @@ def resolve_approved_multi_family_profiles(
             seen.add(key)
             out.append({"strategy": strat, "symbol": sym, "timeframe": tf, "verdict": verdict or "PROMOTE"})
     return out
+
+
+def parse_secondary_family_profiles_from_env() -> list[dict[str, str]]:
+    """P99: Read CRYPTO_MULTI_FAMILY_ENABLED & CRYPTO_SECONDARY_PROFILES set by watchdog_check.ps1."""
+    import os
+    enabled = str(os.getenv("CRYPTO_MULTI_FAMILY_ENABLED", "false")).strip().lower() in ("1", "true", "yes", "on")
+    if not enabled:
+        return []
+    raw = str(os.getenv("CRYPTO_SECONDARY_PROFILES", "")).strip()
+    if not raw:
+        return []
+    out: list[dict[str, str]] = []
+    for item in raw.split(","):
+        parts = [x.strip() for x in item.split(":") if x.strip()]
+        if len(parts) == 3:
+            out.append({"strategy": parts[0], "symbol": parts[1].upper(), "timeframe": parts[2].lower()})
+    return out

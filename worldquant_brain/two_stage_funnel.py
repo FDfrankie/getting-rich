@@ -1519,7 +1519,7 @@ class TwoStageAlphaFunnel:
 
         out: list[dict[str, Any]] = []
         with self._connect() as conn:
-            arms = self._ucb_rank_arms(conn, list(datasets_fields.keys()), STAGE1_PROBES)
+            arms = self._ucb_rank_arms(conn, list(datasets_fields.keys()), STAGE1_PROBES + POWER_POOL_CLEAN_PROBES + GOLD_UNUSED_OP_PROBES)
             submitted_skels, failure_toks = self._load_reference_guards(conn)
             # P30: Inject up to 2 untried curated v8 multi-field economic hypothesis seeds per Stage-1 batch
             active_ds_low = {str(k).lower() for k in datasets_fields.keys()}
@@ -1567,6 +1567,62 @@ class TwoStageAlphaFunnel:
                     }
                 )
                 econ_added += 1
+            # P99: Inject up to _p99_cap 4-track high-yield candidates (leaving room for calibrated STAGE1_PROBES & VEC:)
+            _p99_cap = min(2, max(1, batch_size // 3))
+            _p99_added = 0
+            if len(out) < batch_size and _p99_cap > 0:
+                _p99_region = str(self.base_settings.get("region") or "USA").upper()
+                for _ft_ds, _ft_fields in datasets_fields.items():
+                    if len(out) >= batch_size or _p99_added >= _p99_cap:
+                        break
+                    if str(_ft_ds or "").lower() == "univ1" or not _ft_fields:
+                        continue
+                    _clean_fields = [
+                        f for f in _ft_fields
+                        if not is_obscure_footnote_field(f)
+                        and not str(f).startswith("VEC:")
+                        and not (
+                            _field_family_prefix(str(f))
+                            and self._weak_prefix_counts.get((_ft_ds, _field_family_prefix(str(f))), 0) >= self._prefix_early_stop_limit
+                        )
+                    ][:20]
+                    if not _clean_fields:
+                        continue
+                    _ft_cands = build_four_track_candidates(
+                        _clean_fields,
+                        region=_p99_region,
+                        dataset_id=str(_ft_ds),
+                        limit=max(4, batch_size * 2),
+                    )
+                    for _fc in _ft_cands:
+                        if len(out) >= batch_size or _p99_added >= _p99_cap:
+                            break
+                        _fexpr = str(_fc.get("expression") or "").strip()
+                        if not _fexpr:
+                            continue
+                        _fsett = dict(self.base_settings)
+                        _fsett.update(default_sim_profile_for_dataset(str(_ft_ds)))
+                        _fsh = _sim_hash(_fexpr, _fsett)
+                        if self._is_tried(conn, _fsh):
+                            continue
+                        if self._is_repelled_by_reference(_fexpr, submitted_skels, failure_toks):
+                            self._mark_tried(conn, _fsh, _fexpr, _fsett, "REPELLED", str(_ft_ds))
+                            continue
+                        if not lint_fastexpr(_fexpr, _fsett).get("ok", False):
+                            self._mark_tried(conn, _fsh, _fexpr, _fsett, "LINT_BLOCKED", str(_ft_ds))
+                            continue
+                        self._mark_tried(conn, _fsh, _fexpr, _fsett, str(_fc.get("track") or "STAGE1_P99"), str(_ft_ds))
+                        out.append(
+                            {
+                                "expression": _fexpr,
+                                "settings": _fsett,
+                                "stage": "STAGE1",
+                                "dataset_id": str(_ft_ds),
+                                "probe": str(_fc.get("name") or "p99_4track"),
+                                "field": str(_fc.get("track") or "p99_4track"),
+                            }
+                        )
+                        _p99_added += 1
             for ds_id, probe_name, template in arms:
                 if str(ds_id or "").lower() == "univ1":
                     continue

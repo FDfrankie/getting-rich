@@ -48,6 +48,7 @@ class ReserveRetestEngine:
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = str(db_path)
         self._init_schema()
+        self.recover_stale_dispatched(stale_minutes=30)
 
     def _init_schema(self) -> None:
         with managed_connection(self.db_path, immediate_write=True) as conn:
@@ -305,3 +306,35 @@ class ReserveRetestEngine:
         with managed_connection(self.db_path, readonly=True) as conn:
             row = conn.execute("SELECT COUNT(*) FROM reserve_retest_queue WHERE status = 'PENDING'").fetchone()
             return int(row[0] or 0) if row else 0
+
+    def recover_stale_dispatched(self, *, stale_minutes: int = 30) -> int:
+        """Re-queue crash-orphaned DISPATCHED jobs older than stale_minutes back to PENDING."""
+        from datetime import timedelta
+        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=max(1, int(stale_minutes)))).isoformat()
+        now = datetime.now(timezone.utc).isoformat()
+        with managed_connection(self.db_path, immediate_write=True) as conn:
+            cur = conn.execute(
+                """
+                UPDATE reserve_retest_queue
+                SET status = 'PENDING', updated_at = ?
+                WHERE status = 'DISPATCHED' AND updated_at < ?
+                """,
+                (now, cutoff),
+            )
+            conn.commit()
+            return int(cur.rowcount or 0)
+
+    def mark_job_done(self, job_id: str, *, status: str = "COMPLETED") -> None:
+        """Mark a dispatched reserve retest job COMPLETED or FAILED."""
+        if not job_id:
+            return
+        st = str(status or "COMPLETED").strip().upper()
+        if st not in ("COMPLETED", "FAILED", "PENDING"):
+            st = "COMPLETED"
+        now = datetime.now(timezone.utc).isoformat()
+        with managed_connection(self.db_path, immediate_write=True) as conn:
+            conn.execute(
+                "UPDATE reserve_retest_queue SET status = ?, updated_at = ? WHERE job_id = ?",
+                (st, now, str(job_id)),
+            )
+            conn.commit()

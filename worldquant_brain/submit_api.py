@@ -1685,6 +1685,18 @@ class BrainSubmitAPIMixin:
             if not chk.get("passed", True):
                 _chk_reasons = list(chk.get("reasons") or [])
                 _is_quick_only = "BLOCKED_QUICK_SIM_ONLY" in _chk_reasons or any("quick simulate" in str(x).lower() for x in _chk_reasons)
+                if _is_quick_only:
+                    try:
+                        from worldquant_brain.reserve_retest_engine import ReserveRetestEngine
+                        _rre_db = getattr(self, "db_path", None) or os.getenv("ALPHA_VAULT_DB_PATH") or r"C:\quant_envs\state\alpha_vault.db"
+                        _expr_txt = str(chk.get("expression") or "").strip()
+                        if _expr_txt:
+                            ReserveRetestEngine(_rre_db).seed_jobs(
+                                [{"alpha_id": str(alpha_id), "expression": _expr_txt, "sharpe": float(chk.get("sharpe") or 1.6), "fitness": float(chk.get("fitness") or 1.2), "region": str(chk.get("region") or "USA")}],
+                                max_full_retest=1, max_port_sources=0, max_ortho_pairs=0,
+                            )
+                    except Exception as _silent_exc:
+                        logger.debug("ReserveRetestEngine quick-requeue failed: %s", _silent_exc)
                 _fail_status = "NEEDS_FULL_SIMULATE" if _is_quick_only else "SUBMISSION_CHECK_FAILED"
                 return {
                     "success": False,

@@ -176,3 +176,38 @@ def test_p99_reserve_retest_engine_persistent_and_live_wiring(tmp_path: Path):
     ms_src = (ROOT / "worldquant_brain/miner_service.py").read_text(encoding="utf-8")
     assert "P99_LOCAL_PRESCREEN" in ms_src
     assert "reserve_retest_engine.pop_next_batch" in ms_src
+
+
+def test_p99_six_latent_fixes_end_to_end(tmp_path: Path, monkeypatch):
+    from worldquant_brain.reserve_retest_engine import ReserveRetestEngine
+    from worldquant_brain.two_stage_funnel import TwoStageAlphaFunnel
+
+    # Fix #1: next_batch() actively dispatches P99 4-track candidates (zero ts_backfill on Track A)
+    funnel = TwoStageAlphaFunnel(db_path=str(tmp_path / "funnel.db"))
+    batch = funnel.next_batch({"fundamental6": ["fn_roe", "cap", "est_eps", "adv20"]}, batch_size=6)
+    assert len(batch) >= 4
+    tracks_seen = {str(b.get("field") or "") for b in batch}
+    assert any(t.startswith("TRACK_") for t in tracks_seen), f"Expected 4-track items in next_batch, got {tracks_seen}"
+
+    # Fix #3: crash-orphan DISPATCHED recovery + mark_job_done
+    db = tmp_path / "rre.db"
+    eng = ReserveRetestEngine(db)
+    eng.seed_jobs([{"alpha_id": "A1", "expression": "rank(close)", "sharpe": 2.0, "fitness": 1.5, "region": "USA"}])
+    claimed = eng.pop_next_batch(batch_size=1)
+    assert len(claimed) == 1
+    eng.mark_job_done(claimed[0]["job_id"], status="COMPLETED")
+    # Force a second job into stale DISPATCHED timestamp and verify recovery
+    claimed2 = eng.pop_next_batch(batch_size=1)
+    from quant_core.db import managed_connection
+    with managed_connection(str(db), immediate_write=True) as conn:
+        conn.execute("UPDATE reserve_retest_queue SET updated_at = '2020-01-01T00:00:00+00:00' WHERE job_id = ?", (claimed2[0]["job_id"],))
+        conn.commit()
+    recovered = eng.recover_stale_dispatched(stale_minutes=30)
+    assert recovered == 1
+
+    # Fix #2, #4, #6 in miner_service.py source wiring
+    ms_src = (ROOT / "worldquant_brain/miner_service.py").read_text(encoding="utf-8")
+    assert "load_or_fetch_panel(allow_download=False)" in ms_src
+    assert 'startswith(("port_", "reserve_"))' in ms_src
+    assert "reserve_retest_engine.mark_job_done(" in ms_src
+    assert "run_offline_prescreen_during_cooldown" in ms_src

@@ -26,7 +26,7 @@ from quant_core.settings import get_bool_env, get_float_env, get_int_env, is_aut
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 _logger = logging.getLogger("HeadlessBrainMiner")
 
@@ -508,6 +508,15 @@ def run_headless_miner(
             datasets_fields[ds_id] = fields
             print(f"[DISCOVERY] Dataset {ds_id}: loaded {len(fields)} candidate fields")
 
+    _cached_reg_fields = load_region_fields_cache(ttl_seconds=86400)
+    if datasets_fields:
+        _cur_reg_key = str(os.getenv("BRAIN_REGION", "USA")).strip().upper() or "USA"
+        _cached_reg_fields[_cur_reg_key] = {str(k): list(v) for k, v in datasets_fields.items()}
+        save_region_fields_cache(_cached_reg_fields)
+    elif _cached_reg_fields:
+        _cur_reg_key = str(os.getenv("BRAIN_REGION", "USA")).strip().upper() or "USA"
+        if isinstance(_cached_reg_fields.get(_cur_reg_key), dict):
+            datasets_fields = _cached_reg_fields[_cur_reg_key]
     if not datasets_fields:
         print("[WARN] No dataset fields available to screen. Exiting.")
         return stats
@@ -567,6 +576,11 @@ def run_headless_miner(
         batch_failed = 0
         sample_error = ""
         for r in results:
+            if reserve_retest_engine is not None and r.get("job_id"):
+                try:
+                    reserve_retest_engine.mark_job_done(str(r.get("job_id")), status="COMPLETED" if r.get("success") else "FAILED")
+                except Exception:
+                    pass
             if not r.get("success"):
                 stats["failed"] += 1
                 batch_failed += 1
@@ -639,7 +653,7 @@ def run_headless_miner(
             from worldquant_brain.pre_submission_gate import is_quick_simulation as _is_quick_sim
             _rec_settings = r.get("settings") if isinstance(r.get("settings"), dict) else {}
             _is_quick_pass = _is_quick_sim({"settings": _rec_settings, "simulationMode": r.get("simulationMode")}) or (
-                str(r.get("stage") or "").upper() == "STAGE1" and _cons_active
+                str(r.get("stage") or "").upper() == "STAGE1" and is_consultant_mode()
             )
             if _is_quick_pass:
                 _full_sett = dict(_rec_settings)
@@ -999,9 +1013,10 @@ def run_headless_miner(
                     _port_budget = dispatch_cap
                     if is_consultant_mode():
                         try:
-                            from worldquant_brain.consultant_rules import compute_dynamic_slot_allocation, sanitize_regional_sim_settings
-                            from worldquant_brain.consultant_rules import GOLD_CONSULTANT_REGIONS
-                            _dyn_alloc = compute_dynamic_slot_allocation([], unlocked_regions=list(GOLD_CONSULTANT_REGIONS), total_slots=max(2, dispatch_cap))
+                            from worldquant_brain.consultant_rules import compute_dynamic_slot_allocation, load_live_gold_catalog, sanitize_regional_sim_settings
+                            _live_regs = load_live_gold_catalog().get("regions_unlocked") or ["USA", "JPN", "AMR", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN"]
+                            _vault_rows = reserve_retest_engine.load_reserve_pool() if reserve_retest_engine is not None else []
+                            _dyn_alloc = compute_dynamic_slot_allocation(_vault_rows[:50], unlocked_regions=list(_live_regs), total_slots=max(2, dispatch_cap))
                             _explore_targets = list(_dyn_alloc.get("exploration_slots") or [])
                             _port_budget = max(1, int(_dyn_alloc.get("refinement_and_port_slot_count", 1) or 1))
                         except Exception as _exc:
@@ -1035,6 +1050,8 @@ def run_headless_miner(
                         if pv_panel_ready and batch:
                             try:
                                 _pv_panel = getattr(local_screener, "_panel", None) if local_screener is not None else None
+                                if _pv_panel is None and local_screener is not None:
+                                    _pv_panel = local_screener.load_or_fetch_panel(allow_download=False)
                                 if _pv_panel:
                                     _pre_len = len(batch)
                                     batch = prescreen_pure_pv_batch_if_ready(batch, _pv_panel)
@@ -1054,7 +1071,7 @@ def run_headless_miner(
                             for _b_idx, _bi in enumerate(batch):
                                 _b_stage = str(_bi.get("stage") or "STAGE1").strip().upper()
                                 _b_sett = dict(_bi.get("settings") or {})
-                                if _b_stage == "STAGE1" and _explore_targets and not str(_bi.get("dataset_id") or "").startswith("port_"):
+                                if _b_stage == "STAGE1" and _explore_targets and not str(_bi.get("dataset_id") or "").startswith(("port_", "reserve_")) and not str(_b_sett.get("region") or "").strip():
                                     _tgt = _explore_targets[(stats["batches"] + _b_idx) % len(_explore_targets)]
                                     _cur_reg = str(_b_sett.get("region") or "").strip().upper()
                                     if (
@@ -1082,6 +1099,19 @@ def run_headless_miner(
                         print(f"[MULTI_SIM] Dispatching {stage_tag} batch #{stats['batches']} ({len(batch)} alphas, region={_b_reg}, ds={ds_tag})", flush=True)
                         in_flight.append(pool.submit(simulate_multi_alpha, client, batch))
 
+                else:
+                    # P99: Utilize 429 cooldown standby for zero-API-call offline pure-PV prescreening
+                    if pv_panel_ready and local_screener is not None:
+                        try:
+                            _cd_panel = getattr(local_screener, "_panel", None) or local_screener.load_or_fetch_panel(allow_download=False)
+                            if _cd_panel:
+                                _cd_batch = funnel.next_batch(datasets_fields, batch_size=max(4, eff_batch * 2))
+                                _cd_exprs = [str(x.get("expression") or "") for x in _cd_batch if x.get("expression")]
+                                _enq = run_offline_prescreen_during_cooldown(vault_db_path, _cd_exprs, _cd_panel)
+                                if _enq > 0:
+                                    print(f"[P99_COOLDOWN_PRESCREEN] Enqueued {_enq} offline pre-screened alpha(s) during 429 cooldown", flush=True)
+                        except Exception as _cd_exc:
+                            _logger.debug("Cooldown offline prescreen skipped: %s", _cd_exc)
                 prev_sub = stats["submitted"]
                 try:
                     _flush_pending_if_due()
@@ -1205,3 +1235,19 @@ def prescreen_pure_pv_batch_if_ready(
     passed_exprs = {r.expression for r in res_list if r.passed}
     kept_pv = [b for b in pv_items if " ".join(str(b.get("expression") or "").strip().split()) in passed_exprs]
     return non_pv_items + kept_pv
+
+
+def run_offline_prescreen_during_cooldown(
+    db_path: str | Path,
+    expressions: list[str],
+    panel: Mapping[str, Any] | None,
+) -> int:
+    """Mine pure-PV candidates offline into local_prescreened_alphas during BRAIN 429 cooldown windows."""
+    if not expressions or not panel:
+        return 0
+    try:
+        from worldquant_brain.local_alpha_prescreener import enqueue_prescreened_candidates, prescreen_candidates
+        res = prescreen_candidates(expressions, panel, bypass_non_pv=False)
+        return enqueue_prescreened_candidates(db_path, res)
+    except Exception:
+        return 0
