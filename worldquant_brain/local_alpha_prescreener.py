@@ -34,7 +34,7 @@ ALLOWED_FUNCS: frozenset[str] = frozenset({
 })
 
 PURE_PV_FIELDS: frozenset[str] = frozenset({
-    "open", "high", "low", "close", "volume", "vwap", "returns", "adv20", "cap",
+    "open", "high", "low", "close", "volume", "vwap", "returns", "adv20",
     "sector", "industry", "subindustry", "market",
 })
 
@@ -159,15 +159,13 @@ def _op_group_zscore(x: pd.DataFrame, groups: pd.Series | None) -> pd.DataFrame:
 def _nan_safe_days_ago_argmax(a: np.ndarray) -> float:
     if not np.any(np.isfinite(a)):
         return float("nan")
-    idx = int(np.nanargmax(a))
-    return float(len(a) - 1 - idx)
+    return float(int(np.nanargmax(a[::-1])))
 
 
 def _nan_safe_days_ago_argmin(a: np.ndarray) -> float:
     if not np.any(np.isfinite(a)):
         return float("nan")
-    idx = int(np.nanargmin(a))
-    return float(len(a) - 1 - idx)
+    return float(int(np.nanargmin(a[::-1])))
 
 
 def _neutralize_and_truncate(w: pd.DataFrame, truncation: float = 0.08, iterations: int = 3) -> pd.DataFrame:
@@ -186,7 +184,12 @@ def _neutralize_and_truncate(w: pd.DataFrame, truncation: float = 0.08, iteratio
     target = np.minimum(pos_sum, neg_sum)
     pos_bal = pos.mul((target / pos_sum.replace(0.0, np.nan)).fillna(0.0), axis=0)
     neg_bal = neg.mul((target / neg_sum.replace(0.0, np.nan)).fillna(0.0), axis=0)
-    return (pos_bal - neg_bal).clip(lower=-trunc, upper=trunc).fillna(0.0)
+    bal = (pos_bal - neg_bal).clip(lower=-trunc, upper=trunc).fillna(0.0)
+    # Re-scale toward L1 == 1.0 when max_abs permits without violating truncation
+    l1 = bal.abs().sum(axis=1)
+    max_abs = bal.abs().max(axis=1).replace(0.0, np.nan)
+    scale_cap = np.minimum(1.0 / l1.replace(0.0, np.nan), trunc / max_abs).clip(lower=1.0).fillna(1.0)
+    return bal.mul(scale_cap, axis=0).clip(lower=-trunc, upper=trunc).fillna(0.0)
 
 
 def validate_fastexpr_ast(expression: str) -> ast.Expression:
@@ -233,6 +236,11 @@ def evaluate_fastexpr(
     """Safely evaluate a BRAIN FastExpr on a (dates x symbols) local panel using AST walking."""
     tree = validate_fastexpr_ast(expression)
     template = panel["close"]
+    panel = dict(panel)
+    if "adv20" not in panel and "volume" in panel and "close" in panel:
+        panel["adv20"] = (panel["volume"].astype(float) * panel["close"].astype(float)).rolling(20, min_periods=5).mean()
+    if "returns" not in panel and "close" in panel:
+        panel["returns"] = panel["close"].astype(float).pct_change().fillna(0.0)
 
     def _eval(node: ast.AST) -> Any:
         if isinstance(node, ast.Expression):
@@ -285,12 +293,14 @@ def evaluate_fastexpr(
             if fn == "winsorize":
                 std = float(kwargs.get("std", args[1] if len(args) > 1 else 4.0))
                 return _op_winsorize(_as_df(args[0], template), std=std)
-            if fn == "group_neutralize":
-                return _op_group_neutralize(_as_df(args[0], template), groups)
-            if fn == "group_rank":
-                return _op_group_rank(_as_df(args[0], template), groups)
-            if fn == "group_zscore":
-                return _op_group_zscore(_as_df(args[0], template), groups)
+            if fn in ("group_neutralize", "group_rank", "group_zscore"):
+                _g_key = str(args[1]).lower() if len(args) > 1 and isinstance(args[1], str) else "subindustry"
+                _g_ser = None if _g_key == "market" else (groups.get(_g_key) if isinstance(groups, Mapping) else groups)
+                if fn == "group_neutralize":
+                    return _op_group_neutralize(_as_df(args[0], template), _g_ser)
+                if fn == "group_rank":
+                    return _op_group_rank(_as_df(args[0], template), _g_ser)
+                return _op_group_zscore(_as_df(args[0], template), _g_ser)
             if fn == "ts_mean":
                 d = max(1, int(args[1]))
                 return _as_df(args[0], template).rolling(d, min_periods=max(1, d // 2)).mean()

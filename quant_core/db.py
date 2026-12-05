@@ -12,6 +12,8 @@ import logging
 import os
 import random
 import sqlite3
+
+_UNSET = object()
 import time
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator, TypeVar
@@ -94,7 +96,7 @@ def open_managed_connection(
     max_retries: int = 5,
     base_delay: float = 0.08,
     check_same_thread: bool = True,
-    isolation_level: str | None = None,
+    isolation_level: Any = _UNSET,
     row_factory: Any = None,
     readonly: bool = False,
 ) -> sqlite3.Connection:
@@ -123,9 +125,13 @@ def open_managed_connection(
                 "check_same_thread": bool(check_same_thread),
                 "uri": uri,
             }
-            if isolation_level is not None:
+            if isolation_level is not _UNSET:
                 kwargs["isolation_level"] = isolation_level
             conn = sqlite3.connect(target, **kwargs)
+            try:
+                conn.execute("PRAGMA foreign_keys = ON")
+            except sqlite3.Error:
+                pass
             if row_factory is not None:
                 conn.row_factory = row_factory
             configure_sqlite_connection(
@@ -162,6 +168,7 @@ def managed_connection(
     max_retries: int = 5,
     base_delay: float = 0.08,
     check_same_thread: bool = True,
+    isolation_level: Any = None,
     row_factory: Any = None,
     readonly: bool = False,
 ) -> Iterator[sqlite3.Connection]:
@@ -173,7 +180,7 @@ def managed_connection(
         max_retries=max_retries,
         base_delay=base_delay,
         check_same_thread=check_same_thread,
-        isolation_level=None,
+        isolation_level=isolation_level,
         row_factory=row_factory,
         readonly=readonly,
     )

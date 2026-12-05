@@ -1007,7 +1007,7 @@ def run_headless_miner(
 
                 exhausted = False
                 if time.monotonic() >= cooldown_until:
-                    dispatch_cap = 1 if _consec_429["count"] > 0 else eff_workers
+                    dispatch_cap = max(2, int(eff_workers * 0.7)) if (_consec_429["count"] > 0 and eff_workers > 1) else eff_workers
                     _dyn_alloc: dict[str, Any] = {}
                     _explore_targets: list[dict[str, Any]] = []
                     _port_budget = dispatch_cap
@@ -1071,7 +1071,7 @@ def run_headless_miner(
                             for _b_idx, _bi in enumerate(batch):
                                 _b_stage = str(_bi.get("stage") or "STAGE1").strip().upper()
                                 _b_sett = dict(_bi.get("settings") or {})
-                                if _b_stage == "STAGE1" and _explore_targets and not str(_bi.get("dataset_id") or "").startswith(("port_", "reserve_")) and not str(_b_sett.get("region") or "").strip():
+                                if _b_stage == "STAGE1" and _explore_targets and not str(_bi.get("dataset_id") or "").startswith(("port_", "reserve_")) and str(_b_sett.get("region") or "").strip().upper() in ("", "USA"):
                                     _tgt = _explore_targets[(stats["batches"] + _b_idx) % len(_explore_targets)]
                                     _cur_reg = str(_b_sett.get("region") or "").strip().upper()
                                     if (
@@ -1251,3 +1251,17 @@ def run_offline_prescreen_during_cooldown(
         return enqueue_prescreened_candidates(db_path, res)
     except Exception:
         return 0
+
+
+def check_cookie_hot_wakeup(cookies_path: str | Path, last_mtime: float) -> tuple[bool, float]:
+    """Return (woke_up, new_mtime) when brain_session_cookies.json is refreshed during standby."""
+    fp = Path(cookies_path)
+    if not fp.exists():
+        return False, float(last_mtime)
+    try:
+        mt = float(fp.stat().st_mtime)
+        if mt > float(last_mtime) + 0.5:
+            return True, mt
+    except OSError:
+        pass
+    return False, float(last_mtime)

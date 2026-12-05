@@ -12,7 +12,10 @@ import json
 import logging
 import logging.handlers
 import os
+import faulthandler
 import sys
+
+faulthandler.enable()
 import time
 from datetime import datetime, timezone
 from pathlib import Path

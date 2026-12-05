@@ -88,7 +88,7 @@ class PositionLifecycleMixin:
                 if self.entry_price > 0 and atr > 0:
                     gain = self.entry_price - price
                     if gain >= 1.6 * atr:
-                        # P97 Stage 1: Net-Positive Break-Even Lock covering Taker(5bp)+Taker(5bp)+Slip(3bp)+Funding (-16 bps)
+                        # Stage 1: Net-Positive Break-Even Lock covering Maker(2bp)+Taker(5bp)+Slip(3bp)=10bp (-12 bps)
                         self.active_stop_loss = min(self.active_stop_loss, self.entry_price * 0.9984)
                     if gain >= 2.8 * atr:
                         # Stage 2: Chandelier Profit Ratchet

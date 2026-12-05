@@ -1567,7 +1567,7 @@ class TwoStageAlphaFunnel:
                     }
                 )
                 econ_added += 1
-            # P99: Inject up to _p99_cap 4-track high-yield candidates (leaving room for calibrated STAGE1_PROBES & VEC:)
+            # P99/P100: Inject up to _p99_cap 4-track high-yield candidates (leaving room for calibrated STAGE1_PROBES & VEC:)
             _p99_cap = min(2, max(1, batch_size // 3))
             _p99_added = 0
             if len(out) < batch_size and _p99_cap > 0:
@@ -1585,13 +1585,19 @@ class TwoStageAlphaFunnel:
                             _field_family_prefix(str(f))
                             and self._weak_prefix_counts.get((_ft_ds, _field_family_prefix(str(f))), 0) >= self._prefix_early_stop_limit
                         )
-                    ][:20]
+                    ][:60]
                     if not _clean_fields:
                         continue
+                    _nm_rows = [
+                        {"expression": str(q.get("expression") or ""), "turnover": float(q.get("turnover") or 0.0)}
+                        for q in list(self._session_refinement_queue)[:6]
+                        if isinstance(q, Mapping) and q.get("expression")
+                    ]
                     _ft_cands = build_four_track_candidates(
                         _clean_fields,
                         region=_p99_region,
                         dataset_id=str(_ft_ds),
+                        near_miss_alphas=_nm_rows,
                         limit=max(4, batch_size * 2),
                     )
                     for _fc in _ft_cands:
@@ -2277,3 +2283,17 @@ def build_four_track_candidates(
                 _push("TRACK_D_NEARMISS_SYNTH", f"nm_blend_{i}", f"0.5 * group_rank({expr_a}, subindustry) + 0.5 * group_rank({expr_b}, subindustry)")
 
     return out[:limit]
+
+
+LOCKED_ABOVE_GOLD_OPERATORS: frozenset[str] = frozenset({
+    "regression_neut", "ts_ir", "ts_decay_exp_window", "clamp", "keep", "convert",
+    "vec_ir", "vec_skewness", "vec_kurtosis", "scale_down", "to_nan", "jump_decay",
+    "group_max", "group_min",
+})
+
+
+def contains_locked_above_gold_operator(expression: str) -> bool:
+    """Return True if expression uses an Expert/Master-locked operator on a Gold account."""
+    import re as _re
+    tokens = set(_re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", str(expression or "")))
+    return bool(tokens & LOCKED_ABOVE_GOLD_OPERATORS)

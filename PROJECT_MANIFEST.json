@@ -1,8 +1,8 @@
 {
-  "schema_version": "p99",
+  "schema_version": "p100",
   "project_name": "Antigravity Quant Engine",
   "repo": "FDfrankie/getting-rich",
-  "updated_at_taipei": "2026-12-05 20:00:00+08:00",
+  "updated_at_taipei": "2026-12-05 20:35:00+08:00",
   "p92_hardening": {
     "shared_foundations": [
       "quant_core/settings.py",
@@ -174,5 +174,13 @@
     "ssot_10regions_85ops": true,
     "local_prescreener_fixed_and_wired": true,
     "consultant_default_concurrency": "4x2=8_slots"
+  },
+  "p100_master_hardening": {
+    "jwt_exp_proactive_renewal": true,
+    "cookie_hot_wakeup": true,
+    "order_manager_post_only_tif_fixed": true,
+    "coin_denominated_oi_crash_cascade": true,
+    "shared_factors_module": "quant_core/shared_factors.py",
+    "db_isolation_sentinel_fixed": true
   }
 }

@@ -8,6 +8,8 @@ Reads local SQLite (read-only), live/testnet exchange account state (read-only,
 """
 from __future__ import annotations
 
+import time
+
 import argparse
 import json
 import os
@@ -46,7 +48,14 @@ def _atomic_write_text(path: Path, content: str) -> None:
     tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
     try:
         tmp.write_text(content, encoding="utf-8")
-        os.replace(tmp, path)
+        for _att in range(5):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if _att == 4:
+                    raise
+                time.sleep(0.2 * (2 ** _att))
     finally:
         if tmp.exists():
             try:

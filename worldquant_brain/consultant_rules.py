@@ -1392,3 +1392,28 @@ def load_live_gold_catalog(data_dir: str | Path | None = None) -> dict[str, Any]
         "unlocked_operators_count": len(operators),
         "region_datasets": region_datasets,
     }
+
+
+def get_quarter_submission_days_status(
+    submission_dates_iso: Sequence[str],
+    *,
+    quarter_prefix: str = "2026-1",
+    required_days: int = 20,
+    today_iso: str = "2026-12-05",
+) -> dict[str, Any]:
+    """Track distinct submission days in the active quarter toward the 20-day Consultant Quarterly Payment threshold."""
+    from datetime import date as _date
+    distinct_days = sorted({str(d)[:10] for d in submission_dates_iso if str(d).startswith(quarter_prefix)})
+    done = len(distinct_days)
+    remaining_needed = max(0, int(required_days) - done)
+    t_dt = _date.fromisoformat(str(today_iso)[:10])
+    q_end = _date(t_dt.year, 12, 31)
+    days_left = max(0, (q_end - t_dt).days)
+    return {
+        "distinct_days_completed": done,
+        "required_days": int(required_days),
+        "remaining_needed": remaining_needed,
+        "calendar_days_left": days_left,
+        "buffer_days": days_left - remaining_needed,
+        "on_track": days_left >= remaining_needed,
+    }

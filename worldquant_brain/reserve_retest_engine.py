@@ -28,7 +28,7 @@ DEFAULT_RETEST_MASTER_VAULT = (
 
 def _canonical_skeleton(expr: str) -> str:
     s = re.sub(r"\s+", "", str(expr or "").lower())
-    s = re.sub(r"\d+(?:\.\d+)?", "N", s)
+    s = re.sub(r"\b\d+(?:\.\d+)?\b", "N", s)
     return hashlib.sha256(s.encode("utf-8")).hexdigest()[:16]
 
 

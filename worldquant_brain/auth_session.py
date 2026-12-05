@@ -499,7 +499,9 @@ class BrainAuthSessionMixin:
         with self._auth_lock:
             _ttl_sec = get_float_env("BRAIN_SESSION_TTL_SEC", 13800.0)
             _auth_ts = float(getattr(self, "_auth_obtained_at_monotonic", 0.0) or 0.0)
-            if self.authenticated and (_auth_ts <= 0.0 or (time.monotonic() - _auth_ts) < _ttl_sec):
+            _jwt_exp = float(getattr(self, "_jwt_exp_epoch", 0.0) or 0.0)
+            _jwt_fresh = (_jwt_exp <= 0.0) or (time.time() < (_jwt_exp - 600.0))
+            if self.authenticated and _jwt_fresh and (_auth_ts <= 0.0 or (time.monotonic() - _auth_ts) < _ttl_sec):
                 return True
             if self.authenticated and _auth_ts > 0.0 and (time.monotonic() - _auth_ts) >= _ttl_sec:
                 logger.info("BRAIN session TTL (%.0fs) reached; re-validating via GET /users/self.", _ttl_sec)
@@ -606,3 +608,18 @@ class BrainAuthSessionMixin:
                     mask_sensitive_data(traceback.format_exc()),
                 )
                 raise
+
+
+def extract_jwt_exp(cookie_val: str) -> float | None:
+    """Decode JWT `exp` epoch from BRAIN `t` session cookie (pure base64url, no signature verify)."""
+    import base64
+    import json as _json
+    try:
+        parts = str(cookie_val or "").split(".")
+        if len(parts) < 2:
+            return None
+        pad = "=" * (-len(parts[1]) % 4)
+        payload = _json.loads(base64.urlsafe_b64decode(parts[1] + pad).decode("utf-8"))
+        return float(payload["exp"]) if "exp" in payload else None
+    except Exception:
+        return None

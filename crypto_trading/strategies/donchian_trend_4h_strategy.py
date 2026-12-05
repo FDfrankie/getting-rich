@@ -225,7 +225,7 @@ class DonchianTrend4hStrategy(BaseStrategy):
         var1 = r1_s.rolling(self.hurst_window, min_periods=16).var()
         var4 = r4_s.rolling(self.hurst_window, min_periods=16).var()
         vr = (var4 / (4.0 * np.maximum(var1, 1e-12))).replace([np.inf, -np.inf], np.nan)
-        hurst_arr = (0.5 + 0.5 * np.log2(np.maximum(vr, 1e-6))).fillna(0.5).clip(0.1, 0.9).to_numpy(dtype=np.float64)
+        hurst_arr = (0.5 + 0.25 * np.log2(np.maximum(vr, 1e-6))).fillna(0.5).clip(0.1, 0.9).to_numpy(dtype=np.float64)
 
         r_std = r1_s.rolling(self.er_window, min_periods=10).std().fillna(0.01).to_numpy(dtype=np.float64)
         z_ret = log_ret / np.maximum(r_std, 1e-6)

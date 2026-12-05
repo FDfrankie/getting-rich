@@ -242,6 +242,8 @@ class OrderManager:
         post_only: bool = False,
         time_in_force: str | None = None,
     ) -> dict[str, Any]:
+        if str(time_in_force or "").strip().upper() == "IOC":
+            post_only = False
         """
         執行安全冪等下單流程：
         1. DB Claim -> SUBMITTING

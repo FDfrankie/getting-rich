@@ -130,7 +130,8 @@ def fetch_open_interest_history(
         if df.empty:
             return pd.DataFrame(columns=["OpenTime", "OPEN_INTEREST"])
         df["OpenTime"] = df["OpenTime"].astype("int64")
-        df["OPEN_INTEREST"] = pd.to_numeric(df["sumOpenInterestValue"], errors="coerce").replace(0.0, np.nan)
+        _oi_col = "sumOpenInterest" if "sumOpenInterest" in df.columns else "sumOpenInterestValue"
+        df["OPEN_INTEREST"] = pd.to_numeric(df[_oi_col], errors="coerce").replace(0.0, np.nan)
         df = df[["OpenTime", "OPEN_INTEREST"]].drop_duplicates("OpenTime").sort_values("OpenTime").reset_index(drop=True)
         if cache_dir is not None:
             df.to_csv(cache_dir / f"{symbol}_oi_{valid_period}_{limit}.csv", index=False)

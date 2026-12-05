@@ -61,12 +61,20 @@ class HierarchicalRegimeFilter:
         mom20 = (latest_c / close.iloc[-20] - 1.0) * 100 if len(close) >= 20 else 0.0
 
         if atr_pct > 4.5:
-            regime = "HIGH_VOL_SHOCK"
-            score = -20
-            allow_long = False
-            allow_short = False
-            mult = 0.0  # 熔斷觀望
-            reason = f"高階市場波動異常劇烈 (ATR: {atr_pct:.2f}%)，微觀高頻策略強制熔斷靜默。"
+            if (not trend_up) or mom20 < -1.0:
+                regime = "CRASH_CASCADE"
+                score = -90
+                allow_long = False
+                allow_short = True
+                mult = 0.75  # P100: Extreme crash unlocks shorting instead of freezing both sides
+                reason = f"極端暴跌瀑布 (ATR: {atr_pct:.2f}%)，禁多並解鎖順勢做空 (CRASH_CASCADE)。"
+            else:
+                regime = "HIGH_VOL_SHOCK"
+                score = -20
+                allow_long = False
+                allow_short = False
+                mult = 0.0
+                reason = f"高階市場雙向劇烈震盪 (ATR: {atr_pct:.2f}%)，暫停逆勢單。"
         elif trend_up and mom20 > 0.5:
             regime = "BULL_TREND"
             score = 80

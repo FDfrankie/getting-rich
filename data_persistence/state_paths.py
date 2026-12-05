@@ -44,7 +44,7 @@ def _atomic_sqlite_backup(src_db: Path, dst_db: Path, *, timeout: float = 10.0) 
 
 def is_cloud_synced_path(path: str | Path) -> bool:
     s = str(path).lower()
-    return any(tok in s for tok in ("google drive", "我的雲端硬碟", "googledrive", "onedrive", "dropbox"))
+    return any(tok in s for tok in ("google drive", "my drive", "我的雲端硬碟", "googledrive", "gdrive", "onedrive", "dropbox"))
 
 
 def resolve_sqlite_path(

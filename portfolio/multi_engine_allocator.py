@@ -92,13 +92,17 @@ def optimize_multi_engine_portfolio(
         calmar = cagr_pct / max(1.0, max_dd)
         return tot_ret_pct, cagr_pct, sh, calmar, max_dd, def_bars
 
-    best_lev = 1.0
-    best_tuple = _simulate(1.0)
-    for cand_lev in np.linspace(0.5, float(max_gross_leverage), 16):
+    # P100: Strictly enforce max_portfolio_dd_pct via feasible search down to 0.1x
+    best_lev = 0.0
+    best_tuple = (0.0, 0.0, 0.0, 0.0, 0.0, 0)
+    found_feasible = False
+    for cand_lev in np.linspace(0.1, float(max_gross_leverage), 25):
         res = _simulate(float(cand_lev))
-        if res[4] <= max_portfolio_dd_pct and res[0] >= best_tuple[0]:
-            best_lev = float(cand_lev)
-            best_tuple = res
+        if res[4] <= max_portfolio_dd_pct:
+            if (not found_feasible) or (res[0] >= best_tuple[0]):
+                best_lev = float(cand_lev)
+                best_tuple = res
+                found_feasible = True
 
     tot_ret, cagr, sh, calmar, max_dd, def_bars = best_tuple
     return MultiEnginePortfolioStats(

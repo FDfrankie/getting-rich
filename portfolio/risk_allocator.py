@@ -390,7 +390,7 @@ def compute_hrp_herc_weights(
 def compute_wasserstein_cvar_cap(
     returns_series: list[float],
     *,
-    epsilon: float = 0.005,
+    epsilon: float = 0.0015,
     alpha: float = 0.05,
     max_cvar: float = 0.04,
 ) -> float:
