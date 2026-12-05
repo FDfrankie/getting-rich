@@ -154,7 +154,7 @@ def test_p98_manifest_and_watchdog_hygiene():
     mp = ROOT / "PROJECT_MANIFEST.json"
     assert mp.stat().st_size < 8192
     data = json.loads(mp.read_text(encoding="utf-8"))
-    assert data["schema_version"] in ("p98", "p99", "p100")
+    assert data["schema_version"] in ("p98", "p99", "p100", "p101")
     for k in ("active_tracks", "legacy_strategies", "active_kb_snapshots", "p98_profit_max"):
         assert k in data
 

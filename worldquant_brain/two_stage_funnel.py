@@ -1567,7 +1567,7 @@ class TwoStageAlphaFunnel:
                     }
                 )
                 econ_added += 1
-            # P99/P100: Inject up to _p99_cap 4-track high-yield candidates (leaving room for calibrated STAGE1_PROBES & VEC:)
+            # P99/P101: Inject up to _p99_cap 4-track high-yield candidates (leaving room for calibrated STAGE1_PROBES & VEC:)
             _p99_cap = min(2, max(1, batch_size // 3))
             _p99_added = 0
             if len(out) < batch_size and _p99_cap > 0:
@@ -1614,7 +1614,7 @@ class TwoStageAlphaFunnel:
                         if self._is_repelled_by_reference(_fexpr, submitted_skels, failure_toks):
                             self._mark_tried(conn, _fsh, _fexpr, _fsett, "REPELLED", str(_ft_ds))
                             continue
-                        if not lint_fastexpr(_fexpr, _fsett).get("ok", False):
+                        if contains_locked_above_gold_operator(_fexpr) or not lint_fastexpr(_fexpr, _fsett).get("ok", False):
                             self._mark_tried(conn, _fsh, _fexpr, _fsett, "LINT_BLOCKED", str(_ft_ds))
                             continue
                         self._mark_tried(conn, _fsh, _fexpr, _fsett, str(_fc.get("track") or "STAGE1_P99"), str(_ft_ds))
@@ -2115,8 +2115,8 @@ POWER_POOL_CLEAN_PROBES: tuple[tuple[str, str], ...] = (
     ("pp_clean_z60_sub", "group_rank(ts_zscore({f}, 60), subindustry)"),
     ("pp_clean_rank126_ind", "group_rank(ts_rank({f}, 126), industry)"),
     ("pp_clean_delta20_std60", "group_rank(ts_delta({f}, 20) / (ts_std_dev({f}, 60) + 0.001), subindustry)"),
-    ("pp_clean_tvr_decay15", "ts_target_tvr_decay(group_neutralize(rank({f}), industry), 0.15)"),
-    ("pp_clean_cap_norm_tvr", "ts_target_tvr_decay(group_rank({f} / (cap + 0.001), subindustry), 0.18)"),
+    ("pp_clean_tvr_decay15", "ts_target_tvr_decay(group_neutralize(rank({f}), industry), lambda_min=0, lambda_max=1, target_tvr=0.15)"),
+    ("pp_clean_cap_norm_tvr", "ts_target_tvr_decay(group_rank({f} / (cap + 0.001), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.18)"),
     ("pp_clean_av_diff60", "group_rank(ts_av_diff({f}, 60), industry)"),
     ("pp_clean_scale120_sub", "group_rank(ts_scale({f}, 120), subindustry)"),
     ("pp_clean_decay10_neg", "ts_decay_linear(group_rank(-{f}, subindustry), 10)"),
@@ -2130,7 +2130,7 @@ GOLD_UNUSED_OP_PROBES: tuple[tuple[str, str], ...] = (
     ("gold_ts_entropy_filter", "group_rank(-ts_entropy(returns, 20) * ts_rank({f}, 63), industry)"),
     ("gold_arg_max_min_spread", "group_rank(ts_arg_max({f}, 60) - ts_arg_min({f}, 60), subindustry)"),
     ("gold_ts_cov_ret60", "group_rank(ts_covariance({f}, returns, 60), subindustry)"),
-    ("gold_tvr_decay18_neut", "ts_target_tvr_decay(group_neutralize(ts_zscore({f}, 63), subindustry), 0.18)"),
+    ("gold_tvr_decay18_neut", "ts_target_tvr_decay(group_neutralize(ts_zscore({f}, 63), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.18)"),
 )
 
 VECTOR_AGG_OPS: tuple[str, ...] = ("vec_avg", "vec_max", "vec_min", "vec_range", "vec_stddev", "vec_count")
@@ -2140,7 +2140,7 @@ def classify_field_semantic_role(field_name: str, field_type: str = "") -> str:
     """Classify a BRAIN data field into an economic role for Track B multi-field pairing."""
     fn = str(field_name or "").strip().lower()
     ft = str(field_type or "").strip().upper()
-    if ft == "VECTOR" or fn.startswith("vec_") or "_vec" in fn:
+    if ft == "VECTOR" or fn.startswith(("vec:", "vec_")) or "_vec" in fn:
         return "vector"
     if any(k in fn for k in ("roe", "roa", "margin", "ebit", "ebitda", "income", "profit", "gross")):
         return "profitability"
@@ -2179,7 +2179,12 @@ def build_four_track_candidates(
             fname = str(item or "").strip()
             ftype = ""
         if fname:
-            norm_fields.append((fname, classify_field_semantic_role(fname, ftype)))
+            _role = classify_field_semantic_role(fname, ftype)
+            if fname.upper().startswith("VEC:"):
+                fname = fname[4:].strip()
+                _role = "vector"
+            if fname:
+                norm_fields.append((fname, _role))
 
     by_role: dict[str, list[str]] = {}
     for fname, role in norm_fields:
@@ -2254,7 +2259,7 @@ def build_four_track_candidates(
             _push(
                 "TRACK_B_ECONOMIC_PAIR",
                 f"econ_ratio_{i}",
-                f"ts_target_tvr_decay(group_neutralize(rank({f1} / (abs({f2}) + 0.001)), industry), 0.15)",
+                f"ts_target_tvr_decay(group_neutralize(rank({f1} / (abs({f2}) + 0.001)), industry), lambda_min=0, lambda_max=1, target_tvr=0.15)",
                 pp_clean=True,
             )
 
@@ -2274,7 +2279,7 @@ def build_four_track_candidates(
         expr_a = str(nm[i]["expression"]).strip()
         tv_a = float(nm[i].get("turnover", 0.0) or 0.0)
         if tv_a > 0.30:
-            _push("TRACK_D_NEARMISS_SYNTH", f"nm_tvr_repair_{i}", f"ts_target_tvr_decay(hump({expr_a}, hump=0.001), 0.20)")
+            _push("TRACK_D_NEARMISS_SYNTH", f"nm_tvr_repair_{i}", f"ts_target_tvr_decay(hump({expr_a}, hump=0.001), lambda_min=0, lambda_max=1, target_tvr=0.20)")
         if i + 1 < len(nm):
             expr_b = str(nm[i + 1]["expression"]).strip()
             if expr_a != expr_b:

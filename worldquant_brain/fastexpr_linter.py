@@ -100,6 +100,8 @@ def lint_fastexpr(
     sett = dict(settings or {})
     is_cons = is_consultant_mode() if consultant_mode is None else bool(consultant_mode)
     errors: list[str] = []
+    if "VEC:" in str(expression or "").upper():
+        errors.append("FE04: Raw VEC: prefix must be stripped and wrapped in vec_* operator")
     warnings: list[str] = []
     rules: list[str] = []
 

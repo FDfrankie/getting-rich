@@ -189,7 +189,7 @@ class ReserveRetestEngine:
                 orig_reg = "USA"
             clean_expr = _strip_ts_backfill(expr)
             if float(r.get("turnover") or 0.0) > 0.30 and "ts_target_tvr_decay" not in clean_expr:
-                clean_expr = f"ts_target_tvr_decay({clean_expr}, 0.18)"
+                clean_expr = f"ts_target_tvr_decay({clean_expr}, lambda_min=0, lambda_max=1, target_tvr=0.18)"
             sett = sanitize_regional_sim_settings(
                 {**dict(r.get("settings") or {}), "region": orig_reg, "simulationMode": "FULL"},
                 consultant_mode=True,

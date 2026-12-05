@@ -106,6 +106,8 @@ def wait_in_auth_standby(
     get_now = now_fn or (lambda: datetime.now(timezone.utc))
     target_dt = _parse_utc_iso(blocked_until_utc) or _parse_utc_iso(next_utc_midnight_plus_5m(get_now()))
     cycles = 0
+    _ck_path = Path(os.getenv("BRAIN_SESSION_COOKIES_PATH", r"C:\quant_envs\state\brain_session_cookies.json"))
+    _ck_mtime = float(_ck_path.stat().st_mtime) if _ck_path.exists() else 0.0
     while True:
         cur = get_now()
         if cur.tzinfo is None:
@@ -122,7 +124,22 @@ def wait_in_auth_standby(
             f"(remaining={int(remaining)}s); heartbeat sleep {int(step)}s (0 /authentication calls).",
             flush=True,
         )
-        sleep_fn(step)
+        if sleep_fn is time.sleep and step > 15.0:
+            _slept = 0.0
+            while _slept < step:
+                _chunk = min(15.0, step - _slept)
+                sleep_fn(_chunk)
+                _slept += _chunk
+                _woke, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
+                if _woke:
+                    print("[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!", flush=True)
+                    return True
+        else:
+            sleep_fn(step)
+            _woke, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
+            if _woke:
+                print("[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!", flush=True)
+                return True
         cycles += 1
 
 
@@ -878,7 +895,7 @@ def run_headless_miner(
     if is_consultant_mode():
         try:
             from worldquant_brain.reserve_retest_engine import ReserveRetestEngine
-            reserve_retest_engine = ReserveRetestEngine(vault_db_path)
+            reserve_retest_engine = ReserveRetestEngine(vault.db_path)
             if reserve_retest_engine.pending_count() == 0:
                 _res_pool = reserve_retest_engine.load_reserve_pool()
                 if _res_pool:
@@ -1023,6 +1040,7 @@ def run_headless_miner(
                             _logger.debug('Suppressed non-fatal exception: %s', _exc)
                     _port_dispatched_cycle = 0
                     while len(in_flight) < dispatch_cap and time.monotonic() < deadline:
+                        batch: list[dict[str, Any]] = []
                         if stage2_full_promote_queue:
                             _promo_batch = [stage2_full_promote_queue.pop(0) for _ in range(min(eff_batch, len(stage2_full_promote_queue)))]
                             for _pi in _promo_batch:
@@ -1030,13 +1048,23 @@ def run_headless_miner(
                                 _ps["simulationMode"] = "FULL"
                                 _pi["settings"] = _ps
                             batch = _promo_batch
-                        elif reserve_retest_engine is not None and _port_dispatched_cycle < _port_budget and reserve_retest_engine.pending_count() > 0:
+                        if not batch and reserve_retest_engine is not None and _port_dispatched_cycle < _port_budget and reserve_retest_engine.pending_count() > 0:
                             batch = reserve_retest_engine.pop_next_batch(batch_size=eff_batch)
-                            _port_dispatched_cycle += 1
-                        elif consultant_port_queue and _port_dispatched_cycle < _port_budget:
+                            if batch:
+                                _port_dispatched_cycle += 1
+                        if not batch and pv_panel_ready and (stats["batches"] % 5 == 0):
+                            try:
+                                from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
+                                _pre_b = pop_prescreened_batch(vault.db_path, batch_size=eff_batch)
+                                if _pre_b:
+                                    batch = _pre_b
+                            except Exception as _pre_exc:
+                                _logger.debug("pop_prescreened_batch skipped: %s", _pre_exc)
+                        if not batch and consultant_port_queue and _port_dispatched_cycle < _port_budget:
                             batch = consultant_port_queue.pop(0)
-                            _port_dispatched_cycle += 1
-                        else:
+                            if batch:
+                                _port_dispatched_cycle += 1
+                        if not batch:
                             raw_size = eff_batch * 4 if (local_screener and pv_panel_ready) else eff_batch
                             try:
                                 batch = funnel.next_batch(datasets_fields, batch_size=raw_size)
@@ -1107,7 +1135,7 @@ def run_headless_miner(
                             if _cd_panel:
                                 _cd_batch = funnel.next_batch(datasets_fields, batch_size=max(4, eff_batch * 2))
                                 _cd_exprs = [str(x.get("expression") or "") for x in _cd_batch if x.get("expression")]
-                                _enq = run_offline_prescreen_during_cooldown(vault_db_path, _cd_exprs, _cd_panel)
+                                _enq = run_offline_prescreen_during_cooldown(vault.db_path, _cd_exprs, _cd_panel)
                                 if _enq > 0:
                                     print(f"[P99_COOLDOWN_PRESCREEN] Enqueued {_enq} offline pre-screened alpha(s) during 429 cooldown", flush=True)
                         except Exception as _cd_exc:
@@ -1149,8 +1177,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Standalone Multi-Simulation WorldQuant BRAIN Alpha Miner")
     parser.add_argument("--duration-minutes", type=float, default=0.0, help="0 = run 24/7 continuously")
     _single_mode = get_bool_env("BRAIN_DISABLE_MULTI_SIM", default=False)
-    _default_workers = "3" if _single_mode else ("4" if is_consultant_mode() else "2")
-    _default_batch = "2" if (_single_mode or is_consultant_mode()) else "5"
+    _default_workers = "3" if _single_mode else ("8" if is_consultant_mode() else "2")
+    _default_batch = "2" if _single_mode else ("10" if is_consultant_mode() else "5")
     parser.add_argument("--workers", type=int, default=int((os.getenv("BRAIN_MULTI_SIM_WORKERS") or _default_workers).strip() or _default_workers))
     parser.add_argument("--batch-size", type=int, default=int((os.getenv("BRAIN_MULTI_SIM_BATCH_SIZE") or _default_batch).strip() or _default_batch))
     parser.add_argument("--datasets", type=str, default="")
@@ -1165,10 +1193,6 @@ def main() -> int:
         seed_sharpe_threshold=args.seed_sharpe,
     )
     return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
 
 
 # ---------------------------------------------------------------------------
@@ -1265,3 +1289,7 @@ def check_cookie_hot_wakeup(cookies_path: str | Path, last_mtime: float) -> tupl
     except OSError:
         pass
     return False, float(last_mtime)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

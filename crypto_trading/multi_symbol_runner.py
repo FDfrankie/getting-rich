@@ -271,7 +271,7 @@ def resolve_approved_multi_family_profiles(
         verdict = str(row.get("verdict") or row.get("status") or "").strip().upper()
         if verdict and verdict not in allowed_verdicts:
             continue
-        strat = str(row.get("strategy") or row.get("profile") or "").strip()
+        strat = str(row.get("strategy_name") or row.get("strategy") or row.get("profile") or "").strip()
         sym = str(row.get("symbol") or "").strip().upper()
         tf = str(row.get("timeframe") or row.get("tf") or "").strip().lower()
         if not (strat and sym and tf):

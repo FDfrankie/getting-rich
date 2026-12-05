@@ -375,7 +375,7 @@ def backtest_local_alpha(
     w_lag = w.shift(1).fillna(0.0)
     rets = close_df.pct_change().replace([np.inf, -np.inf], np.nan).fillna(0.0)
     gross = (w_lag * rets).sum(axis=1)
-    turnover = w_lag.diff().abs().sum(axis=1).fillna(0.0)
+    turnover = (0.5 * w_lag.diff().abs().sum(axis=1)).fillna(0.0)
     net = gross - turnover * (float(cost_bps) / 10000.0)
 
     valid_net = net.iloc[20:]
@@ -516,3 +516,39 @@ def enqueue_prescreened_candidates(db_path: str | Path, results: list[LocalPreSc
             )
             inserted += cur.rowcount
     return inserted
+
+
+def pop_prescreened_batch(db_path: str | Path, batch_size: int = 5) -> list[dict[str, Any]]:
+    """Claim top PENDING_API_UNLOCK offline pre-screened pure-PV alphas for immediate BRAIN dispatch."""
+    from quant_core.db import managed_connection
+
+    if not Path(db_path).exists():
+        return []
+    claimed: list[dict[str, Any]] = []
+    with managed_connection(str(db_path), immediate_write=True) as conn:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "local_prescreened_alphas" not in tables:
+            return []
+        rows = conn.execute(
+            """
+            SELECT expr_hash, expression, local_sharpe, local_fitness
+            FROM local_prescreened_alphas
+            WHERE status = 'PENDING_API_UNLOCK'
+            ORDER BY local_fitness DESC, local_sharpe DESC
+            LIMIT ?
+            """,
+            (max(1, int(batch_size)),),
+        ).fetchall()
+        for eh, expr, lsh, lfit in rows:
+            conn.execute("UPDATE local_prescreened_alphas SET status = 'DISPATCHED' WHERE expr_hash = ?", (eh,))
+            claimed.append(
+                {
+                    "expression": str(expr),
+                    "settings": {"region": "USA", "delay": 1, "universe": "TOP3000", "neutralization": "SUBINDUSTRY", "simulationMode": "QUICK"},
+                    "stage": "STAGE1",
+                    "dataset_id": "local_prescreened_pv",
+                    "probe": f"local_pre_sh{float(lsh):.2f}",
+                }
+            )
+        conn.commit()
+    return claimed

@@ -483,7 +483,7 @@ def list_template_family_count() -> int:
 # ---------------------------------------------------------------------------
 _TEMPLATE_FAMILIES["POWER_POOL_CLEAN_P99"] = [
     lambda grp=None, transform=None: ("p99_pp_clean_vwap_z60", "group_rank(ts_zscore(vwap / close, 60), subindustry)"),
-    lambda grp=None, transform=None: ("p99_pp_clean_tvr_decay15", "ts_target_tvr_decay(group_neutralize(rank(-returns), industry), 0.15)"),
+    lambda grp=None, transform=None: ("p99_pp_clean_tvr_decay15", "ts_target_tvr_decay(group_neutralize(rank(-returns), industry), lambda_min=0, lambda_max=1, target_tvr=0.15)"),
     lambda grp=None, transform=None: ("p99_pp_clean_delta_std", "group_rank(ts_delta(close, 20) / (ts_std_dev(close, 60) + 0.001), subindustry)"),
 ]
 

@@ -1118,7 +1118,11 @@ class BrainSubmitAPIMixin:
                 f"q.settings_json, q.sub_universe_sharpe "
                 f"FROM brain_candidate_pool p "
                 f"LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id "
-                f"WHERE p.candidate_date <= ? AND p.status = 'PENDING' {order_sql}",
+                + (
+                    f"WHERE p.candidate_date <= ? AND p.status IN ('PENDING', 'CONSULTANT_RESERVE') {order_sql}"
+                    if os.getenv("BRAIN_CONSULTANT_MODE", "").strip().lower() in ("1", "true", "yes")
+                    else f"WHERE p.candidate_date <= ? AND p.status = 'PENDING' {order_sql}"
+                ),
                 (day,),
             ).fetchall()
             _ref_rows: list[tuple[str, str, float, float, str]] = []
@@ -1317,7 +1321,11 @@ class BrainSubmitAPIMixin:
                 new_status = "FAILED_CORR" if is_corr else "FAILED_CHECKS"
                 mutated = True
                 try:
-                    self._record_submit_rejection_and_prune(aid, new_status, str(res.get("error") or status_val))
+                    _err_low = str(res.get("error") or status_val or "").lower()
+                    if any(k in _err_low for k in ("limit", "quota", "maximum", "per day", "per month", "too many", "needs_full_simulate")):
+                        pass  # P101: Never delete/blacklist good alphas on quota or NEEDS_FULL_SIMULATE
+                    else:
+                        self._record_submit_rejection_and_prune(aid, new_status, str(res.get("error") or status_val))
                 except Exception as _silent_exc:
                     logger.debug("worldquant_brain/brain_client.py:L565 suppressed exception: %s", _silent_exc)
         if mutated:
@@ -1634,6 +1642,11 @@ class BrainSubmitAPIMixin:
             "status": "PASSED" if len(reasons) == 0 else "SUBMISSION_CHECK_FAILED",
             "reasons": reasons,
             "metrics": {"sharpe": sharpe, "fitness": fitness, "turnover": turnover, "margin": margin},
+            "expression": str((data.get("regular") or {}).get("code") or data.get("expression") or ""),
+            "region": region_val,
+            "settings": dict(settings_blk),
+            "sharpe": sharpe,
+            "fitness": fitness,
         }
 
     def submit_alpha(

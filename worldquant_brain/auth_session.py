@@ -523,6 +523,10 @@ class BrainAuthSessionMixin:
                             self._thread_local.auth_generation = self._auth_generation
                         self.authenticated = True
                         self._auth_obtained_at_monotonic = time.monotonic()
+                        _t_ck = self._extract_session_cookies(self.session).get("t", "")
+                        _exp_v = extract_jwt_exp(_t_ck)
+                        if _exp_v:
+                            self._jwt_exp_epoch = _exp_v
                         self._save_persisted_cookies()
                         self._clear_auth_429_block()
                         logger.info("Reused persisted WorldQuant BRAIN session cookies (0 POST /authentication calls)")
@@ -594,6 +598,11 @@ class BrainAuthSessionMixin:
                     except Exception as _sync_exc:
                         logger.debug("Could not sync auth cookies across threads: %s", _sync_exc)
                 self.authenticated = True
+                self._auth_obtained_at_monotonic = time.monotonic()
+                _t_v = self._extract_session_cookies(self.session).get('t', '')
+                _e_v = extract_jwt_exp(_t_v)
+                if _e_v:
+                    self._jwt_exp_epoch = _e_v
                 self._save_persisted_cookies()
                 self._clear_auth_429_block()
                 logger.info("WorldQuant authentication successful in %.2fs", elapsed)
