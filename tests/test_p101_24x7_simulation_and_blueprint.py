@@ -70,3 +70,14 @@ def test_p101_miner_main_at_bottom_and_8x10_defaults():
     assert "AUTH_STANDBY_HOT_WAKEUP" in ms
     assert '"8" if is_consultant_mode()' in ms
     assert '"10" if is_consultant_mode()' in ms
+
+
+def test_p101_auth_hard_daily_signin_cap_and_no_fallthrough():
+    root = Path(__file__).resolve().parents[1]
+    auth_src = (root / "worldquant_brain/auth_session.py").read_text(encoding="utf-8")
+    assert "_consume_local_signin_budget" in auth_src
+    assert "BRAIN_MAX_DAILY_SIGNINS" in auth_src
+    assert "BRAIN_MIN_SIGNIN_GAP_SEC" in auth_src
+    assert "PREFLIGHT_TRANSIENT_" in auth_src
+    om_src = (root / "crypto_trading/order_manager.py").read_text(encoding="utf-8")
+    assert "def has_unknown_orders(" in om_src

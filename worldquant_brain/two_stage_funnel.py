@@ -1567,10 +1567,10 @@ class TwoStageAlphaFunnel:
                     }
                 )
                 econ_added += 1
-            # P99/P101: Inject up to _p99_cap 4-track high-yield candidates (leaving room for calibrated STAGE1_PROBES & VEC:)
+            # P99: Inject 4-track high-yield candidates (PP-Clean, Economic Multi-Field, Gold Ops, Near-Miss Ortho)
             _p99_cap = min(2, max(1, batch_size // 3))
             _p99_added = 0
-            if len(out) < batch_size and _p99_cap > 0:
+            if len(out) < batch_size and _p99_added < _p99_cap:
                 _p99_region = str(self.base_settings.get("region") or "USA").upper()
                 for _ft_ds, _ft_fields in datasets_fields.items():
                     if len(out) >= batch_size or _p99_added >= _p99_cap:
@@ -1580,10 +1580,11 @@ class TwoStageAlphaFunnel:
                     _clean_fields = [
                         f for f in _ft_fields
                         if not is_obscure_footnote_field(f)
-                        and not str(f).startswith("VEC:")
+                        and not str(f).upper().startswith("VEC:")
                         and not (
                             _field_family_prefix(str(f))
-                            and self._weak_prefix_counts.get((_ft_ds, _field_family_prefix(str(f))), 0) >= self._prefix_early_stop_limit
+                            and self._weak_prefix_counts.get((_ft_ds, _field_family_prefix(str(f))), 0)
+                            >= self._prefix_early_stop_limit
                         )
                     ][:60]
                     if not _clean_fields:

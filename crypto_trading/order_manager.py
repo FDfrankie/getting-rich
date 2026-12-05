@@ -365,3 +365,25 @@ class OrderManager:
                 "error": str(e),
                 "message": "下單呼叫超時或異常，已鎖定 UNKNOWN 狀態，請向遠端交易所對帳確認，切勿盲目重送",
             }
+
+    def has_unknown_orders(self, symbol: str | None = None) -> bool:
+        """Return True if any persisted order is currently in OrderState.UNKNOWN."""
+        try:
+            with _DB_LOCK:
+                conn = self._connect()
+                try:
+                    if symbol:
+                        row = conn.execute(
+                            "SELECT 1 FROM order_idempotency WHERE symbol = ? AND state = ? LIMIT 1",
+                            (str(symbol), OrderState.UNKNOWN.value),
+                        ).fetchone()
+                    else:
+                        row = conn.execute(
+                            "SELECT 1 FROM order_idempotency WHERE state = ? LIMIT 1",
+                            (OrderState.UNKNOWN.value,),
+                        ).fetchone()
+                    return row is not None
+                finally:
+                    self._close_conn(conn)
+        except Exception:
+            return False

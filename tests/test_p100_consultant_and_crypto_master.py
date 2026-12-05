@@ -88,7 +88,7 @@ def test_p100_order_manager_no_nameerror_and_crash_cascade_short_unlock(tmp_path
     assert seen_kwargs.get("time_in_force") == "IOC"
     assert "post_only" not in seen_kwargs  # IOC forces post_only=False!
 
-    # HierarchicalRegimeFilter unlocks shorts during extreme crash (atr_pct > 4.5% & downtrend)
+    # MacroRegimeFilter unlocks shorts during extreme crash (atr_pct > 4.5% & downtrend)
     n = 60
     prices = np.concatenate([np.linspace(100.0, 95.0, 40), np.linspace(95.0, 55.0, 20)])
     df = pd.DataFrame({

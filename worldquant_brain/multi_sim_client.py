@@ -928,6 +928,7 @@ def simulate_multi_alpha(
                 "settings": sanitize_sim_settings(it.get("settings"), dataset_id=str(it.get("dataset_id") or "")),
                 "stage": it.get("stage", "STAGE1"),
                 "dataset_id": it.get("dataset_id", ""),
+                    "job_id": it.get("job_id", ""),
                 "error": "offline_mode=True",
             }
             for it in items
@@ -978,6 +979,7 @@ def simulate_multi_alpha(
                 "settings": sanitize_sim_settings(it.get("settings"), dataset_id=str(it.get("dataset_id") or "")),
                 "stage": it.get("stage", "STAGE1"),
                 "dataset_id": it.get("dataset_id", ""),
+                    "job_id": it.get("job_id", ""),
                 "error": "BRAIN authentication failed",
             }
             for it in items
@@ -1015,6 +1017,7 @@ def simulate_multi_alpha(
                     "settings": payloads[idx]["settings"],
                     "stage": items[idx].get("stage", "STAGE1"),
                     "dataset_id": items[idx].get("dataset_id", ""),
+                    "job_id": items[idx].get("job_id", ""),
                     "error": err_msg,
                 }
                 for idx in range(len(items))
@@ -1029,6 +1032,7 @@ def simulate_multi_alpha(
                     "settings": payloads[idx]["settings"],
                     "stage": items[idx].get("stage", "STAGE1"),
                     "dataset_id": items[idx].get("dataset_id", ""),
+                    "job_id": items[idx].get("job_id", ""),
                     "error": err_msg,
                 }
                 for idx in range(len(items))
@@ -1047,6 +1051,7 @@ def simulate_multi_alpha(
                     "settings": payloads[idx]["settings"],
                     "stage": items[idx].get("stage", "STAGE1"),
                     "dataset_id": items[idx].get("dataset_id", ""),
+                    "job_id": items[idx].get("job_id", ""),
                     "error": err_msg,
                 }
                 for idx in range(len(items))
@@ -1101,6 +1106,7 @@ def simulate_multi_alpha(
                 "settings": payloads[idx]["settings"],
                 "stage": items[idx].get("stage", "STAGE1"),
                 "dataset_id": items[idx].get("dataset_id", ""),
+                    "job_id": items[idx].get("job_id", ""),
                 "error": err_msg,
             }
             for idx in range(len(items))
@@ -1128,6 +1134,7 @@ def simulate_multi_alpha(
                     "settings": sett,
                     "stage": it.get("stage", "STAGE1"),
                     "dataset_id": it.get("dataset_id", ""),
+                    "job_id": it.get("job_id", ""),
                     "error": str(c_data.get("message") or f"Child simulation {c_status}"),
                 }
             )
@@ -1147,6 +1154,7 @@ def simulate_multi_alpha(
                 "settings": sett,
                 "stage": it.get("stage", "STAGE1"),
                 "dataset_id": it.get("dataset_id", ""),
+                    "job_id": it.get("job_id", ""),
                 "metrics": metrics,
                 "sharpe": metrics.get("sharpe"),
                 "fitness": metrics.get("fitness"),

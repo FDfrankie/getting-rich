@@ -492,6 +492,51 @@ class BrainAuthSessionMixin:
     def is_authenticated(self) -> bool:
         return bool(self.authenticated and not self.offline_mode)
 
+
+    def _consume_local_signin_budget(self) -> None:
+        """Hard local guard: max 4 POST /authentication calls per UTC day and >=900s min gap."""
+        import json as _json
+        from datetime import datetime as _dt, timezone as _tz
+
+        max_daily = max(1, get_int_env("BRAIN_MAX_DAILY_SIGNINS", 4))
+        min_gap = max(0.0, get_float_env("BRAIN_MIN_SIGNIN_GAP_SEC", 900.0))
+        spath = self._effective_auth_state_file() if hasattr(self, "_effective_auth_state_file") else None
+        if spath is None:
+            return
+        sp = Path(spath)
+        now_utc = _dt.now(_tz.utc)
+        today_str = now_utc.strftime("%Y-%m-%d")
+        now_ep = time.time()
+        state: dict[str, Any] = {}
+        if sp.exists():
+            try:
+                loaded = _json.loads(sp.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    state = loaded
+            except Exception:
+                state = {}
+        cnt = int(state.get("signin_attempts_today", 0) or 0) if state.get("signin_utc_date") == today_str else 0
+        last_ep = float(state.get("last_signin_epoch", 0.0) or 0.0)
+        if cnt >= max_daily:
+            b_str = next_utc_midnight_plus_5m(now_utc)
+            raise AuthDailyLimitError(
+                f"Local daily sign-in guard reached ({cnt}/{max_daily} UTC); blocking POST /authentication until {b_str}.",
+                blocked_until_utc=b_str,
+                reason="LOCAL_DAILY_SIGNIN_CAP",
+            )
+        if last_ep > 0.0 and (now_ep - last_ep) < min_gap:
+            wait_left = int(min_gap - (now_ep - last_ep))
+            self.last_auth_error = f"LOCAL_SIGNIN_COOLDOWN_{wait_left}s"
+            raise RuntimeError(f"Local sign-in cooldown active ({wait_left}s remaining); skipping POST /authentication.")
+        state["signin_utc_date"] = today_str
+        state["signin_attempts_today"] = cnt + 1
+        state["last_signin_epoch"] = now_ep
+        try:
+            sp.parent.mkdir(parents=True, exist_ok=True)
+            sp.write_text(_json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            logger.debug("Failed to persist sign-in counter state", exc_info=True)
+
     def authenticate(self) -> bool:
         if self.offline_mode:
             return False
@@ -539,11 +584,14 @@ class BrainAuthSessionMixin:
                         logger.warning("GET /users/self transient HTTP %s; skipping POST /authentication to protect daily quota.", _pcode)
                         return False
                 except Exception as probe_exc:
-                    logger.debug("Session cookie preflight probe skipped: %s", probe_exc)
+                    self.last_auth_error = f"PREFLIGHT_TRANSIENT_{type(probe_exc).__name__}"
+                    logger.warning("GET /users/self transient network error (%s); skipping POST /authentication to protect daily sign-in quota.", probe_exc)
+                    return False
 
             self._check_and_record_auth_attempt()
 
             t0 = time.monotonic()
+            self._consume_local_signin_budget()
             try:
                 r = self.session.post(
                     f"{self.BASE_URL}/authentication",

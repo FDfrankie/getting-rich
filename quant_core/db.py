@@ -168,9 +168,9 @@ def managed_connection(
     max_retries: int = 5,
     base_delay: float = 0.08,
     check_same_thread: bool = True,
-    isolation_level: Any = None,
     row_factory: Any = None,
     readonly: bool = False,
+    isolation_level: Any = None,
 ) -> Iterator[sqlite3.Connection]:
     """Context manager yielding a retry-hardened, WAL-configured SQLite connection."""
     conn = open_managed_connection(
