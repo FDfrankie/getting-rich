@@ -1511,18 +1511,37 @@ class BrainSubmitAPIMixin:
             _row_source = str(row["source"] if hasattr(row, "keys") and "source" in row.keys() else (row.get("source") if isinstance(row, dict) else "")).strip().upper()
             _is_res_row = (_row_status == "CONSULTANT_RESERVE") or (_row_source == "CONSULTANT_RESERVE_LADDER")
             _row_probes = row.get("overfit_probes") if isinstance(row, dict) else None
-            # P114_POWER_POOL_AUTO_ROUTE: auto-tag AC-safe (<0.30) Power Pool gems when eligible
-            _pp_auto = bool(row.get("p114_power_pool_ac_safe")) if isinstance(row, dict) else False
-            _pp_corr_cached = row.get("power_pool_correlation") if isinstance(row, dict) else None
-            if _pp_auto and _pp_corr_cached is not None and float(_pp_corr_cached) >= 0.30:
-                _pp_auto = False
+            # P116_UNIFIED_TRACK_ROUTER: Classify into COMBINED vs PURE vs REGULAR cleanly
+            _p116_sub_type = ""
+            _p116_pp_scope = ""
+            try:
+                from worldquant_brain.consultant_rules import classify_alpha_submission_track
+                _r_dict = dict(row) if not isinstance(row, dict) else row
+                _r_sett = _r_dict.get("settings") if isinstance(_r_dict.get("settings"), dict) else {}
+                _track = classify_alpha_submission_track(
+                    str(_r_dict.get("expression") or ""),
+                    sharpe=safe_float(_r_dict.get("sharpe"), 0.0),
+                    fitness=safe_float(_r_dict.get("fitness"), 0.0),
+                    turnover=safe_float(_r_dict.get("turnover"), 0.0),
+                    margin=_r_dict.get("margin"),
+                    region=str(_r_sett.get("region") or "USA"),
+                    delay=safe_int(_r_sett.get("delay"), 1),
+                    self_correlation=_r_dict.get("self_correlation"),
+                    prod_correlation=_r_dict.get("prod_correlation"),
+                    power_pool_correlation=_r_dict.get("power_pool_correlation"),
+                )
+                if _track.get("track") in ("POWER_POOL_COMBINED", "POWER_POOL_PURE"):
+                    _p116_sub_type = str(_track.get("submission_type") or "")
+                    _p116_pp_scope = str(_track.get("power_pool_scope") or "")
+            except Exception as _trk_exc:
+                logger.debug("P116 track classification fallback: %s", _trk_exc)
             res = self.submit_alpha(
                 aid,
                 max_daily_submissions=limit,
                 enforce_checks=True,
                 day_str=day,
-                submission_type=("POWER_POOL_PURE" if _pp_auto else ""),
-                power_pool_scope=("PURE" if _pp_auto else ""),
+                submission_type=_p116_sub_type,
+                power_pool_scope=_p116_pp_scope,
                 is_consultant_reserve=_is_res_row,
                 overfit_probes=_row_probes,
             )
@@ -2080,18 +2099,24 @@ class BrainSubmitAPIMixin:
                     _rat = _tag.get("power_pool_rationales")
                 except Exception as _tag_exc:
                     logger.debug("tag_special_alpha_programs failed: %s", _tag_exc)
-            # P115_OFFICIAL_DESC_HEADERS: Use exact official 3-section headers + PowerPoolSelected tag
-            if isinstance(_rat, dict):
+            # P116_FORMULA_AWARE_DESC: Always generate formula-specific 3-section official description
+            if _eff_expr:
+                try:
+                    from worldquant_brain.consultant_rules import build_formula_aware_description
+                    _desc_text = build_formula_aware_description(
+                        _eff_expr,
+                        region=_eff_region,
+                        delay=_eff_delay,
+                        category=_eff_cat,
+                        track=_eff_sub_type,
+                    )
+                except Exception as _fdesc_exc:
+                    logger.debug("build_formula_aware_description fallback: %s", _fdesc_exc)
+            if not _desc_text and isinstance(_rat, dict):
                 _desc_text = self.format_official_alpha_description(
                     _rat.get("idea", ""),
                     _rat.get("data_rationale", ""),
                     _rat.get("operator_rationale", ""),
-                )
-            elif _eff_expr:
-                _desc_text = self.format_official_alpha_description(
-                    f"Cross-sectional {_eff_region} D{_eff_delay} {_eff_cat or 'alpha'} signal capturing persistent mispricing.",
-                    f"Uses verified regional universe fields ({_eff_expr[:80]}) with strict coverage hygiene.",
-                    "Applies normalized cross-sectional ranking and decay to stabilize turnover and drawdowns.",
                 )
         _pp_tags = ["PowerPoolSelected"] if _eff_sub_type.startswith("POWER_POOL") else None
         if _desc_text and len(_desc_text) >= 100 and (description is not None or _eff_sub_type.startswith("POWER_POOL") or _eff_expr):
