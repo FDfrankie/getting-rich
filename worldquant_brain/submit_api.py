@@ -919,7 +919,7 @@ class BrainSubmitAPIMixin:
                                 skip_clone = True
                                 break
                             else:
-                                conn.execute("DELETE FROM brain_candidate_pool WHERE alpha_id = ?", (er[0],))
+                                conn.execute("UPDATE brain_candidate_pool SET status = 'DEDUP_SKIPPED' WHERE alpha_id = ?", (er[0],))
                     if not skip_clone:
                         conn.execute(
                             "INSERT OR REPLACE INTO brain_candidate_pool (alpha_id, expression, sharpe, fitness, turnover, margin, score, candidate_date, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)",
@@ -1253,6 +1253,26 @@ class BrainSubmitAPIMixin:
             )
             ensure_schema_from_ddl(conn, "CREATE TABLE IF NOT EXISTS brain_candidate_pool (alpha_id TEXT PRIMARY KEY, expression TEXT NOT NULL, sharpe REAL NOT NULL, fitness REAL NOT NULL, turnover REAL NOT NULL, margin REAL NOT NULL, score REAL NOT NULL, candidate_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', created_at TEXT NOT NULL)")
             self._ensure_qualified_archive_table(conn)
+            # P115: Always preserve & backfill unsubmitted FULL gems from qualified_alpha_archive into brain_candidate_pool
+            # so restarts never forget qualified alphas; only permanent submit/failures leave PENDING.
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO brain_candidate_pool
+                    (alpha_id, expression, sharpe, fitness, turnover, margin, score, candidate_date, status, created_at)
+                SELECT q.alpha_id, q.expression, COALESCE(q.sharpe, 0.0), COALESCE(q.fitness, 0.0),
+                       COALESCE(q.turnover, 0.0), COALESCE(q.margin, 0.0),
+                       (COALESCE(q.fitness, 0.0) * 1.5 + COALESCE(q.sharpe, 0.0)),
+                       ?, 'PENDING', COALESCE(q.archived_at, datetime('now'))
+                FROM qualified_alpha_archive q
+                WHERE UPPER(COALESCE(q.submit_status, '')) IN ('ARCHIVED', 'CONSULTANT_RESERVE', 'CHECK_REVIEW', 'PENDING')
+                  AND UPPER(COALESCE(q.settings_json, '')) LIKE '%FULL%'
+                  AND COALESCE(q.sharpe, 0.0) >= 1.58
+                  AND COALESCE(q.fitness, 0.0) >= 1.00
+                  AND COALESCE(q.turnover, 1.0) <= 0.40
+                  AND q.alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
+                """,
+                (day,),
+            )
             all_pending = conn.execute(
                 f"SELECT p.alpha_id, p.expression, p.score, p.sharpe, p.fitness, p.turnover, p.margin, "
                 f"p.status, q.source, q.settings_json, q.sub_universe_sharpe "
