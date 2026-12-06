@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from worldquant_brain.consultant_rules import order_candidates_cluster_ladder
-from worldquant_brain.submit_api import BrainSubmitMixin
+from worldquant_brain.submit_api import BrainSubmitAPIMixin as BrainSubmitMixin
 
 
 def test_p114_live_pyramid_ev_and_value_factor_tier_ranking() -> None:
@@ -63,7 +63,7 @@ def test_p114_power_pool_ac_safe_and_genius_field_tie_breaker() -> None:
             "fitness": 1.40,
             "turnover": 0.15,
             "margin": 0.0012,
-            "settings": {"region": "USA", "delay": 1},
+            "settings": {"region": "ASI", "delay": 1},
             "category": "fundamental",
             "local_self_correlation": 0.20,
         },
@@ -74,7 +74,7 @@ def test_p114_power_pool_ac_safe_and_genius_field_tie_breaker() -> None:
             "fitness": 1.40,
             "turnover": 0.15,
             "margin": 0.0012,
-            "settings": {"region": "USA", "delay": 1},
+            "settings": {"region": "ASI", "delay": 1},
             "category": "fundamental",
             "local_self_correlation": 0.18,
         },
@@ -82,7 +82,7 @@ def test_p114_power_pool_ac_safe_and_genius_field_tie_breaker() -> None:
     ordered = order_candidates_cluster_ladder(
         cands,
         require_value_factor=False,
-        live_pyramid_multipliers={("USA", 1, "fundamental"): 1.5},
+        live_pyramid_multipliers={("ASI", 1, "fundamental"): 1.5},
         prioritize_value_factor=True,
     )
     assert ordered[0]["alpha_id"] == "simple_pp_gem"

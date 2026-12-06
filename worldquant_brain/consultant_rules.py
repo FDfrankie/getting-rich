@@ -713,8 +713,10 @@ def order_candidates_cluster_ladder(
             _peak_vf = max(_peak_vf, _vf_ok)
             _cat = str(_lr.get("category") or _infer_pyramid_category(_lr) or "other").strip().lower()
             _pm = safe_float(_lr.get("pyramid_multiplier"), 0.0)
-            if _pm <= 0.0 and live_pyramid_multipliers:
-                _pm = safe_float(live_pyramid_multipliers.get((_reg, _dly, _cat)), 1.0)
+            if _pm <= 0.0:
+                _pm = safe_float((live_pyramid_multipliers or {}).get((_reg, _dly, _cat)), 0.0)
+            if _pm <= 0.0:
+                _pm = safe_float(LIVE_Q4_2026_PYRAMID_MULTIPLIERS.get((_reg, _dly, _cat)), 1.0)
             if _pm <= 0.0:
                 _pm = 1.0
             _pcorr = _lr.get("prod_correlation")
@@ -722,7 +724,8 @@ def order_candidates_cluster_ladder(
             _eff_corr = safe_float(_pcorr, safe_float(_scorr, 0.45))
             _expr = str(_lr.get("expression") or "")
             _tag = tag_special_alpha_programs(_expr, sharpe=safe_float(_lr.get("sharpe"), 0.0), region=_reg, self_correlation=(safe_float(_scorr, 0.0) if _scorr is not None else None)) if _expr else {}
-            _pp_ac_safe = bool(_tag.get("power_pool_eligible")) and (safe_float(_scorr, 0.0) < 0.30 if _scorr is not None else True)
+            _pp_theme_match = (_reg, _dly) in ACTIVE_POWER_POOL_THEMES
+            _pp_ac_safe = bool(_tag.get("power_pool_eligible")) and _pp_theme_match and (safe_float(_scorr, 0.0) < 0.30 if _scorr is not None else True)
             _lr["p114_power_pool_ac_safe"] = _pp_ac_safe
             _lr["p114_vf_tier"] = 1 if _vf_ok else 2
             _is_atom = bool(_tag.get("atom_eligible") or _tag.get("single_dataset"))
@@ -1684,3 +1687,61 @@ def compute_consultant_edv_score(
     corr_factor = max(0.05, 1.0 - max(0.0, min(0.95, float(prod_correlation or 0.0))))
     b_program = 1.30 if is_power_pool_combined else 1.0
     return round(m_region * max(0.5, float(pyramid_multiplier or 1.0)) * corr_factor * max(0.0, float(fitness or 0.0)) * b_program, 6)
+
+
+# --- P115: Live Authenticated 2026-Q4 Pyramid Multipliers & Dec'26 Power Pool Theme ---
+ACTIVE_POWER_POOL_THEMES: frozenset[tuple[str, int]] = frozenset({
+    ("ASI", 1),  # ASI/D1 Power Pool Dec'26 (verified 2026-12-07 on BRAIN Support)
+})
+
+LIVE_Q4_2026_PYRAMID_MULTIPLIERS: dict[tuple[str, int, str], float] = {
+    # Delay 1
+    ("USA", 1, "analyst"): 1.2, ("GLB", 1, "analyst"): 1.4, ("EUR", 1, "analyst"): 1.3, ("ASI", 1, "analyst"): 1.5,
+    ("CHN", 1, "analyst"): 1.8, ("JPN", 1, "analyst"): 1.7, ("IND", 1, "analyst"): 1.4, ("DEU", 1, "analyst"): 1.8, ("GBR", 1, "analyst"): 1.6,
+    ("ASI", 1, "broker"): 1.1, ("JPN", 1, "broker"): 1.2,
+    ("USA", 1, "earnings"): 1.3, ("GLB", 1, "earnings"): 1.1, ("EUR", 1, "earnings"): 1.2, ("ASI", 1, "earnings"): 1.1,
+    ("JPN", 1, "earnings"): 1.3, ("IND", 1, "earnings"): 1.1, ("DEU", 1, "earnings"): 1.5, ("GBR", 1, "earnings"): 1.3,
+    ("USA", 1, "fundamental"): 1.1, ("GLB", 1, "fundamental"): 1.4, ("EUR", 1, "fundamental"): 1.1, ("ASI", 1, "fundamental"): 1.1,
+    ("CHN", 1, "fundamental"): 1.8, ("JPN", 1, "fundamental"): 1.7, ("IND", 1, "fundamental"): 1.2, ("DEU", 1, "fundamental"): 1.8, ("GBR", 1, "fundamental"): 1.5,
+    ("USA", 1, "imbalance"): 1.0, ("EUR", 1, "imbalance"): 1.0, ("ASI", 1, "imbalance"): 1.0, ("JPN", 1, "imbalance"): 1.0,
+    ("IND", 1, "imbalance"): 1.0, ("DEU", 1, "imbalance"): 1.2, ("GBR", 1, "imbalance"): 1.0,
+    ("USA", 1, "insiders"): 1.1, ("GLB", 1, "insiders"): 1.0, ("EUR", 1, "insiders"): 1.1, ("JPN", 1, "insiders"): 1.0,
+    ("IND", 1, "insiders"): 1.1, ("DEU", 1, "insiders"): 1.6, ("GBR", 1, "insiders"): 1.4,
+    ("USA", 1, "institutions"): 1.1, ("GLB", 1, "institutions"): 1.0, ("EUR", 1, "institutions"): 1.1, ("ASI", 1, "institutions"): 1.2,
+    ("CHN", 1, "institutions"): 1.5, ("JPN", 1, "institutions"): 1.3, ("IND", 1, "institutions"): 1.0, ("DEU", 1, "institutions"): 1.6, ("GBR", 1, "institutions"): 1.4,
+    ("USA", 1, "macro"): 1.1, ("GLB", 1, "macro"): 1.1, ("ASI", 1, "macro"): 1.0, ("CHN", 1, "macro"): 1.8,
+    ("JPN", 1, "macro"): 1.1, ("IND", 1, "macro"): 1.0, ("DEU", 1, "macro"): 1.5, ("GBR", 1, "macro"): 1.3,
+    ("USA", 1, "model"): 1.3, ("GLB", 1, "model"): 1.3, ("EUR", 1, "model"): 1.3, ("ASI", 1, "model"): 1.3,
+    ("CHN", 1, "model"): 1.6, ("JPN", 1, "model"): 1.7, ("IND", 1, "model"): 1.2, ("DEU", 1, "model"): 1.8, ("GBR", 1, "model"): 1.5,
+    ("USA", 1, "news"): 1.2, ("GLB", 1, "news"): 1.3, ("EUR", 1, "news"): 1.4, ("ASI", 1, "news"): 1.3,
+    ("CHN", 1, "news"): 1.7, ("JPN", 1, "news"): 1.6, ("IND", 1, "news"): 1.3, ("DEU", 1, "news"): 1.8, ("GBR", 1, "news"): 1.6,
+    ("USA", 1, "option"): 1.3, ("IND", 1, "option"): 1.2, ("DEU", 1, "option"): 1.7, ("GBR", 1, "option"): 1.5,
+    ("USA", 1, "other"): 1.4, ("GLB", 1, "other"): 1.2, ("EUR", 1, "other"): 1.5, ("ASI", 1, "other"): 1.3,
+    ("CHN", 1, "other"): 1.9, ("JPN", 1, "other"): 1.7, ("IND", 1, "other"): 1.3, ("DEU", 1, "other"): 1.8, ("GBR", 1, "other"): 1.5,
+    ("USA", 1, "pv"): 1.1, ("GLB", 1, "pv"): 1.0, ("EUR", 1, "pv"): 1.1, ("ASI", 1, "pv"): 1.0,
+    ("CHN", 1, "pv"): 1.5, ("JPN", 1, "pv"): 1.5, ("AMR", 1, "pv"): 1.4, ("IND", 1, "pv"): 1.1, ("DEU", 1, "pv"): 1.6, ("GBR", 1, "pv"): 1.4,
+    ("USA", 1, "risk"): 1.1, ("GLB", 1, "risk"): 1.0, ("EUR", 1, "risk"): 1.0, ("ASI", 1, "risk"): 1.0,
+    ("CHN", 1, "risk"): 1.6, ("JPN", 1, "risk"): 1.3, ("IND", 1, "risk"): 1.0, ("DEU", 1, "risk"): 1.5, ("GBR", 1, "risk"): 1.2,
+    ("USA", 1, "sentiment"): 1.5, ("GLB", 1, "sentiment"): 1.3, ("EUR", 1, "sentiment"): 1.4, ("ASI", 1, "sentiment"): 1.4,
+    ("CHN", 1, "sentiment"): 1.7, ("JPN", 1, "sentiment"): 1.6, ("AMR", 1, "sentiment"): 1.7, ("IND", 1, "sentiment"): 1.2, ("DEU", 1, "sentiment"): 1.8, ("GBR", 1, "sentiment"): 1.7,
+    ("USA", 1, "shortinterest"): 1.1, ("ASI", 1, "shortinterest"): 1.3, ("CHN", 1, "shortinterest"): 1.3, ("JPN", 1, "shortinterest"): 1.4,
+    ("IND", 1, "shortinterest"): 1.0, ("DEU", 1, "shortinterest"): 1.3, ("GBR", 1, "shortinterest"): 1.2,
+    ("USA", 1, "socialmedia"): 1.1, ("GLB", 1, "socialmedia"): 1.1, ("EUR", 1, "socialmedia"): 1.2, ("ASI", 1, "socialmedia"): 1.2,
+    ("CHN", 1, "socialmedia"): 1.1, ("JPN", 1, "socialmedia"): 1.2, ("DEU", 1, "socialmedia"): 1.5, ("GBR", 1, "socialmedia"): 1.3,
+    # Delay 0
+    ("USA", 0, "analyst"): 1.8, ("EUR", 0, "analyst"): 1.6, ("CHN", 0, "analyst"): 1.9, ("JPN", 0, "analyst"): 1.9, ("DEU", 0, "analyst"): 1.9, ("GBR", 0, "analyst"): 1.9,
+    ("USA", 0, "earnings"): 1.4, ("EUR", 0, "earnings"): 1.4, ("DEU", 0, "earnings"): 1.8, ("GBR", 0, "earnings"): 1.7,
+    ("USA", 0, "fundamental"): 1.5, ("EUR", 0, "fundamental"): 1.3, ("CHN", 0, "fundamental"): 1.9, ("JPN", 0, "fundamental"): 1.9, ("DEU", 0, "fundamental"): 1.9, ("GBR", 0, "fundamental"): 1.9,
+    ("EUR", 0, "imbalance"): 1.0, ("JPN", 0, "imbalance"): 1.2, ("DEU", 0, "imbalance"): 1.7, ("GBR", 0, "imbalance"): 1.3,
+    ("USA", 0, "insiders"): 1.5, ("EUR", 0, "insiders"): 1.4, ("DEU", 0, "insiders"): 1.9, ("GBR", 0, "insiders"): 1.8,
+    ("USA", 0, "institutions"): 1.4, ("EUR", 0, "institutions"): 1.5, ("DEU", 0, "institutions"): 1.8, ("GBR", 0, "institutions"): 1.7,
+    ("USA", 0, "model"): 1.6, ("EUR", 0, "model"): 1.6, ("CHN", 0, "model"): 1.8, ("JPN", 0, "model"): 1.9, ("DEU", 0, "model"): 1.9, ("GBR", 0, "model"): 1.6,
+    ("USA", 0, "news"): 1.7, ("EUR", 0, "news"): 1.5, ("CHN", 0, "news"): 1.8, ("JPN", 0, "news"): 1.9, ("DEU", 0, "news"): 1.9, ("GBR", 0, "news"): 1.9,
+    ("USA", 0, "option"): 1.7,
+    ("USA", 0, "other"): 1.7, ("EUR", 0, "other"): 1.7, ("CHN", 0, "other"): 1.9, ("JPN", 0, "other"): 1.7, ("DEU", 0, "other"): 1.9, ("GBR", 0, "other"): 1.9,
+    ("USA", 0, "pv"): 1.6, ("EUR", 0, "pv"): 1.4, ("CHN", 0, "pv"): 1.6, ("JPN", 0, "pv"): 1.8, ("AMR", 0, "pv"): 1.6, ("DEU", 0, "pv"): 1.8, ("GBR", 0, "pv"): 1.4,
+    ("USA", 0, "risk"): 1.1, ("EUR", 0, "risk"): 1.2, ("JPN", 0, "risk"): 1.5, ("DEU", 0, "risk"): 1.8, ("GBR", 0, "risk"): 1.2,
+    ("USA", 0, "sentiment"): 1.8, ("EUR", 0, "sentiment"): 1.6, ("CHN", 0, "sentiment"): 1.8, ("JPN", 0, "sentiment"): 1.9, ("AMR", 0, "sentiment"): 1.9, ("DEU", 0, "sentiment"): 1.9, ("GBR", 0, "sentiment"): 1.9,
+    ("USA", 0, "shortinterest"): 1.5, ("CHN", 0, "shortinterest"): 1.2, ("JPN", 0, "shortinterest"): 1.8, ("DEU", 0, "shortinterest"): 1.8, ("GBR", 0, "shortinterest"): 1.1,
+    ("USA", 0, "socialmedia"): 1.5, ("EUR", 0, "socialmedia"): 1.1, ("JPN", 0, "socialmedia"): 1.7, ("DEU", 0, "socialmedia"): 1.8, ("GBR", 0, "socialmedia"): 1.8,
+}

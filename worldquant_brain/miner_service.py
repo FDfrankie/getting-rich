@@ -987,7 +987,22 @@ def run_headless_miner(
                 and (norm_margin is None or norm_margin >= min_margin)
                 and vault.passes_qualification(float(sharpe), float(fitness), float(turnover))
             )
-            if not qualified:
+            # P115_POWER_POOL_MINING_LANE: Dedicated Pure Power Pool lane (Sharpe>=1.0, <=8 ops, <=3 fields, TO 1%-70%)
+            _is_pure_pp_lane = False
+            if not qualified and is_consultant_mode():
+                try:
+                    _pp_to_raw = float(turnover or 0.0)
+                    _pp_to = _pp_to_raw / 100.0 if 2.0 < _pp_to_raw <= 100.0 else _pp_to_raw
+                    _pp_expr = str(r.get("expression") or "").strip()
+                    _pp_reg = str((r.get("settings") or {}).get("region") or "USA").strip().upper() or "USA"
+                    if _pp_expr and float(sharpe) >= 1.0 and (0.01 <= _pp_to <= 0.70):
+                        from worldquant_brain.consultant_rules import tag_special_alpha_programs
+                        _pp_lane_tag = tag_special_alpha_programs(_pp_expr, sharpe=float(sharpe), region=_pp_reg)
+                        if _pp_lane_tag.get("power_pool_eligible"):
+                            _is_pure_pp_lane = True
+                except Exception as _pp_lane_exc:
+                    _logger.debug("Power Pool mining lane check skipped: %s", _pp_lane_exc)
+            if not qualified and not _is_pure_pp_lane:
                 continue
 
             # Ignore self-correlation upfront: keep in AlphaVault (app list) and stage into daily Pending pool
@@ -1004,8 +1019,8 @@ def run_headless_miner(
                 universe=str(_rec_settings.get("universe") or "TOP3000").strip().upper() or "TOP3000",
                 delay=int(_rec_settings.get("delay", 1) if _rec_settings.get("delay") is not None else 1),
                 decay=int(_rec_settings.get("decay", 4) if _rec_settings.get("decay") is not None else 4),
-                category="BRAIN_COMPLETE",
-                notes=f"alpha_id={alpha_id} ({r.get('stage')}/{r.get('dataset_id')})",
+                category=("POWER_POOL_CANDIDATE" if _is_pure_pp_lane else "BRAIN_COMPLETE"),
+                notes=f"alpha_id={alpha_id} ({r.get('stage')}/{r.get('dataset_id')}){' [POWER_POOL_PURE]' if _is_pure_pp_lane else ''}",
                 status_override="BRAIN_COMPLETE",
                 brain_alpha_id=str(alpha_id),
                 is_check_status="PASS",
@@ -1020,7 +1035,11 @@ def run_headless_miner(
                 _q_fit = float(fitness or 0.0)
                 _q_to_raw = float(turnover or 0.0)
                 _q_to = _q_to_raw / 100.0 if 2.0 < _q_to_raw <= 100.0 else _q_to_raw
-                if _q_sh < 1.85 or _q_fit < 1.10 or not (0.01 <= _q_to <= 0.30):
+                if _is_pure_pp_lane:
+                    if _q_sh < 1.15 or not (0.01 <= _q_to <= 0.70):
+                        print(f"[STAGE2_PP_QUICK_FILTERED] Skipped {alpha_id} (Sharpe={_q_sh:.2f}, TO={_q_to:.4f})", flush=True)
+                        continue
+                elif _q_sh < 1.85 or _q_fit < 1.10 or not (0.01 <= _q_to <= 0.30):
                     print(f"[STAGE2_QUICK_FILTERED_LOW_RETENTION] Skipped {alpha_id} (Sharpe={_q_sh:.2f}, Fitness={_q_fit:.2f}, TO={_q_to:.4f})", flush=True)
                     continue
                 _full_sett = dict(_rec_settings)

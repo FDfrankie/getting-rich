@@ -1353,7 +1353,8 @@ class BrainSubmitAPIMixin:
                             d["settings"] = {}
                     _as_dicts.append(d)
                 # P114_FLUSH_PROFIT_MAX: enrich with live pyramid multipliers + cached prod_corr + local self_corr
-                _live_pyr_map: dict[tuple[str, int, str], float] = {}
+                from worldquant_brain.consultant_rules import LIVE_Q4_2026_PYRAMID_MULTIPLIERS
+                _live_pyr_map: dict[tuple[str, int, str], float] = dict(LIVE_Q4_2026_PYRAMID_MULTIPLIERS)
                 if not getattr(self, "offline_mode", True) and hasattr(self, "fetch_pyramid_live_state"):
                     try:
                         _ps = self.fetch_pyramid_live_state(timeout=10.0)
@@ -1734,7 +1735,13 @@ class BrainSubmitAPIMixin:
             "reasons": reasons,
         }
 
-    def verify_alpha_for_submission(self, alpha_id: str, _skip_verify: bool = False) -> dict[str, Any]:
+    def verify_alpha_for_submission(
+        self,
+        alpha_id: str,
+        _skip_verify: bool = False,
+        is_power_pool: bool = False,
+    ) -> dict[str, Any]:
+        # P115_VERIFY_POWER_POOL_MODE: Exempt Power Pool waived checks when is_power_pool=True
         """Verify official /alphas/{alpha_id} and /alphas/{alpha_id}/check IS-checks (0 FAILs) before calling /submit."""
         try:
             resp = self.session.get(f"{self.BASE_URL}/alphas/{alpha_id}", timeout=self.timeout)
@@ -1755,8 +1762,11 @@ class BrainSubmitAPIMixin:
                     if isinstance(c_list, list):
                         for chk in c_list:
                             if isinstance(chk, dict) and str(chk.get("result") or "").upper() in ("FAIL", "FAILED", "ERROR"):
-                                cname = str(chk.get("name") or "UNKNOWN_CHECK")
+                                cname = str(chk.get("name") or "UNKNOWN_CHECK").upper()
                                 cval = chk.get("value")
+                                _pp_exempt_names = ("LOW_FITNESS", "FITNESS", "PROD_CORRELATION", "SELF_CORRELATION", "IS_LADDER_SHARPE", "IS_LADDER")
+                                if is_power_pool and (cname in _pp_exempt_names or (cname == "LOW_SHARPE" and safe_float(cval, 0.0) >= 1.0)):
+                                    continue
                                 check_reasons.append(f"{cname}={chk.get('result')} (value={cval})")
                         break
                     if not retry_hdr:
@@ -1816,6 +1826,9 @@ class BrainSubmitAPIMixin:
                     res_str = str(chk.get("result") or "").upper()
                     name_str = str(chk.get("name") or "UNKNOWN_CHECK")
                     if res_str in ("FAIL", "FAILED", "ERROR"):
+                        _pp_exempt_is = ("LOW_FITNESS", "FITNESS", "PROD_CORRELATION", "SELF_CORRELATION", "IS_LADDER_SHARPE", "IS_LADDER")
+                        if is_power_pool and (name_str.upper() in _pp_exempt_is or (name_str.upper() == "LOW_SHARPE" and safe_float(chk.get("value"), 0.0) >= 1.0)):
+                            continue
                         val_info = f" (value={chk.get('value')}, limit={chk.get('limit')})" if "value" in chk else ""
                         failed_checks.append(f"{name_str}={res_str}{val_info}")
                     elif name_str == "SELF_CORRELATION" and res_str == "PENDING":
@@ -1856,14 +1869,27 @@ class BrainSubmitAPIMixin:
             except Exception:
                 if region_val == "CHN":
                     min_sharpe = 3.50 if delay_val == 0 else 2.08
+        if is_power_pool:
+            min_sharpe = 1.00
+            max_to = 0.70
         if sharpe is not None and sharpe < min_sharpe:
             reasons.append(f"Sharpe {sharpe:.2f} < {min_sharpe:.2f} (delay={delay_val})")
-        if fitness is not None and fitness < min_fitness:
+        if (not is_power_pool) and fitness is not None and fitness < min_fitness:
             reasons.append(f"Fitness {fitness:.2f} < {min_fitness:.2f} (delay={delay_val})")
         neut_val = str(settings_blk.get("neutralization") or "").strip().upper()
         reg_expr = str((data.get("regular") or {}).get("code") or data.get("expression") or "").lower()
-        if neut_val == "NONE" and "group_neutralize(" not in reg_expr and "group_normalize(" not in reg_expr:
+        if (not is_power_pool) and neut_val == "NONE" and "group_neutralize(" not in reg_expr and "group_normalize(" not in reg_expr:
             reasons.append("NEUTRALIZATION_NONE_WITHOUT_GROUP_NEUTRALIZE (Official BRAIN KB 13306223024151)")
+        if is_power_pool and reg_expr:
+            try:
+                from worldquant_brain.consultant_rules import tag_special_alpha_programs
+                _pp_chk_tag = tag_special_alpha_programs(reg_expr, sharpe=safe_float(sharpe, 0.0), region=region_val)
+                if not _pp_chk_tag.get("power_pool_eligible"):
+                    reasons.append(
+                        f"POWER_POOL_STRUCTURE_INELIGIBLE (ops={_pp_chk_tag.get('operator_count')}, fields={_pp_chk_tag.get('unique_field_count')})"
+                    )
+            except Exception as _pp_exc:
+                logger.debug("Power Pool structure check skipped: %s", _pp_exc)
         if turnover is not None:
             norm_to = turnover / 100.0 if 2.0 < turnover <= 100.0 else turnover
             if not (0.01 <= norm_to <= max_to):
@@ -1879,7 +1905,7 @@ class BrainSubmitAPIMixin:
         if len(reasons) == 0 and not has_side_effect and not self.offline_mode:
             sc_thresh = 0.70
             _sub_mode = str(os.getenv("BRAIN_SUBMISSION_MODE", "REGULAR") or "REGULAR").strip().upper()
-            if is_cons and _sub_mode == "POWER_POOL":
+            if is_power_pool or (is_cons and _sub_mode == "POWER_POOL"):
                 sc_thresh = 0.50
             local_sc = self.check_local_active_self_correlation(alpha_id, region=region_val, threshold=sc_thresh)
             if local_sc.get("blocked"):
@@ -1952,9 +1978,13 @@ class BrainSubmitAPIMixin:
         if not self.is_authenticated and not self.authenticate():
             return {"success": False, "status": "AUTH_FAILED", "alpha_id": alpha_id, "error": "BRAIN 登入失敗"}
 
+        # P115_SUBMIT_PASS_IS_POWER_POOL
+        _pre_sub_type = str(submission_type or os.getenv("BRAIN_SUBMISSION_MODE", "REGULAR") or "REGULAR").strip().upper()
+        _pre_pp_scope = str(power_pool_scope or "").strip().upper()
+        _is_pure_pp_verify = (_pre_sub_type in ("POWER_POOL", "POWER_POOL_PURE") or _pre_pp_scope == "PURE") and _pre_pp_scope != "COMBINED" and _pre_sub_type != "POWER_POOL_COMBINED"
         chk: dict[str, Any] = {}
         if enforce_checks:
-            chk = self.verify_alpha_for_submission(str(alpha_id).strip())
+            chk = self.verify_alpha_for_submission(str(alpha_id).strip(), is_power_pool=_is_pure_pp_verify)
             if not chk.get("passed", True):
                 _chk_reasons = list(chk.get("reasons") or [])
                 _chk_status = str(chk.get("status") or "").upper()
@@ -2050,23 +2080,27 @@ class BrainSubmitAPIMixin:
                     _rat = _tag.get("power_pool_rationales")
                 except Exception as _tag_exc:
                     logger.debug("tag_special_alpha_programs failed: %s", _tag_exc)
+            # P115_OFFICIAL_DESC_HEADERS: Use exact official 3-section headers + PowerPoolSelected tag
             if isinstance(_rat, dict):
-                _desc_text = (
-                    f"Idea: {_rat.get('idea', '')} | "
-                    f"Data Rationale: {_rat.get('data_rationale', '')} | "
-                    f"Operator Rationale: {_rat.get('operator_rationale', '')}"
+                _desc_text = self.format_official_alpha_description(
+                    _rat.get("idea", ""),
+                    _rat.get("data_rationale", ""),
+                    _rat.get("operator_rationale", ""),
                 )
             elif _eff_expr:
-                _desc_text = (
-                    f"Idea: Cross-sectional {_eff_region} D{_eff_delay} {_eff_cat or 'alpha'} signal capturing persistent mispricing. | "
-                    f"Data Rationale: Uses verified regional universe fields ({_eff_expr[:60]}) with strict coverage hygiene. | "
-                    f"Operator Rationale: Applies normalized cross-sectional ranking and decay to stabilize turnover and drawdowns."
+                _desc_text = self.format_official_alpha_description(
+                    f"Cross-sectional {_eff_region} D{_eff_delay} {_eff_cat or 'alpha'} signal capturing persistent mispricing.",
+                    f"Uses verified regional universe fields ({_eff_expr[:80]}) with strict coverage hygiene.",
+                    "Applies normalized cross-sectional ranking and decay to stabilize turnover and drawdowns.",
                 )
+        _pp_tags = ["PowerPoolSelected"] if _eff_sub_type.startswith("POWER_POOL") else None
         if _desc_text and len(_desc_text) >= 100 and (description is not None or _eff_sub_type.startswith("POWER_POOL") or _eff_expr):
             try:
-                self.patch_alpha_description(str(alpha_id).strip(), _desc_text)
+                _patch_res = self.patch_alpha_description(str(alpha_id).strip(), _desc_text, tags=_pp_tags)
+                if _eff_sub_type.startswith("POWER_POOL") and isinstance(_patch_res, dict) and not _patch_res.get("success"):
+                    logger.warning("Power Pool description/tag patch failed for %s: %s", alpha_id, _patch_res)
             except Exception as _patch_exc:
-                logger.debug("Pre-submit patch_alpha_description skipped for %s: %s", alpha_id, _patch_exc)
+                logger.warning("Pre-submit patch_alpha_description failed for %s: %s", alpha_id, _patch_exc)
 
         url = f"{self.BASE_URL}/alphas/{alpha_id}/submit"
         deadline = time.monotonic() + float(max(max_wait_seconds, 90.0))
@@ -2445,22 +2479,52 @@ class BrainSubmitAPIMixin:
                 conn2.close()
         return res
 
-    def patch_alpha_description(self, alpha_id: str, description: str) -> dict[str, Any]:
-        """P103: Write >=100-char three-part Power Pool description via PATCH /alphas/{id}."""
+    @staticmethod
+    def format_official_alpha_description(
+        idea: str,
+        data_rationale: str,
+        operator_rationale: str,
+    ) -> str:
+        """P115_POWER_POOL_DESCRIPTION_AND_TAGS: Official 3-section BRAIN description template."""
+        i_txt = str(idea or "").strip()
+        d_txt = str(data_rationale or "").strip()
+        o_txt = str(operator_rationale or "").strip()
+        return (
+            f"Idea: {i_txt}\n\n"
+            f"Rationale for data used: {d_txt}\n\n"
+            f"Rationale for operators used: {o_txt}"
+        ).strip()
+
+    def patch_alpha_description(
+        self,
+        alpha_id: str,
+        description: str,
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """P115: Write >=100-char official 3-part description (and optional tags like PowerPoolSelected) via PATCH /alphas/{id}."""
         desc = str(description or "").strip()
         if len(desc) < 100:
             return {"success": False, "status": "DESCRIPTION_TOO_SHORT", "length": len(desc)}
+        clean_tags = [str(t).strip() for t in (tags or []) if str(t).strip()]
         if self.offline_mode:
-            return {"success": True, "status": "OFFLINE_SKIPPED", "alpha_id": alpha_id}
+            return {"success": True, "status": "OFFLINE_SKIPPED", "alpha_id": alpha_id, "tags": clean_tags}
         if not self.is_authenticated and not self.authenticate():
             return {"success": False, "status": "AUTH_FAILED", "alpha_id": alpha_id}
+        payload: dict[str, Any] = {"regular": {"description": desc}}
+        if clean_tags:
+            payload["tags"] = clean_tags
         try:
             r = self.session.patch(
                 f"{self.BASE_URL}/alphas/{alpha_id}",
-                json={"regular": {"description": desc}},
+                json=payload,
                 timeout=min(self.timeout, 20.0),
             )
-            return {"success": r.status_code in (200, 204), "status_code": r.status_code, "alpha_id": alpha_id}
+            return {
+                "success": r.status_code in (200, 204),
+                "status_code": r.status_code,
+                "alpha_id": alpha_id,
+                "tags": clean_tags,
+            }
         except Exception as exc:
             return {"success": False, "status": "PATCH_ERROR", "error": str(exc), "alpha_id": alpha_id}
 
