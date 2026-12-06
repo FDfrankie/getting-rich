@@ -490,19 +490,22 @@ def prescreen_candidates(
     *,
     vault_returns: Mapping[str, pd.Series] | None = None,
     groups: pd.Series | None = None,
-    min_sharpe: float = 1.25,
-    min_fitness: float = 0.90,
+    min_sharpe: float = 1.65,
+    min_fitness: float = 1.00,
     min_turnover: float = 0.02,
-    max_turnover: float = 0.65,
+    max_turnover: float = 0.45,
     max_self_corr: float = 0.50,
     bypass_non_pv: bool = True,
+    max_bypass_ratio: float = 0.25,
 ) -> list[LocalPreScreenResult]:
-    """Screen pure-PV FastExpr candidates locally; non-PV expressions bypass straight to BRAIN."""
+    """Screen pure-PV FastExpr candidates locally; non-PV expressions bypass up to max_bypass_ratio."""
     results: list[LocalPreScreenResult] = []
     accepted_rets: dict[str, pd.Series] = dict(vault_returns or {})
     seen_hashes: set[str] = set()
     enriched_panel = enrich_panel_with_shared_factors(panel)
     panel_fields = {str(k).lower() for k in enriched_panel.keys()}
+    max_bypass_count = max(1, int(len(expressions) * max(0.0, min(1.0, float(max_bypass_ratio)))))
+    bypass_count = 0
 
     for expr in expressions:
         norm = " ".join(expr.strip().split())
@@ -511,6 +514,15 @@ def prescreen_candidates(
             continue
         seen_hashes.add(eh)
         if bypass_non_pv and not is_pure_pv_fastexpr(norm, available_fields=panel_fields):
+            if bypass_count >= max_bypass_count:
+                results.append(LocalPreScreenResult(
+                    expression=norm, expr_hash=eh, valid=True,
+                    local_sharpe=0.0, local_fitness=0.0, local_turnover=0.0, local_max_dd=0.0,
+                    half1_sharpe=0.0, half2_sharpe=0.0, max_vault_corr=0.0,
+                    passed=False, reason="BYPASS_QUOTA_CAPPED", local_margin=0.0, bypassed_non_pv=True,
+                ))
+                continue
+            bypass_count += 1
             results.append(LocalPreScreenResult(
                 expression=norm, expr_hash=eh, valid=True,
                 local_sharpe=0.0, local_fitness=0.0, local_turnover=0.0, local_max_dd=0.0,
