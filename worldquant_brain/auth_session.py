@@ -257,17 +257,21 @@ class BrainAuthSessionMixin:
                 logger.debug("Session cookie jar clear skipped: %s", exc)
 
     def _load_persisted_cookies(self) -> bool:
+        clean_cookies: dict[str, str] = {}
         cpath = self._effective_cookie_file()
-        if cpath is None or not cpath.exists():
-            return False
-        try:
-            data = json.loads(cpath.read_text(encoding="utf-8-sig"))
-        except Exception:
-            return False
-        cookies = data.get("cookies") if isinstance(data, dict) else None
-        if not isinstance(cookies, dict) or not cookies:
-            return False
-        clean_cookies = {str(k): str(v) for k, v in cookies.items() if v is not None and str(v) != ""}
+        if cpath is not None and cpath.exists():
+            try:
+                data = json.loads(cpath.read_text(encoding="utf-8-sig"))
+                if isinstance(data, dict):
+                    raw_ck = data.get("cookies") if isinstance(data.get("cookies"), dict) else (data if "t" in data else None)
+                    if isinstance(raw_ck, dict):
+                        clean_cookies = {str(k): str(v) for k, v in raw_ck.items() if v is not None and str(v) != ""}
+            except Exception:
+                clean_cookies = {}
+        if not clean_cookies:
+            env_t = str(os.getenv("BRAIN_T_COOKIE", "") or os.getenv("BRAIN_COOKIE", "")).strip()
+            if env_t:
+                clean_cookies = {"t": env_t} if "=" not in env_t else dict(pt.strip().split("=", 1) for pt in env_t.split(";") if "=" in pt)
         if not clean_cookies:
             return False
         with self._auth_lock:
