@@ -221,7 +221,11 @@ class MultiSymbolBotManager:
                     _init_cap = float(getattr(_rm, "initial_capital", 0.0) or 0.0) if _rm is not None else 0.0
                     _above_prin = bool(_init_cap > 0.0 and _bot_bal >= _init_cap)
                     _prop_side = pos_side if pos_side in ("LONG", "SHORT") else ("SHORT" if is_pyr else "LONG")
-                    est_notional = max(10.0, _bot_bal / max(1, len(self.bots)))
+                    est_notional = (
+                        max(10.0, _bot_bal * 6.2)
+                        if is_pyr
+                        else max(10.0, _bot_bal / max(1, len(self.bots)))
+                    )
                     gate = self.evaluate_portfolio_gate(
                         real_sym,
                         requested_notional_usdt=est_notional,
@@ -273,11 +277,13 @@ class MultiSymbolBotManager:
                                     btc_df = cached_entry[1] if cached_entry is not None else None
                         btc_df_cache[bot_tf] = btc_df
 
-                _free_bal = float(getattr(bot, "balance_usdt", 0.0) or 0.0)
                 try:
-                    bot.step(max_notional_usdt=approved_notional, free_balance_usdt=_free_bal, btc_df=btc_df)
+                    bot.step(max_notional_usdt=approved_notional, btc_df=btc_df, free_balance_usdt=float(getattr(bot, 'balance_usdt', 0.0) or 0.0))
                 except TypeError:
-                    bot.step(max_notional_usdt=approved_notional)
+                    try:
+                        bot.step(max_notional_usdt=approved_notional, btc_df=btc_df)
+                    except TypeError:
+                        bot.step(max_notional_usdt=approved_notional)
                 results[sym] = {
                     "ok": True,
                     "symbol": sym,

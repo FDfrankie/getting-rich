@@ -2,17 +2,18 @@
 useDefault = true
 
 [allowlist]
-description = "Permitted paths and secret exceptions"
+description = "Permitted template files and explicit dummy placeholders only"
 paths = [
   '''^\.env\.example$''',
-  '''^tests/fixtures/.*''',
-  '''^tests/test_worldquant_alpha_audit\.py$''',
+]
+regexes = [
+  '''(?i)(dummy|fake|mock|example|placeholder|test_only)[a-z0-9_\-]*''',
 ]
 
 [[rules]]
-id = "generic-api-key"
-description = "Generic API Key / Secret rule (quoted or unquoted)"
-regex = '''(?i)(api[_-]?key|api[_-]?secret|secret[_-]?key|access[_-]?token|auth[_-]?token|brain_password)[\s]*[=:]\s*['"]?[0-9a-zA-Z\-_]{16,}['"]?'''
+id = "generic-api-key-or-secret"
+description = "Generic API Key, API Secret, Token, or BRAIN credential"
+regex = '''(?i)(api[_-]?key|api[_-]?secret|secret[_-]?key|access[_-]?token|auth[_-]?token|brain_password|brain_cookie)[\s]*[=:]\s*['"]?[0-9a-zA-Z\-_\.]{16,}['"]?'''
 
 [[rules]]
 id = "jwt-bearer-token"

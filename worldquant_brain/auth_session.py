@@ -261,7 +261,7 @@ class BrainAuthSessionMixin:
         if cpath is None or not cpath.exists():
             return False
         try:
-            data = json.loads(cpath.read_text(encoding="utf-8"))
+            data = json.loads(cpath.read_text(encoding="utf-8-sig"))
         except Exception:
             return False
         cookies = data.get("cookies") if isinstance(data, dict) else None
@@ -302,7 +302,7 @@ class BrainAuthSessionMixin:
         if not state_path.exists():
             return {}
         try:
-            obj = json.loads(state_path.read_text(encoding="utf-8"))
+            obj = json.loads(state_path.read_text(encoding="utf-8-sig"))
             return obj if isinstance(obj, dict) else {}
         except Exception:
             return {}

@@ -38,7 +38,8 @@ Get-ChildItem -Path $RepoDir -File -Recurse | Where-Object {
     $_.Length -eq 0 -and
     $_.FullName -notmatch '[\\/]\.git[\\/]' -and
     $_.Name -ne '__init__.py' -and
-    $_.Name -ne '.gitkeep'
+    $_.Name -ne '.gitkeep' -and
+    $_.Extension -ne '.log'
 } | ForEach-Object {
     Remove-Item -Force $_.FullName
     if (-not (Test-Path $_.FullName)) {
@@ -62,7 +63,8 @@ if (Test-Path $dataCacheDir) {
 $archDir = Join-Path $RepoDir "scripts\archive_zips"
 New-Item -ItemType Directory -Path $archDir -Force | Out-Null
 Get-ChildItem -Path (Join-Path $RepoDir "scripts") -File | Where-Object {
-    $_.Name -match '^p(9[0-9]|10[0-7])_.*\.(zip|sha256)$' -and
+    $_.Name -match '^p(9[0-9]|10[0-6])_.*\.(zip|sha256)$' -and
+    $_.Name -notmatch '^p107_' -and
     $_.Name -notmatch '^p39_golden_baseline'
 } | ForEach-Object {
     Move-Item -Path $_.FullName -Destination (Join-Path $archDir $_.Name) -Force

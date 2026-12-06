@@ -422,8 +422,8 @@ def run_headless_crypto(
     out_path = Path(status_path) if status_path else (BASE_DIR / "data_persistence" / "crypto_bot_heartbeat.json")
     _lock_fh = None
     if lock_path is not None or (manager is None and not os.getenv("PYTEST_CURRENT_TEST")):
-        _local_state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR", "C:/quant_envs/state"))
-        _default_lock = _local_state_dir / "crypto_bot_heartbeat.lock"
+        _local_state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR", "") or out_path.parent)
+        _default_lock = (_local_state_dir / "crypto_bot_heartbeat.lock") if os.getenv("QUANT_LOCAL_STATE_DIR") else out_path.with_suffix(".lock")
         _lock_fh = acquire_single_instance_lock(lock_path or _default_lock)
     try:
         return _run_headless_crypto_loop(

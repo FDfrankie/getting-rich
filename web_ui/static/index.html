@@ -543,5 +543,17 @@
   </div>
 
   <script type="module" src="/js/app.js"></script>
+  <div id="authModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
+    <div class="modal-card glass-card">
+      <h3 id="authModalTitle">Session 驗證</h3>
+      <p class="text-muted">請輸入控制權限 Token 以建立 Session。</p>
+      <input id="authTokenInput" type="password" class="input" placeholder="Control Token" autocomplete="off" />
+      <p id="authModalError" class="text-rose hidden"></p>
+      <div class="row-end mt-2">
+        <button id="authModalCancel" type="button" class="btn btn-sm">取消</button>
+        <button id="authModalSubmit" type="button" class="btn btn-primary btn-sm">登入</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

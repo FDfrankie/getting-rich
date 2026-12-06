@@ -195,9 +195,9 @@ class ReserveRetestEngine:
         reserve_alphas: Sequence[Mapping[str, Any]],
         *,
         unlocked_regions: Sequence[str] | None = None,
-        max_full_retest: int = 2000,
-        max_port_sources: int = 400,
-        max_ortho_pairs: int = 60,
+        max_full_retest: int | None = None,
+        max_port_sources: int = 300,
+        max_ortho_pairs: int = 120,
     ) -> int:
         """Populate reserve_retest_queue with RESERVE_FULL_RETEST, RESERVE_10REGION_PORT, and RESERVE_ORTHO_EVOLVE jobs."""
         regs = [
@@ -211,8 +211,9 @@ class ReserveRetestEngine:
         now = datetime.now(timezone.utc).isoformat()
         jobs: list[tuple[str, str, str, str, str, str, str, float]] = []
 
-        # (a) RESERVE_FULL_RETEST — original region FULL re-simulation with clean Consultant settings
-        for r in list(reserve_alphas)[:max_full_retest]:
+        # (a) RESERVE_FULL_RETEST — full 10Y IS retest of ALL existing reserve alphas
+        _full_slice = list(reserve_alphas) if max_full_retest is None else list(reserve_alphas)[:max_full_retest]
+        for r in _full_slice:
             expr = str(r.get("expression") or "").strip()
             if not expr:
                 continue
@@ -232,10 +233,14 @@ class ReserveRetestEngine:
             jid = _job_id("RESERVE_FULL_RETEST", orig_reg, clean_expr, "FULL")
             jobs.append((jid, "RESERVE_FULL_RETEST", str(r.get("alpha_id") or ""), orig_reg, "FULL", clean_expr, json.dumps(sett), prio))
 
-        # (b) RESERVE_10REGION_PORT — port across all 9 non-origin unlocked Gold regions (QUICK probe -> FULL promote)
+        # (b) RESERVE_10REGION_PORT — port across all 9 non-origin unlocked Gold regions (filtered for cross-region portability)
+        _us_only_prefixes = ("fnd6_", "anl4_", "scl12_", "nws12_", "nws18_", "pv13_", "est_", "actuals_", "adj_")
         for r in list(reserve_alphas)[:max_port_sources]:
-            expr = str(r.get("expression") or "").strip()
+            expr = _strip_ts_backfill_balanced(str(r.get("expression") or "").strip())
             if not expr:
+                continue
+            _expr_l = expr.lower()
+            if any(pfx in _expr_l for pfx in _us_only_prefixes):
                 continue
             orig_reg = str(r.get("region") or (r.get("settings") or {}).get("region") or "USA").upper()
             base_prio = float(r.get("fitness") or 0.0) * 1.2 + float(r.get("sharpe") or 0.0)
@@ -278,7 +283,7 @@ class ReserveRetestEngine:
                 prio = round((float(a.get("sharpe") or 0.0) + float(b.get("sharpe") or 0.0)) * 0.5 + 7.0, 4)
                 for synth_expr in (
                     f"group_neutralize(vector_neut(rank({ea}), rank({eb})), subindustry)",
-                    f"group_neutralize(regression_proj(rank({ea}), rank({eb})), industry)",
+                    f"group_neutralize(rank({ea}) - regression_proj(rank({ea}), rank({eb})), industry)",
                     f"0.5 * group_rank({ea}, subindustry) + 0.5 * group_rank({eb}, subindustry)",
                 ):
                     jid = _job_id("RESERVE_ORTHO_EVOLVE", reg, synth_expr, "FULL")
@@ -385,14 +390,16 @@ class ReserveRetestEngine:
         from datetime import datetime, timezone
         expr_clean = str(expression or "").strip()
         sett_dict = dict(settings or {})
-        job_id = hashlib.sha256(f"{job_type}|{expr_clean}|{json.dumps(sett_dict, sort_keys=True)}".encode("utf-8")).hexdigest()[:24]
+        target_reg = str(sett_dict.get("region") or "USA").strip().upper() or "USA"
+        sim_mode = str(sett_dict.get("simulationMode") or ("QUICK" if "STAGE1" in str(job_type).upper() else "FULL")).strip().upper()
+        job_id = hashlib.sha256(f"{job_type}|{target_reg}|{sim_mode}|{expr_clean}|{json.dumps(sett_dict, sort_keys=True)}".encode("utf-8")).hexdigest()[:24]
         now_iso = datetime.now(timezone.utc).isoformat()
         with managed_connection(self.db_path, immediate_write=True) as conn:
             conn.execute(
                 """INSERT OR IGNORE INTO reserve_retest_queue
-                   (job_id, source_alpha_id, expression, settings_json, job_type, priority, status, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)""",
-                (job_id, str(source_alpha_id), expr_clean, json.dumps(sett_dict, sort_keys=True), str(job_type), float(priority), now_iso, now_iso),
+                   (job_id, source_alpha_id, target_region, simulation_mode, expression, settings_json, job_type, priority, status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)""",
+                (job_id, str(source_alpha_id), target_reg, sim_mode, expr_clean, json.dumps(sett_dict, sort_keys=True), str(job_type), float(priority), now_iso, now_iso),
             )
             conn.commit()
         return job_id

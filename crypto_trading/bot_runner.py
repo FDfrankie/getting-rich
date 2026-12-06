@@ -1077,12 +1077,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             ) is not False:
                 self._record_close_state("LONG")
                 return
-        if (
-            self.position_side == "SHORT"
-            and self.position >= _min_qty
-            and _exit_sig == -1
-            and not getattr(self, "pyramid_managed_stop", False)
-        ):
+        if self.position_side == "SHORT" and self.position >= _min_qty and _exit_sig == -1:
             if self.execute_order(
                 "BUY",
                 self.position,

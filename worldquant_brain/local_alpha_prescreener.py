@@ -566,11 +566,8 @@ def prescreen_candidates(
 def _ensure_prescreen_queue_schema(conn: Any) -> None:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS local_prescreened_alphas (
-            expr_hash TEXT NOT NULL,
+            expr_hash TEXT PRIMARY KEY,
             expression TEXT NOT NULL,
-            region TEXT NOT NULL DEFAULT 'USA',
-            delay INTEGER NOT NULL DEFAULT 1,
-            universe TEXT NOT NULL DEFAULT 'TOP3000',
             local_sharpe REAL NOT NULL,
             local_fitness REAL NOT NULL,
             local_turnover REAL NOT NULL,
@@ -579,24 +576,18 @@ def _ensure_prescreen_queue_schema(conn: Any) -> None:
             status TEXT NOT NULL DEFAULT 'PENDING_API_UNLOCK',
             created_at TEXT NOT NULL,
             dispatched_at TEXT,
-            leased_until TEXT,
-            leased_at REAL NOT NULL DEFAULT 0.0,
-            PRIMARY KEY (expr_hash, region, delay)
+            leased_until TEXT
         )
     """)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(local_prescreened_alphas)").fetchall()}
-    if "region" not in cols:
-        conn.execute("ALTER TABLE local_prescreened_alphas ADD COLUMN region TEXT NOT NULL DEFAULT 'USA'")
-    if "delay" not in cols:
-        conn.execute("ALTER TABLE local_prescreened_alphas ADD COLUMN delay INTEGER NOT NULL DEFAULT 1")
-    if "universe" not in cols:
-        conn.execute("ALTER TABLE local_prescreened_alphas ADD COLUMN universe TEXT NOT NULL DEFAULT 'TOP3000'")
     if "dispatched_at" not in cols:
         conn.execute("ALTER TABLE local_prescreened_alphas ADD COLUMN dispatched_at TEXT")
     if "leased_until" not in cols:
         conn.execute("ALTER TABLE local_prescreened_alphas ADD COLUMN leased_until TEXT")
-    if "leased_at" not in cols:
-        conn.execute("ALTER TABLE local_prescreened_alphas ADD COLUMN leased_at REAL NOT NULL DEFAULT 0.0")
+    if "region" not in cols:
+        conn.execute("ALTER TABLE local_prescreened_alphas ADD COLUMN region TEXT NOT NULL DEFAULT 'USA'")
+    if "delay" not in cols:
+        conn.execute("ALTER TABLE local_prescreened_alphas ADD COLUMN delay INTEGER NOT NULL DEFAULT 1")
 
 
 def enqueue_prescreened_candidates(db_path: str | Path, results: list[LocalPreScreenResult]) -> int:
@@ -669,7 +660,7 @@ def pop_prescreened_batch(
                 {
                     "expr_hash": str(eh),
                     "expression": str(expr),
-                    "settings": {"region": "USA", "delay": 1, "universe": "TOP3000", "neutralization": "SUBINDUSTRY", "simulationMode": "QUICK"},
+                    "settings": {"region": "USA", "delay": 1, "universe": "TOP3000", "neutralization": "SUBINDUSTRY", "simulationMode": "QUICK"},  # regional override via pop_prescreened_batch(region=...)
                     "stage": "STAGE1",
                     "dataset_id": "local_prescreened_pv",
                     "probe": f"local_pre_sh{float(lsh):.2f}",
@@ -677,17 +668,3 @@ def pop_prescreened_batch(
             )
         conn.commit()
     return claimed
-
-
-def load_region_panel(region: str = "USA", panel_dir: str | Path | None = None) -> dict[str, pd.DataFrame]:
-    """Load cached regional panel DataFrames from C:\\quant_envs\\state\\brain_panels\\panel_{REGION}.pkl."""
-    import os
-    import pickle
-
-    base = Path(panel_dir) if panel_dir else Path(os.environ.get("QUANT_LOCAL_STATE_DIR", r"C:\quant_envs\state")) / "brain_panels"
-    pkl_path = base / f"panel_{region.upper()}.pkl"
-    if not pkl_path.exists():
-        raise FileNotFoundError(f"Regional panel cache not found: {pkl_path}")
-    with pkl_path.open("rb") as fh:
-        payload = pickle.load(fh)
-    return {k: v for k, v in payload.items() if isinstance(v, pd.DataFrame)}

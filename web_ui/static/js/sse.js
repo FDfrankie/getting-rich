@@ -1,21 +1,18 @@
 // Server-Sent Events client for /api/events/stream (Last-Event-ID auto-resumed by EventSource).
 
 const listeners = new Map();
-const registeredEvents = new Set();
+const boundEvents = new Set();
 let source = null;
-
-function ensureSourceListener(eventName) {
-  if (!source || registeredEvents.has(eventName)) return;
-  registeredEvents.add(eventName);
-  source.addEventListener(eventName, (ev) => dispatch(eventName, ev));
-}
 
 export function onSseEvent(eventName, handler) {
   if (!listeners.has(eventName)) {
     listeners.set(eventName, new Set());
   }
   listeners.get(eventName).add(handler);
-  ensureSourceListener(eventName);
+  if (source && !boundEvents.has(eventName)) {
+    boundEvents.add(eventName);
+    source.addEventListener(eventName, (ev) => dispatch(eventName, ev));
+  }
 }
 
 function dispatch(eventName, ev) {
@@ -43,7 +40,7 @@ export function connectSSE() {
   }
   source = new EventSource('/api/events/stream', { withCredentials: true });
   listeners.forEach((_, eventName) => {
-    ensureSourceListener(eventName);
+    source.addEventListener(eventName, (ev) => dispatch(eventName, ev));
   });
   source.onerror = () => {
     // EventSource handles exponential retry & Last-Event-ID automatically.
@@ -56,5 +53,4 @@ export function disconnectSSE() {
     source.close();
     source = null;
   }
-  registeredEvents.clear();
 }

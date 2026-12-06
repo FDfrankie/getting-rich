@@ -176,6 +176,7 @@ class PositionLifecycleMixin:
         if (
             partial_tp_mult > 0
             and not getattr(self, "partial_tp_taken", False)
+            and not getattr(self.strategy, "enable_pyramiding", False)
             and not getattr(self, "pyramid_managed_stop", False)
             and atr > 0
             and self.position >= min_qty * 2
@@ -196,12 +197,11 @@ class PositionLifecycleMixin:
                     self.partial_tp_taken = True
                     # P103: Uncap remaining 50% runner so crash/trend waves ride Chandelier without fixed TP ceiling
                     self.active_take_profit = 0.0
-                    if not (not is_long and getattr(self, "pyramid_managed_stop", False)):
-                        self.active_stop_loss = (
-                            max(self.active_stop_loss, self.entry_price * 1.0016)
-                            if is_long
-                            else min(self.active_stop_loss, self.entry_price * 0.9984)
-                        )
+                    self.active_stop_loss = (
+                        max(self.active_stop_loss, self.entry_price * 1.0016)
+                        if is_long
+                        else (min(self.active_stop_loss, self.entry_price * 0.9984) if self.active_stop_loss > 0 else self.entry_price * 0.9984)
+                    )
                     return True
                 return False
 

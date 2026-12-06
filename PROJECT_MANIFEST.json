@@ -22,7 +22,6 @@
   "runtime_switches": {
     "brain_max_concurrent_sims": 8,
     "brain_multi_sim_batch_size": 10,
-    "brain_max_daily_submissions": 4,
     "brain_max_daily_signins": 4,
     "brain_min_signin_gap_sec": 900,
     "brain_auto_submit_default": false,
@@ -38,9 +37,6 @@
     "web_ui": 7,
     "observability": 3,
     "notifications": 2,
-    "model_governance": 2,
-    "taiwan_stock": 12,
-    "us_stock": 3,
-    "scripts": 28
+    "scripts": 30
   }
 }

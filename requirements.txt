@@ -29,7 +29,6 @@ apscheduler>=3.10.4
 # Environment & Config
 python-dotenv>=1.0.0
 
-# Testing & Linting
+# Testing
 pytest>=8.0.0
 psutil>=5.9.0
-ruff>=0.4.0

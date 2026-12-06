@@ -1345,12 +1345,14 @@ class TwoStageAlphaFunnel:
         if _norm_src_to is not None and _norm_src_to > 0.70:
             # P26 aggressive turnover crush for >70% turnover gems (e.g., P05M7vpq 100.95%)
             candidates.append((f"ts_decay_linear({expr}, 10)", dict(base_sett, decay=10)))
-            candidates.append((f"hump(winsorize({expr}, std=4), hump=0.0015)", dict(base_sett, decay=8)))
+            _w4 = expr if "winsorize(" in expr else f"winsorize({expr}, std=4)"
+            candidates.append((f"hump({_w4}, hump=0.0015)", dict(base_sett, decay=8)))
             candidates.append((f"trade_when(volume > adv20, {expr}, -1)", dict(base_sett, decay=6)))
         if "TURNOVER" in reason or ("FITNESS" in reason and (_norm_src_to is None or _norm_src_to > 0.25)) or (_norm_src_to is not None and _norm_src_to > 0.40):
             for lw_expr in _log_window_variants(expr, prefer_larger=True):
                 candidates.append((lw_expr, dict(base_sett)))
-            candidates.append((f"hump(winsorize({expr}, std=4), hump=0.0008)", dict(base_sett, decay=4)))
+            _w4b = expr if "winsorize(" in expr else f"winsorize({expr}, std=4)"
+            candidates.append((f"hump({_w4b}, hump=0.0008)", dict(base_sett, decay=4)))
             candidates.append((f"ts_decay_linear({expr}, 8)", dict(base_sett, decay=6)))
         if "MARGIN" in reason or (norm_margin is not None and norm_margin < 0.0010):
             candidates.append((f"signed_power(rank({expr}) - 0.5, 2)", dict(base_sett, decay=0)))
@@ -1371,7 +1373,8 @@ class TwoStageAlphaFunnel:
             candidates.append((f"hump(group_neutralize({expr}, subindustry), hump=0.01)", dict(base_sett, decay=0)))
         if "DRAWDOWN" in reason:
             # KB #328: 3-step drawdown rescue (clamp extremes + industry neut + mild decay)
-            candidates.append((f"winsorize({expr}, std=3)", dict(base_sett, decay=5, neutralization="INDUSTRY", truncation=0.05)))
+            _w3 = expr if "winsorize(" in expr else f"winsorize({expr}, std=3)"
+            candidates.append((_w3, dict(base_sett, decay=5, neutralization="INDUSTRY", truncation=0.05)))
             # KB #298: rolling volatility normalization + tight truncation
             candidates.append((f"({expr}) / (ts_std_dev(returns, 20) + 0.001)", dict(base_sett, truncation=0.02, neutralization="SUBINDUSTRY")))
         if "WEIGHT" in reason and str(base_sett.get("neutralization") or "").upper() == "MARKET":
@@ -1381,7 +1384,8 @@ class TwoStageAlphaFunnel:
         if "WEIGHT" in reason or "SUB_UNIVERSE" in reason:
             # Official BRAIN Weight/Coverage FAQ: rank/group_rank balances long-short counts + lower truncation
             candidates.append((f"group_rank({expr}, subindustry)", dict(base_sett, truncation=0.05)))
-            candidates.append((f"winsorize({expr}, std=3)", dict(base_sett, truncation=0.05)))
+            _w3b = expr if "winsorize(" in expr else f"winsorize({expr}, std=3)"
+            candidates.append((_w3b, dict(base_sett, truncation=0.05)))
             candidates.append((f"hump({expr}, hump=0.0008)", dict(base_sett, truncation=0.06)))
         if src_to is not None and float(src_to) < 0.08 and ("FITNESS" in reason or "SHARPE" in reason or "TURNOVER" in reason):
             # Official BRAIN Returns/Turnover FAQ: boost stale low-turnover signals via lower decay, liquid TOP1000, shorter window

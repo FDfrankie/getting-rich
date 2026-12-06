@@ -1245,7 +1245,7 @@ class BrainSubmitAPIMixin:
             self._ensure_qualified_archive_table(conn)
             all_pending = conn.execute(
                 f"SELECT p.alpha_id, p.expression, p.score, p.sharpe, p.fitness, p.turnover, p.margin, "
-                f"q.settings_json, q.sub_universe_sharpe "
+                f"p.status, q.source, q.settings_json, q.sub_universe_sharpe "
                 f"FROM brain_candidate_pool p "
                 f"LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id "
                 + (
@@ -1329,6 +1329,7 @@ class BrainSubmitAPIMixin:
                     require_value_factor=True,
                     interleave_families=True,
                 )
+                # Preserve full ascending +10% Sharpe DP ladder rungs per skeleton
                 eligible_rows = list(_ordered)
             except Exception as _cl_exc:
                 logger.warning("cluster_ladder ordering failed (fail-closed): %s", _cl_exc)
@@ -1428,8 +1429,10 @@ class BrainSubmitAPIMixin:
             # Ensure formula is permanently archived before submitting
             self.archive_qualified_alpha(aid, expr, sh_val, fit_val, to_val, mg_val, source="PRE_SUBMIT")
 
-            _is_res_row = bool(self._is_consultant_reserve(sh_val, fit_val))
-            _row_probes = row.get("overfit_probes") if isinstance(row, dict) else (row["overfit_probes"] if "overfit_probes" in row.keys() else None)
+            _row_status = str(row["status"] if hasattr(row, "keys") and "status" in row.keys() else (row.get("status") if isinstance(row, dict) else "")).strip().upper()
+            _row_source = str(row["source"] if hasattr(row, "keys") and "source" in row.keys() else (row.get("source") if isinstance(row, dict) else "")).strip().upper()
+            _is_res_row = (_row_status == "CONSULTANT_RESERVE") or (_row_source == "CONSULTANT_RESERVE_LADDER")
+            _row_probes = row.get("overfit_probes") if isinstance(row, dict) else None
             res = self.submit_alpha(
                 aid,
                 max_daily_submissions=limit,
@@ -1899,12 +1902,12 @@ class BrainSubmitAPIMixin:
         _eff_delay = safe_int(_chk_sett.get("delay"), 1)
         _eff_expr = str(chk.get("expression") or "").strip()
         _eff_sub_type = str(submission_type or os.getenv("BRAIN_SUBMISSION_MODE", "REGULAR") or "REGULAR").strip().upper()
-        _pp_scope_u = str(power_pool_scope or "").strip().upper()
-        if _eff_sub_type == "POWER_POOL":
-            _eff_sub_type = f"POWER_POOL_{_pp_scope_u if _pp_scope_u in ('PURE', 'COMBINED') else 'PURE'}"
-        elif _eff_sub_type.startswith("POWER_POOL_"):
-            _suffix = _eff_sub_type.split("POWER_POOL_", 1)[1]
-            _eff_sub_type = f"POWER_POOL_{_suffix if _suffix in ('PURE', 'COMBINED') else 'PURE'}"
+        _eff_pp_scope = str(power_pool_scope or "").strip().upper()
+        if not _eff_pp_scope and _eff_sub_type.startswith("POWER_POOL_"):
+            _eff_pp_scope = _eff_sub_type.split("POWER_POOL_", 1)[1]
+        if _eff_sub_type.startswith("POWER_POOL") or _eff_pp_scope in ("PURE", "COMBINED"):
+            _eff_pp_scope = _eff_pp_scope if _eff_pp_scope in ("PURE", "COMBINED") else "PURE"
+            _eff_sub_type = f"POWER_POOL_{_eff_pp_scope}" 
         _eff_cat = str(pyramid_category or "").strip().lower()
         if not _eff_cat and _eff_expr:
             try:

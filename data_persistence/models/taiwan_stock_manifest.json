@@ -46,5 +46,35 @@
   "approved_for_inference": true,
   "approved_for_order_entry": false,
   "validation_gate_version": "model-governance-v2",
-  "rejection_reason": "ORDER_ENTRY_NOT_APPROVED"
+  "rejection_reason": "ORDER_ENTRY_NOT_APPROVED",
+  "feature_columns": [
+    "mom_5d",
+    "mom_10d",
+    "mom_20d",
+    "mom_60d",
+    "bias_ma5",
+    "ma5_slope_5d",
+    "bias_ma20",
+    "ma20_slope_5d",
+    "bias_ma60",
+    "ma60_slope_5d",
+    "hist_vol_20",
+    "atr_ratio_14",
+    "vol_surge",
+    "rsi_14",
+    "k_9",
+    "d_9"
+  ],
+  "symbols": [
+    "2330.TW",
+    "2454.TW",
+    "2317.TW",
+    "2382.TW",
+    "3231.TW",
+    "2308.TW",
+    "2603.TW",
+    "2609.TW",
+    "3008.TW",
+    "3443.TW"
+  ]
 }

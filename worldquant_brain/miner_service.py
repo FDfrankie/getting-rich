@@ -183,7 +183,7 @@ def maybe_run_daily_super_alpha(
     plan = build_superalpha_selection_plan(pool, combo_mode="combo_a", region="GLB", neutralization="COUNTRY")
     sel_expr = str(plan.get("selection_expression") or "own && (self_correlation < 0.25) && (prod_correlation < 0.70) && (turnover >= 0.02) && (turnover <= 0.40)")
     combo_expr = str(plan.get("combo_expression") or "combo_a(alpha, nlength=255, mode='algo1')")
-    if not basket.ok and len(pool) < 10:
+    if (not basket.ok) or len(pool) < 10:
         return {"ran": False, "reason": "INSUFFICIENT_RESERVE_POOL", "pool_size": len(pool)}
 
     res = client.simulate_super_alpha(
@@ -832,6 +832,7 @@ def run_headless_miner(
 
             # Ignore self-correlation upfront: keep in AlphaVault (app list) and stage into daily Pending pool
             stats["accepted"] += 1
+            _rec_settings = r.get("settings") if isinstance(r.get("settings"), dict) else {}
             vault.save_alpha(
                 name=f"BRAIN_{alpha_id}",
                 expression=str(r.get("expression") or ""),
@@ -839,6 +840,10 @@ def run_headless_miner(
                 fitness=float(fitness),
                 turnover=float(turnover),
                 margin=float(margin or 0.0),
+                region=str(_rec_settings.get("region") or "USA").strip().upper() or "USA",
+                universe=str(_rec_settings.get("universe") or "TOP3000").strip().upper() or "TOP3000",
+                delay=int(_rec_settings.get("delay", 1) if _rec_settings.get("delay") is not None else 1),
+                decay=int(_rec_settings.get("decay", 4) if _rec_settings.get("decay") is not None else 4),
                 category="BRAIN_COMPLETE",
                 notes=f"alpha_id={alpha_id} ({r.get('stage')}/{r.get('dataset_id')})",
                 status_override="BRAIN_COMPLETE",
@@ -846,13 +851,13 @@ def run_headless_miner(
                 is_check_status="PASS",
             )
             from worldquant_brain.pre_submission_gate import is_quick_simulation as _is_quick_sim
-            _rec_settings = r.get("settings") if isinstance(r.get("settings"), dict) else {}
             _is_quick_pass = _is_quick_sim({"settings": _rec_settings, "simulationMode": r.get("simulationMode")}) or (
                 str(r.get("stage") or "").upper() == "STAGE1" and is_consultant_mode()
             )
             if _is_quick_pass:
                 _full_sett = dict(_rec_settings)
                 _full_sett["simulationMode"] = "FULL"
+                _persisted_promote = False
                 if reserve_retest_engine is not None and hasattr(reserve_retest_engine, "enqueue_job"):
                     try:
                         reserve_retest_engine.enqueue_job(
@@ -862,17 +867,19 @@ def run_headless_miner(
                             priority=99.0,
                             source_alpha_id=str(alpha_id),
                         )
+                        _persisted_promote = True
                     except Exception as _enq_exc:
                         _logger.debug("reserve_retest_engine.enqueue_job failed: %s", _enq_exc)
-                stage2_full_promote_queue.append(
-                    {
-                        "expression": str(r.get("expression") or ""),
-                        "settings": _full_sett,
-                        "stage": "STAGE2_FULL_PROMOTE",
-                        "dataset_id": str(r.get("dataset_id") or "quick_promote"),
-                        "source_quick_alpha_id": str(alpha_id),
-                    }
-                )
+                if not _persisted_promote:
+                    stage2_full_promote_queue.append(
+                        {
+                            "expression": str(r.get("expression") or ""),
+                            "settings": _full_sett,
+                            "stage": "STAGE2_FULL_PROMOTE",
+                            "dataset_id": str(r.get("dataset_id") or "quick_promote"),
+                            "source_quick_alpha_id": str(alpha_id),
+                        }
+                    )
                 print(
                     f"[STAGE2_FULL_PROMOTE_QUEUED] Quick alpha {alpha_id} (Sharpe={sharpe:.2f}, Fitness={fitness:.2f}) "
                     "queued for mandatory FULL 10Y IS simulation (blocked from direct reserve/submit)",
@@ -1096,11 +1103,11 @@ def run_headless_miner(
         try:
             from worldquant_brain.reserve_retest_engine import ReserveRetestEngine
             reserve_retest_engine = ReserveRetestEngine(vault.db_path)
-            if reserve_retest_engine.pending_count() == 0:
-                _res_pool = reserve_retest_engine.load_reserve_pool()
-                if _res_pool:
-                    _seeded_n = reserve_retest_engine.seed_jobs(_res_pool)
-                    print(f"[RESERVE_RETEST_ENGINE] Seeded {_seeded_n} persistent retest/10-region/ortho jobs from {len(_res_pool)} reserve alphas", flush=True)
+            _res_pool = reserve_retest_engine.load_reserve_pool()
+            if _res_pool:
+                _seeded_n = reserve_retest_engine.seed_jobs(_res_pool, max_full_retest=None)
+                if _seeded_n > 0:
+                    print(f"[RESERVE_RETEST_ENGINE] Seeded {_seeded_n} new persistent retest/10-region/ortho jobs from {len(_res_pool)} reserve alphas", flush=True)
         except Exception as _rre_exc:
             print(f"[RESERVE_RETEST_ENGINE_WARN] {_rre_exc}")
     if is_consultant_mode():
@@ -1245,7 +1252,11 @@ def run_headless_miner(
                                 from worldquant_brain.alpha_template_expander import _REGION_AGNOSTIC_FAMILIES
                                 _ra_idx = int(_ra_probe_state["idx"]) % len(_REGION_AGNOSTIC_FAMILIES)
                                 _ra_probe_state["idx"] = _ra_idx + 1
-                                run_region_agnostic_probe(client, _REGION_AGNOSTIC_FAMILIES[_ra_idx], quick_mode=True)
+                                _ra_res = run_region_agnostic_probe(client, _REGION_AGNOSTIC_FAMILIES[_ra_idx], quick_mode=True)
+                                if isinstance(_ra_res, dict) and _ra_res.get("alpha_id"):
+                                    _ra_res.setdefault("stage", "STAGE1")
+                                    _ra_res.setdefault("dataset_id", "region_agnostic_pv")
+                                    _handle_batch_results([_ra_res])
                             except Exception as _ra_exc:
                                 _logger.debug("run_region_agnostic_probe skipped: %s", _ra_exc)
                     _dyn_alloc: dict[str, Any] = {}

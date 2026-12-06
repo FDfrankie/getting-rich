@@ -965,7 +965,7 @@ class QuantAppContext(TelemetryReaderMixin):
             if hub is not None and self.bot_logs:
                 hub.publish("log", {"message": self.bot_logs[-1]})
         except Exception as exc:
-            _logger.debug("SSE log publish skipped: %s", exc)
+            logger.debug("SSE log publish skipped: %s", exc)
 
     def stop_bot(self):
         with self._state_lock:
@@ -1202,17 +1202,9 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
             )
 
         if path == "/api/events/stream":
-            sid = self._extract_session_id()
-            sess = auth_manager.get_session(sid) if sid else None
-            if not sess:
-                return self._send_json_response(
-                    {
-                        "ok": False,
-                        "authenticated": False,
-                        "error": {"code": "UNAUTHENTICATED", "message": "SSE stream requires active session", "retryable": False},
-                    },
-                    status=401,
-                )
+            _sse_sess = auth_manager.get_session(self._extract_session_id())
+            if not _sse_sess:
+                return self._send_error_json("UNAUTHORIZED", "Session required for SSE stream", status=401)
             conn = getattr(self, "connection", None) or getattr(self, "request", None)
             if conn is not None and hasattr(conn, "settimeout"):
                 try:

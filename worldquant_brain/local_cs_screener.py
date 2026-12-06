@@ -274,12 +274,19 @@ class LocalCrossSectionalScreener:
         panel: Mapping[str, pd.DataFrame] | None = None,
         *,
         cache_path: str | Path | None = None,
+        region: str = "USA",
         min_local_sharpe: float = 0.65,
         max_local_turnover: float = 0.85,
         max_peer_corr: float = 0.65,
         max_workers: int = 4,
     ) -> None:
-        self.cache_path = Path(cache_path) if cache_path else (Path(__file__).resolve().parent / "local_us_panel_cache.pkl")
+        self.region = str(region or "USA").strip().upper() or "USA"
+        _default_cache = (
+            Path(__file__).resolve().parent / "local_us_panel_cache.pkl"
+            if self.region == "USA"
+            else Path(__file__).resolve().parent / f"local_{self.region.lower()}_panel_cache.pkl"
+        )
+        self.cache_path = Path(cache_path) if cache_path else _default_cache
         self.min_local_sharpe = float(min_local_sharpe)
         self.max_local_turnover = float(max_local_turnover)
         self.max_peer_corr = float(max_peer_corr)

@@ -259,3 +259,45 @@ export function drawCandlestickCanvas(canvas, candles, overlay = {}, options = {
   drawOverlayLine(overlay?.ma20, '#38bdf8');
   drawOverlayLine(overlay?.ma60, '#c084fc');
 }
+
+export function showAuthModal() {
+  const modal = document.getElementById("authModal");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+  const input = document.getElementById("authTokenInput");
+  const errEl = document.getElementById("authModalError");
+  const submitBtn = document.getElementById("authModalSubmit");
+  const cancelBtn = document.getElementById("authModalCancel");
+  if (errEl) { errEl.textContent = ""; errEl.classList.add("hidden"); }
+  if (cancelBtn && !cancelBtn.dataset.bound) {
+    cancelBtn.dataset.bound = "1";
+    cancelBtn.addEventListener("click", () => modal.classList.add("hidden"));
+  }
+  if (submitBtn && !submitBtn.dataset.bound) {
+    submitBtn.dataset.bound = "1";
+    submitBtn.addEventListener("click", async () => {
+      const token = input ? input.value.trim() : "";
+      if (!token) return;
+      try {
+        const res = await fetch("/api/auth/session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token }),
+          credentials: "same-origin",
+        });
+        if (res.ok) {
+          modal.classList.add("hidden");
+          if (input) input.value = "";
+        } else if (errEl) {
+          errEl.textContent = "Token 驗證失敗";
+          errEl.classList.remove("hidden");
+        }
+      } catch (e) {
+        if (errEl) {
+          errEl.textContent = "連線失敗";
+          errEl.classList.remove("hidden");
+        }
+      }
+    });
+  }
+}
