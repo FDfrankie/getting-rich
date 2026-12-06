@@ -111,8 +111,9 @@ class ReserveRetestEngine:
         self,
         *,
         master_vault_json: str | Path | None = None,
-        min_sharpe: float = 1.50,
-        min_fitness: float = 1.20,
+        # P111: elite-only legacy reserve floor (Sharpe>=1.95, Fitness>=1.35, cap=40)
+        min_sharpe: float = 1.95,
+        min_fitness: float = 1.35,
     ) -> list[dict[str, Any]]:
         """Aggregate high-scoring Reserve alphas from SQLite + master JSON, deduplicated by AST skeleton."""
         rows: list[dict[str, Any]] = []
@@ -235,7 +236,7 @@ class ReserveRetestEngine:
         reserve_alphas: Sequence[Mapping[str, Any]],
         *,
         unlocked_regions: Sequence[str] | None = None,
-        max_full_retest: int | None = None,
+        max_full_retest: int | None = 40,
         max_port_sources: int = 300,
         max_ortho_pairs: int = 120,
     ) -> int:
@@ -323,7 +324,7 @@ class ReserveRetestEngine:
                 prio = round((float(a.get("sharpe") or 0.0) + float(b.get("sharpe") or 0.0)) * 0.5 + 7.0, 4)
                 for synth_expr in (
                     f"group_neutralize(vector_neut(rank({ea}), rank({eb})), subindustry)",
-                    f"group_neutralize(regression_neut(rank({ea}), rank({eb})), industry)",
+                    f"group_neutralize(vector_neut(rank({ea}), rank({eb})), industry)",
                     f"0.5 * group_rank({ea}, subindustry) + 0.5 * group_rank({eb}, subindustry)",
                 ):
                     jid = _job_id("RESERVE_ORTHO_EVOLVE", reg, synth_expr, "FULL")

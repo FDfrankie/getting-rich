@@ -75,6 +75,7 @@ def test_maybe_run_daily_super_alpha_retries_then_submits_and_locks(tmp_path: Pa
 
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
     monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "true")
+    monkeypatch.setenv("BRAIN_SUPERALPHA_ENABLED", "true")
 
     db_path = tmp_path / "vault.db"
     conn = sqlite3.connect(str(db_path))
@@ -121,3 +122,73 @@ def test_maybe_run_daily_super_alpha_retries_then_submits_and_locks(tmp_path: Pa
     # Attempt 3 on same day -> locked because ALREADY_SUBMITTED_TODAY
     r3 = maybe_run_daily_super_alpha(client, db_path, day_str="2026-12-06")
     assert r3["ran"] is False and r3["reason"] == "ALREADY_SUBMITTED_TODAY"
+
+def test_pre_dispatch_dedup_drops_exact_and_same_region_corr_clones_but_allows_cross_region():
+    from worldquant_brain.canonical_ast import parse_fastexpr
+    from worldquant_brain.miner_service import dedup_and_filter_dispatch_batch
+
+    seen: set = set()
+    blocked_skel = parse_fastexpr("rank(ts_delta(close, 5))").structural_expression
+    blocked = {("USA", blocked_skel)}
+
+    batch = [
+        # 1. Exact duplicate pair (whitespace difference) -> only 1 kept
+        {"expression": "rank(vwap / close)", "settings": {"region": "USA", "universe": "TOP3000", "delay": 1, "neutralization": "SUBINDUSTRY", "simulationMode": "FULL"}},
+        {"expression": "rank( vwap / close )", "settings": {"region": "USA", "universe": "TOP3000", "delay": 1, "neutralization": "SUBINDUSTRY", "simulationMode": "FULL"}},
+        # 2. Same-region param clone of FAILED_CORR skeleton -> dropped!
+        {"expression": "rank(ts_delta(close, 10))", "settings": {"region": "USA", "universe": "TOP3000", "delay": 1, "neutralization": "SUBINDUSTRY", "simulationMode": "FULL"}},
+        # 3. Cross-region port of same skeleton (JPN) -> ALLOWED!
+        {"expression": "rank(ts_delta(close, 10))", "settings": {"region": "JPN", "universe": "TOP1600", "delay": 1, "neutralization": "SUBINDUSTRY", "simulationMode": "FULL"}},
+        # 4. Same expression upgraded QUICK -> FULL -> ALLOWED!
+        {"expression": "rank(vwap / close)", "settings": {"region": "USA", "universe": "TOP3000", "delay": 1, "neutralization": "SUBINDUSTRY", "simulationMode": "QUICK"}},
+    ]
+    kept, dropped = dedup_and_filter_dispatch_batch(batch, seen_exact_keys=seen, blocked_region_skeletons=blocked)
+    assert dropped == 2
+    assert len(kept) == 3
+    assert kept[0]["settings"]["region"] == "USA" and kept[0]["settings"]["simulationMode"] == "FULL"
+    assert kept[1]["settings"]["region"] == "JPN"
+    assert kept[2]["settings"]["simulationMode"] == "QUICK"
+
+def test_verify_alpha_does_not_block_on_uncomputed_self_corr():
+    from types import SimpleNamespace
+    from worldquant_brain.sim_api import BrainSimAPIMixin
+    from worldquant_brain.submit_api import BrainSubmitAPIMixin
+
+    class _FakeResp:
+        def __init__(self, status_code=200, payload=None):
+            self.status_code = status_code
+            self._payload = payload
+            self.content = b"{}" if payload is not None else b""
+            self.headers = {}
+        def json(self):
+            return self._payload
+
+    class _FakeSubmit(BrainSimAPIMixin, BrainSubmitAPIMixin):
+        BASE_URL = "https://api.worldquantbrain.com"
+        timeout = 10.0
+        offline_mode = False
+        is_authenticated = True
+        def __init__(self):
+            alpha_doc = {
+                "id": "WP_TEST",
+                "settings": {"region": "USA", "universe": "TOP3000", "delay": 1, "neutralization": "SUBINDUSTRY"},
+                "regular": {"code": "rank(-ts_delta(close, 5))"},
+                "is": {
+                    "sharpe": 2.10, "fitness": 2.48, "turnover": 0.0756, "margin": 0.0020,
+                    "checks": [
+                        {"name": "LOW_SHARPE", "result": "PASS", "value": 2.10},
+                        {"name": "LOW_FITNESS", "result": "PASS", "value": 2.48},
+                        {"name": "SELF_CORRELATION", "result": "PENDING"},
+                    ],
+                },
+            }
+            self.session = SimpleNamespace(get=lambda url, **kw: _FakeResp(200, alpha_doc))
+        def fetch_self_correlation(self, alpha_id, **kw):
+            return {"checked": False, "passed": False, "self_correlation": None, "prod_correlation": None, "reasons": ["SELF_CORRELATION_UNAVAILABLE"]}
+        def check_local_active_self_correlation(self, *a, **kw):
+            return {"blocked": False}
+
+    chk = _FakeSubmit().verify_alpha_for_submission("WP_TEST")
+    assert chk["passed"] is True, f"Should allow POST /submit when checked=False, got: {chk}"
+
+

@@ -60,6 +60,9 @@ def build_region_panel(region: str, tickers: list[str], period: str = "3y") -> d
         fields["vwap"] = (fields["high"] + fields["low"] + fields["close"]) / 3.0
     else:
         fields["vwap"] = close.copy()
+    # P111: include adv20 field for 0-API local PV prescreening parity
+    if "volume" in fields:
+        fields["adv20"] = fields["volume"].rolling(20, min_periods=5).mean().ffill().fillna(0.0)
     return fields
 
 

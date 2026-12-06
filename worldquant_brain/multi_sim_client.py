@@ -1209,3 +1209,8 @@ def apply_consultant_quick_mode(
         else:
             out["simulationMode"] = "FULL"
     return out
+
+# P112_429_AND_FIELD_FILTER
+P112_NON_ALPHA_FIELD_SUBSTRINGS: tuple[str, ...] = (
+    "_is_active", "_filer", "_status", "_flag", "company_is_active",
+)

@@ -1282,16 +1282,36 @@ class TwoStageAlphaFunnel:
         ).fetchall()
         submitted_or_passed_skeletons: set[str] = set()
         failure_tokens: list[frozenset[str]] = []
+        # P110: include ALL SUBMITTED + FAILED_CORR skeletons in reference guard
         for r in rows:
-            outc = str(r["outcome"] or "")
+            outc = str(r["outcome"] or "").upper()
             skel = str(r["skeleton"] or "") or _structural_skeleton(str(r["expression"] or ""))
-            if outc in ("PASSED", "SUBMITTED"):
+            if outc in ("PASSED", "SUBMITTED", "FAILED_CORR"):
                 if skel:
                     submitted_or_passed_skeletons.add(skel)
             elif outc in ("REJECTED", "SUBMIT_FAILED"):
+                if outc == "SUBMIT_FAILED" and skel:
+                    submitted_or_passed_skeletons.add(skel)
                 toks = _token_set(str(r["expression"] or ""))
                 if toks:
                     failure_tokens.append(toks)
+        try:
+            for cr in conn.execute(
+                "SELECT expression, skeleton FROM funnel_reference_db WHERE UPPER(outcome) IN ('SUBMITTED', 'FAILED_CORR', 'SUBMIT_FAILED')"
+            ).fetchall():
+                _sk = str(cr[1] or "") or _structural_skeleton(str(cr[0] or ""))
+                if _sk:
+                    submitted_or_passed_skeletons.add(_sk)
+            _tbls = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "brain_candidate_pool" in _tbls:
+                for pr in conn.execute(
+                    "SELECT expression FROM brain_candidate_pool WHERE UPPER(status) IN ('SUBMITTED', 'FAILED_CORR')"
+                ).fetchall():
+                    _sk = _structural_skeleton(str(pr[0] or ""))
+                    if _sk:
+                        submitted_or_passed_skeletons.add(_sk)
+        except Exception:
+            pass
         return submitted_or_passed_skeletons, failure_tokens
 
     def _is_repelled_by_reference(
@@ -2205,7 +2225,7 @@ POWER_POOL_CLEAN_PROBES: tuple[tuple[str, str], ...] = (
 GOLD_UNUSED_OP_PROBES: tuple[tuple[str, str], ...] = (
     # Track C (15%): Activate 25+ previously unused Gold Consultant operators
     ("gold_vector_neut_ret", "group_neutralize(vector_neut(rank({f}), rank(returns)), subindustry)"),
-    ("gold_regression_proj_vol", "group_rank(regression_proj(rank({f}), rank(ts_std_dev(returns, 60))), industry)"),
+    ("gold_regression_proj_vol", "group_rank(regression_neut(rank({f}), rank(ts_std_dev(returns, 60))), industry)"),
     ("gold_vector_proj_cap", "group_rank(vector_proj(rank({f}), rank(cap)), subindustry)"),
     ("gold_ts_entropy_filter", "group_rank(-ts_entropy(returns, 20) * ts_rank({f}, 63), industry)"),
     ("gold_arg_max_min_spread", "group_rank(ts_arg_max({f}, 60) - ts_arg_min({f}, 60), subindustry)"),
@@ -2462,7 +2482,7 @@ def build_four_track_candidates(
             expr_b = str(nm[i + 1]["expression"]).strip()
             if expr_a != expr_b:
                 _push("TRACK_D_NEARMISS_SYNTH", f"nm_vec_neut_{i}", f"group_neutralize(vector_neut(rank({expr_a}), rank({expr_b})), subindustry)")
-                _push("TRACK_D_NEARMISS_SYNTH", f"nm_reg_proj_{i}", f"group_neutralize(regression_proj(rank({expr_a}), rank({expr_b})), industry)")
+                _push("TRACK_D_NEARMISS_SYNTH", f"nm_reg_proj_{i}", f"group_neutralize(regression_neut(rank({expr_a}), rank({expr_b})), industry)")
                 _push("TRACK_D_NEARMISS_SYNTH", f"nm_blend_{i}", f"0.5 * group_rank({expr_a}, subindustry) + 0.5 * group_rank({expr_b}, subindustry)")
 
     return out[:limit]

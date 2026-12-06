@@ -20,6 +20,7 @@ import argparse
 import logging
 import math
 import os
+import random
 import sys
 import threading
 import time
@@ -146,6 +147,99 @@ def apply_stepwise_cauchy_fwer_gate(
     return out
 
 
+
+def _load_blocked_region_skeletons(vault_db_path: str | Path) -> set[tuple[str, str]]:
+    '''Load (region, canonical_skeleton) pairs that already SUBMITTED or FAILED_CORR.'''
+    import json as _j
+    from worldquant_brain.canonical_ast import parse_fastexpr
+
+    blocked: set[tuple[str, str]] = set()
+    db_s = str(vault_db_path)
+    if db_s == ":memory:" or not Path(db_s).exists():
+        return blocked
+    try:
+        with managed_connection(db_s, timeout=5.0, readonly=True) as conn:
+            tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "funnel_reference_db" in tbls:
+                for expr, skel, sjson in conn.execute(
+                    "SELECT expression, skeleton, settings_json FROM funnel_reference_db "
+                    "WHERE UPPER(outcome) IN ('SUBMITTED', 'FAILED_CORR', 'SUBMIT_FAILED')"
+                ).fetchall():
+                    reg = "USA"
+                    try:
+                        reg = str((_j.loads(sjson or "{}") or {}).get("region") or "USA").strip().upper() or "USA"
+                    except Exception:
+                        reg = "USA"
+                    sk = str(skel or "").strip()
+                    if not sk and expr:
+                        try:
+                            sk = parse_fastexpr(str(expr)).structural_expression
+                        except Exception:
+                            sk = str(expr).strip()
+                    if sk:
+                        blocked.add((reg, sk))
+            if "brain_candidate_pool" in tbls:
+                for expr in conn.execute(
+                    "SELECT expression FROM brain_candidate_pool WHERE UPPER(status) IN ('SUBMITTED', 'FAILED_CORR')"
+                ).fetchall():
+                    if expr and expr[0]:
+                        try:
+                            blocked.add(("USA", parse_fastexpr(str(expr[0])).structural_expression))
+                        except Exception:
+                            pass
+    except Exception:
+        pass
+    return blocked
+
+
+def dedup_and_filter_dispatch_batch(
+    batch: Sequence[Mapping[str, Any]],
+    *,
+    seen_exact_keys: set[tuple[str, str, str, int, str, str]],
+    blocked_region_skeletons: set[tuple[str, str]],
+) -> tuple[list[dict[str, Any]], int]:
+    '''P110 Unified Pre-Dispatch Gate: drop exact canonical duplicates and same-region CORR/SUBMITTED clones.'''
+    from worldquant_brain.canonical_ast import parse_fastexpr
+
+    kept: list[dict[str, Any]] = []
+    dropped = 0
+    for item in batch:
+        if not isinstance(item, Mapping):
+            continue
+        expr = str(item.get("expression") or "").strip()
+        if not expr:
+            dropped += 1
+            continue
+        sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
+        reg = str(sett.get("region") or "USA").strip().upper() or "USA"
+        univ = str(sett.get("universe") or "TOP3000").strip().upper() or "TOP3000"
+        dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
+        neut = str(sett.get("neutralization") or "SUBINDUSTRY").strip().upper() or "SUBINDUSTRY"
+        mode = str(sett.get("simulationMode") or "FULL").strip().upper() or "FULL"
+        try:
+            ast_obj = parse_fastexpr(expr)
+            canon_expr = ast_obj.canonical_expression
+            skel = ast_obj.structural_expression
+        except Exception:
+            canon_expr = " ".join(expr.split())
+            skel = canon_expr
+
+        exact_key = (canon_expr, reg, univ, dly, neut, mode)
+        if exact_key in seen_exact_keys:
+            dropped += 1
+            continue
+
+        stage_u = str(item.get("stage") or "STAGE1").strip().upper()
+        is_rescue = stage_u in ("STAGE2_FULL_PROMOTE", "NEAR_MISS_RESCUE") or bool(item.get("job_id"))
+        if (not is_rescue) and skel and ((reg, skel) in blocked_region_skeletons):
+            dropped += 1
+            continue
+
+        seen_exact_keys.add(exact_key)
+        kept.append(dict(item))
+    return kept, dropped
+
+
 def maybe_run_daily_super_alpha(
     client: Any,
     vault_db_path: str | Path,
@@ -157,6 +251,8 @@ def maybe_run_daily_super_alpha(
     # P110: SuperAlpha full generation + combo ladder + auto-submit
     if not is_consultant_mode():
         return {"ran": False, "reason": "NOT_CONSULTANT_MODE"}
+    if not get_bool_env("BRAIN_SUPERALPHA_ENABLED", False):
+        return {"ran": False, "reason": "SUPERALPHA_DISABLED_UNTIL_EXPERT_PERMISSIONED"}
     if getattr(client, "offline_mode", True) or not hasattr(client, "simulate_super_alpha"):
         return {"ran": False, "reason": "OFFLINE_OR_UNSUPPORTED"}
     day = day_str or datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
@@ -179,8 +275,8 @@ def maybe_run_daily_super_alpha(
             if already is not None:
                 st_prev = str(already[0] or "").upper()
                 prior_attempts = int(already[1] or 0)
-                if st_prev == "SUBMITTED":
-                    return {"ran": False, "reason": "ALREADY_SUBMITTED_TODAY", "status": st_prev}
+                if st_prev in ("SUBMITTED", "NOT_PERMISSIONED"):
+                    return {"ran": False, "reason": "ALREADY_SUBMITTED_TODAY" if st_prev == "SUBMITTED" else "NOT_PERMISSIONED", "status": st_prev}
                 if prior_attempts >= max(1, int(max_daily_attempts)):
                     return {"ran": False, "reason": "MAX_ATTEMPTS_REACHED_TODAY", "status": st_prev, "attempts": prior_attempts}
             tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -217,7 +313,8 @@ def maybe_run_daily_super_alpha(
     aid = str(res.get("alpha_id") or "")
     ok = bool(res.get("success")) and bool(aid)
     now_iso = datetime.now(timezone.utc).isoformat()
-    final_status = str(res.get("status") or "FAILED")
+    _sa_err_s = str(res.get("error") or res.get("status") or "").lower()
+    final_status = "NOT_PERMISSIONED" if ("not permissioned" in _sa_err_s or "permission" in _sa_err_s) else str(res.get("status") or "FAILED")
     submit_res: dict[str, Any] | None = None
 
     if ok:
@@ -274,6 +371,9 @@ def run_region_agnostic_probe(
     *,
     quick_mode: bool = True,
 ) -> dict[str, Any]:
+    # P112_LIVE_ERR_GUARDS: BRAIN API rejects region="ALL" for type="REGULAR" (HTTP 400)
+    return {"ran": False, "reason": "REGION_ALL_UNSUPPORTED_FOR_REGULAR"}
+
     """Dispatch a single-object Region-Agnostic (region='ALL') Parent Alpha simulation."""
     from worldquant_brain.alpha_template_expander import _REGION_AGNOSTIC_FAMILIES
     from worldquant_brain.consultant_rules import build_region_agnostic_payload
@@ -906,6 +1006,14 @@ def run_headless_miner(
                 str(r.get("stage") or "").upper() == "STAGE1" and is_consultant_mode()
             )
             if _is_quick_pass:
+                # P111: Deflated-Sharpe QUICK->FULL retention gate (Sharpe>=1.85, Fitness>=1.10, TO<=0.30)
+                _q_sh = float(sharpe or 0.0)
+                _q_fit = float(fitness or 0.0)
+                _q_to_raw = float(turnover or 0.0)
+                _q_to = _q_to_raw / 100.0 if 2.0 < _q_to_raw <= 100.0 else _q_to_raw
+                if _q_sh < 1.85 or _q_fit < 1.10 or not (0.01 <= _q_to <= 0.30):
+                    print(f"[STAGE2_QUICK_FILTERED_LOW_RETENTION] Skipped {alpha_id} (Sharpe={_q_sh:.2f}, Fitness={_q_fit:.2f}, TO={_q_to:.4f})", flush=True)
+                    continue
                 _full_sett = dict(_rec_settings)
                 _full_sett["simulationMode"] = "FULL"
                 _persisted_promote = False
@@ -1121,7 +1229,8 @@ def run_headless_miner(
 
     _consec_zero: dict[str, Any] = {"count": 0, "last_err": "", "reauth_attempts": 0}
     _consec_429: dict[str, int] = {"count": 0}
-    _aimd: dict[str, int] = {"cap": max(1, min(8, eff_workers)), "clean_streak": 0}
+    # P111: sustainable AIMD initial cap=6 + dispatch jitter
+    _aimd: dict[str, int] = {"cap": max(1, min(6, eff_workers)), "clean_streak": 0}
     _ra_probe_state: dict[str, float] = {"last_ts": 0.0, "idx": 0}
     in_flight: list[Future[list[dict[str, Any]]]] = []
     cooldown_until = 0.0
@@ -1218,6 +1327,8 @@ def run_headless_miner(
     except Exception as _fexc:
         print(f"[FLUSH_STARTUP_ERROR] {_fexc}")
         time.sleep(1.0)
+    _dispatch_seen_exact: set[tuple[str, str, str, int, str, str]] = set()
+    _dispatch_blocked_skels = _load_blocked_region_skeletons(vault.db_path)
     with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="brain-multisim") as pool:
         try:
             while time.monotonic() < deadline and not auth_blocked:
@@ -1305,7 +1416,7 @@ def run_headless_miner(
                                 finally:
                                     _ra_probe_state["sa_running"] = False
                             threading.Thread(target=_bg_super_alpha, name="brain-superalpha-bg", daemon=True).start()
-                        if not _ra_probe_state.get("ra_running") and (time.monotonic() - float(_ra_probe_state.get("last_ts", 0.0))) >= 3600.0:
+                        if (not _ra_probe_state.get("ra_disabled")) and (not _ra_probe_state.get("ra_running")) and (time.monotonic() - float(_ra_probe_state.get("last_ts", 0.0))) >= 3600.0:
                             _ra_probe_state["ra_running"] = True
                             _ra_probe_state["last_ts"] = time.monotonic()
                             def _bg_ra_probe() -> None:
@@ -1314,6 +1425,8 @@ def run_headless_miner(
                                     _ra_idx = int(_ra_probe_state.get("idx", 0)) % len(_REGION_AGNOSTIC_FAMILIES)
                                     _ra_probe_state["idx"] = _ra_idx + 1
                                     _ra_res = run_region_agnostic_probe(client, _REGION_AGNOSTIC_FAMILIES[_ra_idx], quick_mode=True)
+                                    if isinstance(_ra_res, dict) and "not available" in str(_ra_res.get("error") or "").lower():
+                                        _ra_probe_state["ra_disabled"] = True
                                     if isinstance(_ra_res, dict) and _ra_res.get("alpha_id"):
                                         _ra_res.setdefault("stage", "STAGE1")
                                         _ra_res.setdefault("dataset_id", "region_agnostic_pv")
@@ -1422,6 +1535,15 @@ def run_headless_miner(
                                     _b_sett,
                                     quick_mode=(_b_stage == "STAGE1"),
                                 )
+                        batch, _dedup_dropped = dedup_and_filter_dispatch_batch(
+                            batch,
+                            seen_exact_keys=_dispatch_seen_exact,
+                            blocked_region_skeletons=_dispatch_blocked_skels,
+                        )
+                        if _dedup_dropped > 0:
+                            print(f"[PRE_DISPATCH_DEDUP] Dropped {_dedup_dropped} duplicate/high-corr clone(s) before simulation", flush=True)
+                        if not batch:
+                            continue
                         stats["mined"] += len(batch)
                         stats["batches"] += 1
                         stage_tag = batch[0].get("stage", "STAGE1")
@@ -1429,6 +1551,8 @@ def run_headless_miner(
                         _b_reg = str((batch[0].get("settings") or {}).get("region") or "USA")
                         print(f"[MULTI_SIM] Dispatching {stage_tag} batch #{stats['batches']} ({len(batch)} alphas, region={_b_reg}, ds={ds_tag})", flush=True)
                         in_flight.append(pool.submit(simulate_multi_alpha, client, batch))
+                        if infinite and len(in_flight) < dispatch_cap:
+                            time.sleep(random.uniform(1.5, 2.5))
 
                 else:
                     # P99: Utilize 429 cooldown standby for zero-API-call offline pure-PV prescreening

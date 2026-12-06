@@ -13,7 +13,7 @@ def signed_amihud(
     """Strictly causal Signed Amihud illiquidity: sign(ret) * |ret| / (close * volume + eps)."""
     ret = close.pct_change().fillna(0.0)
     dollar_vol = (close.astype(float) * volume.astype(float)).clip(lower=0.0)
-    raw = np.sign(ret) * (ret.abs() / (dollar_vol + 1e-9))
+    raw = np.sign(ret) * (ret.abs() / (dollar_vol + 1e-6))
     return raw.rolling(window, min_periods=max(2, window // 4)).mean().fillna(0.0)
 
 

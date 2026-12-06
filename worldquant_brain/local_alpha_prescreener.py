@@ -461,9 +461,10 @@ def backtest_local_alpha(
         }
 
     sharpe = float((valid_net.mean() / (valid_net.std() + 1e-12)) * math.sqrt(252.0))
-    ann_ret = float(valid_net.mean() * 252.0)
+    # P111: official BRAIN half-booksize AnnualReturn = 2 * mean * 252 (fixes 1.414x Fitness underestimate)
+    ann_ret = float(valid_net.mean() * 252.0 * 2.0)
     avg_tv = float(turnover.iloc[20:].mean())
-    margin = float(ann_ret / max(avg_tv * 252.0, 1e-9))
+    margin = float(valid_net.mean() / max(avg_tv, 1e-9))
     fitness = float(sharpe * math.sqrt(abs(ann_ret) / max(avg_tv, 0.125)))
     eq = (1.0 + valid_net).cumprod()
     max_dd = float(abs((eq / eq.cummax() - 1.0).min()))

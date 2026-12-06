@@ -1490,10 +1490,12 @@ class BrainSubmitAPIMixin:
                 _err_low = str(res.get("error") or status_val or "").lower()
                 _quota_or_bio = any(
                     k in _err_low
-                    for k in ("limit", "quota", "maximum", "per day", "per month", "too many", "cap", "exceeded", "reached", "biometric", "persona", "unavailable", "fetch_error", "timeout", "http_5", "http_429", "verify_", "429")
+                    for k in ("limit", "quota", "maximum", "per day", "per month", "too many", "cap", "exceeded", "reached", "biometric", "persona", "http_429", "429")
                 )
                 try:
-                    if _quota_or_bio or ("needs_full_simulate" in _err_low):
+                    # P110: per-alpha unavailable skips with continue instead of breaking entire flush
+                    _is_per_alpha_transient = any(k in _err_low for k in ("unavailable", "fetch_error", "timeout", "http_5", "verify_", "needs_full_simulate"))
+                    if _quota_or_bio or _is_per_alpha_transient:
                         pass  # P102: Never delete/blacklist good alphas on quota, biometrics, verify_, 429, or NEEDS_FULL_SIMULATE
                     else:
                         self._record_submit_rejection_and_prune(aid, new_status, str(res.get("error") or status_val))
@@ -1606,6 +1608,9 @@ class BrainSubmitAPIMixin:
                                 parsed_any_payload = True
                                 passed = False
                                 reasons.append(f"{cname}={cres} (value={cval})")
+                        # P110: accept valid /check payload with 0 correlation FAILs so POST /submit can proceed
+                        if checks:
+                            parsed_any_payload = True
                         break
                 if retry_hdr:
                     try:
@@ -1745,7 +1750,7 @@ class BrainSubmitAPIMixin:
                 reasons.append("Official IS-Check failed: " + ", ".join(failed_checks))
         if has_pending_self_corr and not check_reasons and not has_side_effect and not _skip_verify:
             corr_res = self.fetch_self_correlation(alpha_id, max_polls=6, _skip_verify=True)
-            if corr_res.get("passed") is False:
+            if corr_res.get("checked") and corr_res.get("passed") is False:
                 for cr in corr_res.get("reasons", []):
                     if cr not in reasons:
                         reasons.append(cr)

@@ -142,6 +142,8 @@ def load_near_miss_rescue_batch(
             cols = {r[1] for r in conn.execute("PRAGMA table_info(alphas)").fetchall()}
             if {"expression", "sharpe", "fitness"}.issubset(cols):
                 reg_col = "COALESCE(UPPER(region), 'USA')" if "region" in cols else "'USA'"
+                # P111: prioritize recent 14-day near-misses over stale legacy rows
+                recency_sql = "(CASE WHEN COALESCE(created_at, '') >= datetime('now', '-14 days') THEN 0 ELSE 1 END) ASC, " if "created_at" in cols else ""
                 tv_col = "COALESCE(turnover, 0.20)" if "turnover" in cols else "0.20"
                 st_col = "COALESCE(UPPER(status), '')" if "status" in cols else "''"
                 q = conn.execute(
@@ -150,7 +152,7 @@ def load_near_miss_rescue_batch(
                     FROM alphas
                     WHERE (sharpe >= ? AND fitness >= ? AND fitness < 1.05)
                        OR {st_col} IN ('NEAR_MISS', 'FAILED_CORR')
-                    ORDER BY fitness DESC, sharpe DESC
+                    ORDER BY {recency_sql}fitness DESC, sharpe DESC
                     LIMIT ?
                     """,
                     (float(min_sharpe), float(min_fitness), max(10, int(limit) * 3)),
