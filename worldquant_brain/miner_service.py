@@ -1228,7 +1228,20 @@ def run_headless_miner(
                     print(f"[BACKLOG_HARVESTED] Staged {harvested} qualified UNSUBMITTED alpha(s) from BRAIN for auto-submit")
             except Exception as _hexc:
                 print(f"[BACKLOG_HARVEST_WARN] {_hexc}")
-        flushed = client.flush_daily_candidates(max_daily_submissions=max_daily)
+        # P117_DEFER_FLUSH_UNTIL_FULL_SIM_DONE: Finish ALL pending FULL 10Y retests before spending daily submit quota
+        _pending_full_retests = (
+            reserve_retest_engine.pending_count()
+            if (reserve_retest_engine is not None and hasattr(reserve_retest_engine, "pending_count"))
+            else 0
+        )
+        if _pending_full_retests > 0:
+            print(
+                f"[FLUSH_DEFERRED_FOR_FULL_SIM] Holding daily submit until {_pending_full_retests} pending FULL 10Y retest job(s) complete.",
+                flush=True,
+            )
+            flushed = []
+        else:
+            flushed = client.flush_daily_candidates(max_daily_submissions=max_daily)
         for sr in (flushed or []):
             aid = str(sr.get("alpha_id") or "")
             if sr.get("success"):
@@ -1487,7 +1500,8 @@ def run_headless_miner(
                                 _ps["simulationMode"] = "FULL"
                                 _pi["settings"] = _ps
                             batch = _promo_batch
-                        if not batch and reserve_retest_engine is not None and _port_dispatched_cycle < _port_budget and reserve_retest_engine.pending_count() > 0:
+                        # P117_PRIORITY_DRAIN_FULL_SIM: Drain all pending FULL 10Y retests immediately without _port_budget throttle
+                        if not batch and reserve_retest_engine is not None and reserve_retest_engine.pending_count() > 0:
                             batch = reserve_retest_engine.pop_next_batch(batch_size=eff_batch)
                             if batch:
                                 _port_dispatched_cycle += 1
