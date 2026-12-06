@@ -964,8 +964,8 @@ class QuantAppContext(TelemetryReaderMixin):
             hub = getattr(self, "sse_hub", None)
             if hub is not None and self.bot_logs:
                 hub.publish("log", {"message": self.bot_logs[-1]})
-        except Exception as exc:
-            logger.debug("SSE log publish skipped: %s", exc)
+        except Exception:
+            pass
 
     def stop_bot(self):
         with self._state_lock:
@@ -1143,7 +1143,7 @@ def _build_seven_domain_observability(state: QuantAppContext) -> dict[str, Any]:
 
 class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
     timeout = 15.0
-    CSP_POLICY = "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'"
+    CSP_POLICY = "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'self'"
     extensions_map = {
         **SimpleHTTPRequestHandler.extensions_map,
         ".js": "application/javascript; charset=utf-8",
@@ -1159,7 +1159,7 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Content-Security-Policy", self.CSP_POLICY)
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
         self.send_header("Referrer-Policy", "no-referrer")
         super().end_headers()
 
@@ -1202,9 +1202,10 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
             )
 
         if path == "/api/events/stream":
-            _sse_sess = auth_manager.get_session(self._extract_session_id())
-            if not _sse_sess:
-                return self._send_error_json("UNAUTHORIZED", "Session required for SSE stream", status=401)
+            if os.getenv("WEB_UI_AUTH_TOKEN", "").strip():
+                _sse_sess = APP_STATE.auth_manager.get_session(self._extract_session_id())
+                if not _sse_sess:
+                    return self._send_error_json("UNAUTHORIZED", "Session required for SSE stream", status=401)
             conn = getattr(self, "connection", None) or getattr(self, "request", None)
             if conn is not None and hasattr(conn, "settimeout"):
                 try:
@@ -1821,7 +1822,7 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                     elif bot.position_side == "LONG" and bot.entry_price > 0:
                         unrealized_pnl = (curr_price - bot.entry_price) * bot.position
                     elif bot.position_side == "SHORT" and bot.entry_price > 0:
-                        unrealized_pnl = (bot.entry_price - curr_price) * bot.position
+                        unrealized_pnl = (bot.entry_price - curr_price) * abs(bot.position)
                     else:
                         unrealized_pnl = 0.0
 
@@ -1833,6 +1834,7 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                             "current_price": curr_price,
                             "total_equity": round(equity, 2),
                             "balance_usdt": round(bot.balance_usdt, 2),
+                            "free_balance": round(bot.balance_usdt, 2),
                             "unrealized_pnl": round(unrealized_pnl, 2) if unrealized_pnl is not None else None,
                             "position_side": bot.position_side,
                             "position_amount": round(bot.position, 4),

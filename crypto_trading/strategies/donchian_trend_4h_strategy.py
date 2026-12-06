@@ -419,12 +419,8 @@ class DonchianTrend4hStrategy(BaseStrategy):
             out["shared_vov"] = _vov.to_numpy(dtype=np.float64)
             _vov_arr = np.nan_to_num(_vov.to_numpy(dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
             _sf_mult = np.where(_vov_arr > 0.05, 0.85, 1.0)
-            if "shared_signed_amihud" in out.columns:
-                _amihud_arr = np.nan_to_num(out["shared_signed_amihud"].to_numpy(dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
-                _sf_mult = np.where(np.abs(_amihud_arr) > 3.0, _sf_mult * 0.90, _sf_mult)
-        except Exception as _sf_exc:
-            import logging as _sf_log
-            _sf_log.getLogger(__name__).debug("shared_factors multiplier fallback: %s", _sf_exc)
+        except Exception:
+            pass
 
         # P103: Enforce meta_prob >= 0.50 gate (unless fast_crash_flags == 1) & geometric mean scaling
         meta_gate = (meta_probs >= 0.50) | (fast_crash_flags == 1)

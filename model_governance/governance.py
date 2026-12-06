@@ -272,7 +272,7 @@ def validate_model_manifest(
     if manifest.get("is_synthetic") or manifest.get("synthetic_data"):
         return ManifestDecision(False, "SYNTHETIC_MODEL_QUARANTINED", "synthetic_data", manifest)
     stage = str(manifest.get("deployment_stage") or "").strip().upper()
-    if stage in {"RESEARCH_ONLY", "QUARANTINED", "REJECTED"}:
+    if stage in {"RESEARCH_ONLY", "QUARANTINED", "REJECTED", "ARCHIVED"}:
         return ManifestDecision(False, "MODEL_QUARANTINED", str(manifest.get("rejection_reason", "stage")), manifest)
     if require_inference_approval and manifest.get("approved_for_inference") is not True:
         return ManifestDecision(False, "INFERENCE_NOT_APPROVED", "explicit approval missing or false", manifest)

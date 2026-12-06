@@ -221,10 +221,6 @@ def evaluate_tiered_stops(
     if state.addon_qty > 0.0 and state.latched_addon_sl > 0.0 and mark_px >= state.latched_addon_sl:
         triggered_addon_sl = state.latched_addon_sl
         rq = min(state.addon_qty, total_qty)
-        state.addon_qty = max(0.0, state.addon_qty - rq)
-        state.latched_addon_sl = 0.0
-        state.level = 0
-        state.last_trigger_px = mark_px
         return {
             "action": "STOP_ADDON_ONLY",
             "delta_qty": rq,
@@ -237,3 +233,28 @@ def evaluate_tiered_stops(
         "addon_sl": state.latched_addon_sl,
         "base_sl": state.latched_base_sl,
     }
+
+
+def commit_tiered_stop_fill(
+    state: PyramidState,
+    *,
+    action: str,
+    filled_qty: float,
+    mark_px: float,
+) -> None:
+    """Commit tiered-stop state mutation strictly AFTER exchange/paper fill confirmation (P108)."""
+    act = str(action or "").upper()
+    fq = max(0.0, float(filled_qty or 0.0))
+    if act == "STOP_ADDON_ONLY":
+        state.addon_qty = max(0.0, float(state.addon_qty or 0.0) - fq)
+        if state.addon_qty <= 1e-9:
+            state.addon_qty = 0.0
+            state.latched_addon_sl = 0.0
+            state.level = 0
+        state.last_trigger_px = float(mark_px or state.last_trigger_px)
+    elif act == "STOP_ALL":
+        state.addon_qty = 0.0
+        state.latched_addon_sl = 0.0
+        state.latched_base_sl = 0.0
+        state.level = 0
+        state.last_trigger_px = float(mark_px or state.last_trigger_px)

@@ -1,0 +1,14 @@
+# P108 Multi-AI Line-Ending Normalization
+* text=auto
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+*.js text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+.env.example text eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf

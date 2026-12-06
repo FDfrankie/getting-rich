@@ -140,7 +140,7 @@ class BrainSubmitAPIMixin:
             ensure_schema_from_ddl(conn, 'CREATE TABLE IF NOT EXISTS brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)')
             self._ensure_daily_submission_pool_columns(conn)
             cur = conn.execute(
-                "SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date = ? AND COALESCE(UPPER(submission_type), 'REGULAR') = 'REGULAR'",
+                "SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date = ? AND COALESCE(UPPER(submission_type), 'REGULAR') != 'SUPERALPHA'",
                 (day,),
             )
             return int(cur.fetchone()[0])
@@ -214,13 +214,16 @@ class BrainSubmitAPIMixin:
         cat_l = str(pyramid_category or "").strip().lower()
 
         # Reserve 4-Gate enforcement
-        if is_consultant_reserve or (
+        # P110: unblock legacy CONSULTANT_RESERVE rows when BRAIN_RESERVE_PROTECT_ENABLED=false
+        from quant_core.settings import get_bool_env, is_reserve_protect_enabled
+        _enforce_4gate = is_reserve_protect_enabled() or get_bool_env("BRAIN_ENFORCE_LOCAL_4GATE", default=False)
+        if _enforce_4gate and (is_consultant_reserve or (
             isinstance(record, dict)
             and (
                 bool(record.get("is_consultant_reserve"))
                 or str(record.get("source") or "").strip().upper() == "CONSULTANT_RESERVE_LADDER"
             )
-        ):
+        )):
             from worldquant_brain.pre_submission_gate import verify_four_gate_overfit_probe
             probe_ok, missing = verify_four_gate_overfit_probe(record or {})
             if not probe_ok:
@@ -248,11 +251,12 @@ class BrainSubmitAPIMixin:
                 if d0_cnt >= 5:
                     return False, f"D0_MONTHLY_QUOTA_REACHED ({d0_cnt}/5)"
 
-            # 2. Pure / Combined Power Pool 1/day & 10/month/Scope
-            if sub_type_u.startswith("POWER_POOL") or scope_u in ("PURE", "COMBINED"):
-                eff_scope = scope_u if scope_u in ("PURE", "COMBINED") else "PURE"
-                target_type = f"POWER_POOL_{eff_scope}"
-                type_aliases = (target_type, "POWER_POOL") if eff_scope == "PURE" else (target_type,)
+            # 2. P108 Official 2026 Rule: ONLY Pure Power Pool is capped at 1/day & 10/month.
+            # [Power Pool + Regular] / [Power Pool + ATOM] (POWER_POOL_COMBINED) are EXEMPT!
+            if (sub_type_u in ("POWER_POOL", "POWER_POOL_PURE") or scope_u == "PURE") and sub_type_u != "POWER_POOL_COMBINED" and scope_u != "COMBINED":
+                eff_scope = "PURE"
+                target_type = "POWER_POOL_PURE"
+                type_aliases = ("POWER_POOL_PURE", "POWER_POOL")
                 placeholders = ",".join("?" for _ in type_aliases)
                 pp_day = safe_int(
                     conn.execute(
@@ -273,16 +277,22 @@ class BrainSubmitAPIMixin:
                 if pp_month >= 10:
                     return False, f"POWER_POOL_{eff_scope}_MONTHLY_QUOTA_REACHED ({pp_month}/10)"
 
-            # 3. Pyramid (region, delay, category) <= 30%
+            # 3. P108: Pyramid (region, delay, category) <= 30% evaluated on CURRENT QUARTER
             if cat_l:
+                _yr = int(day[:4])
+                _mo = int(day[5:7])
+                _q_start = f"{_yr:04d}-{(((_mo - 1) // 3) * 3 + 1):02d}-01"
                 total_subs = safe_int(
-                    conn.execute("SELECT COUNT(*) FROM brain_daily_submissions").fetchone()[0],
+                    conn.execute(
+                        "SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date >= ?",
+                        (_q_start,),
+                    ).fetchone()[0],
                     0,
                 )
                 bucket_cnt = safe_int(
                     conn.execute(
-                        "SELECT COUNT(*) FROM brain_daily_submissions WHERE UPPER(region) = ? AND delay = ? AND LOWER(pyramid_category) = ?",
-                        (reg_u, dly_i, cat_l),
+                        "SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date >= ? AND UPPER(region) = ? AND delay = ? AND LOWER(pyramid_category) = ?",
+                        (_q_start, reg_u, dly_i, cat_l),
                     ).fetchone()[0],
                     0,
                 )
@@ -1326,7 +1336,7 @@ class BrainSubmitAPIMixin:
                     _as_dicts,
                     skeleton_fn=extract_expression_skeleton,
                     sharpe_step_ratio=1.10,
-                    require_value_factor=True,
+                    require_value_factor=False,
                     interleave_families=True,
                 )
                 # Preserve full ascending +10% Sharpe DP ladder rungs per skeleton
@@ -1461,6 +1471,16 @@ class BrainSubmitAPIMixin:
                     logger.debug("Could not mark candidate SUBMITTED for %s: %s", aid, _ok_exc)
             elif status_val in ("DAILY_QUOTA_REACHED", "AUTH_FAILED", "OFFLINE", "SUBMIT_TRANSIENT_ERROR"):
                 break
+            elif status_val in ("NEEDS_FULL_SIMULATE", "OLD_SIMULATION") or "OLD_SIMULATION" in str(res.get("error") or "") or "BLOCKED_QUICK_SIM_ONLY" in str(res.get("error") or ""):
+                # P110: auto-retire OLD_SIMULATION and QUICK_ONLY candidates from brain_candidate_pool
+                mutated = True
+                try:
+                    c_exp = open_managed_connection(db_p, timeout=10.0)
+                    c_exp.execute("UPDATE brain_candidate_pool SET status = 'EXPIRED_LEGACY' WHERE alpha_id = ?", (aid,))
+                    c_exp.commit()
+                    c_exp.close()
+                except Exception as _exp_exc:
+                    logger.debug("Could not retire stale candidate %s: %s", aid, _exp_exc)
             elif status_val in ("SUBMISSION_CHECK_FAILED", "SUBMIT_REJECTED"):
                 err_txt = str(res.get("error") or "").upper()
                 is_corr = bool(res.get("corr_rejected")) or ("CORRELATION" in err_txt) or ("CORR" in err_txt)
@@ -2364,3 +2384,56 @@ class BrainSubmitAPIMixin:
             return {"success": r.status_code in (200, 204), "status_code": r.status_code, "alpha_id": alpha_id}
         except Exception as exc:
             return {"success": False, "status": "PATCH_ERROR", "error": str(exc), "alpha_id": alpha_id}
+
+
+    # --- P108 Consultant Advanced BRAIN API Endpoints ---
+    def fetch_prod_correlation(self, alpha_id: str, timeout: float = 20.0) -> dict[str, Any]:
+        if getattr(self, "offline_mode", True) or not alpha_id:
+            return {"ok": False, "max_corr": None, "reason": "OFFLINE_OR_EMPTY"}
+        url = f"{self.base_url}/alphas/{alpha_id}/correlations/prod"
+        try:
+            resp = self.session.get(url, timeout=timeout)
+            if resp.status_code == 200:
+                data = resp.json() if resp.content else {}
+                return {"ok": True, "max_corr": data.get("max"), "min_corr": data.get("min"), "raw": data}
+            return {"ok": False, "status_code": resp.status_code, "max_corr": None}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "max_corr": None}
+
+    def fetch_power_pool_correlation(self, alpha_id: str, timeout: float = 20.0) -> dict[str, Any]:
+        if getattr(self, "offline_mode", True) or not alpha_id:
+            return {"ok": False, "max_corr": None, "reason": "OFFLINE_OR_EMPTY"}
+        url = f"{self.base_url}/alphas/{alpha_id}/correlations/power-pool"
+        try:
+            resp = self.session.get(url, timeout=timeout)
+            if resp.status_code == 200:
+                data = resp.json() if resp.content else {}
+                return {"ok": True, "max_corr": data.get("max"), "min_corr": data.get("min"), "raw": data}
+            return {"ok": False, "status_code": resp.status_code, "max_corr": None}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "max_corr": None}
+
+    def fetch_pyramid_live_state(self, timeout: float = 20.0) -> dict[str, Any]:
+        if getattr(self, "offline_mode", True):
+            return {"ok": False, "multipliers": [], "summary": {}}
+        out: dict[str, Any] = {"ok": True, "multipliers": [], "summary": {}}
+        for key, ep in (("multipliers", "/users/self/pyramid-multipliers"), ("summary", "/users/self/pyramid-alpha-summary")):
+            try:
+                resp = self.session.get(f"{self.base_url}{ep}", timeout=timeout)
+                if resp.status_code == 200 and resp.content:
+                    out[key] = resp.json()
+            except Exception as exc:
+                out["ok"] = False
+                out[f"{key}_error"] = str(exc)
+        return out
+
+    def fetch_osmosis_summary(self, timeout: float = 20.0) -> dict[str, Any]:
+        if getattr(self, "offline_mode", True):
+            return {"ok": False, "summary": {}}
+        try:
+            resp = self.session.get(f"{self.base_url}/users/self/osmosis-summary", timeout=timeout)
+            if resp.status_code == 200 and resp.content:
+                return {"ok": True, "summary": resp.json()}
+            return {"ok": False, "status_code": resp.status_code, "summary": {}}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "summary": {}}

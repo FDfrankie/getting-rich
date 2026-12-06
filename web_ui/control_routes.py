@@ -101,9 +101,8 @@ class ControlRoutesMixin:
                     val = cookie[SESSION_COOKIE_NAME].value.strip()
                     if val:
                         return val
-            except Exception as _ck_exc:
-                import logging as _ck_log
-                _ck_log.getLogger(__name__).debug("control_routes cookie parse fallback: %s", _ck_exc)
+            except Exception:
+                pass
             for part in raw_cookie.split(";"):
                 if "=" in part:
                     k, v = part.split("=", 1)
@@ -1140,7 +1139,7 @@ class ControlRoutesMixin:
                     return self._send_error_json("INVALID_EXPRESSION", "Alpha 表達式不可為空", status=400)
 
                 vault_id = post_data.get("vault_id") or post_data.get("alpha_id")
-                auto_submit = bool(post_data.get("auto_submit", True))
+                auto_submit = bool(post_data.get("auto_submit", False)) and is_auto_submit_enabled()
                 job, is_new = APP_STATE.brain_job_queue.create_job(
                     expr,
                     vault_id=int(vault_id) if vault_id is not None and str(vault_id).isdigit() else None,

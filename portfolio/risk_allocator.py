@@ -424,13 +424,9 @@ def compute_wasserstein_cvar_cap(
     vals = sorted(vals_list)
     if len(vals) < 10:
         return 1.0
-    if not (math.isfinite(float(epsilon)) and math.isfinite(float(alpha)) and math.isfinite(float(max_cvar))):
-        return 0.20
     k = max(1, int(len(vals) * float(alpha)))
     emp_cvar = abs(min(0.0, sum(vals[:k]) / k))
     robust_cvar = emp_cvar + float(epsilon) / max(1e-6, float(alpha))
-    if not math.isfinite(robust_cvar):
-        return 0.20
     if robust_cvar <= float(max_cvar):
         return 1.0
     return round(max(0.20, min(1.0, float(max_cvar) / robust_cvar)), 6)

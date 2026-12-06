@@ -1,0 +1,219 @@
+"""P109 Near-Miss Auto-Rescue Escalator & Offline Cooldown 10-Region Prescreen Engine."""
+from __future__ import annotations
+
+import hashlib
+import logging
+import re
+import sqlite3
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+_logger = logging.getLogger(__name__)
+
+# 12 Previously Idle Gold-Exclusive Operators now activated in P109
+P109_GOLD_IDLE_OPERATORS: tuple[str, ...] = (
+    "vec_count",
+    "vec_max",
+    "vec_min",
+    "vec_range",
+    "vec_stddev",
+    "inst_pnl",
+    "equal",
+    "not_equal",
+    "greater",
+    "greater_equal",
+    "less",
+    "less_equal",
+)
+
+# 20 Previously Idle High-Value Cross-Region Datasets from Consultant Blueprint
+P109_CROSS_REGION_DATASETS: tuple[str, ...] = (
+    "analyst14",
+    "analyst37",
+    "analyst69",
+    "fundamental65",
+    "fundamental94",
+    "insider",
+    "macro38",
+    "model25",
+    "model26",
+    "model77",
+    "model109",
+    "other",
+    "other176",
+    "other401",
+    "other423",
+    "other463",
+    "pv1",
+    "risk62",
+    "risk69",
+    "risk72",
+)
+
+P109_GOLD_OPERATOR_TEMPLATES: tuple[str, ...] = (
+    # Vector dispersion / range / count templates (Gold-exclusive)
+    "group_rank(ts_zscore(vec_stddev({vec_f}), 60), subindustry)",
+    "group_rank(ts_rank(vec_max({vec_f}) - vec_min({vec_f}), 120), subindustry)",
+    "rank(vec_range({vec_f}) / (abs(vec_avg({vec_f})) + 0.001))",
+    "ts_decay_linear(rank(vec_count({vec_f}) * ts_delta(close, 5)), 6)",
+    # Inst PnL adaptive feedback gating (Gold-exclusive)
+    "trade_when(greater(ts_mean(inst_pnl({sig}), 20), 0), {sig}, -1)",
+    # Low-turnover conditional gate using Gold comparison operators
+    "trade_when(greater_equal(ts_rank(ts_std_dev(returns, 20), 63), 0.5), ts_decay_linear({sig}, 6), -1)",
+    "trade_when(less(abs(ts_zscore(volume, 20)), 2.5), hump({sig}, 0.01), -1)",
+)
+
+
+def _norm_skel(expr: str) -> str:
+    return re.sub(r"\b\d+(?:\.\d+)?\b", "N", re.sub(r"\s+", "", str(expr or "")))
+
+
+def build_near_miss_rescue_mutations(
+    expression: str,
+    *,
+    sharpe: float = 0.0,
+    fitness: float = 0.0,
+    turnover: float = 0.20,
+    fail_reason: str = "",
+) -> list[dict[str, str]]:
+    """Generate targeted BRAIN playbook rescue mutations for a NEAR_MISS alpha."""
+    expr = str(expression or "").strip()
+    if not expr:
+        return []
+    out: list[dict[str, str]] = []
+    reason_u = str(fail_reason or "").upper()
+
+    # 1. High-turnover ladder (turnover > 0.25 -> decay -> hump -> target_tvr)
+    if float(turnover or 0.0) > 0.22 or "TURNOVER" in reason_u or "FITNESS" in reason_u:
+        if "ts_decay_linear(" not in expr:
+            out.append({"strategy": "tvr_decay6", "expression": f"ts_decay_linear(({expr}), 6)"})
+        if "hump(" not in expr:
+            out.append({"strategy": "tvr_hump01", "expression": f"hump(({expr}), 0.01)"})
+        if "ts_target_tvr_decay(" not in expr:
+            out.append({"strategy": "tvr_target15", "expression": f"ts_target_tvr_decay(({expr}), 0.15)"})
+
+    # 2. Volatility regime gate (Fitness in [0.85, 0.99] with strong Sharpe)
+    if "trade_when(" not in expr:
+        out.append(
+            {
+                "strategy": "vol_regime_gate",
+                "expression": f"trade_when(greater(ts_rank(ts_std_dev(returns, 20), 63), 0.5), ({expr}), -1)",
+            }
+        )
+
+    # 3. Correlation breaker (FAILED_CORR >= 0.70)
+    if "CORR" in reason_u or float(sharpe or 0.0) >= 1.45:
+        if "vector_neut(" not in expr:
+            out.append(
+                {
+                    "strategy": "corr_breaker_vneut",
+                    "expression": f"vector_neut(({expr}), ts_ir(returns, 240))",
+                }
+            )
+
+    return out
+
+
+def load_near_miss_rescue_batch(
+    db_path: str | Path,
+    *,
+    limit: int = 20,
+    min_sharpe: float = 1.20,
+    min_fitness: float = 0.75,
+) -> list[dict[str, Any]]:
+    """Load NEAR_MISS alphas from SQLite and return deduplicated rescue simulation jobs."""
+    db_p = Path(db_path)
+    if not db_p.exists():
+        return []
+    jobs: list[dict[str, Any]] = []
+    seen_hashes: set[str] = set()
+    try:
+        conn = sqlite3.connect(f"file:{db_p}?mode=ro", uri=True, timeout=5.0)
+    except Exception:
+        try:
+            conn = sqlite3.connect(str(db_p), timeout=5.0)
+        except Exception as exc:
+            _logger.debug("load_near_miss_rescue_batch open failed: %s", exc)
+            return []
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        src_rows: list[tuple[str, float, float, float, str, str]] = []
+        if "alphas" in tables:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(alphas)").fetchall()}
+            if {"expression", "sharpe", "fitness"}.issubset(cols):
+                reg_col = "COALESCE(UPPER(region), 'USA')" if "region" in cols else "'USA'"
+                tv_col = "COALESCE(turnover, 0.20)" if "turnover" in cols else "0.20"
+                st_col = "COALESCE(UPPER(status), '')" if "status" in cols else "''"
+                q = conn.execute(
+                    f"""
+                    SELECT expression, sharpe, fitness, {tv_col}, {reg_col}, {st_col}
+                    FROM alphas
+                    WHERE (sharpe >= ? AND fitness >= ? AND fitness < 1.05)
+                       OR {st_col} IN ('NEAR_MISS', 'FAILED_CORR')
+                    ORDER BY fitness DESC, sharpe DESC
+                    LIMIT ?
+                    """,
+                    (float(min_sharpe), float(min_fitness), max(10, int(limit) * 3)),
+                ).fetchall()
+                src_rows.extend((str(r[0] or ""), float(r[1] or 0.0), float(r[2] or 0.0), float(r[3] or 0.2), str(r[4] or "USA"), str(r[5] or "")) for r in q)
+        for expr, sh, fit, tv, reg, st in src_rows:
+            for mut in build_near_miss_rescue_mutations(expr, sharpe=sh, fitness=fit, turnover=tv, fail_reason=st):
+                m_expr = mut["expression"]
+                h = hashlib.sha256(f"{reg}|{_norm_skel(m_expr)}".encode("utf-8")).hexdigest()[:16]
+                if h in seen_hashes:
+                    continue
+                seen_hashes.add(h)
+                jobs.append(
+                    {
+                        "expression": m_expr,
+                        "region": reg,
+                        "stage": "STAGE2_FULL_NEAR_MISS",
+                        "dataset_id": f"near_miss_rescue_{mut['strategy']}",
+                        "probe": f"p109_rescue_{mut['strategy']}_sh{sh:.2f}",
+                        "settings": {"region": reg, "delay": 1, "simulationMode": "FULL"},
+                    }
+                )
+                if len(jobs) >= max(1, int(limit)):
+                    return jobs
+    except Exception as exc:
+        _logger.warning("load_near_miss_rescue_batch query warning: %s", exc)
+    finally:
+        conn.close()
+    return jobs
+
+
+def run_offline_cooldown_prescreen_cycle(
+    db_path: str | Path,
+    *,
+    regions: Sequence[str] = ("JPN", "EUR", "ASI", "GLB", "GBR", "DEU", "AMR", "IND", "CHN", "USA"),
+    candidate_expressions: Sequence[str] | None = None,
+    min_local_sharpe: float = 0.65,
+) -> dict[str, Any]:
+    """P109: Convert AUTH_COOLDOWN downtime into zero-API 10-region local prescreening."""
+    from worldquant_brain.local_cs_screener import LocalCrossSectionalScreener
+
+    default_seeds = candidate_expressions or (
+        "rank(-ts_delta(close, 5)) * rank(volume / ts_mean(volume, 20))",
+        "ts_decay_linear(rank(vwap / close - 1), 6)",
+        "group_rank(-ts_zscore(returns, 20), subindustry)",
+        "trade_when(greater(ts_rank(ts_std_dev(returns, 20), 63), 0.5), rank(-ts_delta(close, 10)), -1)",
+        "hump(rank(ts_corr(close, volume, 20)), 0.01)",
+    )
+    summary: dict[str, Any] = {"regions_checked": 0, "panels_ready": 0, "accepted": 0, "rejected_neg_sharpe": 0, "per_region": {}}
+    for reg in regions:
+        reg_u = str(reg or "USA").upper()
+        summary["regions_checked"] += 1
+        screener = LocalCrossSectionalScreener(region=reg_u, min_local_sharpe=float(min_local_sharpe))
+        panel = screener.load_or_fetch_panel(allow_download=False)
+        if not panel:
+            summary["per_region"][reg_u] = {"status": "NO_LOCAL_PANEL", "accepted": 0}
+            continue
+        summary["panels_ready"] += 1
+        batch = [{"expression": e, "settings": {"region": reg_u, "delay": 1}} for e in default_seeds]
+        kept = screener.screen_batch(batch, top_k=len(batch), allow_download=False)
+        # Hard guard: zero negative Sharpe may ever pass
+        pos_kept = [item for item in kept if float(item.get("local_sharpe", 1.0) or 0.0) > 0.0]
+        summary["accepted"] += len(pos_kept)
+        summary["rejected_neg_sharpe"] += max(0, len(batch) - len(pos_kept))
+        summary["per_region"][reg_u] = {"status": "SCREENED", "accepted": len(pos_kept)}
+    return summary

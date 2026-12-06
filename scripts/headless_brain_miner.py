@@ -1,9 +1,46 @@
 #!/usr/bin/env python3
-"""CLI entrypoint for headless WorldQuant BRAIN miner (delegates to worldquant_brain.miner_service)."""
+"""CLI entrypoint for headless WorldQuant BRAIN miner (P109: unbuffered + local runtime log)."""
 from __future__ import annotations
 
+import logging
+import logging.handlers
+import os
 import sys
 from pathlib import Path
+
+os.environ.setdefault("PYTHONUNBUFFERED", "1")
+try:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True, encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(line_buffering=True, encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+
+class _FlushingRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    def emit(self, record: logging.LogRecord) -> None:
+        super().emit(record)
+        self.flush()
+
+
+def configure_brain_miner_runtime_log() -> Path:
+    """Route miner log outside Google Drive sync folder to prevent 0-byte buffering & lock contention."""
+    runtime_dir = Path(os.getenv("QUANT_LOCAL_RUNTIME_DIR", r"C:\quant_envs\runtime"))
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        import tempfile
+        runtime_dir = Path(tempfile.gettempdir()) / "quant_pytest_runtime"
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    log_path = runtime_dir / "headless_miner.log"
+    root_log = logging.getLogger()
+    if not any(isinstance(h, _FlushingRotatingFileHandler) and getattr(h, "baseFilename", "") == str(log_path) for h in root_log.handlers):
+        fh = _FlushingRotatingFileHandler(str(log_path), maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8")
+        fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+        root_log.addHandler(fh)
+        if root_log.level == logging.NOTSET:
+            root_log.setLevel(logging.INFO)
+    return log_path
+
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
@@ -36,4 +73,5 @@ from worldquant_brain.miner_service import (  # noqa: E402, F401
 )
 
 if __name__ == "__main__":
+    configure_brain_miner_runtime_log()
     main()

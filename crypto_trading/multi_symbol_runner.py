@@ -157,15 +157,32 @@ class MultiSymbolBotManager:
         return self.bots.get(spec.display_symbol)
 
     def active_positions_notional(self, mark_prices: dict[str, float] | None = None) -> dict[str, float]:
+        from portfolio.risk_allocator import DEFAULT_DUST_NOTIONAL_USDT
+
         out: dict[str, float] = {}
         mp = mark_prices or {}
         for sym, bot in self.bots.items():
             real_sym = str(getattr(bot, "symbol", sym))
             pos = float(getattr(bot, "position", 0.0) or 0.0)
             px = float(mp.get(real_sym) or mp.get(sym) or getattr(bot, "last_price", 0.0) or getattr(bot, "entry_price", 0.0) or 0.0)
-            if abs(pos) > 0 and px > 0:
-                out[real_sym] = out.get(real_sym, 0.0) + abs(pos * px)
+            notional = abs(pos * px)
+            if notional >= DEFAULT_DUST_NOTIONAL_USDT:
+                side = str(getattr(bot, "position_side", "LONG") or "LONG").upper()
+                sign = -1.0 if side == "SHORT" else 1.0
+                out[real_sym] = out.get(real_sym, 0.0) + sign * notional
         return out
+
+    @staticmethod
+    def _bot_mark_equity(bot: Any, mark_prices: dict[str, float] | None = None) -> float:
+        mp = mark_prices or {}
+        sym = str(getattr(bot, "symbol", "") or "")
+        px = float(mp.get(sym) or getattr(bot, "last_price", 0.0) or getattr(bot, "entry_price", 0.0) or 0.0)
+        if hasattr(bot, "get_equity") and px > 0:
+            try:
+                return float(bot.get_equity(px))
+            except Exception:
+                pass
+        return float(getattr(bot, "balance_usdt", 0.0) or 0.0)
 
     def evaluate_portfolio_gate(
         self,
@@ -180,7 +197,7 @@ class MultiSymbolBotManager:
         above_principal: bool = False,
         allow_pyramid_leverage: bool = False,
     ) -> PortfolioAllocationDecision:
-        total_eq = sum(float(getattr(b, "balance_usdt", 0.0) or 0.0) for b in self.bots.values()) / max(1, len(self.bots))
+        total_eq = sum(self._bot_mark_equity(b, mark_prices) for b in self.bots.values()) / max(1, len(self.bots))
         self.portfolio_allocator.update_equity(total_eq)
         scaled_req = float(requested_notional_usdt)
         if not is_reduce_only and realized_ann_vol is not None and realized_ann_vol > 1e-6:
@@ -216,7 +233,7 @@ class MultiSymbolBotManager:
                 is_flat = pos_side == "FLAT"
                 is_pyr = bool(getattr(getattr(bot, "strategy", None), "enable_pyramiding", False))
                 if is_flat or is_pyr:
-                    _bot_bal = float(getattr(bot, "balance_usdt", 0.0) or 0.0)
+                    _bot_bal = self._bot_mark_equity(bot)
                     _rm = getattr(bot, "risk_manager", None)
                     _init_cap = float(getattr(_rm, "initial_capital", 0.0) or 0.0) if _rm is not None else 0.0
                     _above_prin = bool(_init_cap > 0.0 and _bot_bal >= _init_cap)

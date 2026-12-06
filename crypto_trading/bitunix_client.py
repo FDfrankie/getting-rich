@@ -501,3 +501,52 @@ if __name__ == "__main__":
     print("=== Bitunix 實盤客戶端模組檢測 ===")
     print("Ticker:", client.fetch_ticker("BTC/USDT"))
     print("Balance:", client.fetch_balance())
+
+
+    # --- P108 Live Execution Completeness Additions ---
+    def set_leverage(self, symbol: str, leverage: int) -> dict[str, Any]:
+        lev = max(1, min(20, int(leverage)))
+        norm_sym = str(symbol).replace("/", "").upper()
+        if not self.is_live:
+            return {"success": True, "symbol": norm_sym, "leverage": lev, "simulated": True}
+        return self._signed_post("/api/v1/futures/account/change_leverage", {"symbol": norm_sym, "leverage": lev})
+
+    def set_margin_mode(self, symbol: str, margin_mode: str = "CROSS") -> dict[str, Any]:
+        mode = str(margin_mode or "CROSS").upper()
+        norm_sym = str(symbol).replace("/", "").upper()
+        if not self.is_live:
+            return {"success": True, "symbol": norm_sym, "marginMode": mode, "simulated": True}
+        return self._signed_post("/api/v1/futures/account/change_margin_mode", {"symbol": norm_sym, "marginMode": mode})
+
+    def fetch_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        if not self.is_live:
+            return []
+        params = {"symbol": str(symbol).replace("/", "").upper()} if symbol else {}
+        res = self._signed_get("/api/v1/futures/trade/get_pending_orders", params)
+        data = res.get("data") if isinstance(res, dict) else []
+        return list(data) if isinstance(data, list) else []
+
+    def cancel_order(self, symbol: str, order_id: str) -> dict[str, Any]:
+        norm_sym = str(symbol).replace("/", "").upper()
+        if not self.is_live:
+            return {"success": True, "symbol": norm_sym, "orderId": str(order_id), "simulated": True}
+        return self._signed_post("/api/v1/futures/trade/cancel_orders", {"symbol": norm_sym, "orderList": [{"orderId": str(order_id)}]})
+
+    def partial_close(self, symbol: str, pct: float = 0.5) -> dict[str, Any]:
+        frac = max(0.01, min(1.0, float(pct)))
+        norm_sym = str(symbol).replace("/", "").upper()
+        positions = self.fetch_positions() or []
+        for pos in positions:
+            psym = str(pos.get("symbol") or "").replace("/", "").upper()
+            if psym != norm_sym:
+                continue
+            qty = abs(float(pos.get("contracts") or pos.get("qty") or pos.get("positionAmt") or 0.0))
+            if qty <= 0:
+                continue
+            close_qty = round(qty * frac, 4)
+            if close_qty <= 0:
+                continue
+            side = str(pos.get("side") or "LONG").upper()
+            close_side = "SELL" if side == "LONG" else "BUY"
+            return self.create_order(symbol=symbol, side=close_side, order_type="market", amount=close_qty, reduce_only=True)
+        return {"success": False, "message": f"No open position found for {symbol}"}

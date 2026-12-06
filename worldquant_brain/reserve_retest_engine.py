@@ -4,6 +4,7 @@ Eliminates the legacy 10-job cap and auto_submit=False bypass by maintaining a p
 SQLite `reserve_retest_queue` on `C:\quant_envs\state\alpha_vault.db` (via quant_core.db.managed_connection).
 """
 from __future__ import annotations
+import logging
 
 import hashlib
 import json
@@ -119,9 +120,14 @@ class ReserveRetestEngine:
             with managed_connection(self.db_path, readonly=True) as conn:
                 tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
                 if "brain_candidate_pool" in tables:
+                    pool_cols = {r[1] for r in conn.execute("PRAGMA table_info(brain_candidate_pool)").fetchall()}
+                    has_sjson = "settings_json" in pool_cols
+                    has_reg = "region" in pool_cols
+                    sel_sjson = "settings_json" if has_sjson else "NULL"
+                    sel_reg = "region" if has_reg else "'USA'"
                     q = conn.execute(
-                        """
-                        SELECT alpha_id, expression, sharpe, fitness, turnover, settings_json
+                        f"""
+                        SELECT alpha_id, expression, sharpe, fitness, turnover, {sel_sjson}, {sel_reg}
                         FROM brain_candidate_pool
                         WHERE status IN ('CONSULTANT_RESERVE', 'PENDING', 'SUBMITTED')
                           AND (sharpe >= ? OR fitness >= ?)
@@ -129,7 +135,7 @@ class ReserveRetestEngine:
                         """,
                         (float(min_sharpe), float(min_fitness)),
                     ).fetchall()
-                    for aid, expr, sh, fit, tv, sjson in q:
+                    for aid, expr, sh, fit, tv, sjson, reg_c in q:
                         if not expr:
                             continue
                         sett = {}
@@ -145,13 +151,46 @@ class ReserveRetestEngine:
                                 "sharpe": float(sh or 0.0),
                                 "fitness": float(fit or 0.0),
                                 "turnover": float(tv or 0.0),
-                                "region": str((sett or {}).get("region") or "USA").upper(),
+                                "region": str((sett or {}).get("region") or reg_c or "USA").upper(),
                                 "settings": sett if isinstance(sett, dict) else {},
                             }
                         )
-        except Exception as _rre_db_exc:
-            import logging as _rre_log
-            _rre_log.getLogger(__name__).debug("reserve_retest_engine DB load fallback: %s", _rre_db_exc)
+                if "qualified_alpha_archive" in tables:
+                    arch_cols = {r[1] for r in conn.execute("PRAGMA table_info(qualified_alpha_archive)").fetchall()}
+                    if {"alpha_id", "expression", "sharpe", "fitness"}.issubset(arch_cols):
+                        sel_sjson = "settings_json" if "settings_json" in arch_cols else "NULL"
+                        sel_tv = "turnover" if "turnover" in arch_cols else "0.0"
+                        qa = conn.execute(
+                            f"""
+                            SELECT alpha_id, expression, sharpe, fitness, {sel_tv}, {sel_sjson}
+                            FROM qualified_alpha_archive
+                            WHERE sharpe >= ? OR fitness >= ?
+                            ORDER BY fitness DESC, sharpe DESC
+                            """,
+                            (float(min_sharpe), float(min_fitness)),
+                        ).fetchall()
+                        for aid, expr, sh, fit, tv, sjson in qa:
+                            if not expr:
+                                continue
+                            sett = {}
+                            if sjson:
+                                try:
+                                    sett = json.loads(sjson)
+                                except Exception:
+                                    sett = {}
+                            rows.append(
+                                {
+                                    "alpha_id": str(aid or ""),
+                                    "expression": str(expr),
+                                    "sharpe": float(sh or 0.0),
+                                    "fitness": float(fit or 0.0),
+                                    "turnover": float(tv or 0.0),
+                                    "region": str((sett or {}).get("region") or "USA").upper(),
+                                    "settings": sett if isinstance(sett, dict) else {},
+                                }
+                            )
+        except Exception as _load_exc:
+            logging.getLogger(__name__).warning("load_reserve_pool SQLite warning: %s", _load_exc)
 
         mj = Path(master_vault_json) if master_vault_json is not None else DEFAULT_RETEST_MASTER_VAULT
         if mj.exists():
@@ -177,9 +216,8 @@ class ReserveRetestEngine:
                                 "settings": sett,
                             }
                         )
-            except Exception as _rre_js_exc:
-                import logging as _rre_log
-                _rre_log.getLogger(__name__).debug("reserve_retest_engine JSON load fallback: %s", _rre_js_exc)
+            except Exception:
+                pass
 
         rows.sort(key=lambda r: (r["fitness"], r["sharpe"]), reverse=True)
         deduped: list[dict[str, Any]] = []
@@ -262,7 +300,7 @@ class ReserveRetestEngine:
                     sett["neutralization"] = "SUBINDUSTRY"
                 sett["simulationMode"] = "QUICK"
                 jid = _job_id("RESERVE_10REGION_PORT", tgt, expr, "QUICK")
-                jobs.append((jid, "RESERVE_10REGION_PORT", str(r.get("alpha_id") or ""), tgt, "QUICK", expr, json.dumps(sett), round(base_prio + 5.0, 4)))
+                jobs.append((jid, "RESERVE_10REGION_PORT", str(r.get("alpha_id") or ""), tgt, "QUICK", expr, json.dumps(sett), round(base_prio + 11.0, 4)))
 
         # (c) RESERVE_ORTHO_EVOLVE — pairwise orthogonal synthesis of distinct-skeleton top reserves
         top_list = list(reserve_alphas)[: max(2, int(max_ortho_pairs ** 0.5) + 8)]
@@ -285,7 +323,7 @@ class ReserveRetestEngine:
                 prio = round((float(a.get("sharpe") or 0.0) + float(b.get("sharpe") or 0.0)) * 0.5 + 7.0, 4)
                 for synth_expr in (
                     f"group_neutralize(vector_neut(rank({ea}), rank({eb})), subindustry)",
-                    f"group_neutralize(rank({ea}) - regression_proj(rank({ea}), rank({eb})), industry)",
+                    f"group_neutralize(regression_neut(rank({ea}), rank({eb})), industry)",
                     f"0.5 * group_rank({ea}, subindustry) + 0.5 * group_rank({eb}, subindustry)",
                 ):
                     jid = _job_id("RESERVE_ORTHO_EVOLVE", reg, synth_expr, "FULL")

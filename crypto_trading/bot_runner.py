@@ -838,6 +838,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 from crypto_trading.floating_profit_pyramider import (
                     FloatingProfitPyramider,
                     PyramidState,
+                    commit_tiered_stop_fill,
                     evaluate_tiered_stops,
                 )
                 _pstate = getattr(self, "_pyramid_state", None)
@@ -886,6 +887,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         reduce_only=True,
                         prefer_maker=False,
                     ) is not False:
+                        commit_tiered_stop_fill(_pstate, action="STOP_ADDON_ONLY", filled_qty=float(_st_dec["delta_qty"]), mark_px=current_price)
                         self.pyramid_level = _pstate.level
                         self.pyramid_last_trigger_px = _pstate.last_trigger_px
                         if _pstate.latched_base_sl > 0.0:
@@ -922,6 +924,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 from crypto_trading.floating_profit_pyramider import (
                     FloatingProfitPyramider,
                     PyramidState,
+                    commit_tiered_stop_fill,
                     evaluate_tiered_stops,
                 )
                 if _pstate is None:
@@ -964,14 +967,22 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 elif _pdec["action"] == "ADD_SHORT" and self._entry_bar_ts != curr_bar_ts:
                     _add_qty = float(_pdec["delta_qty"])
                     _pyr_max_lev = float(getattr(_pyramider.cfg, "max_leverage", 6.2) or 6.2)
-                    _add_caps: list[float] = []
-                    if max_notional_usdt is not None:
-                        _add_caps.append(max(0.0, float(max_notional_usdt)))
-                    if free_balance_usdt is not None and float(free_balance_usdt) >= 0:
-                        _add_caps.append(float(free_balance_usdt) * _pyr_max_lev * 0.90)
-                    if _add_caps and current_price > 0:
-                        _max_tot_qty = min(_add_caps) / current_price
-                        _add_qty = min(_add_qty, max(0.0, _max_tot_qty - float(self.position)))
+                    # P108: max_notional_usdt from PortfolioRiskAllocator is ALREADY remaining incremental allowance.
+                    # Do NOT subtract self.position a second time!
+                    if current_price > 0:
+                        if max_notional_usdt is not None:
+                            _add_qty = min(_add_qty, max(0.0, float(max_notional_usdt) / current_price))
+                        if free_balance_usdt is not None and float(free_balance_usdt) >= 0:
+                            _add_qty = min(_add_qty, max(0.0, (float(free_balance_usdt) * _pyr_max_lev * 0.90) / current_price))
+                        # P108 fail-closed exchange liquidation verification before live pyramiding
+                        if self.execution_mode in ("BITUNIX_LIVE", "BINANCE_TESTNET") and hasattr(self.risk_manager, "verify_exchange_liquidation_price"):
+                            _liq_chk = self.risk_manager.verify_exchange_liquidation_price(
+                                mark_price=current_price,
+                                position_side="SHORT",
+                                exchange_liq_price=getattr(self, "exchange_liq_price", None),
+                            )
+                            if not bool(getattr(_liq_chk, "allowed", True)):
+                                _add_qty = 0.0
                     if _add_qty >= _min_qty:
                         _prev_pos = float(self.position)
                         if self.execute_order(

@@ -21,6 +21,7 @@ import logging
 import math
 import os
 import sys
+import threading
 import time
 from quant_core.db import managed_connection
 from quant_core.multiple_testing import stepwise_cauchy_fwer
@@ -150,26 +151,41 @@ def maybe_run_daily_super_alpha(
     vault_db_path: str | Path,
     *,
     day_str: str | None = None,
+    max_daily_attempts: int = 3,
 ) -> dict[str, Any]:
-    """Run at most 1 SuperAlpha simulation per day in Consultant mode and archive to Reserve (never auto-submit when frozen)."""
+    """Generate, validate, archive, and auto-submit up to 1 SuperAlpha per day in Consultant mode."""
+    # P110: SuperAlpha full generation + combo ladder + auto-submit
     if not is_consultant_mode():
         return {"ran": False, "reason": "NOT_CONSULTANT_MODE"}
     if getattr(client, "offline_mode", True) or not hasattr(client, "simulate_super_alpha"):
         return {"ran": False, "reason": "OFFLINE_OR_UNSUPPORTED"}
-    day = day_str or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    day = day_str or datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
     db_s = str(vault_db_path)
+    prior_attempts = 0
+    submitted_pool_count = 0
     try:
         with managed_connection(db_s, immediate_write=True) as conn:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS superalpha_daily_runs ("
                 "run_date TEXT PRIMARY KEY, alpha_id TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL)"
             )
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(superalpha_daily_runs)").fetchall()}
+            if "attempts" not in cols:
+                conn.execute("ALTER TABLE superalpha_daily_runs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
             already = conn.execute(
-                "SELECT status FROM superalpha_daily_runs WHERE run_date = ?",
+                "SELECT status, COALESCE(attempts, 1) FROM superalpha_daily_runs WHERE run_date = ?",
                 (day,),
             ).fetchone()
             if already is not None:
-                return {"ran": False, "reason": "ALREADY_RAN_TODAY", "status": str(already[0])}
+                st_prev = str(already[0] or "").upper()
+                prior_attempts = int(already[1] or 0)
+                if st_prev == "SUBMITTED":
+                    return {"ran": False, "reason": "ALREADY_SUBMITTED_TODAY", "status": st_prev}
+                if prior_attempts >= max(1, int(max_daily_attempts)):
+                    return {"ran": False, "reason": "MAX_ATTEMPTS_REACHED_TODAY", "status": st_prev, "attempts": prior_attempts}
+            tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "brain_daily_submissions" in tbls:
+                submitted_pool_count = int(conn.execute("SELECT COUNT(*) FROM brain_daily_submissions").fetchone()[0] or 0)
     except Exception as _db_exc:
         _logger.debug("maybe_run_daily_super_alpha DB check failed: %s", _db_exc)
         return {"ran": False, "reason": f"DB_ERROR:{type(_db_exc).__name__}"}
@@ -180,11 +196,18 @@ def maybe_run_daily_super_alpha(
 
     pool = ReserveRetestEngine(db_s).load_reserve_pool()
     basket = build_superalpha_basket(pool)
-    plan = build_superalpha_selection_plan(pool, combo_mode="combo_a", region="GLB", neutralization="COUNTRY")
-    sel_expr = str(plan.get("selection_expression") or "own && (self_correlation < 0.25) && (prod_correlation < 0.70) && (turnover >= 0.02) && (turnover <= 0.40)")
+    if (not basket.ok) and len(pool) < 10 and submitted_pool_count < 10:
+        return {"ran": False, "reason": "INSUFFICIENT_RESERVE_POOL", "pool_size": len(pool), "submitted_count": submitted_pool_count}
+
+    combo_ladder = ("combo_a", "combo_a_algo2", "low_turnover_fitness")
+    chosen_mode = combo_ladder[prior_attempts % len(combo_ladder)]
+    plan = build_superalpha_selection_plan(pool, combo_mode=chosen_mode, region="AUTO")
+    sel_expr = str(
+        plan.get("selection_expression")
+        or "own && (self_correlation < 0.30) && (prod_correlation < 0.70) && (turnover >= 0.02) && (turnover <= 0.40) && (operator_count <= 200) ? (sharpe * fitness) : 0"
+    )
     combo_expr = str(plan.get("combo_expression") or "combo_a(alpha, nlength=255, mode='algo1')")
-    if (not basket.ok) or len(pool) < 10:
-        return {"ran": False, "reason": "INSUFFICIENT_RESERVE_POOL", "pool_size": len(pool)}
+    plan_region = str(plan.get("region") or "USA").strip().upper() or "USA"
 
     res = client.simulate_super_alpha(
         combo=combo_expr,
@@ -194,27 +217,55 @@ def maybe_run_daily_super_alpha(
     aid = str(res.get("alpha_id") or "")
     ok = bool(res.get("success")) and bool(aid)
     now_iso = datetime.now(timezone.utc).isoformat()
-    if ok and hasattr(client, "archive_qualified_alpha"):
-        client.archive_qualified_alpha(
-            aid,
-            f"SUPER:{combo_expr}",
-            float(res.get("sharpe") or 0.0),
-            float(res.get("fitness") or 0.0),
-            float(res.get("turnover") or 0.15),
-            float(res.get("margin") or 0.0),
-            settings=plan.get("settings") if isinstance(plan.get("settings"), dict) else None,
-            submit_status="CONSULTANT_RESERVE",
-            source="DAILY_SUPERALPHA",
-        )
+    final_status = str(res.get("status") or "FAILED")
+    submit_res: dict[str, Any] | None = None
+
+    if ok:
+        final_status = "RESERVE_ARCHIVED"
+        if hasattr(client, "archive_qualified_alpha"):
+            client.archive_qualified_alpha(
+                aid,
+                f"SUPER:{combo_expr}",
+                float(res.get("sharpe") or 0.0),
+                float(res.get("fitness") or 0.0),
+                float(res.get("turnover") or 0.15),
+                float(res.get("margin") or 0.0),
+                settings=plan.get("settings") if isinstance(plan.get("settings"), dict) else None,
+                submit_status="CONSULTANT_RESERVE",
+                source="DAILY_SUPERALPHA",
+            )
+        if is_auto_submit_enabled() and hasattr(client, "submit_daily_superalpha"):
+            try:
+                submit_res = client.submit_daily_superalpha(aid, region=plan_region, day_str=day)
+                if isinstance(submit_res, dict) and (submit_res.get("success") or str(submit_res.get("status") or "").upper() == "SUPERALPHA_DAILY_QUOTA_REACHED"):
+                    final_status = "SUBMITTED"
+                    print(f"[DAILY_SUPERALPHA] SuperAlpha {aid} finalized ({submit_res.get('status')}, region={plan_region}, combo={chosen_mode})", flush=True)
+                else:
+                    print(f"[DAILY_SUPERALPHA] Simulated {aid} (region={plan_region}, combo={chosen_mode}) but submit skipped/failed: {submit_res}", flush=True)
+            except Exception as _sub_exc:
+                _logger.debug("submit_daily_superalpha error: %s", _sub_exc)
+                submit_res = {"success": False, "error": str(_sub_exc)}
+
+    new_attempts = prior_attempts + 1
     try:
         with managed_connection(db_s, immediate_write=True) as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO superalpha_daily_runs (run_date, alpha_id, status, created_at) VALUES (?, ?, ?, ?)",
-                (day, aid, "RESERVE_ARCHIVED" if ok else str(res.get("status") or "FAILED"), now_iso),
+                "INSERT OR REPLACE INTO superalpha_daily_runs (run_date, alpha_id, status, created_at, attempts) VALUES (?, ?, ?, ?, ?)",
+                (day, aid, final_status, now_iso, new_attempts),
             )
     except Exception as _ins_exc:
         _logger.debug("superalpha_daily_runs write failed: %s", _ins_exc)
-    return {"ran": True, "success": ok, "alpha_id": aid, "result": res}
+    return {
+        "ran": True,
+        "success": ok,
+        "submitted": final_status == "SUBMITTED",
+        "alpha_id": aid,
+        "region": plan_region,
+        "combo_mode": chosen_mode,
+        "attempts": new_attempts,
+        "result": res,
+        "submit_result": submit_res,
+    }
 
 
 def run_region_agnostic_probe(
@@ -1242,23 +1293,36 @@ def run_headless_miner(
                 if time.monotonic() >= cooldown_until:
                     dispatch_cap = max(1, min(eff_workers, _aimd["cap"]))
                     if is_consultant_mode():
-                        try:
-                            maybe_run_daily_super_alpha(client, vault.db_path)
-                        except Exception as _sa_exc:
-                            _logger.debug("maybe_run_daily_super_alpha skipped: %s", _sa_exc)
-                        if (time.monotonic() - _ra_probe_state["last_ts"]) >= 3600.0:
+                        # P108-delta: non-blocking daemon threads for SuperAlpha & Region-Agnostic probes
+                        if not _ra_probe_state.get("sa_running") and (time.monotonic() - float(_ra_probe_state.get("sa_last_ts", 0.0))) >= 3600.0:
+                            _ra_probe_state["sa_running"] = True
+                            _ra_probe_state["sa_last_ts"] = time.monotonic()
+                            def _bg_super_alpha() -> None:
+                                try:
+                                    maybe_run_daily_super_alpha(client, vault.db_path)
+                                except Exception as _sa_exc:
+                                    _logger.debug("maybe_run_daily_super_alpha skipped: %s", _sa_exc)
+                                finally:
+                                    _ra_probe_state["sa_running"] = False
+                            threading.Thread(target=_bg_super_alpha, name="brain-superalpha-bg", daemon=True).start()
+                        if not _ra_probe_state.get("ra_running") and (time.monotonic() - float(_ra_probe_state.get("last_ts", 0.0))) >= 3600.0:
+                            _ra_probe_state["ra_running"] = True
                             _ra_probe_state["last_ts"] = time.monotonic()
-                            try:
-                                from worldquant_brain.alpha_template_expander import _REGION_AGNOSTIC_FAMILIES
-                                _ra_idx = int(_ra_probe_state["idx"]) % len(_REGION_AGNOSTIC_FAMILIES)
-                                _ra_probe_state["idx"] = _ra_idx + 1
-                                _ra_res = run_region_agnostic_probe(client, _REGION_AGNOSTIC_FAMILIES[_ra_idx], quick_mode=True)
-                                if isinstance(_ra_res, dict) and _ra_res.get("alpha_id"):
-                                    _ra_res.setdefault("stage", "STAGE1")
-                                    _ra_res.setdefault("dataset_id", "region_agnostic_pv")
-                                    _handle_batch_results([_ra_res])
-                            except Exception as _ra_exc:
-                                _logger.debug("run_region_agnostic_probe skipped: %s", _ra_exc)
+                            def _bg_ra_probe() -> None:
+                                try:
+                                    from worldquant_brain.alpha_template_expander import _REGION_AGNOSTIC_FAMILIES
+                                    _ra_idx = int(_ra_probe_state.get("idx", 0)) % len(_REGION_AGNOSTIC_FAMILIES)
+                                    _ra_probe_state["idx"] = _ra_idx + 1
+                                    _ra_res = run_region_agnostic_probe(client, _REGION_AGNOSTIC_FAMILIES[_ra_idx], quick_mode=True)
+                                    if isinstance(_ra_res, dict) and _ra_res.get("alpha_id"):
+                                        _ra_res.setdefault("stage", "STAGE1")
+                                        _ra_res.setdefault("dataset_id", "region_agnostic_pv")
+                                        _handle_batch_results([_ra_res])
+                                except Exception as _ra_exc:
+                                    _logger.debug("run_region_agnostic_probe skipped: %s", _ra_exc)
+                                finally:
+                                    _ra_probe_state["ra_running"] = False
+                            threading.Thread(target=_bg_ra_probe, name="brain-ra-probe-bg", daemon=True).start()
                     _dyn_alloc: dict[str, Any] = {}
                     _explore_targets: list[dict[str, Any]] = []
                     _port_budget = dispatch_cap
@@ -1532,3 +1596,14 @@ def check_cookie_hot_wakeup(cookies_path: str | Path, last_mtime: float) -> tupl
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def run_p109_cooldown_and_rescue_hook(vault_db_path: str | Path, *, in_auth_cooldown: bool = False) -> dict[str, Any]:
+    """P109 hook: run offline 10-region prescreen during AUTH_COOLDOWN & pull NEAR_MISS rescue jobs."""
+    from worldquant_brain.near_miss_rescuer import load_near_miss_rescue_batch, run_offline_cooldown_prescreen_cycle
+
+    out: dict[str, Any] = {"cooldown_prescreen": None, "near_miss_rescue_jobs": []}
+    if in_auth_cooldown:
+        out["cooldown_prescreen"] = run_offline_cooldown_prescreen_cycle(vault_db_path)
+    out["near_miss_rescue_jobs"] = load_near_miss_rescue_batch(vault_db_path, limit=15)
+    return out

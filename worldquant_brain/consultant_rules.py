@@ -865,7 +865,7 @@ def build_superalpha_selection_plan(
     *,
     skeleton_fn: Any = None,
     max_components: int = 12,
-    combo_mode: str = "combo_a",
+    combo_mode: str = "low_turnover_fitness",
     region: str = "GLB",
     neutralization: str | None = None,
 ) -> dict[str, Any]:
@@ -897,6 +897,7 @@ def build_superalpha_selection_plan(
         reverse=True,
     )[: max(1, safe_int(max_components, 12))]
 
+    # P110: continuous weighted selection + AUTO region + complete SUPER settings
     combo_map = {
         "equal_weight": "1",
         "low_turnover_fitness": "1 / turnover",
@@ -904,11 +905,33 @@ def build_superalpha_selection_plan(
         "sharpe_boost": "trade_shares / hold_shares",
         "combo_a": "combo_a(alpha, nlength=255, mode='algo1')",
         "algo1": "combo_a(alpha, nlength=255, mode='algo1')",
+        "combo_a_algo2": "combo_a(alpha, nlength=255, mode='algo2')",
+        "algo2": "combo_a(alpha, nlength=255, mode='algo2')",
+        "combo_a_120": "combo_a(alpha, nlength=120, mode='algo1')",
     }
-    combo_expr = combo_map.get(combo_mode, "1 / turnover")
-    sel_expr = "own && (self_correlation < 0.25) && (prod_correlation < 0.70) && (turnover >= 0.02) && (turnover <= 0.40)"
-    reg_u = str(region or "GLB").strip().upper() or "GLB"
+    combo_expr = combo_map.get(combo_mode, "combo_a(alpha, nlength=255, mode='algo1')")
+    sel_expr = (
+        "own && (self_correlation < 0.30) && (prod_correlation < 0.70) "
+        "&& (turnover >= 0.02) && (turnover <= 0.40) && (operator_count <= 200) "
+        "? (sharpe * fitness) : 0"
+    )
+    reg_raw = str(region or "AUTO").strip().upper()
+    if reg_raw in ("", "AUTO"):
+        reg_counts: dict[str, int] = {}
+        for r in qualified:
+            _rs = r.get("settings") if isinstance(r.get("settings"), Mapping) else {}
+            _rr = str(r.get("region") or _rs.get("region") or "USA").strip().upper() or "USA"
+            reg_counts[_rr] = reg_counts.get(_rr, 0) + 1
+        if reg_counts.get("GLB", 0) >= 10:
+            reg_u = "GLB"
+        elif reg_counts:
+            reg_u = max(reg_counts.items(), key=lambda kv: (kv[1], kv[0] == "USA"))[0]
+        else:
+            reg_u = "USA"
+    else:
+        reg_u = reg_raw
     eff_neut = str(neutralization or ("COUNTRY" if reg_u == "GLB" else get_region_profile(reg_u).preferred_neutralizations[0])).strip().upper()
+    sel_limit = max(10, min(1000, max(50, len(selected))))
     return {
         "selected_count": len(selected),
         "selected_alpha_ids": [str(r.get("alpha_id") or r.get("brain_alpha_id") or "") for r in selected],
@@ -920,11 +943,20 @@ def build_superalpha_selection_plan(
         "settings": {
             "instrumentType": "EQUITY",
             "region": reg_u,
-            "universe": "TOP3000" if reg_u == "GLB" else get_region_profile(reg_u).default_universe,
+            "universe": "TOP3000" if reg_u in ("GLB", "USA") else get_region_profile(reg_u).default_universe,
             "delay": 1,
             "decay": 0,
             "neutralization": eff_neut,
             "truncation": 0.08,
+            "pasteurization": "ON",
+            "unitHandling": "VERIFY",
+            "nanHandling": "OFF",
+            "language": "FASTEXPR",
+            "visualization": False,
+            "maxTrade": "OFF",
+            "selectionLimit": sel_limit,
+            "selectionHandling": "POSITIVE",
+            "componentActivation": "IS",
         },
         "recommended_max_pairwise_corr": CONSULTANT_VALUE_FACTOR_THRESHOLDS["superalpha_max_pairwise_corr"],
     }
@@ -1563,3 +1595,19 @@ def get_quarter_submission_days_status(
         "quarter_start": q_start.isoformat(),
         "quarter_end": q_end.isoformat(),
     }
+
+
+def compute_consultant_edv_score(
+    *,
+    fitness: float,
+    region: str = "USA",
+    prod_correlation: float = 0.45,
+    pyramid_multiplier: float = 1.0,
+    is_power_pool_combined: bool = False,
+) -> float:
+    """P108 Expected Daily Value (EDV) ranking score for Consultant daily 4-slot optimization."""
+    prof = CONSULTANT_REGION_PROFILES.get(str(region or "USA").upper())
+    m_region = float(getattr(prof, "pyramid_weight", 1.0) if prof is not None else 1.0)
+    corr_factor = max(0.05, 1.0 - max(0.0, min(0.95, float(prod_correlation or 0.0))))
+    b_program = 1.30 if is_power_pool_combined else 1.0
+    return round(m_region * max(0.5, float(pyramid_multiplier or 1.0)) * corr_factor * max(0.0, float(fitness or 0.0)) * b_program, 6)

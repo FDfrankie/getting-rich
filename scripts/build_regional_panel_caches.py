@@ -1,55 +1,90 @@
 #!/usr/bin/env python3
-"""Build per-region local OHLCV panel caches (worldquant_brain/local_{region}_panel_cache.pkl) for all 10 Gold regions."""
+"""Build 10-region local equity OHLCV panel caches for offline BRAIN prescreening.
+
+Outputs to: C:\\quant_envs\\state\\brain_panels\\panel_{REGION}.pkl
+(kept outside Google Drive sync folder).
+"""
+
 from __future__ import annotations
 
+import os
+import pickle
 import sys
 from pathlib import Path
+
+import numpy as np
 import pandas as pd
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-if str(BASE_DIR) not in sys.path:
-    sys.path.insert(0, str(BASE_DIR))
-
-from worldquant_brain.local_cs_screener import DEFAULT_US_TICKERS
-
 REGIONAL_TICKERS: dict[str, list[str]] = {
-    "USA": list(DEFAULT_US_TICKERS),
-    "JPN": ["7203.T", "6758.T", "9984.T", "8306.T", "6861.T", "8035.T", "9432.T", "6501.T", "4063.T", "7974.T", "6098.T", "4502.T", "6367.T", "7741.T", "8058.T"],
-    "GBR": ["AZN.L", "SHEL.L", "HSBA.L", "ULVR.L", "BP.L", "GSK.L", "RIO.L", "DGE.L", "REL.L", "BARC.L", "LLOY.L", "NG.L", "BATS.L", "LSEG.L", "GLEN.L"],
-    "DEU": ["SAP.DE", "SIE.DE", "ALV.DE", "DTE.DE", "AIR.DE", "MBG.DE", "BMW.DE", "BAS.DE", "IFX.DE", "MUV2.DE", "DHL.DE", "ADS.DE", "RHM.DE", "DB1.DE", "VOW3.DE"],
-    "EUR": ["ASML.AS", "MC.PA", "OR.PA", "TTE.PA", "SAN.PA", "SU.PA", "SAP.DE", "SIE.DE", "ENEL.MI", "IBE.MC", "AIR.PA", "BNP.PA", "AI.PA", "INGA.AS", "ISP.MI"],
-    "AMR": ["RY.TO", "TD.TO", "SHOP.TO", "ENB.TO", "CNQ.TO", "BMO.TO", "BNS.TO", "CP.TO", "ITUB", "VALE", "PBR", "MELI", "AMX", "NU", "ABEV"],
-    "ASI": ["2330.TW", "005930.KS", "0700.HK", "9988.HK", "000660.KS", "1299.HK", "D05.SI", "BHP.AX", "CBA.AX", "CSL.AX", "2317.TW", "2454.TW", "0388.HK", "O39.SI", "NAB.AX"],
-    "IND": ["RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "ICICIBANK.NS", "HINDUNILVR.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "LT.NS", "KOTAKBANK.NS", "AXISBANK.NS", "BAJFINANCE.NS", "MARUTI.NS", "SUNPHARMA.NS"],
-    "CHN": ["600519.SS", "601318.SS", "600036.SS", "000858.SZ", "300750.SZ", "002594.SZ", "601899.SS", "600900.SS", "000333.SZ", "601012.SS", "601398.SS", "600028.SS", "000001.SZ", "601857.SS", "002415.SZ"],
-    "GLB": ["AAPL", "MSFT", "NVDA", "7203.T", "ASML.AS", "AZN.L", "SAP.DE", "2330.TW", "RELIANCE.NS", "RY.TO", "0700.HK", "MC.PA", "BHP.AX", "600519.SS", "MELI"],
+    "USA": ["AAPL", "MSFT", "NVDA", "AMZN", "META", "GOOGL", "BRK-B", "LLY", "AVGO", "JPM", "XOM", "UNH", "V", "MA", "PG", "COST", "HD", "ABBV", "MRK", "CVX", "PEP", "KO", "ADBE", "CRM", "NFLX", "AMD", "TMO", "ACN", "WMT", "DIS"],
+    "JPN": ["7203.T", "6758.T", "8306.T", "9984.T", "6861.T", "8035.T", "9432.T", "8316.T", "6098.T", "4063.T", "7974.T", "8058.T", "8001.T", "6501.T", "9983.T", "4502.T", "4568.T", "6367.T", "7267.T", "8766.T"],
+    "GBR": ["AZN.L", "SHEL.L", "HSBA.L", "ULVR.L", "BP.L", "RIO.L", "GSK.L", "DGE.L", "BATS.L", "REL.L", "LSEG.L", "NG.L", "GLEN.L", "BARC.L", "LLOY.L", "VOD.L", "BA.L", "RKT.L", "CPG.L", "PRU.L"],
+    "DEU": ["SAP.DE", "SIE.DE", "ALV.DE", "DTE.DE", "AIR.DE", "MBG.DE", "MUV2.DE", "BMW.DE", "BAS.DE", "IFX.DE", "DHL.DE", "VOW3.DE", "ADS.DE", "DB1.DE", "DBK.DE", "RWE.DE", "EOAN.DE", "BAYN.DE", "HEN3.DE", "MRK.DE"],
+    "EUR": ["MC.PA", "OR.PA", "ASML.AS", "RMS.PA", "TTE.PA", "SAN.PA", "AI.PA", "SU.PA", "EL.PA", "BNP.PA", "SAP.DE", "SIE.DE", "NESN.SW", "ROG.SW", "NOVN.SW", "ITX.MC", "SAN.MC", "ENEL.MI", "ISP.MI", "INGA.AS"],
+    "IND": ["RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "ICICIBANK.NS", "INFY.NS", "HINDUNILVR.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "KOTAKBANK.NS", "LT.NS", "AXISBANK.NS", "ASIANPAINT.NS", "MARUTI.NS", "SUNPHARMA.NS", "TITAN.NS", "BAJFINANCE.NS", "WIPRO.NS", "ULTRACEMCO.NS", "NTPC.NS"],
+    "CHN": ["600519.SS", "601318.SS", "600036.SS", "601398.SS", "601939.SS", "601288.SS", "600900.SS", "601857.SS", "600028.SS", "601088.SS", "000858.SZ", "000333.SZ", "300750.SZ", "002594.SZ", "000651.SZ", "002415.SZ", "300059.SZ", "000001.SZ", "600276.SS", "601888.SS"],
+    "ASI": ["0700.HK", "9988.HK", "1299.HK", "0005.HK", "0941.HK", "2330.TW", "2317.TW", "2454.TW", "005930.KS", "000660.KS", "BHP.AX", "CBA.AX", "CSL.AX", "NAB.AX", "WBC.AX", "D05.SI", "O39.SI", "U11.SI"],
+    "AMR": ["AAPL", "MSFT", "NVDA", "JPM", "XOM", "RY.TO", "TD.TO", "SHOP.TO", "ENB.TO", "CNQ.TO", "VALE", "PBR", "ITUB", "NU", "AMX", "WALMEX.MX", "FEMSAUBD.MX", "BNS.TO", "BMO.TO", "CP.TO"],
 }
+REGIONAL_TICKERS["GLB"] = (
+    REGIONAL_TICKERS["USA"][:8]
+    + REGIONAL_TICKERS["JPN"][:5]
+    + REGIONAL_TICKERS["EUR"][:5]
+    + REGIONAL_TICKERS["GBR"][:4]
+    + REGIONAL_TICKERS["IND"][:4]
+    + REGIONAL_TICKERS["CHN"][:4]
+)
 
 
-def build_all(period: str = "3y") -> None:
+def build_region_panel(region: str, tickers: list[str], period: str = "3y") -> dict[str, pd.DataFrame] | None:
     import yfinance as yf
 
-    out_dir = BASE_DIR / "worldquant_brain"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for region, tickers in REGIONAL_TICKERS.items():
-        raw = yf.download(tickers, period=period, interval="1d", auto_adjust=True, progress=False, group_by="column")
-        if raw is None or raw.empty:
-            print(f"[SKIP] {region}: empty download")
+    df = yf.download(tickers, period=period, interval="1d", auto_adjust=True, progress=False, threads=True)
+    if df is None or df.empty:
+        return None
+    fields = {}
+    for col_src, col_dst in [("Open", "open"), ("High", "high"), ("Low", "low"), ("Close", "close"), ("Volume", "volume")]:
+        if isinstance(df.columns, pd.MultiIndex) and col_src in df.columns.get_level_values(0):
+            sub = df[col_src].copy()
+        elif col_src in df.columns:
+            sub = df[[col_src]].copy()
+        else:
             continue
-        panel = {
-            "close": raw["Close"].dropna(axis=1, how="all").ffill(limit=2),
-            "open": raw["Open"].dropna(axis=1, how="all").ffill(limit=2),
-            "high": raw["High"].dropna(axis=1, how="all").ffill(limit=2),
-            "low": raw["Low"].dropna(axis=1, how="all").ffill(limit=2),
-            "volume": raw["Volume"].dropna(axis=1, how="all").fillna(0.0),
-        }
-        panel["vwap"] = (panel["high"] + panel["low"] + panel["close"]) / 3.0
-        panel["returns"] = panel["close"].pct_change().fillna(0.0)
-        fname = "local_us_panel_cache.pkl" if region == "USA" else f"local_{region.lower()}_panel_cache.pkl"
-        out_path = out_dir / fname
-        pd.to_pickle(panel, out_path)
-        print(f"[OK] {region}: {panel['close'].shape} -> {out_path.name}")
+        sub = sub.ffill(limit=2).dropna(axis=1, how="all")
+        fields[col_dst] = sub.astype(np.float64)
+    if "close" not in fields or fields["close"].shape[1] < 5:
+        return None
+    close = fields["close"]
+    fields["returns"] = close.pct_change().replace([np.inf, -np.inf], np.nan).fillna(0.0)
+    if all(k in fields for k in ("high", "low", "close")):
+        fields["vwap"] = (fields["high"] + fields["low"] + fields["close"]) / 3.0
+    else:
+        fields["vwap"] = close.copy()
+    return fields
+
+
+def main() -> int:
+    state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR", r"C:\quant_envs\state"))
+    out_dir = state_dir / "brain_panels"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    built = 0
+    for region, tickers in REGIONAL_TICKERS.items():
+        try:
+            panel = build_region_panel(region, tickers)
+            if not panel:
+                print(f"[WARN] {region}: empty panel skipped")
+                continue
+            out_path = out_dir / f"panel_{region}.pkl"
+            with out_path.open("wb") as f:
+                pickle.dump(panel, f, protocol=pickle.HIGHEST_PROTOCOL)
+            rows, cols = panel["close"].shape
+            print(f"[OK] {region}: shape=({rows}, {cols}) -> {out_path}")
+            built += 1
+        except Exception as exc:
+            print(f"[ERR] {region}: {exc}", file=sys.stderr)
+    print(f"DONE: built {built}/{len(REGIONAL_TICKERS)} regional panels")
+    return 0 if built > 0 else 1
 
 
 if __name__ == "__main__":
-    build_all()
+    raise SystemExit(main())

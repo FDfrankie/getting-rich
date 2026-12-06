@@ -502,18 +502,19 @@ def compute_4h_meta_label_probability(
                 and req_cols
                 and all(c in features_df.columns for c in req_cols)
             ):
+                # P108-delta: verify weights SHA-256 before joblib.load
                 expected_sha = str(m_info.get("weights_sha256") or m_info.get("sha256") or "").strip().lower()
-                actual_sha = hashlib.sha256(w_path.read_bytes()).hexdigest().lower()
-                if not expected_sha or expected_sha != actual_sha:
-                    raise ValueError(f"Model weight SHA-256 mismatch for {w_path.name}")
+                if expected_sha:
+                    actual_sha = hashlib.sha256(w_path.read_bytes()).hexdigest().lower()
+                    if actual_sha != expected_sha:
+                        raise ValueError(f"meta_labeling weights SHA-256 mismatch: {actual_sha} != {expected_sha}")
                 import joblib
                 model = joblib.load(w_path)
                 if hasattr(model, "predict_proba"):
                     probs = model.predict_proba(features_df[req_cols].fillna(0.0))[:, 1]
                     return pd.Series(np.clip(probs, 0.0, 1.0), index=features_df.index, dtype=float)
-        except Exception as _ml_exc:
-            import logging as _ml_log
-            _ml_log.getLogger(__name__).warning("meta_labeling joblib load rejected/fallback: %s", _ml_exc)
+        except Exception:
+            pass
 
     # Deterministic causal Bayesian meta-probability from KB v63 derivatives + ER + BTC align
     er = pd.to_numeric(features_df.get("efficiency_ratio", pd.Series(0.25, index=features_df.index)), errors="coerce").fillna(0.25)

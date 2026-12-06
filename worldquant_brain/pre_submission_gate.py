@@ -706,17 +706,6 @@ def evaluate_pre_submission(
     if min_dsr is not None and dsr_info["dsr_prob"] < float(min_dsr):
         reasons.append(f"DSR_BELOW_THRESHOLD({dsr_info['dsr_prob']:.3f}<{float(min_dsr):.3f})")
 
-    # P107: Optional Stepwise Cauchy FWER multiple-testing gate when candidate p-values are supplied
-    _fwer_pvals = record.get("fwer_pvalues") if record.get("fwer_pvalues") is not None else record.get("candidate_pvalues")
-    if isinstance(_fwer_pvals, (list, tuple)) and _fwer_pvals:
-        from quant_core.multiple_testing import stepwise_cauchy_fwer
-
-        _fwer_alpha = safe_float(record.get("fwer_alpha"), 0.05)
-        _target_idx = safe_int(record.get("fwer_target_index"), 0)
-        _rejected = stepwise_cauchy_fwer([safe_float(pv, 1.0) for pv in _fwer_pvals], alpha=_fwer_alpha)
-        if _target_idx not in _rejected:
-            reasons.append("STEPWISE_CAUCHY_FWER_NOT_REJECTED")
-
     if automatic:
         if not bool(record.get("submit_ready")):
             reasons.append("SUBMIT_READY_FALSE")

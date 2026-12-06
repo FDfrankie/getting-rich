@@ -291,3 +291,11 @@ export function initCryptoPanel(isActiveFn) {
 
   startCryptoChartPolling(isActiveFn);
 }
+
+// P108: Sync mode & strategy dropdowns with backend truth on refresh
+export function syncCryptoSelectors(d) {
+  const modeSel = document.getElementById('modeSelect');
+  if (modeSel && d && d.mode && modeSel.value !== d.mode) modeSel.value = d.mode;
+  const stratSel = document.getElementById('strategySelect');
+  if (stratSel && d && d.strategy && stratSel.value !== d.strategy) stratSel.value = d.strategy;
+}

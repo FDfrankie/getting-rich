@@ -266,6 +266,57 @@ def evaluate_fastexpr_panel(expression: str, panel: Mapping[str, pd.DataFrame]) 
     return _as_df(res).replace([np.inf, -np.inf], np.nan)
 
 
+# P108: 10 Gold Regions Ticker Pools for Local Cross-Sectional Pre-Screening
+REGION_TICKER_POOLS: dict[str, tuple[str, ...]] = {
+    "USA": DEFAULT_US_TICKERS,
+    "JPN": (
+        "7203.T", "6758.T", "9984.T", "8306.T", "6861.T", "6501.T", "8035.T", "9432.T", "4063.T", "8058.T",
+        "8001.T", "8031.T", "9983.T", "4502.T", "4568.T", "6098.T", "6367.T", "6902.T", "7267.T", "7974.T",
+        "8316.T", "8411.T", "8766.T", "9433.T", "9434.T", "4519.T", "6273.T", "6702.T", "6752.T", "7741.T",
+    ),
+    "GBR": (
+        "AZN.L", "SHEL.L", "HSBA.L", "ULVR.L", "BP.L", "RIO.L", "GSK.L", "DGE.L", "BATS.L", "REL.L",
+        "GLEN.L", "LSEG.L", "NG.L", "BARC.L", "LLOY.L", "NWG.L", "PRU.L", "AAL.L", "BA.L", "CPG.L",
+        "EXPN.L", "HLN.L", "IMB.L", "INF.L", "RKT.L", "RR.L", "STAN.L", "TSCO.L", "VOD.L", "SSE.L",
+    ),
+    "DEU": (
+        "SAP.DE", "SIE.DE", "ALV.DE", "DTE.DE", "AIR.DE", "MBG.DE", "BMW.DE", "MUV2.DE", "BAS.DE", "IFX.DE",
+        "DHL.DE", "ADS.DE", "VOW3.DE", "BAYN.DE", "DB1.DE", "DBK.DE", "EOAN.DE", "RWE.DE", "MRK.DE", "HEN3.DE",
+        "BEI.DE", "CON.DE", "FRE.DE", "HEI.DE", "MTX.DE", "P911.DE", "RHM.DE", "SHL.DE", "SRT3.DE", "SY1.DE",
+    ),
+    "EUR": (
+        "ASML.AS", "MC.PA", "OR.PA", "RMS.PA", "TTE.PA", "SAN.PA", "SU.PA", "AI.PA", "EL.PA", "BNP.PA",
+        "SAP.DE", "SIE.DE", "ALV.DE", "ENEL.MI", "ISP.MI", "UCG.MI", "IBE.MC", "SAN.MC", "ITX.MC", "BBVA.MC",
+        "ADYEN.AS", "INGA.AS", "PRX.AS", "ABI.BR", "NOVO-B.CO", "NESN.SW", "ROG.SW", "NOVN.SW", "UBS", "FER.MC",
+    ),
+    "AMR": (
+        "RY.TO", "TD.TO", "SHOP.TO", "ENB.TO", "CNR.TO", "BN.TO", "BMO.TO", "BNS.TO", "CP.TO", "CSU.TO",
+        "SU.TO", "CNQ.TO", "TRP.TO", "BCE.TO", "MFC.TO", "PETR4.SA", "VALE3.SA", "ITUB4.SA", "BBDC4.SA", "ABEV3.SA",
+        "WEGE3.SA", "BBAS3.SA", "B3SA3.SA", "RENT3.SA", "AMXL.MX", "WALMEX.MX", "FEMSAUBD.MX", "GFNORTEO.MX", "CEMEXCPO.MX", "GMEXICOB.MX",
+    ),
+    "ASI": (
+        "2330.TW", "2317.TW", "2454.TW", "005930.KS", "000660.KS", "0700.HK", "9988.HK", "3690.HK", "1299.HK", "0941.HK",
+        "D05.SI", "O39.SI", "U11.SI", "BHP.AX", "CBA.AX", "CSL.AX", "NAB.AX", "WBC.AX", "ANZ.AX", "WES.AX",
+        "7203.T", "6758.T", "9984.T", "8306.T", "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "BBCA.JK", "DELTA.BK",
+    ),
+    "IND": (
+        "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "ICICIBANK.NS", "INFY.NS", "HINDUNILVR.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "LT.NS",
+        "KOTAKBANK.NS", "AXISBANK.NS", "ASIANPAINT.NS", "MARUTI.NS", "SUNPHARMA.NS", "TITAN.NS", "BAJFINANCE.NS", "WIPRO.NS", "ULTRACEMCO.NS", "NTPC.NS",
+        "POWERGRID.NS", "ONGC.NS", "TATAMOTORS.NS", "TATASTEEL.NS", "JSWSTEEL.NS", "M&M.NS", "ADANIENT.NS", "ADANIPORTS.NS", "HCLTECH.NS", "DRREDDY.NS",
+    ),
+    "GLB": (
+        "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "JPM", "XOM", "LLY", "AVGO",
+        "ASML.AS", "MC.PA", "SAP.DE", "AZN.L", "SHEL.L", "7203.T", "6758.T", "8306.T", "2330.TW", "0700.HK",
+        "9988.HK", "RELIANCE.NS", "TCS.NS", "RY.TO", "BHP.AX", "CBA.AX", "005930.KS", "NOVO-B.CO", "NESN.SW", "D05.SI",
+    ),
+    "CHN": (
+        "600519.SS", "601398.SS", "601939.SS", "601288.SS", "601857.SS", "600036.SS", "601318.SS", "600900.SS", "601088.SS", "600276.SS",
+        "000858.SZ", "300750.SZ", "002594.SZ", "000333.SZ", "000651.SZ", "002415.SZ", "300059.SZ", "600887.SS", "600309.SS", "601888.SS",
+        "600028.SS", "601628.SS", "601601.SS", "600030.SS", "000001.SZ", "002475.SZ", "300760.SZ", "601012.SS", "603288.SS", "000568.SZ",
+    ),
+}
+
+
 class LocalCrossSectionalScreener:
     """Fast local multi-stock cross-sectional pre-screener for PV alphas."""
 
@@ -281,11 +332,13 @@ class LocalCrossSectionalScreener:
         max_workers: int = 4,
     ) -> None:
         self.region = str(region or "USA").strip().upper() or "USA"
-        _default_cache = (
-            Path(__file__).resolve().parent / "local_us_panel_cache.pkl"
-            if self.region == "USA"
-            else Path(__file__).resolve().parent / f"local_{self.region.lower()}_panel_cache.pkl"
-        )
+        _state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR", r"C:\quant_envs\state")) / "brain_panels"
+        _panel_candidates = [
+            _state_dir / f"panel_{self.region}.parquet",
+            _state_dir / f"panel_{self.region}.pkl",
+            Path(__file__).resolve().parent / ("local_us_panel_cache.pkl" if self.region == "USA" else f"local_{self.region.lower()}_panel_cache.pkl"),
+        ]
+        _default_cache = next((c for c in _panel_candidates if c.exists()), _panel_candidates[1])
         self.cache_path = Path(cache_path) if cache_path else _default_cache
         self.min_local_sharpe = float(min_local_sharpe)
         self.max_local_turnover = float(max_local_turnover)
@@ -306,15 +359,14 @@ class LocalCrossSectionalScreener:
                 if isinstance(loaded, dict) and "close" in loaded and isinstance(loaded["close"], pd.DataFrame):
                     self._panel = loaded
                     return self._panel
-            except Exception as _lcs_exc:
-                import logging as _lcs_log
-                _lcs_log.getLogger(__name__).debug("local_cs_screener panel load fallback: %s", _lcs_exc)
+            except Exception:
+                pass
         if not allow_download:
             return None
         try:
             import yfinance as yf
             raw = yf.download(
-                list(DEFAULT_US_TICKERS),
+                list(REGION_TICKER_POOLS.get(self.region, DEFAULT_US_TICKERS)),
                 period=period,
                 interval="1d",
                 auto_adjust=True,

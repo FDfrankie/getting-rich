@@ -641,17 +641,47 @@ def pop_prescreened_batch(
             """,
             (now_iso,),
         )
-        rows = conn.execute(
-            """
-            SELECT expr_hash, expression, local_sharpe, local_fitness
+        # P108: Strictly reject negative/zero Sharpe locally & interleave across all available regions (Round-Robin)
+        from worldquant_brain.consultant_rules import CONSULTANT_REGION_PROFILES
+
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(local_prescreened_alphas)").fetchall()}
+        has_reg = "region" in cols
+        has_dly = "delay" in cols
+        sel_reg = "COALESCE(UPPER(region), 'USA')" if has_reg else "'USA'"
+        sel_dly = "COALESCE(delay, 1)" if has_dly else "1"
+        raw_rows = conn.execute(
+            f"""
+            SELECT expr_hash, expression, local_sharpe, local_fitness, {sel_reg} AS reg, {sel_dly} AS dly
             FROM local_prescreened_alphas
             WHERE status = 'PENDING_API_UNLOCK'
+              AND local_sharpe > 0.0
+              AND local_fitness > 0.0
             ORDER BY local_fitness DESC, local_sharpe DESC
             LIMIT ?
             """,
-            (max(1, int(batch_size)),),
+            (max(10, int(batch_size) * 10),),
         ).fetchall()
-        for eh, expr, lsh, lfit in rows:
+        # Interleave across regions so no single batch is USA-only when non-US candidates exist
+        by_reg: dict[str, list[tuple]] = {}
+        for r in raw_rows:
+            by_reg.setdefault(str(r[4] or "USA").upper(), []).append(r)
+        # Prioritize non-USA regions first, then USA, rotating round-robin
+        reg_order = [r for r in by_reg.keys() if r != "USA"] + (["USA"] if "USA" in by_reg else [])
+        rows = []
+        while len(rows) < max(1, int(batch_size)) and reg_order:
+            next_order = []
+            for rkey in reg_order:
+                bucket = by_reg.get(rkey) or []
+                if bucket and len(rows) < max(1, int(batch_size)):
+                    rows.append(bucket.pop(0))
+                if bucket:
+                    next_order.append(rkey)
+            reg_order = next_order
+        for eh, expr, lsh, lfit, reg_code, dly_val in rows:
+            reg_u = str(reg_code or "USA").upper()
+            prof = CONSULTANT_REGION_PROFILES.get(reg_u) or CONSULTANT_REGION_PROFILES.get("USA")
+            univ = str(getattr(prof, "default_universe", "TOP3000") if prof is not None else "TOP3000")
+            neut = str(getattr(prof, "default_neutralization", "SUBINDUSTRY") if prof is not None else "SUBINDUSTRY")
             conn.execute(
                 "UPDATE local_prescreened_alphas SET status = 'DISPATCHED', dispatched_at = ?, leased_until = ? WHERE expr_hash = ?",
                 (now_iso, lease_iso, eh),
@@ -660,10 +690,16 @@ def pop_prescreened_batch(
                 {
                     "expr_hash": str(eh),
                     "expression": str(expr),
-                    "settings": {"region": "USA", "delay": 1, "universe": "TOP3000", "neutralization": "SUBINDUSTRY", "simulationMode": "QUICK"},  # regional override via pop_prescreened_batch(region=...)
+                    "settings": {
+                        "region": reg_u,
+                        "delay": int(dly_val or 1),
+                        "universe": univ,
+                        "neutralization": neut,
+                        "simulationMode": "QUICK",
+                    },
                     "stage": "STAGE1",
-                    "dataset_id": "local_prescreened_pv",
-                    "probe": f"local_pre_sh{float(lsh):.2f}",
+                    "dataset_id": f"local_prescreened_pv_{reg_u.lower()}",
+                    "probe": f"local_pre_{reg_u}_sh{float(lsh):.2f}",
                 }
             )
         conn.commit()

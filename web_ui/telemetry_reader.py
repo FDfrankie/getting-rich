@@ -187,6 +187,31 @@ class TelemetryReaderMixin:
 
         recon_snap = self._parse_recon_snapshot(now)
 
+        if req_mode == TradingMode.BITUNIX_LIVE:
+            bclient = getattr(self, "bitunix_client", None)
+            is_live_ok = bool(bclient is not None and getattr(bclient, "is_live", False))
+            if not is_live_ok:
+                ctx = RuntimeTradingContext.degraded_from_remote(
+                    TradingMode.BITUNIX_LIVE,
+                    account_id="bitunix-degraded",
+                    venue="BITUNIX_LIVE",
+                    reason="BITUNIX_AUTH_OR_CONNECTION_UNAVAILABLE",
+                    connection_state=ConnectionState.AUTH_FAILED,
+                )
+                return TradingSnapshot(
+                    context=ctx,
+                    connection=ConnectionSnapshot("BITUNIX_LIVE", False, False, None, None, "AUTH_FAILED", "Bitunix live unavailable; no fake paper values shown"),
+                    market=MarketSnapshot(self.active_bot.symbol, self.active_bot.symbol, "PERPETUAL", "USDT", None, None, "UNAVAILABLE", None, None),
+                    account=AccountSnapshot(None, None, None, None, None, None, None, "USDT", source="UNAVAILABLE", timestamp=None),
+                    positions=(),
+                    open_orders=(),
+                    reconciliation=recon_snap,
+                    risk=RiskSnapshot(False, ("VIEW", "REDUCE_ONLY", "CLOSE_ALL"), ("BITUNIX_UNAVAILABLE",)),
+                    configured_strategy=self.bot_strategy_name,
+                    effective_strategy=self.bot_strategy_name,
+                    model_id=None,
+                ).validated()
+
         if req_mode == TradingMode.BINANCE_TESTNET:
             t0 = time.perf_counter()
             probe_fn = getattr(self.testnet_client, "probe_authenticated_connection", None)

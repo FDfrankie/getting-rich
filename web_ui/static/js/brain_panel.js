@@ -152,25 +152,9 @@ export async function fetchAlphas() {
     setText('brainAvgFitness', Number(s.avg_fitness || 0).toFixed(2));
     setText('brainAvgTurnover', `${Number(s.avg_turnover_pct || 0).toFixed(2)}%`);
 
-    const autoSubmitFrozen = d.auto_submit_enabled === false;
-    const submitBtn = document.getElementById('btnSubmitNewAlpha');
-    if (submitBtn) {
-      submitBtn.disabled = autoSubmitFrozen;
-      submitBtn.title = autoSubmitFrozen ? '自動提交已凍結 (BRAIN_AUTO_SUBMIT_ENABLED=false)' : '';
-    }
-
     const list = document.getElementById('alphaList');
     if (!list) return;
     clearEl(list);
-    if (autoSubmitFrozen) {
-      list.appendChild(
-        createEl('div', {
-          attrs: { id: 'brainAutoSubmitFrozenBanner' },
-          className: 'stat-card text-xs text-amber mb-2',
-          text: '⚠️ BRAIN 自動提交已凍結 (BRAIN_AUTO_SUBMIT_ENABLED=false)，Submit 按鈕已鎖定。',
-        })
-      );
-    }
     const rows = Array.isArray(d.alphas) ? d.alphas : [];
     if (rows.length === 0) {
       list.appendChild(createEl('div', { className: 'stat-card text-xs text-muted', text: '尚無已完成 BRAIN 官方模擬的 Alpha，背景 Worker 持續挖掘中。' }));
@@ -190,12 +174,9 @@ export async function fetchAlphas() {
         actionNode = createEl('button', {
           type: 'button',
           className: 'btn btn-emerald btn-sm',
-          text: autoSubmitFrozen ? 'Submit 已凍結' : '驗證並正式 Submit',
+          text: '驗證並正式 Submit',
         });
-        actionNode.disabled = autoSubmitFrozen;
-        if (!autoSubmitFrozen) {
-          actionNode.addEventListener('click', () => submitDirectAlpha(a.id, rawId));
-        }
+        actionNode.addEventListener('click', () => submitDirectAlpha(a.id, rawId));
       } else if (st === 'SUBMITTED') {
         actionNode = createEl('span', { className: 'badge badge-emerald', text: '已正式提交' });
       } else {

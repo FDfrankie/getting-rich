@@ -14,6 +14,7 @@ import logging.handlers
 import os
 import faulthandler
 import sys
+from pathlib import Path
 
 _CRASH_LOG_FH = None
 try:
@@ -31,7 +32,6 @@ except Exception as _fh_exc:
     faulthandler.enable()
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 
