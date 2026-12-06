@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Programmatic full authenticated BRAIN catalog dumper (uses existing session cookie; 0 extra logins).
+
+Collects bulk structured data that is inefficient to browse manually:
+1. Full /operators catalog (name, category, scope, definition, description, level).
+2. Full /data-sets catalog across all unlocked regions (USA, GLB, EUR, ASI, CHN, JPN, AMR, IND, DEU, GBR + KOR/HKG/TWN probe) for Delay 1 & Delay 0.
+3. Top high-Value-Score & Alphas=0 (unlimited free simulation!) data fields per region.
+4. Live /users/self/pyramid-multipliers and /users/self/pyramid-alpha-summary.
+Outputs gzipped JSON to data/brain_full_authenticated_catalog.json.gz.
+"""
+from __future__ import annotations
+
+import gzip
+import json
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from worldquant_brain.brain_client import BrainClient  # noqa: E402
+
+REGIONS_UNIVERSE: list[tuple[str, str, list[int]]] = [
+    ("USA", "TOP3000", [1, 0]),
+    ("JPN", "TOP1600", [1, 0]),
+    ("AMR", "TOP600", [1, 0]),
+    ("GBR", "TOP700", [1, 0]),
+    ("EUR", "TOP2500", [1, 0]),
+    ("DEU", "TOP500", [1, 0]),
+    ("ASI", "MINVOL1M", [1]),
+    ("IND", "TOP500", [1]),
+    ("GLB", "TOP3000", [1]),
+    ("CHN", "TOP2000U", [1, 0]),
+    # Campaign unlock probes (2026/12/07 - 2027/01/03 KOR/HKG/TWN 2X-3X Theme)
+    ("KOR", "TOP600", [1]),
+    ("HKG", "TOP500", [1]),
+    ("TWN", "TOP500", [1]),
+]
+
+
+def _get_json(client: BrainClient, url: str, params: dict[str, Any] | None = None, timeout: float = 25.0) -> Any:
+    for attempt in range(4):
+        resp = client.session.get(url, params=params, timeout=timeout)
+        if resp.status_code == 200 and resp.content:
+            return resp.json()
+        if resp.status_code == 429:
+            ra = float(resp.headers.get("Retry-After") or (2.0 * (attempt + 1)))
+            time.sleep(min(15.0, max(1.0, ra)))
+            continue
+        return None
+    return None
+
+
+def main() -> int:
+    client = BrainClient()
+    t_val = ""
+    env_p = Path(__file__).resolve().parents[1] / ".env"
+    if env_p.exists():
+        for ln in env_p.read_text(encoding="utf-8-sig").splitlines():
+            s = ln.strip()
+            if s and not s.startswith("#") and "=" in s and s.split("=", 1)[0].strip() in ("BRAIN_T_COOKIE", "BRAIN_COOKIE"):
+                v = s.split("=", 1)[1].strip()
+                if v:
+                    t_val = v
+    if t_val:
+        cookies = {"t": t_val} if "=" not in t_val else dict(pt.strip().split("=", 1) for pt in t_val.split(";") if "=" in pt)
+        client.session.cookies.update(cookies)
+    chk = client.session.get(f"{client.BASE_URL.rstrip('/')}/users/self", timeout=15)
+    if chk.status_code != 200:
+        if not client.authenticate():
+            print("AUTH_FAILED:", getattr(client, "last_auth_error", ""))
+            return 1
+
+    base = client.BASE_URL.rstrip("/")
+    taipei_now = datetime.now(timezone(timedelta(hours=8))).isoformat()
+    out: dict[str, Any] = {
+        "generated_at_taipei": taipei_now,
+        "operators": [],
+        "pyramid_multipliers": None,
+        "pyramid_summary": None,
+        "regions": {},
+        "unused_zero_alpha_fields_sample": {},
+    }
+
+    # 1. Operators
+    ops = _get_json(client, f"{base}/operators")
+    if isinstance(ops, list):
+        out["operators"] = ops
+    elif isinstance(ops, dict) and isinstance(ops.get("results"), list):
+        out["operators"] = ops["results"]
+
+    # 2. Live Pyramids
+    out["pyramid_multipliers"] = _get_json(client, f"{base}/users/self/pyramid-multipliers")
+    out["pyramid_summary"] = _get_json(client, f"{base}/users/self/pyramid-alpha-summary")
+
+    # 3. All regions datasets (paginated) + Alphas=0 free-sim fields per region
+    total_ds = 0
+    total_zero_fields = 0
+    for reg, univ, delays in REGIONS_UNIVERSE:
+        reg_entry: dict[str, Any] = {"universe": univ, "delays": {}}
+        for dly in delays:
+            ds_list: list[dict[str, Any]] = []
+            offset = 0
+            while True:
+                page = _get_json(
+                    client,
+                    f"{base}/data-sets",
+                    params={
+                        "instrumentType": "EQUITY",
+                        "region": reg,
+                        "delay": dly,
+                        "universe": univ,
+                        "limit": 50,
+                        "offset": offset,
+                    },
+                )
+                if not isinstance(page, dict):
+                    break
+                results = page.get("results") or []
+                if not results:
+                    break
+                ds_list.extend(results)
+                offset += len(results)
+                if offset >= int(page.get("count") or 0) or len(results) < 50:
+                    break
+                time.sleep(0.25)
+            if ds_list:
+                reg_entry["delays"][str(dly)] = {
+                    "count": len(ds_list),
+                    "datasets": ds_list,
+                }
+                total_ds += len(ds_list)
+        if reg_entry["delays"]:
+            out["regions"][reg] = reg_entry
+            # Fetch up to 200 unused (alphaCount=0) fields on D1 for unlimited free simulations
+            zf = _get_json(
+                client,
+                f"{base}/data-fields",
+                params={
+                    "instrumentType": "EQUITY",
+                    "region": reg,
+                    "delay": 1,
+                    "universe": univ,
+                    "alphaCount": 0,
+                    "limit": 50,
+                    "offset": 0,
+                },
+            )
+            if isinstance(zf, dict) and zf.get("results"):
+                out["unused_zero_alpha_fields_sample"][reg] = {
+                    "total_zero_alpha_fields": int(zf.get("count") or len(zf["results"])),
+                    "sample": [
+                        {
+                            "id": f.get("id"),
+                            "dataset": (f.get("dataset") or {}).get("id") if isinstance(f.get("dataset"), dict) else f.get("dataset"),
+                            "type": f.get("type"),
+                            "coverage": f.get("coverage"),
+                            "userCount": f.get("userCount"),
+                            "alphaCount": f.get("alphaCount"),
+                        }
+                        for f in zf["results"]
+                    ],
+                }
+                total_zero_fields += int(zf.get("count") or 0)
+
+    out_path = ROOT / "data" / "brain_full_authenticated_catalog.json.gz"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(out_path, "wt", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False)
+
+    print(
+        f"CATALOG_DUMP_OK regions={len(out['regions'])} datasets={total_ds} "
+        f"ops={len(out['operators'])} zero_alpha_fields_total={total_zero_fields} "
+        f"bytes={out_path.stat().st_size} file={out_path.name}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
