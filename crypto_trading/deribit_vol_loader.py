@@ -10,7 +10,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 _DERIBIT_DVOL_URL = "https://www.deribit.com/api/v2/public/get_volatility_index_data"
+_DERIBIT_BOOK_SUMMARY_URL = "https://www.deribit.com/api/v2/public/get_book_summary_by_currency"
 _DVOL_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_SKEW_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
 def _to_utc_datetime(ts: Any = None) -> datetime:
@@ -131,6 +133,101 @@ def fetch_deribit_dvol_snapshot(
             "extreme_spike": False,
             "expiry_gamma_window": expiry_win,
             "throttle_multiplier": 0.5 if expiry_win else 1.0,
+            "offline_fallback": True,
+            "from_cache": False,
+            "error": type(exc).__name__,
+        }
+
+
+def fetch_deribit_25d_skew_snapshot(
+    currency: str = "BTC",
+    *,
+    ttl_sec: float = 900.0,
+    allow_network: bool = True,
+    timeout: float = 4.0,
+    now: Any = None,
+) -> dict[str, Any]:
+    """Fetch read-only Deribit 25-delta option put-call IV skew snapshot (15-min TTL cache, safe offline fallback)."""
+    ccy = str(currency or "BTC").strip().upper()
+    if ccy not in ("BTC", "ETH"):
+        ccy = "BTC"
+    _hour_bucket = int(_to_utc_datetime(now).timestamp() // 3600)
+    cache_key = f"{ccy}_{_hour_bucket}"
+    now_mono = time.monotonic()
+    cached = _SKEW_CACHE.get(cache_key)
+    if cached is not None and (now_mono - cached[0]) < max(1.0, float(ttl_sec)):
+        snap = dict(cached[1])
+        snap["from_cache"] = True
+        return snap
+
+    if not allow_network or os.getenv("DERIBIT_OFFLINE", "").strip().lower() in ("1", "true", "yes"):
+        return {
+            "currency": ccy,
+            "skew_25d": 0.0,
+            "skew_25d_zscore": 0.0,
+            "put_25d_iv": None,
+            "call_25d_iv": None,
+            "extreme_put_skew": False,
+            "offline_fallback": True,
+            "from_cache": False,
+        }
+
+    url = f"{_DERIBIT_BOOK_SUMMARY_URL}?currency={ccy}&kind=option"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "AntigravityQuantEngine/P107"})
+        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        rows = raw.get("result") or []
+        put_ivs: list[float] = []
+        call_ivs: list[float] = []
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("instrument_name") or "")
+            parts = name.split("-")
+            if len(parts) < 4:
+                continue
+            opt_type = parts[-1].upper()
+            try:
+                strike = float(parts[-2])
+                spot = float(item.get("underlying_price") or 0.0)
+                iv = float(item.get("mark_iv") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if spot <= 0.0 or not (math.isfinite(strike) and math.isfinite(iv)) or iv <= 0.0:
+                continue
+            moneyness = strike / spot
+            if opt_type == "P" and 0.85 <= moneyness <= 0.96:
+                put_ivs.append(iv)
+            elif opt_type == "C" and 1.04 <= moneyness <= 1.15:
+                call_ivs.append(iv)
+        if not put_ivs or not call_ivs:
+            raise ValueError("insufficient OTM option quotes for 25d skew")
+        put_iv = sum(put_ivs) / len(put_ivs)
+        call_iv = sum(call_ivs) / len(call_ivs)
+        skew_25d = put_iv - call_iv
+        # Typical BTC/ETH 25d put-call skew baseline ~ 3.0 vol pts, std ~ 4.0 vol pts
+        zscore = max(-4.0, min(4.0, (skew_25d - 3.0) / 4.0))
+        snap = {
+            "currency": ccy,
+            "skew_25d": round(skew_25d, 4),
+            "skew_25d_zscore": round(zscore, 4),
+            "put_25d_iv": round(put_iv, 4),
+            "call_25d_iv": round(call_iv, 4),
+            "extreme_put_skew": zscore >= 2.0,
+            "offline_fallback": False,
+            "from_cache": False,
+        }
+        _SKEW_CACHE[cache_key] = (now_mono, dict(snap))
+        return snap
+    except Exception as exc:
+        return {
+            "currency": ccy,
+            "skew_25d": 0.0,
+            "skew_25d_zscore": 0.0,
+            "put_25d_iv": None,
+            "call_25d_iv": None,
+            "extreme_put_skew": False,
             "offline_fallback": True,
             "from_cache": False,
             "error": type(exc).__name__,

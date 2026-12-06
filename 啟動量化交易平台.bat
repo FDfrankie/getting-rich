@@ -3,8 +3,11 @@ setlocal
 cd /d "%~dp0"
 title Antigravity Quant Platform (Port 8999)
 
-set "VENV_PY=%USERPROFILE%\miniconda3\python.exe"
+set "BRAIN_DISABLE_WEB_UI_MINER=true"
+
+set "VENV_PY=C:\quant_envs\antigravity\Scripts\python.exe"
 if not exist "%VENV_PY%" set "VENV_PY=%~dp0..\.quant_envs\antigravity\Scripts\python.exe"
+if not exist "%VENV_PY%" set "VENV_PY=%USERPROFILE%\miniconda3\python.exe"
 if not exist "%VENV_PY%" set "VENV_PY=python"
 
 if "%~1"=="" (

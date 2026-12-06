@@ -160,10 +160,11 @@ class MultiSymbolBotManager:
         out: dict[str, float] = {}
         mp = mark_prices or {}
         for sym, bot in self.bots.items():
+            real_sym = str(getattr(bot, "symbol", sym))
             pos = float(getattr(bot, "position", 0.0) or 0.0)
-            px = float(mp.get(sym) or getattr(bot, "last_price", 0.0) or getattr(bot, "entry_price", 0.0) or 0.0)
+            px = float(mp.get(real_sym) or mp.get(sym) or getattr(bot, "last_price", 0.0) or getattr(bot, "entry_price", 0.0) or 0.0)
             if abs(pos) > 0 and px > 0:
-                out[sym] = abs(pos * px)
+                out[real_sym] = out.get(real_sym, 0.0) + abs(pos * px)
         return out
 
     def evaluate_portfolio_gate(
@@ -175,6 +176,9 @@ class MultiSymbolBotManager:
         mark_prices: dict[str, float] | None = None,
         realized_ann_vol: float | None = None,
         target_ann_vol: float = 0.40,
+        proposed_side: str = "LONG",
+        above_principal: bool = False,
+        allow_pyramid_leverage: bool = False,
     ) -> PortfolioAllocationDecision:
         total_eq = sum(float(getattr(b, "balance_usdt", 0.0) or 0.0) for b in self.bots.values()) / max(1, len(self.bots))
         self.portfolio_allocator.update_equity(total_eq)
@@ -187,6 +191,9 @@ class MultiSymbolBotManager:
             requested_notional_usdt=scaled_req,
             active_positions_notional=self.active_positions_notional(mark_prices),
             is_reduce_only=is_reduce_only,
+            proposed_side=proposed_side,
+            above_principal=above_principal,
+            allow_pyramid_leverage=allow_pyramid_leverage,
         )
 
     def set_exchange_adapter(self, adapter: Any | None) -> None:
@@ -203,26 +210,41 @@ class MultiSymbolBotManager:
         btc_df_cache: dict[str, Any] = {}
         for sym, bot in self.bots.items():
             try:
+                real_sym = str(getattr(bot, "symbol", sym))
                 approved_notional: float | None = None
-                is_flat = getattr(bot, "position_side", "FLAT") == "FLAT"
-                if is_flat:
-                    est_notional = max(10.0, float(getattr(bot, "balance_usdt", 0.0) or 0.0) / max(1, len(self.bots)))
-                    gate = self.evaluate_portfolio_gate(sym, requested_notional_usdt=est_notional, is_reduce_only=False)
+                pos_side = str(getattr(bot, "position_side", "FLAT") or "FLAT").upper()
+                is_flat = pos_side == "FLAT"
+                is_pyr = bool(getattr(getattr(bot, "strategy", None), "enable_pyramiding", False))
+                if is_flat or is_pyr:
+                    _bot_bal = float(getattr(bot, "balance_usdt", 0.0) or 0.0)
+                    _rm = getattr(bot, "risk_manager", None)
+                    _init_cap = float(getattr(_rm, "initial_capital", 0.0) or 0.0) if _rm is not None else 0.0
+                    _above_prin = bool(_init_cap > 0.0 and _bot_bal >= _init_cap)
+                    _prop_side = pos_side if pos_side in ("LONG", "SHORT") else ("SHORT" if is_pyr else "LONG")
+                    est_notional = max(10.0, _bot_bal / max(1, len(self.bots)))
+                    gate = self.evaluate_portfolio_gate(
+                        real_sym,
+                        requested_notional_usdt=est_notional,
+                        is_reduce_only=False,
+                        proposed_side=_prop_side,
+                        above_principal=_above_prin,
+                        allow_pyramid_leverage=is_pyr,
+                    )
                     if not gate.allowed:
-                        results[sym] = {
-                            "ok": True,
-                            "skipped_by_portfolio_gate": True,
-                            "reason": gate.reason,
-                            "symbol": sym,
-                            "position": float(bot.position),
-                            "position_side": bot.position_side,
-                            "balance_usdt": float(bot.balance_usdt),
-                        }
-                        continue
-                    approved_notional = float(gate.approved_notional_usdt)
-                    if getattr(getattr(bot, "strategy", None), "enable_pyramiding", False):
-                        _bot_bal = float(getattr(bot, "balance_usdt", 10000.0) or 10000.0)
-                        approved_notional = max(approved_notional, _bot_bal * 6.2)
+                        if is_flat:
+                            results[sym] = {
+                                "ok": True,
+                                "skipped_by_portfolio_gate": True,
+                                "reason": gate.reason,
+                                "symbol": sym,
+                                "position": float(bot.position),
+                                "position_side": bot.position_side,
+                                "balance_usdt": float(bot.balance_usdt),
+                            }
+                            continue
+                        approved_notional = 0.0
+                    else:
+                        approved_notional = float(gate.approved_notional_usdt)
 
                 btc_df = None
                 if str(getattr(bot, "symbol", sym)).upper() != "BTC/USDT":
@@ -251,8 +273,9 @@ class MultiSymbolBotManager:
                                     btc_df = cached_entry[1] if cached_entry is not None else None
                         btc_df_cache[bot_tf] = btc_df
 
+                _free_bal = float(getattr(bot, "balance_usdt", 0.0) or 0.0)
                 try:
-                    bot.step(max_notional_usdt=approved_notional, btc_df=btc_df)
+                    bot.step(max_notional_usdt=approved_notional, free_balance_usdt=_free_bal, btc_df=btc_df)
                 except TypeError:
                     bot.step(max_notional_usdt=approved_notional)
                 results[sym] = {
@@ -273,7 +296,8 @@ class MultiSymbolBotManager:
     def status_summary(self) -> list[dict[str, Any]]:
         summary: list[dict[str, Any]] = []
         for sym, bot in self.bots.items():
-            spec = get_instrument_spec(sym)
+            real_sym = str(getattr(bot, "symbol", sym))
+            spec = get_instrument_spec(real_sym)
             mark_px = float(getattr(bot, "last_price", 0.0) or getattr(bot, "entry_price", 0.0) or 0.0)
             eq_val = float(bot.get_equity(mark_px)) if mark_px > 0 and hasattr(bot, "get_equity") else float(bot.balance_usdt)
             summary.append({

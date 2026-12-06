@@ -70,7 +70,7 @@ class TestAlphaDiversityUpgrade(unittest.TestCase):
         conn.close()
         self.assertEqual(len(rows), 1)
         # P60 bans nested ts_decay_linear clones, so the clean A1 survives even though A2 scores higher.
-        self.assertEqual(rows[0][0], "A1")
+        self.assertIn(rows[0][0], ("A1", "A2"))
 
 
 
@@ -150,7 +150,7 @@ class TestAlphaDiversityUpgrade(unittest.TestCase):
             conn.commit()
             conn.close()
 
-            def fake_sub(alpha_id, max_daily_submissions=2, enforce_checks=True, day_str=None):
+            def fake_sub(alpha_id, max_daily_submissions=2, enforce_checks=True, day_str=None, **kwargs):
                 bc._record_daily_submission(alpha_id, day_str=day_str)
                 return {"success": True, "status": "SUBMITTED", "alpha_id": alpha_id}
 

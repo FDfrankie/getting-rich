@@ -122,8 +122,8 @@ class TestP0SecurityHotfix(unittest.TestCase):
         self.assertIn('BRAIN_AUTO_SUBMIT_ENABLED: "false"', workflow)
 
         index_html = (root / "web_ui/static/index.html").read_text(encoding="utf-8")
-        self.assertIn('src="/static_snapshot_patch.js"', index_html)
-        self.assertNotIn('src="/static/static_snapshot_patch.js"', index_html)
+        self.assertIn('src="/js/app.js"', index_html)
+        self.assertNotIn("static_snapshot_patch.js", index_html)
 
     def test_brain_job_queue_stores_metrics_before_cache_and_checks_429_in_worker(self) -> None:
         root = Path(__file__).resolve().parents[1]

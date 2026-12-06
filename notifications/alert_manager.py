@@ -10,7 +10,14 @@ from collections import deque
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
+
+import requests
+from requests.adapters import HTTPAdapter
+
+
+class SSRFBlockedError(requests.RequestException):
+    """Raised when a webhook target fails DNS-pinning or non-global IP SSRF checks."""
 
 
 class AlertSeverity(str, Enum):
@@ -28,9 +35,22 @@ class AlertEvent:
     details: dict[str, Any]
 
 
+_BLOCKED_HOSTS = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "ip6-localhost",
+        "ip6-loopback",
+        "0.0.0.0",
+        "::",
+    }
+)
+
+
 def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if (
-        ip_obj.is_private
+        not ip_obj.is_global
+        or ip_obj.is_private
         or ip_obj.is_loopback
         or ip_obj.is_link_local
         or ip_obj.is_reserved
@@ -42,6 +62,109 @@ def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> 
     if mapped is not None:
         return _is_disallowed_ip(mapped)
     return False
+
+
+def _resolve_global_ips(host: str, port: int) -> list[str]:
+    """Resolve host once and reject unless every resolved address is a global IP."""
+    clean_host = (host or "").strip().lower().rstrip(".")
+    if not clean_host:
+        raise SSRFBlockedError("Empty webhook hostname")
+    if (
+        clean_host in _BLOCKED_HOSTS
+        or clean_host.endswith(".localhost")
+        or clean_host.endswith(".local")
+        or clean_host.endswith(".internal")
+    ):
+        raise SSRFBlockedError(f"Blocked webhook hostname: {clean_host}")
+    try:
+        ip_obj = ipaddress.ip_address(clean_host)
+    except ValueError:
+        ip_obj = None
+    if ip_obj is not None:
+        if _is_disallowed_ip(ip_obj):
+            raise SSRFBlockedError(f"Disallowed non-global IP literal: {ip_obj}")
+        return [str(ip_obj)]
+
+    addr_infos = socket.getaddrinfo(clean_host, port, type=socket.SOCK_STREAM)
+    resolved: list[str] = []
+    for info in addr_infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        ip_str = str(sockaddr[0]).split("%", 1)[0]
+        try:
+            resolved_ip = ipaddress.ip_address(ip_str)
+        except ValueError as exc:
+            raise SSRFBlockedError(f"Invalid resolved IP: {ip_str}") from exc
+        if _is_disallowed_ip(resolved_ip):
+            raise SSRFBlockedError(f"Resolved non-global IP blocked: {resolved_ip}")
+        norm_ip = str(resolved_ip)
+        if norm_ip not in resolved:
+            resolved.append(norm_ip)
+    if not resolved:
+        raise SSRFBlockedError(f"No IP addresses resolved for {clean_host}")
+    return resolved
+
+
+class PinnedDNSHTTPAdapter(HTTPAdapter):
+    """HTTPAdapter that pins DNS once per request and rejects non-global IPs to prevent DNS rebinding."""
+
+    def build_connection_pool_key_attributes(
+        self,
+        request: requests.PreparedRequest,
+        verify: bool | str,
+        cert: Any = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        host_params, pool_kwargs = super().build_connection_pool_key_attributes(request, verify, cert=cert)
+        orig_host = getattr(request, "_pinned_orig_host", None)
+        if orig_host:
+            pool_kwargs["assert_hostname"] = orig_host
+            pool_kwargs["server_hostname"] = orig_host
+        return host_params, pool_kwargs
+
+    def send(
+        self,
+        request: requests.PreparedRequest,
+        stream: bool = False,
+        timeout: Any = None,
+        verify: bool | str = True,
+        cert: Any = None,
+        proxies: dict[str, str] | None = None,
+    ) -> requests.Response:
+        if not request.url:
+            raise SSRFBlockedError("Missing request URL")
+        parsed = urlparse(request.url)
+        if parsed.scheme.lower() != "https":
+            raise SSRFBlockedError("Only HTTPS webhook transport is permitted")
+        if parsed.username is not None or parsed.password is not None:
+            raise SSRFBlockedError("URL credentials are not permitted")
+        orig_host = (parsed.hostname or "").strip().lower().rstrip(".")
+        if not orig_host:
+            raise SSRFBlockedError("Missing request hostname")
+        port = parsed.port or 443
+        try:
+            ips = _resolve_global_ips(orig_host, port)
+        except OSError as exc:
+            raise SSRFBlockedError(f"DNS resolution failed for {orig_host}") from exc
+
+        pinned_ip = ips[0]
+        ip_host = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+        pinned_netloc = f"{ip_host}:{parsed.port}" if parsed.port else ip_host
+        pinned_url = urlunparse(parsed._replace(netloc=pinned_netloc))
+
+        pinned_req = request.copy()
+        pinned_req.url = pinned_url
+        if "Host" not in pinned_req.headers:
+            pinned_req.headers["Host"] = parsed.netloc
+        setattr(pinned_req, "_pinned_orig_host", orig_host)
+        return super().send(
+            pinned_req,
+            stream=stream,
+            timeout=timeout,
+            verify=verify,
+            cert=cert,
+            proxies=None,
+        )
 
 
 def _is_safe_webhook_url(url: str) -> bool:
@@ -62,33 +185,10 @@ def _is_safe_webhook_url(url: str) -> bool:
     host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host:
         return False
-    blocked_hosts = {
-        "localhost",
-        "localhost.localdomain",
-        "ip6-localhost",
-        "ip6-loopback",
-        "0.0.0.0",
-        "::",
-    }
-    if host in blocked_hosts or host.endswith(".localhost") or host.endswith(".local") or host.endswith(".internal"):
+    try:
+        _resolve_global_ips(host, parsed.port or 443)
+    except SSRFBlockedError:
         return False
-    try:
-        ip_obj = ipaddress.ip_address(host)
-        return not _is_disallowed_ip(ip_obj)
-    except ValueError:
-        pass
-    try:
-        addr_infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
-        for info in addr_infos:
-            sockaddr = info[4]
-            if not sockaddr:
-                continue
-            ip_str = str(sockaddr[0]).split("%", 1)[0]
-            try:
-                if _is_disallowed_ip(ipaddress.ip_address(ip_str)):
-                    return False
-            except ValueError:
-                return False
     except OSError:
         # P103: DNS Fail-Closed SSRF guard in production (allow offline test mocks only under PYTEST_CURRENT_TEST)
         return bool(os.getenv("PYTEST_CURRENT_TEST"))
@@ -200,18 +300,20 @@ def send_webhook_notification(
     *,
     timeout: float = 10.0,
 ) -> bool:
-    """Send Discord/Slack-compatible JSON webhook notification with safe failure handling."""
+    """Send Discord/Slack-compatible JSON webhook notification with DNS-pinned SSRF protection."""
     if not webhook_url or not str(webhook_url).strip():
         return False
     clean_url = str(webhook_url).strip()
     if not _is_safe_webhook_url(clean_url):
         return False
-    import requests
 
     text = f"**{title}**\n{content}"[:1900]
     payload = {"content": text, "text": text}
     try:
-        resp = requests.post(clean_url, json=payload, timeout=timeout, allow_redirects=False)
+        with requests.Session() as sess:
+            sess.trust_env = False
+            sess.mount("https://", PinnedDNSHTTPAdapter())
+            resp = sess.post(clean_url, json=payload, timeout=timeout, allow_redirects=False)
         return 200 <= resp.status_code < 300
     except requests.RequestException:
         return False
@@ -231,8 +333,6 @@ def notify_alert(
     force: bool = False,
 ) -> bool:
     """Emit a deduplicated alert to ALERT_WEBHOOK_URL; safe no-op when webhook URL is unset."""
-    import os
-
     url = (webhook_url if webhook_url is not None else os.getenv("ALERT_WEBHOOK_URL", "")).strip()
     if not url:
         return False

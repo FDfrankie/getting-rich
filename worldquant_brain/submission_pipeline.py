@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional
 
 from worldquant_brain.alpha_repository import AlphaRepository
+from worldquant_brain.consultant_rules import safe_float, safe_int
 from worldquant_brain.daily_candidate_selector import SelectionBatch, select_daily_candidates
 from worldquant_brain.pre_submission_gate import GateVerdict, evaluate_pre_submission
 from worldquant_brain.score_tracker import ScoreTracker
@@ -110,13 +111,23 @@ class BrainAutoSubmitGate:
         return os.getenv(SUBMIT_ACK_ENV, "").strip() == REQUIRED_SUBMIT_ACK
 
     def evaluate_alpha(self, metrics: Dict[str, Any], correlation: float = 0.0) -> tuple[bool, str]:
-        sharpe = metrics.get("sharpe")
-        fitness = metrics.get("fitness")
-        turnover = metrics.get("turnover")
-        margin = metrics.get("margin")
-
-        if sharpe is None or fitness is None or turnover is None or margin is None:
+        if not isinstance(metrics, Mapping):
             return False, "Missing core metrics"
+        raw_sh = metrics.get("sharpe")
+        raw_fit = metrics.get("fitness")
+        raw_to = metrics.get("turnover")
+        raw_mg = metrics.get("margin")
+
+        if raw_sh is None or raw_fit is None or raw_to is None or raw_mg is None:
+            return False, "Missing core metrics"
+
+        sharpe = safe_float(raw_sh, float("nan"))
+        fitness = safe_float(raw_fit, float("nan"))
+        turnover = safe_float(raw_to, float("nan"))
+        margin = safe_float(raw_mg, float("nan"))
+        corr_v = safe_float(correlation, 0.0)
+        if any(v != v for v in (sharpe, fitness, turnover, margin)):
+            return False, "Non-numeric core metrics"
 
         if sharpe < self.min_sharpe:
             return False, f"Sharpe {sharpe:.2f} < threshold {self.min_sharpe:.2f}"
@@ -126,8 +137,8 @@ class BrainAutoSubmitGate:
             return False, f"Turnover {turnover:.2%} not within [{self.min_turnover:.0%}, {self.max_turnover:.0%}]"
         if margin < self.min_margin:
             return False, f"Margin {margin:.4f} < threshold {self.min_margin:.4f}"
-        if correlation >= self.max_self_correlation:
-            return False, f"Correlation {correlation:.2f} >= max {self.max_self_correlation:.2f}"
+        if corr_v >= self.max_self_correlation:
+            return False, f"Correlation {corr_v:.2f} >= max {self.max_self_correlation:.2f}"
 
         return True, "PASSED_HARD_GATE"
 
@@ -256,7 +267,7 @@ class SubmissionService:
 
     def __init__(self, db_path: str | Path, top_k: int = 2) -> None:
         self.repo = AlphaRepository(db_path)
-        self.top_k = int(top_k)
+        self.top_k = safe_int(top_k, 2)
 
     def execute_daily_top_k(
         self,
@@ -325,8 +336,8 @@ class SubmissionService:
                             "UPDATE alphas SET status = 'SUBMITTED', submitted_at = ? WHERE alpha_id = ? OR brain_alpha_id = ?",
                             (now, alpha_id, str(resp.get("brain_alpha_id") or alpha_id)),
                         )
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("Failed to update alphas table status for %s: %s", alpha_id, exc)
             if ok:
                 submitted_ids.append(alpha_id)
             else:
@@ -367,7 +378,7 @@ class SubmitAllAvailablePolicy:
         self.enabled = bool(enabled)
         self.kill_switch = kill_switch
         self.acknowledgement_valid = acknowledgement_valid
-        self.cooldown_seconds = float(cooldown_seconds)
+        self.cooldown_seconds = safe_float(cooldown_seconds, 2.0)
         self.order_by = str(order_by or "fifo").lower()
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self.initialize()

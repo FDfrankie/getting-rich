@@ -16,8 +16,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
-        with: {python-version: "3.11", cache: pip}
+        with:
+          python-version: "3.11"
+          cache: pip
       - run: pip install -r requirements.txt
-      - run: python -m compileall -q crypto_trading taiwan_stock us_stock worldquant_brain web_ui data_persistence portfolio model_governance notifications observability scripts
+      - run: python -B scripts/generate_project_manifest.py --check
+      - run: ruff check crypto_trading taiwan_stock us_stock worldquant_brain web_ui data_persistence portfolio quant_core model_governance notifications observability scripts
+      - run: python -m compileall -q crypto_trading taiwan_stock us_stock worldquant_brain web_ui data_persistence portfolio quant_core model_governance notifications observability scripts
       - run: python -m pytest tests -m "not live and not brain_live and not binance_testnet_live and not bitunix_live and not e2e" -q
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

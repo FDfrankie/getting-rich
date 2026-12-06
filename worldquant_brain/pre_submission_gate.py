@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import logging
 import math
 import os
 import re
@@ -8,6 +9,10 @@ from dataclasses import asdict, dataclass
 from enum import StrEnum
 from statistics import NormalDist
 from typing import Any, Mapping
+
+from worldquant_brain.consultant_rules import safe_float, safe_int
+
+_logger = logging.getLogger(__name__)
 
 
 _EULER_MASCHERONI = 0.5772156649015329
@@ -87,8 +92,8 @@ def resolve_effective_daily_submission_cap(
             rollout_cap = int(rollout_raw)
             if rollout_cap >= 0:
                 cap = min(cap, rollout_cap)
-        except ValueError:
-            pass
+        except ValueError as _exc:
+            _logger.debug("Invalid BRAIN_ROLLOUT_DAILY_CAP ignored (%r): %s", rollout_raw, _exc)
     return cap
 
 
@@ -267,8 +272,8 @@ def consultant_submission_policy(
             maximum_self_correlation=0.70,
             preferred_self_correlation=0.45,
             maximum_instrument_weight=0.10,
-            minimum_returns=float(c_cfg["returns_ge"]),
-            minimum_robust_retention=float(c_cfg.get("robust_retention_ge", 0.0)),
+            minimum_returns=safe_float(c_cfg.get("returns_ge"), 0.0),
+            minimum_robust_retention=safe_float(c_cfg.get("robust_retention_ge"), 0.0),
             strict_sharpe_gt=False,
             strict_fitness_gt=False,
             require_official_source=True,
@@ -310,10 +315,11 @@ class SubmissionGateResult:
 
 def _number(record: Mapping[str, Any], key: str) -> float | None:
     value = record.get(key)
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
     try:
-        return float(value)
+        v = float(value)
+        return v if math.isfinite(v) else None
     except (TypeError, ValueError):
         return None
 
@@ -386,7 +392,7 @@ def evaluate_atom_submission(record: Mapping[str, Any]) -> dict[str, Any]:
     reasons: list[str] = []
     if is_quick_simulation(record):
         reasons.append("BLOCKED_QUICK_SIM_ONLY")
-    delay_val = int(record.get("delay") if record.get("delay") is not None else 1)
+    delay_val = safe_int(record.get("delay"), 1)
     norm_to = _normalize_turnover(_number(record, "turnover"))
     base_2y = float(
         ATOM_CUTOFFS["last_2y_sharpe_d0"] if delay_val == 0 else ATOM_CUTOFFS["last_2y_sharpe_d1"]
@@ -435,8 +441,8 @@ def evaluate_power_pool_submission(record: Mapping[str, Any]) -> dict[str, Any]:
     if expr:
         op_count, field_count = _extract_ops_and_fields(expr)
     else:
-        op_count = int(record.get("operator_count") or 0)
-        field_count = int(record.get("unique_field_count") or 0)
+        op_count = safe_int(record.get("operator_count"), 0)
+        field_count = safe_int(record.get("unique_field_count"), 0)
 
     if op_count > int(POWER_POOL_CUTOFFS["max_total_ops"]):
         reasons.append("POWER_POOL_TOO_MANY_OPS")
@@ -485,7 +491,7 @@ def evaluate_superalpha_submission(record: Mapping[str, Any]) -> dict[str, Any]:
     if total_ops is not None and total_ops > float(SUPERALPHA_LIMITS["max_total_ops"]):
         reasons.append("SUPERALPHA_TOTAL_OPS_EXCEEDED")
 
-    daily_cap = record.get("daily_cap")
+    daily_cap = _number(record, "daily_cap")
     daily_used = _number(record, "daily_submissions_used")
     if daily_cap is not None and int(daily_cap) != int(SUPERALPHA_LIMITS["daily_cap"]):
         reasons.append("SUPERALPHA_DAILY_CAP_INVALID")
@@ -505,17 +511,15 @@ def evaluate_pre_submission(
     policy: SubmissionGatePolicy | None = None,
     automatic: bool = False,
 ) -> SubmissionGateResult:
+    _sett_map = record.get("settings") if isinstance(record.get("settings"), Mapping) else {}
     _raw_delay = record.get("delay")
-    if _raw_delay is None and isinstance(record.get("settings"), Mapping):
-        _raw_delay = record["settings"].get("delay")
-    try:
-        delay_val = int(_raw_delay) if _raw_delay is not None else 1
-    except (TypeError, ValueError):
-        delay_val = 1
+    if _raw_delay is None:
+        _raw_delay = _sett_map.get("delay")
+    delay_val = safe_int(_raw_delay, 1)
 
     _reg = str(
         record.get("region")
-        or (record.get("settings") or {}).get("region")
+        or _sett_map.get("region")
         or "USA"
     ).strip().upper() or "USA"
     is_power_pool = bool(record.get("is_power_pool"))
@@ -692,15 +696,26 @@ def evaluate_pre_submission(
 
     # P81: Bailey & Lopez de Prado DSR check (optional minimum_dsr_prob threshold)
     dsr_info = compute_deflated_sharpe_ratio(
-        sharpe=float(sharpe or 0.0),
-        n_trials=int(record.get("n_trials") or record.get("family_trial_count") or 1),
-        n_obs=int(record.get("n_obs") or 1260),
-        skew=float(record.get("skew") or 0.0),
-        kurt=float(record.get("kurt") or 3.0),
+        sharpe=safe_float(sharpe, 0.0),
+        n_trials=max(1, safe_int(record.get("n_trials") if record.get("n_trials") is not None else record.get("family_trial_count"), 1)),
+        n_obs=max(30, safe_int(record.get("n_obs"), 1260)),
+        skew=safe_float(record.get("skew"), 0.0),
+        kurt=safe_float(record.get("kurt"), 3.0),
     )
     min_dsr = _number(record, "minimum_dsr_prob")
     if min_dsr is not None and dsr_info["dsr_prob"] < float(min_dsr):
         reasons.append(f"DSR_BELOW_THRESHOLD({dsr_info['dsr_prob']:.3f}<{float(min_dsr):.3f})")
+
+    # P107: Optional Stepwise Cauchy FWER multiple-testing gate when candidate p-values are supplied
+    _fwer_pvals = record.get("fwer_pvalues") if record.get("fwer_pvalues") is not None else record.get("candidate_pvalues")
+    if isinstance(_fwer_pvals, (list, tuple)) and _fwer_pvals:
+        from quant_core.multiple_testing import stepwise_cauchy_fwer
+
+        _fwer_alpha = safe_float(record.get("fwer_alpha"), 0.05)
+        _target_idx = safe_int(record.get("fwer_target_index"), 0)
+        _rejected = stepwise_cauchy_fwer([safe_float(pv, 1.0) for pv in _fwer_pvals], alpha=_fwer_alpha)
+        if _target_idx not in _rejected:
+            reasons.append("STEPWISE_CAUCHY_FWER_NOT_REJECTED")
 
     if automatic:
         if not bool(record.get("submit_ready")):

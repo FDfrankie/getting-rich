@@ -28,7 +28,22 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from worldquant_brain.fastexpr_linter import lint_fastexpr
-from worldquant_brain.multi_sim_client import DEFAULT_SIM_SETTINGS, default_neutralization_for_dataset, default_sim_profile_for_dataset, min_decay_for_expression
+from worldquant_brain.multi_sim_client import (
+    DEFAULT_SIM_SETTINGS,
+    default_neutralization_for_dataset,
+    default_sim_profile_for_dataset,
+    is_consultant_mode,
+    min_decay_for_expression,
+)
+
+GOLD_REGION_WHITELIST: frozenset[str] = frozenset({
+    "USA", "JPN", "AMR", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN",
+})
+LOCKED_GM_REGIONS: frozenset[str] = frozenset({"KOR", "TWN", "HKG"})
+_USA_ONLY_SEED_DATASETS: frozenset[str] = frozenset({
+    "socialmedia8", "socialmedia12", "model16", "model51", "option8", "option9",
+    "news12", "news18", "pv13", "fundamental2",
+})
 
 # Curated v8 multi-field economic hypothesis seeds grounded in official BRAIN Data Explorer & Research Papers 01-14.
 # Every expression uses strictly verified Bronze-unlocked operators (66-op whitelist) and live USA TOP3000 D1 fields.
@@ -1519,13 +1534,20 @@ class TwoStageAlphaFunnel:
 
         out: list[dict[str, Any]] = []
         with self._connect() as conn:
-            arms = self._ucb_rank_arms(conn, list(datasets_fields.keys()), STAGE1_PROBES + POWER_POOL_CLEAN_PROBES + GOLD_UNUSED_OP_PROBES)
+            is_cons = is_consultant_mode()
+            active_probes = (
+                STAGE1_PROBES + POWER_POOL_CLEAN_PROBES + GOLD_UNUSED_OP_PROBES
+                if is_cons
+                else STAGE1_PROBES
+            )
+            arms = self._ucb_rank_arms(conn, list(datasets_fields.keys()), active_probes)
             submitted_skels, failure_toks = self._load_reference_guards(conn)
-            # P30: Inject up to 2 untried curated v8 multi-field economic hypothesis seeds per Stage-1 batch
+            _cur_region = str(self.base_settings.get("region") or "USA").strip().upper() or "USA"
+            # P30/P107: Inject untried curated v8 seeds filtered by 10-region Gold whitelist (exclude KOR/TWN/HKG)
             active_ds_low = {str(k).lower() for k in datasets_fields.keys()}
             max_econ = min(3, max(1, batch_size))
             econ_added = 0
-            for seed in V8_ECONOMIC_HYPOTHESIS_SEEDS:
+            for seed in filter_v8_seeds_for_region(_cur_region, V8_ECONOMIC_HYPOTHESIS_SEEDS):
                 if econ_added >= max_econ or len(out) >= batch_size:
                     break
                 s_ds = str(seed.get("dataset_id") or "")
@@ -1653,6 +1675,33 @@ class TwoStageAlphaFunnel:
                             }
                         )
                         _p99_added += 1
+            # P107: Dedicated USA D0 low-frequency slot (Consultant mode, delay=0, decay>=6, TO<=30%)
+            if is_cons and _cur_region == "USA" and len(out) < batch_size and batch_size >= 4:
+                _d0_fields = [f for ds_k, f_list in datasets_fields.items() if str(ds_k).lower() != "univ1" for f in f_list][:10]
+                _d0_ds = next((ds_k for ds_k in datasets_fields.keys() if str(ds_k).lower() != "univ1"), "fundamental6")
+                for _d0_cand in build_usa_d0_low_freq_candidates(_d0_fields, dataset_id=str(_d0_ds), limit=3):
+                    if len(out) >= batch_size:
+                        break
+                    _d0_expr = str(_d0_cand.get("expression") or "").strip()
+                    _d0_sett = dict(_d0_cand.get("settings") or {})
+                    if not _d0_expr:
+                        continue
+                    _d0_sh = _sim_hash(_d0_expr, _d0_sett)
+                    if self._is_tried(conn, _d0_sh):
+                        continue
+                    if not lint_fastexpr(_d0_expr, _d0_sett, consultant_mode=True).get("ok", False):
+                        self._mark_tried(conn, _d0_sh, _d0_expr, _d0_sett, "LINT_BLOCKED", str(_d0_ds))
+                        continue
+                    self._mark_tried(conn, _d0_sh, _d0_expr, _d0_sett, "STAGE1_USA_D0", str(_d0_ds))
+                    out.append({
+                        "expression": _d0_expr,
+                        "settings": _d0_sett,
+                        "stage": "STAGE1",
+                        "dataset_id": str(_d0_ds),
+                        "probe": str(_d0_cand.get("name") or "usa_d0_low_freq"),
+                        "field": "USA_D0_LOW_FREQ",
+                    })
+                    break
             for ds_id, probe_name, template in arms:
                 if str(ds_id or "").lower() == "univ1":
                     continue
@@ -1686,6 +1735,9 @@ class TwoStageAlphaFunnel:
                         continue
                     if self._is_repelled_by_reference(expr, submitted_skels, failure_toks):
                         self._mark_tried(conn, sh, expr, sett, "REPELLED", ds_id)
+                        continue
+                    if not lint_fastexpr(expr, sett, consultant_mode=is_cons).get("ok", False):
+                        self._mark_tried(conn, sh, expr, sett, "LINT_BLOCKED", ds_id)
                         continue
                     self._mark_tried(conn, sh, expr, sett, "STAGE1", ds_id)
                     out.append(
@@ -2147,7 +2199,7 @@ POWER_POOL_CLEAN_PROBES: tuple[tuple[str, str], ...] = (
 )
 
 GOLD_UNUSED_OP_PROBES: tuple[tuple[str, str], ...] = (
-    # Track C (15%): Activate previously unused Gold operators
+    # Track C (15%): Activate 25+ previously unused Gold Consultant operators
     ("gold_vector_neut_ret", "group_neutralize(vector_neut(rank({f}), rank(returns)), subindustry)"),
     ("gold_regression_proj_vol", "group_rank(regression_proj(rank({f}), rank(ts_std_dev(returns, 60))), industry)"),
     ("gold_vector_proj_cap", "group_rank(vector_proj(rank({f}), rank(cap)), subindustry)"),
@@ -2155,7 +2207,105 @@ GOLD_UNUSED_OP_PROBES: tuple[tuple[str, str], ...] = (
     ("gold_arg_max_min_spread", "group_rank(ts_arg_max({f}, 60) - ts_arg_min({f}, 60), subindustry)"),
     ("gold_ts_cov_ret60", "group_rank(ts_covariance({f}, returns, 60), subindustry)"),
     ("gold_tvr_decay18_neut", "ts_target_tvr_decay(group_neutralize(ts_zscore({f}, 63), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.18)"),
+    ("gold_sigmoid_z60", "group_neutralize(sigmoid(ts_zscore({f}, 60)), subindustry)"),
+    ("gold_tanh_z60", "group_neutralize(tanh(ts_zscore({f}, 60)), industry)"),
+    ("gold_ts_min_diff_20", "group_rank(ts_min_diff({f}, 20), subindustry)"),
+    ("gold_ts_min_max_cps_60", "group_rank(ts_min_max_cps({f}, 60), industry)"),
+    ("gold_ts_min_max_diff_60", "group_rank(ts_min_max_diff({f}, 60), subindustry)"),
+    ("gold_ts_skewness_60", "group_rank(-ts_skewness({f}, 60), industry)"),
+    ("gold_ts_count_nans_60", "group_rank(-ts_count_nans({f}, 60), subindustry)"),
+    ("gold_ts_product_20", "group_rank(ts_product(1 + ts_zscore({f}, 20) * 0.01, 20), industry)"),
+    ("gold_ts_quantile_63", "group_rank(ts_quantile({f}, 63), subindustry)"),
+    ("gold_ts_sum_20_cap", "group_rank(ts_sum({f}, 20) / (cap + 0.001), industry)"),
+    ("gold_ts_corr_vol_60", "group_rank(ts_corr({f}, volume, 60), subindustry)"),
+    ("gold_ts_delay_spread_20", "group_rank({f} - ts_delay({f}, 20), industry)"),
+    ("gold_days_from_last_chg", "group_rank({f}, subindustry) * inverse(1 + days_from_last_change({f}))"),
+    ("gold_normalize_sub", "group_neutralize(normalize({f}), subindustry)"),
+    ("gold_quantile_ind", "group_neutralize(quantile({f}), industry)"),
+    ("gold_reverse_ts_rank", "group_rank(reverse(ts_rank({f}, 63)), subindustry)"),
+    ("gold_scale_cap_neut", "scale(group_neutralize({f}, industry))"),
+    ("gold_sqrt_abs_sign", "group_rank(sign({f}) * sqrt(abs({f})), subindustry)"),
+    ("gold_group_cartesian_prod", "group_rank(ts_zscore({f}, 60), densify(group_cartesian_product(sector, exchange)))"),
+    ("gold_group_extra_sub", "group_neutralize(group_extra({f}, 1, subindustry), industry)"),
+    ("gold_if_else_nan_guard", "group_rank(if_else(is_nan({f}), 0, {f}), subindustry)"),
 )
+
+
+def filter_v8_seeds_for_region(
+    region: str = "USA",
+    seeds: Sequence[Mapping[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Filter V8_ECONOMIC_HYPOTHESIS_SEEDS against the 10-region Gold whitelist (strictly excluding KOR/TWN/HKG)."""
+    reg_u = str(region or "USA").strip().upper() or "USA"
+    if reg_u in LOCKED_GM_REGIONS or reg_u not in GOLD_REGION_WHITELIST:
+        return []
+    src_seeds = V8_ECONOMIC_HYPOTHESIS_SEEDS if seeds is None else seeds
+    out: list[dict[str, Any]] = []
+    for raw in src_seeds:
+        if not isinstance(raw, Mapping):
+            continue
+        raw_regs = raw.get("regions")
+        if raw_regs is None and raw.get("region"):
+            raw_regs = [raw.get("region")]
+        if raw_regs is not None:
+            allowed = {str(r).strip().upper() for r in raw_regs if str(r).strip()} - LOCKED_GM_REGIONS
+            allowed &= GOLD_REGION_WHITELIST
+        else:
+            ds_low = str(raw.get("dataset_id") or "").strip().lower()
+            expr_low = str(raw.get("expression") or "").lower()
+            is_usa_only = ds_low in _USA_ONLY_SEED_DATASETS or any(
+                tok in expr_low for tok in ("fnd6_", "anl4_", "scl12_", "nws12_", "nws18_", "pv13_")
+            )
+            allowed = {"USA"} if is_usa_only else set(GOLD_REGION_WHITELIST)
+        if reg_u in allowed:
+            item = dict(raw)
+            item["allowed_regions"] = tuple(sorted(allowed))
+            out.append(item)
+    return out
+
+
+USA_D0_LOW_FREQ_PROBES: tuple[tuple[str, str], ...] = (
+    ("usa_d0_lf_ts_rank126", "ts_decay_linear(group_rank(ts_rank({f}, 126), subindustry), 8)"),
+    ("usa_d0_lf_scale120", "ts_decay_linear(group_rank(ts_scale({f}, 120), industry), 6)"),
+    ("usa_d0_lf_tvr12", "ts_target_tvr_decay(group_neutralize(ts_zscore({f}, 63), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.12)"),
+)
+
+
+def build_usa_d0_low_freq_candidates(
+    fields: Sequence[str],
+    *,
+    dataset_id: str = "fundamental6",
+    limit: int = 4,
+) -> list[dict[str, Any]]:
+    """Build dedicated USA Delay=0 low-frequency candidates (decay>=6, target TO<=30%)."""
+    out: list[dict[str, Any]] = []
+    clean_fields = [str(f).strip() for f in (fields or ()) if str(f).strip() and not is_obscure_footnote_field(str(f))]
+    for idx, raw_f in enumerate(clean_fields):
+        if len(out) >= max(1, int(limit)):
+            break
+        pname, tmpl = USA_D0_LOW_FREQ_PROBES[idx % len(USA_D0_LOW_FREQ_PROBES)]
+        expr = _format_probe(tmpl, raw_f)
+        out.append({
+            "name": f"{pname}_{idx}",
+            "expression": expr,
+            "dataset_id": str(dataset_id),
+            "slot": "USA_D0_LOW_FREQ",
+            "settings": {
+                "instrumentType": "EQUITY",
+                "region": "USA",
+                "universe": "TOP3000",
+                "delay": 0,
+                "decay": 6,
+                "neutralization": "SUBINDUSTRY",
+                "truncation": 0.08,
+                "pasteurization": "ON",
+                "unitHandling": "VERIFY",
+                "nanHandling": "ON",
+                "language": "FASTEXPR",
+                "visualization": False,
+            },
+        })
+    return out
 
 VECTOR_AGG_OPS: tuple[str, ...] = ("vec_avg", "vec_max", "vec_min", "vec_range", "vec_stddev", "vec_count")
 

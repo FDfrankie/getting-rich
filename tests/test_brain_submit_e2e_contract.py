@@ -165,7 +165,7 @@ class TestBrainSubmitAndProtocolE2E(unittest.TestCase):
         self.assertEqual(hdrs["api-key"], "my_key")
 
     def test_send_webhook_notification_posts_json_payload(self) -> None:
-        with patch("requests.post", return_value=_resp(204)) as m_post:
+        with patch("requests.Session.post", return_value=_resp(204)) as m_post:
             ok = send_webhook_notification("https://discord.com/api/webhooks/test", "台股晨報", "內容摘要")
             self.assertTrue(ok)
             m_post.assert_called_once()

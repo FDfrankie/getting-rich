@@ -106,7 +106,7 @@ def test_bot_runner_and_4h_notional_and_shared_factors() -> None:
     assert '"has_unknown_orders": False' not in br
     assert "FloatingProfitPyramider" in br
     msr = (BASE_DIR / "crypto_trading/multi_symbol_runner.py").read_text(encoding="utf-8")
-    assert "_bot_bal * 6.2" in msr
+    assert "allow_pyramid_leverage" in msr and "proposed_side" in msr
     assert "timeframe=p_tf" in msr
     df_a = pd.DataFrame({"ETH": np.linspace(0.01, -0.02, 40)})
     df_b = pd.DataFrame({"BTC": np.linspace(0.01, -0.01, 40)})

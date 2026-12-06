@@ -19,12 +19,14 @@ import ast
 import hashlib
 import math
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
 import numpy as np
 import pandas as pd
+
+from quant_core.shared_factors import benchmark_beta_residual, rolling_skewness_and_vov, signed_amihud
 
 ALLOWED_FUNCS: frozenset[str] = frozenset({
     "rank", "zscore", "scale", "winsorize", "group_neutralize", "group_rank", "group_zscore",
@@ -36,6 +38,7 @@ ALLOWED_FUNCS: frozenset[str] = frozenset({
 PURE_PV_FIELDS: frozenset[str] = frozenset({
     "open", "high", "low", "close", "volume", "vwap", "returns", "adv20",
     "sector", "industry", "subindustry", "market",
+    "signed_amihud", "return_skew", "return_vov", "bench_residual_returns",
 })
 
 
@@ -168,28 +171,100 @@ def _nan_safe_days_ago_argmin(a: np.ndarray) -> float:
     return float(int(np.nanargmin(a[::-1])))
 
 
+def _waterfill_side(v: np.ndarray, target: float, cap: float) -> np.ndarray:
+    """Water-fill non-negative vector `v` to exact `target` sum subject to per-name upper bound `cap`."""
+    res = np.zeros_like(v, dtype=float)
+    if target <= 0.0 or cap <= 0.0:
+        return res
+    active = np.isfinite(v) & (v > 0.0)
+    rem = float(target)
+    for _ in range(v.size):
+        if not np.any(active) or rem <= 1e-15:
+            break
+        s = float(v[active].sum())
+        if s <= 1e-15:
+            break
+        scaled = v[active] * (rem / s)
+        over = scaled >= (cap - 1e-15)
+        if not np.any(over):
+            res[active] = scaled
+            rem = 0.0
+            break
+        act_idx = np.flatnonzero(active)
+        sat_idx = act_idx[over]
+        res[sat_idx] = cap
+        rem -= float(sat_idx.size) * cap
+        active[sat_idx] = False
+    return res
+
+
 def _neutralize_and_truncate(w: pd.DataFrame, truncation: float = 0.08, iterations: int = 3) -> pd.DataFrame:
-    """3-iteration dollar-neutralization + L1 scaling + truncation with exact long/short balance (|w| <= truncation, net == 0)."""
-    out = w.astype(float).copy()
+    """Dollar-neutral water-filling normalization achieving L1=1.000000, net=0.0, and |w|<=truncation."""
+    arr = w.to_numpy(dtype=float, copy=True)
     trunc = max(1e-4, float(truncation))
-    for _ in range(max(1, int(iterations))):
-        out = out.sub(out.mean(axis=1), axis=0)
-        denom = out.abs().sum(axis=1).replace(0.0, np.nan)
-        out = out.div(denom, axis=0).clip(lower=-trunc, upper=trunc)
-    # Exact long/short balance: scale down whichever side is larger so sum(pos) == sum(|neg|) without ever exceeding trunc
-    pos = out.clip(lower=0.0).fillna(0.0)
-    neg = (-out.clip(upper=0.0)).fillna(0.0)
-    pos_sum = pos.sum(axis=1)
-    neg_sum = neg.sum(axis=1)
-    target = np.minimum(pos_sum, neg_sum)
-    pos_bal = pos.mul((target / pos_sum.replace(0.0, np.nan)).fillna(0.0), axis=0)
-    neg_bal = neg.mul((target / neg_sum.replace(0.0, np.nan)).fillna(0.0), axis=0)
-    bal = (pos_bal - neg_bal).clip(lower=-trunc, upper=trunc).fillna(0.0)
-    # Re-scale toward L1 == 1.0 when max_abs permits without violating truncation
-    l1 = bal.abs().sum(axis=1)
-    max_abs = bal.abs().max(axis=1).replace(0.0, np.nan)
-    scale_cap = np.minimum(1.0 / l1.replace(0.0, np.nan), trunc / max_abs).clip(lower=1.0).fillna(1.0)
-    return bal.mul(scale_cap, axis=0).clip(lower=-trunc, upper=trunc).fillna(0.0)
+    out = np.zeros_like(arr, dtype=float)
+    n_rows = arr.shape[0]
+    for i in range(n_rows):
+        row = arr[i]
+        finite = np.isfinite(row)
+        if not np.any(finite):
+            continue
+        r = np.where(finite, row, np.nan)
+        mu = float(np.nanmean(r))
+        centered = np.where(finite, r - mu, 0.0)
+        pos = np.where(centered > 0.0, centered, 0.0)
+        neg = np.where(centered < 0.0, -centered, 0.0)
+        n_pos = int(np.count_nonzero(pos > 0.0))
+        n_neg = int(np.count_nonzero(neg > 0.0))
+        if n_pos == 0 or n_neg == 0:
+            continue
+        side_target = min(0.5, n_pos * trunc, n_neg * trunc)
+        w_pos = _waterfill_side(pos, side_target, trunc)
+        w_neg = _waterfill_side(neg, side_target, trunc)
+        out[i] = np.clip(w_pos - w_neg, -trunc, trunc)
+    return pd.DataFrame(out, index=w.index, columns=w.columns)
+
+
+def enrich_panel_with_shared_factors(panel: Mapping[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    """Enrich a cross-sectional panel with strictly causal shared factors from quant_core.shared_factors."""
+    out = dict(panel)
+    close = out.get("close")
+    if not isinstance(close, pd.DataFrame) or close.empty:
+        return out
+    returns = out.get("returns")
+    if not isinstance(returns, pd.DataFrame):
+        returns = close.astype(float).pct_change().fillna(0.0)
+        out["returns"] = returns
+    volume = out.get("volume")
+    if "signed_amihud" not in out and isinstance(volume, pd.DataFrame):
+        out["signed_amihud"] = signed_amihud(close.astype(float), volume.astype(float), window=20)
+    if "return_skew" not in out or "return_vov" not in out:
+        skew_df, vov_df = rolling_skewness_and_vov(returns.astype(float), window=20)
+        out.setdefault("return_skew", skew_df)
+        out.setdefault("return_vov", vov_df)
+    if "bench_residual_returns" not in out:
+        bench_ser = returns.astype(float).mean(axis=1)
+        out["bench_residual_returns"] = benchmark_beta_residual(returns.astype(float), bench_ser, window=24)
+    return out
+
+
+def assert_not_d1_dominated(
+    daily_pnl: pd.Series,
+    *,
+    max_single_day_share: float = 0.50,
+) -> float:
+    """Assert daily PnL is not dominated by a single outlier day (top-1 abs PnL share <= max_single_day_share)."""
+    clean = daily_pnl.dropna().astype(float)
+    if len(clean) < 10:
+        return 0.0
+    abs_pnl = clean.abs()
+    total_abs = float(abs_pnl.sum())
+    if total_abs <= 1e-12:
+        return 0.0
+    top1_share = float(abs_pnl.max() / total_abs)
+    if top1_share > float(max_single_day_share):
+        raise AssertionError(f"D1_DOMINATED: top-1 day PnL share {top1_share:.3f} > {max_single_day_share:.2f}")
+    return round(top1_share, 6)
 
 
 def validate_fastexpr_ast(expression: str) -> ast.Expression:
@@ -425,7 +500,8 @@ def prescreen_candidates(
     results: list[LocalPreScreenResult] = []
     accepted_rets: dict[str, pd.Series] = dict(vault_returns or {})
     seen_hashes: set[str] = set()
-    panel_fields = {str(k).lower() for k in panel.keys()}
+    enriched_panel = enrich_panel_with_shared_factors(panel)
+    panel_fields = {str(k).lower() for k in enriched_panel.keys()}
 
     for expr in expressions:
         norm = " ".join(expr.strip().split())
@@ -442,8 +518,8 @@ def prescreen_candidates(
             ))
             continue
         try:
-            alpha_df = evaluate_fastexpr(norm, panel, groups=groups)
-            net_ret, stats = backtest_local_alpha(alpha_df, panel["close"])
+            alpha_df = evaluate_fastexpr(norm, enriched_panel, groups=groups)
+            net_ret, stats = backtest_local_alpha(alpha_df, enriched_panel["close"])
             max_c = 0.0
             for _vid, vret in accepted_rets.items():
                 aligned = pd.concat([net_ret, vret], axis=1).dropna()
@@ -452,6 +528,10 @@ def prescreen_candidates(
                     if np.isfinite(c) and c > max_c:
                         max_c = c
             reasons: list[str] = []
+            try:
+                assert_not_d1_dominated(net_ret)
+            except AssertionError as _d1_exc:
+                reasons.append(str(_d1_exc))
             if stats["sharpe"] < min_sharpe:
                 reasons.append(f"sharpe {stats['sharpe']:.2f}<{min_sharpe}")
             if stats["fitness"] < min_fitness:
@@ -483,6 +563,42 @@ def prescreen_candidates(
     return results
 
 
+def _ensure_prescreen_queue_schema(conn: Any) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS local_prescreened_alphas (
+            expr_hash TEXT NOT NULL,
+            expression TEXT NOT NULL,
+            region TEXT NOT NULL DEFAULT 'USA',
+            delay INTEGER NOT NULL DEFAULT 1,
+            universe TEXT NOT NULL DEFAULT 'TOP3000',
+            local_sharpe REAL NOT NULL,
+            local_fitness REAL NOT NULL,
+            local_turnover REAL NOT NULL,
+            max_vault_corr REAL NOT NULL,
+            priority TEXT NOT NULL DEFAULT 'HIGH_LOCAL_PRESCREENED',
+            status TEXT NOT NULL DEFAULT 'PENDING_API_UNLOCK',
+            created_at TEXT NOT NULL,
+            dispatched_at TEXT,
+            leased_until TEXT,
+            leased_at REAL NOT NULL DEFAULT 0.0,
+            PRIMARY KEY (expr_hash, region, delay)
+        )
+    """)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(local_prescreened_alphas)").fetchall()}
+    if "region" not in cols:
+        conn.execute("ALTER TABLE local_prescreened_alphas ADD COLUMN region TEXT NOT NULL DEFAULT 'USA'")
+    if "delay" not in cols:
+        conn.execute("ALTER TABLE local_prescreened_alphas ADD COLUMN delay INTEGER NOT NULL DEFAULT 1")
+    if "universe" not in cols:
+        conn.execute("ALTER TABLE local_prescreened_alphas ADD COLUMN universe TEXT NOT NULL DEFAULT 'TOP3000'")
+    if "dispatched_at" not in cols:
+        conn.execute("ALTER TABLE local_prescreened_alphas ADD COLUMN dispatched_at TEXT")
+    if "leased_until" not in cols:
+        conn.execute("ALTER TABLE local_prescreened_alphas ADD COLUMN leased_until TEXT")
+    if "leased_at" not in cols:
+        conn.execute("ALTER TABLE local_prescreened_alphas ADD COLUMN leased_at REAL NOT NULL DEFAULT 0.0")
+
+
 def enqueue_prescreened_candidates(db_path: str | Path, results: list[LocalPreScreenResult]) -> int:
     """Persist passing offline pre-screened candidates into SQLite queue with zero API calls."""
     passing = [r for r in results if r.passed and not r.bypassed_non_pv]
@@ -494,19 +610,7 @@ def enqueue_prescreened_candidates(db_path: str | Path, results: list[LocalPreSc
     now = datetime.now(timezone.utc).isoformat()
     inserted = 0
     with managed_connection(str(db_path), immediate_write=True) as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS local_prescreened_alphas (
-                expr_hash TEXT PRIMARY KEY,
-                expression TEXT NOT NULL,
-                local_sharpe REAL NOT NULL,
-                local_fitness REAL NOT NULL,
-                local_turnover REAL NOT NULL,
-                max_vault_corr REAL NOT NULL,
-                priority TEXT NOT NULL DEFAULT 'HIGH_LOCAL_PRESCREENED',
-                status TEXT NOT NULL DEFAULT 'PENDING_API_UNLOCK',
-                created_at TEXT NOT NULL
-            )
-        """)
+        _ensure_prescreen_queue_schema(conn)
         for r in passing:
             cur = conn.execute(
                 """INSERT OR IGNORE INTO local_prescreened_alphas
@@ -518,17 +622,34 @@ def enqueue_prescreened_candidates(db_path: str | Path, results: list[LocalPreSc
     return inserted
 
 
-def pop_prescreened_batch(db_path: str | Path, batch_size: int = 5) -> list[dict[str, Any]]:
-    """Claim top PENDING_API_UNLOCK offline pre-screened pure-PV alphas for immediate BRAIN dispatch."""
+def pop_prescreened_batch(
+    db_path: str | Path,
+    batch_size: int = 5,
+    *,
+    lease_seconds: int = 900,
+) -> list[dict[str, Any]]:
+    """Claim top PENDING_API_UNLOCK offline pre-screened pure-PV alphas with 900s lease recovery."""
     from quant_core.db import managed_connection
 
     if not Path(db_path).exists():
         return []
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+    lease_iso = (now_dt + timedelta(seconds=max(1, int(lease_seconds)))).isoformat()
     claimed: list[dict[str, Any]] = []
     with managed_connection(str(db_path), immediate_write=True) as conn:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         if "local_prescreened_alphas" not in tables:
             return []
+        _ensure_prescreen_queue_schema(conn)
+        conn.execute(
+            """
+            UPDATE local_prescreened_alphas
+            SET status = 'PENDING_API_UNLOCK', dispatched_at = NULL, leased_until = NULL
+            WHERE status = 'DISPATCHED' AND (leased_until IS NULL OR leased_until <= ?)
+            """,
+            (now_iso,),
+        )
         rows = conn.execute(
             """
             SELECT expr_hash, expression, local_sharpe, local_fitness
@@ -540,9 +661,13 @@ def pop_prescreened_batch(db_path: str | Path, batch_size: int = 5) -> list[dict
             (max(1, int(batch_size)),),
         ).fetchall()
         for eh, expr, lsh, lfit in rows:
-            conn.execute("UPDATE local_prescreened_alphas SET status = 'DISPATCHED' WHERE expr_hash = ?", (eh,))
+            conn.execute(
+                "UPDATE local_prescreened_alphas SET status = 'DISPATCHED', dispatched_at = ?, leased_until = ? WHERE expr_hash = ?",
+                (now_iso, lease_iso, eh),
+            )
             claimed.append(
                 {
+                    "expr_hash": str(eh),
                     "expression": str(expr),
                     "settings": {"region": "USA", "delay": 1, "universe": "TOP3000", "neutralization": "SUBINDUSTRY", "simulationMode": "QUICK"},
                     "stage": "STAGE1",
@@ -552,3 +677,17 @@ def pop_prescreened_batch(db_path: str | Path, batch_size: int = 5) -> list[dict
             )
         conn.commit()
     return claimed
+
+
+def load_region_panel(region: str = "USA", panel_dir: str | Path | None = None) -> dict[str, pd.DataFrame]:
+    """Load cached regional panel DataFrames from C:\\quant_envs\\state\\brain_panels\\panel_{REGION}.pkl."""
+    import os
+    import pickle
+
+    base = Path(panel_dir) if panel_dir else Path(os.environ.get("QUANT_LOCAL_STATE_DIR", r"C:\quant_envs\state")) / "brain_panels"
+    pkl_path = base / f"panel_{region.upper()}.pkl"
+    if not pkl_path.exists():
+        raise FileNotFoundError(f"Regional panel cache not found: {pkl_path}")
+    with pkl_path.open("rb") as fh:
+        payload = pickle.load(fh)
+    return {k: v for k, v in payload.items() if isinstance(v, pd.DataFrame)}

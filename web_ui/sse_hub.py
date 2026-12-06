@@ -43,7 +43,17 @@ class SSEHub:
         q: queue.Queue[str] = queue.Queue(maxsize=self.ring_size)
         with self._lock:
             if len(self._clients) >= self.max_clients:
-                self._clients.pop(0)
+                evicted = self._clients.pop(0)
+                try:
+                    evicted.put_nowait(None)  # type: ignore[arg-type]
+                except queue.Full:
+                    try:
+                        evicted.get_nowait()
+                        evicted.put_nowait(None)  # type: ignore[arg-type]
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
             for seq, msg in self._ring:
                 if seq > last_event_id:
                     try:

@@ -195,8 +195,8 @@ class ReserveRetestEngine:
         reserve_alphas: Sequence[Mapping[str, Any]],
         *,
         unlocked_regions: Sequence[str] | None = None,
-        max_full_retest: int = 200,
-        max_port_sources: int = 120,
+        max_full_retest: int = 2000,
+        max_port_sources: int = 400,
         max_ortho_pairs: int = 60,
     ) -> int:
         """Populate reserve_retest_queue with RESERVE_FULL_RETEST, RESERVE_10REGION_PORT, and RESERVE_ORTHO_EVOLVE jobs."""
@@ -219,7 +219,7 @@ class ReserveRetestEngine:
             orig_reg = str(r.get("region") or (r.get("settings") or {}).get("region") or "USA").upper()
             if orig_reg in GRAND_MASTER_LOCKED_REGIONS:
                 orig_reg = "USA"
-            clean_expr = _strip_ts_backfill(expr)
+            clean_expr = _strip_ts_backfill_balanced(expr)
             if float(r.get("turnover") or 0.0) > 0.30 and "ts_target_tvr_decay" not in clean_expr:
                 clean_expr = f"ts_target_tvr_decay({clean_expr}, lambda_min=0, lambda_max=1, target_tvr=0.18)"
             sett = sanitize_regional_sim_settings(
@@ -267,7 +267,7 @@ class ReserveRetestEngine:
                 if pairs_added >= max_ortho_pairs:
                     break
                 a, b = top_list[i], top_list[j]
-                ea, eb = _strip_ts_backfill(str(a.get("expression") or "").strip()), _strip_ts_backfill(str(b.get("expression") or "").strip())
+                ea, eb = _strip_ts_backfill_balanced(str(a.get("expression") or "").strip()), _strip_ts_backfill_balanced(str(b.get("expression") or "").strip())
                 if not ea or not eb or ea == eb:
                     continue
                 reg = str(a.get("region") or "USA").upper()
@@ -387,7 +387,7 @@ class ReserveRetestEngine:
         sett_dict = dict(settings or {})
         job_id = hashlib.sha256(f"{job_type}|{expr_clean}|{json.dumps(sett_dict, sort_keys=True)}".encode("utf-8")).hexdigest()[:24]
         now_iso = datetime.now(timezone.utc).isoformat()
-        with self._connect() as conn:
+        with managed_connection(self.db_path, immediate_write=True) as conn:
             conn.execute(
                 """INSERT OR IGNORE INTO reserve_retest_queue
                    (job_id, source_alpha_id, expression, settings_json, job_type, priority, status, created_at, updated_at)

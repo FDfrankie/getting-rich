@@ -147,7 +147,20 @@ class TestIQCAPIContract(unittest.TestCase):
 
     def _req(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict, str]:
         conn = http.client.HTTPConnection("127.0.0.1", self._port, timeout=5)
-        headers = {"Content-Type": "application/json"} if body is not None else {}
+        headers: dict[str, str] = {}
+        if method == "POST":
+            from web_ui.auth import Role, auth_manager
+            sid = auth_manager.create_session("iqc_test", Role.OPERATOR)
+            csrf = (auth_manager.get_session(sid) or {}).get("csrf_token", "")
+            headers = {
+                "Content-Type": "application/json",
+                "Origin": f"http://127.0.0.1:{self._port}",
+                "Sec-Fetch-Site": "same-origin",
+                "Cookie": f"ag_session={sid}",
+                "X-CSRF-Token": csrf,
+            }
+        elif body is not None:
+            headers = {"Content-Type": "application/json"}
         payload = json.dumps(body) if body is not None else None
         conn.request(method, path, body=payload, headers=headers)
         resp = conn.getresponse()

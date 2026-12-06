@@ -225,49 +225,46 @@ class BitunixClient:
             }
 
     def fetch_positions(self) -> list[dict[str, Any]]:
-        """獲取 Bitunix 當前合約持倉"""
+        """獲取 Bitunix 當前合約持倉 (Fail-Closed: 實盤 API 異常或 code!=0 一律拋出例外，嚴禁靜默回傳 [])"""
         if not self.is_live:
             return self._simulated_positions
 
-        try:
-            import requests
+        import requests
 
-            url = f"{self.base_url}/api/v1/futures/position"
-            headers = self._get_headers()
-            resp = requests.get(url, headers=headers, timeout=5)
-            if resp.status_code == 200:
-                payload = resp.json()
-                if not isinstance(payload, dict):
-                    return []
-                if "code" in payload and payload.get("code") != 0:
-                    return []
-                raw_positions = payload.get("data", []) or []
-                results = []
-                for p in raw_positions:
-                    if not isinstance(p, dict):
-                        continue
-                    contracts = float(p.get("total", p.get("qty", 0.0)) or 0.0)
-                    if contracts > 0:
-                        norm_side = _normalize_bitunix_hold_side(
-                            p.get("holdSide") or p.get("positionSide") or p.get("side")
-                        )
-                        if norm_side is None:
-                            continue
-                        results.append(
-                            {
-                                "symbol": p.get("symbol"),
-                                "side": norm_side,
-                                "contracts": contracts,
-                                "entry_price": float(p.get("openPrice", 0.0) or 0.0),
-                                "unrealized_pnl": float(p.get("unrealizedPnl", 0.0) or 0.0),
-                                "leverage": int(float(p.get("leverage", 1) or 1)),
-                                "exchange": "bitunix",
-                            }
-                        )
-                return results
-        except Exception:
-            pass
-        return []
+        url = f"{self.base_url}/api/v1/futures/position"
+        headers = self._get_headers()
+        resp = requests.get(url, headers=headers, timeout=5)
+        if resp.status_code != 200:
+            raise RuntimeError(f"Bitunix fetch_positions HTTP {resp.status_code}")
+        payload = resp.json()
+        if not isinstance(payload, dict):
+            raise RuntimeError("Bitunix fetch_positions invalid JSON payload")
+        if "code" in payload and payload.get("code") != 0:
+            raise RuntimeError(f"Bitunix fetch_positions API error code={payload.get('code')}: {payload.get('msg')}")
+        raw_positions = payload.get("data", []) or []
+        results = []
+        for p in raw_positions:
+            if not isinstance(p, dict):
+                continue
+            contracts = float(p.get("total", p.get("qty", 0.0)) or 0.0)
+            if contracts > 0:
+                norm_side = _normalize_bitunix_hold_side(
+                    p.get("holdSide") or p.get("positionSide") or p.get("side")
+                )
+                if norm_side is None:
+                    continue
+                results.append(
+                    {
+                        "symbol": p.get("symbol"),
+                        "side": norm_side,
+                        "contracts": contracts,
+                        "entry_price": float(p.get("openPrice", 0.0) or 0.0),
+                        "unrealized_pnl": float(p.get("unrealizedPnl", 0.0) or 0.0),
+                        "leverage": int(float(p.get("leverage", 1) or 1)),
+                        "exchange": "bitunix",
+                    }
+                )
+        return results
 
     def create_order(
         self,
@@ -277,18 +274,87 @@ class BitunixClient:
         amount: float = 0.01,
         price: float | None = None,
         reduce_only: bool = False,
+        client_order_id: str | None = None,
+        post_only: bool = False,
+        time_in_force: str | None = None,
     ) -> dict[str, Any]:
         """
         向 Bitunix 下達實時合約訂單
-        支援市價 (MARKET) 與限價 (LIMIT)
+        支援市價 (MARKET) 與限價 (LIMIT)、client_order_id、post_only、time_in_force、reduce_only 與精度檢查
         """
+        import math
+        from crypto_trading.instruments import get_instrument_spec
+
         side = side.upper()
         order_type = order_type.upper()
         clean_symbol = _format_bitunix_symbol(symbol)
+        eff_tif = str(time_in_force or "").strip().upper() or None
+        if eff_tif == "IOC":
+            post_only = False
+
+        try:
+            amt_f = float(amount)
+        except (TypeError, ValueError):
+            amt_f = float("nan")
+        if not math.isfinite(amt_f) or amt_f <= 0.0:
+            return {
+                "success": False,
+                "mode": "BITUNIX_VALIDATION_REJECTED",
+                "error": "INVALID_QUANTITY",
+                "message": f"Bitunix 下單數量無效: {amount}",
+            }
+
+        spec = get_instrument_spec(symbol)
+        try:
+            norm_amount = float(spec.normalize_quantity(amt_f))
+        except ValueError as exc:
+            return {
+                "success": False,
+                "mode": "BITUNIX_VALIDATION_REJECTED",
+                "error": "PRECISION_CHECK_FAILED",
+                "message": f"Bitunix 數量精度檢查失敗: {exc}",
+            }
+        if norm_amount <= 0.0 or norm_amount < float(spec.min_quantity):
+            return {
+                "success": False,
+                "mode": "BITUNIX_VALIDATION_REJECTED",
+                "error": "BELOW_MIN_QUANTITY",
+                "message": f"Bitunix 數量 {norm_amount} 低於最小下單量 {spec.min_quantity}",
+            }
+
+        norm_price: float | None = None
+        if order_type == "LIMIT":
+            try:
+                prc_f = float(price) if price is not None else float("nan")
+            except (TypeError, ValueError):
+                prc_f = float("nan")
+            if not math.isfinite(prc_f) or prc_f <= 0.0:
+                return {
+                    "success": False,
+                    "mode": "BITUNIX_VALIDATION_REJECTED",
+                    "error": "INVALID_PRICE",
+                    "message": f"Bitunix LIMIT 委託價格無效: {price}",
+                }
+            try:
+                norm_price = float(spec.normalize_price(prc_f))
+            except ValueError as exc:
+                return {
+                    "success": False,
+                    "mode": "BITUNIX_VALIDATION_REJECTED",
+                    "error": "PRICE_PRECISION_CHECK_FAILED",
+                    "message": f"Bitunix 價格精度檢查失敗: {exc}",
+                }
+            if norm_amount * norm_price < float(spec.min_notional):
+                return {
+                    "success": False,
+                    "mode": "BITUNIX_VALIDATION_REJECTED",
+                    "error": "BELOW_MIN_NOTIONAL",
+                    "message": f"Bitunix 名義金額 {norm_amount * norm_price:.4f} 低於最小限額 {spec.min_notional}",
+                }
 
         if not self.is_live:
             ticker = self.fetch_ticker(symbol)
-            exec_price = price if (order_type == "LIMIT" and price) else ticker.get("last")
+            exec_price = norm_price if (order_type == "LIMIT" and norm_price is not None) else ticker.get("last")
             if exec_price is None:
                 return {
                     "success": False,
@@ -298,23 +364,26 @@ class BitunixClient:
                 }
             order_info = {
                 "id": f"bitunix_sim_{int(time.time() * 1000)}",
+                "client_order_id": client_order_id,
                 "exchange": "bitunix",
                 "symbol": symbol,
                 "type": order_type,
                 "side": side,
                 "price": exec_price,
-                "amount": amount,
-                "reduceOnly": reduce_only,
+                "amount": norm_amount,
+                "reduceOnly": bool(reduce_only),
+                "postOnly": bool(post_only),
+                "timeInForce": eff_tif or ("POST_ONLY" if post_only and order_type == "LIMIT" else None),
                 "status": "closed" if order_type == "MARKET" else "open",
                 "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             }
             if side == "BUY":
-                self._simulated_balance["USDT"] -= exec_price * amount
+                self._simulated_balance["USDT"] -= exec_price * norm_amount
                 self._simulated_positions.append(
                     {
                         "symbol": symbol,
                         "side": "LONG",
-                        "contracts": amount,
+                        "contracts": norm_amount,
                         "entry_price": exec_price,
                         "unrealized_pnl": 0.0,
                         "leverage": 1,
@@ -322,14 +391,14 @@ class BitunixClient:
                     }
                 )
             else:
-                self._simulated_balance["USDT"] += exec_price * amount
+                self._simulated_balance["USDT"] += exec_price * norm_amount
                 self._simulated_positions = [p for p in self._simulated_positions if p["symbol"] != symbol]
 
             return {
                 "success": True,
                 "mode": "BITUNIX_SIMULATED",
                 "order": order_info,
-                "message": f"[Bitunix 預備撮合] {order_type} {side} {amount} {symbol} @ {exec_price:.2f} (實盤備便待命)",
+                "message": f"[Bitunix 預備撮合] {order_type} {side} {norm_amount} {symbol} @ {exec_price:.2f} (實盤備便待命)",
             }
 
         # 實盤發送真實 API 委託
@@ -337,15 +406,23 @@ class BitunixClient:
             import requests
 
             url = f"{self.base_url}/api/v1/futures/order"
-            payload = {
+            payload: dict[str, Any] = {
                 "symbol": clean_symbol,
                 "side": 1 if side == "BUY" else 2,
                 "type": 1 if order_type == "LIMIT" else 2,
-                "qty": str(amount),
+                "qty": str(norm_amount),
                 "reduceOnly": 1 if reduce_only else 0,
             }
-            if order_type == "LIMIT" and price:
-                payload["price"] = str(price)
+            if client_order_id:
+                payload["clientId"] = str(client_order_id)
+            if order_type == "LIMIT" and norm_price is not None:
+                payload["price"] = str(norm_price)
+                if post_only or eff_tif in ("GTX", "POST_ONLY"):
+                    payload["effect"] = "POST_ONLY"
+                elif eff_tif in ("IOC", "FOK", "GTC"):
+                    payload["effect"] = eff_tif
+            elif eff_tif in ("IOC", "FOK"):
+                payload["effect"] = eff_tif
 
             body_str = json.dumps(payload, separators=(",", ":"))
             headers = self._get_headers(body=body_str)
@@ -357,8 +434,9 @@ class BitunixClient:
                     "success": True,
                     "mode": "BITUNIX_LIVE_EXECUTED",
                     "order_id": res_data.get("data", {}).get("orderId"),
+                    "client_order_id": client_order_id,
                     "raw": res_data,
-                    "message": f"[Bitunix 實盤] 成功下單 {order_type} {side} {amount} {clean_symbol}",
+                    "message": f"[Bitunix 實盤] 成功下單 {order_type} {side} {norm_amount} {clean_symbol}",
                 }
             else:
                 return {

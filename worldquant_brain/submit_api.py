@@ -22,6 +22,7 @@ from quant_core.settings import (
     is_reserve_protect_enabled,
 )
 from worldquant_brain.auth_session import BrainBiometricRequired, _parse_retry_after, mask_sensitive_data
+from worldquant_brain.consultant_rules import safe_float, safe_int
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
 
 logger = logging.getLogger("BrainClient")
@@ -51,15 +52,20 @@ class BrainSubmitAPIMixin:
             except Exception as _cache_exc:
                 logger.debug("_cache_submitted LRU trim skipped: %s", _cache_exc)
 
-    def _quota_db(self) -> str:
-        custom = getattr(self, "quota_db_path", None)
-        if custom:
-            return str(custom)
+    @staticmethod
+    def _default_quota_db_path() -> str:
         try:
             from worldquant_brain.alpha_vault import AlphaVault
             return str(AlphaVault.DEFAULT_DB_PATH)
         except Exception:
             return os.path.join(os.path.dirname(__file__), "alpha_vault.db")
+
+    def _quota_db(self) -> str:
+        for attr in ("_quota_db_override", "_db_path", "quota_db_path", "db_path"):
+            custom = self.__dict__.get(attr) if attr == "_db_path" else getattr(self, attr, None)
+            if custom:
+                return str(custom)
+        return self._default_quota_db_path()
 
     def get_active_pnl_cache(self):
         """Return ActivePnlCache backed by the local alpha_vault SQLite DB."""
@@ -141,10 +147,23 @@ class BrainSubmitAPIMixin:
         finally:
             conn.close()
 
-    def _record_daily_submission(self, alpha_id: str, day_str: str | None = None) -> None:
+    def _record_daily_submission(
+        self,
+        alpha_id: str,
+        day_str: str | None = None,
+        *,
+        submission_type: str = "REGULAR",
+        region: str = "USA",
+        delay: int = 1,
+        pyramid_category: str = "",
+    ) -> None:
         from datetime import datetime, timezone
         day = day_str or self._today_taipei()
         now_iso = datetime.now(timezone.utc).isoformat()
+        sub_type = str(submission_type or "REGULAR").strip().upper() or "REGULAR"
+        reg_u = str(region or "USA").strip().upper() or "USA"
+        dly_i = safe_int(delay, 1)
+        pyr_cat = str(pyramid_category or "").strip().lower()
         db_p = self._quota_db()
         os.makedirs(os.path.dirname(os.path.abspath(db_p)), exist_ok=True)
         conn = open_managed_connection(db_p, timeout=10.0)
@@ -154,9 +173,14 @@ class BrainSubmitAPIMixin:
                     "CREATE TABLE IF NOT EXISTS brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)"
                 )
                 ensure_schema_from_ddl(conn, 'CREATE TABLE IF NOT EXISTS brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)')
+                self._ensure_daily_submission_pool_columns(conn)
                 conn.execute(
-                    "INSERT OR IGNORE INTO brain_daily_submissions (alpha_id, submitted_date, created_at) VALUES (?, ?, ?)",
-                    (str(alpha_id), day, now_iso),
+                    "INSERT INTO brain_daily_submissions (alpha_id, submitted_date, created_at, submission_type, region, delay, pyramid_category) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(alpha_id) DO UPDATE SET "
+                    "submission_type = excluded.submission_type, region = excluded.region, "
+                    "delay = excluded.delay, pyramid_category = excluded.pyramid_category",
+                    (str(alpha_id), day, now_iso, sub_type, reg_u, dly_i, pyr_cat),
                 )
                 conn.execute(
                     "CREATE TABLE IF NOT EXISTS brain_candidate_pool (alpha_id TEXT PRIMARY KEY, expression TEXT NOT NULL, sharpe REAL NOT NULL, fitness REAL NOT NULL, turnover REAL NOT NULL, margin REAL NOT NULL, score REAL NOT NULL, candidate_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', created_at TEXT NOT NULL)"
@@ -165,6 +189,108 @@ class BrainSubmitAPIMixin:
                 conn.execute("UPDATE brain_candidate_pool SET status = 'SUBMITTED' WHERE alpha_id = ?", (str(alpha_id),))
         finally:
             conn.close()
+
+    def _check_consultant_pool_quotas(
+        self,
+        *,
+        region: str = "USA",
+        delay: int = 1,
+        pyramid_category: str = "",
+        submission_type: str = "REGULAR",
+        power_pool_scope: str = "",
+        is_consultant_reserve: bool = False,
+        record: dict[str, Any] | None = None,
+        day_str: str | None = None,
+    ) -> tuple[bool, str]:
+        """Enforce Consultant D0 5/month, Pure/Combined Power Pool 1/day & 10/month/Scope, Pyramid <=30%, & Reserve 4-Gate."""
+        day = day_str or self._today_taipei()
+        month_prefix = day[:7]
+        reg_u = str(region or "USA").strip().upper() or "USA"
+        dly_i = safe_int(delay, 1)
+        sub_type_u = str(submission_type or "REGULAR").strip().upper() or "REGULAR"
+        scope_u = str(power_pool_scope or "").strip().upper()
+        if not scope_u and sub_type_u.startswith("POWER_POOL_"):
+            scope_u = sub_type_u.split("POWER_POOL_", 1)[1]
+        cat_l = str(pyramid_category or "").strip().lower()
+
+        # Reserve 4-Gate enforcement
+        if is_consultant_reserve or (
+            isinstance(record, dict)
+            and (
+                bool(record.get("is_consultant_reserve"))
+                or str(record.get("source") or "").strip().upper() == "CONSULTANT_RESERVE_LADDER"
+            )
+        ):
+            from worldquant_brain.pre_submission_gate import verify_four_gate_overfit_probe
+            probe_ok, missing = verify_four_gate_overfit_probe(record or {})
+            if not probe_ok:
+                return False, f"RESERVE_4GATE_NOT_PASSED:{','.join(missing)}"
+
+        db_p = self._quota_db()
+        if not os.path.exists(db_p):
+            return True, "OK"
+        conn = open_managed_connection(db_p, timeout=10.0)
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)"
+            )
+            self._ensure_daily_submission_pool_columns(conn)
+
+            # 1. D0 5/month quota
+            if dly_i == 0:
+                d0_cnt = safe_int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date LIKE ? AND delay = 0",
+                        (f"{month_prefix}%",),
+                    ).fetchone()[0],
+                    0,
+                )
+                if d0_cnt >= 5:
+                    return False, f"D0_MONTHLY_QUOTA_REACHED ({d0_cnt}/5)"
+
+            # 2. Pure / Combined Power Pool 1/day & 10/month/Scope
+            if sub_type_u.startswith("POWER_POOL") or scope_u in ("PURE", "COMBINED"):
+                eff_scope = scope_u if scope_u in ("PURE", "COMBINED") else "PURE"
+                target_type = f"POWER_POOL_{eff_scope}"
+                type_aliases = (target_type, "POWER_POOL") if eff_scope == "PURE" else (target_type,)
+                placeholders = ",".join("?" for _ in type_aliases)
+                pp_day = safe_int(
+                    conn.execute(
+                        f"SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date = ? AND UPPER(submission_type) IN ({placeholders})",
+                        (day, *type_aliases),
+                    ).fetchone()[0],
+                    0,
+                )
+                if pp_day >= 1:
+                    return False, f"POWER_POOL_{eff_scope}_DAILY_QUOTA_REACHED ({pp_day}/1)"
+                pp_month = safe_int(
+                    conn.execute(
+                        f"SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date LIKE ? AND UPPER(submission_type) IN ({placeholders})",
+                        (f"{month_prefix}%", *type_aliases),
+                    ).fetchone()[0],
+                    0,
+                )
+                if pp_month >= 10:
+                    return False, f"POWER_POOL_{eff_scope}_MONTHLY_QUOTA_REACHED ({pp_month}/10)"
+
+            # 3. Pyramid (region, delay, category) <= 30%
+            if cat_l:
+                total_subs = safe_int(
+                    conn.execute("SELECT COUNT(*) FROM brain_daily_submissions").fetchone()[0],
+                    0,
+                )
+                bucket_cnt = safe_int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM brain_daily_submissions WHERE UPPER(region) = ? AND delay = ? AND LOWER(pyramid_category) = ?",
+                        (reg_u, dly_i, cat_l),
+                    ).fetchone()[0],
+                    0,
+                )
+                if total_subs >= 3 and ((bucket_cnt + 1) / (total_subs + 1)) > 0.30:
+                    return False, f"PYRAMID_CONCENTRATION_CAP_EXCEEDED ({reg_u},D{dly_i},{cat_l}: {bucket_cnt + 1}/{total_subs + 1} > 30%)"
+        finally:
+            conn.close()
+        return True, "OK"
 
     @staticmethod
     def _submit_order_mode() -> str:
@@ -468,7 +594,7 @@ class BrainSubmitAPIMixin:
                 and str(r.get("submit_status") or "").upper() not in excluded_unsub
                 and str(r.get("alpha_id") or "") not in rejected_ids
             ],
-            key=lambda x: (float(x.get("fitness") or 0.0), float(x.get("sharpe") or 0.0)),
+            key=lambda x: (safe_float(x.get("fitness"), 0.0), safe_float(x.get("sharpe"), 0.0)),
         )
         submitted = [r for r in rows if str(r.get("submit_status") or "").upper() == "SUBMITTED"]
 
@@ -649,10 +775,10 @@ class BrainSubmitAPIMixin:
             "submitted_archived": submitted_archived,
             "unsubmitted_archived": unsubmitted_archived,
             "skipped_failed_checks": skipped_failed_checks,
-            "total_archived": int(summary.get("total_archived", 0)),
-            "consultant_reserve_count": int(summary.get("consultant_reserve_count", 0)),
-            "bronze_submittable_count": int(summary.get("bronze_submittable_count", 0)),
-            "submitted_count": int(summary.get("submitted_count", 0)),
+            "total_archived": safe_int(summary.get("total_archived"), 0),
+            "consultant_reserve_count": safe_int(summary.get("consultant_reserve_count"), 0),
+            "bronze_submittable_count": safe_int(summary.get("bronze_submittable_count"), 0),
+            "submitted_count": safe_int(summary.get("submitted_count"), 0),
         }
 
     def stage_candidate_for_daily_selection(
@@ -765,21 +891,21 @@ class BrainSubmitAPIMixin:
                         (str(alpha_id), str(expression), float(sharpe), float(fitness), float(turnover), float(margin), score, day, now_iso),
                     )
                 else:
-                    _all_existing = conn.execute(
-                        "SELECT alpha_id, expression FROM brain_candidate_pool WHERE status IN ('PENDING', 'SUBMITTED')"
+                    _all_submitted = conn.execute(
+                        "SELECT alpha_id, expression FROM brain_candidate_pool WHERE UPPER(status) = 'SUBMITTED'"
                     ).fetchall()
-                    _existing_exprs = [{"alpha_id": str(r[0]), "expression": str(r[1])} for r in _all_existing if str(r[0]) != str(alpha_id)]
+                    _submitted_exprs = [{"alpha_id": str(r[0]), "expression": str(r[1])} for r in _all_submitted if str(r[0]) != str(alpha_id)]
                     from worldquant_brain.alpha_novelty import find_duplicate
-                    dup_chk = find_duplicate(expression, _existing_exprs)
+                    dup_chk = find_duplicate(expression, _submitted_exprs)
                     if dup_chk.blocked:
                         return "DUPLICATE_ARCHIVED"
                     from worldquant_brain.alpha_miner import extract_expression_skeleton
                     new_skel = extract_expression_skeleton(expression)
-                    existing_rows = conn.execute("SELECT alpha_id, expression, score FROM brain_candidate_pool WHERE candidate_date = ? AND status = 'PENDING'", (day,)).fetchall()
+                    existing_rows = conn.execute("SELECT alpha_id, expression, score FROM brain_candidate_pool WHERE status = 'PENDING'").fetchall()
                     skip_clone = False
                     for er in existing_rows:
                         if extract_expression_skeleton(er[1]) == new_skel and er[0] != str(alpha_id):
-                            if float(er[2]) >= float(score):
+                            if safe_float(er[2], 0.0) >= safe_float(score, 0.0):
                                 skip_clone = True
                                 break
                             else:
@@ -787,7 +913,7 @@ class BrainSubmitAPIMixin:
                     if not skip_clone:
                         conn.execute(
                             "INSERT OR REPLACE INTO brain_candidate_pool (alpha_id, expression, sharpe, fitness, turnover, margin, score, candidate_date, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)",
-                            (str(alpha_id), str(expression), float(sharpe), float(fitness), float(turnover), float(margin), score, day, now_iso),
+                            (str(alpha_id), str(expression), safe_float(sharpe, 0.0), safe_float(fitness, 0.0), safe_float(turnover, 0.0), safe_float(margin, 0.0), score, day, now_iso),
                         )
         finally:
             conn.close()
@@ -1004,10 +1130,10 @@ class BrainSubmitAPIMixin:
         for row in pending_rows:
             _aid = str(row["alpha_id"])
             _expr = str(row["expression"] or "")
-            _sh = float(row["sharpe"] or 0.0)
-            _fit = float(row["fitness"] or 0.0)
-            _to = float(row["turnover"] or 0.0)
-            _mg = float(row["margin"] or 0.0)
+            _sh = safe_float(row["sharpe"], 0.0)
+            _fit = safe_float(row["fitness"], 0.0)
+            _to = safe_float(row["turnover"], 0.0)
+            _mg = safe_float(row["margin"], 0.0)
             if self._is_consultant_reserve(_sh, _fit):
                 self.archive_qualified_alpha(
                     _aid, _expr, _sh, _fit, _to, _mg,
@@ -1149,16 +1275,17 @@ class BrainSubmitAPIMixin:
         finally:
             conn.close()
 
-        # P37 Upfront Reserve Sweep: immediately protect & archive ANY legacy PENDING gems (>=1.50 Sharpe or >=1.20 Fitness)
+        # P37 Upfront Reserve Sweep: ONLY in Bronze mode (never steals Consultant candidates!)
+        _bronze_reserve_sweep = (not is_consultant_mode_enabled()) and (order_mode == "worst_first")
         eligible_rows = []
         for row in rows:
             _aid = str(row["alpha_id"])
             _expr = str(row["expression"] or "")
-            _sh = float(row["sharpe"] or 0.0)
-            _fit = float(row["fitness"] or 0.0)
-            _to = float(row["turnover"] or 0.0)
-            _mg = float(row["margin"] or 0.0)
-            if self._is_consultant_reserve(_sh, _fit):
+            _sh = safe_float(row["sharpe"], 0.0)
+            _fit = safe_float(row["fitness"], 0.0)
+            _to = safe_float(row["turnover"], 0.0)
+            _mg = safe_float(row["margin"], 0.0)
+            if _bronze_reserve_sweep and self._is_consultant_reserve(_sh, _fit):
                 self.archive_qualified_alpha(
                     _aid, _expr, _sh, _fit, _to, _mg,
                     submit_status="CONSULTANT_RESERVE", source="FLUSH_RESERVE_SWEEP",
@@ -1178,7 +1305,7 @@ class BrainSubmitAPIMixin:
                 eligible_rows.append(row)
 
         # P79: In Consultant cluster_ladder mode, filter by Value Factor, rank families best_first,
-        # and order intra-family rungs ascending by +10% Sharpe step so correlated gems do not lock each other out.
+        # and admit best representative per skeleton ordered across orthogonal families.
         if order_mode == "cluster_ladder" and eligible_rows:
             try:
                 from worldquant_brain.consultant_rules import order_candidates_cluster_ladder
@@ -1202,7 +1329,7 @@ class BrainSubmitAPIMixin:
                     require_value_factor=True,
                     interleave_families=True,
                 )
-                eligible_rows = _ordered
+                eligible_rows = list(_ordered)
             except Exception as _cl_exc:
                 logger.warning("cluster_ladder ordering failed (fail-closed): %s", _cl_exc)
                 eligible_rows = []
@@ -1257,13 +1384,13 @@ class BrainSubmitAPIMixin:
                 break
             aid = str(row["alpha_id"])
             expr = str(row["expression"] or "")
-            sh_val = float(row["sharpe"] or 0.0)
-            fit_val = float(row["fitness"] or 0.0)
-            to_val = float(row["turnover"] or 0.0)
-            mg_val = float(row["margin"] or 0.0)
+            sh_val = safe_float(row["sharpe"], 0.0)
+            fit_val = safe_float(row["fitness"], 0.0)
+            to_val = safe_float(row["turnover"], 0.0)
+            mg_val = safe_float(row["margin"], 0.0)
 
             # P37 Defense-in-Depth: NEVER submit Consultant Reserve gems during Bronze mode
-            if self._is_consultant_reserve(sh_val, fit_val):
+            if _bronze_reserve_sweep and self._is_consultant_reserve(sh_val, fit_val):
                 self.archive_qualified_alpha(
                     aid, expr, sh_val, fit_val, to_val, mg_val,
                     submit_status="CONSULTANT_RESERVE", source="FLUSH_PROTECTED",
@@ -1285,7 +1412,7 @@ class BrainSubmitAPIMixin:
             if order_mode != "cluster_ladder" and skel in submitted_skels:
                 continue  # Skip same skeleton only AFTER a sibling succeeded this round
             if skel and skel in failed_corr_skels:
-                _failed_sh = float(failed_corr_skels.get(skel, 0.0) or 0.0)
+                _failed_sh = safe_float(failed_corr_skels.get(skel), 0.0)
                 if order_mode == "cluster_ladder" and _failed_sh > 0.0 and sh_val >= _failed_sh * 1.10:
                     pass  # P102: Allow +10% Sharpe ladder override without pruning higher-tier siblings
                 elif order_mode == "cluster_ladder":
@@ -1301,7 +1428,16 @@ class BrainSubmitAPIMixin:
             # Ensure formula is permanently archived before submitting
             self.archive_qualified_alpha(aid, expr, sh_val, fit_val, to_val, mg_val, source="PRE_SUBMIT")
 
-            res = self.submit_alpha(aid, max_daily_submissions=limit, enforce_checks=True, day_str=day)
+            _is_res_row = bool(self._is_consultant_reserve(sh_val, fit_val))
+            _row_probes = row.get("overfit_probes") if isinstance(row, dict) else (row["overfit_probes"] if "overfit_probes" in row.keys() else None)
+            res = self.submit_alpha(
+                aid,
+                max_daily_submissions=limit,
+                enforce_checks=True,
+                day_str=day,
+                is_consultant_reserve=_is_res_row,
+                overfit_probes=_row_probes,
+            )
             results.append(res)
             status_val = str(res.get("status") or "")
             now_iso = datetime.now(timezone.utc).isoformat()
@@ -1326,19 +1462,19 @@ class BrainSubmitAPIMixin:
                 err_txt = str(res.get("error") or "").upper()
                 is_corr = bool(res.get("corr_rejected")) or ("CORRELATION" in err_txt) or ("CORR" in err_txt)
                 if is_corr and skel:
-                    failed_corr_skels[skel] = max(float(failed_corr_skels.get(skel, 0.0) or 0.0), sh_val)
+                    failed_corr_skels[skel] = max(safe_float(failed_corr_skels.get(skel), 0.0), sh_val)
                 new_status = "FAILED_CORR" if is_corr else "FAILED_CHECKS"
-                mutated = True
                 _err_low = str(res.get("error") or status_val or "").lower()
                 _quota_or_bio = any(
                     k in _err_low
-                    for k in ("limit", "quota", "maximum", "per day", "per month", "too many", "cap", "exceeded", "reached", "biometric", "persona", "unavailable", "fetch_error", "timeout", "http_5", "http_429")
+                    for k in ("limit", "quota", "maximum", "per day", "per month", "too many", "cap", "exceeded", "reached", "biometric", "persona", "unavailable", "fetch_error", "timeout", "http_5", "http_429", "verify_", "429")
                 )
                 try:
                     if _quota_or_bio or ("needs_full_simulate" in _err_low):
-                        pass  # P102: Never delete/blacklist good alphas on quota, biometrics, or NEEDS_FULL_SIMULATE
+                        pass  # P102: Never delete/blacklist good alphas on quota, biometrics, verify_, 429, or NEEDS_FULL_SIMULATE
                     else:
                         self._record_submit_rejection_and_prune(aid, new_status, str(res.get("error") or status_val))
+                        mutated = True
                 except Exception as _silent_exc:
                     logger.debug("worldquant_brain/submit_api.py suppressed exception: %s", _silent_exc)
                 if _quota_or_bio:
@@ -1376,8 +1512,8 @@ class BrainSubmitAPIMixin:
                             try:
                                 self_corr = float(val)
                                 parsed_any_payload = True
-                            except (TypeError, ValueError):
-                                pass
+                            except (TypeError, ValueError) as _cv_exc:
+                                logger.debug("Invalid self_correlation value %r: %s", val, _cv_exc)
                         elif isinstance(cdata.get("records"), list):
                             if cdata["records"]:
                                 vals = []
@@ -1385,13 +1521,13 @@ class BrainSubmitAPIMixin:
                                     if isinstance(row, (list, tuple)) and len(row) >= 2:
                                         try:
                                             vals.append(float(row[1]))
-                                        except (TypeError, ValueError):
-                                            pass
+                                        except (TypeError, ValueError) as _rv_exc:
+                                            logger.debug("Invalid corr record tuple value %r: %s", row[1], _rv_exc)
                                     elif isinstance(row, dict) and row.get("correlation") is not None:
                                         try:
                                             vals.append(float(row["correlation"]))
-                                        except (TypeError, ValueError):
-                                            pass
+                                        except (TypeError, ValueError) as _dv_exc:
+                                            logger.debug("Invalid corr record dict value %r: %s", row.get("correlation"), _dv_exc)
                                 if vals:
                                     self_corr = max(vals)
                                     parsed_any_payload = True
@@ -1433,14 +1569,14 @@ class BrainSubmitAPIMixin:
                                 try:
                                     self_corr = float(cval)
                                     parsed_any_payload = True
-                                except (TypeError, ValueError):
-                                    pass
+                                except (TypeError, ValueError) as _sc_exc:
+                                    logger.debug("Invalid SELF_CORRELATION check value %r: %s", cval, _sc_exc)
                             if "PROD_CORRELATION" in cname and cval is not None:
                                 try:
                                     prod_corr = float(cval)
                                     parsed_any_payload = True
-                                except (TypeError, ValueError):
-                                    pass
+                                except (TypeError, ValueError) as _pc_exc:
+                                    logger.debug("Invalid PROD_CORRELATION check value %r: %s", cval, _pc_exc)
                             if "CORRELATION" in cname and cres in ("PASS", "PASSED"):
                                 parsed_any_payload = True
                             if "CORRELATION" in cname and cres in ("FAIL", "FAILED", "ERROR"):
@@ -1597,10 +1733,7 @@ class BrainSubmitAPIMixin:
         margin = self._number(is_block, "margin")
 
         settings_blk = data.get("settings") if isinstance(data.get("settings"), dict) else {}
-        try:
-            delay_val = int(settings_blk.get("delay", 1))
-        except (TypeError, ValueError):
-            delay_val = 1
+        delay_val = safe_int(settings_blk.get("delay"), 1)
         is_cons = os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in ("1", "true", "yes")
         region_val = str(settings_blk.get("region") or "USA").strip().upper() or "USA"
         max_to = 0.70
@@ -1671,6 +1804,14 @@ class BrainSubmitAPIMixin:
         max_daily_submissions: int | None = None,
         enforce_checks: bool = True,
         day_str: str | None = None,
+        *,
+        _bypass_regular_daily_cap: bool = False,
+        submission_type: str | None = None,
+        power_pool_scope: str = "",
+        pyramid_category: str = "",
+        description: str | None = None,
+        is_consultant_reserve: bool = False,
+        overfit_probes: Any = None,
     ) -> dict[str, Any]:
         """Submit a simulated alpha to WorldQuant BRAIN (/alphas/{alpha_id}/submit) with strict IS-check gate and daily quota cap."""
         from quant_core.settings import is_auto_submit_enabled
@@ -1687,16 +1828,17 @@ class BrainSubmitAPIMixin:
 
         from worldquant_brain.pre_submission_gate import resolve_effective_daily_submission_cap
         limit = resolve_effective_daily_submission_cap(max_daily_submissions)
-        today_cnt = self.get_daily_submission_count(day_str)
-        if today_cnt >= limit:
-            return {
-                "success": False,
-                "status": "DAILY_QUOTA_REACHED",
-                "alpha_id": alpha_id,
-                "daily_limit": limit,
-                "submitted_today": today_cnt,
-                "error": f"已達每日提交上限 ({today_cnt}/{limit})，今日不再送出",
-            }
+        if not _bypass_regular_daily_cap:
+            today_cnt = self.get_daily_submission_count(day_str)
+            if today_cnt >= limit:
+                return {
+                    "success": False,
+                    "status": "DAILY_QUOTA_REACHED",
+                    "alpha_id": alpha_id,
+                    "daily_limit": limit,
+                    "submitted_today": today_cnt,
+                    "error": f"已達每日提交上限 ({today_cnt}/{limit})，今日不再送出",
+                }
 
         if self.offline_mode:
             return {
@@ -1708,19 +1850,35 @@ class BrainSubmitAPIMixin:
         if not self.is_authenticated and not self.authenticate():
             return {"success": False, "status": "AUTH_FAILED", "alpha_id": alpha_id, "error": "BRAIN 登入失敗"}
 
+        chk: dict[str, Any] = {}
         if enforce_checks:
             chk = self.verify_alpha_for_submission(str(alpha_id).strip())
             if not chk.get("passed", True):
                 _chk_reasons = list(chk.get("reasons") or [])
+                _chk_status = str(chk.get("status") or "").upper()
+                _chk_blob = " ".join(str(x) for x in _chk_reasons).lower()
+                _is_transient_chk = (
+                    _chk_status == "CHECK_FETCH_ERROR"
+                    or any(tok in _chk_blob for tok in ("http_429", "http_5", "verify_", "timeout", "unavailable_http_429", "unavailable_http_5"))
+                )
+                if _is_transient_chk:
+                    return {
+                        "success": False,
+                        "status": "SUBMIT_TRANSIENT_ERROR",
+                        "retryable": True,
+                        "alpha_id": alpha_id,
+                        "reasons": _chk_reasons,
+                        "error": "提交前檢核暫時性錯誤，保留候選: " + "; ".join(_chk_reasons),
+                    }
                 _is_quick_only = "BLOCKED_QUICK_SIM_ONLY" in _chk_reasons or any("quick simulate" in str(x).lower() for x in _chk_reasons)
                 if _is_quick_only:
                     try:
                         from worldquant_brain.reserve_retest_engine import ReserveRetestEngine
-                        _rre_db = getattr(self, "db_path", None) or os.getenv("ALPHA_VAULT_DB_PATH") or r"C:\quant_envs\state\alpha_vault.db"
+                        _rre_db = self._quota_db() or os.getenv("ALPHA_VAULT_DB_PATH") or r"C:\quant_envs\state\alpha_vault.db"
                         _expr_txt = str(chk.get("expression") or "").strip()
                         if _expr_txt:
                             ReserveRetestEngine(_rre_db).seed_jobs(
-                                [{"alpha_id": str(alpha_id), "expression": _expr_txt, "sharpe": float(chk.get("sharpe") or 1.6), "fitness": float(chk.get("fitness") or 1.2), "region": str(chk.get("region") or "USA")}],
+                                [{"alpha_id": str(alpha_id), "expression": _expr_txt, "sharpe": safe_float(chk.get("sharpe"), 1.6), "fitness": safe_float(chk.get("fitness"), 1.2), "region": str(chk.get("region") or "USA")}],
                                 max_full_retest=1, max_port_sources=0, max_ortho_pairs=0,
                             )
                     except Exception as _silent_exc:
@@ -1735,6 +1893,78 @@ class BrainSubmitAPIMixin:
                     "reasons": chk.get("reasons", []),
                     "error": "未通過 WorldQuant BRAIN 提交前檢核: " + "; ".join(chk.get("reasons", [])),
                 }
+
+        _chk_sett = chk.get("settings") if isinstance(chk.get("settings"), dict) else {}
+        _eff_region = str(chk.get("region") or _chk_sett.get("region") or "USA").strip().upper() or "USA"
+        _eff_delay = safe_int(_chk_sett.get("delay"), 1)
+        _eff_expr = str(chk.get("expression") or "").strip()
+        _eff_sub_type = str(submission_type or os.getenv("BRAIN_SUBMISSION_MODE", "REGULAR") or "REGULAR").strip().upper()
+        _pp_scope_u = str(power_pool_scope or "").strip().upper()
+        if _eff_sub_type == "POWER_POOL":
+            _eff_sub_type = f"POWER_POOL_{_pp_scope_u if _pp_scope_u in ('PURE', 'COMBINED') else 'PURE'}"
+        elif _eff_sub_type.startswith("POWER_POOL_"):
+            _suffix = _eff_sub_type.split("POWER_POOL_", 1)[1]
+            _eff_sub_type = f"POWER_POOL_{_suffix if _suffix in ('PURE', 'COMBINED') else 'PURE'}"
+        _eff_cat = str(pyramid_category or "").strip().lower()
+        if not _eff_cat and _eff_expr:
+            try:
+                from worldquant_brain.consultant_rules import _infer_pyramid_category
+                _eff_cat = _infer_pyramid_category({"expression": _eff_expr, "settings": _chk_sett})
+            except Exception as _cat_exc:
+                logger.debug("Pyramid category inference skipped: %s", _cat_exc)
+
+        if is_consultant_mode_enabled() and not _bypass_regular_daily_cap:
+            _probe_rec = {"is_consultant_reserve": is_consultant_reserve, "overfit_probes": overfit_probes}
+            _q_ok, _q_reason = self._check_consultant_pool_quotas(
+                region=_eff_region,
+                delay=_eff_delay,
+                pyramid_category=_eff_cat,
+                submission_type=_eff_sub_type,
+                power_pool_scope=power_pool_scope,
+                is_consultant_reserve=is_consultant_reserve,
+                record=_probe_rec if overfit_probes is not None or is_consultant_reserve else None,
+                day_str=day_str,
+            )
+            if not _q_ok:
+                return {
+                    "success": False,
+                    "status": "CONSULTANT_POOL_QUOTA_BLOCKED",
+                    "alpha_id": alpha_id,
+                    "error": _q_reason,
+                }
+
+        # Wire >=100-char 3-part Power Pool / Consultant description patch before submit
+        _desc_text = str(description or "").strip()
+        if not _desc_text and (is_consultant_mode_enabled() or _eff_sub_type.startswith("POWER_POOL")):
+            _rat = None
+            if _eff_expr:
+                try:
+                    from worldquant_brain.consultant_rules import tag_special_alpha_programs
+                    _tag = tag_special_alpha_programs(
+                        _eff_expr,
+                        sharpe=safe_float(chk.get("sharpe"), 1.6),
+                        region=_eff_region,
+                    )
+                    _rat = _tag.get("power_pool_rationales")
+                except Exception as _tag_exc:
+                    logger.debug("tag_special_alpha_programs failed: %s", _tag_exc)
+            if isinstance(_rat, dict):
+                _desc_text = (
+                    f"Idea: {_rat.get('idea', '')} | "
+                    f"Data Rationale: {_rat.get('data_rationale', '')} | "
+                    f"Operator Rationale: {_rat.get('operator_rationale', '')}"
+                )
+            elif _eff_expr:
+                _desc_text = (
+                    f"Idea: Cross-sectional {_eff_region} D{_eff_delay} {_eff_cat or 'alpha'} signal capturing persistent mispricing. | "
+                    f"Data Rationale: Uses verified regional universe fields ({_eff_expr[:60]}) with strict coverage hygiene. | "
+                    f"Operator Rationale: Applies normalized cross-sectional ranking and decay to stabilize turnover and drawdowns."
+                )
+        if _desc_text and len(_desc_text) >= 100 and (description is not None or _eff_sub_type.startswith("POWER_POOL") or _eff_expr):
+            try:
+                self.patch_alpha_description(str(alpha_id).strip(), _desc_text)
+            except Exception as _patch_exc:
+                logger.debug("Pre-submit patch_alpha_description skipped for %s: %s", alpha_id, _patch_exc)
 
         url = f"{self.BASE_URL}/alphas/{alpha_id}/submit"
         deadline = time.monotonic() + float(max(max_wait_seconds, 90.0))
@@ -1938,7 +2168,14 @@ class BrainSubmitAPIMixin:
                                 "error": f"官網狀態仍為 {remote_st}，未正式送出",
                                 "raw": remote_raw or data,
                             }
-                        self._record_daily_submission(alpha_id, day_str=day_str)
+                        self._record_daily_submission(
+                            alpha_id,
+                            day_str=day_str,
+                            submission_type=_eff_sub_type,
+                            region=_eff_region,
+                            delay=_eff_delay,
+                            pyramid_category=_eff_cat,
+                        )
                         return {"success": True, "status": "SUBMITTED", "alpha_id": alpha_id, "raw": data}
                 elif poll.status_code >= 500:
                     poll_5xx_retries += 1
@@ -2026,11 +2263,18 @@ class BrainSubmitAPIMixin:
                     "error": f"官網狀態仍為 {remote_st}，未正式送出",
                     "raw": remote_raw or data,
                 }
-            self._record_daily_submission(alpha_id, day_str=day_str)
+            self._record_daily_submission(
+                alpha_id,
+                day_str=day_str,
+                submission_type=_eff_sub_type,
+                region=_eff_region,
+                delay=_eff_delay,
+                pyramid_category=_eff_cat,
+            )
             return {"success": True, "status": "SUBMITTED", "alpha_id": alpha_id, "raw": data}
         return {
             "success": False,
-            "status": "SUBMIT_TRANSIENT_ERROR" if resp.status_code >= 500 else "SUBMIT_ERROR",
+            "status": "SUBMIT_TRANSIENT_ERROR" if (resp.status_code >= 500 or resp.status_code == 429) else "SUBMIT_ERROR",
             "alpha_id": alpha_id,
             "http_status": resp.status_code,
             "error": mask_sensitive_data((resp.text or "")[:300]),
@@ -2050,6 +2294,15 @@ class BrainSubmitAPIMixin:
 
     def submit_daily_superalpha(self, alpha_id: str, *, region: str = "USA", day_str: str | None = None) -> dict[str, Any]:
         """P102: Dedicated SuperAlpha daily slot (1/day separate from Regular 4/day)."""
+        from quant_core.settings import is_auto_submit_enabled
+
+        if not is_auto_submit_enabled():
+            return {
+                "success": False,
+                "status": "SUBMISSION_FROZEN",
+                "alpha_id": alpha_id,
+                "error": "BRAIN_AUTO_SUBMIT_ENABLED != true (SUBMISSION_FROZEN)",
+            }
         day = day_str or self._today_taipei()
         db_p = self._quota_db()
         conn = open_managed_connection(db_p, timeout=10.0)
@@ -2058,17 +2311,25 @@ class BrainSubmitAPIMixin:
                 "CREATE TABLE IF NOT EXISTS brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)"
             )
             self._ensure_daily_submission_pool_columns(conn)
-            sa_cnt = int(
+            sa_cnt = safe_int(
                 conn.execute(
                     "SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date = ? AND UPPER(submission_type) = 'SUPERALPHA'",
                     (day,),
-                ).fetchone()[0]
+                ).fetchone()[0],
+                0,
             )
         finally:
             conn.close()
         if sa_cnt >= 1:
             return {"success": False, "status": "SUPERALPHA_DAILY_QUOTA_REACHED", "alpha_id": alpha_id}
-        res = self.submit_alpha(alpha_id, max_daily_submissions=99, enforce_checks=True, day_str=day)
+        res = self.submit_alpha(
+            alpha_id,
+            max_daily_submissions=99,
+            enforce_checks=True,
+            day_str=day,
+            _bypass_regular_daily_cap=True,
+            submission_type="SUPERALPHA",
+        )
         if res.get("success"):
             conn2 = open_managed_connection(db_p, timeout=10.0)
             try:

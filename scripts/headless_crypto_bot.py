@@ -26,7 +26,8 @@ try:
     _crash_log_path.parent.mkdir(parents=True, exist_ok=True)
     _CRASH_LOG_FH = open(_crash_log_path, "a", encoding="utf-8")
     faulthandler.enable(file=_CRASH_LOG_FH, all_threads=True)
-except Exception:
+except Exception as _fh_exc:
+    sys.stderr.write(f"[HeadlessCryptoBot] faulthandler file setup failed: {_fh_exc}\n")
     faulthandler.enable()
 import time
 from datetime import datetime, timezone
@@ -44,10 +45,11 @@ def configure_crypto_bot_logger(log_path: str | Path | None = None) -> logging.L
     log = logging.getLogger("HeadlessCryptoBot")
     log.setLevel(logging.INFO)
     log.propagate = False
-    if log_path is None and os.getenv("PYTEST_CURRENT_TEST"):
+    if os.getenv("PYTEST_CURRENT_TEST"):
         if not any(isinstance(h, logging.NullHandler) for h in log.handlers):
             log.addHandler(logging.NullHandler())
-        return log
+        if log_path is None:
+            return log
     target = Path(log_path) if log_path else (Path(__file__).resolve().parent.parent / "data_persistence" / "headless_crypto_bot.log")
     target.parent.mkdir(parents=True, exist_ok=True)
     if not any(isinstance(h, logging.handlers.RotatingFileHandler) and Path(getattr(h, "baseFilename", "")) == target for h in log.handlers):
@@ -78,7 +80,8 @@ def load_approved_crypto_profiles(path: str | Path | None = None) -> list[dict[s
         return []
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))
-    except Exception:
+    except Exception as _json_exc:
+        logging.getLogger("HeadlessCryptoBot").warning("Failed loading approved crypto profiles from %s: %s", target, _json_exc)
         return []
     rows = raw.get("profiles") if isinstance(raw, dict) else None
     if not isinstance(rows, list):
@@ -93,8 +96,8 @@ for _stream in (sys.stdout, sys.stderr):
     if _stream is not None and hasattr(_stream, "reconfigure"):
         try:
             _stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
-        except Exception:
-            pass
+        except Exception as _reconf_exc:
+            logging.getLogger("HeadlessCryptoBot").debug("Stream reconfigure skipped: %s", _reconf_exc)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
@@ -128,8 +131,63 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
         if tmp.exists():
             try:
                 tmp.unlink()
-            except Exception:
-                pass
+            except Exception as _unlink_exc:
+                logging.getLogger("HeadlessCryptoBot").warning("Failed cleaning temp file %s: %s", tmp, _unlink_exc)
+
+
+def acquire_single_instance_lock(lock_path: str | Path | None = None) -> Any:
+    """Acquire an exclusive non-blocking OS file lock (msvcrt.locking / fcntl.flock)."""
+    if lock_path is not None:
+        lp = Path(lock_path)
+    else:
+        state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or (BASE_DIR / "data_persistence"))
+        lp = state_dir / "headless_crypto_bot.lock"
+    lp.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lp, "a+", encoding="utf-8")
+    try:
+        fh.seek(0)
+        if fh.read(1) == "":
+            fh.write(" ")
+            fh.flush()
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fh.seek(0)
+        fh.truncate()
+        fh.write(f"{os.getpid()}\n")
+        fh.flush()
+        return fh
+    except Exception as exc:
+        try:
+            fh.close()
+        except Exception as _close_exc:
+            logging.getLogger("HeadlessCryptoBot").debug("Lock handle close failed: %s", _close_exc)
+        raise RuntimeError(f"Another HeadlessCryptoBot instance holds lock {lp}: {exc}") from exc
+
+
+def release_single_instance_lock(lock_fh: Any) -> None:
+    """Release OS file lock acquired by acquire_single_instance_lock."""
+    if lock_fh is None:
+        return
+    try:
+        lock_fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock_fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+    except Exception as exc:
+        logging.getLogger("HeadlessCryptoBot").debug("Lock release warning: %s", exc)
+    finally:
+        try:
+            lock_fh.close()
+        except Exception as exc:
+            logging.getLogger("HeadlessCryptoBot").debug("Lock close warning: %s", exc)
 
 
 
@@ -176,6 +234,7 @@ def build_pnl_snapshot(
         eq = float(row["equity_usdt"]) if row.get("equity_usdt") is not None else bal
         total_equity += eq
         bot = getattr(manager, "bots", {}).get(sym) if hasattr(manager, "bots") else None
+        pstate = getattr(bot, "_pyramid_state", None) if bot is not None else None
         per_symbol.append(
             {
                 "symbol": sym,
@@ -190,10 +249,15 @@ def build_pnl_snapshot(
                 "entry_fee_usdt": round(float(getattr(bot, "entry_fee_usdt", 0.0) or 0.0), 4),
                 "partial_tp_taken": bool(getattr(bot, "partial_tp_taken", False)),
                 "pyramided": bool(getattr(bot, "pyramided", False)),
-                "pyramid_level": int(getattr(bot, "pyramid_level", 0) or 0),
-                "pyramid_last_trigger_px": round(float(getattr(bot, "pyramid_last_trigger_px", 0.0) or 0.0), 4),
-                "pyramid_initial_equity": round(float(getattr(bot, "pyramid_initial_equity", 0.0) or 0.0), 2),
-                "peak_favorable_px": round(float(getattr(bot, "_peak_favorable_px", 0.0) or 0.0), 4),
+                "pyramid_managed_stop": bool(getattr(bot, "pyramid_managed_stop", False)),
+                "pyramid_level": int(getattr(bot, "pyramid_level", getattr(pstate, "level", 0)) or 0),
+                "pyramid_last_trigger_px": round(float(getattr(bot, "pyramid_last_trigger_px", getattr(pstate, "last_trigger_px", 0.0)) or 0.0), 4),
+                "pyramid_initial_equity": round(float(getattr(bot, "pyramid_initial_equity", getattr(pstate, "initial_equity", 0.0)) or 0.0), 2),
+                "peak_favorable_px": round(float(getattr(bot, "_peak_favorable_px", getattr(pstate, "peak_favorable_px", 0.0)) or 0.0), 4),
+                "base_qty": round(float(getattr(pstate, "base_qty", 0.0) or 0.0), 6),
+                "addon_qty": round(float(getattr(pstate, "addon_qty", 0.0) or 0.0), 6),
+                "latched_addon_sl": round(float(getattr(pstate, "latched_addon_sl", 0.0) or 0.0), 4),
+                "latched_base_sl": round(float(getattr(pstate, "latched_base_sl", 0.0) or 0.0), 4),
                 "bars_held": int(getattr(bot, "_bars_held", 0) or 0),
                 "post_exit_cooldown": int(getattr(bot, "_post_exit_cooldown", 0) or 0),
                 "locked_dir_until_reset": int(getattr(bot, "_locked_dir_until_reset", 0) or 0),
@@ -234,7 +298,8 @@ def restore_paper_state_from_heartbeat(
         return None
     try:
         hb = json.loads(heartbeat_path.read_text(encoding="utf-8"))
-    except Exception:
+    except Exception as _hb_exc:
+        logging.getLogger("HeadlessCryptoBot").warning("Failed loading heartbeat %s: %s", heartbeat_path, _hb_exc)
         return None
     if not isinstance(hb, dict) or not isinstance(hb.get("symbols"), list):
         return None
@@ -286,6 +351,32 @@ def restore_paper_state_from_heartbeat(
             bot.pyramid_initial_equity = float(row.get("pyramid_initial_equity", 0.0) or 0.0)
         if "peak_favorable_px" in row:
             bot._peak_favorable_px = float(row.get("peak_favorable_px", 0.0) or 0.0)
+        if "pyramid_managed_stop" in row:
+            bot.pyramid_managed_stop = bool(row.get("pyramid_managed_stop", False))
+        if side in ("LONG", "SHORT") and pos > 0.0 and entry > 0.0 and any(
+            float(row.get(k, 0.0) or 0.0) > 0.0
+            for k in ("base_qty", "addon_qty", "latched_addon_sl", "latched_base_sl", "pyramid_level")
+        ):
+            from crypto_trading.floating_profit_pyramider import PyramidState
+            _base_q = float(row.get("base_qty", 0.0) or 0.0)
+            _addon_q = float(row.get("addon_qty", 0.0) or 0.0)
+            if _base_q <= 0.0 and _addon_q <= 0.0:
+                _base_q = pos
+            bot._pyramid_state = PyramidState(
+                level=int(row.get("pyramid_level", 0) or 0),
+                initial_equity=float(row.get("pyramid_initial_equity", 0.0) or bal or 10000.0),
+                last_trigger_px=float(row.get("pyramid_last_trigger_px", 0.0) or entry),
+                peak_favorable_px=float(row.get("peak_favorable_px", 0.0) or entry),
+                base_qty=_base_q,
+                addon_qty=_addon_q,
+                latched_addon_sl=float(row.get("latched_addon_sl", 0.0) or 0.0),
+                latched_base_sl=float(row.get("latched_base_sl", 0.0) or 0.0),
+            )
+            if bot._pyramid_state.latched_base_sl > 0.0:
+                bot.pyramid_managed_stop = True
+        elif side == "FLAT":
+            bot._pyramid_state = None
+            bot.pyramid_managed_stop = False
         restored_any = True
 
     if not restored_any:
@@ -314,6 +405,7 @@ def run_headless_crypto(
     status_path: str | Path | None = None,
     manager: MultiSymbolBotManager | None = None,
     log_path: str | Path | None = None,
+    lock_path: str | Path | None = None,
 ) -> dict[str, Any]:
     # P81-Final: Default to verified 4h CTA profile (cta_trend_4h) & 60s interval; configure 5MB RotatingFileHandler
     os.environ.setdefault("CRYPTO_STRATEGY_PROFILE", "cta_trend_4h")
@@ -328,11 +420,43 @@ def run_headless_crypto(
     mode_str = str(getattr(settings, "trading_mode", "PAPER"))
     syms = symbols or parse_configured_symbols()
     out_path = Path(status_path) if status_path else (BASE_DIR / "data_persistence" / "crypto_bot_heartbeat.json")
+    _lock_fh = None
+    if lock_path is not None or (manager is None and not os.getenv("PYTEST_CURRENT_TEST")):
+        _local_state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR", "C:/quant_envs/state"))
+        _default_lock = _local_state_dir / "crypto_bot_heartbeat.lock"
+        _lock_fh = acquire_single_instance_lock(lock_path or _default_lock)
+    try:
+        return _run_headless_crypto_loop(
+            syms=syms,
+            effective_interval=effective_interval,
+            iterations=iterations,
+            out_path=out_path,
+            manager=manager,
+            bot_logger=bot_logger,
+            mode_str=mode_str,
+            exec_tf=exec_tf,
+        )
+    finally:
+        release_single_instance_lock(_lock_fh)
+
+
+def _run_headless_crypto_loop(
+    *,
+    syms: list[str],
+    effective_interval: float,
+    iterations: int | None,
+    out_path: Path,
+    manager: MultiSymbolBotManager | None,
+    bot_logger: logging.Logger,
+    mode_str: str,
+    exec_tf: str | None,
+) -> dict[str, Any]:
     _secondary_profiles: list[dict[str, Any]] = []
     try:
         from crypto_trading.multi_symbol_runner import parse_secondary_family_profiles_from_env
         _secondary_profiles = parse_secondary_family_profiles_from_env()
-    except Exception:
+    except Exception as _prof_exc:
+        _emit_log(bot_logger, "warning", f"[CRYPTO_SECONDARY_PROFILES_WARN] {_prof_exc}")
         _secondary_profiles = []
     if manager is not None:
         mgr = manager
@@ -365,7 +489,15 @@ def run_headless_crypto(
     while True:
         cycle += 1
         try:
-            mgr.step_all()
+            step_results = mgr.step_all()
+            if isinstance(step_results, dict):
+                for _rsym, _rinfo in step_results.items():
+                    if isinstance(_rinfo, dict) and _rinfo.get("ok") is False:
+                        _emit_log(
+                            bot_logger,
+                            "error",
+                            f"[CRYPTO_STEP_ERROR] cycle={cycle} symbol={_rsym} error={_rinfo.get('error')}",
+                        )
         except Exception as exc:
             err_msg = f"[CRYPTO_CYCLE_ERROR] cycle={cycle} error={exc}"
             _emit_log(bot_logger, "error", err_msg)

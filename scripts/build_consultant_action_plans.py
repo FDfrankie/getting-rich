@@ -19,6 +19,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from data_persistence.state_paths import resolve_sqlite_path
 from worldquant_brain.alpha_miner import extract_expression_skeleton
 from worldquant_brain.consultant_rules import (
     CONSULTANT_REGION_PROFILES,
@@ -86,7 +87,13 @@ def _resolve_historical_tried_total(pending_status_path: Path = DEFAULT_PENDING_
                     pass
     return 19972
 DEFAULT_FORMULA_VAULT = PROJECT_ROOT / "data_persistence" / "qualified_alpha_formulas_vault.json"
-DEFAULT_DB_PATH = Path(r"C:\quant_envs\state\alpha_vault.db")
+DEFAULT_DB_PATH = Path(
+    resolve_sqlite_path(
+        "BRAIN_DB_PATH",
+        "alpha_vault.db",
+        PROJECT_ROOT / "worldquant_brain" / "alpha_vault.db",
+    )
+)
 DEFAULT_RESERVE_PLAN_OUT = PROJECT_ROOT / "data_persistence" / "consultant_reserve_port_plan.json"
 DEFAULT_PYRAMID_PLAN_OUT = PROJECT_ROOT / "data_persistence" / "consultant_pyramid_and_superalpha_plan.json"
 

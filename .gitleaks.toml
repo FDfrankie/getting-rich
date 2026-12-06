@@ -5,13 +5,14 @@ useDefault = true
 description = "Permitted paths and secret exceptions"
 paths = [
   '''^\.env\.example$''',
-  '''^tests/.*''',
+  '''^tests/fixtures/.*''',
+  '''^tests/test_worldquant_alpha_audit\.py$''',
 ]
 
 [[rules]]
 id = "generic-api-key"
-description = "Generic API Key rule (quoted or unquoted)"
-regex = '''(?i)(api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|brain_password)[\s]*[=:]\s*['"]?[0-9a-zA-Z\-_]{16,}['"]?'''
+description = "Generic API Key / Secret rule (quoted or unquoted)"
+regex = '''(?i)(api[_-]?key|api[_-]?secret|secret[_-]?key|access[_-]?token|auth[_-]?token|brain_password)[\s]*[=:]\s*['"]?[0-9a-zA-Z\-_]{16,}['"]?'''
 
 [[rules]]
 id = "jwt-bearer-token"

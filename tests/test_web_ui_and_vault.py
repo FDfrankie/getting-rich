@@ -198,6 +198,8 @@ class TestWebUIAndServices(unittest.TestCase):
         sess = auth_manager.get_session(token) or {}
         auth_headers = {
             "Content-Type": "application/json",
+            "Origin": f"http://127.0.0.1:{self.test_port}",
+            "Sec-Fetch-Site": "same-origin",
             "X-Session-Token": token,
             "X-CSRF-Token": str(sess.get("csrf_token", "")),
         }

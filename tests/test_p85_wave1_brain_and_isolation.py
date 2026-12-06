@@ -28,6 +28,7 @@ def test_p85_wave1_brain_client_recursion_auth_lock_and_fail_closed(tmp_path: Pa
         cookie_file=tmp_path / "cookies.json",
         auth_state_file=tmp_path / "auth_state.json",
     )
+    bc.authenticated = True
     # 1. fetch_self_correlation fail-closed when payload cannot be parsed
     corr_fail = bc.fetch_self_correlation("ALPHA_123")
     assert corr_fail["passed"] is False

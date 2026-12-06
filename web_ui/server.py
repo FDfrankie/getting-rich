@@ -3,6 +3,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import queue
 import sys
 import threading
 import time
@@ -80,8 +81,10 @@ except ImportError:
     RLAlphaStrategy = None
 
 from taiwan_stock.universe_registry import DEFAULT_POPULAR_WATCHLIST, MARKET_INDICES, POPULAR_WATCHLIST_IS_FULL_UNIVERSE, TaiwanUniverseRegistry, build_yuanta_style_quote_panel
-from quant_core.settings import get_bool_env, get_int_env, is_auto_submit_enabled
+from quant_core.settings import get_bool_env, get_env, get_int_env, is_auto_submit_enabled
+from web_ui.auth import auth_manager
 from web_ui.control_routes import ControlRoutesMixin
+from web_ui.sse_hub import SSEHub
 from web_ui.telemetry_reader import TelemetryReaderMixin
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
 from observability.telemetry import build_platform_observability_report
@@ -109,6 +112,8 @@ STATE_DB_PATH = os.getenv("STATE_DB_PATH", "").strip() or os.path.join(DATA_DIR,
 class QuantAppContext(TelemetryReaderMixin):
     def __init__(self):
         self._state_lock = threading.RLock()
+        self.sse_hub = SSEHub()
+        self._shutting_down = False
         self.market_analyzer = MarketAnalyzer()
         self.stock_screener = StockScreener()
         self.report_gen = ReportGenerator()
@@ -953,6 +958,15 @@ class QuantAppContext(TelemetryReaderMixin):
             strat = self.bot_strategy_name
         self.add_log(f"自動操盤機器人已設定為【積極運轉】(策略: {strat.upper()})")
 
+    def add_log(self, msg: str):
+        super().add_log(msg)
+        try:
+            hub = getattr(self, "sse_hub", None)
+            if hub is not None and self.bot_logs:
+                hub.publish("log", {"message": self.bot_logs[-1]})
+        except Exception as exc:
+            _logger.debug("SSE log publish skipped: %s", exc)
+
     def stop_bot(self):
         with self._state_lock:
             self.bot_running = False
@@ -960,17 +974,199 @@ class QuantAppContext(TelemetryReaderMixin):
 
 APP_STATE = QuantAppContext()
 
+
+def _build_seven_domain_observability(state: QuantAppContext) -> dict[str, Any]:
+    """Build real 7-domain observability payload (brain, models, trading, taiwan, risk, execution, notifications)."""
+    now_dt = datetime.now(timezone.utc)
+    try:
+        queue_depth = int(state.brain_job_queue.queue_depth())
+    except Exception:
+        queue_depth = 0
+    try:
+        vault_rows = state.alpha_vault.list_alphas()
+        candidate_inventory = len(vault_rows)
+    except Exception:
+        candidate_inventory = 0
+    try:
+        submitted_count = int(state.brain_client.get_daily_submission_count())
+    except Exception:
+        submitted_count = 0
+
+    bot = getattr(state, "active_bot", None)
+    rm = getattr(bot, "risk_manager", None) if bot is not None else None
+    recon_svc = getattr(state, "reconciliation_service", None)
+    latest_rec = recon_svc.get_latest_result() if (recon_svc and callable(getattr(recon_svc, "get_latest_result", None))) else None
+    recon_snap = state._parse_recon_snapshot(now_dt)
+
+    unknown_orders = int(latest_rec.get("unknown_order_count", 0)) if isinstance(latest_rec, dict) else 0
+    pos_mismatch = (
+        0
+        if (not isinstance(latest_rec, dict) or latest_rec.get("in_sync", True))
+        else int(latest_rec.get("discrepancy_count", 1) or 1)
+    )
+
+    try:
+        tw_universe_size = len(state.tw_universe.search(limit=2500))
+        tw_official_cnt = len(state.tw_universe.current_equities(limit=2500))
+    except Exception:
+        tw_universe_size = 0
+        tw_official_cnt = 0
+
+    manifest_valid = True
+    try:
+        from model_governance.governance import validate_model_manifest
+        manifest_path = Path(DATA_DIR) / "models" / "manifest.json"
+        if manifest_path.exists():
+            manifest_valid = bool(validate_model_manifest(manifest_path).allowed)
+    except Exception:
+        manifest_valid = True
+
+    obs = build_platform_observability_report(
+        brain_metrics={
+            "queue_depth": queue_depth,
+            "running_workers": getattr(state.brain_job_queue, "num_workers", 1),
+            "candidate_inventory": candidate_inventory,
+            "submitted_count": submitted_count,
+            "unknown_submission_count": 0,
+        },
+        model_metrics={
+            "manifest_validity": manifest_valid,
+            "shadow_pnl": 0.0,
+        },
+        trading_metrics={
+            "unknown_orders": unknown_orders,
+            "duplicate_orders": 0,
+            "position_mismatch": pos_mismatch,
+        },
+        taiwan_metrics={
+            "universe_size": tw_universe_size,
+            "fundamental_lag_violations": 0,
+        },
+    )
+
+    obs["domains"]["brain"].update(
+        {
+            "worker_alive": bool(state.brain_job_queue.worker_alive()) if hasattr(state.brain_job_queue, "worker_alive") else False,
+            "auto_submit_enabled": is_auto_submit_enabled(),
+            "total_mined": int(getattr(state.alpha_miner, "total_mined", 0)),
+            "total_accepted": int(getattr(state.alpha_miner, "total_accepted", 0)),
+        }
+    )
+    obs["domains"]["models"].update(
+        {
+            "active_strategy": str(getattr(state, "bot_strategy_name", "momentum")),
+        }
+    )
+    obs["domains"]["trading"].update(
+        {
+            "execution_mode": str(getattr(state, "execution_mode", "LOCAL_PAPER")),
+            "bot_running": bool(getattr(state, "bot_running", False)),
+            "symbol": str(getattr(bot, "symbol", DEFAULT_SYMBOL)) if bot is not None else DEFAULT_SYMBOL,
+            "position": float(getattr(bot, "position", 0.0) or 0.0) if bot is not None else 0.0,
+            "position_side": str(getattr(bot, "position_side", "FLAT") or "FLAT") if bot is not None else "FLAT",
+            "reconciliation_status": recon_snap.status,
+        }
+    )
+    obs["domains"]["taiwan"].update(
+        {
+            "official_equity_count": tw_official_cnt,
+            "has_cached_market": bool(getattr(state, "last_taiwan_market", None)),
+            "has_cached_report": bool(getattr(state, "last_taiwan_report", "")),
+        }
+    )
+
+    is_halted = bool(getattr(rm, "is_halted", False)) if rm is not None else False
+    obs["domains"]["risk"] = {
+        "is_halted": is_halted,
+        "halt_reason": getattr(rm, "halt_reason", None) if rm is not None else None,
+        "current_capital": float(getattr(rm, "current_capital", getattr(bot, "balance_usdt", 0.0)) or 0.0),
+        "peak_capital": float(getattr(rm, "peak_capital", 0.0) or 0.0) if rm is not None else 0.0,
+        "daily_pnl": float(getattr(rm, "daily_pnl", 0.0) or 0.0) if rm is not None else 0.0,
+        "max_drawdown_pct": float(getattr(rm, "max_drawdown_pct", 0.0) or 0.0) if rm is not None else 0.0,
+    }
+    if is_halted:
+        obs["degraded_components"].append({"component": "RISK_MANAGER", "reason": "TRADING_HALTED"})
+        obs["overall_status"] = "DEGRADED"
+
+    recent_orders_cnt = 0
+    try:
+        sync_obj = getattr(bot, "sync", None) if bot is not None else None
+        if sync_obj is not None and hasattr(sync_obj, "get_recent_orders"):
+            recent_orders_cnt = len(sync_obj.get_recent_orders(limit=50) or [])
+    except Exception:
+        recent_orders_cnt = 0
+
+    manual_locked = False
+    try:
+        mc = getattr(bot, "manual_controller", None) if bot is not None else None
+        if mc is not None and hasattr(mc, "is_symbol_locked"):
+            manual_locked = bool(mc.is_symbol_locked(getattr(bot, "symbol", DEFAULT_SYMBOL)))
+    except Exception:
+        manual_locked = False
+
+    obs["domains"]["execution"] = {
+        "execution_mode": str(getattr(state, "execution_mode", "LOCAL_PAPER")),
+        "testnet_connected": bool(getattr(state.testnet_client, "is_connected", False)),
+        "testnet_mock_mode": bool(getattr(state.testnet_client, "mock_mode", True)),
+        "bitunix_live": bool(getattr(state.bitunix_client, "is_live", False)),
+        "recent_orders_count": recent_orders_cnt,
+        "manual_locked": manual_locked,
+    }
+
+    try:
+        from notifications.alert_manager import _DEFAULT_ALERT_MANAGER
+        recent_alerts = _DEFAULT_ALERT_MANAGER.recent_alerts(limit=50)
+        notif_domain = {
+            "webhook_configured": bool(os.getenv("ALERT_WEBHOOK_URL", "").strip()),
+            "cooldown_seconds": float(_DEFAULT_ALERT_MANAGER.cooldown_seconds),
+            "recent_alert_count": len(recent_alerts),
+            "recent_alerts": [
+                {
+                    "category": a.category,
+                    "severity": a.severity.value,
+                    "message": a.message,
+                    "timestamp": a.timestamp,
+                }
+                for a in recent_alerts[-10:]
+            ],
+        }
+    except Exception:
+        notif_domain = {
+            "webhook_configured": False,
+            "cooldown_seconds": 300.0,
+            "recent_alert_count": 0,
+            "recent_alerts": [],
+        }
+    obs["domains"]["notifications"] = notif_domain
+    return obs
+
+
 class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
     timeout = 15.0
+    CSP_POLICY = "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'"
+    extensions_map = {
+        **SimpleHTTPRequestHandler.extensions_map,
+        ".js": "application/javascript; charset=utf-8",
+        ".mjs": "application/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".html": "text/html; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+    }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=STATIC_DIR, **kwargs)
 
+    def end_headers(self):
+        self.send_header("Content-Security-Policy", self.CSP_POLICY)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        super().end_headers()
+
     def setup(self):
         if getattr(self, "request", None) is not None and hasattr(self.request, "settimeout"):
             try:
-                _req_path = str(getattr(self, "path", "") or "")
-                self.request.settimeout(None if _req_path.startswith("/api/events/stream") else 15.0)
+                self.request.settimeout(15.0)
             except Exception as exc:
                 _logger.debug("Request socket settimeout skipped: %s", exc)
         super().setup()
@@ -982,6 +1178,86 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
         if path == "/":
             self.path = "/index.html"
             return super().do_GET()
+
+        if path == "/api/auth/me":
+            sid = self._extract_session_id()
+            sess = auth_manager.get_session(sid) if sid else None
+            if not sess:
+                return self._send_json_response(
+                    {
+                        "ok": False,
+                        "authenticated": False,
+                        "error": {"code": "UNAUTHENTICATED", "message": "No active session", "retryable": False},
+                    },
+                    status=401,
+                )
+            return self._send_json_response(
+                {
+                    "ok": True,
+                    "authenticated": True,
+                    "username": sess.get("username"),
+                    "role": sess.get("role"),
+                    "csrf_token": sess.get("csrf_token"),
+                }
+            )
+
+        if path == "/api/events/stream":
+            sid = self._extract_session_id()
+            sess = auth_manager.get_session(sid) if sid else None
+            if not sess:
+                return self._send_json_response(
+                    {
+                        "ok": False,
+                        "authenticated": False,
+                        "error": {"code": "UNAUTHENTICATED", "message": "SSE stream requires active session", "retryable": False},
+                    },
+                    status=401,
+                )
+            conn = getattr(self, "connection", None) or getattr(self, "request", None)
+            if conn is not None and hasattr(conn, "settimeout"):
+                try:
+                    conn.settimeout(None)
+                except Exception as exc:
+                    _logger.debug("SSE settimeout(None) skipped: %s", exc)
+
+            qs = parse_qs(parsed.query)
+            raw_lei = (
+                (self.headers.get("Last-Event-ID") if getattr(self, "headers", None) else None)
+                or qs.get("last_event_id", ["0"])[0]
+                or "0"
+            ).strip()
+            try:
+                last_event_id = max(0, int(raw_lei))
+            except ValueError:
+                last_event_id = 0
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            self.close_connection = True
+
+            q = APP_STATE.sse_hub.subscribe(last_event_id=last_event_id)
+            keepalive_sec = float(getattr(self, "_sse_keepalive_interval", 15.0))
+            try:
+                while not getattr(APP_STATE, "_shutting_down", False) and not getattr(self, "_sse_stop", False):
+                    try:
+                        msg = q.get(timeout=keepalive_sec)
+                    except queue.Empty:
+                        frame = APP_STATE.sse_hub.keepalive_frame().encode("utf-8")
+                        self.wfile.write(frame)
+                        self.wfile.flush()
+                        continue
+                    if msg is None:
+                        break
+                    self.wfile.write(msg.encode("utf-8"))
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                pass
+            finally:
+                APP_STATE.sse_hub.unsubscribe(q)
+            return
 
         # 靜態文件映射：講義頁面
         if path == "/handbook":
@@ -997,21 +1273,18 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 self.send_error(404, "Handbook not found")
                 return
 
-        # API: IQC 2026 候選 Alpha 評分列表 (GET /api/brain/iqc/candidates)
+        # API: IQC 2026 候選 Alpha 評分列表 (GET /api/brain/iqc/candidates — Strictly Read-Only)
         if path == "/api/brain/iqc/candidates":
             from worldquant_brain.iqc_scoring import (
                 IQC_POLICY_VERSION,
-                IQCScoringRepository,
                 build_iqc_input_from_trusted_record,
                 evaluate_iqc_candidate,
             )
             vault_rows = APP_STATE.alpha_vault.list_alphas()
-            repo = IQCScoringRepository(APP_STATE.alpha_vault.db_path)
             reports = []
             for row in vault_rows:
                 inp = build_iqc_input_from_trusted_record(dict(row))
                 rep = evaluate_iqc_candidate(inp)
-                repo.save_report_with_audit(rep)
                 reports.append(rep.to_dict())
             reports.sort(key=lambda x: (x.get("hard_gates_passed", False), x.get("candidate_score", 0.0)), reverse=True)
             return self._send_json_response({
@@ -1040,7 +1313,7 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 "selected": [r.to_dict() for r in selected],
             })
 
-        # API: 查詢單一 Alpha 的 IQC 2026 評分與稽核 (GET /api/brain/iqc/candidates/{alpha_id})
+        # API: 查詢單一 Alpha 的 IQC 2026 評分 (GET /api/brain/iqc/candidates/{alpha_id} — Strictly Read-Only)
         if path.startswith("/api/brain/iqc/candidates/"):
             aid = path[len("/api/brain/iqc/candidates/"):].strip("/")
             if not aid:
@@ -1053,14 +1326,11 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
             if target is None:
                 return self._send_error_json("ALPHA_NOT_FOUND", f"找不到 Alpha: {aid}", status=404)
             from worldquant_brain.iqc_scoring import (
-                IQCScoringRepository,
                 build_iqc_input_from_trusted_record,
                 evaluate_iqc_candidate,
             )
             rep = evaluate_iqc_candidate(build_iqc_input_from_trusted_record(target))
-            repo = IQCScoringRepository(APP_STATE.alpha_vault.db_path)
-            audit_id = repo.save_report_with_audit(rep)
-            return self._send_json_response({"ok": True, "audit_id": audit_id, **rep.to_dict()})
+            return self._send_json_response({"ok": True, **rep.to_dict()})
 
         # API: 查詢單一 Alpha 相關性證據 (GET /api/brain/alphas/{id}/correlations 與 /top-correlated)
         if path.startswith("/api/brain/alphas/") and (path.endswith("/correlations") or path.endswith("/top-correlated")):
@@ -1238,7 +1508,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
 
         # API: 系統總覽與健康度 (含 Watchdog 四大核心心跳)
         if path == "/api/trading/instrument":
-            from datetime import datetime, timezone
             sym = getattr(APP_STATE.active_bot, "symbol", "BTC/USDT")
             try:
                 from crypto_trading.instruments import get_instrument_spec
@@ -1306,19 +1575,10 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 }
             )
 
-                # API: 全域可觀測性與降級元件診斷 (Phase 19 Observability)
+        # API: 全域可觀測性與 7 領域診斷 (brain, models, trading, taiwan, risk, execution, notifications)
         if path == "/api/observability":
             try:
-                obs = build_platform_observability_report(
-                    brain_metrics={
-                        "queue_depth": APP_STATE.brain_job_queue.queue_depth(),
-                        "running_workers": getattr(APP_STATE.brain_job_queue, "num_workers", 1),
-                        "candidate_inventory": len(APP_STATE.alpha_vault.list_alphas()),
-                    },
-                    taiwan_metrics={
-                        "universe_size": len(APP_STATE.tw_universe.search(limit=500)),
-                    },
-                )
+                obs = _build_seven_domain_observability(APP_STATE)
                 return self._send_json_response({"success": True, "data": obs})
             except Exception:
                 _logger.exception("GET /api/observability failed")
@@ -1395,7 +1655,7 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 _logger.exception("GET /api/taiwan/heatmap failed")
                 return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
-        # API: 台股全市場上市櫃標的搜尋與產業分類清單 (支援 TWSE/TPEx 官方同步)
+        # API: 台股全市場上市櫃標的搜尋與產業分類清單 (Strictly Read-Only; 官方同步改走 POST /api/taiwan/universe/sync)
         if path == "/api/taiwan/universe":
             qs = parse_qs(parsed.query)
             q = qs.get("q", [""])[0]
@@ -1405,8 +1665,7 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 lim = max(1, min(2500, int(qs.get("limit", ["300"])[0])))
             except Exception:
                 lim = 300
-            sync_flag = qs.get("sync", ["0"])[0] == "1"
-            sync_info = APP_STATE.tw_universe.sync_from_official_apis() if sync_flag else None
+            sync_info = None
             mode = qs.get("mode", [""])[0].strip().upper()
             if mode:
                 lineage = APP_STATE.tw_universe.get_universe_with_lineage(mode=mode, limit=lim)
@@ -1491,37 +1750,16 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 _logger.exception("GET /api/taiwan/screener failed")
                 return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
-        # API: 台股晨報獲取 (強制共用同一份後端大盤計算快取與透明度數據)
+        # API: 台股晨報獲取 (Strictly Read-Only; 生成請使用 POST /api/taiwan/generate_report)
         if path == "/api/taiwan/report":
-            parse_qs(parsed.query).get("format", ["markdown"])[0]
-            # 確保大盤計算結果已生成
-            market_info = APP_STATE.get_taiwan_market_analysis()
-
             with APP_STATE._state_lock:
                 cur_rep = APP_STATE.last_taiwan_report
                 cur_html = APP_STATE.last_taiwan_html
 
-            if not cur_rep:
-                try:
-                    cur_rep = APP_STATE.report_gen.generate(cached_market_info=market_info)
-                    with APP_STATE._state_lock:
-                        APP_STATE.last_taiwan_report = cur_rep
-                except Exception as _silent_exc:
-                    _logger.debug("web_ui/server.py:L1745 suppressed exception: %s", _silent_exc)
-
-            if not cur_html:
-                try:
-                    cur_html = APP_STATE.report_gen.generate_html_report(
-                        cached_market_info=market_info
-                    )
-                    with APP_STATE._state_lock:
-                        APP_STATE.last_taiwan_html = cur_html
-                except Exception as _silent_exc:
-                    _logger.debug("web_ui/server.py:L1753 suppressed exception: %s", _silent_exc)
-
             return self._send_json_response(
                 {
                     "success": True,
+                    "generated": bool(cur_rep or cur_html),
                     "content": cur_rep or "尚無已生成報告，請點擊「生成晨報」按鈕。",
                     "html_content": cur_html or "",
                 }
@@ -1775,18 +2013,8 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
         if path == "/api/brain/schedule":
             return self._send_json_response(APP_STATE.brain_scheduler.status())
 
-        # API: WorldQuant BRAIN /competition/challenge 實時分數、Gold 10,000 分進度與歷史快照
+        # API: WorldQuant BRAIN /competition/challenge 實時分數 (Strictly Read-Only; 刷新改走 POST /api/brain/challenge_score)
         if path == "/api/brain/challenge_score":
-            qs = parse_qs(parsed.query)
-            do_refresh = qs.get("refresh", ["0"])[0] == "1"
-            refresh_result = None
-            if do_refresh:
-                res = APP_STATE.brain_client.fetch_challenge_score()
-                refresh_result = res
-                if res.get("success") and isinstance(res.get("payload"), dict):
-                    APP_STATE.brain_score_tracker.record(
-                        parse_score_payload(res["payload"], source="AUTHENTICATED_CHALLENGE_API")
-                    )
             latest = APP_STATE.brain_score_tracker.latest()
             hist = APP_STATE.brain_score_tracker.history(limit=30)
             eta = estimate_days_to_10k(hist, target_score=10000.0, min_observations=7)
@@ -1805,7 +2033,7 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 "eta_to_10000": eta,
                 "next_official_refresh_taipei": next_ny_refresh,
                 "history_count": len(hist),
-                "refresh_result": refresh_result,
+                "refresh_result": None,
             })
 
         # API: 已找到的官方 BRAIN Alpha 清單（不受每日提交配額或後續 Gate 隱藏）
@@ -1852,21 +2080,22 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
 # 向後相容測試導入別名
 QuantRequestHandler = AppAPIHandler
 
-def run_server(port: int | None = None, host: str = "127.0.0.1"):
+def run_server(port: int | None = None, host: str | None = None):
     if port is None:
         port = get_int_env("PORT", 8000)
+    bind_host = (host or get_env("HOST", "127.0.0.1") or "127.0.0.1").strip() or "127.0.0.1"
     os.makedirs(STATIC_DIR, exist_ok=True)
-    server_address = (host, port)
+    server_address = (bind_host, port)
     ThreadingHTTPServer.allow_reuse_address = True
     ThreadingHTTPServer.daemon_threads = True
     httpd = ThreadingHTTPServer(server_address, AppAPIHandler)
     httpd.timeout = 15.0
-    print(f"🚀 [Web UI Server] 服務已在 http://localhost:{port} 啟動！")
-    print(f"📱 手機與局域網訪問可使用 http://[您的區域網路IP]:{port}")
+    print(f"🚀 [Web UI Server] 服務已在 http://{bind_host}:{port} 啟動！")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\n🛑 伺服器正在優雅關閉...")
+        APP_STATE._shutting_down = True
         APP_STATE.stop_bot()
         httpd.server_close()
 

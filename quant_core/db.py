@@ -34,6 +34,8 @@ _TRANSIENT_SQLITE_TOKENS: tuple[str, ...] = (
     "disk i/o error",
     "database is locked",
     "database table is locked",
+    "database is busy",
+    "busy",
     "unable to open database file",
     "attempt to write a readonly database",
 )
@@ -199,7 +201,17 @@ def managed_connection(
                     time.sleep(base_delay * (2 ** _attempt))
         yield conn
         if not readonly and conn.in_transaction:
-            conn.execute("COMMIT")
+            for _c_attempt in range(max(1, int(max_retries))):
+                try:
+                    conn.execute("COMMIT")
+                    break
+                except sqlite3.OperationalError as _commit_err:
+                    _msg_l = str(_commit_err).lower()
+                    if not is_transient_sqlite_error(_commit_err) and "locked" not in _msg_l and "busy" not in _msg_l:
+                        raise
+                    if _c_attempt >= max(1, int(max_retries)) - 1:
+                        raise
+                    time.sleep(base_delay * (2 ** _c_attempt) + random.uniform(0.0, 0.03))
     except Exception:
         if not readonly and conn.in_transaction:
             try:

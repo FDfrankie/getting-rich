@@ -234,11 +234,18 @@ def map_bitunix_order_status(raw_status: str) -> OrderState:
 
 
 # ---------------------------------------------------------------------------
-# 4. Binance USDT-M Futures Fee-Aware Barrier Helpers (P50 Upgrade)
+# 4. Binance & Bitunix USDT-M Futures Fee-Aware Barrier Helpers (P50/P107)
 # ---------------------------------------------------------------------------
-USDT_M_MAKER_FEE_ONE_WAY = 0.0002       # 2 bps (VIP 0 Maker)
-USDT_M_TAKER_FEE_ONE_WAY = 0.0005       # 5 bps (VIP 0 Taker)
+USDT_M_MAKER_FEE_ONE_WAY = 0.0002       # 2 bps (Binance VIP 0 Maker)
+USDT_M_TAKER_FEE_ONE_WAY = 0.0005       # 5 bps (Binance VIP 0 Taker)
 USDT_M_BNB_DISCOUNT_MULT = 0.90         # 10% fee discount when paying in BNB
+
+BITUNIX_MAKER_FEE_ONE_WAY = 0.0002      # 2 bps (Bitunix VIP 0 Maker)
+BITUNIX_TAKER_FEE_ONE_WAY = 0.0006      # 6 bps (Bitunix VIP 0 Taker)
+EXCHANGE_FEE_TABLE: dict[str, dict[str, float]] = {
+    "binance": {"maker": USDT_M_MAKER_FEE_ONE_WAY, "taker": USDT_M_TAKER_FEE_ONE_WAY},
+    "bitunix": {"maker": BITUNIX_MAKER_FEE_ONE_WAY, "taker": BITUNIX_TAKER_FEE_ONE_WAY},
+}
 
 
 def estimate_usdt_roundtrip_fee(
@@ -246,12 +253,15 @@ def estimate_usdt_roundtrip_fee(
     entry_mode: str = "maker",
     exit_mode: str = "maker",
     use_bnb_discount: bool = False,
+    exchange: str = "binance",
 ) -> float:
-    """Return total round-trip explicit fee ratio for Binance USDT-M perpetuals."""
-    e_fee = USDT_M_MAKER_FEE_ONE_WAY if str(entry_mode).lower() == "maker" else USDT_M_TAKER_FEE_ONE_WAY
-    x_fee = USDT_M_MAKER_FEE_ONE_WAY if str(exit_mode).lower() == "maker" else USDT_M_TAKER_FEE_ONE_WAY
+    """Return total round-trip explicit fee ratio for Binance/Bitunix USDT-M perpetuals."""
+    ex_key = str(exchange or "binance").strip().lower()
+    fees = EXCHANGE_FEE_TABLE.get(ex_key, EXCHANGE_FEE_TABLE["binance"])
+    e_fee = fees["maker"] if str(entry_mode).lower() == "maker" else fees["taker"]
+    x_fee = fees["maker"] if str(exit_mode).lower() == "maker" else fees["taker"]
     total = e_fee + x_fee
-    if use_bnb_discount:
+    if use_bnb_discount and ex_key == "binance":
         total *= USDT_M_BNB_DISCOUNT_MULT
     return round(total, 8)
 
@@ -267,12 +277,14 @@ def evaluate_usdt_cost_barrier(
     funding: float = 0.0001,
     uncertainty_buffer: float = 0.00015,
     minimum_edge_multiple: float = 1.25,
+    exchange: str = "binance",
 ) -> TradeGateDecision:
-    """USDT-M fee-calibrated no-trade barrier (Maker 4 bps RT vs Taker 10 bps RT)."""
+    """USDT-M fee-calibrated no-trade barrier (Maker 4 bps RT vs Taker 10-12 bps RT)."""
     rt_fee = estimate_usdt_roundtrip_fee(
         entry_mode=entry_mode,
         exit_mode=exit_mode,
         use_bnb_discount=use_bnb_discount,
+        exchange=exchange,
     )
     is_maker_entry = str(entry_mode).lower() == "maker"
     is_maker_exit = str(exit_mode).lower() == "maker"

@@ -6,6 +6,7 @@ All high-risk automation switches default strictly to False (Fail-Closed).
 """
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,7 +62,8 @@ def get_float_env(name: str, default: float = 0.0) -> float:
     if raw is None or not str(raw).strip():
         return float(default)
     try:
-        return float(str(raw).strip())
+        val = float(str(raw).strip())
+        return val if math.isfinite(val) else float(default)
     except ValueError:
         return float(default)
 

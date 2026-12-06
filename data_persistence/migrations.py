@@ -4,9 +4,12 @@ from __future__ import annotations
 import re
 import sqlite3
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl, ensure_table_columns
+
+_MIGRATIONS_SQL_DIR = Path(__file__).resolve().parent.parent / "migrations"
 
 REQUIRED_TABLES: tuple[str, ...] = (
     "alphas",
@@ -480,6 +483,44 @@ def _ensure_schema_migrations_text_pk(conn: sqlite3.Connection) -> None:
             conn.execute("ALTER TABLE schema_migrations_v2 RENAME TO schema_migrations")
 
 
+def apply_sql_migration_files(conn: sqlite3.Connection, migrations_dir: Path | None = None) -> list[str]:
+    """Auto-load and apply all forward *.sql files (006-012 and any new SQL migrations) idempotently."""
+    sql_dir = migrations_dir or _MIGRATIONS_SQL_DIR
+    if not sql_dir.exists():
+        return []
+    _ensure_schema_migrations_text_pk(conn)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version TEXT PRIMARY KEY,
+            applied_at TEXT NOT NULL,
+            description TEXT NOT NULL
+        )
+        """
+    )
+    applied_existing = {
+        str(r[0]) for r in conn.execute("SELECT version FROM schema_migrations").fetchall()
+    }
+    newly_applied: list[str] = []
+    now = datetime.now(timezone.utc).isoformat()
+    for sql_file in sorted(sql_dir.glob("*.sql")):
+        if sql_file.name.endswith("_rollback.sql"):
+            continue
+        ver = sql_file.stem
+        if ver in applied_existing:
+            continue
+        sql_text = sql_file.read_text(encoding="utf-8")
+        if sql_text.strip():
+            conn.executescript(sql_text)
+        with conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at, description) VALUES (?, ?, ?)",
+                (ver, now, f"SQL migration {sql_file.name}"),
+            )
+        newly_applied.append(ver)
+    return newly_applied
+
+
 def apply_sqlite_migrations(conn: sqlite3.Connection) -> dict[str, Any]:
     now = datetime.now(timezone.utc).isoformat()
     _ensure_schema_migrations_text_pk(conn)
@@ -494,6 +535,7 @@ def apply_sqlite_migrations(conn: sqlite3.Connection) -> dict[str, Any]:
             "INSERT OR IGNORE INTO schema_migrations (version, applied_at, description) VALUES (?, ?, ?)",
             ("20261119_002_blueprint_robustness", now, "Blueprint, robustness, and research lesson tables"),
         )
+    sql_applied = apply_sql_migration_files(conn)
     tables = {
         r[0]
         for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
@@ -501,7 +543,12 @@ def apply_sqlite_migrations(conn: sqlite3.Connection) -> dict[str, Any]:
     missing = [t for t in REQUIRED_TABLES if t not in tables]
     apply_alpha_vault_quality_columns(conn, "alphas")
     apply_alpha_vault_quality_columns(conn, "alpha_vault")
-    return {"applied_version": "20261119_002_blueprint_robustness", "tables_count": len(tables), "missing_tables": missing}
+    return {
+        "applied_version": "20261119_002_blueprint_robustness",
+        "sql_migrations_applied": sql_applied,
+        "tables_count": len(tables),
+        "missing_tables": missing,
+    }
 
 
 ALPHA_VAULT_QUALITY_COLUMNS: tuple[tuple[str, str], ...] = (

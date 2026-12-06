@@ -160,9 +160,9 @@ class TestPostV5Delta(unittest.TestCase):
         self.assertNotIn('bal.get("total_equity", 15000.0)', srv)
         self.assertNotIn('bal.get("total_equity", 20000.0)', srv)
         self.assertNotIn('ticker.get("last", 68500.0)', srv)
-        html = Path("web_ui/static/index.html").read_text(encoding="utf-8")
-        self.assertIn("d.total_equity !== undefined && d.total_equity !== null", html)
-        self.assertIn("d.current_price !== undefined && d.current_price !== null", html)
+        crypto_js = Path("web_ui/static/js/crypto_panel.js").read_text(encoding="utf-8")
+        self.assertIn("d.total_equity !== undefined && d.total_equity !== null", crypto_js)
+        self.assertIn("d.current_price !== undefined && d.current_price !== null", crypto_js)
 
 
 

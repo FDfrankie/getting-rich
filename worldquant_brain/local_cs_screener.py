@@ -21,6 +21,12 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import pandas as pd
 
+from worldquant_brain.local_alpha_prescreener import (
+    _neutralize_and_truncate,
+    assert_not_d1_dominated,
+    enrich_panel_with_shared_factors,
+)
+
 PV_FIELDS = {"close", "open", "high", "low", "volume", "vwap", "returns"}
 NON_PV_MARKERS = (
     "operating_", "sales", "assets", "liabilities", "debt", "equity", "ebitda",
@@ -225,6 +231,11 @@ def evaluate_fastexpr_panel(expression: str, panel: Mapping[str, pd.DataFrame]) 
         "volume": volume,
         "vwap": vwap,
         "returns": returns,
+        **{
+            k: panel[k]
+            for k in ("signed_amihud", "return_skew", "return_vov", "bench_residual_returns")
+            if k in panel
+        },
         "abs": lambda x: _as_df(x).abs(),
         "log": lambda x: np.log(_as_df(x).clip(lower=1e-9)),
         "sign": lambda x: np.sign(_as_df(x)),
@@ -327,20 +338,26 @@ class LocalCrossSectionalScreener:
                 None,
             )
         try:
-            alpha = evaluate_fastexpr_panel(expression, panel)
-            # Market-neutral cross-sectional weights, L1-normalized to 1.0, strictly delayed by 1 day (delay=1)
-            centered = alpha.sub(alpha.mean(axis=1), axis=0)
-            denom = centered.abs().sum(axis=1).replace(0, np.nan)
-            weights = centered.div(denom, axis=0).clip(lower=-0.10, upper=0.10)
+            enriched_panel = enrich_panel_with_shared_factors(panel)
+            alpha = evaluate_fastexpr_panel(expression, enriched_panel)
+            # Market-neutral water-filling cross-sectional weights (L1=1.000000, net=0.0, |w|<=0.10, delay=1)
+            weights = _neutralize_and_truncate(alpha, truncation=0.10)
             w_prev = weights.shift(1)
 
-            fwd_ret = panel["returns"]
+            fwd_ret = enriched_panel["returns"]
             daily_pnl = (w_prev * fwd_ret).sum(axis=1, min_count=1).dropna()
             if len(daily_pnl) < 40:
                 return (
                     LocalScreenResult(expression, True, False, 0.0, 1.0, 0.0, None, "INSUFFICIENT_LOCAL_BARS"),
                     None,
                 )
+            d1_ok = True
+            d1_reason = ""
+            try:
+                assert_not_d1_dominated(daily_pnl)
+            except AssertionError as _d1_exc:
+                d1_ok = False
+                d1_reason = str(_d1_exc)
 
             mu = float(daily_pnl.mean())
             sd = float(daily_pnl.std(ddof=1))
@@ -361,12 +378,10 @@ class LocalCrossSectionalScreener:
             sub_ok = True
             sub_reason = ""
             try:
-                dol_vol = (panel["volume"] * panel["close"]).shift(1)
+                dol_vol = (enriched_panel["volume"] * enriched_panel["close"]).shift(1)
                 is_liquid = dol_vol.rank(axis=1, pct=True) >= 0.67
                 sub_alpha = alpha.where(is_liquid)
-                sub_centered = sub_alpha.sub(sub_alpha.mean(axis=1), axis=0)
-                sub_denom = sub_centered.abs().sum(axis=1).replace(0, np.nan)
-                sub_w = sub_centered.div(sub_denom, axis=0).clip(lower=-0.10, upper=0.10).shift(1)
+                sub_w = _neutralize_and_truncate(sub_alpha, truncation=0.10).shift(1)
                 sub_pnl = (sub_w * fwd_ret).sum(axis=1, min_count=1).dropna()
                 if len(sub_pnl) < 40 or float(sub_pnl.std(ddof=1)) <= 1e-12:
                     sub_ok = False
@@ -377,7 +392,7 @@ class LocalCrossSectionalScreener:
                     if not np.isfinite(sub_sharpe) or (sharpe > 0 and sub_sharpe < cutoff):
                         sub_ok = False
                         sub_reason = f"LOW_SUB_UNIVERSE_SHARPE:{sub_sharpe:.2f}<{cutoff:.2f}"
-            except Exception:
+            except Exception as _sub_exc:
                 sub_ok = True
 
             passed = (
@@ -385,9 +400,12 @@ class LocalCrossSectionalScreener:
                 and turnover <= self.max_local_turnover
                 and max_corr < self.max_peer_corr
                 and sub_ok
+                and d1_ok
             )
             reason = "LOCAL_PV_PASSED"
-            if sharpe < self.min_local_sharpe:
+            if not d1_ok:
+                reason = d1_reason
+            elif sharpe < self.min_local_sharpe:
                 reason = f"LOW_LOCAL_SHARPE:{sharpe:.2f}"
             elif turnover > self.max_local_turnover:
                 reason = f"HIGH_LOCAL_TURNOVER:{turnover:.2f}"

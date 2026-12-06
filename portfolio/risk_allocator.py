@@ -20,12 +20,13 @@ def compute_conformal_var_leverage_cap(
     decay: float = 0.94,
     min_leverage: float = 0.25,
     max_leverage: float = 3.0,
+    proposed_side: str = "LONG",
 ) -> dict[str, Any]:
     """Regime-weighted Conformal 97.5% Tail-Risk VaR dynamic leverage cap."""
     import numpy as np
 
     try:
-        arr = np.asarray(list(returns_series), dtype=np.float64)
+        arr = np.asarray([] if returns_series is None else list(returns_series), dtype=np.float64)
         arr = arr[np.isfinite(arr)]
     except Exception:
         arr = np.asarray([], dtype=np.float64)
@@ -39,10 +40,7 @@ def compute_conformal_var_leverage_cap(
             "regime_vol_ratio": 1.0,
         }
 
-    _side_s = -1.0 if str(locals().get("proposed_side", "LONG") or "LONG").strip().upper() in ("SHORT", "SELL") else 1.0
-    arr = arr[np.isfinite(arr)]
-    if arr.size == 0:
-        return 1.0
+    _side_s = -1.0 if str(proposed_side or "LONG").strip().upper() in ("SHORT", "SELL") else 1.0
     losses = np.maximum(0.0, -(_side_s * arr))
     alpha = max(1e-4, min(0.25, float(target_alpha)))
     q_target = 1.0 - alpha
@@ -150,7 +148,7 @@ def apply_correlation_discount(
 
     sym_row = norm_corr.get(sym_u, {})
     for other_u, p_f in norm_positions.items():
-        if other_u == sym_u or abs(p_f) <= 0.0:
+        if other_u == sym_u or abs(p_f) < DEFAULT_DUST_NOTIONAL_USDT:
             continue
         # Only discount same-direction directional stacking (positive signed positions default same side)
         other_sign = -1.0 if p_f < 0.0 else 1.0
@@ -221,6 +219,8 @@ class PortfolioRiskAllocator:
         corr_matrix: Mapping[str, Mapping[str, float]] | None = None,
         returns_series: Sequence[float] | Any = None,
         proposed_side: str = "LONG",
+        above_principal: bool = False,
+        allow_pyramid_leverage: bool = False,
     ) -> PortfolioAllocationDecision:
         if (
             not _is_finite_number(requested_notional_usdt)
@@ -273,12 +273,13 @@ class PortfolioRiskAllocator:
                 _logger.warning("notify_alert failed for CRYPTO_PORTFOLIO_HALTED (%s): %s", symbol, _alert_exc)
             return PortfolioAllocationDecision(False, symbol, 0.0, "TRADING_STATE_HALTED")
 
-        if state == "REDUCING" or float(current_drawdown_pct) >= self.hard_drawdown_pct:
+        eff_dd_pct = 0.0 if above_principal else float(current_drawdown_pct)
+        if state == "REDUCING" or eff_dd_pct >= self.hard_drawdown_pct:
             try:
                 from notifications.alert_manager import AlertSeverity, notify_alert
                 notify_alert(
                     "CRYPTO_HARD_DRAWDOWN",
-                    f"Blocked {symbol}: state={state}, drawdown={float(current_drawdown_pct):.2%} >= hard={self.hard_drawdown_pct:.2%}",
+                    f"Blocked {symbol}: state={state}, drawdown={eff_dd_pct:.2%} >= hard={self.hard_drawdown_pct:.2%}",
                     severity=AlertSeverity.CRITICAL,
                 )
             except Exception as _alert_exc:
@@ -298,14 +299,18 @@ class PortfolioRiskAllocator:
                     return PortfolioAllocationDecision(False, symbol, 0.0, str(corr_adj["error"]))
                 req = float(corr_adj["adjusted_notional"])
             if returns_series is not None:
-                cvar_info = compute_conformal_var_leverage_cap(returns_series)
+                cvar_info = compute_conformal_var_leverage_cap(
+                    returns_series,
+                    max_leverage=(6.2 if allow_pyramid_leverage else 3.0),
+                    proposed_side=proposed_side,
+                )
                 var_cap_notional = self.total_equity_usdt * float(cvar_info["leverage_cap"])
                 req = min(req, var_cap_notional)
 
         if self.total_equity_usdt <= 0:
             return PortfolioAllocationDecision(False, symbol, 0.0, "ZERO_EQUITY")
 
-        open_syms = {k for k, v in norm_positions.items() if abs(v) > 0}
+        open_syms = {k for k, v in norm_positions.items() if abs(v) >= DEFAULT_DUST_NOTIONAL_USDT}
         if norm_sym not in open_syms and len(open_syms) >= self.max_open_positions:
             return PortfolioAllocationDecision(
                 allowed=False,
@@ -314,20 +319,22 @@ class PortfolioRiskAllocator:
                 reason=f"MAX_OPEN_POSITIONS_REACHED:{len(open_syms)}/{self.max_open_positions}",
             )
 
-        current_total = sum(abs(v) for v in norm_positions.values())
-        dd_scale = 0.5 if float(current_drawdown_pct) >= self.soft_drawdown_pct else 1.0
+        current_total = sum(abs(v) for v in norm_positions.values() if abs(v) >= DEFAULT_DUST_NOTIONAL_USDT)
+        dd_scale = 0.5 if eff_dd_pct >= self.soft_drawdown_pct else 1.0
         if dd_scale < 1.0:
             try:
                 from notifications.alert_manager import AlertSeverity, notify_alert
                 notify_alert(
                     "CRYPTO_SOFT_DRAWDOWN",
-                    f"Scaled {symbol} exposure 0.5x: drawdown={float(current_drawdown_pct):.2%} >= soft={self.soft_drawdown_pct:.2%}",
+                    f"Scaled {symbol} exposure 0.5x: drawdown={eff_dd_pct:.2%} >= soft={self.soft_drawdown_pct:.2%}",
                     severity=AlertSeverity.WARNING,
                 )
             except Exception as _alert_exc:
                 _logger.warning("notify_alert failed for CRYPTO_SOFT_DRAWDOWN (%s): %s", symbol, _alert_exc)
-        max_total_cap = self.total_equity_usdt * self.max_total_exposure_pct * dd_scale
-        max_sym_cap = self.total_equity_usdt * self.max_single_symbol_pct * dd_scale
+        eff_total_pct = max(self.max_total_exposure_pct, 6.2) if allow_pyramid_leverage else self.max_total_exposure_pct
+        eff_sym_pct = max(self.max_single_symbol_pct, 6.2) if allow_pyramid_leverage else self.max_single_symbol_pct
+        max_total_cap = self.total_equity_usdt * eff_total_pct * dd_scale
+        max_sym_cap = self.total_equity_usdt * eff_sym_pct * dd_scale
 
         remaining_total = max(0.0, max_total_cap - current_total)
         remaining_sym = max(0.0, max_sym_cap - current_sym)
@@ -395,14 +402,35 @@ def compute_hrp_herc_weights(
 
 
 def compute_wasserstein_cvar_cap(
-    returns_series: list[float],
+    returns_series: Sequence[float] | Any,
     *,
     epsilon: float = 0.0015,
     alpha: float = 0.05,
     max_cvar: float = 0.04,
+    proposed_side: str = "LONG",
 ) -> float:
-    """Distributionally robust Wasserstein-1 CVaR leverage multiplier (adds epsilon/alpha ambiguity buffer)."""
-    vals = sorted(float(x) for x in returns_series if x is not None)
+    """Distributionally robust Wasserstein-1 CVaR leverage multiplier (NaN/Inf safe, direction-aware)."""
+    if (
+        not _is_finite_number(epsilon)
+        or not _is_finite_number(alpha)
+        or not _is_finite_number(max_cvar)
+        or float(epsilon) <= 0.0
+        or float(alpha) <= 0.0
+        or float(max_cvar) <= 0.0
+    ):
+        return 0.20
+    side_sign = -1.0 if str(proposed_side or "LONG").strip().upper() in ("SHORT", "SELL") else 1.0
+    vals_list: list[float] = []
+    for x in (returns_series if returns_series is not None else ()):
+        if x is None:
+            continue
+        try:
+            fx = float(x)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(fx):
+            vals_list.append(side_sign * fx)
+    vals = sorted(vals_list)
     if len(vals) < 10:
         return 1.0
     k = max(1, int(len(vals) * float(alpha)))

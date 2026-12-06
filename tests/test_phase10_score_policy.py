@@ -1,5 +1,5 @@
 import sqlite3
-from worldquant_brain.adaptive_submission import SubmitAllAvailablePolicy
+from worldquant_brain.submission_pipeline import SubmitAllAvailablePolicy
 from worldquant_brain.score_tracker import ScoreTracker, parse_score_payload
 
 

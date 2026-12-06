@@ -55,7 +55,7 @@ class BrainClient(BrainAuthSessionMixin, BrainSimAPIMixin, BrainSubmitAPIMixin):
         self._fixed_session: requests.Session | None = session
         self._cookie_file_arg: str | Path | None = cookie_file
         self._auth_state_file_arg: str | Path | None = auth_state_file
-        self.db_path: str = str(db_path) if db_path else str(self._quota_db())
+        self._db_path: str = str(db_path) if db_path else self._default_quota_db_path()
         self._thread_local = threading.local()
         self._auth_lock = threading.RLock()
         self._shared_cookies: dict[str, str] = {}
@@ -66,6 +66,30 @@ class BrainClient(BrainAuthSessionMixin, BrainSimAPIMixin, BrainSubmitAPIMixin):
         self._submitted_max_size: int = 2000
         self._submitted_lock = threading.Lock()
         self._submitted: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+    @property
+    def db_path(self) -> str:
+        return self._db_path or self._default_quota_db_path()
+
+    @db_path.setter
+    def db_path(self, value: str | Path | None) -> None:
+        self._db_path = str(value) if value else ""
+
+    @property
+    def quota_db_path(self) -> str:
+        return self.db_path
+
+    @quota_db_path.setter
+    def quota_db_path(self, value: str | Path | None) -> None:
+        self._db_path = str(value) if value else ""
+
+    def _quota_db(self) -> str:
+        override = getattr(self, "_quota_db_override", None)
+        if override:
+            return str(override)
+        if self._db_path:
+            return str(self._db_path)
+        return self._default_quota_db_path()
 
 WorldQuantBrainClient = BrainClient
 

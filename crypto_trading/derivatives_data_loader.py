@@ -330,3 +330,90 @@ def enrich_ohlcv_with_derivatives(
     merged_back = merged_back.sort_values("__orig_pos__").drop(columns=["__orig_pos__"])
     merged_back.index = orig_index
     return normalize_derivative_columns(merged_back)
+
+
+def compute_recent_oi_flush_pct(
+    oi_series: pd.Series | Any,
+    *,
+    lookback: int = 12,
+    hawkes_decay: float = 0.70,
+) -> float:
+    """Compute recent Open-Interest cascade flush ratio in [0.0, 1.0] using peak drop + Hawkes self-excitation."""
+    import math
+
+    if oi_series is None:
+        return 0.0
+    try:
+        arr = pd.to_numeric(pd.Series(oi_series), errors="coerce").to_numpy(dtype=np.float64)
+    except Exception:
+        return 0.0
+    arr = arr[np.isfinite(arr) & (arr > 0.0)]
+    if arr.size < 2:
+        return 0.0
+
+    win = arr[-max(2, int(lookback)) :]
+    peak_oi = float(np.max(win[:-1]))
+    curr_oi = float(win[-1])
+    raw_drop = max(0.0, (peak_oi - curr_oi) / max(peak_oi, 1e-12))
+
+    decay = max(0.0, min(0.99, float(hawkes_decay)))
+    hawkes = 0.0
+    for idx in range(1, len(win)):
+        prev_v = float(win[idx - 1])
+        cur_v = float(win[idx])
+        step_drop = max(0.0, (prev_v - cur_v) / max(prev_v, 1e-12))
+        hawkes = decay * hawkes + (step_drop if step_drop > 0.005 else 0.0)
+
+    eff = max(raw_drop, min(1.0, hawkes))
+    if not math.isfinite(eff):
+        return 0.0
+    return round(max(0.0, min(1.0, eff)), 6)
+
+
+def compute_l2_imbalance(
+    bids: Any,
+    asks: Any,
+    *,
+    depth: int = 10,
+    threshold: float = 0.80,
+) -> dict[str, Any]:
+    """Compute top-K L2 order-book volume imbalance in [-1.0, +1.0] with 80% extreme threshold."""
+    import math
+
+    def _sum_side(levels: Any) -> float:
+        if levels is None:
+            return 0.0
+        if isinstance(levels, (int, float)):
+            v = float(levels)
+            return v if (math.isfinite(v) and v > 0.0) else 0.0
+        total = 0.0
+        for lvl in list(levels)[: max(1, int(depth))]:
+            qty_raw: Any = 0.0
+            if isinstance(lvl, dict):
+                qty_raw = lvl.get("qty", lvl.get("size", lvl.get("amount", 0.0)))
+            elif isinstance(lvl, (list, tuple)) and len(lvl) >= 2:
+                qty_raw = lvl[1]
+            elif isinstance(lvl, (int, float)):
+                qty_raw = lvl
+            try:
+                q = float(qty_raw)
+            except (TypeError, ValueError):
+                q = 0.0
+            if math.isfinite(q) and q > 0.0:
+                total += q
+        return total
+
+    bid_vol = _sum_side(bids)
+    ask_vol = _sum_side(asks)
+    tot_vol = bid_vol + ask_vol
+    imb = ((bid_vol - ask_vol) / tot_vol) if tot_vol > 0.0 else 0.0
+    thr = max(0.0, min(1.0, float(threshold)))
+    dominant = "BID" if imb > 0.0 else ("ASK" if imb < 0.0 else "NEUTRAL")
+    return {
+        "imbalance": round(imb, 6),
+        "bid_volume": round(bid_vol, 6),
+        "ask_volume": round(ask_vol, 6),
+        "extreme": abs(imb) >= thr,
+        "threshold": thr,
+        "dominant_side": dominant,
+    }

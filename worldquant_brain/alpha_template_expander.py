@@ -449,6 +449,7 @@ _CONSULTANT_ONLY_FAMILIES: frozenset[str] = frozenset({
     "CRYPTO_PV1_NON_US_PYRAMID",
     "POWER_POOL_CLEAN_P99",
     "GOLD_UNUSED_OPS_P99",
+    "REGION_AGNOSTIC_PV",
 })
 
 
@@ -457,11 +458,14 @@ def generate_diverse_domain_candidate(
     *,
     neutralization: str | None = None,
     transform: str | None = None,
+    region: str | None = None,
 ) -> dict[str, str]:
     """Generate a structurally diverse FASTEXPR candidate across 40+ sub-families."""
     from worldquant_brain.multi_sim_client import is_consultant_mode
 
-    if domain in _TEMPLATE_FAMILIES:
+    if str(region or "").strip().upper() == "ALL" and domain is None:
+        dom = "REGION_AGNOSTIC_PV"
+    elif domain in _TEMPLATE_FAMILIES:
         dom = domain
     else:
         domains = list(_TEMPLATE_FAMILIES.keys())
@@ -471,7 +475,10 @@ def generate_diverse_domain_candidate(
     builder = random.choice(_TEMPLATE_FAMILIES[dom])
     grp = neutralization.lower() if (neutralization and neutralization.lower() in ("subindustry", "industry", "sector")) else None
     name, expr = builder(grp=grp, transform=transform)
-    return {"name": f"Exp_{name}_{random.randint(100, 999)}", "expression": expr, "domain": dom}
+    out = {"name": f"Exp_{name}_{random.randint(100, 999)}", "expression": expr, "domain": dom}
+    if dom == "REGION_AGNOSTIC_PV":
+        out["region"] = "ALL"
+    return out
 
 
 def list_template_family_count() -> int:
@@ -495,9 +502,22 @@ _TEMPLATE_FAMILIES["GOLD_UNUSED_OPS_P99"] = [
     lambda grp=None, transform=None: ("p99_gold_ts_cov", "group_rank(ts_covariance(returns, log(volume + 1), 60), subindustry)"),
 ]
 
-# P102: Region-Agnostic (region="ALL") universal PV/Liquidity families
+# P102: Region-Agnostic (region="ALL") universal PV/Liquidity families (zero scientific notation)
 _REGION_AGNOSTIC_FAMILIES: tuple[str, ...] = (
-    "-ts_rank(ts_delta(close, 5) / (ts_std_dev(returns, 20) + 1e-6), 20)",
-    "group_neutralize(-rank(ts_sum(returns, 5)) * rank(adv20 / (cap + 1e-6)), subindustry)",
-    "ts_decay_linear(rank(vwap / (close + 1e-6) - 1.0), 10)",
+    "-ts_rank(ts_delta(close, 5) / (ts_std_dev(returns, 20) + 0.000001), 20)",
+    "group_neutralize(-rank(ts_sum(returns, 5)) * rank(adv20 / (cap + 0.000001)), subindustry)",
+    "ts_decay_linear(rank(vwap / (close + 0.000001) - 1.0), 10)",
 )
+
+_TEMPLATE_FAMILIES["REGION_AGNOSTIC_PV"] = [
+    lambda grp=None, transform=None, _idx=i, _expr=e: (f"ra_pv_{_idx}", _expr)
+    for i, e in enumerate(_REGION_AGNOSTIC_FAMILIES)
+]
+
+
+def get_region_agnostic_templates() -> list[dict[str, str]]:
+    """Return scheduled Region-Agnostic (region='ALL') candidate templates."""
+    return [
+        {"name": f"ra_pv_{i}", "expression": expr, "domain": "REGION_AGNOSTIC_PV", "region": "ALL"}
+        for i, expr in enumerate(_REGION_AGNOSTIC_FAMILIES)
+    ]

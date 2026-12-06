@@ -2,256 +2,137 @@
 <html lang="zh-TW" class="dark">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
   <title>Antigravity 全方位量化操盤平台</title>
-  <!-- TradingView Lightweight Charts (v4.x CDN) -->
-  <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
-  <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <!-- FontAwesome Icons -->
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-  <!-- Chart.js -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          colors: {
-            brand: {
-              50: '#eef2ff',
-              500: '#6366f1',
-              600: '#4f46e5',
-              700: '#4338ca',
-            },
-            dark: {
-              bg: '#0f172a',
-              card: '#1e293b',
-              border: '#334155'
-            }
-          }
-        }
-      }
-    }
-  </script>
-  <style>
-    /* iOS / Android 彈性滾動優化 */
-    body {
-      -webkit-tap-highlight-color: transparent;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    }
-    .scrollbar-none::-webkit-scrollbar { display: none; }
-    .glass-card {
-      background: rgba(30, 41, 59, 0.85);
-      backdrop-filter: blur(12px);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-    }
-  </style>
+  <link rel="stylesheet" href="/css/app.css">
 </head>
-<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col antialiased selection:bg-indigo-500 selection:text-white pb-20 md:pb-6">
-
-  <!-- 頂部導航列 (Mobile & Desktop) -->
-  <header class="sticky top-0 z-50 glass-card border-b border-slate-800 px-4 py-3">
-    <div class="max-w-7xl mx-auto flex items-center justify-between">
-      <div class="flex items-center space-x-3">
-        <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-500 to-purple-600 flex items-center justify-center shadow-lg shadow-indigo-500/30">
-          <i class="fa-solid fa-chart-line text-white text-base"></i>
-        </div>
-        <div>
-          <h1 class="font-bold text-base md:text-lg tracking-tight bg-gradient-to-r from-white via-indigo-100 to-indigo-400 bg-clip-text text-transparent">
-            Antigravity Quant
-          </h1>
-          <p class="text-[10px] text-slate-400 hidden sm:block">跨市場智慧量化決策平台</p>
-        </div>
-      </div>
-
-      <div class="flex items-center space-x-2">
-        <!-- 執行狀態指示燈 -->
-        <div class="flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs">
-          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-          <span id="headerStatus" class="font-medium">系統在線</span>
-        </div>
-        <button onclick="refreshCurrentTab()" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition">
-          <i class="fa-solid fa-rotate text-sm"></i>
-        </button>
-      </div>
-    </div>
-  </header>
-
-  <!-- 桌機版水平分頁列 (桌面端顯現) -->
-  <nav class="hidden md:flex max-w-7xl mx-auto w-full px-4 pt-4 space-x-3">
-    <button onclick="switchTab('crypto')" id="desk-tab-crypto" class="tab-btn active px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center space-x-2 bg-indigo-600 text-white shadow-lg shadow-indigo-600/30">
-      <i class="fa-brands fa-bitcoin"></i>
-      <span>加密貨幣操盤</span>
-    </button>
-    <button onclick="switchTab('taiwan')" id="desk-tab-taiwan" class="tab-btn px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center space-x-2 bg-slate-900 hover:bg-slate-800 text-slate-400 border border-slate-800">
-      <i class="fa-solid fa-arrow-trend-up"></i>
-      <span>台股多空選股</span>
-    </button>
-    <button onclick="switchTab('brain')" id="desk-tab-brain" class="tab-btn px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center space-x-2 bg-slate-900 hover:bg-slate-800 text-slate-400 border border-slate-800">
-      <i class="fa-solid fa-vault"></i>
-      <span>BRAIN Alpha 倉庫</span>
-    </button>
-    <button onclick="switchTab('cloud')" id="desk-tab-cloud" class="tab-btn px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center space-x-2 bg-slate-900 hover:bg-slate-800 text-slate-400 border border-slate-800">
-      <i class="fa-solid fa-cloud-arrow-up"></i>
-      <span>雲端部署與脫機</span>
-    </button>
-    <button onclick="switchTab('guide')" id="desk-tab-guide" class="tab-btn px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center space-x-2 bg-slate-900 hover:bg-slate-800 text-slate-400 border border-slate-800">
-      <i class="fa-solid fa-book-open"></i>
-      <span>實盤交易所教學</span>
-    </button>
-    <button onclick="switchTab('handbook')" id="desk-tab-handbook" class="tab-btn px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center space-x-2 bg-slate-900 hover:bg-slate-800 text-amber-400 border border-slate-800">
-      <i class="fa-solid fa-graduation-cap"></i>
-      <span>量化核心講義</span>
-    </button>
-  </nav>
-
-  <!-- 主要內容區 -->
-  <main class="flex-1 max-w-7xl mx-auto w-full p-4 space-y-4">
-
-    <!-- TAB 1: 加密貨幣操盤專區 -->
-    <section id="tab-content-crypto" class="space-y-4">
-      <!-- 操盤控制列：沙盒/測試網切換 + 機器人狀態 -->
-      <div class="glass-card rounded-2xl p-4 md:p-5 shadow-xl">
-        <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <div class="brand-wrap">
+          <div class="brand-icon">AQ</div>
           <div>
-            <div class="flex items-center space-x-2">
-              <span class="text-xs font-semibold px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300">TRADING COCKPIT</span>
-              <span id="cryptoModeBadge" class="text-xs font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400">本地沙盒模擬 (零門檻)</span>
-            </div>
-            <h2 class="text-xl font-bold mt-1">BTC / USDT 永續合約智能操盤台</h2>
-          </div>
-
-          <!-- 模式與開關控制群 -->
-          <div class="flex flex-wrap items-center gap-2">
-            <!-- 模式切換 -->
-            <select id="modeSelect" onchange="changeCryptoMode(this.value)" class="bg-slate-900 border border-slate-700 text-xs md:text-sm rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-indigo-500">
-              <option value="BINANCE_TESTNET" selected>模式：【幣安官方合約 Testnet (USDC 零手續費)】</option>
-              <option value="BITUNIX_LIVE">模式：【Bitunix 實盤對接 (HMAC-SHA256)】</option>
-              <option value="PAPER_SANDBOX">模式：【本地軟體沙盒模擬】</option>
-            </select>
-
-            <!-- 策略選擇 -->
-            <select id="strategySelect" class="bg-slate-900 border border-slate-700 text-xs md:text-sm rounded-xl px-3 py-2 text-slate-200 focus:outline-none">
-              <option value="brain_alpha" selected>策略：BRAIN Alpha 因子庫連動 + 條件機率共振 (推薦)</option>
-              <option value="perp_carry">策略：合約資金費率套利 + 基差動量 (PerpCarry)</option>
-              <option value="cond_prob">策略：過往條件機率 + 技術指標遲滯 (CondProb)</option>
-              <option value="momentum">策略：布林帶突破動量 (Momentum)</option>
-              <option value="ml">策略：LightGBM ML 多因子預測 (Shadow)</option>
-              <option value="rl">策略：PyTorch PPO 強化學習 (Quarantined)</option>
-            </select>
-
-            <!-- Bot 啟動開關 -->
-            <button id="btnToggleBot" onclick="toggleBotState()" class="px-4 py-2 rounded-xl text-xs md:text-sm font-bold bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg transition flex items-center space-x-2">
-              <i class="fa-solid fa-play"></i>
-              <span>啟動操盤 Bot</span>
-            </button>
+            <h1 class="brand-title">Antigravity Quant</h1>
+            <p class="brand-sub">跨市場智慧量化決策平台</p>
           </div>
         </div>
-
-        <!-- 即時儀表板：4 大指標卡片 -->
-        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-4">
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
-            <p class="text-xs text-slate-400 font-medium">總資產淨值 (Equity)</p>
-            <p id="cryptoEquity" class="text-lg md:text-2xl font-black text-white mt-1">N/A</p>
+        <div class="status-row">
+          <div id="headerStatusPill" class="status-pill">
+            <span class="status-dot"></span>
+            <span id="headerStatus">系統在線</span>
           </div>
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
-            <p class="text-xs text-slate-400 font-medium">BTC 實時價格</p>
-            <p id="cryptoPrice" class="text-lg md:text-2xl font-black text-emerald-400 mt-1">--.-- <span class="text-xs font-normal text-slate-400">USDT</span></p>
-          </div>
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
-            <p class="text-xs text-slate-400 font-medium">當前持倉狀態</p>
-            <p id="cryptoPosition" class="text-lg md:text-2xl font-black text-slate-200 mt-1">FLAT <span class="text-xs font-normal text-slate-400">(0.0000)</span></p>
-          </div>
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
-            <p class="text-xs text-slate-400 font-medium">未平倉損益 (PnL)</p>
-            <p id="cryptoPnL" class="text-lg md:text-2xl font-black text-slate-400 mt-1">N/A</p>
-          </div>
+          <button id="btnRefreshActiveTab" type="button" class="btn btn-sm" title="重新整理">刷新</button>
         </div>
       </div>
+    </header>
 
-      <!-- TradingView Lightweight Charts 深色操盤室專業 K 線圖卡片 -->
-      <div class="glass-card rounded-2xl p-4 md:p-5 shadow-xl space-y-3">
-        <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-          <div class="flex items-center space-x-3">
-            <span class="w-3 h-3 rounded-full bg-emerald-500 animate-pulse"></span>
+    <div id="subsystemStatusBar" class="container subsystem-bar"></div>
+
+    <nav class="container desk-nav" aria-label="主分頁">
+      <button type="button" data-tab-target="crypto" id="desk-tab-crypto" class="tab-btn active">加密貨幣操盤</button>
+      <button type="button" data-tab-target="taiwan" id="desk-tab-taiwan" class="tab-btn">台股多空選股</button>
+      <button type="button" data-tab-target="brain" id="desk-tab-brain" class="tab-btn">BRAIN Alpha 倉庫</button>
+      <button type="button" data-tab-target="cloud" id="desk-tab-cloud" class="tab-btn">雲端部署與可觀測性</button>
+      <button type="button" data-tab-target="guide" id="desk-tab-guide" class="tab-btn">實盤交易所教學</button>
+      <button type="button" data-tab-target="handbook" id="desk-tab-handbook" class="tab-btn">量化核心講義</button>
+    </nav>
+
+    <main class="container main-wrap">
+      <!-- TAB 1: Crypto -->
+      <section id="tab-content-crypto" class="tab-section">
+        <div class="glass-card">
+          <div class="row-between">
             <div>
-              <h3 class="font-black text-base text-white tracking-wide flex items-center space-x-2">
-                <span id="chartSymbolTitle">BTC/USDT 永續</span>
-                <span id="chartTimeframeBadge" class="text-[11px] px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 font-mono">1m</span>
-              </h3>
-              <p class="text-[11px] text-slate-400">專業級 Lightweight Charts | 十字準線 OHLCV、MA5/20/60、布林通道與成交量</p>
+              <div class="row-wrap">
+                <span class="badge">TRADING COCKPIT</span>
+                <span id="cryptoModeBadge" class="badge badge-emerald">LOCAL_PAPER</span>
+              </div>
+              <h2 class="mt-1">BTC / USDT 永續合約智能操盤台</h2>
+            </div>
+            <div class="row-wrap">
+              <select id="modeSelect" class="select select-inline" aria-label="執行模式">
+                <option value="BINANCE_TESTNET" selected>模式：幣安合約 Testnet (USDC 零費率)</option>
+                <option value="BITUNIX_LIVE">模式：Bitunix 實盤對接 (HMAC-SHA256)</option>
+                <option value="PAPER_SANDBOX">模式：本地軟體沙盒模擬</option>
+              </select>
+              <select id="strategySelect" class="select select-inline" aria-label="策略選擇">
+                <option value="brain_alpha" selected>策略：BRAIN Alpha 連動</option>
+                <option value="perp_carry">策略：合約資金費率套利 (PerpCarry)</option>
+                <option value="cond_prob">策略：過往條件機率 (CondProb)</option>
+                <option value="momentum">策略：布林帶突破動量 (Momentum)</option>
+                <option value="ml">策略：LightGBM ML 預測 (Shadow)</option>
+                <option value="rl">策略：PyTorch PPO (Quarantined)</option>
+              </select>
+              <button id="btnToggleBot" type="button" class="btn btn-primary">啟動操盤 Bot</button>
             </div>
           </div>
 
-          <!-- 圖表標的與週期切換 -->
-          <div class="flex flex-wrap items-center gap-2">
-            <!-- 標的選擇 -->
-            <select id="chartSymbolSelect" onchange="switchChartSymbol(this.value)" class="bg-slate-900 border border-slate-700 text-xs rounded-xl px-2.5 py-1.5 text-slate-200 focus:outline-none focus:border-indigo-500 font-mono">
-              <option value="BTC/USDT" selected>BTC/USDT (比特幣)</option>
-              <option value="ETH/USDT">ETH/USDT (以太幣)</option>
-              <option value="SOL/USDT">SOL/USDT (索拉納)</option>
-            </select>
-
-            <!-- 週期切換 -->
-            <div class="flex items-center bg-slate-900 rounded-xl p-1 border border-slate-800 text-xs font-mono">
-              <button onclick="setChartInterval('1m')" id="btn-int-1m" class="px-2 py-1 rounded-lg font-bold bg-indigo-600 text-white">1m</button>
-              <button onclick="setChartInterval('5m')" id="btn-int-5m" class="px-2 py-1 rounded-lg text-slate-400 hover:text-white">5m</button>
-              <button onclick="setChartInterval('15m')" id="btn-int-15m" class="px-2 py-1 rounded-lg text-slate-400 hover:text-white">15m</button>
-              <button onclick="setChartInterval('1h')" id="btn-int-1h" class="px-2 py-1 rounded-lg text-slate-400 hover:text-white">1h</button>
-              <button onclick="setChartInterval('1d')" id="btn-int-1d" class="px-2 py-1 rounded-lg text-slate-400 hover:text-white">1d</button>
+          <div class="grid-4 mt-2">
+            <div class="stat-card">
+              <p class="stat-label">總資產淨值 (Equity)</p>
+              <p id="cryptoEquity" class="stat-value">N/A</p>
+            </div>
+            <div class="stat-card">
+              <p class="stat-label">實時價格 (Mark Price)</p>
+              <p id="cryptoPrice" class="stat-value text-emerald">N/A</p>
+            </div>
+            <div class="stat-card">
+              <p class="stat-label">當前持倉狀態</p>
+              <p id="cryptoPosition" class="stat-value">FLAT (0)</p>
+            </div>
+            <div class="stat-card">
+              <p class="stat-label">未平倉損益 (PnL)</p>
+              <p id="cryptoPnL" class="stat-value text-muted">N/A</p>
             </div>
           </div>
         </div>
 
-        <!-- OHLC 浮動即時報價條 (十字準線連動) -->
-        <div id="chartLegend" class="flex flex-wrap items-center gap-3 text-xs font-mono bg-slate-950/70 p-2.5 rounded-xl border border-slate-800/80">
-          <span class="text-slate-400">開盤: <strong id="legendOpen" class="text-white">--</strong></span>
-          <span class="text-slate-400">最高: <strong id="legendHigh" class="text-emerald-400">--</strong></span>
-          <span class="text-slate-400">最低: <strong id="legendLow" class="text-rose-400">--</strong></span>
-          <span class="text-slate-400">收盤: <strong id="legendClose" class="text-white">--</strong></span>
-          <span class="text-slate-400">成交量: <strong id="legendVolume" class="text-indigo-300">--</strong></span>
-          <span class="hidden sm:inline text-slate-600">|</span>
-          <span class="text-yellow-400">MA5: <strong id="legendMA5">--</strong></span>
-          <span class="text-blue-400">MA20: <strong id="legendMA20">--</strong></span>
-          <span class="text-purple-400">MA60: <strong id="legendMA60">--</strong></span>
-        </div>
+        <div class="glass-card">
+          <div class="row-between mb-2">
+            <div class="row-wrap">
+              <strong id="chartSymbolTitle">BTC/USDT 永續</strong>
+              <span id="chartTimeframeBadge" class="badge mono">1m</span>
+            </div>
+            <div class="row-wrap">
+              <select id="chartSymbolSelect" class="select select-inline mono" aria-label="圖表標的">
+                <option value="BTC/USDT" selected>BTC/USDT (比特幣)</option>
+                <option value="ETH/USDT">ETH/USDT (以太幣)</option>
+                <option value="SOL/USDT">SOL/USDT (索拉納)</option>
+              </select>
+              <div class="row-wrap">
+                <button type="button" data-chart-interval="1m" id="btn-int-1m" class="btn btn-primary btn-sm">1m</button>
+                <button type="button" data-chart-interval="5m" id="btn-int-5m" class="btn btn-sm">5m</button>
+                <button type="button" data-chart-interval="15m" id="btn-int-15m" class="btn btn-sm">15m</button>
+                <button type="button" data-chart-interval="1h" id="btn-int-1h" class="btn btn-sm">1h</button>
+                <button type="button" data-chart-interval="1d" id="btn-int-1d" class="btn btn-sm">1d</button>
+              </div>
+            </div>
+          </div>
 
-        <!-- K 線圖 DOM 容器 (高度 400px) -->
-        <div id="tvChartContainer" class="w-full h-[400px] rounded-xl overflow-hidden bg-slate-950 relative border border-slate-900">
-          <div id="chartLoading" class="absolute inset-0 flex items-center justify-center bg-slate-950/80 z-10 text-indigo-400 text-xs font-bold">
-            <i class="fa-solid fa-spinner animate-spin mr-2"></i> 正在加載 Lightweight Charts 即時行情...
+          <div id="chartLegend" class="legend-bar mono mb-2">
+            <span>開: <strong id="legendOpen">--</strong></span>
+            <span>高: <strong id="legendHigh" class="text-emerald">--</strong></span>
+            <span>低: <strong id="legendLow" class="text-rose">--</strong></span>
+            <span>收: <strong id="legendClose">--</strong></span>
+            <span>量: <strong id="legendVolume" class="text-sky">--</strong></span>
+            <span class="text-amber">MA5: <strong id="legendMA5">--</strong></span>
+            <span class="text-sky">MA20: <strong id="legendMA20">--</strong></span>
+            <span>MA60: <strong id="legendMA60">--</strong></span>
+          </div>
+
+          <div id="tvChartContainer" class="chart-box">
+            <canvas id="cryptoChartCanvas" class="chart-canvas"></canvas>
+            <div id="chartLoading" class="text-xs text-muted">正在載入即時 K 線...</div>
           </div>
         </div>
 
-        <!-- 圖例說明條 -->
-        <div class="flex flex-wrap items-center justify-between text-[11px] text-slate-400 pt-1">
-          <div class="flex items-center space-x-4">
-            <span class="flex items-center"><span class="w-2.5 h-0.5 bg-yellow-400 mr-1.5"></span>MA5 短期均線</span>
-            <span class="flex items-center"><span class="w-2.5 h-0.5 bg-blue-400 mr-1.5"></span>MA20 月線</span>
-            <span class="flex items-center"><span class="w-2.5 h-0.5 bg-purple-400 mr-1.5"></span>MA60 季線</span>
-            <span class="flex items-center"><span class="w-2.5 h-0.5 bg-indigo-500/50 mr-1.5"></span>布林上下軌</span>
-          </div>
-          <div class="flex items-center space-x-3 text-emerald-400">
-            <span>▲ 綠箭頭: 買進信號 (Marker)</span>
-            <span class="text-rose-400">▼ 紅虛線: 防守停損線 (SL)</span>
-            <span class="text-amber-400">★ 藍虛線: 目標價線 (TP)</span>
-          </div>
-        </div>
-      </div>
-
-      <!-- 快速交易面板與活動日誌 -->
-      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <!-- 手動下單盤面 (比照幣安合約官網型式) -->
-        <div class="glass-card rounded-2xl p-4 md:p-5 lg:col-span-1 space-y-3">
-          <div class="flex items-center justify-between">
-            <h3 class="font-bold text-sm text-slate-200 flex items-center space-x-2">
-              <i class="fa-solid fa-gamepad text-amber-400"></i>
-              <span>合約委託下單</span>
-            </h3>
-            <div class="flex items-center space-x-1.5 text-[10px]">
-              <span class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 font-bold">全倉 Cross</span>
-              <select id="leverageSelect" class="bg-slate-800 border border-amber-500/40 rounded px-1.5 py-0.5 text-amber-300 font-bold focus:outline-none">
+        <div class="grid-3">
+          <div class="glass-card">
+            <div class="row-between mb-2">
+              <strong>合約委託下單</strong>
+              <select id="leverageSelect" class="select select-inline mono" aria-label="槓桿倍數">
                 <option value="1">1x</option>
                 <option value="2" selected>2x</option>
                 <option value="3">3x</option>
@@ -259,2328 +140,408 @@
                 <option value="10">10x</option>
               </select>
             </div>
-          </div>
-
-          <!-- 市價單 / 限價單 切換頁籤 -->
-          <div id="orderTypeTabs" class="grid grid-cols-2 bg-slate-900 p-1 rounded-xl border border-slate-800 text-xs font-bold">
-            <button type="button" id="tabOrderMarket" onclick="setOrderType('market')" class="py-1.5 rounded-lg bg-amber-500 text-slate-950 transition">市價單 (Market)</button>
-            <button type="button" id="tabOrderLimit" onclick="setOrderType('limit')" class="py-1.5 rounded-lg text-slate-400 hover:text-white transition">限價單 (Limit)</button>
-          </div>
-
-          <div class="space-y-2.5">
-            <div class="flex items-center justify-between text-[11px] text-slate-400">
-              <span>可用保證金: <strong id="availBalanceLabel" class="text-slate-200">--</strong> USDC</span>
-              <span id="orderSymbolLabel" class="font-mono text-indigo-300">BTC/USDT</span>
+            <div class="grid-2 mb-2">
+              <button type="button" id="tabOrderMarket" class="btn btn-amber btn-sm">市價單 (Market)</button>
+              <button type="button" id="tabOrderLimit" class="btn btn-sm">限價單 (Limit)</button>
             </div>
-
-            <!-- 限價輸入框 (選限價單時顯示) -->
-            <div id="limitPriceBox" class="hidden">
-              <div class="flex items-center justify-between text-[10px] text-slate-400 mb-1">
+            <div class="row-between text-xs text-muted mb-2">
+              <span>可用保證金: <strong id="availBalanceLabel">--</strong></span>
+              <span id="orderSymbolLabel" class="mono text-sky">BTC/USDT</span>
+            </div>
+            <div id="limitPriceBox" class="hidden mb-2">
+              <div class="row-between text-xs text-muted mb-2">
                 <span>委託價格 (USDT)</span>
-                <button type="button" onclick="fillBestPrice()" class="text-amber-400 hover:underline">填入最新市價 (BBO)</button>
+                <button type="button" id="btnFillBestPrice" class="btn btn-sm">填入最新價</button>
               </div>
-              <input type="number" id="orderLimitPrice" step="0.1" placeholder="輸入限價價格" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-amber-500">
+              <input type="number" id="orderLimitPrice" step="0.1" placeholder="輸入限價價格" class="input mono">
             </div>
+            <label for="orderAmount" class="text-xs text-muted">委託數量 (<span id="orderAssetUnit">BTC</span>)</label>
+            <input type="number" id="orderAmount" step="0.001" value="0.01" class="input mono mt-1 mb-2">
+            <div class="grid-4 mb-2">
+              <button type="button" data-order-pct="0.25" class="btn btn-sm">25%</button>
+              <button type="button" data-order-pct="0.50" class="btn btn-sm">50%</button>
+              <button type="button" data-order-pct="0.75" class="btn btn-sm">75%</button>
+              <button type="button" data-order-pct="1.00" class="btn btn-sm">100%</button>
+            </div>
+            <div class="grid-2 mb-2">
+              <div>
+                <label for="inputTP" class="text-xs text-muted">止盈 (TP)</label>
+                <input type="number" id="inputTP" placeholder="目標價格" class="input mono mt-1">
+              </div>
+              <div>
+                <label for="inputSL" class="text-xs text-muted">止損 (SL)</label>
+                <input type="number" id="inputSL" placeholder="觸發價格" class="input mono mt-1">
+              </div>
+            </div>
+            <div class="row-between text-xs text-muted mb-2">
+              <label><input type="checkbox" id="reduceOnlyCheckbox"> 只減倉 (Reduce-Only)</label>
+              <label><input type="checkbox" id="manualOverrideCheckbox"> 手動鎖定</label>
+            </div>
+            <div class="grid-2 mb-2">
+              <button type="button" data-opens-position="true" data-order-side="BUY" class="btn btn-emerald">買入 / 開多 (Long)</button>
+              <button type="button" data-opens-position="true" data-order-side="SELL" class="btn btn-rose">賣出 / 開空 (Short)</button>
+            </div>
+            <div class="grid-2">
+              <button type="button" id="btnPartialClose" class="btn btn-sm">50% 部分減倉</button>
+              <button type="button" id="btnCloseAll" class="btn btn-amber btn-sm">一鍵全平倉</button>
+            </div>
+          </div>
 
+          <div class="glass-card lg-span-2">
+            <div class="row-between mb-2">
+              <strong>操盤機器人心跳與成交即時日誌</strong>
+              <span class="text-xs text-muted">SSE + 輪詢同步</span>
+            </div>
+            <div id="cryptoLogs" class="scroll-box mono text-xs">正在連線至撮合核心...</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: Taiwan -->
+      <section id="tab-content-taiwan" class="tab-section hidden">
+        <div class="glass-card">
+          <div class="row-between">
             <div>
-              <label class="text-[11px] text-slate-400">委託數量</label>
-              <div class="flex items-center space-x-2 mt-1">
-                <input type="number" id="orderAmount" step="0.001" value="0.01" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-sm text-white font-mono focus:outline-none focus:border-indigo-500">
-                <span id="orderAssetUnit" class="text-xs text-slate-400 font-bold">BTC</span>
+              <div class="row-wrap">
+                <span class="badge badge-rose">TAIWAN EQUITIES</span>
+                <span id="marketRegimeBadge" class="badge">多空運算中</span>
               </div>
-              <!-- 倉位比例快捷鍵 -->
-              <div class="grid grid-cols-4 gap-1.5 mt-1.5 text-[10px]">
-                <button type="button" onclick="setOrderPct(0.25)" class="py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 font-semibold">25%</button>
-                <button type="button" onclick="setOrderPct(0.50)" class="py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 font-semibold">50%</button>
-                <button type="button" onclick="setOrderPct(0.75)" class="py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 font-semibold">75%</button>
-                <button type="button" onclick="setOrderPct(1.00)" class="py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 font-semibold">100%</button>
-              </div>
+              <h2 class="mt-1">台股加權指數多空儀表板 & 晨報系統</h2>
             </div>
-
-            <!-- 止盈 / 止損 -->
-            <div class="grid grid-cols-2 gap-2 text-xs">
-              <div>
-                <label class="text-[10px] text-slate-400">止盈 (TP)</label>
-                <input type="number" id="inputTP" placeholder="目標價格" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-emerald-300 font-mono">
-              </div>
-              <div>
-                <label class="text-[10px] text-slate-400">止損 (SL)</label>
-                <input type="number" id="inputSL" placeholder="觸發價格" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-rose-300 font-mono">
-              </div>
-            </div>
-
-            <div class="flex items-center justify-between text-[11px] pt-0.5">
-              <label class="text-slate-400 flex items-center space-x-1.5 cursor-pointer">
-                <input type="checkbox" id="reduceOnlyCheckbox" class="rounded bg-slate-800 border-slate-700 text-amber-500 focus:ring-0">
-                <span>只減倉 (Reduce-Only)</span>
-              </label>
-              <label class="text-slate-400 flex items-center space-x-1.5 cursor-pointer">
-                <input type="checkbox" id="manualOverrideCheckbox" class="rounded bg-slate-800 border-slate-700 text-indigo-600 focus:ring-0">
-                <span class="font-bold text-amber-300">手動鎖定</span>
-              </label>
-            </div>
-
-            <div class="grid grid-cols-2 gap-2 pt-1">
-              <button data-opens-position="true" onclick="executeOrder('BUY')" class="w-full py-2.5 rounded-xl font-bold text-xs bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg transition flex items-center justify-center space-x-1">
-                <span>買入 / 開多 (Long)</span>
-              </button>
-              <button data-opens-position="true" onclick="executeOrder('SELL')" class="w-full py-2.5 rounded-xl font-bold text-xs bg-rose-600 hover:bg-rose-500 text-white shadow-lg transition flex items-center justify-center space-x-1">
-                <span>賣出 / 開空 (Short)</span>
-              </button>
-            </div>
-
-            <div class="grid grid-cols-2 gap-2 pt-1">
-              <button onclick="closePartialPosition(0.5)" class="w-full py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-sky-400 border border-sky-400/20 transition flex items-center justify-center space-x-1">
-                <i class="fa-solid fa-scissors"></i>
-                <span>50% 部分減倉</span>
-              </button>
-              <button onclick="closeAllPositions()" class="w-full py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-amber-400 border border-amber-400/20 transition flex items-center justify-center space-x-1">
-                <i class="fa-solid fa-hand"></i>
-                <span>🚨 一鍵全平倉</span>
-              </button>
-            </div>
+            <button type="button" id="btnGenerateReport" class="btn btn-rose">立即手動生成最新晨報</button>
+          </div>
+          <div class="grid-4 mt-2">
+            <div class="stat-card"><p class="stat-label">加權指數最新點位</p><p id="twClose" class="stat-value">--.--</p></div>
+            <div class="stat-card"><p class="stat-label">多空綜合評分</p><p id="twScore" class="stat-value text-rose">-- / 100</p></div>
+            <div class="stat-card"><p class="stat-label">關鍵月線 (MA20)</p><p id="twMA20" class="stat-value">--.--</p></div>
+            <div class="stat-card"><p class="stat-label">20 日年化波動度</p><p id="twVol" class="stat-value">--%</p></div>
           </div>
         </div>
 
-        <!-- 機器人即時決策與撮合日誌 -->
-        <div class="glass-card rounded-2xl p-4 md:p-5 lg:col-span-2 flex flex-col h-72">
-          <div class="flex items-center justify-between mb-2">
-            <h3 class="font-bold text-sm text-slate-200 flex items-center space-x-2">
-              <i class="fa-solid fa-terminal text-emerald-400"></i>
-              <span>操盤機器人心跳與成交即時日誌</span>
-            </h3>
-            <span class="text-[10px] text-slate-400">自動即時更新</span>
-          </div>
-          <div id="cryptoLogs" class="flex-1 overflow-y-auto bg-slate-950/70 border border-slate-800 rounded-xl p-3 font-mono text-xs text-slate-300 space-y-1 scrollbar-none">
-            <div class="text-slate-500">正在連線至撮合核心...</div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- TAB 2: 台股分析專區 -->
-    <section id="tab-content-taiwan" class="hidden space-y-4">
-      <div class="glass-card rounded-2xl p-4 md:p-5 shadow-xl">
-        <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <div class="flex items-center space-x-2">
-              <span class="text-xs font-semibold px-2 py-0.5 rounded bg-rose-500/20 text-rose-300">TAIWAN EQUITIES</span>
-              <span id="marketRegimeBadge" class="text-xs font-bold px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300">多空運算中</span>
+        <div class="glass-card">
+          <div class="row-between mb-2">
+            <div class="row-wrap">
+              <strong>台股走勢與籌碼看盤</strong>
+              <span id="twChartTimeframeBadge" class="badge badge-rose">1d</span>
+              <button type="button" id="btnTwModeSimple" class="btn btn-sm">簡易模式</button>
+              <button type="button" id="btnTwModePro" class="btn btn-rose btn-sm">專業模式</button>
+              <button type="button" id="btnTwLotWhole" class="btn btn-amber btn-sm">整股(1000股)</button>
+              <button type="button" id="btnTwLotOdd" class="btn btn-sm">零股(100股)</button>
+              <span id="twLotCostEstimate" class="text-xs mono text-amber">預估門檻: --</span>
             </div>
-            <h2 class="text-xl font-bold mt-1">台股加權指數多空儀表板 & 晨報系統</h2>
-          </div>
-          <button onclick="triggerGenerateReport()" class="px-4 py-2 rounded-xl text-xs md:text-sm font-bold bg-rose-600 hover:bg-rose-500 text-white shadow-lg transition flex items-center space-x-2">
-            <i class="fa-solid fa-file-pen"></i>
-            <span>立即手動生成最新晨報</span>
-          </button>
-        </div>
-
-        <!-- 大盤溫度計 -->
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mt-4">
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
-            <p class="text-xs text-slate-400">加權指數最新點位</p>
-            <p id="twClose" class="text-lg md:text-2xl font-black text-white mt-1">--.--</p>
-          </div>
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
-            <p class="text-xs text-slate-400">多空綜合評分</p>
-            <p id="twScore" class="text-lg md:text-2xl font-black text-rose-400 mt-1">-- / 100</p>
-          </div>
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
-            <p class="text-xs text-slate-400">關鍵月線 (MA20)</p>
-            <p id="twMA20" class="text-lg md:text-2xl font-black text-slate-200 mt-1">--.--</p>
-          </div>
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
-            <p class="text-xs text-slate-400">20 日年化波動度</p>
-            <p id="twVol" class="text-lg md:text-2xl font-black text-slate-200 mt-1">--%</p>
-          </div>
-        </div>
-      </div>
-
-
-      <!-- 台股專屬即時 K 線看盤區 -->
-      <div class="glass-card rounded-2xl p-4 md:p-5 shadow-xl space-y-3">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div class="flex flex-wrap items-center gap-2">
-            <i class="fa-solid fa-chart-candlestick text-rose-400"></i>
-            <h3 class="font-bold text-sm md:text-base text-white">台股走勢與籌碼看盤</h3>
-            <span id="twChartTimeframeBadge" class="text-[10px] px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 font-bold">1d</span>
-            <!-- 元大投資先生風格：簡易/專業模式切換 + 整股/零股切換 -->
-            <div class="flex items-center bg-slate-900 border border-slate-700 rounded-lg p-0.5 text-[11px]">
-              <button type="button" id="btnTwModeSimple" onclick="setTwUiMode('SIMPLE')" class="px-2 py-0.5 rounded text-slate-400 hover:text-white">簡易模式</button>
-              <button type="button" id="btnTwModePro" onclick="setTwUiMode('PRO')" class="px-2 py-0.5 rounded bg-rose-600 text-white font-bold">專業模式</button>
-            </div>
-            <div class="flex items-center bg-slate-900 border border-slate-700 rounded-lg p-0.5 text-[11px]">
-              <button type="button" id="btnTwLotWhole" onclick="setTwLotMode('WHOLE')" class="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold">整股(1000股)</button>
-              <button type="button" id="btnTwLotOdd" onclick="setTwLotMode('ODD')" class="px-2 py-0.5 rounded text-slate-400 hover:text-white">盤中零股(100股)</button>
-            </div>
-            <span id="twLotCostEstimate" class="text-[11px] font-mono text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded px-2 py-0.5">預估門檻: --</span>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <select id="twChartSymbolSelect" onchange="selectTaiwanStock(this.value)" class="max-w-[260px] bg-slate-900 border border-slate-700 text-xs rounded-xl px-2.5 py-1.5 text-slate-200 focus:outline-none focus:border-rose-500 font-mono">
-              <option value="2330.TW" selected>#1 2330.TW (台積電 - 半導體)</option>
-              <option value="00878.TW">#2 00878.TW (國泰永續高股息 - ETF-高股息)</option>
-              <option value="00919.TW">#3 00919.TW (群益台灣精選高息 - ETF-高股息)</option>
-              <option value="0056.TW">#4 0056.TW (元大高股息 - ETF-高股息)</option>
-              <option value="0050.TW">#5 0050.TW (元大台灣50 - ETF-市值型)</option>
-              <option value="2317.TW">#6 2317.TW (鴻海 - AI伺服器)</option>
-              <option value="2454.TW">#7 2454.TW (聯發科 - IC設計)</option>
-            </select>
-            <div class="flex items-center space-x-1">
-              <input type="text" id="twCustomSymbolInput" placeholder="輸入代碼如 2330.TW" class="w-32 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-white font-mono focus:outline-none">
-              <button type="button" onclick="const v=document.getElementById('twCustomSymbolInput').value.trim(); if(v) selectTaiwanStock(v.toUpperCase());" class="px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">查詢</button>
-            </div>
-            <div class="flex items-center bg-slate-900 rounded-xl p-1 border border-slate-800 text-xs font-mono">
-              <button type="button" onclick="setTwChartInterval('5m')" id="btn-tw-int-5m" class="px-2 py-1 rounded-lg text-slate-400 hover:text-white">5m</button>
-              <button type="button" onclick="setTwChartInterval('15m')" id="btn-tw-int-15m" class="px-2 py-1 rounded-lg text-slate-400 hover:text-white">15m</button>
-              <button type="button" onclick="setTwChartInterval('1h')" id="btn-tw-int-1h" class="px-2 py-1 rounded-lg text-slate-400 hover:text-white">1h</button>
-              <button type="button" onclick="setTwChartInterval('1d')" id="btn-tw-int-1d" class="px-2 py-1 rounded-lg font-bold bg-rose-600 text-white">1d</button>
-            </div>
-          </div>
-        </div>
-        <div id="twChartLegend" class="flex flex-wrap items-center gap-3 text-xs font-mono bg-slate-950/70 p-2.5 rounded-xl border border-slate-800/80">
-          <span class="text-slate-400">標的: <strong id="twLegendSymbol" class="text-amber-300">2330.TW</strong></span>
-          <span class="text-slate-400">開: <strong id="twLegendOpen" class="text-white">--</strong></span>
-          <span class="text-slate-400">高: <strong id="twLegendHigh" class="text-emerald-400">--</strong></span>
-          <span class="text-slate-400">低: <strong id="twLegendLow" class="text-rose-400">--</strong></span>
-          <span class="text-slate-400">收: <strong id="twLegendClose" class="text-white">--</strong></span>
-          <span class="text-yellow-400">MA5: <strong id="twLegendMA5">--</strong></span>
-          <span class="text-blue-400">MA20: <strong id="twLegendMA20">--</strong></span>
-          <span class="text-purple-400">MA60: <strong id="twLegendMA60">--</strong></span>
-        </div>
-        <!-- 獨立大盤與國際指數欄 (與個股/ETF清單分離) -->
-        <div class="flex flex-wrap items-center gap-2 bg-slate-950/60 border border-amber-500/20 rounded-xl px-3 py-2">
-          <span class="text-[11px] font-bold text-amber-300 flex items-center gap-1"><i class="fa-solid fa-globe"></i> 大盤與國際指數</span>
-          <select id="twIndexSelect" onchange="if(this.value) selectTaiwanStock(this.value)" class="bg-slate-900 border border-amber-500/30 text-xs rounded-lg px-2 py-1 text-amber-200 font-mono focus:outline-none">
-            <option value="^TWII">^TWII (台灣加權指數 - 台股大盤)</option>
-            <option value="^TWOII">^TWOII (櫃買指數 OTC - 上櫃大盤)</option>
-            <option value="0050.TW">0050.TW (元大台灣50 - 市值指標)</option>
-            <option value="00631L.TW">00631L.TW (元大台灣50正2 - 槓桿)</option>
-            <option value="00632R.TW">00632R.TW (元大台灣50反1 - 反向)</option>
-            <option value="^SOX">^SOX (費城半導體指數 - 國際半導體)</option>
-            <option value="^IXIC">^IXIC (那斯達克指數 - 美股科技)</option>
-            <option value="^GSPC">^GSPC (標普500指數 - 美股大盤)</option>
-            <option value="^N225">^N225 (日經225指數 - 亞股指標)</option>
-          </select>
-          <div id="twIndexPills" class="flex flex-wrap items-center gap-1">
-            <button type="button" onclick="selectTaiwanStock('^TWII')" class="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 text-[11px] font-mono">加權 ^TWII</button>
-            <button type="button" onclick="selectTaiwanStock('^TWOII')" class="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 text-[11px] font-mono">櫃買 ^TWOII</button>
-            <button type="button" onclick="selectTaiwanStock('^SOX')" class="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 text-[11px] font-mono">費半 ^SOX</button>
-            <button type="button" onclick="selectTaiwanStock('^IXIC')" class="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 text-[11px] font-mono">那指 ^IXIC</button>
-            <button type="button" onclick="selectTaiwanStock('^GSPC')" class="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 text-[11px] font-mono">標普 ^GSPC</button>
-          </div>
-          <span id="twUniverseCountBadge" class="ml-auto text-[11px] text-slate-400 font-mono">收錄 220+ 熱門標的</span>
-        </div>
-
-        <!-- 元大投資先生風格：熱門排序產業/ETF 快速切換列 + 全上市櫃搜尋 -->
-        <div class="flex flex-wrap items-center gap-1.5 pt-1">
-          <select id="twIndustrySelect" onchange="filterTwUniverse(this.value || 'ALL')" class="bg-slate-900 border border-slate-700 text-[11px] rounded-lg px-2 py-1 text-slate-200 focus:outline-none">
-            <option value="ALL">全部產業與ETF (依熱門度排序)</option>
-          </select>
-          <button type="button" onclick="filterTwUniverse('ALL')" class="px-2 py-0.5 rounded bg-rose-600/30 text-rose-300 border border-rose-500/30 text-[11px] font-bold">全部熱門</button>
-          <button type="button" onclick="filterTwUniverse('ETF-高股息')" class="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-emerald-300 border border-slate-800 text-[11px]">高股息ETF</button>
-          <button type="button" onclick="filterTwUniverse('ETF-市值型')" class="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-emerald-300 border border-slate-800 text-[11px]">市值ETF</button>
-          <button type="button" onclick="filterTwUniverse('ETF-債券')" class="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-emerald-300 border border-slate-800 text-[11px]">債券ETF</button>
-          <button type="button" onclick="filterTwUniverse('ETF')" class="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-emerald-300 border border-slate-800 text-[11px]">全部ETF</button>
-          <button type="button" onclick="filterTwUniverse('半導體')" class="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-[11px]">半導體</button>
-          <button type="button" onclick="filterTwUniverse('AI伺服器')" class="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-[11px]">AI伺服器</button>
-          <button type="button" onclick="filterTwUniverse('IC設計')" class="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-[11px]">IC設計</button>
-          <button type="button" onclick="filterTwUniverse('光通訊CPO')" class="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-[11px]">光通訊CPO</button>
-          <button type="button" onclick="filterTwUniverse('金融保險')" class="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-[11px]">金融保險</button>
-          <button type="button" onclick="filterTwUniverse('重電能源')" class="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-[11px]">重電能源</button>
-          <button type="button" onclick="filterTwUniverse('航運')" class="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-[11px]">航運</button>
-          <button type="button" onclick="syncOfficialTwUniverse()" class="ml-auto px-2.5 py-0.5 rounded bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-300 border border-indigo-500/30 text-[11px] font-bold">🔄 同步證交所/櫃買全市場代碼</button>
-        </div>
-
-        <!-- 元大投資先生雙欄看盤區：左 K 線圖 + 右側五檔/分價量/技術診斷抽屜 -->
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
-          <div id="twChartContainer" class="lg:col-span-2 w-full h-[380px] rounded-xl overflow-hidden bg-slate-950 relative border border-slate-900">
-            <div id="twChartLoading" class="hidden absolute inset-0 flex items-center justify-center bg-slate-950/80 z-10 text-rose-400 text-xs font-bold">
-              <i class="fa-solid fa-spinner animate-spin mr-2"></i> 正在加載台股 K 線行情...
+            <div class="row-wrap">
+              <select id="twChartSymbolSelect" class="select select-inline mono" aria-label="台股標的">
+                <option value="2330.TW" selected>#1 2330.TW (台積電 - 半導體)</option>
+              </select>
+              <input type="text" id="twCustomSymbolInput" placeholder="如 2330.TW" class="input select-inline mono">
+              <button type="button" id="btnTwCustomLookup" class="btn btn-rose btn-sm">查詢</button>
+              <button type="button" data-tw-interval="5m" class="btn btn-sm">5m</button>
+              <button type="button" data-tw-interval="15m" class="btn btn-sm">15m</button>
+              <button type="button" data-tw-interval="1h" class="btn btn-sm">1h</button>
+              <button type="button" data-tw-interval="1d" class="btn btn-rose btn-sm">1d</button>
             </div>
           </div>
 
-          <!-- 右側：元大投資先生個股五檔 / 分價量 / 技術共振面板 -->
-          <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-3 flex flex-col justify-between space-y-2 text-xs">
-            <div class="flex items-center justify-between border-b border-slate-800 pb-2">
-              <div>
-                <div class="flex items-center space-x-1.5">
-                  <span id="yuantaStockName" class="font-bold text-sm text-white">台積電 (2330.TW)</span>
-                  <span id="yuantaIndustryBadge" class="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300">半導體</span>
+          <div id="twChartLegend" class="legend-bar mono mb-2">
+            <span>標的: <strong id="twLegendSymbol" class="text-amber">2330.TW</strong></span>
+            <span>開: <strong id="twLegendOpen">--</strong></span>
+            <span>高: <strong id="twLegendHigh" class="text-emerald">--</strong></span>
+            <span>低: <strong id="twLegendLow" class="text-rose">--</strong></span>
+            <span>收: <strong id="twLegendClose">--</strong></span>
+            <span class="text-amber">MA5: <strong id="twLegendMA5">--</strong></span>
+            <span class="text-sky">MA20: <strong id="twLegendMA20">--</strong></span>
+            <span>MA60: <strong id="twLegendMA60">--</strong></span>
+          </div>
+
+          <div class="row-between mb-2">
+            <div class="row-wrap">
+              <select id="twIndexSelect" class="select select-inline mono" aria-label="大盤指數">
+                <option value="^TWII">^TWII (台灣加權指數)</option>
+                <option value="^TWOII">^TWOII (櫃買指數)</option>
+                <option value="^SOX">^SOX (費城半導體)</option>
+              </select>
+              <button type="button" data-tw-symbol="^TWII" class="btn btn-sm">加權 ^TWII</button>
+              <button type="button" data-tw-symbol="^TWOII" class="btn btn-sm">櫃買 ^TWOII</button>
+              <button type="button" data-tw-symbol="^SOX" class="btn btn-sm">費半 ^SOX</button>
+            </div>
+            <span id="twUniverseCountBadge" class="text-xs mono text-muted">收錄標的載入中</span>
+          </div>
+
+          <div class="row-between mb-2">
+            <div class="row-wrap">
+              <select id="twIndustrySelect" class="select select-inline" aria-label="產業過濾">
+                <option value="ALL">全部產業與ETF</option>
+              </select>
+              <button type="button" data-tw-industry="ALL" class="btn btn-sm">全部熱門</button>
+              <button type="button" data-tw-industry="ETF-高股息" class="btn btn-sm">高股息ETF</button>
+              <button type="button" data-tw-industry="半導體" class="btn btn-sm">半導體</button>
+              <button type="button" data-tw-industry="AI伺服器" class="btn btn-sm">AI伺服器</button>
+              <button type="button" data-tw-industry="金融保險" class="btn btn-sm">金融保險</button>
+            </div>
+            <button type="button" id="btnSyncTwUniverse" class="btn btn-primary btn-sm">同步證交所/櫃買代碼</button>
+          </div>
+
+          <div class="grid-3">
+            <div id="twChartContainer" class="chart-box lg-span-2">
+              <canvas id="twChartCanvas" class="chart-canvas"></canvas>
+              <div id="twChartLoading" class="hidden text-xs text-muted">載入台股 K 線中...</div>
+            </div>
+            <div class="stat-card">
+              <div class="row-between mb-2">
+                <div>
+                  <strong id="yuantaStockName">台積電 (2330.TW)</strong>
+                  <span id="yuantaIndustryBadge" class="badge badge-rose">半導體</span>
                 </div>
-                <div class="text-[10px] text-slate-400 mt-0.5">籌碼密集 POC: <strong id="yuantaPocPrice" class="text-amber-300">--</strong> | ATR停損: <strong id="yuantaStopLoss" class="text-emerald-400">--</strong></div>
+                <div class="mono">
+                  <div id="yuantaLastPrice" class="stat-value text-rose">--</div>
+                  <div id="yuantaChangePct" class="text-xs text-muted">--%</div>
+                </div>
               </div>
-              <div class="text-right">
-                <div id="yuantaLastPrice" class="text-base font-black text-rose-400 font-mono">--</div>
-                <div id="yuantaChangePct" class="text-[11px] font-mono text-slate-400">--%</div>
+              <div class="text-xs text-muted mb-2">
+                POC: <strong id="yuantaPocPrice">--</strong> | ATR停損: <strong id="yuantaStopLoss">--</strong>
               </div>
-            </div>
-
-            <!-- 內外盤比進度條 -->
-            <div class="space-y-1">
-              <div class="flex justify-between text-[10px] text-slate-400">
-                <span>委買力道 <strong id="yuantaBidPct" class="text-rose-400">50%</strong></span>
-                <span>五檔價位參考 <strong id="yuantaQuoteModeBadge" class="text-amber-300">[SNAPSHOT]</strong></span>
-                <span>委賣力道 <strong id="yuantaAskPct" class="text-emerald-400">50%</strong></span>
+              <div class="row-between text-xs text-muted">
+                <span>委買 <strong id="yuantaBidPct">50%</strong></span>
+                <span>委賣 <strong id="yuantaAskPct">50%</strong></span>
               </div>
-              <div class="w-full h-1.5 bg-emerald-500/30 rounded-full overflow-hidden">
-                <div id="yuantaPressureBar" class="h-full bg-rose-500" style="width: 50%"></div>
+              <div class="pressure-track mt-1 mb-2"><div id="yuantaPressureBar" class="pressure-fill"></div></div>
+              <div id="yuantaOrderBookRows" class="grid-2 mb-2"></div>
+              <div class="text-xs text-muted mono">
+                KD:<strong id="yuantaKD">--</strong> | RSI:<strong id="yuantaRSI">--</strong> | MACD:<strong id="yuantaMACD">--</strong>
               </div>
-            </div>
-
-            <!-- 五檔報價表格 -->
-            <div id="yuantaOrderBookRows" class="grid grid-cols-2 gap-2 font-mono text-[11px] bg-slate-900/70 p-2 rounded-lg border border-slate-800/80">
-              <div class="text-slate-500 text-center py-4 col-span-2">載入五檔報價中...</div>
-            </div>
-
-            <!-- 多指標共振訊號 (KD / MACD / RSI / Supertrend) -->
-            <div id="yuantaTechSummary" class="space-y-1 pt-1 border-t border-slate-800 text-[11px]">
-              <div class="flex items-center justify-between text-slate-400">
-                <span>KD(9): <strong id="yuantaKD" class="text-white">--</strong></span>
-                <span>RSI(14): <strong id="yuantaRSI" class="text-white">--</strong></span>
-                <span>MACD柱: <strong id="yuantaMACD" class="text-white">--</strong></span>
-              </div>
-              <div id="yuantaSignalsList" class="text-[10px] text-emerald-400 truncate">正在分析多空技術共振...</div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 基本面估值 (本益比 / EPS / 殖利率 / ROE) 與適買度綜合診斷 -->
-        <div id="yuantaValuationCard" class="bg-slate-950/85 border border-slate-800 rounded-xl p-3.5 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2">
-            <div class="flex items-center gap-2">
-              <i class="fa-solid fa-scale-balanced text-amber-400"></i>
-              <h4 class="text-xs md:text-sm font-bold text-white">基本面估值與適買度綜合診斷</h4>
-              <span id="yuantaSuitabilityBadge" class="text-[11px] px-2.5 py-0.5 rounded-full font-bold bg-slate-800 text-slate-300">評估中...</span>
-            </div>
-            <div class="flex items-center gap-3 text-[11px] font-mono">
-              <span class="text-slate-400">綜合適買度: <strong id="yuantaOverallScore" class="text-white text-sm">--</strong>/100</span>
-              <span class="text-slate-400">基本面: <strong id="yuantaFundScore" class="text-amber-300">--</strong></span>
-              <span class="text-slate-400">技術面: <strong id="yuantaTechScore" class="text-sky-300">--</strong></span>
-            </div>
-          </div>
-          <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-center font-mono">
-            <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2">
-              <div class="text-[10px] text-slate-400">本益比 (PE)</div>
-              <div id="valTrailingPE" class="text-xs font-bold text-white mt-0.5">--</div>
-            </div>
-            <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2">
-              <div class="text-[10px] text-slate-400">預估 PE</div>
-              <div id="valForwardPE" class="text-xs font-bold text-sky-300 mt-0.5">--</div>
-            </div>
-            <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2">
-              <div class="text-[10px] text-slate-400">每股盈餘 EPS</div>
-              <div id="valTrailingEPS" class="text-xs font-bold text-emerald-300 mt-0.5">--</div>
-            </div>
-            <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2">
-              <div class="text-[10px] text-slate-400">預估 EPS</div>
-              <div id="valForwardEPS" class="text-xs font-bold text-emerald-300 mt-0.5">--</div>
-            </div>
-            <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2">
-              <div class="text-[10px] text-slate-400">股價淨值比 P/B</div>
-              <div id="valPB" class="text-xs font-bold text-white mt-0.5">--</div>
-            </div>
-            <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2">
-              <div class="text-[10px] text-slate-400">現金殖利率</div>
-              <div id="valYield" class="text-xs font-bold text-amber-300 mt-0.5">--</div>
-            </div>
-            <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2">
-              <div class="text-[10px] text-slate-400">ROE 報酬率</div>
-              <div id="valROE" class="text-xs font-bold text-white mt-0.5">--</div>
-            </div>
-            <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2">
-              <div class="text-[10px] text-slate-400">營收年增率</div>
-              <div id="valRevGrowth" class="text-xs font-bold text-white mt-0.5">--</div>
-            </div>
-          </div>
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px]">
-            <div class="bg-emerald-950/20 border border-emerald-500/20 rounded-lg p-2.5">
-              <div class="font-bold text-emerald-300 mb-1"><i class="fa-solid fa-circle-check mr-1"></i>適買優勢與支撐理由</div>
-              <ul id="yuantaBuyReasons" class="list-disc list-inside space-y-0.5 text-slate-300">
-                <li>等待報價載入中...</li>
-              </ul>
-            </div>
-            <div class="bg-rose-950/20 border border-rose-500/20 rounded-lg p-2.5">
-              <div class="font-bold text-rose-300 mb-1"><i class="fa-solid fa-triangle-exclamation mr-1"></i>風險與估值提醒</div>
-              <ul id="yuantaRiskNotes" class="list-disc list-inside space-y-0.5 text-slate-300">
-                <li>等待報價載入中...</li>
-              </ul>
+              <div id="yuantaSignalsList" class="text-xs text-emerald mt-1">正在分析技術共振...</div>
             </div>
           </div>
 
-          <!-- 專業模式專屬：三大法人進出、融資融券、處分注意標章與 Point-in-time 資料溯源 (Phase 15) -->
-          <div id="twProInstitutionalBox" class="grid grid-cols-2 sm:grid-cols-6 gap-2 pt-2 border-t border-slate-800/80 text-center font-mono text-[11px]">
-            <div class="bg-slate-900/70 border border-slate-800 rounded-lg p-2">
-              <div class="text-[10px] text-slate-400">外資買賣超(5日)</div>
-              <div id="twInstForeign" class="font-bold text-white mt-0.5">-- 張</div>
-            </div>
-            <div class="bg-slate-900/70 border border-slate-800 rounded-lg p-2">
-              <div class="text-[10px] text-slate-400">投信買賣超(5日)</div>
-              <div id="twInstTrust" class="font-bold text-white mt-0.5">-- 張</div>
-            </div>
-            <div class="bg-slate-900/70 border border-slate-800 rounded-lg p-2">
-              <div class="text-[10px] text-slate-400">自營商買賣超</div>
-              <div id="twInstDealer" class="font-bold text-white mt-0.5">-- 張</div>
-            </div>
-            <div class="bg-slate-900/70 border border-slate-800 rounded-lg p-2">
-              <div class="text-[10px] text-slate-400">融資餘額估算</div>
-              <div id="twMarginLots" class="font-bold text-amber-300 mt-0.5">-- 張</div>
-            </div>
-            <div class="bg-slate-900/70 border border-slate-800 rounded-lg p-2">
-              <div class="text-[10px] text-slate-400">券資比</div>
-              <div id="twShortMarginRatio" class="font-bold text-sky-300 mt-0.5">--%</div>
-            </div>
-            <div class="bg-slate-900/70 border border-slate-800 rounded-lg p-2">
-              <div class="text-[10px] text-slate-400">處分/注意狀態</div>
-              <div id="twWarningBadge" class="font-bold text-emerald-300 mt-0.5">NORMAL</div>
-            </div>
-          </div>
-
-          <div id="twProvenanceFooter" class="flex flex-wrap items-center justify-between gap-2 pt-1 text-[10px] font-mono text-slate-400">
-            <span>資料來源: <strong id="twProvSource" class="text-slate-300">TWSE/TPEx Official + Yahoo Finance (Delayed)</strong></span>
-            <span>市場日期: <strong id="twProvDate" class="text-slate-300">--</strong></span>
-            <span>狀態: <strong id="twProvMode" class="text-amber-300">DELAYED_SNAPSHOT (非即時逐筆)</strong></span>
-            <span>Point-in-Time: <strong id="twProvPit" class="text-emerald-300">TRUE (VERIFIED)</strong></span>
-          </div>
-
-          <!-- Antigravity Taiwan Market Map (UI1-UI8: 面積/顏色分離、色盤切換、覆蓋統計與 Snapshot ID) -->
-          <div id="twHeatmapCard" class="pt-3 border-t border-slate-800/80 space-y-2">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex flex-wrap items-center gap-2">
-                <i class="fa-solid fa-table-cells-large text-rose-400"></i>
-                <span class="text-xs font-bold text-white">Antigravity Taiwan Market Map</span>
-                <span id="twUniverseModePill" class="text-[10px] px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-mono">POPULAR_WATCHLIST</span>
-                <span id="twHeatmapCoverageBadge" class="text-[10px] font-mono text-slate-400">Rendered: -- / Official: --</span>
+          <div class="stat-card mt-2">
+            <div class="row-between mb-2">
+              <div class="row-wrap">
+                <strong>基本面估值與適買度綜合診斷</strong>
+                <span id="yuantaSuitabilityBadge" class="badge">評估中...</span>
               </div>
-              <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
-                <select id="hmSizeBy" onchange="loadTaiwanHeatmap()" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200">
-                  <option value="turnover">面積: 成交額權重</option>
-                  <option value="volume">面積: 成交量權重</option>
-                  <option value="mono">面積: 等面積 (Mono)</option>
+              <div class="text-xs mono">
+                綜合: <strong id="yuantaOverallScore">--</strong>/100 |
+                基本面: <strong id="yuantaFundScore">--</strong> |
+                技術面: <strong id="yuantaTechScore">--</strong>
+              </div>
+            </div>
+            <div class="grid-8 mono text-xs">
+              <div class="stat-card"><div>PE</div><strong id="valTrailingPE">--</strong></div>
+              <div class="stat-card"><div>預估PE</div><strong id="valForwardPE">--</strong></div>
+              <div class="stat-card"><div>EPS</div><strong id="valTrailingEPS">--</strong></div>
+              <div class="stat-card"><div>預估EPS</div><strong id="valForwardEPS">--</strong></div>
+              <div class="stat-card"><div>P/B</div><strong id="valPB">--</strong></div>
+              <div class="stat-card"><div>殖利率</div><strong id="valYield">--</strong></div>
+              <div class="stat-card"><div>ROE</div><strong id="valROE">--</strong></div>
+              <div class="stat-card"><div>營收年增</div><strong id="valRevGrowth">--</strong></div>
+            </div>
+            <div class="grid-2 mt-2 text-xs">
+              <div class="stat-card"><strong class="text-emerald">支撐理由</strong><ul id="yuantaBuyReasons"><li>載入中...</li></ul></div>
+              <div class="stat-card"><strong class="text-rose">風險提醒</strong><ul id="yuantaRiskNotes"><li>載入中...</li></ul></div>
+            </div>
+            <div id="twProInstitutionalBox" class="grid-6 mt-2 text-xs mono">
+              <div class="stat-card"><div>外資(5日)</div><strong id="twInstForeign">-- 張</strong></div>
+              <div class="stat-card"><div>投信(5日)</div><strong id="twInstTrust">-- 張</strong></div>
+              <div class="stat-card"><div>自營商</div><strong id="twInstDealer">-- 張</strong></div>
+              <div class="stat-card"><div>融資餘額</div><strong id="twMarginLots">-- 張</strong></div>
+              <div class="stat-card"><div>券資比</div><strong id="twShortMarginRatio">--%</strong></div>
+              <div class="stat-card"><div>注意狀態</div><strong id="twWarningBadge">NORMAL</strong></div>
+            </div>
+            <div class="row-between text-xs mono text-muted mt-2">
+              <span>來源: <strong id="twProvSource">TWSE/TPEx</strong></span>
+              <span>日期: <strong id="twProvDate">--</strong></span>
+              <span>模式: <strong id="twProvMode">DELAYED_SNAPSHOT</strong></span>
+              <span>PIT: <strong id="twProvPit">TRUE</strong></span>
+            </div>
+          </div>
+
+          <div class="stat-card mt-2">
+            <div class="row-between mb-2">
+              <div class="row-wrap">
+                <strong>Antigravity Taiwan Market Map</strong>
+                <span id="twUniverseModePill" class="badge">POPULAR_WATCHLIST</span>
+                <span id="twHeatmapCoverageBadge" class="text-xs mono text-muted">Rendered: --</span>
+              </div>
+              <div class="row-wrap">
+                <select id="hmSizeBy" class="select select-inline" aria-label="面積權重">
+                  <option value="turnover">面積: 成交額</option>
+                  <option value="volume">面積: 成交量</option>
+                  <option value="mono">面積: 等面積</option>
                 </select>
-                <select id="hmColorBy" onchange="loadTaiwanHeatmap()" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200">
+                <select id="hmColorBy" class="select select-inline" aria-label="顏色維度">
                   <option value="change_1d">顏色: 當日漲跌%</option>
                   <option value="rel_vol">顏色: 相對量能</option>
                 </select>
-                <select id="hmColorPalette" onchange="setHeatmapColorPalette(this.value)" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-amber-200 font-mono">
-                  <option value="TW_RED_UP">色系: 台股紅漲綠跌 (TW_RED_UP)</option>
-                  <option value="GLOBAL_GREEN_UP">色系: 國際綠漲紅跌 (GLOBAL_GREEN_UP)</option>
-                  <option value="COLORBLIND_SAFE">色系: 色覺友善藍橘 (COLORBLIND_SAFE)</option>
+                <select id="hmColorPalette" class="select select-inline" aria-label="色系">
+                  <option value="TW_RED_UP">台股紅漲綠跌</option>
+                  <option value="GLOBAL_GREEN_UP">國際綠漲紅跌</option>
+                  <option value="COLORBLIND_SAFE">色覺友善藍橘</option>
                 </select>
-                <button type="button" onclick="loadTaiwanHeatmap()" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300"><i class="fa-solid fa-rotate mr-1"></i>刷新</button>
+                <button type="button" id="btnTwRefreshHeatmap" class="btn btn-sm">刷新</button>
               </div>
             </div>
-            <div id="twSectorHeatmapGrid" class="grid grid-cols-2 md:grid-cols-5 gap-2 text-[10px]">
-              <div class="col-span-full text-center text-slate-500 py-3">載入 Antigravity Taiwan Market Map 中...</div>
+            <div id="twSectorHeatmapGrid" class="grid-hm"></div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="glass-card">
+            <div class="row-between mb-2">
+              <strong>量化突破選股推薦</strong>
+              <button type="button" id="btnTwScreener" class="btn btn-primary btn-sm">重新掃描</button>
             </div>
+            <div id="screenerList" class="scroll-box text-xs text-muted">點擊重新掃描獲取最新標的...</div>
           </div>
-        </div>
-      </div>
-
-      <!-- 選股池與晨報文字檢視 -->
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <!-- 今日主動選股清單 -->
-        <div class="glass-card rounded-2xl p-4 md:p-5 flex flex-col">
-          <div class="flex items-center justify-between mb-3">
-            <h3 class="font-bold text-sm text-slate-200 flex items-center space-x-2">
-              <i class="fa-solid fa-filter text-rose-400"></i>
-              <span>量化突破選股推薦</span>
-            </h3>
-            <button onclick="fetchTaiwanScreener()" class="text-xs text-indigo-400 hover:text-indigo-300">重新掃描</button>
-          </div>
-          <div id="screenerList" class="space-y-2 overflow-y-auto max-h-96 pr-1">
-            <div class="text-slate-500 text-xs text-center py-8">點擊重新掃描獲取最新標的...</div>
-          </div>
-        </div>
-
-        <!-- 每日晨報閱讀器 -->
-        <div class="glass-card rounded-2xl p-4 md:p-5 flex flex-col">
-          <div class="flex items-center justify-between mb-3">
-            <h3 class="font-bold text-sm text-slate-200 flex items-center space-x-2">
-              <i class="fa-regular fa-newspaper text-indigo-400"></i>
-              <span>早盤 08:00 量化決策晨報檢視</span>
-            </h3>
-            <div class="flex items-center space-x-2">
-              <button onclick="toggleReportView('html')" id="btnReportHtml" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-600 text-white shadow">
-                精美渲染視圖
-              </button>
-              <button onclick="toggleReportView('raw')" id="btnReportRaw" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-400 hover:text-white">
-                原始 Markdown
-              </button>
+          <div class="glass-card">
+            <div class="row-between mb-2">
+              <strong>早盤量化決策晨報檢視</strong>
+              <div class="row-wrap">
+                <button type="button" id="btnReportHtml" class="btn btn-primary btn-sm">精美視圖</button>
+                <button type="button" id="btnReportRaw" class="btn btn-sm">Markdown</button>
+              </div>
             </div>
-          </div>
-          <div id="taiwanReportHtmlContainer" class="flex-1 overflow-y-auto max-h-[500px]">
-            <div id="taiwanReportHtmlView" class="p-1">
-              載入晨報中...
-            </div>
-          </div>
-          <div id="taiwanReportView" class="hidden flex-1 bg-slate-950/70 border border-slate-800 rounded-xl p-4 text-xs font-mono text-slate-300 whitespace-pre-wrap overflow-y-auto max-h-[500px] leading-relaxed">
-            載入晨報中...
+            <div id="taiwanReportHtmlContainer"><div id="taiwanReportHtmlView">載入晨報中...</div></div>
+            <div id="taiwanReportView" class="hidden scroll-box mono pre-report">載入晨報中...</div>
           </div>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <!-- TAB 3: WorldQuant BRAIN 專區 -->
-    <section id="tab-content-brain" class="hidden space-y-4">
-      <!-- WorldQuant BRAIN /competition/challenge 實時積分與 10,000 分 Gold 顧問門檻進度卡 -->
-      <div class="glass-card rounded-2xl p-4 md:p-5 shadow-xl border border-amber-500/30 space-y-3">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <div class="flex items-center space-x-2">
-              <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">COMPETITION / CHALLENGE</span>
-              <a href="https://platform.worldquantbrain.com/competition/challenge" target="_blank" class="text-xs text-sky-400 hover:underline font-mono"><i class="fa-solid fa-arrow-up-right-from-square mr-1"></i>platform.worldquantbrain.com/competition/challenge</a>
-            </div>
-            <h3 class="text-base md:text-lg font-bold text-white mt-1">BRAIN Challenge 實時總分與 10,000 分 Gold 顧問進度追蹤</h3>
-          </div>
-          <div class="flex items-center gap-2">
-            <button type="button" onclick="syncBrainChallengeScore(true)" class="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shadow transition">
-              <i class="fa-solid fa-rotate mr-1"></i>從 BRAIN 同步最新分數
-            </button>
-          </div>
-        </div>
-
-        <!-- 10,000 分進度條 -->
-        <div class="space-y-1">
-          <div class="flex justify-between text-xs font-mono">
-            <span class="text-slate-300">Gold 顧問邀請門檻進度: <strong id="brainChallengePct" class="text-amber-300">0.0%</strong></span>
-            <span class="text-slate-400">距離 10,000 分還差: <strong id="brainChallengeRemaining" class="text-rose-300">10,000</strong> pts</span>
-          </div>
-          <div class="w-full h-2.5 bg-slate-900 rounded-full overflow-hidden border border-slate-800">
-            <div id="brainChallengeProgressBar" class="h-full bg-gradient-to-r from-amber-500 to-emerald-400 transition-all duration-500" style="width: 0%"></div>
-          </div>
-        </div>
-
-        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-center font-mono">
-          <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5">
-            <div class="text-[10px] text-slate-400">目前總分 (Total Score)</div>
-            <div id="brainChallengeTotal" class="text-base md:text-lg font-black text-amber-400 mt-0.5">--</div>
-          </div>
-          <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5">
-            <div class="text-[10px] text-slate-400">今日得分 / 日上限</div>
-            <div id="brainChallengeDaily" class="text-base md:text-lg font-black text-emerald-400 mt-0.5">-- / 2000</div>
-          </div>
-          <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5">
-            <div class="text-[10px] text-slate-400">全球排名 (Rank)</div>
-            <div id="brainChallengeRank" class="text-base md:text-lg font-black text-sky-300 mt-0.5">--</div>
-          </div>
-          <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5">
-            <div class="text-[10px] text-slate-400">近60日提交天數</div>
-            <div id="brainChallengeDays60" class="text-base md:text-lg font-black text-white mt-0.5">--</div>
-          </div>
-          <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5">
-            <div class="text-[10px] text-slate-400">獨特性 (Uniqueness)</div>
-            <div id="brainChallengeUniq" class="text-base md:text-lg font-black text-purple-300 mt-0.5">--</div>
-          </div>
-          <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5">
-            <div class="text-[10px] text-slate-400">預估達標天數 (≥7日觀測)</div>
-            <div id="brainChallengeEta" class="text-xs font-bold text-slate-300 mt-1">需累積 ≥7 日觀測</div>
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-slate-400 pt-1 border-t border-slate-800/80">
-          <span>最後觀測: <strong id="brainChallengeObsAt" class="text-slate-300">尚未同步</strong></span>
-          <span>資料來源: <strong id="brainChallengeSource" class="text-slate-300">--</strong></span>
-          <span>下次官方刷分 (03:00 NY / DST): <strong id="brainChallengeNextRefresh" class="text-amber-300">--</strong></span>
-        </div>
-      </div>
-
-      <!-- 官方審核標準與統計標題 -->
-      <div class="glass-card rounded-2xl p-4 md:p-5 shadow-xl">
-        <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <div class="flex items-center space-x-2">
-              <span class="text-xs font-semibold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300">WORLDQUANT BRAIN</span>
-              <span class="text-xs font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400">Alpha Vault 策略倉庫</span>
-            </div>
-            <h2 class="text-xl font-bold mt-1">經過驗證的獲利 Alpha 儲備庫 (先存後提)</h2>
-            <p class="text-xs text-slate-400 mt-1">
-              遵循 BRAIN 官方審核門檻：Sharpe ≥ 1.25 | Fitness ≥ 1.00 | Turnover 1% ~ 70%。存入達標因子作為未來晉升與分潤的策略基石。
-            </p>
-          </div>
-        </div>
-
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mt-4">
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
-            <p class="text-xs text-slate-400">已找到的 BRAIN Alpha</p>
-            <p id="brainTotalAlphas" class="text-lg md:text-2xl font-black text-amber-400 mt-1">3 <span class="text-xs font-normal text-slate-400">組</span></p>
-          </div>
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
-            <p class="text-xs text-slate-400">平均 Sharpe Ratio</p>
-            <p id="brainAvgSharpe" class="text-lg md:text-2xl font-black text-emerald-400 mt-1">1.83</p>
-          </div>
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
-            <p class="text-xs text-slate-400">平均 Fitness 指標</p>
-            <p id="brainAvgFitness" class="text-lg md:text-2xl font-black text-indigo-400 mt-1">1.71</p>
-          </div>
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
-            <p class="text-xs text-slate-400">平均換手率 (Turnover)</p>
-            <p id="brainAvgTurnover" class="text-lg md:text-2xl font-black text-slate-200 mt-1">28.3%</p>
-          </div>
-        </div>
-      </div>
-
-            <!-- Alpha Blueprint 研究契約與 6 維度 Robustness Evaluator 專區 (Stage 10) -->
-      <div class="glass-card rounded-2xl p-4 md:p-5 shadow-xl border border-indigo-500/30 space-y-3">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <div class="flex items-center space-x-2">
-              <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">HYPOTHESIS-DRIVEN FACTORY</span>
-              <span class="text-[10px] font-mono text-emerald-300">CANDIDATE → SIMULATED → SUBMIT_READY → BRAIN_GOOD → ROBUST_GOOD → PORTFOLIO_GOOD</span>
-            </div>
-            <h3 class="text-base md:text-lg font-bold text-white mt-1">Alpha Blueprint 研究契約、6 維度穩健性評估與失敗經驗記憶庫</h3>
-          </div>
-          <button type="button" onclick="loadBrainBlueprintsAndLessons()" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow transition">
-            <i class="fa-solid fa-flask mr-1"></i>刷新 Blueprint 與穩健性庫
-          </button>
-        </div>
-        <div id="brainBlueprintsContainer" class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-          <div class="text-slate-400 p-3 bg-slate-900/70 rounded-xl border border-slate-800">載入 Alpha Blueprints 中...</div>
-        </div>
-        <div id="brainResearchLessonsBox" class="text-[11px] font-mono bg-slate-950/80 border border-slate-800 rounded-xl p-3 text-slate-300">
-          研究記憶庫 (Research Lessons): 尚無失敗阻斷紀錄，自動過濾重複無效調參。
-        </div>
-      </div>
-
-      <!-- WorldQuant BRAIN 變現數學與晉升教學指南 -->
-      <div class="glass-card rounded-2xl p-4 md:p-5 shadow-xl space-y-4">
-        <div class="flex items-center space-x-2">
-          <span class="text-xs font-semibold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300">QUANT MONETIZATION</span>
-          <h3 class="text-base font-bold text-white">WorldQuant BRAIN 變現數學、季度分潤公式與提交標準</h3>
-        </div>
-
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <!-- 步驟 1: 模擬回測 -->
-          <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-2">
-            <div class="flex items-center space-x-2 text-indigo-400 font-bold text-xs">
-              <span class="w-5 h-5 rounded-full bg-indigo-500/20 flex items-center justify-center text-[10px]">1</span>
-              <span>Simulation 模擬回測標準</span>
-            </div>
-            <p class="text-xs text-slate-400 leading-relaxed">
-              表達式回測期間須達 5 年以上。<strong>夏普 Sharpe ≥ 1.25</strong>，<strong>Fitness ≥ 1.0</strong>，<strong>Turnover 1% ~ 70%</strong>，Margin > 10 bps，最大回撤 < 10%。
-            </p>
-            <div class="text-[10px] bg-slate-950 p-2 rounded text-indigo-300 font-mono">
-              通用配置: Universe=USA TOP3000, Delay=1, Decay=4~8, Neutralization=Subindustry
-            </div>
-          </div>
-
-          <!-- 步驟 2: 相關性與提交 -->
-          <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-2">
-            <div class="flex items-center space-x-2 text-amber-400 font-bold text-xs">
-              <span class="w-5 h-5 rounded-full bg-amber-500/20 flex items-center justify-center text-[10px]">2</span>
-              <span>相關性檢測與正式提交</span>
-            </div>
-            <p class="text-xs text-slate-400 leading-relaxed">
-              點擊 <strong>Check Correlation</strong>，個人與全平台庫存 Self-Correlation 須 <strong>&lt; 0.70</strong>。無衝突即可點擊 <strong>Submit Alpha</strong> 入庫累積個人點數。
-            </p>
-            <div class="text-[10px] bg-slate-950 p-2 rounded text-amber-300 font-mono">
-              通過後自動獲得積分 (Points)，邁向 Gold / Platinum 等級
-            </div>
-          </div>
-
-          <!-- 步驟 3: 簽約分潤 -->
-          <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-2">
-            <div class="flex items-center space-x-2 text-emerald-400 font-bold text-xs">
-              <span class="w-5 h-5 rounded-full bg-emerald-500/20 flex items-center justify-center text-[10px]">3</span>
-              <span>簽署 Consultant 領取季度分潤</span>
-            </div>
-            <p class="text-xs text-slate-400 leading-relaxed">
-              受邀簽署 <strong>Research Consultant</strong> 後，納入生產池之 Alpha 將獲得真實資金運作，每季按產生之超額 PnL 與 Sharpe 乘數結算美金分潤！
-            </p>
-            <div class="text-[10px] bg-slate-950 p-2 rounded text-emerald-300 font-mono">
-              分潤公式: PnL × 8% × Sharpe乘數(最高1.5x) - 高換手扣減
-            </div>
-          </div>
-        </div>
-
-        <!-- 試算範例展示 -->
-        <div class="bg-slate-950/80 border border-amber-500/30 rounded-xl p-4 flex flex-col md:flex-row items-center justify-between gap-4">
-          <div>
-            <div class="text-xs font-bold text-amber-300">💡 季度分潤試算實例 (Consultant Tier)</div>
-            <p class="text-xs text-slate-400 mt-1">
-              若您的策略庫本季在 WorldQuant 真實池創造 <strong>$50,000 USD PnL</strong> (Sharpe=1.85, Turnover=32%):
-            </p>
-          </div>
-          <div class="flex items-center space-x-4 bg-slate-900 px-4 py-2 rounded-xl border border-slate-800">
+      <!-- TAB 3: BRAIN -->
+      <section id="tab-content-brain" class="tab-section hidden">
+        <div class="glass-card">
+          <div class="row-between mb-2">
             <div>
-              <span class="text-[10px] text-slate-400">基礎分潤 (8%)</span>
-              <div class="text-sm font-bold text-white">$4,000</div>
+              <span class="badge badge-amber">COMPETITION / CHALLENGE</span>
+              <h3 class="mt-1">BRAIN Challenge 實時總分與 10,000 分進度追蹤</h3>
             </div>
-            <div class="text-slate-500 font-bold">×</div>
-            <div>
-              <span class="text-[10px] text-slate-400">夏普加成 (1.2x)</span>
-              <div class="text-sm font-bold text-indigo-400">+20%</div>
-            </div>
-            <div class="text-slate-500 font-bold">=</div>
-            <div>
-              <span class="text-[10px] text-amber-400 font-bold">預估季度美金獎金</span>
-              <div class="text-lg font-black text-emerald-400">$4,800 USD</div>
-            </div>
+            <button type="button" id="btnSyncBrainScore" class="btn btn-amber">從 BRAIN 同步最新分數</button>
+          </div>
+          <div class="row-between text-xs mono mb-2">
+            <span>Gold 門檻進度: <strong id="brainChallengePct">0.0%</strong></span>
+            <span>距離 10,000 分還差: <strong id="brainChallengeRemaining">10,000</strong> pts</span>
+          </div>
+          <div class="progress-track mb-2"><div id="brainChallengeProgressBar" class="progress-fill"></div></div>
+          <div class="grid-6 mono text-xs">
+            <div class="stat-card"><div>目前總分</div><strong id="brainChallengeTotal">--</strong></div>
+            <div class="stat-card"><div>今日 / 日上限</div><strong id="brainChallengeDaily">-- / 2000</strong></div>
+            <div class="stat-card"><div>全球排名</div><strong id="brainChallengeRank">--</strong></div>
+            <div class="stat-card"><div>60日提交天數</div><strong id="brainChallengeDays60">--</strong></div>
+            <div class="stat-card"><div>獨特性</div><strong id="brainChallengeUniq">--</strong></div>
+            <div class="stat-card"><div>預估達標天數</div><strong id="brainChallengeEta">--</strong></div>
+          </div>
+          <div class="row-between text-xs mono text-muted mt-2">
+            <span>最後觀測: <strong id="brainChallengeObsAt">尚未同步</strong></span>
+            <span>來源: <strong id="brainChallengeSource">--</strong></span>
+            <span>下次刷分: <strong id="brainChallengeNextRefresh">--</strong></span>
           </div>
         </div>
-      </div>
 
-      <!-- 快速測試並存入新 Alpha & 已保存清單 -->
-      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <!-- 登錄 / 驗證新 Alpha 表單 -->
-        <div class="glass-card rounded-2xl p-4 md:p-5 space-y-3 lg:col-span-1">
-          <h3 class="font-bold text-sm text-slate-200 flex items-center space-x-2">
-            <i class="fa-solid fa-file-circle-plus text-amber-400"></i>
-            <span>驗證並存入新 Alpha</span>
-          </h3>
+        <div class="glass-card">
+          <span class="badge badge-amber">WORLDQUANT BRAIN</span>
+          <h2 class="mt-1">經過驗證的 Alpha Vault 儲備庫</h2>
+          <div class="grid-4 mt-2">
+            <div class="stat-card"><p class="stat-label">已找到的 BRAIN Alpha</p><p id="brainTotalAlphas" class="stat-value text-amber">0 組</p></div>
+            <div class="stat-card"><p class="stat-label">平均 Sharpe</p><p id="brainAvgSharpe" class="stat-value text-emerald">0.00</p></div>
+            <div class="stat-card"><p class="stat-label">平均 Fitness</p><p id="brainAvgFitness" class="stat-value">0.00</p></div>
+            <div class="stat-card"><p class="stat-label">平均換手率</p><p id="brainAvgTurnover" class="stat-value">0.00%</p></div>
+          </div>
+        </div>
+
+        <div class="glass-card">
+          <div class="row-between mb-2">
+            <strong>Alpha Blueprint 研究契約與失敗經驗記憶庫</strong>
+            <button type="button" id="btnReloadBlueprints" class="btn btn-primary btn-sm">刷新 Blueprint</button>
+          </div>
+          <div id="brainBlueprintsContainer" class="grid-2 mb-2"></div>
+          <div id="brainResearchLessonsBox" class="stat-card text-xs mono text-muted">研究記憶庫載入中...</div>
+        </div>
+
+        <div class="grid-3">
+          <div class="glass-card">
+            <strong>驗證並存入新 Alpha</strong>
+            <label for="alphaName" class="text-xs text-muted mt-2">Alpha 名稱</label>
+            <input type="text" id="alphaName" value="Adaptive_Volume_Breakout" class="input mt-1 mb-2">
+            <label for="alphaBrainId" class="text-xs text-muted">BRAIN Alpha ID (選填)</label>
+            <input type="text" id="alphaBrainId" placeholder="例如: sim_abc123" class="input mono mt-1 mb-2">
+            <label for="alphaExpr" class="text-xs text-muted">表達式 (Expression)</label>
+            <textarea id="alphaExpr" rows="3" class="textarea mono mt-1 mb-2">rank(close - open) / (ts_decay_linear(volume, 5) + 1)</textarea>
+            <div class="grid-3 mb-2">
+              <div><label for="alphaSharpe" class="text-xs text-muted">Sharpe</label><input type="number" step="0.05" id="alphaSharpe" value="1.45" class="input mt-1"></div>
+              <div><label for="alphaFitness" class="text-xs text-muted">Fitness</label><input type="number" step="0.05" id="alphaFitness" value="1.30" class="input mt-1"></div>
+              <div><label for="alphaTurnover" class="text-xs text-muted">Turnover%</label><input type="number" step="1" id="alphaTurnover" value="32" class="input mt-1"></div>
+            </div>
+            <button type="button" id="btnSubmitNewAlpha" class="btn btn-amber">驗證門檻並存入/送出</button>
+          </div>
+          <div class="glass-card lg-span-2">
+            <div class="row-between mb-2">
+              <strong>已存庫的優質 Alpha 清單</strong>
+              <button type="button" id="btnRefreshAlphas" class="btn btn-sm">重新整理</button>
+            </div>
+            <div id="alphaList" class="scroll-box"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: Cloud & Observability -->
+      <section id="tab-content-cloud" class="tab-section hidden">
+        <div class="glass-card">
+          <div class="row-between mb-2">
+            <div class="row-wrap">
+              <strong>7 領域平台可觀測性與降級診斷</strong>
+              <span id="obsOverallBadge" class="badge badge-emerald">HEALTHY</span>
+            </div>
+            <button type="button" id="btnRefreshObservability" class="btn btn-primary btn-sm">刷新 7 領域指標</button>
+          </div>
+          <div id="obsDomainsGrid" class="grid-3"></div>
+        </div>
+        <div class="glass-card">
+          <span class="badge badge-sky">CLOUD RUNNING &amp; MOBILITY</span>
+          <h2 class="mt-1">安全本機與雲端部署指引</h2>
+          <p class="text-xs text-muted">預設綁定 127.0.0.1，透過 HttpOnly SameSite=Strict Session Cookie + CSRF + Origin 驗證與嚴格 CSP 保護控制端點。</p>
+        </div>
+      </section>
+
+      <!-- TAB 5: Guide -->
+      <section id="tab-content-guide" class="tab-section hidden">
+        <div class="glass-card">
+          <span class="badge badge-emerald">LIVE TRADING GUIDE</span>
+          <h2 class="mt-1">真實虛擬貨幣交易所實戰與 API 安全防線</h2>
+          <div class="grid-3 mt-2 text-xs">
+            <div class="stat-card"><strong>1. 台幣入金路徑</strong><p class="text-muted">透過合規本土交易所 (MAX / BitoPro) 完成實名後以 TRC20 / Arbitrum 轉入。</p></div>
+            <div class="stat-card"><strong>2. 永續合約風控</strong><p class="text-muted">嚴控槓桿與止損，避免極端行情強平，並維持對帳同調。</p></div>
+            <div class="stat-card"><strong>3. API Key 安全</strong><p class="text-muted">絕不開啟提現權限，綁定固定 IP 白名單，金鑰只放於安全本地 .env。</p></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: Handbook -->
+      <section id="tab-content-handbook" class="tab-section hidden">
+        <div class="glass-card row-between">
           <div>
-            <label class="text-xs text-slate-400">Alpha 名稱</label>
-            <input type="text" id="alphaName" value="Adaptive_Volume_Breakout" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none">
+            <h2>量化金融與策略研發核心講義</h2>
+            <p class="text-xs text-muted">時間序列基礎、微觀結構、LightGBM、PPO 與資金風控</p>
           </div>
-          <div>
-            <label class="text-xs text-slate-400">BRAIN Alpha ID (選填，填入則直接送出至官方平台，每日上限 2 顆)</label>
-            <input type="text" id="alphaBrainId" placeholder="例如: sim_abc123 或官方 Alpha ID" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-amber-300 font-mono focus:outline-none">
-          </div>
-          <div>
-            <label class="text-xs text-slate-400">表達式 (Expression)</label>
-            <textarea id="alphaExpr" rows="3" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 font-mono text-xs text-emerald-300 focus:outline-none">rank(close - open) / (ts_decay_linear(volume, 5) + 1)</textarea>
-          </div>
-          <div class="grid grid-cols-3 gap-2">
-            <div>
-              <label class="text-[10px] text-slate-400">Sharpe</label>
-              <input type="number" step="0.05" id="alphaSharpe" value="1.45" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white">
-            </div>
-            <div>
-              <label class="text-[10px] text-slate-400">Fitness</label>
-              <input type="number" step="0.05" id="alphaFitness" value="1.30" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white">
-            </div>
-            <div>
-              <label class="text-[10px] text-slate-400">Turnover %</label>
-              <input type="number" step="1" id="alphaTurnover" value="32" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white">
-            </div>
-          </div>
-          <button onclick="submitNewAlpha()" class="w-full py-2.5 rounded-xl font-bold text-xs bg-amber-600 hover:bg-amber-500 text-white shadow-lg transition flex items-center justify-center space-x-1">
-            <i class="fa-solid fa-floppy-disk"></i>
-            <span>驗證門檻並存入倉庫</span>
-          </button>
-        </div>
-
-        <!-- 倉庫清單 -->
-        <div class="glass-card rounded-2xl p-4 md:p-5 lg:col-span-2 flex flex-col">
-          <div class="flex items-center justify-between mb-3">
-            <h3 class="font-bold text-sm text-slate-200 flex items-center space-x-2">
-              <i class="fa-solid fa-boxes-stacked text-indigo-400"></i>
-              <span>已存庫的優質 Alpha 清單</span>
-            </h3>
-            <button onclick="fetchAlphas()" class="text-xs text-indigo-400 hover:text-indigo-300">重新整理</button>
-          </div>
-          <div id="alphaList" class="space-y-2 overflow-y-auto max-h-96 pr-1">
-            <!-- 動態插入 -->
+          <div class="row-wrap">
+            <a href="/handbook" target="_blank" rel="noopener noreferrer" class="btn btn-primary">新分頁開啟</a>
+            <button type="button" id="btnPrintHandbook" class="btn btn-amber">匯出 / 列印 PDF</button>
           </div>
         </div>
-      </div>
-    </section>
-
-    <!-- TAB 4: 雲端部署與脫離本機指南 -->
-    <section id="tab-content-cloud" class="hidden space-y-4">
-      <div class="glass-card rounded-2xl p-5 shadow-xl space-y-4">
-        <div>
-          <span class="text-xs font-semibold px-2 py-0.5 rounded bg-sky-500/20 text-sky-300">CLOUD RUNNING & MOBILITY</span>
-          <h2 class="text-xl font-bold mt-1">隨時隨地用手機操作：脫離本機全天候執行方案</h2>
-          <p class="text-xs text-slate-400 mt-1">
-            本專案已完整容器化 (Dockerized)，您有多種免費且免開電腦的雲端部署途徑，手機打開瀏覽器即可監控。
-          </p>
+        <div class="glass-card">
+          <iframe id="handbookIframe" src="/handbook" class="handbook-frame" title="量化講義閱讀器"></iframe>
         </div>
-
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
-          <!-- 方案 1: Render / Railway 一鍵雲端託管 -->
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-3">
-            <div class="flex items-center space-x-2 text-sky-400 font-bold text-sm">
-              <i class="fa-solid fa-server"></i>
-              <span>1. 免費雲端伺服器 (Render / Railway)</span>
-            </div>
-            <p class="text-xs text-slate-400 leading-relaxed">
-              將此專案推送到您的 GitHub 私人庫，在 <strong>Render.com</strong> 或 <strong>Railway.app</strong> 點選 New Web Service，它會自動識別專案內的 <code>Dockerfile</code> 部署上線！
-            </p>
-            <div class="text-[11px] bg-slate-950 p-2.5 rounded-lg font-mono text-sky-300">
-              優點：24 小時不間斷執行，提供免費 HTTPS 網址，手機可直接書籤加到主畫面。
-            </div>
-          </div>
-
-          <!-- 方案 2: Kaggle / Colab 免費強大算力 -->
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-3">
-            <div class="flex items-center space-x-2 text-purple-400 font-bold text-sm">
-              <i class="fa-solid fa-microchip"></i>
-              <span>2. Kaggle 雲端免費 GPU 訓練步驟</span>
-            </div>
-            <p class="text-xs text-slate-400 leading-relaxed">
-              訓練腳本位於本機 <code>scripts/train_models.py</code>（支援 LightGBM、PPO 與台股多因子排序模型訓練與因果驗證）。
-            </p>
-            <div class="text-[11px] bg-slate-950 p-2.5 rounded-lg space-y-1 font-mono text-purple-300">
-              <div>1. 瀏覽器開啟 <a href="https://www.kaggle.com" target="_blank" class="text-white underline">kaggle.com</a> 點擊 <strong>+ Create New Notebook</strong></div>
-              <div>2. 點選 <strong>File -&gt; Import Notebook</strong>，上傳上述 <code>.ipynb</code> 檔</div>
-              <div>3. 右側 Settings -&gt; <strong>Accelerator 選擇 GPU P100 / T4</strong></div>
-              <div>4. 點選 <strong>Run All</strong> 即刻享受雲端 30hr/週 免費極速訓練！</div>
-            </div>
-          </div>
-
-          <!-- 方案 3: Cloudflare Tunnel / Ngrok 內網穿透 -->
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-3">
-            <div class="flex items-center space-x-2 text-emerald-400 font-bold text-sm">
-              <i class="fa-solid fa-mobile-screen-button"></i>
-              <span>3. Cloudflare Tunnel 免費公網穿透步驟</span>
-            </div>
-            <p class="text-xs text-slate-400 leading-relaxed">
-              想讓本機電腦跑策略，同時用手機在外面即時看盤操作，無需固定 IP 或路由器設定：
-            </p>
-            <div class="text-[11px] bg-slate-950 p-2.5 rounded-lg space-y-1 font-mono text-emerald-300">
-              <div>1. 下載 Cloudflare 官方工具 <code>cloudflared-windows-amd64.exe</code></div>
-              <div>2. 開啟 PowerShell 執行指令：</div>
-              <div class="text-white bg-slate-900 p-1 rounded">.\cloudflared.exe tunnel --url http://localhost:8000</div>
-              <div>3. 終端機將立即輸出一個 <code>https://xxx.trycloudflare.com</code> 網址</div>
-              <div>4. 用手機開啟該網址，立即連回家中電腦操盤，極度安全！</div>
-            </div>
-          </div>
-        </div>
-
-        <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 mt-4">
-          <h4 class="text-sm font-bold text-slate-200 mb-2">⚡ 快速部署檔案清單 (專案已全部內建)</h4>
-          <ul class="text-xs text-slate-400 space-y-1 font-mono">
-            <li>✅ <code>Dockerfile</code> - 輕量 Python 3.10 容器環境</li>
-            <li>✅ <code>docker-compose.yml</code> - 本地或 VPS 一鍵啟動指令</li>
-            <li>✅ <code>render.yaml</code> - Render.com 一鍵自動部署設定檔</li>
-          </ul>
-        </div>
-      </div>
-    </section>
-
-    <!-- TAB 5: 實盤交易所教學手冊 -->
-    <section id="tab-content-guide" class="hidden space-y-4">
-      <div class="glass-card rounded-2xl p-5 shadow-xl space-y-4">
-        <div>
-          <span class="text-xs font-semibold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300">LIVE TRADING GUIDE</span>
-          <h2 class="text-xl font-bold mt-1">真實虛擬貨幣交易所實戰操作手冊</h2>
-          <p class="text-xs text-slate-400 mt-1">
-            從台幣出入金、KYC 實名、合約機制到 API 安全防護完整教學。詳細文檔亦存於 <code>crypto_trading/real_exchange_trading_guide.md</code>。
-          </p>
-        </div>
-
-        <div class="space-y-4 text-xs text-slate-300 leading-relaxed">
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
-            <h3 class="font-bold text-sm text-emerald-400 mb-2">一、台幣入金黃金路徑 (最合規且零手續費)</h3>
-            <p>1. 註冊台灣通過洗錢防制規範的本土交易所：<strong>MAX (MaiCoin)</strong> 或 <strong>BitoPro</strong>。</p>
-            <p>2. 完成 Lv.2 身分認證並綁定個人台幣銀行帳戶。</p>
-            <p>3. 網銀轉帳新台幣至 MAX 專屬帳號，並在交易大廳以現貨市價換取 <strong>USDT (泰達幣)</strong>。</p>
-            <p>4. 點選「提領 USDT」，透過 <strong>TRC20</strong> 或 <strong>Arbitrum</strong> 網絡將 USDT 轉入您的 <strong>幣安 (Binance)</strong> 帳戶。</p>
-          </div>
-
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
-            <h3 class="font-bold text-sm text-amber-400 mb-2">二、現貨 (Spot) vs 永續合約 (Futures) 核心區別</h3>
-            <p>• <strong>現貨</strong>：買入即真實持有，無爆倉歸零風險，但<strong>僅能做多</strong>（無法在空頭暴跌時獲利）。手續費通常約 0.08%。</p>
-            <p>• <strong>永續合約</strong>：以保證金交易，<strong>多空皆可雙向操作</strong>，支援 1x~50x 槓桿。量化程式常跑合約以獲取做空保護，但建議實盤槓桿壓低在 <strong>1x~2x</strong> 內避免黑天鵝極端行情穿倉。</p>
-          </div>
-
-          <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
-            <h3 class="font-bold text-sm text-rose-400 mb-2">三、API Key 軍規安全三大防線 (切記！)</h3>
-            <p>1. <strong>🚫 永遠不要勾選「提現 (Withdrawal)」權限</strong>：量化交易只需「行情讀取」與「現貨/合約交易」權限。只要關閉提現，任何人都偷不走您的錢！</p>
-            <p>2. <strong>🔒 綁定固定 IP 白名單</strong>：設定只有您部署的 VPS/伺服器 IP 可以呼叫下單。</p>
-            <p>3. <strong>🔑 絕不外洩 Secret Key</strong>：金鑰請放入 <code>.env</code> 本地檔案，切勿上傳至 GitHub 等公開場所。</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- TAB 6: 量化核心講義專區 (可即時閱讀 / 列印 PDF) -->
-    <section id="tab-content-handbook" class="space-y-4 hidden">
-      <div class="glass-card rounded-2xl p-4 md:p-6 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h2 class="text-base md:text-lg font-bold text-amber-400 flex items-center space-x-2">
-            <i class="fa-solid fa-graduation-cap"></i>
-            <span>量化金融與策略研發全方位核心講義</span>
-          </h2>
-          <p class="text-xs text-slate-400 mt-1">
-            涵蓋時間序列數學基礎、微觀結構、機器學習 (LightGBM)、強化學習 (PPO 微分夏普)、WorldQuant 變現及資金風控
-          </p>
-        </div>
-        <div class="flex items-center space-x-2">
-          <a href="/handbook" target="_blank" class="px-4 py-2 rounded-xl text-xs md:text-sm font-bold bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg transition flex items-center space-x-1.5">
-            <i class="fa-solid fa-arrow-up-right-from-square"></i>
-            <span>新分頁全螢幕開啟</span>
-          </a>
-          <button onclick="document.getElementById('handbookIframe').contentWindow.print()" class="px-4 py-2 rounded-xl text-xs md:text-sm font-bold bg-amber-600 hover:bg-amber-500 text-white shadow-lg transition flex items-center space-x-1.5">
-            <i class="fa-solid fa-print"></i>
-            <span>匯出 / 列印 PDF</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="glass-card rounded-2xl p-2 md:p-3 shadow-xl h-[75vh]">
-        <iframe id="handbookIframe" src="/handbook" class="w-full h-full rounded-xl border border-slate-800 bg-white" title="量化講義閱讀器"></iframe>
-      </div>
-    </section>
-  </main>
-
-  <!-- 手機版底部導航欄 (Mobile Bottom Tab Bar) -->
-  <nav class="md:hidden fixed bottom-0 left-0 right-0 z-50 glass-card border-t border-slate-800 py-1.5 px-3 flex justify-around items-center">
-    <button onclick="switchTab('crypto')" id="mob-tab-crypto" class="flex flex-col items-center p-1 text-indigo-400">
-      <i class="fa-brands fa-bitcoin text-base"></i>
-      <span class="text-[10px] mt-0.5 font-medium">加密操盤</span>
-    </button>
-    <button onclick="switchTab('taiwan')" id="mob-tab-taiwan" class="flex flex-col items-center p-1 text-slate-400">
-      <i class="fa-solid fa-arrow-trend-up text-base"></i>
-      <span class="text-[10px] mt-0.5 font-medium">台股選股</span>
-    </button>
-    <button onclick="switchTab('brain')" id="mob-tab-brain" class="flex flex-col items-center p-1 text-slate-400">
-      <i class="fa-solid fa-vault text-base"></i>
-      <span class="text-[10px] mt-0.5 font-medium">Alpha庫</span>
-    </button>
-    <button onclick="switchTab('cloud')" id="mob-tab-cloud" class="flex flex-col items-center p-1 text-slate-400">
-      <i class="fa-solid fa-cloud-arrow-up text-base"></i>
-      <span class="text-[10px] mt-0.5 font-medium">脫機雲端</span>
-    </button>
-    <button onclick="switchTab('guide')" id="mob-tab-guide" class="flex flex-col items-center p-1 text-slate-400">
-      <i class="fa-solid fa-book-open text-base"></i>
-      <span class="text-[10px] mt-0.5 font-medium">實盤教學</span>
-    </button>
-    <button onclick="switchTab('handbook')" id="mob-tab-handbook" class="flex flex-col items-center p-1 text-amber-400">
-      <i class="fa-solid fa-graduation-cap text-base"></i>
-      <span class="text-[10px] mt-0.5 font-medium">量化講義</span>
-    </button>
-  </nav>
-
-  <!-- 前端互動 JavaScript 邏輯 -->
-  <script>
-    function escapeHtml(val) {
-      if (val === null || val === undefined) return '';
-      return String(val)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-    }
-
-    function renderSandboxedReportHtml(container, htmlContent) {
-      if (!container) return;
-      container.textContent = '';
-      const iframe = document.createElement('iframe');
-      iframe.setAttribute('sandbox', '');
-      iframe.setAttribute('referrerpolicy', 'no-referrer');
-      iframe.className = 'w-full min-h-[420px] rounded-xl border border-slate-800 bg-slate-950';
-      iframe.srcdoc = String(htmlContent || '');
-      container.appendChild(iframe);
-    }
-
-    let currentTab = 'crypto';
-    let isBotRunning = false;
-
-    // 分頁切換
-    // 1. TradingView Lightweight Charts 全域實例與圖表引擎
-    let tvChart = null;
-    let candleSeries = null;
-    let volumeSeries = null;
-    let ma5Line = null;
-    let ma20Line = null;
-    let ma60Line = null;
-    let bbUpperLine = null;
-    let bbLowerLine = null;
-    let currentChartSymbol = 'BTC/USDT';
-    let currentChartInterval = '1m';
-    let chartPollingTimer = null;
-    let activePriceLines = [];
-
-    function initLightweightChart() {
-      const container = document.getElementById('tvChartContainer');
-      if (!container || !window.LightweightCharts) return;
-
-      if (tvChart) {
-        tvChart.remove();
-        tvChart = null;
-      }
-
-      tvChart = LightweightCharts.createChart(container, {
-        width: container.clientWidth,
-        height: 400,
-        layout: {
-          background: { color: '#090d16' },
-          textColor: '#94a3b8',
-          fontSize: 11,
-          fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
-        },
-        grid: {
-          vertLines: { color: 'rgba(51, 65, 85, 0.25)' },
-          horzLines: { color: 'rgba(51, 65, 85, 0.25)' }
-        },
-        crosshair: {
-          mode: LightweightCharts.CrosshairMode.Normal,
-          vertLine: { color: '#6366f1', width: 1, style: 2, labelBackgroundColor: '#4f46e5' },
-          horzLine: { color: '#6366f1', width: 1, style: 2, labelBackgroundColor: '#4f46e5' }
-        },
-        rightPriceScale: {
-          borderColor: '#1e293b',
-          scaleMargins: { top: 0.1, bottom: 0.2 }
-        },
-        timeScale: {
-          borderColor: '#1e293b',
-          timeVisible: true,
-          secondsVisible: false
-        }
-      });
-
-      // K 線圖主體
-      candleSeries = tvChart.addCandlestickSeries({
-        upColor: '#10b981',
-        downColor: '#f43f5e',
-        borderVisible: false,
-        wickUpColor: '#10b981',
-        wickDownColor: '#f43f5e'
-      });
-
-      // 成交量柱狀圖 (獨立比例尺)
-      volumeSeries = tvChart.addHistogramSeries({
-        color: '#3b82f6',
-        priceFormat: { type: 'volume' },
-        priceScaleId: 'volume_scale'
-      });
-      tvChart.priceScale('volume_scale').applyOptions({
-        scaleMargins: { top: 0.8, bottom: 0 },
-      });
-
-      // 疊加技術指標: MA5 (黃), MA20 (藍), MA60 (紫), BB 上下軌
-      ma5Line = tvChart.addLineSeries({ color: '#facc15', lineWidth: 1, title: 'MA5' });
-      ma20Line = tvChart.addLineSeries({ color: '#38bdf8', lineWidth: 1.5, title: 'MA20' });
-      ma60Line = tvChart.addLineSeries({ color: '#c084fc', lineWidth: 1, title: 'MA60' });
-      bbUpperLine = tvChart.addLineSeries({ color: 'rgba(99, 102, 241, 0.4)', lineWidth: 1, lineStyle: 2, title: 'BB Upper' });
-      bbLowerLine = tvChart.addLineSeries({ color: 'rgba(99, 102, 241, 0.4)', lineWidth: 1, lineStyle: 2, title: 'BB Lower' });
-
-      // 十字準線數值連動更新 Legend
-      tvChart.subscribeCrosshairMove(param => {
-        if (!param || !param.time || !param.seriesData) return;
-        const candle = param.seriesData.get(candleSeries);
-        const vol = param.seriesData.get(volumeSeries);
-        const ma5Val = param.seriesData.get(ma5Line);
-        const ma20Val = param.seriesData.get(ma20Line);
-        const ma60Val = param.seriesData.get(ma60Line);
-
-        if (candle) {
-          document.getElementById('legendOpen').innerText = candle.open.toFixed(2);
-          document.getElementById('legendHigh').innerText = candle.high.toFixed(2);
-          document.getElementById('legendLow').innerText = candle.low.toFixed(2);
-          document.getElementById('legendClose').innerText = candle.close.toFixed(2);
-        }
-        if (vol) {
-          document.getElementById('legendVolume').innerText = vol.value.toLocaleString();
-        }
-        if (ma5Val) document.getElementById('legendMA5').innerText = ma5Val.value.toFixed(2);
-        if (ma20Val) document.getElementById('legendMA20').innerText = ma20Val.value.toFixed(2);
-        if (ma60Val) document.getElementById('legendMA60').innerText = ma60Val.value.toFixed(2);
-      });
-
-      window.addEventListener('resize', () => {
-        if (tvChart && container) {
-          tvChart.applyOptions({ width: container.clientWidth });
-        }
-      });
-    }
-
-    async function loadChartData() {
-      const loading = document.getElementById('chartLoading');
-      if (loading) loading.classList.remove('hidden');
-
-      try {
-        const res = await fetch(`/api/crypto/klines?symbol=${encodeURIComponent(currentChartSymbol)}&interval=${currentChartInterval}`);
-        const d = await res.json();
-        if (d.success && d.candles && d.candles.length > 0) {
-          if (!tvChart) initLightweightChart();
-
-          // 填入 K 線
-          candleSeries.setData(d.candles.map(c => ({
-            time: c.time,
-            open: c.open,
-            high: c.high,
-            low: c.low,
-            close: c.close
-          })));
-
-          // 填入成交量
-          volumeSeries.setData(d.candles.map(c => ({
-            time: c.time,
-            value: c.volume,
-            color: c.close >= c.open ? 'rgba(16, 185, 129, 0.4)' : 'rgba(244, 63, 94, 0.4)'
-          })));
-
-          // 填入指標線
-          if (d.overlay) {
-            if (d.overlay.ma5) ma5Line.setData(d.overlay.ma5);
-            if (d.overlay.ma20) ma20Line.setData(d.overlay.ma20);
-            if (d.overlay.ma60) ma60Line.setData(d.overlay.ma60);
-            if (d.overlay.bb_upper) bbUpperLine.setData(d.overlay.bb_upper);
-            if (d.overlay.bb_lower) bbLowerLine.setData(d.overlay.bb_lower);
-          }
-
-          // initLegendFromLatestCandle
-          fetchYuantaQuotePanel(currentTwSymbol);
-          const lastC = d.candles[d.candles.length - 1];
-          if (lastC) {
-            const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
-            setTxt('legendOpen', Number(lastC.open).toFixed(2));
-            setTxt('legendHigh', Number(lastC.high).toFixed(2));
-            setTxt('legendLow', Number(lastC.low).toFixed(2));
-            setTxt('legendClose', Number(lastC.close).toFixed(2));
-            setTxt('legendVol', Number(lastC.volume || 0).toLocaleString(undefined, { maximumFractionDigits: 2 }));
-            if (d.overlay && d.overlay.ma5 && d.overlay.ma5.length) setTxt('legendMA5', Number(d.overlay.ma5[d.overlay.ma5.length - 1].value).toFixed(2));
-            if (d.overlay && d.overlay.ma20 && d.overlay.ma20.length) setTxt('legendMA20', Number(d.overlay.ma20[d.overlay.ma20.length - 1].value).toFixed(2));
-            if (d.overlay && d.overlay.ma60 && d.overlay.ma60.length) setTxt('legendMA60', Number(d.overlay.ma60[d.overlay.ma60.length - 1].value).toFixed(2));
-          }
-
-          // 填入 Markers (買賣箭頭標記)
-          if (d.markers && d.markers.length > 0) {
-            candleSeries.setMarkers(d.markers);
-          }
-
-          // 填入持倉線 (成本線、防守停損 SL、目標價 TP)
-          // 先清理舊價格線，防止每 5 秒重複累加
-          if (activePriceLines && activePriceLines.length > 0) {
-            activePriceLines.forEach(pl => {
-              try { candleSeries.removePriceLine(pl); } catch (e) {}
-            });
-            activePriceLines = [];
-          }
-          if (d.trade_lines && d.trade_lines.entry) {
-            const entryLine = candleSeries.createPriceLine({
-              price: d.trade_lines.entry,
-              color: '#38bdf8',
-              lineWidth: 1.5,
-              lineStyle: 0,
-              axisLabelVisible: true,
-              title: 'ENTRY 成本'
-            });
-            const slLine = candleSeries.createPriceLine({
-              price: d.trade_lines.stop_loss,
-              color: '#f43f5e',
-              lineWidth: 1.5,
-              lineStyle: 2,
-              axisLabelVisible: true,
-              title: 'SL 停損'
-            });
-            const tpLine = candleSeries.createPriceLine({
-              price: d.trade_lines.take_profit,
-              color: '#34d399',
-              lineWidth: 1.5,
-              lineStyle: 2,
-              axisLabelVisible: true,
-              title: 'TP 目標'
-            });
-            activePriceLines.push(entryLine, slLine, tpLine);
-          }
-
-          // 填入最新收盤資訊至 Legend
-          const lastCandle = d.candles[d.candles.length - 1];
-          document.getElementById('legendOpen').innerText = lastCandle.open.toFixed(2);
-          document.getElementById('legendHigh').innerText = lastCandle.high.toFixed(2);
-          document.getElementById('legendLow').innerText = lastCandle.low.toFixed(2);
-          document.getElementById('legendClose').innerText = lastCandle.close.toFixed(2);
-          document.getElementById('legendVolume').innerText = lastCandle.volume.toLocaleString();
-
-          document.getElementById('chartSymbolTitle').innerText = `${currentChartSymbol} 即時走勢`;
-        }
-      } catch (err) {
-        console.error("載入 K 線圖表異常:", err);
-      } finally {
-        if (loading) loading.classList.add('hidden');
-      }
-    }
-
-    function switchChartSymbol(sym) {
-      currentChartSymbol = sym;
-      const select = document.getElementById('chartSymbolSelect');
-      if (select) select.value = sym;
-      const orderSymLabel = document.getElementById('orderSymbolLabel');
-      if (orderSymLabel) orderSymLabel.innerText = sym;
-      const orderUnit = document.getElementById('orderAssetUnit');
-      if (orderUnit) orderUnit.innerText = sym.split('/')[0].split('.')[0];
-      loadChartData();
-    }
-
-    function setChartInterval(intv) {
-      currentChartInterval = intv;
-      ['1m', '5m', '15m', '1h', '1d'].forEach(i => {
-        const btn = document.getElementById(`btn-int-${i}`);
-        if (btn) {
-          if (i === intv) {
-            btn.className = "px-2 py-1 rounded-lg font-bold bg-indigo-600 text-white";
-          } else {
-            btn.className = "px-2 py-1 rounded-lg text-slate-400 hover:text-white";
-          }
-        }
-      });
-      document.getElementById('chartTimeframeBadge').innerText = intv;
-      loadChartData();
-    }
-
-    function startChartPolling() {
-      if (chartPollingTimer) clearInterval(chartPollingTimer);
-      loadChartData();
-      // 連線隔離：僅在加密分頁可見時每 5 秒輪詢圖表，絕不阻礙 24/7 背景 Bot
-      chartPollingTimer = setInterval(() => {
-        if (currentTab === 'crypto') {
-          loadChartData();
-        }
-      }, 5000);
-    }
-
-
-    let twChart = null;
-    let twCandleSeries = null;
-    let twVolumeSeries = null;
-    let twMa5Line = null, twMa20Line = null, twMa60Line = null;
-    let currentTwSymbol = '2330.TW';
-    let currentTwInterval = '1d';
-
-    function initTwLightweightChart() {
-      const container = document.getElementById('twChartContainer');
-      if (!container || twChart || typeof LightweightCharts === 'undefined') return;
-      twChart = LightweightCharts.createChart(container, {
-        width: container.clientWidth || 800,
-        height: 380,
-        layout: { background: { type: 'solid', color: '#020617' }, textColor: '#94a3b8' },
-        grid: { vertLines: { color: '#0f172a' }, horzLines: { color: '#0f172a' } },
-        timeScale: { timeVisible: true, borderColor: '#1e293b' },
-        rightPriceScale: { borderColor: '#1e293b' },
-      });
-      twCandleSeries = twChart.addCandlestickSeries({
-        upColor: '#ef4444', downColor: '#10b981',
-        borderUpColor: '#ef4444', borderDownColor: '#10b981',
-        wickUpColor: '#ef4444', wickDownColor: '#10b981',
-      });
-      twVolumeSeries = twChart.addHistogramSeries({ priceFormat: { type: 'volume' }, priceScaleId: '' });
-      twVolumeSeries.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
-      twMa5Line = twChart.addLineSeries({ color: '#facc15', lineWidth: 1.5 });
-      twMa20Line = twChart.addLineSeries({ color: '#3b82f6', lineWidth: 1.5 });
-      twMa60Line = twChart.addLineSeries({ color: '#a855f7', lineWidth: 1.5 });
-      window.addEventListener('resize', () => {
-        if (twChart && container) twChart.applyOptions({ width: container.clientWidth });
-      });
-    }
-
-    async function loadTwChartData() {
-      const loading = document.getElementById('twChartLoading');
-      if (loading) loading.classList.remove('hidden');
-      try {
-        const res = await fetch(`/api/crypto/klines?symbol=${encodeURIComponent(currentTwSymbol)}&interval=${currentTwInterval}`);
-        const d = await res.json();
-        if (d.success && d.candles && d.candles.length > 0) {
-          if (!twChart) initTwLightweightChart();
-          if (twChart) {
-            const container = document.getElementById('twChartContainer');
-            if (container && container.clientWidth > 0) twChart.applyOptions({ width: container.clientWidth });
-            twCandleSeries.setData(d.candles.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close })));
-            twVolumeSeries.setData(d.candles.map(c => ({
-              time: c.time, value: c.volume,
-              color: c.close >= c.open ? 'rgba(239, 68, 68, 0.35)' : 'rgba(16, 185, 129, 0.35)'
-            })));
-            if (d.overlay) {
-              if (d.overlay.ma5) twMa5Line.setData(d.overlay.ma5);
-              if (d.overlay.ma20) twMa20Line.setData(d.overlay.ma20);
-              if (d.overlay.ma60) twMa60Line.setData(d.overlay.ma60);
-            }
-          }
-          const lastC = d.candles[d.candles.length - 1];
-          const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-          setTxt('twLegendSymbol', currentTwSymbol);
-          setTxt('twLegendOpen', Number(lastC.open).toFixed(2));
-          setTxt('twLegendHigh', Number(lastC.high).toFixed(2));
-          setTxt('twLegendLow', Number(lastC.low).toFixed(2));
-          setTxt('twLegendClose', Number(lastC.close).toFixed(2));
-          if (d.overlay?.ma5?.length) setTxt('twLegendMA5', Number(d.overlay.ma5[d.overlay.ma5.length - 1].value).toFixed(2));
-          if (d.overlay?.ma20?.length) setTxt('twLegendMA20', Number(d.overlay.ma20[d.overlay.ma20.length - 1].value).toFixed(2));
-          if (d.overlay?.ma60?.length) setTxt('twLegendMA60', Number(d.overlay.ma60[d.overlay.ma60.length - 1].value).toFixed(2));
-        }
-      } catch (e) {
-        console.error(e);
-      } finally {
-        if (loading) loading.classList.add('hidden');
-      }
-    }
-
-    async function fetchYuantaQuotePanel(sym) {
-      try {
-        const res = await fetch(`/api/taiwan/quote?symbol=${encodeURIComponent(sym)}`);
-        const d = await res.json();
-        if (!d.success || !d.data || !d.data.available) return;
-        const q = d.data;
-        const isUp = q.change >= 0;
-        const colorCls = isUp ? "text-rose-400" : "text-emerald-400";
-        const setEl = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text === null || text === undefined ? '' : String(text); };
-        setEl("yuantaStockName", `${q.name} (${q.symbol})`);
-        setEl("yuantaIndustryBadge", q.industry || "台股");
-        setEl("yuantaPocPrice", `$${q.volume_profile?.poc_price ?? "--"}`);
-        setEl("yuantaStopLoss", `$${q.indicators?.suggested_stop_loss ?? "--"}`);
-        const lp = document.getElementById("yuantaLastPrice");
-        if (lp) { lp.className = `text-base font-black font-mono ${colorCls}`; lp.textContent = `$${q.last_close}`; }
-        const cp = document.getElementById("yuantaChangePct");
-        if (cp) { cp.className = `text-[11px] font-mono ${colorCls}`; cp.textContent = `${isUp ? "+" : ""}${q.change} (${isUp ? "+" : ""}${q.change_pct}%)`; }
-
-        const ob = q.order_book || {};
-        const bidPct = ob.buy_pressure_pct ?? 50;
-        const askPct = (100 - bidPct).toFixed(1);
-        setEl("yuantaBidPct", `${bidPct}%`);
-        setEl("yuantaAskPct", `${askPct}%`);
-        const bar = document.getElementById("yuantaPressureBar");
-        if (bar) bar.style.width = `${bidPct}%`;
-
-        const bids = ob.bids || [];
-        const asks = ob.asks || [];
-        const obBox = document.getElementById("yuantaOrderBookRows");
-        if (obBox) {
-          const maxVol = Math.max(1, ...bids.map(b => b.volume), ...asks.map(a => a.volume));
-          const bidHtml = bids.map(b => {
-            const w = Math.min(100, Math.round((Number(b.volume) / maxVol) * 100)) || 0;
-            return `<div class="relative flex justify-between px-1 rounded overflow-hidden"><div class="absolute inset-y-0 right-0 bg-rose-500/20" style="width:${w}%"></div><span class="relative text-slate-300">${escapeHtml(b.volume)}張</span><span class="relative text-rose-400 font-bold">${escapeHtml(Number(b.price).toFixed(2))}</span></div>`;
-          }).join("");
-          const askHtml = asks.map(a => {
-            const w = Math.min(100, Math.round((Number(a.volume) / maxVol) * 100)) || 0;
-            return `<div class="relative flex justify-between px-1 rounded overflow-hidden"><div class="absolute inset-y-0 left-0 bg-emerald-500/20" style="width:${w}%"></div><span class="relative text-emerald-400 font-bold">${escapeHtml(Number(a.price).toFixed(2))}</span><span class="relative text-slate-300">${escapeHtml(a.volume)}張</span></div>`;
-          }).join("");
-          obBox.innerHTML = `<div class="space-y-0.5 pr-1 border-r border-slate-800">${bidHtml}</div><div class="space-y-0.5 pl-1">${askHtml}</div>`;
-        }
-        const ind = q.indicators || {};
-        setEl("yuantaKD", `${ind.k9}/${ind.d9}`);
-        setEl("yuantaRSI", `${ind.rsi14}`);
-        setEl("yuantaMACD", `${ind.macd_hist}`);
-        const sigs = (q.bull_signals || []).slice(0, 2).join(" · ") || (q.bear_signals || []).slice(0, 2).join(" · ");
-        setEl("yuantaSignalsList", sigs);
-
-        const f = q.fundamentals || {};
-        const fmtVal = (v, suffix = "") => (v === null || v === undefined) ? "--" : `${v}${suffix}`;
-        setEl("valTrailingPE", fmtVal(f.trailing_pe, "x"));
-        setEl("valForwardPE", fmtVal(f.forward_pe, "x"));
-        setEl("valTrailingEPS", fmtVal(f.trailing_eps, "元"));
-        setEl("valForwardEPS", fmtVal(f.forward_eps, "元"));
-        setEl("valPB", fmtVal(f.price_to_book, "x"));
-        setEl("valYield", fmtVal(f.dividend_yield_pct, "%"));
-        setEl("valROE", fmtVal(f.roe_pct, "%"));
-        setEl("valRevGrowth", f.revenue_growth_pct === null || f.revenue_growth_pct === undefined ? "--" : `${f.revenue_growth_pct >= 0 ? "+" : ""}${f.revenue_growth_pct}%`);
-
-        const s = q.suitability || {};
-        setEl("yuantaOverallScore", s.overall_score ?? "--");
-        setEl("yuantaFundScore", s.fundamental_score !== null && s.fundamental_score !== undefined ? `${s.fundamental_score}/100` : "無財報數據");
-        setEl("yuantaTechScore", s.technical_score !== null && s.technical_score !== undefined ? `${s.technical_score}/100` : "--");
-        const badgeEl = document.getElementById("yuantaSuitabilityBadge");
-        if (badgeEl) {
-          const cMap = {
-            emerald: "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40",
-            sky: "bg-sky-500/20 text-sky-300 border border-sky-500/40",
-            amber: "bg-amber-500/20 text-amber-300 border border-amber-500/40",
-            rose: "bg-rose-500/20 text-rose-300 border border-rose-500/40",
-          };
-          badgeEl.className = `text-[11px] px-2.5 py-0.5 rounded-full font-bold ${cMap[s.verdict_color] || "bg-slate-800 text-slate-300"}`;
-          badgeEl.textContent = s.verdict || "評估完成";
-        }
-        const reasonsEl = document.getElementById("yuantaBuyReasons");
-        if (reasonsEl) {
-          reasonsEl.innerHTML = (s.reasons || ["指標中性整理"]).map(r => `<li>${escapeHtml(r)}</li>`).join("");
-        }
-        const risksEl = document.getElementById("yuantaRiskNotes");
-        if (risksEl) {
-          risksEl.innerHTML = (s.risk_notes || ["請嚴設停損紀律"]).map(r => `<li>${escapeHtml(r)}</li>`).join("");
-        }
-
-        const im = q.institutional_and_margin || {};
-        const fmtSigned = (v) => (v === null || v === undefined) ? "-- 張" : `${v >= 0 ? "+" : ""}${v} 張`;
-        setEl("twInstForeign", fmtSigned(im.foreign_net_lots));
-        setEl("twInstTrust", fmtSigned(im.investment_trust_net_lots));
-        setEl("twInstDealer", fmtSigned(im.dealer_net_lots));
-        setEl("twMarginLots", im.margin_balance_lots !== undefined ? `${im.margin_balance_lots} 張` : "-- 張");
-        setEl("twShortMarginRatio", im.short_margin_ratio_pct !== undefined ? `${im.short_margin_ratio_pct}%` : "--%");
-        setEl("twWarningBadge", im.warning_status || "NORMAL");
-
-        const prov = q.provenance || {};
-        window._lastTwQuoteProvenance = prov;
-        setEl("twProvSource", prov.source || "TWSE_TPEX_OFFICIAL");
-        setEl("twProvDate", prov.market_date || "--");
-        setEl("twProvMode", `${prov.data_mode || "DELAYED_SNAPSHOT"} (非即時報價)`);
-        setEl("twProvPit", prov.is_point_in_time ? "TRUE (VERIFIED)" : "FALSE");
-        updateTwLotEstimate();
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    let currentTwUiMode = 'PRO';
-    let currentTwLotMode = 'WHOLE';
-    function setTwUiMode(mode) {
-      currentTwUiMode = mode;
-      const proBox = document.getElementById('twProInstitutionalBox');
-      const obBox = document.getElementById('yuantaOrderBookRows');
-      const bSimple = document.getElementById('btnTwModeSimple');
-      const bPro = document.getElementById('btnTwModePro');
-      if (mode === 'SIMPLE') {
-        if (proBox) proBox.classList.add('hidden');
-        if (obBox) obBox.classList.add('hidden');
-        if (bSimple) bSimple.className = "px-2 py-0.5 rounded bg-rose-600 text-white font-bold";
-        if (bPro) bPro.className = "px-2 py-0.5 rounded text-slate-400 hover:text-white";
-      } else {
-        if (proBox) proBox.classList.remove('hidden');
-        if (obBox) obBox.classList.remove('hidden');
-        if (bPro) bPro.className = "px-2 py-0.5 rounded bg-rose-600 text-white font-bold";
-        if (bSimple) bSimple.className = "px-2 py-0.5 rounded text-slate-400 hover:text-white";
-      }
-    }
-    function setTwLotMode(lotMode) {
-      currentTwLotMode = lotMode;
-      const bWhole = document.getElementById('btnTwLotWhole');
-      const bOdd = document.getElementById('btnTwLotOdd');
-      if (lotMode === 'WHOLE') {
-        if (bWhole) bWhole.className = "px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold";
-        if (bOdd) bOdd.className = "px-2 py-0.5 rounded text-slate-400 hover:text-white";
-      } else {
-        if (bOdd) bOdd.className = "px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold";
-        if (bWhole) bWhole.className = "px-2 py-0.5 rounded text-slate-400 hover:text-white";
-      }
-      updateTwLotEstimate();
-    }
-    function updateTwLotEstimate() {
-      const prov = window._lastTwQuoteProvenance || {};
-      const el = document.getElementById('twLotCostEstimate');
-      if (!el) return;
-      if (currentTwLotMode === 'WHOLE') {
-        el.textContent = prov.whole_lot_cost_twd ? `1張成本 ≈ NT$${Number(prov.whole_lot_cost_twd).toLocaleString()}` : "預估門檻: --";
-      } else {
-        el.textContent = prov.odd_lot_100_cost_twd ? `100股零股 ≈ NT$${Number(prov.odd_lot_100_cost_twd).toLocaleString()}` : "預估門檻: --";
-      }
-    }
-
-    let currentHmPalette = (typeof localStorage !== 'undefined' && localStorage.getItem('ag_hm_palette')) || 'TW_RED_UP';
-    function setHeatmapColorPalette(pal) {
-      currentHmPalette = pal;
-      try { localStorage.setItem('ag_hm_palette', pal); } catch (e) {}
-      loadTaiwanHeatmap();
-    }
-    function _hmTileColorClass(val) {
-      if (currentHmPalette === 'GLOBAL_GREEN_UP') {
-        return val > 2 ? 'bg-emerald-600/80 border-emerald-400/50'
-          : (val > 0 ? 'bg-emerald-500/35 border-emerald-500/30'
-          : (val < -2 ? 'bg-rose-600/80 border-rose-400/50'
-          : (val < 0 ? 'bg-rose-500/35 border-rose-500/30' : 'bg-slate-800/80 border-slate-700')));
-      }
-      if (currentHmPalette === 'COLORBLIND_SAFE') {
-        return val > 2 ? 'bg-sky-600/80 border-sky-400/50'
-          : (val > 0 ? 'bg-sky-500/35 border-sky-500/30'
-          : (val < -2 ? 'bg-amber-600/80 border-amber-400/50'
-          : (val < 0 ? 'bg-amber-500/35 border-amber-500/30' : 'bg-slate-800/80 border-slate-700')));
-      }
-      return val > 2 ? 'bg-rose-600/80 border-rose-400/50'
-        : (val > 0 ? 'bg-rose-500/35 border-rose-500/30'
-        : (val < -2 ? 'bg-emerald-600/80 border-emerald-400/50'
-        : (val < 0 ? 'bg-emerald-500/35 border-emerald-500/30' : 'bg-slate-800/80 border-slate-700')));
-    }
-    async function loadTaiwanHeatmap() {
-      try {
-        const sz = document.getElementById('hmSizeBy')?.value || 'turnover';
-        const cb = document.getElementById('hmColorBy')?.value || 'change_1d';
-        const res = await fetch(`/api/taiwan/heatmap?size_by=${encodeURIComponent(sz)}&color_by=${encodeURIComponent(cb)}`);
-        const d = await res.json();
-        const grid = document.getElementById('twSectorHeatmapGrid');
-        if (!grid || !d.success || !d.sectors) return;
-        const covEl = document.getElementById('twHeatmapCoverageBadge');
-        if (covEl) {
-          covEl.innerText = `已繪製:${d.rendered_count} | 有報價:${d.priced_count} | 正式母體:${d.official_count} | Snap:${(d.snapshot_id || '').slice(0, 6)}`;
-        }
-        grid.innerHTML = d.sectors.map(sec => {
-          const tiles = sec.items.map((it, idx) => {
-            const chg = Number(it.change_pct || 0);
-            const bg = _hmTileColorClass(chg);
-            const spanCls = (sz !== 'mono' && idx === 0) ? 'col-span-2 py-1.5' : 'p-1';
-            return `<button type="button" data-symbol="${escapeHtml(it.symbol)}" onclick="selectTaiwanStock(this.dataset.symbol)" class="${bg} ${spanCls} border rounded text-left hover:brightness-125 transition truncate">
-              <div class="font-bold text-white truncate">${escapeHtml(it.name)}</div>
-              <div class="font-mono text-[9px] text-slate-200">${escapeHtml(it.code)} ${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%</div>
-            </button>`;
-          }).join('');
-          const twRet = Number(sec.turnover_weighted_return || 0);
-          return `<div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2 space-y-1.5">
-            <div class="flex items-center justify-between border-b border-slate-800 pb-1">
-              <span class="font-bold text-slate-200 truncate">${escapeHtml(sec.industry)}</span>
-              <span class="font-mono text-[9px] text-slate-400">量權:${twRet >= 0 ? '+' : ''}${twRet}% | 漲跌:${Number(sec.advance_count || 0)}/${Number(sec.decline_count || 0)}</span>
-            </div>
-            <div class="grid grid-cols-2 gap-1">${tiles}</div>
-          </div>`;
-        }).join('');
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    let twUniverseLoaded = false;
-    async function filterTwUniverse(industry, autoSelect = true) {
-      try {
-        const res = await fetch(`/api/taiwan/universe?limit=300&industry=${encodeURIComponent(industry === "ALL" ? "" : industry)}`);
-        const d = await res.json();
-        if (d.success) {
-          twUniverseLoaded = true;
-          const badge = document.getElementById("twUniverseCountBadge");
-          if (badge) badge.innerText = `目前顯示 ${d.count || (d.items ? d.items.length : 0)} 檔 (依熱門度排序)`;
-          const mPill = document.getElementById("twUniverseModePill");
-          if (mPill && d.universe_mode) mPill.innerText = `${d.universe_mode} (${d.is_full_universe ? "全市場" : "熱門觀察池"})`;
-          if (d.indices && d.indices.length > 0) {
-            const idxSel = document.getElementById("twIndexSelect");
-            if (idxSel) {
-              const curIdx = idxSel.value;
-              idxSel.innerHTML = d.indices.map(ix => `<option value="${escapeHtml(ix.symbol)}">${escapeHtml(ix.symbol)} (${escapeHtml(ix.name)} - ${escapeHtml(ix.tag)})</option>`).join("");
-              if (curIdx) idxSel.value = curIdx;
-            }
-          }
-          if (d.industries && d.industries.length > 0) {
-            const indSel = document.getElementById("twIndustrySelect");
-            if (indSel) {
-              const curInd = industry || "ALL";
-              indSel.innerHTML = `<option value="ALL">全部產業與ETF (依熱門度排序)</option>` + d.industries.map(x => `<option value="${escapeHtml(x.industry)}">${escapeHtml(x.industry)} (${Number(x.count || 0)})</option>`).join("");
-              indSel.value = curInd;
-            }
-          }
-          if (d.items && d.items.length > 0) {
-            const sel = document.getElementById("twChartSymbolSelect");
-            if (sel) {
-              const prev = sel.value;
-              sel.innerHTML = d.items.map((it, idx) => `<option value="${escapeHtml(it.symbol)}">#${idx + 1} ${escapeHtml(it.symbol)} (${escapeHtml(it.name)} - ${escapeHtml(it.industry)})</option>`).join("");
-              if (autoSelect) {
-                selectTaiwanStock(d.items[0].symbol);
-              } else if (prev && Array.from(sel.options).some(o => o.value === prev)) {
-                sel.value = prev;
-              }
-            }
-          }
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    async function syncOfficialTwUniverse() {
-      try {
-        const res = await fetch("/api/taiwan/universe?sync=1");
-        const d = await res.json();
-        if (d.success) {
-          const info = d.sync_info || {};
-          alert(`已同步證交所/櫃買中心代碼庫！目前共收錄 ${info.total_symbols || d.count} 檔上市櫃標的。`);
-          filterTwUniverse("ALL");
-        }
-      } catch (e) {
-        alert("同步失敗: " + e);
-      }
-    }
-
-    function selectTaiwanStock(sym) {
-      currentTwSymbol = sym;
-      const idxSel = document.getElementById('twIndexSelect');
-      const sel = document.getElementById('twChartSymbolSelect');
-      if (sym.startsWith('^') && idxSel) {
-        const existsIdx = Array.from(idxSel.options).some(o => o.value === sym);
-        if (existsIdx) idxSel.value = sym;
-      } else if (sel) {
-        const exists = Array.from(sel.options).some(o => o.value === sym);
-        if (!exists) {
-          const opt = document.createElement('option');
-          opt.value = sym;
-          opt.text = sym;
-          sel.appendChild(opt);
-        }
-        sel.value = sym;
-      }
-      if (currentTab !== 'taiwan') switchTab('taiwan');
-      loadTwChartData();
-    }
-
-    function setTwChartInterval(intv) {
-      currentTwInterval = intv;
-      ['5m', '15m', '1h', '1d'].forEach(i => {
-        const btn = document.getElementById(`btn-tw-int-${i}`);
-        if (btn) {
-          btn.className = (i === intv)
-            ? "px-2 py-1 rounded-lg font-bold bg-rose-600 text-white"
-            : "px-2 py-1 rounded-lg text-slate-400 hover:text-white";
-        }
-      });
-      const b = document.getElementById('twChartTimeframeBadge');
-      if (b) b.innerText = intv;
-      loadTwChartData();
-    }
-
-    function stopChartPolling() {
-      if (chartPollingTimer) {
-        clearInterval(chartPollingTimer);
-        chartPollingTimer = null;
-      }
-    }
-
-    // 2. 切換分頁控制器 (分頁切換時優雅釋放/暫停前端輪巡資源)
-    function switchTab(tabId) {
-      currentTab = tabId;
-      const tabs = ['crypto', 'taiwan', 'brain', 'cloud', 'guide', 'handbook'];
-      tabs.forEach(t => {
-        const content = document.getElementById(`tab-content-${t}`);
-        const deskBtn = document.getElementById(`desk-tab-${t}`);
-        const mobBtn = document.getElementById(`mob-tab-${t}`);
-
-        if (t === tabId) {
-          content.classList.remove('hidden');
-          if (deskBtn) {
-            deskBtn.className = "tab-btn active px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center space-x-2 bg-indigo-600 text-white shadow-lg shadow-indigo-600/30";
-          }
-          if (mobBtn) {
-            mobBtn.className = "flex flex-col items-center p-1 text-indigo-400";
-          }
-        } else {
-          content.classList.add('hidden');
-          if (deskBtn) {
-            deskBtn.className = "tab-btn px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center space-x-2 bg-slate-900 hover:bg-slate-800 text-slate-400 border border-slate-800";
-          }
-          if (mobBtn) {
-            mobBtn.className = "flex flex-col items-center p-1 text-slate-400";
-          }
-        }
-      });
-
-      if (tabId === 'crypto') {
-        startChartPolling();
-      } else {
-        stopChartPolling();
-      }
-
-      refreshCurrentTab();
-    }
-
-    function refreshCurrentTab() {
-      if (currentTab === 'crypto') fetchCryptoData();
-      if (currentTab === 'taiwan') { if (!twUniverseLoaded) { filterTwUniverse('ALL', false); loadTaiwanHeatmap(); } fetchTaiwanMarket(); fetchTaiwanReport(); }
-      if (currentTab === 'brain') fetchAlphas();
-    }
-
-    // 1. 加密貨幣數據與操作
-    async function fetchCryptoData() {
-      try {
-        const res = await fetch('/api/crypto/account');
-        const d = await res.json();
-        if (d.success) {
-          const eqElem = document.getElementById('cryptoEquity');
-          if (eqElem) {
-            eqElem.innerHTML = (d.total_equity !== undefined && d.total_equity !== null)
-              ? `${Number(d.total_equity).toLocaleString()} <span class="text-xs font-normal text-slate-400">USDT</span>`
-              : `<span class="text-slate-500">unavailable</span> <span class="text-xs font-normal text-slate-400">USDT</span>`;
-          }
-          if (d.current_price) lastKnownPrice = Number(d.current_price);
-          if (d.free_balance !== undefined && d.free_balance !== null) {
-            lastFreeBalance = Number(d.free_balance);
-            const ab = document.getElementById('availBalanceLabel');
-            if (ab) ab.innerText = lastFreeBalance.toLocaleString(undefined, {maximumFractionDigits: 2});
-          }
-          const prcElem = document.getElementById('cryptoPrice');
-          if (prcElem) {
-            prcElem.innerHTML = (d.current_price !== undefined && d.current_price !== null)
-              ? `${Number(d.current_price).toLocaleString()} <span class="text-xs font-normal text-slate-400">USDT</span>`
-              : `<span class="text-slate-500">unavailable</span> <span class="text-xs font-normal text-slate-400">USDT</span>`;
-          }
-
-          // 綁定未平倉損益 (#cryptoPnL) 更新 (正值綠字、負值紅字、未知顯示 unavailable)
-          const pnlElem = document.getElementById('cryptoPnL');
-          if (pnlElem) {
-            if (d.unrealized_pnl !== undefined && d.unrealized_pnl !== null) {
-              const pnlVal = parseFloat(d.unrealized_pnl);
-              const sign = pnlVal > 0 ? '+' : '';
-              const colorClass = pnlVal > 0 ? 'text-emerald-400' : (pnlVal < 0 ? 'text-rose-400' : 'text-slate-400');
-              pnlElem.className = `text-lg md:text-2xl font-black ${colorClass} mt-1`;
-              pnlElem.innerHTML = `${sign}${pnlVal.toFixed(2)} <span class="text-xs font-normal text-slate-400">USDT</span>`;
-            } else {
-              pnlElem.className = "text-lg md:text-2xl font-black text-slate-500 mt-1";
-              pnlElem.innerHTML = `unavailable <span class="text-xs font-normal text-slate-400">USDT</span>`;
-            }
-          }
-
-          const pBadge = document.getElementById('cryptoModeBadge');
-          if (d.mode === 'PAPER_SANDBOX') {
-            pBadge.className = "text-xs font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400";
-            pBadge.innerText = "本地沙盒模擬 (零門檻)";
-            document.getElementById('cryptoPosition').innerText = `${d.position_side} (${d.position_amount})`;
-          } else {
-            pBadge.className = "text-xs font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-400";
-            pBadge.innerText = "幣安官方 Testnet";
-            const posCount = d.positions ? d.positions.length : 0;
-            document.getElementById('cryptoPosition').innerText = posCount > 0 ? `${posCount} 筆合約持倉` : "FLAT (無持倉)";
-          }
-
-          // 更新 Bot 按鈕狀態
-          isBotRunning = d.bot_running;
-          const btnBot = document.getElementById('btnToggleBot');
-          if (isBotRunning) {
-            btnBot.className = "px-4 py-2 rounded-xl text-xs md:text-sm font-bold bg-rose-600 hover:bg-rose-500 text-white shadow-lg transition flex items-center space-x-2";
-            btnBot.innerHTML = '<i class="fa-solid fa-stop"></i><span>暫停操盤 Bot</span>';
-          } else {
-            btnBot.className = "px-4 py-2 rounded-xl text-xs md:text-sm font-bold bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg transition flex items-center space-x-2";
-            btnBot.innerHTML = '<i class="fa-solid fa-play"></i><span>啟動操盤 Bot</span>';
-          }
-
-          // 日誌
-          if (d.logs && d.logs.length > 0) {
-            const logBox = document.getElementById('cryptoLogs');
-            logBox.innerHTML = d.logs.map(l => `<div>${escapeHtml(l)}</div>`).join('');
-            logBox.scrollTop = logBox.scrollHeight;
-          }
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    async function changeCryptoMode(mode) {
-      await fetch('/api/crypto/switch_mode', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ mode })
-      });
-      fetchCryptoData();
-    }
-
-    async function toggleBotState() {
-      const action = isBotRunning ? 'stop' : 'start';
-      const strategy = document.getElementById('strategySelect').value;
-      await fetch('/api/crypto/bot_control', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ action, strategy })
-      });
-      fetchCryptoData();
-    }
-
-    let currentOrderType = 'market';
-    let lastKnownPrice = 0;
-    let lastFreeBalance = 0;
-
-    function setOrderType(t) {
-      currentOrderType = t;
-      const mBtn = document.getElementById('tabOrderMarket');
-      const lBtn = document.getElementById('tabOrderLimit');
-      const box = document.getElementById('limitPriceBox');
-      if (t === 'limit') {
-        lBtn.className = 'py-1.5 rounded-lg bg-amber-500 text-slate-950 transition';
-        mBtn.className = 'py-1.5 rounded-lg text-slate-400 hover:text-white transition';
-        box?.classList.remove('hidden');
-        fillBestPrice();
-      } else {
-        mBtn.className = 'py-1.5 rounded-lg bg-amber-500 text-slate-950 transition';
-        lBtn.className = 'py-1.5 rounded-lg text-slate-400 hover:text-white transition';
-        box?.classList.add('hidden');
-      }
-    }
-
-    function fillBestPrice() {
-      const el = document.getElementById('orderLimitPrice');
-      if (el && lastKnownPrice > 0) el.value = lastKnownPrice.toFixed(1);
-    }
-
-    function setOrderPct(pct) {
-      const lev = parseFloat(document.getElementById('leverageSelect')?.value || '1');
-      const refPrice = (currentOrderType === 'limit' ? parseFloat(document.getElementById('orderLimitPrice')?.value) : 0) || lastKnownPrice;
-      if (refPrice > 0 && lastFreeBalance > 0) {
-        const qty = (lastFreeBalance * lev * pct * 0.98) / refPrice;
-        document.getElementById('orderAmount').value = Math.max(0.001, Math.floor(qty * 1000) / 1000).toFixed(3);
-      }
-    }
-
-    async function executeOrder(side) {
-      const amount = parseFloat(document.getElementById('orderAmount').value) || 0.01;
-      const isManual = document.getElementById('manualOverrideCheckbox')?.checked || false;
-      const sl = document.getElementById('inputSL')?.value;
-      const tp = document.getElementById('inputTP')?.value;
-      const res = await fetch('/api/crypto/order', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          side,
-          amount,
-          symbol: currentChartSymbol,
-          manual_override: isManual,
-          order_type: currentOrderType,
-          price: currentOrderType === 'limit' ? parseFloat(document.getElementById('orderLimitPrice')?.value || '0') : null,
-          leverage: parseInt(document.getElementById('leverageSelect')?.value || '2', 10),
-          reduce_only: document.getElementById('reduceOnlyCheckbox')?.checked || false,
-          stop_loss: sl ? parseFloat(sl) : null,
-          take_profit: tp ? parseFloat(tp) : null
-        })
-      });
-      const d = await res.json();
-      alert(d.message || (d.success ? "下單成功！" : "下單失敗"));
-      fetchCryptoData();
-    }
-
-    async function closePartialPosition(pct) {
-      const res = await fetch('/api/crypto/order', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          action: 'partial_close',
-          pct: pct || 0.5,
-          symbol: currentChartSymbol
-        })
-      });
-      const d = await res.json();
-      alert(d.message || "部分平倉指令已送出！");
-      fetchCryptoData();
-    }
-
-    async function closeAllPositions() {
-      if (!confirm("確定要一鍵全數平倉嗎？")) return;
-      const res = await fetch('/api/crypto/close_all', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'}
-      });
-      const d = await res.json();
-      alert(d.message || "平倉指令已送出！");
-      fetchCryptoData();
-    }
-
-    // 2. 台股模組
-    async function fetchTaiwanMarket() {
-      try {
-        const res = await fetch('/api/taiwan/market');
-        const d = await res.json();
-        if (d.success) {
-          const m = d.data;
-          document.getElementById('twClose').innerText = m.latest_close ? m.latest_close.toFixed(2) : 'N/A';
-          document.getElementById('twScore').innerText = `${m.score || 50} / 100`;
-          document.getElementById('twMA20').innerText = m.ma20 ? m.ma20.toFixed(2) : 'N/A';
-          document.getElementById('twVol').innerText = `${m.volatility_20d || 0}%`;
-          document.getElementById('marketRegimeBadge').innerText = m.regime || '觀望震盪';
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    let currentReportFormat = 'html';
-    function toggleReportView(fmt) {
-      currentReportFormat = fmt;
-      const htmlBtn = document.getElementById('btnReportHtml');
-      const rawBtn = document.getElementById('btnReportRaw');
-      const htmlContainer = document.getElementById('taiwanReportHtmlContainer');
-      const rawContainer = document.getElementById('taiwanReportView');
-
-      if (fmt === 'html') {
-        htmlBtn.className = "px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-600 text-white shadow";
-        rawBtn.className = "px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-400 hover:text-white";
-        htmlContainer.classList.remove('hidden');
-        rawContainer.classList.add('hidden');
-      } else {
-        rawBtn.className = "px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-600 text-white shadow";
-        htmlBtn.className = "px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-400 hover:text-white";
-        htmlContainer.classList.add('hidden');
-        rawContainer.classList.remove('hidden');
-      }
-    }
-
-    async function fetchTaiwanReport() {
-      try {
-        const res = await fetch('/api/taiwan/report');
-        const d = await res.json();
-        if (d.success) {
-          document.getElementById('taiwanReportView').innerText = d.content;
-          const htmlView = document.getElementById('taiwanReportHtmlView');
-          if (d.html_content) {
-            renderSandboxedReportHtml(htmlView, d.html_content);
-          } else {
-            htmlView.textContent = d.content || '';
-          }
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    async function fetchTaiwanScreener() {
-      const list = document.getElementById('screenerList');
-      list.innerHTML = '<div class="text-xs text-indigo-400 py-4 text-center"><i class="fa-solid fa-spinner animate-spin"></i> 正在計算技術指標與 ML 排序...</div>';
-      try {
-        const res = await fetch('/api/taiwan/screener');
-        const d = await res.json();
-        if (d.success) {
-          let html = '';
-          html += `
-            <div class="flex items-center justify-between text-[11px] text-slate-400 bg-slate-950 p-2 rounded-lg border border-slate-800 mb-2">
-              <span>已掃描 <strong class="text-white">${Number(d.scanned_count || 15)}</strong> 檔</span>
-              <span>符合突破門檻: <strong class="${Number(d.qualified_count) > 0 ? 'text-emerald-400' : 'text-amber-400'}">${Number(d.qualified_count || 0)}</strong> 檔</span>
-            </div>
-          `;
-
-          if (d.picks && d.picks.length > 0) {
-            html += d.picks.map(p => `
-              <div data-symbol="${escapeHtml(p.symbol)}" onclick="selectTaiwanStock(this.dataset.symbol)" class="cursor-pointer hover:border-indigo-500/50 transition bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
-                <div>
-                  <div class="flex items-center space-x-1.5">
-                    <span class="font-bold text-sm text-white">${escapeHtml(p.symbol)}</span>
-                    <span class="text-[10px] px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-300">📈 點擊即時看盤</span>
-                  </div>
-                  <span class="text-xs text-slate-400">$${escapeHtml(p.close)} (${Number(p.change_pct) > 0 ? '+' : ''}${escapeHtml(p.change_pct)}%)</span>
-                  <div class="text-[10px] text-slate-400 mt-1">${p.signals ? escapeHtml(p.signals.join(', ')) : '突破均線'}</div>
-                </div>
-                <div class="text-right">
-                  <span class="text-xs font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400">評分 ${escapeHtml(p.score)}</span>
-                  <div class="text-[10px] text-slate-400 mt-1">目標: $${escapeHtml(p.target_price)} | 停損: $${escapeHtml(p.stop_loss)}</div>
-                </div>
-              </div>
-            `).join('');
-          } else {
-            html += `
-              <div class="text-xs text-amber-400 bg-amber-950/20 p-2.5 rounded-xl border border-amber-500/30 text-center mb-2">
-                ⚠️ 今日無標的完全符合門檻 (分數 &ge; 50)，顯示前 3 檔最接近門檻標的：
-              </div>
-            `;
-            if (d.near_picks && d.near_picks.length > 0) {
-              html += d.near_picks.map(p => `
-                <div data-symbol="${escapeHtml(p.symbol)}" onclick="selectTaiwanStock(this.dataset.symbol)" class="cursor-pointer hover:border-amber-500/50 transition bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
-                  <div>
-                    <div class="flex items-center space-x-1.5">
-                      <span class="font-bold text-sm text-slate-200">${escapeHtml(p.symbol)}</span>
-                      <span class="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300">觀察名單</span>
-                    </div>
-                    <span class="text-xs text-slate-400">$${escapeHtml(p.close)} (${Number(p.change_pct) > 0 ? '+' : ''}${escapeHtml(p.change_pct)}%)</span>
-                    <div class="text-[10px] text-slate-400 mt-1">${p.signals ? escapeHtml(p.signals.join(', ')) : '盤整中'}</div>
-                  </div>
-                  <div class="text-right">
-                    <span class="text-xs font-bold px-2 py-0.5 rounded bg-slate-800 text-amber-400">評分 ${escapeHtml(p.score)}</span>
-                    <div class="text-[10px] text-slate-400 mt-1">防守: $${escapeHtml(p.stop_loss)}</div>
-                  </div>
-                </div>
-              `).join('');
-            }
-          }
-
-          // 空頭避險專區標的
-          if (d.defense_hedges && d.defense_hedges.length > 0) {
-            html += `
-              <div class="mt-3 pt-3 border-t border-slate-800">
-                <div class="text-xs font-bold text-rose-400 flex items-center space-x-1.5 mb-2">
-                  <i class="fa-solid fa-shield-halved"></i>
-                  <span>🛡️ 空頭避險與轉弱監控 (點擊看盤)</span>
-                </div>
-                ${d.defense_hedges.map(h => `
-                  <div data-symbol="${escapeHtml(String(h.symbol || '').split(' ')[0])}" onclick="selectTaiwanStock(this.dataset.symbol)" class="cursor-pointer hover:border-rose-500/50 transition bg-slate-950 border border-slate-800/80 rounded-xl p-2.5 flex items-center justify-between text-xs mb-1.5">
-                    <div>
-                      <span class="font-bold text-amber-300">${escapeHtml(h.symbol)}</span>
-                      <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml(h.reason)}</div>
-                    </div>
-                    <div class="text-right">
-                      <span class="text-white font-mono">$${escapeHtml(h.close)}</span>
-                      <span class="text-[10px] ml-1.5 ${Number(h.change_pct) >= 0 ? 'text-rose-400' : 'text-emerald-400'} font-bold">(${Number(h.change_pct) > 0 ? '+' : ''}${escapeHtml(h.change_pct)}%)</span>
-                    </div>
-                  </div>
-                `).join('')}
-              </div>
-            `;
-          }
-
-          list.innerHTML = html;
-        } else {
-          list.innerHTML = '<div class="text-xs text-slate-400 py-4 text-center">今日篩選池中無標的符合突破條件，建議保守觀望。</div>';
-        }
-      } catch (e) {
-        list.innerHTML = '<div class="text-xs text-rose-400 py-4 text-center">載入選股失敗，請稍後重試。</div>';
-      }
-    }
-
-    async function triggerGenerateReport() {
-      const view = document.getElementById('taiwanReportView');
-      const htmlView = document.getElementById('taiwanReportHtmlView');
-      view.innerText = "⏳ 正在獲取最新加權指數與選股資料並生成晨報，請稍候約 5~10 秒...";
-      htmlView.innerHTML = "<div class='text-center py-10 text-indigo-400 font-bold'><i class='fa-solid fa-spinner animate-spin'></i> 正在由 AI 引擎運算生成渲染晨報...</div>";
-      try {
-        const res = await fetch('/api/taiwan/generate_report', { method: 'POST' });
-        const d = await res.json();
-        if (d.success) {
-          view.innerText = d.content;
-          if (d.html_content) {
-            renderSandboxedReportHtml(htmlView, d.html_content);
-          } else {
-            htmlView.textContent = d.content || '';
-          }
-          fetchTaiwanMarket();
-        }
-      } catch (e) {
-        view.innerText = "生成失敗，請檢視終端機記錄。";
-        htmlView.textContent = "生成失敗，請稍後重試。";
-      }
-    }
-
-    // 3. WorldQuant BRAIN Alpha 倉庫
-    async function submitDirectAlpha(vaultId, brainAlphaId) {
-      try {
-        const res = await fetch('/api/brain/submit_direct', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ vault_id: vaultId, brain_alpha_id: brainAlphaId })
-        });
-        const d = await res.json();
-        alert(d.message || (d.success ? '已正式送出！' : '送出未完成'));
-        fetchAlphas();
-      } catch (e) {
-        alert('直接送出失敗: ' + e);
-      }
-    }
-
-    function renderAlphaActionButton(a) {
-      const st = String(a.status || '').toUpperCase();
-      const rawId = String(a.brain_alpha_id || a.name || '').replace(/^BRAIN_/, '');
-      if (st === 'BRAIN_COMPLETE' || st === 'SUBMISSION_CANDIDATE' || st === 'IS_CHECK_PASSED') {
-        return `<button data-vault-id="${escapeHtml(a.id)}" data-brain-id="${escapeHtml(rawId)}" onclick="submitDirectAlpha(this.dataset.vaultId, this.dataset.brainId)" class="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold transition">🚀 驗證並正式 Submit（不重跑模擬）</button>`;
-      }
-      if (st === 'SUBMITTED') {
-        return `<span class="text-[10px] text-emerald-400 font-bold">✅ 已正式提交</span>`;
-      }
-      return `<button data-vault-id="${escapeHtml(a.id)}" data-expr="${escapeHtml(encodeURIComponent(a.expression || ''))}" onclick="testAlpha(this.dataset.vaultId, this.dataset.expr, 'worldquant')" class="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-bold transition">🧪 送往 BRAIN 模擬</button>`;
-    }
-
-    async function syncBrainChallengeScore(forceRefresh = false) {
-      try {
-        const url = forceRefresh ? '/api/brain/challenge_score?refresh=1' : '/api/brain/challenge_score';
-        const res = await fetch(url);
-        const d = await res.json();
-        if (!d.success) return;
-        const lat = d.latest || {};
-        const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-        const tot = lat.total_score !== undefined && lat.total_score !== null ? Number(lat.total_score).toLocaleString() : '--';
-        const day = lat.daily_score !== undefined && lat.daily_score !== null ? Number(lat.daily_score).toLocaleString() : '--';
-        const cap = lat.daily_cap !== undefined && lat.daily_cap !== null ? Number(lat.daily_cap).toLocaleString() : '2,000';
-        setTxt('brainChallengeTotal', tot);
-        setTxt('brainChallengeDaily', `${day} / ${cap}`);
-        setTxt('brainChallengeRank', lat.rank_value !== undefined && lat.rank_value !== null ? `#${lat.rank_value}` : '--');
-        setTxt('brainChallengeDays60', lat.submission_days_60d !== undefined && lat.submission_days_60d !== null ? `${lat.submission_days_60d} 天` : '--');
-        setTxt('brainChallengeUniq', lat.uniqueness !== undefined && lat.uniqueness !== null ? `${(Number(lat.uniqueness) * 100).toFixed(1)}%` : '--');
-        setTxt('brainChallengePct', `${d.progress_pct_to_10000 ?? 0}%`);
-        setTxt('brainChallengeRemaining', Number(d.distance_to_10000 ?? 10000).toLocaleString());
-        const bar = document.getElementById('brainChallengeProgressBar');
-        if (bar) bar.style.width = `${Math.min(100, Number(d.progress_pct_to_10000 || 0))}%`;
-
-        const eta = d.eta_to_10000 || {};
-        if (eta.ready) {
-          setTxt('brainChallengeEta', `約 ${eta.estimated_days} 天 (${eta.optimistic_days}~${eta.conservative_days}天)`);
-        } else {
-          setTxt('brainChallengeEta', `已觀測 ${eta.observations || 0}/7 日`);
-        }
-        setTxt('brainChallengeObsAt', lat.observed_at || '尚未同步');
-        setTxt('brainChallengeSource', lat.source || 'LOCAL_DB');
-        setTxt('brainChallengeNextRefresh', d.next_official_refresh_taipei || '--');
-        if (forceRefresh && d.refresh_result && !d.refresh_result.success) {
-          alert('BRAIN 線上同步提示: ' + (d.refresh_result.error || d.refresh_result.status));
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    async function loadBrainBlueprintsAndLessons() {
-      try {
-        const [bpRes, lsRes] = await Promise.all([
-          fetch('/api/brain/blueprints'),
-          fetch('/api/brain/research/lessons')
-        ]);
-        const bpData = await bpRes.json();
-        const lsData = await lsRes.json();
-        const box = document.getElementById('brainBlueprintsContainer');
-        if (box && bpData.success && bpData.blueprints) {
-          box.innerHTML = bpData.blueprints.map(b => {
-            const inner = b.blueprint || {};
-            const fails = (inner.expected_failure_modes || []).join(', ') || 'NONE';
-            return `<div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3 space-y-1.5">
-              <div class="flex items-center justify-between">
-                <span class="font-bold text-indigo-300">${escapeHtml(b.blueprint_id)} (${escapeHtml(b.family)})</span>
-                <span class="font-mono text-[10px] text-slate-400">SHA:${escapeHtml((b.blueprint_hash || '').slice(0, 8))}</span>
-              </div>
-              <div class="font-bold text-white">${escapeHtml(b.title)}</div>
-              <div class="text-[11px] text-slate-300"><strong>經濟假說:</strong> ${escapeHtml(b.rationale)}</div>
-              <div class="text-[11px] text-emerald-300"><strong>可證偽主張:</strong> ${escapeHtml(b.falsifiable_claim)}</div>
-              <div class="text-[10px] font-mono text-amber-300">預期失效模式: ${escapeHtml(fails)}</div>
-              <div class="text-[10px] font-mono bg-slate-950 p-1.5 rounded text-slate-300 truncate">${escapeHtml(inner.expression_template || '')}</div>
-            </div>`;
-          }).join('');
-        }
-        const lBox = document.getElementById('brainResearchLessonsBox');
-        if (lBox && lsData.success) {
-          if (lsData.lessons && lsData.lessons.length > 0) {
-            lBox.innerHTML = lsData.lessons.map(l => `<div>[${escapeHtml(l.family)} / ${escapeHtml(l.data_domain)}] Gate: <strong class="text-rose-400">${escapeHtml(l.failure_gate)}</strong> | 有效修正: <strong class="text-emerald-300">${escapeHtml(l.effective_fix || 'N/A')}</strong> | 已攔截無效微調: ${escapeHtml((l.ineffective_fixes || []).join(', '))}</div>`).join('');
-          }
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    async function fetchAlphas() {
-      syncBrainChallengeScore(false);
-      loadBrainBlueprintsAndLessons();
-      try {
-        const res = await fetch('/api/brain/alphas/discovered');
-        const d = await res.json();
-        if (d.success) {
-          const s = d.stats || {};
-          document.getElementById('brainTotalAlphas').innerHTML = `${Number(d.count ?? 0)} <span class="text-xs font-normal text-slate-400">組</span>`;
-          document.getElementById('brainAvgSharpe').innerText = Number(s.avg_sharpe || 0).toFixed(2);
-          document.getElementById('brainAvgFitness').innerText = Number(s.avg_fitness || 0).toFixed(2);
-          document.getElementById('brainAvgTurnover').innerText = `${Number(s.avg_turnover_pct || 0).toFixed(2)}%`;
-
-          const list = document.getElementById('alphaList');
-          const rows = d.alphas || [];
-          if (!rows.length) {
-            list.innerHTML = `<div class="text-xs text-slate-400 p-4 bg-slate-900/60 rounded-xl border border-slate-800">尚無已完成 BRAIN 官方模擬的 Alpha，背景 Worker 持續挖掘中。</div>`;
-            return;
-          }
-          list.innerHTML = rows.map(a => {
-            const marginText = (a.margin === null || a.margin === undefined) ? 'UNAVAILABLE' : `${(Number(a.margin) * 10000).toFixed(2)} bps`;
-            const isChk = a.is_check_status || 'UNAVAILABLE';
-            const selfCorr = (a.self_correlation === null || a.self_correlation === undefined) ? 'UNAVAILABLE' : Number(a.self_correlation).toFixed(3);
-            const alphaIdLabel = a.brain_alpha_id || a.name;
-            return `
-            <div class="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-1.5">
-              <div class="flex items-center justify-between">
-                <span class="font-bold text-xs text-amber-300">${escapeHtml(alphaIdLabel)}</span>
-                <span class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-bold">${escapeHtml(a.status)}</span>
-              </div>
-              <div class="font-mono text-[11px] text-slate-300 bg-slate-950 p-2 rounded">${escapeHtml(a.expression)}</div>
-              <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-400">
-                <span>Sharpe: <strong class="text-emerald-400">${escapeHtml(a.sharpe)}</strong></span>
-                <span>Fitness: <strong class="text-indigo-400">${escapeHtml(a.fitness)}</strong></span>
-                <span>Turnover: <strong class="text-slate-200">${(Number(a.turnover) * 100).toFixed(2)}%</strong></span>
-                <span>Margin: <strong class="text-slate-200">${escapeHtml(marginText)}</strong></span>
-                <span>IS-Check: <strong class="text-slate-200">${escapeHtml(isChk)}</strong></span>
-                <span>Self-Corr: <strong class="text-slate-200">${escapeHtml(selfCorr)}</strong></span>
-                <span class="text-slate-500 ml-auto">${escapeHtml(a.created_at)}</span>
-              </div>
-              <div class="flex items-center space-x-2 pt-1 border-t border-slate-800/80">
-                ${renderAlphaActionButton(a)}
-              </div>
-            </div>
-          `;
-          }).join('');
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    async function submitNewAlpha() {
-      const name = document.getElementById('alphaName').value;
-      const brain_alpha_id = (document.getElementById('alphaBrainId')?.value || '').trim();
-      const expression = document.getElementById('alphaExpr').value;
-      const sharpe = parseFloat(document.getElementById('alphaSharpe').value);
-      const fitness = parseFloat(document.getElementById('alphaFitness').value);
-      const turnover = parseFloat(document.getElementById('alphaTurnover').value);
-
-      const res = await fetch('/api/brain/submit_alpha', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ name, brain_alpha_id, expression, sharpe, fitness, turnover })
-      });
-      const d = await res.json();
-      alert(d.message);
-      if (d.success) fetchAlphas();
-    }
-
-    // 安全 Fetch JSON 輔助函式（先取 text，非空且符合 JSON 才 parse，避免 Unexpected end of JSON input）
-    async function safeFetchJson(url, options = {}) {
-      try {
-        const response = await fetch(url, options);
-        const text = await response.text();
-        const contentType = response.headers.get("content-type") || "";
-
-        if (!text || text.trim() === "") {
-          return {
-            ok: false,
-            status: response.status,
-            error: {
-              code: "EMPTY_RESPONSE",
-              message: `伺服器回傳空內容 (HTTP ${response.status}, Content-Type: ${contentType || 'None'}, Endpoint: ${url})`,
-              http_status: response.status,
-              content_type: contentType,
-              prefix: "",
-              endpoint: url,
-              retryable: false
-            }
-          };
-        }
-
-        let parsed = null;
-        try {
-          parsed = JSON.parse(text);
-        } catch (parseErr) {
-          const prefix = text.slice(0, 300);
-          return {
-            ok: false,
-            status: response.status,
-            error: {
-              code: "JSON_PARSE_ERROR",
-              message: `伺服器回應非合法 JSON。\nHTTP 狀態: ${response.status}\nContent-Type: ${contentType}\nEndpoint: ${url}\n回應前 300 字元:\n${prefix}`,
-              http_status: response.status,
-              content_type: contentType,
-              prefix: prefix,
-              endpoint: url,
-              retryable: false
-            }
-          };
-        }
-
-        return {
-          ok: response.ok,
-          status: response.status,
-          data: parsed
-        };
-      } catch (networkErr) {
-        return {
-          ok: false,
-          status: 0,
-          error: {
-            code: "NETWORK_ERROR",
-            message: `網路連線中斷或伺服器未回應 (${networkErr.message || 'NetworkError'})`,
-            endpoint: url,
-            retryable: true
-          }
-        };
-      }
-    }
-
-    async function testAlpha(alphaId, encodedExpr, targetEngine) {
-      const expr = decodeURIComponent(encodedExpr);
-      try {
-        // 使用非同步 POST /api/brain/simulations
-        const result = await safeFetchJson('/api/brain/simulations', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ expression: expr, vault_id: alphaId, auto_submit: true })
-        });
-
-        if (!result.ok || !result.data) {
-          const err = result.error || (result.data && result.data.error) || {};
-          alert(`送測失敗 [${err.code || 'HTTP_' + result.status}]: ${err.message || '未知錯誤'}`);
-          return;
-        }
-
-        const job = result.data;
-        const jobId = job.job_id;
-        const nextPoll = (job.next_poll_seconds || 2.0) * 1000;
-        alert(`Alpha 已排入送測佇列 (Job: ${jobId})，系統正在背景非同步模擬...`);
-
-        // 非同步輪詢 Job 狀態
-        let attempts = 0;
-        const maxAttempts = 60;
-        const pollInterval = setInterval(async () => {
-          attempts++;
-          if (attempts > maxAttempts) {
-            clearInterval(pollInterval);
-            alert(`⚠️ Job ${jobId} 輪詢逾時，背景將持續嘗試。請稍後重新整理查看狀態。`);
-            return;
-          }
-
-          const pollRes = await safeFetchJson(`/api/brain/jobs/${jobId}`);
-          if (!pollRes.ok && pollRes.status !== 401 && pollRes.status !== 502 && pollRes.status !== 504) {
-            // 暫時性網路抖動，繼續重試
-            return;
-          }
-
-          const resData = pollRes.data || {};
-          const j = resData.job || resData;
-          const status = j.status;
-          const m = j.metrics || {};
-          const sharpe = j.sharpe !== undefined && j.sharpe !== null ? j.sharpe : m.sharpe;
-          const fitness = j.fitness !== undefined && j.fitness !== null ? j.fitness : m.fitness;
-          const isFiniteSharpe = typeof sharpe === 'number' && isFinite(sharpe);
-          const isFiniteFitness = typeof fitness === 'number' && isFinite(fitness);
-
-          // 嚴格判定成功：HTTP 200, success === true, status === 'COMPLETED', submitted === true, simulation_id 存在, Sharpe 與 Fitness 皆為有效數字
-          if (pollRes.ok && j.success === true && status === 'COMPLETED' && j.submitted === true && (j.simulation_id || j.alpha_id) && isFiniteSharpe && isFiniteFitness) {
-            clearInterval(pollInterval);
-            const realId = j.alpha_id || j.simulation_id;
-            const idInput = document.getElementById('alphaBrainId');
-            if (idInput && realId) idInput.value = realId;
-            if (j.brain_submitted) {
-              alert(`🏆 已於 WorldQuant BRAIN 驗證並正式送出！該項目已從清單移除。\nAlpha ID: ${realId}\nSharpe: ${sharpe.toFixed(2)}\nFitness: ${fitness.toFixed(2)}`);
-            } else {
-              alert(`💾 WorldQuant BRAIN 模擬成功（暫未送出，已保留於清單）：\nAlpha ID: ${realId}\nSharpe: ${sharpe.toFixed(2)}\nFitness: ${fitness.toFixed(2)}\n原因: ${j.brain_submit?.error || '待送出或已達今日 2 顆上限'}`);
-            }
-            fetchAlphas();
-            return;
-          }
-
-          // 嚴格判定 OFFLINE：絕對不能當作成功
-          if (status === 'OFFLINE') {
-            clearInterval(pollInterval);
-            const detailMsg = j.error || j.message || j.safe_error || 'BRAIN_EMAIL 或 BRAIN_PASSWORD 未配置';
-            alert(`⚠️ WorldQuant 線上回測未完成。Alpha 可能只在本地產生，未取得正式模擬結果。\n\n詳細資訊: ${detailMsg}`);
-            return;
-          }
-
-          // 處理 FAILED、AUTH_FAILED、TIMEOUT 狀態
-          if (status === 'FAILED' || status === 'AUTH_FAILED' || status === 'TIMEOUT' || (!pollRes.ok && (pollRes.status === 401 || pollRes.status === 502 || pollRes.status === 504))) {
-            clearInterval(pollInterval);
-            let reason = j.error || j.safe_error || j.message || '線上模擬失敗';
-            if (status === 'AUTH_FAILED' || pollRes.status === 401) {
-              reason = `認證授權失敗 (請檢查 BRAIN 帳號密碼)。\n${reason}`;
-            } else if (status === 'TIMEOUT' || pollRes.status === 504) {
-              reason = `WorldQuant 伺服器模擬逾時。\n${reason}`;
-            }
-            alert(`❌ WorldQuant BRAIN 驗證失敗（可能含不存在的函式或運算子，已從清單移除）[${status || 'HTTP_' + pollRes.status}]:\n${reason}`);
-            fetchAlphas();
-            return;
-          }
-        }, nextPoll);
-
-      } catch (e) {
-        alert("送測連線異常，請稍後重試。");
-      }
-    }
-
-    // 系統健康狀態輪詢 Watchdog 心跳
-    async function checkSystemHealth() {
-      try {
-        const res = await fetch('/api/status');
-        const d = await res.json();
-        const statusSpan = document.getElementById('headerStatus');
-        const statusDot = statusSpan?.previousElementSibling;
-        const statusContainer = statusSpan?.parentElement;
-
-        if (d && d.status === 'online') {
-          const wd = d.watchdog || {};
-          const isLagging = Object.values(wd).some(v => v === 'LAGGING');
-          if (isLagging) {
-            const lagKeys = Object.entries(wd).filter(([,v]) => v === 'LAGGING').map(([k]) => k).join(', ');
-            if (statusSpan) statusSpan.innerText = lagKeys ? `系統延遲 (${lagKeys})` : "系統延遲 (DEGRADED)";
-            if (statusContainer) statusContainer.className = "flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-xs";
-            if (statusDot) statusDot.className = "w-2 h-2 rounded-full bg-amber-400 animate-pulse";
-          } else {
-            if (statusSpan) statusSpan.innerText = "系統在線 (ONLINE)";
-            if (statusContainer) statusContainer.className = "flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs";
-            if (statusDot) statusDot.className = "w-2 h-2 rounded-full bg-emerald-400 animate-pulse";
-          }
-        } else {
-          if (statusSpan) statusSpan.innerText = "連線異常 (OFFLINE)";
-          if (statusContainer) statusContainer.className = "flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs";
-          if (statusDot) statusDot.className = "w-2 h-2 rounded-full bg-rose-400";
-        }
-      } catch (e) {
-        const statusSpan = document.getElementById('headerStatus');
-        const statusDot = statusSpan?.previousElementSibling;
-        const statusContainer = statusSpan?.parentElement;
-        if (statusSpan) statusSpan.innerText = "核心離線 (OFFLINE)";
-        if (statusContainer) statusContainer.className = "flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs";
-        if (statusDot) statusDot.className = "w-2 h-2 rounded-full bg-rose-400";
-      }
-    }
-
-    // 定期輪巡
-    setInterval(() => {
-      if (currentTab === 'crypto') fetchCryptoData();
-      checkSystemHealth();
-    }, 4000);
-
-    // 初始載入
-    window.onload = () => {
-      fetchCryptoData();
-      checkSystemHealth();
-      startChartPolling();
-      fetchTaiwanMarket();
-      fetchTaiwanReport();
-      fetchAlphas();
-    };
-  </script>
-  <script src="/static_snapshot_patch.js"></script>
+      </section>
+    </main>
+
+    <nav class="mob-nav" aria-label="手機導航">
+      <button type="button" data-tab-target="crypto" id="mob-tab-crypto" class="mob-tab-btn active">加密操盤</button>
+      <button type="button" data-tab-target="taiwan" id="mob-tab-taiwan" class="mob-tab-btn">台股選股</button>
+      <button type="button" data-tab-target="brain" id="mob-tab-brain" class="mob-tab-btn">Alpha庫</button>
+      <button type="button" data-tab-target="cloud" id="mob-tab-cloud" class="mob-tab-btn">可觀測性</button>
+      <button type="button" data-tab-target="guide" id="mob-tab-guide" class="mob-tab-btn">實盤教學</button>
+      <button type="button" data-tab-target="handbook" id="mob-tab-handbook" class="mob-tab-btn">量化講義</button>
+    </nav>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
 </body>
 </html>

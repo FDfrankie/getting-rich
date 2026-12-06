@@ -24,6 +24,7 @@ os.environ["REPORTS_DIR"] = str(_PYTEST_REPORTS_DIR)
 os.environ["STATE_DB_PATH"] = str(_PYTEST_STATE_DIR / "system_state.db")
 os.environ["BRAIN_DB_PATH"] = str(_PYTEST_STATE_DIR / "alpha_vault.db")
 os.environ["ALPHA_VAULT_DB_PATH"] = str(_PYTEST_STATE_DIR / "alpha_vault.db")
+os.environ["TAIWAN_UNIVERSE_DB_PATH"] = str(_PYTEST_STATE_DIR / "taiwan_universe.db")
 os.environ["BRAIN_SESSION_COOKIES_PATH"] = str(_PYTEST_STATE_DIR / "brain_session_cookies.json")
 os.environ["BRAIN_AUTH_STATE_PATH"] = str(_PYTEST_STATE_DIR / "brain_auth_state.json")
 os.environ["BRAIN_CONSULTANT_MODE"] = "false"
@@ -70,6 +71,7 @@ def _isolate_per_test_auth_and_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     monkeypatch.setenv("STATE_DB_PATH", str(t_state / "system_state.db"))
     monkeypatch.setenv("BRAIN_DB_PATH", str(t_state / "alpha_vault.db"))
     monkeypatch.setenv("ALPHA_VAULT_DB_PATH", str(t_state / "alpha_vault.db"))
+    monkeypatch.setenv("TAIWAN_UNIVERSE_DB_PATH", str(t_state / "taiwan_universe.db"))
     monkeypatch.setenv("BRAIN_SESSION_COOKIES_PATH", str(t_state / "brain_session_cookies.json"))
     monkeypatch.setenv("BRAIN_AUTH_STATE_PATH", str(t_state / "brain_auth_state.json"))
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "false")
@@ -77,14 +79,49 @@ def _isolate_per_test_auth_and_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "false")
     monkeypatch.setenv("HOST", "127.0.0.1")
 
-    if "data_persistence.gdrive_sync" in sys.modules:
-        monkeypatch.setattr(sys.modules["data_persistence.gdrive_sync"], "DATA_DIR", str(t_data), raising=False)
+    t_state_db = str(t_state / "system_state.db")
+    t_backup_dir = str(t_data / "backups")
+    t_snapshot_json = str(t_data / "cloud_state_snapshot.json")
+    t_alpha_db = str(t_state / "alpha_vault.db")
+
+    import data_persistence.gdrive_sync as _gdrive_sync
+
+    monkeypatch.setattr(_gdrive_sync, "DATA_DIR", str(t_data), raising=False)
+    monkeypatch.setattr(_gdrive_sync, "BACKUP_DIR", t_backup_dir, raising=False)
+    monkeypatch.setattr(_gdrive_sync, "STATE_DB_PATH", t_state_db, raising=False)
+    monkeypatch.setattr(_gdrive_sync, "SNAPSHOT_JSON_PATH", t_snapshot_json, raising=False)
+
+    if "data_persistence.database_migration" in sys.modules:
+        _dm = sys.modules["data_persistence.database_migration"]
+        monkeypatch.setattr(_dm, "STATE_DB_PATH", t_state_db, raising=False)
+        monkeypatch.setattr(_dm, "BACKUP_DIR", t_backup_dir, raising=False)
+    if "crypto_trading.order_manager" in sys.modules:
+        _om = sys.modules["crypto_trading.order_manager"]
+        monkeypatch.setattr(_om, "STATE_DB_PATH", t_state_db, raising=False)
+        om_cls = getattr(_om, "OrderManager", None)
+        if om_cls is not None and hasattr(om_cls.__init__, "__defaults__"):
+            monkeypatch.setattr(om_cls.__init__, "__defaults__", (t_state_db,), raising=False)
+    if "crypto_trading.manual_controller" in sys.modules:
+        _mc = sys.modules["crypto_trading.manual_controller"]
+        monkeypatch.setattr(_mc, "STATE_DB_PATH", t_state_db, raising=False)
+        mc_cls = getattr(_mc, "ManualController", None)
+        if mc_cls is not None and hasattr(mc_cls.__init__, "__defaults__"):
+            monkeypatch.setattr(mc_cls.__init__, "__defaults__", (t_state_db, None), raising=False)
+    if "web_ui.server" in sys.modules:
+        _srv = sys.modules["web_ui.server"]
+        monkeypatch.setattr(_srv, "DATA_DIR", str(t_data), raising=False)
+        monkeypatch.setattr(_srv, "STATE_DB_PATH", t_state_db, raising=False)
     if "taiwan_stock.config" in sys.modules:
         monkeypatch.setattr(sys.modules["taiwan_stock.config"], "REPORTS_DIR", str(t_reports), raising=False)
     if "taiwan_stock.report_generator" in sys.modules:
         monkeypatch.setattr(sys.modules["taiwan_stock.report_generator"], "REPORTS_DIR", str(t_reports), raising=False)
+    if "taiwan_stock.universe_registry" in sys.modules:
+        _ur = sys.modules["taiwan_stock.universe_registry"]
+        monkeypatch.setattr(_ur, "DEFAULT_DB_PATH", str(t_state / "taiwan_universe.db"), raising=False)
     if "worldquant_brain.alpha_vault" in sys.modules:
-        vault_cls = getattr(sys.modules["worldquant_brain.alpha_vault"], "AlphaVault", None)
+        _av = sys.modules["worldquant_brain.alpha_vault"]
+        monkeypatch.setattr(_av, "DEFAULT_DB_PATH", t_alpha_db, raising=False)
+        vault_cls = getattr(_av, "AlphaVault", None)
         if vault_cls is not None:
             monkeypatch.setattr(
                 vault_cls,
@@ -95,9 +132,14 @@ def _isolate_per_test_auth_and_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
             monkeypatch.setattr(
                 vault_cls,
                 "DEFAULT_DB_PATH",
-                str(t_state / "alpha_vault.db"),
+                t_alpha_db,
                 raising=False,
             )
+    if "scripts.build_consultant_action_plans" in sys.modules:
+        _bcap = sys.modules["scripts.build_consultant_action_plans"]
+        monkeypatch.setattr(_bcap, "DEFAULT_DB_PATH", Path(t_alpha_db), raising=False)
+        monkeypatch.setattr(_bcap, "DEFAULT_RESERVE_PLAN_OUT", t_data / "consultant_reserve_port_plan.json", raising=False)
+        monkeypatch.setattr(_bcap, "DEFAULT_PYRAMID_PLAN_OUT", t_data / "consultant_pyramid_and_superalpha_plan.json", raising=False)
 
     yield
 

@@ -197,17 +197,24 @@ def evaluate_tiered_stops(
     if state.latched_base_sl <= 0.0 or cand_base_sl < state.latched_base_sl:
         state.latched_base_sl = cand_base_sl
 
-    # Tighter Principal-BE stop applies ONLY to addon_qty once ROI >= 25%
-    if roi >= 0.25 and state.addon_qty > 0.0:
-        cand_addon_sl = compute_crash_short_trailing_stop(
-            mark_px=mark_px,
-            peak_low_px=state.peak_favorable_px,
-            atr=atr,
-            current_equity=cur_eq,
-            initial_equity=init_eq,
-            qty=total_qty,
-            cfg=cfg,
-        )
+    # Tighter Principal-BE stop applies to addon_qty once ROI >= 25%;
+    # prior to ROI >= 25%, arm a protective addon-only bounce stop so early bounces unload addon_qty without tripping CB.
+    if state.addon_qty > 0.0:
+        if roi >= 0.25:
+            cand_addon_sl = compute_crash_short_trailing_stop(
+                mark_px=mark_px,
+                peak_low_px=state.peak_favorable_px,
+                atr=atr,
+                current_equity=cur_eq,
+                initial_equity=init_eq,
+                qty=total_qty,
+                cfg=cfg,
+            )
+        else:
+            cand_addon_sl = min(
+                avg_entry_px * 1.012,
+                state.peak_favorable_px + max(state.peak_favorable_px * 0.035, 2.0 * max(atr, 0.0)),
+            )
         if state.latched_addon_sl <= 0.0 or cand_addon_sl < state.latched_addon_sl:
             state.latched_addon_sl = cand_addon_sl
 
@@ -219,10 +226,16 @@ def evaluate_tiered_stops(
             "base_sl": state.latched_base_sl,
         }
     if state.addon_qty > 0.0 and state.latched_addon_sl > 0.0 and mark_px >= state.latched_addon_sl:
+        rq = min(state.addon_qty, total_qty)
+        triggered_addon_sl = state.latched_addon_sl
+        state.addon_qty = max(0.0, state.addon_qty - rq)
+        state.latched_addon_sl = 0.0
+        state.level = 0
+        state.last_trigger_px = mark_px
         return {
             "action": "STOP_ADDON_ONLY",
-            "delta_qty": min(state.addon_qty, total_qty),
-            "addon_sl": state.latched_addon_sl,
+            "delta_qty": rq,
+            "addon_sl": triggered_addon_sl,
             "base_sl": state.latched_base_sl,
         }
     return {

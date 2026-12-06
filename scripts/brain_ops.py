@@ -5,15 +5,28 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
+import sys
 from pathlib import Path
 
+BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+from data_persistence.state_paths import resolve_sqlite_path
 from worldquant_brain.brain_scheduler import BrainDailyScheduler
 from worldquant_brain.manual_priority_queue import ManualPriorityQueue
 
 
 def main() -> int:
+    default_db = Path(
+        resolve_sqlite_path(
+            "BRAIN_DB_PATH",
+            "alpha_vault.db",
+            BASE_DIR / "worldquant_brain" / "alpha_vault.db",
+        )
+    )
     p = argparse.ArgumentParser()
-    p.add_argument("--db", type=Path, default=Path("worldquant_brain/alpha_vault.db"))
+    p.add_argument("--db", type=Path, default=default_db)
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("schedule")
     q = sub.add_parser("manual")

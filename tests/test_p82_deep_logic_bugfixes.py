@@ -27,7 +27,8 @@ def test_p82_risk_manager_daily_pnl_and_utc_midnight_reset():
     assert rm.record_realized_pnl(-300.0, now=t_day1) == -300.0
     assert rm.record_realized_pnl(-250.0, now=t_day1) == -550.0
 
-    # 5% daily loss limit (-500) breached -> opening order must be rejected
+    # 5% daily loss limit (-500) breached below principal -> opening order must be rejected
+    rm.update_capital(9400.0)
     dec = rm.evaluate_order(
         symbol="ETH/USDT",
         side="BUY",

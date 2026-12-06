@@ -24,6 +24,7 @@ _PLACEHOLDER_RE = re.compile(
     r"(\{[a-zA-Z0-9_]+\}|\bPLACEHOLDER\b|\bTODO\b|\bTBD\b|\bP05_FIELD\b|\bALT_0[78]\b|\bFIELD_NAME\b)",
     re.IGNORECASE,
 )
+_SCI_NOTATION_RE = re.compile(r"(?<![A-Za-z0-9_.])\d+(?:\.\d+)?[eE][+-]?\d+(?![A-Za-z0-9_])")
 _GENIUS_ONLY_OPS: frozenset[str] = frozenset({
     "group_cartesian_product",
     "group_extra",
@@ -41,9 +42,12 @@ _VALID_NEUTRALIZATIONS: frozenset[str] = frozenset({
     "REVERSION_AND_MOMENTUM", "COUNTRY",
 })
 _TS_WINDOW_OPS: tuple[str, ...] = (
-    "ts_rank", "ts_scale", "ts_zscore", "ts_delta", "ts_mean", "ts_std_dev",
-    "ts_av_diff", "ts_decay_linear", "ts_sum", "ts_min", "ts_max", "ts_ir",
-    "ts_corr", "ts_regression",
+    "ts_arg_max", "ts_arg_min", "ts_av_diff", "ts_backfill", "ts_corr",
+    "ts_count_nans", "ts_covariance", "ts_decay_linear", "ts_delay", "ts_delta",
+    "ts_entropy", "ts_mean", "ts_min_diff", "ts_min_max_cps", "ts_min_max_diff",
+    "ts_product", "ts_quantile", "ts_rank", "ts_regression", "ts_scale",
+    "ts_skewness", "ts_std_dev", "ts_step", "ts_sum", "ts_target_tvr_decay",
+    "ts_zscore", "kth_element", "last_diff_value", "group_backfill",
 )
 _GROUP_OPS: tuple[str, ...] = (
     "group_neutralize", "group_rank", "group_zscore", "group_scale", "group_mean", "group_backfill",
@@ -174,9 +178,9 @@ def lint_fastexpr(
             errors.append(f"FE08: locked non-Gold Consultant operator(s): {locked_gold}")
             rules.append("FE08")
 
-    # FE10: Positive integer time-series windows
+    # FE10: Positive integer time-series windows across all 29 Gold window operators
     for op_name in _TS_WINDOW_OPS:
-        win_idx = 2 if op_name in {"ts_corr", "ts_regression"} else 1
+        win_idx = 2 if op_name in {"ts_corr", "ts_covariance", "ts_regression", "group_backfill"} else 1
         for arg_str in _extract_func_calls(expr, op_name):
             args = _split_top_args(arg_str)
             if len(args) > win_idx:
@@ -186,6 +190,12 @@ def lint_fastexpr(
                     if val <= 0 or val != int(val):
                         errors.append(f"FE10: {op_name}() window must be a positive integer (got {raw_w})")
                         rules.append("FE10")
+
+    # FE13: Scientific notation literals prohibited in FastExpr (use decimal, e.g. 0.000001)
+    sci_hits = _SCI_NOTATION_RE.findall(expr)
+    if sci_hits:
+        errors.append(f"FE13: scientific notation literal(s) prohibited in FastExpr: {sorted(set(sci_hits))}")
+        rules.append("FE13")
 
     # FE11: Neutralization & truncation bounds
     if sett:

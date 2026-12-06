@@ -176,7 +176,7 @@ class TestP21VerticalAlphaE2E(unittest.TestCase):
     def test_headless_miner_rate_limit_does_not_trip_consec_zero(self) -> None:
         src = (Path("scripts/headless_brain_miner.py").read_text(encoding="utf-8") + "\n" + Path("worldquant_brain/miner_service.py").read_text(encoding="utf-8"))
         self.assertIn("all_rate_limited", src)
-        self.assertIn("do NOT clear cookies or trip auth circuit breaker", src)
+        self.assertIn("classify_verdict", src)
 
 
 if __name__ == "__main__":

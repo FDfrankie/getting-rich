@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from worldquant_brain.alpha_yield_booster import precision_repair_near_miss
-from worldquant_brain.evidence_objective_bridge import build_evidence_context
+from worldquant_brain.evidence_repository import build_evidence_context
 from worldquant_brain.objective_aware_scheduler import (
     LaneCandidate,
     ObjectiveLaneBudget,

@@ -2,22 +2,69 @@
 
 from __future__ import annotations
 
+import hmac
+from http.cookies import SimpleCookie
+import inspect
 import json
 import logging
+import math
 import os
 import sys
 from typing import Any
 from urllib.parse import urlparse
 
-from crypto_trading.settings import TradingMode
-from quant_core.settings import get_bool_env, get_env
+from quant_core.settings import get_env, is_auto_submit_enabled
+from web_ui.auth import Role, auth_manager
 from worldquant_brain.score_tracker import parse_score_payload
 
 _logger = logging.getLogger(__name__)
 
 
+def _is_positive_finite(val: Any) -> bool:
+    try:
+        num = float(val)
+        return math.isfinite(num) and num > 0.0
+    except (TypeError, ValueError):
+        return False
+
+
+def _validate_order_params(post_data: dict[str, Any], action: str = "order") -> tuple[bool, str]:
+    """Validate order/partial_close parameters; return (True, '') or (False, reason)."""
+    if action == "partial_close":
+        raw_pct = post_data.get("pct", 0.5)
+        try:
+            pct = float(raw_pct)
+        except (TypeError, ValueError):
+            return False, "pct must be a finite number in (0, 1]"
+        if not math.isfinite(pct) or pct <= 0.0 or pct > 1.0:
+            return False, "pct must be in (0, 1]"
+        return True, ""
+
+    side = str(post_data.get("side", "buy")).strip().upper()
+    if side not in {"BUY", "SELL"}:
+        return False, "side must be BUY or SELL"
+
+    raw_amount = post_data.get("amount", 0.01)
+    if not _is_positive_finite(raw_amount):
+        return False, "amount must be a positive finite number"
+
+    order_type = str(post_data.get("order_type", "market")).strip().lower()
+    raw_price = post_data.get("price")
+    if order_type == "limit" or (raw_price is not None and raw_price != ""):
+        if not _is_positive_finite(raw_price):
+            return False, "price must be a positive finite number"
+
+    for field in ("stop_loss", "take_profit"):
+        val = post_data.get(field)
+        if val is not None and val != "" and not _is_positive_finite(val):
+            return False, f"{field} must be a positive finite number"
+
+    return True, ""
+
+
 class _AppStateProxy:
     """Lazy proxy forwarding to web_ui.server.APP_STATE so monkeypatches apply cleanly."""
+
     def __getattr__(self, name: str) -> Any:
         srv = sys.modules.get("web_ui.server")
         return getattr(srv.APP_STATE, name)
@@ -25,30 +72,55 @@ class _AppStateProxy:
 
 APP_STATE = _AppStateProxy()
 
-
-def _server_const(name: str, default: str = "") -> str:
-    srv = sys.modules.get("web_ui.server")
-    if srv is not None and hasattr(srv, name):
-        return str(getattr(srv, name))
-    return default
-
-
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SESSION_COOKIE_NAME = "ag_session"
+
+
+def _invoke_with_supported_kwargs(fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+    """Invoke callable passing only keyword args accepted by its signature (supports mocks)."""
+    try:
+        sig = inspect.signature(fn)
+        params = sig.parameters
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        if has_varkw:
+            return fn(*args, **kwargs)
+        filtered = {k: v for k, v in kwargs.items() if k in params}
+        return fn(*args, **filtered)
+    except (TypeError, ValueError):
+        return fn(*args, **kwargs)
 
 
 class ControlRoutesMixin:
-    """Write authentication, CORS, JSON response helpers, and POST control routes."""
+    """Strict auth/CSRF/Origin/Content-Type enforcement, CORS, audit logging, and POST control routes."""
 
-    def _allowed_cors_origin(self) -> str:
-        origin = (self.headers.get("Origin") or "").strip() if getattr(self, "headers", None) else ""
+    def _allowed_origins_set(self) -> set[str]:
         raw_allow = os.getenv(
             "WEB_UI_ALLOWED_ORIGINS",
             "http://127.0.0.1:8999,http://localhost:8999,http://127.0.0.1:8000,http://localhost:8000",
         )
-        allowed = {o.strip() for o in raw_allow.split(",") if o.strip()}
+        allowed = {o.strip().rstrip("/") for o in raw_allow.split(",") if o.strip()}
+        srv_addr = getattr(getattr(self, "server", None), "server_address", None)
+        if isinstance(srv_addr, (tuple, list)) and len(srv_addr) >= 2:
+            port = srv_addr[1]
+            for host_alias in ("127.0.0.1", "localhost", "[::1]"):
+                allowed.add(f"http://{host_alias}:{port}")
+                allowed.add(f"https://{host_alias}:{port}")
+        for host_alias in ("127.0.0.1", "localhost", "[::1]"):
+            allowed.add(f"http://{host_alias}")
+            allowed.add(f"https://{host_alias}")
+        raw_host_hdr = (self.headers.get("Host") or "").strip() if getattr(self, "headers", None) else ""
+        host_name = self._extract_hostname(raw_host_hdr)
+        if host_name in {"127.0.0.1", "localhost", "::1"} and raw_host_hdr:
+            allowed.add(f"http://{raw_host_hdr}".rstrip("/"))
+            allowed.add(f"https://{raw_host_hdr}".rstrip("/"))
+        return allowed
+
+    def _allowed_cors_origin(self) -> str:
+        origin = (self.headers.get("Origin") or "").strip().rstrip("/") if getattr(self, "headers", None) else ""
+        allowed = self._allowed_origins_set()
         if origin and origin in allowed:
             return origin
-        return next(iter(allowed), "http://127.0.0.1:8999")
+        return "http://127.0.0.1:8999"
 
     @staticmethod
     def _extract_hostname(host_header: str) -> str:
@@ -59,55 +131,138 @@ class ControlRoutesMixin:
             return raw[1:].split("]", 1)[0].strip().lower()
         return raw.split(":", 1)[0].strip().lower()
 
-    def _check_write_auth(self, path: str) -> bool:
-        """Default-deny authentication + CSRF check for ALL mutating HTTP routes."""
-        local_addrs = {"127.0.0.1", "localhost", "::1"}
-        auth_req_env = get_env("WEB_UI_AUTH_REQUIRED", "").lower()
-        env_host = get_env("HOST", "127.0.0.1").lower()
+    def _extract_session_id(self) -> str:
+        if not getattr(self, "headers", None):
+            return ""
+        raw_cookie = self.headers.get("Cookie") or ""
+        if raw_cookie:
+            try:
+                cookie = SimpleCookie()
+                cookie.load(raw_cookie)
+                if SESSION_COOKIE_NAME in cookie:
+                    val = cookie[SESSION_COOKIE_NAME].value.strip()
+                    if val:
+                        return val
+            except Exception:
+                pass
+            for part in raw_cookie.split(";"):
+                if "=" in part:
+                    k, v = part.split("=", 1)
+                    if k.strip() == SESSION_COOKIE_NAME and v.strip():
+                        return v.strip()
+        return (self.headers.get("X-Session-Token") or "").strip()
 
-        srv_addr = getattr(getattr(self, "server", None), "server_address", None)
-        if isinstance(srv_addr, (tuple, list)) and len(srv_addr) >= 1 and isinstance(srv_addr[0], str) and srv_addr[0].strip():
-            bind_host = srv_addr[0].strip().lower()
-        else:
-            bind_host = env_host
+    def _validate_origin_and_fetch_site(self) -> tuple[bool, str]:
+        if not getattr(self, "headers", None):
+            return False, "Missing request headers"
+        origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+        sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
 
-        cli_addr = getattr(self, "client_address", None)
-        client_ip = (
-            cli_addr[0].strip().lower()
-            if (isinstance(cli_addr, (tuple, list)) and len(cli_addr) >= 1 and isinstance(cli_addr[0], str))
-            else ""
-        )
+        if not origin and not sec_fetch_site:
+            return False, "Origin or Sec-Fetch-Site: same-origin header required"
+        if origin:
+            if origin.lower() == "null" or origin not in self._allowed_origins_set():
+                return False, f"Origin not allowed: {origin}"
+        if sec_fetch_site and sec_fetch_site != "same-origin":
+            return False, f"Cross-site Sec-Fetch-Site rejected: {sec_fetch_site}"
+        return True, ""
 
-        raw_host_hdr = (self.headers.get("Host") or "").strip() if getattr(self, "headers", None) else ""
-        host_hdr_name = self._extract_hostname(raw_host_hdr)
+    def _validate_json_content_type(self) -> bool:
+        raw_ct = (self.headers.get("Content-Type") or "").strip() if getattr(self, "headers", None) else ""
+        media_type = raw_ct.split(";", 1)[0].strip().lower()
+        return media_type == "application/json"
 
-        is_local_only = (
-            (bind_host in local_addrs)
-            and (client_ip in local_addrs)
-            and (not raw_host_hdr or host_hdr_name in local_addrs)
-        )
-        auth_required = (auth_req_env == "true") or (auth_req_env != "false" and not is_local_only)
-        if not auth_required:
-            return True
+    def _check_write_auth(self, path: str, *, require_session: bool = True) -> dict[str, Any] | None:
+        """Fail-closed Origin/Sec-Fetch-Site, Content-Type, Session, and CSRF check on ALL interfaces."""
+        if not self._validate_json_content_type():
+            self._send_error_json(
+                "UNSUPPORTED_MEDIA_TYPE",
+                "Content-Type: application/json is required",
+                status=415,
+            )
+            return None
 
-        from web_ui.auth import Role, auth_manager
-        token = (self.headers.get("X-Session-Token") or "").strip() if getattr(self, "headers", None) else ""
+        origin_ok, origin_reason = self._validate_origin_and_fetch_site()
+        if not origin_ok:
+            _logger.warning("Blocked mutating request origin check path=%s reason=%s", path, origin_reason)
+            self._send_error_json("FORBIDDEN_ORIGIN", origin_reason, status=403)
+            return None
+
+        if not require_session:
+            return {"username": "anonymous", "role": Role.VIEWER}
+
+        sid = self._extract_session_id()
+        session = auth_manager.get_session(sid) if sid else None
+        if not session:
+            _logger.warning("Blocked unauthenticated mutating request path=%s", path)
+            self._send_error_json("UNAUTHENTICATED", "Valid operator session cookie required", status=401)
+            return None
+
+        if not auth_manager.check_permission(sid, Role.OPERATOR):
+            _logger.warning("Blocked insufficient role mutating request path=%s", path)
+            self._send_error_json("FORBIDDEN", "Operator permission required", status=403)
+            return None
+
         csrf = (self.headers.get("X-CSRF-Token") or "").strip() if getattr(self, "headers", None) else ""
-        if not token or not csrf or not auth_manager.check_permission(token, Role.OPERATOR) or not auth_manager.validate_csrf(token, csrf):
-            _logger.warning("Blocked unauthorized mutating request path=%s client=%s bind=%s", path, client_ip, bind_host)
-            self._send_error_json("UNAUTHORIZED", "Operator session and valid CSRF token required", status=403)
-            return False
-        return True
+        if not csrf or not auth_manager.validate_csrf(sid, csrf):
+            _logger.warning("Blocked invalid CSRF mutating request path=%s", path)
+            self._send_error_json("INVALID_CSRF_TOKEN", "Valid X-CSRF-Token required", status=403)
+            return None
 
-    def _send_json_response(self, data: dict[str, Any], status: int = 200):
+        return session
+
+    def _write_audit(
+        self,
+        component: str,
+        action: str,
+        outcome: str,
+        *,
+        actor: str | None = None,
+        entity_type: str | None = None,
+        entity_id: str | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        try:
+            audit_log = getattr(APP_STATE, "audit_log", None)
+            if audit_log is not None:
+                audit_log.write(
+                    component=component,
+                    action=action,
+                    outcome=outcome,
+                    actor=actor or "operator",
+                    entity_type=entity_type,
+                    entity_id=entity_id,
+                    details=details or {},
+                )
+        except Exception as exc:
+            _logger.debug("Audit log write skipped: %s", exc)
+
+    def _publish_sse(self, event: str, payload: dict[str, Any]) -> None:
+        try:
+            hub = getattr(APP_STATE, "sse_hub", None)
+            if hub is not None:
+                hub.publish(event, payload)
+        except Exception as exc:
+            _logger.debug("SSE publish skipped: %s", exc)
+
+    def _send_json_response(
+        self,
+        data: dict[str, Any],
+        status: int = 200,
+        *,
+        extra_headers: list[tuple[str, str]] | None = None,
+    ):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Access-Control-Allow-Origin", self._allowed_cors_origin())
+        self.send_header("Access-Control-Allow-Credentials", "true")
         self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Session-Token, X-CSRF-Token")
+        for hk, hv in extra_headers or []:
+            self.send_header(hk, hv)
         self.send_header("Content-Length", str(len(body)))
         try:
             self.end_headers()
@@ -127,6 +282,7 @@ class ControlRoutesMixin:
     def do_OPTIONS(self):
         self.send_response(200)
         self.send_header("Access-Control-Allow-Origin", self._allowed_cors_origin())
+        self.send_header("Access-Control-Allow-Credentials", "true")
         self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Session-Token, X-CSRF-Token")
@@ -134,45 +290,127 @@ class ControlRoutesMixin:
 
     def do_PUT(self):
         parsed = urlparse(self.path)
-        if not self._check_write_auth(parsed.path):
+        if self._check_write_auth(parsed.path) is None:
             return
         return self._send_error_json("METHOD_NOT_ALLOWED", "PUT method is not supported", status=405)
 
     def do_DELETE(self):
         parsed = urlparse(self.path)
-        if not self._check_write_auth(parsed.path):
+        if self._check_write_auth(parsed.path) is None:
             return
         return self._send_error_json("METHOD_NOT_ALLOWED", "DELETE method is not supported", status=405)
+
+    def _read_json_body(self) -> tuple[bool, dict[str, Any]]:
+        raw_len = self.headers.get("Content-Length") if getattr(self, "headers", None) else None
+        if raw_len is None or str(raw_len).strip() == "":
+            self._send_error_json("LENGTH_REQUIRED", "Content-Length header is required", status=411)
+            return False, {}
+        try:
+            length = int(str(raw_len).strip())
+        except (TypeError, ValueError):
+            self._send_error_json("INVALID_CONTENT_LENGTH", "Invalid Content-Length header", status=400)
+            return False, {}
+        if length < 0:
+            self._send_error_json("INVALID_CONTENT_LENGTH", "Negative Content-Length header", status=400)
+            return False, {}
+        if length > 1_048_576:
+            self._send_error_json("PAYLOAD_TOO_LARGE", "Request payload exceeds 1 MiB limit", status=413)
+            return False, {}
+        if length == 0:
+            return True, {}
+        raw_body = self.rfile.read(length)
+        if len(raw_body) > 1_048_576:
+            self._send_error_json("PAYLOAD_TOO_LARGE", "Request payload exceeds 1 MiB limit", status=413)
+            return False, {}
+        try:
+            parsed_body = json.loads(raw_body.decode("utf-8"))
+        except Exception:
+            self._send_error_json("INVALID_JSON", "Malformed JSON request body", status=400)
+            return False, {}
+        return True, parsed_body if isinstance(parsed_body, dict) else {}
+
+    def _handle_auth_session_post(self, post_data: dict[str, Any]):
+        expected_token = get_env("WEB_UI_AUTH_TOKEN", "")
+        cli_addr = getattr(self, "client_address", None)
+        client_ip = (
+            cli_addr[0].strip().lower()
+            if (isinstance(cli_addr, (tuple, list)) and len(cli_addr) >= 1 and isinstance(cli_addr[0], str))
+            else ""
+        )
+        local_ips = {"127.0.0.1", "::1", "localhost"}
+        if expected_token:
+            provided = str(post_data.get("token") or post_data.get("password") or "")
+            if not provided or not hmac.compare_digest(expected_token, provided):
+                self._write_audit("web_auth", "create_session", "DENIED", details={"client_ip": client_ip})
+                return self._send_error_json("UNAUTHORIZED", "Invalid authentication token", status=401)
+        elif client_ip not in local_ips:
+            self._write_audit("web_auth", "create_session", "DENIED", details={"client_ip": client_ip})
+            return self._send_error_json("FORBIDDEN", "Remote session requires WEB_UI_AUTH_TOKEN", status=403)
+
+        username = str(post_data.get("username") or "operator").strip()[:64] or "operator"
+        sid = auth_manager.create_session(username=username, role=Role.OPERATOR)
+        sess = auth_manager.get_session(sid) or {}
+        csrf_token = str(sess.get("csrf_token") or "")
+
+        proto = (self.headers.get("X-Forwarded-Proto") or "").strip().lower() if getattr(self, "headers", None) else ""
+        cookie_parts = [f"{SESSION_COOKIE_NAME}={sid}", "HttpOnly", "SameSite=Strict", "Path=/"]
+        if proto == "https":
+            cookie_parts.append("Secure")
+        cookie_hdr = "; ".join(cookie_parts)
+
+        self._write_audit("web_auth", "create_session", "OK", actor=username, details={"role": Role.OPERATOR})
+        return self._send_json_response(
+            {
+                "ok": True,
+                "authenticated": True,
+                "username": username,
+                "role": Role.OPERATOR,
+                "csrf_token": csrf_token,
+            },
+            status=200,
+            extra_headers=[("Set-Cookie", cookie_hdr)],
+        )
 
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
-        if not self._check_write_auth(path):
-            return
-        raw_len = self.headers.get("Content-Length") if getattr(self, "headers", None) else None
-        if raw_len is None or str(raw_len).strip() == "":
-            return self._send_error_json("LENGTH_REQUIRED", "Content-Length header is required", status=411)
-        try:
-            length = int(str(raw_len).strip())
-        except (TypeError, ValueError):
-            return self._send_error_json("INVALID_CONTENT_LENGTH", "Invalid Content-Length header", status=400)
-        if length < 0:
-            return self._send_error_json("INVALID_CONTENT_LENGTH", "Negative Content-Length header", status=400)
-        if length > 1_048_576:
-            return self._send_error_json("PAYLOAD_TOO_LARGE", "Request payload exceeds 1 MiB limit", status=413)
-        post_data = {}
-        if length > 0:
-            raw_body = self.rfile.read(length)
-            if len(raw_body) > 1_048_576:
-                return self._send_error_json("PAYLOAD_TOO_LARGE", "Request payload exceeds 1 MiB limit", status=413)
-            try:
-                parsed_body = json.loads(raw_body.decode("utf-8"))
-                post_data = parsed_body if isinstance(parsed_body, dict) else {}
-            except Exception:
-                return self._send_error_json("INVALID_JSON", "Malformed JSON request body", status=400)
 
-        # 觸發台股報告生成 (強制同步更新大盤與報告，杜絕分數打架)
-        if path == "/api/taiwan/generate_report":
+        if path == "/api/auth/session":
+            if self._check_write_auth(path, require_session=False) is None:
+                return
+            ok_body, post_data = self._read_json_body()
+            if not ok_body:
+                return
+            return self._handle_auth_session_post(post_data)
+
+        session = self._check_write_auth(path, require_session=True)
+        if session is None:
+            return
+        actor = str(session.get("username") or "operator")
+
+        ok_body, post_data = self._read_json_body()
+        if not ok_body:
+            return
+
+        # 1. 台股官方代碼同步 (從原 GET ?sync=1 遷移至此 POST 端點)
+        if path == "/api/taiwan/universe/sync":
+            try:
+                sync_info = APP_STATE.tw_universe.sync_from_official_apis()
+                self._write_audit(
+                    "taiwan_universe",
+                    "sync_official",
+                    "OK",
+                    actor=actor,
+                    details={"total_symbols": (sync_info or {}).get("total_symbols")},
+                )
+                return self._send_json_response({"ok": True, "success": True, "sync_info": sync_info})
+            except Exception:
+                _logger.exception("POST /api/taiwan/universe/sync failed")
+                self._write_audit("taiwan_universe", "sync_official", "ERROR", actor=actor)
+                return self._send_error_json("UNIVERSE_SYNC_FAILED", "Failed to sync Taiwan universe", status=500)
+
+        # 2. 觸發台股報告生成 (強制同步更新大盤與報告，杜絕分數打架)
+        if path in ("/api/taiwan/generate_report", "/api/taiwan/report/generate"):
             try:
                 session_type = post_data.get("session_type", "盤前晨報")
                 market_info = APP_STATE.get_taiwan_market_analysis(force_refresh=True)
@@ -183,20 +421,31 @@ class ControlRoutesMixin:
                 with APP_STATE._state_lock:
                     APP_STATE.last_taiwan_report = rep
                     APP_STATE.last_taiwan_html = html_rep
+                self._write_audit(
+                    "taiwan_report",
+                    "generate_report",
+                    "OK",
+                    actor=actor,
+                    details={"session_type": session_type},
+                )
+                self._publish_sse("taiwan.report", {"session_type": session_type, "generated": True})
                 return self._send_json_response({"success": True, "content": rep, "html_content": html_rep})
             except Exception:
                 _logger.exception("POST /api/taiwan/generate_report failed")
+                self._write_audit("taiwan_report", "generate_report", "ERROR", actor=actor)
                 return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
-        # 切換執行模式 (本地沙盒 vs 幣安合約 Testnet vs Bitunix 實盤)
+        # 3. 切換執行模式 (本地沙盒 vs 幣安合約 Testnet vs Bitunix 實盤)
         if path == "/api/crypto/switch_mode":
-            mode = post_data.get("mode", "BINANCE_TESTNET")
+            mode = str(post_data.get("mode", "BINANCE_TESTNET"))
             with APP_STATE._state_lock:
                 APP_STATE.execution_mode = mode
             APP_STATE.add_log(f"已切換加密操盤模式為: 【{mode}】")
+            self._write_audit("crypto_control", "switch_mode", "OK", actor=actor, details={"mode": mode})
+            self._publish_sse("crypto.mode", {"mode": mode})
             return self._send_json_response({"success": True, "mode": mode})
 
-        # 啟動 / 暫停機器人
+        # 4. 啟動 / 暫停機器人
         if path == "/api/crypto/bot_control":
             action = post_data.get("action")
             strat = post_data.get("strategy")
@@ -212,6 +461,14 @@ class ControlRoutesMixin:
             with APP_STATE._state_lock:
                 bot_running = APP_STATE.bot_running
                 bot_strategy = APP_STATE.bot_strategy_name
+            self._write_audit(
+                "crypto_control",
+                "bot_control",
+                "OK",
+                actor=actor,
+                details={"action": action, "strategy": bot_strategy, "bot_running": bot_running},
+            )
+            self._publish_sse("crypto.bot", {"bot_running": bot_running, "strategy": bot_strategy})
             return self._send_json_response(
                 {
                     "success": True,
@@ -220,22 +477,73 @@ class ControlRoutesMixin:
                 }
             )
 
-        # 加密貨幣手動下單 / 平倉
+        # 5. 加密貨幣手動下單 / 平倉
         if path == "/api/crypto/order":
             action = post_data.get("action")
             with APP_STATE._state_lock:
                 exec_mode = APP_STATE.execution_mode
                 bot = APP_STATE.active_bot
             if action == "partial_close":
+                ok_params, err_msg = _validate_order_params(post_data, action="partial_close")
+                if not ok_params:
+                    return self._send_error_json("INVALID_ORDER_PARAMS", err_msg, status=400)
                 pct = float(post_data.get("pct", 0.5))
                 symbol = post_data.get("symbol", bot.symbol)
+                if exec_mode == "BITUNIX_LIVE":
+                    positions = APP_STATE.bitunix_client.fetch_positions() or []
+                    _target_sym = str(symbol or "").replace("/", "").upper()
+                    for pos in positions:
+                        _pos_sym = str(pos.get("symbol") or "").replace("/", "").upper()
+                        if _target_sym and _pos_sym and _pos_sym != _target_sym:
+                            continue
+                        contracts = abs(float(pos.get("contracts") or pos.get("positionAmt") or 0.0))
+                        if contracts > 0:
+                            close_qty = round(contracts * pct, 4)
+                            pos_side = str(pos.get("side") or "LONG").upper()
+                            close_side = "SELL" if pos_side == "LONG" else "BUY"
+                            res = _invoke_with_supported_kwargs(
+                                APP_STATE.bitunix_client.create_order,
+                                symbol=symbol,
+                                side=close_side,
+                                order_type="market",
+                                amount=close_qty,
+                                reduce_only=True,
+                            )
+                            APP_STATE.add_log(
+                                f"Bitunix 實盤部分減倉 ({int(pct * 100)}%): {close_side} {close_qty} {symbol} (reduce_only=True)"
+                            )
+                            self._write_audit(
+                                "crypto_order",
+                                "partial_close",
+                                "OK" if res.get("success") else "FAILED",
+                                actor=actor,
+                                entity_type="symbol",
+                                entity_id=str(symbol),
+                                details={"mode": exec_mode, "side": close_side, "qty": close_qty, "reduce_only": True},
+                            )
+                            self._publish_sse(
+                                "crypto.order",
+                                {
+                                    "action": "partial_close",
+                                    "mode": exec_mode,
+                                    "symbol": str(symbol),
+                                    "side": close_side,
+                                    "amount": close_qty,
+                                    "success": bool(res.get("success")),
+                                },
+                            )
+                            return self._send_json_response(res)
+                    self._write_audit(
+                        "crypto_order", "partial_close", "NO_POSITION", actor=actor, entity_type="symbol", entity_id=str(symbol)
+                    )
+                    return self._send_json_response({"success": False, "message": "目前無持倉可減倉"})
                 if exec_mode == "BINANCE_TESTNET":
                     positions = APP_STATE.testnet_client.fetch_positions() or []
                     _target_sym = str(symbol or "").replace("/", "").upper()
                     for pos in positions:
                         _pos_sym = str(pos.get("symbol") or "").replace("/", "").upper()
                         if _target_sym and _pos_sym and _pos_sym != _target_sym:
-                            continue  # P103: Never close a different symbol's position!
+                            continue
                         contracts = abs(float(pos.get("contracts") or pos.get("positionAmt") or 0.0))
                         if contracts > 0:
                             close_qty = round(contracts * pct, 4)
@@ -244,54 +552,210 @@ class ControlRoutesMixin:
                             res = APP_STATE.testnet_client.create_order(
                                 symbol=symbol, side=close_side, order_type="market", amount=close_qty, reduce_only=True
                             )
-                            APP_STATE.add_log(f"幣安 Testnet 部分減倉 ({int(pct*100)}%): {close_side} {close_qty} {symbol} (reduce_only=True)")
+                            APP_STATE.add_log(
+                                f"幣安 Testnet 部分減倉 ({int(pct * 100)}%): {close_side} {close_qty} {symbol} (reduce_only=True)"
+                            )
+                            self._write_audit(
+                                "crypto_order",
+                                "partial_close",
+                                "OK" if res.get("success") else "FAILED",
+                                actor=actor,
+                                entity_type="symbol",
+                                entity_id=str(symbol),
+                                details={"mode": exec_mode, "side": close_side, "qty": close_qty, "reduce_only": True},
+                            )
                             return self._send_json_response(res)
+                    self._write_audit(
+                        "crypto_order", "partial_close", "NO_POSITION", actor=actor, entity_type="symbol", entity_id=str(symbol)
+                    )
                     return self._send_json_response({"success": False, "message": "目前無持倉可減倉"})
-                elif bot.position > 0:
-                    close_qty = round(bot.position * pct, 4)
+
+                raw_pos = float(getattr(bot, "position", 0.0) or 0.0)
+                if abs(raw_pos) > 0:
+                    pos_side = str(getattr(bot, "position_side", "LONG" if raw_pos > 0 else "SHORT") or "FLAT").upper()
+                    if raw_pos < 0:
+                        pos_side = "SHORT"
+                    close_side = "BUY" if pos_side == "SHORT" else "SELL"
+                    close_qty = round(abs(raw_pos) * pct, 4)
                     ticker = APP_STATE.testnet_client.fetch_ticker(bot.symbol)
-                    bot.execute_paper_order("SELL", close_qty, ticker.get("last") or bot.entry_price, reason="Web UI 部分減倉")
-                    APP_STATE.add_log(f"沙盒部分減倉 ({int(pct*100)}%): {close_qty} {bot.symbol}")
-                    return self._send_json_response({"success": True, "message": f"已完成 {int(pct*100)}% 減倉"})
+                    px = ticker.get("last") or getattr(bot, "entry_price", 0.0)
+                    _invoke_with_supported_kwargs(
+                        bot.execute_paper_order,
+                        close_side,
+                        close_qty,
+                        px,
+                        reason="Web UI 部分減倉",
+                        reduce_only=True,
+                    )
+                    APP_STATE.add_log(
+                        f"沙盒部分減倉 ({int(pct * 100)}%): {close_side} {close_qty} {bot.symbol} (reduce_only=True)"
+                    )
+                    self._write_audit(
+                        "crypto_order",
+                        "partial_close",
+                        "OK",
+                        actor=actor,
+                        entity_type="symbol",
+                        entity_id=str(bot.symbol),
+                        details={"mode": exec_mode, "side": close_side, "qty": close_qty, "reduce_only": True},
+                    )
+                    return self._send_json_response(
+                        {
+                            "success": True,
+                            "side": close_side,
+                            "amount": close_qty,
+                            "reduce_only": True,
+                            "message": f"已完成 {int(pct * 100)}% 減倉",
+                        }
+                    )
+                self._write_audit(
+                    "crypto_order", "partial_close", "NO_POSITION", actor=actor, entity_type="symbol", entity_id=str(symbol)
+                )
                 return self._send_json_response({"success": False, "message": "目前無持倉可減倉"})
 
-            side = post_data.get("side", "buy").upper()
+            ok_params, err_msg = _validate_order_params(post_data, action="order")
+            if not ok_params:
+                return self._send_error_json("INVALID_ORDER_PARAMS", err_msg, status=400)
+            side = str(post_data.get("side", "buy")).upper()
             amount = float(post_data.get("amount", 0.01))
             symbol = post_data.get("symbol", bot.symbol)
             order_type = str(post_data.get("order_type", "market")).lower()
             limit_price = post_data.get("price")
             leverage = post_data.get("leverage")
+            reduce_only = bool(post_data.get("reduce_only", False))
+            raw_sl = post_data.get("stop_loss")
+            raw_tp = post_data.get("take_profit")
+            stop_loss = float(raw_sl) if raw_sl is not None and str(raw_sl).strip() != "" else None
+            take_profit = float(raw_tp) if raw_tp is not None and str(raw_tp).strip() != "" else None
+
             if leverage and exec_mode == "BINANCE_TESTNET" and getattr(APP_STATE.testnet_client, "exchange", None):
                 try:
-                    APP_STATE.testnet_client.exchange.fapiPrivatePostLeverage({"symbol": symbol.replace("/", ""), "leverage": int(leverage)})
+                    APP_STATE.testnet_client.exchange.fapiPrivatePostLeverage(
+                        {"symbol": str(symbol).replace("/", ""), "leverage": int(leverage)}
+                    )
                 except Exception as _silent_exc:
-                    _logger.debug("web_ui/server.py:L2164 suppressed exception: %s", _silent_exc)
+                    _logger.debug("Leverage update skipped: %s", _silent_exc)
+
+            order_kwargs: dict[str, Any] = {
+                "symbol": symbol,
+                "side": side,
+                "order_type": order_type,
+                "amount": amount,
+                "reduce_only": reduce_only,
+            }
+            if order_type == "limit" and limit_price is not None:
+                order_kwargs["price"] = float(limit_price)
+            if stop_loss is not None:
+                order_kwargs["stop_loss"] = stop_loss
+            if take_profit is not None:
+                order_kwargs["take_profit"] = take_profit
 
             if exec_mode == "BITUNIX_LIVE":
-                res = APP_STATE.bitunix_client.create_order(
-                    symbol=symbol, side=side, order_type=order_type, amount=amount
-                )
+                res = _invoke_with_supported_kwargs(APP_STATE.bitunix_client.create_order, **order_kwargs)
+                if res.get("success"):
+                    if stop_loss is not None:
+                        bot.active_stop_loss = stop_loss
+                    if take_profit is not None:
+                        bot.active_take_profit = take_profit
                 APP_STATE.add_log(f"Bitunix 實盤下單回報: {res.get('message')}")
+                self._write_audit(
+                    "crypto_order",
+                    "place_order",
+                    "OK" if res.get("success") else "FAILED",
+                    actor=actor,
+                    entity_type="symbol",
+                    entity_id=str(symbol),
+                    details={
+                        "mode": exec_mode,
+                        "side": side,
+                        "amount": amount,
+                        "reduce_only": reduce_only,
+                        "stop_loss": stop_loss,
+                        "take_profit": take_profit,
+                    },
+                )
+                self._publish_sse(
+                    "crypto.order",
+                    {
+                        "action": "place_order",
+                        "mode": exec_mode,
+                        "symbol": str(symbol),
+                        "side": side,
+                        "amount": amount,
+                        "success": bool(res.get("success")),
+                    },
+                )
                 return self._send_json_response(res)
             elif exec_mode == "BINANCE_TESTNET":
-                res = APP_STATE.testnet_client.create_order(
-                    symbol=symbol, side=side, order_type=order_type, amount=amount, price=float(limit_price) if (order_type == "limit" and limit_price) else None
-                )
+                res = _invoke_with_supported_kwargs(APP_STATE.testnet_client.create_order, **order_kwargs)
+                if res.get("success"):
+                    if stop_loss is not None:
+                        bot.active_stop_loss = stop_loss
+                    if take_profit is not None:
+                        bot.active_take_profit = take_profit
                 APP_STATE.add_log(f"幣安合約 Testnet 下單回報: {res.get('message')}")
+                self._write_audit(
+                    "crypto_order",
+                    "place_order",
+                    "OK" if res.get("success") else "FAILED",
+                    actor=actor,
+                    entity_type="symbol",
+                    entity_id=str(symbol),
+                    details={
+                        "mode": exec_mode,
+                        "side": side,
+                        "amount": amount,
+                        "reduce_only": reduce_only,
+                        "stop_loss": stop_loss,
+                        "take_profit": take_profit,
+                    },
+                )
                 return self._send_json_response(res)
             else:  # PAPER_SANDBOX
                 ticker = APP_STATE.testnet_client.fetch_ticker(symbol)
-                price = ticker["last"]
-                bot.execute_paper_order(side, amount, price, reason="Web UI 手動下單")
+                price = float(limit_price) if (order_type == "limit" and limit_price) else ticker["last"]
+                _invoke_with_supported_kwargs(
+                    bot.execute_paper_order,
+                    side,
+                    amount,
+                    price,
+                    reason="Web UI 手動下單",
+                    reduce_only=reduce_only,
+                    stop_loss=stop_loss,
+                    take_profit=take_profit,
+                )
+                if stop_loss is not None:
+                    bot.active_stop_loss = stop_loss
+                if take_profit is not None:
+                    bot.active_take_profit = take_profit
                 APP_STATE.add_log(f"沙盒訂單成交: {side} {amount} {symbol} @ {price:.2f}")
+                self._write_audit(
+                    "crypto_order",
+                    "place_order",
+                    "OK",
+                    actor=actor,
+                    entity_type="symbol",
+                    entity_id=str(symbol),
+                    details={
+                        "mode": exec_mode,
+                        "side": side,
+                        "amount": amount,
+                        "reduce_only": reduce_only,
+                        "stop_loss": stop_loss,
+                        "take_profit": take_profit,
+                    },
+                )
                 return self._send_json_response(
                     {
                         "success": True,
+                        "reduce_only": reduce_only,
+                        "stop_loss": stop_loss,
+                        "take_profit": take_profit,
                         "message": f"沙盒訂單已成交: {side} {amount} {symbol}",
                     }
                 )
 
-        # 加密貨幣一鍵平倉
+        # 6. 加密貨幣一鍵平倉
         if path == "/api/crypto/close_all":
             with APP_STATE._state_lock:
                 exec_mode = APP_STATE.execution_mode
@@ -299,41 +763,106 @@ class ControlRoutesMixin:
             if exec_mode == "BITUNIX_LIVE":
                 res = APP_STATE.bitunix_client.close_all_positions()
                 APP_STATE.add_log("Bitunix 實盤一鍵全平倉完成")
+                self._write_audit(
+                    "crypto_order", "close_all", "OK" if res.get("success") else "FAILED", actor=actor, details={"mode": exec_mode}
+                )
+                self._publish_sse(
+                    "crypto.order",
+                    {
+                        "action": "place_order",
+                        "mode": exec_mode,
+                        "symbol": str(symbol),
+                        "side": side,
+                        "amount": amount,
+                        "success": bool(res.get("success")),
+                    },
+                )
                 return self._send_json_response(res)
             elif exec_mode == "BINANCE_TESTNET":
                 res = APP_STATE.testnet_client.close_all_positions()
                 APP_STATE.add_log(f"幣安合約 Testnet 一鍵平倉: {res.get('message')}")
+                self._write_audit(
+                    "crypto_order", "close_all", "OK" if res.get("success") else "FAILED", actor=actor, details={"mode": exec_mode}
+                )
                 return self._send_json_response(res)
             else:  # PAPER_SANDBOX
-                if bot.position > 0:
+                raw_pos = float(getattr(bot, "position", 0.0) or 0.0)
+                close_side = None
+                close_qty = 0.0
+                if abs(raw_pos) > 0:
+                    pos_side = str(getattr(bot, "position_side", "LONG" if raw_pos > 0 else "SHORT") or "FLAT").upper()
+                    if raw_pos < 0:
+                        pos_side = "SHORT"
+                    close_side = "BUY" if pos_side == "SHORT" else "SELL"
+                    close_qty = abs(raw_pos)
                     ticker = APP_STATE.testnet_client.fetch_ticker(bot.symbol)
-                    bot.execute_paper_order(
-                        "SELL",
-                        bot.position,
-                        ticker["last"],
+                    _invoke_with_supported_kwargs(
+                        bot.execute_paper_order,
+                        close_side,
+                        close_qty,
+                        ticker.get("last") or getattr(bot, "entry_price", 0.0),
                         reason="Web UI 一鍵全數平倉",
+                        reduce_only=True,
                     )
                 APP_STATE.add_log("UI 執行一鍵平倉完成 (沙盒部位結清)")
-                return self._send_json_response({"success": True, "message": "沙盒持倉已全部結清！"})
+                self._write_audit(
+                    "crypto_order",
+                    "close_all",
+                    "OK",
+                    actor=actor,
+                    entity_type="symbol",
+                    entity_id=str(bot.symbol),
+                    details={"mode": exec_mode, "close_side": close_side, "close_qty": close_qty, "reduce_only": True},
+                )
+                return self._send_json_response(
+                    {
+                        "success": True,
+                        "close_side": close_side,
+                        "close_qty": close_qty,
+                        "reduce_only": True,
+                        "message": "沙盒持倉已全部結清！",
+                    }
+                )
 
-        # WorldQuant BRAIN: 提交與儲存 Alpha
-        # POST /api/brain/challenge_score：手動觸發從 BRAIN Challenge 同步或匯入 JSON 快照
-        if path == "/api/brain/challenge_score":
+        # 7. POST /api/brain/challenge_score (及 /refresh 別名)
+        if path in ("/api/brain/challenge_score", "/api/brain/challenge_score/refresh"):
             payload_in = post_data.get("payload")
             if isinstance(payload_in, dict) and payload_in:
                 snap = APP_STATE.brain_score_tracker.record(
                     parse_score_payload(payload_in, source="MANUAL_CHALLENGE_IMPORT")
                 )
-                return self._send_json_response({"success": True, "source": "MANUAL_CHALLENGE_IMPORT", "snapshot": snap.raw_payload})
+                self._write_audit("brain_score", "import_challenge_score", "OK", actor=actor)
+                return self._send_json_response(
+                    {"success": True, "source": "MANUAL_CHALLENGE_IMPORT", "snapshot": snap.raw_payload}
+                )
             res = APP_STATE.brain_client.fetch_challenge_score()
             if res.get("success") and isinstance(res.get("payload"), dict):
                 snap = APP_STATE.brain_score_tracker.record(
                     parse_score_payload(res["payload"], source="AUTHENTICATED_CHALLENGE_API")
                 )
-                return self._send_json_response({"success": True, "source": "AUTHENTICATED_CHALLENGE_API", "endpoint": res.get("endpoint")})
-            return self._send_json_response({"success": False, "error": res.get("error", "無法連線取得 Challenge 分數"), "status": res.get("status")}, status=200)
+                self._write_audit(
+                    "brain_score",
+                    "refresh_challenge_score",
+                    "OK",
+                    actor=actor,
+                    details={"endpoint": res.get("endpoint")},
+                )
+                return self._send_json_response(
+                    {"success": True, "source": "AUTHENTICATED_CHALLENGE_API", "endpoint": res.get("endpoint")}
+                )
+            self._write_audit(
+                "brain_score",
+                "refresh_challenge_score",
+                "FAILED",
+                actor=actor,
+                details={"status": res.get("status")},
+            )
+            return self._send_json_response(
+                {"success": False, "error": res.get("error", "無法連線取得 Challenge 分數"), "status": res.get("status")},
+                status=200,
+            )
 
-        # POST /api/brain/iqc/recalculate：僅從後端可信 Vault 重算 IQC 評分（忽略任何用戶端傳入指標，並依 input_snapshot_hash 冪等）
+        # 8. POST /api/brain/iqc/recalculate
         if path == "/api/brain/iqc/recalculate":
             from worldquant_brain.iqc_scoring import (
                 IQC_POLICY_VERSION,
@@ -341,25 +870,42 @@ class ControlRoutesMixin:
                 build_iqc_input_from_trusted_record,
                 evaluate_iqc_candidate,
             )
+
             aid = str((post_data or {}).get("alpha_id") or "").strip()
             vault_rows = APP_STATE.alpha_vault.list_alphas()
             repo = IQCScoringRepository(APP_STATE.alpha_vault.db_path)
             if aid:
                 target = None
                 for row in vault_rows:
-                    if str(row.get("id")) == aid or str(row.get("brain_alpha_id")) == aid or str(row.get("name")) == f"BRAIN_{aid}":
+                    if (
+                        str(row.get("id")) == aid
+                        or str(row.get("brain_alpha_id")) == aid
+                        or str(row.get("name")) == f"BRAIN_{aid}"
+                    ):
                         target = dict(row)
                         break
                 if target is None:
+                    self._write_audit("brain_iqc", "recalculate", "NOT_FOUND", actor=actor, entity_id=aid)
                     return self._send_error_json("ALPHA_NOT_FOUND", f"找不到 Alpha: {aid}", status=404)
                 rep = evaluate_iqc_candidate(build_iqc_input_from_trusted_record(target))
                 audit_id, created = repo.save_report_if_changed(rep)
-                return self._send_json_response({
-                    "ok": True,
-                    "audit_id": audit_id,
-                    "audit_created": created,
-                    **rep.to_dict(),
-                })
+                self._write_audit(
+                    "brain_iqc",
+                    "recalculate",
+                    "OK",
+                    actor=actor,
+                    entity_type="alpha",
+                    entity_id=aid,
+                    details={"audit_id": audit_id, "audit_created": created},
+                )
+                return self._send_json_response(
+                    {
+                        "ok": True,
+                        "audit_id": audit_id,
+                        "audit_created": created,
+                        **rep.to_dict(),
+                    }
+                )
             recalculated = []
             for row in vault_rows:
                 rep = evaluate_iqc_candidate(build_iqc_input_from_trusted_record(dict(row)))
@@ -368,14 +914,46 @@ class ControlRoutesMixin:
                 item["audit_id"] = audit_id
                 item["audit_created"] = created
                 recalculated.append(item)
-            return self._send_json_response({
-                "ok": True,
-                "policy_version": IQC_POLICY_VERSION,
-                "count": len(recalculated),
-                "candidates": recalculated,
-            })
+            self._write_audit(
+                "brain_iqc",
+                "recalculate_all",
+                "OK",
+                actor=actor,
+                details={"count": len(recalculated)},
+            )
+            return self._send_json_response(
+                {
+                    "ok": True,
+                    "policy_version": IQC_POLICY_VERSION,
+                    "count": len(recalculated),
+                    "candidates": recalculated,
+                }
+            )
 
+        # 9. POST /api/brain/submit_alpha (Fail-closed 409 Conflict when frozen)
         if path == "/api/brain/submit_alpha":
+            if not is_auto_submit_enabled():
+                self._write_audit(
+                    "brain_submit",
+                    "submit_alpha",
+                    "BLOCKED_FROZEN",
+                    actor=actor,
+                    details={"brain_auto_submit_enabled": False},
+                )
+                return self._send_json_response(
+                    {
+                        "ok": False,
+                        "success": False,
+                        "status": "SUBMISSION_FROZEN",
+                        "error": {
+                            "code": "SUBMISSION_FROZEN",
+                            "message": "BRAIN submission is frozen (BRAIN_AUTO_SUBMIT_ENABLED=false)",
+                            "retryable": False,
+                        },
+                    },
+                    status=409,
+                )
+
             name = post_data.get("name", "Custom_Alpha")
             expr = post_data.get("expression", "").strip()
             sharpe = float(post_data.get("sharpe", 1.35))
@@ -400,6 +978,7 @@ class ControlRoutesMixin:
                     "status": "QUALIFICATION_FAILED",
                     "error": res.get("message", "未達 BRAIN 門檻，已攔截提交"),
                 }
+                self._write_audit("brain_submit", "submit_alpha", "QUALIFICATION_FAILED", actor=actor)
                 return self._send_json_response(res)
 
             if brain_alpha_id:
@@ -426,19 +1005,50 @@ class ControlRoutesMixin:
                 else:
                     res["deleted_from_vault"] = False
                     res["message"] = f"Alpha 模擬資料已保留，但官方提交未完成 [{_sub_status}]: {brain_submit_res.get('error')}"
+            self._write_audit(
+                "brain_submit",
+                "submit_alpha",
+                "OK" if res.get("success") else "FAILED",
+                actor=actor,
+                entity_id=brain_alpha_id or name,
+            )
             return self._send_json_response(res)
 
-        # POST /api/brain/submit_direct：對已有官方 brain_alpha_id 的因子直接執行 IS-Check + 正式 Submit（不再重跑 Simulate），送出成功即從清單移除
+        # 10. POST /api/brain/submit_direct (Fail-closed 409 Conflict when frozen)
         if path == "/api/brain/submit_direct":
+            if not is_auto_submit_enabled():
+                self._write_audit(
+                    "brain_submit",
+                    "submit_direct",
+                    "BLOCKED_FROZEN",
+                    actor=actor,
+                    details={"brain_auto_submit_enabled": False},
+                )
+                return self._send_json_response(
+                    {
+                        "ok": False,
+                        "success": False,
+                        "status": "SUBMISSION_FROZEN",
+                        "error": {
+                            "code": "SUBMISSION_FROZEN",
+                            "message": "BRAIN submission is frozen (BRAIN_AUTO_SUBMIT_ENABLED=false)",
+                            "retryable": False,
+                        },
+                    },
+                    status=409,
+                )
             try:
                 brain_alpha_id = str(post_data.get("brain_alpha_id") or post_data.get("alpha_id") or "").strip()
                 if brain_alpha_id.startswith("BRAIN_"):
-                    brain_alpha_id = brain_alpha_id[len("BRAIN_"):]
+                    brain_alpha_id = brain_alpha_id[len("BRAIN_") :]
                 vault_id = post_data.get("vault_id")
                 if not brain_alpha_id:
+                    self._write_audit("brain_submit", "submit_direct", "INVALID_INPUT", actor=actor)
                     return self._send_error_json("MISSING_BRAIN_ALPHA_ID", "缺少官方 BRAIN Alpha ID，請先執行模擬", status=400)
                 max_daily = int(os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS", "2") or "2")
-                sub_res = APP_STATE.brain_client.submit_alpha(brain_alpha_id, max_daily_submissions=max_daily, enforce_checks=True)
+                sub_res = APP_STATE.brain_client.submit_alpha(
+                    brain_alpha_id, max_daily_submissions=max_daily, enforce_checks=True
+                )
                 if sub_res.get("success"):
                     if vault_id is not None and str(vault_id).isdigit():
                         APP_STATE.alpha_vault.delete_alpha(int(vault_id))
@@ -446,7 +1056,15 @@ class ControlRoutesMixin:
                         if str(_va.get("brain_alpha_id") or "") == brain_alpha_id or str(_va.get("name") or "") == f"BRAIN_{brain_alpha_id}":
                             APP_STATE.alpha_vault.delete_alpha(int(_va["id"]))
                     APP_STATE.add_log(f"🏆 [BRAIN 直接正式送出成功] Alpha {brain_alpha_id} 已通過官方驗證並正式送出，已移出清單！")
-                    return self._send_json_response({"success": True, "alpha_id": brain_alpha_id, "message": f"Alpha {brain_alpha_id} 已正式送出至 WorldQuant BRAIN 並從清單移除！", "result": sub_res})
+                    self._write_audit("brain_submit", "submit_direct", "OK", actor=actor, entity_id=brain_alpha_id)
+                    return self._send_json_response(
+                        {
+                            "success": True,
+                            "alpha_id": brain_alpha_id,
+                            "message": f"Alpha {brain_alpha_id} 已正式送出至 WorldQuant BRAIN 並從清單移除！",
+                            "result": sub_res,
+                        }
+                    )
                 _sub_st = str(sub_res.get("status") or "")
                 _should_delete = (
                     _sub_st in ("SUBMISSION_CHECK_FAILED", "SUBMIT_REJECTED")
@@ -462,40 +1080,84 @@ class ControlRoutesMixin:
                         if str(_va.get("brain_alpha_id") or "") == brain_alpha_id or str(_va.get("name") or "") == f"BRAIN_{brain_alpha_id}":
                             if APP_STATE.alpha_vault.delete_alpha(int(_va["id"])):
                                 deleted = True
-                    APP_STATE.add_log(f"⚠️ [BRAIN 驗證失敗已刪除] Alpha {brain_alpha_id} ({_sub_st}: {sub_res.get('error')}) 已從清單移除")
-                return self._send_json_response({"success": False, "alpha_id": brain_alpha_id, "deleted_from_vault": deleted, "message": f"未通過官方提交檢查或已達每日上限 [{_sub_st}]: {sub_res.get('error')}", "result": sub_res})
+                    APP_STATE.add_log(
+                        f"⚠️ [BRAIN 驗證失敗已刪除] Alpha {brain_alpha_id} ({_sub_st}: {sub_res.get('error')}) 已從清單移除"
+                    )
+                self._write_audit(
+                    "brain_submit",
+                    "submit_direct",
+                    "FAILED",
+                    actor=actor,
+                    entity_id=brain_alpha_id,
+                    details={"status": _sub_st, "deleted_from_vault": deleted},
+                )
+                return self._send_json_response(
+                    {
+                        "success": False,
+                        "alpha_id": brain_alpha_id,
+                        "deleted_from_vault": deleted,
+                        "message": f"未通過官方提交檢查或已達每日上限 [{_sub_st}]: {sub_res.get('error')}",
+                        "result": sub_res,
+                    }
+                )
             except Exception:
                 _logger.exception("POST /api/brain/submit_direct failed")
+                self._write_audit("brain_submit", "submit_direct", "ERROR", actor=actor)
                 return self._send_error_json("SUBMIT_DIRECT_FAILED", "Direct submission failed", status=500)
 
+        # 11. POST /api/brain/simulations/manual
         if path == "/api/brain/simulations/manual":
             try:
                 expr = str(post_data.get("expression") or "").strip()
                 if not expr:
+                    self._write_audit("brain_sim", "manual_simulation", "INVALID_INPUT", actor=actor)
                     return self._send_error_json("INVALID_EXPRESSION", "Alpha expression is required", status=400)
-                requested_by = str(post_data.get("requested_by") or "manual-ui")
+                requested_by = str(post_data.get("requested_by") or actor or "manual-ui")
                 priority = max(80, min(100, int(post_data.get("priority", 100))))
                 job, is_new = APP_STATE.brain_job_queue.create_job(
-                    expr, settings=post_data.get("settings"), auto_submit=False,
-                    priority=priority, source="MANUAL", requested_by=requested_by,
-                    manual_note=post_data.get("manual_note"), simulation_only=True,
+                    expr,
+                    settings=post_data.get("settings"),
+                    auto_submit=False,
+                    priority=priority,
+                    source="MANUAL",
+                    requested_by=requested_by,
+                    manual_note=post_data.get("manual_note"),
+                    simulation_only=True,
                 )
                 if is_new:
                     APP_STATE._record_brain_experiment_started(job)
-                return self._send_json_response({
-                    "success": True, "created": is_new, "job_id": job.job_id,
-                    "priority": job.priority, "source": job.source,
-                    "simulation_only": True, "status": job.status.value,
-                }, status=202)
+                self._write_audit(
+                    "brain_sim",
+                    "manual_simulation",
+                    "OK",
+                    actor=actor,
+                    entity_type="brain_job",
+                    entity_id=job.job_id,
+                    details={"created": is_new, "priority": job.priority},
+                )
+                return self._send_json_response(
+                    {
+                        "success": True,
+                        "created": is_new,
+                        "job_id": job.job_id,
+                        "priority": job.priority,
+                        "source": job.source,
+                        "simulation_only": True,
+                        "status": job.status.value,
+                    },
+                    status=202,
+                )
             except Exception as exc:
                 _logger.exception("POST /api/brain/simulations/manual failed")
+                self._write_audit("brain_sim", "manual_simulation", "ERROR", actor=actor)
                 return self._send_error_json("MANUAL_QUEUE_FAILED", type(exc).__name__, status=500)
 
-        # 🚀 POST /api/brain/simulations：建立非同步送測 job (符合 docs/BRAIN_WEB_API_ASYNC_FIX_SPEC.md)
+        # 12. POST /api/brain/simulations
         if path == "/api/brain/simulations":
             try:
                 expr = post_data.get("expression") or post_data.get("regular") or ""
                 if not expr or not expr.strip():
+                    self._write_audit("brain_sim", "create_simulation", "INVALID_INPUT", actor=actor)
                     return self._send_error_json("INVALID_EXPRESSION", "Alpha 表達式不可為空", status=400)
 
                 settings = post_data.get("settings")
@@ -507,7 +1169,15 @@ class ControlRoutesMixin:
                 APP_STATE.add_log(
                     f"🚀 [Quant 測試佇列] Alpha Job {job.job_id} ({'新增' if is_new else '去重複用'}) 已排入"
                 )
-
+                self._write_audit(
+                    "brain_sim",
+                    "create_simulation",
+                    "OK",
+                    actor=actor,
+                    entity_type="brain_job",
+                    entity_id=job.job_id,
+                    details={"created": is_new, "auto_submit": auto_submit},
+                )
                 return self._send_json_response(
                     {
                         "ok": True,
@@ -520,16 +1190,17 @@ class ControlRoutesMixin:
                 )
             except Exception:
                 _logger.exception("POST /api/brain/simulations failed")
+                self._write_audit("brain_sim", "create_simulation", "ERROR", actor=actor)
                 return self._send_error_json("INTERNAL_SERVER_ERROR", "建立送測作業失敗", status=500)
 
-        # 🚀 一鍵自動送出至 Quant 測試 (向後相容舊端點，升級為 202 非同步 job 回應)
+        # 13. POST /api/brain/test_alpha
         if path == "/api/brain/test_alpha":
             try:
-                post_data.get("alpha_id")
                 expr = post_data.get("expression", "")
                 target_engine = post_data.get("target_engine", "worldquant")
 
                 if target_engine == "crypto_bot":
+                    self._write_audit("brain_sim", "test_alpha", "UNSUPPORTED_ENGINE", actor=actor)
                     return self._send_error_json(
                         "UNSUPPORTED_ENGINE",
                         "股票橫截面 FASTEXPR 因子不適用於單一加密貨幣時間序列，該功能已禁用。",
@@ -537,15 +1208,26 @@ class ControlRoutesMixin:
                     )
 
                 if not expr or not expr.strip():
+                    self._write_audit("brain_sim", "test_alpha", "INVALID_INPUT", actor=actor)
                     return self._send_error_json("INVALID_EXPRESSION", "Alpha 表達式不可為空", status=400)
 
                 vault_id = post_data.get("vault_id") or post_data.get("alpha_id")
                 auto_submit = bool(post_data.get("auto_submit", True))
                 job, is_new = APP_STATE.brain_job_queue.create_job(
-                    expr, vault_id=int(vault_id) if vault_id is not None and str(vault_id).isdigit() else None, auto_submit=auto_submit
+                    expr,
+                    vault_id=int(vault_id) if vault_id is not None and str(vault_id).isdigit() else None,
+                    auto_submit=auto_submit,
                 )
                 APP_STATE.add_log(f"🚀 [Quant 測試送出] Job {job.job_id} 已排入非同步背景輪詢")
-
+                self._write_audit(
+                    "brain_sim",
+                    "test_alpha",
+                    "OK",
+                    actor=actor,
+                    entity_type="brain_job",
+                    entity_id=job.job_id,
+                    details={"created": is_new},
+                )
                 return self._send_json_response(
                     {
                         "ok": True,
@@ -561,10 +1243,12 @@ class ControlRoutesMixin:
                 )
             except Exception as e:
                 _logger.exception("POST /api/brain/test_alpha failed")
+                self._write_audit("brain_sim", "test_alpha", "ERROR", actor=actor)
                 return self._send_error_json(
                     "INTERNAL_SERVER_ERROR",
                     f"WorldQuant 模擬請求處理失敗: {type(e).__name__}",
                     status=500,
                 )
 
+        self._write_audit("web_control", "unknown_post", "NOT_FOUND", actor=actor, details={"path": path})
         return self._send_error_json("NOT_FOUND", "Endpoint not found", status=404)

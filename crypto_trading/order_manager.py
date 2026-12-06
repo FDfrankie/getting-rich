@@ -369,23 +369,43 @@ class OrderManager:
                 "message": "下單呼叫超時或異常，已鎖定 UNKNOWN 狀態，請向遠端交易所對帳確認，切勿盲目重送",
             }
 
-    def has_unknown_orders(self, symbol: str | None = None) -> bool:
-        """Return True if any persisted order is currently in OrderState.UNKNOWN."""
+    def has_unknown_orders(self, symbol: str | None = None, *, stale_ack_seconds: float = 300.0) -> bool:
+        """Return True if any persisted order is UNKNOWN or has been stuck in ACKNOWLEDGED past stale_ack_seconds."""
         try:
             with _DB_LOCK:
                 conn = self._connect()
                 try:
+                    states = (OrderState.UNKNOWN.value, OrderState.ACKNOWLEDGED.value)
                     if symbol:
-                        row = conn.execute(
-                            "SELECT 1 FROM idempotent_orders WHERE symbol = ? AND state = ? LIMIT 1",
-                            (str(symbol), OrderState.UNKNOWN.value),
-                        ).fetchone()
+                        rows = conn.execute(
+                            "SELECT state, updated_at, created_at FROM idempotent_orders WHERE symbol = ? AND state IN (?, ?)",
+                            (str(symbol), states[0], states[1]),
+                        ).fetchall()
                     else:
-                        row = conn.execute(
-                            "SELECT 1 FROM idempotent_orders WHERE state = ? LIMIT 1",
-                            (OrderState.UNKNOWN.value,),
-                        ).fetchone()
-                    return row is not None
+                        rows = conn.execute(
+                            "SELECT state, updated_at, created_at FROM idempotent_orders WHERE state IN (?, ?)",
+                            states,
+                        ).fetchall()
+                    now_utc = datetime.now(timezone.utc)
+                    stale_sec = max(0.0, float(stale_ack_seconds))
+                    for st, upd_at, crt_at in rows:
+                        if st == OrderState.UNKNOWN.value:
+                            return True
+                        if st == OrderState.ACKNOWLEDGED.value:
+                            raw_ts = str(upd_at or crt_at or "").strip()
+                            if not raw_ts:
+                                return True
+                            try:
+                                if raw_ts.endswith("Z"):
+                                    raw_ts = raw_ts[:-1] + "+00:00"
+                                dt = datetime.fromisoformat(raw_ts)
+                                if dt.tzinfo is None:
+                                    dt = dt.replace(tzinfo=timezone.utc)
+                                if (now_utc - dt.astimezone(timezone.utc)).total_seconds() >= stale_sec:
+                                    return True
+                            except Exception:
+                                return True
+                    return False
                 finally:
                     self._close_conn(conn)
         except Exception as exc:

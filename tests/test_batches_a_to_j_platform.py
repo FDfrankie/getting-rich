@@ -31,14 +31,13 @@ from worldquant_brain.alpha_lifecycle import AlphaState
 from worldquant_brain.alpha_repository import AlphaRepository, compute_ast_family_hash
 from worldquant_brain.candidate_utility import evaluate_candidate, turnover_quality_score
 from worldquant_brain.daily_candidate_selector import select_daily_candidates, should_use_exploration_slot
-from worldquant_brain.direct_submit_service import DirectSubmitService
-from worldquant_brain.meta_model import split_family_chronological
+from worldquant_brain.submission_pipeline import DirectSubmitService, SubmissionService
+from worldquant_brain.alpha_repository import split_family_chronological
 from worldquant_brain.score_attribution import (
     build_batch_attribution,
     estimate_days_to_10k,
     score_refresh_at_for_taipei_date,
 )
-from worldquant_brain.submission_service import SubmissionService
 
 
 def test_batch_a_and_b_repository_inventory_and_20_tables_and_locks(tmp_path: Path) -> None:

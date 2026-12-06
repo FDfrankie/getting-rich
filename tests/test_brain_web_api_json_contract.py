@@ -26,6 +26,7 @@ for mod in [
     if mod not in sys.modules:
         sys.modules[mod] = MagicMock()
 
+from web_ui.auth import Role, auth_manager
 from web_ui.server import APP_STATE, AppAPIHandler
 
 
@@ -51,6 +52,9 @@ class TestBrainWebAPIJsonContract(unittest.TestCase):
     def setUp(self):
         self.client_address = ("127.0.0.1", 12345)
         self.server = MagicMock()
+        self.server.server_address = ("127.0.0.1", 8999)
+        self._sid = auth_manager.create_session("test_op", Role.OPERATOR)
+        self._csrf = (auth_manager.get_session(self._sid) or {}).get("csrf_token", "")
 
     def _execute_request(
         self, command: str, path: str, payload: dict | bytes | None = None
@@ -75,6 +79,10 @@ class TestBrainWebAPIJsonContract(unittest.TestCase):
         handler.headers = {
             "Content-Length": str(len(body)),
             "Content-Type": "application/json",
+            "Origin": "http://127.0.0.1:8999",
+            "Sec-Fetch-Site": "same-origin",
+            "Cookie": f"ag_session={self._sid}",
+            "X-CSRF-Token": self._csrf,
         }
         handler.rfile = req_io
         handler.wfile = resp_io

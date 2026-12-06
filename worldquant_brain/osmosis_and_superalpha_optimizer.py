@@ -5,6 +5,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
+from worldquant_brain.consultant_rules import safe_float, safe_int
+
 SUPERALPHA_MAX_OPS = 8000
 SUPERALPHA_MIN_SELECTIONS = 10
 SUPERALPHA_MIN_TURNOVER = 0.02
@@ -50,10 +52,7 @@ def build_superalpha_basket(
             continue
         reg = str(c.get("region") or sett.get("region") or "USA").strip().upper()
         uni = str(c.get("universe") or sett.get("universe") or "TOP3000").strip().upper()
-        try:
-            dly = int(c.get("delay") if c.get("delay") is not None else sett.get("delay", 1))
-        except (TypeError, ValueError):
-            dly = 1
+        dly = safe_int(c.get("delay") if c.get("delay") is not None else sett.get("delay"), 1)
         cohorts.setdefault((reg, uni, dly), []).append(c)
 
     best_selected: list[Mapping[str, Any]] = []
@@ -61,16 +60,16 @@ def build_superalpha_basket(
     for _key, cohort_items in sorted(cohorts.items(), key=lambda kv: len(kv[1]), reverse=True):
         ranked = sorted(
             cohort_items,
-            key=lambda c: (float(c.get("fitness", 0.0)) * 0.5 + float(c.get("sharpe", 0.0)) * 0.5),
+            key=lambda c: (safe_float(c.get("fitness"), 0.0) * 0.5 + safe_float(c.get("sharpe"), 0.0) * 0.5),
             reverse=True,
         )
         cur_sel: list[Mapping[str, Any]] = []
         seen_skels: set[str] = set()
         cur_ops = 0
         for c in ranked:
-            if len(cur_sel) >= min(20, max_count):
+            if len(cur_sel) >= min(20, safe_int(max_count, 20)):
                 break
-            tv = float(c.get("turnover", 0.0))
+            tv = safe_float(c.get("turnover"), 0.0)
             if tv < SUPERALPHA_MIN_TURNOVER or tv > SUPERALPHA_MAX_TURNOVER:
                 continue
             aid = str(c.get("alpha_id") or "")
@@ -85,7 +84,7 @@ def build_superalpha_basket(
                         if require_pairwise_matrix:
                             corr_ok = False
                             break
-                    elif abs(float(pair_val)) >= max_pairwise_corr:
+                    elif abs(safe_float(pair_val, 1.0)) >= max_pairwise_corr:
                         corr_ok = False
                         break
                 if not corr_ok:
@@ -93,10 +92,10 @@ def build_superalpha_basket(
             elif require_pairwise_matrix:
                 continue
             else:
-                corr = float(c.get("self_correlation", 0.0))
+                corr = safe_float(c.get("self_correlation"), 0.0)
                 if corr >= max_pairwise_corr:
                     continue
-            ops = int(c.get("ops_count") or estimate_ops_count(str(c.get("expression") or "")))
+            ops = safe_int(c.get("ops_count"), 0) or estimate_ops_count(str(c.get("expression") or ""))
             if cur_ops + ops > max_ops:
                 continue
             skel = str(c.get("skeleton") or aid)
@@ -118,8 +117,8 @@ def build_superalpha_basket(
     if total_ops > max_ops:
         reasons.append(f"SUPERALPHA_OPS_EXCEEDED ({total_ops} > {max_ops})")
 
-    avg_tv = sum(float(c.get("turnover", 0.0)) for c in selected) / max(1, len(selected))
-    avg_sh = sum(float(c.get("sharpe", 0.0)) for c in selected) / max(1, len(selected))
+    avg_tv = sum(safe_float(c.get("turnover"), 0.0) for c in selected) / max(1, len(selected))
+    avg_sh = sum(safe_float(c.get("sharpe"), 0.0) for c in selected) / max(1, len(selected))
     return SuperAlphaBasketResult(
         ok=(len(reasons) == 0),
         selected_ids=[str(c.get("alpha_id") or "") for c in selected],
@@ -135,46 +134,91 @@ def optimize_weekly_osmosis_allocation(
     *,
     weekly_budget: int = WEEKLY_OSMOSIS_POINT_BUDGET,
     max_self_corr: float = 0.70,
+    min_selections: int = 10,
+    min_scopes: int = 3,
 ) -> dict[str, Any]:
     """Allocate weekly 100,000-pt Osmosis submission budget by marginal quality-per-point efficiency."""
-    eligible: list[tuple[float, int, Mapping[str, Any]]] = []
+    eligible: list[tuple[float, int, str, Mapping[str, Any]]] = []
     for c in candidates:
-        if str(c.get("simulationMode") or (c.get("settings") or {}).get("simulationMode") or "").upper() == "QUICK":
+        sett = c.get("settings") if isinstance(c.get("settings"), Mapping) else {}
+        if str(c.get("simulationMode") or sett.get("simulationMode") or "").upper() == "QUICK":
             continue
-        sc = float(c.get("self_correlation", 0.0))
+        sc = safe_float(c.get("self_correlation"), 0.0)
         if sc >= max_self_corr:
             continue
-        cost = max(1, int(c.get("osmosis_cost_points", 5000)))
-        sh = float(c.get("sharpe", 0.0))
-        fit = float(c.get("fitness", 0.0))
+        cost = max(1, safe_int(c.get("osmosis_cost_points"), 5000))
+        sh = safe_float(c.get("sharpe"), 0.0)
+        fit = safe_float(c.get("fitness"), 0.0)
         pp_mult = 1.25 if c.get("power_pool_eligible") else 1.0
         atom_mult = 1.15 if c.get("atom_eligible") else 1.0
         marginal_score = max(0.0, (0.55 * sh + 0.45 * fit) * (1.0 - sc) * pp_mult * atom_mult)
         efficiency = marginal_score / cost
-        eligible.append((efficiency, cost, c))
+        reg = str(c.get("region") or sett.get("region") or "USA").strip().upper() or "USA"
+        dly = safe_int(c.get("delay") if c.get("delay") is not None else sett.get("delay"), 1)
+        scope = str(c.get("scope") or f"{reg}_D{dly}").strip().upper()
+        eligible.append((efficiency, cost, scope, c))
 
     eligible.sort(key=lambda x: x[0], reverse=True)
     chosen: list[dict[str, Any]] = []
+    chosen_indices: set[int] = set()
+    scopes_seen: set[str] = set()
     spent = 0
     total_score = 0.0
-    for eff, cost, c in eligible:
-        if spent + cost > weekly_budget:
+
+    # Pass 1: seed best candidate from distinct scopes first up to min_scopes
+    for idx, (eff, cost, scope, c) in enumerate(eligible):
+        if len(scopes_seen) >= min_scopes:
+            break
+        if scope in scopes_seen or spent + cost > weekly_budget:
             continue
+        scopes_seen.add(scope)
+        chosen_indices.add(idx)
         spent += cost
         total_score += eff * cost
         chosen.append(
             {
                 "alpha_id": str(c.get("alpha_id") or ""),
                 "region": str(c.get("region") or "USA"),
+                "scope": scope,
                 "cost_points": cost,
                 "efficiency": round(eff * 10000.0, 4),
             }
         )
+
+    # Pass 2: fill remaining weekly budget greedily by marginal efficiency
+    for idx, (eff, cost, scope, c) in enumerate(eligible):
+        if idx in chosen_indices:
+            continue
+        if spent + cost > weekly_budget:
+            continue
+        scopes_seen.add(scope)
+        spent += cost
+        total_score += eff * cost
+        chosen.append(
+            {
+                "alpha_id": str(c.get("alpha_id") or ""),
+                "region": str(c.get("region") or "USA"),
+                "scope": scope,
+                "cost_points": cost,
+                "efficiency": round(eff * 10000.0, 4),
+            }
+        )
+
+    reasons: list[str] = []
+    if len(chosen) < min_selections:
+        reasons.append(f"OSMOSIS_UNDER_MIN_SELECTIONS ({len(chosen)} < {min_selections})")
+    if len(scopes_seen) < min_scopes:
+        reasons.append(f"OSMOSIS_UNDER_MIN_SCOPES ({len(scopes_seen)} < {min_scopes})")
+
     return {
+        "ok": len(reasons) == 0,
+        "reasons": reasons,
         "weekly_budget": weekly_budget,
         "spent_points": spent,
         "remaining_points": weekly_budget - spent,
         "selected_count": len(chosen),
+        "scope_count": len(scopes_seen),
+        "scopes": sorted(scopes_seen),
         "expected_marginal_score": round(total_score, 4),
         "allocations": chosen,
     }

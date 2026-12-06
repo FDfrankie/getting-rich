@@ -20,9 +20,10 @@ try {
         exit 0
     }
 
+$localStateDir = if ($env:QUANT_LOCAL_STATE_DIR) { $env:QUANT_LOCAL_STATE_DIR.Trim() } else { "C:\quant_envs\state" }
 $auditLog = if ($env:QUANT_WATCHDOG_AUDIT_LOG) { $env:QUANT_WATCHDOG_AUDIT_LOG } else { "$dir\data_persistence\watchdog_audit.log" }
-$authStatePath = if ($env:QUANT_AUTH_STATE_PATH) { $env:QUANT_AUTH_STATE_PATH } else { "C:\quant_envs\state\brain_auth_state.json" }
-$wdStatePath = if ($env:QUANT_WATCHDOG_STATE_PATH) { $env:QUANT_WATCHDOG_STATE_PATH } else { "C:\quant_envs\state\watchdog_restart_state.json" }
+$authStatePath = if ($env:QUANT_AUTH_STATE_PATH) { $env:QUANT_AUTH_STATE_PATH } else { Join-Path $localStateDir "brain_auth_state.json" }
+$wdStatePath = if ($env:QUANT_WATCHDOG_STATE_PATH) { $env:QUANT_WATCHDOG_STATE_PATH } else { Join-Path $localStateDir "watchdog_restart_state.json" }
 
 function Write-Audit([string]$msg) {
     try {
@@ -180,11 +181,36 @@ try {
 
 if ($isDryRun) { exit 0 }
 
-# 2. Keep headless_crypto_bot.py running as a single instance on Prejudge-approved (strategy, symbol, tf) profiles (P86)
-$env:BRAIN_AUTO_SUBMIT_ENABLED = "false"
+# 2. P98 Heartbeat Freshness Monitor (kill stale hung crypto bot BEFORE launch check so same-cycle restart runs)
 $cryptoProcs = @()
 try {
     $cryptoProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
+    $hbFile = "$dir\data_persistence\crypto_bot_heartbeat.json"
+    if ((Test-Path $hbFile) -and ($cryptoProcs.Count -gt 0)) {
+        $hbAge = ((Get-Date) - (Get-Item $hbFile).LastWriteTime).TotalSeconds
+        $procUptime = 9999
+        try {
+            if ($cryptoProcs[0].CreationDate) {
+                $procUptime = ((Get-Date) - $cryptoProcs[0].CreationDate).TotalSeconds
+            }
+        } catch {}
+        if ($hbAge -gt 900 -and $procUptime -gt 180) {
+            Write-Audit "STALE crypto_bot_heartbeat.json (age=$([int]$hbAge)s > 900s, uptime=$([int]$procUptime)s) -> recycling hung crypto bot for same-cycle restart"
+            $cryptoProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Seconds 1
+            $cryptoProcs = @()
+        }
+    }
+} catch {
+    Write-Audit "ERR CryptoBot heartbeat check: $($_.Exception.Message)"
+}
+
+# 3. Keep headless_crypto_bot.py running as a single instance on Prejudge-approved (strategy, symbol, tf) profiles (P86)
+$env:BRAIN_AUTO_SUBMIT_ENABLED = "false"
+try {
+    if ($cryptoProcs.Count -eq 0) {
+        $cryptoProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
+    }
     if ($cryptoProcs.Count -eq 0) {
         $chosenProfile = "cta_trend_4h"
         $chosenSymbols = "ETH/USDT,BTC/USDT"
@@ -248,7 +274,7 @@ try {
     Write-Audit "ERR CryptoBot watchdog: $($_.Exception.Message)"
 }
 
-# 3. Single Throttled Cloud Crypto PnL Dashboard Sync (600s fallback threshold avoids racing headless_crypto_bot's 300s exporter)
+# 4. Single Throttled Cloud Crypto PnL Dashboard Sync (600s fallback threshold avoids racing headless_crypto_bot's 300s exporter)
 try {
     $pnlFile = "$dir\data_persistence\crypto_pnl_status.json"
     $needsSync = $true
@@ -266,27 +292,12 @@ try {
     Write-Audit "ERR PnL sync: $($_.Exception.Message)"
 }
 
-# 4. P98 Heartbeat Freshness Monitor & Drive Hygiene (keep SQLite & caches out of Google Drive)
+# 5. Drive Hygiene (keep SQLite & recursive __pycache__/.pytest_cache out of Google Drive)
 try {
-    $hbFile = "$dir\data_persistence\crypto_bot_heartbeat.json"
-    if ((Test-Path $hbFile) -and ($cryptoProcs.Count -gt 0)) {
-        $hbAge = ((Get-Date) - (Get-Item $hbFile).LastWriteTime).TotalSeconds
-        $procUptime = 9999
-        try {
-            if ($cryptoProcs[0].CreationDate) {
-                $procUptime = ((Get-Date) - $cryptoProcs[0].CreationDate).TotalSeconds
-            }
-        } catch {}
-        if ($hbAge -gt 900 -and $procUptime -gt 180) {
-            Write-Audit "STALE crypto_bot_heartbeat.json (age=$([int]$hbAge)s > 900s, uptime=$([int]$procUptime)s) -> recycling hung crypto bot"
-            $cryptoProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        }
-    }
     $cloudVaultDb = "$dir\worldquant_brain\alpha_vault.db"
     if (Test-Path $cloudVaultDb) {
-        $localStateDir = "C:\quant_envs\state"
         if (-not (Test-Path $localStateDir)) { New-Item -ItemType Directory -Path $localStateDir -Force | Out-Null }
-        $localVaultDb = "$localStateDir\alpha_vault.db"
+        $localVaultDb = Join-Path $localStateDir "alpha_vault.db"
         if (-not (Test-Path $localVaultDb)) {
             Move-Item -Path $cloudVaultDb -Destination $localVaultDb -Force -ErrorAction SilentlyContinue
             Write-Audit "MOVED cloud worldquant_brain\alpha_vault.db -> $localVaultDb"
@@ -295,13 +306,16 @@ try {
             Write-Audit "CLEANED duplicate cloud worldquant_brain\alpha_vault.db (canonical at $localVaultDb)"
         }
     }
-    foreach ($cacheDir in @("$dir\.pytest_cache", "$dir\quant_core\__pycache__", "$dir\worldquant_brain\__pycache__", "$dir\crypto_trading\__pycache__")) {
+    Get-ChildItem -Path $dir -Directory -Recurse -Filter "__pycache__" -ErrorAction SilentlyContinue | ForEach-Object {
+        Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    foreach ($cacheDir in @("$dir\.pytest_cache", "$dir\.ruff_cache")) {
         if (Test-Path $cacheDir) {
             Remove-Item -Path $cacheDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 } catch {
-    Write-Audit "ERR P98 hygiene/heartbeat: $($_.Exception.Message)"
+    Write-Audit "ERR P98 hygiene: $($_.Exception.Message)"
 }
 } finally {
     if ($wdMutexAcquired) {

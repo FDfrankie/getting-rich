@@ -17,7 +17,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from worldquant_brain.brain_auto_submit import (
+from worldquant_brain.submission_pipeline import (
     KILL_SWITCH_ENV,
     REQUIRED_SUBMIT_ACK,
     SUBMIT_ACK_ENV,

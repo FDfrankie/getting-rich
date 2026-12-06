@@ -18,15 +18,17 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import os
 import sys
 import time
 from quant_core.db import managed_connection
+from quant_core.multiple_testing import stepwise_cauchy_fwer
 from quant_core.settings import get_bool_env, get_float_env, get_int_env, is_auto_submit_enabled
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 _logger = logging.getLogger("HeadlessBrainMiner")
 
@@ -43,8 +45,8 @@ if str(BASE_DIR) not in sys.path:
 try:
     from quant_core.settings import load_quant_dotenv
     load_quant_dotenv(BASE_DIR, override=False)
-except ImportError:
-    pass
+except ImportError as _dotenv_exc:
+    _logger.debug("quant_core.settings.load_quant_dotenv skipped: %s", _dotenv_exc)
 
 from worldquant_brain.alpha_vault import AlphaVault
 from worldquant_brain.brain_client import AuthDailyLimitError, BrainClient, _parse_utc_iso, next_utc_midnight_plus_5m
@@ -94,6 +96,144 @@ def compute_rate_limit_backoff_sec(
     return float(min(float(max_sec), float(base_sec) * (2 ** (streak - 1))))
 
 
+def update_aimd_concurrency(
+    current_cap: int,
+    clean_streak: int,
+    *,
+    hit_rate_limit: bool,
+    max_cap: int = 8,
+) -> tuple[int, int]:
+    """Real AIMD concurrency control: halve on 429, +1 after 3 clean batches up to max_cap (8x10)."""
+    upper = max(1, min(8, int(max_cap)))
+    cur = max(1, min(upper, int(current_cap)))
+    if hit_rate_limit:
+        return max(1, cur // 2), 0
+    streak = max(0, int(clean_streak)) + 1
+    if streak >= 3:
+        return min(upper, cur + 1), 0
+    return cur, streak
+
+
+def apply_stepwise_cauchy_fwer_gate(
+    results: Sequence[Mapping[str, Any]],
+    *,
+    alpha: float = 0.05,
+    n_obs: int = 1260,
+) -> list[dict[str, Any]]:
+    """Apply Stepwise Cauchy Combination FWER control (quant_core.multiple_testing) to simulation results."""
+    out: list[dict[str, Any]] = [dict(r) for r in results]
+    indexed_pvals: list[tuple[int, float]] = []
+    scale = math.sqrt(max(1.0, float(n_obs)) / 252.0) / math.sqrt(2.0)
+    for idx, r in enumerate(out):
+        if not r.get("success") or r.get("sharpe") is None:
+            continue
+        try:
+            sh = abs(float(r["sharpe"]))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(sh):
+            continue
+        z = sh * scale
+        pval = max(1e-15, min(1.0 - 1e-15, math.erfc(z)))
+        indexed_pvals.append((idx, pval))
+    if not indexed_pvals:
+        return out
+    accepted_local = set(stepwise_cauchy_fwer([p for _, p in indexed_pvals], alpha=alpha))
+    for local_i, (orig_i, pval) in enumerate(indexed_pvals):
+        out[orig_i]["fwer_pvalue"] = round(pval, 8)
+        out[orig_i]["fwer_passed"] = local_i in accepted_local
+    return out
+
+
+def maybe_run_daily_super_alpha(
+    client: Any,
+    vault_db_path: str | Path,
+    *,
+    day_str: str | None = None,
+) -> dict[str, Any]:
+    """Run at most 1 SuperAlpha simulation per day in Consultant mode and archive to Reserve (never auto-submit when frozen)."""
+    if not is_consultant_mode():
+        return {"ran": False, "reason": "NOT_CONSULTANT_MODE"}
+    if getattr(client, "offline_mode", True) or not hasattr(client, "simulate_super_alpha"):
+        return {"ran": False, "reason": "OFFLINE_OR_UNSUPPORTED"}
+    day = day_str or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    db_s = str(vault_db_path)
+    try:
+        with managed_connection(db_s, immediate_write=True) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS superalpha_daily_runs ("
+                "run_date TEXT PRIMARY KEY, alpha_id TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL)"
+            )
+            already = conn.execute(
+                "SELECT status FROM superalpha_daily_runs WHERE run_date = ?",
+                (day,),
+            ).fetchone()
+            if already is not None:
+                return {"ran": False, "reason": "ALREADY_RAN_TODAY", "status": str(already[0])}
+    except Exception as _db_exc:
+        _logger.debug("maybe_run_daily_super_alpha DB check failed: %s", _db_exc)
+        return {"ran": False, "reason": f"DB_ERROR:{type(_db_exc).__name__}"}
+
+    from worldquant_brain.consultant_rules import build_superalpha_selection_plan
+    from worldquant_brain.osmosis_and_superalpha_optimizer import build_superalpha_basket
+    from worldquant_brain.reserve_retest_engine import ReserveRetestEngine
+
+    pool = ReserveRetestEngine(db_s).load_reserve_pool()
+    basket = build_superalpha_basket(pool)
+    plan = build_superalpha_selection_plan(pool, combo_mode="combo_a", region="GLB", neutralization="COUNTRY")
+    sel_expr = str(plan.get("selection_expression") or "own && (self_correlation < 0.25) && (prod_correlation < 0.70) && (turnover >= 0.02) && (turnover <= 0.40)")
+    combo_expr = str(plan.get("combo_expression") or "combo_a(alpha, nlength=255, mode='algo1')")
+    if not basket.ok and len(pool) < 10:
+        return {"ran": False, "reason": "INSUFFICIENT_RESERVE_POOL", "pool_size": len(pool)}
+
+    res = client.simulate_super_alpha(
+        combo=combo_expr,
+        selection=sel_expr,
+        settings=plan.get("settings"),
+    )
+    aid = str(res.get("alpha_id") or "")
+    ok = bool(res.get("success")) and bool(aid)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if ok and hasattr(client, "archive_qualified_alpha"):
+        client.archive_qualified_alpha(
+            aid,
+            f"SUPER:{combo_expr}",
+            float(res.get("sharpe") or 0.0),
+            float(res.get("fitness") or 0.0),
+            float(res.get("turnover") or 0.15),
+            float(res.get("margin") or 0.0),
+            settings=plan.get("settings") if isinstance(plan.get("settings"), dict) else None,
+            submit_status="CONSULTANT_RESERVE",
+            source="DAILY_SUPERALPHA",
+        )
+    try:
+        with managed_connection(db_s, immediate_write=True) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO superalpha_daily_runs (run_date, alpha_id, status, created_at) VALUES (?, ?, ?, ?)",
+                (day, aid, "RESERVE_ARCHIVED" if ok else str(res.get("status") or "FAILED"), now_iso),
+            )
+    except Exception as _ins_exc:
+        _logger.debug("superalpha_daily_runs write failed: %s", _ins_exc)
+    return {"ran": True, "success": ok, "alpha_id": aid, "result": res}
+
+
+def run_region_agnostic_probe(
+    client: Any,
+    expression: str | None = None,
+    *,
+    quick_mode: bool = True,
+) -> dict[str, Any]:
+    """Dispatch a single-object Region-Agnostic (region='ALL') Parent Alpha simulation."""
+    from worldquant_brain.alpha_template_expander import _REGION_AGNOSTIC_FAMILIES
+    from worldquant_brain.consultant_rules import build_region_agnostic_payload
+
+    expr = str(expression or _REGION_AGNOSTIC_FAMILIES[0]).strip()
+    payload = build_region_agnostic_payload(expr, quick_mode=quick_mode)
+    if getattr(client, "offline_mode", True) or not hasattr(client, "submit_and_poll_simulation"):
+        return {"success": False, "status": "OFFLINE", "payload": payload}
+    return client.submit_and_poll_simulation(payload)
+
+
 def wait_in_auth_standby(
     blocked_until_utc: str | None,
     *,
@@ -101,6 +241,7 @@ def wait_in_auth_standby(
     sleep_fn: Any = time.sleep,
     now_fn: Any = None,
     max_sleep_cycles: int | None = None,
+    standby_prescreen_fn: Callable[[], Any] | None = None,
 ) -> bool:
     """Sleep in Watchdog-safe standby until blocked_until_utc without spawning new /authentication storms."""
     get_now = now_fn or (lambda: datetime.now(timezone.utc))
@@ -118,6 +259,11 @@ def wait_in_auth_standby(
             return True
         if max_sleep_cycles is not None and cycles >= max_sleep_cycles:
             return False
+        if callable(standby_prescreen_fn):
+            try:
+                standby_prescreen_fn()
+            except Exception as _ps_exc:
+                _logger.debug("standby_prescreen_fn skipped: %s", _ps_exc)
         step = min(max(1.0, float(heartbeat_sec)), remaining)
         print(
             f"[AUTH_429_STANDBY] Auth 429 circuit breaker active until {target_dt.strftime('%Y-%m-%dT%H:%M:%SZ')} "
@@ -183,6 +329,7 @@ def authenticate_with_backoff(
     standby_heartbeat_sec: float = 1800.0,
     now_fn: Any = None,
     max_standby_cycles: int | None = None,
+    standby_prescreen_fn: Callable[[], Any] | None = None,
 ) -> bool:
     """Authenticate BRAIN client with persisted-cookie reuse, UTC-midnight standby, and 429 backoff."""
     if getattr(client, "is_authenticated", False):
@@ -203,9 +350,14 @@ def authenticate_with_backoff(
                     sleep_fn=sleep_fn,
                     now_fn=now_fn,
                     max_sleep_cycles=standby_cycles_left,
+                    standby_prescreen_fn=standby_prescreen_fn,
                 )
                 if not ok:
                     return False
+                if hasattr(client, "_clear_auth_429_block"):
+                    client._clear_auth_429_block()
+                if hasattr(client, "_clear_session_cookies"):
+                    client._clear_session_cookies()
                 idx = 0
                 continue
         try:
@@ -227,9 +379,14 @@ def authenticate_with_backoff(
                 sleep_fn=sleep_fn,
                 now_fn=now_fn,
                 max_sleep_cycles=standby_cycles_left,
+                standby_prescreen_fn=standby_prescreen_fn,
             )
             if not ok:
                 return False
+            if hasattr(client, "_clear_auth_429_block"):
+                client._clear_auth_429_block()
+            if hasattr(client, "_clear_session_cookies"):
+                client._clear_session_cookies()
             idx = 0
             continue
         except Exception as exc:
@@ -499,10 +656,28 @@ def run_headless_miner(
         print("[ERROR] BRAIN_EMAIL / BRAIN_PASSWORD not configured (offline_mode=True). Exiting.")
         return stats
 
+    def _standby_prescreen() -> int:
+        try:
+            _sc = LocalCrossSectionalScreener() if get_bool_env("BRAIN_LOCAL_PV_SCREENING", default=True) else None
+            _pnl = _sc.load_or_fetch_panel(allow_download=False) if _sc is not None else None
+            if not _pnl:
+                return 0
+            from worldquant_brain.alpha_template_expander import generate_diverse_domain_candidate
+            _exprs = [generate_diverse_domain_candidate().get("expression", "") for _ in range(10)]
+            return run_offline_prescreen_during_cooldown(vault.db_path, [e for e in _exprs if e], _pnl)
+        except Exception as _sp_exc:
+            _logger.debug("_standby_prescreen skipped: %s", _sp_exc)
+            return 0
+
     if not getattr(client, "is_authenticated", False):
         _is_daemon = float(duration_minutes) <= 0.0
         _auth_sched = (2.0, 4.0) if not _is_daemon else (900.0, 1800.0, 3600.0)
-        if not authenticate_with_backoff(client, backoff_schedule=_auth_sched, standby_on_daily_limit=_is_daemon):
+        if not authenticate_with_backoff(
+            client,
+            backoff_schedule=_auth_sched,
+            standby_on_daily_limit=_is_daemon,
+            standby_prescreen_fn=_standby_prescreen,
+        ):
             print("[ERROR] WorldQuant BRAIN authentication returned False.")
             return stats
     _maybe_sync_consultant_capabilities(client)
@@ -583,7 +758,8 @@ def run_headless_miner(
 
     def _handle_batch_results(results: list[dict[str, Any]]) -> bool:
         hit_cooldown = False
-        ing = funnel.ingest_results(results)
+        fwer_results = apply_stepwise_cauchy_fwer_gate(results)
+        ing = funnel.ingest_results(fwer_results)
         stats["seeds_promoted"] += ing["promoted"]
         stats["rejected"] += ing["rejected"]
         if ing["promoted"] > 0:
@@ -592,12 +768,12 @@ def run_headless_miner(
         batch_completed = 0
         batch_failed = 0
         sample_error = ""
-        for r in results:
+        for r in fwer_results:
             if reserve_retest_engine is not None and r.get("job_id"):
                 try:
                     reserve_retest_engine.mark_job_done(str(r.get("job_id")), status="COMPLETED" if r.get("success") else "FAILED")
-                except Exception:
-                    pass
+                except Exception as _rre_done_exc:
+                    _logger.debug("reserve_retest_engine.mark_job_done failed: %s", _rre_done_exc)
             if not r.get("success"):
                 stats["failed"] += 1
                 batch_failed += 1
@@ -644,8 +820,10 @@ def run_headless_miner(
                 else (float(margin) if margin is not None else None)
             )
             min_margin = get_float_env("BRAIN_MIN_MARGIN", 0.0005)
+            fwer_ok = bool(r.get("fwer_passed", True))
             qualified = (
                 verdict == "PASSED"
+                and fwer_ok
                 and (norm_margin is None or norm_margin >= min_margin)
                 and vault.passes_qualification(float(sharpe), float(fitness), float(turnover))
             )
@@ -684,8 +862,8 @@ def run_headless_miner(
                             priority=99.0,
                             source_alpha_id=str(alpha_id),
                         )
-                    except Exception:
-                        pass
+                    except Exception as _enq_exc:
+                        _logger.debug("reserve_retest_engine.enqueue_job failed: %s", _enq_exc)
                 stage2_full_promote_queue.append(
                     {
                         "expression": str(r.get("expression") or ""),
@@ -809,8 +987,11 @@ def run_headless_miner(
         )
         if batch_completed == 0 and batch_failed > 0:
             if all_rate_limited:
-                # 429 rate-limit is handled via exponential cooldown_until; do NOT clear cookies or trip auth circuit breaker
+                # 429 rate-limit is handled via exponential cooldown_until + AIMD halving
                 _consec_429["count"] += 1
+                _aimd["cap"], _aimd["clean_streak"] = update_aimd_concurrency(
+                    _aimd["cap"], _aimd["clean_streak"], hit_rate_limit=True, max_cap=eff_workers
+                )
                 hit_cooldown = True
             else:
                 _consec_zero["count"] += 1
@@ -819,6 +1000,12 @@ def run_headless_miner(
             _consec_zero["count"] = 0
             _consec_zero["reauth_attempts"] = 0
             _consec_429["count"] = 0
+            _aimd["cap"], _aimd["clean_streak"] = update_aimd_concurrency(
+                _aimd["cap"],
+                _aimd["clean_streak"],
+                hit_rate_limit=(batch_failed > 0 and hit_cooldown),
+                max_cap=eff_workers,
+            )
         return hit_cooldown
 
     _last_harvest_ts: dict[str, float] = {"ts": 0.0}
@@ -876,6 +1063,8 @@ def run_headless_miner(
 
     _consec_zero: dict[str, Any] = {"count": 0, "last_err": "", "reauth_attempts": 0}
     _consec_429: dict[str, int] = {"count": 0}
+    _aimd: dict[str, int] = {"cap": max(1, min(8, eff_workers)), "clean_streak": 0}
+    _ra_probe_state: dict[str, float] = {"last_ts": 0.0, "idx": 0}
     in_flight: list[Future[list[dict[str, Any]]]] = []
     cooldown_until = 0.0
     auth_blocked = False
@@ -997,6 +1186,9 @@ def run_headless_miner(
                                 auth_blocked = True
                             elif _is_rate_or_auth_cooldown(str(exc)):
                                 _consec_429["count"] += 1
+                                _aimd["cap"], _aimd["clean_streak"] = update_aimd_concurrency(
+                                    _aimd["cap"], _aimd["clean_streak"], hit_rate_limit=True, max_cap=eff_workers
+                                )
                                 wait_s = compute_rate_limit_backoff_sec(_consec_429["count"])
                                 cooldown_until = max(cooldown_until, time.monotonic() + wait_s)
                                 print(f"[COOLDOWN] Hit BRAIN 429/auth exception (streak={_consec_429['count']}); pausing new dispatches for {int(wait_s)}s")
@@ -1017,15 +1209,21 @@ def run_headless_miner(
                     )
                     _consec_zero["count"] = 0
                     try:
+                        if hasattr(client, "_clear_auth_429_block"):
+                            client._clear_auth_429_block()
+                        if hasattr(client, "_clear_session_cookies"):
+                            client._clear_session_cookies()
                         client.authenticated = False
                         re_ok = bool(
                             authenticate_with_backoff(
                                 client,
                                 backoff_schedule=(2.0,) if not infinite else (900.0, 1800.0),
                                 standby_on_daily_limit=infinite,
+                                standby_prescreen_fn=_standby_prescreen,
                             )
                         )
-                    except Exception:
+                    except Exception as _re_exc:
+                        _logger.debug("Re-auth recovery error: %s", _re_exc)
                         re_ok = False
                     if not re_ok or _consec_zero["reauth_attempts"] >= 3:
                         print("[CIRCUIT_BREAKER] Re-authentication failed or repeated consecutive zero-success batches; stopping safely without burning search space.")
@@ -1035,7 +1233,21 @@ def run_headless_miner(
 
                 exhausted = False
                 if time.monotonic() >= cooldown_until:
-                    dispatch_cap = max(2, int(eff_workers * 0.7)) if (_consec_429["count"] > 0 and eff_workers > 1) else eff_workers
+                    dispatch_cap = max(1, min(eff_workers, _aimd["cap"]))
+                    if is_consultant_mode():
+                        try:
+                            maybe_run_daily_super_alpha(client, vault.db_path)
+                        except Exception as _sa_exc:
+                            _logger.debug("maybe_run_daily_super_alpha skipped: %s", _sa_exc)
+                        if (time.monotonic() - _ra_probe_state["last_ts"]) >= 3600.0:
+                            _ra_probe_state["last_ts"] = time.monotonic()
+                            try:
+                                from worldquant_brain.alpha_template_expander import _REGION_AGNOSTIC_FAMILIES
+                                _ra_idx = int(_ra_probe_state["idx"]) % len(_REGION_AGNOSTIC_FAMILIES)
+                                _ra_probe_state["idx"] = _ra_idx + 1
+                                run_region_agnostic_probe(client, _REGION_AGNOSTIC_FAMILIES[_ra_idx], quick_mode=True)
+                            except Exception as _ra_exc:
+                                _logger.debug("run_region_agnostic_probe skipped: %s", _ra_exc)
                     _dyn_alloc: dict[str, Any] = {}
                     _explore_targets: list[dict[str, Any]] = []
                     _port_budget = dispatch_cap
@@ -1252,8 +1464,8 @@ def save_region_fields_cache(region_datasets_fields: dict[str, dict[str, list[st
             encoding="utf-8",
         )
         tmp.replace(fp)
-    except Exception:
-        pass
+    except Exception as _cache_exc:
+        _logger.debug("save_region_fields_cache skipped: %s", _cache_exc)
 
 
 def prescreen_pure_pv_batch_if_ready(
@@ -1302,8 +1514,8 @@ def check_cookie_hot_wakeup(cookies_path: str | Path, last_mtime: float) -> tupl
         mt = float(fp.stat().st_mtime)
         if mt > float(last_mtime) + 0.5:
             return True, mt
-    except OSError:
-        pass
+    except OSError as _stat_exc:
+        _logger.debug("check_cookie_hot_wakeup stat skipped: %s", _stat_exc)
     return False, float(last_mtime)
 
 

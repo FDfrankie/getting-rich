@@ -375,15 +375,13 @@ class BrainAuthSessionMixin:
                         blocked_until_utc=wait_until,
                         reason="AUTH_COOLDOWN",
                     )
-            new_state = {
-                "utc_date": today_str,
-                "auth_attempts_today": attempts + 1,
-                "last_auth_attempt_utc": cur.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "auth_429_blocked_until_utc": None,
-                "biometrics_required": False,
-                "last_error": st.get("last_error"),
-            }
-            _atomic_write_json_file(spath, new_state)
+            st["utc_date"] = today_str
+            st["auth_attempts_today"] = attempts + 1
+            st["last_auth_attempt_utc"] = cur.strftime("%Y-%m-%dT%H:%M:%SZ")
+            st["auth_429_blocked_until_utc"] = None
+            st["biometrics_required"] = False
+            st["last_error"] = st.get("last_error")
+            _atomic_write_json_file(spath, st)
 
     def _record_auth_429_block(
         self,
@@ -495,7 +493,6 @@ class BrainAuthSessionMixin:
 
     def _consume_local_signin_budget(self) -> None:
         """Hard local guard: max 4 POST /authentication calls per UTC day and >=900s min gap."""
-        import json as _json
         from datetime import datetime as _dt, timezone as _tz
 
         max_daily = max(1, get_int_env("BRAIN_MAX_DAILY_SIGNINS", 4))
@@ -504,38 +501,32 @@ class BrainAuthSessionMixin:
         if spath is None:
             return
         sp = Path(spath)
+        lock_p = sp.with_suffix(sp.suffix + ".lock")
         now_utc = _dt.now(_tz.utc)
         today_str = now_utc.strftime("%Y-%m-%d")
         now_ep = time.time()
-        state: dict[str, Any] = {}
-        if sp.exists():
+        with _cross_process_file_lock(lock_p):
+            state = self._read_auth_state(sp)
+            cnt = int(state.get("signin_attempts_today", 0) or 0) if state.get("signin_utc_date") == today_str else 0
+            last_ep = float(state.get("last_signin_epoch", 0.0) or 0.0)
+            if cnt >= max_daily:
+                b_str = next_utc_midnight_plus_5m(now_utc)
+                raise AuthDailyLimitError(
+                    f"Local daily sign-in guard reached ({cnt}/{max_daily} UTC); blocking POST /authentication until {b_str}.",
+                    blocked_until_utc=b_str,
+                    reason="LOCAL_DAILY_SIGNIN_CAP",
+                )
+            if last_ep > 0.0 and (now_ep - last_ep) < min_gap:
+                wait_left = int(min_gap - (now_ep - last_ep))
+                self.last_auth_error = f"LOCAL_SIGNIN_COOLDOWN_{wait_left}s"
+                raise RuntimeError(f"Local sign-in cooldown active ({wait_left}s remaining); skipping POST /authentication.")
+            state["signin_utc_date"] = today_str
+            state["signin_attempts_today"] = cnt + 1
+            state["last_signin_epoch"] = now_ep
             try:
-                loaded = _json.loads(sp.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    state = loaded
+                _atomic_write_json_file(sp, state)
             except Exception:
-                state = {}
-        cnt = int(state.get("signin_attempts_today", 0) or 0) if state.get("signin_utc_date") == today_str else 0
-        last_ep = float(state.get("last_signin_epoch", 0.0) or 0.0)
-        if cnt >= max_daily:
-            b_str = next_utc_midnight_plus_5m(now_utc)
-            raise AuthDailyLimitError(
-                f"Local daily sign-in guard reached ({cnt}/{max_daily} UTC); blocking POST /authentication until {b_str}.",
-                blocked_until_utc=b_str,
-                reason="LOCAL_DAILY_SIGNIN_CAP",
-            )
-        if last_ep > 0.0 and (now_ep - last_ep) < min_gap:
-            wait_left = int(min_gap - (now_ep - last_ep))
-            self.last_auth_error = f"LOCAL_SIGNIN_COOLDOWN_{wait_left}s"
-            raise RuntimeError(f"Local sign-in cooldown active ({wait_left}s remaining); skipping POST /authentication.")
-        state["signin_utc_date"] = today_str
-        state["signin_attempts_today"] = cnt + 1
-        state["last_signin_epoch"] = now_ep
-        try:
-            sp.parent.mkdir(parents=True, exist_ok=True)
-            sp.write_text(_json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-        except Exception:
-            logger.debug("Failed to persist sign-in counter state", exc_info=True)
+                logger.debug("Failed to persist sign-in counter state", exc_info=True)
 
     def authenticate(self) -> bool:
         if self.offline_mode:
@@ -582,7 +573,13 @@ class BrainAuthSessionMixin:
                     _pcode = int(getattr(probe, "status_code", 0) or 0)
                     if _pcode == 401:
                         logger.info("Persisted WorldQuant BRAIN cookies expired (HTTP 401); clearing before fresh login.")
+                        self.authenticated = False
                         self._clear_session_cookies()
+                    elif _pcode == 403 or _pcode >= 500:
+                        self.authenticated = False
+                        self._clear_session_cookies()
+                        logger.warning("GET /users/self HTTP %s; cleared stale cookies & skipping POST /authentication to protect daily quota.", _pcode)
+                        return False
                     elif _pcode != 200:
                         self.authenticated = False
                         logger.warning("GET /users/self non-401 HTTP %s; skipping POST /authentication to protect daily quota.", _pcode)
@@ -604,6 +601,8 @@ class BrainAuthSessionMixin:
                 )
                 elapsed = time.monotonic() - t0
                 if r.status_code != 200 and r.status_code != 201:
+                    self.authenticated = False
+                    self._clear_session_cookies()
                     www_auth = str(r.headers.get("WWW-Authenticate") or "").lower()
                     body_lower = (r.text or "").lower()
                     logger.error(
@@ -639,6 +638,7 @@ class BrainAuthSessionMixin:
                     if challenge == "BRAIN_WAF_BLOCKED":
                         raise BrainWAFBlocked("WorldQuant BRAIN request blocked by WAF/anti-bot challenge.")
                     r.raise_for_status()
+                    raise RuntimeError(f"WorldQuant authentication failed with HTTP {r.status_code}")
                 if self._fixed_session is None:
                     try:
                         self._shared_cookies.update(self._extract_session_cookies(self.session))
@@ -660,6 +660,8 @@ class BrainAuthSessionMixin:
                 logger.info("WorldQuant authentication successful in %.2fs", elapsed)
                 return True
             except Exception as e:
+                self.authenticated = False
+                self._clear_session_cookies()
                 elapsed = time.monotonic() - t0
                 logger.error(
                     "WorldQuant authentication exception: type=%s, message=%s, elapsed=%.2fs\n%s",

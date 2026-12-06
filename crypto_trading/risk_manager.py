@@ -122,9 +122,8 @@ class RiskManager:
             self.daily_pnl_utc_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     def update_capital(self, new_capital: float, *, now: datetime | None = None) -> bool:
-        """更新資金並檢查分級回撤與自動冷卻復原（避免永久鎖死）"""
+        """更新資金並檢查分級回撤與自動冷卻復原（避免永久鎖死，分離本金回撤與浮盈回吐）"""
         import math
-        from datetime import timezone
         curr_time = now or datetime.now(timezone.utc)
         try:
             cap_val = float(new_capital)
@@ -146,11 +145,37 @@ class RiskManager:
                 return True
 
         self.current_capital = cap_val
-        if cap_val > self.peak_capital:
+        try:
+            peak_val = float(self.peak_capital)
+        except (TypeError, ValueError):
+            peak_val = float("nan")
+        if not math.isfinite(peak_val) or peak_val <= 0.0 or cap_val > peak_val:
             self.peak_capital = cap_val
             self.defensive_mode = False
 
-        drawdown = (self.peak_capital - self.current_capital) / max(self.peak_capital, 1e-9)
+        try:
+            init_cap = float(self.initial_capital)
+        except (TypeError, ValueError):
+            init_cap = float("nan")
+        if not math.isfinite(init_cap) or init_cap <= 0.0:
+            init_cap = cap_val
+            self.initial_capital = cap_val
+
+        # P107: Separate principal drawdown from floating-profit pullback.
+        # When above_principal (current_capital >= initial_capital), floating profit pullback
+        # NEVER triggers circuit breaker or defensive_mode.
+        above_principal = cap_val >= init_cap
+        if above_principal:
+            self.defensive_mode = False
+            self._halt_logged = False
+            return not self.is_halted
+
+        drawdown = max(0.0, (init_cap - cap_val) / max(init_cap, 1e-9))
+        if not math.isfinite(drawdown):
+            self.is_halted = True
+            if self.halted_at is None:
+                self.halted_at = curr_time
+            return False
         if drawdown >= self.max_drawdown_limit:
             self.is_halted = True
             if self.halted_at is None:
@@ -158,7 +183,7 @@ class RiskManager:
             if not self._halt_logged:
                 self._halt_logged = True
                 print(
-                    f"[🚨 警報] 帳戶累計回撤達到 {drawdown * 100:.2f}%，超過上限 {self.max_drawdown_limit * 100:.1f}%！啟動交易熔斷保護（{self.cooldown_hours:.0f} 小時冷卻後將自動以當前資金重錨並減半倉位復原）。"
+                    f"[🚨 警報] 帳戶本金回撤達到 {drawdown * 100:.2f}%，超過上限 {self.max_drawdown_limit * 100:.1f}%！啟動交易熔斷保護（{self.cooldown_hours:.0f} 小時冷卻後將自動以當前資金重錨並減半倉位復原）。"
                 )
             return False
 
@@ -296,15 +321,19 @@ class RiskManager:
         if mode == TradingMode.BITUNIX_LIVE and not getattr(settings, "live_trading_unlocked", settings.is_live):
             reasons.append("BITUNIX_LIVE is locked without user confirmation token")
 
-        # 2. 回撤與每日虧損熔斷
+        # 2. 回撤與每日虧損熔斷 (分離本金回撤與浮盈回吐)
+        import math as _rm_math
         self._maybe_reset_daily_pnl(now=now)
-        drawdown = (self.peak_capital - self.current_capital) / (self.peak_capital + 1e-9)
-        if self.is_halted or drawdown >= self.max_drawdown_limit:
+        _init_c = float(self.initial_capital) if _rm_math.isfinite(float(self.initial_capital)) and float(self.initial_capital) > 0 else float(self.peak_capital)
+        _curr_c = float(self.current_capital)
+        _above_principal = _rm_math.isfinite(_curr_c) and _rm_math.isfinite(_init_c) and _curr_c >= _init_c
+        drawdown = 0.0 if _above_principal else max(0.0, (_init_c - _curr_c) / max(_init_c, 1e-9))
+        if not _rm_math.isfinite(drawdown) or self.is_halted or drawdown >= self.max_drawdown_limit:
             reasons.append(
                 f"Max drawdown circuit breaker active ({drawdown * 100:.2f}% >= {self.max_drawdown_limit * 100}%)"
             )
 
-        if self.daily_pnl < -self.current_capital * self.daily_loss_limit:
+        if (not _above_principal) and self.daily_pnl < -self.current_capital * self.daily_loss_limit:
             reasons.append(
                 f"Daily loss limit reached ({self.daily_pnl:.2f} < {-self.current_capital * self.daily_loss_limit:.2f})"
             )
@@ -426,8 +455,10 @@ class RiskManager:
         if not math.isfinite(base_exposure):
             reasons.append("INVALID_EXPOSURE: total_exposure_notional must be finite")
             base_exposure = 0.0
+        _pyr_allowed = bool(ctx.get("allow_pyramid_leverage", False))
+        eff_max_exposure_pct = max(float(self.max_exposure_pct), 6.5) if _pyr_allowed else float(self.max_exposure_pct)
         total_exposure = base_exposure + (0.0 if is_reduce_only else notional)
-        max_exposure = self.current_capital * self.max_exposure_pct
+        max_exposure = self.current_capital * eff_max_exposure_pct
         if not is_reduce_only and total_exposure > max_exposure:
             reasons.append(f"Total exposure {total_exposure:.2f} exceeds cap {max_exposure:.2f}")
 
@@ -436,7 +467,7 @@ class RiskManager:
             or str(mode).upper() == "BITUNIX_LIVE"
             or bool(getattr(settings, "is_live", False))
         )
-        eff_max_leverage = float(self.max_leverage)
+        eff_max_leverage = max(float(self.max_leverage), 6.5) if _pyr_allowed else float(self.max_leverage)
         settings_max_lev = float(getattr(settings, "max_leverage", 0.0) or 0.0)
         if is_live_mode and settings_max_lev > 0:
             eff_max_leverage = min(eff_max_leverage, settings_max_lev)
@@ -525,6 +556,28 @@ class RiskManager:
     @property
     def is_trading_halted(self) -> bool:
         return bool(self.is_halted)
+
+    @staticmethod
+    def compute_kl_shrunk_kelly_fraction(
+        win_prob: float,
+        payoff_ratio: float,
+        n_samples: int = 30,
+        *,
+        prior_prob: float = 0.50,
+        kl_alpha: float = 15.0,
+        kelly_mult: float = 0.25,
+        max_fraction: float = 0.25,
+    ) -> float:
+        """Delegate to module-level Empirical-Bayes KL-shrunk fractional Kelly sizer."""
+        return compute_kl_shrunk_kelly_fraction(
+            win_prob,
+            payoff_ratio,
+            n_samples,
+            prior_prob=prior_prob,
+            kl_alpha=kl_alpha,
+            kelly_mult=kelly_mult,
+            max_fraction=max_fraction,
+        )
 
     @staticmethod
     def verify_exchange_liquidation_price(

@@ -14,9 +14,8 @@ from crypto_trading.walk_forward_guard import (
 )
 from notifications.alert_manager import AlertManager, AlertSeverity
 from portfolio.risk_allocator import PortfolioRiskAllocator
-from worldquant_brain.direct_submit_service import DirectSubmitService
 from worldquant_brain.pre_submission_gate import GateVerdict, evaluate_pre_submission
-from worldquant_brain.submission_service import SubmissionService
+from worldquant_brain.submission_pipeline import DirectSubmitService, SubmissionService
 
 
 class TestAntigravityEnhancements(unittest.TestCase):

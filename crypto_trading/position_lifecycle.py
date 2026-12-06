@@ -26,6 +26,11 @@ class PositionLifecycleMixin:
         self._peak_favorable_px = 0.0
         self._last_funding_slot = None
         self.pending_limit_order = None
+        self._pyramid_state = None
+        self.pyramid_level = 0
+        self.pyramid_last_trigger_px = 0.0
+        self.pyramid_initial_equity = 0.0
+        self.pyramid_managed_stop = False
 
     def _record_close_state(self, closed_side: str) -> None:
         self._post_exit_cooldown = self._cooldown_bars_for_timeframe()
@@ -34,6 +39,11 @@ class PositionLifecycleMixin:
         self._entry_bar_ts = None
         self.pyramided = False
         self._peak_favorable_px = 0.0
+        self._pyramid_state = None
+        self.pyramid_level = 0
+        self.pyramid_last_trigger_px = 0.0
+        self.pyramid_initial_equity = 0.0
+        self.pyramid_managed_stop = False
 
     def _init_or_ratchet_stops(self, side: str, price: float, atr: float) -> None:
         """Anchor stop-loss at entry (capped at max_stop_loss_pct) and only trail favorably."""
@@ -69,6 +79,13 @@ class PositionLifecycleMixin:
                         _ch_mult = 2.5 if gain >= 6.0 * atr else 1.5
                         self.active_stop_loss = max(self.active_stop_loss, self._peak_favorable_px - _ch_mult * atr)
         elif side == "SHORT":
+            if bool(getattr(self, "pyramid_managed_stop", False)):
+                _prev_pk = float(getattr(self, "_peak_favorable_px", 0.0) or 0.0)
+                self._peak_favorable_px = min(_prev_pk, price) if _prev_pk > 0.0 else min(self.entry_price or price, price)
+                if self.active_stop_loss <= 0.0:
+                    raw_sl = (price + _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else float(pos_risk["stop_loss_short"])
+                    self.active_stop_loss = min(raw_sl, price + max_dist)
+                return
             raw_sl = (price + _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else float(pos_risk["stop_loss_short"])
             if _has_explicit_tp_attr and _strat_tp_mult <= 0.0:
                 target_tp = 0.0
@@ -159,6 +176,7 @@ class PositionLifecycleMixin:
         if (
             partial_tp_mult > 0
             and not getattr(self, "partial_tp_taken", False)
+            and not getattr(self, "pyramid_managed_stop", False)
             and atr > 0
             and self.position >= min_qty * 2
         ):
@@ -178,11 +196,12 @@ class PositionLifecycleMixin:
                     self.partial_tp_taken = True
                     # P103: Uncap remaining 50% runner so crash/trend waves ride Chandelier without fixed TP ceiling
                     self.active_take_profit = 0.0
-                    self.active_stop_loss = (
-                        max(self.active_stop_loss, self.entry_price * 1.0016)
-                        if is_long
-                        else min(self.active_stop_loss, self.entry_price * 0.9984)
-                    )
+                    if not (not is_long and getattr(self, "pyramid_managed_stop", False)):
+                        self.active_stop_loss = (
+                            max(self.active_stop_loss, self.entry_price * 1.0016)
+                            if is_long
+                            else min(self.active_stop_loss, self.entry_price * 0.9984)
+                        )
                     return True
                 return False
 

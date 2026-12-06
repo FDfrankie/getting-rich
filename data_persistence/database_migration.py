@@ -6,7 +6,10 @@ from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any
 
+import data_persistence.gdrive_sync as _gdrive_sync
 from data_persistence.gdrive_sync import _DB_LOCK, BACKUP_DIR, STATE_DB_PATH
+from data_persistence.migrations import apply_sqlite_migrations
+from data_persistence.state_paths import resolve_sqlite_path
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
 
 
@@ -32,10 +35,19 @@ class DatabaseMigrationManager:
     4. 升級前自動執行 sqlite3.backup() 建立還原快照，並可執行 restore
     """
 
-    def __init__(self, db_path: str = STATE_DB_PATH, backup_dir: str = BACKUP_DIR):
-        self.db_path = db_path
-        self.backup_dir = backup_dir
-        os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
+    def __init__(self, db_path: str | None = None, backup_dir: str | None = None):
+        if db_path is None:
+            resolved = resolve_sqlite_path(
+                "STATE_DB_PATH",
+                "system_state.db",
+                os.path.join(_gdrive_sync.DATA_DIR, "system_state.db"),
+            )
+            self.db_path = resolved or _gdrive_sync.STATE_DB_PATH
+        else:
+            self.db_path = db_path
+        self.backup_dir = backup_dir if backup_dir is not None else _gdrive_sync.BACKUP_DIR
+        if str(self.db_path) != ":memory:":
+            os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
         os.makedirs(self.backup_dir, exist_ok=True)
 
     def get_connection(self) -> sqlite3.Connection:
@@ -69,13 +81,14 @@ class DatabaseMigrationManager:
                         except OSError:
                             pass
             else:
-                # 若主 DB 尚未存在，建立空檔案備份
-                with open(backup_file, "w", encoding="utf-8"):
-                    pass
+                # Main DB does not exist yet: skip creating 0-byte placeholder backups
+                return ""
         return backup_file
 
     def restore_database(self, backup_file: str) -> bool:
         """從備份檔案線上復原主資料庫 (sqlite3.backup())"""
+        if not backup_file:
+            return False
         if not os.path.exists(backup_file):
             raise FileNotFoundError(f"Backup file not found: {backup_file}")
         with _DB_LOCK:
@@ -162,15 +175,20 @@ class DatabaseMigrationManager:
                         )
                         conn.commit()
                         newly_applied.append(ver)
+                if conn.in_transaction:
+                    conn.commit()
+                gov_res = apply_sqlite_migrations(conn)
             return {
                 "success": True,
                 "backup_file": backup_file,
                 "newly_applied": newly_applied,
                 "current_version": max(applied.union(newly_applied)) if (applied or newly_applied) else 0,
+                "governance_sql_migrations": gov_res.get("sql_migrations_applied", []),
             }
         except Exception as e:
             # 自動還原 (連線已由 closing() 關閉)
-            self.restore_database(backup_file)
+            if backup_file:
+                self.restore_database(backup_file)
             return {"success": False, "error": str(e), "restored_from": backup_file}
 
     def _migration_v1(self, conn: sqlite3.Connection):

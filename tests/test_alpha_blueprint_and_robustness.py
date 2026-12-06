@@ -23,7 +23,7 @@ from worldquant_brain.alpha_lifecycle import (
     require_quality_stage_progression,
 )
 from worldquant_brain.alpha_quality import AlphaQuality
-from worldquant_brain.brain_quality_bridge import parse_and_evaluate_brain_result
+from worldquant_brain.brain_result_parser import parse_and_evaluate_brain_result
 from worldquant_brain.research_memory import (
     AlphaResearchFactoryService,
     evaluate_portfolio_marginal_utility,

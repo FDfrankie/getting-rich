@@ -340,6 +340,44 @@ class BrainSimAPIMixin:
         }
         return self.submit_and_poll_simulation(payload, **kwargs)
 
+    def simulate_super_alpha(
+        self,
+        combo: str = "combo_a(alpha, nlength=255, mode='algo1')",
+        selection: str = "own && (self_correlation < 0.25) && (prod_correlation < 0.70) && (turnover >= 0.02) && (turnover <= 0.40)",
+        settings: Mapping[str, Any] | None = None,
+        *,
+        selection_limit: int = 10,
+        selection_handling: str = "POSITIVE",
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Simulate a SuperAlpha (type='SUPER') using GLB + COUNTRY + combo_a defaults."""
+        from worldquant_brain.multi_sim_client import DEFAULT_SIM_SETTINGS, strip_universe_flag_backfill
+
+        merged: dict[str, Any] = dict(DEFAULT_SIM_SETTINGS)
+        merged.update({
+            "region": "GLB",
+            "universe": "TOP3000",
+            "delay": 1,
+            "decay": 0,
+            "neutralization": "COUNTRY",
+            "truncation": 0.08,
+            "selectionLimit": max(10, int(selection_limit)),
+            "selectionHandling": str(selection_handling or "POSITIVE").strip().upper(),
+        })
+        if settings:
+            merged.update(dict(settings))
+        reg_u = str(merged.get("region") or "GLB").strip().upper()
+        merged["region"] = reg_u
+        if reg_u == "GLB" and not (settings and settings.get("neutralization")):
+            merged["neutralization"] = "COUNTRY"
+        payload = {
+            "type": "SUPER",
+            "settings": merged,
+            "selection": strip_universe_flag_backfill(str(selection or "").strip()),
+            "combo": strip_universe_flag_backfill(str(combo or "combo_a(alpha, nlength=255, mode='algo1')").strip()),
+        }
+        return self.submit_and_poll_simulation(payload, **kwargs)
+
     def fetch_challenge_score(self) -> dict[str, Any]:
         """Fetch authenticated user's Challenge score, daily score, rank, and progress toward 10,000 points
         corresponding to https://platform.worldquantbrain.com/competition/challenge.

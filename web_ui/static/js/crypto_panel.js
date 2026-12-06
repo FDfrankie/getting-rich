@@ -1,0 +1,293 @@
+import { apiGet, apiPost, clearEl, createEl, drawCandlestickCanvas, setText, showToast } from './api.js';
+
+let isBotRunning = false;
+let currentChartSymbol = 'BTC/USDT';
+let currentChartInterval = '1m';
+let currentOrderType = 'market';
+let lastKnownPrice = 0;
+let lastFreeBalance = 0;
+let chartPollingTimer = null;
+
+export function renderTradingSnapshot(s) {
+  const account = s.account || {};
+  const market = s.market || {};
+  const positions = Array.isArray(s.positions) ? s.positions : [];
+  const curr = account.currency || market.settlement_currency || 'USDT';
+
+  const eqText = account.equity === null || account.equity === undefined ? 'N/A' : `${account.equity} ${curr}`;
+  const walText = account.wallet_balance === null || account.wallet_balance === undefined ? 'N/A' : `${account.wallet_balance} ${curr}`;
+  const pnlText = account.unrealized_pnl === null || account.unrealized_pnl === undefined ? 'N/A' : `${account.unrealized_pnl} ${curr}`;
+  const posText = positions.length > 0 ? `${positions.length} 筆合約持倉` : 'FLAT (0)';
+  const priceText = market.mark_price === null || market.mark_price === undefined ? 'N/A' : `${market.mark_price} ${curr}`;
+  const modeText = `${s.context?.requested_mode || 'UNKNOWN'} -> ${s.context?.effective_mode || 'UNKNOWN'}`;
+
+  setText('cryptoEquity', eqText);
+  setText('cryptoPrice', priceText);
+  setText('cryptoPosition', posText);
+  setText('cryptoPnL', pnlText);
+  setText('cryptoModeBadge', s.context?.degraded ? `DEGRADED (${modeText})` : modeText);
+  setText('availBalanceLabel', walText);
+
+  const safeForNewPositions = s.status === 'HEALTHY' && s.risk?.trading_enabled === true;
+  document.querySelectorAll('[data-opens-position="true"]').forEach((button) => {
+    button.disabled = !safeForNewPositions;
+    button.title = safeForNewPositions ? '' : `Trading blocked: ${(s.errors || s.risk?.reasons || []).join(', ')}`;
+  });
+}
+
+export async function fetchCryptoData() {
+  try {
+    const d = await apiGet('/api/crypto/account');
+    if (!d.success) return;
+
+    const eqEl = document.getElementById('cryptoEquity');
+    if (eqEl) {
+      eqEl.textContent =
+        d.total_equity !== undefined && d.total_equity !== null
+          ? `${Number(d.total_equity).toLocaleString()} USDT`
+          : 'unavailable';
+    }
+    if (d.current_price) lastKnownPrice = Number(d.current_price);
+    if (d.free_balance !== undefined && d.free_balance !== null) {
+      lastFreeBalance = Number(d.free_balance);
+      setText('availBalanceLabel', lastFreeBalance.toLocaleString(undefined, { maximumFractionDigits: 2 }));
+    }
+    const prcEl = document.getElementById('cryptoPrice');
+    if (prcEl) {
+      prcEl.textContent =
+        d.current_price !== undefined && d.current_price !== null
+          ? `${Number(d.current_price).toLocaleString()} USDT`
+          : 'unavailable';
+    }
+    const pnlEl = document.getElementById('cryptoPnL');
+    if (pnlEl) {
+      if (d.unrealized_pnl !== undefined && d.unrealized_pnl !== null) {
+        const pnlVal = parseFloat(d.unrealized_pnl);
+        const sign = pnlVal > 0 ? '+' : '';
+        pnlEl.className = `stat-value ${pnlVal > 0 ? 'text-emerald' : pnlVal < 0 ? 'text-rose' : 'text-muted'}`;
+        pnlEl.textContent = `${sign}${pnlVal.toFixed(2)} USDT`;
+      } else {
+        pnlEl.className = 'stat-value text-muted';
+        pnlEl.textContent = 'unavailable';
+      }
+    }
+
+    const pBadge = document.getElementById('cryptoModeBadge');
+    if (pBadge) {
+      if (d.mode === 'PAPER_SANDBOX') {
+        pBadge.className = 'badge badge-emerald';
+        pBadge.textContent = '本地沙盒模擬 (PAPER_SANDBOX)';
+        setText('cryptoPosition', `${d.position_side} (${d.position_amount})`);
+      } else {
+        pBadge.className = 'badge badge-amber';
+        pBadge.textContent = d.mode || 'BINANCE_TESTNET';
+        const posCount = Array.isArray(d.positions) ? d.positions.length : 0;
+        setText('cryptoPosition', posCount > 0 ? `${posCount} 筆合約持倉` : 'FLAT (無持倉)');
+      }
+    }
+
+    isBotRunning = Boolean(d.bot_running);
+    const btnBot = document.getElementById('btnToggleBot');
+    if (btnBot) {
+      btnBot.className = isBotRunning ? 'btn btn-rose' : 'btn btn-primary';
+      btnBot.textContent = isBotRunning ? '暫停操盤 Bot' : '啟動操盤 Bot';
+    }
+
+    if (Array.isArray(d.logs) && d.logs.length > 0) {
+      const logBox = document.getElementById('cryptoLogs');
+      if (logBox) {
+        clearEl(logBox);
+        d.logs.forEach((line) => {
+          logBox.appendChild(createEl('div', { text: line }));
+        });
+        logBox.scrollTop = logBox.scrollHeight;
+      }
+    }
+  } catch (err) {
+    console.error('[CRYPTO_ACCOUNT]', err);
+  }
+}
+
+export async function loadChartData() {
+  const loading = document.getElementById('chartLoading');
+  if (loading) loading.classList.remove('hidden');
+  try {
+    const d = await apiGet(`/api/crypto/klines?symbol=${encodeURIComponent(currentChartSymbol)}&interval=${encodeURIComponent(currentChartInterval)}`);
+    if (d.success && Array.isArray(d.candles) && d.candles.length > 0) {
+      const canvas = document.getElementById('cryptoChartCanvas');
+      drawCandlestickCanvas(canvas, d.candles, d.overlay || {}, { twColors: false });
+      const lastC = d.candles[d.candles.length - 1];
+      setText('legendOpen', Number(lastC.open).toFixed(2));
+      setText('legendHigh', Number(lastC.high).toFixed(2));
+      setText('legendLow', Number(lastC.low).toFixed(2));
+      setText('legendClose', Number(lastC.close).toFixed(2));
+      setText('legendVolume', Number(lastC.volume || 0).toLocaleString());
+      if (d.overlay?.ma5?.length) setText('legendMA5', Number(d.overlay.ma5[d.overlay.ma5.length - 1].value).toFixed(2));
+      if (d.overlay?.ma20?.length) setText('legendMA20', Number(d.overlay.ma20[d.overlay.ma20.length - 1].value).toFixed(2));
+      if (d.overlay?.ma60?.length) setText('legendMA60', Number(d.overlay.ma60[d.overlay.ma60.length - 1].value).toFixed(2));
+      setText('chartSymbolTitle', `${currentChartSymbol} 永續`);
+    }
+  } catch (err) {
+    console.error('[CRYPTO_KLINES]', err);
+  } finally {
+    if (loading) loading.classList.add('hidden');
+  }
+}
+
+export function startCryptoChartPolling(isActiveFn) {
+  if (chartPollingTimer) window.clearInterval(chartPollingTimer);
+  loadChartData();
+  chartPollingTimer = window.setInterval(() => {
+    if (isActiveFn()) loadChartData();
+  }, 5000);
+}
+
+export function stopCryptoChartPolling() {
+  if (chartPollingTimer) {
+    window.clearInterval(chartPollingTimer);
+    chartPollingTimer = null;
+  }
+}
+
+function setOrderType(t) {
+  currentOrderType = t;
+  const mBtn = document.getElementById('tabOrderMarket');
+  const lBtn = document.getElementById('tabOrderLimit');
+  const box = document.getElementById('limitPriceBox');
+  if (t === 'limit') {
+    if (lBtn) lBtn.className = 'btn btn-amber btn-sm';
+    if (mBtn) mBtn.className = 'btn btn-sm';
+    if (box) box.classList.remove('hidden');
+    const lp = document.getElementById('orderLimitPrice');
+    if (lp && lastKnownPrice > 0) lp.value = lastKnownPrice.toFixed(1);
+  } else {
+    if (mBtn) mBtn.className = 'btn btn-amber btn-sm';
+    if (lBtn) lBtn.className = 'btn btn-sm';
+    if (box) box.classList.add('hidden');
+  }
+}
+
+export function appendLiveLog(message) {
+  const logBox = document.getElementById('cryptoLogs');
+  if (!logBox || !message) return;
+  logBox.appendChild(createEl('div', { text: message }));
+  while (logBox.children.length > 120) {
+    logBox.removeChild(logBox.firstChild);
+  }
+  logBox.scrollTop = logBox.scrollHeight;
+}
+
+export function initCryptoPanel(isActiveFn) {
+  document.getElementById('modeSelect')?.addEventListener('change', async (ev) => {
+    try {
+      await apiPost('/api/crypto/switch_mode', { mode: ev.target.value });
+      await fetchCryptoData();
+    } catch (err) {
+      showToast(`切換模式失敗: ${err.message}`);
+    }
+  });
+
+  document.getElementById('btnToggleBot')?.addEventListener('click', async () => {
+    try {
+      const action = isBotRunning ? 'stop' : 'start';
+      const strategy = document.getElementById('strategySelect')?.value || 'brain_alpha';
+      await apiPost('/api/crypto/bot_control', { action, strategy });
+      await fetchCryptoData();
+    } catch (err) {
+      showToast(`控制機器人失敗: ${err.message}`);
+    }
+  });
+
+  document.getElementById('chartSymbolSelect')?.addEventListener('change', (ev) => {
+    currentChartSymbol = ev.target.value;
+    setText('orderSymbolLabel', currentChartSymbol);
+    setText('orderAssetUnit', currentChartSymbol.split('/')[0].split('.')[0]);
+    loadChartData();
+  });
+
+  document.querySelectorAll('[data-chart-interval]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      currentChartInterval = btn.dataset.chartInterval;
+      document.querySelectorAll('[data-chart-interval]').forEach((b) => {
+        b.className = b.dataset.chartInterval === currentChartInterval ? 'btn btn-primary btn-sm' : 'btn btn-sm';
+      });
+      setText('chartTimeframeBadge', currentChartInterval);
+      loadChartData();
+    });
+  });
+
+  document.getElementById('tabOrderMarket')?.addEventListener('click', () => setOrderType('market'));
+  document.getElementById('tabOrderLimit')?.addEventListener('click', () => setOrderType('limit'));
+
+  document.getElementById('btnFillBestPrice')?.addEventListener('click', () => {
+    const el = document.getElementById('orderLimitPrice');
+    if (el && lastKnownPrice > 0) el.value = lastKnownPrice.toFixed(1);
+  });
+
+  document.querySelectorAll('[data-order-pct]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pct = parseFloat(btn.dataset.orderPct || '0.25');
+      const lev = parseFloat(document.getElementById('leverageSelect')?.value || '1');
+      const refPrice = (currentOrderType === 'limit' ? parseFloat(document.getElementById('orderLimitPrice')?.value || '0') : 0) || lastKnownPrice;
+      if (refPrice > 0 && lastFreeBalance > 0) {
+        const qty = (lastFreeBalance * lev * pct * 0.98) / refPrice;
+        const amtEl = document.getElementById('orderAmount');
+        if (amtEl) amtEl.value = Math.max(0.001, Math.floor(qty * 1000) / 1000).toFixed(3);
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-order-side]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const side = btn.dataset.orderSide;
+      const amount = parseFloat(document.getElementById('orderAmount')?.value || '0.01') || 0.01;
+      const slRaw = document.getElementById('inputSL')?.value;
+      const tpRaw = document.getElementById('inputTP')?.value;
+      try {
+        const d = await apiPost('/api/crypto/order', {
+          side,
+          amount,
+          symbol: currentChartSymbol,
+          manual_override: Boolean(document.getElementById('manualOverrideCheckbox')?.checked),
+          order_type: currentOrderType,
+          price: currentOrderType === 'limit' ? parseFloat(document.getElementById('orderLimitPrice')?.value || '0') : null,
+          leverage: parseInt(document.getElementById('leverageSelect')?.value || '2', 10),
+          reduce_only: Boolean(document.getElementById('reduceOnlyCheckbox')?.checked),
+          stop_loss: slRaw ? parseFloat(slRaw) : null,
+          take_profit: tpRaw ? parseFloat(tpRaw) : null,
+        });
+        showToast(d.message || (d.success ? '下單成功' : '下單失敗'));
+        await fetchCryptoData();
+      } catch (err) {
+        showToast(`下單失敗: ${err.message}`);
+      }
+    });
+  });
+
+  document.getElementById('btnPartialClose')?.addEventListener('click', async () => {
+    try {
+      const d = await apiPost('/api/crypto/order', {
+        action: 'partial_close',
+        pct: 0.5,
+        symbol: currentChartSymbol,
+      });
+      showToast(d.message || '部分減倉指令已送出');
+      await fetchCryptoData();
+    } catch (err) {
+      showToast(`部分減倉失敗: ${err.message}`);
+    }
+  });
+
+  document.getElementById('btnCloseAll')?.addEventListener('click', async () => {
+    if (!window.confirm('確定要一鍵全數平倉嗎？')) return;
+    try {
+      const d = await apiPost('/api/crypto/close_all', {});
+      showToast(d.message || '一鍵全平倉指令已送出');
+      await fetchCryptoData();
+    } catch (err) {
+      showToast(`全平倉失敗: ${err.message}`);
+    }
+  });
+
+  startCryptoChartPolling(isActiveFn);
+}

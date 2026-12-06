@@ -104,10 +104,11 @@ def test_p85_wave3_webui_security_ssrf_scrubbing_and_telemetry(tmp_path: Path):
     assert tel["domains"]["models"]["rolling_sharpe"] is None
     assert tel["domains"]["taiwan"]["universe_size"] == 0
 
-    # 4. index.html escapes & sandboxes report HTML
+    # 4. index.html uses strict CSP ES modules & taiwan_panel.js sandboxes report HTML
     html_src = (ROOT / "web_ui" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "escapeHtml" in html_src
-    assert "iframe.setAttribute('sandbox', '')" in html_src
+    assert 'src="/js/app.js"' in html_src
+    tw_js_src = (ROOT / "web_ui" / "static" / "js" / "taiwan_panel.js").read_text(encoding="utf-8")
+    assert "iframe.setAttribute('sandbox', '')" in tw_js_src
 
 
 def test_p85_wave3_stocks_pit_holidays_governance_and_ci(tmp_path: Path):

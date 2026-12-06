@@ -494,11 +494,16 @@ def compute_4h_meta_label_probability(
     if m_path.exists() and w_path.exists():
         try:
             m_info = json.loads(m_path.read_text(encoding="utf-8"))
-            if bool(m_info.get("approved_for_inference")) and not bool(m_info.get("is_synthetic")):
+            req_cols = list(m_info.get("feature_columns") or [])
+            if (
+                bool(m_info.get("approved_for_inference"))
+                and not bool(m_info.get("is_synthetic"))
+                and req_cols
+                and all(c in features_df.columns for c in req_cols)
+            ):
                 import joblib
                 model = joblib.load(w_path)
-                req_cols = list(m_info.get("feature_columns") or [])
-                if req_cols and all(c in features_df.columns for c in req_cols) and hasattr(model, "predict_proba"):
+                if hasattr(model, "predict_proba"):
                     probs = model.predict_proba(features_df[req_cols].fillna(0.0))[:, 1]
                     return pd.Series(np.clip(probs, 0.0, 1.0), index=features_df.index, dtype=float)
         except Exception:
@@ -511,13 +516,14 @@ def compute_4h_meta_label_probability(
     btc_align = pd.to_numeric(features_df.get("btc_trend_align", pd.Series(0, index=features_df.index)), errors="coerce").fillna(0.0)
     oi_q = features_df.get("OI_QUADRANT", pd.Series("NEUTRAL", index=features_df.index)).astype(str).str.upper()
 
-    # P97 Fix: Calibrated base (0.62) & true rejection range [0.05, 1.0] so poor setups can be rejected (<0.50)
+    # P97/P107 Fix: Calibrated base (0.62), rejection range [0.05, 1.0], direction-aware LIQ_FLUSH
+    _sig_dir = pd.to_numeric(features_df["signal"], errors="coerce").fillna(0.0) if "signal" in features_df.columns else pd.Series(0.0, index=features_df.index)
     prob = np.full(n, 0.62, dtype=float)
     prob = prob + np.where((oi_q == "FRESH_LONG") | (oi_q == "FRESH_SHORT"), 0.08, 0.0)
-    prob = prob - np.where((oi_q == "SHORT_COVER") | (oi_q == "LIQ_FLUSH"), 0.18, 0.0)
+    prob = prob - np.where(oi_q == "SHORT_COVER", 0.18, 0.0)
+    prob = prob - np.where(oi_q == "LIQ_FLUSH", np.where(_sig_dir < 0, 0.05, 0.18), 0.0)
     prob = prob + np.where(er >= 0.30, 0.08, -0.06)
     prob = prob - np.where(btc_align < 0, 0.22, 0.0)
-    _sig_dir = pd.to_numeric(features_df["signal"], errors="coerce").fillna(0.0) if "signal" in features_df.columns else pd.Series(0.0, index=features_df.index)
     _crowded_long = (fr > 0.0004) & (_sig_dir >= 0)
     _crowded_short = (fr < -0.0004) & (_sig_dir <= 0)
     _carry_short_bonus = (fr > 0.0004) & (_sig_dir < 0)

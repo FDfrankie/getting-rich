@@ -1,0 +1,51 @@
+"""B-CAVE Online Change-Point Detector (IEEE TKDE 2025) for Crypto Crash/Slippage & BRAIN OOS Decay."""
+from __future__ import annotations
+
+import math
+from collections import deque
+
+
+class BCaveChangePointDetector:
+    """Bounded CUSUM / Variance-Adaptive online change-point detector (2-4 bars faster than 14-bar ATR/MA)."""
+
+    def __init__(self, *, window: int = 20, threshold_z: float = 3.0, drift: float = 0.5) -> None:
+        self.window = max(5, int(window))
+        self.threshold_z = max(1.0, float(threshold_z))
+        self.drift = max(0.0, float(drift))
+        self._buf: deque[float] = deque(maxlen=self.window)
+        self._cusum_pos: float = 0.0
+        self._cusum_neg: float = 0.0
+        self.consecutive_alarms: int = 0
+
+    def update(self, value: float) -> dict[str, float | bool | int]:
+        v = float(value)
+        if not math.isfinite(v):
+            return {"alarm": False, "z": 0.0, "direction": 0, "consecutive_alarms": self.consecutive_alarms}
+        if len(self._buf) < max(5, self.window // 2):
+            self._buf.append(v)
+            return {"alarm": False, "z": 0.0, "direction": 0, "consecutive_alarms": 0}
+
+        mean = sum(self._buf) / len(self._buf)
+        var = sum((x - mean) ** 2 for x in self._buf) / max(1, len(self._buf) - 1)
+        std = max(math.sqrt(var), 1e-9)
+        z = (v - mean) / std
+        self._buf.append(v)
+
+        self._cusum_pos = max(0.0, self._cusum_pos + z - self.drift)
+        self._cusum_neg = max(0.0, self._cusum_neg - z - self.drift)
+        alarm = False
+        direction = 0
+        if self._cusum_pos >= self.threshold_z:
+            alarm = True
+            direction = 1
+            self._cusum_pos = 0.0
+        elif self._cusum_neg >= self.threshold_z:
+            alarm = True
+            direction = -1
+            self._cusum_neg = 0.0
+
+        self.consecutive_alarms = (self.consecutive_alarms + 1) if alarm else 0
+        return {"alarm": alarm, "z": round(z, 4), "direction": direction, "consecutive_alarms": self.consecutive_alarms}
+
+
+__all__ = ["BCaveChangePointDetector"]

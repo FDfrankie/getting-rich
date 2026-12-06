@@ -15,7 +15,7 @@ from crypto_trading.reconciliation_service import ReconciliationService
 from crypto_trading.strategies.momentum_breakout import BaseStrategy
 from data_persistence.state_paths import backup_sqlite_to_drive, resolve_sqlite_path
 from portfolio.risk_allocator import PortfolioRiskAllocator
-from worldquant_brain.brain_auto_submit import (
+from worldquant_brain.submission_pipeline import (
     REQUIRED_SUBMIT_ACK,
     SUBMIT_ACK_ENV,
     BrainAutoSubmitGate,

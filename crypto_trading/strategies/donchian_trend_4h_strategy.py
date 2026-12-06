@@ -92,7 +92,7 @@ class DonchianTrend4hStrategy(BaseStrategy):
         self.failed_breakout_min_atr = float(failed_breakout_min_atr)
         self.breakeven_trigger_atr = float(breakeven_trigger_atr)
         self.bypass_external_regime_filter = True
-        self.cost_gated = True
+        self.cost_gated = False
         self.min_history_bars = 250
         self.requires_derivatives = True
         self.direct_vol_sizing = True
@@ -224,7 +224,8 @@ class DonchianTrend4hStrategy(BaseStrategy):
         r4_s = r1_s.rolling(4, min_periods=4).sum()
         var1 = r1_s.rolling(self.hurst_window, min_periods=16).var()
         var4 = r4_s.rolling(self.hurst_window, min_periods=16).var()
-        vr = (var4 / (4.0 * np.maximum(var1, 1e-12))).replace([np.inf, -np.inf], np.nan)
+        flat_mask = (var1 <= 1e-12) | (var4 <= 1e-12)
+        vr = (var4 / (4.0 * np.maximum(var1, 1e-12))).where(~flat_mask, np.nan).replace([np.inf, -np.inf], np.nan)
         hurst_arr = (0.5 + 0.25 * np.log2(np.maximum(vr, 1e-6))).fillna(0.5).clip(0.1, 0.9).to_numpy(dtype=np.float64)
 
         r_std = r1_s.rolling(self.er_window, min_periods=10).std().fillna(0.01).to_numpy(dtype=np.float64)
@@ -354,7 +355,7 @@ class DonchianTrend4hStrategy(BaseStrategy):
             )
             crowded = (
                 (d == 1 and (q_i == "SHORT_COVER" or fr_arr[i] > 0.00025))
-                or (d == -1 and (q_i == "LIQ_FLUSH" or fr_arr[i] < -0.00025))
+                or (d == -1 and fr_arr[i] < -0.00025)
                 or (dvol_z_arr[i] > 2.0)
                 or bool(is_expiry_win[i])
                 or wknd_unconf
@@ -437,4 +438,16 @@ class DonchianTrend4hStrategy(BaseStrategy):
         )
         out["exit_signal"] = exit_signals
         out["signal"] = signals
+        if "oi_flush_pct" not in out.columns:
+            if "OPEN_INTEREST" in out.columns:
+                from crypto_trading.derivatives_data_loader import compute_recent_oi_flush_pct
+                _oi_col = pd.to_numeric(out["OPEN_INTEREST"], errors="coerce")
+                _flush_vals = np.zeros(n, dtype=np.float64)
+                for _i in range(1, n):
+                    _flush_vals[_i] = compute_recent_oi_flush_pct(_oi_col.iloc[max(0, _i - 11) : _i + 1])
+                out["oi_flush_pct"] = _flush_vals
+            else:
+                out["oi_flush_pct"] = np.zeros(n, dtype=np.float64)
+        if "skew_25d_zscore" not in out.columns:
+            out["skew_25d_zscore"] = np.zeros(n, dtype=np.float64)
         return out

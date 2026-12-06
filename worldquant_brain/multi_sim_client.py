@@ -970,6 +970,7 @@ def simulate_multi_alpha(
         out.setdefault("settings", sett)
         out["stage"] = it.get("stage", "STAGE1")
         out["dataset_id"] = dataset_id
+        out["job_id"] = str(it.get("job_id") or "")
         if it.get("probe") is not None:
             out.setdefault("probe", it.get("probe"))
         return [out]

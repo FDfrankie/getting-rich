@@ -9,12 +9,44 @@ Single source of truth grounded in verified WorldQuant BRAIN Help Center & Commu
 """
 from __future__ import annotations
 
+import logging
+import math
 import os
 from pathlib import Path
 import random
 import re
 from dataclasses import asdict, dataclass
 from typing import Any, Mapping, Sequence
+
+_logger = logging.getLogger(__name__)
+
+
+def safe_float(value: Any, default: float = 0.0) -> float:
+    """Safely coerce value to finite float, returning default on None, bool, NaN/Inf, or invalid input."""
+    if value is None or isinstance(value, bool):
+        return float(default)
+    try:
+        v = float(value)
+        return v if math.isfinite(v) else float(default)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def safe_int(value: Any, default: int = 0) -> int:
+    """Safely coerce value to int, returning default on None, bool, empty, or invalid input."""
+    if value is None or isinstance(value, bool):
+        return int(default)
+    try:
+        if isinstance(value, str):
+            s = value.strip()
+            if not s:
+                return int(default)
+            return int(float(s)) if "." in s else int(s)
+        if isinstance(value, float) and not math.isfinite(value):
+            return int(default)
+        return int(value)
+    except (TypeError, ValueError):
+        return int(default)
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +66,8 @@ class RegionProfile:
     pyramid_weight: float
     unsupported_neutralizations: tuple[str, ...] = ()
     notes: str = ""
+    min_fitness_d1: float = 1.00
+    min_fitness_d0: float = 1.50
 
 
 GOLD_CONSULTANT_REGIONS: tuple[str, ...] = (
@@ -241,7 +275,7 @@ GRAND_MASTER_REGION_PROFILES: dict[str, RegionProfile] = {
         require_max_trade_on=True,
         max_turnover=0.30,
         min_sharpe_d1=1.58,
-        min_sharpe_d0=2.00,
+        min_sharpe_d0=2.69,
         recommended_decay_range=(8, 16),
         required_sub_checks=("INVESTABILITY_CONSTRAINED_MAX_TRADE_ON",),
         priority_datasets=("model26", "other176", "risk72", "fundamental6", "pv1"),
@@ -257,7 +291,7 @@ GRAND_MASTER_REGION_PROFILES: dict[str, RegionProfile] = {
         require_max_trade_on=True,
         max_turnover=0.30,
         min_sharpe_d1=1.58,
-        min_sharpe_d0=2.00,
+        min_sharpe_d0=2.69,
         recommended_decay_range=(8, 16),
         required_sub_checks=("INVESTABILITY_CONSTRAINED_MAX_TRADE_ON",),
         priority_datasets=("other423", "model25", "fundamental94", "fundamental6", "pv1"),
@@ -273,7 +307,7 @@ GRAND_MASTER_REGION_PROFILES: dict[str, RegionProfile] = {
         require_max_trade_on=True,
         max_turnover=0.30,
         min_sharpe_d1=1.58,
-        min_sharpe_d0=2.00,
+        min_sharpe_d0=2.69,
         recommended_decay_range=(8, 16),
         required_sub_checks=("INVESTABILITY_CONSTRAINED_MAX_TRADE_ON",),
         priority_datasets=("fundamental6", "analyst4", "pv1"),
@@ -402,10 +436,7 @@ def sanitize_regional_sim_settings(
         univ = prof.default_universe
     out["universe"] = univ
 
-    try:
-        delay = int(out.get("delay", 1))
-    except (TypeError, ValueError):
-        delay = 1
+    delay = safe_int(out.get("delay"), 1)
     if delay not in prof.delays:
         delay = prof.delays[0]
     out["delay"] = delay
@@ -443,10 +474,7 @@ def _resolve_delay(record: Mapping[str, Any], default: int = 1) -> int:
         raw = record["settings"].get("delay")
     if raw is None:
         return default
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
-        return default
+    return safe_int(raw, default)
 
 
 def evaluate_consultant_alpha_quality(
@@ -456,17 +484,18 @@ def evaluate_consultant_alpha_quality(
     is_power_pool: bool = False,
 ) -> dict[str, Any]:
     """Evaluate an Alpha against Consultant Value Factor, Genius simplicity, and regional rules."""
-    reg = str(region or record.get("region") or (record.get("settings") or {}).get("region") or "USA").strip().upper()
+    sett = record.get("settings") if isinstance(record.get("settings"), Mapping) else {}
+    reg = str(region or record.get("region") or sett.get("region") or "USA").strip().upper()
     prof = get_region_profile(reg)
     delay = _resolve_delay(record, default=1)
-    sharpe = float(record.get("sharpe") or 0.0)
-    fitness = float(record.get("fitness") or 0.0)
-    to_raw = float(record.get("turnover") or 0.0)
+    sharpe = safe_float(record.get("sharpe"), 0.0)
+    fitness = safe_float(record.get("fitness"), 0.0)
+    to_raw = safe_float(record.get("turnover"), 0.0)
     turnover = to_raw / 100.0 if 2.0 < to_raw <= 100.0 else to_raw
     if record.get("margin_bps") is not None:
-        margin_bps = float(record.get("margin_bps") or 0.0)
+        margin_bps = safe_float(record.get("margin_bps"), 0.0)
     else:
-        margin_raw = float(record.get("margin") or 0.0)
+        margin_raw = safe_float(record.get("margin"), 0.0)
         margin_bps = margin_raw * 10_000.0 if abs(margin_raw) < 0.5 else margin_raw
     sub_sharpe = record.get("sub_universe_sharpe")
     expr = str(record.get("expression") or "")
@@ -475,18 +504,14 @@ def evaluate_consultant_alpha_quality(
     min_sharpe = CONSULTANT_VALUE_FACTOR_THRESHOLDS["power_pool_min_sharpe"] if is_power_pool else (
         prof.min_sharpe_d0 if delay == 0 else prof.min_sharpe_d1
     )
-    min_fitness = (
-        CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_fitness_d0"]
-        if delay == 0
-        else CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_fitness"]
-    )
+    min_fitness = prof.min_fitness_d0 if delay == 0 else prof.min_fitness_d1
     reasons: list[str] = []
     if reg == "CHN":
         if sharpe < min_sharpe:
             reasons.append(f"SHARPE_BELOW_CONSULTANT_FLOOR:{sharpe:.2f}<{min_sharpe:.2f}")
         if fitness < min_fitness:
             reasons.append(f"FITNESS_BELOW_FLOOR:{fitness:.2f}<{min_fitness:.2f}")
-        _ret_val = float(record.get("returns") or 0.0) if record.get("returns") is not None else None
+        _ret_val = safe_float(record.get("returns"), 0.0) if record.get("returns") is not None else None
         _min_ret = 0.12 if int(delay) == 0 else 0.08
         if _ret_val is not None:
             _norm_ret = _ret_val / 100.0 if _ret_val > 1.5 else _ret_val
@@ -502,11 +527,11 @@ def evaluate_consultant_alpha_quality(
     if margin_bps < CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_margin_bps"]:
         reasons.append(f"MARGIN_BELOW_VALUE_FACTOR_FLOOR:{margin_bps:.2f}bps<5.0bps")
     if sub_sharpe is not None and sharpe > 0:
-        retention = float(sub_sharpe) / sharpe
+        retention = safe_float(sub_sharpe, 0.0) / sharpe
         if retention < CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_sub_super_sharpe_retention"]:
             reasons.append(f"SUB_UNIVERSE_RETENTION_LOW:{retention:.2f}<0.70")
     if prof.require_max_trade_on:
-        mt = str((record.get("settings") or {}).get("maxTrade") or record.get("maxTrade") or "OFF").upper()
+        mt = str(sett.get("maxTrade") or record.get("maxTrade") or "OFF").upper()
         if mt != "ON":
             reasons.append(f"REGION_{prof.region}_REQUIRES_MAX_TRADE_ON")
 
@@ -600,36 +625,58 @@ def order_candidates_cluster_ladder(
             fam = str(row.get("ast_family_hash") or row.get("alpha_id") or expr[:64])
         families.setdefault(fam, []).append(row)
 
-    # Build +10% ascending Sharpe ladder inside each family with P81 DSR tie-breaking
+    # Build longest +10% ascending Sharpe subsequence DP inside each family with P81 DSR tie-breaking
     from worldquant_brain.pre_submission_gate import compute_deflated_sharpe_ratio
     family_ladders: list[tuple[float, float, float, list[dict[str, Any]]]] = []
-    step = max(1.01, float(sharpe_step_ratio))
+    step = max(1.01, safe_float(sharpe_step_ratio, 1.10))
     for fam_rows in families.values():
-        n_fam_trials = max(len(fam_rows), max(int(r.get("n_trials") or r.get("family_trial_count") or 1) for r in fam_rows))
+        n_fam_trials = max(
+            len(fam_rows),
+            max(safe_int(r.get("n_trials") if r.get("n_trials") is not None else r.get("family_trial_count"), 1) for r in fam_rows),
+        )
         enriched_rows: list[dict[str, Any]] = []
         for r in fam_rows:
             rc = dict(r)
-            dsr = compute_deflated_sharpe_ratio(float(rc.get("sharpe") or 0.0), n_trials=n_fam_trials)
+            dsr = compute_deflated_sharpe_ratio(safe_float(rc.get("sharpe"), 0.0), n_trials=n_fam_trials)
             rc["dsr_prob"] = dsr["dsr_prob"]
             enriched_rows.append(rc)
         asc = sorted(
             enriched_rows,
-            key=lambda r: (float(r.get("sharpe") or 0.0), float(r.get("dsr_prob") or 0.0), float(r.get("fitness") or 0.0), float(r.get("score") or 0.0)),
+            key=lambda r: (
+                safe_float(r.get("sharpe"), 0.0),
+                safe_float(r.get("dsr_prob"), 0.0),
+                safe_float(r.get("fitness"), 0.0),
+                safe_float(r.get("score"), 0.0),
+            ),
         )
-        # Keep the lowest qualifying base rung, then each subsequent rung >= prev * 1.10;
-        # always preserve the family's peak Sharpe if it beats the last selected rung by >= +10%.
-        ladder: list[dict[str, Any]] = [asc[0]]
-        for item in asc[1:]:
-            if float(item.get("sharpe") or 0.0) >= float(ladder[-1].get("sharpe") or 0.0) * step - 1e-9:
-                ladder.append(item)
-        peak_sharpe = max(float(r.get("sharpe") or 0.0) for r in asc)
-        peak_dsr = max(float(r.get("dsr_prob") or 0.0) for r in asc)
-        peak_fitness = max(float(r.get("fitness") or 0.0) for r in asc)
-        # If ladder only captured a weak base and skipped a much stronger peak (e.g. 1.60 vs 1.70 < +10%),
-        # prefer the single strongest representative when only 1 rung can pass.
-        if len(ladder) == 1 and peak_sharpe > float(ladder[0].get("sharpe") or 0.0):
-            best_row = asc[-1]
-            ladder = [best_row]
+        n_asc = len(asc)
+        dp = [1] * n_asc
+        parent = [-1] * n_asc
+        sh_vals = [safe_float(r.get("sharpe"), 0.0) for r in asc]
+        for i in range(n_asc):
+            for j in range(i):
+                if sh_vals[i] >= sh_vals[j] * step - 1e-9:
+                    if dp[j] + 1 > dp[i]:
+                        dp[i] = dp[j] + 1
+                        parent[i] = j
+        best_end = max(
+            range(n_asc),
+            key=lambda i: (
+                dp[i],
+                sh_vals[i],
+                safe_float(asc[i].get("dsr_prob"), 0.0),
+                safe_float(asc[i].get("fitness"), 0.0),
+            ),
+        )
+        ladder_rev: list[dict[str, Any]] = []
+        cur_idx = best_end
+        while cur_idx != -1:
+            ladder_rev.append(asc[cur_idx])
+            cur_idx = parent[cur_idx]
+        ladder = list(reversed(ladder_rev))
+        peak_sharpe = max(sh_vals)
+        peak_dsr = max(safe_float(r.get("dsr_prob"), 0.0) for r in asc)
+        peak_fitness = max(safe_float(r.get("fitness"), 0.0) for r in asc)
         family_ladders.append((peak_sharpe, peak_dsr, peak_fitness, ladder))
 
     # Rank families best_first by peak Sharpe, DSR probability & Fitness
@@ -691,6 +738,9 @@ def tag_special_alpha_programs(
     power_pool_correlation: float | None = None,
     region: str = "USA",
     domain: str = "",
+    last_2y_sharpe: float | None = None,
+    turnover: float | None = None,
+    delay: int = 1,
 ) -> dict[str, Any]:
     """Classify an Alpha for Power Pool and Atom Alpha eligibility and generate mandatory Power Pool rationales."""
     from worldquant_brain.canonical_ast import parse_fastexpr
@@ -722,17 +772,25 @@ def tag_special_alpha_programs(
             if t.lower() not in op_set and t.lower() not in grouping_excl and t.lower() not in kwargs
         })
 
-    # Atom check: strictly 1 dataset & no hidden pv1 trap (inst_pnl/convert) in non-pv1 alphas
+    # Atom check: strictly 1 dataset, no hidden pv1 trap, and 2Y Sharpe (2.38 D1 / 3.96 D0 * 0.85 when TO < 30%)
     ds_norm = sorted({str(d).strip().lower() for d in datasets_used if str(d).strip()})
     has_pv1_trap = bool(op_set & _ATOM_PV1_TRAP_OPS)
     is_non_pv1 = bool(ds_norm) and any(d != "pv1" for d in ds_norm)
-    atom_eligible = (len(ds_norm) == 1) and not (is_non_pv1 and has_pv1_trap)
+    dly_i = safe_int(delay, 1)
+    base_2y = 3.96 if dly_i == 0 else 2.38
+    norm_to: float | None = None
+    if turnover is not None:
+        raw_to = safe_float(turnover, 0.0)
+        norm_to = raw_to / 100.0 if 2.0 < raw_to <= 100.0 else raw_to
+    req_2y = round(base_2y * 0.85, 4) if (norm_to is not None and norm_to < 0.30) else base_2y
+    atom_2y_ok = True if last_2y_sharpe is None else (safe_float(last_2y_sharpe, 0.0) >= req_2y)
+    atom_eligible = (len(ds_norm) == 1) and not (is_non_pv1 and has_pv1_trap) and atom_2y_ok
 
     # Power Pool check: Sharpe >= 1.0, ops <= 8 (excl. backfill), unique_fields <= 3, corr < 0.50
     corr = power_pool_correlation if power_pool_correlation is not None else self_correlation
-    corr_ok = (corr is None) or (abs(float(corr)) < POWER_POOL_LIMITS["max_corr"])
+    corr_ok = (corr is None) or (abs(safe_float(corr, 0.0)) < POWER_POOL_LIMITS["max_corr"])
     pp_eligible = (
-        float(sharpe) >= POWER_POOL_LIMITS["min_sharpe"]
+        safe_float(sharpe, 0.0) >= POWER_POOL_LIMITS["min_sharpe"]
         and len(counted_ops) <= POWER_POOL_LIMITS["max_total_operators"]
         and 1 <= len(unique_fields) <= POWER_POOL_LIMITS["max_unique_fields"]
         and corr_ok
@@ -750,6 +808,8 @@ def tag_special_alpha_programs(
 
     return {
         "atom_eligible": atom_eligible,
+        "atom_required_2y_sharpe": req_2y,
+        "atom_2y_sharpe_passed": atom_2y_ok,
         "atom_pv1_trap_detected": bool(is_non_pv1 and has_pv1_trap),
         "power_pool_eligible": pp_eligible,
         "operator_count": len(counted_ops),
@@ -765,7 +825,7 @@ def compute_pyramid_coverage(
     """Compute Master 30-Pyramid coverage and return prioritized missing (region, delay, category) targets."""
     counts: dict[tuple[str, int, str], int] = {}
     for a in submitted_alphas:
-        sett = a.get("settings") or {}
+        sett = a.get("settings") if isinstance(a.get("settings"), Mapping) else {}
         reg = str(a.get("region") or sett.get("region") or "USA").strip().upper()
         delay = _resolve_delay(a, default=1)
         cat_raw = str(a.get("category") or a.get("dataset_category") or a.get("domain") or "other").strip().lower()
@@ -805,16 +865,20 @@ def build_superalpha_selection_plan(
     *,
     skeleton_fn: Any = None,
     max_components: int = 12,
-    combo_mode: str = "low_turnover_fitness",
+    combo_mode: str = "combo_a",
+    region: str = "GLB",
+    neutralization: str | None = None,
 ) -> dict[str, Any]:
     """Build an orthogonal SuperAlpha candidate plan with official Selection & Combo expressions."""
     qualified: list[dict[str, Any]] = []
     for raw in pool_alphas:
         q = evaluate_consultant_alpha_quality(raw)
         if q["passed_value_factor"]:
-            row = dict(raw)
-            row["_vf_op_count"] = q["operator_count"]
-            qualified.append(row)
+            tv = safe_float(q.get("turnover"), 0.0)
+            if 0.02 <= tv <= 0.40:
+                row = dict(raw)
+                row["_vf_op_count"] = q["operator_count"]
+                qualified.append(row)
 
     # Pick single strongest representative per AST family to guarantee low pairwise correlation
     by_fam: dict[str, dict[str, Any]] = {}
@@ -822,32 +886,89 @@ def build_superalpha_selection_plan(
         expr = str(r.get("expression") or "")
         fam = str(skeleton_fn(expr) or "") if callable(skeleton_fn) else str(r.get("ast_family_hash") or r.get("alpha_id") or "")
         prev = by_fam.get(fam)
-        if prev is None or (float(r.get("sharpe") or 0.0), float(r.get("fitness") or 0.0)) > (
-            float(prev.get("sharpe") or 0.0), float(prev.get("fitness") or 0.0)
+        if prev is None or (safe_float(r.get("sharpe"), 0.0), safe_float(r.get("fitness"), 0.0)) > (
+            safe_float(prev.get("sharpe"), 0.0), safe_float(prev.get("fitness"), 0.0)
         ):
             by_fam[fam] = r
 
     selected = sorted(
         by_fam.values(),
-        key=lambda r: (float(r.get("fitness") or 0.0), float(r.get("sharpe") or 0.0)),
+        key=lambda r: (safe_float(r.get("fitness"), 0.0), safe_float(r.get("sharpe"), 0.0)),
         reverse=True,
-    )[: max(1, int(max_components))]
+    )[: max(1, safe_int(max_components, 12))]
 
     combo_map = {
         "equal_weight": "1",
         "low_turnover_fitness": "1 / turnover",
         "high_coverage": "long_count + short_count",
         "sharpe_boost": "trade_shares / hold_shares",
+        "combo_a": "combo_a(alpha, nlength=255, mode='algo1')",
+        "algo1": "combo_a(alpha, nlength=255, mode='algo1')",
     }
     combo_expr = combo_map.get(combo_mode, "1 / turnover")
-    sel_expr = "own && (self_correlation < 0.25) && (prod_correlation < 0.70) && (turnover < 0.30)"
+    sel_expr = "own && (self_correlation < 0.25) && (prod_correlation < 0.70) && (turnover >= 0.02) && (turnover <= 0.40)"
+    reg_u = str(region or "GLB").strip().upper() or "GLB"
+    eff_neut = str(neutralization or ("COUNTRY" if reg_u == "GLB" else get_region_profile(reg_u).preferred_neutralizations[0])).strip().upper()
     return {
         "selected_count": len(selected),
         "selected_alpha_ids": [str(r.get("alpha_id") or r.get("brain_alpha_id") or "") for r in selected],
         "selection_expression": sel_expr,
         "combo_expression": combo_expr,
         "combo_mode": combo_mode,
+        "region": reg_u,
+        "neutralization": eff_neut,
+        "settings": {
+            "instrumentType": "EQUITY",
+            "region": reg_u,
+            "universe": "TOP3000" if reg_u == "GLB" else get_region_profile(reg_u).default_universe,
+            "delay": 1,
+            "decay": 0,
+            "neutralization": eff_neut,
+            "truncation": 0.08,
+        },
         "recommended_max_pairwise_corr": CONSULTANT_VALUE_FACTOR_THRESHOLDS["superalpha_max_pairwise_corr"],
+    }
+
+
+def build_region_agnostic_payload(
+    expression: str,
+    *,
+    settings: Mapping[str, Any] | None = None,
+    decay: int = 4,
+    neutralization: str = "SUBINDUSTRY",
+    truncation: float = 0.08,
+    delay: int = 1,
+    universe: str = "TOP3000",
+    quick_mode: bool = False,
+) -> dict[str, Any]:
+    """Build single-object POST /simulations payload for Region-Agnostic (region='ALL') Parent Alpha."""
+    sett = dict(settings) if isinstance(settings, Mapping) else {}
+    clean_expr = re.sub(
+        r"\b1e-(\d+)\b",
+        lambda m: "0." + ("0" * (max(1, int(m.group(1))) - 1)) + "1",
+        str(expression or "").strip(),
+        flags=re.IGNORECASE,
+    )
+    sim_settings: dict[str, Any] = {
+        "instrumentType": "EQUITY",
+        "region": "ALL",
+        "universe": str(sett.get("universe") or universe).strip().upper(),
+        "delay": safe_int(sett.get("delay"), delay),
+        "decay": max(0, safe_int(sett.get("decay"), decay)),
+        "neutralization": str(sett.get("neutralization") or neutralization).strip().upper(),
+        "truncation": safe_float(sett.get("truncation"), truncation),
+        "pasteurization": str(sett.get("pasteurization") or "ON").strip().upper(),
+        "unitHandling": str(sett.get("unitHandling") or "VERIFY").strip().upper(),
+        "nanHandling": str(sett.get("nanHandling") or "OFF").strip().upper(),
+        "language": "FASTEXPR",
+        "visualization": False,
+    }
+    if quick_mode:
+        sim_settings["simulationMode"] = "QUICK"
+    return {
+        "type": "REGULAR",
+        "settings": sim_settings,
+        "regular": clean_expr,
     }
 
 
@@ -858,7 +979,7 @@ def build_consultant_overfit_probes(
     """Generate official 4-gate pre-submission overfitting probes (80/20 Test, Rank, Binary Sign, Decay +/-1)."""
     expr = str(expression or "").strip()
     base = sanitize_regional_sim_settings(settings or {}, consultant_mode=True, quick_mode=False)
-    decay = int(base.get("decay", 4) or 4)
+    decay = safe_int(base.get("decay"), 4)
     return [
         {"probe": "TEST_PERIOD_80_20", "gate": "test_period_80_20", "expression": expr, "settings": {**base, "testPeriod": "P2Y"}},
         {"probe": "RANK_ROBUSTNESS", "gate": "rank_robustness", "expression": f"rank({expr})", "settings": dict(base)},
@@ -896,9 +1017,9 @@ def cluster_orthogonal_reserve_alphas(
 
     def _score(row: Mapping[str, Any]) -> float:
         q = evaluate_consultant_alpha_quality(row)
-        sh = float(row.get("sharpe") or 0.0)
-        fit = float(row.get("fitness") or 0.0)
-        dsr = float(row.get("dsr_prob") if row.get("dsr_prob") is not None else (row.get("dsr") or 0.0))
+        sh = safe_float(row.get("sharpe"), 0.0)
+        fit = safe_float(row.get("fitness"), 0.0)
+        dsr = safe_float(row.get("dsr_prob") if row.get("dsr_prob") is not None else row.get("dsr"), 0.0)
         vf_bonus = 2.0 if (q.get("passed_value_factor") or q.get("value_factor_passed")) else 1.0
         dsr_mult = 1.0 + max(0.0, dsr)
         return round((max(0.0, fit) * 1.5 + max(0.0, sh)) * vf_bonus * dsr_mult, 6)
@@ -909,7 +1030,8 @@ def cluster_orthogonal_reserve_alphas(
         expr = str(row.get("expression") or "").strip()
         if not expr:
             continue
-        reg = str((row.get("settings") or {}).get("region") or row.get("region") or "USA").strip().upper()
+        sett = row.get("settings") if isinstance(row.get("settings"), Mapping) else {}
+        reg = str(sett.get("region") or row.get("region") or "USA").strip().upper()
         cat = _infer_pyramid_category(row)
         sig = (reg, cat)
         toks = _tokens(expr, row)
@@ -943,7 +1065,7 @@ def cluster_orthogonal_reserve_alphas(
             enriched["cluster_composite_score"] = _score(member)
             selected.append(enriched)
 
-    selected.sort(key=lambda r: float(r.get("cluster_composite_score") or 0.0), reverse=True)
+    selected.sort(key=lambda r: safe_float(r.get("cluster_composite_score"), 0.0), reverse=True)
     return {
         "input_count": len(records),
         "orthogonal_cluster_count": len(clusters),
@@ -977,7 +1099,7 @@ def build_reserve_activation_and_port_plan(
     # Pick top orthogonal families for cross-region porting
     seen_fams: set[str] = set()
     port_jobs: list[dict[str, Any]] = []
-    for row in sorted(ladder, key=lambda r: (float(r.get("sharpe") or 0.0), float(r.get("fitness") or 0.0)), reverse=True):
+    for row in sorted(ladder, key=lambda r: (safe_float(r.get("sharpe"), 0.0), safe_float(r.get("fitness"), 0.0)), reverse=True):
         expr = str(row.get("expression") or "")
         fam = str(skeleton_fn(expr) or expr[:64]) if callable(skeleton_fn) else str(row.get("ast_family_hash") or expr[:64])
         if fam in seen_fams:
@@ -1080,12 +1202,12 @@ def compute_dynamic_slot_allocation(
         if not matching_ds:
             matching_ds = list(prof.priority_datasets[:2])
         lo_d, hi_d = prof.recommended_decay_range
-        deficit = int(t.get("deficit") or 1)
-        pyr_mult = round(float(prof.pyramid_weight) * 10.0 * crowding_mult * (1.0 + 0.1 * deficit), 4)
+        deficit = safe_int(t.get("deficit"), 1)
+        pyr_mult = round(safe_float(prof.pyramid_weight, 0.1) * 10.0 * crowding_mult * (1.0 + 0.1 * deficit), 4)
         ranked_targets.append({
             "region": reg,
             "category": cat,
-            "delay": int(t.get("delay", 1)),
+            "delay": safe_int(t.get("delay"), 1),
             "universe": prof.default_universe,
             "neutralization": prof.preferred_neutralizations[0],
             "recommended_decay": (lo_d + hi_d) // 2,
@@ -1180,7 +1302,7 @@ def assemble_superalpha_candidate_basket(
         if not q["passed_value_factor"]:
             continue
         expr_raw = str(raw.get("expression") or "").strip()
-        if expr_raw and int(q.get("operator_count") or 0) > op_cap:
+        if expr_raw and safe_int(q.get("operator_count"), 0) > op_cap:
             continue
         row = dict(raw)
         sett = row.get("settings") if isinstance(row.get("settings"), Mapping) else {}
@@ -1188,11 +1310,11 @@ def assemble_superalpha_candidate_basket(
         row["category"] = _infer_pyramid_category(row)
         row["_dataset_key"] = str(row.get("dataset_id") or "").strip().lower()
         row["_family_key"] = _normalize_superalpha_family_key(expr_raw, row["_dataset_key"])
-        row["_vf_score"] = round(float(row.get("fitness") or 0.0) * 1.5 + float(row.get("sharpe") or 0.0), 4)
+        row["_vf_score"] = round(safe_float(row.get("fitness"), 0.0) * 1.5 + safe_float(row.get("sharpe"), 0.0), 4)
         qualified.append(row)
 
     # Sort best candidates first as pool
-    qualified.sort(key=lambda r: (float(r.get("fitness") or 0.0), float(r.get("sharpe") or 0.0)), reverse=True)
+    qualified.sort(key=lambda r: (safe_float(r.get("fitness"), 0.0), safe_float(r.get("sharpe"), 0.0)), reverse=True)
 
     selected: list[dict[str, Any]] = []
     selected_raw: list[Mapping[str, Any]] = []
@@ -1265,8 +1387,8 @@ def assemble_superalpha_candidate_basket(
                 1 if (reg, cat) not in seen_reg_cat else 0,
                 1 if reg not in seen_regions else 0,
                 1 if cat not in seen_cats else 0,
-                float(cand.get("fitness") or 0.0),
-                float(cand.get("sharpe") or 0.0),
+                safe_float(cand.get("fitness"), 0.0),
+                safe_float(cand.get("sharpe"), 0.0),
             )
             if best_rank is None or rank_key > best_rank:
                 best_rank = rank_key
@@ -1291,20 +1413,21 @@ def assemble_superalpha_candidate_basket(
             "alpha_id": str(chosen.get("alpha_id") or chosen.get("brain_alpha_id") or ""),
             "region": chosen["region"],
             "category": chosen["category"],
-            "sharpe": float(chosen.get("sharpe") or 0.0),
-            "fitness": float(chosen.get("fitness") or 0.0),
-            "turnover": float(chosen.get("turnover") or 0.0),
+            "sharpe": safe_float(chosen.get("sharpe"), 0.0),
+            "fitness": safe_float(chosen.get("fitness"), 0.0),
+            "turnover": safe_float(chosen.get("turnover"), 0.0),
             "expression": expr,
         })
 
     result = {
         "selected_count": len(selected),
-        "max_alphas": int(max_alphas),
+        "max_alphas": safe_int(max_alphas, 10),
         "max_pairwise_corr": corr_limit,
         "regions_represented": sorted(seen_regions),
         "categories_represented": sorted(seen_cats),
-        "selection_expression": f"own && (self_correlation < {corr_limit:.2f}) && (prod_correlation < 0.70) && (turnover < 0.30)",
-        "combo_expression": "1 / turnover",
+        "selection_expression": f"own && (self_correlation < {corr_limit:.2f}) && (prod_correlation < 0.70) && (turnover >= 0.02) && (turnover <= 0.40)",
+        "combo_expression": "combo_a(alpha, nlength=255, mode='algo1')",
+        "neutralization": "COUNTRY" if ("GLB" in seen_regions or len(seen_regions) > 1) else "SUBINDUSTRY",
         "basket": selected,
     }
     if output_path is not None:
@@ -1320,8 +1443,8 @@ def assemble_superalpha_candidate_basket(
             if tmp.exists():
                 try:
                     tmp.unlink()
-                except OSError:
-                    pass
+                except OSError as _unlink_exc:
+                    _logger.debug("Temp SuperAlpha basket unlink skipped: %s", _unlink_exc)
     return result
 
 
@@ -1363,8 +1486,8 @@ def load_live_gold_catalog(data_dir: str | Path | None = None) -> dict[str, Any]
                 if isinstance(cap.get("unlocked_operators"), list):
                     operators = [str(op) for op in cap["unlocked_operators"] if op]
                 source = str(cap.get("source") or "consultant_platform_capabilities.json")
-        except Exception:
-            pass
+        except Exception as _cap_exc:
+            _logger.debug("Failed loading consultant_platform_capabilities.json: %s", _cap_exc)
 
     if cat_path.exists():
         try:
@@ -1383,8 +1506,8 @@ def load_live_gold_catalog(data_dir: str | Path | None = None) -> dict[str, Any]
                     if region_datasets:
                         regions_unlocked = [r for r in GOLD_UNLOCKED_REGIONS_10 if r in region_datasets] or list(region_datasets.keys())
                 source = "brain_gold_85ops_and_10region_datasets_20261205.json"
-        except Exception:
-            pass
+        except Exception as _cat_exc:
+            _logger.debug("Failed loading brain_gold_85ops_and_10region_datasets_20261205.json: %s", _cat_exc)
 
     return {
         "source": source,
