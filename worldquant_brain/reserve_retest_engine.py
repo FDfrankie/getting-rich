@@ -149,8 +149,9 @@ class ReserveRetestEngine:
                                 "settings": sett if isinstance(sett, dict) else {},
                             }
                         )
-        except Exception:
-            pass
+        except Exception as _rre_db_exc:
+            import logging as _rre_log
+            _rre_log.getLogger(__name__).debug("reserve_retest_engine DB load fallback: %s", _rre_db_exc)
 
         mj = Path(master_vault_json) if master_vault_json is not None else DEFAULT_RETEST_MASTER_VAULT
         if mj.exists():
@@ -176,8 +177,9 @@ class ReserveRetestEngine:
                                 "settings": sett,
                             }
                         )
-            except Exception:
-                pass
+            except Exception as _rre_js_exc:
+                import logging as _rre_log
+                _rre_log.getLogger(__name__).debug("reserve_retest_engine JSON load fallback: %s", _rre_js_exc)
 
         rows.sort(key=lambda r: (r["fitness"], r["sharpe"]), reverse=True)
         deduped: list[dict[str, Any]] = []

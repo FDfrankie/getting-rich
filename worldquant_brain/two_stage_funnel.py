@@ -165,7 +165,7 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
     {
         "name": "p33_wpoRn25p_trade_when_vol",
         "dataset_id": "pv1",
-        "expression": "trade_when(volume > adv20, signed_power(ts_rank(close, 5) - 0.5, 2) * -1, -1)",
+        "expression": "trade_when(volume > adv20, signed_power(ts_rank(close, 5) - 0.5, 2) * -1, 0)",
         "neutralization": "SUBINDUSTRY",
         "universe": "TOP3000",
         "decay": 4,
@@ -181,7 +181,7 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
     {
         "name": "p33_rK7dNQRa_trade_when_intraday_rev",
         "dataset_id": "pv1",
-        "expression": "trade_when(volume > adv20, -group_neutralize(ts_decay_linear((close - open) / ((high - low) + 0.001), 5), sector), -1)",
+        "expression": "trade_when(volume > adv20, -group_neutralize(ts_decay_linear((close - open) / ((high - low) + 0.001), 5), sector), 0)",
         "neutralization": "SUBINDUSTRY",
         "universe": "TOP1000",
         "decay": 6,
@@ -189,7 +189,7 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
     {
         "name": "p33_P05M7vpq_trade_when_vol_idio",
         "dataset_id": "model51",
-        "expression": "trade_when(volume > adv20, rank(ts_backfill(unsystematic_risk_last_360_days, 20) - last_diff_value(ts_backfill(unsystematic_risk_last_360_days, 20), 1)), -1)",
+        "expression": "trade_when(volume > adv20, rank(ts_backfill(unsystematic_risk_last_360_days, 20) - last_diff_value(ts_backfill(unsystematic_risk_last_360_days, 20), 1)), 0)",
         "neutralization": "SUBINDUSTRY",
         "universe": "TOP3000",
         "decay": 6,
@@ -1870,8 +1870,9 @@ class TwoStageAlphaFunnel:
                         probe = probe or str(r_row["probe"] or "")
                         try:
                             res_sett.update(json.loads(str(r_row["settings_json"] or "{}")))
-                        except Exception:
-                            pass
+                        except Exception as _tsf_exc:
+                            import logging as _tsf_log
+                            _tsf_log.getLogger(__name__).debug("two_stage_funnel settings_json parse skipped: %s", _tsf_exc)
             if res_expr:
                 self.enqueue_decorrelation_rescue(
                     expression=res_expr,

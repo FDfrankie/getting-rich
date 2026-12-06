@@ -306,8 +306,9 @@ class LocalCrossSectionalScreener:
                 if isinstance(loaded, dict) and "close" in loaded and isinstance(loaded["close"], pd.DataFrame):
                     self._panel = loaded
                     return self._panel
-            except Exception:
-                pass
+            except Exception as _lcs_exc:
+                import logging as _lcs_log
+                _lcs_log.getLogger(__name__).debug("local_cs_screener panel load fallback: %s", _lcs_exc)
         if not allow_download:
             return None
         try:

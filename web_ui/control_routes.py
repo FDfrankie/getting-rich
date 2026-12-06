@@ -101,8 +101,9 @@ class ControlRoutesMixin:
                     val = cookie[SESSION_COOKIE_NAME].value.strip()
                     if val:
                         return val
-            except Exception:
-                pass
+            except Exception as _ck_exc:
+                import logging as _ck_log
+                _ck_log.getLogger(__name__).debug("control_routes cookie parse fallback: %s", _ck_exc)
             for part in raw_cookie.split(";"):
                 if "=" in part:
                     k, v = part.split("=", 1)
