@@ -77,8 +77,7 @@ def main() -> int:
             return 1
         print("PROJECT_MANIFEST.json OK")
         return 0
-    with open(MANIFEST_PATH, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(rendered)
+    MANIFEST_PATH.write_bytes(rendered.encode("utf-8"))
     print(f"Wrote {MANIFEST_PATH}")
     return 0
 

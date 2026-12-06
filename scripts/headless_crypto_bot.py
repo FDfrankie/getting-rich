@@ -41,11 +41,15 @@ class _FlushingRotatingFileHandler(logging.handlers.RotatingFileHandler):
 
 
 def configure_crypto_bot_logger(log_path: str | Path | None = None) -> logging.Logger:
-    target = Path(log_path) if log_path else (Path(__file__).resolve().parent.parent / "data_persistence" / "headless_crypto_bot.log")
-    target.parent.mkdir(parents=True, exist_ok=True)
     log = logging.getLogger("HeadlessCryptoBot")
     log.setLevel(logging.INFO)
     log.propagate = False
+    if log_path is None and os.getenv("PYTEST_CURRENT_TEST"):
+        if not any(isinstance(h, logging.NullHandler) for h in log.handlers):
+            log.addHandler(logging.NullHandler())
+        return log
+    target = Path(log_path) if log_path else (Path(__file__).resolve().parent.parent / "data_persistence" / "headless_crypto_bot.log")
+    target.parent.mkdir(parents=True, exist_ok=True)
     if not any(isinstance(h, logging.handlers.RotatingFileHandler) and Path(getattr(h, "baseFilename", "")) == target for h in log.handlers):
         handler = _FlushingRotatingFileHandler(
             str(target),
@@ -186,6 +190,10 @@ def build_pnl_snapshot(
                 "entry_fee_usdt": round(float(getattr(bot, "entry_fee_usdt", 0.0) or 0.0), 4),
                 "partial_tp_taken": bool(getattr(bot, "partial_tp_taken", False)),
                 "pyramided": bool(getattr(bot, "pyramided", False)),
+                "pyramid_level": int(getattr(bot, "pyramid_level", 0) or 0),
+                "pyramid_last_trigger_px": round(float(getattr(bot, "pyramid_last_trigger_px", 0.0) or 0.0), 4),
+                "pyramid_initial_equity": round(float(getattr(bot, "pyramid_initial_equity", 0.0) or 0.0), 2),
+                "peak_favorable_px": round(float(getattr(bot, "_peak_favorable_px", 0.0) or 0.0), 4),
                 "bars_held": int(getattr(bot, "_bars_held", 0) or 0),
                 "post_exit_cooldown": int(getattr(bot, "_post_exit_cooldown", 0) or 0),
                 "locked_dir_until_reset": int(getattr(bot, "_locked_dir_until_reset", 0) or 0),
@@ -270,6 +278,14 @@ def restore_paper_state_from_heartbeat(
             bot._bars_held = 0
             bot._post_exit_cooldown = max(0, int(row.get("post_exit_cooldown", 0) or 0))
             bot._locked_dir_until_reset = int(row.get("locked_dir_until_reset", 0) or 0)
+        if "pyramid_level" in row:
+            bot.pyramid_level = int(row.get("pyramid_level", 0) or 0)
+        if "pyramid_last_trigger_px" in row:
+            bot.pyramid_last_trigger_px = float(row.get("pyramid_last_trigger_px", 0.0) or 0.0)
+        if "pyramid_initial_equity" in row:
+            bot.pyramid_initial_equity = float(row.get("pyramid_initial_equity", 0.0) or 0.0)
+        if "peak_favorable_px" in row:
+            bot._peak_favorable_px = float(row.get("peak_favorable_px", 0.0) or 0.0)
         restored_any = True
 
     if not restored_any:

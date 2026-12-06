@@ -16,7 +16,7 @@ Remove-Item -Force "$RepoDir\geminiprompt.ps1", "$RepoDir\geminiprompt.bat"
 Remove-Item -Recurse -Force "$RepoDir\temp_test_models"
 
 # 2. Remove empty obsolete directories
-foreach ($d in @("tools\migrations", "taiwan_stock\universe_snapshots", "models\legacy_unverified")) {
+foreach ($d in @("tools\migrations", "taiwan_stock\universe_snapshots", "data_persistence\models\legacy_unverified")) {
     $full = Join-Path $RepoDir $d
     if ((Test-Path $full) -and ((Get-ChildItem $full -Force | Measure-Object).Count -eq 0)) {
         Remove-Item -Force $full
@@ -31,7 +31,7 @@ Get-ChildItem -Path $RepoDir -Directory -Recurse -Filter "__pycache__" | ForEach
 Remove-Item -Recurse -Force "$RepoDir\.pytest_cache"
 
 # 4. Remove 0-byte pre_migration_backup_*.db files
-Get-ChildItem -Path "$RepoDir\data_persistence" -Filter "pre_migration_backup_*.db" | Where-Object { $_.Length -eq 0 } | ForEach-Object {
+Get-ChildItem -Path "$RepoDir\data_persistence" -Recurse -Filter "pre_migration_backup_*.db" | Where-Object { $_.Length -eq 0 } | ForEach-Object {
     Remove-Item -Force $_.FullName
     Write-Host "  Removed 0-byte backup: $($_.Name)"
 }
@@ -47,7 +47,7 @@ Get-ChildItem -Path "$RepoDir\scripts" -File | Where-Object {
 }
 
 # 6. Restore live Crypto PnL Dashboard via DATA_DIR-aware exporter
-$py = "C:\quant_envs\antigravity\python.exe"
+$py = "C:\quant_envs\antigravity\Scripts\python.exe"
 if (-not (Test-Path $py)) { $py = "C:\Users\mis\miniconda3\python.exe" }
 if (Test-Path $py) {
     & $py -B "$RepoDir\scripts\export_crypto_pnl_to_drive.py" --once

@@ -40,6 +40,10 @@ class PyramidState:
     initial_equity: float = 0.0
     last_trigger_px: float = 0.0
     peak_favorable_px: float = 0.0
+    base_qty: float = 0.0
+    addon_qty: float = 0.0
+    latched_addon_sl: float = 0.0
+    latched_base_sl: float = 0.0
 
 
 def compute_short_liq_price(entry_px: float, equity: float, qty: float, mmr: float = 0.005) -> float:
@@ -157,3 +161,73 @@ class FloatingProfitPyramider:
             "liq_buffer_pct": liq_buf,
             "reason": f"PYRAMID_L{state.level + 1} (lev={eff_target_lev:.2f}x, drop={drop_from_ref*100:.2f}%)",
         }
+
+
+def evaluate_tiered_stops(
+    *,
+    mark_px: float,
+    avg_entry_px: float,
+    total_qty: float,
+    realized_balance: float,
+    atr: float,
+    state: PyramidState,
+    cfg: PyramiderConfig = PyramiderConfig(),
+) -> dict[str, Any]:
+    """P104: Tiered stop-loss protecting 2.5x base_qty from early dead-cat bounce shakeouts.
+
+    - Early bounce hits latched_addon_sl -> STOP_ADDON_ONLY (unloads only addon_qty, preserves base_qty).
+    - Wide Anti-Bounce Chandelier (8.8%/4.2 ATR; tightens to 4.5%/2.2 ATR at ROI >= 450%) -> STOP_ALL.
+    """
+    if mark_px <= 0.0 or total_qty <= 0.0:
+        return {"action": "HOLD", "delta_qty": 0.0, "addon_sl": 0.0, "base_sl": 0.0}
+
+    if state.peak_favorable_px <= 0.0 or mark_px < state.peak_favorable_px:
+        state.peak_favorable_px = mark_px
+
+    cur_eq = realized_balance + total_qty * (avg_entry_px - mark_px)
+    init_eq = max(state.initial_equity or realized_balance, 1e-9)
+    roi = (cur_eq / init_eq) - 1.0
+
+    # Wide Chandelier for base_qty (tightens only after ROI >= 450%)
+    if roi >= cfg.tight_trail_trigger_roi:
+        base_dist = max(state.peak_favorable_px * cfg.tight_bounce_floor_pct, cfg.tight_trail_atr_mult * max(atr, 0.0))
+    else:
+        base_dist = max(state.peak_favorable_px * cfg.bounce_floor_pct, cfg.trail_atr_mult * max(atr, 0.0))
+    cand_base_sl = state.peak_favorable_px + base_dist
+    if state.latched_base_sl <= 0.0 or cand_base_sl < state.latched_base_sl:
+        state.latched_base_sl = cand_base_sl
+
+    # Tighter Principal-BE stop applies ONLY to addon_qty once ROI >= 25%
+    if roi >= 0.25 and state.addon_qty > 0.0:
+        cand_addon_sl = compute_crash_short_trailing_stop(
+            mark_px=mark_px,
+            peak_low_px=state.peak_favorable_px,
+            atr=atr,
+            current_equity=cur_eq,
+            initial_equity=init_eq,
+            qty=total_qty,
+            cfg=cfg,
+        )
+        if state.latched_addon_sl <= 0.0 or cand_addon_sl < state.latched_addon_sl:
+            state.latched_addon_sl = cand_addon_sl
+
+    if mark_px >= state.latched_base_sl:
+        return {
+            "action": "STOP_ALL",
+            "delta_qty": total_qty,
+            "addon_sl": state.latched_addon_sl,
+            "base_sl": state.latched_base_sl,
+        }
+    if state.addon_qty > 0.0 and state.latched_addon_sl > 0.0 and mark_px >= state.latched_addon_sl:
+        return {
+            "action": "STOP_ADDON_ONLY",
+            "delta_qty": min(state.addon_qty, total_qty),
+            "addon_sl": state.latched_addon_sl,
+            "base_sl": state.latched_base_sl,
+        }
+    return {
+        "action": "HOLD",
+        "delta_qty": 0.0,
+        "addon_sl": state.latched_addon_sl,
+        "base_sl": state.latched_base_sl,
+    }

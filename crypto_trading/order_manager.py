@@ -1,4 +1,5 @@
 from decimal import Decimal
+import logging
 import hashlib
 from contextlib import closing
 import sqlite3
@@ -9,6 +10,8 @@ from typing import Any
 
 from data_persistence.gdrive_sync import _DB_LOCK, STATE_DB_PATH
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
+
+logger = logging.getLogger(__name__)
 
 
 class OrderState(str, Enum):

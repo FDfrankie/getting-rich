@@ -375,7 +375,7 @@ def backtest_local_alpha(
     w_lag = w.shift(1).fillna(0.0)
     rets = close_df.pct_change().replace([np.inf, -np.inf], np.nan).fillna(0.0)
     gross = (w_lag * rets).sum(axis=1)
-    turnover = (0.5 * w_lag.diff().abs().sum(axis=1)).fillna(0.0)
+    turnover = w_lag.diff().abs().sum(axis=1).fillna(0.0)  # P104: Double-sided turnover matching BRAIN
     net = gross - turnover * (float(cost_bps) / 10000.0)
 
     valid_net = net.iloc[20:]

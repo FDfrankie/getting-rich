@@ -31,10 +31,12 @@ def rolling_skewness_and_vov(
 
 def benchmark_beta_residual(
     asset_returns: pd.Series | pd.DataFrame,
-    bench_returns: pd.Series,
+    bench_returns: pd.Series | pd.DataFrame,
     window: int = 24,
 ) -> pd.Series | pd.DataFrame:
     """Strictly causal rolling residual return orthogonal to benchmark (BTC or Market)."""
+    if isinstance(bench_returns, pd.DataFrame):
+        bench_returns = bench_returns.iloc[:, 0]
     min_p = max(6, window // 3)
     var_b = bench_returns.rolling(window, min_periods=min_p).var().replace(0.0, np.nan)
     if isinstance(asset_returns, pd.DataFrame):

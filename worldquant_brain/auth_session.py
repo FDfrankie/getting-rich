@@ -584,6 +584,7 @@ class BrainAuthSessionMixin:
                         logger.info("Persisted WorldQuant BRAIN cookies expired (HTTP 401); clearing before fresh login.")
                         self._clear_session_cookies()
                     elif _pcode != 200:
+                        self.authenticated = False
                         logger.warning("GET /users/self non-401 HTTP %s; skipping POST /authentication to protect daily quota.", _pcode)
                         return False
                 except Exception as probe_exc:

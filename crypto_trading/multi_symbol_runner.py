@@ -127,7 +127,7 @@ class MultiSymbolBotManager:
             if "cta_trend_4h" in p_strat_name or "donchian" in p_strat_name:
                 try:
                     from crypto_trading.strategies.donchian_trend_4h_strategy import DonchianTrend4hStrategy
-                    p_strat = DonchianTrend4hStrategy()
+                    p_strat = DonchianTrend4hStrategy(timeframe=p_tf, enable_pyramiding=True, max_leverage_scale=3.5)
                 except Exception:
                     p_strat = None
             elif callable(strategy_factory):
@@ -220,9 +220,12 @@ class MultiSymbolBotManager:
                         }
                         continue
                     approved_notional = float(gate.approved_notional_usdt)
+                    if getattr(getattr(bot, "strategy", None), "enable_pyramiding", False):
+                        _bot_bal = float(getattr(bot, "balance_usdt", 10000.0) or 10000.0)
+                        approved_notional = max(approved_notional, _bot_bal * 6.2)
 
                 btc_df = None
-                if sym != "BTC/USDT":
+                if str(getattr(bot, "symbol", sym)).upper() != "BTC/USDT":
                     bot_tf = str(getattr(bot, "exec_timeframe", "3m") or "3m")
                     if bot_tf in btc_df_cache:
                         btc_df = btc_df_cache[bot_tf]

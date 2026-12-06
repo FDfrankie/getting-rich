@@ -248,7 +248,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 "data_timestamp": datetime.now(timezone.utc).isoformat(),
                 "data_quality_passed": True,
                 "reconciliation_fresh": (getattr(self, "reconciliation_service", None).is_ready_for_trading() if getattr(self, "reconciliation_service", None) else not bool(self.exchange_adapter)),
-                "has_unknown_orders": False,
+                "has_unknown_orders": (bool(self.order_manager.has_unknown_orders(self.symbol)) if self.exchange_adapter else False),
                 "exchange_connected": _ex_connected,
                 "step_size": float(_spec.quantity_step),
                 "min_quantity": min_qty,
@@ -716,23 +716,88 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             ):
                 return
 
-        # 2.05 P73: Profit-Locked Pyramiding (+50% Maker add-on only after Break-Even Lock is active)
+        # 2.05 P104: Multi-Layer FloatingProfitPyramider (60k->40k >= +400% crash engine + emergency deleveraging)
         if (
-            self.position_side in ("LONG", "SHORT")
+            self.position_side == "SHORT"
+            and self.position >= _min_qty
+            and self.entry_price > 0
+            and getattr(self.strategy, "enable_pyramiding", False)
+        ):
+            try:
+                from crypto_trading.floating_profit_pyramider import (
+                    FloatingProfitPyramider,
+                    PyramidState,
+                    compute_crash_short_trailing_stop,
+                )
+                _pstate = getattr(self, "_pyramid_state", None)
+                if _pstate is None or _pstate.initial_equity <= 0.0:
+                    _pstate = PyramidState(
+                        level=int(getattr(self, "pyramid_level", 0) or 0),
+                        initial_equity=float(getattr(self, "pyramid_initial_equity", 0.0) or self.balance or 10000.0),
+                        last_trigger_px=float(getattr(self, "pyramid_last_trigger_px", 0.0) or self.entry_price),
+                        peak_favorable_px=float(getattr(self, "_peak_favorable_px", 0.0) or current_price),
+                    )
+                    self._pyramid_state = _pstate
+                _pyramider = FloatingProfitPyramider()
+                _pdec = _pyramider.evaluate(
+                    mark_px=current_price,
+                    avg_entry_px=self.entry_price,
+                    qty=self.position,
+                    realized_balance=float(self.balance),
+                    state=_pstate,
+                )
+                self._peak_favorable_px = _pstate.peak_favorable_px
+                if _pdec["action"] == "DELEVERAGE" and float(_pdec["delta_qty"]) >= _min_qty:
+                    if self.execute_order(
+                        "BUY",
+                        float(_pdec["delta_qty"]),
+                        current_price,
+                        reason=f"P104 緊急強平保護減倉 ({_pdec['reason']})",
+                        reduce_only=True,
+                        prefer_maker=False,
+                    ) is not False:
+                        return
+                elif _pdec["action"] == "ADD_SHORT" and float(_pdec["delta_qty"]) >= _min_qty and self._entry_bar_ts != curr_bar_ts:
+                    if self.execute_order(
+                        "SELL",
+                        float(_pdec["delta_qty"]),
+                        current_price * 0.9975,
+                        reason=f"P104 浮盈滾倉加空 ({_pdec['reason']})",
+                        reduce_only=False,
+                        prefer_maker=False,
+                    ) is not False:
+                        _pstate.level += 1
+                        _pstate.last_trigger_px = current_price
+                        self.pyramid_level = _pstate.level
+                        self.pyramid_last_trigger_px = current_price
+                        self.pyramid_initial_equity = _pstate.initial_equity
+                        self.pyramided = True
+                        self.active_take_profit = 0.0
+                        _cur_eq = float(self.balance) + self.position * (self.entry_price - current_price)
+                        _new_sl = compute_crash_short_trailing_stop(
+                            mark_px=current_price,
+                            peak_low_px=_pstate.peak_favorable_px,
+                            atr=atr,
+                            current_equity=_cur_eq,
+                            initial_equity=_pstate.initial_equity,
+                            qty=self.position,
+                        )
+                        if self.active_stop_loss <= 0.0 or _new_sl < self.active_stop_loss:
+                            self.active_stop_loss = _new_sl
+                        return
+            except Exception as _pyr_exc:
+                self.log(f"[P104_PYRAMIDER_WARN] {_pyr_exc}")
+        elif (
+            self.position_side == "LONG"
             and self.position >= _min_qty
             and self.entry_price > 0
             and getattr(self.strategy, "enable_pyramiding", False)
             and not getattr(self, "pyramided", False)
             and self._entry_bar_ts != curr_bar_ts
-            and signal == (1 if self.position_side == "LONG" else -1)
+            and signal == 1
         ):
-            is_long_pos = self.position_side == "LONG"
-            be_locked = (
-                self.active_stop_loss >= self.entry_price * 1.0005
-                if is_long_pos
-                else (self.active_stop_loss > 0.0 and self.active_stop_loss <= self.entry_price * 0.9995)
-            )
-            if be_locked:
+            # Break-Even Lock: +50% Maker add-on only after Break-Even Lock is active
+            if self.active_stop_loss >= self.entry_price * 1.0005:
                 add_frac = float(getattr(self.strategy, "pyramid_add_fraction", 0.50) or 0.50)
                 add_qty = self.position * add_frac
                 pyr_caps = []
@@ -744,9 +809,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     max_add_qty = max(0.0, min(pyr_caps) / current_price - self.position)
                     add_qty = min(add_qty, max_add_qty)
                 if add_qty >= _min_qty:
-                    add_side = "BUY" if is_long_pos else "SELL"
                     if self.execute_order(
-                        add_side,
+                        "BUY",
                         add_qty,
                         current_price,
                         reason="保本鎖後浮盈加碼 (Profit-Locked Pyramid)",
@@ -755,11 +819,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     ) is not False:
                         self.pyramided = True
                         if self.entry_price > 0:
-                            self.active_stop_loss = (
-                                max(self.active_stop_loss, self.entry_price * 1.0012)
-                                if is_long_pos
-                                else min(self.active_stop_loss, self.entry_price * 0.9988)
-                            )
+                            self.active_stop_loss = max(self.active_stop_loss, self.entry_price * 1.0012)
                         return
 
         # 2.1 持倉超時平倉 (max_hold_bars parity with Walk-Forward simulator)
