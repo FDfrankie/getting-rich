@@ -586,6 +586,20 @@ GENIUS_LEVEL_RULES: dict[str, dict[str, Any]] = {
 }
 
 
+def compute_expected_alpha_value(
+    *,
+    region: str = "USA",
+    fitness: float = 1.0,
+    prod_correlation: float = 0.45,
+    pyramid_multiplier: float = 1.0,
+    is_power_pool_combined: bool = False,
+) -> float:
+    """Estimate expected Consultant Alpha EV from fitness, prod correlation, pyramid multiplier, and Power Pool."""
+    corr_factor = max(0.10, 1.0 - max(0.0, min(0.95, float(prod_correlation))))
+    pp_boost = 1.20 if is_power_pool_combined else 1.0
+    return round(max(0.0, float(fitness)) * corr_factor * max(0.10, float(pyramid_multiplier)) * pp_boost, 6)
+
+
 def order_candidates_cluster_ladder(
     candidates: Sequence[Mapping[str, Any]],
     *,
@@ -593,7 +607,10 @@ def order_candidates_cluster_ladder(
     sharpe_step_ratio: float = 1.10,
     require_value_factor: bool = True,
     interleave_families: bool = True,
+    live_pyramid_multipliers: Mapping[tuple[str, int, str], float] | None = None,
+    prioritize_value_factor: bool = True,
 ) -> list[dict[str, Any]]:
+    # P114_PROFIT_MAX_LADDER
     """P79 Optimal Consultant Submission Order:
     1. Filter candidates through Consultant Value Factor floor (Sharpe>=1.58, Fitness>=1.00, TO<=30%/40% IND, Margin>=5bps).
     2. Group surviving candidates by AST structural family (skeleton_fn).
@@ -627,7 +644,7 @@ def order_candidates_cluster_ladder(
 
     # Build longest +10% ascending Sharpe subsequence DP inside each family with P81 DSR tie-breaking
     from worldquant_brain.pre_submission_gate import compute_deflated_sharpe_ratio
-    family_ladders: list[tuple[float, float, float, list[dict[str, Any]]]] = []
+    family_ladders: list[tuple[tuple[Any, ...], list[dict[str, Any]]]] = []
     step = max(1.01, safe_float(sharpe_step_ratio, 1.10))
     for fam_rows in families.values():
         n_fam_trials = max(
@@ -677,20 +694,76 @@ def order_candidates_cluster_ladder(
         peak_sharpe = max(sh_vals)
         peak_dsr = max(safe_float(r.get("dsr_prob"), 0.0) for r in asc)
         peak_fitness = max(safe_float(r.get("fitness"), 0.0) for r in asc)
-        family_ladders.append((peak_sharpe, peak_dsr, peak_fitness, ladder))
+        # P114: Profit-max family scoring (D0 + Value Factor Tier + Live Pyramid EV + Genius field tie-breaker)
+        _use_ev_rank = (live_pyramid_multipliers is not None) or any(
+            r.get("prod_correlation") is not None or r.get("pyramid_multiplier") is not None
+            for r in ladder
+        )
+        _has_d0 = 0
+        _peak_vf = 0
+        _peak_ev = 0.0
+        _min_fields = 999
+        for _lr in ladder:
+            _sett = _lr.get("settings") if isinstance(_lr.get("settings"), Mapping) else {}
+            _reg = str(_lr.get("region") or _sett.get("region") or "USA").strip().upper() or "USA"
+            _dly = safe_int(_lr.get("delay") if _lr.get("delay") is not None else _sett.get("delay"), 1)
+            if _dly == 0:
+                _has_d0 = 1
+            _vf_ok = 1 if evaluate_consultant_alpha_quality(_lr).get("passed_value_factor") else 0
+            _peak_vf = max(_peak_vf, _vf_ok)
+            _cat = str(_lr.get("category") or _infer_pyramid_category(_lr) or "other").strip().lower()
+            _pm = safe_float(_lr.get("pyramid_multiplier"), 0.0)
+            if _pm <= 0.0 and live_pyramid_multipliers:
+                _pm = safe_float(live_pyramid_multipliers.get((_reg, _dly, _cat)), 1.0)
+            if _pm <= 0.0:
+                _pm = 1.0
+            _pcorr = _lr.get("prod_correlation")
+            _scorr = _lr.get("local_self_correlation") if _lr.get("local_self_correlation") is not None else _lr.get("self_correlation")
+            _eff_corr = safe_float(_pcorr, safe_float(_scorr, 0.45))
+            _expr = str(_lr.get("expression") or "")
+            _tag = tag_special_alpha_programs(_expr, sharpe=safe_float(_lr.get("sharpe"), 0.0), region=_reg, self_correlation=(safe_float(_scorr, 0.0) if _scorr is not None else None)) if _expr else {}
+            _pp_ac_safe = bool(_tag.get("power_pool_eligible")) and (safe_float(_scorr, 0.0) < 0.30 if _scorr is not None else True)
+            _lr["p114_power_pool_ac_safe"] = _pp_ac_safe
+            _lr["p114_vf_tier"] = 1 if _vf_ok else 2
+            _is_atom = bool(_tag.get("atom_eligible") or _tag.get("single_dataset"))
+            _ev = compute_expected_alpha_value(
+                region=_reg,
+                fitness=max(0.01, safe_float(_lr.get("fitness"), 0.0)),
+                prod_correlation=_eff_corr,
+                pyramid_multiplier=_pm,
+                is_power_pool_combined=_pp_ac_safe,
+            )
+            if _dly == 0:
+                _ev *= 1.25
+            if _is_atom:
+                _ev *= 1.10
+            _lr["p114_ev_score"] = round(_ev, 6)
+            _peak_ev = max(_peak_ev, _ev)
+            _f_cnt = len(set(re.findall(r"\b[a-z][a-z0-9_]{2,}\b", _expr.lower()))) if _expr else 999
+            _min_fields = min(_min_fields, _f_cnt)
+        _sort_key = (
+            _has_d0 if _use_ev_rank else 0,
+            _peak_vf if prioritize_value_factor else 0,
+            round(_peak_ev, 6) if _use_ev_rank else 0.0,
+            peak_sharpe,
+            peak_dsr,
+            peak_fitness,
+            -_min_fields,
+        )
+        family_ladders.append((_sort_key, ladder))
 
-    # Rank families best_first by peak Sharpe, DSR probability & Fitness
-    family_ladders.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
+    # Rank families by P114 profit-max key (D0, VF tier, Live Pyramid EV, Sharpe, DSR, Fitness, -fields)
+    family_ladders.sort(key=lambda t: t[0], reverse=True)
 
     if not interleave_families:
         out: list[dict[str, Any]] = []
-        for _, _, _, lad in family_ladders:
+        for _, lad in family_ladders:
             out.extend(lad)
         return out
 
     # Round-robin across top families so daily 4-alpha quota diversifies across orthogonal families first
     out = []
-    queues = [list(lad) for _, _, _, lad in family_ladders]
+    queues = [list(lad) for _, lad in family_ladders]
     while any(queues):
         for q in queues:
             if q:

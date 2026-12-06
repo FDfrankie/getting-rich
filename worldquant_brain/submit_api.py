@@ -1332,13 +1332,60 @@ class BrainSubmitAPIMixin:
                         else:
                             d["settings"] = {}
                     _as_dicts.append(d)
+                # P114_FLUSH_PROFIT_MAX: enrich with live pyramid multipliers + cached prod_corr + local self_corr
+                _live_pyr_map: dict[tuple[str, int, str], float] = {}
+                if not getattr(self, "offline_mode", True) and hasattr(self, "fetch_pyramid_live_state"):
+                    try:
+                        _ps = self.fetch_pyramid_live_state(timeout=10.0)
+                        _mults = _ps.get("multipliers") if isinstance(_ps, dict) else []
+                        if isinstance(_mults, dict):
+                            _mults = _mults.get("pyramids") or _mults.get("results") or []
+                        for _pm_item in (_mults or []):
+                            if isinstance(_pm_item, dict):
+                                _pr = str(_pm_item.get("region") or "USA").strip().upper()
+                                _pd = safe_int(_pm_item.get("delay"), 1)
+                                _pc_raw = _pm_item.get("category")
+                                _pc = str(_pc_raw.get("id") if isinstance(_pc_raw, dict) else (_pc_raw or "other")).strip().lower()
+                                _mv = safe_float(_pm_item.get("multiplier"), 1.0)
+                                if _mv > 0.0:
+                                    _live_pyr_map[(_pr, _pd, _pc)] = _mv
+                    except Exception as _pyr_exc:
+                        logger.debug("P114 live pyramid fetch skipped: %s", _pyr_exc)
+                _corr_cache = self._load_alpha_corr_cache_map(Path(db_p), [str(x.get("alpha_id") or "") for x in _as_dicts]) if hasattr(self, "_load_alpha_corr_cache_map") else {}
+                _enriched_dicts: list[dict[str, Any]] = []
+                for _d in _as_dicts:
+                    _aid_d = str(_d.get("alpha_id") or "")
+                    _cc = _corr_cache.get(_aid_d) or {}
+                    if _cc.get("prod_corr") is not None:
+                        _d["prod_correlation"] = _cc["prod_corr"]
+                        if float(_cc["prod_corr"]) >= 0.70:
+                            continue  # Skip confirmed high prod_corr
+                    if _cc.get("power_pool_corr") is not None:
+                        _d["power_pool_correlation"] = _cc["power_pool_corr"]
+                    if _cc.get("local_self_corr") is not None:
+                        _d["local_self_correlation"] = _cc["local_self_corr"]
+                    elif hasattr(self, "check_local_active_self_correlation") and _aid_d:
+                        try:
+                            _reg_d = str((_d.get("settings") or {}).get("region") or "USA").strip().upper()
+                            _lsc = self.check_local_active_self_correlation(_aid_d, region=_reg_d, threshold=0.70)
+                            if isinstance(_lsc, dict) and _lsc.get("max_corr") is not None:
+                                _d["local_self_correlation"] = float(_lsc["max_corr"])
+                                if hasattr(self, "_upsert_alpha_corr_cache"):
+                                    self._upsert_alpha_corr_cache(Path(db_p), _aid_d, local_self_corr=float(_lsc["max_corr"]))
+                        except Exception:
+                            pass
+                    _enriched_dicts.append(_d)
                 _ordered = order_candidates_cluster_ladder(
-                    _as_dicts,
+                    _enriched_dicts,
                     skeleton_fn=extract_expression_skeleton,
                     sharpe_step_ratio=1.10,
                     require_value_factor=False,
                     interleave_families=True,
+                    live_pyramid_multipliers=(_live_pyr_map or None),
+                    prioritize_value_factor=True,
                 )
+                if hasattr(self, "prefetch_top_candidates_prod_corr_async") and _ordered:
+                    self.prefetch_top_candidates_prod_corr_async(_ordered, max_items=8)
                 # Preserve full ascending +10% Sharpe DP ladder rungs per skeleton
                 eligible_rows = list(_ordered)
             except Exception as _cl_exc:
@@ -1443,11 +1490,18 @@ class BrainSubmitAPIMixin:
             _row_source = str(row["source"] if hasattr(row, "keys") and "source" in row.keys() else (row.get("source") if isinstance(row, dict) else "")).strip().upper()
             _is_res_row = (_row_status == "CONSULTANT_RESERVE") or (_row_source == "CONSULTANT_RESERVE_LADDER")
             _row_probes = row.get("overfit_probes") if isinstance(row, dict) else None
+            # P114_POWER_POOL_AUTO_ROUTE: auto-tag AC-safe (<0.30) Power Pool gems when eligible
+            _pp_auto = bool(row.get("p114_power_pool_ac_safe")) if isinstance(row, dict) else False
+            _pp_corr_cached = row.get("power_pool_correlation") if isinstance(row, dict) else None
+            if _pp_auto and _pp_corr_cached is not None and float(_pp_corr_cached) >= 0.30:
+                _pp_auto = False
             res = self.submit_alpha(
                 aid,
                 max_daily_submissions=limit,
                 enforce_checks=True,
                 day_str=day,
+                submission_type=("POWER_POOL_PURE" if _pp_auto else ""),
+                power_pool_scope=("PURE" if _pp_auto else ""),
                 is_consultant_reserve=_is_res_row,
                 overfit_probes=_row_probes,
             )
@@ -2391,32 +2445,181 @@ class BrainSubmitAPIMixin:
             return {"success": False, "status": "PATCH_ERROR", "error": str(exc), "alpha_id": alpha_id}
 
 
-    # --- P108 Consultant Advanced BRAIN API Endpoints ---
-    def fetch_prod_correlation(self, alpha_id: str, timeout: float = 20.0) -> dict[str, Any]:
+    # --- P108/P114 Consultant Advanced BRAIN API Endpoints (Async Retry-After Polling) ---
+    # P114_ASYNC_CORR_POLLING
+    def _poll_async_correlation_endpoint(
+        self,
+        alpha_id: str,
+        kind: str,
+        *,
+        timeout: float = 20.0,
+        max_polls: int = 6,
+        max_wait_sec: float = 45.0,
+        sleep_fn: Any = None,
+    ) -> dict[str, Any]:
         if getattr(self, "offline_mode", True) or not alpha_id:
             return {"ok": False, "max_corr": None, "reason": "OFFLINE_OR_EMPTY"}
-        url = f"{self.base_url}/alphas/{alpha_id}/correlations/prod"
-        try:
-            resp = self.session.get(url, timeout=timeout)
-            if resp.status_code == 200:
-                data = resp.json() if resp.content else {}
-                return {"ok": True, "max_corr": data.get("max"), "min_corr": data.get("min"), "raw": data}
-            return {"ok": False, "status_code": resp.status_code, "max_corr": None}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc), "max_corr": None}
+        url = f"{self.base_url}/alphas/{alpha_id}/correlations/{kind}"
+        _sleep = sleep_fn or time.sleep
+        deadline = time.monotonic() + max(1.0, float(max_wait_sec))
+        polls = max(1, int(max_polls))
+        last_code = None
+        for attempt in range(polls):
+            try:
+                resp = self.session.get(url, timeout=timeout)
+                last_code = getattr(resp, "status_code", None)
+                if last_code == 200:
+                    raw_content = getattr(resp, "content", b"") or b""
+                    if raw_content:
+                        data = resp.json()
+                        if isinstance(data, dict) and (data.get("max") is not None or data.get("min") is not None or data.get("records")):
+                            mx = data.get("max")
+                            if mx is None and isinstance(data.get("records"), list) and data["records"]:
+                                vals = [abs(safe_float(r[-1], 0.0)) for r in data["records"] if isinstance(r, (list, tuple)) and r]
+                                mx = max(vals) if vals else None
+                            return {"ok": True, "max_corr": mx, "min_corr": data.get("min"), "raw": data, "polls": attempt + 1}
+                    ra_hdr = getattr(resp, "headers", {}).get("Retry-After")
+                    wait_s = min(15.0, max(1.0, safe_float(ra_hdr, 2.0)))
+                    if attempt + 1 < polls and time.monotonic() + wait_s <= deadline:
+                        _sleep(wait_s)
+                        continue
+                    return {"ok": False, "max_corr": None, "status_code": 200, "reason": "ASYNC_PENDING", "polls": attempt + 1}
+                if last_code == 429:
+                    ra_hdr = getattr(resp, "headers", {}).get("Retry-After")
+                    wait_s = min(20.0, max(2.0, safe_float(ra_hdr, 4.0)))
+                    if attempt + 1 < polls and time.monotonic() + wait_s <= deadline:
+                        _sleep(wait_s)
+                        continue
+                return {"ok": False, "status_code": last_code, "max_corr": None, "polls": attempt + 1}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc), "max_corr": None, "polls": attempt + 1}
+        return {"ok": False, "status_code": last_code, "max_corr": None, "reason": "ASYNC_TIMEOUT"}
 
-    def fetch_power_pool_correlation(self, alpha_id: str, timeout: float = 20.0) -> dict[str, Any]:
-        if getattr(self, "offline_mode", True) or not alpha_id:
-            return {"ok": False, "max_corr": None, "reason": "OFFLINE_OR_EMPTY"}
-        url = f"{self.base_url}/alphas/{alpha_id}/correlations/power-pool"
+    def fetch_prod_correlation(
+        self,
+        alpha_id: str,
+        timeout: float = 20.0,
+        max_polls: int = 6,
+        max_wait_sec: float = 45.0,
+        sleep_fn: Any = None,
+    ) -> dict[str, Any]:
+        return self._poll_async_correlation_endpoint(
+            alpha_id, "prod", timeout=timeout, max_polls=max_polls, max_wait_sec=max_wait_sec, sleep_fn=sleep_fn
+        )
+
+    def fetch_power_pool_correlation(
+        self,
+        alpha_id: str,
+        timeout: float = 20.0,
+        max_polls: int = 6,
+        max_wait_sec: float = 45.0,
+        sleep_fn: Any = None,
+    ) -> dict[str, Any]:
+        return self._poll_async_correlation_endpoint(
+            alpha_id, "power-pool", timeout=timeout, max_polls=max_polls, max_wait_sec=max_wait_sec, sleep_fn=sleep_fn
+        )
+
+    def _ensure_alpha_corr_cache_table(self, conn: Any) -> None:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS brain_alpha_corr_cache ("
+            "alpha_id TEXT PRIMARY KEY, "
+            "prod_corr REAL, "
+            "power_pool_corr REAL, "
+            "local_self_corr REAL, "
+            "updated_at TEXT NOT NULL)"
+        )
+
+    def _load_alpha_corr_cache_map(self, db_p: Path, alpha_ids: list[str]) -> dict[str, dict[str, float | None]]:
+        out: dict[str, dict[str, float | None]] = {}
+        if not alpha_ids or not db_p.exists():
+            return out
         try:
-            resp = self.session.get(url, timeout=timeout)
-            if resp.status_code == 200:
-                data = resp.json() if resp.content else {}
-                return {"ok": True, "max_corr": data.get("max"), "min_corr": data.get("min"), "raw": data}
-            return {"ok": False, "status_code": resp.status_code, "max_corr": None}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc), "max_corr": None}
+            conn = open_managed_connection(db_p, timeout=10.0)
+            try:
+                self._ensure_alpha_corr_cache_table(conn)
+                for r in conn.execute(
+                    "SELECT alpha_id, prod_corr, power_pool_corr, local_self_corr FROM brain_alpha_corr_cache"
+                ).fetchall():
+                    aid = str(r[0])
+                    if aid in alpha_ids:
+                        out[aid] = {
+                            "prod_corr": (float(r[1]) if r[1] is not None else None),
+                            "power_pool_corr": (float(r[2]) if r[2] is not None else None),
+                            "local_self_corr": (float(r[3]) if r[3] is not None else None),
+                        }
+            finally:
+                conn.close()
+        except Exception as _exc:
+            logger.debug("load_alpha_corr_cache_map skipped: %s", _exc)
+        return out
+
+    def _upsert_alpha_corr_cache(
+        self,
+        db_p: Path,
+        alpha_id: str,
+        *,
+        prod_corr: float | None = None,
+        power_pool_corr: float | None = None,
+        local_self_corr: float | None = None,
+    ) -> None:
+        try:
+            conn = open_managed_connection(db_p, timeout=10.0)
+            try:
+                self._ensure_alpha_corr_cache_table(conn)
+                now_iso = datetime.now(timezone.utc).isoformat()
+                conn.execute(
+                    "INSERT INTO brain_alpha_corr_cache (alpha_id, prod_corr, power_pool_corr, local_self_corr, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(alpha_id) DO UPDATE SET "
+                    "prod_corr = COALESCE(excluded.prod_corr, brain_alpha_corr_cache.prod_corr), "
+                    "power_pool_corr = COALESCE(excluded.power_pool_corr, brain_alpha_corr_cache.power_pool_corr), "
+                    "local_self_corr = COALESCE(excluded.local_self_corr, brain_alpha_corr_cache.local_self_corr), "
+                    "updated_at = excluded.updated_at",
+                    (str(alpha_id), prod_corr, power_pool_corr, local_self_corr, now_iso),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception as _exc:
+            logger.debug("upsert_alpha_corr_cache skipped for %s: %s", alpha_id, _exc)
+
+    def prefetch_top_candidates_prod_corr_async(self, candidates: list[dict[str, Any]], *, max_items: int = 8) -> bool:
+        """P114: Non-blocking daemon thread polling /correlations/prod for top candidates missing cached prod_corr."""
+        if getattr(self, "offline_mode", True) or not candidates:
+            return False
+        if getattr(self, "_p114_corr_prefetch_running", False):
+            return False
+        db_p = self._quota_db()
+        targets = [
+            (str(c.get("alpha_id") or ""), bool(c.get("p114_power_pool_ac_safe")))
+            for c in candidates
+            if c.get("alpha_id") and c.get("prod_correlation") is None
+        ][: max(1, int(max_items))]
+        if not targets:
+            return False
+        self._p114_corr_prefetch_running = True
+        import threading as _thr
+
+        def _worker() -> None:
+            try:
+                for aid, check_pp in targets:
+                    try:
+                        pr = self.fetch_prod_correlation(aid, timeout=20.0, max_polls=20, max_wait_sec=150.0)
+                        p_val = safe_float(pr.get("max_corr"), None) if pr.get("ok") and pr.get("max_corr") is not None else None
+                        pp_val = None
+                        if check_pp:
+                            ppr = self.fetch_power_pool_correlation(aid, timeout=20.0, max_polls=10, max_wait_sec=60.0)
+                            if ppr.get("ok") and ppr.get("max_corr") is not None:
+                                pp_val = safe_float(ppr.get("max_corr"), None)
+                        if p_val is not None or pp_val is not None:
+                            self._upsert_alpha_corr_cache(db_p, aid, prod_corr=p_val, power_pool_corr=pp_val)
+                    except Exception as _wexc:
+                        logger.debug("P114 bg prod_corr prefetch skipped for %s: %s", aid, _wexc)
+            finally:
+                self._p114_corr_prefetch_running = False
+
+        _thr.Thread(target=_worker, name="brain-p114-prod-corr", daemon=True).start()
+        return True
 
     def fetch_pyramid_live_state(self, timeout: float = 20.0) -> dict[str, Any]:
         if getattr(self, "offline_mode", True):

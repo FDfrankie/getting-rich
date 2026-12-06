@@ -203,6 +203,7 @@ def dedup_and_filter_dispatch_batch(
 
     kept: list[dict[str, Any]] = []
     dropped = 0
+    seen_region_mode_skeletons: set[tuple[str, str, str]] = set()
     for item in batch:
         if not isinstance(item, Mapping):
             continue
@@ -231,9 +232,11 @@ def dedup_and_filter_dispatch_batch(
 
         stage_u = str(item.get("stage") or "STAGE1").strip().upper()
         is_rescue = stage_u in ("STAGE2_FULL_PROMOTE", "NEAR_MISS_RESCUE") or bool(item.get("job_id"))
-        if (not is_rescue) and skel and ((reg, skel) in blocked_region_skeletons):
-            dropped += 1
-            continue
+        if (not is_rescue) and skel:
+            if (reg, skel) in blocked_region_skeletons or (reg, skel, mode) in seen_region_mode_skeletons:
+                dropped += 1
+                continue
+            seen_region_mode_skeletons.add((reg, skel, mode))
 
         seen_exact_keys.add(exact_key)
         kept.append(dict(item))
@@ -491,7 +494,15 @@ def authenticate_with_backoff(
         if hasattr(client, "get_auth_blocked_until_utc"):
             cur_dt = now_fn() if callable(now_fn) else None
             blocked_until = client.get_auth_blocked_until_utc(now_utc=cur_dt)
-            if blocked_until:
+            _has_persisted_ck = False
+            if blocked_until and hasattr(client, "_effective_cookie_file"):
+                try:
+                    _ckf = client._effective_cookie_file()
+                    if _ckf is not None and Path(_ckf).exists() and Path(_ckf).stat().st_size > 10:
+                        _has_persisted_ck = True
+                except Exception:
+                    _has_persisted_ck = False
+            if blocked_until and not _has_persisted_ck:
                 if not standby_on_daily_limit:
                     print(f"[AUTH_429_BLOCKED] Auth blocked until {blocked_until}; skipping login.", flush=True)
                     return False
@@ -507,8 +518,7 @@ def authenticate_with_backoff(
                     return False
                 if hasattr(client, "_clear_auth_429_block"):
                     client._clear_auth_429_block()
-                if hasattr(client, "_clear_session_cookies"):
-                    client._clear_session_cookies()
+                # P113: preserve freshly injected cookies; authenticate() clears stale ones on HTTP 401
                 idx = 0
                 continue
         try:
@@ -536,8 +546,7 @@ def authenticate_with_backoff(
                 return False
             if hasattr(client, "_clear_auth_429_block"):
                 client._clear_auth_429_block()
-            if hasattr(client, "_clear_session_cookies"):
-                client._clear_session_cookies()
+            # P113: preserve freshly injected cookies; authenticate() clears stale ones on HTTP 401
             idx = 0
             continue
         except Exception as exc:
