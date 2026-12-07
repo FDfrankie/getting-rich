@@ -145,20 +145,22 @@ def sweep_unsubmitted_v3(
         for band_name, lo, hi in SHARPE_BANDS:
             offset = 0
             for _ in range(max_pages_per_slice):
-                params: dict[str, Any] = {
-                    "status": "UNSUBMITTED",
-                    "settings.region": reg_target,
-                    "is.sharpe>=": lo,
-                    "limit": page_size,
-                    "offset": offset,
-                    "order": "-is.sharpe",
-                }
+                # P124_RAW_QUERY_STRING_FIX: BRAIN API requires raw `is.sharpe>=X` (not `is.sharpe>==X`)
+                qs_parts = [
+                    "status=UNSUBMITTED",
+                    f"settings.region={reg_target}",
+                    f"is.sharpe>={lo}",
+                    f"limit={page_size}",
+                    f"offset={offset}",
+                    "order=-is.sharpe",
+                ]
                 if hi is not None:
-                    params["is.sharpe<"] = hi
+                    qs_parts.append(f"is.sharpe<{hi}")
+                req_url = f"{client.BASE_URL}/users/self/alphas?" + "&".join(qs_parts)
 
                 resp = None
                 for attempt in range(4):
-                    resp = client.session.get(f"{client.BASE_URL}/users/self/alphas", params=params, timeout=30.0)
+                    resp = client.session.get(req_url, timeout=30.0)
                     if resp.status_code == 429:
                         ra = _safe_float(resp.headers.get("Retry-After"), 4.0 * (attempt + 1))
                         time.sleep(min(max(ra, 2.0), 25.0))

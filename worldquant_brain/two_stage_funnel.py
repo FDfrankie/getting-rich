@@ -2647,3 +2647,27 @@ def wrap_after_cost_coverage_hygiene(field_expr: str, *, data_kind: str = "funda
     """v189 AG20578: Apply domain-calibrated ts_backfill (65 for fundamentals, 10 for news/sentiment)."""
     lb = 10 if str(data_kind or "").lower() in ("news", "sentiment", "socialmedia") else 65
     return f"ts_backfill({field_expr}, {lb})"
+def load_compiled_kb_runtime_seeds(max_seeds: int = 200, *, power_pool_only: bool = False) -> list[str]:
+    """P124_LOAD_COMPILED_KB_RUNTIME_SEEDS: Load clean, Gold-safe FastExpr seeds compiled from latest KB."""
+    import json as _p124_json
+    from pathlib import Path as _p124_Path
+    p = _p124_Path(__file__).resolve().parent.parent / 'data_persistence' / 'kb_runtime_seeds.json'
+    if not p.exists():
+        return []
+    try:
+        data = _p124_json.loads(p.read_text(encoding='utf-8'))
+        seeds = data.get('seeds') if isinstance(data, dict) else []
+        out: list[str] = []
+        for rec in (seeds or []):
+            if not isinstance(rec, dict):
+                continue
+            if power_pool_only and not rec.get('power_pool_op_ok'):
+                continue
+            expr = str(rec.get('expression') or '').strip()
+            if expr:
+                out.append(expr)
+            if len(out) >= max_seeds:
+                break
+        return out
+    except Exception:
+        return []
