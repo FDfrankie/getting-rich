@@ -1,5 +1,5 @@
 # Antigravity Quant — Claude / AI Entrypoint
 
-1. Read `PATCH_REGISTRY.json` first (single source of truth for `next_patch_id`, active KBs, and canonical scripts).
-2. Follow `AGENTS.md` and `docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md`.
-3. Never touch `.env` or `scripts/archive_zips/p39_golden_baseline_backup_20261123.zip`, and never use `git add -A` or `git add .`.
+1. Read `PATCH_REGISTRY.json`, `docs/AI_QUANT_HOT_INDEX.md`, and `docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md` first (never open raw `.json.gz` KBs).
+2. Query 100% of surveyed BRAIN + Crypto KBs on demand via `python scripts/query_kb_index.py --q "<keywords>" --kb all --top 8`.
+3. Follow `AGENTS.md`: never touch `.env` or `scripts/archive_zips/p39_golden_baseline_backup_20261123.zip`, keep SQLite DBs on local disk (`QUANT_LOCAL_STATE_DIR`), and never use `git add -A` or `git add .`.

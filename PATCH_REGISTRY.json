@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "updated_utc": "2026-12-07T18:51:22.313842+00:00",
-  "head_applied_patch": "P124",
-  "next_patch_id": 125,
+  "updated_utc": "2026-12-07T19:43:09.648829+00:00",
+  "head_applied_patch": "P125",
+  "next_patch_id": 126,
   "rules_for_all_ai": [
     "Read PATCH_REGISTRY.json FIRST before inventing any P### number.",
     "For WorldQuant BRAIN submission rules, read docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md.",
@@ -21,5 +21,10 @@
     "kb_compiler": "scripts/compile_kb_for_ai_and_runtime.py"
   },
   "hot_ai_index": "docs/AI_QUANT_HOT_INDEX.md",
-  "runtime_kb_seeds": "data_persistence/kb_runtime_seeds.json"
+  "runtime_kb_seeds": "data_persistence/kb_runtime_seeds.json",
+  "updated_at_utc": "2026-12-07T19:43:12.013830+00:00",
+  "active_brain_kb": "worldquant_brain_official_kb_v202_clean_quant.json.gz",
+  "active_crypto_kb": "crypto_quant_kb_v67.json.gz",
+  "ai_hot_index": "docs/AI_QUANT_HOT_INDEX.md",
+  "kb_query_cli": "scripts/query_kb_index.py"
 }

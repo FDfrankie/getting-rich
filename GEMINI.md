@@ -1,8 +1,9 @@
-# GEMINI.md — Thin Pointer (SSOT = AGENTS.md + PROJECT_MANIFEST.json)
+# GEMINI.md — Thin Pointer (SSOT = AGENTS.md + PROJECT_MANIFEST.json + AI_QUANT_HOT_INDEX.md)
 
-All architecture specifications, unlocked WorldQuant BRAIN Consultant regions, throughput caps, safety red lines, and verification gates are governed exclusively by:
+All architecture specifications, unlocked WorldQuant BRAIN Consultant regions, throughput caps, safety red lines, and knowledge-access workflows are governed exclusively by:
 
 1. [`AGENTS.md`](AGENTS.md) — Cross-agent operational contract & non-negotiable safety rules.
-2. [`PROJECT_MANIFEST.json`](PROJECT_MANIFEST.json) — Machine-generated runtime truth (`python -B scripts/generate_project_manifest.py --check`).
+2. [`docs/AI_QUANT_HOT_INDEX.md`](docs/AI_QUANT_HOT_INDEX.md) — Unified BRAIN + Crypto AI Hot Index (plus instant full-KB search via `python scripts/query_kb_index.py --q "<keywords>" --kb all`).
+3. [`PROJECT_MANIFEST.json`](PROJECT_MANIFEST.json) & [`PATCH_REGISTRY.json`](PATCH_REGISTRY.json) — Machine-generated runtime truth.
 
 Do not duplicate version numbers, region lists, or runtime parameters in this file.
