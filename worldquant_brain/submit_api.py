@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import time
 import traceback
@@ -1600,20 +1601,57 @@ class BrainSubmitAPIMixin:
                     logger.debug("Could not retire stale candidate %s: %s", aid, _exp_exc)
             elif status_val in ("SUBMISSION_CHECK_FAILED", "SUBMIT_REJECTED"):
                 err_txt = str(res.get("error") or "").upper()
+                if "ALREADY_SUBMITTED" in err_txt or "ALREADY SUBMITTED" in err_txt:
+                    mutated = True
+                    try:
+                        c_ok = open_managed_connection(db_p, timeout=10.0)
+                        c_ok.execute("UPDATE brain_candidate_pool SET status = 'SUBMITTED' WHERE alpha_id = ?", (aid,))
+                        c_ok.execute(
+                            "UPDATE qualified_alpha_archive SET submit_status = 'SUBMITTED', updated_at = ? WHERE alpha_id = ?",
+                            (now_iso, aid),
+                        )
+                        c_ok.commit()
+                        c_ok.close()
+                    except Exception as _as_exc:
+                        logger.debug("Could not mark already-submitted candidate %s: %s", aid, _as_exc)
+                    continue
                 is_corr = bool(res.get("corr_rejected")) or ("CORRELATION" in err_txt) or ("CORR" in err_txt)
                 if is_corr and skel:
                     failed_corr_skels[skel] = max(safe_float(failed_corr_skels.get(skel), 0.0), sh_val)
                 new_status = "FAILED_CORR" if is_corr else "FAILED_CHECKS"
                 _err_low = str(res.get("error") or status_val or "").lower()
-                _quota_or_bio = any(
-                    k in _err_low
-                    for k in ("limit", "quota", "maximum", "per day", "per month", "too many", "cap", "exceeded", "reached", "biometric", "persona", "http_429", "429")
+                # Strip metric check metadata "(value=..., limit=...)" so IS-check thresholds do not
+                # masquerade as daily/rate quota limits; preserve real quota checks such as REGULAR_SUBMISSION.
+                _err_no_metric_limit = re.sub(r"\([^)]*\blimit\s*=[^)]*\)", "", _err_low)
+                _quota_tokens = (
+                    "regular_submission",
+                    "power_pool_submission",
+                    "daily_submission",
+                    "submission_limit",
+                    "daily limit",
+                    "submission limit",
+                    "monthly limit",
+                    "rate limit",
+                    "rate-limit",
+                    "limit exceeded",
+                    "limit reached",
+                    "quota",
+                    "maximum submission",
+                    "maximum alpha",
+                    "per day",
+                    "per month",
+                    "too many",
+                    "biometric",
+                    "persona",
+                    "http_429",
+                    "429",
                 )
+                _quota_or_bio = any(k in _err_no_metric_limit for k in _quota_tokens)
                 try:
                     # P110: per-alpha unavailable skips with continue instead of breaking entire flush
                     _is_per_alpha_transient = any(k in _err_low for k in ("unavailable", "fetch_error", "timeout", "http_5", "verify_", "needs_full_simulate"))
                     if _quota_or_bio or _is_per_alpha_transient:
-                        pass  # P102: Never delete/blacklist good alphas on quota, biometrics, verify_, 429, or NEEDS_FULL_SIMULATE
+                        res["retryable"] = True  # P102: Never delete/blacklist good alphas on quota, biometrics, verify_, 429, or NEEDS_FULL_SIMULATE
                     else:
                         self._record_submit_rejection_and_prune(aid, new_status, str(res.get("error") or status_val))
                         mutated = True

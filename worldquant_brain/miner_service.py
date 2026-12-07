@@ -1204,6 +1204,7 @@ def run_headless_miner(
         elif batch_completed > 0:
             _consec_zero["count"] = 0
             _consec_zero["reauth_attempts"] = 0
+            _consec_zero["non_auth_recoveries"] = 0
             _consec_429["count"] = 0
             _aimd["cap"], _aimd["clean_streak"] = update_aimd_concurrency(
                 _aimd["cap"],
@@ -1275,7 +1276,7 @@ def run_headless_miner(
             else:
                 st = str(sr.get("status") or "SUBMIT_ERROR")
                 reason = str(sr.get("error") or ", ".join(sr.get("failed_checks") or []) or st)
-                permanent_fail = st in ("SUBMIT_REJECTED", "SUBMISSION_CHECK_FAILED")
+                permanent_fail = (st in ("SUBMIT_REJECTED", "SUBMISSION_CHECK_FAILED")) and not bool(sr.get("retryable"))
                 if not permanent_fail:
                     print(f"[FLUSH_TRANSIENT_KEEP] Alpha {aid} kept PENDING ({st}: {reason})")
                     if st in ("DAILY_QUOTA_REACHED", "OFFLINE", "AUTH_FAILED"):
@@ -1429,35 +1430,65 @@ def run_headless_miner(
                     break
 
                 if _consec_zero["count"] >= 3:
-                    _consec_zero["reauth_attempts"] += 1
-                    print(
-                        f"[CONSEC_FAIL_RECOVERY] {_consec_zero['count']} consecutive zero-success batches "
-                        f"(attempt #{_consec_zero['reauth_attempts']}, err={_consec_zero['last_err']}); "
-                        f"clearing cookies, re-authenticating, and cooling down 120s"
-                    )
-                    _consec_zero["count"] = 0
-                    try:
-                        if hasattr(client, "_clear_auth_429_block"):
-                            client._clear_auth_429_block()
-                        if hasattr(client, "_clear_session_cookies"):
-                            client._clear_session_cookies()
-                        client.authenticated = False
-                        re_ok = bool(
-                            authenticate_with_backoff(
-                                client,
-                                backoff_schedule=(2.0,) if not infinite else (900.0, 1800.0),
-                                standby_on_daily_limit=infinite,
-                                standby_prescreen_fn=_standby_prescreen,
+                    _err_zero_low = str(_consec_zero.get("last_err") or "").lower()
+                    _session_alive = False
+                    if (
+                        not any(tok in _err_zero_low for tok in ("401", "403", "unauthorized", "unauthenticated", "auth_failed", "session expired", "cookie"))
+                        and getattr(client, "session", None) is not None
+                        and not getattr(client, "offline_mode", False)
+                    ):
+                        try:
+                            _probe_self = client.session.get(
+                                f"{getattr(client, 'BASE_URL', 'https://api.worldquantbrain.com')}/users/self",
+                                timeout=10.0,
                             )
+                            _session_alive = getattr(_probe_self, "status_code", 0) == 200
+                        except Exception as _probe_exc:
+                            _logger.debug("CONSEC_FAIL_RECOVERY /users/self probe failed: %s", _probe_exc)
+                            _session_alive = False
+                    if _session_alive:
+                        _non_auth_streak = int(_consec_zero.get("non_auth_recoveries", 0)) + 1
+                        _consec_zero["non_auth_recoveries"] = _non_auth_streak
+                        _consec_zero["count"] = 0
+                        print(
+                            f"[CONSEC_FAIL_RECOVERY] 3+ consecutive zero-success batches due to expression/data errors "
+                            f"(streak #{_non_auth_streak}, err={_consec_zero['last_err']}); session verified HTTP 200 — keeping persisted cookies and cooling down 60s"
                         )
-                    except Exception as _re_exc:
-                        _logger.debug("Re-auth recovery error: %s", _re_exc)
-                        re_ok = False
-                    if not re_ok or _consec_zero["reauth_attempts"] >= 3:
-                        print("[CIRCUIT_BREAKER] Re-authentication failed or repeated consecutive zero-success batches; stopping safely without burning search space.")
-                        auth_blocked = True
-                        break
-                    cooldown_until = max(cooldown_until, time.monotonic() + 120.0)
+                        if _non_auth_streak >= 10:
+                            print("[CIRCUIT_BREAKER] Repeated non-auth consecutive zero-success batches (streak>=10); stopping safely without burning search space.")
+                            auth_blocked = True
+                            break
+                        cooldown_until = max(cooldown_until, time.monotonic() + 60.0)
+                    else:
+                        _consec_zero["reauth_attempts"] += 1
+                        print(
+                            f"[CONSEC_FAIL_RECOVERY] {_consec_zero['count']} consecutive zero-success batches "
+                            f"(attempt #{_consec_zero['reauth_attempts']}, err={_consec_zero['last_err']}); "
+                            f"clearing cookies, re-authenticating, and cooling down 120s"
+                        )
+                        _consec_zero["count"] = 0
+                        try:
+                            if hasattr(client, "_clear_auth_429_block"):
+                                client._clear_auth_429_block()
+                            if hasattr(client, "_clear_session_cookies"):
+                                client._clear_session_cookies()
+                            client.authenticated = False
+                            re_ok = bool(
+                                authenticate_with_backoff(
+                                    client,
+                                    backoff_schedule=(2.0,) if not infinite else (900.0, 1800.0),
+                                    standby_on_daily_limit=infinite,
+                                    standby_prescreen_fn=_standby_prescreen,
+                                )
+                            )
+                        except Exception as _re_exc:
+                            _logger.debug("Re-auth recovery error: %s", _re_exc)
+                            re_ok = False
+                        if not re_ok or _consec_zero["reauth_attempts"] >= 3:
+                            print("[CIRCUIT_BREAKER] Re-authentication failed or repeated consecutive zero-success batches; stopping safely without burning search space.")
+                            auth_blocked = True
+                            break
+                        cooldown_until = max(cooldown_until, time.monotonic() + 120.0)
 
                 exhausted = False
                 if time.monotonic() >= cooldown_until:
