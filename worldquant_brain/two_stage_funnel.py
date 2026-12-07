@@ -2582,3 +2582,47 @@ def filter_batch_canonical_equiv(batch: list[dict[str, Any]], seen_keys: set[str
             seen.add(key)
         out.append(item)
     return out
+# =============================================================================
+# P123_V187_V189_TIME_PAIRING_AND_COVERAGE_HYGIENE
+# =============================================================================
+_P123_HORIZON_ORDER: tuple[str, ...] = ("fp0", "fp1", "fp2", "fp3", "fp4", "fp5", "fy0", "fy1", "fy2", "fy3")
+_P123_EXCLUDED_NON_TIME_TOKENS: frozenset[str] = frozenset({"buy", "curperiodtype", "cursharesoutstanding"})
+
+
+def generate_time_horizon_field_pairs(fields: Sequence[str], *, max_pairs: int = 120) -> list[tuple[str, str]]:
+    """v187 KC69075: Pair adjacent forecast horizons (fp0..fp5, fy0..fy3, short_term/long_term) for low-corr alpha ideas."""
+    clean = [
+        str(f).strip() for f in fields
+        if str(f).strip() and not any(tok in str(f).lower() for tok in _P123_EXCLUDED_NON_TIME_TOKENS)
+    ]
+    field_set = set(clean)
+    pairs: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    for f in clean:
+        fl = f.lower()
+        # 1) Adjacent fp/fy horizons
+        for idx in range(len(_P123_HORIZON_ORDER) - 1):
+            cur_h, nxt_h = _P123_HORIZON_ORDER[idx], _P123_HORIZON_ORDER[idx + 1]
+            if cur_h in fl:
+                cand = f.replace(cur_h, nxt_h)
+                if cand != f and cand in field_set:
+                    key = (f, cand)
+                    if key not in seen:
+                        seen.add(key)
+                        pairs.append(key)
+        # 2) short_term / long_term pairs
+        if "short_term" in fl:
+            cand = f.replace("short_term", "long_term")
+            if cand != f and cand in field_set and (f, cand) not in seen:
+                seen.add((f, cand))
+                pairs.append((f, cand))
+        if len(pairs) >= max_pairs:
+            break
+    return pairs[:max_pairs]
+
+
+def wrap_after_cost_coverage_hygiene(field_expr: str, *, data_kind: str = "fundamental") -> str:
+    """v189 AG20578: Apply domain-calibrated ts_backfill (65 for fundamentals, 10 for news/sentiment)."""
+    lb = 10 if str(data_kind or "").lower() in ("news", "sentiment", "socialmedia") else 65
+    return f"ts_backfill({field_expr}, {lb})"

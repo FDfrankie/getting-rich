@@ -2288,3 +2288,67 @@ def build_compact_superalpha_selection(alpha_names: Sequence[str], *, max_names:
         return f"name == '{clean[0]}'"
     clauses = ", ".join(f"name == '{n}'" for n in clean)
     return f"max({clauses})"
+# =============================================================================
+# P123_V187_V189_RISK_HANDLED_2X_AND_MULTI_SIGMOID
+# =============================================================================
+P123_RISK_HANDLED_2X_NEUTRALIZATIONS: dict[str, tuple[str, ...]] = {
+    "USA": ("CROWDING", "SLOW_AND_FAST"),
+    "EUR": ("CROWDING", "SLOW_AND_FAST"),
+    "GLB": ("FAST", "CROWDING"),
+    "ASI": ("CROWDING", "REVERSION_AND_MOMENTUM"),
+}
+
+P123_DECORR_NEUTRALIZATION_ORDER: tuple[str, ...] = (
+    "SLOW_AND_FAST",   # r=0.67 vs MARKET (strongest self-corr breaker)
+    "STATISTICAL",     # r=0.75 vs MARKET
+    "SLOW",            # r=0.70 vs MARKET
+    "CROWDING",        # r=0.94 vs MARKET (preserves PnL, boosts thin Margin)
+)
+
+P123_PARSIMONY_IDEAL_OPS: int = 3
+P123_PARSIMONY_MAX_OPS: int = 5
+
+
+def recommend_risk_handled_neutralization(
+    region: str,
+    *,
+    for_decorrelation: bool = False,
+    thin_margin: bool = False,
+) -> str:
+    """v189: Pick optimal simulation-settings neutralization for 2X theme, decorrelation, or Margin boost."""
+    reg = str(region or "USA").strip().upper()
+    if for_decorrelation:
+        return "FAST" if reg == "GLB" else "SLOW_AND_FAST"
+    if thin_margin:
+        return "CROWDING"
+    choices = P123_RISK_HANDLED_2X_NEUTRALIZATIONS.get(reg)
+    if choices:
+        return choices[0]
+    return "SUBINDUSTRY"
+
+
+def score_multi_sigmoid_alpha(
+    sharpe: float,
+    fitness: float,
+    turnover: float,
+    operator_count: int = 4,
+) -> float:
+    """v189 CL71696 bounded [0,1] multi-sigmoid score + PO51191 <=5-op parsimony bonus."""
+    import math
+    sh = safe_float(sharpe, 0.0)
+    fit = safe_float(fitness, 0.0)
+    to_raw = safe_float(turnover, 0.25)
+    to = to_raw / 100.0 if 2.0 < to_raw <= 100.0 else to_raw
+    ops = int(operator_count or 4)
+
+    def _sig(x: float, c: float, k: float = 3.5) -> float:
+        z = max(-30.0, min(30.0, -k * (x - c)))
+        return 1.0 / (1.0 + math.exp(z))
+
+    # Sharpe multi-sigmoid across inflection points (0.8, 1.3, 2.0, 2.2)
+    sh_score = 0.20 * _sig(sh, 0.8) + 0.30 * _sig(sh, 1.3) + 0.30 * _sig(sh, 2.0) + 0.20 * _sig(sh, 2.2)
+    fit_score = 0.50 * _sig(fit, 1.0, k=3.0) + 0.50 * _sig(fit, 2.0, k=2.5)
+    to_score = 1.0 - _sig(to, 0.25, k=10.0)
+    parsimony = 1.05 if ops <= P123_PARSIMONY_IDEAL_OPS else (1.00 if ops <= P123_PARSIMONY_MAX_OPS else 0.90)
+    raw = (0.50 * sh_score + 0.35 * fit_score + 0.15 * to_score) * parsimony
+    return round(max(0.0, min(1.0, raw)), 4)
