@@ -95,7 +95,7 @@ class MultiSymbolBotManager:
         self.symbols = parse_configured_symbols(",".join(symbols) if symbols else None)
         self.exchange_adapter = exchange_adapter
         self.reconciliation_service = reconciliation_service
-        self.portfolio_allocator = portfolio_allocator or PortfolioRiskAllocator()
+        self.portfolio_allocator = portfolio_allocator
         self.bots: dict[str, CryptoTradingBot] = {}
         self._secondary_last_step_ts: dict[str, float] = {}
         self._btc_df_ttl_cache: dict[str, tuple[float, Any]] = {}
@@ -140,6 +140,8 @@ class MultiSymbolBotManager:
             )
             attach_bot_safety_context(sec_bot, reconciliation_service)
             self.bots[slot_key] = sec_bot
+        if self.portfolio_allocator is None:
+            self.portfolio_allocator = PortfolioRiskAllocator(max_open_positions=max(4, len(self.bots)))
 
     @property
     def primary_symbol(self) -> str:
@@ -169,7 +171,15 @@ class MultiSymbolBotManager:
             if notional >= DEFAULT_DUST_NOTIONAL_USDT:
                 side = str(getattr(bot, "position_side", "LONG") or "LONG").upper()
                 sign = -1.0 if side == "SHORT" else 1.0
-                out[real_sym] = out.get(real_sym, 0.0) + sign * notional
+                prev = out.get(real_sym)
+                if prev is None:
+                    out[real_sym] = sign * notional
+                elif (prev >= 0.0 and sign >= 0.0) or (prev < 0.0 and sign < 0.0):
+                    out[real_sym] = prev + sign * notional
+                else:
+                    # Preserve gross exposure magnitude when opposing strategies share a symbol
+                    dom_sign = 1.0 if abs(prev) >= notional else sign
+                    out[real_sym] = dom_sign * (abs(prev) + notional)
         return out
 
     @staticmethod
@@ -196,10 +206,11 @@ class MultiSymbolBotManager:
         proposed_side: str = "LONG",
         above_principal: bool = False,
         allow_pyramid_leverage: bool = False,
+        slot_key: str | None = None,
     ) -> PortfolioAllocationDecision:
         # P118_NO_4BOT_EQUITY_DILUTION: Preserve pyramiding bot mark equity without 1/N dilution
         _avg_eq = sum(self._bot_mark_equity(b, mark_prices) for b in self.bots.values()) / max(1, len(self.bots))
-        _sym_bot = self.bots.get(symbol)
+        _sym_bot = (self.bots.get(slot_key) if slot_key else None) or self.bots.get(symbol)
         total_eq = max(_avg_eq, self._bot_mark_equity(_sym_bot, mark_prices)) if (allow_pyramid_leverage and _sym_bot is not None) else _avg_eq
         self.portfolio_allocator.update_equity(total_eq)
         scaled_req = float(requested_notional_usdt)
@@ -225,7 +236,7 @@ class MultiSymbolBotManager:
         for sym, bot in self.bots.items():
             bot.strategy = strategy_factory(sym)
 
-    def step_all(self) -> dict[str, dict[str, Any]]:
+    def step_all(self, mark_prices: dict[str, float] | None = None) -> dict[str, dict[str, Any]]:
         results: dict[str, dict[str, Any]] = {}
         btc_df_cache: dict[str, Any] = {}
         for sym, bot in self.bots.items():
@@ -236,23 +247,25 @@ class MultiSymbolBotManager:
                 is_flat = pos_side == "FLAT"
                 is_pyr = bool(getattr(getattr(bot, "strategy", None), "enable_pyramiding", False))
                 if is_flat or is_pyr:
-                    _bot_bal = self._bot_mark_equity(bot)
+                    _bot_bal = self._bot_mark_equity(bot, mark_prices)
                     _rm = getattr(bot, "risk_manager", None)
                     _init_cap = float(getattr(_rm, "initial_capital", 0.0) or 0.0) if _rm is not None else 0.0
                     _above_prin = bool(_init_cap > 0.0 and _bot_bal >= _init_cap)
-                    _prop_side = pos_side if pos_side in ("LONG", "SHORT") else ("SHORT" if is_pyr else "LONG")
+                    _prop_side = pos_side if pos_side in ("LONG", "SHORT") else "LONG"
                     est_notional = (
-                        max(10.0, _bot_bal * 6.2)
+                        max(10.0, _bot_bal * (2.5 if is_flat else 6.2))
                         if is_pyr
-                        else max(10.0, _bot_bal / max(1, len(self.bots)))
+                        else max(10.0, _bot_bal * 0.50)
                     )
                     gate = self.evaluate_portfolio_gate(
                         real_sym,
                         requested_notional_usdt=est_notional,
                         is_reduce_only=False,
+                        mark_prices=mark_prices,
                         proposed_side=_prop_side,
                         above_principal=_above_prin,
                         allow_pyramid_leverage=is_pyr,
+                        slot_key=sym,
                     )
                     if not gate.allowed:
                         if is_flat:
@@ -276,8 +289,16 @@ class MultiSymbolBotManager:
                     if bot_tf in btc_df_cache:
                         btc_df = btc_df_cache[bot_tf]
                     else:
-                        btc_bot = self.bots.get("BTC/USDT")
-                        if btc_bot is not None and str(getattr(btc_bot, "exec_timeframe", "")) == bot_tf and getattr(btc_bot, "_last_exec_df", None) is not None:
+                        btc_bot = next(
+                            (
+                                b for b in self.bots.values()
+                                if str(getattr(b, "symbol", "")).upper() == "BTC/USDT"
+                                and str(getattr(b, "exec_timeframe", "")) == bot_tf
+                                and getattr(b, "_last_exec_df", None) is not None
+                            ),
+                            None,
+                        )
+                        if btc_bot is not None:
                             btc_df = btc_bot._last_exec_df
                         else:
                             ttl_sec = _btc_benchmark_ttl_sec(bot_tf)

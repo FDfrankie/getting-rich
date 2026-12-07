@@ -276,7 +276,32 @@ class ReserveRetestEngine:
             jobs.append((jid, "RESERVE_FULL_RETEST", str(r.get("alpha_id") or ""), orig_reg, "FULL", clean_expr, json.dumps(sett), prio))
 
         # (b) RESERVE_10REGION_PORT — port across all 9 non-origin unlocked Gold regions (filtered for cross-region portability)
-        _us_only_prefixes = ("fnd6_", "anl4_", "scl12_", "nws12_", "nws18_", "pv13_", "est_", "actuals_", "adj_")
+        _us_only_prefixes = (
+            "fnd6_", "fnd14_", "fnd110_", "fscore_", "anl4_", "anl21_", "analyst_count_",
+            "scl12_", "nws12_", "nws18_", "pv13_", "est_", "actuals_", "adj_", "opt3_",
+            "operating_income", "cashflow_op", "implied_volatility",
+        )
+        _reg_cache_fields: dict[str, set[str]] = {}
+        try:
+            from worldquant_brain.miner_service import load_region_fields_cache
+            _raw_rc = load_region_fields_cache(ttl_seconds=86400 * 7)
+            for _rk, _rds in (_raw_rc or {}).items():
+                if isinstance(_rds, dict):
+                    _fset: set[str] = set()
+                    for _flist in _rds.values():
+                        for _f in (_flist or []):
+                            _fn = str(_f or "").strip()
+                            if _fn.startswith("VEC:"):
+                                _fn = _fn[4:]
+                            if _fn:
+                                _fset.add(_fn.lower())
+                    if _fset:
+                        _reg_cache_fields[str(_rk).upper()] = _fset
+        except Exception:
+            _reg_cache_fields = {}
+        from worldquant_brain.local_alpha_prescreener import is_pure_pv_fastexpr
+        from worldquant_brain.fastexpr_linter import lint_fastexpr
+        from worldquant_brain.two_stage_funnel import contains_locked_above_gold_operator
         for r in list(reserve_alphas)[:max_port_sources]:
             expr = _strip_ts_backfill_balanced(str(r.get("expression") or "").strip())
             if not expr:
@@ -284,10 +309,18 @@ class ReserveRetestEngine:
             _expr_l = expr.lower()
             if any(pfx in _expr_l for pfx in _us_only_prefixes):
                 continue
+            _is_pv = bool(is_pure_pv_fastexpr(expr))
+            _expr_tokens = {
+                tok.lower()
+                for tok in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)
+                if tok.lower() not in {"subindustry", "industry", "sector", "market", "country", "exchange", "std", "lambda_min", "lambda_max", "target_tvr", "hump", "lag", "rettype", "range", "true", "false"}
+            }
             orig_reg = str(r.get("region") or (r.get("settings") or {}).get("region") or "USA").upper()
             base_prio = float(r.get("fitness") or 0.0) * 1.2 + float(r.get("sharpe") or 0.0)
             for tgt in regs:
                 if tgt == orig_reg or tgt in GRAND_MASTER_LOCKED_REGIONS:
+                    continue
+                if (not _is_pv) and (tgt in _reg_cache_fields) and any(t not in _reg_cache_fields[tgt] for t in _expr_tokens):
                     continue
                 sett = sanitize_regional_sim_settings(
                     {"region": tgt, "delay": 1, "simulationMode": "QUICK"},
@@ -301,6 +334,8 @@ class ReserveRetestEngine:
                 elif tgt == "CHN" and str(sett.get("neutralization") or "").upper() in ("COUNTRY", "STATISTICAL"):
                     sett["neutralization"] = "SUBINDUSTRY"
                 sett["simulationMode"] = "QUICK"
+                if contains_locked_above_gold_operator(expr) or not lint_fastexpr(expr, sett, consultant_mode=True).get("ok", False):
+                    continue
                 jid = _job_id("RESERVE_10REGION_PORT", tgt, expr, "QUICK")
                 jobs.append((jid, "RESERVE_10REGION_PORT", str(r.get("alpha_id") or ""), tgt, "QUICK", expr, json.dumps(sett), round(base_prio + 11.0, 4)))
 
@@ -328,6 +363,8 @@ class ReserveRetestEngine:
                     f"group_neutralize(vector_neut(rank({ea}), rank({eb})), industry)",
                     f"0.5 * group_rank({ea}, subindustry) + 0.5 * group_rank({eb}, subindustry)",
                 ):
+                    if contains_locked_above_gold_operator(synth_expr) or not lint_fastexpr(synth_expr, sett, consultant_mode=True).get("ok", False):
+                        continue
                     jid = _job_id("RESERVE_ORTHO_EVOLVE", reg, synth_expr, "FULL")
                     jobs.append((jid, "RESERVE_ORTHO_EVOLVE", f"{a.get('alpha_id','')}+{b.get('alpha_id','')}", reg, "FULL", synth_expr, json.dumps(sett), prio))
                 pairs_added += 1
@@ -348,9 +385,10 @@ class ReserveRetestEngine:
         return inserted
 
     def pop_next_batch(self, batch_size: int = 2) -> list[dict[str, Any]]:
-        """Atomically claim the next highest-priority PENDING batch from reserve_retest_queue."""
+        """Atomically claim a homogeneous (region, mode, delay, universe) PENDING batch from reserve_retest_queue."""
         now = datetime.now(timezone.utc).isoformat()
         claimed: list[dict[str, Any]] = []
+        want = max(1, int(batch_size))
         with managed_connection(self.db_path, immediate_write=True) as conn:
             rows = conn.execute(
                 """
@@ -360,14 +398,25 @@ class ReserveRetestEngine:
                 ORDER BY priority DESC, created_at ASC
                 LIMIT ?
                 """,
-                (max(1, int(batch_size)),),
+                (want * 8,),
             ).fetchall()
+            anchor_sig: tuple[str, str, int, str] | None = None
             for jid, jtype, src_id, reg, smode, expr, sjson in rows:
+                sett = json.loads(sjson) if sjson else {"region": reg, "simulationMode": smode}
+                sig = (
+                    str(sett.get("region") or reg or "USA").upper(),
+                    str(sett.get("simulationMode") or smode or "FULL").upper(),
+                    int(sett.get("delay", 1) or 1),
+                    str(sett.get("universe") or "").upper(),
+                )
+                if anchor_sig is None:
+                    anchor_sig = sig
+                elif sig != anchor_sig:
+                    continue
                 conn.execute(
                     "UPDATE reserve_retest_queue SET status = 'DISPATCHED', updated_at = ? WHERE job_id = ?",
                     (now, jid),
                 )
-                sett = json.loads(sjson) if sjson else {"region": reg, "simulationMode": smode}
                 claimed.append(
                     {
                         "job_id": jid,
@@ -378,6 +427,8 @@ class ReserveRetestEngine:
                         "source_alpha_id": src_id,
                     }
                 )
+                if len(claimed) >= want:
+                    break
             conn.commit()
         return claimed
 

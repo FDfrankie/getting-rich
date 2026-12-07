@@ -1130,6 +1130,9 @@ class BrainSubmitAPIMixin:
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             if "brain_candidate_pool" not in tables:
                 return 0
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)"
+            )
             self._ensure_qualified_archive_table(conn)
             pending_rows = conn.execute(
                 "SELECT alpha_id, expression, sharpe, fitness, turnover, margin "
@@ -1274,6 +1277,9 @@ class BrainSubmitAPIMixin:
                 "CREATE TABLE IF NOT EXISTS brain_candidate_pool (alpha_id TEXT PRIMARY KEY, expression TEXT NOT NULL, sharpe REAL NOT NULL, fitness REAL NOT NULL, turnover REAL NOT NULL, margin REAL NOT NULL, score REAL NOT NULL, candidate_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', created_at TEXT NOT NULL)"
             )
             ensure_schema_from_ddl(conn, "CREATE TABLE IF NOT EXISTS brain_candidate_pool (alpha_id TEXT PRIMARY KEY, expression TEXT NOT NULL, sharpe REAL NOT NULL, fitness REAL NOT NULL, turnover REAL NOT NULL, margin REAL NOT NULL, score REAL NOT NULL, candidate_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', created_at TEXT NOT NULL)")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)"
+            )
             self._ensure_qualified_archive_table(conn)
             # P115: Always preserve & backfill unsubmitted FULL gems from qualified_alpha_archive into brain_candidate_pool
             # so restarts never forget qualified alphas; only permanent submit/failures leave PENDING.
@@ -1291,6 +1297,7 @@ class BrainSubmitAPIMixin:
                   AND COALESCE(q.sharpe, 0.0) >= 1.58
                   AND COALESCE(q.fitness, 0.0) >= 1.00
                   AND COALESCE(q.turnover, 1.0) <= 0.40
+                  AND COALESCE(q.archived_at, datetime('now')) >= datetime('now', '-25 days')
                   AND q.alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
                 """,
                 (day,),
@@ -1417,8 +1424,8 @@ class BrainSubmitAPIMixin:
                                 _d["local_self_correlation"] = float(_lsc["max_corr"])
                                 if hasattr(self, "_upsert_alpha_corr_cache"):
                                     self._upsert_alpha_corr_cache(Path(db_p), _aid_d, local_self_corr=float(_lsc["max_corr"]))
-                        except Exception:
-                            pass
+                        except Exception as _lsc_exc:
+                            logger.debug("check_local_active_self_correlation skipped for %s: %s", _aid_d, _lsc_exc)
                     _enriched_dicts.append(_d)
                 _ordered = order_candidates_cluster_ladder(
                     _enriched_dicts,
@@ -1595,6 +1602,7 @@ class BrainSubmitAPIMixin:
                 try:
                     c_exp = open_managed_connection(db_p, timeout=10.0)
                     c_exp.execute("UPDATE brain_candidate_pool SET status = 'EXPIRED_LEGACY' WHERE alpha_id = ?", (aid,))
+                    c_exp.execute("UPDATE qualified_alpha_archive SET submit_status = 'EXPIRED_LEGACY' WHERE alpha_id = ?", (aid,))
                     c_exp.commit()
                     c_exp.close()
                 except Exception as _exp_exc:

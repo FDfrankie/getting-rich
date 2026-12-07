@@ -21,7 +21,8 @@ def test_p118_bitunix_client_has_live_methods_in_class() -> None:
 
 def test_p118_patch_registry_valid() -> None:
     reg = json.loads((ROOT / "PATCH_REGISTRY.json").read_text(encoding="utf-8"))
-    assert reg["head_applied_patch"] in ("P118", "P119")
+    head = str(reg["head_applied_patch"])
+    assert head.startswith("P") and int(head[1:]) >= 118
     assert int(reg["next_patch_id"]) >= 119
     assert (ROOT / "CLAUDE.md").exists()
 

@@ -497,6 +497,48 @@ class BitunixClient:
 
     # P118_BITUNIX_CLASS_METHODS_FIXED
     # --- P108 Live Execution Completeness Additions ---
+    def _signed_get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if not self.is_live:
+            return {"code": 0, "data": [], "simulated": True}
+        import requests
+
+        clean_params = {str(k): str(v) for k, v in (params or {}).items() if v is not None}
+        sorted_items = sorted(clean_params.items())
+        query_str = "&".join(f"{k}={v}" for k, v in sorted_items)
+        query_digest = "".join(f"{k}{v}" for k, v in sorted_items)
+        headers = self._get_headers(query_params=query_digest, body="")
+        url = f"{self.base_url}{path}" + (f"?{query_str}" if query_str else "")
+        resp = requests.get(url, headers=headers, timeout=5)
+        resp.raise_for_status()
+        payload = resp.json()
+        return payload if isinstance(payload, dict) else {"data": payload}
+
+    def _signed_post(self, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        if not self.is_live:
+            return {"code": 0, "success": True, "simulated": True}
+        import json as _json
+        import requests
+
+        body_str = _json.dumps(body or {}, separators=(",", ":"), sort_keys=True)
+        headers = self._get_headers(query_params="", body=body_str)
+        url = f"{self.base_url}{path}"
+        resp = requests.post(url, headers=headers, data=body_str, timeout=5)
+        resp.raise_for_status()
+        payload = resp.json()
+        if isinstance(payload, dict):
+            if "success" not in payload and "code" in payload:
+                payload["success"] = payload.get("code") == 0
+            return payload
+        return {"success": True, "data": payload}
+
+    def fetch_order(self, order_id: str, symbol: str) -> dict[str, Any]:
+        norm_sym = _format_bitunix_symbol(symbol)
+        if not self.is_live:
+            return {"orderId": str(order_id), "symbol": norm_sym, "status": "open", "simulated": True}
+        res = self._signed_get("/api/v1/futures/trade/get_order_detail", {"symbol": norm_sym, "orderId": str(order_id)})
+        data = res.get("data") if isinstance(res, dict) else {}
+        return data if isinstance(data, dict) else {}
+
     def set_leverage(self, symbol: str, leverage: int) -> dict[str, Any]:
         lev = max(1, min(20, int(leverage)))
         norm_sym = str(symbol).replace("/", "").upper()

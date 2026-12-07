@@ -410,6 +410,13 @@ def compute_wasserstein_cvar_cap(
     proposed_side: str = "LONG",
 ) -> float:
     """Distributionally robust Wasserstein-1 CVaR leverage multiplier (NaN/Inf safe, direction-aware)."""
+    if (
+        not (_is_finite_number(epsilon) and _is_finite_number(alpha) and _is_finite_number(max_cvar))
+        or float(epsilon) < 0.0
+        or float(alpha) <= 0.0
+        or float(max_cvar) <= 0.0
+    ):
+        return 0.20
     side_sign = -1.0 if str(proposed_side or "LONG").strip().upper() in ("SHORT", "SELL") else 1.0
     vals_list: list[float] = []
     for x in (returns_series if returns_series is not None else ()):
@@ -427,6 +434,8 @@ def compute_wasserstein_cvar_cap(
     k = max(1, int(len(vals) * float(alpha)))
     emp_cvar = abs(min(0.0, sum(vals[:k]) / k))
     robust_cvar = emp_cvar + float(epsilon) / max(1e-6, float(alpha))
+    if not math.isfinite(robust_cvar):
+        return 0.20
     if robust_cvar <= float(max_cvar):
         return 1.0
     return round(max(0.20, min(1.0, float(max_cvar) / robust_cvar)), 6)

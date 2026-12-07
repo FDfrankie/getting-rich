@@ -259,6 +259,8 @@ def build_pnl_snapshot(
                 "latched_addon_sl": round(float(getattr(pstate, "latched_addon_sl", 0.0) or 0.0), 4),
                 "latched_base_sl": round(float(getattr(pstate, "latched_base_sl", 0.0) or 0.0), 4),
                 "bars_held": int(getattr(bot, "_bars_held", 0) or 0),
+                "entry_bar_ts": (lambda _v: _v if (_v is None or isinstance(_v, (int, float, str, bool))) else None)(getattr(bot, "_entry_bar_ts", None)),
+                "last_funding_slot": (lambda _v: _v if (_v is None or isinstance(_v, (int, float, str, bool))) else None)(getattr(bot, "_last_funding_slot", None)),
                 "post_exit_cooldown": int(getattr(bot, "_post_exit_cooldown", 0) or 0),
                 "locked_dir_until_reset": int(getattr(bot, "_locked_dir_until_reset", 0) or 0),
             }
@@ -329,6 +331,10 @@ def restore_paper_state_from_heartbeat(
             bot.partial_tp_taken = bool(row.get("partial_tp_taken", False))
             bot.pyramided = bool(row.get("pyramided", False))
             bot._bars_held = max(0, int(row.get("bars_held", 0) or 0))
+            if row.get("entry_bar_ts") is not None:
+                bot._entry_bar_ts = row.get("entry_bar_ts")
+            if row.get("last_funding_slot") is not None:
+                bot._last_funding_slot = row.get("last_funding_slot")
             bot._post_exit_cooldown = 0
             bot._locked_dir_until_reset = 0
         else:

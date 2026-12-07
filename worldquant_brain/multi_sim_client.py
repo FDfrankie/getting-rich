@@ -708,9 +708,9 @@ def fetch_dataset_fields(
 
 _UNAVAILABLE_NEUT_RE = re.compile(r"Neutralization\s+([A-Z0-9_]+)\s+is\s+not\s+available", re.IGNORECASE)
 
-# P60: Blacklist non-numeric / categorical metadata fields (e.g. actuals_value_currency_code)
+# P60/P124: Blacklist non-numeric / categorical / event metadata fields (e.g. actuals_value_currency_code, filer, transtime)
 _NON_NUMERIC_FIELD_RE = re.compile(
-    r"(?:currency_code|_currency$|_code$|_id$|_flag$|_name$|_date$|_type$|_status$|_country$|_ticker$|_cusip$|_isin$|_sedol$|_cik$)",
+    r"(?:currency_code|_currency$|_code$|_id$|_flag$|_name$|_date$|_type$|_status$|_country$|_ticker$|_cusip$|_isin$|_sedol$|_cik$|_is_active$|_filer$|company_is_active|transtime|msgtype|checksum)",
     re.IGNORECASE,
 )
 

@@ -511,8 +511,17 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     if status_tok in ("closed", "filled"):
                         if cid:
                             self.order_manager.update_order_state(str(cid), OrderState.FILLED, exchange_order_id=ex_oid)
+                        fill_px = float((remote or {}).get("average") or (remote or {}).get("avgPrice") or (remote or {}).get("price") or pend.get("price") or 0.0)
+                        fill_qty = float((remote or {}).get("filled") or (remote or {}).get("amount") or pend.get("amount") or 0.0)
+                        fill_side = str(pend.get("side") or (remote or {}).get("side") or "").upper()
+                        if not pend.get("reduce_only") and self.position_side == "FLAT" and fill_qty > 0.0 and fill_px > 0.0 and fill_side in ("BUY", "SELL"):
+                            self.position = fill_qty
+                            self.entry_price = fill_px
+                            self.position_side = "LONG" if fill_side == "BUY" else "SHORT"
+                            self._bars_held = 0
+                            self._peak_favorable_px = fill_px
                         self.pending_limit_order = None
-                        return True
+                        return False
                 except Exception as exc:
                     self.log(f"⚠️ [待成交委託查詢異常] {self.symbol}: {exc}")
             if hasattr(adapter, "cancel_order") and (ex_oid or cid):
@@ -538,7 +547,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         self.order_manager.update_order_state(str(cid), OrderState.CANCELLED, exchange_order_id=ex_oid)
                     self.pending_limit_order = None
                     self.log(f"🔄 [已撤銷未成交限價單] {self.symbol} order_id={ex_oid or cid}")
-                    return True
+                    return self.position_side == "FLAT"
                 except Exception as exc:
                     self.log(f"⚠️ [撤單異常，保留防重鎖] {self.symbol}: {exc}")
                     return True
@@ -866,7 +875,11 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 )
                 self._peak_favorable_px = _pstate.peak_favorable_px
                 if _pstate.latched_base_sl > 0.0:
-                    self.active_stop_loss = float(_pstate.latched_base_sl)
+                    _max_sl_pct = float(getattr(self.strategy, "max_stop_loss_pct", 0.12) or 0.12)
+                    if _pstate.level == 0 and _pstate.addon_qty <= 0.0 and _max_sl_pct > 0.0:
+                        self.active_stop_loss = min(float(_pstate.latched_base_sl), float(self.entry_price) * (1.0 + _max_sl_pct))
+                    else:
+                        self.active_stop_loss = float(_pstate.latched_base_sl)
                 if _st_dec["action"] == "STOP_ALL" and self.position >= _min_qty:
                     if self.execute_order(
                         "BUY",
@@ -1315,7 +1328,11 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             )
                             self._peak_favorable_px = _init_ps.peak_favorable_px
                             if _init_ps.latched_base_sl > 0.0:
-                                self.active_stop_loss = float(_init_ps.latched_base_sl)
+                                _max_sl_pct = float(getattr(self.strategy, "max_stop_loss_pct", 0.12) or 0.12)
+                                if _max_sl_pct > 0.0:
+                                    self.active_stop_loss = min(float(_init_ps.latched_base_sl), float(self.entry_price) * (1.0 + _max_sl_pct))
+                                else:
+                                    self.active_stop_loss = float(_init_ps.latched_base_sl)
                         else:
                             self._init_or_ratchet_stops(self.position_side, self.entry_price, atr)
                 else:
@@ -1323,9 +1340,11 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         self.pending_limit_order = None
         elif (
             signal == 0
+            and raw_signal == 0
             and self.position_side != "FLAT"
             and self.position >= _min_qty
             and not getattr(self.strategy, "hold_until_sl_tp", False)
+            and int(getattr(self, "_bars_held", 0) or 0) >= int(getattr(self.strategy, "min_holding_bars", 0) or 0)
         ):
             _closed_side = self.position_side
             close_side = "SELL" if _closed_side == "LONG" else "BUY"

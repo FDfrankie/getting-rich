@@ -184,7 +184,7 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
     ),
     "DEU": RegionProfile(
         region="DEU",
-        universes=("TOP500", "TOP300"),
+        universes=("TOP500",),
         default_universe="TOP500",
         delays=(1,),
         preferred_neutralizations=("INDUSTRY", "SECTOR", "MARKET"),

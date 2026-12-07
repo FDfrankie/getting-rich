@@ -496,7 +496,7 @@ _TEMPLATE_FAMILIES["POWER_POOL_CLEAN_P99"] = [
 
 _TEMPLATE_FAMILIES["GOLD_UNUSED_OPS_P99"] = [
     lambda grp=None, transform=None: ("p99_gold_vector_neut", "group_neutralize(vector_neut(rank(ts_delta(close, 5)), rank(volume)), subindustry)"),
-    lambda grp=None, transform=None: ("p99_gold_regression_proj", "group_rank(regression_neut(rank(returns), rank(ts_std_dev(returns, 60))), industry)"),
+    lambda grp=None, transform=None: ("p99_gold_regression_proj", "group_rank(regression_proj(rank(returns), rank(ts_std_dev(returns, 60))), industry)"),
     lambda grp=None, transform=None: ("p99_gold_ts_entropy", "group_rank(-ts_entropy(returns, 20) * ts_rank(close / vwap, 63), industry)"),
     lambda grp=None, transform=None: ("p99_gold_arg_max_min", "group_rank(ts_arg_max(high, 60) - ts_arg_min(low, 60), subindustry)"),
     lambda grp=None, transform=None: ("p99_gold_ts_cov", "group_rank(ts_covariance(returns, log(volume + 1), 60), subindustry)"),

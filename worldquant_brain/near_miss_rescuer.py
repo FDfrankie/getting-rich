@@ -90,7 +90,7 @@ def build_near_miss_rescue_mutations(
         if "hump(" not in expr:
             out.append({"strategy": "tvr_hump01", "expression": f"hump(({expr}), 0.01)"})
         if "ts_target_tvr_decay(" not in expr:
-            out.append({"strategy": "tvr_target15", "expression": f"ts_target_tvr_decay(({expr}), 0.15)"})
+            out.append({"strategy": "tvr_target15", "expression": f"ts_target_tvr_decay(({expr}), lambda_min=0, lambda_max=1, target_tvr=0.15)"})
 
     # 2. Volatility regime gate (Fitness in [0.85, 0.99] with strong Sharpe)
     if "trade_when(" not in expr:
@@ -107,7 +107,7 @@ def build_near_miss_rescue_mutations(
             out.append(
                 {
                     "strategy": "corr_breaker_vneut",
-                    "expression": f"vector_neut(({expr}), ts_ir(returns, 240))",
+                    "expression": f"vector_neut(({expr}), ts_rank(ts_std_dev(returns, 20), 60))",
                 }
             )
 
@@ -161,6 +161,13 @@ def load_near_miss_rescue_batch(
         for expr, sh, fit, tv, reg, st in src_rows:
             for mut in build_near_miss_rescue_mutations(expr, sharpe=sh, fitness=fit, turnover=tv, fail_reason=st):
                 m_expr = mut["expression"]
+                try:
+                    from worldquant_brain.fastexpr_linter import lint_fastexpr
+                    from worldquant_brain.two_stage_funnel import contains_locked_above_gold_operator
+                    if contains_locked_above_gold_operator(m_expr) or not lint_fastexpr(m_expr, {"region": reg, "delay": 1}, consultant_mode=True).get("ok", False):
+                        continue
+                except Exception:
+                    pass
                 h = hashlib.sha256(f"{reg}|{_norm_skel(m_expr)}".encode("utf-8")).hexdigest()[:16]
                 if h in seen_hashes:
                     continue

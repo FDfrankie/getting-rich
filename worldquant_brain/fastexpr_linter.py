@@ -153,14 +153,32 @@ def lint_fastexpr(
         if tok.lower() not in {"vec_avg", "vec_sum", "vec_max", "vec_min", "vec_stddev", "vec_count", "vec_range"}:
             errors.append(f"FE04: vector field '{tok}' must be reduced via vec_avg()/vec_sum()")
             rules.append("FE04")
+    # FE04b: Reject bare operator names (e.g. vec_sum/vec_avg) passed as non-call variable tokens
+    _bare_op_vars = {
+        tok.lower()
+        for tok in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)
+        if tok.lower() in {"vec_avg", "vec_sum", "vec_max", "vec_min", "vec_stddev", "vec_count", "vec_range"}
+    }
+    if _bare_op_vars:
+        errors.append(f"FE04: bare operator token(s) used as variables: {sorted(_bare_op_vars)}")
+        rules.append("FE04")
+    # FE04c: Reject known non-alpha event/filer metadata identifiers
+    _non_alpha_re = re.compile(r"(?:_is_active\b|_filer\b|_status\b|_flag\b|transtime|msgtype|checksum)", re.IGNORECASE)
+    for _id_tok in set(re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)):
+        if _non_alpha_re.search(_id_tok):
+            errors.append(f"FE04: non-alpha event/metadata field '{_id_tok}' rejected")
+            rules.append("FE04")
 
     # FE05: Literal division by zero guard
     if re.search(r"/\s*0(?:\.0+)?(?:\s|$|\))", expr):
         errors.append("FE05: literal division by zero")
         rules.append("FE05")
 
-    # FE08 / FE09: Bronze 66-op vs Live 85-op Gold Consultant whitelist
+    # FE08 / FE09 / FE14: Bronze 66-op vs Live 85-op Gold Consultant whitelist & 64-op depth limit
     calls = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", expr)
+    if len(calls) > 64:
+        errors.append(f"FE14: expression uses {len(calls)} operators (> 64 limit)")
+        rules.append("FE14")
     if not is_cons:
         locked = sorted({c for c in calls if c.lower() not in BRONZE_UNLOCKED_OPERATORS})
         if locked:

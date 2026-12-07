@@ -21,6 +21,7 @@ import logging
 import math
 import os
 import random
+import re
 import sys
 import threading
 import time
@@ -57,6 +58,7 @@ from worldquant_brain.multi_sim_client import (
     fetch_available_datasets,
     fetch_dataset_fields,
     is_consultant_mode,
+    is_non_numeric_metadata_field,
     simulate_multi_alpha,
 )
 from worldquant_brain.local_cs_screener import LocalCrossSectionalScreener, is_price_volume_only
@@ -842,44 +844,60 @@ def run_headless_miner(
             return stats
     _maybe_sync_consultant_capabilities(client)
 
-    if datasets:
-        ds_list = list(datasets)
-    else:
-        # P119_REGIONAL_DATASET_DISCOVERY: Pass active region & universe instead of pinning to USA
-        _disc_reg = str(os.getenv("BRAIN_REGION", "USA")).strip().upper() or "USA"
-        _disc_univ = str(os.getenv("BRAIN_UNIVERSE", "") or ("TOP3000" if _disc_reg in ("USA", "GLB") else "TOP1200")).strip().upper()
-        try:
-            discovered = fetch_available_datasets(client, region=_disc_reg, universe=_disc_univ)
-        except TypeError:
-            discovered = fetch_available_datasets(client)
-        if discovered:
-            ds_list = [d["id"] for d in discovered]
-            print("[AUTO_DATASETS] Discovered from BRAIN /data-sets (by valueScore & uncrowdedness):", ", ".join(f"{d['id']}(vs={d['value_score']:g},alphas={d['alpha_count']})" for d in discovered[:10]))
-        else:
-            ds_list = list(DEFAULT_DATASETS)
-    funnel = TwoStageAlphaFunnel(vault.db_path, seed_sharpe_threshold=seed_sharpe_threshold)
-
+    _disc_reg = str(os.getenv("BRAIN_REGION", "USA")).strip().upper() or "USA"
+    _disc_univ = str(os.getenv("BRAIN_UNIVERSE", "") or ("TOP3000" if _disc_reg in ("USA", "GLB") else "TOP1200")).strip().upper()
+    _cached_reg_fields = load_region_fields_cache(ttl_seconds=86400) if (datasets is None and vault_db_path is None) else {}
     datasets_fields: dict[str, list[str]] = {}
-    for ds_id in ds_list:
-        _fld_reg = str(os.getenv("BRAIN_REGION", "USA")).strip().upper() or "USA"
-        _fld_univ = str(os.getenv("BRAIN_UNIVERSE", "") or ("TOP3000" if _fld_reg in ("USA", "GLB") else "TOP1200")).strip().upper()
-        try:
-            fields = fetch_dataset_fields(client, ds_id, region=_fld_reg, universe=_fld_univ, limit=80)
-        except TypeError:
-            fields = fetch_dataset_fields(client, ds_id, limit=80)
-        if fields:
-            datasets_fields[ds_id] = fields
-            print(f"[DISCOVERY] Dataset {ds_id}: loaded {len(fields)} candidate fields")
+    if isinstance(_cached_reg_fields.get(_disc_reg), dict) and len(_cached_reg_fields[_disc_reg]) >= 3:
+        datasets_fields = {
+            str(k): [str(f) for f in (v or []) if not is_non_numeric_metadata_field(str(f))]
+            for k, v in _cached_reg_fields[_disc_reg].items()
+            if v
+        }
+        datasets_fields = {k: v for k, v in datasets_fields.items() if v}
+        if datasets_fields:
+            print(f"[CACHE_DATASETS] Reused {len(datasets_fields)} cached dataset(s) for region={_disc_reg} (0 startup /data-fields calls)")
 
-    _cached_reg_fields = load_region_fields_cache(ttl_seconds=86400)
-    if datasets_fields:
-        _cur_reg_key = str(os.getenv("BRAIN_REGION", "USA")).strip().upper() or "USA"
-        _cached_reg_fields[_cur_reg_key] = {str(k): list(v) for k, v in datasets_fields.items()}
-        save_region_fields_cache(_cached_reg_fields)
-    elif _cached_reg_fields:
-        _cur_reg_key = str(os.getenv("BRAIN_REGION", "USA")).strip().upper() or "USA"
-        if isinstance(_cached_reg_fields.get(_cur_reg_key), dict):
-            datasets_fields = _cached_reg_fields[_cur_reg_key]
+    funnel = TwoStageAlphaFunnel(
+        vault.db_path,
+        seed_sharpe_threshold=seed_sharpe_threshold,
+        max_stage2_variants_per_seed=get_int_env("BRAIN_MAX_STAGE2_VARIANTS", 8),
+        stage1_to_stage2_ratio=get_int_env("BRAIN_STAGE1_PER_STAGE2", 1),
+    )
+    if not datasets_fields:
+        if datasets:
+            ds_list = list(datasets)
+        else:
+            # P119_REGIONAL_DATASET_DISCOVERY: Pass active region & universe instead of pinning to USA
+            try:
+                discovered = fetch_available_datasets(client, region=_disc_reg, universe=_disc_univ)
+            except TypeError:
+                discovered = fetch_available_datasets(client)
+            if discovered:
+                ds_list = [d["id"] for d in discovered]
+                print("[AUTO_DATASETS] Discovered from BRAIN /data-sets (by valueScore & uncrowdedness):", ", ".join(f"{d['id']}(vs={d['value_score']:g},alphas={d['alpha_count']})" for d in discovered[:10]))
+            else:
+                ds_list = list(DEFAULT_DATASETS)
+
+        for ds_id in ds_list:
+            try:
+                fields = fetch_dataset_fields(client, ds_id, region=_disc_reg, universe=_disc_univ, limit=80)
+            except TypeError:
+                fields = fetch_dataset_fields(client, ds_id, limit=80)
+            if fields:
+                datasets_fields[ds_id] = [str(f) for f in fields if not is_non_numeric_metadata_field(str(f))]
+                if datasets_fields[ds_id]:
+                    print(f"[DISCOVERY] Dataset {ds_id}: loaded {len(datasets_fields[ds_id])} candidate fields")
+                else:
+                    datasets_fields.pop(ds_id, None)
+
+        if not _cached_reg_fields:
+            _cached_reg_fields = load_region_fields_cache(ttl_seconds=86400)
+        if datasets_fields:
+            _cached_reg_fields[_disc_reg] = {str(k): list(v) for k, v in datasets_fields.items()}
+            save_region_fields_cache(_cached_reg_fields)
+        elif _cached_reg_fields and isinstance(_cached_reg_fields.get(_disc_reg), dict):
+            datasets_fields = _cached_reg_fields[_disc_reg]
     if not datasets_fields:
         print("[WARN] No dataset fields available to screen. Exiting.")
         return stats
@@ -927,6 +945,24 @@ def run_headless_miner(
             if a.get("brain_alpha_id") == alpha_id or a.get("name") == f"BRAIN_{alpha_id}":
                 vault.delete_alpha(int(a["id"]))
 
+    _quarantined_fields: set[str] = set()
+    _field_missing_counts: dict[str, int] = {}
+
+    def _quarantine_bad_field(tok: str, reason_tag: str) -> None:
+        tok_l = str(tok or "").strip().lower()
+        if not tok_l or tok_l in _quarantined_fields:
+            return
+        _quarantined_fields.add(tok_l)
+        for _ds_k in list(datasets_fields.keys()):
+            _flist = datasets_fields.get(_ds_k) or []
+            _kept = [
+                f for f in _flist
+                if str(f).removeprefix("VEC:").strip().lower() != tok_l
+            ]
+            if len(_kept) != len(_flist):
+                datasets_fields[_ds_k] = _kept
+        print(f"[FIELD_QUARANTINED] Removed '{tok_l}' from active discovery ({reason_tag})", flush=True)
+
     def _handle_batch_results(results: list[dict[str, Any]]) -> bool:
         hit_cooldown = False
         fwer_results = apply_stepwise_cauchy_fwer_gate(results)
@@ -949,6 +985,22 @@ def run_headless_miner(
                 stats["failed"] += 1
                 batch_failed += 1
                 err_s = str(r.get("error") or r.get("status") or "").strip()
+                _m_unk = re.search(r'unknown variable\s+"([A-Za-z_][A-Za-z0-9_]*)"', err_s, re.IGNORECASE)
+                if _m_unk:
+                    _quarantine_bad_field(_m_unk.group(1), "unknown_variable")
+                elif "does not support event inputs" in err_s.lower():
+                    _ex_txt = str(r.get("expression") or "")
+                    _bf_m = re.search(r"ts_backfill\(\s*(?:vec_[a-z]+\(\s*)?([A-Za-z_][A-Za-z0-9_]*)", _ex_txt, re.IGNORECASE)
+                    if _bf_m:
+                        _quarantine_bad_field(_bf_m.group(1), "event_input_field")
+                elif "missing_metrics" in err_s.lower() or "missing sharpe or fitness" in err_s.lower():
+                    _ex_txt = str(r.get("expression") or "")
+                    _bf_m = re.search(r"ts_backfill\(\s*(?:vec_[a-z]+\(\s*)?([A-Za-z_][A-Za-z0-9_]*)", _ex_txt, re.IGNORECASE)
+                    if _bf_m:
+                        _fk = _bf_m.group(1).lower()
+                        _field_missing_counts[_fk] = _field_missing_counts.get(_fk, 0) + 1
+                        if _field_missing_counts[_fk] >= 2:
+                            _quarantine_bad_field(_fk, "repeated_missing_metrics")
                 if err_s and not sample_error:
                     sample_error = err_s[:140]
                 if _is_rate_or_auth_cooldown(err_s):
@@ -1051,6 +1103,15 @@ def run_headless_miner(
                         print(f"[STAGE2_PP_QUICK_FILTERED] Skipped {alpha_id} (Sharpe={_q_sh:.2f}, TO={_q_to:.4f})", flush=True)
                         continue
                 elif _q_sh < 1.85 or _q_fit < 1.10 or not (0.01 <= _q_to <= 0.30):
+                    if _q_sh >= 1.45 and _q_fit >= 0.88 and _q_to <= 0.45 and hasattr(funnel, "enqueue_stage2_variants"):
+                        try:
+                            _enq_nm = funnel.enqueue_stage2_variants(r)
+                            if _enq_nm > 0:
+                                stats["seeds_promoted"] += _enq_nm
+                                print(f"[STAGE2_QUICK_RESCUE] Routed borderline {alpha_id} (Sh={_q_sh:.2f}, Fit={_q_fit:.2f}) -> {_enq_nm} Stage2 rescue variant(s)", flush=True)
+                                continue
+                        except Exception as _qr_exc:
+                            _logger.debug("Quick borderline rescue skipped: %s", _qr_exc)
                     print(f"[STAGE2_QUICK_FILTERED_LOW_RETENTION] Skipped {alpha_id} (Sharpe={_q_sh:.2f}, Fitness={_q_fit:.2f}, TO={_q_to:.4f})", flush=True)
                     continue
                 _full_sett = dict(_rec_settings)
@@ -1566,6 +1627,14 @@ def run_headless_miner(
                             batch = consultant_port_queue.pop(0)
                             if batch:
                                 _port_dispatched_cycle += 1
+                        if not batch and (stats["batches"] % 15 == 1):
+                            try:
+                                from worldquant_brain.near_miss_rescuer import load_near_miss_rescue_batch
+                                _nm_b = load_near_miss_rescue_batch(vault.db_path, limit=eff_batch)
+                                if _nm_b:
+                                    batch = _nm_b
+                            except Exception as _nm_exc:
+                                _logger.debug("load_near_miss_rescue_batch skipped: %s", _nm_exc)
                         if not batch:
                             raw_size = eff_batch * 4 if (local_screener and pv_panel_ready) else eff_batch
                             try:
@@ -1602,30 +1671,64 @@ def run_headless_miner(
                                 batch = batch[:eff_batch]
                         elif len(batch) > eff_batch:
                             batch = batch[:eff_batch]
-                        if is_consultant_mode():
-                            for _b_idx, _bi in enumerate(batch):
+                        if is_consultant_mode() and batch:
+                            # Only rotate exploration region at whole-batch level when ALL items are pure-PV
+                            _all_pv_stage1 = bool(_explore_targets) and all(
+                                str(_bi.get("stage") or "STAGE1").strip().upper() == "STAGE1"
+                                and not str(_bi.get("dataset_id") or "").startswith(("port_", "reserve_"))
+                                and str((_bi.get("settings") or {}).get("region") or "").strip().upper() in ("", "USA")
+                                and is_price_volume_only(str(_bi.get("expression") or ""))
+                                for _bi in batch
+                            )
+                            _batch_tgt = _explore_targets[stats["batches"] % len(_explore_targets)] if _all_pv_stage1 else None
+                            for _bi in batch:
                                 _b_stage = str(_bi.get("stage") or "STAGE1").strip().upper()
                                 _b_sett = dict(_bi.get("settings") or {})
-                                if _b_stage == "STAGE1" and _explore_targets and not str(_bi.get("dataset_id") or "").startswith(("port_", "reserve_")) and str(_b_sett.get("region") or "").strip().upper() in ("", "USA"):
-                                    _tgt = _explore_targets[(stats["batches"] + _b_idx) % len(_explore_targets)]
+                                if _batch_tgt is not None and _b_stage == "STAGE1":
                                     _cur_reg = str(_b_sett.get("region") or "").strip().upper()
-                                    if (
-                                        is_price_volume_only(str(_bi.get("expression") or ""))
-                                        and _cur_reg in ("", "USA")
-                                        and (_cur_reg == "" or _tgt["region"] != "USA")
-                                    ):
-                                        _b_sett["region"] = _tgt["region"]
-                                        _b_sett["universe"] = _tgt["universe"]
-                                        _b_sett["neutralization"] = _tgt["neutralization"]
-                                        _b_sett["maxTrade"] = _tgt["maxTrade"]
-                                    try:
-                                        _b_sett = sanitize_regional_sim_settings(_b_sett, consultant_mode=True, quick_mode=True)
-                                    except Exception as _exc:
-                                        _logger.debug('Suppressed non-fatal exception: %s', _exc)
+                                    if _cur_reg == "" or _batch_tgt["region"] != "USA":
+                                        _b_sett["region"] = _batch_tgt["region"]
+                                        _b_sett["universe"] = _batch_tgt["universe"]
+                                        _b_sett["neutralization"] = _batch_tgt["neutralization"]
+                                        _b_sett["maxTrade"] = _batch_tgt["maxTrade"]
+                                try:
+                                    _b_sett = sanitize_regional_sim_settings(_b_sett, consultant_mode=True, quick_mode=(_b_stage == "STAGE1"))
+                                except Exception as _exc:
+                                    _logger.debug('Suppressed non-fatal exception: %s', _exc)
                                 _bi["settings"] = apply_consultant_quick_mode(
                                     _b_sett,
                                     quick_mode=(_b_stage == "STAGE1"),
                                 )
+                        # Pre-dispatch lint, quarantine filter, and homogeneous settings enforcement (prevents HTTP 400 batch splits)
+                        if batch:
+                            from worldquant_brain.fastexpr_linter import lint_fastexpr
+                            from worldquant_brain.two_stage_funnel import contains_locked_above_gold_operator
+                            _cons_flag = is_consultant_mode()
+                            _clean_batch: list[dict[str, Any]] = []
+                            _anchor_sig: tuple[str, str, int, str] | None = None
+                            for _bi in batch:
+                                _bexpr = str(_bi.get("expression") or "").strip()
+                                _bs = dict(_bi.get("settings") or {})
+                                if _quarantined_fields:
+                                    _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", _bexpr)}
+                                    if _toks & _quarantined_fields:
+                                        continue
+                                if _cons_flag and contains_locked_above_gold_operator(_bexpr):
+                                    continue
+                                if not lint_fastexpr(_bexpr, _bs, consultant_mode=_cons_flag).get("ok", False):
+                                    continue
+                                _sig = (
+                                    str(_bs.get("region") or "USA").upper(),
+                                    str(_bs.get("universe") or "").upper(),
+                                    int(_bs.get("delay", 1) if _bs.get("delay") is not None else 1),
+                                    str(_bs.get("simulationMode") or "").upper(),
+                                )
+                                if _anchor_sig is None:
+                                    _anchor_sig = _sig
+                                elif _sig != _anchor_sig:
+                                    continue
+                                _clean_batch.append(_bi)
+                            batch = _clean_batch
                         batch, _dedup_dropped = dedup_and_filter_dispatch_batch(
                             batch,
                             seen_exact_keys=_dispatch_seen_exact,
@@ -1809,10 +1912,6 @@ def check_cookie_hot_wakeup(cookies_path: str | Path, last_mtime: float) -> tupl
     return False, float(last_mtime)
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
-
-
 def run_p109_cooldown_and_rescue_hook(vault_db_path: str | Path, *, in_auth_cooldown: bool = False) -> dict[str, Any]:
     """P109 hook: run offline 10-region prescreen during AUTH_COOLDOWN & pull NEAR_MISS rescue jobs."""
     from worldquant_brain.near_miss_rescuer import load_near_miss_rescue_batch, run_offline_cooldown_prescreen_cycle
@@ -1822,3 +1921,7 @@ def run_p109_cooldown_and_rescue_hook(vault_db_path: str | Path, *, in_auth_cool
         out["cooldown_prescreen"] = run_offline_cooldown_prescreen_cycle(vault_db_path)
     out["near_miss_rescue_jobs"] = load_near_miss_rescue_batch(vault_db_path, limit=15)
     return out
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

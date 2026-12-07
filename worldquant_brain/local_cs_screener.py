@@ -55,11 +55,27 @@ class LocalScreenResult:
     reason: str
 
 
+_ALLOWED_NON_PV_PARAM_TOKENS: frozenset[str] = frozenset({
+    "subindustry", "industry", "sector", "market", "country", "exchange",
+    "std", "hump", "lambda_min", "lambda_max", "target_tvr", "lag", "rettype",
+    "range", "true", "false", "driver", "gaussian", "uniform", "rank", "filter", "nan",
+})
+
+
 def is_price_volume_only(expression: str) -> bool:
-    expr = (expression or "").strip().lower()
+    expr = (expression or "").strip()
     if not expr:
         return False
-    return not any(tok in expr for tok in NON_PV_MARKERS)
+    low = expr.lower()
+    if any(tok in low for tok in NON_PV_MARKERS):
+        return False
+    # Whitelist non-call identifiers so unknown/newly-discovered dataset fields (analyst_count_*, opt3_*, adj_net_*)
+    # are never misclassified as pure PV and routed across regions.
+    ident_tokens = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", low)
+    if not ident_tokens:
+        return False
+    allowed = PV_FIELDS | _ALLOWED_NON_PV_PARAM_TOKENS
+    return all(tok in allowed for tok in ident_tokens)
 
 
 def _cs_rank(df: pd.DataFrame) -> pd.DataFrame:

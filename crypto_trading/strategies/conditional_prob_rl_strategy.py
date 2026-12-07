@@ -163,7 +163,7 @@ class ConditionalProbRLStrategy(BaseStrategy):
         short_horizon: int | None = None,
         long_horizon: int | None = None,
         halflife_bars: float | None = None,
-        fee_roundtrip: float = 0.0004,  # Binance USDT-M VIP 0 Maker RT = 4 bps (Taker RT = 10 bps)
+        fee_roundtrip: float | None = None,  # Realistic blended RT: 8 bps (2 bps Maker entry + 6 bps Taker/slip SL)
         maker_mode: bool = True,
         prior_strength: float = 18.0,
         min_history_bars: int = 160,
@@ -189,7 +189,11 @@ class ConditionalProbRLStrategy(BaseStrategy):
         self.halflife_bars = max(24.0, float(halflife_bars if halflife_bars is not None else preset[3]))
         self.decay_factor = math.pow(0.5, 1.0 / self.halflife_bars)
         self.maker_mode = bool(maker_mode)
-        self.fee_roundtrip = float(fee_roundtrip if fee_roundtrip is not None else (0.0004 if maker_mode else 0.0010))
+        self.fee_roundtrip = float(fee_roundtrip if fee_roundtrip is not None else (0.0008 if maker_mode else 0.0010))
+        self.hold_until_sl_tp = True
+        self.bypass_external_regime_filter = True
+        self.partial_tp_atr_mult = 2.0
+        self.max_hold_bars = 48 if tf in ("1m", "3m") else 36
         self.prior_strength = float(prior_strength)
         self.min_history_bars = max(80, int(min_history_bars))
         self.rebalance_cooldown = max(1, int(rebalance_cooldown if rebalance_cooldown is not None else preset[4]))
@@ -690,6 +694,16 @@ class ConditionalProbRLStrategy(BaseStrategy):
         out["cond_prob_short"] = prob_short_arr
         out["cond_ev_long"] = ev_long_arr
         out["cond_ev_short"] = ev_short_arr
+        out["expected_edge"] = np.where(
+            signals > 0,
+            ev_long_arr,
+            np.where(signals < 0, ev_short_arr, np.maximum(ev_long_arr, ev_short_arr)),
+        )
+        out["meta_prob"] = np.where(
+            signals > 0,
+            prob_long_arr,
+            np.where(signals < 0, prob_short_arr, np.maximum(prob_long_arr, prob_short_arr)),
+        )
         out["belief_confidence"] = conf_arr
         out["cost_gate_pass"] = cost_gate_pass
 

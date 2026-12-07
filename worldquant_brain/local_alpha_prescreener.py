@@ -704,7 +704,8 @@ def pop_prescreened_batch(
             reg_u = str(reg_code or "USA").upper()
             prof = CONSULTANT_REGION_PROFILES.get(reg_u) or CONSULTANT_REGION_PROFILES.get("USA")
             univ = str(getattr(prof, "default_universe", "TOP3000") if prof is not None else "TOP3000")
-            neut = str(getattr(prof, "default_neutralization", "SUBINDUSTRY") if prof is not None else "SUBINDUSTRY")
+            _prefs = getattr(prof, "preferred_neutralizations", None) if prof is not None else None
+            neut = str(_prefs[0] if _prefs else "SUBINDUSTRY")
             conn.execute(
                 "UPDATE local_prescreened_alphas SET status = 'DISPATCHED', dispatched_at = ?, leased_until = ? WHERE expr_hash = ?",
                 (now_iso, lease_iso, eh),

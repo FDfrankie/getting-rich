@@ -692,16 +692,21 @@ STAGE2_TRUNCATIONS: tuple[float, ...] = (0.05, 0.08, 0.10)
 
 _LOG_WINDOWS: tuple[int, ...] = (5, 20, 60, 120, 252)
 _TS_WIN_RE = re.compile(r"\b(ts_(?:zscore|rank|delta|mean|std_dev|av_diff|decay_linear|corr|regression)\s*\([^()]*?,\s*)(\d+)(\s*(?:,|\)))")
-_FIELD_IN_BF_RE = re.compile(r"ts_backfill\(\s*(vec_avg\([A-Za-z_][A-Za-z0-9_]*\)|[A-Za-z_][A-Za-z0-9_]*)")
+_FIELD_IN_BF_RE = re.compile(
+    r"ts_backfill\(\s*((?:vec_(?:avg|sum|max|min|stddev|count|range)\s*\([^)]*\))|[A-Za-z_][A-Za-z0-9_]*)",
+    re.IGNORECASE,
+)
 
 
 def _field_family_prefix(raw_field: str) -> str:
     """Group related fields (e.g., news18_sent_7d / news18_sent_30d) by prefix for early-stopping."""
-    f = str(raw_field or "")
-    if f.startswith("VEC:"):
+    f = str(raw_field or "").strip()
+    if f.upper().startswith("VEC:"):
         f = f[4:]
-    elif f.startswith("vec_avg(") and f.endswith(")"):
-        f = f[8:-1]
+    else:
+        m_vec = re.match(r"^vec_(?:avg|sum|max|min|stddev|count|range)\s*\(([^)]+)\)$", f, re.IGNORECASE)
+        if m_vec:
+            f = m_vec.group(1).strip()
     parts = [tok for tok in f.lower().split("_") if tok]
     if len(parts) >= 2:
         return "_".join(parts[:2])
@@ -1405,16 +1410,18 @@ class TwoStageAlphaFunnel:
             # Official BRAIN Weight/Coverage FAQ: rank/group_rank balances long-short counts + lower truncation
             candidates.append((f"group_rank({expr}, subindustry)", dict(base_sett, truncation=0.05)))
             _w3b = expr if "winsorize(" in expr else f"winsorize({expr}, std=3)"
-            candidates.append((_w3b, dict(base_sett, truncation=0.05)))
-            candidates.append((f"hump({expr}, hump=0.0008)", dict(base_sett, truncation=0.06)))
+            candidates.append((f"group_rank({_w3b}, subindustry)", dict(base_sett, truncation=0.04)))
+            candidates.append((f"group_rank(signed_power(group_rank({expr}, industry) - 0.5, 0.5), industry)", dict(base_sett, truncation=0.04)))
+            candidates.append((f"hump({expr}, hump=0.0008)", dict(base_sett, truncation=0.05)))
         if src_to is not None and float(src_to) < 0.08 and ("FITNESS" in reason or "SHARPE" in reason or "TURNOVER" in reason):
             # Official BRAIN Returns/Turnover FAQ: boost stale low-turnover signals via lower decay, liquid TOP1000, shorter window
             candidates.append((expr, dict(base_sett, decay=0, universe="TOP1000")))
             for sw_expr in _log_window_variants(expr, prefer_larger=False):
                 candidates.append((sw_expr, dict(base_sett, decay=0)))
         if "2Y_SHARPE" in reason or "LOW_2Y" in reason or "SHARPE" in reason:
-            # Official v7 BRAIN Tip: IS-Ladder Self-Boosting + liquidity-bucket double neutralization (100% Bronze-unlocked)
-            candidates.append((f"hump(group_neutralize(rank({expr}) / (1.5 - rank({expr})), subindustry), hump=0.0008)", dict(base_sett, decay=2)))
+            # Official v7 BRAIN Tip: avoid amplifying concentration when WEIGHT also failed
+            if "WEIGHT" not in reason:
+                candidates.append((f"hump(group_neutralize(rank({expr}) / (1.5 - rank({expr})), subindustry), hump=0.0008)", dict(base_sett, decay=2)))
             candidates.append((f"group_neutralize(rank({expr}), densify(bucket(rank(volume), range=\"0, 1, 0.1\")))", dict(base_sett, decay=0)))
             for sw_expr in _log_window_variants(expr, prefer_larger=False):
                 candidates.append((sw_expr, dict(base_sett, decay=2)))
@@ -1424,29 +1431,36 @@ class TwoStageAlphaFunnel:
         low_turnover = (src_to is not None and float(src_to) < 0.08 and "TURNOVER" not in reason)
         weight_issue = ("WEIGHT" in reason or "SUB_UNIVERSE" in reason)
 
+        _sweep_candidates: list[tuple[str, dict[str, Any]]] = []
         for neut in STAGE2_NEUTRALIZATIONS:
             if neut == base_neut or neut in self._unavailable_neutralizations:
                 continue
-            candidates.append((expr, dict(base_sett, neutralization=neut)))
+            _sweep_candidates.append((expr, dict(base_sett, neutralization=neut)))
         for dec in STAGE2_DECAYS:
             if dec == base_decay:
                 continue
             if low_turnover and dec > base_decay:
                 continue
-            candidates.append((expr, dict(base_sett, decay=dec)))
+            _sweep_candidates.append((expr, dict(base_sett, decay=dec)))
         for trunc in STAGE2_TRUNCATIONS:
             if round(float(trunc), 4) == base_trunc:
                 continue
             if not weight_issue and trunc < 0.06:
                 continue
-            candidates.append((expr, dict(base_sett, truncation=trunc)))
+            _sweep_candidates.append((expr, dict(base_sett, truncation=trunc)))
+
+        # Reserve up to 2 slots for neut/decay sweeps so structural wraps never starve them
+        _struct_cap = max(1, self.max_stage2_variants_per_seed - min(2, len(_sweep_candidates)))
+        _ordered_candidates = candidates[:_struct_cap] + _sweep_candidates
 
         priority_sharpe = abs(float(sharpe)) if sharpe is not None else 0.0
         added = 0
         with self._connect() as conn:
-            for c_expr, c_sett in candidates:
+            for c_expr, c_sett in _ordered_candidates:
                 if added >= self.max_stage2_variants_per_seed:
                     break
+                if contains_locked_above_gold_operator(c_expr) or not lint_fastexpr(c_expr, c_sett).get("ok", False):
+                    continue
                 sh = _sim_hash(c_expr, c_sett)
                 if self._is_tried(conn, sh):
                     continue
@@ -1498,6 +1512,8 @@ class TwoStageAlphaFunnel:
         with self._connect() as conn:
             for expr in synergy_exprs:
                 sett = dict(self.base_settings)
+                if contains_locked_above_gold_operator(expr) or not lint_fastexpr(expr, sett).get("ok", False):
+                    continue
                 sh = _sim_hash(expr, sett)
                 if self._is_tried(conn, sh):
                     continue
@@ -1645,9 +1661,14 @@ class TwoStageAlphaFunnel:
                         continue
                     _nm_rows = [
                         {"expression": str(q.get("expression") or ""), "turnover": float(q.get("turnover") or 0.0)}
-                        for q in list(self._session_refinement_queue)[:6]
-                        if isinstance(q, Mapping) and q.get("expression")
-                    ]
+                        for q in self._session_refinement_queue
+                        if isinstance(q, Mapping)
+                        and q.get("expression")
+                        and (
+                            str(q.get("dataset_id") or "") == str(_ft_ds)
+                            or str((q.get("settings") or {}).get("region") or "").upper() == str(_p99_region).upper()
+                        )
+                    ][:6]
                     _ft_cands = build_four_track_candidates(
                         _clean_fields,
                         region=_p99_region,
@@ -1699,8 +1720,8 @@ class TwoStageAlphaFunnel:
                             }
                         )
                         _p99_added += 1
-            # P107: Dedicated USA D0 low-frequency slot (Consultant mode, delay=0, decay>=6, TO<=30%)
-            if is_cons and _cur_region == "USA" and len(out) < batch_size and batch_size >= 4:
+            # P107: Dedicated USA D0 low-frequency slot ONLY when batch is empty (keeps delay=0 homogeneous)
+            if is_cons and _cur_region == "USA" and len(out) == 0 and batch_size >= 4:
                 _d0_fields = [f for ds_k, f_list in datasets_fields.items() if str(ds_k).lower() != "univ1" for f in f_list][:10]
                 _d0_ds = next((ds_k for ds_k in datasets_fields.keys() if str(ds_k).lower() != "univ1"), "fundamental6")
                 for _d0_cand in build_usa_d0_low_freq_candidates(_d0_fields, dataset_id=str(_d0_ds), limit=3):
@@ -2225,7 +2246,7 @@ POWER_POOL_CLEAN_PROBES: tuple[tuple[str, str], ...] = (
 GOLD_UNUSED_OP_PROBES: tuple[tuple[str, str], ...] = (
     # Track C (15%): Activate 25+ previously unused Gold Consultant operators
     ("gold_vector_neut_ret", "group_neutralize(vector_neut(rank({f}), rank(returns)), subindustry)"),
-    ("gold_regression_proj_vol", "group_rank(regression_neut(rank({f}), rank(ts_std_dev(returns, 60))), industry)"),
+    ("gold_regression_proj_vol", "group_rank(regression_proj(rank({f}), rank(ts_std_dev(returns, 60))), industry)"),
     ("gold_vector_proj_cap", "group_rank(vector_proj(rank({f}), rank(cap)), subindustry)"),
     ("gold_ts_entropy_filter", "group_rank(-ts_entropy(returns, 20) * ts_rank({f}, 63), industry)"),
     ("gold_arg_max_min_spread", "group_rank(ts_arg_max({f}, 60) - ts_arg_min({f}, 60), subindustry)"),
@@ -2482,7 +2503,7 @@ def build_four_track_candidates(
             expr_b = str(nm[i + 1]["expression"]).strip()
             if expr_a != expr_b:
                 _push("TRACK_D_NEARMISS_SYNTH", f"nm_vec_neut_{i}", f"group_neutralize(vector_neut(rank({expr_a}), rank({expr_b})), subindustry)")
-                _push("TRACK_D_NEARMISS_SYNTH", f"nm_reg_proj_{i}", f"group_neutralize(regression_neut(rank({expr_a}), rank({expr_b})), industry)")
+                _push("TRACK_D_NEARMISS_SYNTH", f"nm_reg_proj_{i}", f"group_neutralize(regression_proj(rank({expr_a}), rank({expr_b})), industry)")
                 _push("TRACK_D_NEARMISS_SYNTH", f"nm_blend_{i}", f"0.5 * group_rank({expr_a}, subindustry) + 0.5 * group_rank({expr_b}, subindustry)")
 
     return out[:limit]
