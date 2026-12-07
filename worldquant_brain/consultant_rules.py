@@ -2190,3 +2190,101 @@ def sanitize_v183_regional_settings(settings: dict[str, Any]) -> dict[str, Any]:
     if reg in ("GLB", "EUR") and not out.get("neutralization"):
         out["neutralization"] = "COUNTRY"
     return out
+# =============================================================================
+# P121_V184_V186_TAIWAN_FORUM_RULES (Value Factor 0.99, ProdCorr Rescue, SuperAlpha max())
+# =============================================================================
+P121_VALUE_FACTOR_REGION_WEIGHTS: dict[str, float] = {
+    "ASI": 1.35,
+    "USA": 1.25,
+    "TWN": 1.22,
+    "EUR": 1.15,
+    "GLB": 1.12,
+    "JPN": 1.05,
+    "CHN": 1.05,
+    "HKG": 1.05,
+    "KOR": 1.02,
+    "IND": 1.00,
+    "GBR": 0.98,
+    "DEU": 0.98,
+    "AMR": 0.92,
+}
+
+P121_VALUE_FACTOR_DATASET_WEIGHTS: dict[str, float] = {
+    "model": 1.30,
+    "pv": 1.22,
+    "analyst": 1.18,
+    "fundamental": 1.18,
+    "other": 1.12,
+    "option": 1.08,
+    "institutions": 1.04,
+    "news": 1.04,
+    "insiders": 1.04,
+    "sentiment": 1.04,
+    "macro": 0.98,
+    "risk": 0.98,
+    "shortinterest": 0.98,
+    "socialmedia": 0.98,
+    "earnings": 0.92,
+    "imbalance": 0.88,
+}
+
+P121_ATOM_HIGH_YIELD_DATASETS: tuple[str, ...] = (
+    "model109",
+    "model77",
+    "model139",
+    "model138",
+    "analyst16",
+    "model110",
+    "other176",
+    "risk70",
+)
+
+P121_SINGLE_DATASET_MAX_SHARE: float = 0.20
+P121_GLB_PREFERRED_NEUTRALIZATIONS: tuple[str, ...] = ("REVERSION_AND_MOMENTUM", "FAST", "COUNTRY")
+
+
+def is_prod_corr_rescuable(max_prod_corr: float | None, count_in_070_080: int | None = None) -> bool:
+    """v184 Prod-Corr rescue rule: worth rescuing if max_prod_corr < 0.80 and colliding count in [0.70, 0.80] <= 100."""
+    if max_prod_corr is None:
+        return True
+    mc = abs(safe_float(max_prod_corr, 1.0))
+    if mc < 0.70:
+        return True
+    if mc >= 0.80:
+        return False
+    if count_in_070_080 is None:
+        return True
+    return int(count_in_070_080) <= 100
+
+
+def score_v186_value_factor_priority(
+    record: Mapping[str, Any],
+    *,
+    current_dataset_share: float = 0.0,
+) -> float:
+    """v186 Value Factor (0.50 -> 0.99) composite priority score for daily submission selection."""
+    sett = record.get("settings") if isinstance(record.get("settings"), Mapping) else {}
+    reg = str(record.get("region") or sett.get("region") or "USA").strip().upper()
+    cat = str(record.get("category") or record.get("dataset_category") or "other").strip().lower()
+    sh = safe_float(record.get("sharpe"), 0.0)
+    fit = safe_float(record.get("fitness"), 0.0)
+    mg_raw = safe_float(record.get("margin"), 0.0)
+    mg = mg_raw / 10000.0 if mg_raw > 0.5 else mg_raw
+
+    reg_w = P121_VALUE_FACTOR_REGION_WEIGHTS.get(reg, 1.0)
+    ds_w = P121_VALUE_FACTOR_DATASET_WEIGHTS.get(cat, 1.0)
+    fit_bonus = 1.20 if fit >= 2.5 else (1.10 if fit >= 2.0 else (0.85 if fit < 1.0 else 1.0))
+    margin_bonus = 1.12 if mg >= 0.0010 else 1.0
+    cap_penalty = 0.65 if safe_float(current_dataset_share, 0.0) >= P121_SINGLE_DATASET_MAX_SHARE else 1.0
+    return round(max(0.0, sh) * max(0.5, fit) * reg_w * ds_w * fit_bonus * margin_bonus * cap_penalty, 4)
+
+
+def build_compact_superalpha_selection(alpha_names: Sequence[str], *, max_names: int = 63) -> str:
+    """v186 SuperAlpha Selection Expression trick: max(name == 'A', ...) fits up to 63 alphas in 64-op cap."""
+    clean = [str(n).strip() for n in alpha_names if str(n).strip()][: max(1, min(int(max_names), 63))]
+    if not clean:
+        return ""
+    if len(clean) == 1:
+        return f"name == '{clean[0]}'"
+    clauses = ", ".join(f"name == '{n}'" for n in clean)
+    return f"max({clauses})"

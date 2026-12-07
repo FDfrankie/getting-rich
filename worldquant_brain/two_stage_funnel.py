@@ -2545,3 +2545,26 @@ P120_V180_V183_POWER_POOL_SEEDS: tuple[tuple[str, str], ...] = (
         "group_rank(ts_zscore(ts_rank(close / vwap, 20), 60), country)",
     ),
 )
+# =============================================================================
+# P121_V184_V186_TEMPLATES (CAPM Residual, Per-Share Cleaning, Gold-Safe OLS)
+# =============================================================================
+P121_V184_V186_TEMPLATES: tuple[tuple[str, str], ...] = (
+    (
+        "v184_capm_residual_template",
+        "data = winsorize(ts_backfill({field}, 63), std=4.0); data_gpm = group_mean(data, log(ts_mean(cap, 21)), sector); resid = ts_regression(data, data_gpm, 252, rettype=0); group_zscore(ts_decay_linear(resid, 5), sector)",
+    ),
+    (
+        "v186_per_share_retained_earnings",
+        "group_rank(ts_delta(retained_earnings / sharesout, 90), market)",
+    ),
+)
+
+
+def build_gold_safe_ols_regression_neut(data1: str, data2: str, group: str = "market") -> str:
+    """v186 YW82626 Gold-safe replacement for Expert+-locked regression_neut using group_mean & group_sum."""
+    return (
+        f"g = {group}; mean_x = group_mean({data2}, 1, g); mean_y = group_mean({data1}, 1, g); "
+        f"dx = ({data2} - mean_x); dy = ({data1} - mean_y); "
+        f"w = group_sum(dx * dy, g) / (group_sum(dx * dx, g) + 0.000001); "
+        f"b = mean_y - w * mean_x; {data1} - ({data2} * w + b)"
+    )
