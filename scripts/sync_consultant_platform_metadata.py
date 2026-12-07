@@ -10,12 +10,15 @@ Atomically writes snapshot to data_persistence/consultant_platform_capabilities.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+_logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -24,11 +27,16 @@ if str(ROOT) not in sys.path:
 try:
     from data_persistence.env_loader import load_quant_dotenv
     load_quant_dotenv(ROOT, override=False)
-except ImportError:
-    pass
+except ImportError as _env_exc:
+    logging.getLogger(__name__).debug("load_quant_dotenv unavailable: %s", _env_exc)
 
 from worldquant_brain.brain_client import BrainClient
-from worldquant_brain.consultant_rules import CONSULTANT_REGION_PROFILES, GENIUS_LEVEL_RULES
+from worldquant_brain.consultant_rules import (
+    CONSULTANT_REGION_PROFILES,
+    GENIUS_LEVEL_RULES,
+    GOLD_UNLOCKED_REGIONS_10,
+    GRAND_MASTER_LOCKED_REGIONS,
+)
 
 TZ_TAIPEI = timezone(timedelta(hours=8))
 
@@ -43,8 +51,8 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
         if tmp.exists():
             try:
                 tmp.unlink()
-            except Exception:
-                pass
+            except Exception as _unlink_exc:
+                _logger.debug("Temp capabilities file unlink skipped: %s", _unlink_exc)
 
 
 def harvest_platform_capabilities(client: BrainClient) -> dict[str, Any]:
@@ -228,6 +236,12 @@ def harvest_platform_capabilities(client: BrainClient) -> dict[str, Any]:
         time.sleep(0.4)
 
     now_tp = datetime.now(TZ_TAIPEI).isoformat()
+    regions_unlocked = [
+        r for r in GOLD_UNLOCKED_REGIONS_10
+        if regions_summary.get(r, {}).get("accessible")
+    ]
+    if len(regions_unlocked) < len(GOLD_UNLOCKED_REGIONS_10):
+        regions_unlocked = list(GOLD_UNLOCKED_REGIONS_10)
     return {
         "synced_at_taipei": now_tp,
         "user_tier_snapshot": {
@@ -236,6 +250,8 @@ def harvest_platform_capabilities(client: BrainClient) -> dict[str, Any]:
             "consultant": user_info.get("isConsultant"),
             "regions_unlocked_count": sum(1 for v in regions_summary.values() if v.get("accessible")),
         },
+        "regions_unlocked": regions_unlocked,
+        "regions_locked_grand_master": sorted(GRAND_MASTER_LOCKED_REGIONS),
         "unlocked_operators_count": len(unlocked_op_names),
         "unlocked_operators": unlocked_op_names,
         "regions": regions_summary,

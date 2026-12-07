@@ -1,6 +1,5 @@
 """Deduplicated, rate-limited AlertManager for risk halts, reconciliation drift, and BRAIN events."""
 from __future__ import annotations
-from concurrent.futures import ThreadPoolExecutor
 
 import ipaddress
 import os
@@ -360,5 +359,3 @@ def notify_alert(
         now=now,
     )
     return True
-
-_P108_WEBHOOK_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix='alert-webhook')

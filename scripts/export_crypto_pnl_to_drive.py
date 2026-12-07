@@ -12,6 +12,7 @@ import time
 
 import argparse
 import json
+import logging
 import os
 import sqlite3
 import subprocess
@@ -20,12 +21,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+_logger = logging.getLogger(__name__)
+
 for _stream in (sys.stdout, sys.stderr):
     if _stream is not None and hasattr(_stream, "reconfigure"):
         try:
             _stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
-        except Exception:
-            pass
+        except Exception as _reconf_exc:
+            _logger.debug("Stream reconfigure skipped: %s", _reconf_exc)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -39,8 +42,8 @@ if str(BASE_DIR) not in sys.path:
 try:
     from data_persistence.env_loader import load_quant_dotenv
     load_quant_dotenv(BASE_DIR, override=False)
-except ImportError:
-    pass
+except ImportError as _env_exc:
+    _logger.debug("env_loader unavailable: %s", _env_exc)
 
 from crypto_trading.settings import get_settings
 from data_persistence.state_paths import resolve_sqlite_path
@@ -52,7 +55,7 @@ def _atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
     try:
-        tmp.write_text(content, encoding="utf-8")
+        tmp.write_text(content, encoding="utf-8", newline="\n")
         for _att in range(5):
             try:
                 os.replace(tmp, path)
@@ -65,8 +68,8 @@ def _atomic_write_text(path: Path, content: str) -> None:
         if tmp.exists():
             try:
                 tmp.unlink()
-            except Exception:
-                pass
+            except Exception as _unlink_exc:
+                _logger.warning("Failed removing temp file %s: %s", tmp, _unlink_exc)
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -394,8 +397,8 @@ def detect_crypto_bot_processes(heartbeat_path: Path | None = None) -> tuple[boo
                 continue
         if pids:
             return (True, pids)
-    except Exception:
-        pass
+    except Exception as _psutil_exc:
+        _logger.debug("psutil process scan fallback: %s", _psutil_exc)
 
     hb_p = Path(heartbeat_path) if heartbeat_path else (_resolve_data_dir() / "crypto_bot_heartbeat.json")
     hb_fresh = False
@@ -410,8 +413,8 @@ def detect_crypto_bot_processes(heartbeat_path: Path | None = None) -> tuple[boo
                     hb_fresh = True
                     if hb.get("pid"):
                         hb_pids = [int(hb["pid"])]
-        except Exception:
-            pass
+        except Exception as _hb_exc:
+            _logger.debug("Heartbeat check failed for %s: %s", hb_p, _hb_exc)
     if hb_fresh and hb_pids:
         return (True, hb_pids)
 
@@ -427,8 +430,8 @@ def detect_crypto_bot_processes(heartbeat_path: Path | None = None) -> tuple[boo
             pids = [int(line.strip()) for line in res.stdout.splitlines() if line.strip().isdigit()]
             if pids:
                 return (True, pids)
-        except Exception:
-            pass
+        except Exception as _cim_exc:
+            _logger.debug("CIM process check failed: %s", _cim_exc)
     return (True, hb_pids) if hb_fresh else (False, [])
 
 

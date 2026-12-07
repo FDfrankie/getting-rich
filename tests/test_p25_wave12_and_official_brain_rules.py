@@ -86,7 +86,7 @@ class TestP25Wave12AndOfficialBrainRules(unittest.TestCase):
         res = client.verify_alpha_for_submission("A_NONE")
         self.assertFalse(res["passed"])
         blob = " | ".join(res["reasons"])
-        self.assertIn("1.30", blob)
+        self.assertIn("1.50", blob)
         self.assertIn("NEUTRALIZATION_NONE_WITHOUT_GROUP_NEUTRALIZE", blob)
 
 

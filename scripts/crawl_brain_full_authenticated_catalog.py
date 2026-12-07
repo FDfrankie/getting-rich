@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -21,6 +22,13 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+try:
+    from data_persistence.env_loader import load_quant_dotenv
+    load_quant_dotenv(ROOT, override=False)
+except ImportError:
+    def load_quant_dotenv(*_args: Any, **_kwargs: Any) -> dict[str, str]:
+        return {}
 
 from worldquant_brain.brain_client import BrainClient  # noqa: E402
 
@@ -56,16 +64,9 @@ def _get_json(client: BrainClient, url: str, params: dict[str, Any] | None = Non
 
 
 def main() -> int:
+    load_quant_dotenv(ROOT, override=False)
     client = BrainClient()
-    t_val = ""
-    env_p = Path(__file__).resolve().parents[1] / ".env"
-    if env_p.exists():
-        for ln in env_p.read_text(encoding="utf-8-sig").splitlines():
-            s = ln.strip()
-            if s and not s.startswith("#") and "=" in s and s.split("=", 1)[0].strip() in ("BRAIN_T_COOKIE", "BRAIN_COOKIE"):
-                v = s.split("=", 1)[1].strip()
-                if v:
-                    t_val = v
+    t_val = str(os.getenv("BRAIN_T_COOKIE", "") or os.getenv("BRAIN_COOKIE", "")).strip()
     if t_val:
         cookies = {"t": t_val} if "=" not in t_val else dict(pt.strip().split("=", 1) for pt in t_val.split(";") if "=" in pt)
         client.session.cookies.update(cookies)

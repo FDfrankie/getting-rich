@@ -73,8 +73,7 @@ function wireNavigation() {
     refreshObservability();
   });
   document.getElementById('btnPrintHandbook')?.addEventListener('click', () => {
-    const frame = document.getElementById('handbookIframe');
-    if (frame && frame.contentWindow) frame.contentWindow.print();
+    window.print();
   });
   document.getElementById('btnRefreshObservability')?.addEventListener('click', refreshObservability);
 }
@@ -91,10 +90,13 @@ window.addEventListener('DOMContentLoaded', async () => {
   onSseEvent('crypto.mode', () => fetchCryptoData());
   onSseEvent('crypto.bot', () => fetchCryptoData());
   onSseEvent('taiwan.report', () => fetchTaiwanReport());
-  connectSSE();
+  window.addEventListener('ag:authenticated', () => {
+    connectSSE();
+  });
 
   try {
     await ensureSession(false);
+    connectSSE();
   } catch (err) {
     console.warn('[AUTH_BOOTSTRAP]', err);
   }

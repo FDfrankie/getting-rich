@@ -39,12 +39,47 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 KB_DIR = ROOT / "BRAIN_官方知識庫與研究紀錄"
+
+from functools import lru_cache
+from worldquant_brain.consultant_rules import GOLD_UNLOCKED_OPERATORS
+from worldquant_brain.fastexpr_linter import lint_fastexpr
 
 _EXPERT_PLUS_BLACKLIST: frozenset[str] = frozenset({
     "regression_neut", "ts_ir", "ts_max", "ts_min", "clamp", "keep",
     "convert", "scale_down", "ts_kurtosis", "ts_theilsen",
     "ts_vector_neut", "ts_vector_proj",
+})
+
+_VERIFIED_FIELD_PREFIX_RE = re.compile(
+    r"^(?:fnd\d+_|anl\d+_|mdl\d+_|pv\d+_|opt\d+_|snt\d+_|news\d+_|nws\d+_|oth\d+_|"
+    r"risk\d+_|rsk\d+_|mcr\d+_|ins\d+_|scl\d+_|est_|"
+    r"implied_volatility_|historical_volatility_|parkinson_volatility_|"
+    r"call_breakeven_|put_breakeven_|option_breakeven_|"
+    r"systematic_risk_|idiosyncratic_risk_|unsystematic_risk_|beta_last_)"
+)
+
+_GROUPING_FIELDS: frozenset[str] = frozenset({
+    "industry", "subindustry", "sector", "market", "country", "exchange", "currency",
+})
+
+_STANDARD_PV_GROUP_FIELDS: frozenset[str] = _GROUPING_FIELDS | frozenset({
+    "close", "open", "high", "low", "volume", "vwap", "returns", "adv20", "cap",
+    "sharesout", "split", "dividend", "sales", "assets", "liabilities", "debt",
+    "debt_lt", "debt_st", "ebitda", "ebit", "eps", "net_income", "cashflow",
+    "cashflow_op", "operating_income", "book_value", "equity", "rd_expense",
+    "cash", "retained_earnings", "revenue", "cogs", "gross_profit",
+    "free_cash_flow", "capex", "enterprise_value", "intangibles", "amortization",
+    "depreciation", "inventory", "receivables", "payables", "working_capital",
+    "interest_expense", "pretax_income", "income_tax", "goodwill", "sga", "sue",
+})
+
+_ALLOWED_ENUM_WORDS: frozenset[str] = frozenset({
+    "true", "false", "nan", "inf", "std", "mode", "driver", "range", "buckets",
+    "densify", "dense", "uniform", "gaussian", "cauchy", "linear", "log",
+    "lag", "rettype", "hump", "lambda_min", "lambda_max", "target_tvr", "filter",
 })
 
 _PLACEHOLDER_SUBSTRINGS: tuple[str, ...] = (
@@ -92,9 +127,83 @@ _CRYPTO_PILLAR_RULES: list[tuple[str, tuple[str, ...]]] = [
 
 def get_local_state_dir() -> Path:
     env_dir = os.environ.get("QUANT_LOCAL_STATE_DIR", "").strip()
-    p = Path(env_dir) if env_dir else (Path.home() / ".antigravity_quant_state")
+    if env_dir:
+        p = Path(env_dir)
+    elif Path(r"C:\quant_envs\state").exists():
+        p = Path(r"C:\quant_envs\state")
+    else:
+        p = Path.home() / ".antigravity_quant_state"
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+@lru_cache(maxsize=1)
+def _load_verified_catalog_fields() -> frozenset[str]:
+    fields: set[str] = set()
+    catalog_paths: list[Path] = []
+    env_dir = os.environ.get("QUANT_LOCAL_STATE_DIR", "").strip()
+    if env_dir:
+        catalog_paths.append(Path(env_dir) / "brain_live_catalog_full.json.gz")
+    catalog_paths.append(Path(r"C:\quant_envs\state\brain_live_catalog_full.json.gz"))
+    catalog_paths.append(ROOT / "data" / "brain_full_authenticated_catalog.json.gz")
+
+    seen_paths: set[Path] = set()
+    for p in catalog_paths:
+        if p in seen_paths or not p.exists():
+            continue
+        seen_paths.add(p)
+        try:
+            data = json.loads(gzip.open(p, "rt", encoding="utf-8", errors="ignore").read())
+            for flist in (data.get("fields_by_dataset") or {}).values():
+                if isinstance(flist, list):
+                    for f in flist:
+                        if isinstance(f, dict) and f.get("id"):
+                            fields.add(str(f["id"]).strip().lower())
+            for info in (data.get("unused_zero_alpha_fields_sample") or {}).values():
+                if isinstance(info, dict):
+                    for f in (info.get("sample") or []):
+                        if isinstance(f, dict) and f.get("id"):
+                            fields.add(str(f["id"]).strip().lower())
+        except Exception:
+            continue
+
+    audit_path = ROOT / "docs" / "references" / "BRAIN_OFFICIAL_DATASETS_OPERATORS_AUDIT_2026_11_28.json"
+    if audit_path.exists():
+        try:
+            audit_data = json.loads(audit_path.read_text(encoding="utf-8", errors="ignore"))
+
+            def _walk_audit(obj: Any) -> None:
+                if isinstance(obj, dict):
+                    for k, v in obj.items():
+                        if k in ("sample_fields", "fields", "data_fields") and isinstance(v, list):
+                            for item in v:
+                                if isinstance(item, str) and item.strip():
+                                    fields.add(item.strip().lower())
+                                elif isinstance(item, dict) and item.get("id"):
+                                    fields.add(str(item["id"]).strip().lower())
+                        else:
+                            _walk_audit(v)
+                elif isinstance(obj, list):
+                    for item in obj:
+                        _walk_audit(item)
+
+            _walk_audit(audit_data)
+        except Exception as exc:
+            sys.stderr.write(f"[KB_COMPILER_WARN] Failed reading audit JSON {audit_path}: {exc}\n")
+
+    try:
+        from worldquant_brain.multi_sim_client import CURATED_DATASET_FIELDS
+        for flist in CURATED_DATASET_FIELDS.values():
+            for fid in flist:
+                clean_id = str(fid).strip()
+                if clean_id.startswith("VEC:"):
+                    clean_id = clean_id[4:]
+                if clean_id:
+                    fields.add(clean_id.lower())
+    except ImportError as exc:
+        sys.stderr.write(f"[KB_COMPILER_WARN] Could not import CURATED_DATASET_FIELDS: {exc}\n")
+
+    return frozenset(fields)
 
 
 def _write_utf8_lf(path: Path, text: str) -> None:
@@ -160,11 +269,16 @@ def _is_clean_executable_formula(expr: str) -> tuple[bool, str]:
     if sum(1 for w in (" the ", " and ", " with ", " for ", " into ", " kills ", " or ", " is ", " are ", " use ") if w in low) >= 1:
         return False, "prose"
 
-    ops = [m.lower() for m in _OP_CALL_RE.findall(e)]
-    if not ops:
+    raw_ops = _OP_CALL_RE.findall(e)
+    if not raw_ops:
         return False, "no_ops"
+    if any(any(ch.isupper() for ch in op) for op in raw_ops):
+        return False, "uppercase_op"
+    ops = [op.lower() for op in raw_ops]
     if any(op in _EXPERT_PLUS_BLACKLIST for op in ops):
         return False, "expert_plus_locked"
+    if any(op not in GOLD_UNLOCKED_OPERATORS for op in ops):
+        return False, "non_gold_op"
 
     counted_ops = [o for o in ops if o not in ("ts_backfill", "group_backfill")]
     if not counted_ops:
@@ -172,29 +286,36 @@ def _is_clean_executable_formula(expr: str) -> tuple[bool, str]:
 
     op_set = set(ops)
     kwarg_set = {m.lower() for m in _KWARG_RE.findall(e)}
-    allowed_enum_words = {
-        "industry", "subindustry", "sector", "market", "country", "exchange", "currency",
-        "true", "false", "nan", "inf", "std", "mode", "driver", "range", "buckets",
-        "densify", "dense", "uniform", "gaussian", "cauchy", "linear", "log",
-        "close", "open", "high", "low", "volume", "vwap", "returns", "adv20", "cap",
-        "sharesout", "split", "dividend", "sales", "assets", "debt", "ebitda", "eps",
-        "net_income", "cashflow", "operating_income", "book_value", "equity",
-    }
-    idents = [m.lower() for m in _IDENT_RE.findall(e)]
-    data_idents = [tok for tok in idents if tok not in op_set and tok not in kwarg_set]
+    verified_fields = _load_verified_catalog_fields()
+    raw_idents = _IDENT_RE.findall(e)
+    data_idents: list[str] = []
+    for raw_tok in raw_idents:
+        tl = raw_tok.lower()
+        if tl in op_set or tl in kwarg_set or tl in _ALLOWED_ENUM_WORDS:
+            continue
+        if any(ch.isupper() for ch in raw_tok):
+            return False, "uppercase_ident"
+        if tl in _PLACEHOLDER_IDENTIFIERS:
+            return False, "placeholder_ident"
+        if (
+            tl not in verified_fields
+            and tl not in _STANDARD_PV_GROUP_FIELDS
+            and not _VERIFIED_FIELD_PREFIX_RE.match(tl)
+        ):
+            return False, "unverified_field"
+        data_idents.append(tl)
+
     if not data_idents:
         return False, "no_data_fields"
-    for tok in data_idents:
-        if tok in _PLACEHOLDER_IDENTIFIERS:
-            return False, "placeholder_ident"
-    real_fields = [
-        tok for tok in data_idents
-        if tok not in ("industry", "subindustry", "sector", "market", "country", "exchange", "currency", "true", "false", "nan", "dense", "uniform", "gaussian", "cauchy", "linear")
-    ]
+    real_fields = [tok for tok in data_idents if tok not in _GROUPING_FIELDS]
     if not real_fields:
         return False, "no_real_field"
-    if not any((tok in allowed_enum_words or len(tok) >= 4) for tok in real_fields):
-        return False, "short_field"
+    if not any((tok in _STANDARD_PV_GROUP_FIELDS or tok in verified_fields or _VERIFIED_FIELD_PREFIX_RE.match(tok)) for tok in real_fields):
+        return False, "unverified_real_field"
+
+    lint_res = lint_fastexpr(e, consultant_mode=True)
+    if not lint_res.get("ok", False):
+        return False, "fastexpr_lint_fail"
 
     return True, "ok"
 

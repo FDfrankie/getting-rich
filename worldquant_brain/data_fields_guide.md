@@ -41,7 +41,7 @@
 - `cogs`: 銷貨成本 (Cost of Goods Sold)
 - `operating_income`: 營業利益
 - `net_income`: 稅後淨利
-- `operating_cashflow`: 營業活動現金流量
+- `cashflow_op`: 營業活動現金流量
 - `capex`: 資本支出 (Capital Expenditure)
 - `ebitda`: 稅息折舊及攤銷前利潤
 - `eps`: 每股盈餘 (Earnings Per Share)
@@ -51,7 +51,7 @@
 ## 4. 分析師預期數據 (Analyst Consensus Data)
 機構專業定價的先行指標：
 
-- `eps_consensus_mean`: 分析師對未來 EPS 預期均值
+- `est_eps`: 分析師對未來 EPS 預期均值 (`analyst4` / `anl4_est_eps_mean`)
 - `target_price`: 分析師平均目標價
 - `target_price_high`: 分析師最高目標價
 - `target_price_low`: 分析師最低目標價

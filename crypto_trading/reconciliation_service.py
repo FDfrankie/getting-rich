@@ -1,8 +1,11 @@
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
 from crypto_trading.order_execution_service import is_exchange_risk_event_order
 from crypto_trading.order_manager import OrderManager, OrderState
+
+_logger = logging.getLogger(__name__)
 
 
 def _normalize_recon_symbol(symbol: str) -> str:
@@ -138,8 +141,8 @@ class ReconciliationService:
                     if self.order_manager is not None and cid:
                         try:
                             self.order_manager.update_order_state(cid, target_st, exchange_order_id=resolved_ex_id)
-                        except Exception:
-                            pass
+                        except Exception as _upd_exc:
+                            _logger.warning("Failed updating in-flight order %s to %s: %s", cid, target_st.value, _upd_exc)
                     order_diffs.append(
                         {
                             "client_order_id": cid or lo.get("client_order_id"),
@@ -158,8 +161,8 @@ class ReconciliationService:
                     if self.order_manager is not None and cid:
                         try:
                             self.order_manager.update_order_state(cid, target_st, exchange_order_id=resolved_ex_id)
-                        except Exception:
-                            pass
+                        except Exception as _upd_exc:
+                            _logger.warning("Failed updating active order %s to %s: %s", cid, target_st.value, _upd_exc)
                     order_diffs.append(
                         {
                             "client_order_id": cid or lo.get("client_order_id"),

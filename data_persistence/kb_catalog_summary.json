@@ -1,0 +1,213 @@
+{
+  "compiled_at_utc": "2026-12-07T21:40:51.817272+00:00",
+  "brain_kb": "worldquant_brain_official_kb_v204_clean_quant.json.gz",
+  "crypto_kb": "crypto_quant_kb_v67.json.gz",
+  "local_fts5_index_path": "C:\\quant_envs\\state\\kb_search_index.sqlite",
+  "fts5_stats": {
+    "total_indexed_docs": 13568,
+    "brain_indexed_docs": 2979,
+    "crypto_indexed_docs": 10589
+  },
+  "brain_audit": {
+    "uncompressed_mb": 22.76,
+    "estimated_raw_tokens": 7954431,
+    "top_level_keys": 271,
+    "see_mechanism_placeholders": 7121,
+    "sci_1e6_remnants_in_raw": 2302,
+    "executable_gold_safe_seeds": 3742,
+    "power_pool_eligible_seeds": 3634,
+    "rejected_placeholders_and_invalid": 4655
+  },
+  "crypto_audit": {
+    "source_kb": "crypto_quant_kb_v67.json.gz",
+    "uncompressed_mb": 7.33,
+    "estimated_raw_tokens": 2560596,
+    "total_papers": 10589,
+    "pillars": {
+      "general_quant_and_other": 8051,
+      "defi_mev_and_stablecoin": 733,
+      "fee_slippage_and_execution": 529,
+      "crash_regime_and_trend": 299,
+      "order_flow_and_microstructure": 267,
+      "funding_basis_and_carry": 230,
+      "ml_fdr_and_validation": 225,
+      "volatility_and_tail_risk": 164,
+      "cross_sectional_and_alt_alpha": 91
+    },
+    "actionable_rules_count": 16
+  },
+  "query_cli": "python scripts/query_kb_index.py --q \"<keywords>\" --kb all --top 8",
+  "top_brain_sections": [
+    [
+      "v143_r13_to_r22_10round_mega_fusion",
+      741
+    ],
+    [
+      "chapter_72_cycle2_3round_30track_paper_survey_v62",
+      273
+    ],
+    [
+      "chapter_74_cycle3_30track_survey",
+      261
+    ],
+    [
+      "v78_round1_integration",
+      250
+    ],
+    [
+      "v99_mega_literature_integration",
+      239
+    ],
+    [
+      "v100_mega_literature_integration",
+      227
+    ],
+    [
+      "chapter_75_v70_round2_mega_survey",
+      207
+    ],
+    [
+      "v98_mega_literature_integration",
+      170
+    ],
+    [
+      "explored_articles_registry",
+      82
+    ],
+    [
+      "v163_10round_continuous_alpha_efficiency_and_nonus_survey_2026_12_06",
+      63
+    ],
+    [
+      "batch_44_round1_10track_synthesis",
+      34
+    ],
+    [
+      "batch_46_10track_synthesis",
+      29
+    ],
+    [
+      "batch_45_round2_10track_synthesis",
+      19
+    ],
+    [
+      "official_support_and_community_sweep_v23",
+      15
+    ],
+    [
+      "v174_scheduled_0400_official_70_peer_reviewed_30_2026_12_07",
+      13
+    ],
+    [
+      "official_support_and_community_sweep_v24",
+      12
+    ],
+    [
+      "official_support_and_community_sweep_v25",
+      12
+    ],
+    [
+      "official_support_and_community_sweep_v21",
+      11
+    ],
+    [
+      "official_support_and_community_sweep_v22",
+      11
+    ],
+    [
+      "official_support_and_community_sweep_v27",
+      11
+    ],
+    [
+      "official_support_and_community_sweep_v26",
+      10
+    ],
+    [
+      "batch_47_3round_official_site_survey",
+      10
+    ],
+    [
+      "batch_48_3round_cn_deep_survey",
+      10
+    ],
+    [
+      "official_support_and_community_sweep_v30",
+      9
+    ],
+    [
+      "official_support_and_community_sweep_v34",
+      9
+    ],
+    [
+      "v164_10round_continuous_peer_reviewed_survey_2026_12_06",
+      9
+    ],
+    [
+      "v180_scheduled_0839_ts_decay_dense_and_9_momentum_issuance_combo_papers_2026_12_07",
+      9
+    ],
+    [
+      "official_support_and_community_sweep_v33",
+      8
+    ],
+    [
+      "official_support_and_community_sweep_v37",
+      8
+    ],
+    [
+      "v179_scheduled_0751_overnight_intraday_credit_etf_intangibles_seasonality_2026_12_07",
+      8
+    ],
+    [
+      "official_support_and_community_sweep_v20",
+      7
+    ],
+    [
+      "official_support_and_community_sweep_v32",
+      7
+    ],
+    [
+      "official_support_and_community_sweep_v35",
+      7
+    ],
+    [
+      "v168_overnight_round1_10track_official_deep_dive_2026_12_07",
+      7
+    ],
+    [
+      "v178_scheduled_0604_nan_hump_ops_and_7_empirical_alpha_blueprints_2026_12_07",
+      7
+    ],
+    [
+      "official_support_and_community_sweep_v31",
+      6
+    ],
+    [
+      "v177_scheduled_0513_python_alphas_footnotes_and_6_landmark_papers_2026_12_07",
+      6
+    ],
+    [
+      "official_support_and_community_sweep_v29",
+      5
+    ],
+    [
+      "official_support_and_community_sweep_v36",
+      5
+    ],
+    [
+      "v175_scheduled_0413_margin_decomm_chn_network_short_news_2026_12_07",
+      5
+    ]
+  ],
+  "crypto_pillars": {
+    "general_quant_and_other": 8051,
+    "defi_mev_and_stablecoin": 733,
+    "fee_slippage_and_execution": 529,
+    "crash_regime_and_trend": 299,
+    "order_flow_and_microstructure": 267,
+    "funding_basis_and_carry": 230,
+    "ml_fdr_and_validation": 225,
+    "volatility_and_tail_risk": 164,
+    "cross_sectional_and_alt_alpha": 91
+  }
+}

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import urllib.request
@@ -480,8 +481,25 @@ class TaiwanUniverseRegistry:
         db_path: str | Path | None = None,
     ) -> None:
         base_dir = Path(__file__).resolve().parent.parent
-        default_db = base_dir / "data_persistence" / "taiwan_universe.db"
-        default_root = base_dir / "taiwan_stock" / "universe_snapshots"
+        legacy_db = base_dir / "data_persistence" / "taiwan_universe.db"
+        try:
+            from data_persistence.state_paths import is_cloud_synced_path, resolve_sqlite_path
+            default_db = Path(resolve_sqlite_path("TAIWAN_UNIVERSE_DB_PATH", "taiwan_universe.db", legacy_db))
+            cloud_repo = is_cloud_synced_path(base_dir)
+        except Exception as _path_exc:
+            _logger.debug("Falling back to legacy taiwan_universe.db path: %s", _path_exc)
+            env_db = os.getenv("TAIWAN_UNIVERSE_DB_PATH", "").strip()
+            default_db = Path(env_db) if env_db else legacy_db
+            cloud_repo = False
+
+        snap_override = os.getenv("TAIWAN_UNIVERSE_SNAPSHOTS_DIR", "").strip()
+        if snap_override:
+            default_root = Path(snap_override)
+        elif os.name == "nt" and cloud_repo:
+            state_base = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip() or r"C:\quant_envs\state"
+            default_root = Path(state_base) / "taiwan_universe_snapshots"
+        else:
+            default_root = base_dir / "taiwan_stock" / "universe_snapshots"
 
         chosen = db_path if db_path is not None else root_or_db_path
         if chosen is None:

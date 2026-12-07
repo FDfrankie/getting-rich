@@ -1,4 +1,5 @@
 import hashlib
+import html
 import json
 import logging
 import os
@@ -87,7 +88,7 @@ from web_ui.control_routes import ControlRoutesMixin
 from web_ui.sse_hub import SSEHub
 from web_ui.telemetry_reader import TelemetryReaderMixin
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
-from observability.telemetry import build_platform_observability_report
+from observability.telemetry import build_seven_domain_observability
 from worldquant_brain.candidate_utility import evaluate_candidate
 from worldquant_brain.alpha_miner import ContinuousAlphaMiner
 from worldquant_brain.alpha_vault import AlphaVault
@@ -101,12 +102,21 @@ from worldquant_brain.score_tracker import ScoreTracker, parse_score_payload
 from worldquant_brain.research_memory import AlphaResearchFactoryService
 from worldquant_brain.score_attribution import estimate_days_to_10k, score_refresh_at_for_taipei_date
 from observability.audit_log import AuditLog
+from data_persistence.state_paths import is_cloud_synced_path, resolve_sqlite_path
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
-DATA_DIR = os.getenv("DATA_DIR", "").strip() or os.path.join(BASE_DIR, "data_persistence")
+_ENV_DATA_DIR = os.getenv("DATA_DIR", "").strip()
+DATA_DIR = _ENV_DATA_DIR or os.path.join(BASE_DIR, "data_persistence")
 os.makedirs(DATA_DIR, exist_ok=True)
-STATE_DB_PATH = os.getenv("STATE_DB_PATH", "").strip() or os.path.join(DATA_DIR, "system_state.db")
+if _ENV_DATA_DIR and not is_cloud_synced_path(_ENV_DATA_DIR):
+    STATE_DB_PATH = os.getenv("STATE_DB_PATH", "").strip() or os.path.join(DATA_DIR, "system_state.db")
+else:
+    STATE_DB_PATH = resolve_sqlite_path(
+        "STATE_DB_PATH",
+        "system_state.db",
+        os.path.join(DATA_DIR, "system_state.db"),
+    )
 
 # 全域狀態管理者 (背景常駐 Background Worker)
 class QuantAppContext(TelemetryReaderMixin):
@@ -964,8 +974,8 @@ class QuantAppContext(TelemetryReaderMixin):
             hub = getattr(self, "sse_hub", None)
             if hub is not None and self.bot_logs:
                 hub.publish("log", {"message": self.bot_logs[-1]})
-        except Exception:
-            pass
+        except Exception as _silent_exc:
+            _logger.debug("web_ui/server.py:add_log SSE publish failed: %s", _silent_exc)
 
     def stop_bot(self):
         with self._state_lock:
@@ -975,175 +985,57 @@ class QuantAppContext(TelemetryReaderMixin):
 APP_STATE = QuantAppContext()
 
 
-def _build_seven_domain_observability(state: QuantAppContext) -> dict[str, Any]:
-    """Build real 7-domain observability payload (brain, models, trading, taiwan, risk, execution, notifications)."""
-    now_dt = datetime.now(timezone.utc)
-    try:
-        queue_depth = int(state.brain_job_queue.queue_depth())
-    except Exception:
-        queue_depth = 0
-    try:
-        vault_rows = state.alpha_vault.list_alphas()
-        candidate_inventory = len(vault_rows)
-    except Exception:
-        candidate_inventory = 0
-    try:
-        submitted_count = int(state.brain_client.get_daily_submission_count())
-    except Exception:
-        submitted_count = 0
-
-    bot = getattr(state, "active_bot", None)
-    rm = getattr(bot, "risk_manager", None) if bot is not None else None
-    recon_svc = getattr(state, "reconciliation_service", None)
-    latest_rec = recon_svc.get_latest_result() if (recon_svc and callable(getattr(recon_svc, "get_latest_result", None))) else None
-    recon_snap = state._parse_recon_snapshot(now_dt)
-
-    unknown_orders = int(latest_rec.get("unknown_order_count", 0)) if isinstance(latest_rec, dict) else 0
-    pos_mismatch = (
-        0
-        if (not isinstance(latest_rec, dict) or latest_rec.get("in_sync", True))
-        else int(latest_rec.get("discrepancy_count", 1) or 1)
+def _build_handbook_html(base_dir: str) -> bytes:
+    """Render a CSP-compliant HTML summary from canonical quant docs without failing on missing files."""
+    doc_specs = [
+        ("AI Quant Hot Index", os.path.join(base_dir, "docs", "AI_QUANT_HOT_INDEX.md")),
+        ("BRAIN Alpha Submission Rules", os.path.join(base_dir, "docs", "BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md")),
+    ]
+    sections: list[str] = []
+    for title, doc_path in doc_specs:
+        try:
+            if os.path.isfile(doc_path):
+                with open(doc_path, "r", encoding="utf-8") as fh:
+                    content = fh.read()
+            else:
+                content = f"Canonical document not found at {os.path.relpath(doc_path, base_dir)}."
+        except Exception as exc:
+            _logger.debug("Handbook doc read failed for %s: %s", doc_path, exc)
+            content = f"Unable to load {title}."
+        sections.append(
+            f'<section class="glass-card">'
+            f'<h2>{html.escape(title)}</h2>'
+            f'<pre class="scroll-box mono pre-report">{html.escape(content)}</pre>'
+            f'</section>'
+        )
+    page = (
+        '<!DOCTYPE html>\n'
+        '<html lang="zh-TW" class="dark">\n'
+        '<head>\n'
+        '  <meta charset="UTF-8">\n'
+        '  <meta name="viewport" content="width=device-width, initial-scale=1.0">\n'
+        '  <title>Antigravity Quant Handbook</title>\n'
+        '  <link rel="stylesheet" href="/css/app.css">\n'
+        '</head>\n'
+        '<body>\n'
+        '  <div class="app-shell">\n'
+        '    <header class="topbar"><div class="container topbar-inner">'
+        '<div class="brand-wrap"><div class="brand-icon">AQ</div>'
+        '<div><h1 class="brand-title">Antigravity Quant Handbook</h1>'
+        '<p class="brand-sub">Canonical Strategy, BRAIN Consultant &amp; Risk Rules</p></div></div>'
+        '<div class="status-row"><a href="/" class="btn btn-primary btn-sm">返回操盤台</a></div>'
+        '</div></header>\n'
+        f'    <main class="container main-wrap">{"".join(sections)}</main>\n'
+        '  </div>\n'
+        '</body>\n'
+        '</html>\n'
     )
-
-    try:
-        tw_universe_size = len(state.tw_universe.search(limit=2500))
-        tw_official_cnt = len(state.tw_universe.current_equities(limit=2500))
-    except Exception:
-        tw_universe_size = 0
-        tw_official_cnt = 0
-
-    manifest_valid = True
-    try:
-        from model_governance.governance import validate_model_manifest
-        manifest_path = Path(DATA_DIR) / "models" / "manifest.json"
-        if manifest_path.exists():
-            manifest_valid = bool(validate_model_manifest(manifest_path).allowed)
-    except Exception:
-        manifest_valid = True
-
-    obs = build_platform_observability_report(
-        brain_metrics={
-            "queue_depth": queue_depth,
-            "running_workers": getattr(state.brain_job_queue, "num_workers", 1),
-            "candidate_inventory": candidate_inventory,
-            "submitted_count": submitted_count,
-            "unknown_submission_count": 0,
-        },
-        model_metrics={
-            "manifest_validity": manifest_valid,
-            "shadow_pnl": 0.0,
-        },
-        trading_metrics={
-            "unknown_orders": unknown_orders,
-            "duplicate_orders": 0,
-            "position_mismatch": pos_mismatch,
-        },
-        taiwan_metrics={
-            "universe_size": tw_universe_size,
-            "fundamental_lag_violations": 0,
-        },
-    )
-
-    obs["domains"]["brain"].update(
-        {
-            "worker_alive": bool(state.brain_job_queue.worker_alive()) if hasattr(state.brain_job_queue, "worker_alive") else False,
-            "auto_submit_enabled": is_auto_submit_enabled(),
-            "total_mined": int(getattr(state.alpha_miner, "total_mined", 0)),
-            "total_accepted": int(getattr(state.alpha_miner, "total_accepted", 0)),
-        }
-    )
-    obs["domains"]["models"].update(
-        {
-            "active_strategy": str(getattr(state, "bot_strategy_name", "momentum")),
-        }
-    )
-    obs["domains"]["trading"].update(
-        {
-            "execution_mode": str(getattr(state, "execution_mode", "LOCAL_PAPER")),
-            "bot_running": bool(getattr(state, "bot_running", False)),
-            "symbol": str(getattr(bot, "symbol", DEFAULT_SYMBOL)) if bot is not None else DEFAULT_SYMBOL,
-            "position": float(getattr(bot, "position", 0.0) or 0.0) if bot is not None else 0.0,
-            "position_side": str(getattr(bot, "position_side", "FLAT") or "FLAT") if bot is not None else "FLAT",
-            "reconciliation_status": recon_snap.status,
-        }
-    )
-    obs["domains"]["taiwan"].update(
-        {
-            "official_equity_count": tw_official_cnt,
-            "has_cached_market": bool(getattr(state, "last_taiwan_market", None)),
-            "has_cached_report": bool(getattr(state, "last_taiwan_report", "")),
-        }
-    )
-
-    is_halted = bool(getattr(rm, "is_halted", False)) if rm is not None else False
-    obs["domains"]["risk"] = {
-        "is_halted": is_halted,
-        "halt_reason": getattr(rm, "halt_reason", None) if rm is not None else None,
-        "current_capital": float(getattr(rm, "current_capital", getattr(bot, "balance_usdt", 0.0)) or 0.0),
-        "peak_capital": float(getattr(rm, "peak_capital", 0.0) or 0.0) if rm is not None else 0.0,
-        "daily_pnl": float(getattr(rm, "daily_pnl", 0.0) or 0.0) if rm is not None else 0.0,
-        "max_drawdown_pct": float(getattr(rm, "max_drawdown_pct", 0.0) or 0.0) if rm is not None else 0.0,
-    }
-    if is_halted:
-        obs["degraded_components"].append({"component": "RISK_MANAGER", "reason": "TRADING_HALTED"})
-        obs["overall_status"] = "DEGRADED"
-
-    recent_orders_cnt = 0
-    try:
-        sync_obj = getattr(bot, "sync", None) if bot is not None else None
-        if sync_obj is not None and hasattr(sync_obj, "get_recent_orders"):
-            recent_orders_cnt = len(sync_obj.get_recent_orders(limit=50) or [])
-    except Exception:
-        recent_orders_cnt = 0
-
-    manual_locked = False
-    try:
-        mc = getattr(bot, "manual_controller", None) if bot is not None else None
-        if mc is not None and hasattr(mc, "is_symbol_locked"):
-            manual_locked = bool(mc.is_symbol_locked(getattr(bot, "symbol", DEFAULT_SYMBOL)))
-    except Exception:
-        manual_locked = False
-
-    obs["domains"]["execution"] = {
-        "execution_mode": str(getattr(state, "execution_mode", "LOCAL_PAPER")),
-        "testnet_connected": bool(getattr(state.testnet_client, "is_connected", False)),
-        "testnet_mock_mode": bool(getattr(state.testnet_client, "mock_mode", True)),
-        "bitunix_live": bool(getattr(state.bitunix_client, "is_live", False)),
-        "recent_orders_count": recent_orders_cnt,
-        "manual_locked": manual_locked,
-    }
-
-    try:
-        from notifications.alert_manager import _DEFAULT_ALERT_MANAGER
-        recent_alerts = _DEFAULT_ALERT_MANAGER.recent_alerts(limit=50)
-        notif_domain = {
-            "webhook_configured": bool(os.getenv("ALERT_WEBHOOK_URL", "").strip()),
-            "cooldown_seconds": float(_DEFAULT_ALERT_MANAGER.cooldown_seconds),
-            "recent_alert_count": len(recent_alerts),
-            "recent_alerts": [
-                {
-                    "category": a.category,
-                    "severity": a.severity.value,
-                    "message": a.message,
-                    "timestamp": a.timestamp,
-                }
-                for a in recent_alerts[-10:]
-            ],
-        }
-    except Exception:
-        notif_domain = {
-            "webhook_configured": False,
-            "cooldown_seconds": 300.0,
-            "recent_alert_count": 0,
-            "recent_alerts": [],
-        }
-    obs["domains"]["notifications"] = notif_domain
-    return obs
+    return page.encode("utf-8")
 
 
 class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
     timeout = 15.0
-    CSP_POLICY = "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'self'"
+    CSP_POLICY = "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'"
     extensions_map = {
         **SimpleHTTPRequestHandler.extensions_map,
         ".js": "application/javascript; charset=utf-8",
@@ -1159,7 +1051,7 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Content-Security-Policy", self.CSP_POLICY)
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         super().end_headers()
 
@@ -1202,10 +1094,10 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
             )
 
         if path == "/api/events/stream":
-            if os.getenv("WEB_UI_AUTH_TOKEN", "").strip():
-                _sse_sess = APP_STATE.auth_manager.get_session(self._extract_session_id())
-                if not _sse_sess:
-                    return self._send_error_json("UNAUTHORIZED", "Session required for SSE stream", status=401)
+            sid = self._extract_session_id()
+            _sse_sess = auth_manager.get_session(sid) if sid else None
+            if not _sse_sess:
+                return self._send_error_json("UNAUTHORIZED", "Session required for SSE stream", status=401)
             conn = getattr(self, "connection", None) or getattr(self, "request", None)
             if conn is not None and hasattr(conn, "settimeout"):
                 try:
@@ -1246,25 +1138,22 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                         break
                     self.wfile.write(msg.encode("utf-8"))
                     self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
-                pass
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError) as _sse_exc:
+                _logger.debug("SSE client disconnected: %s", _sse_exc)
             finally:
                 APP_STATE.sse_hub.unsubscribe(q)
             return
 
-        # 靜態文件映射：講義頁面
+        # 靜態文件映射：講義摘要頁面
         if path == "/handbook":
-            handbook_path = os.path.join(BASE_DIR, "docs", "handbook", "QUANT_HANDBOOK.html")
-            if os.path.exists(handbook_path):
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.end_headers()
-                with open(handbook_path, "rb") as f:
-                    self.wfile.write(f.read())
-                return
-            else:
-                self.send_error(404, "Handbook not found")
-                return
+            body = _build_handbook_html(BASE_DIR)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
 
         # API: IQC 2026 候選 Alpha 評分列表 (GET /api/brain/iqc/candidates — Strictly Read-Only)
         if path == "/api/brain/iqc/candidates":
@@ -1571,7 +1460,11 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
         # API: 全域可觀測性與 7 領域診斷 (brain, models, trading, taiwan, risk, execution, notifications)
         if path == "/api/observability":
             try:
-                obs = _build_seven_domain_observability(APP_STATE)
+                obs = build_seven_domain_observability(
+                    APP_STATE,
+                    data_dir=DATA_DIR,
+                    default_symbol=DEFAULT_SYMBOL,
+                )
                 return self._send_json_response({"success": True, "data": obs})
             except Exception:
                 _logger.exception("GET /api/observability failed")

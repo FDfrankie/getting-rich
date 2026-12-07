@@ -16,13 +16,26 @@ import faulthandler
 import sys
 from pathlib import Path
 
+def _resolve_runtime_log_dir() -> Path:
+    """Resolve local runtime log directory outside Google Drive sync folder."""
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        import tempfile as _tf_mod
+        return Path(_tf_mod.gettempdir()) / "quant_pytest_runtime"
+    rt_env = os.getenv("QUANT_LOCAL_RUNTIME_DIR", "").strip()
+    if rt_env:
+        return Path(rt_env) / "logs"
+    if os.name == "nt":
+        return Path(r"C:\quant_envs\runtime") / "logs"
+    return Path(__file__).resolve().parent.parent / "data_persistence"
+
+
 _CRASH_LOG_FH = None
 try:
     import tempfile as _tf_mod
     _crash_log_path = (
         Path(_tf_mod.gettempdir()) / "crypto_bot_crash_pytest.log"
         if os.getenv("PYTEST_CURRENT_TEST")
-        else (Path(__file__).resolve().parent.parent / "data_persistence" / "crypto_bot_crash.log")
+        else (_resolve_runtime_log_dir() / "crypto_bot_crash.log")
     )
     _crash_log_path.parent.mkdir(parents=True, exist_ok=True)
     _CRASH_LOG_FH = open(_crash_log_path, "a", encoding="utf-8")
@@ -50,7 +63,7 @@ def configure_crypto_bot_logger(log_path: str | Path | None = None) -> logging.L
             log.addHandler(logging.NullHandler())
         if log_path is None:
             return log
-    target = Path(log_path) if log_path else (Path(__file__).resolve().parent.parent / "data_persistence" / "headless_crypto_bot.log")
+    target = Path(log_path) if log_path else (_resolve_runtime_log_dir() / "headless_crypto_bot.log")
     target.parent.mkdir(parents=True, exist_ok=True)
     if not any(isinstance(h, logging.handlers.RotatingFileHandler) and Path(getattr(h, "baseFilename", "")) == target for h in log.handlers):
         handler = _FlushingRotatingFileHandler(
@@ -106,8 +119,8 @@ if str(BASE_DIR) not in sys.path:
 try:
     from data_persistence.env_loader import load_quant_dotenv
     load_quant_dotenv(BASE_DIR, override=False)
-except ImportError:
-    pass
+except ImportError as _env_exc:
+    logging.getLogger("HeadlessCryptoBot").debug("env_loader unavailable: %s", _env_exc)
 
 from crypto_trading.multi_symbol_runner import MultiSymbolBotManager, parse_configured_symbols
 from crypto_trading.settings import get_settings
@@ -117,7 +130,7 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
     try:
-        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8", newline="\n")
         backoffs = (0.05, 0.10, 0.20)
         for attempt in range(4):
             try:
@@ -425,7 +438,9 @@ def run_headless_crypto(
     settings = get_settings()
     mode_str = str(getattr(settings, "trading_mode", "PAPER"))
     syms = symbols or parse_configured_symbols()
-    out_path = Path(status_path) if status_path else (BASE_DIR / "data_persistence" / "crypto_bot_heartbeat.json")
+    _data_dir_env = os.getenv("DATA_DIR", "").strip()
+    _data_dir = Path(_data_dir_env) if _data_dir_env else (BASE_DIR / "data_persistence")
+    out_path = Path(status_path) if status_path else (_data_dir / "crypto_bot_heartbeat.json")
     _lock_fh = None
     if lock_path is not None or (manager is None and not os.getenv("PYTEST_CURRENT_TEST")):
         _local_state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR", "") or out_path.parent)

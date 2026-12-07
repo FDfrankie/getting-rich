@@ -7,9 +7,12 @@ Usage:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 from pathlib import Path
+
+_logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -18,8 +21,8 @@ if str(ROOT) not in sys.path:
 try:
     from data_persistence.env_loader import load_quant_dotenv
     load_quant_dotenv(ROOT, override=False)
-except ImportError:
-    pass
+except ImportError as _env_exc:
+    _logger.debug("env_loader unavailable: %s", _env_exc)
 
 from worldquant_brain.brain_client import BrainClient
 
@@ -122,8 +125,8 @@ def export_vault_to_xlsx(vault_payload: dict, xlsx_path: Path) -> dict[str, int]
         wb.save(tmp_xlsx)
         os.replace(tmp_xlsx, xlsx_path)
         return counts
-    except ImportError:
-        pass
+    except ImportError as _openpyxl_exc:
+        _logger.debug("openpyxl unavailable, falling back to xlsxwriter: %s", _openpyxl_exc)
 
     try:
         import xlsxwriter

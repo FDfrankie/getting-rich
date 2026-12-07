@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import queue
 import threading
 import time
 from collections import deque
 from typing import Any
+
+_logger = logging.getLogger(__name__)
 
 
 class SSEHub:
@@ -50,10 +53,10 @@ class SSEHub:
                     try:
                         evicted.get_nowait()
                         evicted.put_nowait(None)  # type: ignore[arg-type]
-                    except Exception:
-                        pass
-                except Exception:
-                    pass
+                    except Exception as _evict_q_exc:
+                        _logger.debug("SSEHub evicted client queue flush skipped: %s", _evict_q_exc)
+                except Exception as _evict_exc:
+                    _logger.debug("SSEHub client eviction sentinel skipped: %s", _evict_exc)
             for seq, msg in self._ring:
                 if seq > last_event_id:
                     try:

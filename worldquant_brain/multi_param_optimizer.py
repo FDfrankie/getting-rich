@@ -23,7 +23,10 @@ Integrates:
 from __future__ import annotations
 
 import json
+import logging
 import math
+
+_logger = logging.getLogger(__name__)
 import re
 import sqlite3
 from dataclasses import dataclass, field
@@ -459,8 +462,8 @@ def scan_rescuable_historical_failures(
         try:
             for r in conn.execute("SELECT expression FROM brain_tried_expressions").fetchall():
                 tried_hashes.add(parse_fastexpr(str(r[0])).exact_hash)
-        except Exception:
-            pass
+        except Exception as _tried_exc:
+            _logger.debug("Failed loading brain_tried_expressions: %s", _tried_exc)
 
         rows = conn.execute(
             "SELECT job_id, alpha_id, expression, settings_json, metrics_json FROM brain_jobs WHERE status='COMPLETED' AND metrics_json IS NOT NULL ORDER BY rowid DESC"

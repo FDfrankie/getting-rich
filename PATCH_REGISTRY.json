@@ -1,30 +1,42 @@
 {
-  "schema_version": 1,
-  "updated_utc": "2026-12-07T19:43:09.648829+00:00",
+  "schema_version": 2,
+  "updated_at_utc": "2026-12-08T05:35:00+00:00",
   "head_applied_patch": "P125",
   "next_patch_id": 126,
-  "rules_for_all_ai": [
-    "Read PATCH_REGISTRY.json FIRST before inventing any P### number.",
-    "For WorldQuant BRAIN submission rules, read docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md.",
-    "NEVER modify .env or scripts/archive_zips/p39_golden_baseline_backup_20261123.zip.",
-    "NEVER use git add -A or git add . — always stage explicit paths.",
-    "NEVER force BRAIN_AUTO_SUBMIT_ENABLED=false; respect .env."
-  ],
   "active_kb": {
-    "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v198_clean_quant.json.gz",
-    "crypto": "BRAIN_官方知識庫與研究紀錄/crypto_quant_kb_v67.json.gz"
+    "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v204_clean_quant.json.gz",
+    "crypto": "BRAIN_官方知識庫與研究紀錄/crypto_quant_kb_v67.json.gz",
+    "ai_hot_index": "docs/AI_QUANT_HOT_INDEX.md",
+    "runtime_seeds": "data_persistence/kb_runtime_seeds.json",
+    "crypto_rules": "data_persistence/crypto_kb_runtime_rules.json",
+    "catalog_summary": "data_persistence/kb_catalog_summary.json",
+    "kb_query_cli": "scripts/query_kb_index.py",
+    "local_fts5_index": "<QUANT_LOCAL_STATE_DIR>/kb_search_index.sqlite"
   },
   "canonical_scripts": {
     "unsubmitted_sweeper": "scripts/sweep_all_unsubmitted_alphas_v3.py",
     "catalog_crawler": "scripts/crawl_brain_full_authenticated_catalog.py",
     "panel_cache_builder": "scripts/build_regional_panel_caches.py",
-    "kb_compiler": "scripts/compile_kb_for_ai_and_runtime.py"
+    "kb_compiler": "scripts/compile_kb_for_ai_and_runtime.py",
+    "kb_query_cli": "scripts/query_kb_index.py",
+    "manifest_generator": "scripts/generate_project_manifest.py",
+    "headless_brain_miner": "scripts/headless_brain_miner.py",
+    "headless_crypto_bot": "scripts/headless_crypto_bot.py"
   },
-  "hot_ai_index": "docs/AI_QUANT_HOT_INDEX.md",
-  "runtime_kb_seeds": "data_persistence/kb_runtime_seeds.json",
-  "updated_at_utc": "2026-12-07T19:43:12.013830+00:00",
-  "active_brain_kb": "worldquant_brain_official_kb_v202_clean_quant.json.gz",
-  "active_crypto_kb": "crypto_quant_kb_v67.json.gz",
-  "ai_hot_index": "docs/AI_QUANT_HOT_INDEX.md",
-  "kb_query_cli": "scripts/query_kb_index.py"
+  "governance_docs": {
+    "agent_contract": "AGENTS.md",
+    "survey_and_lifecycle_registry": "docs/AI_SURVEY_AND_LIFECYCLE_REGISTRY.md",
+    "brain_submission_rules": "docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md",
+    "staging_readme": "_staging/README.md"
+  },
+  "rules_for_all_ai": [
+    "Read PATCH_REGISTRY.json and docs/AI_SURVEY_AND_LIFECYCLE_REGISTRY.md FIRST before inventing any P### number.",
+    "Read docs/AI_QUANT_HOT_INDEX.md and query full KBs on demand via python scripts/query_kb_index.py --q \"<keywords>\" --kb all --top 8 (never open raw .json.gz files).",
+    "For WorldQuant BRAIN submission rules, read docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md.",
+    "Place transient survey notes or one-off patchers ONLY in _staging/ and delete them immediately after verification (Delete-After-Apply).",
+    "NEVER modify .env or scripts/archive_zips/p39_golden_baseline_backup_20261123.zip.",
+    "NEVER use git add -A or git add . — always stage explicit paths.",
+    "NEVER force BRAIN_AUTO_SUBMIT_ENABLED=false; respect .env.",
+    "Write all JSON, script, and governance files as BOM-free UTF-8 with pure LF (\\n)."
+  ]
 }

@@ -132,8 +132,8 @@ def open_managed_connection(
             conn = sqlite3.connect(target, **kwargs)
             try:
                 conn.execute("PRAGMA foreign_keys = ON")
-            except sqlite3.Error:
-                pass
+            except sqlite3.Error as _fk_exc:
+                _logger.debug("quant_core.db foreign_keys pragma skipped: %s", _fk_exc)
             if row_factory is not None:
                 conn.row_factory = row_factory
             configure_sqlite_connection(

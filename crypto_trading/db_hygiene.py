@@ -1,12 +1,15 @@
 """Safe cleanup helper for synthetic unit-test rows that polluted the live state DB."""
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 import time
 import uuid
 from contextlib import closing
 from datetime import datetime, timezone
+
+_logger = logging.getLogger(__name__)
 
 SYNTHETIC_REASONS = ("Open Long", "Close Long", "Open Short", "Close Short", "unit_test")
 SYNTHETIC_EXCHANGE_IDS = ("987654321",)
@@ -82,8 +85,8 @@ def purge_synthetic_test_rows(db_path: str | None = None, *, dry_run: bool = Tru
             if os.path.exists(tmp_bfile):
                 try:
                     os.unlink(tmp_bfile)
-                except OSError:
-                    pass
+                except OSError as _unlink_exc:
+                    _logger.warning("Failed removing temp backup %s: %s", tmp_bfile, _unlink_exc)
         result["backup"] = bfile
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -102,6 +105,6 @@ def purge_synthetic_test_rows(db_path: str | None = None, *, dry_run: bool = Tru
                     "log_frames": int(row[1]),
                     "checkpointed_frames": int(row[2]),
                 }
-        except sqlite3.OperationalError:
-            pass
+        except sqlite3.OperationalError as _wal_exc:
+            _logger.debug("WAL checkpoint skipped on %s: %s", db_path, _wal_exc)
     return result

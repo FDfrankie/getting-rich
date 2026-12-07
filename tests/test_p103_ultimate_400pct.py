@@ -123,9 +123,9 @@ def test_0014_audit_regressions_fixed() -> None:
     assert classify_field_semantic_role("VEC:anl4_est") == "vector"
     assert classify_field_semantic_role("vec_avg(anl4_est)") != "vector"
 
-    # 2. Regular-only quota filter in submit_api.py
+    # 2. Non-SuperAlpha daily quota filter in submit_api.py (P108: Regular + Power Pool share daily slot)
     sa = (BASE_DIR / "worldquant_brain/submit_api.py").read_text(encoding="utf-8")
-    assert "COALESCE(UPPER(submission_type), 'REGULAR') = 'REGULAR'" in sa
+    assert "COALESCE(UPPER(submission_type), 'REGULAR') != 'SUPERALPHA'" in sa
     assert "def patch_alpha_description(" in sa
 
     # 3. reserve_retest_engine has enqueue_job()

@@ -10,11 +10,14 @@ Empirically verified on 2-year Binance USDT-M 4h data (4,400 bars, -47% to -72% 
 """
 from __future__ import annotations
 
+import logging
 import math
 from typing import Any
 
 import numpy as np
 import pandas as pd
+
+_logger = logging.getLogger(__name__)
 
 try:
     from crypto_trading.strategies.momentum_breakout import BaseStrategy
@@ -419,8 +422,8 @@ class DonchianTrend4hStrategy(BaseStrategy):
             out["shared_vov"] = _vov.to_numpy(dtype=np.float64)
             _vov_arr = np.nan_to_num(_vov.to_numpy(dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
             _sf_mult = np.where(_vov_arr > 0.05, 0.85, 1.0)
-        except Exception:
-            pass
+        except Exception as _sf_exc:
+            _logger.debug("Shared factors scaling skipped: %s", _sf_exc)
 
         # P103: Enforce meta_prob >= 0.50 gate (unless fast_crash_flags == 1) & geometric mean scaling
         meta_gate = (meta_probs >= 0.50) | (fast_crash_flags == 1)

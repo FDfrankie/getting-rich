@@ -42,8 +42,8 @@ class BrainSimAPIMixin:
 
                                 if not math.isnan(f_val) and not math.isinf(f_val):
                                     return f_val
-                            except (TypeError, ValueError):
-                                pass
+                            except (TypeError, ValueError) as _num_exc:
+                                logger.debug("Non-numeric metric field ignored: %s", _num_exc)
                 stack.extend(v for v in cur.values() if isinstance(v, (dict, list)))
             elif isinstance(cur, list):
                 stack.extend(cur)
@@ -361,7 +361,7 @@ class BrainSimAPIMixin:
             return {"success": False, "status": "INVALID_SUPERALPHA_EXPR", "error": "Empty selection or combo expression"}
 
         merged: dict[str, Any] = dict(DEFAULT_SIM_SETTINGS)
-        req_region = str((settings or {}).get("region") or "USA").strip().upper() or "USA"
+        req_region = str((settings or {}).get("region") or "GLB").strip().upper() or "GLB"
         default_neut = "COUNTRY" if req_region == "GLB" else "SUBINDUSTRY"
         merged.update({
             "instrumentType": "EQUITY",
@@ -383,7 +383,7 @@ class BrainSimAPIMixin:
         })
         if settings:
             merged.update(dict(settings))
-        reg_u = str(merged.get("region") or "USA").strip().upper() or "USA"
+        reg_u = str(merged.get("region") or "GLB").strip().upper() or "GLB"
         merged["region"] = reg_u
         merged["selectionLimit"] = max(10, min(1000, int(merged.get("selectionLimit") or selection_limit or 50)))
         merged["selectionHandling"] = str(merged.get("selectionHandling") or selection_handling or "POSITIVE").strip().upper()
@@ -617,8 +617,8 @@ class BrainSimAPIMixin:
                 if isinstance(row, (list, tuple)) and len(row) >= 2:
                     try:
                         out.append(float(row[1]))
-                    except (TypeError, ValueError):
-                        pass
+                    except (TypeError, ValueError) as _pnl_exc:
+                        logger.debug("Non-numeric PnL row ignored for %s: %s", alpha_id, _pnl_exc)
             return out
         except Exception:
             return []

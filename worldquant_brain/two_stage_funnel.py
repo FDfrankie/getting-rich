@@ -18,9 +18,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import math
 import re
+
+_logger = logging.getLogger(__name__)
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -1112,6 +1115,7 @@ class TwoStageAlphaFunnel:
         self._session_refinement_queue: list[dict[str, Any]] = []
         self._unavailable_neutralizations: set[str] = set()
         self._session_seen_hashes: set[str] = set()
+        self._session_canon_keys: set[str] = set()
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
@@ -1315,8 +1319,8 @@ class TwoStageAlphaFunnel:
                     _sk = _structural_skeleton(str(pr[0] or ""))
                     if _sk:
                         submitted_or_passed_skeletons.add(_sk)
-        except Exception:
-            pass
+        except Exception as _guard_exc:
+            _logger.debug("Reference guard load skipped: %s", _guard_exc)
         return submitted_or_passed_skeletons, failure_tokens
 
     def _is_repelled_by_reference(
@@ -1449,8 +1453,14 @@ class TwoStageAlphaFunnel:
                 continue
             _sweep_candidates.append((expr, dict(base_sett, truncation=trunc)))
 
-        # Reserve up to 2 slots for neut/decay sweeps so structural wraps never starve them
-        _struct_cap = max(1, self.max_stage2_variants_per_seed - min(2, len(_sweep_candidates)))
+        # Reserve up to 1 sweep slot when structural fixes >= 3 and cap <= 4 (prevents starving P26 trade_when liquidity gate),
+        # otherwise reserve up to 2 slots for neut/decay sweeps.
+        _sweep_reserve = (
+            1
+            if (len(candidates) >= 3 and self.max_stage2_variants_per_seed <= 4)
+            else min(2, len(_sweep_candidates))
+        )
+        _struct_cap = max(1, self.max_stage2_variants_per_seed - min(_sweep_reserve, len(_sweep_candidates)))
         _ordered_candidates = candidates[:_struct_cap] + _sweep_candidates
 
         priority_sharpe = abs(float(sharpe)) if sharpe is not None else 0.0
@@ -1752,8 +1762,10 @@ class TwoStageAlphaFunnel:
                     continue
                 for field in datasets_fields.get(ds_id, ()):
                     if len(out) >= batch_size:
-                        self._stage1_batches_since_stage2 += 1
-                        return out
+                        out = filter_batch_canonical_equiv(out, seen_keys=self._session_canon_keys)
+                        if len(out) >= batch_size:
+                            self._stage1_batches_since_stage2 += 1
+                            return out[:batch_size]
                     if is_obscure_footnote_field(field):
                         continue
                     prefix = _field_family_prefix(field)
@@ -1795,9 +1807,38 @@ class TwoStageAlphaFunnel:
                             "field": field,
                         }
                     )
+        if is_cons and len(datasets_fields) > 1 and len(out) < batch_size:
+            with self._connect() as conn:
+                submitted_skels, failure_toks = self._load_reference_guards(conn)
+                for _kb_expr in load_compiled_kb_runtime_seeds(max_seeds=24, power_pool_only=True):
+                    if len(out) >= batch_size:
+                        break
+                    _kb_sett = dict(self.base_settings)
+                    _kb_sh = _sim_hash(_kb_expr, _kb_sett)
+                    if self._is_tried(conn, _kb_sh):
+                        continue
+                    if self._is_repelled_by_reference(_kb_expr, submitted_skels, failure_toks):
+                        self._mark_tried(conn, _kb_sh, _kb_expr, _kb_sett, "REPELLED", "kb_runtime")
+                        continue
+                    if contains_locked_above_gold_operator(_kb_expr) or not lint_fastexpr(_kb_expr, _kb_sett, consultant_mode=True).get("ok", False):
+                        self._mark_tried(conn, _kb_sh, _kb_expr, _kb_sett, "LINT_BLOCKED", "kb_runtime")
+                        continue
+                    self._mark_tried(conn, _kb_sh, _kb_expr, _kb_sett, "STAGE1_KB_SEED", "kb_runtime")
+                    out.append(
+                        {
+                            "expression": _kb_expr,
+                            "settings": _kb_sett,
+                            "stage": "STAGE1",
+                            "dataset_id": "kb_runtime",
+                            "probe": "kb_runtime_seed",
+                            "field": "kb_runtime_seed",
+                        }
+                    )
         if out:
-            self._stage1_batches_since_stage2 += 1
-            return out
+            out = filter_batch_canonical_equiv(out, seen_keys=self._session_canon_keys)
+            if out:
+                self._stage1_batches_since_stage2 += 1
+                return out[:batch_size]
         if self._session_refinement_queue:
             self._stage1_batches_since_stage2 = 0
             return self.next_stage2_batch(batch_size=batch_size)
@@ -1911,8 +1952,8 @@ class TwoStageAlphaFunnel:
                         probe = probe or str(r_row["probe"] or "")
                         try:
                             res_sett.update(json.loads(str(r_row["settings_json"] or "{}")))
-                        except Exception:
-                            pass
+                        except Exception as _sett_exc:
+                            _logger.debug("Failed parsing settings_json in decorrelation rescue: %s", _sett_exc)
             if res_expr:
                 self.enqueue_decorrelation_rescue(
                     expression=res_expr,
@@ -2535,8 +2576,8 @@ def load_p109_expanded_seeds() -> list[dict[str, str]]:
             expr = item.get("expression") if isinstance(item, dict) else str(item)
             if expr:
                 seeds.append({"source": "kb_v154", "id": f"kb154_{idx}", "expression": str(expr)})
-    except Exception:
-        pass
+    except Exception as _seed_exc:
+        _logger.debug("Failed loading kb_v154_alpha_seeds: %s", _seed_exc)
     for idx, tmpl in enumerate(P109_GOLD_OPERATOR_TEMPLATES):
         seeds.append({"source": "p109_gold_ops", "id": f"gold_op_{idx}", "expression": tmpl})
     _ = P109_CROSS_REGION_DATASETS
@@ -2572,7 +2613,7 @@ P120_V180_V183_POWER_POOL_SEEDS: tuple[tuple[str, str], ...] = (
 P121_V184_V186_TEMPLATES: tuple[tuple[str, str], ...] = (
     (
         "v184_capm_residual_template",
-        "data = winsorize(ts_backfill({field}, 63), std=4.0); data_gpm = group_mean(data, log(ts_mean(cap, 21)), sector); resid = ts_regression(data, data_gpm, 252, rettype=0); group_zscore(ts_decay_linear(resid, 5), sector)",
+        "group_zscore(ts_decay_linear(ts_regression(winsorize(ts_backfill(ebitda, 63), std=4.0), group_mean(winsorize(ts_backfill(ebitda, 63), std=4.0), log(ts_mean(cap, 21)), sector), 252, rettype=0), 5), sector)",
     ),
     (
         "v186_per_share_retained_earnings",
@@ -2582,13 +2623,13 @@ P121_V184_V186_TEMPLATES: tuple[tuple[str, str], ...] = (
 
 
 def build_gold_safe_ols_regression_neut(data1: str, data2: str, group: str = "market") -> str:
-    """v186 YW82626 Gold-safe replacement for Expert+-locked regression_neut using group_mean & group_sum."""
-    return (
-        f"g = {group}; mean_x = group_mean({data2}, 1, g); mean_y = group_mean({data1}, 1, g); "
-        f"dx = ({data2} - mean_x); dy = ({data1} - mean_y); "
-        f"w = group_sum(dx * dy, g) / (group_sum(dx * dx, g) + 0.000001); "
-        f"b = mean_y - w * mean_x; {data1} - ({data2} * w + b)"
-    )
+    """v186 YW82626 Gold-safe single-expression OLS residualization using only group_mean (zero group_sum)."""
+    mean_y = f"group_mean({data1}, 1, {group})"
+    mean_x = f"group_mean({data2}, 1, {group})"
+    dy = f"({data1} - {mean_y})"
+    dx = f"({data2} - {mean_x})"
+    slope = f"(group_mean({dx} * {dy}, 1, {group}) / (group_mean({dx} * {dx}, 1, {group}) + 0.000001))"
+    return f"({dy} - {dx} * {slope})"
 def filter_batch_canonical_equiv(batch: list[dict[str, Any]], seen_keys: set[str] | None = None) -> list[dict[str, Any]]:
     """P122_FILTER_BATCH_CANONICAL_EQUIV: Prune mathematically equivalent monotone/alias clones pre-sim."""
     from worldquant_brain.canonical_ast import canonical_equivalence_key

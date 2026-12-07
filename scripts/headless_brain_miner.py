@@ -14,8 +14,8 @@ try:
         sys.stdout.reconfigure(line_buffering=True, encoding="utf-8", errors="replace")
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(line_buffering=True, encoding="utf-8", errors="replace")
-except Exception:
-    pass
+except Exception as _reconf_exc:
+    logging.getLogger(__name__).debug("Stream reconfigure skipped: %s", _reconf_exc)
 
 
 class _FlushingRotatingFileHandler(logging.handlers.RotatingFileHandler):

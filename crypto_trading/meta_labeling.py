@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 from contextlib import closing
 import sqlite3
@@ -21,6 +22,8 @@ from typing import Any, Callable, Iterable, Mapping
 import numpy as np
 import pandas as pd
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
+
+_logger = logging.getLogger(__name__)
 
 
 def compute_triple_barrier_labels(
@@ -513,8 +516,8 @@ def compute_4h_meta_label_probability(
                 if hasattr(model, "predict_proba"):
                     probs = model.predict_proba(features_df[req_cols].fillna(0.0))[:, 1]
                     return pd.Series(np.clip(probs, 0.0, 1.0), index=features_df.index, dtype=float)
-        except Exception:
-            pass
+        except Exception as _ml_exc:
+            _logger.warning("Meta-labeling model inference fallback to Bayesian filter: %s", _ml_exc)
 
     # Deterministic causal Bayesian meta-probability from KB v63 derivatives + ER + BTC align
     er = pd.to_numeric(features_df.get("efficiency_ratio", pd.Series(0.25, index=features_df.index)), errors="coerce").fillna(0.25)

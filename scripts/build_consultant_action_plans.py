@@ -8,12 +8,15 @@ Outputs:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+_logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -44,8 +47,8 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
         if tmp_path.exists():
             try:
                 tmp_path.unlink()
-            except OSError:
-                pass
+            except OSError as _unlink_exc:
+                _logger.warning("Failed removing temp file %s: %s", tmp_path, _unlink_exc)
 
 DEFAULT_PENDING_STATUS = PROJECT_ROOT / "data_persistence" / "brain_pending_status.json"
 DEFAULT_MASTER_VAULT = PROJECT_ROOT / "BRAIN_官方知識庫與研究紀錄" / "consultant_retest_master_vault.json"
@@ -83,8 +86,8 @@ def _resolve_historical_tried_total(pending_status_path: Path = DEFAULT_PENDING_
                     n = int(val)
                     if n > 0:
                         return n
-                except (TypeError, ValueError):
-                    pass
+                except (TypeError, ValueError) as _int_exc:
+                    _logger.debug("Invalid tried count %r for %s: %s", val, key, _int_exc)
     return 19972
 DEFAULT_FORMULA_VAULT = PROJECT_ROOT / "data_persistence" / "qualified_alpha_formulas_vault.json"
 DEFAULT_DB_PATH = Path(
@@ -186,8 +189,8 @@ def _read_db_readonly(db_path: Path) -> tuple[list[dict[str, Any]], list[dict[st
                 norm = _normalize_record(d)
                 if norm["expression"] and norm["status"] in {"SUBMITTED", "ACTIVE"}:
                     submitted_rows.append(norm)
-    except Exception:
-        pass
+    except Exception as _db_exc:
+        _logger.warning("Failed reading DB %s: %s", db_path, _db_exc)
     finally:
         conn.close()
     return archive_rows, submitted_rows

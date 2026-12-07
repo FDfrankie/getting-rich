@@ -164,11 +164,27 @@ def test_p91_env_loader_and_config_hygiene(tmp_path: pathlib.Path, monkeypatch) 
     sec_env.unlink()
     assert resolve_quant_env_path(repo_root=repo) == (repo / ".env")
 
-    # Validate local .env non-secret keys when running in workspace
-    local_env = ROOT / ".env"
-    if local_env.exists():
+    # Validate .env.example template defaults & isolated tmp .env parsing (never coupled to live workspace .env)
+    from data_persistence.env_loader import load_quant_dotenv
+
+    monkeypatch.delenv("BRAIN_AUTO_SUBMIT_ENABLED", raising=False)
+    monkeypatch.delenv("BRAIN_SUBMIT_ORDER", raising=False)
+    (repo / ".env").write_text(
+        "BRAIN_MAX_CONCURRENT_SIMS=8\nDEFAULT_SETTLEMENT_CURRENCY=USDT\n"
+        "BRAIN_SUBMIT_ORDER=cluster_ladder\nBRAIN_AUTO_SUBMIT_ENABLED=false\n"
+        "BRAIN_REGIONS=USA,JPN,AMR,GBR,EUR,DEU,ASI,IND,GLB,CHN\n",
+        encoding="utf-8",
+    )
+    loaded = load_quant_dotenv(repo_root=repo, override=True)
+    assert loaded == (repo / ".env")
+    import os
+    assert os.getenv("BRAIN_AUTO_SUBMIT_ENABLED") == "false"
+    assert os.getenv("BRAIN_SUBMIT_ORDER") == "cluster_ladder"
+
+    env_example = ROOT / ".env.example"
+    if env_example.exists():
         kv = {}
-        for line in local_env.read_text(encoding="utf-8-sig").splitlines():
+        for line in env_example.read_text(encoding="utf-8-sig").splitlines():
             s = line.strip()
             if s and not s.startswith("#") and "=" in s:
                 k, v = s.split("=", 1)

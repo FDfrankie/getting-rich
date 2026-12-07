@@ -103,3 +103,42 @@ def test_p125_ai_entrypoints_point_to_hot_index_and_query_tool():
             text = raw.decode("utf-8")
             assert "AI_QUANT_HOT_INDEX.md" in text, f"{fname} missing AI_QUANT_HOT_INDEX.md pointer"
             assert "query_kb_index.py" in text, f"{fname} missing query_kb_index.py pointer"
+
+
+def test_p125_kb_runtime_seeds_and_gold_safe_ols_clean():
+    from worldquant_brain.fastexpr_linter import lint_fastexpr
+    from worldquant_brain.two_stage_funnel import build_gold_safe_ols_regression_neut
+
+    junk_examples = [
+        "rank(Margrabe(close, adv20))",
+        "rank(f_proxy / m_proxy)",
+        "group_neutralize(val_leg - short_leg, industry)",
+        "rank(ts_mean(STR, 20))",
+        "rank(Turn20)",
+        "group_rank(close, my_group)",
+        "rank(rival_tender_shock)",
+        "group_sum(close, industry)",
+    ]
+    for expr in junk_examples:
+        ok, _ = comp._is_clean_executable_formula(expr)
+        assert not ok, f"Should reject non-catalog/placeholder/locked expr: {expr}"
+
+    seeds_path = ROOT / "data_persistence" / "kb_runtime_seeds.json"
+    assert seeds_path.is_file(), "data_persistence/kb_runtime_seeds.json missing"
+    raw = json.loads(seeds_path.read_text(encoding="utf-8"))
+    seeds = raw.get("seeds") if isinstance(raw, dict) else raw
+    assert isinstance(seeds, list) and len(seeds) >= 100
+    banned_tokens = ("Margrabe", "f_proxy", "m_proxy", "val_leg", "short_leg", "my_group", "rival_tender_shock", "group_sum(")
+    for item in seeds:
+        expr = str((item or {}).get("expression") or "")
+        assert expr
+        for tok in banned_tokens:
+            assert tok not in expr, f"Banned token {tok!r} leaked into kb_runtime_seeds.json: {expr}"
+        ok, reason = comp._is_clean_executable_formula(expr)
+        assert ok, f"Compiled seed failed cleanliness check ({reason}): {expr}"
+
+    ols_expr = build_gold_safe_ols_regression_neut("ebitda", "sales", group="sector")
+    assert "group_sum" not in ols_expr
+    assert ";" not in ols_expr
+    assert lint_fastexpr(ols_expr, settings={"neutralization": "SECTOR"}, consultant_mode=True)["ok"] is True
+

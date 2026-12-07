@@ -2,11 +2,17 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
+import logging
 import os
 from pathlib import Path
 from typing import Any, Mapping
 
 from quant_core.settings import is_auto_submit_enabled
+
+_logger = logging.getLogger(__name__)
+_DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "data_persistence"
+_QUARANTINED_STAGES = frozenset({"RESEARCH_ONLY", "QUARANTINED", "REJECTED", "ARCHIVED"})
 
 
 def build_platform_observability_report(
@@ -63,30 +69,154 @@ def build_platform_observability_report(
     }
 
 
+def _validate_active_model_and_profile_artifacts(data_root: Path) -> dict[str, Any]:
+    """Validate real active model artifacts under models/ and approved_crypto_profiles.json."""
+    verified_artifacts: list[str] = []
+    archived_manifests: list[str] = []
+    failed_artifacts: list[str] = []
+    approved_profiles_count = 0
+    live_order_entry_approved: bool | None = None
+
+    models_dir = data_root / "models"
+    if models_dir.is_dir():
+        try:
+            from model_governance.governance import (
+                normalize_manifest_fields,
+                resolve_manifest_path,
+                sha256_file,
+                validate_model_manifest,
+            )
+        except Exception as exc:
+            _logger.debug("model_governance import failed: %s", exc)
+            return {
+                "manifest_valid": False,
+                "verified_artifacts": verified_artifacts,
+                "archived_manifests": archived_manifests,
+                "failed_artifacts": ["model_governance_import_error"],
+                "approved_profiles_count": approved_profiles_count,
+                "live_order_entry_approved": live_order_entry_approved,
+            }
+
+        model_exts = {".joblib", ".pt", ".pth", ".pkl", ".bin"}
+        matched_manifests: set[Path] = set()
+        for model_file in sorted(p for p in models_dir.iterdir() if p.is_file() and p.suffix.lower() in model_exts):
+            dec = validate_model_manifest(model_file, require_inference_approval=True)
+            resolved_mf = resolve_manifest_path(model_file)
+            if not dec.allowed and dec.status == "MANIFEST_MISSING" and model_file.name == "crypto_lgbm_weights.joblib":
+                alt_mf = models_dir / "crypto_lgbm_manifest.json"
+                if alt_mf.exists():
+                    resolved_mf = alt_mf
+                    try:
+                        raw_mf = json.loads(alt_mf.read_text(encoding="utf-8"))
+                        if isinstance(raw_mf, dict):
+                            mf = normalize_manifest_fields(raw_mf)
+                            stage = str(mf.get("deployment_stage") or "").strip().upper()
+                            expected_hash = mf.get("weights_sha256") or mf.get("artifact_sha256") or mf.get("sha256")
+                            actual_hash = sha256_file(model_file)
+                            ok_alt = (
+                                not mf.get("is_synthetic")
+                                and not mf.get("synthetic_data")
+                                and stage not in _QUARANTINED_STAGES
+                                and mf.get("approved_for_inference") is True
+                                and bool(expected_hash)
+                                and actual_hash.lower() == str(expected_hash).lower()
+                            )
+                            dec_allowed = ok_alt
+                        else:
+                            dec_allowed = False
+                    except Exception as exc:
+                        _logger.debug("Alternate manifest validation failed for %s: %s", alt_mf.name, exc)
+                        dec_allowed = False
+                else:
+                    dec_allowed = False
+            else:
+                dec_allowed = bool(dec.allowed)
+
+            if resolved_mf.exists():
+                matched_manifests.add(resolved_mf.resolve())
+            if dec_allowed:
+                verified_artifacts.append(model_file.name)
+            else:
+                failed_artifacts.append(model_file.name)
+
+        for mf_path in sorted(models_dir.glob("*_manifest.json")):
+            if mf_path.resolve() in matched_manifests:
+                continue
+            try:
+                raw_mf = json.loads(mf_path.read_text(encoding="utf-8"))
+                stage = str(raw_mf.get("deployment_stage") or "").strip().upper() if isinstance(raw_mf, dict) else ""
+                if stage in _QUARANTINED_STAGES:
+                    archived_manifests.append(mf_path.name)
+                else:
+                    failed_artifacts.append(mf_path.name)
+            except Exception as exc:
+                _logger.debug("Orphan manifest parse failed for %s: %s", mf_path.name, exc)
+                failed_artifacts.append(mf_path.name)
+
+    profiles_path = data_root / "approved_crypto_profiles.json"
+    if profiles_path.is_file():
+        try:
+            raw_profiles = json.loads(profiles_path.read_text(encoding="utf-8"))
+            profiles = raw_profiles.get("profiles") if isinstance(raw_profiles, dict) else None
+            valid_profiles = (
+                isinstance(profiles, list)
+                and len(profiles) > 0
+                and all(
+                    isinstance(item, dict)
+                    and bool(str(item.get("strategy_name") or "").strip())
+                    and bool(str(item.get("symbol") or "").strip())
+                    and str(item.get("verdict") or "").upper() in {"PROMOTE", "PAPER_ONLY"}
+                    for item in profiles
+                )
+            )
+            if valid_profiles:
+                approved_profiles_count = len(profiles)
+                live_order_entry_approved = bool(raw_profiles.get("live_order_entry_approved", False))
+                verified_artifacts.append(profiles_path.name)
+            else:
+                failed_artifacts.append(profiles_path.name)
+        except Exception as exc:
+            _logger.debug("Approved crypto profiles validation failed: %s", exc)
+            failed_artifacts.append(profiles_path.name)
+
+    return {
+        "manifest_valid": len(failed_artifacts) == 0,
+        "verified_artifacts": verified_artifacts,
+        "archived_manifests": archived_manifests,
+        "failed_artifacts": failed_artifacts,
+        "approved_profiles_count": approved_profiles_count,
+        "live_order_entry_approved": live_order_entry_approved,
+    }
+
+
 def build_seven_domain_observability(
     state: Any,
     *,
-    data_dir: str | Path = "data",
+    data_dir: str | Path | None = None,
     default_symbol: str = "BTC/USDT",
 ) -> dict[str, Any]:
     """Build real 7-domain observability payload (brain, models, trading, taiwan, risk, execution, notifications)."""
     now_dt = datetime.now(timezone.utc)
+    data_root = Path(data_dir) if data_dir is not None else _DEFAULT_DATA_DIR
     try:
         queue_depth = int(state.brain_job_queue.queue_depth())
-    except Exception:
+    except Exception as exc:
+        _logger.debug("queue_depth unavailable: %s", exc)
         queue_depth = 0
     vault_rows: list[dict[str, Any]] = []
     try:
         vault_rows = list(state.alpha_vault.list_alphas() or [])
         candidate_inventory = len(vault_rows)
-    except Exception:
+    except Exception as exc:
+        _logger.debug("alpha_vault.list_alphas unavailable: %s", exc)
         candidate_inventory = 0
     unknown_submission_count = sum(
         1 for r in vault_rows if "UNKNOWN" in str(r.get("status", "")).upper()
     )
     try:
         submitted_count = int(state.brain_client.get_daily_submission_count())
-    except Exception:
+    except Exception as exc:
+        _logger.debug("brain_client.get_daily_submission_count unavailable: %s", exc)
         submitted_count = 0
 
     bot = getattr(state, "active_bot", None)
@@ -108,20 +238,14 @@ def build_seven_domain_observability(
         tw_universe_size = len(state.tw_universe.search(limit=2500))
         tw_official_cnt = len(state.tw_universe.current_equities(limit=2500))
         fundamental_lag_violations = int(getattr(state.tw_universe, "fundamental_lag_violations", 0) or 0)
-    except Exception:
+    except Exception as exc:
+        _logger.debug("tw_universe lookup unavailable: %s", exc)
         tw_universe_size = 0
         tw_official_cnt = 0
         fundamental_lag_violations = 0
 
-    manifest_valid = True
-    try:
-        from model_governance.governance import validate_model_manifest
-
-        manifest_path = Path(data_dir) / "models" / "manifest.json"
-        if manifest_path.exists():
-            manifest_valid = bool(validate_model_manifest(manifest_path).allowed)
-    except Exception:
-        manifest_valid = True
+    artifact_report = _validate_active_model_and_profile_artifacts(data_root)
+    manifest_valid = bool(artifact_report["manifest_valid"])
 
     obs = build_platform_observability_report(
         brain_metrics={
@@ -157,6 +281,11 @@ def build_seven_domain_observability(
     obs["domains"]["models"].update(
         {
             "active_strategy": str(getattr(state, "bot_strategy_name", "momentum")),
+            "verified_artifacts": artifact_report["verified_artifacts"],
+            "archived_manifests": artifact_report["archived_manifests"],
+            "failed_artifacts": artifact_report["failed_artifacts"],
+            "approved_profiles_count": artifact_report["approved_profiles_count"],
+            "live_order_entry_approved": artifact_report["live_order_entry_approved"],
         }
     )
     obs["domains"]["trading"].update(
@@ -195,7 +324,8 @@ def build_seven_domain_observability(
         sync_obj = getattr(bot, "sync", None) if bot is not None else None
         if sync_obj is not None and hasattr(sync_obj, "get_recent_orders"):
             recent_orders_cnt = len(sync_obj.get_recent_orders(limit=50) or [])
-    except Exception:
+    except Exception as exc:
+        _logger.debug("recent_orders lookup unavailable: %s", exc)
         recent_orders_cnt = 0
 
     manual_locked = False
@@ -203,7 +333,8 @@ def build_seven_domain_observability(
         mc = getattr(bot, "manual_controller", None) if bot is not None else None
         if mc is not None and hasattr(mc, "is_symbol_locked"):
             manual_locked = bool(mc.is_symbol_locked(getattr(bot, "symbol", default_symbol)))
-    except Exception:
+    except Exception as exc:
+        _logger.debug("manual_controller lock lookup unavailable: %s", exc)
         manual_locked = False
 
     obs["domains"]["execution"] = {
@@ -221,10 +352,27 @@ def build_seven_domain_observability(
         recent_alerts = _DEFAULT_ALERT_MANAGER.recent_alerts(limit=50)
         notif_domain = {
             "webhook_configured": bool(os.getenv("ALERT_WEBHOOK_URL", "").strip()),
+            "cooldown_seconds": float(_DEFAULT_ALERT_MANAGER.cooldown_seconds),
             "recent_alert_count": len(recent_alerts),
+            "recent_alerts": [
+                {
+                    "category": a.category,
+                    "severity": a.severity.value,
+                    "message": a.message,
+                    "timestamp": a.timestamp,
+                }
+                for a in recent_alerts[-10:]
+            ],
             "status": "ACTIVE" if recent_alerts else "IDLE",
         }
-    except Exception:
-        notif_domain = {"webhook_configured": False, "recent_alert_count": 0, "status": "UNAVAILABLE"}
+    except Exception as exc:
+        _logger.debug("notifications telemetry unavailable: %s", exc)
+        notif_domain = {
+            "webhook_configured": False,
+            "cooldown_seconds": 300.0,
+            "recent_alert_count": 0,
+            "recent_alerts": [],
+            "status": "UNAVAILABLE",
+        }
     obs["domains"]["notifications"] = notif_domain
     return obs

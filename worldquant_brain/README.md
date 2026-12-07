@@ -33,10 +33,10 @@ WorldQuant BRAIN 的賺錢途徑主要分為四大管道：
 
 | 指標 | 要求標準 | 說明與調優技巧 |
 | :--- | :--- | :--- |
-| **Sharpe Ratio** | **> 1.25** (建議 > 1.58) | 衡量風險調整後收益，曲線需平滑穩定，不可依賴單一牛市年份 |
-| **Turnover (換手率)** | **1% ~ 70%** (最佳在 20%~40%) | 低於 1% 缺乏信號動態；高於 70% 扣除交易手續費後將無法在實盤獲利 |
-| **Fitness** | **> 1.0** | 綜合報酬、夏普與換手率的指標：$\text{Fitness} = \text{Sharpe} \times \sqrt{\frac{\text{Returns}}{\text{Turnover}}}$ |
-| **Margin** | **> 10 bps** (0.10%) | 每筆交易的平均利潤空間，確保能覆蓋實盤市場衝擊成本 |
+| **Sharpe Ratio** | **> 1.58 (D1)** / **> 2.69 (D0)** | Research Consultant 標準；曲線需平滑穩定，不可依賴單一牛市年份 |
+| **Turnover (換手率)** | **1% ~ 30%** (IND 40%, PP 1%~70%) | 低於 1% 缺乏信號動態；Value Factor 建議控管在 30% 以內 |
+| **Fitness** | **> 1.0 (D1)** / **> 1.50 (D0)** | 綜合報酬、夏普與換手率的指標：$\text{Fitness} = \text{Sharpe} \times \sqrt{\frac{\text{Returns}}{\text{Turnover}}}$ |
+| **Margin** | **>= 5 bps** (Value Factor / TWN >= 10 bps) | 每筆交易的平均利潤空間，確保能覆蓋實盤市場衝擊成本 |
 | **Sub-universe 檢驗** | 所有子池皆表現良好 | 在 Top 3000、Top 1000、Top 500 流動性池中不得出現斷崖式下跌（防過擬合）|
 | **Correlation (相關性)**| **< 0.70** | 與平台上已存在的 Alpha 相關度必須低於 0.7，提倡原創經濟學邏輯 |
 
@@ -50,5 +50,5 @@ WorldQuant BRAIN 的賺錢途徑主要分為四大管道：
    - 參閱 [data_fields_guide.md](data_fields_guide.md)：了解量價、財務報表與另類數據。
    - 參閱 [alpha_templates/](alpha_templates/)：直接複製經過驗證的 20+ 組高分 Alpha 表達式。
 3. **回測與提交**：
-   - 在 BRAIN 平台 Simulation 介面貼上表達式，設定 Settings（Region: US, Universe: TOP3000, Delay: 1, Decay: 4, Neutralization: Subindustry）。
+   - 在 BRAIN 平台 Simulation 介面貼上表達式，設定 Settings（Region: USA, Universe: TOP3000, Delay: 1, Decay: 4, Neutralization: SUBINDUSTRY）。
    - 檢視回測報告，確認各項數值達標後點擊 **Submit** 提交。

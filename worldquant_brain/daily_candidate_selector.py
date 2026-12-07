@@ -1,8 +1,11 @@
 """Daily Top-K Utility selector with rolling 80/20 exploit/explore policy."""
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
+
+_logger = logging.getLogger(__name__)
 
 from worldquant_brain.candidate_utility import UtilityResult, evaluate_candidate
 
@@ -38,8 +41,8 @@ def _is_pool_safe_for_reserve(candidate: Mapping[str, Any], result: UtilityResul
         try:
             if float(corr) >= 0.50:
                 return False
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as _corr_exc:
+            _logger.debug("Non-numeric self_correlation ignored: %s", _corr_exc)
     return True
 
 

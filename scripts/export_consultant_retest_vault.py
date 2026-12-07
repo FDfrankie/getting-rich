@@ -15,6 +15,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import sys
@@ -33,8 +34,10 @@ try:
     from data_persistence.env_loader import load_quant_dotenv
 
     load_quant_dotenv(ROOT, override=False)
-except ImportError:
-    pass
+except ImportError as _env_exc:
+    logging.getLogger(__name__).debug("env_loader unavailable: %s", _env_exc)
+
+_logger = logging.getLogger(__name__)
 
 from worldquant_brain.alpha_vault import AlphaVault
 from worldquant_brain.brain_client import BrainClient
@@ -165,8 +168,8 @@ def _parse_json_dict(raw: Any) -> dict[str, Any]:
             loaded = json.loads(raw)
             if isinstance(loaded, dict):
                 return loaded
-        except Exception:
-            pass
+        except Exception as _json_exc:
+            _logger.debug("Skipping invalid JSON settings dict: %s", _json_exc)
     return {}
 
 
@@ -510,8 +513,8 @@ class ReadOnlyBrainSession:
             try:
                 if self.client.is_authenticated or self.client.authenticate():
                     return True
-            except Exception:
-                pass
+            except Exception as _auth_exc:
+                _logger.warning("Client session auth fallback to direct auth: %s", _auth_exc)
         if not self.email or not self.password:
             raise RuntimeError("BRAIN_EMAIL / BRAIN_PASSWORD missing for authentication.")
         auth_url = f"{self.base_url}/authentication"
@@ -705,8 +708,8 @@ def _atomic_write_text(path: Path, text: str, *, encoding: str = "utf-8") -> str
         if tmp.exists():
             try:
                 tmp.unlink()
-            except Exception:
-                pass
+            except Exception as _unlink_exc:
+                _logger.warning("Failed removing temp file %s: %s", tmp, _unlink_exc)
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
@@ -786,8 +789,8 @@ def write_master_json_and_csv(
         if tmp_csv.exists():
             try:
                 tmp_csv.unlink()
-            except Exception:
-                pass
+            except Exception as _unlink_exc:
+                _logger.warning("Failed removing temp CSV %s: %s", tmp_csv, _unlink_exc)
     csv_sha256 = hashlib.sha256(csv_path.read_bytes()).hexdigest()
 
     return {
@@ -931,8 +934,8 @@ def run_export(
             from scripts.backfill_brain_passed_alphas import export_vault_to_xlsx
 
             export_vault_to_xlsx(refreshed_payload, xlsx_path)
-        except Exception:
-            pass
+        except Exception as _xlsx_exc:
+            _logger.warning("Vault XLSX export skipped (%s): %s", xlsx_path, _xlsx_exc)
 
     after_summary = refreshed_payload.get("summary") or {}
     return {

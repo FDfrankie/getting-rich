@@ -595,8 +595,8 @@ def fetch_available_datasets(
             try:
                 if float(cov) < min_coverage:
                     continue
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as _cov_exc:
+                logger.debug("Non-numeric dataset coverage ignored for %s: %s", ds_id, _cov_exc)
         val_score = float(row.get("valueScore") or 1.0)
         alpha_cnt = int(row.get("alphaCount") or 0)
         field_cnt = int(row.get("fieldCount") or 0)
@@ -691,8 +691,8 @@ def fetch_dataset_fields(
                     try:
                         if float(cov) < min_coverage:
                             continue
-                    except (TypeError, ValueError):
-                        pass
+                    except (TypeError, ValueError) as _cov_exc:
+                        logger.debug("Non-numeric field coverage ignored for %s: %s", fid, _cov_exc)
                 fields.append(f"VEC:{fid}" if ftype == "VECTOR" else fid)
                 if len(fields) >= limit:
                     break
@@ -783,8 +783,8 @@ def _simulate_single_fallback(
     if not is_consultant_mode() and raw_bronze_env:
         try:
             slot_cap = min(slot_cap, max(1, int(raw_bronze_env)))
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as _cap_exc:
+            logger.debug("Invalid BRAIN_BRONZE_CONCURRENCY=%r ignored: %s", raw_bronze_env, _cap_exc)
     max_workers = max(1, min(slot_cap, n_items))
     # Preserve deterministic sequential execution when item_delay_seconds == 0 and mock/test expects strict ordering,
     # or run concurrently across up to 3 Bronze simulation slots.

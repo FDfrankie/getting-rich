@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import sqlite3
 import uuid
+
+_logger = logging.getLogger(__name__)
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -113,8 +116,8 @@ class BrainDailyScheduler:
                     settings=shadow_settings,
                     metrics=shadow_metrics,
                 )
-            except Exception:
-                pass
+            except Exception as _shadow_exc:
+                _logger.debug("Shadow writeback skipped in scheduler: %s", _shadow_exc)
 
     def status(self, now: datetime | None = None) -> dict:
         current = (now or datetime.now(TAIPEI)).astimezone(TAIPEI)

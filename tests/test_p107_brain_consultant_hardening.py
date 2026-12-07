@@ -203,7 +203,7 @@ def test_p107_submit_api_consultant_quotas_db_sync_patch_transient_and_superalph
     )
     assert ok_pp_comb is True
 
-    # Monthly 10/month/Scope check on COMBINED
+    # Monthly 10/month/Scope check: P108 exempts POWER_POOL_COMBINED, caps POWER_POOL_PURE at 10/month
     for d_idx in range(1, 11):
         c._record_daily_submission(
             f"PP_COMB_{d_idx}",
@@ -213,19 +213,39 @@ def test_p107_submit_api_consultant_quotas_db_sync_patch_transient_and_superalph
             delay=1,
             pyramid_category="other",
         )
-    ok_pp_mon, rsn_pp_mon = c._check_consultant_pool_quotas(
+    ok_pp_comb_mon, _ = c._check_consultant_pool_quotas(
         region="ASI", delay=1, pyramid_category="fundamental", submission_type="POWER_POOL_COMBINED", day_str="2026-12-15"
     )
-    assert ok_pp_mon is False and "POWER_POOL_COMBINED_MONTHLY_QUOTA_REACHED" in rsn_pp_mon
+    assert ok_pp_comb_mon is True
+    for d_idx in range(1, 10):
+        c._record_daily_submission(
+            f"PP_PURE_M_{d_idx}",
+            day_str=f"2026-12-{d_idx:02d}",
+            submission_type="POWER_POOL_PURE",
+            region="USA",
+            delay=1,
+            pyramid_category="model",
+        )
+    ok_pp_mon, rsn_pp_mon = c._check_consultant_pool_quotas(
+        region="ASI", delay=1, pyramid_category="fundamental", submission_type="POWER_POOL_PURE", day_str="2026-12-15"
+    )
+    assert ok_pp_mon is False and "POWER_POOL_PURE_MONTHLY_QUOTA_REACHED" in rsn_pp_mon
 
     # 5. Pyramid <= 30% check & Reserve 4-Gate check
     ok_pyr, rsn_pyr = c._check_consultant_pool_quotas(region="GLB", delay=1, pyramid_category="other", day_str="2026-12-15")
     assert ok_pyr is False and "PYRAMID_CONCENTRATION_CAP_EXCEEDED" in rsn_pyr
 
+    monkeypatch.setenv("BRAIN_ENFORCE_LOCAL_4GATE", "false")
+    ok_res_unblocked, _ = c._check_consultant_pool_quotas(
+        region="JPN", delay=1, pyramid_category="fundamental", is_consultant_reserve=True, record={}, day_str="2026-12-15"
+    )
+    assert ok_res_unblocked is True
+    monkeypatch.setenv("BRAIN_ENFORCE_LOCAL_4GATE", "true")
     ok_res_fail, rsn_res_fail = c._check_consultant_pool_quotas(
         region="JPN", delay=1, pyramid_category="fundamental", is_consultant_reserve=True, record={}, day_str="2026-12-15"
     )
     assert ok_res_fail is False and "RESERVE_4GATE_NOT_PASSED" in rsn_res_fail
+    monkeypatch.setenv("BRAIN_ENFORCE_LOCAL_4GATE", "false")
 
     # 6. submit_daily_superalpha frozen when BRAIN_AUTO_SUBMIT_ENABLED=false, bypasses regular daily cap when true
     monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "false")
@@ -482,7 +502,8 @@ def test_p107_generation_linter_superalpha_sim_and_funnel(tmp_path: Path, monkey
     funnel = TwoStageAlphaFunnel(tmp_path / "funnel.db")
     batch = funnel.next_batch({"fundamental6": ["cashflow_op", "ebitda", "sales", "assets"]}, batch_size=6)
     assert len(batch) == 6
-    assert any(item.get("field") == "USA_D0_LOW_FREQ" for item in batch)
+    # Homogeneous delay per batch so Multi-Sim never mixes delay=0 and delay=1
+    assert len({int((item.get("settings") or {}).get("delay", 1)) for item in batch}) == 1
 
 
 def test_p107_auth_session_miner_prescreeners_and_quant_core(tmp_path: Path, monkeypatch):
@@ -573,10 +594,8 @@ def test_p107_auth_session_miner_prescreeners_and_quant_core(tmp_path: Path, mon
     c_post_fail.authenticated = True
     c_post_fail._jwt_exp_epoch = 1.0
     sess_500.get.return_value = MagicMock(status_code=401, text="expired", headers={})
-    try:
+    with pytest.raises(RuntimeError, match="HTTP 500"):
         c_post_fail.authenticate()
-    except Exception:
-        pass
     assert c_post_fail.authenticated is False
     assert c_post_fail._shared_cookies == {}
 
@@ -631,7 +650,8 @@ def test_p107_auth_session_miner_prescreeners_and_quant_core(tmp_path: Path, mon
         standby_on_daily_limit=True,
         standby_heartbeat_sec=400.0,
     ) is True
-    assert cleared["blk"] == 1 and cleared["ck"] == 1
+    # P113: standby resume clears 429 block while preserving freshly injected session cookies
+    assert cleared["blk"] == 1 and cleared["ck"] == 0
 
     fwer_out = apply_stepwise_cauchy_fwer_gate([
         {"success": True, "sharpe": 2.20},
@@ -660,11 +680,15 @@ def test_p107_auth_session_miner_prescreeners_and_quant_core(tmp_path: Path, mon
                 "INSERT INTO brain_candidate_pool VALUES (?, ?, 2.1, 1.5, 0.15, 0.001, 90.0, '2026-12-06', 'CONSULTANT_RESERVE', '2026-12-06T00:00:00Z')",
                 (f"R{i}", f"group_rank(ts_zscore(close, {10 + i}), subindustry)"),
             )
+    sa_disabled = maybe_run_daily_super_alpha(sa_sess_client, sa_db, day_str="2026-12-06")
+    assert sa_disabled["ran"] is False and sa_disabled["reason"] == "SUPERALPHA_DISABLED_UNTIL_EXPERT_PERMISSIONED"
+    monkeypatch.setenv("BRAIN_SUPERALPHA_ENABLED", "true")
     sa_run = maybe_run_daily_super_alpha(sa_sess_client, sa_db, day_str="2026-12-06")
     assert sa_run["ran"] is True and sa_run["success"] is True
-    assert maybe_run_daily_super_alpha(sa_sess_client, sa_db, day_str="2026-12-06")["reason"] == "ALREADY_RAN_TODAY"
+    sa_cap = maybe_run_daily_super_alpha(sa_sess_client, sa_db, day_str="2026-12-06", max_daily_attempts=1)
+    assert sa_cap["ran"] is False and sa_cap["reason"] == "MAX_ATTEMPTS_REACHED_TODAY"
     ra_res = run_region_agnostic_probe(sa_sess_client)
-    assert ra_res["payload"]["settings"]["region"] == "ALL"
+    assert ra_res["ran"] is False and ra_res["reason"] == "REGION_ALL_UNSUPPORTED_FOR_REGULAR"
 
     # 5. Water-filling normalization (L1=1.000000, net~0), local_cs_screener parity, 900s lease recovery, shared_factors & assert_not_d1_dominated
     rng = np.random.default_rng(123)

@@ -187,10 +187,10 @@ def _load_blocked_region_skeletons(vault_db_path: str | Path) -> set[tuple[str, 
                     if expr and expr[0]:
                         try:
                             blocked.add(("USA", parse_fastexpr(str(expr[0])).structural_expression))
-                        except Exception:
-                            pass
-    except Exception:
-        pass
+                        except Exception as _sk_exc:
+                            _logger.debug("Failed parsing skeleton for blocked pool row: %s", _sk_exc)
+    except Exception as _blk_exc:
+        _logger.debug("Blocked region skeletons load skipped: %s", _blk_exc)
     return blocked
 
 

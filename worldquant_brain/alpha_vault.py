@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import time
@@ -7,6 +8,8 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterator
+
+_logger = logging.getLogger(__name__)
 
 
 class AlphaVault:
@@ -233,8 +236,8 @@ class AlphaVault:
                             }
                         if str(er["status"] or "").upper() not in {"SUBMITTED", "ACTIVE"} and not er["brain_alpha_id"]:
                             cursor.execute("DELETE FROM alphas WHERE id = ?", (er["id"],))
-            except Exception:
-                pass
+            except Exception as _dedup_exc:
+                _logger.debug("AlphaVault skeleton dedup check skipped: %s", _dedup_exc)
             norm_margin = round(float(margin), 6) if margin is not None else None
             reg_norm = str(region or "USA").strip().upper() or "USA"
             cursor.execute(
@@ -350,8 +353,8 @@ class AlphaVault:
             if os.path.exists(tmp_path):
                 try:
                     os.unlink(tmp_path)
-                except Exception:
-                    pass
+                except Exception as _unlink_exc:
+                    _logger.debug("AlphaVault temp export unlink skipped: %s", _unlink_exc)
         return target
 
     @staticmethod

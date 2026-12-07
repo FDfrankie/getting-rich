@@ -94,14 +94,14 @@ class TestP13Wave6PrecisionFixes(unittest.TestCase):
         self.assertFalse(res["passed"])
         self.assertEqual(res["status"], "SUBMISSION_CHECK_FAILED")
 
-        # Delay 0 requires Sharpe >= 2.00
+        # Delay 0 requires Sharpe >= 2.69 (P120 official Consultant threshold)
         mock_sess.get.side_effect = [
             _resp(200, {"settings": {"delay": 0}, "is": {"sharpe": 1.60, "fitness": 1.2, "turnover": 0.1, "margin": 0.002}}),
             _resp(200, {"is": {"checks": []}}),
         ]
         res_d0 = c.verify_alpha_for_submission("A_D0")
         self.assertFalse(res_d0["passed"])
-        self.assertTrue(any("2.00" in r for r in res_d0["reasons"]))
+        self.assertTrue(any("2.69" in r for r in res_d0["reasons"]))
 
     def test_pre_submission_gate_power_pool_prod_corr_and_pct_turnover(self) -> None:
         base = {

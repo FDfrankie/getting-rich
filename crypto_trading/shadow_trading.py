@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 import uuid
 from dataclasses import asdict, dataclass
@@ -18,6 +19,8 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from data_persistence.repositories import SQLiteRepository
+
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -106,8 +109,8 @@ class ShadowTradingService:
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_order_intents_dedup "
                     "ON order_intents (strategy, symbol, features_hash)"
                 )
-            except sqlite3.OperationalError:
-                pass
+            except sqlite3.OperationalError as _idx_exc:
+                _logger.debug("Order intent dedup index creation skipped: %s", _idx_exc)
             dup = conn.execute(
                 "SELECT * FROM order_intents WHERE strategy=? AND symbol=? AND features_hash=? LIMIT 1",
                 (strategy, symbol, f_hash),

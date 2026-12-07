@@ -166,8 +166,8 @@ def load_near_miss_rescue_batch(
                     from worldquant_brain.two_stage_funnel import contains_locked_above_gold_operator
                     if contains_locked_above_gold_operator(m_expr) or not lint_fastexpr(m_expr, {"region": reg, "delay": 1}, consultant_mode=True).get("ok", False):
                         continue
-                except Exception:
-                    pass
+                except Exception as _lint_exc:
+                    _logger.debug("Near-miss lint check skipped for %s: %s", m_expr, _lint_exc)
                 h = hashlib.sha256(f"{reg}|{_norm_skel(m_expr)}".encode("utf-8")).hexdigest()[:16]
                 if h in seen_hashes:
                     continue

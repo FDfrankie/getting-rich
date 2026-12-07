@@ -58,7 +58,7 @@ _REGION_DEFAULT_UNIVERSE: dict[str, str] = {
     "IND": "TOP500",
     "KOR": "TOP600",
     "TWN": "TOP500",
-    "HKG": "TOP800",
+    "HKG": "TOP500",
     "AMR": "TOP600",
 }
 
@@ -626,8 +626,8 @@ class BrainJobQueue:
                         job_to_run.claimed_at = datetime.now(timezone.utc).isoformat()
                         try:
                             self._persist_job(job_to_run)
-                        except sqlite3.OperationalError:
-                            pass
+                        except sqlite3.OperationalError as _persist_exc:
+                            logger.debug("Job claim persist skipped (sqlite locked): %s", _persist_exc)
 
             if job_to_run:
                 try:

@@ -571,3 +571,40 @@ def test_all_post_control_endpoints_write_audit_log(web_server, monkeypatch):
     }
     assert expected.issubset(actions)
 
+
+def test_observability_ssot_dedup_manifest_artifacts_and_handbook(web_server, tmp_path):
+    from observability.telemetry import _validate_active_model_and_profile_artifacts
+
+    # 1. SSOT deduplication: web_ui/server.py must not define duplicate _build_seven_domain_observability
+    server_src = (Path(__file__).resolve().parent.parent / "web_ui" / "server.py").read_text(encoding="utf-8")
+    assert "def _build_seven_domain_observability(" not in server_src
+    assert "from observability.telemetry import build_seven_domain_observability" in server_src
+
+    # 2. _validate_active_model_and_profile_artifacts handles approved profiles + quarantined orphan manifests
+    models_dir = tmp_path / "models"
+    models_dir.mkdir(parents=True, exist_ok=True)
+    (models_dir / "crypto_ppo_agent_manifest.json").write_text(
+        json.dumps({"deployment_stage": "ARCHIVED", "approved_for_inference": False}),
+        encoding="utf-8",
+    )
+    (tmp_path / "approved_crypto_profiles.json").write_text(
+        json.dumps({
+            "live_order_entry_approved": False,
+            "profiles": [{"strategy_name": "DonchianTrend4hStrategy", "symbol": "BTC/USDT", "verdict": "PROMOTE"}],
+        }),
+        encoding="utf-8",
+    )
+    res = _validate_active_model_and_profile_artifacts(tmp_path)
+    assert res["manifest_valid"] is True
+    assert "approved_crypto_profiles.json" in res["verified_artifacts"]
+    assert "crypto_ppo_agent_manifest.json" in res["archived_manifests"]
+    assert res["approved_profiles_count"] == 1
+
+    # 3. /handbook returns 200 HTML with strict CSP (no missing QUANT_HANDBOOK.html 500)
+    _, port, _ = web_server
+    st_hb, hdr_hb, raw_hb = _http_req(port, "GET", "/handbook")
+    assert st_hb == 200
+    assert "frame-ancestors 'none'" in hdr_hb.get("content-security-policy", "")
+    assert b"<html" in raw_hb.lower()
+
+

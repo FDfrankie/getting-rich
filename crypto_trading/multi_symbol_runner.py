@@ -1,6 +1,7 @@
 """Multi-symbol bot manager with PortfolioRiskAllocator integration."""
 from __future__ import annotations
 
+import logging
 import os
 import time
 from typing import Any, Callable
@@ -9,6 +10,8 @@ from crypto_trading.bot_runner import CryptoTradingBot
 from crypto_trading.instruments import get_instrument_spec
 from crypto_trading.strategies.momentum_breakout import BaseStrategy
 from portfolio.risk_allocator import PortfolioAllocationDecision, PortfolioRiskAllocator
+
+_logger = logging.getLogger(__name__)
 
 
 # P65: Default to Walk-Forward PASS symbols (BTC/USDT, SOL/USDT); ETH 3m paused until individually calibrated
@@ -190,8 +193,8 @@ class MultiSymbolBotManager:
         if hasattr(bot, "get_equity") and px > 0:
             try:
                 return float(bot.get_equity(px))
-            except Exception:
-                pass
+            except Exception as _eq_exc:
+                _logger.debug("Failed computing mark equity for %s: %s", sym, _eq_exc)
         return float(getattr(bot, "balance_usdt", 0.0) or 0.0)
 
     def evaluate_portfolio_gate(

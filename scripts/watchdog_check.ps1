@@ -23,7 +23,13 @@ try {
 $localStateDir = if ($env:QUANT_LOCAL_STATE_DIR) { $env:QUANT_LOCAL_STATE_DIR.Trim() } else { "C:\quant_envs\state" }
 # P118_EXPORT_LOCAL_STATE_DIR: Keep lockfiles off Google Drive
 $env:QUANT_LOCAL_STATE_DIR = $localStateDir
-$auditLog = if ($env:QUANT_WATCHDOG_AUDIT_LOG) { $env:QUANT_WATCHDOG_AUDIT_LOG } else { "$dir\data_persistence\watchdog_audit.log" }
+$localRuntimeDir = if ($env:QUANT_LOCAL_RUNTIME_DIR) { $env:QUANT_LOCAL_RUNTIME_DIR.Trim() } else { "C:\quant_envs\runtime" }
+$env:QUANT_LOCAL_RUNTIME_DIR = $localRuntimeDir
+$localLogsDir = Join-Path $localRuntimeDir "logs"
+if (-not (Test-Path $localLogsDir)) { New-Item -ItemType Directory -Path $localLogsDir -Force | Out-Null }
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+$auditLog = if ($env:QUANT_WATCHDOG_AUDIT_LOG) { $env:QUANT_WATCHDOG_AUDIT_LOG } else { Join-Path $localLogsDir "watchdog_audit.log" }
 $authStatePath = if ($env:QUANT_AUTH_STATE_PATH) { $env:QUANT_AUTH_STATE_PATH } else { Join-Path $localStateDir "brain_auth_state.json" }
 $wdStatePath = if ($env:QUANT_WATCHDOG_STATE_PATH) { $env:QUANT_WATCHDOG_STATE_PATH } else { Join-Path $localStateDir "watchdog_restart_state.json" }
 
@@ -32,10 +38,10 @@ function Write-Audit([string]$msg) {
         $auditDir = Split-Path -Parent $auditLog
         if ($auditDir -and -not (Test-Path $auditDir)) { New-Item -ItemType Directory -Path $auditDir -Force | Out-Null }
         $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
-        Add-Content -Path $auditLog -Value "[$ts] $msg" -Encoding UTF8 -ErrorAction SilentlyContinue
+        [System.IO.File]::AppendAllText($auditLog, "[$ts] $msg`n", $utf8NoBom)
         if ((Test-Path $auditLog) -and ((Get-Item $auditLog).Length -gt 65536)) {
-            $tail = Get-Content -Path $auditLog -Tail 150 -ErrorAction SilentlyContinue
-            Set-Content -Path $auditLog -Value $tail -Encoding UTF8 -ErrorAction SilentlyContinue
+            $tail = @(Get-Content -Path $auditLog -Tail 150 -Encoding UTF8 -ErrorAction SilentlyContinue)
+            [System.IO.File]::WriteAllLines($auditLog, [string[]]$tail, $utf8NoBom)
         }
     } catch {}
 }
@@ -45,7 +51,7 @@ function Write-JsonAtomic([string]$path, $obj) {
     if ($parent -and -not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
     $tmp = "$path.$PID.tmp"
     $json = $obj | ConvertTo-Json -Depth 6
-    [System.IO.File]::WriteAllText($tmp, $json, [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($tmp, $json, $utf8NoBom)
     Move-Item -Path $tmp -Destination $path -Force
 }
 
@@ -264,8 +270,8 @@ try {
         $env:CRYPTO_SECONDARY_PROFILES = "cta_trend_4h:ETH/USDT:4h,cta_trend_4h:BTC/USDT:4h"
         $env:PYTHONIOENCODING = "utf-8"
         $env:PYTHONUTF8 = "1"
-        $botOut = "$dir\data_persistence\headless_crypto_bot_stdout.log"
-        $botErr = "$dir\data_persistence\headless_crypto_bot_err.log"
+        $botOut = Join-Path $localLogsDir "headless_crypto_bot_stdout.log"
+        $botErr = Join-Path $localLogsDir "headless_crypto_bot_err.log"
         $p = Start-Process -FilePath $pyExe -ArgumentList "-B -u `"$dir\scripts\headless_crypto_bot.py`"" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $botOut -RedirectStandardError $botErr -PassThru
         Write-Audit "STARTED headless_crypto_bot.py PID=$($p.Id) profile=$chosenProfile syms=$chosenSymbols tf=$chosenTfs"
     } elseif ($cryptoProcs.Count -gt 1) {
@@ -287,7 +293,8 @@ try {
         }
     }
     if ($needsSync) {
-        Start-Process -FilePath $pyExe -ArgumentList "-B -u `"$dir\scripts\export_crypto_pnl_to_drive.py`" --once" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardError "$dir\data_persistence\pnl_sync_err.log"
+        $pnlSyncErr = Join-Path $localLogsDir "pnl_sync_err.log"
+        Start-Process -FilePath $pyExe -ArgumentList "-B -u `"$dir\scripts\export_crypto_pnl_to_drive.py`" --once" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardError $pnlSyncErr
         Write-Audit "SYNCED crypto_pnl_status.json"
     }
 } catch {

@@ -1,9 +1,12 @@
+import logging
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
 from data_persistence.gdrive_sync import _DB_LOCK, STATE_DB_PATH
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
+
+_logger = logging.getLogger(__name__)
 
 
 class ManualPositionController:
@@ -153,8 +156,8 @@ class ManualPositionController:
                     conn.commit()
                     conn.close()
                     return False
-            except Exception:
-                pass
+            except Exception as _ttl_exc:
+                _logger.warning("Failed evaluating manual override TTL for %s: %s", symbol, _ttl_exc)
 
             conn.close()
             return True
@@ -239,8 +242,8 @@ class ManualPositionController:
             spec = get_instrument_spec(symbol)
             step_size = float(spec.quantity_step)
             tick_size = float(spec.price_tick)
-        except Exception:
-            pass
+        except Exception as _spec_exc:
+            _logger.debug("Falling back to default instrument spec for %s: %s", symbol, _spec_exc)
 
         exchange_connected = True
         if client is not None and not getattr(client, "mock_mode", False):

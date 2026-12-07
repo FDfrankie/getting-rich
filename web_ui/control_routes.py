@@ -101,8 +101,8 @@ class ControlRoutesMixin:
                     val = cookie[SESSION_COOKIE_NAME].value.strip()
                     if val:
                         return val
-            except Exception:
-                pass
+            except Exception as _cookie_exc:
+                _logger.debug("SimpleCookie parse skipped: %s", _cookie_exc)
             for part in raw_cookie.split(";"):
                 if "=" in part:
                     k, v = part.split("=", 1)
@@ -130,9 +130,33 @@ class ControlRoutesMixin:
         media_type = raw_ct.split(";", 1)[0].strip().lower()
         return media_type == "application/json"
 
+    def _drain_unread_request_body(self, max_bytes: int = 65536) -> None:
+        """Drain bounded unread request body before early error responses to avoid Windows TCP RST."""
+        if getattr(self, "_body_drained", False):
+            return
+        self._body_drained = True
+        headers = getattr(self, "headers", None)
+        rfile = getattr(self, "rfile", None)
+        if not headers or rfile is None:
+            return
+        raw_len = headers.get("Content-Length")
+        if raw_len is None or not str(raw_len).strip():
+            return
+        try:
+            content_len = int(str(raw_len).strip())
+        except (TypeError, ValueError):
+            return
+        if content_len <= 0:
+            return
+        try:
+            rfile.read(min(content_len, max_bytes))
+        except Exception as exc:
+            _logger.debug("Bounded request body drain skipped: %s", exc)
+
     def _check_write_auth(self, path: str, *, require_session: bool = True) -> dict[str, Any] | None:
         """Fail-closed Origin/Sec-Fetch-Site, Content-Type, Session, and CSRF check on ALL interfaces."""
         if not self._validate_json_content_type():
+            self._drain_unread_request_body()
             self._send_error_json(
                 "UNSUPPORTED_MEDIA_TYPE",
                 "Content-Type: application/json is required",
@@ -143,6 +167,7 @@ class ControlRoutesMixin:
         origin_ok, origin_reason = self._validate_origin_and_fetch_site()
         if not origin_ok:
             _logger.warning("Blocked mutating request origin check path=%s reason=%s", path, origin_reason)
+            self._drain_unread_request_body()
             self._send_error_json("FORBIDDEN_ORIGIN", origin_reason, status=403)
             return None
 
@@ -153,17 +178,20 @@ class ControlRoutesMixin:
         session = auth_manager.get_session(sid) if sid else None
         if not session:
             _logger.warning("Blocked unauthenticated mutating request path=%s", path)
+            self._drain_unread_request_body()
             self._send_error_json("UNAUTHENTICATED", "Valid operator session cookie required", status=401)
             return None
 
         if not auth_manager.check_permission(sid, Role.OPERATOR):
             _logger.warning("Blocked insufficient role mutating request path=%s", path)
+            self._drain_unread_request_body()
             self._send_error_json("FORBIDDEN", "Operator permission required", status=403)
             return None
 
         csrf = (self.headers.get("X-CSRF-Token") or "").strip() if getattr(self, "headers", None) else ""
         if not csrf or not auth_manager.validate_csrf(sid, csrf):
             _logger.warning("Blocked invalid CSRF mutating request path=%s", path)
+            self._drain_unread_request_body()
             self._send_error_json("INVALID_CSRF_TOKEN", "Valid X-CSRF-Token required", status=403)
             return None
 
@@ -225,10 +253,13 @@ class ControlRoutesMixin:
         try:
             self.end_headers()
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            pass
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as _write_exc:
+            _logger.debug("JSON response write aborted: %s", _write_exc)
 
     def _send_error_json(self, code: str, message: str, status: int = 400, retryable: bool = False):
+        if status in (401, 403, 413, 415):
+            self._drain_unread_request_body()
         return self._send_json_response(
             {
                 "ok": False,
@@ -275,7 +306,9 @@ class ControlRoutesMixin:
             self._send_error_json("PAYLOAD_TOO_LARGE", "Request payload exceeds 1 MiB limit", status=413)
             return False, {}
         if length == 0:
+            self._body_drained = True
             return True, {}
+        self._body_drained = True
         raw_body = self.rfile.read(length)
         if len(raw_body) > 1_048_576:
             self._send_error_json("PAYLOAD_TOO_LARGE", "Request payload exceeds 1 MiB limit", status=413)

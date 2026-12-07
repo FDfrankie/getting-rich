@@ -6,6 +6,7 @@ All high-risk automation switches default strictly to False (Fail-Closed).
 """
 from __future__ import annotations
 
+import logging
 import math
 import os
 from dataclasses import dataclass
@@ -19,8 +20,8 @@ from data_persistence.env_loader import (
 
 try:
     load_quant_dotenv()
-except Exception:
-    pass
+except Exception as _dotenv_exc:
+    logging.getLogger(__name__).debug("load_quant_dotenv skipped: %s", _dotenv_exc)
 
 _TRUE_TOKENS = frozenset({"1", "true", "yes", "on"})
 _FALSE_TOKENS = frozenset({"0", "false", "no", "off"})

@@ -22,6 +22,7 @@ from crypto_trading.trading_snapshot import (
     RiskSnapshot,
     TradingSnapshot,
 )
+from data_persistence.state_paths import is_cloud_synced_path, resolve_sqlite_path
 from quant_core.db import open_managed_connection
 from quant_core.settings import get_env
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
@@ -46,8 +47,15 @@ def _resolve_state_db_path() -> str:
     if env_db:
         return env_db
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    data_dir = get_env("DATA_DIR", "") or os.path.join(base_dir, "data_persistence")
-    return os.path.join(data_dir, "system_state.db")
+    env_data_dir = get_env("DATA_DIR", "")
+    data_dir = env_data_dir or os.path.join(base_dir, "data_persistence")
+    if env_data_dir and not is_cloud_synced_path(env_data_dir):
+        return os.path.join(data_dir, "system_state.db")
+    return resolve_sqlite_path(
+        "STATE_DB_PATH",
+        "system_state.db",
+        os.path.join(data_dir, "system_state.db"),
+    )
 
 
 class TelemetryReaderMixin:

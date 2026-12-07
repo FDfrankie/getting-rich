@@ -286,8 +286,15 @@ export function showAuthModal() {
           credentials: "same-origin",
         });
         if (res.ok) {
+          try {
+            const sessData = await res.json();
+            if (sessData && sessData.csrf_token) {
+              cachedCsrfToken = sessData.csrf_token;
+            }
+          } catch (_) {}
           modal.classList.add("hidden");
           if (input) input.value = "";
+          window.dispatchEvent(new CustomEvent("ag:authenticated"));
         } else if (errEl) {
           errEl.textContent = "Token 驗證失敗";
           errEl.classList.remove("hidden");

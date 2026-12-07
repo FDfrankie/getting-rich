@@ -11,8 +11,11 @@ Architecture:
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
+
+_logger = logging.getLogger(__name__)
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -375,8 +378,8 @@ class LocalCrossSectionalScreener:
                 if isinstance(loaded, dict) and "close" in loaded and isinstance(loaded["close"], pd.DataFrame):
                     self._panel = loaded
                     return self._panel
-            except Exception:
-                pass
+            except Exception as _cache_exc:
+                _logger.debug("Failed loading local panel cache %s: %s", self.cache_path, _cache_exc)
         if not allow_download:
             return None
         try:

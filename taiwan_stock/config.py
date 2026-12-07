@@ -41,8 +41,23 @@ PARAMS = {
 # 每日排程時間 (24小時制)
 REPORT_SCHEDULE_TIME = "08:00"
 
-# 報告儲存目錄
-REPORTS_DIR = os.getenv("REPORTS_DIR", "").strip() or os.path.join(os.path.dirname(__file__), "reports")
+# 報告儲存目錄 (avoid writing reports onto cloud-synced Drive folders)
+def _resolve_default_reports_dir() -> str:
+    env_dir = os.getenv("REPORTS_DIR", "").strip()
+    if env_dir:
+        return env_dir
+    try:
+        from data_persistence.state_paths import is_cloud_synced_path
+        cloud_repo = is_cloud_synced_path(__file__)
+    except ImportError:
+        cloud_repo = False
+    rt_dir = os.getenv("QUANT_LOCAL_RUNTIME_DIR", "").strip()
+    if rt_dir or (os.name == "nt" and cloud_repo):
+        return os.path.join(rt_dir or r"C:\quant_envs\runtime", "reports")
+    return os.path.join(os.path.dirname(__file__), "reports")
+
+
+REPORTS_DIR = _resolve_default_reports_dir()
 os.makedirs(REPORTS_DIR, exist_ok=True)
 
 # 外部推播設定 (可填入 LINE Notify Token 或 Discord Webhook URL)

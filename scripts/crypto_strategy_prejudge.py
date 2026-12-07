@@ -22,6 +22,7 @@ from scripts.backtest_crypto_usdt_walkforward import (
     fetch_funding_rate_history,
     fetch_open_interest_history,
     fetch_top_trader_ls_ratio,
+    resolve_market_cache_dir,
 )
 
 
@@ -36,7 +37,7 @@ def main() -> int:
     parser.add_argument("--out-dir", default=str(ROOT / "data_persistence"))
     args = parser.parse_args()
 
-    cache_dir = ROOT / "data_persistence" / "market_cache"
+    cache_dir = resolve_market_cache_dir(ROOT)
     reports: list[PreJudgeReport] = []
 
     def _bars_for_tf(tf_val: str) -> int:

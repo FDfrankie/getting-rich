@@ -98,8 +98,8 @@ def _atomic_write_json_file(path: Path, payload: Mapping[str, Any]) -> None:
         if tmp.exists():
             try:
                 tmp.unlink()
-            except OSError:
-                pass
+            except OSError as _unlink_exc:
+                logger.debug("Cookie temp file unlink skipped: %s", _unlink_exc)
 
 
 @contextlib.contextmanager
@@ -114,8 +114,8 @@ def _cross_process_file_lock(lock_path: Path, timeout_sec: float = 5.0) -> Itera
             try:
                 fh.write(b"\0")
                 fh.flush()
-            except OSError:
-                pass
+            except OSError as _init_exc:
+                logger.debug("Lockfile initial byte write skipped: %s", _init_exc)
         if os.name == "nt":
             import msvcrt
 
@@ -154,12 +154,12 @@ def _cross_process_file_lock(lock_path: Path, timeout_sec: float = 5.0) -> Itera
                     import fcntl
 
                     fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-            except OSError:
-                pass
+            except OSError as _unlock_exc:
+                logger.debug("Advisory lock release skipped: %s", _unlock_exc)
         try:
             fh.close()
-        except OSError:
-            pass
+        except OSError as _close_exc:
+            logger.debug("Advisory lock file close skipped: %s", _close_exc)
 
 
 def _classify_auth_challenge(response) -> str | None:

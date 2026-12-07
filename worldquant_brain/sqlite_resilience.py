@@ -54,8 +54,8 @@ def execute_with_sqlite_retry(
             try:
                 conn.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
                 conn.execute("PRAGMA synchronous = NORMAL")
-            except sqlite3.OperationalError:
-                pass
+            except sqlite3.OperationalError as _pragma_exc:
+                _logger.debug("SQLite pragma setup skipped: %s", _pragma_exc)
             with conn:
                 return fn(conn)
         except sqlite3.OperationalError as exc:

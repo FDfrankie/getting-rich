@@ -4,8 +4,12 @@
 - **Repository**: GitHub `FDfrankie/getting-rich` (portable workspace root; never hardcode local drive letters).
 - **Manifest & Patch Registry**: `PROJECT_MANIFEST.json` (generated via `python -B scripts/generate_project_manifest.py`) and `PATCH_REGISTRY.json` (single source of truth for `next_patch_id`, active KBs, and canonical scripts).
 - **Dual Tracks**:
-  1. **WorldQuant BRAIN (`worldquant_brain/`)**: Research Consultant (Gold), 13 live-unlocked regions (`USA, JPN, AMR, GBR, EUR, DEU, ASI, IND, GLB, CHN, KOR, HKG, TWN`), `8 x 10 = 80` max concurrent Multi-Sim capacity, 4h Biometrics TTL.
+  1. **WorldQuant BRAIN (`worldquant_brain/`)**: Research Consultant (Gold), 10 Gold base regions (`USA, JPN, AMR, GBR, EUR, DEU, ASI, IND, GLB, CHN`) + 3 Grand Master campaign-unlocked regions (`KOR, HKG, TWN`, live `2026-12-07`–`2027-01-03`) = 13 live-unlocked regions, `8 x 10 = 80` max concurrent Multi-Sim capacity, 4h Biometrics TTL.
   2. **Crypto USDT-M (`crypto_trading/`, `portfolio/`)**: `LOCAL_PAPER` / `BITUNIX_LIVE` multi-symbol runner (`3m/5m` + `cta_trend_4h` on `BTC/USDT:4h`, `ETH/USDT:4h`).
+
+## AI Survey Priority Order & File Lifecycle
+- Follow the strict **P0 -> P4 Survey Priority Order** and **Package Ownership Registry** in [`docs/AI_SURVEY_AND_LIFECYCLE_REGISTRY.md`](docs/AI_SURVEY_AND_LIFECYCLE_REGISTRY.md) before reading or modifying source modules.
+- **Transient `_staging/` & Delete-After-Apply**: Put temporary survey deltas, notes, or one-off migration helpers ONLY in `_staging/`, verify changes through the Verification Gate, and delete the transient files immediately after apply. Never accumulate `apply_p*.py` or `archive_patches/` clutter in `scripts/`.
 
 ## AI Knowledge & Data Access Protocol (100% Zero-Waste Utilization)
 - **Never** open raw 20+ MB `BRAIN_官方知識庫與研究紀錄/*.json.gz` files directly.

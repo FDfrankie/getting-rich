@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -8,6 +9,8 @@ from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
+
+_logger = logging.getLogger(__name__)
 
 
 def _replace_with_retry(src_path: str, dst_path: str, *, attempts: int = 5, base_delay: float = 0.05) -> None:
@@ -33,8 +36,8 @@ def _atomic_sqlite_backup(src_db: str, dst_db: str, *, timeout: float = 30.0) ->
         with closing(sqlite3.connect(src_db, timeout=timeout)) as src_conn:
             try:
                 src_conn.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
-            except sqlite3.OperationalError:
-                pass
+            except sqlite3.OperationalError as _bt_exc:
+                _logger.debug("SQLite busy_timeout pragma skipped: %s", _bt_exc)
             with closing(sqlite3.connect(tmp_path, timeout=timeout)) as dst_conn:
                 src_conn.backup(dst_conn, pages=200, sleep=0.1)
         _replace_with_retry(tmp_path, dst_abs)
@@ -42,8 +45,8 @@ def _atomic_sqlite_backup(src_db: str, dst_db: str, *, timeout: float = 30.0) ->
         if os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
-            except OSError:
-                pass
+            except OSError as _unlink_exc:
+                _logger.debug("Failed removing temp sqlite backup %s: %s", tmp_path, _unlink_exc)
 
 
 def _atomic_write_json(target_path: str, payload: Any) -> None:
@@ -54,7 +57,7 @@ def _atomic_write_json(target_path: str, payload: Any) -> None:
         os.makedirs(parent, exist_ok=True)
     tmp_path = os.path.join(parent, f".{os.path.basename(target_abs)}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
     try:
-        with open(tmp_path, "w", encoding="utf-8") as f:
+        with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
             f.flush()
             os.fsync(f.fileno())
@@ -63,8 +66,8 @@ def _atomic_write_json(target_path: str, payload: Any) -> None:
         if os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
-            except OSError:
-                pass
+            except OSError as _unlink_exc:
+                _logger.debug("Failed removing temp json %s: %s", tmp_path, _unlink_exc)
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.getenv("DATA_DIR", "").strip() or os.path.join(BASE_DIR, "data_persistence")
@@ -591,8 +594,8 @@ class LocalPersistenceService:
                     for old_file in existing[:-10]:
                         try:
                             os.remove(old_file)
-                        except Exception:
-                            pass
+                        except Exception as _rm_exc:
+                            _logger.warning("Failed removing old backup %s: %s", old_file, _rm_exc)
         except Exception as e:
             print(f"[!] 建立自動備份失敗: {e}")
 
@@ -652,8 +655,8 @@ class LocalPersistenceService:
                 if os.path.exists(upload_snapshot):
                     try:
                         os.unlink(upload_snapshot)
-                    except OSError:
-                        pass
+                    except OSError as _unlink_exc:
+                        _logger.debug("Failed removing upload snapshot %s: %s", upload_snapshot, _unlink_exc)
         else:
             self.create_rolling_backup()
             return {

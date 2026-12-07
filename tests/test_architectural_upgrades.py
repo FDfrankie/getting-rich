@@ -38,8 +38,9 @@ class TestArchitecturalUpgrades(unittest.TestCase):
         if os.path.exists(self.temp_db):
             try:
                 os.remove(self.temp_db)
-            except Exception:
-                pass
+            except OSError as exc:
+                # Best-effort Windows SQLite file cleanup in tearDown
+                _ = exc
 
     def test_gdrive_sync_and_post_mortem_logging(self):
         """驗證 Google Drive / 本地持久化資料庫結構與 Post-Mortem 檢討寫入/查詢"""

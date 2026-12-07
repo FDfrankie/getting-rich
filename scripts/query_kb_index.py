@@ -26,7 +26,12 @@ from typing import Any
 
 def get_local_index_path() -> Path:
     env_dir = os.environ.get("QUANT_LOCAL_STATE_DIR", "").strip()
-    base = Path(env_dir) if env_dir else (Path.home() / ".antigravity_quant_state")
+    if env_dir:
+        base = Path(env_dir)
+    elif Path(r"C:\quant_envs\state").exists():
+        base = Path(r"C:\quant_envs\state")
+    else:
+        base = Path.home() / ".antigravity_quant_state"
     return base / "kb_search_index.sqlite"
 
 

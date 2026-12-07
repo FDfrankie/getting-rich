@@ -4,12 +4,13 @@ Supports validated TradingMode: LOCAL_PAPER, BINANCE_TESTNET, BITUNIX_LIVE.
 """
 
 from __future__ import annotations
+import logging
 from pathlib import Path
 try:
     from data_persistence.env_loader import load_quant_dotenv
     load_quant_dotenv(Path(__file__).resolve().parents[1], override=False)
-except ImportError:
-    pass
+except ImportError as _env_exc:
+    logging.getLogger(__name__).debug("env_loader unavailable: %s", _env_exc)
 
 import math
 import os

@@ -902,6 +902,8 @@ class BrainSubmitAPIMixin:
                         (str(alpha_id), str(expression), float(sharpe), float(fitness), float(turnover), float(margin), score, day, now_iso),
                     )
                 else:
+                    if "ts_decay_linear(ts_decay_linear(" in str(expression or "").lower():
+                        return "DEDUP_SKIPPED"
                     _all_submitted = conn.execute(
                         "SELECT alpha_id, expression FROM brain_candidate_pool WHERE UPPER(status) = 'SUBMITTED'"
                     ).fetchall()

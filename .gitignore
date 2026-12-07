@@ -62,6 +62,7 @@ env.bak/
 venv.bak/
 
 # Database files
+*.db
 *.db*
 *.sqlite*
 
@@ -97,6 +98,10 @@ scripts/antigravity_*_bundle*.zip
 scripts/antigravity_*_bundle*.sha256
 scripts/antigravity_*.zip
 scripts/antigravity_*.sha256
+
+# Transient AI staging dropzone (keep README tracked, ignore transient deltas/scripts)
+_staging/*
+!_staging/README.md
 
 # Local workspace & patch backups
 .patch_backups/
@@ -137,15 +142,7 @@ data_persistence/models/legacy_unverified/
 taiwan_stock/universe_snapshots/
 *.tmp
 *.bak
-__pycache__/
-*.pyc
-.pytest_cache/
-*.db
-*.db*
-*.pkl
-.env
 *session_cookies*.json
 *auth_state*.json
 *watchdog_restart_state*.json
-data_persistence/ohlcv_cache/
-data_persistence/market_cache/
+data_persistence/unsubmitted_sweep_report*.json

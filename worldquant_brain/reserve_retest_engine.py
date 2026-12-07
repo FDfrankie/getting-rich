@@ -10,6 +10,8 @@ import hashlib
 import json
 import re
 from datetime import datetime, timezone
+
+_logger = logging.getLogger(__name__)
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -217,8 +219,8 @@ class ReserveRetestEngine:
                                 "settings": sett,
                             }
                         )
-            except Exception:
-                pass
+            except Exception as _vault_exc:
+                _logger.debug("Failed loading reserve master vault %s: %s", DEFAULT_RETEST_MASTER_VAULT, _vault_exc)
 
         rows.sort(key=lambda r: (r["fitness"], r["sharpe"]), reverse=True)
         deduped: list[dict[str, Any]] = []

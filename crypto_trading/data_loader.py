@@ -5,13 +5,17 @@ CryptoDataLoader: provides real and synthetic OHLCV data under explicit causal p
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
+from typing import Any
 
 import numpy as np
 import pandas as pd
+
+_logger = logging.getLogger(__name__)
 
 try:
     import ccxt
@@ -161,8 +165,8 @@ class CryptoDataLoader:
                         )
             except DataQualityError:
                 raise
-            except Exception:
-                pass
+            except Exception as _fapi_exc:
+                _logger.debug("Binance fapi klines fetch skipped for %s (%s): %s", target_symbol, target_timeframe, _fapi_exc)
 
         # 1. 嘗試透過 CCXT 抓取
         ccxt_err = None
@@ -208,24 +212,39 @@ class CryptoDataLoader:
         except Exception as e:
             ccxt_err = e
 
-        # 1.5 本地 CSV 快取降級鏈 (crypto_trading/data_cache/*_{timeframe}_*.csv -> DataSource.CACHE)
+        # 1.5 本地 CSV 快取降級鏈 (crypto_trading/data_cache 及 QUANT_LOCAL_STATE_DIR/market_cache -> DataSource.CACHE)
         if allow_cache:
             try:
                 clean_sym = target_symbol.replace("/", "_").replace(":", "_").upper()
-                candidates = sorted(
-                    Path_list
-                    for Path_list in [
-                        os.path.join(self.cache_dir, f"{clean_sym}_{target_timeframe}_180d.csv"),
-                        os.path.join(self.cache_dir, f"{clean_sym}_{target_timeframe}.csv"),
-                    ]
-                    if os.path.exists(Path_list)
-                )
-                if not candidates and os.path.isdir(self.cache_dir):
-                    prefix = f"{clean_sym}_{target_timeframe}_"
-                    for fname in sorted(os.listdir(self.cache_dir)):
-                        if fname.startswith(prefix) and fname.endswith(".csv"):
-                            candidates.append(os.path.join(self.cache_dir, fname))
-                            break
+                fapi_sym = target_symbol.split(":", 1)[0].replace("/", "").upper()
+                search_dirs = [self.cache_dir]
+                local_state_dir = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip() or (r"C:\quant_envs\state" if os.name == "nt" else "")
+                if local_state_dir:
+                    mc_dir = os.path.join(local_state_dir, "market_cache")
+                    if os.path.isdir(mc_dir) and mc_dir not in search_dirs:
+                        search_dirs.append(mc_dir)
+
+                candidates: list[str] = []
+                for cdir in search_dirs:
+                    for fname in (
+                        f"{clean_sym}_{target_timeframe}_180d.csv",
+                        f"{clean_sym}_{target_timeframe}.csv",
+                        f"{fapi_sym}_{target_timeframe}_180d.csv",
+                        f"{fapi_sym}_{target_timeframe}.csv",
+                    ):
+                        fpath = os.path.join(cdir, fname)
+                        if os.path.exists(fpath):
+                            candidates.append(fpath)
+                    if not candidates and os.path.isdir(cdir):
+                        for prefix in (f"{clean_sym}_{target_timeframe}_", f"{fapi_sym}_{target_timeframe}_"):
+                            for fname in sorted(os.listdir(cdir)):
+                                if fname.startswith(prefix) and fname.endswith(".csv"):
+                                    candidates.append(os.path.join(cdir, fname))
+                                    break
+                            if candidates:
+                                break
+                    if candidates:
+                        break
                 if candidates:
                     cdf = pd.read_csv(candidates[0])
                     ts_col = "timestamp" if "timestamp" in cdf.columns else ("datetime" if "datetime" in cdf.columns else None)
@@ -250,8 +269,8 @@ class CryptoDataLoader:
                         )
             except DataQualityError:
                 raise
-            except Exception:
-                pass
+            except Exception as _cache_exc:
+                _logger.warning("Local OHLCV cache read failed for %s (%s): %s", target_symbol, target_timeframe, _cache_exc)
 
         # 2. 備援或測試模式判定
         if not allow_synthetic:

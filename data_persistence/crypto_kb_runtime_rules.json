@@ -1,0 +1,163 @@
+{
+  "compiled_at_utc": "2026-12-07T21:40:50.703048+00:00",
+  "source_kb": "crypto_quant_kb_v67.json.gz",
+  "audit": {
+    "source_kb": "crypto_quant_kb_v67.json.gz",
+    "uncompressed_mb": 7.33,
+    "estimated_raw_tokens": 2560596,
+    "total_papers": 10589,
+    "pillars": {
+      "general_quant_and_other": 8051,
+      "defi_mev_and_stablecoin": 733,
+      "fee_slippage_and_execution": 529,
+      "crash_regime_and_trend": 299,
+      "order_flow_and_microstructure": 267,
+      "funding_basis_and_carry": 230,
+      "ml_fdr_and_validation": 225,
+      "volatility_and_tail_risk": 164,
+      "cross_sectional_and_alt_alpha": 91
+    },
+    "actionable_rules_count": 16
+  },
+  "pillar_counts": {
+    "general_quant_and_other": 8051,
+    "defi_mev_and_stablecoin": 733,
+    "fee_slippage_and_execution": 529,
+    "crash_regime_and_trend": 299,
+    "order_flow_and_microstructure": 267,
+    "funding_basis_and_carry": 230,
+    "ml_fdr_and_validation": 225,
+    "volatility_and_tail_risk": 164,
+    "cross_sectional_and_alt_alpha": 91
+  },
+  "actionable_rules": [
+    {
+      "id": "CKB-001",
+      "pillar": "order_flow_and_microstructure",
+      "year": 2024,
+      "title": "Are Simple Technical Trading Rules Profitable in Bitcoin Markets?",
+      "implementation_rule": "Never deploy unvalidated technical rules; require out-of-sample post-cost selection and combine orthogonal rules rather than single indicator triggers.",
+      "key_finding": "Tests 75,360 simple technical trading rules across daily and intraday frequencies with FDR multiple-hypothesis control and realistic transaction costs; portfolios of FDR-selected rules outperform buy-and-hold out-of-sample on a risk-adjusted basis."
+    },
+    {
+      "id": "CKB-002",
+      "pillar": "order_flow_and_microstructure",
+      "year": 2022,
+      "title": "Technical analysis in cryptocurrency markets: Do transaction costs and bubbles matter?",
+      "implementation_rule": "Focus 1m/3m execution on highest-liquidity USDT-M pairs (BTCUSDT, ETHUSDT, SOLUSDT) and enforce explicit per-pair fee gates.",
+      "key_finding": "Evaluates 69 technical rules on daily and 1-minute returns (2016-2021) with and without transaction costs; costs dramatically erode altcoin profitability while BTC/ETH liquidity retains structural edge."
+    },
+    {
+      "id": "CKB-003",
+      "pillar": "crash_regime_and_trend",
+      "year": 2026,
+      "title": "Intraday price forecasts using candlestick patterns in cryptocurrency markets",
+      "implementation_rule": "Condition candlestick patterns (wick sweep / pin bar / engulfing) on higher-timeframe trend state rather than trading isolated candles.",
+      "key_finding": "Documents intraday predictive power of candlestick reversal/continuation patterns in crypto when conditioned on prevailing trend definition and holding horizon."
+    },
+    {
+      "id": "CKB-005",
+      "pillar": "order_flow_and_microstructure",
+      "year": 2025,
+      "title": "Algorithmic crypto trading using information-driven bars, triple barrier labeling and deep learning",
+      "implementation_rule": "Filter 1m/3m noise bars with a volatility-scaled CUSUM / structural-candle trigger and label conditional probabilities via Triple-Barrier (TP hit before SL within vertical time limit).",
+      "key_finding": "On 2018-2023 BTC/ETH tick data, combining CUSUM event filtering with Triple-Barrier labeling outperforms fixed-time next-bar prediction and stays net-profitable after transaction costs."
+    },
+    {
+      "id": "CKB-006",
+      "pillar": "crash_regime_and_trend",
+      "year": 2026,
+      "title": "Multi-Timeframe Feature Engineering for Bitcoin Market Prediction: A Price-Level-Agnostic Machine Learning Approach",
+      "implementation_rule": "Strictly shift resampled 15m/1h higher-timeframe indicators by 1 completed bar before merging onto 1m/3m execution bars; normalize all features price-level-agnostically (ratios/ATR/z-scores).",
+      "key_finding": "Proves that merging higher-timeframe (HTF) candles onto lower-timeframe bars without shifting HTF bars by 1 completed period inflates ROC-AUC by +0.20 (lookahead bias); causal MTF alignment significantly reduces maximum drawdown."
+    },
+    {
+      "id": "CKB-011",
+      "pillar": "crash_regime_and_trend",
+      "year": 2026,
+      "title": "Regime-switching in bitcoin volatility under global uncertainty: Markov-switching GARCH and hidden Markov Copula approaches",
+      "implementation_rule": "Scale position size inversely with realized volatility regime and separate high-vol vs. normal-vol conditional probability posteriors.",
+      "key_finding": "Confirms Bitcoin operates under sharp volatility regime switches; conditioning strategy parameters and risk scaling on latent regime improves robustness."
+    },
+    {
+      "id": "CKB-012",
+      "pillar": "crash_regime_and_trend",
+      "year": 2026,
+      "title": "Momentum in the Cryptocurrency Market: A Comprehensive Analysis under Realistic Assumptions",
+      "implementation_rule": "Prioritize time-series trend/reversion on liquid majors (BTCUSDT, ETHUSDT, SOLUSDT) with fixed initial hard stops and conservative leverage.",
+      "key_finding": "Under daily mark-to-market liquidation risk, time-series momentum on major cryptocurrencies remains robust whereas leveraged cross-sectional altcoin portfolios frequently liquidate."
+    },
+    {
+      "id": "CKB-014",
+      "pillar": "crash_regime_and_trend",
+      "year": 2026,
+      "title": "Crypto Carry",
+      "implementation_rule": "Apply conformal / tail-risk position scaling and hard stop-loss caps to prevent left-tail liquidation.",
+      "key_finding": "Documents high crypto carry premia accompanied by severe left-tail crash risk during crowded unwinding."
+    },
+    {
+      "id": "v66_003",
+      "pillar": "crash_regime_and_trend",
+      "year": 2025,
+      "title": "Evaluating Trend-Based Strategies in Chinese Commodity Futures Markets",
+      "implementation_rule": "Maintain volatility-scaled trend sizing on 4h Donchian CTA.",
+      "key_finding": "Volatility-managed TSMOM stays robustly profitable net of transaction costs."
+    },
+    {
+      "id": "v66_005",
+      "pillar": "order_flow_and_microstructure",
+      "year": 2026,
+      "title": "On the Quality of Cryptocurrency Markets: Centralized vs. Decentralized Exchanges",
+      "implementation_rule": "Size-segment execution venue routing and fee modeling.",
+      "key_finding": "Fixed gas fees cause CEX-DEX deviations on small tickets while DEXs win on large tickets."
+    },
+    {
+      "id": "v66_006",
+      "pillar": "crash_regime_and_trend",
+      "year": 2026,
+      "title": "Does Speculation in Futures Markets Improve Commodity Hedging Decisions?",
+      "implementation_rule": "Keep portfolio risk overlay strictly variance-minimizing.",
+      "key_finding": "Selective directional hedging increases variance without return; pure risk-minimizing ratios win OOS."
+    },
+    {
+      "id": "v66_009",
+      "pillar": "crash_regime_and_trend",
+      "year": 2026,
+      "title": "Predictability of funding rates",
+      "implementation_rule": "Use DAR funding-rate forecast to time perpetual entry/exit and carry cost.",
+      "key_finding": "Double autoregressive (DAR) models beat no-change benchmarks on Binance/Bybit BTC perpetual funding rates."
+    },
+    {
+      "id": "v66_010",
+      "pillar": "crash_regime_and_trend",
+      "year": 2026,
+      "title": "Trust in a trustless network: The case of the Bitcoin flash crash on May 19, 2021",
+      "implementation_rule": "Enforce Fail-Closed fetch_positions() and exchange-basis sanity check during >10% crashes.",
+      "key_finding": "Binance futures dislocations widened 7x during 30% flash crash due to retail halts and insurance-fund incentives."
+    },
+    {
+      "id": "v67_001",
+      "pillar": "order_flow_and_microstructure",
+      "year": 2025,
+      "title": "Attention-based reading, highlighting, and forecasting of the limit order book",
+      "implementation_rule": "Weight multi-level L2 order-book imbalance by recent volume-change salience across top-10 levels.",
+      "key_finding": "Spatiotemporal attention forecasts full multi-level Coinbase crypto LOB prices and volumes with lower error while preserving ordinal book structure."
+    },
+    {
+      "id": "v67_002",
+      "pillar": "crash_regime_and_trend",
+      "year": 2026,
+      "title": "FineFT: Efficient and Risk-Aware Ensemble Reinforcement Learning for Futures Trading",
+      "implementation_rule": "Route out-of-distribution crash regimes to a dedicated conservative risk-mitigating policy rather than scaling normal trend weights.",
+      "key_finding": "Selective TD ensemble Q-learning with VAE out-of-distribution capability-boundary routing on 5x crypto futures cuts risk by >40% while lifting profit."
+    },
+    {
+      "id": "v67_003",
+      "pillar": "order_flow_and_microstructure",
+      "year": 2026,
+      "title": "Deviations from tradition: stylized facts in the era of DeFi",
+      "implementation_rule": "Incorporate MEV/DeFi dislocation spikes into CEX liquidity-stress and spread-widening throttles.",
+      "key_finding": "Documents empirical stylized facts of DeFi/MEV order-flow toxicity and AMM-vs-CEX spread dislocations relative to traditional market microstructure."
+    }
+  ]
+}

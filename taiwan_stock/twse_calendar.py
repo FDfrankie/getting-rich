@@ -1,7 +1,10 @@
 """Official TWSE trading calendar (2025-2027 holiday schedule + optional exchange_calendars XTAI)."""
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime, timedelta, timezone
+
+_logger = logging.getLogger(__name__)
 
 try:
     from zoneinfo import ZoneInfo
@@ -59,7 +62,7 @@ def is_twse_trading_day(dt: date | datetime | None = None) -> bool:
     if _XTAI_CAL is not None:
         try:
             return bool(_XTAI_CAL.is_session(target.isoformat()))
-        except Exception:
-            pass
+        except Exception as _cal_exc:
+            _logger.debug("exchange_calendars XTAI check failed for %s: %s", target, _cal_exc)
 
     return True

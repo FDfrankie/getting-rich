@@ -2135,8 +2135,8 @@ def generate_alpha_description_with_gemini_fallback(
                     if _is_valid_three_part_description(txt):
                         _save_cached_alpha_description(db_path, expr_hash, txt, f"gemini:{model}")
                         return txt
-        except Exception:
-            pass
+        except Exception as _desc_exc:
+            _logger.debug("Gemini alpha description generation fallback: %s", _desc_exc)
 
     fallback = build_formula_aware_description(
         expr,

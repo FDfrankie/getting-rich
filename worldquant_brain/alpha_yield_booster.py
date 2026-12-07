@@ -1,9 +1,12 @@
 """Alpha Yield Booster: cross-domain orthogonal combos, smart universe/neutralization rotation, and gate-specific near-miss repair."""
 from __future__ import annotations
 
+import logging
 import os
 import random
 from typing import Any
+
+_logger = logging.getLogger(__name__)
 
 
 _HIGH_YIELD_ATOMS: dict[str, list[str]] = {
@@ -90,8 +93,8 @@ def generate_smart_settings(domain: str = "") -> dict[str, Any]:
                 _decay = int(_picked.get("decay", _decay))
             _neut = str(_picked.get("neutralization") or _neut)
             _max_trade = str(_picked.get("maxTrade") or "OFF")
-        except Exception:
-            pass
+        except Exception as _pick_exc:
+            _logger.debug("Multi-region pyramid pick fallback to default: %s", _pick_exc)
     _cfg = {
         "instrumentType": "EQUITY",
         "region": _region,
@@ -111,8 +114,8 @@ def generate_smart_settings(domain: str = "") -> dict[str, Any]:
         try:
             from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
             _cfg = sanitize_regional_sim_settings(_cfg, consultant_mode=_cons)
-        except Exception:
-            pass
+        except Exception as _san_exc:
+            _logger.debug("Regional sim settings sanitization skipped: %s", _san_exc)
     if os.getenv("IQC_USE_TEST_PERIOD", "false").lower() == "true":
         _cfg["testPeriod"] = os.getenv("IQC_TEST_PERIOD", "P1Y")
     return _cfg
@@ -269,8 +272,8 @@ def precision_repair_near_miss(
                 _cur_u = str(base.get("universe") or _univs[0])
                 _alts = [u for u in _univs if u != _cur_u]
                 s["universe"] = _alts[0] if _alts else _univs[0]
-            except Exception:
-                pass
+            except Exception as _uni_exc:
+                _logger.debug("Region universe lookup fallback for %s: %s", _reg_u, _uni_exc)
         s["neutralization"] = "INDUSTRY" if str(base.get("neutralization", "SUBINDUSTRY")) == "SUBINDUSTRY" else "SUBINDUSTRY"
         repairs.append({
             "name": f"Repair_Universe_{s['universe']}",

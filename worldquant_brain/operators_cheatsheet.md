@@ -11,9 +11,9 @@ WorldQuant BRAIN 使用專屬的向量化表達式語法（Expressions）。掌�
 | :--- | :--- | :--- |
 | `rank(x)` | `rank(close)` | 將橫截面上數值排序並均勻映射至 [0, 1] 區間 |
 | `scale(x, a)` | `scale(alpha, 1)` | 重新縮放數值，使得所有股票的絕對值總和等於 `a` (預設為 1) |
-| `group_rank(x, group)` | `group_rank(pe, industry)` | 在同一個產業/板塊內部計算排序 (產業內相對強弱) |
+| `group_rank(x, group)` | `group_rank(ebitda / cap, industry)` | 在同一個產業/板塊內部計算排序 (產業內相對強弱) |
 | `group_neutralize(x, group)` | `group_neutralize(alpha, subindustry)` | 減去該產業平均值，消除行業風險敞口 (極度重要！) |
-| `quantile(x)` | `quantile(volume)` | 橫截面分位數計算 |
+| `quantile(x, driver=...)` | `quantile(rank(volume), driver="gaussian")` | 橫截面分位數映射（Gaussian / Uniform / Cauchy） |
 
 ---
 
@@ -26,11 +26,11 @@ WorldQuant BRAIN 使用專屬的向量化表達式語法（Expressions）。掌�
 | `ts_mean(x, d)` | `ts_mean(volume, 10)` | 過去 `d` 天的簡單算術平均值 (SMA) |
 | `ts_decay_linear(x, d)`| `ts_decay_linear(returns, 5)` | 線性衰減加權移動平均 (越靠近今天權重越大，能有效平滑換手率！) |
 | `ts_std_dev(x, d)` | `ts_std_dev(close, 20)` | 過去 `d` 天滾動歷史標準差 (波動率) |
-| `ts_correlation(x, y, d)` | `ts_correlation(close, volume, 20)` | 過去 `d` 天 `x` 與 `y` 的滾動皮爾森相關係數 |
+| `ts_corr(x, y, d)` | `ts_corr(close, volume, 20)` | 過去 `d` 天 `x` 與 `y` 的滾動皮爾森相關係數 |
 | `ts_delta(x, d)` | `ts_delta(close, 5)` | 今日數值減去 `d` 天前數值的變動量 ($x_t - x_{t-d}$) |
 | `ts_delay(x, d)` | `ts_delay(close, 1)` | 取 `d` 天前的歷史數值 ($x_{t-d}$) |
-| `ts_argmax(x, d)` | `ts_argmax(high, 20)` | 過去 `d` 天內最大值出現在第幾天 |
-| `ts_argmin(x, d)` | `ts_argmin(low, 20)` | 過去 `d` 天內最小值出現在第幾天 |
+| `ts_arg_max(x, d)` | `ts_arg_max(high, 20)` | 過去 `d` 天內最大值出現在第幾天 |
+| `ts_arg_min(x, d)` | `ts_arg_min(low, 20)` | 過去 `d` 天內最小值出現在第幾天 |
 
 ---
 

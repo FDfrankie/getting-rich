@@ -9,11 +9,14 @@ Implements:
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
+
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -165,8 +168,8 @@ class ICStabilityLinearWrapper:
                     self.blend_alpha * (linear_pred / self.linear_scale_)
                     + (1.0 - self.blend_alpha) * (base_pred / self.base_scale_)
                 )
-            except Exception:
-                pass
+            except Exception as _pred_exc:
+                _logger.warning("Base LightGBM predict fallback to linear model: %s", _pred_exc)
         return linear_pred
 
 

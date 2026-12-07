@@ -4,6 +4,8 @@ cd /d "%~dp0"
 title Antigravity Quant Platform (Port 8999)
 
 set "BRAIN_DISABLE_WEB_UI_MINER=true"
+if not defined QUANT_LOCAL_STATE_DIR set "QUANT_LOCAL_STATE_DIR=C:\quant_envs\state"
+if not defined QUANT_LOCAL_RUNTIME_DIR set "QUANT_LOCAL_RUNTIME_DIR=C:\quant_envs\runtime"
 
 set "VENV_PY=C:\quant_envs\antigravity\Scripts\python.exe"
 if not exist "%VENV_PY%" set "VENV_PY=%~dp0..\.quant_envs\antigravity\Scripts\python.exe"

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import math
 import os
 import pathlib
@@ -613,7 +614,7 @@ def write_profitability_report(
         },
         "results": [asdict(r) for r in results],
     }
-    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8", newline="\n")
 
     lines = [
         "# Crypto USDT-M Walk-Forward OOS Profitability Gate Report (P55 Institutional Suite (Zero Phantom Re-Entry))",
@@ -633,8 +634,26 @@ def write_profitability_report(
             f"{r.profit_factor:.2f} | {r.sharpe_annualized:.2f} | {r.max_drawdown_pct:.2f}% | "
             f"{r.buy_hold_return_pct:+.2f}% | **{verdict}** |"
         )
-    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return json_path, md_path
+
+
+def resolve_market_cache_dir(project_root: pathlib.Path = PROJECT_ROOT) -> pathlib.Path:
+    """Resolve market_cache directory off cloud-synced Drive onto local state storage."""
+    explicit = os.getenv("CRYPTO_MARKET_CACHE_DIR", "").strip()
+    if explicit:
+        return pathlib.Path(explicit)
+    state_env = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip()
+    if state_env:
+        return pathlib.Path(state_env) / "market_cache"
+    try:
+        from data_persistence.state_paths import is_cloud_synced_path
+        cloud_repo = is_cloud_synced_path(project_root)
+    except ImportError:
+        cloud_repo = False
+    if os.name == "nt" and cloud_repo:
+        return pathlib.Path(r"C:\quant_envs\state") / "market_cache"
+    return project_root / "data_persistence" / "market_cache"
 
 
 def main() -> int:
@@ -646,7 +665,7 @@ def main() -> int:
     parser.add_argument("--bars-4h", type=int, default=4400)
     args = parser.parse_args()
 
-    cache_dir = PROJECT_ROOT / "data_persistence" / "market_cache"
+    cache_dir = resolve_market_cache_dir(PROJECT_ROOT)
     results: list[WalkForwardMetrics] = []
 
     btc_ref_3m = fetch_binance_usdt_klines("BTCUSDT", "3m", args.bars_3m, cache_dir=cache_dir)
@@ -798,8 +817,8 @@ def main() -> int:
                     execution_mode="MAKER_ADAPTIVE",
                 )
             )
-        except Exception:
-            pass
+        except Exception as _ra_exc:
+            logging.getLogger(__name__).warning("RegimeAdaptiveRouter walk-forward skipped for %s: %s", sym, _ra_exc)
 
     jp, mp = write_profitability_report(results, PROJECT_ROOT / "data_persistence")
     print(f"Wrote Walk-Forward Profitability Report: {jp} & {mp}")
