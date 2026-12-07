@@ -2568,3 +2568,17 @@ def build_gold_safe_ols_regression_neut(data1: str, data2: str, group: str = "ma
         f"w = group_sum(dx * dy, g) / (group_sum(dx * dx, g) + 0.000001); "
         f"b = mean_y - w * mean_x; {data1} - ({data2} * w + b)"
     )
+def filter_batch_canonical_equiv(batch: list[dict[str, Any]], seen_keys: set[str] | None = None) -> list[dict[str, Any]]:
+    """P122_FILTER_BATCH_CANONICAL_EQUIV: Prune mathematically equivalent monotone/alias clones pre-sim."""
+    from worldquant_brain.canonical_ast import canonical_equivalence_key
+    seen = seen_keys if seen_keys is not None else set()
+    out: list[dict[str, Any]] = []
+    for item in batch:
+        expr = str((item or {}).get('expression') or '')
+        key = canonical_equivalence_key(expr) if expr else ''
+        if key and key in seen:
+            continue
+        if key:
+            seen.add(key)
+        out.append(item)
+    return out

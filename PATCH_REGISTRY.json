@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "updated_utc": "2026-12-07T06:08:39.699786+00:00",
-  "head_applied_patch": "P121",
-  "next_patch_id": 122,
+  "updated_utc": "2026-12-07T06:28:32.349720+00:00",
+  "head_applied_patch": "P122",
+  "next_patch_id": 123,
   "rules_for_all_ai": [
     "Read PATCH_REGISTRY.json FIRST before inventing any P### number.",
     "For WorldQuant BRAIN submission rules, read docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md.",

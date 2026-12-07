@@ -580,3 +580,81 @@ def diff_ast_edit(
         "parent_ast": p_ast,
         "child_ast": c_ast,
     }
+# =============================================================================
+# P122_CANONICAL_EQUIVALENCE_DEDUP
+# =============================================================================
+_P122_MONOTONE_INNER_OPS: frozenset[str] = frozenset({"rank", "quantile", "zscore"})
+
+
+def _p122_strip_balanced_call(expr: str, outer_name: str) -> str:
+    """Recursively collapse rank(quantile(X)) / rank(rank(X)) / rank(zscore(X)) -> rank(X)."""
+    import re
+    s = expr
+    changed = True
+    while changed:
+        changed = False
+        pattern = re.compile(rf"\b{outer_name}\s*\(\s*(rank|quantile|zscore)\s*\(", re.IGNORECASE)
+        m = pattern.search(s)
+        if not m:
+            break
+        inner_start = m.end() - 1  # '(' of inner op
+        depth = 0
+        inner_end = -1
+        for idx in range(inner_start, len(s)):
+            if s[idx] == "(":
+                depth += 1
+            elif s[idx] == ")":
+                depth -= 1
+                if depth == 0:
+                    inner_end = idx
+                    break
+        if inner_end > inner_start:
+            inner_arg = s[inner_start + 1 : inner_end]
+            # Only unwrap single-argument calls (no top-level comma inside inner op)
+            c_depth = 0
+            has_comma = False
+            for ch in inner_arg:
+                if ch == "(":
+                    c_depth += 1
+                elif ch == ")":
+                    c_depth -= 1
+                elif ch == "," and c_depth == 0:
+                    has_comma = True
+                    break
+            if not has_comma:
+                s = s[: m.start()] + f"{outer_name}({inner_arg}" + s[inner_end + 1 :]
+                changed = True
+    return s
+
+
+def canonical_equivalence_key(expression: str) -> str:
+    """P122: Mathematical equivalence key collapsing monotone rank wrappers & vec_avg/mean_ aliases."""
+    import hashlib
+    import re
+
+    s = re.sub(r"\s+", "", str(expression or "")).lower()
+    if not s:
+        return ""
+    # Normalize mean_<field> -> vec_avg(<field>)
+    s = re.sub(r"\bmean_([a-z0-9_]+)\b", r"vec_avg(\1)", s)
+    # Normalize vec_sum on daily indicator/flag fields -> vec_avg
+    s = re.sub(r"\bvec_sum\(([a-z0-9_]*(?:is_active_filer|flag|indicator)[a-z0-9_]*)\)", r"vec_avg(\1)", s)
+    # Collapse redundant monotone inner ops inside rank(...) and group_rank(...)
+    s = _p122_strip_balanced_call(s, "rank")
+    s = _p122_strip_balanced_call(s, "group_rank")
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()[:24]
+
+
+def dedup_candidates_by_equivalence(items: list[dict]) -> list[dict]:
+    """Keep first/highest-priority candidate per canonical equivalence key."""
+    seen: set[str] = set()
+    kept: list[dict] = []
+    for item in items:
+        expr = str((item or {}).get("expression") or "")
+        key = canonical_equivalence_key(expr) if expr else ""
+        if key and key in seen:
+            continue
+        if key:
+            seen.add(key)
+        kept.append(item)
+    return kept

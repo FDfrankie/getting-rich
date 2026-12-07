@@ -1225,6 +1225,27 @@ class BrainSubmitAPIMixin:
             conn.close()
         return {"dedup_skipped": dedup_skipped, "invalid_removed": invalid_removed}
 
+    @staticmethod
+    def dedup_candidates_by_metric_signature(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """P122_METRIC_SIGNATURE_DEDUP: Collapse identical (region, sharpe@2dp, fitness@2dp, turnover@4dp) twins."""
+        seen_sigs: set[tuple[str, float, float, float]] = set()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r) if not isinstance(r, dict) else r
+            sett = d.get("settings") if isinstance(d.get("settings"), dict) else {}
+            reg = str(d.get("region") or sett.get("region") or "USA").strip().upper()
+            sig = (
+                reg,
+                round(safe_float(d.get("sharpe"), 0.0), 2),
+                round(safe_float(d.get("fitness"), 0.0), 2),
+                round(safe_float(d.get("turnover"), 0.0), 4),
+            )
+            if sig in seen_sigs:
+                continue
+            seen_sigs.add(sig)
+            out.append(r)
+        return out
+
     def flush_daily_candidates(self, day_str: str | None = None, max_daily_submissions: int | None = None) -> list[dict[str, Any]]:
         """Submit pending candidates up to the remaining daily quota.
         P37: Defaults to reverse order ('worst_first': fitness ASC, sharpe ASC, score ASC)
@@ -1336,6 +1357,8 @@ class BrainSubmitAPIMixin:
 
         # P79: In Consultant cluster_ladder mode, filter by Value Factor, rank families best_first,
         # and admit best representative per skeleton ordered across orthogonal families.
+        if eligible_rows:
+            eligible_rows = self.dedup_candidates_by_metric_signature(eligible_rows)
         if order_mode == "cluster_ladder" and eligible_rows:
             try:
                 from worldquant_brain.consultant_rules import order_candidates_cluster_ladder
