@@ -974,14 +974,16 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             _add_qty = min(_add_qty, max(0.0, float(max_notional_usdt) / current_price))
                         if free_balance_usdt is not None and float(free_balance_usdt) >= 0:
                             _add_qty = min(_add_qty, max(0.0, (float(free_balance_usdt) * _pyr_max_lev * 0.90) / current_price))
-                        # P108 fail-closed exchange liquidation verification before live pyramiding
+                        # P118_LIVE_LIQ_GUARD_FIXED: Correct kwargs + fail-closed dict check
                         if self.execution_mode in ("BITUNIX_LIVE", "BINANCE_TESTNET") and hasattr(self.risk_manager, "verify_exchange_liquidation_price"):
                             _liq_chk = self.risk_manager.verify_exchange_liquidation_price(
-                                mark_price=current_price,
-                                position_side="SHORT",
+                                entry_price=float(getattr(self, "entry_price", current_price) or current_price),
+                                stop_loss_price=float(getattr(self, "active_stop_loss", current_price * 1.08) or (current_price * 1.08)),
+                                side="SHORT",
                                 exchange_liq_price=getattr(self, "exchange_liq_price", None),
                             )
-                            if not bool(getattr(_liq_chk, "allowed", True)):
+                            _liq_ok = bool(_liq_chk.get("allowed", False)) if isinstance(_liq_chk, dict) else bool(getattr(_liq_chk, "allowed", False))
+                            if not _liq_ok:
                                 _add_qty = 0.0
                     if _add_qty >= _min_qty:
                         _prev_pos = float(self.position)
@@ -1088,7 +1090,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             ) is not False:
                 self._record_close_state("LONG")
                 return
-        if self.position_side == "SHORT" and self.position >= _min_qty and _exit_sig == -1:
+        # P118_GUARD_DONCHIAN_EXIT_DURING_PYRAMID: Let tiered Chandelier govern pyramided crash shorts
+        if self.position_side == "SHORT" and self.position >= _min_qty and _exit_sig == -1 and not getattr(self, "pyramid_managed_stop", False):
             if self.execute_order(
                 "BUY",
                 self.position,

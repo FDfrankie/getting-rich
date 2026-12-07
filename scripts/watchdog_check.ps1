@@ -21,6 +21,8 @@ try {
     }
 
 $localStateDir = if ($env:QUANT_LOCAL_STATE_DIR) { $env:QUANT_LOCAL_STATE_DIR.Trim() } else { "C:\quant_envs\state" }
+# P118_EXPORT_LOCAL_STATE_DIR: Keep lockfiles off Google Drive
+$env:QUANT_LOCAL_STATE_DIR = $localStateDir
 $auditLog = if ($env:QUANT_WATCHDOG_AUDIT_LOG) { $env:QUANT_WATCHDOG_AUDIT_LOG } else { "$dir\data_persistence\watchdog_audit.log" }
 $authStatePath = if ($env:QUANT_AUTH_STATE_PATH) { $env:QUANT_AUTH_STATE_PATH } else { Join-Path $localStateDir "brain_auth_state.json" }
 $wdStatePath = if ($env:QUANT_WATCHDOG_STATE_PATH) { $env:QUANT_WATCHDOG_STATE_PATH } else { Join-Path $localStateDir "watchdog_restart_state.json" }
@@ -206,7 +208,7 @@ try {
 }
 
 # 3. Keep headless_crypto_bot.py running as a single instance on Prejudge-approved (strategy, symbol, tf) profiles (P86)
-$env:BRAIN_AUTO_SUBMIT_ENABLED = "false"
+# P118_RESPECT_DOTENV_AUTO_SUBMIT: Do not override .env BRAIN_AUTO_SUBMIT_ENABLED
 try {
     if ($cryptoProcs.Count -eq 0) {
         $cryptoProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)

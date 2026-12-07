@@ -2568,7 +2568,7 @@ class BrainSubmitAPIMixin:
     ) -> dict[str, Any]:
         if getattr(self, "offline_mode", True) or not alpha_id:
             return {"ok": False, "max_corr": None, "reason": "OFFLINE_OR_EMPTY"}
-        url = f"{self.base_url}/alphas/{alpha_id}/correlations/{kind}"
+        url = f"{getattr(self, 'BASE_URL', None) or getattr(self, 'base_url', 'https://api.worldquantbrain.com')}/alphas/{alpha_id}/correlations/{kind}"
         _sleep = sleep_fn or time.sleep
         deadline = time.monotonic() + max(1.0, float(max_wait_sec))
         polls = max(1, int(max_polls))

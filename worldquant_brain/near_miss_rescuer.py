@@ -214,7 +214,11 @@ def run_offline_cooldown_prescreen_cycle(
         batch = [{"expression": e, "settings": {"region": reg_u, "delay": 1}} for e in default_seeds]
         kept = screener.screen_batch(batch, top_k=len(batch), allow_download=False)
         # Hard guard: zero negative Sharpe may ever pass
-        pos_kept = [item for item in kept if float(item.get("local_sharpe", 1.0) or 0.0) > 0.0]
+        # P118_NESTED_LOCAL_SHARPE_GUARD: Read nested local_screen.local_sharpe fail-closed (default 0.0)
+        pos_kept = [
+            item for item in kept
+            if float(((item.get("local_screen") or {}).get("local_sharpe") if isinstance(item.get("local_screen"), dict) else item.get("local_sharpe")) or 0.0) > 0.0
+        ]
         summary["accepted"] += len(pos_kept)
         summary["rejected_neg_sharpe"] += max(0, len(batch) - len(pos_kept))
         summary["per_region"][reg_u] = {"status": "SCREENED", "accepted": len(pos_kept)}

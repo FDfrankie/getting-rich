@@ -603,24 +603,34 @@ def _ensure_prescreen_queue_schema(conn: Any) -> None:
         conn.execute("ALTER TABLE local_prescreened_alphas ADD COLUMN delay INTEGER NOT NULL DEFAULT 1")
 
 
-def enqueue_prescreened_candidates(db_path: str | Path, results: list[LocalPreScreenResult]) -> int:
-    """Persist passing offline pre-screened candidates into SQLite queue with zero API calls."""
+def enqueue_prescreened_candidates(
+    db_path: str | Path,
+    results: list[LocalPreScreenResult],
+    *,
+    region: str = "USA",
+    delay: int = 1,
+) -> int:
+    """P118_PERSIST_REGION_DELAY: Persist passing offline pre-screened candidates with explicit region & delay."""
     passing = [r for r in results if r.passed and not r.bypassed_non_pv]
     if not passing:
         return 0
     from quant_core.db import managed_connection
 
+    reg_u = str(region or "USA").strip().upper() or "USA"
+    delay_i = int(delay if delay is not None else 1)
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc).isoformat()
     inserted = 0
     with managed_connection(str(db_path), immediate_write=True) as conn:
         _ensure_prescreen_queue_schema(conn)
         for r in passing:
+            r_reg = str(getattr(r, "region", None) or reg_u).strip().upper() or reg_u
+            r_del = int(getattr(r, "delay", None) if getattr(r, "delay", None) is not None else delay_i)
             cur = conn.execute(
                 """INSERT OR IGNORE INTO local_prescreened_alphas
-                   (expr_hash, expression, local_sharpe, local_fitness, local_turnover, max_vault_corr, priority, status, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, 'HIGH_LOCAL_PRESCREENED', 'PENDING_API_UNLOCK', ?)""",
-                (r.expr_hash, r.expression, r.local_sharpe, r.local_fitness, r.local_turnover, r.max_vault_corr, now),
+                   (expr_hash, expression, local_sharpe, local_fitness, local_turnover, max_vault_corr, priority, status, created_at, region, delay)
+                   VALUES (?, ?, ?, ?, ?, ?, 'HIGH_LOCAL_PRESCREENED', 'PENDING_API_UNLOCK', ?, ?, ?)""",
+                (r.expr_hash, r.expression, r.local_sharpe, r.local_fitness, r.local_turnover, r.max_vault_corr, now, r_reg, r_del),
             )
             inserted += cur.rowcount
     return inserted

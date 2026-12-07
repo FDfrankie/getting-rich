@@ -495,14 +495,7 @@ class BitunixClient:
             "message": f"[Bitunix 實盤] 已結清所有部位 ({count} 筆持倉已處理)",
         }
 
-
-if __name__ == "__main__":
-    client = BitunixClient()
-    print("=== Bitunix 實盤客戶端模組檢測 ===")
-    print("Ticker:", client.fetch_ticker("BTC/USDT"))
-    print("Balance:", client.fetch_balance())
-
-
+    # P118_BITUNIX_CLASS_METHODS_FIXED
     # --- P108 Live Execution Completeness Additions ---
     def set_leverage(self, symbol: str, leverage: int) -> dict[str, Any]:
         lev = max(1, min(20, int(leverage)))
@@ -550,3 +543,10 @@ if __name__ == "__main__":
             close_side = "SELL" if side == "LONG" else "BUY"
             return self.create_order(symbol=symbol, side=close_side, order_type="market", amount=close_qty, reduce_only=True)
         return {"success": False, "message": f"No open position found for {symbol}"}
+
+
+if __name__ == "__main__":
+    client = BitunixClient()
+    print("=== Bitunix 實盤客戶端模組檢測 ===")
+    print("Ticker:", client.fetch_ticker("BTC/USDT"))
+    print("Balance:", client.fetch_balance())

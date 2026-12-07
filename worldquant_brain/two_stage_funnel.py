@@ -2489,7 +2489,7 @@ def build_four_track_candidates(
 
 
 LOCKED_ABOVE_GOLD_OPERATORS: frozenset[str] = frozenset({
-    "regression_neut", "ts_ir", "ts_decay_exp_window", "clamp", "keep", "convert",
+    "regression_neut", "ts_ir", "ts_max", "ts_min",  # P118_ADD_TS_MAX_MIN_LOCK "ts_decay_exp_window", "clamp", "keep", "convert",
     "vec_ir", "vec_skewness", "vec_kurtosis", "scale_down", "to_nan", "jump_decay",
     "group_max", "group_min",
 })

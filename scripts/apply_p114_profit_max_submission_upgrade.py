@@ -342,7 +342,7 @@ def patch_submit_api(repo_root: Path) -> bool:
             "            return False\n"
             "        if getattr(self, \"_p114_corr_prefetch_running\", False):\n"
             "            return False\n"
-            "        db_p = self._vault_db_path()\n"
+            "        db_p = Path(self._quota_db())\n"
             "        targets = [\n"
             "            (str(c.get(\"alpha_id\") or \"\"), bool(c.get(\"p114_power_pool_ac_safe\")))\n"
             "            for c in candidates\n"
@@ -500,7 +500,7 @@ def write_p114_test(repo_root: Path) -> bool:
 from __future__ import annotations
 
 from worldquant_brain.consultant_rules import order_candidates_cluster_ladder
-from worldquant_brain.submit_api import BrainSubmitMixin
+from worldquant_brain.submit_api import BrainSubmitAPIMixin
 
 
 def test_p114_live_pyramid_ev_and_value_factor_tier_ranking() -> None:
@@ -607,7 +607,7 @@ def test_p114_async_prod_corr_retry_after_polling() -> None:
                 return _Resp(200, b"", ra="1.0")
             return _Resp(200, b'{"max": 0.42, "min": -0.11}', payload={"max": 0.42, "min": -0.11})
 
-    class _FakeSubmit(BrainSubmitMixin):
+    class _FakeSubmit(BrainSubmitAPIMixin):
         offline_mode = False
         base_url = "https://api.worldquantbrain.com"
         session = _Sess()

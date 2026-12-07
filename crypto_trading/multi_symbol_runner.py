@@ -197,7 +197,10 @@ class MultiSymbolBotManager:
         above_principal: bool = False,
         allow_pyramid_leverage: bool = False,
     ) -> PortfolioAllocationDecision:
-        total_eq = sum(self._bot_mark_equity(b, mark_prices) for b in self.bots.values()) / max(1, len(self.bots))
+        # P118_NO_4BOT_EQUITY_DILUTION: Preserve pyramiding bot mark equity without 1/N dilution
+        _avg_eq = sum(self._bot_mark_equity(b, mark_prices) for b in self.bots.values()) / max(1, len(self.bots))
+        _sym_bot = self.bots.get(symbol)
+        total_eq = max(_avg_eq, self._bot_mark_equity(_sym_bot, mark_prices)) if (allow_pyramid_leverage and _sym_bot is not None) else _avg_eq
         self.portfolio_allocator.update_equity(total_eq)
         scaled_req = float(requested_notional_usdt)
         if not is_reduce_only and realized_ann_vol is not None and realized_ann_vol > 1e-6:
@@ -295,7 +298,9 @@ class MultiSymbolBotManager:
                         btc_df_cache[bot_tf] = btc_df
 
                 try:
-                    bot.step(max_notional_usdt=approved_notional, btc_df=btc_df, free_balance_usdt=float(getattr(bot, 'balance_usdt', 0.0) or 0.0))
+                    # P118_PYRAMID_MARK_EQUITY_FREE_BAL: Use mark equity when pyramiding unrealized profit
+                    _fb_usdt = self._bot_mark_equity(bot, mark_prices) if getattr(bot, 'position', 0.0) > 0 else float(getattr(bot, 'balance_usdt', 0.0) or 0.0)
+                    bot.step(max_notional_usdt=approved_notional, btc_df=btc_df, free_balance_usdt=_fb_usdt)
                 except TypeError:
                     try:
                         bot.step(max_notional_usdt=approved_notional, btc_df=btc_df)
