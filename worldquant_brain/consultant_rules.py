@@ -2012,3 +2012,138 @@ def classify_alpha_submission_track(
         "eligible": False,
         "reason": f"Below Regular (Sharpe>={min_sh}, Fitness>={min_fit}) and Power Pool criteria",
     }
+# =============================================================================
+# P119_GEMINI_HYBRID_DESCRIPTION_ENGINE
+# =============================================================================
+def _is_valid_three_part_description(text: str) -> bool:
+    t = str(text or "").strip()
+    if len(t) < 120:
+        return False
+    return (
+        "Idea:" in t
+        and "Rationale for data used:" in t
+        and "Rationale for operators used:" in t
+    )
+
+
+def _load_cached_alpha_description(db_path: str | Path | None, expr_hash: str) -> str | None:
+    if not db_path:
+        return None
+    try:
+        import sqlite3
+        p = Path(db_path)
+        if not p.exists():
+            return None
+        conn = sqlite3.connect(str(p), timeout=5.0)
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS alpha_description_cache ("
+                "expr_hash TEXT PRIMARY KEY, description TEXT NOT NULL, source TEXT NOT NULL, updated_at TEXT NOT NULL)"
+            )
+            row = conn.execute(
+                "SELECT description FROM alpha_description_cache WHERE expr_hash = ?",
+                (expr_hash,),
+            ).fetchone()
+            if row and _is_valid_three_part_description(row[0]):
+                return str(row[0]).strip()
+        finally:
+            conn.close()
+    except Exception:
+        return None
+    return None
+
+
+def _save_cached_alpha_description(db_path: str | Path | None, expr_hash: str, description: str, source: str) -> None:
+    if not db_path or not _is_valid_three_part_description(description):
+        return
+    try:
+        import sqlite3
+        from datetime import datetime, timezone
+        p = Path(db_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(p), timeout=5.0)
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS alpha_description_cache ("
+                "expr_hash TEXT PRIMARY KEY, description TEXT NOT NULL, source TEXT NOT NULL, updated_at TEXT NOT NULL)"
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO alpha_description_cache (expr_hash, description, source, updated_at) VALUES (?, ?, ?, ?)",
+                (expr_hash, description.strip(), source, datetime.now(timezone.utc).isoformat()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        return
+
+
+def generate_alpha_description_with_gemini_fallback(
+    expression: str,
+    *,
+    region: str = "USA",
+    delay: int = 1,
+    category: str = "",
+    track: str = "POWER_POOL_COMBINED",
+    db_path: str | Path | None = None,
+    timeout: float = 12.0,
+) -> str:
+    """P119: Generate high-quality 3-section BRAIN description via Gemini API (cached) with deterministic fallback."""
+    import hashlib
+    expr = str(expression or "").strip()
+    if not expr:
+        return build_formula_aware_description(expr, region=region, delay=delay, category=category, track=track)
+
+    expr_hash = hashlib.sha256(f"{region}|{delay}|{expr}".encode("utf-8")).hexdigest()[:32]
+    cached = _load_cached_alpha_description(db_path, expr_hash)
+    if cached:
+        return cached
+
+    api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+    use_gemini = os.getenv("BRAIN_USE_GEMINI_DESC", "true").strip().lower() not in ("0", "false", "no")
+    if api_key and use_gemini:
+        model = (os.getenv("BRAIN_GEMINI_DESC_MODEL") or "gemini-2.5-flash").strip()
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        prompt = (
+            "Write a concise, authentic English WorldQuant BRAIN Power Pool Alpha description "
+            "for the following FastExpr formula. Output ONLY the exact three sections below "
+            "(no markdown fences, no bullet points, total 250-650 characters, naming the exact "
+            "data fields and operators used in the formula):\n\n"
+            "Idea: <economic intuition and market inefficiency captured>\n\n"
+            "Rationale for data used: <economic meaning of each data field and grouping field>\n\n"
+            "Rationale for operators used: <functional role of each operator in the formula>\n\n"
+            f"Region: {region}, Delay: {delay}, Track: {track}\n"
+            f"Formula: {expr}"
+        )
+        try:
+            import requests
+            resp = requests.post(
+                url,
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"temperature": 0.35, "maxOutputTokens": 400},
+                },
+                timeout=timeout,
+            )
+            if resp.status_code == 200:
+                body = resp.json() if resp.content else {}
+                cands = body.get("candidates") if isinstance(body, dict) else []
+                if cands and isinstance(cands[0], dict):
+                    parts = ((cands[0].get("content") or {}).get("parts") or [])
+                    txt = "".join(str(pt.get("text") or "") for pt in parts if isinstance(pt, dict)).strip()
+                    txt = txt.replace("```text", "").replace("```", "").strip()
+                    if _is_valid_three_part_description(txt):
+                        _save_cached_alpha_description(db_path, expr_hash, txt, f"gemini:{model}")
+                        return txt
+        except Exception:
+            pass
+
+    fallback = build_formula_aware_description(
+        expr,
+        region=region,
+        delay=delay,
+        category=category,
+        track=track,
+    )
+    _save_cached_alpha_description(db_path, expr_hash, fallback, "deterministic_fallback")
+    return fallback

@@ -2102,13 +2102,15 @@ class BrainSubmitAPIMixin:
             # P116_FORMULA_AWARE_DESC: Always generate formula-specific 3-section official description
             if _eff_expr:
                 try:
-                    from worldquant_brain.consultant_rules import build_formula_aware_description
-                    _desc_text = build_formula_aware_description(
+                    # P119_USE_GEMINI_DESC_ENGINE: Gemini API (cached) with deterministic fallback
+                    from worldquant_brain.consultant_rules import generate_alpha_description_with_gemini_fallback
+                    _desc_text = generate_alpha_description_with_gemini_fallback(
                         _eff_expr,
                         region=_eff_region,
                         delay=_eff_delay,
                         category=_eff_cat,
                         track=_eff_sub_type,
+                        db_path=(self._quota_db() if hasattr(self, '_quota_db') else None),
                     )
                 except Exception as _fdesc_exc:
                     logger.debug("build_formula_aware_description fallback: %s", _fdesc_exc)

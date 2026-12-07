@@ -270,7 +270,8 @@ class ReserveRetestEngine:
                 quick_mode=False,
             )
             sett["simulationMode"] = "FULL"
-            prio = round(float(r.get("fitness") or 0.0) * 1.5 + float(r.get("sharpe") or 0.0) + 10.0, 4)
+            # P119_RETEST_PRIORITY_AND_US_FIELD_GUARD: FULL retests always outrank QUICK port probes
+            prio = round(float(r.get("fitness") or 0.0) * 1.5 + float(r.get("sharpe") or 0.0) + 15.0, 4)
             jid = _job_id("RESERVE_FULL_RETEST", orig_reg, clean_expr, "FULL")
             jobs.append((jid, "RESERVE_FULL_RETEST", str(r.get("alpha_id") or ""), orig_reg, "FULL", clean_expr, json.dumps(sett), prio))
 

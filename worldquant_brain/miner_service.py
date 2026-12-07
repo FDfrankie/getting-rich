@@ -845,7 +845,13 @@ def run_headless_miner(
     if datasets:
         ds_list = list(datasets)
     else:
-        discovered = fetch_available_datasets(client)
+        # P119_REGIONAL_DATASET_DISCOVERY: Pass active region & universe instead of pinning to USA
+        _disc_reg = str(os.getenv("BRAIN_REGION", "USA")).strip().upper() or "USA"
+        _disc_univ = str(os.getenv("BRAIN_UNIVERSE", "") or ("TOP3000" if _disc_reg in ("USA", "GLB") else "TOP1200")).strip().upper()
+        try:
+            discovered = fetch_available_datasets(client, region=_disc_reg, universe=_disc_univ)
+        except TypeError:
+            discovered = fetch_available_datasets(client)
         if discovered:
             ds_list = [d["id"] for d in discovered]
             print("[AUTO_DATASETS] Discovered from BRAIN /data-sets (by valueScore & uncrowdedness):", ", ".join(f"{d['id']}(vs={d['value_score']:g},alphas={d['alpha_count']})" for d in discovered[:10]))
@@ -855,7 +861,12 @@ def run_headless_miner(
 
     datasets_fields: dict[str, list[str]] = {}
     for ds_id in ds_list:
-        fields = fetch_dataset_fields(client, ds_id, limit=80)
+        _fld_reg = str(os.getenv("BRAIN_REGION", "USA")).strip().upper() or "USA"
+        _fld_univ = str(os.getenv("BRAIN_UNIVERSE", "") or ("TOP3000" if _fld_reg in ("USA", "GLB") else "TOP1200")).strip().upper()
+        try:
+            fields = fetch_dataset_fields(client, ds_id, region=_fld_reg, universe=_fld_univ, limit=80)
+        except TypeError:
+            fields = fetch_dataset_fields(client, ds_id, limit=80)
         if fields:
             datasets_fields[ds_id] = fields
             print(f"[DISCOVERY] Dataset {ds_id}: loaded {len(fields)} candidate fields")
