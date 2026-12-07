@@ -1240,11 +1240,18 @@ def run_headless_miner(
             except Exception as _hexc:
                 print(f"[BACKLOG_HARVEST_WARN] {_hexc}")
         # P117_DEFER_FLUSH_UNTIL_FULL_SIM_DONE: Finish ALL pending FULL 10Y retests before spending daily submit quota
-        _pending_full_retests = (
-            reserve_retest_engine.pending_count()
-            if (reserve_retest_engine is not None and hasattr(reserve_retest_engine, "pending_count"))
-            else 0
-        )
+        # P120_ONLY_WAIT_STAGE2_FULL_PROMOTE: Only hold daily submit for recovered STAGE2_FULL_PROMOTE jobs, not 2,600+ historical ports
+        _pending_full_retests = 0
+        if reserve_retest_engine is not None and getattr(reserve_retest_engine, "db_path", None):
+            try:
+                import sqlite3 as _p120_sq
+                with _p120_sq.connect(str(reserve_retest_engine.db_path), timeout=5.0) as _p120_c:
+                    _p120_row = _p120_c.execute(
+                        "SELECT COUNT(*) FROM reserve_retest_queue WHERE status = 'PENDING' AND job_type = 'STAGE2_FULL_PROMOTE'"
+                    ).fetchone()
+                    _pending_full_retests = int(_p120_row[0]) if _p120_row else 0
+            except Exception:
+                _pending_full_retests = 0
         if _pending_full_retests > 0:
             print(
                 f"[FLUSH_DEFERRED_FOR_FULL_SIM] Holding daily submit until {_pending_full_retests} pending FULL 10Y retest job(s) complete.",

@@ -2147,3 +2147,46 @@ def generate_alpha_description_with_gemini_fallback(
     )
     _save_cached_alpha_description(db_path, expr_hash, fallback, "deterministic_fallback")
     return fallback
+# =============================================================================
+# P120_V183_SURVEY_RULES (2026-12-07..2027-01-03 KOR/HKG/TWN 3X + Official D0)
+# =============================================================================
+P120_MAX_TRADE_MANDATORY_REGIONS: frozenset[str] = frozenset({"ASI", "JPN", "HKG", "KOR", "TWN"})
+P120_NO_NAIVE_SIGN_FLIP_REGIONS: frozenset[str] = frozenset({"KOR", "TWN"})
+P120_OFFICIAL_D0_MIN_SHARPE: float = 2.69
+P120_OFFICIAL_D0_MIN_FITNESS: float = 1.50
+P120_TWN_MIN_MARGIN: float = 0.0010  # 10 bps per v182 official HKG/KOR/TWN guide
+P120_CAMPAIGN_DATASETS_BY_REGION: dict[str, tuple[str, ...]] = {
+    "ASI": ("mdl109", "anl14", "mdl25", "oth466"),
+    "TWN": ("oth423", "mdl25", "fundamental94"),
+    "KOR": ("mdl26", "oth176", "risk72"),
+    "HKG": ("mdl25", "oth466", "mdl31"),
+    "GLB": ("mdl77", "risk62", "anl69"),
+}
+
+
+def is_kor_hkg_twn_campaign_active(now_utc: datetime | None = None) -> bool:
+    """Verified live in v183: KOR/HKG/TWN D1 2X/3X theme runs 2026-12-07 to 2027-01-03."""
+    from datetime import datetime, timezone
+    dt = now_utc or datetime.now(timezone.utc)
+    start = datetime(2026, 12, 7, 0, 0, 0, tzinfo=timezone.utc)
+    end = datetime(2027, 1, 4, 5, 0, 0, tzinfo=timezone.utc)
+    return start <= dt <= end
+
+
+def get_effective_unlocked_regions() -> tuple[str, ...]:
+    """Return all currently live-unlocked regions (13 during KOR/HKG/TWN campaign, 10 otherwise)."""
+    base = ("USA", "JPN", "AMR", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN")
+    if is_kor_hkg_twn_campaign_active():
+        return base + ("KOR", "TWN", "HKG")
+    return base
+
+
+def sanitize_v183_regional_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    """Enforce v182/v183 official regional constraints (maxTrade=ON for ASI/JPN/HKG/KOR/TWN)."""
+    out = dict(settings or {})
+    reg = str(out.get("region") or "USA").strip().upper()
+    if reg in P120_MAX_TRADE_MANDATORY_REGIONS:
+        out["maxTrade"] = "ON"
+    if reg in ("GLB", "EUR") and not out.get("neutralization"):
+        out["neutralization"] = "COUNTRY"
+    return out

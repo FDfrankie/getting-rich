@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "updated_utc": "2026-12-07T04:41:56.486841+00:00",
-  "head_applied_patch": "P119",
-  "next_patch_id": 120,
+  "updated_utc": "2026-12-07T05:14:00.632105+00:00",
+  "head_applied_patch": "P120",
+  "next_patch_id": 121,
   "rules_for_all_ai": [
     "Read PATCH_REGISTRY.json FIRST before inventing any P### number.",
     "For WorldQuant BRAIN submission rules, read docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md.",
@@ -11,11 +11,11 @@
     "NEVER force BRAIN_AUTO_SUBMIT_ENABLED=false; respect .env."
   ],
   "active_kb": {
-    "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v180_clean_quant.json.gz",
+    "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v183_clean_quant.json.gz",
     "crypto": "BRAIN_官方知識庫與研究紀錄/crypto_quant_kb_v67.json.gz"
   },
   "canonical_scripts": {
-    "unsubmitted_sweeper": "scripts/sweep_all_unsubmitted_alphas_v2.py",
+    "unsubmitted_sweeper": "scripts/sweep_all_unsubmitted_alphas_v3.py",
     "catalog_crawler": "scripts/crawl_brain_full_authenticated_catalog.py",
     "panel_cache_builder": "scripts/build_regional_panel_caches.py"
   }

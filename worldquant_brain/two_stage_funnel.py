@@ -2520,3 +2520,28 @@ def load_p109_expanded_seeds() -> list[dict[str, str]]:
         seeds.append({"source": "p109_gold_ops", "id": f"gold_op_{idx}", "expression": tmpl})
     _ = P109_CROSS_REGION_DATASETS
     return seeds
+# =============================================================================
+# P120_V180_V183_SEEDS: Gold-safe, Power-Pool-eligible (<=8 ops, <=3 fields)
+# =============================================================================
+P120_V180_V183_POWER_POOL_SEEDS: tuple[tuple[str, str], ...] = (
+    (
+        "novy_marx_12_7m_mom",
+        "group_rank(ts_delay(close, 147) / ts_delay(close, 252) - 1, subindustry)",
+    ),
+    (
+        "pontiff_woodgate_net_issuance",
+        "group_rank(-ts_delta(sharesout, 252) / ts_delay(sharesout, 252), industry)",
+    ),
+    (
+        "da_gurun_frog_in_the_pan",
+        "group_rank(sign(ts_sum(returns, 252)) * (ts_sum(returns < 0, 252) - ts_sum(returns > 0, 252)), subindustry)",
+    ),
+    (
+        "george_hwang_52w_rank_proxy",
+        "ts_decay_linear(group_rank(ts_rank(close, 252), subindustry), 5)",
+    ),
+    (
+        "v181_asi_currency_safe_ratio",
+        "group_rank(ts_zscore(ts_rank(close / vwap, 20), 60), country)",
+    ),
+)

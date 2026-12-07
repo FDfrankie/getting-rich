@@ -1877,8 +1877,9 @@ class BrainSubmitAPIMixin:
                 max_to = float(get_region_profile(region_val).max_turnover)
             except Exception:
                 max_to = 0.40 if region_val == "IND" else 0.30
-        min_sharpe = 2.00 if delay_val == 0 else (1.58 if is_cons else 1.25)
-        min_fitness = 1.30 if delay_val == 0 else 1.00  # Official BRAIN KB 14220836385687
+        # P120_OFFICIAL_D0_THRESHOLDS: Official v183 consultant-submission-tests D0 Sharpe>2.69, Fit>1.50
+        min_sharpe = 2.69 if delay_val == 0 else (1.58 if is_cons else 1.25)
+        min_fitness = 1.50 if delay_val == 0 else 1.00
         if is_cons:
             try:
                 from worldquant_brain.consultant_rules import get_region_profile
