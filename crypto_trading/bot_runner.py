@@ -152,8 +152,13 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         self.partial_tp_taken = False
         self.pyramided = False
         self.max_stop_loss_pct = float(RISK_PARAMS.get("max_stop_loss_pct", 0.035))
-        self.maker_fee_pct = float(RISK_PARAMS.get("maker_fee_pct", USDT_M_MAKER_FEE_PCT))
-        self.taker_fee_pct = float(RISK_PARAMS.get("taker_fee_pct", USDT_M_TAKER_FEE_PCT))
+        # P129_BITUNIX_EXACT_FEE_TABLE
+        if getattr(self, "exchange_name", "") == "bitunix":
+            self.maker_fee_pct = float(os.getenv("BITUNIX_MAKER_FEE_PCT", "0.0002") or 0.0002)
+            self.taker_fee_pct = float(os.getenv("BITUNIX_TAKER_FEE_PCT", "0.0006") or 0.0006)
+        else:
+            self.maker_fee_pct = float(RISK_PARAMS.get("maker_fee_pct", USDT_M_MAKER_FEE_PCT))
+            self.taker_fee_pct = float(RISK_PARAMS.get("taker_fee_pct", USDT_M_TAKER_FEE_PCT))
         self.trade_logs = []
         self.last_order_info = {}
         # P72: Live-vs-Backtest parity state (cooldown, direction-lock, bar deduplication, hold timer)
@@ -912,7 +917,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         # 2. 判斷是否有停損或平倉信號 (棘輪式移動停損：先檢查硬停損再檢查掛單 Maker 分批/全額停利；同根進場 K 棒不觸發盤中高低點掃損)
         _partial_tp_mult = float(getattr(self.strategy, "partial_tp_atr_mult", 0.0) or 0.0)
         _use_intrabar = (self._entry_bar_ts is None) or (curr_bar_ts != self._entry_bar_ts)
-        if self.position_side in ("LONG", "SHORT") and self.position >= _min_qty and self.entry_price > 0:
+        # P129_SINGLE_STOP_AUTHORITY: skip intrabar wick stop when pyramid tiered stop manages short
+        if self.position_side in ("LONG", "SHORT") and self.position >= _min_qty and self.entry_price > 0 and not (self.position_side == "SHORT" and getattr(self, "pyramid_managed_stop", False)):
             if self._manage_open_position(
                 side=self.position_side,
                 current_price=current_price,
@@ -1003,7 +1009,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         if self.execute_order(
                             "SELL",
                             _add_qty,
-                            current_price * 0.9975,
+                            current_price,
                             reason=f"P104 浮盈滾倉加空 ({_pdec['reason']})",
                             reduce_only=False,
                             prefer_maker=False,

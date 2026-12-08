@@ -78,7 +78,7 @@ def build_near_miss_rescue_mutations(
 ) -> list[dict[str, str]]:
     """Generate targeted BRAIN playbook rescue mutations for a NEAR_MISS alpha."""
     expr = str(expression or "").strip()
-    if not expr:
+    if not expr or float(sharpe or 0.0) <= 0.0:
         return []
     out: list[dict[str, str]] = []
     reason_u = str(fail_reason or "").upper()

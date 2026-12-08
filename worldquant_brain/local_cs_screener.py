@@ -30,11 +30,11 @@ from worldquant_brain.local_alpha_prescreener import (
     enrich_panel_with_shared_factors,
 )
 
-PV_FIELDS = {"close", "open", "high", "low", "volume", "vwap", "returns"}
+PV_FIELDS = {"close", "open", "high", "low", "volume", "vwap", "returns", "adv20"}
 NON_PV_MARKERS = (
     "operating_", "sales", "assets", "liabilities", "debt", "equity", "ebitda",
     "cap", "target_price", "eps_consensus", "opt6_", "scl12_", "fnd", "anl", "news",
-    "mdl", "oth", "insd", "rsk", "mac", "adv", "sharesout",
+    "mdl", "oth", "insd", "rsk", "mac", "sharesout",
 )
 
 DEFAULT_US_TICKERS: tuple[str, ...] = (
@@ -124,7 +124,7 @@ def evaluate_fastexpr_panel(expression: str, panel: Mapping[str, pd.DataFrame]) 
         returns = close.pct_change().fillna(0.0)
 
     expr = (expression or "").strip()
-    for grp in ("subindustry", "industry", "sector", "market"):
+    for grp in ("subindustry", "industry", "sector", "market", "country", "exchange"):
         expr = re.sub(rf"group_neutralize\s*\(\s*(.+?)\s*,\s*{grp}\s*\)", r"neutralize(\1)", expr)
         expr = re.sub(rf"group_rank\s*\(\s*(.+?)\s*,\s*{grp}\s*\)", r"rank(\1)", expr)
 
@@ -149,7 +149,8 @@ def evaluate_fastexpr_panel(expression: str, panel: Mapping[str, pd.DataFrame]) 
         return df.clip(lower=lo, upper=hi, axis=0)
 
     def hump(x: Any, hump: float = 0.01) -> pd.DataFrame:
-        return _as_df(x).ewm(span=4, adjust=False).mean()
+        from quant_core.turnover_control import hump_deadband
+        return hump_deadband(_as_df(x), hump=float(hump))
 
     def ts_rank(x: Any, d: int = 20, constant: float = 0.0) -> pd.DataFrame:
         return _ts_rank(_as_df(x), d) + float(constant)

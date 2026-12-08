@@ -40,3 +40,7 @@ __all__ = [
     "open_managed_connection",
     "resolve_quant_env_path",
 ]
+
+from quant_core.turnover_control import hump_deadband, trade_when_mask, turnover_kink_penalty, emit_brain_cusum_trade_when
+from quant_core.regime_overlay import ts_decay_linear, vol_scaled_decay, causal_mtf_align, vol_regime_damper
+from quant_core.pre_screen import triple_barrier_outcomes, regime_split_sharpe_gate

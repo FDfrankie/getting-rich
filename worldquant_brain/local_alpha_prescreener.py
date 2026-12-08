@@ -37,7 +37,7 @@ ALLOWED_FUNCS: frozenset[str] = frozenset({
 
 PURE_PV_FIELDS: frozenset[str] = frozenset({
     "open", "high", "low", "close", "volume", "vwap", "returns", "adv20",
-    "sector", "industry", "subindustry", "market",
+    "sector", "industry", "subindustry", "market", "country", "exchange",
     "signed_amihud", "return_skew", "return_vov", "bench_residual_returns",
 })
 
@@ -330,7 +330,7 @@ def evaluate_fastexpr(
             key = node.id.lower()
             if key in panel:
                 return panel[key].astype(float)
-            if key in ("sector", "industry", "subindustry", "market"):
+            if key in ("sector", "industry", "subindustry", "market", "country", "exchange"):
                 return key
             raise ValueError(f"Unknown field: {node.id}")
         if isinstance(node, ast.UnaryOp):

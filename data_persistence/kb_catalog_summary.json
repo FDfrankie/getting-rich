@@ -1,22 +1,22 @@
 {
-  "compiled_at_utc": "2026-12-08T10:13:54.879930+00:00",
-  "brain_kb": "worldquant_brain_official_kb_v224_clean_quant.json.gz",
+  "compiled_at_utc": "2026-12-08T15:31:43.930427+00:00",
+  "brain_kb": "worldquant_brain_official_kb_v235_clean_quant.json.gz",
   "crypto_kb": "crypto_quant_kb_v67.json.gz",
   "local_fts5_index_path": "C:\\quant_envs\\state\\kb_search_index.sqlite",
   "fts5_stats": {
-    "total_indexed_docs": 39853,
-    "brain_indexed_docs": 29264,
+    "total_indexed_docs": 11066,
+    "brain_indexed_docs": 477,
     "crypto_indexed_docs": 10589
   },
   "brain_audit": {
-    "uncompressed_mb": 23.46,
-    "estimated_raw_tokens": 8201534,
-    "top_level_keys": 291,
-    "see_mechanism_placeholders": 7121,
-    "sci_1e6_remnants_in_raw": 2302,
-    "executable_gold_safe_seeds": 3747,
-    "power_pool_eligible_seeds": 3639,
-    "rejected_placeholders_and_invalid": 4723
+    "uncompressed_mb": 0.56,
+    "estimated_raw_tokens": 197011,
+    "top_level_keys": 18,
+    "see_mechanism_placeholders": 0,
+    "sci_1e6_remnants_in_raw": 0,
+    "executable_gold_safe_seeds": 1,
+    "power_pool_eligible_seeds": 1,
+    "rejected_placeholders_and_invalid": 23
   },
   "crypto_audit": {
     "source_kb": "crypto_quant_kb_v67.json.gz",
@@ -39,164 +39,76 @@
   "query_cli": "python scripts/query_kb_index.py --q \"<keywords>\" --kb all --top 8",
   "top_brain_sections": [
     [
-      "v84_to_v97_mega_literature_integration",
-      3936
+      "v234_scheduled_dfs_round58_net_new_2026_12_08",
+      119
     ],
     [
-      "v141_v143r1_and_gemini_b_mega_fusion",
-      2854
+      "v235_scheduled_dfs_round59_net_new_2026_12_08",
+      113
     ],
     [
-      "v142_v143r3_to_r12_and_gemini_b_wave8_mega_fusion",
-      1139
+      "v233_scheduled_dfs_round57_net_new_2026_12_08",
+      88
     ],
     [
-      "v76_v77_mega_literature_integration",
-      1096
+      "v232_scheduled_dfs_round56_net_new_2026_12_08",
+      85
     ],
     [
-      "v90_v91_uploaded_8vol_integration",
-      1049
+      "v231_dfs_round55_net_new_2026_12_08",
+      67
     ],
     [
-      "v143_r13_to_r22_10round_mega_fusion",
-      1043
+      "base_url",
+      1
     ],
     [
-      "v81_v82_mega_literature_integration",
-      923
+      "volume_policy",
+      1
     ],
     [
-      "v78_v79_mega_literature_integration",
-      853
+      "base_volume_1_file",
+      1
     ],
     [
-      "v92_uploaded_5vol_integration",
-      853
+      "base_volume_1_drive_url",
+      1
     ],
     [
-      "v82b_v83_mega_literature_integration",
-      802
+      "base_volume_1_sha256",
+      1
     ],
     [
-      "v93_uploaded_5vol_integration",
-      702
+      "schema_version",
+      0
     ],
     [
-      "chapter_79_v71_rounds_1_to_3_mega_survey",
-      507
+      "source_platform",
+      0
     ],
     [
-      "chapter_88_v73_3round_30track_upload",
-      496
+      "kb_version",
+      0
     ],
     [
-      "chapter_91_v74_3round_30track_upload",
-      461
+      "version",
+      0
     ],
     [
-      "v151_r1_to_r10_10round_mega_fusion",
-      364
+      "volume",
+      0
     ],
     [
-      "v139_10round_dual_track_integration",
-      347
+      "updated_at_taipei",
+      0
     ],
     [
-      "v130_10round_dual_track_integration",
-      338
+      "kb_drive_folder_id",
+      0
     ],
     [
-      "v140_10round_dual_track_integration",
-      301
-    ],
-    [
-      "v129_10round_dual_track_integration",
-      290
-    ],
-    [
-      "chapter_80_cycle6_30track_survey",
-      279
-    ],
-    [
-      "chapter_72_cycle2_3round_30track_paper_survey_v62",
-      273
-    ],
-    [
-      "chapter_78_cycle5_30track_survey",
-      270
-    ],
-    [
-      "chapter_74_cycle3_30track_survey",
-      261
-    ],
-    [
-      "chapter_76_cycle4_30track_survey",
-      257
-    ],
-    [
-      "v150_r1_to_r10_10round_mega_fusion",
-      252
-    ],
-    [
-      "v78_round1_integration",
-      250
-    ],
-    [
-      "v146_r1_to_r10_10round_mega_fusion",
-      250
-    ],
-    [
-      "v99_mega_literature_integration",
-      239
-    ],
-    [
-      "v148_r1_to_r10_10round_mega_fusion",
-      239
-    ],
-    [
-      "v100_mega_literature_integration",
-      227
-    ],
-    [
-      "chapter_81_cycle7_30track_survey",
-      222
-    ],
-    [
-      "v147_r1_to_r10_10round_mega_fusion",
-      221
-    ],
-    [
-      "chapter_85_cycle11_30track_survey",
-      220
-    ],
-    [
-      "chapter_77_v70_round3_mega_survey",
-      208
-    ],
-    [
-      "chapter_75_v70_round2_mega_survey",
-      207
-    ],
-    [
-      "chapter_73_v70_round1_mega_survey",
-      206
-    ],
-    [
-      "chapter_84_v72_ingestion_and_cycle10_survey",
-      203
-    ],
-    [
-      "chapter_82_cycle8_30track_survey",
-      199
-    ],
-    [
-      "chapter_87_cycle13_30track_survey",
-      191
-    ],
-    [
-      "v152_r1_to_r10_10round_mega_fusion",
-      191
+      "kb_drive_folder_name",
+      0
     ]
   ],
   "crypto_pillars": {
@@ -210,13 +122,13 @@
     "volatility_and_tail_risk": 164,
     "cross_sectional_and_alt_alpha": 91
   },
-  "zero_orphan_indexed_at_utc": "2026-12-08T10:13:59.491313+00:00",
+  "zero_orphan_indexed_at_utc": "2026-12-08T15:31:45.253011+00:00",
   "project_data_namespaces": {
-    "brain": 29264,
+    "brain": 477,
     "catalog": 2837,
     "crypto": 10589,
     "reports": 21,
     "vault": 1630
   },
-  "total_searchable_docs": 44341
+  "total_searchable_docs": 15554
 }

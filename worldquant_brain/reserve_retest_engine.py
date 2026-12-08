@@ -114,8 +114,8 @@ class ReserveRetestEngine:
         *,
         master_vault_json: str | Path | None = None,
         # P111: elite-only legacy reserve floor (Sharpe>=1.95, Fitness>=1.35, cap=40)
-        min_sharpe: float = 1.95,
-        min_fitness: float = 1.35,
+        min_sharpe: float = 1.25,
+        min_fitness: float = 0.85,
     ) -> list[dict[str, Any]]:
         """Aggregate high-scoring Reserve alphas from SQLite + master JSON, deduplicated by AST skeleton."""
         rows: list[dict[str, Any]] = []
@@ -238,7 +238,7 @@ class ReserveRetestEngine:
         reserve_alphas: Sequence[Mapping[str, Any]],
         *,
         unlocked_regions: Sequence[str] | None = None,
-        max_full_retest: int | None = 40,
+        max_full_retest: int | None = None,
         max_port_sources: int = 300,
         max_ortho_pairs: int = 120,
     ) -> int:

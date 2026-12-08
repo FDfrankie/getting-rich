@@ -2215,8 +2215,8 @@ class TwoStageAlphaFunnel:
                     self._weak_prefix_counts[(ds_id, pref)] = 0
             if abs_sh >= 0.85:
                 ds_strong = self._strong_fields.setdefault(ds_id, {})
-                if abs_sh > ds_strong.get(fld, 0.0):
-                    ds_strong[fld] = abs_sh
+                if abs_sh > abs(ds_strong.get(fld, 0.0)):
+                    ds_strong[fld] = float(sh_val)
                 self._maybe_enqueue_pairwise_synergy(ds_id, fld, abs_sh)
 
         for nm_res, nm_reason in near_misses_to_queue:
@@ -2694,7 +2694,7 @@ def build_four_track_candidates(
 
 
 LOCKED_ABOVE_GOLD_OPERATORS: frozenset[str] = frozenset({
-    "regression_neut", "ts_ir", "ts_max", "ts_min",  # P118_ADD_TS_MAX_MIN_LOCK "ts_decay_exp_window", "clamp", "keep", "convert",
+    "regression_neut", "ts_ir", "ts_max", "ts_min",  "ts_decay_exp_window", "clamp", "keep", "convert",  # P118_ADD_TS_MAX_MIN_LOCK
     "vec_ir", "vec_skewness", "vec_kurtosis", "scale_down", "to_nan", "jump_decay",
     "group_max", "group_min",
 })
@@ -2713,7 +2713,7 @@ def load_p109_expanded_seeds() -> list[dict[str, str]]:
 
     seeds: list[dict[str, str]] = []
     try:
-        from worldquant_brain.kb_v154_alpha_seeds import KB_V154_ALPHA_SEEDS
+        from worldquant_brain.kb_v154_alpha_seeds import V154_KB_SURVEY_ALPHA_SEEDS as KB_V154_ALPHA_SEEDS
 
         for idx, item in enumerate(KB_V154_ALPHA_SEEDS):
             expr = item.get("expression") if isinstance(item, dict) else str(item)

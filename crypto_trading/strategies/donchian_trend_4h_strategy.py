@@ -59,6 +59,7 @@ class DonchianTrend4hStrategy(BaseStrategy):
         enable_mtf_structure: bool = True,
         fast_crash_entry: bool = True,
         fast_crash_min_er: float = 0.30,
+        fast_crash_base_leverage: float = 2.5,
         enable_pyramiding: bool = True,
         pyramid_add_fraction: float = 0.50,
         failed_breakout_bars: int = 0,
@@ -87,6 +88,7 @@ class DonchianTrend4hStrategy(BaseStrategy):
         self.enable_mtf_structure = bool(enable_mtf_structure)
         self.fast_crash_entry = bool(fast_crash_entry)
         self.fast_crash_min_er = float(fast_crash_min_er)
+        self.fast_crash_base_leverage = float(fast_crash_base_leverage)
         self.hold_until_sl_tp = True
         self.max_hold_bars = 0
         self.enable_pyramiding = bool(enable_pyramiding)
@@ -429,6 +431,10 @@ class DonchianTrend4hStrategy(BaseStrategy):
         meta_gate = (meta_probs >= 0.50) | (fast_crash_flags == 1)
         geom_scale = np.sqrt(np.clip(raw_pen, 0.0, 4.0) * np.clip(meta_probs, 0.0, 1.0))
         mag = np.clip(vol_lev * geom_scale * _sf_mult, max(0.20, self.min_signal_threshold + 0.05), self.max_leverage_scale)
+        # P129_CRASH_BASE_LEVERAGE_FLOOR: prevent 0.24x inverse-vol collapse on confirmed crash shorts
+        is_crash_short = (raw_dir == -1) & ((fast_crash_flags == 1) | (entry_styles == "taker_ioc_crash"))
+        crash_floor = min(getattr(self, "fast_crash_base_leverage", 2.5), self.max_leverage_scale)
+        mag = np.where(is_crash_short, np.maximum(mag, crash_floor), mag)
         signals = np.where((raw_dir != 0) & meta_gate, raw_dir.astype(np.float64) * mag, 0.0)
 
         out["entry_style"] = entry_styles

@@ -637,11 +637,37 @@ class RiskManager:
         if s_up in ("BUY", "LONG"):
             stop_dist = entry - stop
             liq_dist = entry - ex_liq
+            stop_to_liq = stop - ex_liq
         else:
             stop_dist = stop - entry
             liq_dist = ex_liq - entry
+            stop_to_liq = ex_liq - stop
 
-        if stop_dist <= 0 or liq_dist <= 0 or liq_dist < stop_dist * float(min_liq_to_stop_ratio):
+        if liq_dist <= 0 or stop_to_liq <= 0:
+            return {
+                "allowed": False,
+                "action": "BLOCK_ORDER",
+                "reason": f"INSUFFICIENT_LIQUIDATION_BUFFER(liq_dist={liq_dist:.4f}, stop_dist={stop_dist:.4f})",
+                **audit_fields,
+            }
+        if stop_dist <= 0:
+            stop_to_liq_pct = stop_to_liq / max(entry, 1e-9)
+            if stop_to_liq_pct < 0.05:
+                return {
+                    "allowed": False,
+                    "action": "BLOCK_ORDER",
+                    "reason": f"INSUFFICIENT_PROFIT_LOCK_LIQ_BUFFER(stop_to_liq_pct={stop_to_liq_pct*100:.2f}%<5.00%)",
+                    **audit_fields,
+                }
+            return {
+                "allowed": True,
+                "action": "APPROVE",
+                "reason": "EXCHANGE_LIQUIDATION_CONFIRMED_PROFIT_LOCKED",
+                "liq_to_stop_ratio": 999.0,
+                "stop_to_liq_pct": round(stop_to_liq_pct, 4),
+                **audit_fields,
+            }
+        if liq_dist < stop_dist * float(min_liq_to_stop_ratio):
             return {
                 "allowed": False,
                 "action": "BLOCK_ORDER",

@@ -244,7 +244,7 @@ class BrainSubmitAPIMixin:
             if dly_i == 0:
                 d0_cnt = safe_int(
                     conn.execute(
-                        "SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date LIKE ? AND delay = 0",
+                        "SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date LIKE ? AND delay = 0 AND COALESCE(UPPER(submission_type), 'REGULAR') NOT IN ('SUPERALPHA', 'SUPER')",
                         (f"{month_prefix}%",),
                     ).fetchone()[0],
                     0,
@@ -285,7 +285,7 @@ class BrainSubmitAPIMixin:
                 _q_start = f"{_yr:04d}-{(((_mo - 1) // 3) * 3 + 1):02d}-01"
                 total_subs = safe_int(
                     conn.execute(
-                        "SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date >= ?",
+                        "SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date >= ? AND COALESCE(UPPER(submission_type), 'REGULAR') NOT IN ('SUPERALPHA', 'SUPER')",
                         (_q_start,),
                     ).fetchone()[0],
                     0,

@@ -231,7 +231,7 @@ class BitunixClient:
 
         import requests
 
-        url = f"{self.base_url}/api/v1/futures/position"
+        url = f"{self.base_url}/api/v1/futures/position/get_pending_positions"
         headers = self._get_headers()
         resp = requests.get(url, headers=headers, timeout=5)
         if resp.status_code != 200:
@@ -405,7 +405,7 @@ class BitunixClient:
         try:
             import requests
 
-            url = f"{self.base_url}/api/v1/futures/order"
+            url = f"{self.base_url}/api/v1/futures/trade/place_order"
             payload: dict[str, Any] = {
                 "symbol": clean_symbol,
                 "side": 1 if side == "BUY" else 2,
@@ -544,7 +544,7 @@ class BitunixClient:
         norm_sym = str(symbol).replace("/", "").upper()
         if not self.is_live:
             return {"success": True, "symbol": norm_sym, "leverage": lev, "simulated": True}
-        return self._signed_post("/api/v1/futures/account/change_leverage", {"symbol": norm_sym, "leverage": lev})
+        return self._signed_post("/api/v1/futures/account/change_leverage", {"symbol": norm_sym, "marginCoin": "USDT", "leverage": lev})
 
     def set_margin_mode(self, symbol: str, margin_mode: str = "CROSS") -> dict[str, Any]:
         mode = str(margin_mode or "CROSS").upper()
@@ -559,6 +559,8 @@ class BitunixClient:
         params = {"symbol": str(symbol).replace("/", "").upper()} if symbol else {}
         res = self._signed_get("/api/v1/futures/trade/get_pending_orders", params)
         data = res.get("data") if isinstance(res, dict) else []
+        if isinstance(data, dict):
+            data = data.get("orderList") or data.get("list") or []
         return list(data) if isinstance(data, list) else []
 
     def cancel_order(self, symbol: str, order_id: str) -> dict[str, Any]:

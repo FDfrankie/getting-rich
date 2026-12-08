@@ -259,7 +259,7 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
         min_sharpe_d0=3.50,
         recommended_decay_range=(0, 6),
         required_sub_checks=("SUB_UNIVERSE_SHARPE", "ROBUST_RETENTION>=0.40"),
-        priority_datasets=("pv1", "fundamental6", "analyst4", "model16"),
+        priority_datasets=("model207", "china_funda_data", "ai_equity_alpha", "model307", "china_stock_funda", "pv1", "fundamental6"),
         pyramid_weight=0.12,
         unsupported_neutralizations=("COUNTRY", "STATISTICAL"),
         notes="TOP2000U D1/D0; unsupported COUNTRY/STATISTICAL neutralizations.",
@@ -2042,7 +2042,7 @@ def _load_cached_alpha_description(db_path: str | Path | None, expr_hash: str) -
                 "expr_hash TEXT PRIMARY KEY, description TEXT NOT NULL, source TEXT NOT NULL, updated_at TEXT NOT NULL)"
             )
             row = conn.execute(
-                "SELECT description FROM alpha_description_cache WHERE expr_hash = ?",
+                "SELECT description FROM alpha_description_cache WHERE expr_hash = ? AND COALESCE(source, '') != 'deterministic_fallback'",
                 (expr_hash,),
             ).fetchone()
             if row and _is_valid_three_part_description(row[0]):
@@ -2146,7 +2146,8 @@ def generate_alpha_description_with_gemini_fallback(
         category=category,
         track=track,
     )
-    _save_cached_alpha_description(db_path, expr_hash, fallback, "deterministic_fallback")
+    # P129_NO_FALLBACK_CACHE_POISON: return deterministic fallback transiently without poisoning cache
+    pass
     return fallback
 # =============================================================================
 # P120_V183_SURVEY_RULES (2026-12-07..2027-01-03 KOR/HKG/TWN 3X + Official D0)
@@ -2426,4 +2427,12 @@ P127_V205_V213_RULES = {
     'MIN_COVERAGE_RATIO': 0.75,
     'GLB_LOW_CROWDING_DATASETS': ('tech_chart_model', 'predictive_starmine', 'model135', 'analyst_consensus'),
     'OTHER_CATEGORY_SIGNAL_FIELDS': ('oth384_presentation_posnum', 'oth384_presentation_negnum', 'oth17_fmdscore1', 'oth17_fmdscore2', 'oth17_fmdscore3'),
+}
+
+# P129_V214_V228_RULES: Dec 2026 Pool Orthogonal Test (v228#1) & Power Pool Vol Scaling (v215#9)
+P129_V214_V228_RULES = {
+    'POOL_ORTHOGONAL_MIN_SHARPE': 1.58,
+    'POWER_POOL_VOL_RETURN_EXPONENT': 0.80,
+    'PREFER_CROWDING_NEUT_FOR_ORTHOGONAL': True,
+    'AVOID_RAW_MODEL_SCORE_FOR_ORTHOGONAL': True,
 }
