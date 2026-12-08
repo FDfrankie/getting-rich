@@ -101,10 +101,17 @@ class TestP6Batch13Correctness(unittest.TestCase):
         self.assertEqual(d_nan.reason, "NON_FINITE_INPUT")
 
     def test_verify_bundle_and_readiness_fails_closed_exit_code(self) -> None:
+        import tempfile
+        import sys as _sys
         repo_root = Path(__file__).resolve().parent.parent
         src = (repo_root / "scripts/verify_bundle_and_readiness.py").read_text(encoding="utf-8")
-        self.assertIn('res.get("overall_status") == "BLOCKED"', src)
-        self.assertIn("sys.exit(1)", src)
+        self.assertIn('"BLOCKED"', src)
+        self.assertIn('0 if res["status"] == "READY" else 1', src)
+        _sys.path.insert(0, str(repo_root / "scripts"))
+        import verify_bundle_and_readiness as vbr
+        with tempfile.TemporaryDirectory() as td:
+            blocked_res = vbr.verify_readiness(Path(td))
+            self.assertEqual(blocked_res["status"], "BLOCKED")
 
 
 if __name__ == "__main__":

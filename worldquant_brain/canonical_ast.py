@@ -11,6 +11,7 @@ import hashlib
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Mapping
 
 AST_SCHEMA_VERSION = "fastexpr-ast-v1"
@@ -427,6 +428,11 @@ def parse_fastexpr(expression: str) -> CanonicalASTResult:
             parse_error="Empty expression",
             root=None,
         )
+    return _parse_fastexpr_cached(raw)
+
+
+@lru_cache(maxsize=65536)
+def _parse_fastexpr_cached(raw: str) -> CanonicalASTResult:
     try:
         tokens = tokenize_fastexpr(raw)
         root = _FastExprParser(tokens).parse()

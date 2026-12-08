@@ -1235,11 +1235,13 @@ def run_headless_miner(
                         print(f"[QUALIFIED_ARCHIVED] Alpha {alpha_id} ({r.get('stage')}) Sharpe={sharpe:.2f} Fitness={fitness:.2f} tier={_arch_res} archived (auto_submit=false)")
 
         err_suffix = f" | sample_err={sample_error}" if (batch_failed > 0 and sample_error) else ""
-        print(
+        _batch_msg = (
             f"[BATCH_RESULT] batch_size={len(results)} (ok={batch_completed}, fail={batch_failed}) | totals: mined={stats['mined']} "
             f"completed={stats['completed']} failed={stats['failed']} "
             f"accepted={stats['accepted']} submitted={stats['submitted']}{err_suffix}"
         )
+        print(_batch_msg)
+        _logger.info(_batch_msg)
         all_rate_limited = (
             batch_completed == 0
             and batch_failed > 0
@@ -1450,6 +1452,103 @@ def run_headless_miner(
         time.sleep(1.0)
     _dispatch_seen_exact: set[tuple[str, str, str, int, str, str]] = set()
     _dispatch_blocked_skels = _load_blocked_region_skeletons(vault.db_path)
+    _infinite_region_cursor: dict[str, int] = {"idx": 0}
+    _initial_datasets_fields: dict[str, list[str]] = {str(k): list(v) for k, v in datasets_fields.items()}
+
+    def _hydrate_region_datasets_from_catalog(region_code: str) -> dict[str, list[str]]:
+        """Build offline region datasets->fields mapping from authenticated catalog + core PV fields."""
+        hydrated: dict[str, list[str]] = {
+            "pv1": ["close", "open", "high", "low", "volume", "vwap", "returns", "cap", "adv20", "sharesout"],
+        }
+        cat_path = BASE_DIR / "data" / "brain_full_authenticated_catalog.json.gz"
+        if cat_path.exists():
+            try:
+                import gzip as _gz
+                import json as _js
+                with _gz.open(cat_path, "rt", encoding="utf-8") as _fh:
+                    cat = _js.load(_fh)
+                uz = (cat.get("unused_zero_alpha_fields_sample") or {}).get(region_code) or {}
+                sample = uz.get("sample", uz) if isinstance(uz, dict) else uz
+                if isinstance(sample, list):
+                    for item in sample:
+                        if not isinstance(item, dict):
+                            continue
+                        ds_k = str(item.get("dataset") or "").strip()
+                        fid = str(item.get("id") or "").strip()
+                        if not ds_k or not fid or is_non_numeric_metadata_field(fid):
+                            continue
+                        if str(item.get("type") or "").upper() == "VECTOR":
+                            fid = f"VEC:{fid}"
+                        hydrated.setdefault(ds_k, [])
+                        if fid not in hydrated[ds_k]:
+                            hydrated[ds_k].append(fid)
+            except Exception as _cat_exc:
+                _logger.debug("Catalog region hydration skipped for %s: %s", region_code, _cat_exc)
+        return hydrated
+
+    def _rotate_infinite_exploration_space() -> None:
+        """Rotate region/datasets and reset exhausted funnel cursors so infinite daemon never terminates."""
+        _reg_cache = load_region_fields_cache(ttl_seconds=86400 * 7) if (datasets is None and vault_db_path is None) else {}
+        _regs_avail = [str(k).upper() for k, v in (_reg_cache or {}).items() if isinstance(v, dict) and v]
+        if datasets is None and vault_db_path is None:
+            try:
+                from worldquant_brain.consultant_rules import load_live_gold_catalog
+                for _ur in (load_live_gold_catalog().get("regions_unlocked") or []):
+                    _u_up = str(_ur or "").strip().upper()
+                    if _u_up and _u_up not in _regs_avail:
+                        _regs_avail.append(_u_up)
+            except Exception:
+                pass
+        try:
+            from worldquant_brain.consultant_rules import is_cac_2026_active
+            if is_cac_2026_active() and "CHN" in _regs_avail:
+                _regs_avail = ["CHN"] + [r for r in _regs_avail if r != "CHN"]
+        except Exception:
+            pass
+        _next_reg = str(funnel.base_settings.get("region") or "USA").upper()
+        if _regs_avail:
+            _next_reg = _regs_avail[_infinite_region_cursor["idx"] % len(_regs_avail)]
+            _infinite_region_cursor["idx"] += 1
+            _raw_map = (_reg_cache or {}).get(_next_reg)
+            if isinstance(_raw_map, dict) and _raw_map:
+                _new_df = {
+                    str(k): [str(f) for f in (v or []) if not is_non_numeric_metadata_field(str(f))]
+                    for k, v in _raw_map.items()
+                    if v
+                }
+            else:
+                _new_df = _hydrate_region_datasets_from_catalog(_next_reg)
+            _new_df = {k: v for k, v in _new_df.items() if v}
+            if _new_df:
+                datasets_fields.clear()
+                datasets_fields.update(_new_df)
+        elif _initial_datasets_fields:
+            datasets_fields.clear()
+            datasets_fields.update({k: list(v) for k, v in _initial_datasets_fields.items()})
+        try:
+            from worldquant_brain.consultant_rules import CONSULTANT_REGION_PROFILES, sanitize_regional_sim_settings
+            _prof = CONSULTANT_REGION_PROFILES.get(_next_reg)
+            if _prof is not None:
+                funnel.base_settings.update(
+                    sanitize_regional_sim_settings(
+                        {
+                            "region": _next_reg,
+                            "universe": _prof.default_universe,
+                            "neutralization": _prof.preferred_neutralizations[0],
+                            "maxTrade": "ON" if _prof.require_max_trade_on else "OFF",
+                        },
+                        consultant_mode=is_consultant_mode(),
+                        quick_mode=is_consultant_mode(),
+                    )
+                )
+        except Exception:
+            pass
+        funnel._exhausted_arms.clear()
+        _dispatch_seen_exact.clear()
+        _rot_msg = f"[INFINITE_ROTATE_EXPANSION] Rotated continuous discovery to region={_next_reg} (datasets={len(datasets_fields)})"
+        print(_rot_msg, flush=True)
+        _logger.info(_rot_msg)
+
     with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="brain-multisim") as pool:
         try:
             while time.monotonic() < deadline and not auth_blocked:
@@ -1488,7 +1587,24 @@ def run_headless_miner(
 
                 if auth_blocked:
                     print("[AUTH_COOLDOWN] Authentication rate-limited or CAPTCHA required by WorldQuant BRAIN; stopping headless miner to protect account.")
-                    break
+                    if not infinite:
+                        break
+                    auth_blocked = False
+                    _consec_zero["count"] = 0
+                    _consec_zero["reauth_attempts"] = 0
+                    wait_in_auth_standby(
+                        next_utc_midnight_plus_5m(),
+                        heartbeat_sec=300.0,
+                        standby_prescreen_fn=_standby_prescreen,
+                    )
+                    client.authenticated = False
+                    authenticate_with_backoff(
+                        client,
+                        backoff_schedule=(300.0, 900.0, 1800.0),
+                        standby_on_daily_limit=True,
+                        standby_prescreen_fn=_standby_prescreen,
+                    )
+                    continue
 
                 if _consec_zero["count"] >= 3:
                     _err_zero_low = str(_consec_zero.get("last_err") or "").lower()
@@ -1517,8 +1633,11 @@ def run_headless_miner(
                         )
                         if _non_auth_streak >= 10:
                             print("[CIRCUIT_BREAKER] Repeated non-auth consecutive zero-success batches (streak>=10); stopping safely without burning search space.")
-                            auth_blocked = True
-                            break
+                            if not infinite:
+                                auth_blocked = True
+                                break
+                            _consec_zero["non_auth_recoveries"] = 0
+                            _rotate_infinite_exploration_space()
                         cooldown_until = max(cooldown_until, time.monotonic() + 60.0)
                     else:
                         _consec_zero["reauth_attempts"] += 1
@@ -1547,8 +1666,15 @@ def run_headless_miner(
                             re_ok = False
                         if not re_ok or _consec_zero["reauth_attempts"] >= 3:
                             print("[CIRCUIT_BREAKER] Re-authentication failed or repeated consecutive zero-success batches; stopping safely without burning search space.")
-                            auth_blocked = True
-                            break
+                            if not infinite:
+                                auth_blocked = True
+                                break
+                            _consec_zero["reauth_attempts"] = 0
+                            wait_in_auth_standby(
+                                next_utc_midnight_plus_5m(),
+                                heartbeat_sec=300.0,
+                                standby_prescreen_fn=_standby_prescreen,
+                            )
                         cooldown_until = max(cooldown_until, time.monotonic() + 120.0)
 
                 exhausted = False
@@ -1597,10 +1723,21 @@ def run_headless_miner(
                             _vault_rows = reserve_retest_engine.load_reserve_pool() if reserve_retest_engine is not None else []
                             _dyn_alloc = compute_dynamic_slot_allocation(_vault_rows[:50], unlocked_regions=list(_live_regs), total_slots=max(2, dispatch_cap))
                             _explore_targets = list(_dyn_alloc.get("exploration_slots") or [])
+                            try:
+                                from worldquant_brain.consultant_rules import is_cac_2026_active
+                                if is_cac_2026_active() and "CHN" in _live_regs:
+                                    _chn_slots = [t for t in _explore_targets if str(t.get("region") or "").upper() == "CHN"]
+                                    _other_slots = [t for t in _explore_targets if str(t.get("region") or "").upper() != "CHN"]
+                                    if not _chn_slots:
+                                        _chn_slots = [{"region": "CHN", "universe": "TOP2000U", "neutralization": "SUBINDUSTRY", "maxTrade": "OFF"}]
+                                    _explore_targets = _chn_slots + _other_slots
+                            except Exception:
+                                pass
                             _port_budget = max(1, int(_dyn_alloc.get("refinement_and_port_slot_count", 1) or 1))
                         except Exception as _exc:
                             _logger.debug('Suppressed non-fatal exception: %s', _exc)
                     _port_dispatched_cycle = 0
+                    _empty_dispatch_streak = 0
                     while len(in_flight) < dispatch_cap and time.monotonic() < deadline:
                         batch: list[dict[str, Any]] = []
                         if stage2_full_promote_queue:
@@ -1709,13 +1846,20 @@ def run_headless_miner(
                             for _bi in batch:
                                 _bexpr = str(_bi.get("expression") or "").strip()
                                 _bs = dict(_bi.get("settings") or {})
+                                _bjid = _bi.get("job_id")
                                 if _quarantined_fields:
                                     _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", _bexpr)}
                                     if _toks & _quarantined_fields:
+                                        if reserve_retest_engine is not None and _bjid:
+                                            reserve_retest_engine.mark_job_done(str(_bjid), status="FAILED")
                                         continue
                                 if _cons_flag and contains_locked_above_gold_operator(_bexpr):
+                                    if reserve_retest_engine is not None and _bjid:
+                                        reserve_retest_engine.mark_job_done(str(_bjid), status="FAILED")
                                     continue
                                 if not lint_fastexpr(_bexpr, _bs, consultant_mode=_cons_flag).get("ok", False):
+                                    if reserve_retest_engine is not None and _bjid:
+                                        reserve_retest_engine.mark_job_done(str(_bjid), status="FAILED")
                                     continue
                                 _sig = (
                                     str(_bs.get("region") or "USA").upper(),
@@ -1726,6 +1870,8 @@ def run_headless_miner(
                                 if _anchor_sig is None:
                                     _anchor_sig = _sig
                                 elif _sig != _anchor_sig:
+                                    if reserve_retest_engine is not None and _bjid:
+                                        reserve_retest_engine.mark_job_done(str(_bjid), status="PENDING")
                                     continue
                                 _clean_batch.append(_bi)
                             batch = _clean_batch
@@ -1737,13 +1883,20 @@ def run_headless_miner(
                         if _dedup_dropped > 0:
                             print(f"[PRE_DISPATCH_DEDUP] Dropped {_dedup_dropped} duplicate/high-corr clone(s) before simulation", flush=True)
                         if not batch:
+                            _empty_dispatch_streak += 1
+                            if _empty_dispatch_streak >= 3:
+                                exhausted = True
+                                break
                             continue
+                        _empty_dispatch_streak = 0
                         stats["mined"] += len(batch)
                         stats["batches"] += 1
                         stage_tag = batch[0].get("stage", "STAGE1")
                         ds_tag = batch[0].get("dataset_id", "")
                         _b_reg = str((batch[0].get("settings") or {}).get("region") or "USA")
-                        print(f"[MULTI_SIM] Dispatching {stage_tag} batch #{stats['batches']} ({len(batch)} alphas, region={_b_reg}, ds={ds_tag})", flush=True)
+                        _disp_msg = f"[MULTI_SIM] Dispatching {stage_tag} batch #{stats['batches']} ({len(batch)} alphas, region={_b_reg}, ds={ds_tag})"
+                        print(_disp_msg, flush=True)
+                        _logger.info(_disp_msg)
                         in_flight.append(pool.submit(simulate_multi_alpha, client, batch))
                         if infinite and len(in_flight) < dispatch_cap:
                             time.sleep(random.uniform(1.5, 2.5))
@@ -1770,8 +1923,12 @@ def run_headless_miner(
                 _maybe_sync_to_drive(force=(stats["submitted"] != prev_sub))
 
                 if exhausted and not in_flight:
-                    print("[DONE] All configured dataset fields and seeds exhausted.")
-                    break
+                    if not infinite:
+                        print("[DONE] All configured dataset fields and seeds exhausted.")
+                        break
+                    _rotate_infinite_exploration_space()
+                    exhausted = False
+                    time.sleep(2.0)
                 time.sleep(1.5)
         finally:
             for fut in in_flight:

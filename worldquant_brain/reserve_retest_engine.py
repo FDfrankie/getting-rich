@@ -408,7 +408,7 @@ class ReserveRetestEngine:
                 sig = (
                     str(sett.get("region") or reg or "USA").upper(),
                     str(sett.get("simulationMode") or smode or "FULL").upper(),
-                    int(sett.get("delay", 1) or 1),
+                    int(sett.get("delay") if sett.get("delay") is not None else 1),
                     str(sett.get("universe") or "").upper(),
                 )
                 if anchor_sig is None:

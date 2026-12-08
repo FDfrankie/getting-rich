@@ -1116,6 +1116,10 @@ class TwoStageAlphaFunnel:
         self._unavailable_neutralizations: set[str] = set()
         self._session_seen_hashes: set[str] = set()
         self._session_canon_keys: set[str] = set()
+        self._db_tried_sig: tuple[int, int] | None = None
+        self._exhausted_arms: set[tuple[str, str]] = set()
+        self._kb_seed_offset: int = 0
+        self._infinite_combo_cursor: int = 0
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
@@ -1202,12 +1206,29 @@ class TwoStageAlphaFunnel:
             finally:
                 conn.commit()
 
+    def _sync_tried_cache(self, conn: sqlite3.Connection) -> None:
+        """Bulk-load funnel_tried + funnel_reference_db sim_hashes into memory when DB row counts change."""
+        row_t = conn.execute("SELECT COUNT(*) FROM funnel_tried").fetchone()
+        row_r = conn.execute("SELECT COUNT(*) FROM funnel_reference_db").fetchone()
+        sig = (int(row_t[0] or 0) if row_t else 0, int(row_r[0] or 0) if row_r else 0)
+        if self._db_tried_sig == sig:
+            return
+        for table in ("funnel_tried", "funnel_reference_db"):
+            for r in conn.execute(f"SELECT sim_hash FROM {table}").fetchall():
+                if r[0]:
+                    self._session_seen_hashes.add(str(r[0]))
+        self._db_tried_sig = sig
+
     def _is_tried(self, conn: sqlite3.Connection, sim_hash: str) -> bool:
         if sim_hash in self._session_seen_hashes:
             return True
+        if self._db_tried_sig is not None:
+            return False
         if conn.execute("SELECT 1 FROM funnel_tried WHERE sim_hash = ?", (sim_hash,)).fetchone() is not None:
+            self._session_seen_hashes.add(sim_hash)
             return True
         if conn.execute("SELECT 1 FROM funnel_reference_db WHERE sim_hash = ?", (sim_hash,)).fetchone() is not None:
+            self._session_seen_hashes.add(sim_hash)
             return True
         return False
 
@@ -1587,6 +1608,7 @@ class TwoStageAlphaFunnel:
 
         out: list[dict[str, Any]] = []
         with self._connect() as conn:
+            self._sync_tried_cache(conn)
             is_cons = is_consultant_mode()
             active_probes = (
                 STAGE1_PROBES + POWER_POOL_CLEAN_PROBES + GOLD_UNUSED_OP_PROBES
@@ -1760,9 +1782,16 @@ class TwoStageAlphaFunnel:
                         "field": "USA_D0_LOW_FREQ",
                     })
                     break
+            import time as _nb_time
+            _arm_deadline = _nb_time.monotonic() + 2.5 if len(datasets_fields) > 3 else float("inf")
             for ds_id, probe_name, template in arms:
+                if _nb_time.monotonic() >= _arm_deadline:
+                    break
                 if str(ds_id or "").lower() == "univ1":
                     continue
+                if (ds_id, probe_name) in self._exhausted_arms:
+                    continue
+                arm_yielded = False
                 for field in datasets_fields.get(ds_id, ()):
                     if len(out) >= batch_size:
                         out = filter_batch_canonical_equiv(out, seen_keys=self._session_canon_keys)
@@ -1810,10 +1839,24 @@ class TwoStageAlphaFunnel:
                             "field": field,
                         }
                     )
+                    arm_yielded = True
+                if not arm_yielded and len(out) < batch_size:
+                    self._exhausted_arms.add((ds_id, probe_name))
         if is_cons and len(datasets_fields) > 1 and len(out) < batch_size:
             with self._connect() as conn:
+                self._sync_tried_cache(conn)
                 submitted_skels, failure_toks = self._load_reference_guards(conn)
-                for _kb_expr in load_compiled_kb_runtime_seeds(max_seeds=24, power_pool_only=True):
+                kb_slice = load_compiled_kb_runtime_seeds(
+                    max_seeds=200,
+                    offset=self._kb_seed_offset,
+                    power_pool_only=True,
+                )
+                if not kb_slice and self._kb_seed_offset > 0:
+                    self._kb_seed_offset = 0
+                    kb_slice = load_compiled_kb_runtime_seeds(max_seeds=200, offset=0, power_pool_only=True)
+                consumed_kb = 0
+                for _kb_expr in kb_slice:
+                    consumed_kb += 1
                     if len(out) >= batch_size:
                         break
                     _kb_sett = dict(self.base_settings)
@@ -1837,6 +1880,20 @@ class TwoStageAlphaFunnel:
                             "field": "kb_runtime_seed",
                         }
                     )
+                self._kb_seed_offset += consumed_kb
+        if len(out) < batch_size and len(datasets_fields) > 1:
+            with self._connect() as conn:
+                self._sync_tried_cache(conn)
+                submitted_skels, failure_toks = self._load_reference_guards(conn)
+                self._fill_combinatorial_fallback(
+                    conn,
+                    datasets_fields,
+                    batch_size=batch_size,
+                    out=out,
+                    submitted_skels=submitted_skels,
+                    failure_toks=failure_toks,
+                    is_cons=is_cons,
+                )
         if out:
             out = filter_batch_canonical_equiv(out, seen_keys=self._session_canon_keys)
             if out:
@@ -2061,6 +2118,8 @@ class TwoStageAlphaFunnel:
                     if not is_syntax_err:
                         conn.execute("DELETE FROM funnel_tried WHERE sim_hash = ?", (sh_hash,))
                         self._session_seen_hashes.discard(sh_hash)
+                        self._db_tried_sig = None
+                        self._exhausted_arms.clear()
                         unsimulated_released += 1
                         continue
 
@@ -2199,6 +2258,8 @@ class TwoStageAlphaFunnel:
             after_ref = int(conn.execute("SELECT COUNT(*) FROM funnel_reference_db").fetchone()[0] or 0)
 
         self._session_seen_hashes.clear()
+        self._db_tried_sig = None
+        self._exhausted_arms.clear()
         return {
             "before_tried": before_tried,
             "after_tried": after_tried,
@@ -2207,6 +2268,85 @@ class TwoStageAlphaFunnel:
             "after_ref": after_ref,
             "deleted_ref": deleted_ref,
         }
+
+    def _fill_combinatorial_fallback(
+        self,
+        conn: sqlite3.Connection,
+        datasets_fields: Mapping[str, Sequence[str]],
+        *,
+        batch_size: int,
+        out: list[dict[str, Any]],
+        submitted_skels: set[str],
+        failure_toks: list[frozenset[str]],
+        is_cons: bool,
+    ) -> None:
+        """Deterministically synthesize multi-field / multi-window Gold-safe candidates when single-field arms saturate."""
+        pool: list[tuple[str, str]] = []
+        for ds_k, f_list in datasets_fields.items():
+            if str(ds_k or "").lower() == "univ1":
+                continue
+            for raw_f in f_list:
+                f_str = str(raw_f or "").strip()
+                if not f_str or is_obscure_footnote_field(f_str):
+                    continue
+                if f_str.startswith("VEC:"):
+                    f_str = f"vec_avg({f_str[4:].strip()})"
+                pool.append((str(ds_k), f_str))
+        if len(pool) < 2:
+            return
+        windows = (5, 10, 20, 42, 63, 126, 252)
+        decays = (0, 2, 4, 6, 8)
+        neuts = ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET")
+        templates = (
+            "group_rank(ts_zscore({a} - {b}, {w}), {g})",
+            "group_rank(ts_corr(rank({a}), rank({b}), {w}), {g})",
+            "group_neutralize(vector_neut(ts_rank({a}, {w}), ts_rank({b}, {w})), {g})",
+            "ts_decay_linear(group_rank(ts_regression(winsorize(ts_backfill({a}, 20), std=4.0), winsorize(ts_backfill({b}, 20), std=4.0), {w}, rettype=0), {g}), 5)",
+            "group_rank(ts_delta({a} / (abs({b}) + 0.001), {w}), {g})",
+            "ts_target_tvr_decay(group_neutralize(rank({a}) - rank({b}), {g}), lambda_min=0, lambda_max=1, target_tvr=0.18)",
+        )
+        n_pool = len(pool)
+        attempts = 0
+        max_attempts = max(200, batch_size * 25)
+        while len(out) < batch_size and attempts < max_attempts:
+            idx = self._infinite_combo_cursor
+            self._infinite_combo_cursor += 1
+            attempts += 1
+            ds_a, fld_a = pool[idx % n_pool]
+            stride = 1 + ((idx // n_pool) % max(1, n_pool - 1))
+            ds_b, fld_b = pool[(idx + stride) % n_pool]
+            if fld_a == fld_b:
+                continue
+            w = windows[(idx // 7) % len(windows)]
+            d = decays[(idx // 49) % len(decays)]
+            neut = neuts[(idx // 245) % len(neuts)]
+            grp = neut.lower()
+            tmpl = templates[(idx // 3) % len(templates)]
+            expr = tmpl.format(a=fld_a, b=fld_b, w=w, g=grp)
+            sett = dict(self.base_settings)
+            sett.update(default_sim_profile_for_dataset(ds_a))
+            sett["decay"] = max(d, min_decay_for_expression(expr, ds_a))
+            sett["neutralization"] = neut
+            sh = _sim_hash(expr, sett)
+            if self._is_tried(conn, sh):
+                continue
+            if self._is_repelled_by_reference(expr, submitted_skels, failure_toks):
+                self._mark_tried(conn, sh, expr, sett, "REPELLED", ds_a)
+                continue
+            if contains_locked_above_gold_operator(expr) or not lint_fastexpr(expr, sett, consultant_mode=is_cons).get("ok", False):
+                self._mark_tried(conn, sh, expr, sett, "LINT_BLOCKED", ds_a)
+                continue
+            self._mark_tried(conn, sh, expr, sett, "STAGE1_INFINITE_COMBO", ds_a)
+            out.append(
+                {
+                    "expression": expr,
+                    "settings": sett,
+                    "stage": "STAGE1",
+                    "dataset_id": ds_a,
+                    "probe": f"combo_w{w}",
+                    "field": f"{fld_a}|{fld_b}",
+                }
+            )
 
     def summary(self) -> dict[str, Any]:
         with self._connect() as conn:
@@ -2691,7 +2831,15 @@ def wrap_after_cost_coverage_hygiene(field_expr: str, *, data_kind: str = "funda
     """v189 AG20578: Apply domain-calibrated ts_backfill (65 for fundamentals, 10 for news/sentiment)."""
     lb = 10 if str(data_kind or "").lower() in ("news", "sentiment", "socialmedia") else 65
     return f"ts_backfill({field_expr}, {lb})"
-def load_compiled_kb_runtime_seeds(max_seeds: int = 200, *, power_pool_only: bool = False) -> list[str]:
+_KB_RUNTIME_SEEDS_CACHE: dict[str, Any] = {"key": None, "all": [], "pp": []}
+
+
+def load_compiled_kb_runtime_seeds(
+    max_seeds: int | None = 200,
+    *,
+    offset: int = 0,
+    power_pool_only: bool = False,
+) -> list[str]:
     """P124_LOAD_COMPILED_KB_RUNTIME_SEEDS: Load clean, Gold-safe FastExpr seeds compiled from latest KB."""
     import json as _p124_json
     from pathlib import Path as _p124_Path
@@ -2699,19 +2847,28 @@ def load_compiled_kb_runtime_seeds(max_seeds: int = 200, *, power_pool_only: boo
     if not p.exists():
         return []
     try:
-        data = _p124_json.loads(p.read_text(encoding='utf-8'))
-        seeds = data.get('seeds') if isinstance(data, dict) else []
-        out: list[str] = []
-        for rec in (seeds or []):
-            if not isinstance(rec, dict):
-                continue
-            if power_pool_only and not rec.get('power_pool_op_ok'):
-                continue
-            expr = str(rec.get('expression') or '').strip()
-            if expr:
-                out.append(expr)
-            if len(out) >= max_seeds:
-                break
-        return out
+        st = p.stat()
+        ckey = (str(p), st.st_mtime_ns, st.st_size)
+        if _KB_RUNTIME_SEEDS_CACHE["key"] != ckey:
+            data = _p124_json.loads(p.read_text(encoding='utf-8'))
+            seeds = data.get('seeds') if isinstance(data, dict) else []
+            all_exprs: list[str] = []
+            pp_exprs: list[str] = []
+            for rec in (seeds or []):
+                if not isinstance(rec, dict):
+                    continue
+                expr = str(rec.get('expression') or '').strip()
+                if not expr:
+                    continue
+                all_exprs.append(expr)
+                if rec.get('power_pool_op_ok'):
+                    pp_exprs.append(expr)
+            _KB_RUNTIME_SEEDS_CACHE["all"] = all_exprs
+            _KB_RUNTIME_SEEDS_CACHE["pp"] = pp_exprs
+            _KB_RUNTIME_SEEDS_CACHE["key"] = ckey
+        pool = _KB_RUNTIME_SEEDS_CACHE["pp"] if power_pool_only else _KB_RUNTIME_SEEDS_CACHE["all"]
+        start_off = max(0, int(offset or 0))
+        sliced = pool[start_off:] if max_seeds is None else pool[start_off : start_off + max_seeds]
+        return list(sliced)
     except Exception:
         return []

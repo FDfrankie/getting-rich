@@ -40,9 +40,9 @@ class TestP25Wave12AndOfficialBrainRules(unittest.TestCase):
         self.assertIn("finally:", gd)
 
     def test_official_kb_delay0_fitness_1_3_and_subuniverse_formula(self) -> None:
-        # Official KB 14220836385687: Delay 0 requires Fitness >= 1.30
+        # P127 Consultant Delay 0 gates: Sharpe >= 2.69, Fitness >= 1.50
         d0_low_fit = {
-            "sharpe": 2.20,
+            "sharpe": 2.75,
             "fitness": 1.15,
             "turnover": 0.25,
             "margin": 0.0020,
@@ -52,9 +52,9 @@ class TestP25Wave12AndOfficialBrainRules(unittest.TestCase):
         }
         v, reason = classify_verdict(d0_low_fit)
         self.assertNotEqual(v, "PASSED")
-        self.assertIn("1.30", reason)
+        self.assertIn("1.50", reason)
 
-        d0_good = dict(d0_low_fit, fitness=1.35)
+        d0_good = dict(d0_low_fit, fitness=1.55)
         v_ok, _ = classify_verdict(d0_good)
         self.assertEqual(v_ok, "PASSED")
 
