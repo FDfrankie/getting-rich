@@ -1015,7 +1015,16 @@ def classify_verdict(
         or ((abs(sh) >= 1.35) and (0.50 < to <= 1.40) and (_early_eff_fit >= 0.25))
     )
     _early_low_to_frozen = (abs(sh) >= 0.90) and (0.0 < to < 0.015) and (_early_eff_fit >= 0.35)
-    if not (_early_high_sh_to or _early_low_to_frozen) and len(failed_checks) > max_fc:
+    _neg_flip_min_mag = 1.65 if reg in {"KOR", "TWN"} else 1.35
+    _strong_neg_flip = (
+        (sh < 0.0)
+        and (abs(sh) >= max(eff_nm_sharpe, _neg_flip_min_mag))
+        and ((-fit) >= max(0.70, float(near_miss_min_fitness or 0.70)))
+        and (0.008 <= to <= 0.78)
+    )
+    if _strong_neg_flip:
+        reasons.append("SIGN_FLIP_CANDIDATE")
+    if not (_early_high_sh_to or _early_low_to_frozen or _strong_neg_flip) and len(failed_checks) > max_fc:
         return "REJECTED", ";".join(reasons)
     # P22 turnover-aware rescue: high-turnover raw signals (0.25 < to <= 0.78) have strong decay leverage
     # (decay reduces turnover and lifts Fitness by ~1.3x-1.6x), so allow slightly lower Stage-1 Sharpe/Fitness.
@@ -1127,6 +1136,9 @@ class TwoStageAlphaFunnel:
         self._session_canon_keys: set[str] = set()
         self._db_tried_sig: tuple[int, int] | None = None
         self._exhausted_arms: set[tuple[str, str]] = set()
+        self._minmax_good_anchors: list[tuple[frozenset[str], float, str]] = []
+        self._minmax_bad_anchors: list[tuple[frozenset[str], float, str]] = []
+        self._inverse_polarity_hints: dict[tuple[str, str, str], int] = {}
         self._kb_seed_offset: int = 0
         self._infinite_combo_cursor: int = 0
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -1266,43 +1278,62 @@ class TwoStageAlphaFunnel:
             ),
         )
 
-    def _update_rl_arm(self, conn: sqlite3.Connection, dataset_id: str, probe: str, reward: float) -> None:
+    def _update_rl_arm(
+        self,
+        conn: sqlite3.Connection,
+        dataset_id: str,
+        probe: str,
+        reward: float,
+        *,
+        region: str | None = None,
+    ) -> None:
         if not dataset_id and not probe:
             return
-        arm = f"{dataset_id}::{probe or 'DEFAULT'}"
+        ds_clean = dataset_id or ""
+        pr_clean = probe or "DEFAULT"
+        reg_u = str(region or self.base_settings.get("region") or "USA").strip().upper() or "USA"
         now_iso = datetime.now(timezone.utc).isoformat()
-        conn.execute(
-            """
-            INSERT INTO funnel_rl_policy (arm_key, dataset_id, probe, pulls, reward_sum, last_reward, updated_at)
-            VALUES (?, ?, ?, 1, ?, ?, ?)
-            ON CONFLICT(arm_key) DO UPDATE SET
-                pulls = pulls + 1,
-                reward_sum = reward_sum + excluded.reward_sum,
-                last_reward = excluded.last_reward,
-                updated_at = excluded.updated_at
-            """,
-            (arm, dataset_id, probe or "DEFAULT", float(reward), float(reward), now_iso),
-        )
+        for arm_key in (f"{reg_u}::{ds_clean}::{pr_clean}", f"{ds_clean}::{pr_clean}"):
+            conn.execute(
+                """
+                INSERT INTO funnel_rl_policy (arm_key, dataset_id, probe, pulls, reward_sum, last_reward, updated_at)
+                VALUES (?, ?, ?, 1, ?, ?, ?)
+                ON CONFLICT(arm_key) DO UPDATE SET
+                    pulls = pulls + 1,
+                    reward_sum = reward_sum + excluded.reward_sum,
+                    last_reward = excluded.last_reward,
+                    updated_at = excluded.updated_at
+                """,
+                (arm_key, ds_clean, pr_clean, float(reward), float(reward), now_iso),
+            )
 
     def _ucb_rank_arms(
         self,
         conn: sqlite3.Connection,
         dataset_ids: Sequence[str],
         probes: Sequence[tuple[str, str]],
+        *,
+        region: str | None = None,
     ) -> list[tuple[str, str, str]]:
-        """Rank (dataset_id, probe_name, template) arms using UCB1 over historical RL rewards."""
+        """Rank (dataset_id, probe_name, template) arms using region-contextual UCB1 over historical RL rewards."""
+        reg_u = str(region or self.base_settings.get("region") or "USA").strip().upper() or "USA"
         rows = conn.execute("SELECT arm_key, pulls, reward_sum FROM funnel_rl_policy").fetchall()
         arm_map = {str(r["arm_key"]): (int(r["pulls"]), float(r["reward_sum"])) for r in rows}
         total_pulls = max(1, sum(p for p, _ in arm_map.values()))
         scored: list[tuple[float, str, str, str]] = []
         for ds_id in dataset_ids:
             for probe_name, template in probes:
-                pulls, r_sum = arm_map.get(f"{ds_id}::{probe_name}", (0, 0.0))
-                if pulls == 0:
-                    ucb = 10.0  # untried arms get priority exploration
+                r_pulls, r_sum = arm_map.get(f"{reg_u}::{ds_id}::{probe_name}", (0, 0.0))
+                g_pulls, g_sum = arm_map.get(f"{ds_id}::{probe_name}", (0, 0.0))
+                if r_pulls > 0:
+                    mean_r = r_sum / r_pulls
+                    ucb = mean_r + 1.25 * math.sqrt(math.log(total_pulls + 1.0) / r_pulls)
+                elif g_pulls > 0:
+                    # Regress gently toward regional exploration while keeping strong global signal
+                    mean_g = g_sum / g_pulls
+                    ucb = 0.55 * mean_g + 1.35 * math.sqrt(math.log(total_pulls + 1.0) / max(1, g_pulls))
                 else:
-                    mean_r = r_sum / pulls
-                    ucb = mean_r + 1.25 * math.sqrt(math.log(total_pulls + 1.0) / pulls)
+                    ucb = 10.0  # untried arms get priority exploration
                 scored.append((ucb, ds_id, probe_name, template))
         scored.sort(key=lambda x: x[0], reverse=True)
         return [(ds, pn, tmpl) for _, ds, pn, tmpl in scored]
@@ -1310,30 +1341,51 @@ class TwoStageAlphaFunnel:
     def _load_reference_guards(
         self, conn: sqlite3.Connection
     ) -> tuple[set[str], list[frozenset[str]]]:
-        """Load already-submitted/passed skeletons (prevent param-only clones) and recent failure token sets (repulsion)."""
+        """Load skeletons + Min-Max Push-Pull anchors (winning pull motifs + severity-weighted bad repulsion)."""
         rows = conn.execute(
             """
-            SELECT expression, skeleton, outcome
+            SELECT expression, skeleton, outcome, sharpe, settings_json
             FROM funnel_reference_db
             ORDER BY updated_at DESC
-            LIMIT 400
+            LIMIT 800
             """
         ).fetchall()
         submitted_or_passed_skeletons: set[str] = set()
         failure_tokens: list[frozenset[str]] = []
-        # P110: include ALL SUBMITTED + FAILED_CORR skeletons in reference guard
+        good_anchors: list[tuple[frozenset[str], float, str]] = []
+        bad_anchors: list[tuple[frozenset[str], float, str]] = []
+        # P110/P133: Build SUBMITTED/FAILED_CORR skeleton guard + Min-Max contrastive anchors
         for r in rows:
             outc = str(r["outcome"] or "").upper()
-            skel = str(r["skeleton"] or "") or _structural_skeleton(str(r["expression"] or ""))
+            expr_s = str(r["expression"] or "")
+            skel = str(r["skeleton"] or "") or _structural_skeleton(expr_s)
+            toks = _token_set(expr_s)
+            sh_val = r["sharpe"]
+            sh_f = float(sh_val) if sh_val is not None else 0.0
+            try:
+                r_reg = str((json.loads(r["settings_json"] or "{}") or {}).get("region") or "USA").strip().upper() or "USA"
+            except Exception:
+                r_reg = "USA"
             if outc in ("PASSED", "SUBMITTED", "FAILED_CORR"):
                 if skel:
                     submitted_or_passed_skeletons.add(skel)
+                if toks and outc in ("PASSED", "SUBMITTED"):
+                    good_w = min(2.5, 1.0 + 0.4 * max(0.0, sh_f - 1.25))
+                    good_anchors.append((toks, good_w, r_reg))
             elif outc in ("REJECTED", "SUBMIT_FAILED"):
                 if outc == "SUBMIT_FAILED" and skel:
                     submitted_or_passed_skeletons.add(skel)
-                toks = _token_set(str(r["expression"] or ""))
                 if toks:
                     failure_tokens.append(toks)
+                    bad_w = min(
+                        3.0,
+                        1.0
+                        + 0.45 * max(0.0, -sh_f)
+                        + (0.35 if outc == "SUBMIT_FAILED" else 0.0),
+                    )
+                    bad_anchors.append((toks, bad_w, r_reg))
+            elif outc == "NEAR_MISS" and toks and sh_val is not None and sh_f >= 1.35:
+                good_anchors.append((toks, 1.0, r_reg))
         try:
             for cr in conn.execute(
                 "SELECT expression, skeleton FROM funnel_reference_db WHERE UPPER(outcome) IN ('SUBMITTED', 'FAILED_CORR', 'SUBMIT_FAILED')"
@@ -1351,13 +1403,36 @@ class TwoStageAlphaFunnel:
                         submitted_or_passed_skeletons.add(_sk)
         except Exception as _guard_exc:
             _logger.debug("Reference guard load skipped: %s", _guard_exc)
+        self._minmax_good_anchors = good_anchors[:250]
+        self._minmax_bad_anchors = bad_anchors[:400]
         return submitted_or_passed_skeletons, failure_tokens
+
+    def compute_minmax_push_pull_score(self, expression: str, *, region: str = "USA") -> tuple[float, float]:
+        """Score candidate via contrastive Min-Max Push-Pull: pull toward winning motifs, push from severe bad alphas."""
+        toks = _token_set(expression)
+        if not toks:
+            return 0.0, 0.0
+        reg_u = str(region or "USA").strip().upper() or "USA"
+        max_pull = 0.0
+        for gtoks, qw, gr in self._minmax_good_anchors:
+            sim = _jaccard(toks, gtoks)
+            if sim > 0.0:
+                max_pull = max(max_pull, sim * qw * (1.2 if gr == reg_u else 0.7))
+        max_repel = 0.0
+        for btoks, bw, br in self._minmax_bad_anchors:
+            sim = _jaccard(toks, btoks)
+            if sim > 0.0:
+                max_repel = max(max_repel, sim * bw * (1.25 if br == reg_u else 0.65))
+        score = 0.8 * min(2.5, max_pull) - 1.2 * min(3.5, max_repel)
+        return round(score, 4), round(max_repel, 4)
 
     def _is_repelled_by_reference(
         self,
         expression: str,
         submitted_skeletons: set[str],
         failure_tokens: list[frozenset[str]],
+        *,
+        region: str | None = None,
     ) -> bool:
         # 1. Never generate parameter-tweaked clones of already PASSED/SUBMITTED alphas
         if _structural_skeleton(expression) in submitted_skeletons:
@@ -1367,6 +1442,13 @@ class TwoStageAlphaFunnel:
         for ftoks in failure_tokens:
             if _jaccard(toks, ftoks) >= self.repulsion_jaccard:
                 return True
+        # 3. P133 Min-Max tight neighborhood push: block close neighbors of severe negative/toxic failures in same region
+        reg_u = str(region or self.base_settings.get("region") or "USA").strip().upper() or "USA"
+        for btoks, bw, br in self._minmax_bad_anchors:
+            if bw >= 1.45 and br == reg_u:
+                dyn_cut = max(0.65, min(self.repulsion_jaccard, 0.80 - 0.08 * min(2.0, bw - 1.0)))
+                if _jaccard(toks, btoks) >= dyn_cut:
+                    return True
         return False
 
     def pending_refinement_count(self) -> int:
@@ -1391,9 +1473,13 @@ class TwoStageAlphaFunnel:
         src_to = result.get("turnover")
 
         candidates: list[tuple[str, dict[str, Any]]] = []
-        # P22: Always try pure sign-flipped -(expr) with original settings FIRST before any mutation
+        # P22/P133: Always try pure sign-flipped -(expr) first (plus CHN price-limit guard when CHN)
         if is_neg_sharpe:
             candidates.append((expr, dict(base_sett)))
+            _reg_s2 = str(base_sett.get("region") or "USA").strip().upper()
+            if _reg_s2 == "CHN":
+                candidates.append((f"if_else(abs(returns) < 0.095, {expr}, nan)", dict(base_sett, decay=max(6, int(base_sett.get("decay") or 4)))))
+                candidates.append((f"ts_decay_linear({expr}, 6)", dict(base_sett, decay=6)))
         src_margin = result.get("margin")
         norm_margin = (
             float(src_margin) / 10000.0
@@ -1639,9 +1725,9 @@ class TwoStageAlphaFunnel:
                 if is_cons
                 else STAGE1_PROBES
             )
-            arms = self._ucb_rank_arms(conn, list(datasets_fields.keys()), active_probes)
-            submitted_skels, failure_toks = self._load_reference_guards(conn)
             _cur_region = str(self.base_settings.get("region") or "USA").strip().upper() or "USA"
+            arms = self._ucb_rank_arms(conn, list(datasets_fields.keys()), active_probes, region=_cur_region)
+            submitted_skels, failure_toks = self._load_reference_guards(conn)
             # P30/P107: Inject untried curated v8 seeds filtered by 10-region Gold whitelist (exclude KOR/TWN/HKG)
             active_ds_low = {str(k).lower() for k in datasets_fields.keys()}
             max_econ = min(3, max(1, batch_size))
@@ -1777,8 +1863,12 @@ class TwoStageAlphaFunnel:
                         _fsh = _sim_hash(_fexpr, _fsett)
                         if self._is_tried(conn, _fsh):
                             continue
-                        if self._is_repelled_by_reference(_fexpr, submitted_skels, failure_toks):
+                        if self._is_repelled_by_reference(_fexpr, submitted_skels, failure_toks, region=_p99_region):
                             self._mark_tried(conn, _fsh, _fexpr, _fsett, "REPELLED", str(_ft_ds))
+                            continue
+                        _mm_ft, _ = self.compute_minmax_push_pull_score(_fexpr, region=_p99_region)
+                        if _mm_ft < -1.80:
+                            self._mark_tried(conn, _fsh, _fexpr, _fsett, "REPELLED_MINMAX", str(_ft_ds))
                             continue
                         if contains_locked_above_gold_operator(_fexpr) or not lint_fastexpr(_fexpr, _fsett).get("ok", False):
                             self._mark_tried(conn, _fsh, _fexpr, _fsett, "LINT_BLOCKED", str(_ft_ds))
@@ -1889,6 +1979,13 @@ class TwoStageAlphaFunnel:
                     else:
                         eff_template = template
                     expr = _format_probe(eff_template, field)
+                    _eff_probe_name = probe_name
+                    if (
+                        self._inverse_polarity_hints.get((_cur_region, ds_id, probe_name), 0) >= 2
+                        and _cur_region not in {"KOR", "TWN"}
+                    ):
+                        expr = _negate_expression(expr)
+                        _eff_probe_name = f"{probe_name}_inv"
                     sett = dict(self.base_settings)
                     sett.update(default_sim_profile_for_dataset(ds_id))
                     if _cur_region != "USA":
@@ -1902,8 +1999,12 @@ class TwoStageAlphaFunnel:
                     sh = _sim_hash(expr, sett)
                     if self._is_tried(conn, sh):
                         continue
-                    if self._is_repelled_by_reference(expr, submitted_skels, failure_toks):
+                    if self._is_repelled_by_reference(expr, submitted_skels, failure_toks, region=_cur_region):
                         self._mark_tried(conn, sh, expr, sett, "REPELLED", ds_id)
+                        continue
+                    _mm_score, _ = self.compute_minmax_push_pull_score(expr, region=_cur_region)
+                    if _mm_score < -1.80:
+                        self._mark_tried(conn, sh, expr, sett, "REPELLED_MINMAX", ds_id)
                         continue
                     if not lint_fastexpr(expr, sett, consultant_mode=is_cons).get("ok", False):
                         self._mark_tried(conn, sh, expr, sett, "LINT_BLOCKED", ds_id)
@@ -1915,8 +2016,9 @@ class TwoStageAlphaFunnel:
                             "settings": sett,
                             "stage": "STAGE1",
                             "dataset_id": ds_id,
-                            "probe": probe_name,
+                            "probe": _eff_probe_name,
                             "field": field,
+                            "_minmax_score": _mm_score,
                         }
                     )
                     arm_yielded = True
@@ -2043,7 +2145,13 @@ class TwoStageAlphaFunnel:
                     "UPDATE funnel_reference_db SET outcome = 'SUBMITTED', reason = 'OFFICIAL_SUBMITTED', updated_at = ? WHERE alpha_id = ?",
                     (now_iso, str(alpha_id)),
                 )
-            self._update_rl_arm(conn, dataset_id, probe, +3.0)
+            self._update_rl_arm(
+                conn,
+                dataset_id,
+                probe,
+                +3.0,
+                region=str((settings or self.base_settings).get("region") or "USA"),
+            )
 
     def mark_submit_failed(
         self,
@@ -2096,7 +2204,13 @@ class TwoStageAlphaFunnel:
                     """,
                     (dataset_id, now_iso),
                 )
-            self._update_rl_arm(conn, dataset_id, probe, -0.3 if "CORR" in str(reason or "").upper() else -1.0)
+            self._update_rl_arm(
+                conn,
+                dataset_id,
+                probe,
+                -0.3 if "CORR" in str(reason or "").upper() else -1.0,
+                region=str((settings or self.base_settings).get("region") or "USA"),
+            )
 
         # P23: When a good Alpha is rejected specifically for SELF/PROD correlation, enqueue 4-pillar de-correlation rescue
         if "CORR" in str(reason or "").upper():
@@ -2279,16 +2393,19 @@ class TwoStageAlphaFunnel:
                     ),
                 )
 
+                _res_reg = str(sett.get("region") or self.base_settings.get("region") or "USA").strip().upper() or "USA"
                 if verdict == "PASSED":
                     passed += 1
-                    self._update_rl_arm(conn, ds_id, probe, +2.0)
+                    _sh_f = float(sharpe or 1.58)
+                    _fit_f = float(fitness or 1.0)
+                    _pass_rew = 3.0 + min(2.0, max(0.0, (_sh_f - 1.58) * 0.8 + (_fit_f - 1.0) * 0.5))
+                    self._update_rl_arm(conn, ds_id, probe, _pass_rew, region=_res_reg)
                     if ds_id:
                         conn.execute(
                             "UPDATE funnel_dataset_stats SET passed_count = passed_count + 1, updated_at = ? WHERE dataset_id = ?",
                             (now_iso, ds_id),
                         )
                 elif verdict == "NEAR_MISS":
-                    self._update_rl_arm(conn, ds_id, probe, +0.8)
                     _is_cons_nm = is_consultant_mode()
                     _nm_sh_f = float(sharpe) if sharpe is not None else 0.0
                     _nm_fit_f = float(fitness) if fitness is not None else 0.0
@@ -2299,6 +2416,7 @@ class TwoStageAlphaFunnel:
                         or _nm_sh_f <= -max(float(self.seed_sharpe_threshold), 1.25 if _is_cons_nm else 0.90)
                         or ("CORR" in str(reason or "").upper() and _nm_sh_f >= (1.45 if _is_cons_nm else float(self.seed_sharpe_threshold)))
                     )
+                    self._update_rl_arm(conn, ds_id, probe, +1.2 if _nm_salvageable else +0.5, region=_res_reg)
                     if stage == "STAGE1" and _nm_salvageable:
                         promoted += 1
                         near_misses_to_queue.append((r, reason))
@@ -2309,7 +2427,15 @@ class TwoStageAlphaFunnel:
                             )
                 else:
                     rejected += 1
-                    self._update_rl_arm(conn, ds_id, probe, -0.4)
+                    _rej_sh = float(sharpe) if sharpe is not None else 0.0
+                    if sharpe is not None and _rej_sh <= -1.25 and _res_reg not in {"KOR", "TWN"} and not probe.endswith("_inv"):
+                        self._inverse_polarity_hints[(_res_reg, ds_id, probe)] = (
+                            self._inverse_polarity_hints.get((_res_reg, ds_id, probe), 0) + 1
+                        )
+                        _neg_rew = -0.15
+                    else:
+                        _neg_rew = -0.4 - min(1.2, abs(min(0.0, _rej_sh)) * 0.3)
+                    self._update_rl_arm(conn, ds_id, probe, _neg_rew, region=_res_reg)
 
         # Update prefix early-stop stats & collect strong fields for pairwise synergy
         for r in results:
@@ -2829,7 +2955,44 @@ def build_four_track_candidates(
                 pp_clean=True,
             )
 
-    # Track C (15%): Unused Gold Operators
+    # Track C (15%): Unused Gold Operators & Surveyed Region-Specialized Templates
+    reg_u = str(region or "USA").strip().upper() or "USA"
+    if reg_u == "CHN":
+        for idx, f in enumerate(non_vec[:3]):
+            _push(
+                "TRACK_C_GOLD_OPS",
+                f"chn_size_bucket_{idx}",
+                f'group_neutralize(rank(ts_zscore(ts_backfill({f}, 20), 120)), densify(bucket(rank(cap), range="0, 1, 0.05")))',
+                pp_clean=False,
+            )
+            _push(
+                "TRACK_C_GOLD_OPS",
+                f"chn_limit_contrarian_{idx}",
+                f"if_else(abs(returns) < 0.095, ts_decay_linear(group_rank(ts_rank({f}, 126), sector), 8), nan)",
+                pp_clean=False,
+            )
+    elif reg_u in {"KOR", "TWN", "HKG"}:
+        for idx, f in enumerate(non_vec[:3]):
+            _push(
+                "TRACK_C_GOLD_OPS",
+                f"asia_gm_stable_{idx}",
+                f"ts_decay_linear(group_rank(ts_rank({f}, 126), subindustry), 8)",
+                pp_clean=True,
+            )
+            _push(
+                "TRACK_C_GOLD_OPS",
+                f"asia_gm_lottery_rev_{idx}",
+                f"ts_decay_linear(group_rank({f}, subindustry) * rank(-ts_rank(returns, 21)), 8)",
+                pp_clean=True,
+            )
+    elif reg_u in {"ASI", "GLB"}:
+        for idx, f in enumerate(non_vec[:3]):
+            _push(
+                "TRACK_C_GOLD_OPS",
+                f"multictry_rank_{idx}",
+                f"ts_decay_linear(group_rank(ts_rank({f}, 120), country), 6)",
+                pp_clean=True,
+            )
     n_c_target = len(out) + max(1, int(round(limit * 0.15)))
     for idx, f in enumerate(non_vec):
         if len(out) >= n_c_target:

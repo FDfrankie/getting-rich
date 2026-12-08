@@ -2207,18 +2207,25 @@ def prescreen_pure_pv_batch_if_ready(
             kept_pv.extend(reg_items)
             continue
         eff_panel = attach_panel_groups(eff_panel)
+        _batch_neut = str((reg_items[0].get("settings") or {}).get("neutralization") or "SUBINDUSTRY").strip().upper()
+        _min_sh_gate = 1.05 if reg_u == "CHN" else 0.80
+        _min_fit_gate = 0.60 if reg_u == "CHN" else 0.50
         res_list = prescreen_candidates(
             [str(b.get("expression") or "") for b in reg_items],
             eff_panel,
-            min_sharpe=0.65,
-            min_fitness=0.45,
-            min_turnover=0.01,
-            max_turnover=0.50,
+            min_sharpe=_min_sh_gate,
+            min_fitness=_min_fit_gate,
+            min_turnover=0.02,
+            max_turnover=0.62,
             max_self_corr=0.55,
             bypass_non_pv=True,
             require_half_split_consistency=True,
+            cost_bps=1.5,
+            region=reg_u,
+            neutralization=_batch_neut,
+            auto_flip_strong_negative=True,
         )
-        passed_exprs = {r.expression for r in res_list if r.passed}
+        passed_map: dict[str, Any] = {r.expression: r for r in res_list if r.passed and not r.bypassed_non_pv}
         if db_path is not None:
             strong = [
                 r for r in res_list
@@ -2231,8 +2238,14 @@ def prescreen_pure_pv_batch_if_ready(
                     pass
         for b in reg_items:
             norm_e = " ".join(str(b.get("expression") or "").strip().split())
-            if norm_e in passed_exprs:
+            flipped_e = f"-({norm_e})"
+            if norm_e in passed_map:
                 kept_pv.append(b)
+            elif flipped_e in passed_map:
+                nb = dict(b)
+                nb["expression"] = flipped_e
+                nb["probe"] = f"{b.get('probe') or 'pv'}_local_flip"
+                kept_pv.append(nb)
     return non_pv_items + kept_pv
 
 
@@ -2249,18 +2262,23 @@ def run_offline_prescreen_during_cooldown(
     try:
         from worldquant_brain.local_alpha_prescreener import enqueue_prescreened_candidates, prescreen_candidates
         from worldquant_brain.local_cs_screener import attach_panel_groups
+        reg_u = str(region or "USA").strip().upper() or "USA"
         eff_panel = attach_panel_groups(panel)
         res = prescreen_candidates(
             expressions,
             eff_panel,
-            min_sharpe=0.45,
-            min_fitness=0.25,
-            min_turnover=0.01,
-            max_turnover=0.70,
-            max_self_corr=0.65,
+            min_sharpe=1.05 if reg_u == "CHN" else 0.80,
+            min_fitness=0.60 if reg_u == "CHN" else 0.50,
+            min_turnover=0.02,
+            max_turnover=0.62,
+            max_self_corr=0.55,
             bypass_non_pv=False,
+            require_half_split_consistency=True,
+            cost_bps=1.5,
+            region=reg_u,
+            auto_flip_strong_negative=True,
         )
-        return enqueue_prescreened_candidates(db_path, res, region=region)
+        return enqueue_prescreened_candidates(db_path, res, region=reg_u)
     except Exception:
         return 0
 

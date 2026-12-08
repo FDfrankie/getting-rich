@@ -111,180 +111,11 @@ def _ts_decay_linear(df: pd.DataFrame, d: int = 5) -> pd.DataFrame:
 
 
 def evaluate_fastexpr_panel(expression: str, panel: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
-    """Safely evaluate a price-volume FASTEXPR on a 2D (date x symbol) OHLCV panel."""
-    close = panel["close"]
-    open_ = panel["open"]
-    high = panel["high"]
-    low = panel["low"]
-    volume = panel["volume"].replace(0, np.nan).ffill().fillna(1.0)
-    vwap = panel.get("vwap")
-    if vwap is None:
-        vwap = (high + low + close) / 3.0
-    returns = panel.get("returns")
-    if returns is None:
-        returns = close.pct_change().fillna(0.0)
+    """Safely evaluate a price-volume FASTEXPR on a (date x symbol) panel using AST group-aware evaluation (replaces raw eval/safe_eval_expr duplication)."""
+    from worldquant_brain.local_alpha_prescreener import evaluate_fastexpr
 
-    expr = (expression or "").strip()
-    for grp in ("subindustry", "industry", "sector", "market", "country", "exchange"):
-        expr = re.sub(rf"group_neutralize\s*\(\s*(.+?)\s*,\s*{grp}\s*\)", r"neutralize(\1)", expr)
-        expr = re.sub(rf"group_rank\s*\(\s*(.+?)\s*,\s*{grp}\s*\)", r"rank(\1)", expr)
-
-    def _as_df(x: Any) -> pd.DataFrame:
-        if isinstance(x, pd.DataFrame):
-            return x
-        return pd.DataFrame(float(x), index=close.index, columns=close.columns)
-
-    def neutralize(x: Any) -> pd.DataFrame:
-        df = _as_df(x)
-        return df.sub(df.mean(axis=1), axis=0)
-
-    def rank(x: Any, rate: int = 2) -> pd.DataFrame:
-        return _cs_rank(_as_df(x))
-
-    def winsorize(x: Any, std: float = 4.0) -> pd.DataFrame:
-        df = _as_df(x)
-        mu = df.mean(axis=1)
-        sd = df.std(axis=1).replace(0, np.nan)
-        lo = mu - float(std) * sd
-        hi = mu + float(std) * sd
-        return df.clip(lower=lo, upper=hi, axis=0)
-
-    def hump(x: Any, hump: float = 0.01) -> pd.DataFrame:
-        from quant_core.turnover_control import hump_deadband
-        return hump_deadband(_as_df(x), hump=float(hump))
-
-    def ts_rank(x: Any, d: int = 20, constant: float = 0.0) -> pd.DataFrame:
-        return _ts_rank(_as_df(x), d) + float(constant)
-
-    def ts_delta(x: Any, d: int = 5) -> pd.DataFrame:
-        return _as_df(x).diff(max(1, int(d)))
-
-    def ts_delay(x: Any, d: int = 1) -> pd.DataFrame:
-        return _as_df(x).shift(max(1, int(d)))
-
-    def ts_mean(x: Any, d: int = 10) -> pd.DataFrame:
-        w = max(2, int(d))
-        return _as_df(x).rolling(w, min_periods=max(1, w // 2)).mean()
-
-    def ts_std_dev(x: Any, d: int = 20) -> pd.DataFrame:
-        w = max(2, int(d))
-        return _as_df(x).rolling(w, min_periods=max(2, w // 2)).std(ddof=1)
-
-    def ts_min(x: Any, d: int = 20) -> pd.DataFrame:
-        w = max(2, int(d))
-        return _as_df(x).rolling(w, min_periods=1).min()
-
-    def ts_max(x: Any, d: int = 20) -> pd.DataFrame:
-        w = max(2, int(d))
-        return _as_df(x).rolling(w, min_periods=1).max()
-
-    def ts_av_diff(x: Any, d: int = 20) -> pd.DataFrame:
-        df = _as_df(x)
-        return df - ts_mean(df, d)
-
-    def ts_zscore(x: Any, d: int = 20) -> pd.DataFrame:
-        df = _as_df(x)
-        sd = ts_std_dev(df, d).replace(0, np.nan)
-        return (df - ts_mean(df, d)) / sd
-
-    def ts_ir(x: Any, d: int = 20) -> pd.DataFrame:
-        df = _as_df(x)
-        sd = ts_std_dev(df, d).replace(0, np.nan)
-        return ts_mean(df, d) / sd
-
-    def ts_skewness(x: Any, d: int = 20) -> pd.DataFrame:
-        w = max(3, int(d))
-        return _as_df(x).rolling(w, min_periods=3).skew()
-
-    def ts_corr(x: Any, y: Any, d: int = 20) -> pd.DataFrame:
-        w = max(3, int(d))
-        return _as_df(x).rolling(w, min_periods=3).corr(_as_df(y))
-
-    def ts_decay_linear(x: Any, d: int = 5, dense: bool = False) -> pd.DataFrame:
-        return _ts_decay_linear(_as_df(x), d)
-
-    def ts_backfill(x: Any, lookback: int = 5, k: int = 1) -> pd.DataFrame:
-        return _as_df(x).ffill(limit=max(1, int(lookback)))
-
-    def ts_regression(y: Any, x: Any, d: int = 20, lag: int = 0, rettype: int = 0) -> pd.DataFrame:
-        sy = _as_df(y)
-        sx = _as_df(x)
-        if lag > 0:
-            sx = sx.shift(int(lag))
-        w = max(3, int(d))
-        cov = sy.rolling(w, min_periods=3).cov(sx)
-        var_x = sx.rolling(w, min_periods=3).var().replace(0, np.nan)
-        beta = (cov / var_x).fillna(0.0)
-        alpha = ts_mean(sy, w) - beta * ts_mean(sx, w)
-        yhat = alpha + beta * sx
-        rt = int(rettype)
-        if rt == 1:
-            return alpha
-        if rt == 2:
-            return beta
-        if rt == 3:
-            return yhat
-        if rt == 6:
-            var_y = sy.rolling(w, min_periods=3).var().replace(0, np.nan)
-            return ((cov ** 2) / (var_x * var_y)).clip(0.0, 1.0).fillna(0.0)
-        return sy - yhat
-
-    def signed_power(x: Any, p: float = 2.0) -> pd.DataFrame:
-        df = _as_df(x)
-        return np.sign(df) * (df.abs() ** float(p))
-
-    def trade_when(cond: Any, alpha_expr: Any, exit_cond: Any = -1) -> pd.DataFrame:
-        c = _as_df(cond).fillna(0).astype(bool)
-        a = _as_df(alpha_expr)
-        if isinstance(exit_cond, (int, float)) and exit_cond <= 0:
-            return a.where(c).ffill()
-        ex = _as_df(exit_cond).fillna(0).astype(bool)
-        sentinel = np.inf
-        marked = a.where(c).mask(ex, sentinel).ffill()
-        return marked.replace(sentinel, np.nan)
-
-    env: dict[str, Any] = {
-        "__builtins__": {},
-        "close": close,
-        "open": open_,
-        "high": high,
-        "low": low,
-        "volume": volume,
-        "vwap": vwap,
-        "returns": returns,
-        **{
-            k: panel[k]
-            for k in ("signed_amihud", "return_skew", "return_vov", "bench_residual_returns")
-            if k in panel
-        },
-        "abs": lambda x: _as_df(x).abs(),
-        "log": lambda x: np.log(_as_df(x).clip(lower=1e-9)),
-        "sign": lambda x: np.sign(_as_df(x)),
-        "neutralize": neutralize,
-        "rank": rank,
-        "winsorize": winsorize,
-        "hump": hump,
-        "ts_rank": ts_rank,
-        "ts_delta": ts_delta,
-        "ts_delay": ts_delay,
-        "ts_mean": ts_mean,
-        "ts_std_dev": ts_std_dev,
-        "ts_min": ts_min,
-        "ts_max": ts_max,
-        "ts_av_diff": ts_av_diff,
-        "ts_zscore": ts_zscore,
-        "ts_ir": ts_ir,
-        "ts_skewness": ts_skewness,
-        "ts_corr": ts_corr,
-        "ts_decay_linear": ts_decay_linear,
-        "ts_backfill": ts_backfill,
-        "ts_regression": ts_regression,
-        "signed_power": signed_power,
-        "trade_when": trade_when,
-    }
-    from worldquant_brain.safe_expr_eval import safe_eval_expr
-    res = safe_eval_expr(expr, env)
-    return _as_df(res).replace([np.inf, -np.inf], np.nan)
+    enriched = attach_panel_groups(panel)
+    return evaluate_fastexpr(expression, enriched, groups=enriched.get("_groups"))
 
 
 # P108: 10 Gold Regions Ticker Pools for Local Cross-Sectional Pre-Screening
@@ -514,8 +345,8 @@ class LocalCrossSectionalScreener:
         *,
         cache_path: str | Path | None = None,
         region: str = "USA",
-        min_local_sharpe: float = 0.65,
-        max_local_turnover: float = 0.85,
+        min_local_sharpe: float = 0.80,
+        max_local_turnover: float = 0.50,
         max_peer_corr: float = 0.65,
         max_workers: int = 4,
     ) -> None:

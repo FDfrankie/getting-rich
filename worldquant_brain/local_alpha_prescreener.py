@@ -216,36 +216,37 @@ def _op_ts_corr(x: pd.DataFrame, y: pd.DataFrame, d: int) -> pd.DataFrame:
 
 
 def _op_group_neutralize(x: pd.DataFrame, groups: pd.Series | None) -> pd.DataFrame:
+    global_mean = x.mean(axis=1)
     if groups is None:
-        return x.sub(x.mean(axis=1), axis=0)
-    out = x.copy()
+        return x.sub(global_mean, axis=0)
+    out = x.sub(global_mean, axis=0)
     for g in groups.dropna().unique():
         cols = groups[groups == g].index.intersection(x.columns)
-        if len(cols) > 0:
+        if len(cols) >= 2:
             out[cols] = x[cols].sub(x[cols].mean(axis=1), axis=0)
     return out
 
 
 def _op_group_rank(x: pd.DataFrame, groups: pd.Series | None) -> pd.DataFrame:
-    """True within-group cross-sectional rank."""
+    """True within-group cross-sectional rank (singletons fall back to global rank cleanly)."""
     if groups is None:
         return _op_rank(x)
-    out = pd.DataFrame(np.nan, index=x.index, columns=x.columns, dtype=float)
+    out = _op_rank(x)
     for g in groups.dropna().unique():
         cols = groups[groups == g].index.intersection(x.columns)
-        if len(cols) > 0:
+        if len(cols) >= 2:
             out[cols] = x[cols].rank(axis=1, pct=True)
     return out
 
 
 def _op_group_zscore(x: pd.DataFrame, groups: pd.Series | None) -> pd.DataFrame:
-    """True within-group cross-sectional z-score."""
+    """True within-group cross-sectional z-score (singletons fall back to global z-score cleanly)."""
     if groups is None:
         return _op_zscore(x)
-    out = pd.DataFrame(np.nan, index=x.index, columns=x.columns, dtype=float)
+    out = _op_zscore(x)
     for g in groups.dropna().unique():
         cols = groups[groups == g].index.intersection(x.columns)
-        if len(cols) > 0:
+        if len(cols) >= 2:
             sub = x[cols]
             mu = sub.mean(axis=1)
             sd = sub.std(axis=1).replace(0.0, np.nan)
@@ -521,7 +522,23 @@ def evaluate_fastexpr(
             if fn in ("group_neutralize", "group_rank", "group_zscore", "group_mean", "group_std_dev"):
                 _g_arg = args[2] if (fn == "group_mean" and len(args) > 2) else (args[1] if len(args) > 1 else "subindustry")
                 _g_key = str(_g_arg).lower() if isinstance(_g_arg, str) else "subindustry"
-                _g_ser = None if _g_key == "market" else ((groups.get(_g_key) if groups.get(_g_key) is not None else groups.get("sector")) if isinstance(groups, Mapping) else groups)
+                if _g_key == "market":
+                    _g_ser = None
+                elif isinstance(groups, Mapping):
+                    _tier_order = (
+                        ("subindustry", "industry", "sector")
+                        if _g_key == "subindustry"
+                        else (("industry", "sector") if _g_key == "industry" else (_g_key, "sector"))
+                    )
+                    _g_ser = None
+                    for _tk in _tier_order:
+                        _cand = groups.get(_tk)
+                        if isinstance(_cand, pd.Series) and (_cand.value_counts() >= 2).sum() >= 1:
+                            if (_cand.value_counts() >= 2).mean() >= 0.50 or _tk == "sector":
+                                _g_ser = _cand
+                                break
+                else:
+                    _g_ser = groups
                 if fn == "group_neutralize":
                     return _op_group_neutralize(_as_df(args[0], template), _g_ser)
                 if fn == "group_rank":
@@ -682,11 +699,23 @@ def backtest_local_alpha(
     decay: int = 4,
     truncation: float = 0.08,
     cost_bps: float = 0.0,
+    neutralization: str = "MARKET",
+    groups: pd.Series | Mapping[str, pd.Series] | None = None,
 ) -> tuple[pd.Series, dict[str, float]]:
-    """Strict delay=1 dollar-neutral daily backtest matching BRAIN Consultant Gross PnL & Margin."""
+    """Strict delay=1 dollar/group-neutral daily backtest matching BRAIN Consultant PnL & Margin."""
     w = alpha_df.copy()
     if decay > 1:
         w = _op_ts_decay_linear(w, decay)
+    neut_u = str(neutralization or "MARKET").strip().upper()
+    if neut_u in ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "COUNTRY") and groups is not None:
+        g_key = neut_u.lower()
+        g_ser = (
+            (groups.get(g_key) if groups.get(g_key) is not None else groups.get("sector"))
+            if isinstance(groups, Mapping)
+            else groups
+        )
+        if g_ser is not None:
+            w = _op_group_neutralize(w, g_ser)
     w = _neutralize_and_truncate(w, truncation=truncation, iterations=3)
 
     # STRICT delay=1: signal at T-1 earns return from T-1 to T
@@ -727,6 +756,20 @@ def backtest_local_alpha(
     }
 
 
+def has_unnegated_chn_momentum_trap(expression: str) -> bool:
+    """Detect pure-PV positive short/med-term momentum in CHN (empirically +0.9 on 3y megacaps -> -1.5..-2.7 on 10Y TOP2000U)."""
+    low = " ".join(str(expression or "").lower().split())
+    if not low or low.startswith("-") or low.startswith("reverse("):
+        return False
+    if "if_else(" in low or "abs(returns)" in low or "ts_corr(" in low or "ts_regression(" in low:
+        return False
+    return bool(
+        re.search(r"ts_sum\(\s*returns\s*,", low)
+        or re.search(r"ts_delta\(\s*close\s*,", low)
+        or re.search(r"log\(\s*close\s*/\s*ts_mean\(\s*close\s*,", low)
+    )
+
+
 def prescreen_candidates(
     expressions: list[str],
     panel: Mapping[str, pd.DataFrame],
@@ -741,17 +784,60 @@ def prescreen_candidates(
     bypass_non_pv: bool = True,
     max_bypass_ratio: float = 0.25,
     require_half_split_consistency: bool = False,
+    cost_bps: float = 1.5,
+    region: str = "USA",
+    neutralization: str = "SUBINDUSTRY",
+    auto_flip_strong_negative: bool = True,
 ) -> list[LocalPreScreenResult]:
-    """Screen pure-PV FastExpr candidates locally; non-PV expressions bypass up to max_bypass_ratio."""
+    """Screen pure-PV FastExpr candidates locally with group neutralization, slippage calibration, and strong-negative sign-flip rescue."""
     results: list[LocalPreScreenResult] = []
     accepted_rets: dict[str, pd.Series] = dict(vault_returns or {})
     seen_hashes: set[str] = set()
+    reg_u = str(region or "USA").strip().upper() or "USA"
     if groups is None and isinstance(panel.get("_groups"), (pd.Series, Mapping)):
         groups = panel.get("_groups")  # type: ignore[assignment]
     enriched_panel = enrich_panel_with_shared_factors(panel)
     panel_fields = {str(k).lower() for k in enriched_panel.keys() if not str(k).startswith("_")}
     max_bypass_count = max(1, int(len(expressions) * max(0.0, min(1.0, float(max_bypass_ratio)))))
     bypass_count = 0
+
+    def _eval_and_score(expr_txt: str) -> tuple[pd.Series, dict[str, float]]:
+        alpha_df = evaluate_fastexpr(expr_txt, enriched_panel, groups=groups)
+        return backtest_local_alpha(
+            alpha_df,
+            enriched_panel["close"],
+            cost_bps=float(cost_bps),
+            neutralization=neutralization,
+            groups=groups,
+        )
+
+    def _check_gates(net_ret: pd.Series, stats: dict[str, float]) -> tuple[float, list[str]]:
+        max_c = 0.0
+        for _vid, vret in accepted_rets.items():
+            aligned = pd.concat([net_ret, vret], axis=1).dropna()
+            if len(aligned) >= 20 and float(aligned.iloc[:, 0].std()) > 1e-12 and float(aligned.iloc[:, 1].std()) > 1e-12:
+                c = abs(float(aligned.iloc[:, 0].corr(aligned.iloc[:, 1])))
+                if np.isfinite(c) and c > max_c:
+                    max_c = c
+        reasons: list[str] = []
+        try:
+            assert_not_d1_dominated(net_ret)
+        except AssertionError as _d1_exc:
+            reasons.append(str(_d1_exc))
+        if stats["sharpe"] < min_sharpe:
+            reasons.append(f"sharpe {stats['sharpe']:.2f}<{min_sharpe}")
+        if stats["fitness"] < min_fitness:
+            reasons.append(f"fitness {stats['fitness']:.2f}<{min_fitness}")
+        if not (min_turnover <= stats["turnover"] <= max_turnover):
+            reasons.append(f"turnover {stats['turnover']:.2f} out of range")
+        if max_c >= max_self_corr:
+            reasons.append(f"self_corr {max_c:.2f}>={max_self_corr}")
+        if require_half_split_consistency and len(enriched_panel["close"]) >= 120:
+            h1_s = float(stats.get("h1_sharpe") or 0.0)
+            h2_s = float(stats.get("h2_sharpe") or 0.0)
+            if min(h1_s, h2_s) < 0.15 and not (stats["sharpe"] >= 1.45 and min(h1_s, h2_s) >= 0.0):
+                reasons.append(f"half_split_unstable({h1_s:.2f}/{h2_s:.2f})")
+        return max_c, reasons
 
     for expr in expressions:
         norm = " ".join(expr.strip().split())
@@ -777,34 +863,65 @@ def prescreen_candidates(
             ))
             continue
         try:
-            alpha_df = evaluate_fastexpr(norm, enriched_panel, groups=groups)
-            net_ret, stats = backtest_local_alpha(alpha_df, enriched_panel["close"])
-            max_c = 0.0
-            for _vid, vret in accepted_rets.items():
-                aligned = pd.concat([net_ret, vret], axis=1).dropna()
-                if len(aligned) >= 20 and float(aligned.iloc[:, 0].std()) > 1e-12 and float(aligned.iloc[:, 1].std()) > 1e-12:
-                    c = abs(float(aligned.iloc[:, 0].corr(aligned.iloc[:, 1])))
-                    if np.isfinite(c) and c > max_c:
-                        max_c = c
-            reasons: list[str] = []
-            try:
-                assert_not_d1_dominated(net_ret)
-            except AssertionError as _d1_exc:
-                reasons.append(str(_d1_exc))
-            if stats["sharpe"] < min_sharpe:
-                reasons.append(f"sharpe {stats['sharpe']:.2f}<{min_sharpe}")
-            if stats["fitness"] < min_fitness:
-                reasons.append(f"fitness {stats['fitness']:.2f}<{min_fitness}")
-            if not (min_turnover <= stats["turnover"] <= max_turnover):
-                reasons.append(f"turnover {stats['turnover']:.2f} out of range")
-            if max_c >= max_self_corr:
-                reasons.append(f"self_corr {max_c:.2f}>={max_self_corr}")
-            if require_half_split_consistency and len(enriched_panel["close"]) >= 120:
-                h1_s = float(stats.get("h1_sharpe") or 0.0)
-                h2_s = float(stats.get("h2_sharpe") or 0.0)
-                if min(h1_s, h2_s) <= 0.0 and not (stats["sharpe"] >= 1.10 and min(h1_s, h2_s) >= -0.10):
-                    reasons.append(f"half_split_unstable({h1_s:.2f}/{h2_s:.2f})")
+            # Guard CHN short/med momentum trap: auto-test contrarian negation instead of false-positive megacap momentum
+            if reg_u == "CHN" and has_unnegated_chn_momentum_trap(norm):
+                flipped_chn = f"-({norm})"
+                eh_chn = hashlib.sha256(flipped_chn.encode("utf-8")).hexdigest()[:16]
+                if eh_chn not in seen_hashes:
+                    net_f, stats_f = _eval_and_score(flipped_chn)
+                    max_cf, reasons_f = _check_gates(net_f, stats_f)
+                    if not reasons_f:
+                        seen_hashes.add(eh_chn)
+                        accepted_rets[eh_chn] = net_f
+                        results.append(LocalPreScreenResult(
+                            expression=flipped_chn, expr_hash=eh_chn, valid=True,
+                            local_sharpe=stats_f["sharpe"], local_fitness=stats_f["fitness"],
+                            local_turnover=stats_f["turnover"], local_max_dd=stats_f["max_dd"],
+                            half1_sharpe=stats_f["h1_sharpe"], half2_sharpe=stats_f["h2_sharpe"],
+                            max_vault_corr=round(max_cf, 4), passed=True,
+                            reason="PASS_CHN_CONTRARIAN_FLIP",
+                            local_margin=stats_f["margin"], bypassed_non_pv=False,
+                        ))
+                        continue
+                results.append(LocalPreScreenResult(
+                    expression=norm, expr_hash=eh, valid=True,
+                    local_sharpe=0.0, local_fitness=0.0, local_turnover=0.0, local_max_dd=0.0,
+                    half1_sharpe=0.0, half2_sharpe=0.0, max_vault_corr=0.0,
+                    passed=False, reason="CHN_MOMENTUM_REGIME_TRAP", local_margin=0.0, bypassed_non_pv=False,
+                ))
+                continue
+
+            net_ret, stats = _eval_and_score(norm)
+            max_c, reasons = _check_gates(net_ret, stats)
             passed = len(reasons) == 0
+
+            # Auto-rescue strong negative local PV edge by multiplying by -1 (skip asymmetric KOR/TWN)
+            if (
+                not passed
+                and auto_flip_strong_negative
+                and reg_u not in {"KOR", "TWN"}
+                and stats["sharpe"] <= -max(0.95, float(min_sharpe))
+                and abs(stats["fitness"]) >= max(0.55, float(min_fitness))
+            ):
+                flipped = norm[2:-1].strip() if (norm.startswith("-(") and norm.endswith(")")) else (norm[1:].strip() if norm.startswith("-") else f"-({norm})")
+                eh_flip = hashlib.sha256(flipped.encode("utf-8")).hexdigest()[:16]
+                if eh_flip not in seen_hashes:
+                    net_f, stats_f = _eval_and_score(flipped)
+                    max_cf, reasons_f = _check_gates(net_f, stats_f)
+                    if not reasons_f:
+                        seen_hashes.add(eh_flip)
+                        accepted_rets[eh_flip] = net_f
+                        results.append(LocalPreScreenResult(
+                            expression=flipped, expr_hash=eh_flip, valid=True,
+                            local_sharpe=stats_f["sharpe"], local_fitness=stats_f["fitness"],
+                            local_turnover=stats_f["turnover"], local_max_dd=stats_f["max_dd"],
+                            half1_sharpe=stats_f["h1_sharpe"], half2_sharpe=stats_f["h2_sharpe"],
+                            max_vault_corr=round(max_cf, 4), passed=True,
+                            reason="PASS_AUTO_SIGN_FLIP",
+                            local_margin=stats_f["margin"], bypassed_non_pv=False,
+                        ))
+                        continue
+
             if passed:
                 accepted_rets[eh] = net_ret
             results.append(LocalPreScreenResult(
@@ -915,8 +1032,8 @@ def pop_prescreened_batch(
             """,
             (now_iso,),
         )
-        # P108: Strictly reject negative/zero Sharpe locally & interleave across all available regions (Round-Robin)
-        from worldquant_brain.consultant_rules import CONSULTANT_REGION_PROFILES
+        # P133: Use get_region_profile + sanitize_regional_sim_settings so KOR/TWN/HKG get exact universe & maxTrade=ON
+        from worldquant_brain.consultant_rules import get_region_profile, sanitize_regional_sim_settings
 
         cols = {r[1] for r in conn.execute("PRAGMA table_info(local_prescreened_alphas)").fetchall()}
         has_reg = "region" in cols
@@ -928,8 +1045,8 @@ def pop_prescreened_batch(
             SELECT expr_hash, expression, local_sharpe, local_fitness, {sel_reg} AS reg, {sel_dly} AS dly
             FROM local_prescreened_alphas
             WHERE status = 'PENDING_API_UNLOCK'
-              AND local_sharpe >= 0.65
-              AND local_fitness >= 0.45
+              AND local_sharpe >= 0.80
+              AND local_fitness >= 0.50
               AND UPPER(COALESCE({sel_reg}, 'USA')) != 'AMR'
             ORDER BY local_fitness DESC, local_sharpe DESC
             LIMIT ?
@@ -962,10 +1079,21 @@ def pop_prescreened_batch(
             reg_order = next_order
         for eh, expr, lsh, lfit, reg_code, dly_val in rows:
             reg_u = str(reg_code or "USA").upper()
-            prof = CONSULTANT_REGION_PROFILES.get(reg_u) or CONSULTANT_REGION_PROFILES.get("USA")
-            univ = str(getattr(prof, "default_universe", "TOP3000") if prof is not None else "TOP3000")
-            _prefs = getattr(prof, "preferred_neutralizations", None) if prof is not None else None
-            neut = str(_prefs[0] if _prefs else "SUBINDUSTRY")
+            prof = get_region_profile(reg_u)
+            univ = str(prof.default_universe)
+            neut = str(prof.preferred_neutralizations[0] if prof.preferred_neutralizations else "SUBINDUSTRY")
+            eff_sett = sanitize_regional_sim_settings(
+                {
+                    "region": reg_u,
+                    "delay": int(dly_val or 1),
+                    "universe": univ,
+                    "neutralization": neut,
+                    "maxTrade": "ON" if prof.require_max_trade_on else "OFF",
+                    "simulationMode": "QUICK",
+                },
+                consultant_mode=True,
+                quick_mode=True,
+            )
             conn.execute(
                 "UPDATE local_prescreened_alphas SET status = 'DISPATCHED', dispatched_at = ?, leased_until = ? WHERE expr_hash = ?",
                 (now_iso, lease_iso, eh),
@@ -974,13 +1102,7 @@ def pop_prescreened_batch(
                 {
                     "expr_hash": str(eh),
                     "expression": str(expr),
-                    "settings": {
-                        "region": reg_u,
-                        "delay": int(dly_val or 1),
-                        "universe": univ,
-                        "neutralization": neut,
-                        "simulationMode": "QUICK",
-                    },
+                    "settings": eff_sett,
                     "stage": "STAGE1",
                     "dataset_id": f"local_prescreened_pv_{reg_u.lower()}",
                     "probe": f"local_pre_{reg_u}_sh{float(lsh):.2f}",

@@ -75,12 +75,28 @@ def build_near_miss_rescue_mutations(
     fitness: float = 0.0,
     turnover: float = 0.20,
     fail_reason: str = "",
+    region: str = "USA",
 ) -> list[dict[str, str]]:
-    """Generate targeted BRAIN playbook rescue mutations for a NEAR_MISS alpha."""
+    """Generate targeted BRAIN playbook rescue mutations for NEAR_MISS and strong-negative sign-flip gems."""
     expr = str(expression or "").strip()
-    if not expr or float(sharpe or 0.0) <= 0.0:
+    sh_val = float(sharpe or 0.0)
+    fit_val = float(fitness or 0.0)
+    reg_u = str(region or "USA").strip().upper() or "USA"
+    if not expr:
         return []
     out: list[dict[str, str]] = []
+    if sh_val < 0.0:
+        # Strong negative edge (-1.35 or stronger; >=1.65 magnitude required in asymmetric KOR/TWN)
+        min_neg_mag = 1.65 if reg_u in {"KOR", "TWN"} else 1.35
+        if abs(sh_val) < min_neg_mag or fit_val > -0.75:
+            return []
+        neg_expr = expr[2:-1].strip() if (expr.startswith("-(") and expr.endswith(")")) else (expr[1:].strip() if expr.startswith("-") else f"-({expr})")
+        out.append({"strategy": "neg_sign_flip", "expression": neg_expr})
+        if reg_u == "CHN":
+            out.append({"strategy": "chn_robust_sign_flip", "expression": f"if_else(abs(returns) < 0.095, {neg_expr}, nan)"})
+        if "ts_decay_linear(" not in neg_expr:
+            out.append({"strategy": "neg_flip_decay6", "expression": f"ts_decay_linear(({neg_expr}), 6)"})
+        return out
     reason_u = str(fail_reason or "").upper()
 
     # 1. High-turnover ladder (turnover > 0.25 -> decay -> hump -> target_tvr)
@@ -160,14 +176,37 @@ def load_near_miss_rescue_batch(
                     SELECT expression, sharpe, fitness, {tv_col}, {reg_col}, {st_col}
                     FROM alphas
                     WHERE ((sharpe >= ? AND fitness >= ? AND fitness < 1.05)
+                       OR (sharpe <= -1.35 AND fitness <= -0.75)
                        OR {st_col} IN ('NEAR_MISS', 'FAILED_CORR'))
                       AND UPPER(COALESCE({reg_col}, 'USA')) != 'AMR'
-                    ORDER BY {recency_sql}fitness DESC, sharpe DESC
+                    ORDER BY {recency_sql}ABS(fitness) DESC, ABS(sharpe) DESC
                     LIMIT ?
                     """,
                     (float(min_sharpe), float(min_fitness), max(10, int(limit) * 3)),
                 ).fetchall()
                 src_rows.extend((str(r[0] or ""), float(r[1] or 0.0), float(r[2] or 0.0), float(r[3] or 0.2), str(r[4] or "USA"), str(r[5] or "")) for r in q)
+        if "funnel_reference_db" in tables:
+            import json as _json
+            ref_rows = conn.execute(
+                """
+                SELECT expression, sharpe, fitness, turnover, settings_json, outcome
+                FROM funnel_reference_db
+                WHERE sharpe IS NOT NULL AND fitness IS NOT NULL
+                  AND ((sharpe >= ? AND fitness >= ? AND fitness < 1.05)
+                       OR (sharpe <= -1.35 AND fitness <= -0.75))
+                  AND UPPER(COALESCE(outcome, '')) NOT IN ('PASSED', 'SUBMITTED')
+                ORDER BY ABS(sharpe) DESC, ABS(fitness) DESC
+                LIMIT ?
+                """,
+                (float(min_sharpe), float(min_fitness), max(10, int(limit) * 3)),
+            ).fetchall()
+            for rexpr, rsh, rfit, rtv, rsj, routc in ref_rows:
+                try:
+                    r_reg = str((_json.loads(rsj or "{}") or {}).get("region") or "USA").strip().upper() or "USA"
+                except Exception:
+                    r_reg = "USA"
+                if r_reg != "AMR":
+                    src_rows.append((str(rexpr or ""), float(rsh or 0.0), float(rfit or 0.0), float(rtv or 0.20), r_reg, str(routc or "")))
         try:
             from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
         except Exception:
@@ -177,7 +216,7 @@ def load_near_miss_rescue_batch(
         for expr, sh, fit, tv, reg, st in src_rows:
             if str(reg or "").strip().upper() == "AMR":
                 continue
-            for mut in build_near_miss_rescue_mutations(expr, sharpe=sh, fitness=fit, turnover=tv, fail_reason=st):
+            for mut in build_near_miss_rescue_mutations(expr, sharpe=sh, fitness=fit, turnover=tv, fail_reason=st, region=reg):
                 m_expr = mut["expression"]
                 try:
                     from worldquant_brain.fastexpr_linter import lint_fastexpr

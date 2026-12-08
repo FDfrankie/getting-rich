@@ -196,18 +196,31 @@ def lint_fastexpr(
             errors.append(f"FE08: locked non-Gold Consultant operator(s): {locked_gold}")
             rules.append("FE08")
 
-    # FE10: Positive integer time-series windows across all 29 Gold window operators
+    # FE10: Positive integer time-series windows across all 29 Gold window operators (incl. lookback=0.5 kwargs)
+    _WINDOW_KWARG_KEYS = frozenset({"d", "lookback", "window", "periods"})
     for op_name in _TS_WINDOW_OPS:
         win_idx = 2 if op_name in {"ts_corr", "ts_covariance", "ts_regression", "group_backfill"} else 1
         for arg_str in _extract_func_calls(expr, op_name):
             args = _split_top_args(arg_str)
             if len(args) > win_idx:
                 raw_w = args[win_idx].strip()
-                if re.fullmatch(r"-?\d+(?:\.\d+)?", raw_w):
+                if "=" in raw_w:
+                    k_part, v_part = raw_w.split("=", 1)
+                    raw_w = v_part.strip() if k_part.strip().lower() in _WINDOW_KWARG_KEYS else ""
+                if raw_w and re.fullmatch(r"-?\d+(?:\.\d+)?", raw_w):
                     val = float(raw_w)
                     if val <= 0 or val != int(val):
                         errors.append(f"FE10: {op_name}() window must be a positive integer (got {raw_w})")
                         rules.append("FE10")
+            for a_item in args:
+                a_st = a_item.strip()
+                if "=" in a_st:
+                    k_part, v_part = a_st.split("=", 1)
+                    if k_part.strip().lower() in _WINDOW_KWARG_KEYS and re.fullmatch(r"-?\d+(?:\.\d+)?", v_part.strip()):
+                        fval = float(v_part.strip())
+                        if fval <= 0 or fval != int(fval):
+                            errors.append(f"FE10: {op_name}() integer lookback parameter invalid ({a_st})")
+                            rules.append("FE10")
 
     # FE13: Scientific notation literals prohibited in FastExpr (use decimal, e.g. 0.000001)
     sci_hits = _SCI_NOTATION_RE.findall(expr)
