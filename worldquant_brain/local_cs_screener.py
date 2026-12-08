@@ -351,7 +351,8 @@ class LocalCrossSectionalScreener:
         max_workers: int = 4,
     ) -> None:
         self.region = str(region or "USA").strip().upper() or "USA"
-        _state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR", r"C:\quant_envs\state")) / "brain_panels"
+        _state_root = (os.getenv("QUANT_LOCAL_STATE_DIR") or "").strip() or r"C:\quant_envs\state"
+        _state_dir = Path(_state_root) / "brain_panels"
         _panel_candidates = [
             _state_dir / f"panel_{self.region}.parquet",
             _state_dir / f"panel_{self.region}.pkl",

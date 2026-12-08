@@ -26,7 +26,7 @@ class _FlushingRotatingFileHandler(logging.handlers.RotatingFileHandler):
 
 def configure_brain_miner_runtime_log() -> Path:
     """Route miner log outside Google Drive sync folder to prevent 0-byte buffering & lock contention."""
-    runtime_dir = Path(os.getenv("QUANT_LOCAL_RUNTIME_DIR", r"C:\quant_envs\runtime"))
+    runtime_dir = Path((os.getenv("QUANT_LOCAL_RUNTIME_DIR") or "").strip() or r"C:\quant_envs\runtime")
     if os.getenv("PYTEST_CURRENT_TEST"):
         import tempfile
         runtime_dir = Path(tempfile.gettempdir()) / "quant_pytest_runtime"
