@@ -267,7 +267,8 @@ try {
         $env:CRYPTO_BOT_SYMBOLS = $chosenSymbols
         $env:CRYPTO_SYMBOL_TIMEFRAMES = $chosenTfs
         $env:CRYPTO_MULTI_FAMILY_ENABLED = "true"
-        $env:CRYPTO_SECONDARY_PROFILES = "cta_trend_4h:ETH/USDT:4h,cta_trend_4h:BTC/USDT:4h"
+        # P127_DEDUP_SECONDARY_PROFILES: avoid mounting duplicate DonchianTrend4hStrategy slots
+if ($chosenProfile -eq "cta_trend_4h") { $env:CRYPTO_SECONDARY_PROFILES = "" } else { $env:CRYPTO_SECONDARY_PROFILES = "cta_trend_4h:ETH/USDT:4h,cta_trend_4h:BTC/USDT:4h" }
         $env:PYTHONIOENCODING = "utf-8"
         $env:PYTHONUTF8 = "1"
         $botOut = Join-Path $localLogsDir "headless_crypto_bot_stdout.log"

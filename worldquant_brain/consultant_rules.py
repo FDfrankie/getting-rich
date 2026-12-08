@@ -16,6 +16,7 @@ from pathlib import Path
 import random
 import re
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
 _logger = logging.getLogger(__name__)
@@ -2121,7 +2122,7 @@ def generate_alpha_description_with_gemini_fallback(
                 url,
                 json={
                     "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {"temperature": 0.35, "maxOutputTokens": 400},
+                    "generationConfig": {"temperature": 0.35, "maxOutputTokens": 600, "thinkingConfig": {"thinkingBudget": 0}},
                 },
                 timeout=timeout,
             )
@@ -2352,3 +2353,77 @@ def score_multi_sigmoid_alpha(
     parsimony = 1.05 if ops <= P123_PARSIMONY_IDEAL_OPS else (1.00 if ops <= P123_PARSIMONY_MAX_OPS else 0.90)
     raw = (0.50 * sh_score + 0.35 * fit_score + 0.15 * to_score) * parsimony
     return round(max(0.0, min(1.0, raw)), 4)
+
+# P128_CAC_2026_CAMPAIGN: China Alpha Competition (2026-12-07 08:00 EST -> 2027-01-03 23:59 EST)
+CAC_2026_CONFIG = {
+    "name": "China Alpha Competition (CAC 2026)",
+    "region": "CHN",
+    "universe": "TOP2000U",
+    "eligible_delays": (1, 0),
+    "start_utc": "2026-12-07T13:00:00+00:00",
+    "end_utc": "2027-01-04T04:59:59+00:00",
+    "min_qualifying_alphas": 10,
+    "target_diversified_alphas": 14,
+    "pool_usd": 25000,
+    "ranking_metric": "COMBINED_OS_AFTER_COST_SHARPE",
+    "tiebreaker": "AVG_OS_FITNESS",
+    "d1_target": {"min_sharpe": 1.75, "min_fitness": 1.15, "max_turnover": 0.25, "min_margin_bps": 10.0},
+    "d0_target": {"min_sharpe": 3.49, "min_fitness": 1.50, "min_returns": 0.12, "max_turnover": 0.35, "min_margin_bps": 10.0},
+    "priority_datasets_d1": (
+        "model207", "model307", "china_funda_data", "china_stock_funda",
+        "insider_feats", "price_signal_dl", "model37", "news_sentiment_enriched",
+        "other315", "other370", "news38", "pv1", "fundamental6",
+    ),
+    "priority_datasets_d0": (
+        "ai_equity_alpha", "insider_feats", "china_stock_funda", "model37",
+        "china_funda_data", "news38", "news50", "pv173",
+    ),
+}
+
+
+def is_cac_2026_active(now_utc: datetime | None = None) -> bool:
+    """Return True during the official CAC 2026 submission window."""
+    dt = now_utc or datetime.now(timezone.utc)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    start = datetime.fromisoformat(CAC_2026_CONFIG["start_utc"])
+    end = datetime.fromisoformat(CAC_2026_CONFIG["end_utc"])
+    return start <= dt <= end
+
+
+def score_cac_2026_ac_priority(rec: dict[str, Any]) -> float:
+    """Score a CHN candidate specifically for Combined OS After-Cost Sharpe + OS Fitness."""
+    reg = str(rec.get("region") or "").strip().upper()
+    if reg != "CHN":
+        return 0.0
+    delay = int(rec.get("delay") if rec.get("delay") is not None else 1)
+    if delay not in (0, 1):
+        return 0.0
+    sharpe = float(rec.get("sharpe") or 0.0)
+    fitness = float(rec.get("fitness") or 0.0)
+    turnover = float(rec.get("turnover") if rec.get("turnover") is not None else 0.50)
+    margin_bps = float(rec.get("margin_bps") if rec.get("margin_bps") is not None else (float(rec.get("margin") or 0.0) * 10000.0))
+    op_count = int(rec.get("op_count") or 6)
+
+    if delay == 0 and (sharpe < 3.49 or fitness < 1.50):
+        return 0.0
+    if delay == 1 and (sharpe < 1.58 or fitness < 1.00):
+        return 0.0
+
+    # Reward low turnover & high margin to protect Out-of-Sample After-Cost Sharpe
+    to_mult = 1.25 if turnover <= 0.15 else (1.10 if turnover <= 0.25 else (0.85 if turnover <= 0.35 else 0.55))
+    margin_mult = 1.20 if margin_bps >= 15.0 else (1.08 if margin_bps >= 10.0 else (0.90 if margin_bps >= 5.0 else 0.60))
+    simplicity_mult = 1.12 if op_count <= 5 else (1.0 if op_count <= 8 else 0.85)
+    return round(sharpe * max(0.5, fitness) * to_mult * margin_mult * simplicity_mult, 4)
+
+# P127_V205_V213_RULES: Net-new Gold-safe thresholds & low-crowding GLB datasets (v205-v213)
+P127_V205_V213_RULES = {
+    'CHN_D0_MIN_SHARPE': 3.49,
+    'CHN_D0_MIN_FITNESS': 1.50,
+    'CHN_D0_MIN_RETURNS': 0.12,
+    'EUR_D1_SUBUNIVERSE_SHARPE_RATIO': 0.52,
+    'FITNESS_TURNOVER_FLOOR': 0.125,
+    'MIN_COVERAGE_RATIO': 0.75,
+    'GLB_LOW_CROWDING_DATASETS': ('tech_chart_model', 'predictive_starmine', 'model135', 'analyst_consensus'),
+    'OTHER_CATEGORY_SIGNAL_FIELDS': ('oth384_presentation_posnum', 'oth384_presentation_negnum', 'oth17_fmdscore1', 'oth17_fmdscore2', 'oth17_fmdscore3'),
+}

@@ -354,7 +354,7 @@ def _walk_extract_brain(
     elif isinstance(obj, dict):
         title = str(obj.get("title") or obj.get("name") or obj.get("topic") or obj.get("id") or "").strip()
         summary_parts = []
-        for fld in ("key_finding", "summary", "brain_application", "actionable_rule", "implementation_rule", "takeaway", "description", "formula", "expression", "alpha_formula"):
+        for fld in ("key_finding", "summary", "mechanism", "key_mechanism", "finding", "rule", "abstract_snippet", "brain_fastexpr_idea", "fastexpr_idea", "brain_application", "actionable_rule", "implementation_rule", "takeaway", "description", "rationale", "formula", "expression", "alpha_formula"):
             val = obj.get(fld)
             if isinstance(val, str) and val.strip() and "See Mechanism" not in val:
                 summary_parts.append(f"{fld}: {val.strip()}")
@@ -528,8 +528,9 @@ def compile_kb(
             pillar = _classify_crypto_pillar(p)
             pillar_counter[pillar] += 1
             title = str(p.get("title") or p.get("id") or "").strip()
-            finding = str(p.get("key_finding") or "").strip()
-            impl = str(p.get("implementation_rule") or "").strip()
+            finding = str(p.get("key_finding") or p.get("mechanism") or p.get("summary") or "").strip()
+            _raw_impl = str(p.get("implementation_rule") or p.get("crypto_implementation_rule") or p.get("actionable_rule") or "").strip()
+            impl = "" if "see mechanism" in _raw_impl.lower() else _raw_impl
             year = str(p.get("year") or "")
             venue = str(p.get("venue") or "")
             body_parts = []
@@ -674,6 +675,14 @@ def compile_kb(
         "crypto_total_papers": crypto_audit.get("total_papers", 0),
         "crypto_actionable_rules": crypto_audit.get("actionable_rules_count", 0),
     }
+    # P127_CHAIN_ZERO_ORPHAN_INDEXER: preserve catalog/vault/reports namespaces automatically
+    try:
+        import index_all_project_data as _p126_idx
+        _p126_res = _p126_idx.index_all_project_data(root=root, local_state_dir=state_dir, sync_patch_registry=True)
+        result["namespaces"] = _p126_res.get("namespaces", {})
+        result["total_searchable_docs"] = _p126_res.get("total_searchable_docs", result.get("total_indexed_docs", 0))
+    except Exception:
+        pass
     print(json.dumps(result, ensure_ascii=False))
     return result
 

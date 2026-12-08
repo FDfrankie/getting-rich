@@ -963,8 +963,8 @@ def classify_verdict(
             eff_max_turnover = min(eff_max_turnover, 0.40 if reg == "IND" else 0.30)
         cons_min_sharpe = max(cons_min_sharpe, 1.58)
 
-    eff_min_sharpe = 2.00 if delay == 0 else cons_min_sharpe
-    eff_min_fitness = 1.30 if delay == 0 else float(min_fitness)  # Official BRAIN KB 14220836385687
+    eff_min_sharpe = 2.69 if delay == 0 else cons_min_sharpe
+    eff_min_fitness = 1.50 if delay == 0 else float(min_fitness)  # Official BRAIN KB 14220836385687
     eff_nm_sharpe = max(float(near_miss_sharpe), 1.80) if delay == 0 else float(near_miss_sharpe)
 
     sh = float(sharpe)
@@ -1341,6 +1341,9 @@ class TwoStageAlphaFunnel:
 
     def pending_refinement_count(self) -> int:
         return len(self._session_refinement_queue)
+
+    def enqueue_stage2_variants(self, result, reason: str = "QUICK_BORDERLINE") -> int:
+        return self._enqueue_immediate_refinement(result, reason)
 
     def _enqueue_immediate_refinement(self, result: Mapping[str, Any], reason: str) -> int:
         """Immediately build Stage-2 fine-tuning variants for a current-session NEAR_MISS."""

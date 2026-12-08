@@ -1,17 +1,17 @@
-# Antigravity Quant — Unified AI Hot Index (`worldquant_brain_official_kb_v204_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz`)
+# Antigravity Quant — Unified AI Hot Index (`worldquant_brain_official_kb_v224_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz`)
 
-> **STOP! Never open raw `.json.gz` KBs (`~10,515,027` combined tokens).**
+> **STOP! Never open raw `.json.gz` KBs (`~10,762,130` combined tokens).**
 > 1. Read this single file (~2.5K tokens, **99.97% token reduction**) + `PATCH_REGISTRY.json` + `docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md`.
-> 2. To search **100%** of all `13,568` indexed BRAIN + Crypto records in `< 50 ms`, run:
+> 2. To search **100%** of all `39,853` indexed BRAIN + Crypto records in `< 50 ms`, run:
 >    `python scripts/query_kb_index.py --q "<keywords>" --kb all --top 8`
 > 3. Runtime artifacts auto-loaded by code:
->    - BRAIN clean seeds: `data_persistence/kb_runtime_seeds.json` (`3,742` Gold-safe; `3,634` Power-Pool)
->    - Crypto rules: `data_persistence/crypto_kb_runtime_rules.json` (`16` actionable rules from `10,589` papers)
+>    - BRAIN clean seeds: `data_persistence/kb_runtime_seeds.json` (`3,747` Gold-safe; `3,639` Power-Pool)
+>    - Crypto rules: `data_persistence/crypto_kb_runtime_rules.json` (`2,105` actionable rules from `10,589` papers)
 >    - Full catalog map: `data_persistence/kb_catalog_summary.json`
 
 ## 1. Unified Knowledge Hygiene & Index Coverage
-- **BRAIN KB (`worldquant_brain_official_kb_v204_clean_quant.json.gz`)**: `22.76 MB` (`271` keys) -> `2,979` searchable docs + **`3,742`** verified placeholder-free FastExpr seeds (`3,634` Power Pool `<= 8` ops). Auto-dropped `7,121` `See Mechanism` stubs, scrubbed `2,302` `1e-6` traps, and filtered `4,655` doc-template/invalid snippets.
-- **Crypto KB (`crypto_quant_kb_v67.json.gz`)**: `7.33 MB` (`10,589` papers across 8 pillars) -> `10,589` searchable docs + **`16`** explicit implementation rules.
+- **BRAIN KB (`worldquant_brain_official_kb_v224_clean_quant.json.gz`)**: `23.46 MB` (`291` keys) -> `29,264` searchable docs + **`3,747`** verified placeholder-free FastExpr seeds (`3,639` Power Pool `<= 8` ops). Auto-dropped `7,121` `See Mechanism` stubs, scrubbed `2,302` `1e-6` traps, and filtered `4,723` doc-template/invalid snippets.
+- **Crypto KB (`crypto_quant_kb_v67.json.gz`)**: `7.33 MB` (`10,589` papers across 8 pillars) -> `10,589` searchable docs + **`2,105`** explicit implementation rules.
 - **Local FTS5 Index**: `C:\quant_envs\state\kb_search_index.sqlite` (strictly local disk per `AGENTS.md` Rule 2).
 
 ## 2. WorldQuant BRAIN Consultant Rules & Active Campaigns (2026-12)
@@ -43,12 +43,12 @@
 - **[crash_regime_and_trend]** Scale position size inversely with realized volatility regime and separate high-vol vs. normal-vol conditional probability posteriors.
 - **[crash_regime_and_trend]** Prioritize time-series trend/reversion on liquid majors (BTCUSDT, ETHUSDT, SOLUSDT) with fixed initial hard stops and conservative leverage.
 - **[crash_regime_and_trend]** Apply conformal / tail-risk position scaling and hard stop-loss caps to prevent left-tail liquidation.
-- **[crash_regime_and_trend]** Maintain volatility-scaled trend sizing on 4h Donchian CTA.
-- **[order_flow_and_microstructure]** Size-segment execution venue routing and fee modeling.
-- **[crash_regime_and_trend]** Keep portfolio risk overlay strictly variance-minimizing.
-- **[crash_regime_and_trend]** Use DAR funding-rate forecast to time perpetual entry/exit and carry cost.
+- **[funding_basis_and_carry]** Model Binance 0.05% funding clamp deadband explicitly in quote skewing and disable mean-reversion basis inside zero-penalty zone.
+- **[order_flow_and_microstructure]** Replace fixed-pip pattern definitions with volatility-normalized 21-bar average-range inequalities across BTC/ETH/SOL.
+- **[order_flow_and_microstructure]** Test contrarian polarity inversion alongside standard Engulfing rules and apply multi-bar holding windows.
+- **[cross_sectional_and_alt_alpha]** Subject candidate crypto technical factors to SPA and Lucky Factors screening, prioritizing short-horizon log-MA ratios.
 
-## 4. Top Verified Placeholder-Free Power-Pool Runtime Seeds (Sample 20 of 3,634)
+## 4. Top Verified Placeholder-Free Power-Pool Runtime Seeds (Sample 20 of 3,639)
 - `group_rank((intangibles / (amortization + 0.001)) / (enterprise_value / ebitda), subindustry)`
 - `group_rank((rd_expense / sales) * (cash / assets), subindustry)`
 - `group_rank(0.5 * (implied_volatility_call_30 + implied_volatility_put_30) - implied_volatility_mean_30, industry)`

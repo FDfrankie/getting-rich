@@ -1,22 +1,22 @@
 {
-  "compiled_at_utc": "2026-12-07T21:40:51.817272+00:00",
-  "brain_kb": "worldquant_brain_official_kb_v204_clean_quant.json.gz",
+  "compiled_at_utc": "2026-12-08T10:13:54.879930+00:00",
+  "brain_kb": "worldquant_brain_official_kb_v224_clean_quant.json.gz",
   "crypto_kb": "crypto_quant_kb_v67.json.gz",
   "local_fts5_index_path": "C:\\quant_envs\\state\\kb_search_index.sqlite",
   "fts5_stats": {
-    "total_indexed_docs": 13568,
-    "brain_indexed_docs": 2979,
+    "total_indexed_docs": 39853,
+    "brain_indexed_docs": 29264,
     "crypto_indexed_docs": 10589
   },
   "brain_audit": {
-    "uncompressed_mb": 22.76,
-    "estimated_raw_tokens": 7954431,
-    "top_level_keys": 271,
+    "uncompressed_mb": 23.46,
+    "estimated_raw_tokens": 8201534,
+    "top_level_keys": 291,
     "see_mechanism_placeholders": 7121,
     "sci_1e6_remnants_in_raw": 2302,
-    "executable_gold_safe_seeds": 3742,
-    "power_pool_eligible_seeds": 3634,
-    "rejected_placeholders_and_invalid": 4655
+    "executable_gold_safe_seeds": 3747,
+    "power_pool_eligible_seeds": 3639,
+    "rejected_placeholders_and_invalid": 4723
   },
   "crypto_audit": {
     "source_kb": "crypto_quant_kb_v67.json.gz",
@@ -34,24 +34,116 @@
       "volatility_and_tail_risk": 164,
       "cross_sectional_and_alt_alpha": 91
     },
-    "actionable_rules_count": 16
+    "actionable_rules_count": 2105
   },
   "query_cli": "python scripts/query_kb_index.py --q \"<keywords>\" --kb all --top 8",
   "top_brain_sections": [
     [
+      "v84_to_v97_mega_literature_integration",
+      3936
+    ],
+    [
+      "v141_v143r1_and_gemini_b_mega_fusion",
+      2854
+    ],
+    [
+      "v142_v143r3_to_r12_and_gemini_b_wave8_mega_fusion",
+      1139
+    ],
+    [
+      "v76_v77_mega_literature_integration",
+      1096
+    ],
+    [
+      "v90_v91_uploaded_8vol_integration",
+      1049
+    ],
+    [
       "v143_r13_to_r22_10round_mega_fusion",
-      741
+      1043
+    ],
+    [
+      "v81_v82_mega_literature_integration",
+      923
+    ],
+    [
+      "v78_v79_mega_literature_integration",
+      853
+    ],
+    [
+      "v92_uploaded_5vol_integration",
+      853
+    ],
+    [
+      "v82b_v83_mega_literature_integration",
+      802
+    ],
+    [
+      "v93_uploaded_5vol_integration",
+      702
+    ],
+    [
+      "chapter_79_v71_rounds_1_to_3_mega_survey",
+      507
+    ],
+    [
+      "chapter_88_v73_3round_30track_upload",
+      496
+    ],
+    [
+      "chapter_91_v74_3round_30track_upload",
+      461
+    ],
+    [
+      "v151_r1_to_r10_10round_mega_fusion",
+      364
+    ],
+    [
+      "v139_10round_dual_track_integration",
+      347
+    ],
+    [
+      "v130_10round_dual_track_integration",
+      338
+    ],
+    [
+      "v140_10round_dual_track_integration",
+      301
+    ],
+    [
+      "v129_10round_dual_track_integration",
+      290
+    ],
+    [
+      "chapter_80_cycle6_30track_survey",
+      279
     ],
     [
       "chapter_72_cycle2_3round_30track_paper_survey_v62",
       273
     ],
     [
+      "chapter_78_cycle5_30track_survey",
+      270
+    ],
+    [
       "chapter_74_cycle3_30track_survey",
       261
     ],
     [
+      "chapter_76_cycle4_30track_survey",
+      257
+    ],
+    [
+      "v150_r1_to_r10_10round_mega_fusion",
+      252
+    ],
+    [
       "v78_round1_integration",
+      250
+    ],
+    [
+      "v146_r1_to_r10_10round_mega_fusion",
       250
     ],
     [
@@ -59,144 +151,52 @@
       239
     ],
     [
+      "v148_r1_to_r10_10round_mega_fusion",
+      239
+    ],
+    [
       "v100_mega_literature_integration",
       227
+    ],
+    [
+      "chapter_81_cycle7_30track_survey",
+      222
+    ],
+    [
+      "v147_r1_to_r10_10round_mega_fusion",
+      221
+    ],
+    [
+      "chapter_85_cycle11_30track_survey",
+      220
+    ],
+    [
+      "chapter_77_v70_round3_mega_survey",
+      208
     ],
     [
       "chapter_75_v70_round2_mega_survey",
       207
     ],
     [
-      "v98_mega_literature_integration",
-      170
+      "chapter_73_v70_round1_mega_survey",
+      206
     ],
     [
-      "explored_articles_registry",
-      82
+      "chapter_84_v72_ingestion_and_cycle10_survey",
+      203
     ],
     [
-      "v163_10round_continuous_alpha_efficiency_and_nonus_survey_2026_12_06",
-      63
+      "chapter_82_cycle8_30track_survey",
+      199
     ],
     [
-      "batch_44_round1_10track_synthesis",
-      34
+      "chapter_87_cycle13_30track_survey",
+      191
     ],
     [
-      "batch_46_10track_synthesis",
-      29
-    ],
-    [
-      "batch_45_round2_10track_synthesis",
-      19
-    ],
-    [
-      "official_support_and_community_sweep_v23",
-      15
-    ],
-    [
-      "v174_scheduled_0400_official_70_peer_reviewed_30_2026_12_07",
-      13
-    ],
-    [
-      "official_support_and_community_sweep_v24",
-      12
-    ],
-    [
-      "official_support_and_community_sweep_v25",
-      12
-    ],
-    [
-      "official_support_and_community_sweep_v21",
-      11
-    ],
-    [
-      "official_support_and_community_sweep_v22",
-      11
-    ],
-    [
-      "official_support_and_community_sweep_v27",
-      11
-    ],
-    [
-      "official_support_and_community_sweep_v26",
-      10
-    ],
-    [
-      "batch_47_3round_official_site_survey",
-      10
-    ],
-    [
-      "batch_48_3round_cn_deep_survey",
-      10
-    ],
-    [
-      "official_support_and_community_sweep_v30",
-      9
-    ],
-    [
-      "official_support_and_community_sweep_v34",
-      9
-    ],
-    [
-      "v164_10round_continuous_peer_reviewed_survey_2026_12_06",
-      9
-    ],
-    [
-      "v180_scheduled_0839_ts_decay_dense_and_9_momentum_issuance_combo_papers_2026_12_07",
-      9
-    ],
-    [
-      "official_support_and_community_sweep_v33",
-      8
-    ],
-    [
-      "official_support_and_community_sweep_v37",
-      8
-    ],
-    [
-      "v179_scheduled_0751_overnight_intraday_credit_etf_intangibles_seasonality_2026_12_07",
-      8
-    ],
-    [
-      "official_support_and_community_sweep_v20",
-      7
-    ],
-    [
-      "official_support_and_community_sweep_v32",
-      7
-    ],
-    [
-      "official_support_and_community_sweep_v35",
-      7
-    ],
-    [
-      "v168_overnight_round1_10track_official_deep_dive_2026_12_07",
-      7
-    ],
-    [
-      "v178_scheduled_0604_nan_hump_ops_and_7_empirical_alpha_blueprints_2026_12_07",
-      7
-    ],
-    [
-      "official_support_and_community_sweep_v31",
-      6
-    ],
-    [
-      "v177_scheduled_0513_python_alphas_footnotes_and_6_landmark_papers_2026_12_07",
-      6
-    ],
-    [
-      "official_support_and_community_sweep_v29",
-      5
-    ],
-    [
-      "official_support_and_community_sweep_v36",
-      5
-    ],
-    [
-      "v175_scheduled_0413_margin_decomm_chn_network_short_news_2026_12_07",
-      5
+      "v152_r1_to_r10_10round_mega_fusion",
+      191
     ]
   ],
   "crypto_pillars": {
@@ -209,5 +209,14 @@
     "ml_fdr_and_validation": 225,
     "volatility_and_tail_risk": 164,
     "cross_sectional_and_alt_alpha": 91
-  }
+  },
+  "zero_orphan_indexed_at_utc": "2026-12-08T10:13:59.491313+00:00",
+  "project_data_namespaces": {
+    "brain": 29264,
+    "catalog": 2837,
+    "crypto": 10589,
+    "reports": 21,
+    "vault": 1630
+  },
+  "total_searchable_docs": 44341
 }

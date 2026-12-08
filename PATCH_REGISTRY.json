@@ -1,17 +1,18 @@
 {
   "schema_version": 2,
-  "updated_at_utc": "2026-12-08T05:35:00+00:00",
-  "head_applied_patch": "P125",
-  "next_patch_id": 126,
+  "updated_at_utc": "2026-12-08T10:13:59.556316+00:00",
+  "head_applied_patch": "P128",
+  "next_patch_id": 129,
   "active_kb": {
-    "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v204_clean_quant.json.gz",
+    "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v224_clean_quant.json.gz",
     "crypto": "BRAIN_官方知識庫與研究紀錄/crypto_quant_kb_v67.json.gz",
     "ai_hot_index": "docs/AI_QUANT_HOT_INDEX.md",
     "runtime_seeds": "data_persistence/kb_runtime_seeds.json",
     "crypto_rules": "data_persistence/crypto_kb_runtime_rules.json",
     "catalog_summary": "data_persistence/kb_catalog_summary.json",
     "kb_query_cli": "scripts/query_kb_index.py",
-    "local_fts5_index": "<QUANT_LOCAL_STATE_DIR>/kb_search_index.sqlite"
+    "local_fts5_index": "<QUANT_LOCAL_STATE_DIR>/kb_search_index.sqlite",
+    "zero_orphan_indexer": "scripts/index_all_project_data.py"
   },
   "canonical_scripts": {
     "unsubmitted_sweeper": "scripts/sweep_all_unsubmitted_alphas_v3.py",
@@ -21,7 +22,9 @@
     "kb_query_cli": "scripts/query_kb_index.py",
     "manifest_generator": "scripts/generate_project_manifest.py",
     "headless_brain_miner": "scripts/headless_brain_miner.py",
-    "headless_crypto_bot": "scripts/headless_crypto_bot.py"
+    "headless_crypto_bot": "scripts/headless_crypto_bot.py",
+    "zero_orphan_indexer": "scripts/index_all_project_data.py",
+    "cac2026_tracker": "scripts/cac2026_progress_tracker.py"
   },
   "governance_docs": {
     "agent_contract": "AGENTS.md",

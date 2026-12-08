@@ -33,3 +33,5 @@
 python -B -m pytest tests -m "not live and not brain_live and not binance_testnet_live and not bitunix_live and not e2e" -q
 python -B scripts/generate_project_manifest.py --check
 ```
+
+- **5-Namespace Zero-Orphan Search (`scripts/index_all_project_data.py` + `scripts/query_kb_index.py`)**: Query `--kb all|brain|crypto|catalog|vault|reports` to access 100% of BRAIN KBs, Crypto KBs, authenticated operators/datasets/Alphas=0 fields, historical retest vault, and live strategy reports in `<50 ms`.

@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """
-Instant AI & Runtime Query Tool for Antigravity Quant Unified KB Index
-======================================================================
-Queries 100% of compiled WorldQuant BRAIN + Crypto Quant KB records from the
-local-disk SQLite FTS5 index (`<QUANT_LOCAL_STATE_DIR>/kb_search_index.sqlite`)
-in <50 ms with strict token-budgeted output.
+Instant AI & Runtime Query Tool for Antigravity Quant Unified Index (P126)
+==========================================================================
+Queries 100% of ALL project data in `<QUANT_LOCAL_STATE_DIR>/kb_search_index.sqlite`
+across all 5 namespaces in <50 ms with token-budgeted output:
+  - `brain`   : WorldQuant BRAIN Official KB (`v211+`)
+  - `crypto`  : Crypto Quant KB (`v67+`, 10,589 papers)
+  - `catalog` : Authenticated BRAIN 85 operators, regional datasets, Alphas=0 free-sim fields
+  - `vault`   : 1,579+ Consultant Retest Master Vault + live unsubmitted sweep v3
+  - `reports` : Crypto walk-forward/prejudge reports, approved profiles, governance docs
 
 Examples:
   python scripts/query_kb_index.py --q "KOR neutralization" --kb brain --top 5
-  python scripts/query_kb_index.py --q "funding rate liquidation crash" --kb crypto --top 5
-  python scripts/query_kb_index.py --q "order flow imbalance" --kb all --top 8
+  python scripts/query_kb_index.py --q "group_backfill" --kb catalog --top 5
+  python scripts/query_kb_index.py --q "POWER_POOL_COMBINED" --kb vault --top 5
+  python scripts/query_kb_index.py --q "funding liquidation" --kb crypto --top 5
+  python scripts/query_kb_index.py --q "walkforward" --kb reports --top 5
   python scripts/query_kb_index.py --stats
 """
 from __future__ import annotations
@@ -23,12 +29,15 @@ import sys
 from pathlib import Path
 from typing import Any
 
+VALID_KBS = ("all", "brain", "crypto", "catalog", "vault", "reports")
+
 
 def get_local_index_path() -> Path:
+    # P127_UNIFIED_STATE_DIR
     env_dir = os.environ.get("QUANT_LOCAL_STATE_DIR", "").strip()
     if env_dir:
         base = Path(env_dir)
-    elif Path(r"C:\quant_envs\state").exists():
+    elif os.name == "nt" and Path(r"C:\quant_envs\state").exists():
         base = Path(r"C:\quant_envs\state")
     else:
         base = Path.home() / ".antigravity_quant_state"
@@ -53,7 +62,7 @@ def search_kb(
     if not db_path.exists():
         raise FileNotFoundError(
             f"Local KB FTS5 index not found at {db_path}. "
-            "Run `python scripts/compile_kb_for_ai_and_runtime.py` first."
+            "Run `python scripts/compile_kb_for_ai_and_runtime.py` and `python scripts/index_all_project_data.py` first."
         )
     fts_q = _sanitize_fts_query(query)
     if not fts_q:
@@ -64,7 +73,7 @@ def search_kb(
     try:
         where_kb = ""
         params: list[Any] = [fts_q]
-        if kb in ("brain", "crypto"):
+        if kb != "all" and kb in VALID_KBS:
             where_kb = " AND d.source_kb = ?"
             params.append(kb)
         params.append(max(1, min(int(top), 50)))
@@ -106,9 +115,9 @@ def get_index_stats(index_path: Path | None = None) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Search Antigravity Quant Unified KB FTS5 Index")
+    parser = argparse.ArgumentParser(description="Search Antigravity Quant 5-Namespace Unified FTS5 Index")
     parser.add_argument("--q", "--query", dest="query", default="", help="Search keywords")
-    parser.add_argument("--kb", choices=("all", "brain", "crypto"), default="all")
+    parser.add_argument("--kb", choices=VALID_KBS, default="all")
     parser.add_argument("--top", type=int, default=8)
     parser.add_argument("--max-chars", type=int, default=3500)
     parser.add_argument("--json", dest="as_json", action="store_true")
@@ -137,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
     for idx, r in enumerate(results, 1):
         block = f"\n[{idx}] ({r['source_kb']} | {r['section_key']}) {r['title']}"
         if r["formula"]:
-            block += f"\n    Formula/Rule: {r['formula'][:240]}"
+            block += f"\n    Formula/Ref: {r['formula'][:240]}"
         block += f"\n    {r['body'][:360]}"
         if used + len(block) > args.max_chars and idx > 1:
             break

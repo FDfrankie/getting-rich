@@ -1,15 +1,15 @@
 {
-  "compiled_at_utc": "2026-12-07T21:40:51.742552+00:00",
-  "source_kb": "worldquant_brain_official_kb_v204_clean_quant.json.gz",
+  "compiled_at_utc": "2026-12-08T10:13:54.695694+00:00",
+  "source_kb": "worldquant_brain_official_kb_v224_clean_quant.json.gz",
   "completeness_audit": {
-    "uncompressed_mb": 22.76,
-    "estimated_raw_tokens": 7954431,
-    "top_level_keys": 271,
+    "uncompressed_mb": 23.46,
+    "estimated_raw_tokens": 8201534,
+    "top_level_keys": 291,
     "see_mechanism_placeholders": 7121,
     "sci_1e6_remnants_in_raw": 2302,
-    "executable_gold_safe_seeds": 3742,
-    "power_pool_eligible_seeds": 3634,
-    "rejected_placeholders_and_invalid": 4655
+    "executable_gold_safe_seeds": 3747,
+    "power_pool_eligible_seeds": 3639,
+    "rejected_placeholders_and_invalid": 4723
   },
   "seeds": [
     {
@@ -524,6 +524,13 @@
       "expr_hash": "d3ed492cd71374a759e9"
     },
     {
+      "expression": "ts_mean(close, 20)",
+      "source_key": "v210_scheduled_dfs_round34_net_new_2026_12_08",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "bfdffacfb5441b14434a"
+    },
+    {
       "expression": "ts_mean(close/open - 1, 20)",
       "source_key": "official_support_and_community_sweep_v51",
       "op_count": 1,
@@ -585,6 +592,13 @@
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "9340d68522373a47e313"
+    },
+    {
+      "expression": "ts_rank(close, 20)",
+      "source_key": "v209_scheduled_dfs_round33_net_new_2026_12_08",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "7c80fae9551c92ed01b1"
     },
     {
       "expression": "ts_rank(eps, 252)",
@@ -1574,6 +1588,13 @@
       "expr_hash": "8b090bedaa04bb44bca1"
     },
     {
+      "expression": "group_rank(ts_sum(close*volume, 63), country)",
+      "source_key": "v212_dfs_round36_net_new_2026_12_08",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "f2d9399655e82eba4bd3"
+    },
+    {
       "expression": "group_rank(winsorize(-group_backfill(fn_op_lease_rent_exp_a / (assets + 0.000001), subindustry, 63), std=4), industry)",
       "source_key": "v109_3round_dual_track_integration",
       "op_count": 2,
@@ -2517,6 +2538,13 @@
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "5be423c80d5afcaf6d63"
+    },
+    {
+      "expression": "ts_rank(ts_corr(close, volume, 20), 50)",
+      "source_key": "v216_dfs_round40_net_new_2026_12_08",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "ff858efcb7badf3b3aaa"
     },
     {
       "expression": "ts_rank(ts_mean(close,20),20)",
@@ -11911,6 +11939,13 @@
       "op_count": 4,
       "power_pool_op_ok": true,
       "expr_hash": "a07e456a40b9346a6b2f"
+    },
+    {
+      "expression": "rank(close)+rank(open)+rank(high)+rank(low)",
+      "source_key": "v208_scheduled_dfs_round32_net_new_2026_12_08",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "79668b7c8200e3dd0347"
     },
     {
       "expression": "rank(debt / assets) * rank(ebitda / assets) * (1 - rank(ts_mean(volume * close, 63)))",
