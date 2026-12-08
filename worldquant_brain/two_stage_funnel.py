@@ -1822,6 +1822,33 @@ class TwoStageAlphaFunnel:
                         "field": "USA_D0_LOW_FREQ",
                     })
                     break
+            elif is_cons and _cur_region == "CHN" and len(out) == 0 and batch_size >= 4:
+                _chn_ds = next((ds_k for ds_k in datasets_fields.keys() if str(ds_k).lower() != "univ1"), "fundamental6")
+                _chn_fields = [f for ds_k, f_list in datasets_fields.items() if str(ds_k).lower() != "univ1" for f in f_list][:10]
+                _chn_delay = int((self.base_settings or {}).get("delay", 1) or 0)
+                for _chn_cand in build_chn_d0_cac_candidates(_chn_fields, dataset_id=str(_chn_ds), delay=_chn_delay, limit=3):
+                    if len(out) >= batch_size:
+                        break
+                    _c_expr = str(_chn_cand.get("expression") or "").strip()
+                    _c_sett = dict(_chn_cand.get("settings") or {})
+                    if not _c_expr:
+                        continue
+                    _c_sh = _sim_hash(_c_expr, _c_sett)
+                    if self._is_tried(conn, _c_sh):
+                        continue
+                    if not lint_fastexpr(_c_expr, _c_sett, consultant_mode=True).get("ok", False):
+                        self._mark_tried(conn, _c_sh, _c_expr, _c_sett, "LINT_BLOCKED", str(_chn_ds))
+                        continue
+                    self._mark_tried(conn, _c_sh, _c_expr, _c_sett, "STAGE1_CHN_ROBUST", str(_chn_ds))
+                    out.append({
+                        "expression": _c_expr,
+                        "settings": _c_sett,
+                        "stage": "STAGE1",
+                        "dataset_id": str(_chn_ds),
+                        "probe": str(_chn_cand.get("name") or "chn_robust"),
+                        "field": "CHN_CAC_ROBUST",
+                    })
+                    break
             import time as _nb_time
             _arm_deadline = _nb_time.monotonic() + 2.5 if len(datasets_fields) > 3 else float("inf")
             for ds_id, probe_name, template in arms:
@@ -2617,6 +2644,55 @@ def build_usa_d0_low_freq_candidates(
                 "pasteurization": "ON",
                 "unitHandling": "VERIFY",
                 "nanHandling": "ON",
+                "language": "FASTEXPR",
+                "visualization": False,
+            },
+        })
+    return out
+
+
+CHN_ROBUST_PROBES: tuple[tuple[str, str], ...] = (
+    ("chn_robust_ts_rank63", "if_else(abs(returns) < 0.095, ts_decay_linear(group_rank(ts_rank({f}, 63), subindustry), 6), nan)"),
+    ("chn_robust_zscore120", "if_else(abs(returns) < 0.095, ts_decay_linear(group_neutralize(ts_zscore({f}, 120), industry), 8), nan)"),
+    ("chn_robust_tvr15", "trade_when(volume > adv20 * 0.5, ts_target_tvr_decay(group_neutralize(ts_rank({f}, 63), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.15), abs(returns) > 0.095)"),
+)
+
+
+def build_chn_d0_cac_candidates(
+    fields: Sequence[str],
+    *,
+    dataset_id: str = "china_funda_data",
+    delay: int = 0,
+    decay: int = 6,
+    limit: int = 4,
+) -> list[dict[str, Any]]:
+    """Build CHN TOP2000U CAC 2026 price-limit (abs(returns)<0.095) Robust-Universe candidates."""
+    out: list[dict[str, Any]] = []
+    clean_fields = [str(f).strip() for f in (fields or ()) if str(f).strip() and not is_obscure_footnote_field(str(f))]
+    dly = 0 if int(delay) == 0 else 1
+    dcy = max(4, int(decay))
+    for idx, raw_f in enumerate(clean_fields):
+        if len(out) >= max(1, int(limit)):
+            break
+        pname, tmpl = CHN_ROBUST_PROBES[idx % len(CHN_ROBUST_PROBES)]
+        expr = _format_probe(tmpl, raw_f)
+        out.append({
+            "name": f"{pname}_{idx}",
+            "expression": expr,
+            "dataset_id": str(dataset_id),
+            "slot": "CHN_CAC_D0" if dly == 0 else "CHN_CAC_ROBUST",
+            "settings": {
+                "instrumentType": "EQUITY",
+                "region": "CHN",
+                "universe": "TOP2000U",
+                "delay": dly,
+                "decay": dcy,
+                "neutralization": "SUBINDUSTRY",
+                "truncation": 0.08,
+                "pasteurization": "ON",
+                "unitHandling": "VERIFY",
+                "nanHandling": "ON",
+                "maxTrade": "OFF",
                 "language": "FASTEXPR",
                 "visualization": False,
             },

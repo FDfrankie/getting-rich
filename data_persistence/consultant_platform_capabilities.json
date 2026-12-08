@@ -1,11 +1,28 @@
 {
-  "synced_at_taipei": "2026-12-08T00:32:14.128600+08:00",
+  "synced_at_taipei": "2026-12-09T03:28:04.846555+08:00",
   "user_tier_snapshot": {
     "id": "FJ10089",
     "genius_level": "GOLD",
     "consultant": null,
     "regions_unlocked_count": 9
   },
+  "regions_unlocked": [
+    "USA",
+    "JPN",
+    "AMR",
+    "GBR",
+    "EUR",
+    "DEU",
+    "ASI",
+    "IND",
+    "GLB",
+    "CHN"
+  ],
+  "regions_locked_grand_master": [
+    "HKG",
+    "KOR",
+    "TWN"
+  ],
   "unlocked_operators_count": 85,
   "unlocked_operators": [
     "abs",
@@ -11756,7 +11773,206 @@
         }
       ],
       "datasets_count": 75,
-      "accessible": true
+      "accessible": true,
+      "datasets_d0_count": 28,
+      "datasets_d0": [
+        {
+          "id": "acquisition_model",
+          "name": "Corporate Acquisition Likelihood Model",
+          "category": "other",
+          "valueScore": 4.0,
+          "fieldCount": 15
+        },
+        {
+          "id": "ai_equity_alpha",
+          "name": "AI Equity Alpha Forecasts",
+          "category": "model",
+          "valueScore": 5.0,
+          "fieldCount": 289
+        },
+        {
+          "id": "analyst10",
+          "name": "Performance-Weighted Analyst Estimates",
+          "category": "analyst",
+          "valueScore": 4.0,
+          "fieldCount": 614
+        },
+        {
+          "id": "analyst_base_ref",
+          "name": "Analyst Estimates Base Reference",
+          "category": "analyst",
+          "valueScore": 5.0,
+          "fieldCount": 4
+        },
+        {
+          "id": "china_funda_data",
+          "name": "China Equity Fundamentals Data",
+          "category": "fundamental",
+          "valueScore": 7.0,
+          "fieldCount": 6
+        },
+        {
+          "id": "china_stock_funda",
+          "name": "China Stock Market Fundamentals",
+          "category": "other",
+          "valueScore": 6.0,
+          "fieldCount": 78
+        },
+        {
+          "id": "cn_stock_sentiment",
+          "name": "China Stock Social Sentiment Scores",
+          "category": "other",
+          "valueScore": 4.0,
+          "fieldCount": 49
+        },
+        {
+          "id": "fundamental27",
+          "name": "A-shares Fundamental Data",
+          "category": "fundamental",
+          "valueScore": 3.0,
+          "fieldCount": 714
+        },
+        {
+          "id": "insider_feats",
+          "name": "Global Insider Transaction Features",
+          "category": "other",
+          "valueScore": 7.0,
+          "fieldCount": 118
+        },
+        {
+          "id": "market_news_sent",
+          "name": "Financial Market News Sentiment",
+          "category": "other",
+          "valueScore": 6.0,
+          "fieldCount": 3
+        },
+        {
+          "id": "model175",
+          "name": "China Fundamentals and Technicals Model",
+          "category": "model",
+          "valueScore": 1.0,
+          "fieldCount": 424
+        },
+        {
+          "id": "model243",
+          "name": "Combined Alpha Model",
+          "category": "model",
+          "valueScore": 2.0,
+          "fieldCount": 4
+        },
+        {
+          "id": "model37",
+          "name": "Text Mining Data",
+          "category": "model",
+          "valueScore": 7.0,
+          "fieldCount": 25
+        },
+        {
+          "id": "news29",
+          "name": "Significant Developments Data",
+          "category": "news",
+          "valueScore": 6.0,
+          "fieldCount": 5
+        },
+        {
+          "id": "news38",
+          "name": "News Analytic Model Data",
+          "category": "news",
+          "valueScore": 6.0,
+          "fieldCount": 20
+        },
+        {
+          "id": "news50",
+          "name": "Web News Analytics Data",
+          "category": "news",
+          "valueScore": 6.0,
+          "fieldCount": 25
+        },
+        {
+          "id": "news79",
+          "name": "Global Corporate News Analytics",
+          "category": "news",
+          "valueScore": 4.0,
+          "fieldCount": 85
+        },
+        {
+          "id": "other370",
+          "name": "Equity Share Events Data",
+          "category": "other",
+          "valueScore": 7.0,
+          "fieldCount": 20
+        },
+        {
+          "id": "other561",
+          "name": "Retail trading activities from Virtual Portfolios",
+          "category": "other",
+          "valueScore": 4.0,
+          "fieldCount": 134
+        },
+        {
+          "id": "pv1",
+          "name": "Price Volume Data for Equity",
+          "category": "pv",
+          "valueScore": 1.0,
+          "fieldCount": 21
+        },
+        {
+          "id": "pv173",
+          "name": "Corporate Bond Pricing Data",
+          "category": "pv",
+          "valueScore": 5.0,
+          "fieldCount": 3
+        },
+        {
+          "id": "pv25",
+          "name": "A-shares Index Data",
+          "category": "pv",
+          "valueScore": 4.0,
+          "fieldCount": 212
+        },
+        {
+          "id": "pv27",
+          "name": "A-shares Trade Data",
+          "category": "pv",
+          "valueScore": 2.0,
+          "fieldCount": 290
+        },
+        {
+          "id": "pv29",
+          "name": "Derived Industry Classification",
+          "category": "pv",
+          "valueScore": 1.0,
+          "fieldCount": 10
+        },
+        {
+          "id": "pv30",
+          "name": "Alternate Industry Classification",
+          "category": "pv",
+          "valueScore": 3.0,
+          "fieldCount": 40
+        },
+        {
+          "id": "sentiment27",
+          "name": "Website Popularity Rankings",
+          "category": "sentiment",
+          "valueScore": 3.0,
+          "fieldCount": 15
+        },
+        {
+          "id": "shortinterest5",
+          "name": "Daily Price Limit Data",
+          "category": "shortinterest",
+          "valueScore": 4.0,
+          "fieldCount": 3
+        },
+        {
+          "id": "univ1",
+          "name": "Universe Dataset",
+          "category": "pv",
+          "valueScore": 5.0,
+          "fieldCount": 3
+        }
+      ]
     }
   },
   "genius_level_rules": {
@@ -11793,22 +12009,5 @@
       "min_sub_super_sharpe_retention": 0.8,
       "superalpha_pairwise_corr_cap": 0.2
     }
-  },
-  "regions_unlocked": [
-    "USA",
-    "JPN",
-    "AMR",
-    "GBR",
-    "EUR",
-    "DEU",
-    "ASI",
-    "IND",
-    "GLB",
-    "CHN"
-  ],
-  "regions_locked_grand_master": [
-    "HKG",
-    "KOR",
-    "TWN"
-  ]
+  }
 }

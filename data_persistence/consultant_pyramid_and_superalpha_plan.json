@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-12-08T18:06:16.200698+00:00",
+  "generated_at_utc": "2026-12-08T19:37:42.919524+00:00",
   "submitted_active_count": 26,
   "pyramid_coverage": {
     "total_blueprint_pyramids": 30,
@@ -246,6 +246,7 @@
       "RR9WRYKd",
       "58rW89e5",
       "LLEAZYPm",
+      "O0RbLWQg",
       "blJEjEpq",
       "YP8q7KlW",
       "E5NXEnlm",
@@ -253,8 +254,7 @@
       "wp3MZ9Xp",
       "qMOq8EPj",
       "xAl7r1Pn",
-      "E5mn6LYP",
-      "wp3M9zYl"
+      "E5mn6LYP"
     ],
     "selection_expression": "own && (self_correlation < 0.30) && (prod_correlation < 0.70) && (turnover >= 0.02) && (turnover <= 0.40) && (operator_count <= 200) ? (sharpe * fitness) : 0",
     "combo_expression": "1 / turnover",
@@ -598,6 +598,101 @@
             "truncation": 0.08,
             "unitHandling": "VERIFY",
             "universe": "TOP3000",
+            "visualization": false
+          }
+        }
+      ]
+    },
+    {
+      "alpha_id": "O0RbLWQg",
+      "sharpe": 2.23,
+      "fitness": 5.17,
+      "turnover": 0.1246,
+      "expression": "group_rank(ts_zscore(vec_stddev(net_deposit_increase_from_clients), 60), subindustry)",
+      "probe_count": 4,
+      "probes": [
+        {
+          "probe": "TEST_PERIOD_80_20",
+          "gate": "test_period_80_20",
+          "expression": "group_rank(ts_zscore(vec_stddev(net_deposit_increase_from_clients), 60), subindustry)",
+          "settings": {
+            "decay": 4,
+            "delay": 1,
+            "instrumentType": "EQUITY",
+            "language": "FASTEXPR",
+            "maxTrade": "OFF",
+            "nanHandling": "ON",
+            "neutralization": "SUBINDUSTRY",
+            "pasteurization": "ON",
+            "region": "CHN",
+            "simulationMode": "FULL",
+            "truncation": 0.08,
+            "unitHandling": "VERIFY",
+            "universe": "TOP2000U",
+            "visualization": false,
+            "testPeriod": "P2Y"
+          }
+        },
+        {
+          "probe": "RANK_ROBUSTNESS",
+          "gate": "rank_robustness",
+          "expression": "rank(group_rank(ts_zscore(vec_stddev(net_deposit_increase_from_clients), 60), subindustry))",
+          "settings": {
+            "decay": 4,
+            "delay": 1,
+            "instrumentType": "EQUITY",
+            "language": "FASTEXPR",
+            "maxTrade": "OFF",
+            "nanHandling": "ON",
+            "neutralization": "SUBINDUSTRY",
+            "pasteurization": "ON",
+            "region": "CHN",
+            "simulationMode": "FULL",
+            "truncation": 0.08,
+            "unitHandling": "VERIFY",
+            "universe": "TOP2000U",
+            "visualization": false
+          }
+        },
+        {
+          "probe": "BINARY_SIGN_ROBUSTNESS",
+          "gate": "binary_sign_robustness",
+          "expression": "sign(group_rank(ts_zscore(vec_stddev(net_deposit_increase_from_clients), 60), subindustry))",
+          "settings": {
+            "decay": 4,
+            "delay": 1,
+            "instrumentType": "EQUITY",
+            "language": "FASTEXPR",
+            "maxTrade": "OFF",
+            "nanHandling": "ON",
+            "neutralization": "SUBINDUSTRY",
+            "pasteurization": "ON",
+            "region": "CHN",
+            "simulationMode": "FULL",
+            "truncation": 0.08,
+            "unitHandling": "VERIFY",
+            "universe": "TOP2000U",
+            "visualization": false
+          }
+        },
+        {
+          "probe": "DECAY_SMOOTH_NEIGHBOR",
+          "gate": "decay_smooth_neighbor",
+          "expression": "group_rank(ts_zscore(vec_stddev(net_deposit_increase_from_clients), 60), subindustry)",
+          "settings": {
+            "decay": 5,
+            "delay": 1,
+            "instrumentType": "EQUITY",
+            "language": "FASTEXPR",
+            "maxTrade": "OFF",
+            "nanHandling": "ON",
+            "neutralization": "SUBINDUSTRY",
+            "pasteurization": "ON",
+            "region": "CHN",
+            "simulationMode": "FULL",
+            "truncation": 0.08,
+            "unitHandling": "VERIFY",
+            "universe": "TOP2000U",
             "visualization": false
           }
         }
@@ -1247,118 +1342,12 @@
           }
         }
       ]
-    },
-    {
-      "alpha_id": "O0RE8jwR",
-      "sharpe": 1.67,
-      "fitness": 2.27,
-      "turnover": 0.0105,
-      "expression": "group_neutralize(rank(winsorize((ts_backfill(vec_avg(fnd14_company_is_asset_backed_security), 60) - last_diff_value(ts_backfill(vec_avg(fnd14_company_is_asset_backed_security), 60), 90)) / (abs(last_diff_value(ts_backfill(vec_avg(fnd14_company_is_asset_backed_security), 60), 90)) + 0.001), std=4)), industry)",
-      "probe_count": 4,
-      "probes": [
-        {
-          "probe": "TEST_PERIOD_80_20",
-          "gate": "test_period_80_20",
-          "expression": "group_neutralize(rank(winsorize((ts_backfill(vec_avg(fnd14_company_is_asset_backed_security), 60) - last_diff_value(ts_backfill(vec_avg(fnd14_company_is_asset_backed_security), 60), 90)) / (abs(last_diff_value(ts_backfill(vec_avg(fnd14_company_is_asset_backed_security), 60), 90)) + 0.001), std=4)), industry)",
-          "settings": {
-            "decay": 0,
-            "delay": 1,
-            "endDate": "2023-12-31",
-            "instrumentType": "EQUITY",
-            "language": "FASTEXPR",
-            "maxPosition": "OFF",
-            "maxTrade": "OFF",
-            "nanHandling": "ON",
-            "neutralization": "SUBINDUSTRY",
-            "pasteurization": "ON",
-            "region": "USA",
-            "simulationMode": "QUICK",
-            "startDate": "2014-01-01",
-            "truncation": 0.08,
-            "unitHandling": "VERIFY",
-            "universe": "TOP3000",
-            "visualization": false,
-            "testPeriod": "P2Y"
-          }
-        },
-        {
-          "probe": "RANK_ROBUSTNESS",
-          "gate": "rank_robustness",
-          "expression": "rank(group_neutralize(rank(winsorize((ts_backfill(vec_avg(fnd14_company_is_asset_backed_security), 60) - last_diff_value(ts_backfill(vec_avg(fnd14_company_is_asset_backed_security), 60), 90)) / (abs(last_diff_value(ts_backfill(vec_avg(fnd14_company_is_asset_backed_security), 60), 90)) + 0.001), std=4)), industry))",
-          "settings": {
-            "decay": 0,
-            "delay": 1,
-            "endDate": "2023-12-31",
-            "instrumentType": "EQUITY",
-            "language": "FASTEXPR",
-            "maxPosition": "OFF",
-            "maxTrade": "OFF",
-            "nanHandling": "ON",
-            "neutralization": "SUBINDUSTRY",
-            "pasteurization": "ON",
-            "region": "USA",
-            "simulationMode": "QUICK",
-            "startDate": "2014-01-01",
-            "truncation": 0.08,
-            "unitHandling": "VERIFY",
-            "universe": "TOP3000",
-            "visualization": false
-          }
-        },
-        {
-          "probe": "BINARY_SIGN_ROBUSTNESS",
-          "gate": "binary_sign_robustness",
-          "expression": "sign(group_neutralize(rank(winsorize((ts_backfill(vec_avg(fnd14_company_is_asset_backed_security), 60) - last_diff_value(ts_backfill(vec_avg(fnd14_company_is_asset_backed_security), 60), 90)) / (abs(last_diff_value(ts_backfill(vec_avg(fnd14_company_is_asset_backed_security), 60), 90)) + 0.001), std=4)), industry))",
-          "settings": {
-            "decay": 0,
-            "delay": 1,
-            "endDate": "2023-12-31",
-            "instrumentType": "EQUITY",
-            "language": "FASTEXPR",
-            "maxPosition": "OFF",
-            "maxTrade": "OFF",
-            "nanHandling": "ON",
-            "neutralization": "SUBINDUSTRY",
-            "pasteurization": "ON",
-            "region": "USA",
-            "simulationMode": "QUICK",
-            "startDate": "2014-01-01",
-            "truncation": 0.08,
-            "unitHandling": "VERIFY",
-            "universe": "TOP3000",
-            "visualization": false
-          }
-        },
-        {
-          "probe": "DECAY_SMOOTH_NEIGHBOR",
-          "gate": "decay_smooth_neighbor",
-          "expression": "group_neutralize(rank(winsorize((ts_backfill(vec_avg(fnd14_company_is_asset_backed_security), 60) - last_diff_value(ts_backfill(vec_avg(fnd14_company_is_asset_backed_security), 60), 90)) / (abs(last_diff_value(ts_backfill(vec_avg(fnd14_company_is_asset_backed_security), 60), 90)) + 0.001), std=4)), industry)",
-          "settings": {
-            "decay": 1,
-            "delay": 1,
-            "endDate": "2023-12-31",
-            "instrumentType": "EQUITY",
-            "language": "FASTEXPR",
-            "maxPosition": "OFF",
-            "maxTrade": "OFF",
-            "nanHandling": "ON",
-            "neutralization": "SUBINDUSTRY",
-            "pasteurization": "ON",
-            "region": "USA",
-            "simulationMode": "QUICK",
-            "startDate": "2014-01-01",
-            "truncation": 0.08,
-            "unitHandling": "VERIFY",
-            "universe": "TOP3000",
-            "visualization": false
-          }
-        }
-      ]
     }
   ],
   "superalpha_basket_summary": {
-    "selected_count": 6,
+    "selected_count": 7,
     "regions_represented": [
+      "CHN",
       "IND",
       "JPN",
       "USA"

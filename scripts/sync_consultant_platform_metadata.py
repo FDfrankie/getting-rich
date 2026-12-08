@@ -205,8 +205,8 @@ def harvest_platform_capabilities(client: BrainClient) -> dict[str, Any]:
                     break
             reg_entry["accessible"] = len(all_results) > 0
             reg_entry["datasets_count"] = int(total_count if total_count is not None else len(all_results))
-            if reg_code == "USA":
-                d0_res, d0_tot, d0_err = _fetch_datasets_for_delay("USA", prof.default_universe, 0)
+            if reg_code in ("USA", "CHN"):
+                d0_res, d0_tot, d0_err = _fetch_datasets_for_delay(reg_code, prof.default_universe, 0)
                 reg_entry["datasets_d0_count"] = int(d0_tot if d0_tot is not None else len(d0_res))
                 reg_entry["datasets_d0"] = [
                     {

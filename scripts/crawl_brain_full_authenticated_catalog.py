@@ -5,7 +5,7 @@ Collects bulk structured data that is inefficient to browse manually:
 1. Full /operators catalog (name, category, scope, definition, description, level).
 2. Full /data-sets catalog across all unlocked regions (USA, GLB, EUR, ASI, CHN, JPN, AMR, IND, DEU, GBR + KOR/HKG/TWN probe) for Delay 1 & Delay 0.
 3. Top high-Value-Score & Alphas=0 (unlimited free simulation!) data fields per region.
-4. Live /users/self/pyramid-multipliers and /users/self/pyramid-alpha-summary.
+4. Live /users/self/activities/pyramid-multipliers and /users/self/activities/pyramid-alphas.
 Outputs gzipped JSON to data/brain_full_authenticated_catalog.json.gz.
 """
 from __future__ import annotations
@@ -95,8 +95,8 @@ def main() -> int:
         out["operators"] = ops["results"]
 
     # 2. Live Pyramids
-    out["pyramid_multipliers"] = _get_json(client, f"{base}/users/self/pyramid-multipliers")
-    out["pyramid_summary"] = _get_json(client, f"{base}/users/self/pyramid-alpha-summary")
+    out["pyramid_multipliers"] = _get_json(client, f"{base}/users/self/activities/pyramid-multipliers")
+    out["pyramid_summary"] = _get_json(client, f"{base}/users/self/activities/pyramid-alphas")
 
     # 3. All regions datasets (paginated) + Alphas=0 free-sim fields per region
     total_ds = 0

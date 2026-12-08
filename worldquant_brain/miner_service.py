@@ -1569,6 +1569,11 @@ def run_headless_miner(
                 _regs_avail = ["CHN"] + [r for r in _regs_avail if r != "CHN"]
         except Exception:
             pass
+        _CAMPAIGN_REGION_DEFAULTS: dict[str, tuple[str, str, bool]] = {
+            "KOR": ("TOP600", "SUBINDUSTRY", True),
+            "TWN": ("TOP500", "SUBINDUSTRY", True),
+            "HKG": ("TOP800", "SUBINDUSTRY", True),
+        }
         _next_reg = str(force_region or funnel.base_settings.get("region") or "USA").strip().upper() or "USA"
         if force_region and _next_reg not in _unavail:
             _next_reg = force_region.strip().upper()
@@ -1587,7 +1592,12 @@ def run_headless_miner(
             try:
                 from worldquant_brain.consultant_rules import CONSULTANT_REGION_PROFILES
                 _rp_rot = CONSULTANT_REGION_PROFILES.get(_next_reg)
-                _rot_univ = _rp_rot.default_universe if _rp_rot is not None else "TOP1200"
+                _camp_rot = _CAMPAIGN_REGION_DEFAULTS.get(_next_reg)
+                _rot_univ = (
+                    _rp_rot.default_universe
+                    if _rp_rot is not None
+                    else (_camp_rot[0] if _camp_rot is not None else "TOP1200")
+                )
                 _disc_rot = fetch_available_datasets(client, region=_next_reg, universe=_rot_univ, max_datasets=18)
                 _live_reg_map: dict[str, list[str]] = {}
                 for _drow in (_disc_rot or [])[:15]:
@@ -1626,14 +1636,18 @@ def run_headless_miner(
         try:
             from worldquant_brain.consultant_rules import CONSULTANT_REGION_PROFILES, sanitize_regional_sim_settings
             _prof = CONSULTANT_REGION_PROFILES.get(_next_reg)
-            if _prof is not None:
+            _camp = _CAMPAIGN_REGION_DEFAULTS.get(_next_reg)
+            if _prof is not None or _camp is not None:
+                _target_univ = _prof.default_universe if _prof is not None else _camp[0]
+                _target_neut = _prof.preferred_neutralizations[0] if _prof is not None else _camp[1]
+                _target_mt = _prof.require_max_trade_on if _prof is not None else _camp[2]
                 funnel.base_settings.update(
                     sanitize_regional_sim_settings(
                         {
                             "region": _next_reg,
-                            "universe": _prof.default_universe,
-                            "neutralization": _prof.preferred_neutralizations[0],
-                            "maxTrade": "ON" if _prof.require_max_trade_on else "OFF",
+                            "universe": _target_univ,
+                            "neutralization": _target_neut,
+                            "maxTrade": "ON" if _target_mt else "OFF",
                         },
                         consultant_mode=is_consultant_mode(),
                         quick_mode=is_consultant_mode(),
@@ -1883,15 +1897,20 @@ def run_headless_miner(
                             except Exception as _nm_exc:
                                 _logger.debug("load_near_miss_rescue_batch skipped: %s", _nm_exc)
                         if not batch:
-                            # CAC 2026: periodically dedicate STAGE1 discovery turns to CHN TOP2000U D1 so CHN doesn't starve in USA
-                            if infinite and is_consultant_mode() and stats["batches"] > 0 and (stats["batches"] % 8 == 0):
+                            # P132: Weighted campaign rotation across CAC 2026 (CHN) + GM (KOR/TWN/HKG) + Gold 10 regions (excl AMR)
+                            if infinite and is_consultant_mode() and stats["batches"] > 0 and (stats["batches"] % 6 == 0):
                                 try:
                                     from worldquant_brain.consultant_rules import is_cac_2026_active
-                                    _cur_funnel_reg = str(funnel.base_settings.get("region") or "USA").strip().upper()
-                                    if is_cac_2026_active() and _cur_funnel_reg != "CHN" and not (
-                                        (vault_db_path is not None) or (datasets is not None)
-                                    ):
-                                        _rotate_infinite_exploration_space(force_region="CHN")
+                                    if not ((vault_db_path is not None) or (datasets is not None)):
+                                        _campaign_cycle = (
+                                            ("CHN", "ASI", "KOR", "TWN", "HKG", "USA", "EUR", "JPN", "CHN", "IND", "GBR", "DEU", "GLB")
+                                            if is_cac_2026_active()
+                                            else ("KOR", "TWN", "HKG", "ASI", "USA", "EUR", "CHN", "JPN", "IND", "GBR", "DEU", "GLB")
+                                        )
+                                        _target_reg = _campaign_cycle[(stats["batches"] // 6) % len(_campaign_cycle)]
+                                        _cur_funnel_reg = str(funnel.base_settings.get("region") or "USA").strip().upper()
+                                        if _cur_funnel_reg != _target_reg:
+                                            _rotate_infinite_exploration_space(force_region=_target_reg)
                                 except Exception:
                                     pass
                             raw_size = eff_batch * 4 if (local_screener and pv_panel_ready) else eff_batch

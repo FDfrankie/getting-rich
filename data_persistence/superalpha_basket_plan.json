@@ -1,8 +1,9 @@
 {
-  "selected_count": 6,
+  "selected_count": 7,
   "max_alphas": 10,
   "max_pairwise_corr": 0.45,
   "regions_represented": [
+    "CHN",
     "IND",
     "JPN",
     "USA"
@@ -28,13 +29,13 @@
       "expression": "group_rank(-ts_skewness(vec_avg(fnd110_calendar_year), 60), industry)"
     },
     {
-      "alpha_id": "E5NXEnlm",
-      "region": "JPN",
+      "alpha_id": "O0RbLWQg",
+      "region": "CHN",
       "category": "other",
-      "sharpe": 1.74,
-      "fitness": 2.65,
-      "turnover": 0.0321,
-      "expression": "group_scale(ts_zscore(ts_backfill(pv13_revere_city, 2), 60), subindustry)"
+      "sharpe": 2.23,
+      "fitness": 5.17,
+      "turnover": 0.1246,
+      "expression": "group_rank(ts_zscore(vec_stddev(net_deposit_increase_from_clients), 60), subindustry)"
     },
     {
       "alpha_id": "Jjo5kqEA",
@@ -44,6 +45,15 @@
       "fitness": 1.97,
       "turnover": 0.0682,
       "expression": "group_rank(ts_delta(high / (abs(sharesout) + 0.001), 63), market)"
+    },
+    {
+      "alpha_id": "E5NXEnlm",
+      "region": "JPN",
+      "category": "other",
+      "sharpe": 1.74,
+      "fitness": 2.65,
+      "turnover": 0.0321,
+      "expression": "group_scale(ts_zscore(ts_backfill(pv13_revere_city, 2), 60), subindustry)"
     },
     {
       "alpha_id": "xAl7r1Pn",

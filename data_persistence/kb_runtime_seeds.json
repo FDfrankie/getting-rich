@@ -1,15 +1,15 @@
 {
-  "compiled_at_utc": "2026-12-08T17:12:22.638759+00:00",
-  "source_kb": "worldquant_brain_official_kb_v239_clean_quant.json.gz",
+  "compiled_at_utc": "2026-12-08T19:38:11.357061+00:00",
+  "source_kb": "worldquant_brain_official_kb_v241_clean_quant.json.gz",
   "completeness_audit": {
-    "uncompressed_mb": 25.0,
-    "estimated_raw_tokens": 8737936,
-    "top_level_keys": 311,
+    "uncompressed_mb": 25.31,
+    "estimated_raw_tokens": 8845957,
+    "top_level_keys": 313,
     "see_mechanism_placeholders": 7121,
     "sci_1e6_remnants_in_raw": 2302,
     "executable_gold_safe_seeds": 3754,
     "power_pool_eligible_seeds": 3646,
-    "rejected_placeholders_and_invalid": 4790
+    "rejected_placeholders_and_invalid": 4802
   },
   "seeds": [
     {

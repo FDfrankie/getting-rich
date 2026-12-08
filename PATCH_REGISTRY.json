@@ -1,10 +1,10 @@
 {
   "schema_version": 2,
-  "updated_at_utc": "2026-12-08T17:12:31.735018+00:00",
+  "updated_at_utc": "2026-12-08T19:38:15.613221+00:00",
   "head_applied_patch": "P129",
   "next_patch_id": 130,
   "active_kb": {
-    "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v239_clean_quant.json.gz",
+    "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v241_clean_quant.json.gz",
     "crypto": "BRAIN_官方知識庫與研究紀錄/crypto_quant_kb_v67.json.gz",
     "ai_hot_index": "docs/AI_QUANT_HOT_INDEX.md",
     "runtime_seeds": "data_persistence/kb_runtime_seeds.json",

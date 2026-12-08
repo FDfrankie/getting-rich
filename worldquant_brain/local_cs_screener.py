@@ -11,6 +11,7 @@ Architecture:
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -360,21 +361,110 @@ _STATIC_SECTOR_HINTS: tuple[str, ...] = (
     "Technology", "Financials", "Industrials", "ConsumerDisc",
     "ConsumerStaples", "Healthcare", "Energy", "Utilities",
 )
+_BUILTIN_GICS_SECTOR_MAP: dict[str, tuple[str, str]] = {
+    # USA / Global mega-caps & cross-region benchmark anchors for offline/test determinism
+    "AAPL": ("Technology", "Consumer Electronics"),
+    "MSFT": ("Technology", "Software - Infrastructure"),
+    "NVDA": ("Technology", "Semiconductors"),
+    "AVGO": ("Technology", "Semiconductors"),
+    "AMD": ("Technology", "Semiconductors"),
+    "ADBE": ("Technology", "Software - Application"),
+    "CRM": ("Technology", "Software - Application"),
+    "GOOGL": ("Communication Services", "Internet Content & Information"),
+    "META": ("Communication Services", "Internet Content & Information"),
+    "NFLX": ("Communication Services", "Entertainment"),
+    "DIS": ("Communication Services", "Entertainment"),
+    "AMZN": ("Consumer Cyclical", "Internet Retail"),
+    "HD": ("Consumer Cyclical", "Home Improvement Retail"),
+    "JPM": ("Financial Services", "Banks - Diversified"),
+    "BRK-B": ("Financial Services", "Insurance - Diversified"),
+    "V": ("Financial Services", "Credit Services"),
+    "MA": ("Financial Services", "Credit Services"),
+    "LLY": ("Healthcare", "Drug Manufacturers - General"),
+    "UNH": ("Healthcare", "Healthcare Plans"),
+    "ABBV": ("Healthcare", "Drug Manufacturers - General"),
+    "MRK": ("Healthcare", "Drug Manufacturers - General"),
+    "TMO": ("Healthcare", "Diagnostics & Research"),
+    "XOM": ("Energy", "Oil & Gas Integrated"),
+    "CVX": ("Energy", "Oil & Gas Integrated"),
+    "PG": ("Consumer Defensive", "Household & Personal Products"),
+    "KO": ("Consumer Defensive", "Beverages - Non-Alcoholic"),
+    "PEP": ("Consumer Defensive", "Beverages - Non-Alcoholic"),
+    "COST": ("Consumer Defensive", "Discount Stores"),
+    "WMT": ("Consumer Defensive", "Discount Stores"),
+    "2330.TW": ("Technology", "Semiconductors"),
+    "2317.TW": ("Technology", "Electronic Components"),
+    "2454.TW": ("Technology", "Semiconductors"),
+    "005930.KS": ("Technology", "Consumer Electronics"),
+    "000660.KS": ("Technology", "Semiconductors"),
+    "0700.HK": ("Communication Services", "Internet Content & Information"),
+    "9988.HK": ("Consumer Cyclical", "Internet Retail"),
+    "600519.SS": ("Consumer Defensive", "Beverages - Wineries & Distilleries"),
+    "601398.SS": ("Financial Services", "Banks - Diversified"),
+    "300750.SZ": ("Industrials", "Electrical Equipment & Parts"),
+    "7203.T": ("Consumer Cyclical", "Auto Manufacturers"),
+    "ASML.AS": ("Technology", "Semiconductor Equipment & Materials"),
+    "SAP.DE": ("Technology", "Software - Application"),
+    "AZN.L": ("Healthcare", "Drug Manufacturers - General"),
+    "SHEL.L": ("Energy", "Oil & Gas Integrated"),
+    "RELIANCE.NS": ("Energy", "Oil & Gas Refining & Marketing"),
+}
+_TICKER_GROUPS_CACHE: dict[str, dict[str, str]] | None = None
 _REGION_PANEL_CACHE: dict[str, dict[str, Any]] = {}
 
 
+def reload_ticker_groups_cache() -> dict[str, dict[str, str]]:
+    """Load real ticker GICS sector/industry map from QUANT_LOCAL_STATE_DIR/ticker_groups_cache.json."""
+    global _TICKER_GROUPS_CACHE
+    state_root = (os.getenv("QUANT_LOCAL_STATE_DIR") or "").strip() or r"C:\quant_envs\state"
+    cache_path = Path(state_root) / "ticker_groups_cache.json"
+    loaded: dict[str, dict[str, str]] = {}
+    if cache_path.exists():
+        try:
+            raw = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for tk, val in raw.items():
+                    if isinstance(val, dict) and str(val.get("sector") or "").strip():
+                        sec = str(val["sector"]).strip()
+                        ind = str(val.get("industry") or f"{sec}_General").strip()
+                        sub = str(val.get("subindustry") or ind).strip()
+                        loaded[str(tk).strip().upper()] = {
+                            "sector": sec,
+                            "industry": ind,
+                            "subindustry": sub,
+                        }
+        except Exception:
+            loaded = {}
+    _TICKER_GROUPS_CACHE = loaded
+    return loaded
+
+
 def infer_panel_groups(columns: Sequence[Any]) -> dict[str, pd.Series]:
-    """Build deterministic (sector, industry, subindustry) Series aligned to panel ticker columns."""
+    """Build (sector, industry, subindustry) Series aligned to panel tickers (real GICS cache first, deterministic hash fallback for synthetic names)."""
     import hashlib as _hs
+    global _TICKER_GROUPS_CACHE
+    if _TICKER_GROUPS_CACHE is None:
+        reload_ticker_groups_cache()
+    live_map = _TICKER_GROUPS_CACHE or {}
     cols = [str(c) for c in columns]
     sec_vals: list[str] = []
     ind_vals: list[str] = []
     sub_vals: list[str] = []
     for c in cols:
-        h = int(_hs.sha256(c.encode("utf-8")).hexdigest()[:8], 16)
-        sec = _STATIC_SECTOR_HINTS[h % len(_STATIC_SECTOR_HINTS)]
-        ind = f"{sec}_G{(h >> 4) % 3}"
-        sub = f"{ind}_S{(h >> 8) % 2}"
+        key = c.strip().upper()
+        if key in live_map:
+            entry = live_map[key]
+            sec = entry["sector"]
+            ind = entry["industry"]
+            sub = entry["subindustry"]
+        elif key in _BUILTIN_GICS_SECTOR_MAP:
+            sec, ind = _BUILTIN_GICS_SECTOR_MAP[key]
+            sub = ind
+        else:
+            h = int(_hs.sha256(c.encode("utf-8")).hexdigest()[:8], 16)
+            sec = _STATIC_SECTOR_HINTS[h % len(_STATIC_SECTOR_HINTS)]
+            ind = f"{sec}_G{(h >> 4) % 3}"
+            sub = f"{ind}_S{(h >> 8) % 2}"
         sec_vals.append(sec)
         ind_vals.append(ind)
         sub_vals.append(sub)

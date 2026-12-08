@@ -2924,12 +2924,18 @@ class BrainSubmitAPIMixin:
     def fetch_pyramid_live_state(self, timeout: float = 20.0) -> dict[str, Any]:
         if getattr(self, "offline_mode", True):
             return {"ok": False, "multipliers": [], "summary": {}}
+        base_url = str(getattr(self, "BASE_URL", "https://api.worldquantbrain.com") or "https://api.worldquantbrain.com").rstrip("/")
         out: dict[str, Any] = {"ok": True, "multipliers": [], "summary": {}}
-        for key, ep in (("multipliers", "/users/self/pyramid-multipliers"), ("summary", "/users/self/pyramid-alpha-summary")):
+        for key, ep in (
+            ("multipliers", "/users/self/activities/pyramid-multipliers"),
+            ("summary", "/users/self/activities/pyramid-alphas"),
+        ):
             try:
-                resp = self.session.get(f"{self.base_url}{ep}", timeout=timeout)
+                resp = self.session.get(f"{base_url}{ep}", timeout=timeout)
                 if resp.status_code == 200 and resp.content:
                     out[key] = resp.json()
+                elif resp.status_code != 200:
+                    out[f"{key}_status"] = resp.status_code
             except Exception as exc:
                 out["ok"] = False
                 out[f"{key}_error"] = str(exc)
