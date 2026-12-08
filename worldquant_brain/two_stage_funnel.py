@@ -1843,6 +1843,21 @@ class TwoStageAlphaFunnel:
                 if not arm_yielded and len(out) < batch_size:
                     self._exhausted_arms.add((ds_id, probe_name))
         if is_cons and len(datasets_fields) > 1 and len(out) < batch_size:
+            _kb_reg = str(self.base_settings.get("region") or "USA").strip().upper() or "USA"
+            _avail_region_fields: set[str] = {
+                "open", "high", "low", "close", "volume", "vwap", "returns", "adv20", "cap", "sharesout",
+                "market", "sector", "industry", "subindustry", "country", "exchange", "currency",
+                "std", "hump", "driver", "range", "lag", "rettype", "k", "ignore", "dense", "densify",
+                "true", "false", "nan", "inf", "lambda_min", "lambda_max", "target_tvr", "mode", "buckets",
+                "uniform", "gaussian", "cauchy", "linear", "log", "filter", "usestd", "limit",
+            }
+            for _flist in datasets_fields.values():
+                for _fn in (_flist or []):
+                    _fn_s = str(_fn or "").strip()
+                    if _fn_s.startswith("VEC:"):
+                        _fn_s = _fn_s[4:]
+                    if _fn_s:
+                        _avail_region_fields.add(_fn_s.lower())
             with self._connect() as conn:
                 self._sync_tried_cache(conn)
                 submitted_skels, failure_toks = self._load_reference_guards(conn)
@@ -1859,6 +1874,15 @@ class TwoStageAlphaFunnel:
                     consumed_kb += 1
                     if len(out) >= batch_size:
                         break
+                    if "adj_net_income_median" in _kb_expr.lower():
+                        continue
+                    if _kb_reg != "USA":
+                        _kb_toks = {
+                            t.lower()
+                            for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", _kb_expr)
+                        }
+                        if any(t not in _avail_region_fields for t in _kb_toks):
+                            continue
                     _kb_sett = dict(self.base_settings)
                     _kb_sh = _sim_hash(_kb_expr, _kb_sett)
                     if self._is_tried(conn, _kb_sh):

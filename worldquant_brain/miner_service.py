@@ -1058,7 +1058,8 @@ def run_headless_miner(
                     _pp_to = _pp_to_raw / 100.0 if 2.0 < _pp_to_raw <= 100.0 else _pp_to_raw
                     _pp_expr = str(r.get("expression") or "").strip()
                     _pp_reg = str((r.get("settings") or {}).get("region") or "USA").strip().upper() or "USA"
-                    if _pp_expr and float(sharpe) >= 1.0 and (0.01 <= _pp_to <= 0.70):
+                    # Webinar v233 rule: Power Pool alphas must have Fitness >= 0.50 to lift Combined Alpha Performance
+                    if _pp_expr and float(sharpe) >= 1.0 and float(fitness) >= 0.50 and (0.01 <= _pp_to <= 0.70):
                         from worldquant_brain.consultant_rules import tag_special_alpha_programs
                         _pp_lane_tag = tag_special_alpha_programs(_pp_expr, sharpe=float(sharpe), region=_pp_reg)
                         if _pp_lane_tag.get("power_pool_eligible"):
@@ -1066,6 +1067,8 @@ def run_headless_miner(
                 except Exception as _pp_lane_exc:
                     _logger.debug("Power Pool mining lane check skipped: %s", _pp_lane_exc)
             if not qualified and not _is_pure_pp_lane:
+                continue
+            if float(fitness) < 0.50:
                 continue
 
             # Ignore self-correlation upfront: keep in AlphaVault (app list) and stage into daily Pending pool
@@ -1099,8 +1102,8 @@ def run_headless_miner(
                 _q_to_raw = float(turnover or 0.0)
                 _q_to = _q_to_raw / 100.0 if 2.0 < _q_to_raw <= 100.0 else _q_to_raw
                 if _is_pure_pp_lane:
-                    if _q_sh < 1.15 or not (0.01 <= _q_to <= 0.70):
-                        print(f"[STAGE2_PP_QUICK_FILTERED] Skipped {alpha_id} (Sharpe={_q_sh:.2f}, TO={_q_to:.4f})", flush=True)
+                    if _q_sh < 1.15 or _q_fit < 0.50 or not (0.01 <= _q_to <= 0.70):
+                        print(f"[STAGE2_PP_QUICK_FILTERED] Skipped {alpha_id} (Sharpe={_q_sh:.2f}, Fit={_q_fit:.2f}, TO={_q_to:.4f})", flush=True)
                         continue
                 elif _q_sh < 1.85 or _q_fit < 1.10 or not (0.01 <= _q_to <= 0.30):
                     if _q_sh >= 1.45 and _q_fit >= 0.88 and _q_to <= 0.45 and hasattr(funnel, "enqueue_stage2_variants"):
@@ -1342,7 +1345,11 @@ def run_headless_miner(
                 permanent_fail = (st in ("SUBMIT_REJECTED", "SUBMISSION_CHECK_FAILED")) and not bool(sr.get("retryable"))
                 if not permanent_fail:
                     print(f"[FLUSH_TRANSIENT_KEEP] Alpha {aid} kept PENDING ({st}: {reason})")
-                    if st in ("DAILY_QUOTA_REACHED", "OFFLINE", "AUTH_FAILED"):
+                    if (
+                        st in ("DAILY_QUOTA_REACHED", "OFFLINE", "AUTH_FAILED")
+                        or bool(sr.get("server_quota_exhausted"))
+                        or "regular_submission" in reason.lower()
+                    ):
                         break
                     continue
                 funnel.mark_submit_failed(alpha_id=aid, reason=f"{st}:{reason}")
@@ -1426,6 +1433,11 @@ def run_headless_miner(
                                 _staged_res += 1
                         if _staged_res > 0:
                             print(f"[CONSULTANT_RESERVE_STAGED] Staged {_staged_res} top cluster_ladder reserve gem(s) for submit", flush=True)
+                    from worldquant_brain.consultant_rules import load_live_gold_catalog
+                    from worldquant_brain.local_alpha_prescreener import is_pure_pv_fastexpr
+                    _cat_filter = load_live_gold_catalog()
+                    _unavail_regs = {str(x).strip().upper() for x in (_cat_filter.get("regions_unavailable") or ())}
+                    _unavail_regs.add("AMR")
                     _raw_jobs = list(_rplan.get("cross_region_port_jobs") or [])[: max(eff_batch, eff_batch * 2)]
                     _port_items = [
                         {
@@ -1436,6 +1448,8 @@ def run_headless_miner(
                         }
                         for _jb in _raw_jobs
                         if str(_jb.get("expression") or "").strip()
+                        and str(_jb.get("target_region") or (_jb.get("settings") or {}).get("region") or "").strip().upper() not in _unavail_regs
+                        and is_pure_pv_fastexpr(str(_jb.get("expression") or ""))
                     ]
                     for _i in range(0, len(_port_items), eff_batch):
                         consultant_port_queue.append(_port_items[_i : _i + eff_batch])
@@ -1479,18 +1493,42 @@ def run_headless_miner(
     _initial_datasets_fields: dict[str, list[str]] = {str(k): list(v) for k, v in datasets_fields.items()}
 
     def _hydrate_region_datasets_from_catalog(region_code: str) -> dict[str, list[str]]:
-        """Build offline region datasets->fields mapping from authenticated catalog + core PV fields."""
+        """Build offline region datasets->fields mapping from live/authenticated catalogs + core PV fields."""
         hydrated: dict[str, list[str]] = {
             "pv1": ["close", "open", "high", "low", "volume", "vwap", "returns", "cap", "adv20", "sharesout"],
         }
+        reg_u = str(region_code or "USA").strip().upper() or "USA"
+        import gzip as _gz
+        import json as _js
+        live_cat_path = resolve_region_fields_cache_path().parent / "brain_live_catalog_full.json.gz"
+        if live_cat_path.exists():
+            try:
+                with _gz.open(live_cat_path, "rt", encoding="utf-8") as _lfh:
+                    _lcat = _js.load(_lfh)
+                _fbd = _lcat.get("fields_by_dataset") or {}
+                if isinstance(_fbd, dict):
+                    for _ds_k, _items in _fbd.items():
+                        for _it in (_items if isinstance(_items, list) else []):
+                            if not isinstance(_it, dict):
+                                continue
+                            if str(_it.get("region") or "").strip().upper() != reg_u:
+                                continue
+                            _fid = str(_it.get("id") or "").strip()
+                            if not _fid or is_non_numeric_metadata_field(_fid):
+                                continue
+                            if str(_it.get("type") or "").upper() == "VECTOR":
+                                _fid = f"VEC:{_fid}"
+                            hydrated.setdefault(str(_ds_k), [])
+                            if _fid not in hydrated[str(_ds_k)]:
+                                hydrated[str(_ds_k)].append(_fid)
+            except Exception as _lcat_exc:
+                _logger.debug("Live catalog hydration skipped for %s: %s", reg_u, _lcat_exc)
         cat_path = BASE_DIR / "data" / "brain_full_authenticated_catalog.json.gz"
         if cat_path.exists():
             try:
-                import gzip as _gz
-                import json as _js
                 with _gz.open(cat_path, "rt", encoding="utf-8") as _fh:
                     cat = _js.load(_fh)
-                uz = (cat.get("unused_zero_alpha_fields_sample") or {}).get(region_code) or {}
+                uz = (cat.get("unused_zero_alpha_fields_sample") or {}).get(reg_u) or {}
                 sample = uz.get("sample", uz) if isinstance(uz, dict) else uz
                 if isinstance(sample, list):
                     for item in sample:
@@ -1506,19 +1544,22 @@ def run_headless_miner(
                         if fid not in hydrated[ds_k]:
                             hydrated[ds_k].append(fid)
             except Exception as _cat_exc:
-                _logger.debug("Catalog region hydration skipped for %s: %s", region_code, _cat_exc)
+                _logger.debug("Catalog region hydration skipped for %s: %s", reg_u, _cat_exc)
         return hydrated
 
-    def _rotate_infinite_exploration_space() -> None:
+    def _rotate_infinite_exploration_space(*, force_region: str | None = None) -> None:
         """Rotate region/datasets and reset exhausted funnel cursors so infinite daemon never terminates."""
         _reg_cache = load_region_fields_cache(ttl_seconds=86400 * 7) if (datasets is None and vault_db_path is None) else {}
-        _regs_avail = [str(k).upper() for k, v in (_reg_cache or {}).items() if isinstance(v, dict) and v]
+        _unavail: set[str] = {"AMR"}
+        _regs_avail = [str(k).upper() for k, v in (_reg_cache or {}).items() if isinstance(v, dict) and v and str(k).upper() not in _unavail]
         if datasets is None and vault_db_path is None:
             try:
                 from worldquant_brain.consultant_rules import load_live_gold_catalog
-                for _ur in (load_live_gold_catalog().get("regions_unlocked") or []):
+                _lgc = load_live_gold_catalog()
+                _unavail |= {str(x).strip().upper() for x in (_lgc.get("regions_unavailable") or ())}
+                for _ur in (_lgc.get("regions_accessible") or _lgc.get("regions_unlocked") or []):
                     _u_up = str(_ur or "").strip().upper()
-                    if _u_up and _u_up not in _regs_avail:
+                    if _u_up and _u_up not in _unavail and _u_up not in _regs_avail:
                         _regs_avail.append(_u_up)
             except Exception:
                 pass
@@ -1528,23 +1569,27 @@ def run_headless_miner(
                 _regs_avail = ["CHN"] + [r for r in _regs_avail if r != "CHN"]
         except Exception:
             pass
-        _next_reg = str(funnel.base_settings.get("region") or "USA").upper()
-        if _regs_avail:
+        _next_reg = str(force_region or funnel.base_settings.get("region") or "USA").strip().upper() or "USA"
+        if force_region and _next_reg not in _unavail:
+            _next_reg = force_region.strip().upper()
+        elif _regs_avail:
             _next_reg = _regs_avail[_infinite_region_cursor["idx"] % len(_regs_avail)]
             _infinite_region_cursor["idx"] += 1
-            _raw_map = (_reg_cache or {}).get(_next_reg)
-            if isinstance(_raw_map, dict) and _raw_map:
-                _new_df = {
-                    str(k): [str(f) for f in (v or []) if not is_non_numeric_metadata_field(str(f))]
-                    for k, v in _raw_map.items()
-                    if v
-                }
-            else:
-                _new_df = _hydrate_region_datasets_from_catalog(_next_reg)
-            _new_df = {k: v for k, v in _new_df.items() if v}
-            if _new_df:
-                datasets_fields.clear()
-                datasets_fields.update(_new_df)
+        if _next_reg in _unavail:
+            _next_reg = "USA"
+        _raw_map = (_reg_cache or {}).get(_next_reg)
+        if isinstance(_raw_map, dict) and _raw_map:
+            _new_df = {
+                str(k): [str(f) for f in (v or []) if not is_non_numeric_metadata_field(str(f))]
+                for k, v in _raw_map.items()
+                if v
+            }
+        else:
+            _new_df = _hydrate_region_datasets_from_catalog(_next_reg)
+        _new_df = {k: v for k, v in _new_df.items() if v}
+        if _new_df:
+            datasets_fields.clear()
+            datasets_fields.update(_new_df)
         elif _initial_datasets_fields:
             datasets_fields.clear()
             datasets_fields.update({k: list(v) for k, v in _initial_datasets_fields.items()})
@@ -1742,7 +1787,14 @@ def run_headless_miner(
                     if is_consultant_mode():
                         try:
                             from worldquant_brain.consultant_rules import compute_dynamic_slot_allocation, load_live_gold_catalog, sanitize_regional_sim_settings
-                            _live_regs = load_live_gold_catalog().get("regions_unlocked") or ["USA", "JPN", "AMR", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN"]
+                            _cat_live = load_live_gold_catalog()
+                            _unavail_live = {str(x).strip().upper() for x in (_cat_live.get("regions_unavailable") or ())}
+                            _unavail_live.add("AMR")
+                            _live_regs = [
+                                str(x).strip().upper()
+                                for x in (_cat_live.get("regions_accessible") or _cat_live.get("regions_unlocked") or [])
+                                if str(x).strip().upper() not in _unavail_live
+                            ] or ["USA", "JPN", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN"]
                             _vault_rows = reserve_retest_engine.load_reserve_pool() if reserve_retest_engine is not None else []
                             _dyn_alloc = compute_dynamic_slot_allocation(_vault_rows[:50], unlocked_regions=list(_live_regs), total_slots=max(2, dispatch_cap))
                             _explore_targets = list(_dyn_alloc.get("exploration_slots") or [])
@@ -1796,6 +1848,17 @@ def run_headless_miner(
                             except Exception as _nm_exc:
                                 _logger.debug("load_near_miss_rescue_batch skipped: %s", _nm_exc)
                         if not batch:
+                            # CAC 2026: periodically dedicate STAGE1 discovery turns to CHN TOP2000U D1 so CHN doesn't starve in USA
+                            if infinite and is_consultant_mode() and stats["batches"] > 0 and (stats["batches"] % 8 == 0):
+                                try:
+                                    from worldquant_brain.consultant_rules import is_cac_2026_active
+                                    _cur_funnel_reg = str(funnel.base_settings.get("region") or "USA").strip().upper()
+                                    if is_cac_2026_active() and _cur_funnel_reg != "CHN" and not (
+                                        (vault_db_path is not None) or (datasets is not None)
+                                    ):
+                                        _rotate_infinite_exploration_space(force_region="CHN")
+                                except Exception:
+                                    pass
                             raw_size = eff_batch * 4 if (local_screener and pv_panel_ready) else eff_batch
                             try:
                                 batch = funnel.next_batch(datasets_fields, batch_size=raw_size)

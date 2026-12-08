@@ -1567,16 +1567,16 @@ GRAND_MASTER_LOCKED_REGIONS: frozenset[str] = frozenset({"KOR", "TWN", "HKG"})
 
 
 def load_live_gold_catalog(data_dir: str | Path | None = None) -> dict[str, Any]:
-    """Load verified 10-region & 85-operator SSOT JSONs with safe deterministic fallback."""
+    """Load verified region & 85-operator SSOT JSON with live accessibility filtering."""
     import json as _json
     from pathlib import Path as _Path
 
     root = _Path(data_dir) if data_dir is not None else (_Path(__file__).resolve().parents[1] / "data_persistence")
     cap_path = root / "consultant_platform_capabilities.json"
-    cat_path = root / "brain_gold_85ops_and_10region_datasets_20261205.json"
 
     regions_unlocked: list[str] = list(GOLD_UNLOCKED_REGIONS_10)
     regions_locked: list[str] = sorted(GRAND_MASTER_LOCKED_REGIONS)
+    regions_unavailable: list[str] = []
     operators: list[str] = []
     region_datasets: dict[str, Any] = {}
     source = "FALLBACK_GOLD_10REGIONS"
@@ -1592,35 +1592,32 @@ def load_live_gold_catalog(data_dir: str | Path | None = None) -> dict[str, Any]
                 raw_locked = [str(r).strip().upper() for r in (cap.get("regions_locked_grand_master") or []) if str(r).strip()]
                 if raw_locked:
                     regions_locked = sorted(set(raw_locked) | GRAND_MASTER_LOCKED_REGIONS)
+                reg_meta = cap.get("regions") if isinstance(cap.get("regions"), dict) else {}
+                for rk, rv in reg_meta.items():
+                    rk_u = str(rk).strip().upper()
+                    if isinstance(rv, dict):
+                        if rv.get("accessible") is False:
+                            if rk_u and rk_u not in regions_unavailable:
+                                regions_unavailable.append(rk_u)
+                        else:
+                            region_datasets[rk_u] = rv
                 if isinstance(cap.get("unlocked_operators"), list):
                     operators = [str(op) for op in cap["unlocked_operators"] if op]
                 source = str(cap.get("source") or "consultant_platform_capabilities.json")
         except Exception as _cap_exc:
             _logger.debug("Failed loading consultant_platform_capabilities.json: %s", _cap_exc)
 
-    if cat_path.exists():
-        try:
-            cat = _json.loads(cat_path.read_text(encoding="utf-8"))
-            if isinstance(cat, dict):
-                ops_block = cat.get("operators_live_verified") or {}
-                if isinstance(ops_block.get("flat_sorted"), list) and ops_block["flat_sorted"]:
-                    operators = [str(op) for op in ops_block["flat_sorted"] if op]
-                reg_block = (cat.get("regions_10_gold_catalog") or {}).get("regions") or {}
-                if isinstance(reg_block, dict):
-                    region_datasets = {
-                        str(k).upper(): v
-                        for k, v in reg_block.items()
-                        if str(k).upper() not in GRAND_MASTER_LOCKED_REGIONS
-                    }
-                    if region_datasets:
-                        regions_unlocked = [r for r in GOLD_UNLOCKED_REGIONS_10 if r in region_datasets] or list(region_datasets.keys())
-                source = "brain_gold_85ops_and_10region_datasets_20261205.json"
-        except Exception as _cat_exc:
-            _logger.debug("Failed loading brain_gold_85ops_and_10region_datasets_20261205.json: %s", _cat_exc)
+    regions_accessible = [r for r in regions_unlocked if r not in set(regions_unavailable)]
+    if is_kor_hkg_twn_campaign_active():
+        for _gm_r in ("KOR", "TWN", "HKG"):
+            if _gm_r not in regions_accessible:
+                regions_accessible.append(_gm_r)
 
     return {
         "source": source,
         "regions_unlocked": regions_unlocked,
+        "regions_accessible": regions_accessible,
+        "regions_unavailable": sorted(set(regions_unavailable)),
         "regions_locked_grand_master": regions_locked,
         "unlocked_operators": operators,
         "unlocked_operators_count": len(operators),
@@ -1957,12 +1954,15 @@ def classify_alpha_submission_track(
     pp_corr_val = power_pool_correlation if power_pool_correlation is not None else self_correlation
     pp_corr_ok = (pp_corr_val is None) or (abs(safe_float(pp_corr_val, 0.0)) < 0.50)
     pp_ac_safe = (pp_corr_val is None) or (abs(safe_float(pp_corr_val, 0.0)) < ac_safe_pp_cap)
+    # Webinar v233: Power Pool alphas must maintain Fitness >= 0.50 to lift Combined Alpha Performance
     pp_ok = (
         bool(tag.get("power_pool_eligible"))
         and sh >= 1.0
+        and fit >= 0.50
         and (0.01 <= to <= 0.70)
         and pp_corr_ok
     )
+    pp_theme_match = (reg_u == "ASI" and delay_i == 1)
 
     if reg_ok and pp_ok and pp_ac_safe:
         return {
@@ -1970,6 +1970,7 @@ def classify_alpha_submission_track(
             "submission_type": "POWER_POOL_COMBINED",
             "power_pool_scope": "COMBINED",
             "is_power_pool_verify": False,
+            "pp_theme_match": pp_theme_match,
             "tags": ["PowerPoolSelected"],
             "eligible": True,
             "reason": "Passes BOTH Regular and AC-safe Power Pool (exempt from Pure PP daily/monthly quota)",
@@ -1980,9 +1981,10 @@ def classify_alpha_submission_track(
             "submission_type": "POWER_POOL_PURE",
             "power_pool_scope": "PURE",
             "is_power_pool_verify": True,
+            "pp_theme_match": pp_theme_match,
             "tags": ["PowerPoolSelected"],
             "eligible": True,
-            "reason": "Pure Power Pool alpha (Sharpe>=1.0, <=8 ops, <=3 fields, exempt from Fitness/ProdCorr/ISLadder)",
+            "reason": "Pure Power Pool alpha (Sharpe>=1.0, Fitness>=0.50, TO 1%-70%, <=8 ops, <=3 fields)",
         }
     if reg_ok and bool(tag.get("atom_eligible")) and not bool(tag.get("atom_pv1_trap_detected")):
         return {

@@ -243,13 +243,77 @@ def build_consultant_plans(
             submitted_map[aid] = rec
 
     submitted_list = list(submitted_map.values())
-    target_regions = tuple(r for r in CONSULTANT_REGION_PROFILES.keys() if r != "USA")
+    from worldquant_brain.consultant_rules import (
+        cluster_orthogonal_reserve_alphas,
+        load_live_gold_catalog,
+        sanitize_regional_sim_settings,
+    )
+    from worldquant_brain.local_alpha_prescreener import is_pure_pv_fastexpr
+    _cat_info = load_live_gold_catalog()
+    _unavail = {str(r).strip().upper() for r in (_cat_info.get("regions_unavailable") or ())}
+    _unavail.add("AMR")
+    target_regions = tuple(
+        r for r in CONSULTANT_REGION_PROFILES.keys()
+        if r != "USA" and r.upper() not in _unavail
+    )
     reserve_plan = build_reserve_activation_and_port_plan(
         reserve_pool,
         target_regions=target_regions,
         skeleton_fn=extract_expression_skeleton,
         max_port_families=10,
     )
+    _port_pool = [
+        rec for rec in reserve_pool
+        if is_pure_pv_fastexpr(str(rec.get("expression") or ""))
+        and float(rec.get("sharpe") or 0.0) >= 1.50
+    ]
+    if _port_pool:
+        _ortho_pv = cluster_orthogonal_reserve_alphas(
+            _port_pool, max_per_cluster=1, jaccard_threshold=0.55, skeleton_fn=extract_expression_skeleton
+        )
+        _pv_cands = sorted(
+            _ortho_pv.get("selected") or _port_pool,
+            key=lambda r: (float(r.get("fitness") or 0.0), float(r.get("sharpe") or 0.0)),
+            reverse=True,
+        )
+        _seen_pv_fams: set[str] = set()
+        _clean_port_jobs: list[dict[str, Any]] = []
+        for _row in _pv_cands:
+            _expr = str(_row.get("expression") or "").strip()
+            _fam = extract_expression_skeleton(_expr) or _expr[:64]
+            if _fam in _seen_pv_fams:
+                continue
+            _seen_pv_fams.add(_fam)
+            for _reg in target_regions:
+                _prof = CONSULTANT_REGION_PROFILES.get(_reg)
+                if _prof is None:
+                    continue
+                _lo_d, _hi_d = _prof.recommended_decay_range
+                _sett = sanitize_regional_sim_settings(
+                    {
+                        "region": _reg,
+                        "universe": _prof.default_universe,
+                        "delay": 1,
+                        "neutralization": _prof.preferred_neutralizations[0],
+                        "decay": (_lo_d + _hi_d) // 2,
+                        "maxTrade": "ON" if _prof.require_max_trade_on else "OFF",
+                        "truncation": 0.06,
+                    },
+                    consultant_mode=True,
+                    quick_mode=True,
+                )
+                _clean_port_jobs.append({
+                    "source_alpha_id": str(_row.get("alpha_id") or ""),
+                    "expression": _expr,
+                    "target_region": _reg,
+                    "settings": _sett,
+                })
+            if len(_seen_pv_fams) >= 10:
+                break
+        if _clean_port_jobs:
+            reserve_plan["cross_region_port_jobs"] = _clean_port_jobs
+            reserve_plan["cross_region_port_jobs_count"] = len(_clean_port_jobs)
+            reserve_plan["port_families_selected"] = len(_seen_pv_fams)
 
     tagged_activation: list[dict[str, Any]] = []
     power_pool_count = 0

@@ -19,6 +19,7 @@ from quant_core.db import managed_connection
 from worldquant_brain.consultant_rules import (
     GOLD_UNLOCKED_REGIONS_10,
     GRAND_MASTER_LOCKED_REGIONS,
+    load_live_gold_catalog,
     sanitize_regional_sim_settings,
 )
 
@@ -243,13 +244,18 @@ class ReserveRetestEngine:
         max_ortho_pairs: int = 120,
     ) -> int:
         """Populate reserve_retest_queue with RESERVE_FULL_RETEST, RESERVE_10REGION_PORT, and RESERVE_ORTHO_EVOLVE jobs."""
+        _cat_info = load_live_gold_catalog()
+        _unavail_regs = {str(r).strip().upper() for r in (_cat_info.get("regions_unavailable") or ())}
+        _unavail_regs.add("AMR")
+        _default_regs = _cat_info.get("regions_accessible") or GOLD_UNLOCKED_REGIONS_10
         regs = [
             str(r).strip().upper()
-            for r in (unlocked_regions or GOLD_UNLOCKED_REGIONS_10)
+            for r in (unlocked_regions or _default_regs)
             if str(r).strip().upper() not in GRAND_MASTER_LOCKED_REGIONS
+            and str(r).strip().upper() not in _unavail_regs
         ]
         if not regs:
-            regs = list(GOLD_UNLOCKED_REGIONS_10)
+            regs = [r for r in GOLD_UNLOCKED_REGIONS_10 if r not in _unavail_regs]
 
         now = datetime.now(timezone.utc).isoformat()
         jobs: list[tuple[str, str, str, str, str, str, str, float]] = []
@@ -261,9 +267,11 @@ class ReserveRetestEngine:
             if not expr:
                 continue
             orig_reg = str(r.get("region") or (r.get("settings") or {}).get("region") or "USA").upper()
-            if orig_reg in GRAND_MASTER_LOCKED_REGIONS:
+            if orig_reg in GRAND_MASTER_LOCKED_REGIONS or orig_reg in _unavail_regs:
                 orig_reg = "USA"
             clean_expr = _strip_ts_backfill_balanced(expr)
+            if "adj_net_income_median" in clean_expr.lower():
+                continue
             if float(r.get("turnover") or 0.0) > 0.30 and "ts_target_tvr_decay" not in clean_expr:
                 clean_expr = f"ts_target_tvr_decay({clean_expr}, lambda_min=0, lambda_max=1, target_tvr=0.18)"
             sett = sanitize_regional_sim_settings(
@@ -279,9 +287,11 @@ class ReserveRetestEngine:
 
         # (b) RESERVE_10REGION_PORT — port across all 9 non-origin unlocked Gold regions (filtered for cross-region portability)
         _us_only_prefixes = (
-            "fnd6_", "fnd14_", "fnd110_", "fscore_", "anl4_", "anl21_", "analyst_count_",
-            "scl12_", "nws12_", "nws18_", "pv13_", "est_", "actuals_", "adj_", "opt3_",
-            "operating_income", "cashflow_op", "implied_volatility",
+            "fnd6_", "fnd14_", "fnd110_", "fscore_", "fn_", "anl4_", "anl21_", "anl83_", "analyst_count_",
+            "scl12_", "nws12_", "nws18_", "pv13_", "est_", "actual_", "actuals_", "adj_", "opt3_",
+            "operating_income", "cashflow", "ebitda", "implied_volatility",
+            "call_breakeven", "put_breakeven", "option_breakeven", "historical_volatility",
+            "pcr_oi_", "rp_", "snt_", "news_",
         )
         _reg_cache_fields: dict[str, set[str]] = {}
         try:
@@ -405,8 +415,15 @@ class ReserveRetestEngine:
             anchor_sig: tuple[str, str, int, str] | None = None
             for jid, jtype, src_id, reg, smode, expr, sjson in rows:
                 sett = json.loads(sjson) if sjson else {"region": reg, "simulationMode": smode}
+                _reg_u = str(sett.get("region") or reg or "USA").upper()
+                if _reg_u == "AMR" or "adj_net_income_median" in str(expr or "").lower():
+                    conn.execute(
+                        "UPDATE reserve_retest_queue SET status = 'FAILED', updated_at = ? WHERE job_id = ?",
+                        (now, jid),
+                    )
+                    continue
                 sig = (
-                    str(sett.get("region") or reg or "USA").upper(),
+                    _reg_u,
                     str(sett.get("simulationMode") or smode or "FULL").upper(),
                     int(sett.get("delay") if sett.get("delay") is not None else 1),
                     str(sett.get("universe") or "").upper(),

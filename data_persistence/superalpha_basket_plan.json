@@ -1,8 +1,10 @@
 {
-  "selected_count": 5,
+  "selected_count": 6,
   "max_alphas": 10,
   "max_pairwise_corr": 0.45,
   "regions_represented": [
+    "IND",
+    "JPN",
     "USA"
   ],
   "categories_represented": [
@@ -12,35 +14,45 @@
     "other",
     "pv"
   ],
-  "selection_expression": "own && (self_correlation < 0.45) && (prod_correlation < 0.70) && (turnover < 0.30)",
-  "combo_expression": "1 / turnover",
+  "selection_expression": "own && (self_correlation < 0.45) && (prod_correlation < 0.70) && (turnover >= 0.02) && (turnover <= 0.40)",
+  "combo_expression": "combo_a(alpha, nlength=255, mode='algo1')",
+  "neutralization": "COUNTRY",
   "basket": [
     {
-      "alpha_id": "RReoNlgn",
-      "region": "USA",
-      "category": "analyst",
-      "sharpe": 2.82,
-      "fitness": 2.4,
-      "turnover": 0.1414,
-      "expression": "0.5 * group_rank(ts_rank(operating_income / (equity + 0.001), 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / (close + 0.001), 126), industry)"
-    },
-    {
-      "alpha_id": "KPVMpdKl",
-      "region": "USA",
-      "category": "other",
-      "sharpe": 1.65,
-      "fitness": 1.56,
-      "turnover": 0.1406,
-      "expression": "ts_decay_linear(group_rank(ts_zscore(ts_delta(ts_backfill(vec_avg(nws18_relevance_fast_d1), 5) / cap, 2), 20), subindustry), 60)"
-    },
-    {
-      "alpha_id": "N1K3bW57",
+      "alpha_id": "RR9WRYKd",
       "region": "USA",
       "category": "fundamental",
-      "sharpe": 2.07,
-      "fitness": 1.37,
-      "turnover": 0.2059,
-      "expression": "group_rank(ts_scale(ts_backfill(cashflow_op, 60) / cap, 120), industry)"
+      "sharpe": 3.34,
+      "fitness": 19.48,
+      "turnover": 0.092,
+      "expression": "group_rank(-ts_skewness(vec_avg(fnd110_calendar_year), 60), industry)"
+    },
+    {
+      "alpha_id": "E5NXEnlm",
+      "region": "JPN",
+      "category": "other",
+      "sharpe": 1.74,
+      "fitness": 2.65,
+      "turnover": 0.0321,
+      "expression": "group_scale(ts_zscore(ts_backfill(pv13_revere_city, 2), 60), subindustry)"
+    },
+    {
+      "alpha_id": "Jjo5kqEA",
+      "region": "IND",
+      "category": "pv",
+      "sharpe": 1.92,
+      "fitness": 1.97,
+      "turnover": 0.0682,
+      "expression": "group_rank(ts_delta(high / (abs(sharesout) + 0.001), 63), market)"
+    },
+    {
+      "alpha_id": "xAl7r1Pn",
+      "region": "USA",
+      "category": "analyst",
+      "sharpe": 2.77,
+      "fitness": 2.24,
+      "turnover": 0.1618,
+      "expression": "group_rank(ts_scale(ts_backfill(anl4_afv4_eps_mean, 5) / cap, 120), subindustry)"
     },
     {
       "alpha_id": "A1LvEEWY",
@@ -52,13 +64,13 @@
       "expression": "ts_decay_linear(group_rank(ts_zscore(ts_delta(ts_backfill(historical_volatility_120, 2) / cap, 2), 20), subindustry), 5)"
     },
     {
-      "alpha_id": "mLaW2Zz1",
+      "alpha_id": "N1KagP9X",
       "region": "USA",
-      "category": "pv",
-      "sharpe": 1.63,
-      "fitness": 1.17,
-      "turnover": 0.1681,
-      "expression": "group_rank(ts_rank(ts_backfill(allowance_for_doubtful_accounts_2, 60) / (cap + 0.001), 126), subindustry)"
+      "category": "other",
+      "sharpe": 2.13,
+      "fitness": 1.42,
+      "turnover": 0.2413,
+      "expression": "ts_decay_linear(group_rank(ts_zscore(ts_delta(ts_backfill(pv13_ustomergraphrank_page_rank, 2) / cap, 2), 20), subindustry), 5)"
     }
   ]
 }

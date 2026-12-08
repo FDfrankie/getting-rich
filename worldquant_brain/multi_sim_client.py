@@ -213,7 +213,6 @@ CURATED_DATASET_FIELDS: dict[str, tuple[str, ...]] = {
         "actual_sales_value_annual",
         "anl4_adjusted_netincome_ft",
         "adj_net_income_avg",
-        "adj_net_income_median",
         "anl4_qf_az_eps_number",
         "anl4_ebit_value",
         "anl4_ebitda_value",

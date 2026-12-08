@@ -29,7 +29,7 @@
     "crypto_pyramider_enabled": true
   },
   "package_py_counts": {
-    "worldquant_brain": 66,
+    "worldquant_brain": 65,
     "crypto_trading": 61,
     "portfolio": 3,
     "quant_core": 9,
@@ -40,6 +40,6 @@
     "web_ui": 7,
     "observability": 3,
     "notifications": 2,
-    "scripts": 28
+    "scripts": 27
   }
 }

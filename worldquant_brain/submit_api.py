@@ -129,6 +129,49 @@ class BrainSubmitAPIMixin:
     def _today_taipei(self) -> str:
         return self._today_brain_quota_day()
 
+    def _ensure_daily_quota_state_table(self, conn: sqlite3.Connection) -> None:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS brain_daily_quota_state ("
+            "quota_day TEXT PRIMARY KEY, "
+            "exhausted_regular INTEGER NOT NULL DEFAULT 0, "
+            "updated_at TEXT NOT NULL)"
+        )
+
+    def _record_server_quota_exhausted(self, day_str: str | None = None) -> None:
+        from datetime import datetime, timezone
+        day = day_str or self._today_taipei()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        db_p = self._quota_db()
+        os.makedirs(os.path.dirname(os.path.abspath(db_p)), exist_ok=True)
+        conn = open_managed_connection(db_p, timeout=10.0)
+        try:
+            with conn:
+                self._ensure_daily_quota_state_table(conn)
+                conn.execute(
+                    "INSERT INTO brain_daily_quota_state (quota_day, exhausted_regular, updated_at) "
+                    "VALUES (?, 1, ?) "
+                    "ON CONFLICT(quota_day) DO UPDATE SET exhausted_regular = 1, updated_at = excluded.updated_at",
+                    (day, now_iso),
+                )
+        finally:
+            conn.close()
+
+    def _is_server_quota_exhausted(self, day_str: str | None = None) -> bool:
+        day = day_str or self._today_taipei()
+        db_p = self._quota_db()
+        if not os.path.exists(db_p):
+            return False
+        conn = open_managed_connection(db_p, timeout=10.0)
+        try:
+            self._ensure_daily_quota_state_table(conn)
+            row = conn.execute(
+                "SELECT exhausted_regular FROM brain_daily_quota_state WHERE quota_day = ?",
+                (day,),
+            ).fetchone()
+            return bool(row and int(row[0] or 0) > 0)
+        finally:
+            conn.close()
+
     def get_daily_submission_count(self, day_str: str | None = None) -> int:
         day = day_str or self._today_taipei()
         db_p = self._quota_db()
@@ -1210,6 +1253,11 @@ class BrainSubmitAPIMixin:
             for row in pending_rows:
                 aid = str(row["alpha_id"])
                 expr = str(row["expression"] or "")
+                fit_r = safe_float(row["fitness"], 0.0)
+                if fit_r < 0.50:
+                    conn.execute("UPDATE brain_candidate_pool SET status = 'EXPIRED_LEGACY' WHERE alpha_id = ?", (aid,))
+                    invalid_removed += 1
+                    continue
                 ok, reason = validate_candidate_expression(expr)
                 if not ok and ("NESTED_DECAY" in reason or "METADATA_FIELD" in reason or "INVALID_FIELD" in reason):
                     new_st = "DEDUP_SKIPPED" if "NESTED_DECAY" in reason else "FAILED_CHECKS"
@@ -1264,6 +1312,8 @@ class BrainSubmitAPIMixin:
         day = day_str or self._today_taipei()
         from worldquant_brain.pre_submission_gate import resolve_effective_daily_submission_cap
         limit = resolve_effective_daily_submission_cap(max_daily_submissions)
+        if self._is_server_quota_exhausted(day):
+            return []
         remaining = max(0, limit - self.get_daily_submission_count(day))
         if remaining == 0:
             return []
@@ -1429,8 +1479,14 @@ class BrainSubmitAPIMixin:
                         except Exception as _lsc_exc:
                             logger.debug("check_local_active_self_correlation skipped for %s: %s", _aid_d, _lsc_exc)
                     _enriched_dicts.append(_d)
+                # Filter sub-0.50 Fitness noise before ranking, preserve cluster_ladder diversity,
+                # and rank: (1) CAC 2026 CHN (<10 submitted), (2) COMBINED/ATOM/REGULAR, (3) PURE PP (ASI/D1 first)
+                _viable_dicts = [
+                    d for d in _enriched_dicts
+                    if safe_float(d.get("fitness"), 0.0) >= 0.50
+                ]
                 _ordered = order_candidates_cluster_ladder(
-                    _enriched_dicts,
+                    _viable_dicts,
                     skeleton_fn=extract_expression_skeleton,
                     sharpe_step_ratio=1.10,
                     require_value_factor=False,
@@ -1438,6 +1494,61 @@ class BrainSubmitAPIMixin:
                     live_pyramid_multipliers=(_live_pyr_map or None),
                     prioritize_value_factor=True,
                 )
+                if _ordered:
+                    try:
+                        from worldquant_brain.consultant_rules import (
+                            classify_alpha_submission_track,
+                            is_cac_2026_active,
+                            score_cac_2026_ac_priority,
+                        )
+                        _cac_live = is_cac_2026_active()
+                        _chn_submitted = 0
+                        if _cac_live:
+                            try:
+                                _c_chn = open_managed_connection(db_p, timeout=5.0)
+                                try:
+                                    _chn_submitted = safe_int(
+                                        _c_chn.execute(
+                                            "SELECT COUNT(*) FROM brain_daily_submissions WHERE UPPER(COALESCE(region,'')) = 'CHN' AND submitted_date >= '2026-12-07'"
+                                        ).fetchone()[0],
+                                        0,
+                                    )
+                                finally:
+                                    _c_chn.close()
+                            except Exception:
+                                _chn_submitted = 0
+
+                        def _track_tier_rank(item: dict[str, Any]) -> tuple[int, float]:
+                            _sett = item.get("settings") if isinstance(item.get("settings"), dict) else {}
+                            _reg = str(item.get("region") or _sett.get("region") or "USA").strip().upper()
+                            _dly = safe_int(item.get("delay") if item.get("delay") is not None else _sett.get("delay"), 1)
+                            _trk = classify_alpha_submission_track(
+                                str(item.get("expression") or ""),
+                                sharpe=safe_float(item.get("sharpe"), 0.0),
+                                fitness=safe_float(item.get("fitness"), 0.0),
+                                turnover=safe_float(item.get("turnover"), 0.0),
+                                margin=item.get("margin"),
+                                region=_reg,
+                                delay=_dly,
+                                self_correlation=item.get("self_correlation") or item.get("local_self_correlation"),
+                                prod_correlation=item.get("prod_correlation"),
+                                power_pool_correlation=item.get("power_pool_correlation"),
+                            )
+                            _tname = str(_trk.get("track") or "REGULAR")
+                            if _cac_live and _chn_submitted < 10 and _reg == "CHN":
+                                _cac_sc = score_cac_2026_ac_priority({**item, "region": "CHN", "delay": _dly})
+                                if _cac_sc > 0.0 and _tname != "POWER_POOL_PURE":
+                                    return (0, -_cac_sc)
+                            if _tname in ("POWER_POOL_COMBINED", "REGULAR_ATOM", "REGULAR"):
+                                return (1, 0.0)
+                            if _tname == "POWER_POOL_PURE":
+                                return (2 if _trk.get("pp_theme_match") else 3, 0.0)
+                            return (4, 0.0)
+
+                        # Python's Timsort is stable: preserves cluster_ladder order within each tier
+                        _ordered = sorted(_ordered, key=_track_tier_rank)
+                    except Exception as _trk_sort_exc:
+                        logger.debug("Track/CAC prioritization skipped: %s", _trk_sort_exc)
                 if hasattr(self, "prefetch_top_candidates_prod_corr_async") and _ordered:
                     self.prefetch_top_candidates_prod_corr_async(_ordered, max_items=8)
                 # Preserve full ascending +10% Sharpe DP ladder rungs per skeleton
@@ -1668,6 +1779,12 @@ class BrainSubmitAPIMixin:
                 except Exception as _silent_exc:
                     logger.debug("worldquant_brain/submit_api.py suppressed exception: %s", _silent_exc)
                 if _quota_or_bio:
+                    if "regular_submission" in _err_no_metric_limit or "daily_submission" in _err_no_metric_limit:
+                        try:
+                            self._record_server_quota_exhausted(day)
+                            res["server_quota_exhausted"] = True
+                        except Exception as _q_exc:
+                            logger.debug("Failed persisting server quota state: %s", _q_exc)
                     break
         if mutated:
             self._sync_vault_exports()
