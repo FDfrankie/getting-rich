@@ -740,6 +740,7 @@ def prescreen_candidates(
     max_self_corr: float = 0.50,
     bypass_non_pv: bool = True,
     max_bypass_ratio: float = 0.25,
+    require_half_split_consistency: bool = False,
 ) -> list[LocalPreScreenResult]:
     """Screen pure-PV FastExpr candidates locally; non-PV expressions bypass up to max_bypass_ratio."""
     results: list[LocalPreScreenResult] = []
@@ -798,6 +799,11 @@ def prescreen_candidates(
                 reasons.append(f"turnover {stats['turnover']:.2f} out of range")
             if max_c >= max_self_corr:
                 reasons.append(f"self_corr {max_c:.2f}>={max_self_corr}")
+            if require_half_split_consistency and len(enriched_panel["close"]) >= 120:
+                h1_s = float(stats.get("h1_sharpe") or 0.0)
+                h2_s = float(stats.get("h2_sharpe") or 0.0)
+                if min(h1_s, h2_s) <= 0.0 and not (stats["sharpe"] >= 1.10 and min(h1_s, h2_s) >= -0.10):
+                    reasons.append(f"half_split_unstable({h1_s:.2f}/{h2_s:.2f})")
             passed = len(reasons) == 0
             if passed:
                 accepted_rets[eh] = net_ret
@@ -922,19 +928,28 @@ def pop_prescreened_batch(
             SELECT expr_hash, expression, local_sharpe, local_fitness, {sel_reg} AS reg, {sel_dly} AS dly
             FROM local_prescreened_alphas
             WHERE status = 'PENDING_API_UNLOCK'
-              AND local_sharpe > 0.0
-              AND local_fitness > 0.0
+              AND local_sharpe >= 0.65
+              AND local_fitness >= 0.45
+              AND UPPER(COALESCE({sel_reg}, 'USA')) != 'AMR'
             ORDER BY local_fitness DESC, local_sharpe DESC
             LIMIT ?
             """,
             (max(10, int(batch_size) * 10),),
         ).fetchall()
-        # Interleave across regions so no single batch is USA-only when non-US candidates exist
+        # Interleave across regions so no single batch is USA-only; prioritize CHN first during CAC 2026
         by_reg: dict[str, list[tuple]] = {}
         for r in raw_rows:
             by_reg.setdefault(str(r[4] or "USA").upper(), []).append(r)
-        # Prioritize non-USA regions first, then USA, rotating round-robin
-        reg_order = [r for r in by_reg.keys() if r != "USA"] + (["USA"] if "USA" in by_reg else [])
+        try:
+            from worldquant_brain.consultant_rules import is_cac_2026_active
+            _cac_on = is_cac_2026_active()
+        except Exception:
+            _cac_on = False
+        _non_us = [r for r in by_reg.keys() if r not in ("USA", "CHN")]
+        if _cac_on and "CHN" in by_reg:
+            reg_order = ["CHN"] + _non_us + (["USA"] if "USA" in by_reg else [])
+        else:
+            reg_order = (["CHN"] if "CHN" in by_reg else []) + _non_us + (["USA"] if "USA" in by_reg else [])
         rows = []
         while len(rows) < max(1, int(batch_size)) and reg_order:
             next_order = []

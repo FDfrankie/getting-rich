@@ -121,22 +121,31 @@ def load_near_miss_rescue_batch(
     min_sharpe: float = 1.20,
     min_fitness: float = 0.75,
 ) -> list[dict[str, Any]]:
-    """Load NEAR_MISS alphas from SQLite and return deduplicated rescue simulation jobs."""
+    """Load NEAR_MISS alphas from SQLite and return deduplicated, once-per-variant rescue simulation jobs."""
+    from datetime import datetime, timezone
+
     db_p = Path(db_path)
     if not db_p.exists():
         return []
     jobs: list[dict[str, Any]] = []
     seen_hashes: set[str] = set()
     try:
-        conn = sqlite3.connect(f"file:{db_p}?mode=ro", uri=True, timeout=5.0)
-    except Exception:
-        try:
-            conn = sqlite3.connect(str(db_p), timeout=5.0)
-        except Exception as exc:
-            _logger.debug("load_near_miss_rescue_batch open failed: %s", exc)
-            return []
+        conn = sqlite3.connect(str(db_p), timeout=5.0)
+    except Exception as exc:
+        _logger.debug("load_near_miss_rescue_batch open failed: %s", exc)
+        return []
     try:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS near_miss_rescue_history "
+                "(rescue_hash TEXT PRIMARY KEY, expression TEXT NOT NULL, region TEXT NOT NULL, created_at TEXT NOT NULL)"
+            )
+            tried_history = {
+                str(r[0]) for r in conn.execute("SELECT rescue_hash FROM near_miss_rescue_history").fetchall() if r[0]
+            }
+        except Exception:
+            tried_history = set()
         src_rows: list[tuple[str, float, float, float, str, str]] = []
         if "alphas" in tables:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(alphas)").fetchall()}
@@ -150,15 +159,24 @@ def load_near_miss_rescue_batch(
                     f"""
                     SELECT expression, sharpe, fitness, {tv_col}, {reg_col}, {st_col}
                     FROM alphas
-                    WHERE (sharpe >= ? AND fitness >= ? AND fitness < 1.05)
-                       OR {st_col} IN ('NEAR_MISS', 'FAILED_CORR')
+                    WHERE ((sharpe >= ? AND fitness >= ? AND fitness < 1.05)
+                       OR {st_col} IN ('NEAR_MISS', 'FAILED_CORR'))
+                      AND UPPER(COALESCE({reg_col}, 'USA')) != 'AMR'
                     ORDER BY {recency_sql}fitness DESC, sharpe DESC
                     LIMIT ?
                     """,
                     (float(min_sharpe), float(min_fitness), max(10, int(limit) * 3)),
                 ).fetchall()
                 src_rows.extend((str(r[0] or ""), float(r[1] or 0.0), float(r[2] or 0.0), float(r[3] or 0.2), str(r[4] or "USA"), str(r[5] or "")) for r in q)
+        try:
+            from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
+        except Exception:
+            sanitize_regional_sim_settings = None  # type: ignore[assignment]
+        now_iso = datetime.now(timezone.utc).isoformat()
+        new_hist: list[tuple[str, str, str, str]] = []
         for expr, sh, fit, tv, reg, st in src_rows:
+            if str(reg or "").strip().upper() == "AMR":
+                continue
             for mut in build_near_miss_rescue_mutations(expr, sharpe=sh, fitness=fit, turnover=tv, fail_reason=st):
                 m_expr = mut["expression"]
                 try:
@@ -169,9 +187,17 @@ def load_near_miss_rescue_batch(
                 except Exception as _lint_exc:
                     _logger.debug("Near-miss lint check skipped for %s: %s", m_expr, _lint_exc)
                 h = hashlib.sha256(f"{reg}|{_norm_skel(m_expr)}".encode("utf-8")).hexdigest()[:16]
-                if h in seen_hashes:
+                if h in seen_hashes or h in tried_history:
                     continue
                 seen_hashes.add(h)
+                new_hist.append((h, m_expr, reg, now_iso))
+                sett = {"region": reg, "delay": 1, "simulationMode": "FULL"}
+                if sanitize_regional_sim_settings is not None:
+                    try:
+                        sett = sanitize_regional_sim_settings(sett, consultant_mode=True, quick_mode=False)
+                        sett["simulationMode"] = "FULL"
+                    except Exception:
+                        pass
                 jobs.append(
                     {
                         "expression": m_expr,
@@ -179,11 +205,22 @@ def load_near_miss_rescue_batch(
                         "stage": "STAGE2_FULL_NEAR_MISS",
                         "dataset_id": f"near_miss_rescue_{mut['strategy']}",
                         "probe": f"p109_rescue_{mut['strategy']}_sh{sh:.2f}",
-                        "settings": {"region": reg, "delay": 1, "simulationMode": "FULL"},
+                        "settings": sett,
                     }
                 )
                 if len(jobs) >= max(1, int(limit)):
-                    return jobs
+                    break
+            if len(jobs) >= max(1, int(limit)):
+                break
+        if new_hist:
+            try:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO near_miss_rescue_history (rescue_hash, expression, region, created_at) VALUES (?, ?, ?, ?)",
+                    new_hist,
+                )
+                conn.commit()
+            except Exception:
+                pass
     except Exception as exc:
         _logger.warning("load_near_miss_rescue_batch query warning: %s", exc)
     finally:

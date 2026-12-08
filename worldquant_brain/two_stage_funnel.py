@@ -1111,6 +1111,15 @@ class TwoStageAlphaFunnel:
         self.base_settings = dict(DEFAULT_SIM_SETTINGS)
         if base_settings:
             self.base_settings.update(dict(base_settings))
+        _bs_reg = str(self.base_settings.get("region") or "USA").strip().upper()
+        if _bs_reg != "USA":
+            try:
+                from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
+                self.base_settings = sanitize_regional_sim_settings(
+                    self.base_settings, consultant_mode=is_consultant_mode(), quick_mode=True
+                )
+            except Exception:
+                pass
         # In-session only: near-miss seeds are refined immediately in this run, never re-mined from DB
         self._session_refinement_queue: list[dict[str, Any]] = []
         self._unavailable_neutralizations: set[str] = set()
@@ -1487,22 +1496,37 @@ class TwoStageAlphaFunnel:
         _struct_cap = max(1, self.max_stage2_variants_per_seed - min(_sweep_reserve, len(_sweep_candidates)))
         _ordered_candidates = candidates[:_struct_cap] + _sweep_candidates
 
+        try:
+            from worldquant_brain.consultant_rules import sanitize_regional_sim_settings as _san_reg_s2
+        except Exception:
+            _san_reg_s2 = None  # type: ignore[assignment]
+        _cons_s2 = is_consultant_mode()
         priority_sharpe = abs(float(sharpe)) if sharpe is not None else 0.0
         added = 0
         with self._connect() as conn:
             for c_expr, c_sett in _ordered_candidates:
                 if added >= self.max_stage2_variants_per_seed:
                     break
-                if contains_locked_above_gold_operator(c_expr) or not lint_fastexpr(c_expr, c_sett).get("ok", False):
+                _c_sett = dict(c_sett)
+                if _san_reg_s2 is not None:
+                    try:
+                        _c_sett = _san_reg_s2(
+                            _c_sett,
+                            consultant_mode=_cons_s2,
+                            quick_mode=(str(_c_sett.get("simulationMode") or "").upper() == "QUICK"),
+                        )
+                    except Exception:
+                        pass
+                if contains_locked_above_gold_operator(c_expr) or not lint_fastexpr(c_expr, _c_sett).get("ok", False):
                     continue
-                sh = _sim_hash(c_expr, c_sett)
+                sh = _sim_hash(c_expr, _c_sett)
                 if self._is_tried(conn, sh):
                     continue
-                self._mark_tried(conn, sh, c_expr, c_sett, "STAGE2", ds_id)
+                self._mark_tried(conn, sh, c_expr, _c_sett, "STAGE2", ds_id)
                 self._session_refinement_queue.append(
                     {
                         "expression": c_expr,
-                        "settings": c_sett,
+                        "settings": _c_sett,
                         "stage": "STAGE2",
                         "dataset_id": ds_id,
                         "probe": str(result.get("probe") or ""),
@@ -1643,6 +1667,14 @@ class TwoStageAlphaFunnel:
                     s_sett["nanHandling"] = str(seed["nanHandling"])
                 raw_dec = s_sett.get("decay")
                 s_sett["decay"] = max(int(raw_dec) if raw_dec is not None else 0, min_decay_for_expression(s_expr, s_ds))
+                if _cur_region != "USA":
+                    try:
+                        from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
+                        s_sett["region"] = _cur_region
+                        s_sett["decay"] = max(int(s_sett.get("decay") or 0), 4)
+                        s_sett = sanitize_regional_sim_settings(s_sett, consultant_mode=is_cons, quick_mode=True)
+                    except Exception:
+                        pass
                 sh_e = _sim_hash(s_expr, s_sett)
                 if self._is_tried(conn, sh_e):
                     continue
@@ -1734,6 +1766,14 @@ class TwoStageAlphaFunnel:
                             continue
                         _fsett = dict(self.base_settings)
                         _fsett.update(default_sim_profile_for_dataset(str(_ft_ds)))
+                        if _p99_region != "USA":
+                            try:
+                                from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
+                                _fsett["region"] = _p99_region
+                                _fsett["decay"] = max(int(_fsett.get("decay") or 0), 4)
+                                _fsett = sanitize_regional_sim_settings(_fsett, consultant_mode=is_cons, quick_mode=True)
+                            except Exception:
+                                pass
                         _fsh = _sim_hash(_fexpr, _fsett)
                         if self._is_tried(conn, _fsh):
                             continue
@@ -1791,6 +1831,11 @@ class TwoStageAlphaFunnel:
                     continue
                 if (ds_id, probe_name) in self._exhausted_arms:
                     continue
+                if probe_name == "rreonlgn_combo_eps" and (
+                    _cur_region != "USA"
+                    or "est_eps" not in {str(x).lower() for x in datasets_fields.get("analyst4", ())}
+                ):
+                    continue
                 arm_yielded = False
                 for field in datasets_fields.get(ds_id, ()):
                     if len(out) >= batch_size:
@@ -1819,6 +1864,14 @@ class TwoStageAlphaFunnel:
                     expr = _format_probe(eff_template, field)
                     sett = dict(self.base_settings)
                     sett.update(default_sim_profile_for_dataset(ds_id))
+                    if _cur_region != "USA":
+                        try:
+                            from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
+                            sett["region"] = _cur_region
+                            sett["decay"] = max(int(sett.get("decay") or 0), 4)
+                            sett = sanitize_regional_sim_settings(sett, consultant_mode=is_cons, quick_mode=True)
+                        except Exception:
+                            pass
                     sh = _sim_hash(expr, sett)
                     if self._is_tried(conn, sh):
                         continue
@@ -2209,7 +2262,17 @@ class TwoStageAlphaFunnel:
                         )
                 elif verdict == "NEAR_MISS":
                     self._update_rl_arm(conn, ds_id, probe, +0.8)
-                    if stage == "STAGE1":
+                    _is_cons_nm = is_consultant_mode()
+                    _nm_sh_f = float(sharpe) if sharpe is not None else 0.0
+                    _nm_fit_f = float(fitness) if fitness is not None else 0.0
+                    _min_nm_sh = max(float(self.seed_sharpe_threshold), 1.30) if _is_cons_nm else float(self.seed_sharpe_threshold)
+                    _min_nm_fit = 0.55 if _is_cons_nm else 0.0
+                    _nm_salvageable = (
+                        (abs(_nm_sh_f) >= _min_nm_sh and _nm_fit_f >= _min_nm_fit)
+                        or _nm_sh_f <= -max(float(self.seed_sharpe_threshold), 1.25 if _is_cons_nm else 0.90)
+                        or ("CORR" in str(reason or "").upper() and _nm_sh_f >= (1.45 if _is_cons_nm else float(self.seed_sharpe_threshold)))
+                    )
+                    if stage == "STAGE1" and _nm_salvageable:
                         promoted += 1
                         near_misses_to_queue.append((r, reason))
                         if ds_id:

@@ -442,7 +442,7 @@ def sanitize_regional_sim_settings(
         delay = prof.delays[0]
     out["delay"] = delay
 
-    if prof.require_max_trade_on:
+    if prof.require_max_trade_on or prof.region in {"ASI", "JPN", "HKG", "KOR", "TWN"}:
         out["maxTrade"] = "ON"
     else:
         out.setdefault("maxTrade", "OFF")
@@ -451,7 +451,7 @@ def sanitize_regional_sim_settings(
     if neut == "RAM":
         neut = "REVERSION_AND_MOMENTUM"
         out["neutralization"] = neut
-    if neut and neut in prof.unsupported_neutralizations:
+    if not neut or neut in prof.unsupported_neutralizations:
         out["neutralization"] = prof.preferred_neutralizations[0]
 
     if quick_mode and is_cons:

@@ -539,7 +539,7 @@ def fetch_available_datasets(
     universe: str = "TOP3000",
     delay: int = 1,
     min_coverage: float = 0.40,
-    max_datasets: int = 30,
+    max_datasets: int = 50,
 ) -> list[dict[str, Any]]:
     """Dynamically discover datasets unlocked on the user's BRAIN account via GET /data-sets.
 
@@ -555,7 +555,7 @@ def fetch_available_datasets(
     offset = 0
     page_limit = 50
     try:
-        while offset < 200:
+        while offset < 250:
             params = {
                 "instrumentType": "EQUITY",
                 "region": region,

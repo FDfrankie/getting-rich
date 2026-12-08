@@ -861,8 +861,8 @@ def run_headless_miner(
     funnel = TwoStageAlphaFunnel(
         vault.db_path,
         seed_sharpe_threshold=seed_sharpe_threshold,
-        max_stage2_variants_per_seed=get_int_env("BRAIN_MAX_STAGE2_VARIANTS", 8),
-        stage1_to_stage2_ratio=get_int_env("BRAIN_STAGE1_PER_STAGE2", 1),
+        max_stage2_variants_per_seed=get_int_env("BRAIN_MAX_STAGE2_VARIANTS", 4),
+        stage1_to_stage2_ratio=get_int_env("BRAIN_STAGE1_PER_STAGE2", 2),
     )
     if not datasets_fields:
         if datasets:
@@ -1578,6 +1578,36 @@ def run_headless_miner(
         if _next_reg in _unavail:
             _next_reg = "USA"
         _raw_map = (_reg_cache or {}).get(_next_reg)
+        if (
+            (not isinstance(_raw_map, dict) or len(_raw_map) <= 2)
+            and (datasets is None and vault_db_path is None)
+            and not getattr(client, "offline_mode", True)
+            and getattr(client, "is_authenticated", False)
+        ):
+            try:
+                from worldquant_brain.consultant_rules import CONSULTANT_REGION_PROFILES
+                _rp_rot = CONSULTANT_REGION_PROFILES.get(_next_reg)
+                _rot_univ = _rp_rot.default_universe if _rp_rot is not None else "TOP1200"
+                _disc_rot = fetch_available_datasets(client, region=_next_reg, universe=_rot_univ, max_datasets=18)
+                _live_reg_map: dict[str, list[str]] = {}
+                for _drow in (_disc_rot or [])[:15]:
+                    _did = str(_drow.get("id") or "").strip()
+                    if not _did:
+                        continue
+                    try:
+                        _dflds = fetch_dataset_fields(client, _did, region=_next_reg, universe=_rot_univ, limit=60)
+                    except TypeError:
+                        _dflds = fetch_dataset_fields(client, _did, limit=60)
+                    _kept_f = [str(f) for f in (_dflds or []) if not is_non_numeric_metadata_field(str(f))]
+                    if _kept_f:
+                        _live_reg_map[_did] = _kept_f
+                if _live_reg_map:
+                    _raw_map = _live_reg_map
+                    _reg_cache[_next_reg] = _live_reg_map
+                    save_region_fields_cache(_reg_cache)
+                    print(f"[REGION_DATASETS_HYDRATED] Live-discovered {len(_live_reg_map)} dataset(s) for region={_next_reg} (cached 24h)", flush=True)
+            except Exception as _rot_disc_exc:
+                _logger.debug("Live regional dataset discovery skipped for %s: %s", _next_reg, _rot_disc_exc)
         if isinstance(_raw_map, dict) and _raw_map:
             _new_df = {
                 str(k): [str(f) for f in (v or []) if not is_non_numeric_metadata_field(str(f))]
@@ -1842,7 +1872,12 @@ def run_headless_miner(
                         if not batch and (stats["batches"] % 15 == 1):
                             try:
                                 from worldquant_brain.near_miss_rescuer import load_near_miss_rescue_batch
-                                _nm_b = load_near_miss_rescue_batch(vault.db_path, limit=eff_batch)
+                                _nm_b = load_near_miss_rescue_batch(
+                                    vault.db_path,
+                                    limit=min(4, eff_batch),
+                                    min_sharpe=1.35,
+                                    min_fitness=0.75,
+                                )
                                 if _nm_b:
                                     batch = _nm_b
                             except Exception as _nm_exc:
@@ -2156,16 +2191,20 @@ def prescreen_pure_pv_batch_if_ready(
         res_list = prescreen_candidates(
             [str(b.get("expression") or "") for b in reg_items],
             eff_panel,
-            min_sharpe=0.35,
-            min_fitness=0.20,
+            min_sharpe=0.65,
+            min_fitness=0.45,
             min_turnover=0.01,
-            max_turnover=0.70,
-            max_self_corr=0.65,
+            max_turnover=0.50,
+            max_self_corr=0.55,
             bypass_non_pv=True,
+            require_half_split_consistency=True,
         )
         passed_exprs = {r.expression for r in res_list if r.passed}
         if db_path is not None:
-            strong = [r for r in res_list if r.passed and not r.bypassed_non_pv and r.local_sharpe >= 0.85]
+            strong = [
+                r for r in res_list
+                if r.passed and not r.bypassed_non_pv and r.local_sharpe >= 0.90 and r.local_fitness >= 0.55
+            ]
             if strong:
                 try:
                     enqueue_prescreened_candidates(db_path, strong, region=reg_u)
