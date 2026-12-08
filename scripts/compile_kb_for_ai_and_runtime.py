@@ -472,6 +472,26 @@ def compile_kb(
     raw_bytes = gzip.open(b_path, "rb").read()
     raw_text = raw_bytes.decode("utf-8", errors="ignore")
     kb = json.loads(raw_text)
+    if isinstance(kb, dict) and kb.get("base_volume_1_file"):
+        v1_name = str(kb["base_volume_1_file"]).strip()
+        v1_path = next(
+            (
+                cand
+                for cand in (b_path.parent / v1_name, KB_DIR / v1_name, KB_DIR / "_archive" / "kb_snapshots" / v1_name)
+                if cand.exists()
+            ),
+            None,
+        )
+        if v1_path is not None:
+            v1_bytes = gzip.open(v1_path, "rb").read()
+            v1_text = v1_bytes.decode("utf-8", errors="ignore")
+            v1_kb = json.loads(v1_text)
+            if isinstance(v1_kb, dict):
+                merged_kb = dict(v1_kb)
+                merged_kb.update(kb)
+                kb = merged_kb
+                raw_bytes = v1_bytes + raw_bytes
+                raw_text = v1_text + "\n" + raw_text
 
     stats: Counter[str] = Counter()
     stats["uncompressed_bytes"] = len(raw_bytes)

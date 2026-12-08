@@ -66,8 +66,9 @@ def test_p92_brain_reserve_lock_and_submission_frozen(tmp_path: Path, monkeypatc
 def test_p92_cross_region_pv1_guard_and_non_pv_markers() -> None:
     from worldquant_brain.local_cs_screener import NON_PV_MARKERS, is_price_volume_only
 
-    for tok in ("mdl", "oth", "insd", "rsk", "mac", "adv", "sharesout"):
+    for tok in ("mdl", "oth", "insd", "rsk", "mac", "sharesout"):
         assert tok in NON_PV_MARKERS
+    assert is_price_volume_only("rank(close / adv20)") is True
 
     assert is_price_volume_only("rank(opt6_put_iv - opt6_call_iv)") is False
     assert is_price_volume_only("rank(scl12_short_interest / sharesout)") is False

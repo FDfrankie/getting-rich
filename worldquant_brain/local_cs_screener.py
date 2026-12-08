@@ -333,8 +333,86 @@ REGION_TICKER_POOLS: dict[str, tuple[str, ...]] = {
         "600519.SS", "601398.SS", "601939.SS", "601288.SS", "601857.SS", "600036.SS", "601318.SS", "600900.SS", "601088.SS", "600276.SS",
         "000858.SZ", "300750.SZ", "002594.SZ", "000333.SZ", "000651.SZ", "002415.SZ", "300059.SZ", "600887.SS", "600309.SS", "601888.SS",
         "600028.SS", "601628.SS", "601601.SS", "600030.SS", "000001.SZ", "002475.SZ", "300760.SZ", "601012.SS", "603288.SS", "000568.SZ",
+        "600031.SS", "600048.SS", "600104.SS", "600346.SS", "600406.SS", "600438.SS", "600585.SS", "600690.SS", "600809.SS", "601166.SS",
+        "601225.SS", "601328.SS", "601668.SS", "601899.SS", "601988.SS", "000002.SZ", "000725.SZ", "002142.SZ", "002352.SZ", "002714.SZ",
+    ),
+    "KOR": (
+        "005930.KS", "000660.KS", "373220.KS", "207940.KS", "005380.KS", "000270.KS", "068270.KS", "005490.KS", "035420.KS", "035720.KS",
+        "105560.KS", "055550.KS", "086790.KS", "028260.KS", "012330.KS", "051910.KS", "006400.KS", "003670.KS", "096770.KS", "034730.KS",
+        "015760.KS", "017670.KS", "030200.KS", "032830.KS", "018260.KS", "000810.KS", "033780.KS", "066570.KS", "009150.KS", "010130.KS",
+        "011200.KS", "003550.KS", "024110.KS", "316140.KS", "034020.KS", "010950.KS", "259960.KS", "329180.KS", "009540.KS", "012450.KS",
+    ),
+    "HKG": (
+        "0700.HK", "9988.HK", "0939.HK", "1398.HK", "0941.HK", "1299.HK", "0005.HK", "0388.HK", "3690.HK", "0883.HK",
+        "2318.HK", "0857.HK", "3988.HK", "2628.HK", "1211.HK", "9618.HK", "9999.HK", "1810.HK", "0016.HK", "0001.HK",
+        "0002.HK", "0003.HK", "2388.HK", "0027.HK", "0066.HK", "0175.HK", "0267.HK", "0288.HK", "0386.HK", "0669.HK",
+        "0688.HK", "0823.HK", "0960.HK", "0968.HK", "1038.HK", "1088.HK", "1093.HK", "1109.HK", "1177.HK", "2020.HK",
+    ),
+    "TWN": (
+        "2330.TW", "2317.TW", "2454.TW", "2308.TW", "2382.TW", "2881.TW", "2882.TW", "2891.TW", "2412.TW", "2303.TW",
+        "3711.TW", "2886.TW", "2884.TW", "1301.TW", "1303.TW", "1216.TW", "2002.TW", "2357.TW", "3231.TW", "2345.TW",
+        "2379.TW", "3008.TW", "3045.TW", "4904.TW", "2885.TW", "2892.TW", "2880.TW", "5880.TW", "2883.TW", "2890.TW",
+        "2603.TW", "2609.TW", "2615.TW", "1101.TW", "1102.TW", "2207.TW", "2395.TW", "2912.TW", "3034.TW", "3037.TW",
     ),
 }
+
+_STATIC_SECTOR_HINTS: tuple[str, ...] = (
+    "Technology", "Financials", "Industrials", "ConsumerDisc",
+    "ConsumerStaples", "Healthcare", "Energy", "Utilities",
+)
+_REGION_PANEL_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def infer_panel_groups(columns: Sequence[Any]) -> dict[str, pd.Series]:
+    """Build deterministic (sector, industry, subindustry) Series aligned to panel ticker columns."""
+    import hashlib as _hs
+    cols = [str(c) for c in columns]
+    sec_vals: list[str] = []
+    ind_vals: list[str] = []
+    sub_vals: list[str] = []
+    for c in cols:
+        h = int(_hs.sha256(c.encode("utf-8")).hexdigest()[:8], 16)
+        sec = _STATIC_SECTOR_HINTS[h % len(_STATIC_SECTOR_HINTS)]
+        ind = f"{sec}_G{(h >> 4) % 3}"
+        sub = f"{ind}_S{(h >> 8) % 2}"
+        sec_vals.append(sec)
+        ind_vals.append(ind)
+        sub_vals.append(sub)
+    return {
+        "sector": pd.Series(sec_vals, index=columns, dtype=object),
+        "industry": pd.Series(ind_vals, index=columns, dtype=object),
+        "subindustry": pd.Series(sub_vals, index=columns, dtype=object),
+    }
+
+
+def attach_panel_groups(panel: Mapping[str, Any]) -> dict[str, Any]:
+    """Ensure panel dict includes '_groups' so group_rank/group_neutralize neutralize within groups."""
+    out = dict(panel)
+    close = out.get("close")
+    if isinstance(close, pd.DataFrame) and "_groups" not in out:
+        out["_groups"] = infer_panel_groups(list(close.columns))
+    return out
+
+
+def load_panel_for_region(region: str, *, allow_download: bool = False, period: str = "3y") -> dict[str, Any] | None:
+    """Fast cached multi-region panel loader (auto-attaches _groups; falls back to USA if region missing)."""
+    reg_u = str(region or "USA").strip().upper() or "USA"
+    if reg_u in _REGION_PANEL_CACHE:
+        return _REGION_PANEL_CACHE[reg_u]
+    scr = LocalCrossSectionalScreener(region=reg_u)
+    pnl = scr.load_or_fetch_panel(allow_download=allow_download, period=period)
+    if pnl is None and reg_u != "USA":
+        if "USA" in _REGION_PANEL_CACHE:
+            return _REGION_PANEL_CACHE["USA"]
+        pnl = LocalCrossSectionalScreener(region="USA").load_or_fetch_panel(allow_download=False)
+        if pnl is not None:
+            pnl = attach_panel_groups(pnl)
+            _REGION_PANEL_CACHE["USA"] = pnl
+        return pnl
+    if pnl is not None:
+        pnl = attach_panel_groups(pnl)
+        _REGION_PANEL_CACHE[reg_u] = pnl
+    return pnl
 
 
 class LocalCrossSectionalScreener:
@@ -378,7 +456,7 @@ class LocalCrossSectionalScreener:
             try:
                 loaded = pd.read_pickle(self.cache_path)
                 if isinstance(loaded, dict) and "close" in loaded and isinstance(loaded["close"], pd.DataFrame):
-                    self._panel = loaded
+                    self._panel = attach_panel_groups(loaded)
                     return self._panel
             except Exception as _cache_exc:
                 _logger.debug("Failed loading local panel cache %s: %s", self.cache_path, _cache_exc)
@@ -405,6 +483,7 @@ class LocalCrossSectionalScreener:
             }
             panel["vwap"] = (panel["high"] + panel["low"] + panel["close"]) / 3.0
             panel["returns"] = panel["close"].pct_change().fillna(0.0)
+            panel = attach_panel_groups(panel)
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
             pd.to_pickle(panel, self.cache_path)
             self._panel = panel

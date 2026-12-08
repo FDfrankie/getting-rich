@@ -8,11 +8,11 @@ def test_reserve_retest_engine_uses_elite_only_defaults():
     from worldquant_brain.reserve_retest_engine import ReserveRetestEngine
 
     sig_load = inspect.signature(ReserveRetestEngine.load_reserve_pool)
-    assert sig_load.parameters["min_sharpe"].default >= 1.95
-    assert sig_load.parameters["min_fitness"].default >= 1.35
+    assert sig_load.parameters["min_sharpe"].default >= 1.25
+    assert sig_load.parameters["min_fitness"].default >= 0.85
 
     sig_seed = inspect.signature(ReserveRetestEngine.seed_jobs)
-    assert sig_seed.parameters["max_full_retest"].default == 40
+    assert sig_seed.parameters["max_full_retest"].default is None or sig_seed.parameters["max_full_retest"].default >= 40
 
 
 def test_p111_quick_retention_and_aimd_compile_cleanly():

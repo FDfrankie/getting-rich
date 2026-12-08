@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import math
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -29,16 +30,21 @@ import pandas as pd
 from quant_core.shared_factors import benchmark_beta_residual, rolling_skewness_and_vov, signed_amihud
 
 ALLOWED_FUNCS: frozenset[str] = frozenset({
-    "rank", "zscore", "scale", "winsorize", "group_neutralize", "group_rank", "group_zscore",
+    "rank", "zscore", "scale", "winsorize", "normalize", "reverse", "clip", "clamp",
+    "group_neutralize", "group_rank", "group_zscore", "group_mean", "group_std_dev",
     "ts_rank", "ts_mean", "ts_std_dev", "ts_sum", "ts_delta", "ts_delay", "ts_decay_linear",
-    "ts_corr", "ts_min", "ts_max", "ts_arg_max", "ts_arg_min",
+    "ts_decay_exp_window", "ts_corr", "ts_covariance", "ts_min", "ts_max", "ts_arg_max", "ts_arg_min",
+    "ts_zscore", "ts_av_diff", "ts_ir", "ts_skewness", "ts_scale", "ts_entropy", "ts_backfill", "ts_regression",
+    "hump", "ts_target_tvr_decay", "vector_neut", "vector_proj", "regression_proj", "trade_when", "if_else",
+    "add", "multiply", "subtract", "divide", "power",
     "log", "abs", "sign", "signed_power", "sqrt", "max", "min",
 })
 
 PURE_PV_FIELDS: frozenset[str] = frozenset({
     "open", "high", "low", "close", "volume", "vwap", "returns", "adv20",
-    "sector", "industry", "subindustry", "market", "country", "exchange",
+    "sector", "industry", "subindustry", "market", "country", "exchange", "currency",
     "signed_amihud", "return_skew", "return_vov", "bench_residual_returns",
+    "true", "false", "nan", "densify",
 })
 
 
@@ -63,6 +69,9 @@ class LocalPreScreenResult:
 def _as_df(x: Any, template: pd.DataFrame) -> pd.DataFrame:
     if isinstance(x, pd.DataFrame):
         return x.reindex_like(template).astype(float)
+    if isinstance(x, str) and x.lower() == "market":
+        mkt = template.pct_change().fillna(0.0).mean(axis=1)
+        return pd.DataFrame(np.repeat(mkt.to_numpy()[:, None], template.shape[1], axis=1), index=template.index, columns=template.columns, dtype=float)
     return pd.DataFrame(float(x), index=template.index, columns=template.columns, dtype=float)
 
 
@@ -87,6 +96,91 @@ def _op_winsorize(x: pd.DataFrame, std: float = 4.0) -> pd.DataFrame:
     lo = mu - float(std) * sd
     hi = mu + float(std) * sd
     return x.clip(lower=lo, upper=hi, axis=0)
+
+
+def _op_normalize(x: pd.DataFrame, *, use_std: bool = True, limit: float = 0.0) -> pd.DataFrame:
+    mu = x.mean(axis=1)
+    out = x.sub(mu, axis=0)
+    if use_std:
+        sd = x.std(axis=1).replace(0.0, np.nan)
+        out = out.div(sd, axis=0)
+    if limit and float(limit) > 0.0:
+        out = out.clip(lower=-float(limit), upper=float(limit))
+    return out
+
+
+def _op_group_mean(x: pd.DataFrame, groups: pd.Series | None) -> pd.DataFrame:
+    if groups is None:
+        m = x.mean(axis=1)
+        return pd.DataFrame(np.repeat(m.to_numpy()[:, None], x.shape[1], axis=1), index=x.index, columns=x.columns)
+    out = pd.DataFrame(np.nan, index=x.index, columns=x.columns, dtype=float)
+    for g in groups.dropna().unique():
+        cols = groups[groups == g].index.intersection(x.columns)
+        if len(cols) > 0:
+            m = x[cols].mean(axis=1)
+            out[cols] = np.repeat(m.to_numpy()[:, None], len(cols), axis=1)
+    return out
+
+
+def _op_group_std(x: pd.DataFrame, groups: pd.Series | None) -> pd.DataFrame:
+    if groups is None:
+        s = x.std(axis=1)
+        return pd.DataFrame(np.repeat(s.to_numpy()[:, None], x.shape[1], axis=1), index=x.index, columns=x.columns)
+    out = pd.DataFrame(np.nan, index=x.index, columns=x.columns, dtype=float)
+    for g in groups.dropna().unique():
+        cols = groups[groups == g].index.intersection(x.columns)
+        if len(cols) > 0:
+            s = x[cols].std(axis=1)
+            out[cols] = np.repeat(s.to_numpy()[:, None], len(cols), axis=1)
+    return out
+
+
+def _op_ts_regression(y: pd.DataFrame, x: pd.DataFrame, d: int, lag: int = 0, rettype: int = 0) -> pd.DataFrame:
+    d = max(3, int(d))
+    min_p = max(3, d // 2)
+    x_lag = x.shift(max(0, int(lag))) if int(lag) > 0 else x
+    mx = x_lag.rolling(d, min_periods=min_p).mean()
+    my = y.rolling(d, min_periods=min_p).mean()
+    cov = (y * x_lag).rolling(d, min_periods=min_p).mean() - my * mx
+    vx = (x_lag * x_lag).rolling(d, min_periods=min_p).mean() - mx * mx
+    beta = cov / vx.replace(0.0, np.nan)
+    intercept = my - beta * mx
+    rt = int(rettype)
+    if rt == 2:
+        return beta
+    if rt == 1:
+        return intercept
+    if rt in (3, 6):
+        corr = y.rolling(d, min_periods=min_p).corr(x_lag)
+        return corr * corr
+    return y - (intercept + beta * x_lag)
+
+
+def _op_cs_vector_ols(x: pd.DataFrame, y: pd.DataFrame, *, project: bool = False) -> pd.DataFrame:
+    xa = x.to_numpy(dtype=float, copy=False)
+    ya = y.to_numpy(dtype=float, copy=False)
+    valid = np.isfinite(xa) & np.isfinite(ya)
+    xc = np.where(valid, xa, 0.0)
+    yc = np.where(valid, ya, 0.0)
+    denom = np.sum(yc * yc, axis=1, keepdims=True)
+    num = np.sum(xc * yc, axis=1, keepdims=True)
+    beta = np.divide(num, denom, out=np.zeros_like(num), where=denom > 1e-12)
+    res = beta * yc if project else (xc - beta * yc)
+    return pd.DataFrame(np.where(valid, res, np.nan), index=x.index, columns=x.columns)
+
+
+def _op_hump(x: pd.DataFrame, hump_frac: float = 0.01) -> pd.DataFrame:
+    arr = x.to_numpy(dtype=float, copy=True)
+    if arr.shape[0] < 2:
+        return x.astype(float)
+    row_sums = np.nansum(np.abs(arr), axis=1, keepdims=True)
+    thresh = np.maximum(1e-9, row_sums * max(0.0, float(hump_frac)))
+    for t in range(1, arr.shape[0]):
+        prev = arr[t - 1]
+        cur = arr[t]
+        mask = np.isfinite(prev) & np.isfinite(cur) & (np.abs(cur - prev) < thresh[t])
+        arr[t, mask] = prev[mask]
+    return pd.DataFrame(arr, index=x.index, columns=x.columns)
 
 
 def _op_ts_decay_linear(x: pd.DataFrame, d: int) -> pd.DataFrame:
@@ -267,11 +361,19 @@ def assert_not_d1_dominated(
     return round(top1_share, 6)
 
 
+def _normalize_fastexpr_syntax(expression: str) -> str:
+    txt = str(expression or "").strip()
+    txt = txt.replace("&&", " and ").replace("||", " or ")
+    txt = re.sub(r"\btrue\b", "True", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"\bfalse\b", "False", txt, flags=re.IGNORECASE)
+    return txt
+
+
 def validate_fastexpr_ast(expression: str) -> ast.Expression:
     """Strictly parse and whitelist-validate a FastExpr string without ever calling eval()."""
     if not expression or len(expression) > 1200:
         raise ValueError("Expression empty or too long")
-    tree = ast.parse(expression.strip(), mode="eval")
+    tree = ast.parse(_normalize_fastexpr_syntax(expression), mode="eval")
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom, ast.Lambda, ast.Attribute, ast.Subscript, ast.ListComp, ast.DictComp)):
             raise ValueError(f"Disallowed AST node: {type(node).__name__}")
@@ -306,21 +408,27 @@ def evaluate_fastexpr(
     expression: str,
     panel: Mapping[str, pd.DataFrame],
     *,
-    groups: pd.Series | None = None,
+    groups: pd.Series | Mapping[str, pd.Series] | None = None,
 ) -> pd.DataFrame:
     """Safely evaluate a BRAIN FastExpr on a (dates x symbols) local panel using AST walking."""
     tree = validate_fastexpr_ast(expression)
     template = panel["close"]
+    if groups is None and isinstance(panel.get("_groups"), (pd.Series, Mapping)):
+        groups = panel.get("_groups")  # type: ignore[assignment]
     panel = dict(panel)
     if "adv20" not in panel and "volume" in panel and "close" in panel:
         panel["adv20"] = panel["volume"].astype(float).rolling(20, min_periods=5).mean()
     if "returns" not in panel and "close" in panel:
         panel["returns"] = panel["close"].astype(float).pct_change().fillna(0.0)
+    if "vwap" not in panel and all(k in panel for k in ("high", "low", "close")):
+        panel["vwap"] = (panel["high"].astype(float) + panel["low"].astype(float) + panel["close"].astype(float)) / 3.0
 
     def _eval(node: ast.AST) -> Any:
         if isinstance(node, ast.Expression):
             return _eval(node.body)
         if isinstance(node, ast.Constant):
+            if isinstance(node.value, bool):
+                return bool(node.value)
             if isinstance(node.value, (int, float)):
                 return float(node.value)
             if isinstance(node.value, str):
@@ -328,10 +436,12 @@ def evaluate_fastexpr(
             raise ValueError(f"Unsupported constant: {node.value!r}")
         if isinstance(node, ast.Name):
             key = node.id.lower()
-            if key in panel:
+            if key in panel and isinstance(panel[key], pd.DataFrame):
                 return panel[key].astype(float)
-            if key in ("sector", "industry", "subindustry", "market", "country", "exchange"):
+            if key in ("sector", "industry", "subindustry", "market", "country", "exchange", "currency", "densify", "gaussian", "uniform"):
                 return key
+            if key == "nan":
+                return float("nan")
             raise ValueError(f"Unknown field: {node.id}")
         if isinstance(node, ast.UnaryOp):
             val = _eval(node.operand)
@@ -339,7 +449,37 @@ def evaluate_fastexpr(
                 return -val
             if isinstance(node.op, ast.UAdd):
                 return +val
+            if isinstance(node.op, ast.Invert) and isinstance(val, pd.DataFrame):
+                return ~val.astype(bool)
             raise ValueError(f"Unsupported unary op: {type(node.op).__name__}")
+        if isinstance(node, ast.Compare):
+            cur = _eval(node.left)
+            acc: pd.DataFrame | bool = True
+            for op, comp in zip(node.ops, node.comparators):
+                nxt = _eval(comp)
+                if isinstance(op, ast.Gt):
+                    step = cur > nxt
+                elif isinstance(op, ast.GtE):
+                    step = cur >= nxt
+                elif isinstance(op, ast.Lt):
+                    step = cur < nxt
+                elif isinstance(op, ast.LtE):
+                    step = cur <= nxt
+                elif isinstance(op, ast.Eq):
+                    step = cur == nxt
+                elif isinstance(op, ast.NotEq):
+                    step = cur != nxt
+                else:
+                    raise ValueError(f"Unsupported compare op: {type(op).__name__}")
+                acc = step if acc is True else (acc & step)
+                cur = nxt
+            return acc
+        if isinstance(node, ast.BoolOp):
+            vals = [_eval(v) for v in node.values]
+            acc = vals[0]
+            for nxt in vals[1:]:
+                acc = (acc & nxt) if isinstance(node.op, ast.And) else (acc | nxt)
+            return acc
         if isinstance(node, ast.BinOp):
             left = _eval(node.left)
             right = _eval(node.right)
@@ -352,7 +492,7 @@ def evaluate_fastexpr(
             if isinstance(node.op, ast.Div):
                 r_df = _as_df(right, template).replace(0.0, np.nan)
                 return _as_df(left, template) / r_df
-            if isinstance(node.op, ast.Pow):
+            if isinstance(node.op, (ast.Pow, ast.BitXor)):
                 return _as_df(left, template) ** right
             raise ValueError(f"Unsupported binary op: {type(node.op).__name__}")
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
@@ -368,13 +508,28 @@ def evaluate_fastexpr(
             if fn == "winsorize":
                 std = float(kwargs.get("std", args[1] if len(args) > 1 else 4.0))
                 return _op_winsorize(_as_df(args[0], template), std=std)
-            if fn in ("group_neutralize", "group_rank", "group_zscore"):
-                _g_key = str(args[1]).lower() if len(args) > 1 and isinstance(args[1], str) else "subindustry"
-                _g_ser = None if _g_key == "market" else (groups.get(_g_key) if isinstance(groups, Mapping) else groups)
+            if fn == "normalize":
+                use_std = bool(kwargs.get("useStd", args[1] if len(args) > 1 else True))
+                lim = float(kwargs.get("limit", args[2] if len(args) > 2 else 0.0))
+                return _op_normalize(_as_df(args[0], template), use_std=use_std, limit=lim)
+            if fn == "reverse":
+                return -_as_df(args[0], template)
+            if fn in ("clip", "clamp"):
+                lo = float(kwargs.get("lower", args[1] if len(args) > 1 else -3.0))
+                hi = float(kwargs.get("upper", args[2] if len(args) > 2 else 3.0))
+                return _as_df(args[0], template).clip(lower=lo, upper=hi)
+            if fn in ("group_neutralize", "group_rank", "group_zscore", "group_mean", "group_std_dev"):
+                _g_arg = args[2] if (fn == "group_mean" and len(args) > 2) else (args[1] if len(args) > 1 else "subindustry")
+                _g_key = str(_g_arg).lower() if isinstance(_g_arg, str) else "subindustry"
+                _g_ser = None if _g_key == "market" else ((groups.get(_g_key) if groups.get(_g_key) is not None else groups.get("sector")) if isinstance(groups, Mapping) else groups)
                 if fn == "group_neutralize":
                     return _op_group_neutralize(_as_df(args[0], template), _g_ser)
                 if fn == "group_rank":
                     return _op_group_rank(_as_df(args[0], template), _g_ser)
+                if fn == "group_mean":
+                    return _op_group_mean(_as_df(args[0], template), _g_ser)
+                if fn == "group_std_dev":
+                    return _op_group_std(_as_df(args[0], template), _g_ser)
                 return _op_group_zscore(_as_df(args[0], template), _g_ser)
             if fn == "ts_mean":
                 d = max(1, int(args[1]))
@@ -389,6 +544,42 @@ def evaluate_fastexpr(
                 return _as_df(args[0], template).diff(max(1, int(args[1])))
             if fn == "ts_delay":
                 return _as_df(args[0], template).shift(max(1, int(args[1])))
+            if fn == "ts_backfill":
+                d = max(1, int(args[1])) if len(args) > 1 else 5
+                return _as_df(args[0], template).ffill(limit=d)
+            if fn == "ts_zscore":
+                d = max(2, int(args[1]))
+                df0 = _as_df(args[0], template)
+                mu = df0.rolling(d, min_periods=max(2, d // 2)).mean()
+                sd = df0.rolling(d, min_periods=max(2, d // 2)).std().replace(0.0, np.nan)
+                return (df0 - mu) / sd
+            if fn == "ts_av_diff":
+                d = max(1, int(args[1]))
+                df0 = _as_df(args[0], template)
+                return df0 - df0.rolling(d, min_periods=max(1, d // 2)).mean()
+            if fn == "ts_ir":
+                d = max(2, int(args[1]))
+                df0 = _as_df(args[0], template)
+                mu = df0.rolling(d, min_periods=max(2, d // 2)).mean()
+                sd = df0.rolling(d, min_periods=max(2, d // 2)).std().replace(0.0, np.nan)
+                return mu / sd
+            if fn == "ts_skewness":
+                d = max(3, int(args[1]))
+                return _as_df(args[0], template).rolling(d, min_periods=max(3, d // 2)).skew()
+            if fn == "ts_scale":
+                d = max(2, int(args[1]))
+                df0 = _as_df(args[0], template)
+                lo_df = df0.rolling(d, min_periods=max(2, d // 2)).min()
+                hi_df = df0.rolling(d, min_periods=max(2, d // 2)).max()
+                return (df0 - lo_df) / (hi_df - lo_df).replace(0.0, np.nan)
+            if fn == "ts_entropy":
+                d = max(3, int(args[1]))
+                df0 = _as_df(args[0], template)
+                sd = df0.rolling(d, min_periods=max(3, d // 2)).std().clip(lower=1e-9)
+                return 0.5 * np.log(2.0 * np.pi * np.e * (sd * sd))
+            if fn == "ts_covariance":
+                d = max(2, int(args[2]))
+                return _as_df(args[0], template).rolling(d, min_periods=max(2, d // 2)).cov(_as_df(args[1], template))
             if fn == "ts_min":
                 d = max(1, int(args[1]))
                 return _as_df(args[0], template).rolling(d, min_periods=max(1, d // 2)).min()
@@ -400,6 +591,14 @@ def evaluate_fastexpr(
                 return _as_df(args[0], template).rolling(d, min_periods=max(2, d // 2)).rank(pct=True)
             if fn == "ts_decay_linear":
                 return _op_ts_decay_linear(_as_df(args[0], template), int(args[1]))
+            if fn == "ts_decay_exp_window":
+                alpha_ewm = 1.0 - float(kwargs.get("factor", args[2] if len(args) > 2 else 0.5))
+                return _as_df(args[0], template).ewm(alpha=max(0.05, min(0.95, alpha_ewm)), min_periods=1).mean()
+            if fn == "ts_regression":
+                d = int(args[2]) if len(args) > 2 else 20
+                lag = int(kwargs.get("lag", args[3] if len(args) > 3 else 0))
+                rt = int(kwargs.get("rettype", args[4] if len(args) > 4 else 0))
+                return _op_ts_regression(_as_df(args[0], template), _as_df(args[1], template), d, lag=lag, rettype=rt)
             if fn == "ts_corr":
                 return _op_ts_corr(_as_df(args[0], template), _as_df(args[1], template), int(args[2]))
             if fn == "ts_arg_max":
@@ -408,6 +607,50 @@ def evaluate_fastexpr(
             if fn == "ts_arg_min":
                 d = max(2, int(args[1]))
                 return _as_df(args[0], template).rolling(d, min_periods=d).apply(_nan_safe_days_ago_argmin, raw=True)
+            if fn == "hump":
+                hf = float(kwargs.get("hump", args[1] if len(args) > 1 else 0.01))
+                return _op_hump(_as_df(args[0], template), hump_frac=hf)
+            if fn == "ts_target_tvr_decay":
+                ttv = float(kwargs.get("target_tvr", 0.15))
+                d_est = max(2, min(15, int(round(1.0 / max(0.06, ttv)))))
+                return _op_ts_decay_linear(_as_df(args[0], template), d_est)
+            if fn == "vector_neut":
+                return _op_cs_vector_ols(_as_df(args[0], template), _as_df(args[1], template), project=False)
+            if fn in ("regression_proj", "vector_proj"):
+                return _op_cs_vector_ols(_as_df(args[0], template), _as_df(args[1], template), project=True)
+            if fn == "trade_when":
+                cond = args[0]
+                sig = _as_df(args[1], template)
+                mask = cond if isinstance(cond, pd.DataFrame) else (_as_df(cond, template) > 0)
+                out_df = sig.where(mask.astype(bool))
+                if len(args) > 2:
+                    exit_c = args[2]
+                    em = exit_c if isinstance(exit_c, pd.DataFrame) else (_as_df(exit_c, template) > 0)
+                    out_df = out_df.ffill().where(~em.astype(bool))
+                    return out_df
+                return out_df.ffill()
+            if fn == "if_else":
+                cond = args[0]
+                cm = cond if isinstance(cond, pd.DataFrame) else (_as_df(cond, template) > 0)
+                a_df = _as_df(args[1], template)
+                b_df = _as_df(args[2], template)
+                return a_df.where(cm.astype(bool), b_df)
+            if fn == "add":
+                acc = _as_df(args[0], template)
+                for a_item in args[1:]:
+                    acc = acc + _as_df(a_item, template)
+                return acc
+            if fn == "multiply":
+                acc = _as_df(args[0], template)
+                for a_item in args[1:]:
+                    acc = acc * _as_df(a_item, template)
+                return acc
+            if fn == "subtract":
+                return _as_df(args[0], template) - _as_df(args[1], template)
+            if fn == "divide":
+                return _as_df(args[0], template) / _as_df(args[1], template).replace(0.0, np.nan)
+            if fn == "power":
+                return _as_df(args[0], template) ** _as_df(args[1], template)
             if fn == "log":
                 df0 = _as_df(args[0], template)
                 return np.log(df0.where(df0 > 0))
@@ -502,8 +745,10 @@ def prescreen_candidates(
     results: list[LocalPreScreenResult] = []
     accepted_rets: dict[str, pd.Series] = dict(vault_returns or {})
     seen_hashes: set[str] = set()
+    if groups is None and isinstance(panel.get("_groups"), (pd.Series, Mapping)):
+        groups = panel.get("_groups")  # type: ignore[assignment]
     enriched_panel = enrich_panel_with_shared_factors(panel)
-    panel_fields = {str(k).lower() for k in enriched_panel.keys()}
+    panel_fields = {str(k).lower() for k in enriched_panel.keys() if not str(k).startswith("_")}
     max_bypass_count = max(1, int(len(expressions) * max(0.0, min(1.0, float(max_bypass_ratio)))))
     bypass_count = 0
 
@@ -536,7 +781,7 @@ def prescreen_candidates(
             max_c = 0.0
             for _vid, vret in accepted_rets.items():
                 aligned = pd.concat([net_ret, vret], axis=1).dropna()
-                if len(aligned) >= 20:
+                if len(aligned) >= 20 and float(aligned.iloc[:, 0].std()) > 1e-12 and float(aligned.iloc[:, 1].std()) > 1e-12:
                     c = abs(float(aligned.iloc[:, 0].corr(aligned.iloc[:, 1])))
                     if np.isfinite(c) and c > max_c:
                         max_c = c

@@ -1813,14 +1813,18 @@ def run_headless_miner(
                         )
                         if pv_panel_ready and batch and not _has_protected_job:
                             try:
-                                _pv_panel = getattr(local_screener, "_panel", None) if local_screener is not None else None
+                                _batch_reg = str((batch[0].get("settings") or {}).get("region") or "USA").strip().upper() or "USA"
+                                from worldquant_brain.local_cs_screener import load_panel_for_region
+                                _pv_panel = load_panel_for_region(_batch_reg, allow_download=False)
                                 if _pv_panel is None and local_screener is not None:
-                                    _pv_panel = local_screener.load_or_fetch_panel(allow_download=False)
+                                    _pv_panel = getattr(local_screener, "_panel", None) or local_screener.load_or_fetch_panel(allow_download=False)
                                 if _pv_panel:
                                     _pre_len = len(batch)
-                                    batch = prescreen_pure_pv_batch_if_ready(batch, _pv_panel)
+                                    batch = prescreen_pure_pv_batch_if_ready(batch, _pv_panel, db_path=vault.db_path)
                                     if len(batch) < _pre_len:
-                                        print(f"[P99_LOCAL_PRESCREEN] Filtered {_pre_len} -> {len(batch)} (pure-PV screened, non-PV bypassed)", flush=True)
+                                        _ps_msg = f"[P99_LOCAL_PRESCREEN] Region={_batch_reg} filtered {_pre_len} -> {len(batch)} (pure-PV screened, non-PV bypassed)"
+                                        print(_ps_msg, flush=True)
+                                        _logger.info(_ps_msg)
                                 elif local_screener is not None and any(is_price_volume_only(str(x.get("expression") or "")) for x in batch):
                                     _sc = local_screener.screen_batch(batch, top_k=eff_batch, allow_download=False)
                                     if _sc:
@@ -2047,21 +2051,67 @@ def save_region_fields_cache(region_datasets_fields: dict[str, dict[str, list[st
 def prescreen_pure_pv_batch_if_ready(
     batch: list[dict[str, Any]],
     panel: Mapping[str, Any] | None = None,
+    *,
+    db_path: str | Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Filter pure-PV expressions via local_alpha_prescreener while bypassing non-PV expressions straight to BRAIN."""
-    if not batch or not panel:
+    """Filter weak pure-PV expressions locally via region-matched panel while bypassing non-PV expressions."""
+    if not batch:
         return batch
     try:
-        from worldquant_brain.local_alpha_prescreener import is_pure_pv_fastexpr, prescreen_candidates
+        from worldquant_brain.local_alpha_prescreener import enqueue_prescreened_candidates, is_pure_pv_fastexpr, prescreen_candidates
+        from worldquant_brain.local_cs_screener import attach_panel_groups, load_panel_for_region
     except Exception:
         return batch
-    pv_items = [b for b in batch if is_pure_pv_fastexpr(str(b.get("expression") or ""))]
-    non_pv_items = [b for b in batch if not is_pure_pv_fastexpr(str(b.get("expression") or ""))]
+
+    pv_items: list[dict[str, Any]] = []
+    non_pv_items: list[dict[str, Any]] = []
+    for b in batch:
+        expr_s = str(b.get("expression") or "")
+        if is_pure_pv_fastexpr(expr_s):
+            pv_items.append(b)
+        else:
+            non_pv_items.append(b)
     if not pv_items:
         return batch
-    res_list = prescreen_candidates([str(b.get("expression") or "") for b in pv_items], panel, bypass_non_pv=True)
-    passed_exprs = {r.expression for r in res_list if r.passed}
-    kept_pv = [b for b in pv_items if " ".join(str(b.get("expression") or "").strip().split()) in passed_exprs]
+
+    by_reg: dict[str, list[dict[str, Any]]] = {}
+    for b in pv_items:
+        reg_u = str((b.get("settings") or {}).get("region") or "USA").strip().upper() or "USA"
+        by_reg.setdefault(reg_u, []).append(b)
+
+    kept_pv: list[dict[str, Any]] = []
+    for reg_u, reg_items in by_reg.items():
+        eff_panel = panel
+        if reg_u != "USA" or eff_panel is None:
+            reg_pnl = load_panel_for_region(reg_u, allow_download=False)
+            if reg_pnl is not None:
+                eff_panel = reg_pnl
+        if not eff_panel:
+            kept_pv.extend(reg_items)
+            continue
+        eff_panel = attach_panel_groups(eff_panel)
+        res_list = prescreen_candidates(
+            [str(b.get("expression") or "") for b in reg_items],
+            eff_panel,
+            min_sharpe=0.35,
+            min_fitness=0.20,
+            min_turnover=0.01,
+            max_turnover=0.70,
+            max_self_corr=0.65,
+            bypass_non_pv=True,
+        )
+        passed_exprs = {r.expression for r in res_list if r.passed}
+        if db_path is not None:
+            strong = [r for r in res_list if r.passed and not r.bypassed_non_pv and r.local_sharpe >= 0.85]
+            if strong:
+                try:
+                    enqueue_prescreened_candidates(db_path, strong, region=reg_u)
+                except Exception:
+                    pass
+        for b in reg_items:
+            norm_e = " ".join(str(b.get("expression") or "").strip().split())
+            if norm_e in passed_exprs:
+                kept_pv.append(b)
     return non_pv_items + kept_pv
 
 
@@ -2069,14 +2119,27 @@ def run_offline_prescreen_during_cooldown(
     db_path: str | Path,
     expressions: list[str],
     panel: Mapping[str, Any] | None,
+    *,
+    region: str = "USA",
 ) -> int:
     """Mine pure-PV candidates offline into local_prescreened_alphas during BRAIN 429 cooldown windows."""
     if not expressions or not panel:
         return 0
     try:
         from worldquant_brain.local_alpha_prescreener import enqueue_prescreened_candidates, prescreen_candidates
-        res = prescreen_candidates(expressions, panel, bypass_non_pv=False)
-        return enqueue_prescreened_candidates(db_path, res)
+        from worldquant_brain.local_cs_screener import attach_panel_groups
+        eff_panel = attach_panel_groups(panel)
+        res = prescreen_candidates(
+            expressions,
+            eff_panel,
+            min_sharpe=0.45,
+            min_fitness=0.25,
+            min_turnover=0.01,
+            max_turnover=0.70,
+            max_self_corr=0.65,
+            bypass_non_pv=False,
+        )
+        return enqueue_prescreened_candidates(db_path, res, region=region)
     except Exception:
         return 0
 

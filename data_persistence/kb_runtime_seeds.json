@@ -1,15 +1,15 @@
 {
-  "compiled_at_utc": "2026-12-08T10:13:54.695694+00:00",
-  "source_kb": "worldquant_brain_official_kb_v224_clean_quant.json.gz",
+  "compiled_at_utc": "2026-12-08T17:12:22.638759+00:00",
+  "source_kb": "worldquant_brain_official_kb_v239_clean_quant.json.gz",
   "completeness_audit": {
-    "uncompressed_mb": 23.46,
-    "estimated_raw_tokens": 8201534,
-    "top_level_keys": 291,
+    "uncompressed_mb": 25.0,
+    "estimated_raw_tokens": 8737936,
+    "top_level_keys": 311,
     "see_mechanism_placeholders": 7121,
     "sci_1e6_remnants_in_raw": 2302,
-    "executable_gold_safe_seeds": 3747,
-    "power_pool_eligible_seeds": 3639,
-    "rejected_placeholders_and_invalid": 4723
+    "executable_gold_safe_seeds": 3754,
+    "power_pool_eligible_seeds": 3646,
+    "rejected_placeholders_and_invalid": 4790
   },
   "seeds": [
     {
@@ -580,6 +580,13 @@
       "expr_hash": "fb548bc73af133025883"
     },
     {
+      "expression": "ts_mean(volume,5)",
+      "source_key": "v226_scheduled_dfs_round50_net_new_2026_12_08",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "755b8f46298594730769"
+    },
+    {
       "expression": "ts_mean(volume/sharesout, 20)",
       "source_key": "official_support_and_community_sweep_v25",
       "op_count": 1,
@@ -592,6 +599,13 @@
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "9340d68522373a47e313"
+    },
+    {
+      "expression": "ts_rank(anl15_gr_12_m_3m_chg, 126)",
+      "source_key": "v239_scheduled_dfs_round63_net_new_2026_12_09",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "f2f2f99413f09889d2d8"
     },
     {
       "expression": "ts_rank(close, 20)",
@@ -634,6 +648,13 @@
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "802cd1d3f745ce1867a3"
+    },
+    {
+      "expression": "ts_rank(ts_backfill(assets, 252), 1260)",
+      "source_key": "v228_scheduled_dfs_round52_net_new_2026_12_08",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "f77200b02d4fb8d5017f"
     },
     {
       "expression": "ts_rank(ts_backfill(est_eps / close, 21), 126)",
@@ -1602,6 +1623,13 @@
       "expr_hash": "ffe73ed80548d22658ef"
     },
     {
+      "expression": "group_rank(zscore(anl15_gr_12_m_3m_chg), subindustry)",
+      "source_key": "v239_scheduled_dfs_round63_net_new_2026_12_09",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "16e4195b0d43c7d41ec4"
+    },
+    {
       "expression": "group_zscore((close / ts_mean(close, 252)) * (1 - adv20 / (sharesout * close + 1)), subindustry)",
       "source_key": "v78_v79_mega_literature_integration",
       "op_count": 2,
@@ -2169,6 +2197,13 @@
       "expr_hash": "ba3fd8d592adda92d3bc"
     },
     {
+      "expression": "rank(ts_rank(close, 60))",
+      "source_key": "v228_scheduled_dfs_round52_net_new_2026_12_08",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "2c9a1bf7df59099e2aa8"
+    },
+    {
       "expression": "rank(ts_regression(sales / assets, cashflow_op / assets, 756, rettype=0))",
       "source_key": "v99_mega_literature_integration",
       "op_count": 2,
@@ -2510,6 +2545,13 @@
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "caf9abc7bbf663a6af3f"
+    },
+    {
+      "expression": "ts_mean(ts_delay(volume,5),5)",
+      "source_key": "v226_scheduled_dfs_round50_net_new_2026_12_08",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "2c4b17dcd1f8314f99b6"
     },
     {
       "expression": "ts_mean(volume, 30) - ts_mean(volume, 10)",
@@ -4981,6 +5023,13 @@
       "op_count": 3,
       "power_pool_op_ok": true,
       "expr_hash": "392bce2dd3584266f8f7"
+    },
+    {
+      "expression": "group_rank(-ts_delta(log(close),1), subindustry)",
+      "source_key": "v234_scheduled_dfs_round58_net_new_2026_12_08",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "48d699367342361ad54c"
     },
     {
       "expression": "group_rank(-ts_rank(debt_lt / (debt + 0.0001), 252) + rank(ebitda / (debt + 0.0001)), subindustry)",
