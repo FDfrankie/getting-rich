@@ -1444,12 +1444,35 @@ def run_headless_miner(
             except Exception as _rp_exc:
                 print(f"[CONSULTANT_PLAN_LOAD_WARN] {_rp_exc}")
 
-    # P34: Run immediate auto-submit flush on startup if past flush_hour (or submit_immediately=true)
-    try:
-        _flush_pending_if_due()
-    except Exception as _fexc:
-        print(f"[FLUSH_STARTUP_ERROR] {_fexc}")
-        time.sleep(1.0)
+    # P34: Run immediate auto-submit flush on startup in finite runs; in 24/7 infinite mode keep it async so simulation starts immediately
+    _flush_state: dict[str, Any] = {"running": False, "last_ts": 0.0, "lock": threading.Lock()}
+
+    def _trigger_async_flush_if_due() -> None:
+        if not auto_submit:
+            return
+        with _flush_state["lock"]:
+            if _flush_state["running"] or (time.monotonic() - float(_flush_state["last_ts"])) < 60.0:
+                return
+            _flush_state["running"] = True
+            _flush_state["last_ts"] = time.monotonic()
+
+        def _bg_flush_worker() -> None:
+            try:
+                _flush_pending_if_due()
+            except Exception as _bg_fl_exc:
+                print(f"[FLUSH_ERROR] {_bg_fl_exc}")
+            finally:
+                with _flush_state["lock"]:
+                    _flush_state["running"] = False
+
+        threading.Thread(target=_bg_flush_worker, name="brain-flush-bg", daemon=True).start()
+
+    if not infinite:
+        try:
+            _flush_pending_if_due()
+        except Exception as _fexc:
+            print(f"[FLUSH_STARTUP_ERROR] {_fexc}")
+            time.sleep(1.0)
     _dispatch_seen_exact: set[tuple[str, str, str, int, str, str]] = set()
     _dispatch_blocked_skels = _load_blocked_region_skeletons(vault.db_path)
     _infinite_region_cursor: dict[str, int] = {"idx": 0}
@@ -1915,11 +1938,14 @@ def run_headless_miner(
                         except Exception as _cd_exc:
                             _logger.debug("Cooldown offline prescreen skipped: %s", _cd_exc)
                 prev_sub = stats["submitted"]
-                try:
-                    _flush_pending_if_due()
-                except Exception as _fl_exc:
-                    print(f"[FLUSH_ERROR] {_fl_exc}")
-                    time.sleep(1.0)
+                if infinite:
+                    _trigger_async_flush_if_due()
+                else:
+                    try:
+                        _flush_pending_if_due()
+                    except Exception as _fl_exc:
+                        print(f"[FLUSH_ERROR] {_fl_exc}")
+                        time.sleep(1.0)
                 _maybe_sync_to_drive(force=(stats["submitted"] != prev_sub))
 
                 if exhausted and not in_flight:
