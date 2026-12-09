@@ -52,15 +52,15 @@ class DonchianTrend4hStrategy(BaseStrategy):
         atr_span: int = 14,
         sl_atr_mult: float = 3.0,
         trail_atr_mult: float = 3.5,
-        target_ann_vol: float = 0.32,
-        min_leverage_scale: float = 0.50,
-        max_leverage_scale: float = 3.5,
+        target_ann_vol: float = 0.18,
+        min_leverage_scale: float = 0.25,
+        max_leverage_scale: float = 0.85,
         hurst_window: int = 64,
         enable_mtf_structure: bool = True,
         fast_crash_entry: bool = True,
         fast_crash_min_er: float = 0.30,
-        fast_crash_base_leverage: float = 2.5,
-        enable_pyramiding: bool = True,
+        fast_crash_base_leverage: float = 0.85,
+        enable_pyramiding: bool = False,
         pyramid_add_fraction: float = 0.50,
         failed_breakout_bars: int = 0,
         failed_breakout_min_atr: float = 0.50,
@@ -432,9 +432,9 @@ class DonchianTrend4hStrategy(BaseStrategy):
         meta_gate = (meta_probs >= 0.50) | (fast_crash_flags == 1)
         geom_scale = np.sqrt(np.clip(raw_pen, 0.0, 4.0) * np.clip(meta_probs, 0.0, 1.0))
         mag = np.clip(vol_lev * geom_scale * _sf_mult, max(0.20, self.min_signal_threshold + 0.05), self.max_leverage_scale)
-        # P137_CRASH_BASE_LEVERAGE_FLOOR_3X: prevent inverse-vol collapse on both fast & stepped bear crashes
+        # P142: Respect fast_crash_base_leverage & max_leverage_scale (keeps ETHUSDT 4h MaxDD <= 15%)
         is_crash_short = (raw_dir == -1) & ((fast_crash_flags == 1) | (entry_styles == "taker_ioc_crash"))
-        crash_floor = min(max(3.0, float(getattr(self, "fast_crash_base_leverage", 3.0) or 3.0)), self.max_leverage_scale)
+        crash_floor = min(max(0.0, float(getattr(self, "fast_crash_base_leverage", 0.85) or 0.85)), self.max_leverage_scale)
         mag = np.where(is_crash_short, np.maximum(mag, crash_floor), mag)
         signals = np.where((raw_dir != 0) & meta_gate, raw_dir.astype(np.float64) * mag, 0.0)
 
