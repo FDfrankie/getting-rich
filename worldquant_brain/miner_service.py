@@ -94,9 +94,12 @@ def compute_rate_limit_backoff_sec(
     *,
     base_sec: float = 60.0,
     max_sec: float = 900.0,
+    concurrent_limit: bool = False,
 ) -> float:
-    """Exponential backoff (60s -> 120s -> 240s -> 480s -> 900s cap) for consecutive BRAIN 429 throttles."""
+    """Exponential backoff (25s->120s for concurrent slot busy, 60s->900s for auth/API 429 throttles)."""
     streak = max(1, int(consecutive_429_batches))
+    if concurrent_limit:
+        return float(min(120.0, 25.0 * (2 ** min(2, streak - 1))))
     return float(min(float(max_sec), float(base_sec) * (2 ** (streak - 1))))
 
 
@@ -1677,9 +1680,10 @@ def run_headless_miner(
                                 _handle_batch_results(batch_res)
                                 auth_blocked = True
                             elif _handle_batch_results(batch_res):
-                                wait_s = compute_rate_limit_backoff_sec(max(1, _consec_429["count"]))
+                                _is_conc = any("CONCURRENT_SIMULATION" in str(r.get("error") or "").upper() for r in (batch_res or []))
+                                wait_s = compute_rate_limit_backoff_sec(max(1, _consec_429["count"]), concurrent_limit=_is_conc)
                                 cooldown_until = max(cooldown_until, time.monotonic() + wait_s)
-                                print(f"[COOLDOWN] Hit BRAIN 429/auth throttle (streak={_consec_429['count']}); pausing new dispatches for {int(wait_s)}s")
+                                print(f"[COOLDOWN] Hit BRAIN 429/{'concurrent' if _is_conc else 'auth'} throttle (streak={_consec_429['count']}); pausing new dispatches for {int(wait_s)}s")
                         except Exception as exc:
                             stats["failed"] += 1
                             print(f"[BATCH_ERROR] {exc}")
@@ -1690,9 +1694,10 @@ def run_headless_miner(
                                 _aimd["cap"], _aimd["clean_streak"] = update_aimd_concurrency(
                                     _aimd["cap"], _aimd["clean_streak"], hit_rate_limit=True, max_cap=eff_workers
                                 )
-                                wait_s = compute_rate_limit_backoff_sec(_consec_429["count"])
+                                _is_conc_exc = "CONCURRENT_SIMULATION" in str(exc).upper()
+                                wait_s = compute_rate_limit_backoff_sec(_consec_429["count"], concurrent_limit=_is_conc_exc)
                                 cooldown_until = max(cooldown_until, time.monotonic() + wait_s)
-                                print(f"[COOLDOWN] Hit BRAIN 429/auth exception (streak={_consec_429['count']}); pausing new dispatches for {int(wait_s)}s")
+                                print(f"[COOLDOWN] Hit BRAIN 429/{'concurrent' if _is_conc_exc else 'auth'} exception (streak={_consec_429['count']}); pausing new dispatches for {int(wait_s)}s")
                     else:
                         still_running.append(fut)
                 in_flight = still_running
