@@ -891,7 +891,7 @@ def run_headless_miner(
         vault.db_path,
         seed_sharpe_threshold=seed_sharpe_threshold,
         max_stage2_variants_per_seed=get_int_env("BRAIN_MAX_STAGE2_VARIANTS", 4),
-        stage1_to_stage2_ratio=get_int_env("BRAIN_STAGE1_PER_STAGE2", 2),
+        stage1_to_stage2_ratio=get_int_env("BRAIN_STAGE1_PER_STAGE2", 1),
     )
     if not datasets_fields:
         if datasets:
@@ -1953,14 +1953,14 @@ def run_headless_miner(
                             batch = consultant_port_queue.pop(0)
                             if batch:
                                 _port_dispatched_cycle += 1
-                        if not batch and (stats["batches"] % 15 == 1):
+                        if not batch and (stats["batches"] % 2 == 0):
                             try:
                                 from worldquant_brain.near_miss_rescuer import load_near_miss_rescue_batch
                                 _nm_b = load_near_miss_rescue_batch(
                                     vault.db_path,
-                                    limit=min(4, eff_batch),
-                                    min_sharpe=1.35,
-                                    min_fitness=0.75,
+                                    limit=eff_batch,
+                                    min_sharpe=1.30,
+                                    min_fitness=0.70,
                                 )
                                 if _nm_b:
                                     batch = _nm_b

@@ -76,15 +76,16 @@ def build_near_miss_rescue_mutations(
     turnover: float = 0.20,
     fail_reason: str = "",
     region: str = "USA",
-) -> list[dict[str, str]]:
-    """Generate targeted BRAIN playbook rescue mutations for NEAR_MISS and strong-negative sign-flip gems."""
+) -> list[dict[str, Any]]:
+    """Generate targeted BRAIN playbook rescue mutations for NEAR_MISS, FAILED_CHECKS/CORR, high-TO PENDING, and strong-negative sign-flip gems."""
     expr = str(expression or "").strip()
     sh_val = float(sharpe or 0.0)
     fit_val = float(fitness or 0.0)
+    tvr_val = float(turnover or 0.0)
     reg_u = str(region or "USA").strip().upper() or "USA"
     if not expr:
         return []
-    out: list[dict[str, str]] = []
+    out: list[dict[str, Any]] = []
     if sh_val < 0.0:
         # Strong negative edge (-1.35 or stronger; >=1.65 magnitude required in asymmetric KOR/TWN)
         min_neg_mag = 1.65 if reg_u in {"KOR", "TWN"} else 1.35
@@ -98,18 +99,33 @@ def build_near_miss_rescue_mutations(
             out.append({"strategy": "neg_flip_decay6", "expression": f"ts_decay_linear(({neg_expr}), 6)"})
         return out
     reason_u = str(fail_reason or "").upper()
+    is_check_fail = any(k in reason_u for k in ("CHECK", "CONCENTRAT", "SUB_UNIVERSE", "LADDER"))
+    is_corr_fail = "CORR" in reason_u
+    is_high_to_pending = "HIGH_TO" in reason_u or (sh_val >= 1.60 and tvr_val > 0.30)
 
-    # 1. High-turnover ladder (turnover > 0.25 -> decay -> hump -> target_tvr)
-    if float(turnover or 0.0) > 0.22 or "TURNOVER" in reason_u or "FITNESS" in reason_u:
+    # 1. High-turnover ladder (turnover > 0.22 -> decay -> hump -> target_tvr -> aggressive decay)
+    if tvr_val > 0.22 or "TURNOVER" in reason_u or "FITNESS" in reason_u or is_high_to_pending:
         if "ts_decay_linear(" not in expr:
             out.append({"strategy": "tvr_decay6", "expression": f"ts_decay_linear(({expr}), 6)"})
+        if tvr_val > 0.30:
+            decay_expr = f"ts_decay_linear(({expr}), 8)" if "ts_decay_linear(" not in expr else f"hump(({expr}), 0.015)"
+            out.append({"strategy": "tvr_decay8_trunc05", "expression": decay_expr, "decay": 8, "truncation": 0.05})
         if "hump(" not in expr:
             out.append({"strategy": "tvr_hump01", "expression": f"hump(({expr}), 0.01)"})
         if "ts_target_tvr_decay(" not in expr:
             out.append({"strategy": "tvr_target15", "expression": f"ts_target_tvr_decay(({expr}), lambda_min=0, lambda_max=1, target_tvr=0.15)"})
 
-    # 2. Volatility regime gate (Fitness in [0.85, 0.99] with strong Sharpe)
-    if "trade_when(" not in expr:
+    # 2. Failed-Checks surgical repair (concentrated weight / ladder / sub-universe -> tighter truncation + winsorize + SECTOR/CROWDING shift)
+    if is_check_fail:
+        alt_neut = "STATISTICAL" if reg_u in {"USA", "GBR"} else ("CROWDING" if reg_u in {"ASI", "GLB"} else "SECTOR")
+        out.append({"strategy": "check_neut_sector_trunc04", "expression": expr, "neutralization": "SECTOR", "truncation": 0.04})
+        if "winsorize(" not in expr:
+            out.append({"strategy": "check_winsorize_trunc04", "expression": f"winsorize(({expr}), std=3)", "neutralization": alt_neut, "truncation": 0.04})
+        else:
+            out.append({"strategy": "check_trunc03_altneut", "expression": expr, "neutralization": alt_neut, "truncation": 0.03})
+
+    # 3. Volatility regime gate (Fitness in [0.85, 0.99] with strong Sharpe)
+    if "trade_when(" not in expr and not is_high_to_pending:
         out.append(
             {
                 "strategy": "vol_regime_gate",
@@ -117,17 +133,34 @@ def build_near_miss_rescue_mutations(
             }
         )
 
-    # 3. Correlation breaker (FAILED_CORR >= 0.70)
-    if "CORR" in reason_u or float(sharpe or 0.0) >= 1.45:
-        if "vector_neut(" not in expr:
-            out.append(
-                {
-                    "strategy": "corr_breaker_vneut",
-                    "expression": f"vector_neut(({expr}), ts_rank(ts_std_dev(returns, 20), 60))",
-                }
-            )
+    # 4. Correlation breaker (FAILED_CORR >= 0.70 or strong Sharpe >= 1.45) — never wrap vector_neut() in outer rank()
+    if is_corr_fail:
+        corr_neut = "STATISTICAL" if reg_u in {"USA", "GBR", "EUR", "JPN"} else "CROWDING"
+        out.append({"strategy": "corr_neut_ortho", "expression": expr, "neutralization": corr_neut})
+        if "ts_regression(" not in expr:
+            out.append({"strategy": "corr_tsreg_returns", "expression": f"ts_regression(({expr}), returns, 120, rettype=0)"})
+    if (is_corr_fail or sh_val >= 1.45) and "vector_neut(" not in expr:
+        out.append(
+            {
+                "strategy": "corr_breaker_vneut",
+                "expression": f"vector_neut(({expr}), ts_rank(ts_std_dev(returns, 20), 60))",
+            }
+        )
 
     return out
+
+
+def _extract_region_and_settings(settings_json: str | None, fallback_region: str = "USA") -> tuple[str, dict[str, Any]]:
+    import json as _json
+
+    try:
+        parsed = _json.loads(settings_json or "{}") if settings_json else {}
+    except Exception:
+        parsed = {}
+    if not isinstance(parsed, dict):
+        parsed = {}
+    reg = str(parsed.get("region") or fallback_region or "USA").strip().upper() or "USA"
+    return reg, parsed
 
 
 def load_near_miss_rescue_batch(
@@ -137,7 +170,7 @@ def load_near_miss_rescue_batch(
     min_sharpe: float = 1.20,
     min_fitness: float = 0.75,
 ) -> list[dict[str, Any]]:
-    """Load NEAR_MISS alphas from SQLite and return deduplicated, once-per-variant rescue simulation jobs."""
+    """Load measured optimization candidates (FAILED_CHECKS, FAILED_CORR, high-TO PENDING, NEAR_MISS, strong negatives) and return deduplicated FULL rescue jobs."""
     from datetime import datetime, timezone
 
     db_p = Path(db_path)
@@ -162,7 +195,76 @@ def load_near_miss_rescue_batch(
             }
         except Exception:
             tried_history = set()
-        src_rows: list[tuple[str, float, float, float, str, str]] = []
+        # Tuple: (expression, sharpe, fitness, turnover, region, fail_reason, base_settings_dict)
+        src_rows: list[tuple[str, float, float, float, str, str, dict[str, Any]]] = []
+        row_cap = max(10, int(limit) * 3)
+
+        # Priority 1 (P135): Live measured failures & high-TO blocked gems in brain_candidate_pool (e.g. FAILED_CHECKS sh=4.54, FAILED_CORR sh=2.31)
+        if "brain_candidate_pool" in tables:
+            pool_cols = {r[1] for r in conn.execute("PRAGMA table_info(brain_candidate_pool)").fetchall()}
+            if {"expression", "sharpe", "fitness", "turnover", "status"}.issubset(pool_cols):
+                has_ref = "funnel_reference_db" in tables
+                has_qa = "qualified_alpha_archive" in tables
+                settings_subq = "NULL"
+                if has_qa and has_ref:
+                    settings_subq = (
+                        "COALESCE((SELECT q.settings_json FROM qualified_alpha_archive q WHERE q.alpha_id = p.alpha_id LIMIT 1), "
+                        "(SELECT f.settings_json FROM funnel_reference_db f WHERE f.expression = p.expression AND f.settings_json IS NOT NULL LIMIT 1))"
+                    )
+                elif has_ref:
+                    settings_subq = "(SELECT f.settings_json FROM funnel_reference_db f WHERE f.expression = p.expression AND f.settings_json IS NOT NULL LIMIT 1)"
+                elif has_qa:
+                    settings_subq = "(SELECT q.settings_json FROM qualified_alpha_archive q WHERE q.alpha_id = p.alpha_id LIMIT 1)"
+                reg_subq = "'USA'"
+                if "alphas" in tables:
+                    reg_subq = "COALESCE((SELECT UPPER(a.region) FROM alphas a WHERE a.alpha_id = p.alpha_id OR a.expression = p.expression LIMIT 1), 'USA')"
+                p_rows = conn.execute(
+                    f"""
+                    SELECT p.expression, p.sharpe, p.fitness, COALESCE(p.turnover, 0.20),
+                           UPPER(COALESCE(p.status, '')), {settings_subq}, {reg_subq}
+                    FROM brain_candidate_pool p
+                    WHERE (UPPER(COALESCE(p.status, '')) IN ('FAILED_CHECKS', 'FAILED_CORR') AND p.sharpe >= ?)
+                       OR (UPPER(COALESCE(p.status, '')) = 'PENDING' AND p.sharpe >= 1.60 AND COALESCE(p.turnover, 0.0) > 0.30)
+                    ORDER BY
+                        CASE UPPER(COALESCE(p.status, ''))
+                            WHEN 'FAILED_CHECKS' THEN 0
+                            WHEN 'FAILED_CORR' THEN 1
+                            ELSE 2
+                        END ASC,
+                        p.sharpe DESC, p.fitness DESC
+                    LIMIT ?
+                    """,
+                    (float(min_sharpe), row_cap),
+                ).fetchall()
+                for p_expr, p_sh, p_fit, p_tv, p_st, p_sj, p_reg_fb in p_rows:
+                    p_reg, p_sett = _extract_region_and_settings(p_sj, fallback_region=str(p_reg_fb or "USA"))
+                    if p_reg != "AMR":
+                        reason_tag = "PENDING_HIGH_TO" if p_st == "PENDING" else p_st
+                        src_rows.append((str(p_expr or ""), float(p_sh or 0.0), float(p_fit or 0.0), float(p_tv or 0.20), p_reg, reason_tag, p_sett))
+
+        # Priority 2: Funnel recent measured NEAR_MISS / strong-negative results (last 14d first)
+        if "funnel_reference_db" in tables:
+            f_cols = {r[1] for r in conn.execute("PRAGMA table_info(funnel_reference_db)").fetchall()}
+            f_recency = "(CASE WHEN COALESCE(created_at, '') >= datetime('now', '-14 days') THEN 0 ELSE 1 END) ASC, " if "created_at" in f_cols else ""
+            ref_rows = conn.execute(
+                f"""
+                SELECT expression, sharpe, fitness, turnover, settings_json, outcome
+                FROM funnel_reference_db
+                WHERE sharpe IS NOT NULL AND fitness IS NOT NULL
+                  AND ((sharpe >= ? AND fitness >= ? AND fitness < 1.05)
+                       OR (sharpe <= -1.35 AND fitness <= -0.75))
+                  AND UPPER(COALESCE(outcome, '')) NOT IN ('PASSED', 'SUBMITTED')
+                ORDER BY {f_recency}ABS(sharpe) DESC, ABS(fitness) DESC
+                LIMIT ?
+                """,
+                (float(min_sharpe), float(min_fitness), row_cap),
+            ).fetchall()
+            for rexpr, rsh, rfit, rtv, rsj, routc in ref_rows:
+                r_reg, r_sett = _extract_region_and_settings(rsj, fallback_region="USA")
+                if r_reg != "AMR":
+                    src_rows.append((str(rexpr or ""), float(rsh or 0.0), float(rfit or 0.0), float(rtv or 0.20), r_reg, str(routc or ""), r_sett))
+
+        # Priority 3: General alphas table
         if "alphas" in tables:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(alphas)").fetchall()}
             if {"expression", "sharpe", "fitness"}.issubset(cols):
@@ -177,60 +279,50 @@ def load_near_miss_rescue_batch(
                     FROM alphas
                     WHERE ((sharpe >= ? AND fitness >= ? AND fitness < 1.05)
                        OR (sharpe <= -1.35 AND fitness <= -0.75)
-                       OR {st_col} IN ('NEAR_MISS', 'FAILED_CORR'))
+                       OR {st_col} IN ('NEAR_MISS', 'FAILED_CHECKS', 'FAILED_CORR'))
                       AND UPPER(COALESCE({reg_col}, 'USA')) != 'AMR'
                     ORDER BY {recency_sql}ABS(fitness) DESC, ABS(sharpe) DESC
                     LIMIT ?
                     """,
-                    (float(min_sharpe), float(min_fitness), max(10, int(limit) * 3)),
+                    (float(min_sharpe), float(min_fitness), row_cap),
                 ).fetchall()
-                src_rows.extend((str(r[0] or ""), float(r[1] or 0.0), float(r[2] or 0.0), float(r[3] or 0.2), str(r[4] or "USA"), str(r[5] or "")) for r in q)
-        if "funnel_reference_db" in tables:
-            import json as _json
-            ref_rows = conn.execute(
-                """
-                SELECT expression, sharpe, fitness, turnover, settings_json, outcome
-                FROM funnel_reference_db
-                WHERE sharpe IS NOT NULL AND fitness IS NOT NULL
-                  AND ((sharpe >= ? AND fitness >= ? AND fitness < 1.05)
-                       OR (sharpe <= -1.35 AND fitness <= -0.75))
-                  AND UPPER(COALESCE(outcome, '')) NOT IN ('PASSED', 'SUBMITTED')
-                ORDER BY ABS(sharpe) DESC, ABS(fitness) DESC
-                LIMIT ?
-                """,
-                (float(min_sharpe), float(min_fitness), max(10, int(limit) * 3)),
-            ).fetchall()
-            for rexpr, rsh, rfit, rtv, rsj, routc in ref_rows:
-                try:
-                    r_reg = str((_json.loads(rsj or "{}") or {}).get("region") or "USA").strip().upper() or "USA"
-                except Exception:
-                    r_reg = "USA"
-                if r_reg != "AMR":
-                    src_rows.append((str(rexpr or ""), float(rsh or 0.0), float(rfit or 0.0), float(rtv or 0.20), r_reg, str(routc or "")))
+                src_rows.extend((str(r[0] or ""), float(r[1] or 0.0), float(r[2] or 0.0), float(r[3] or 0.2), str(r[4] or "USA"), str(r[5] or ""), {}) for r in q)
         try:
             from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
         except Exception:
             sanitize_regional_sim_settings = None  # type: ignore[assignment]
         now_iso = datetime.now(timezone.utc).isoformat()
         new_hist: list[tuple[str, str, str, str]] = []
-        for expr, sh, fit, tv, reg, st in src_rows:
+        for expr, sh, fit, tv, reg, st, base_sett in src_rows:
             if str(reg or "").strip().upper() == "AMR":
                 continue
             for mut in build_near_miss_rescue_mutations(expr, sharpe=sh, fitness=fit, turnover=tv, fail_reason=st, region=reg):
-                m_expr = mut["expression"]
+                m_expr = str(mut.get("expression") or "").strip()
+                if not m_expr:
+                    continue
+                sett = dict(base_sett) if isinstance(base_sett, dict) else {}
+                sett["region"] = reg
+                sett.setdefault("delay", 1)
+                for _ov_k in ("neutralization", "truncation", "decay"):
+                    if _ov_k in mut and mut[_ov_k] is not None:
+                        sett[_ov_k] = mut[_ov_k]
+                sett["simulationMode"] = "FULL"
                 try:
                     from worldquant_brain.fastexpr_linter import lint_fastexpr
                     from worldquant_brain.two_stage_funnel import contains_locked_above_gold_operator
-                    if contains_locked_above_gold_operator(m_expr) or not lint_fastexpr(m_expr, {"region": reg, "delay": 1}, consultant_mode=True).get("ok", False):
+                    if contains_locked_above_gold_operator(m_expr) or not lint_fastexpr(m_expr, sett, consultant_mode=True).get("ok", False):
                         continue
                 except Exception as _lint_exc:
                     _logger.debug("Near-miss lint check skipped for %s: %s", m_expr, _lint_exc)
-                h = hashlib.sha256(f"{reg}|{_norm_skel(m_expr)}".encode("utf-8")).hexdigest()[:16]
+                # Preserve exact base hash for expression-only mutations; disambiguate settings-override mutations
+                _ov_sig = ""
+                if any(k in mut for k in ("neutralization", "truncation", "decay")):
+                    _ov_sig = f"|N={sett.get('neutralization','')}|T={sett.get('truncation','')}|D={sett.get('decay','')}"
+                h = hashlib.sha256(f"{reg}|{_norm_skel(m_expr)}{_ov_sig}".encode("utf-8")).hexdigest()[:16]
                 if h in seen_hashes or h in tried_history:
                     continue
                 seen_hashes.add(h)
                 new_hist.append((h, m_expr, reg, now_iso))
-                sett = {"region": reg, "delay": 1, "simulationMode": "FULL"}
                 if sanitize_regional_sim_settings is not None:
                     try:
                         sett = sanitize_regional_sim_settings(sett, consultant_mode=True, quick_mode=False)
@@ -243,7 +335,7 @@ def load_near_miss_rescue_batch(
                         "region": reg,
                         "stage": "STAGE2_FULL_NEAR_MISS",
                         "dataset_id": f"near_miss_rescue_{mut['strategy']}",
-                        "probe": f"p109_rescue_{mut['strategy']}_sh{sh:.2f}",
+                        "probe": f"p135_opt_{mut['strategy']}_sh{sh:.2f}",
                         "settings": sett,
                     }
                 )
