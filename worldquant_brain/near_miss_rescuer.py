@@ -430,8 +430,10 @@ def run_offline_cooldown_prescreen_cycle(
     candidate_expressions: Sequence[str] | None = None,
     min_local_sharpe: float = 1.15,
     seed_offset: int = 0,
+    max_workers: int = 4,
 ) -> dict[str, Any]:
-    """P109/P138: Calibrated offline local alpha mining & DB queuing (disables blind sign-flips on uncalibrated ASI/CHN/GBR panels)."""
+    """P109/P140: Parallel multi-region offline local alpha mining & DB queuing (disables blind sign-flips on uncalibrated ASI/CHN/GBR panels)."""
+    from concurrent.futures import ThreadPoolExecutor
     from worldquant_brain.consultant_rules import get_region_profile
     from worldquant_brain.local_alpha_prescreener import (
         LOW_CALIBRATION_PV_REGIONS,
@@ -448,17 +450,17 @@ def run_offline_cooldown_prescreen_cycle(
         "rejected_neg_sharpe": 0,
         "per_region": {},
     }
-    for r_idx, reg in enumerate(regions):
-        reg_u = str(reg or "USA").upper()
-        if reg_u == "AMR":
-            continue
-        summary["regions_checked"] += 1
+    target_regs = [(r_idx, str(reg or "USA").upper()) for r_idx, reg in enumerate(regions) if str(reg or "USA").upper() != "AMR"]
+    summary["regions_checked"] = len(target_regs)
+    if not target_regs:
+        return summary
+
+    def _screen_one_region(args: tuple[int, str]) -> tuple[str, dict[str, Any], list[Any], int]:
+        r_idx, reg_u = args
         panel = load_panel_for_region(reg_u, allow_download=False)
         if not panel:
-            summary["per_region"][reg_u] = {"status": "NO_LOCAL_PANEL", "accepted": 0, "enqueued": 0}
-            continue
+            return reg_u, {"status": "NO_LOCAL_PANEL", "accepted": 0, "enqueued": 0}, [], 0
         panel = attach_panel_groups(panel)
-        summary["panels_ready"] += 1
         exprs = (
             list(candidate_expressions)
             if candidate_expressions is not None
@@ -486,14 +488,27 @@ def run_offline_cooldown_prescreen_cycle(
         )
         # P118_NESTED_LOCAL_SHARPE_GUARD: Enforce strictly positive local_sharpe > 0.0 fail-closed
         pos_res = [r for r in res_list if r.passed and not r.bypassed_non_pv and r.local_sharpe > 0.0]
+        return reg_u, {"status": "SCREENED", "accepted": len(pos_res), "enqueued": 0}, pos_res, max(0, len(exprs) - len(pos_res))
+
+    eff_w = max(1, min(int(max_workers or 4), len(target_regs)))
+    if eff_w > 1:
+        with ThreadPoolExecutor(max_workers=eff_w, thread_name_prefix="offline-reg") as _pool:
+            region_outputs = list(_pool.map(_screen_one_region, target_regs))
+    else:
+        region_outputs = [_screen_one_region(item) for item in target_regs]
+
+    for reg_u, reg_meta, pos_res, rej_cnt in region_outputs:
+        if reg_meta.get("status") == "SCREENED":
+            summary["panels_ready"] += 1
         enq = 0
         if pos_res and db_path:
             try:
                 enq = enqueue_prescreened_candidates(db_path, pos_res, region=reg_u, delay=1)
             except Exception as _enq_exc:
                 _logger.debug("Offline cycle enqueue failed for %s: %s", reg_u, _enq_exc)
+        reg_meta["enqueued"] = int(enq)
         summary["accepted"] += len(pos_res)
         summary["enqueued"] += int(enq)
-        summary["rejected_neg_sharpe"] += max(0, len(exprs) - len(pos_res))
-        summary["per_region"][reg_u] = {"status": "SCREENED", "accepted": len(pos_res), "enqueued": int(enq)}
+        summary["rejected_neg_sharpe"] += rej_cnt
+        summary["per_region"][reg_u] = reg_meta
     return summary

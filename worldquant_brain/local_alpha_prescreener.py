@@ -794,6 +794,7 @@ def prescreen_candidates(
     region: str = "USA",
     neutralization: str = "SUBINDUSTRY",
     auto_flip_strong_negative: bool = True,
+    max_workers: int = 0,
 ) -> list[LocalPreScreenResult]:
     """Screen pure-PV FastExpr candidates locally with group neutralization, slippage calibration, and strong-negative sign-flip rescue."""
     results: list[LocalPreScreenResult] = []
@@ -816,6 +817,52 @@ def prescreen_candidates(
             neutralization=neutralization,
             groups=groups,
         )
+
+    # P140: Parallel Local Multi-Sim evaluation (ThreadPoolExecutor shares read-only enriched_panel zero-copy)
+    precomputed: dict[str, tuple[pd.Series | None, dict[str, float] | None, Exception | None]] = {}
+    eval_queue: list[str] = []
+    _pre_seen: set[str] = set()
+    _pre_bypass = 0
+    for expr in expressions:
+        norm = " ".join(expr.strip().split())
+        eh = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+        if eh in _pre_seen:
+            continue
+        _pre_seen.add(eh)
+        if bypass_non_pv and not is_pure_pv_fastexpr(norm, available_fields=panel_fields):
+            if _pre_bypass < max_bypass_count:
+                _pre_bypass += 1
+            continue
+        if reg_u == "CHN" and has_unnegated_chn_momentum_trap(norm):
+            eval_queue.append(f"-({norm})")
+        else:
+            eval_queue.append(norm)
+
+    import os
+    eff_workers = int(max_workers) if int(max_workers or 0) > 0 else min(8, (os.cpu_count() or 4), len(eval_queue))
+    if len(eval_queue) >= 3 and eff_workers > 1:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _worker_eval(ex_txt: str) -> tuple[str, pd.Series | None, dict[str, float] | None, Exception | None]:
+            try:
+                nr, st = _eval_and_score(ex_txt)
+                return ex_txt, nr, st, None
+            except Exception as _ew_exc:
+                return ex_txt, None, None, _ew_exc
+
+        with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="local-multisim") as _pool:
+            for ex_txt, nr, st, err_obj in _pool.map(_worker_eval, eval_queue):
+                precomputed[ex_txt] = (nr, st, err_obj)
+
+    def _get_eval(expr_txt: str) -> tuple[pd.Series, dict[str, float]]:
+        cached = precomputed.get(expr_txt)
+        if cached is not None:
+            nr, st, err_obj = cached
+            if err_obj is not None:
+                raise err_obj
+            if nr is not None and st is not None:
+                return nr, st
+        return _eval_and_score(expr_txt)
 
     def _check_gates(net_ret: pd.Series, stats: dict[str, float]) -> tuple[float, list[str]]:
         max_c = 0.0
@@ -874,7 +921,7 @@ def prescreen_candidates(
                 flipped_chn = f"-({norm})"
                 eh_chn = hashlib.sha256(flipped_chn.encode("utf-8")).hexdigest()[:16]
                 if eh_chn not in seen_hashes:
-                    net_f, stats_f = _eval_and_score(flipped_chn)
+                    net_f, stats_f = _get_eval(flipped_chn)
                     max_cf, reasons_f = _check_gates(net_f, stats_f)
                     if not reasons_f:
                         seen_hashes.add(eh_chn)
@@ -897,7 +944,7 @@ def prescreen_candidates(
                 ))
                 continue
 
-            net_ret, stats = _eval_and_score(norm)
+            net_ret, stats = _get_eval(norm)
             max_c, reasons = _check_gates(net_ret, stats)
             passed = len(reasons) == 0
 
@@ -912,7 +959,7 @@ def prescreen_candidates(
                 flipped = norm[2:-1].strip() if (norm.startswith("-(") and norm.endswith(")")) else (norm[1:].strip() if norm.startswith("-") else f"-({norm})")
                 eh_flip = hashlib.sha256(flipped.encode("utf-8")).hexdigest()[:16]
                 if eh_flip not in seen_hashes:
-                    net_f, stats_f = _eval_and_score(flipped)
+                    net_f, stats_f = _get_eval(flipped)
                     max_cf, reasons_f = _check_gates(net_f, stats_f)
                     if not reasons_f:
                         seen_hashes.add(eh_flip)

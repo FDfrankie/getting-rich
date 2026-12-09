@@ -2399,16 +2399,15 @@ def prescreen_pure_pv_batch_if_ready(
         reg_u = str((b.get("settings") or {}).get("region") or "USA").strip().upper() or "USA"
         by_reg.setdefault(reg_u, []).append(b)
 
-    kept_pv: list[dict[str, Any]] = []
-    for reg_u, reg_items in by_reg.items():
+    def _screen_one_reg(args: tuple[str, list[dict[str, Any]]]) -> tuple[list[dict[str, Any]], list[Any]]:
+        reg_u, reg_items = args
         eff_panel = panel
         if reg_u != "USA" or eff_panel is None:
             reg_pnl = load_panel_for_region(reg_u, allow_download=False)
             if reg_pnl is not None:
                 eff_panel = reg_pnl
         if not eff_panel:
-            kept_pv.extend(reg_items)
-            continue
+            return list(reg_items), []
         eff_panel = attach_panel_groups(eff_panel)
         from worldquant_brain.local_alpha_prescreener import LOW_CALIBRATION_PV_REGIONS
 
@@ -2439,6 +2438,7 @@ def prescreen_pure_pv_batch_if_ready(
             auto_flip_strong_negative=(not _is_uncal),
         )
         passed_map: dict[str, Any] = {r.expression: r for r in res_list if r.passed and not r.bypassed_non_pv}
+        strong: list[Any] = []
         if db_path is not None and (reg_u not in {"ASI", "GBR", "KOR", "TWN", "HKG"}):
             _enq_min_sh = 1.55 if reg_u == "CHN" else 1.20
             _enq_min_fit = 1.00 if reg_u == "CHN" else 0.75
@@ -2447,21 +2447,33 @@ def prescreen_pure_pv_batch_if_ready(
                 if r.passed and not r.bypassed_non_pv and r.reason != "PASS_AUTO_SIGN_FLIP"
                 and r.local_sharpe >= _enq_min_sh and r.local_fitness >= _enq_min_fit
             ]
-            if strong:
-                try:
-                    enqueue_prescreened_candidates(db_path, strong, region=reg_u)
-                except Exception:
-                    pass
+        reg_kept: list[dict[str, Any]] = []
         for b in reg_items:
             norm_e = " ".join(str(b.get("expression") or "").strip().split())
             flipped_e = f"-({norm_e})"
             if norm_e in passed_map:
-                kept_pv.append(b)
+                reg_kept.append(b)
             elif flipped_e in passed_map:
                 nb = dict(b)
                 nb["expression"] = flipped_e
                 nb["probe"] = f"{b.get('probe') or 'pv'}_local_flip"
-                kept_pv.append(nb)
+                reg_kept.append(nb)
+        return reg_kept, strong
+
+    kept_pv: list[dict[str, Any]] = []
+    if len(by_reg) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(by_reg)), thread_name_prefix="pv-batch-reg") as _reg_pool:
+            reg_outputs = list(_reg_pool.map(_screen_one_reg, list(by_reg.items())))
+    else:
+        reg_outputs = [_screen_one_reg(item) for item in by_reg.items()]
+
+    for (reg_u, _), (reg_kept, strong) in zip(by_reg.items(), reg_outputs):
+        kept_pv.extend(reg_kept)
+        if db_path is not None and strong:
+            try:
+                enqueue_prescreened_candidates(db_path, strong, region=reg_u)
+            except Exception:
+                pass
     return non_pv_items + kept_pv
 
 
