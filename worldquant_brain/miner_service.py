@@ -419,20 +419,28 @@ def wait_in_auth_standby(
         if max_sleep_cycles is not None and cycles >= max_sleep_cycles:
             return False
         if callable(standby_prescreen_fn):
+            _woke_pre, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
+            if _woke_pre:
+                print("[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!", flush=True)
+                return True
             try:
                 standby_prescreen_fn()
             except Exception as _ps_exc:
                 _logger.debug("standby_prescreen_fn skipped: %s", _ps_exc)
+            _woke_post, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
+            if _woke_post:
+                print("[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!", flush=True)
+                return True
         step = min(max(1.0, float(heartbeat_sec)), remaining)
         print(
             f"[AUTH_429_STANDBY] Auth 429 circuit breaker active until {target_dt.strftime('%Y-%m-%dT%H:%M:%SZ')} "
             f"(remaining={int(remaining)}s); heartbeat sleep {int(step)}s (0 /authentication calls).",
             flush=True,
         )
-        if sleep_fn is time.sleep and step > 15.0:
+        if sleep_fn is time.sleep and step > 2.0:
             _slept = 0.0
             while _slept < step:
-                _chunk = min(15.0, step - _slept)
+                _chunk = min(2.0, step - _slept)
                 sleep_fn(_chunk)
                 _slept += _chunk
                 _woke, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
@@ -821,15 +829,33 @@ def run_headless_miner(
         print("[ERROR] BRAIN_EMAIL / BRAIN_PASSWORD not configured (offline_mode=True). Exiting.")
         return stats
 
+    _offline_search_cursor = {"idx": 0, "last_ts": 0.0}
+    _ALL_12_OFFLINE_REGIONS = ("CHN", "ASI", "KOR", "TWN", "HKG", "USA", "EUR", "JPN", "IND", "GBR", "DEU", "GLB")
+
     def _standby_prescreen() -> int:
+        if not get_bool_env("BRAIN_LOCAL_PV_SCREENING", default=True):
+            return 0
         try:
-            _sc = LocalCrossSectionalScreener() if get_bool_env("BRAIN_LOCAL_PV_SCREENING", default=True) else None
-            _pnl = _sc.load_or_fetch_panel(allow_download=False) if _sc is not None else None
-            if not _pnl:
-                return 0
-            from worldquant_brain.alpha_template_expander import generate_diverse_domain_candidate
-            _exprs = [generate_diverse_domain_candidate().get("expression", "") for _ in range(10)]
-            return run_offline_prescreen_during_cooldown(vault.db_path, [e for e in _exprs if e], _pnl)
+            from worldquant_brain.near_miss_rescuer import run_offline_cooldown_prescreen_cycle
+            cur_i = _offline_search_cursor["idx"]
+            _offline_search_cursor["idx"] = cur_i + 1
+            slice_regs = tuple(
+                _ALL_12_OFFLINE_REGIONS[(cur_i * 3 + k) % len(_ALL_12_OFFLINE_REGIONS)]
+                for k in range(3)
+            )
+            res = run_offline_cooldown_prescreen_cycle(
+                vault.db_path,
+                regions=slice_regs,
+                seed_offset=(cur_i * 29) % 400,
+            )
+            enq = int(res.get("enqueued", 0) or 0)
+            acc = int(res.get("accepted", 0) or 0)
+            if enq > 0 or acc > 0:
+                print(
+                    f"[OFFLINE_LOCAL_MINER] regions={slice_regs} accepted={acc} enqueued={enq} (ready for next T cookie)",
+                    flush=True,
+                )
+            return enq
         except Exception as _sp_exc:
             _logger.debug("_standby_prescreen skipped: %s", _sp_exc)
             return 0
@@ -1368,6 +1394,37 @@ def run_headless_miner(
     in_flight: list[Future[list[dict[str, Any]]]] = []
     cooldown_until = 0.0
     auth_blocked = False
+    _cookie_watch_path = (
+        Path(client._effective_cookie_file())
+        if hasattr(client, "_effective_cookie_file") and client._effective_cookie_file()
+        else Path(os.getenv("BRAIN_SESSION_COOKIES_PATH", r"C:\quant_envs\state\brain_session_cookies.json"))
+    )
+    _cookie_watch_state: dict[str, float] = {
+        "mtime": float(_cookie_watch_path.stat().st_mtime) if _cookie_watch_path.exists() else 0.0
+    }
+
+    def _check_and_apply_hot_cookie_wakeup() -> bool:
+        nonlocal cooldown_until, auth_blocked
+        woke, new_mt = check_cookie_hot_wakeup(_cookie_watch_path, _cookie_watch_state["mtime"])
+        if not woke:
+            return False
+        _cookie_watch_state["mtime"] = new_mt
+        try:
+            if hasattr(client, "_clear_auth_429_block"):
+                client._clear_auth_429_block()
+            if hasattr(client, "_load_persisted_cookies"):
+                client._load_persisted_cookies()
+            client.authenticated = True
+        except Exception as _hw_exc:
+            _logger.debug("Hot cookie reload skipped: %s", _hw_exc)
+        cooldown_until = 0.0
+        auth_blocked = False
+        _consec_429["count"] = 0
+        _consec_zero["count"] = 0
+        _consec_zero["reauth_attempts"] = 0
+        _consec_zero["non_auth_recoveries"] = 0
+        print("[HOT_COOKIE_WAKEUP] Fresh t cookie detected on disk; cleared cooldown/locks and resuming simulations immediately!", flush=True)
+        return True
     # P38: Immediately sweep & archive any legacy PENDING Consultant-Reserve gems (>=1.50 Sharpe / >=1.20 Fitness) on startup
     if hasattr(client, "sweep_consultant_reserve"):
         try:
@@ -1667,6 +1724,7 @@ def run_headless_miner(
     with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="brain-multisim") as pool:
         try:
             while time.monotonic() < deadline and not auth_blocked:
+                _check_and_apply_hot_cookie_wakeup()
                 still_running: list[Future[list[dict[str, Any]]]] = []
                 for fut in in_flight:
                     if fut.done():
@@ -1711,16 +1769,22 @@ def run_headless_miner(
                     _consec_zero["reauth_attempts"] = 0
                     wait_in_auth_standby(
                         next_utc_midnight_plus_5m(),
-                        heartbeat_sec=300.0,
+                        heartbeat_sec=45.0,
                         standby_prescreen_fn=_standby_prescreen,
                     )
-                    client.authenticated = False
-                    authenticate_with_backoff(
-                        client,
-                        backoff_schedule=(300.0, 900.0, 1800.0),
-                        standby_on_daily_limit=True,
-                        standby_prescreen_fn=_standby_prescreen,
-                    )
+                    if not _check_and_apply_hot_cookie_wakeup():
+                        if hasattr(client, "_clear_auth_429_block"):
+                            client._clear_auth_429_block()
+                        if hasattr(client, "_load_persisted_cookies"):
+                            client._load_persisted_cookies()
+                        client.authenticated = False
+                        authenticate_with_backoff(
+                            client,
+                            backoff_schedule=(300.0, 900.0, 1800.0),
+                            standby_on_daily_limit=True,
+                            standby_heartbeat_sec=45.0,
+                            standby_prescreen_fn=_standby_prescreen,
+                        )
                     continue
 
                 if _consec_zero["count"] >= 3:
@@ -1789,10 +1853,11 @@ def run_headless_miner(
                             _consec_zero["reauth_attempts"] = 0
                             wait_in_auth_standby(
                                 next_utc_midnight_plus_5m(),
-                                heartbeat_sec=300.0,
+                                heartbeat_sec=45.0,
                                 standby_prescreen_fn=_standby_prescreen,
                             )
-                        cooldown_until = max(cooldown_until, time.monotonic() + 120.0)
+                        if not _check_and_apply_hot_cookie_wakeup():
+                            cooldown_until = max(cooldown_until, time.monotonic() + 120.0)
 
                 exhausted = False
                 if time.monotonic() >= cooldown_until:
@@ -2051,18 +2116,12 @@ def run_headless_miner(
                             time.sleep(random.uniform(1.5, 2.5))
 
                 else:
-                    # P99: Utilize 429 cooldown standby for zero-API-call offline pure-PV prescreening
-                    if pv_panel_ready and local_screener is not None:
-                        try:
-                            _cd_panel = getattr(local_screener, "_panel", None) or local_screener.load_or_fetch_panel(allow_download=False)
-                            if _cd_panel:
-                                _cd_batch = funnel.next_batch(datasets_fields, batch_size=max(4, eff_batch * 2))
-                                _cd_exprs = [str(x.get("expression") or "") for x in _cd_batch if x.get("expression")]
-                                _enq = run_offline_prescreen_during_cooldown(vault.db_path, _cd_exprs, _cd_panel)
-                                if _enq > 0:
-                                    print(f"[P99_COOLDOWN_PRESCREEN] Enqueued {_enq} offline pre-screened alpha(s) during 429 cooldown", flush=True)
-                        except Exception as _cd_exc:
-                            _logger.debug("Cooldown offline prescreen skipped: %s", _cd_exc)
+                    # P99/P134: While cooling down, continuously mine local equity panels & wake immediately if fresh T arrives
+                    if _check_and_apply_hot_cookie_wakeup():
+                        continue
+                    if pv_panel_ready and (time.monotonic() - float(_offline_search_cursor.get("last_ts", 0.0))) >= 15.0:
+                        _offline_search_cursor["last_ts"] = time.monotonic()
+                        _standby_prescreen()
                 prev_sub = stats["submitted"]
                 if infinite:
                     _trigger_async_flush_if_due()
@@ -2295,7 +2354,7 @@ def check_cookie_hot_wakeup(cookies_path: str | Path, last_mtime: float) -> tupl
         return False, float(last_mtime)
     try:
         mt = float(fp.stat().st_mtime)
-        if mt > float(last_mtime) + 0.5:
+        if mt > float(last_mtime) + 0.001:
             return True, mt
     except OSError as _stat_exc:
         _logger.debug("check_cookie_hot_wakeup stat skipped: %s", _stat_exc)

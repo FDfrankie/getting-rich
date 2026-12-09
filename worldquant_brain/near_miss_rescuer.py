@@ -267,42 +267,138 @@ def load_near_miss_rescue_batch(
     return jobs
 
 
-def run_offline_cooldown_prescreen_cycle(
-    db_path: str | Path,
+def _build_offline_pv_candidates(
+    region: str,
     *,
-    regions: Sequence[str] = ("JPN", "EUR", "ASI", "GLB", "GBR", "DEU", "AMR", "IND", "CHN", "USA"),
-    candidate_expressions: Sequence[str] | None = None,
-    min_local_sharpe: float = 0.65,
-) -> dict[str, Any]:
-    """P109: Convert AUTH_COOLDOWN downtime into zero-API 10-region local prescreening."""
-    from worldquant_brain.local_cs_screener import LocalCrossSectionalScreener
+    max_candidates: int = 32,
+    seed_offset: int = 0,
+) -> list[str]:
+    """Generate diverse pure-PV FastExpr candidates for zero-API offline prescreening."""
+    reg_u = str(region or "USA").strip().upper() or "USA"
+    out: list[str] = []
+    seen: set[str] = set()
 
-    default_seeds = candidate_expressions or (
-        "rank(-ts_delta(close, 5)) * rank(volume / ts_mean(volume, 20))",
+    def _add(expr: str) -> None:
+        s = " ".join(str(expr or "").strip().split())
+        if s and s not in seen and len(out) < max_candidates:
+            seen.add(s)
+            out.append(s)
+
+    # 1. Diverse domain PV formulas
+    try:
+        from worldquant_brain.alpha_template_expander import generate_diverse_domain_candidate
+        from worldquant_brain.local_alpha_prescreener import is_pure_pv_fastexpr
+        for _ in range(max(12, max_candidates // 2)):
+            cand = generate_diverse_domain_candidate()
+            e = str((cand or {}).get("expression") or "").strip()
+            if e and is_pure_pv_fastexpr(e):
+                _add(e)
+    except Exception:
+        pass
+
+    # 2. Pure-PV KB runtime seeds
+    try:
+        from worldquant_brain.local_alpha_prescreener import is_pure_pv_fastexpr
+        from worldquant_brain.two_stage_funnel import load_compiled_kb_runtime_seeds
+        for kb_e in load_compiled_kb_runtime_seeds(max_seeds=80, offset=seed_offset, power_pool_only=True):
+            if len(out) >= max_candidates:
+                break
+            if is_pure_pv_fastexpr(kb_e):
+                _add(kb_e)
+    except Exception:
+        pass
+
+    # 3. Region-aware baseline PV library
+    baselines = (
+        "ts_decay_linear(group_rank(-ts_zscore(close / vwap, 20), subindustry), 6)",
+        "group_neutralize(rank(-ts_delta(close, 5)) * rank(volume / ts_mean(volume, 20)), industry)",
         "ts_decay_linear(rank(vwap / close - 1), 6)",
         "group_rank(-ts_zscore(returns, 20), subindustry)",
         "trade_when(greater(ts_rank(ts_std_dev(returns, 20), 63), 0.5), rank(-ts_delta(close, 10)), -1)",
         "hump(rank(ts_corr(close, volume, 20)), 0.01)",
+        "ts_decay_linear(group_rank(-ts_rank(returns, 21) * ts_std_dev(returns, 20), industry), 6)",
+        "group_neutralize(rank((close - low) / (high - low + 0.000001) - 0.5), subindustry)",
     )
-    summary: dict[str, Any] = {"regions_checked": 0, "panels_ready": 0, "accepted": 0, "rejected_neg_sharpe": 0, "per_region": {}}
-    for reg in regions:
+    if reg_u == "CHN":
+        baselines = (
+            "if_else(abs(returns) < 0.095, ts_decay_linear(group_rank(-ts_zscore(close / vwap, 20), sector), 8), nan)",
+            "if_else(abs(returns) < 0.095, ts_decay_linear(group_neutralize(-rank(ts_rank(returns, 21)), sector), 6), nan)",
+            "trade_when(volume > adv20 * 0.5, ts_decay_linear(group_rank(-ts_delta(close, 10), sector), 8), abs(returns) > 0.095)",
+        ) + baselines
+    for b in baselines:
+        _add(b)
+    return out[:max_candidates]
+
+
+def run_offline_cooldown_prescreen_cycle(
+    db_path: str | Path,
+    *,
+    regions: Sequence[str] = ("CHN", "ASI", "KOR", "TWN", "HKG", "USA", "EUR", "JPN", "IND", "GBR", "DEU", "GLB"),
+    candidate_expressions: Sequence[str] | None = None,
+    min_local_sharpe: float = 0.80,
+    seed_offset: int = 0,
+) -> dict[str, Any]:
+    """P109/P133: Continuous multi-region offline local alpha mining & DB queuing when BRAIN session is expired or throttled."""
+    from worldquant_brain.consultant_rules import get_region_profile
+    from worldquant_brain.local_alpha_prescreener import (
+        enqueue_prescreened_candidates,
+        prescreen_candidates,
+    )
+    from worldquant_brain.local_cs_screener import attach_panel_groups, load_panel_for_region
+
+    summary: dict[str, Any] = {
+        "regions_checked": 0,
+        "panels_ready": 0,
+        "accepted": 0,
+        "enqueued": 0,
+        "rejected_neg_sharpe": 0,
+        "per_region": {},
+    }
+    for r_idx, reg in enumerate(regions):
         reg_u = str(reg or "USA").upper()
-        summary["regions_checked"] += 1
-        screener = LocalCrossSectionalScreener(region=reg_u, min_local_sharpe=float(min_local_sharpe))
-        panel = screener.load_or_fetch_panel(allow_download=False)
-        if not panel:
-            summary["per_region"][reg_u] = {"status": "NO_LOCAL_PANEL", "accepted": 0}
+        if reg_u == "AMR":
             continue
+        summary["regions_checked"] += 1
+        panel = load_panel_for_region(reg_u, allow_download=False)
+        if not panel:
+            summary["per_region"][reg_u] = {"status": "NO_LOCAL_PANEL", "accepted": 0, "enqueued": 0}
+            continue
+        panel = attach_panel_groups(panel)
         summary["panels_ready"] += 1
-        batch = [{"expression": e, "settings": {"region": reg_u, "delay": 1}} for e in default_seeds]
-        kept = screener.screen_batch(batch, top_k=len(batch), allow_download=False)
-        # Hard guard: zero negative Sharpe may ever pass
-        # P118_NESTED_LOCAL_SHARPE_GUARD: Read nested local_screen.local_sharpe fail-closed (default 0.0)
-        pos_kept = [
-            item for item in kept
-            if float(((item.get("local_screen") or {}).get("local_sharpe") if isinstance(item.get("local_screen"), dict) else item.get("local_sharpe")) or 0.0) > 0.0
-        ]
-        summary["accepted"] += len(pos_kept)
-        summary["rejected_neg_sharpe"] += max(0, len(batch) - len(pos_kept))
-        summary["per_region"][reg_u] = {"status": "SCREENED", "accepted": len(pos_kept)}
+        exprs = (
+            list(candidate_expressions)
+            if candidate_expressions is not None
+            else _build_offline_pv_candidates(reg_u, max_candidates=28, seed_offset=seed_offset + r_idx * 17)
+        )
+        prof = get_region_profile(reg_u)
+        neut = str(prof.preferred_neutralizations[0] if prof.preferred_neutralizations else "SUBINDUSTRY")
+        eff_sh = max(float(min_local_sharpe), 1.05 if reg_u == "CHN" else 0.80)
+        eff_fit = 0.60 if reg_u == "CHN" else 0.50
+        res_list = prescreen_candidates(
+            exprs,
+            panel,
+            min_sharpe=eff_sh,
+            min_fitness=eff_fit,
+            min_turnover=0.02,
+            max_turnover=0.60,
+            max_self_corr=0.55,
+            bypass_non_pv=False,
+            require_half_split_consistency=True,
+            cost_bps=1.5,
+            region=reg_u,
+            neutralization=neut,
+            auto_flip_strong_negative=True,
+        )
+        # P118_NESTED_LOCAL_SHARPE_GUARD: Enforce strictly positive local_sharpe > 0.0 fail-closed
+        pos_res = [r for r in res_list if r.passed and not r.bypassed_non_pv and r.local_sharpe > 0.0]
+        enq = 0
+        if pos_res and db_path:
+            try:
+                enq = enqueue_prescreened_candidates(db_path, pos_res, region=reg_u, delay=1)
+            except Exception as _enq_exc:
+                _logger.debug("Offline cycle enqueue failed for %s: %s", reg_u, _enq_exc)
+        summary["accepted"] += len(pos_res)
+        summary["enqueued"] += int(enq)
+        summary["rejected_neg_sharpe"] += max(0, len(exprs) - len(pos_res))
+        summary["per_region"][reg_u] = {"status": "SCREENED", "accepted": len(pos_res), "enqueued": int(enq)}
     return summary
