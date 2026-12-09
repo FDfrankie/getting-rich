@@ -1009,6 +1009,8 @@ def pop_prescreened_batch(
     batch_size: int = 5,
     *,
     lease_seconds: int = 900,
+    min_sharpe: float = 1.05,
+    min_fitness: float = 0.70,
 ) -> list[dict[str, Any]]:
     """Claim top PENDING_API_UNLOCK offline pre-screened pure-PV alphas with 900s lease recovery."""
     from quant_core.db import managed_connection
@@ -1045,13 +1047,13 @@ def pop_prescreened_batch(
             SELECT expr_hash, expression, local_sharpe, local_fitness, {sel_reg} AS reg, {sel_dly} AS dly
             FROM local_prescreened_alphas
             WHERE status = 'PENDING_API_UNLOCK'
-              AND local_sharpe >= 0.80
-              AND local_fitness >= 0.50
+              AND local_sharpe >= ?
+              AND local_fitness >= ?
               AND UPPER(COALESCE({sel_reg}, 'USA')) != 'AMR'
             ORDER BY local_fitness DESC, local_sharpe DESC
             LIMIT ?
             """,
-            (max(10, int(batch_size) * 10),),
+            (float(min_sharpe), float(min_fitness), max(10, int(batch_size) * 10)),
         ).fetchall()
         # Interleave across regions so no single batch is USA-only; prioritize CHN first during CAC 2026
         by_reg: dict[str, list[tuple]] = {}

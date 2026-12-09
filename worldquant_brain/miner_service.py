@@ -89,6 +89,21 @@ def _is_rate_or_auth_cooldown(text: str) -> bool:
     return "429" in low or "rate" in low or "rate_limited" in low or "too many requests" in low or "captcha" in low or "authentication" in low
 
 
+def _extract_daily_sim_remaining(text: str) -> int | None:
+    m = re.search(r"(\d+)\s+simulations?\s+away\s+from\s+breaching\s+the\s+daily\s+simulation\s+limit", str(text or ""), re.IGNORECASE)
+    return int(m.group(1)) if m else None
+
+
+def _next_est_sim_reset_utc_iso() -> str:
+    """Return next 00:05 EST (UTC-5) reset timestamp as UTC ISO string."""
+    from datetime import datetime, timedelta, timezone
+
+    est_tz = timezone(timedelta(hours=-5))
+    now_est = datetime.now(timezone.utc).astimezone(est_tz)
+    next_reset_est = (now_est + timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+    return next_reset_est.astimezone(timezone.utc).isoformat()
+
+
 def compute_rate_limit_backoff_sec(
     consecutive_429_batches: int,
     *,
@@ -891,7 +906,7 @@ def run_headless_miner(
         vault.db_path,
         seed_sharpe_threshold=seed_sharpe_threshold,
         max_stage2_variants_per_seed=get_int_env("BRAIN_MAX_STAGE2_VARIANTS", 4),
-        stage1_to_stage2_ratio=get_int_env("BRAIN_STAGE1_PER_STAGE2", 1),
+        stage1_to_stage2_ratio=get_int_env("BRAIN_STAGE1_PER_STAGE2", 2),
     )
     if not datasets_fields:
         if datasets:
@@ -1014,6 +1029,14 @@ def run_headless_miner(
                 stats["failed"] += 1
                 batch_failed += 1
                 err_s = str(r.get("error") or r.get("status") or "").strip()
+                _warn_s = str(r.get("sim_warning") or "").strip()
+                for _lim_txt in (err_s, _warn_s):
+                    _rem_sim = _extract_daily_sim_remaining(_lim_txt)
+                    if _rem_sim is not None:
+                        _daily_sim_guard["remaining"] = _rem_sim
+                        if _rem_sim <= get_int_env("BRAIN_DAILY_SIM_CONSERVE_AT", 300) and not _daily_sim_guard["conserve_mode"]:
+                            _daily_sim_guard["conserve_mode"] = True
+                            print(f"[DAILY_SIM_CONSERVE] BRAIN remaining daily sims={_rem_sim} <= 300; pausing blind STAGE1 exploration for today EST", flush=True)
                 _m_unk = re.search(r'unknown variable\s+"([A-Za-z_][A-Za-z0-9_]*)"', err_s, re.IGNORECASE)
                 if _m_unk:
                     _quarantine_bad_field(_m_unk.group(1), "unknown_variable")
@@ -1037,6 +1060,14 @@ def run_headless_miner(
                 continue
             stats["completed"] += 1
             batch_completed += 1
+            _daily_sim_guard["conc_429_streak"] = 0
+            _warn_ok = str(r.get("sim_warning") or "").strip()
+            _rem_ok = _extract_daily_sim_remaining(_warn_ok)
+            if _rem_ok is not None:
+                _daily_sim_guard["remaining"] = _rem_ok
+                if _rem_ok <= get_int_env("BRAIN_DAILY_SIM_CONSERVE_AT", 300) and not _daily_sim_guard["conserve_mode"]:
+                    _daily_sim_guard["conserve_mode"] = True
+                    print(f"[DAILY_SIM_CONSERVE] BRAIN remaining daily sims={_rem_ok} <= 300; pausing blind STAGE1 exploration for today EST", flush=True)
             if r.get("stage") == "STAGE2":
                 stats["refined"] += 1
             try:
@@ -1388,6 +1419,34 @@ def run_headless_miner(
 
     _consec_zero: dict[str, Any] = {"count": 0, "last_err": "", "reauth_attempts": 0}
     _consec_429: dict[str, int] = {"count": 0}
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    _est_tz = _tz(_td(hours=-5))
+    def _current_est_date() -> str:
+        return _dt.now(_tz.utc).astimezone(_est_tz).strftime("%Y-%m-%d")
+    _daily_sim_guard: dict[str, Any] = {
+        "est_date": _current_est_date(),
+        "remaining": None,
+        "conserve_mode": False,
+        "conc_429_streak": 0,
+    }
+    _known_bad_exact: set[tuple[str, str]] = set()
+    try:
+        import json as _kbad_json
+        with managed_connection(str(vault.db_path), timeout=3.0, readonly=True) as _kbad_conn:
+            _kbad_tbls = {r[0] for r in _kbad_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "funnel_reference_db" in _kbad_tbls:
+                for _ke, _ks in _kbad_conn.execute(
+                    "SELECT expression, settings_json FROM funnel_reference_db WHERE outcome='REJECTED' AND sharpe IS NOT NULL AND sharpe < 0.35 ORDER BY rowid DESC LIMIT 4000"
+                ).fetchall():
+                    try:
+                        _kr = str((_kbad_json.loads(_ks or "{}") or {}).get("region") or "USA").strip().upper() or "USA"
+                    except Exception:
+                        _kr = "USA"
+                    _ke_n = " ".join(str(_ke or "").strip().split())
+                    if _ke_n:
+                        _known_bad_exact.add((_kr, _ke_n))
+    except Exception:
+        pass
     # P111: sustainable AIMD initial cap=6 + dispatch jitter
     _aimd: dict[str, int] = {"cap": max(1, min(6, eff_workers)), "clean_streak": 0}
     _ra_probe_state: dict[str, float] = {"last_ts": 0.0, "idx": 0}
@@ -1739,9 +1798,16 @@ def run_headless_miner(
                                 auth_blocked = True
                             elif _handle_batch_results(batch_res):
                                 _is_conc = any("CONCURRENT_SIMULATION" in str(r.get("error") or "").upper() for r in (batch_res or []))
+                                if _is_conc:
+                                    _daily_sim_guard["conc_429_streak"] = int(_daily_sim_guard.get("conc_429_streak", 0)) + 1
                                 wait_s = compute_rate_limit_backoff_sec(max(1, _consec_429["count"]), concurrent_limit=_is_conc)
                                 cooldown_until = max(cooldown_until, time.monotonic() + wait_s)
                                 print(f"[COOLDOWN] Hit BRAIN 429/{'concurrent' if _is_conc else 'auth'} throttle (streak={_consec_429['count']}); pausing new dispatches for {int(wait_s)}s")
+                                _rem_g = _daily_sim_guard.get("remaining")
+                                if infinite and _rem_g is not None and int(_rem_g) <= 60 and _daily_sim_guard["conc_429_streak"] >= 2:
+                                    print(f"[DAILY_SIM_LIMIT_REACHED] Remaining~{_rem_g} & 429 limit hit; switching to offline local mining until EST midnight reset.", flush=True)
+                                    wait_in_auth_standby(_next_est_sim_reset_utc_iso(), heartbeat_sec=45.0, standby_prescreen_fn=_standby_prescreen)
+                                    _daily_sim_guard.update({"est_date": _current_est_date(), "remaining": None, "conserve_mode": False, "conc_429_streak": 0})
                         except Exception as exc:
                             stats["failed"] += 1
                             print(f"[BATCH_ERROR] {exc}")
@@ -1753,9 +1819,16 @@ def run_headless_miner(
                                     _aimd["cap"], _aimd["clean_streak"], hit_rate_limit=True, max_cap=eff_workers
                                 )
                                 _is_conc_exc = "CONCURRENT_SIMULATION" in str(exc).upper()
+                                if _is_conc_exc:
+                                    _daily_sim_guard["conc_429_streak"] = int(_daily_sim_guard.get("conc_429_streak", 0)) + 1
                                 wait_s = compute_rate_limit_backoff_sec(_consec_429["count"], concurrent_limit=_is_conc_exc)
                                 cooldown_until = max(cooldown_until, time.monotonic() + wait_s)
                                 print(f"[COOLDOWN] Hit BRAIN 429/{'concurrent' if _is_conc_exc else 'auth'} exception (streak={_consec_429['count']}); pausing new dispatches for {int(wait_s)}s")
+                                _rem_g = _daily_sim_guard.get("remaining")
+                                if infinite and _rem_g is not None and int(_rem_g) <= 60 and _daily_sim_guard["conc_429_streak"] >= 2:
+                                    print(f"[DAILY_SIM_LIMIT_REACHED] Remaining~{_rem_g} & 429 exception hit; switching to offline local mining until EST midnight reset.", flush=True)
+                                    wait_in_auth_standby(_next_est_sim_reset_utc_iso(), heartbeat_sec=45.0, standby_prescreen_fn=_standby_prescreen)
+                                    _daily_sim_guard.update({"est_date": _current_est_date(), "remaining": None, "conserve_mode": False, "conc_429_streak": 0})
                     else:
                         still_running.append(fut)
                 in_flight = still_running
@@ -1928,7 +2001,20 @@ def run_headless_miner(
                     _port_dispatched_cycle = 0
                     _empty_dispatch_streak = 0
                     while len(in_flight) < dispatch_cap and time.monotonic() < deadline:
+                        _now_est_d = _current_est_date()
+                        if _daily_sim_guard["est_date"] != _now_est_d:
+                            _daily_sim_guard.update({"est_date": _now_est_d, "remaining": None, "conserve_mode": False, "conc_429_streak": 0})
+                        elif (not _daily_sim_guard["conserve_mode"]) and (stats["completed"] + stats["failed"]) >= get_int_env("BRAIN_POST_QUOTA_STAGE1_SOFT_CAP", 1200):
+                            try:
+                                with managed_connection(str(vault.db_path), timeout=2.0, readonly=True) as _qchk:
+                                    _q_cnt = int((_qchk.execute("SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date = ?", (_now_est_d,)).fetchone() or [0])[0])
+                                    if _q_cnt >= max_daily:
+                                        _daily_sim_guard["conserve_mode"] = True
+                                        print(f"[DAILY_SIM_CONSERVE] Daily submission quota ({_q_cnt}/{max_daily}) filled for {_now_est_d}; conserving Stage-1 sims", flush=True)
+                            except Exception:
+                                pass
                         batch: list[dict[str, Any]] = []
+                        # Priority 1: Freshly promoted high-conviction seeds -> FULL 10Y
                         if stage2_full_promote_queue:
                             _promo_batch = [stage2_full_promote_queue.pop(0) for _ in range(min(eff_batch, len(stage2_full_promote_queue)))]
                             for _pi in _promo_batch:
@@ -1936,37 +2022,25 @@ def run_headless_miner(
                                 _ps["simulationMode"] = "FULL"
                                 _pi["settings"] = _ps
                             batch = _promo_batch
-                        # P117_PRIORITY_DRAIN_FULL_SIM: Drain all pending FULL 10Y retests immediately without _port_budget throttle
-                        if not batch and reserve_retest_engine is not None and reserve_retest_engine.pending_count() > 0:
-                            batch = reserve_retest_engine.pop_next_batch(batch_size=eff_batch)
-                            if batch:
-                                _port_dispatched_cycle += 1
-                        if not batch and pv_panel_ready and (stats["batches"] % 5 == 0):
+                        # Priority 2 (New-Sim-First): Locally prescreened high-bar PV candidates (no longer % 5 throttled)
+                        if not batch and pv_panel_ready:
                             try:
                                 from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
-                                _pre_b = pop_prescreened_batch(vault.db_path, batch_size=eff_batch)
+                                _pre_min_sh = 1.25 if _daily_sim_guard["conserve_mode"] else 1.15
+                                _pre_min_fit = 0.80 if _daily_sim_guard["conserve_mode"] else 0.75
+                                _pre_b = pop_prescreened_batch(
+                                    vault.db_path,
+                                    batch_size=eff_batch,
+                                    min_sharpe=_pre_min_sh,
+                                    min_fitness=_pre_min_fit,
+                                )
                                 if _pre_b:
                                     batch = _pre_b
                             except Exception as _pre_exc:
                                 _logger.debug("pop_prescreened_batch skipped: %s", _pre_exc)
-                        if not batch and consultant_port_queue and _port_dispatched_cycle < _port_budget:
-                            batch = consultant_port_queue.pop(0)
-                            if batch:
-                                _port_dispatched_cycle += 1
-                        if not batch and (stats["batches"] % 2 == 0):
-                            try:
-                                from worldquant_brain.near_miss_rescuer import load_near_miss_rescue_batch
-                                _nm_b = load_near_miss_rescue_batch(
-                                    vault.db_path,
-                                    limit=eff_batch,
-                                    min_sharpe=1.30,
-                                    min_fitness=0.70,
-                                )
-                                if _nm_b:
-                                    batch = _nm_b
-                            except Exception as _nm_exc:
-                                _logger.debug("load_near_miss_rescue_batch skipped: %s", _nm_exc)
-                        if not batch:
+                        # Priority 3 (New-Sim-First): Explore & filter NEW candidates from TwoStageAlphaFunnel BEFORE modifying existing alphas
+                        _ran_local_prescreen = False
+                        if not batch and not _daily_sim_guard["conserve_mode"]:
                             # P132: Weighted campaign rotation across CAC 2026 (CHN) + GM (KOR/TWN/HKG) + Gold 10 regions (excl AMR)
                             if infinite and is_consultant_mode() and stats["batches"] > 0 and (stats["batches"] % 6 == 0):
                                 try:
@@ -1990,6 +2064,61 @@ def run_headless_miner(
                                 print(f"[FUNNEL_NEXT_BATCH_ERROR] {_nb_exc}")
                                 time.sleep(1.0)
                                 break
+                            if batch and _known_bad_exact:
+                                batch = [
+                                    _bi for _bi in batch
+                                    if str(_bi.get("stage") or "STAGE1").upper() != "STAGE1"
+                                    or (
+                                        str((_bi.get("settings") or {}).get("region") or "USA").strip().upper() or "USA",
+                                        " ".join(str(_bi.get("expression") or "").strip().split()),
+                                    ) not in _known_bad_exact
+                                ]
+                            if pv_panel_ready and batch:
+                                _has_prot_pre = any(
+                                    bool(x.get("job_id")) or str(x.get("stage") or "").upper() == "STAGE2_FULL_PROMOTE"
+                                    for x in batch
+                                    if isinstance(x, Mapping)
+                                )
+                                if not _has_prot_pre:
+                                    _ran_local_prescreen = True
+                                    try:
+                                        _batch_reg = str((batch[0].get("settings") or {}).get("region") or "USA").strip().upper() or "USA"
+                                        from worldquant_brain.local_cs_screener import load_panel_for_region
+                                        _pv_panel = load_panel_for_region(_batch_reg, allow_download=False)
+                                        if _pv_panel is None and local_screener is not None:
+                                            _pv_panel = getattr(local_screener, "_panel", None) or local_screener.load_or_fetch_panel(allow_download=False)
+                                        if _pv_panel:
+                                            _pre_len = len(batch)
+                                            batch = prescreen_pure_pv_batch_if_ready(batch, _pv_panel, db_path=vault.db_path)
+                                            if len(batch) < _pre_len:
+                                                _ps_msg = f"[P99_LOCAL_PRESCREEN] Region={_batch_reg} filtered {_pre_len} -> {len(batch)} (pure-PV screened, non-PV bypassed)"
+                                                print(_ps_msg, flush=True)
+                                                _logger.info(_ps_msg)
+                                    except Exception as _sc_exc:
+                                        print(f"[P99_LOCAL_PRESCREEN_WARN] {_sc_exc}")
+                        # Priority 4 (Fallback ONLY when NO qualifying new sims were ready or conserve_mode active): improve/port/retest existing alphas
+                        # P117_PRIORITY_DRAIN_FULL_SIM
+                        if not batch and reserve_retest_engine is not None and reserve_retest_engine.pending_count() > 0:
+                            batch = reserve_retest_engine.pop_next_batch(batch_size=eff_batch)
+                            if batch:
+                                _port_dispatched_cycle += 1
+                        if not batch and consultant_port_queue and _port_dispatched_cycle < _port_budget:
+                            batch = consultant_port_queue.pop(0)
+                            if batch:
+                                _port_dispatched_cycle += 1
+                        if not batch:
+                            try:
+                                from worldquant_brain.near_miss_rescuer import load_near_miss_rescue_batch
+                                _nm_b = load_near_miss_rescue_batch(
+                                    vault.db_path,
+                                    limit=eff_batch,
+                                    min_sharpe=1.35,
+                                    min_fitness=0.75,
+                                )
+                                if _nm_b:
+                                    batch = _nm_b
+                            except Exception as _nm_exc:
+                                _logger.debug("load_near_miss_rescue_batch skipped: %s", _nm_exc)
                         if not batch:
                             exhausted = True
                             break
@@ -1998,7 +2127,7 @@ def run_headless_miner(
                             for x in batch
                             if isinstance(x, Mapping)
                         )
-                        if pv_panel_ready and batch and not _has_protected_job:
+                        if pv_panel_ready and batch and not _has_protected_job and not _ran_local_prescreen:
                             try:
                                 _batch_reg = str((batch[0].get("settings") or {}).get("region") or "USA").strip().upper() or "USA"
                                 from worldquant_brain.local_cs_screener import load_panel_for_region
@@ -2272,16 +2401,16 @@ def prescreen_pure_pv_batch_if_ready(
             continue
         eff_panel = attach_panel_groups(eff_panel)
         _batch_neut = str((reg_items[0].get("settings") or {}).get("neutralization") or "SUBINDUSTRY").strip().upper()
-        _min_sh_gate = 1.05 if reg_u == "CHN" else 0.80
-        _min_fit_gate = 0.60 if reg_u == "CHN" else 0.50
+        _min_sh_gate = 1.30 if reg_u == "CHN" else 1.15
+        _min_fit_gate = 0.85 if reg_u == "CHN" else 0.70
         res_list = prescreen_candidates(
             [str(b.get("expression") or "") for b in reg_items],
             eff_panel,
             min_sharpe=_min_sh_gate,
             min_fitness=_min_fit_gate,
             min_turnover=0.02,
-            max_turnover=0.62,
-            max_self_corr=0.55,
+            max_turnover=0.60,
+            max_self_corr=0.50,
             bypass_non_pv=True,
             require_half_split_consistency=True,
             cost_bps=1.5,
@@ -2293,7 +2422,7 @@ def prescreen_pure_pv_batch_if_ready(
         if db_path is not None:
             strong = [
                 r for r in res_list
-                if r.passed and not r.bypassed_non_pv and r.local_sharpe >= 0.90 and r.local_fitness >= 0.55
+                if r.passed and not r.bypassed_non_pv and r.local_sharpe >= 1.20 and r.local_fitness >= 0.75
             ]
             if strong:
                 try:

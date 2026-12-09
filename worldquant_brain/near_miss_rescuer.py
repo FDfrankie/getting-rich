@@ -245,7 +245,8 @@ def load_near_miss_rescue_batch(
         # Priority 2: Funnel recent measured NEAR_MISS / strong-negative results (last 14d first)
         if "funnel_reference_db" in tables:
             f_cols = {r[1] for r in conn.execute("PRAGMA table_info(funnel_reference_db)").fetchall()}
-            f_recency = "(CASE WHEN COALESCE(created_at, '') >= datetime('now', '-14 days') THEN 0 ELSE 1 END) ASC, " if "created_at" in f_cols else ""
+            _ts_col = "updated_at" if "updated_at" in f_cols else ("created_at" if "created_at" in f_cols else "")
+            f_recency = f"(CASE WHEN COALESCE({_ts_col}, '') >= datetime('now', '-14 days') THEN 0 ELSE 1 END) ASC, " if _ts_col else ""
             ref_rows = conn.execute(
                 f"""
                 SELECT expression, sharpe, fitness, turnover, settings_json, outcome
@@ -427,10 +428,10 @@ def run_offline_cooldown_prescreen_cycle(
     *,
     regions: Sequence[str] = ("CHN", "ASI", "KOR", "TWN", "HKG", "USA", "EUR", "JPN", "IND", "GBR", "DEU", "GLB"),
     candidate_expressions: Sequence[str] | None = None,
-    min_local_sharpe: float = 0.80,
+    min_local_sharpe: float = 1.15,
     seed_offset: int = 0,
 ) -> dict[str, Any]:
-    """P109/P133: Continuous multi-region offline local alpha mining & DB queuing when BRAIN session is expired or throttled."""
+    """P109/P136: Tightened continuous multi-region offline local alpha mining & DB queuing when BRAIN session is expired or throttled."""
     from worldquant_brain.consultant_rules import get_region_profile
     from worldquant_brain.local_alpha_prescreener import (
         enqueue_prescreened_candidates,
@@ -464,16 +465,16 @@ def run_offline_cooldown_prescreen_cycle(
         )
         prof = get_region_profile(reg_u)
         neut = str(prof.preferred_neutralizations[0] if prof.preferred_neutralizations else "SUBINDUSTRY")
-        eff_sh = max(float(min_local_sharpe), 1.05 if reg_u == "CHN" else 0.80)
-        eff_fit = 0.60 if reg_u == "CHN" else 0.50
+        eff_sh = float(min_local_sharpe) * 1.13 if reg_u == "CHN" else float(min_local_sharpe)
+        eff_fit = max(0.45, round(eff_sh * 0.62, 2))
         res_list = prescreen_candidates(
             exprs,
             panel,
             min_sharpe=eff_sh,
             min_fitness=eff_fit,
             min_turnover=0.02,
-            max_turnover=0.60,
-            max_self_corr=0.55,
+            max_turnover=0.45,
+            max_self_corr=0.50,
             bypass_non_pv=False,
             require_half_split_consistency=True,
             cost_bps=1.5,

@@ -124,7 +124,11 @@ class BrainSimAPIMixin:
                 retry_after = min(30.0, max(hdr_ra, float(2 ** (attempt + 1))))
                 logger.warning("POST /simulations hit 429 rate limit. Retry-After: %.1fs", retry_after)
                 if attempt >= max_retries:
-                    response.raise_for_status()
+                    _detail_429 = mask_sensitive_data(str(getattr(response, "text", "") or "")[:240])
+                    raise requests.HTTPError(
+                        f"429 Client Error: Too Many Requests ({_detail_429}) for url: {url}",
+                        response=response,
+                    )
                 time.sleep(retry_after)
                 continue
             elif response.status_code in (502, 503, 504):
@@ -297,6 +301,7 @@ class BrainSimAPIMixin:
                     if has_valid_metrics
                     else "模擬完成但未取得有效 Sharpe/Fitness 指標",
                     "error": None if has_valid_metrics else "Missing Sharpe or Fitness in simulation result",
+                    "sim_warning": str(last.get("message") or "") if status == "WARNING" else "",
                     "raw": alpha_data or last,
                     "location": location,
                     "deduplicated": False,

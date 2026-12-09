@@ -1027,7 +1027,8 @@ def simulate_multi_alpha(
                 for idx in range(len(items))
             ]
         if code == 429 or _is_rate_limit_error(resp_text):
-            err_msg = f"Multi-sim rate-limited (HTTP {code}: 429 Too Many Requests)"
+            _detail_429 = str(resp_text or "").strip()[:180]
+            err_msg = f"Multi-sim rate-limited (HTTP {code}: {_detail_429 or '429 Too Many Requests'})"
             return [
                 {
                     "success": False,
@@ -1153,6 +1154,7 @@ def simulate_multi_alpha(
             {
                 "success": bool(has_valid_metrics),
                 "status": "COMPLETED" if has_valid_metrics else "INCOMPLETE_METRICS",
+                "sim_warning": str(c_data.get("message") or "") if isinstance(c_data, Mapping) else "",
                 "alpha_id": alpha_id,
                 "expression": expr,
                 "settings": sett,
