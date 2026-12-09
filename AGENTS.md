@@ -1,5 +1,9 @@
 # Antigravity Quant — AI Agent Contract (Thin Layer)
 
+## AI Fast-Bootstrap (Read First Every Session)
+- Check `_staging/PENDING_UPGRADE_*.json` first: if present, execute its `apply_cmd`, verify, and delete the `_staging/` transient bundle (Delete-After-Apply).
+- Single Source of Truth: `PATCH_REGISTRY.json` (`head_applied_patch`, `next_patch_id`, `active_kb`), `PROJECT_MANIFEST.json`, and `docs/AI_QUANT_HOT_INDEX.md`.
+
 ## Architecture & Source of Truth
 - **Repository**: GitHub `FDfrankie/getting-rich` (portable workspace root; never hardcode local drive letters).
 - **Manifest & Patch Registry**: `PROJECT_MANIFEST.json` (generated via `python -B scripts/generate_project_manifest.py`) and `PATCH_REGISTRY.json` (single source of truth for `next_patch_id`, active KBs, and canonical scripts).

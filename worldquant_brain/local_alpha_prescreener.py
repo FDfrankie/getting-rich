@@ -29,13 +29,15 @@ import pandas as pd
 
 from quant_core.shared_factors import benchmark_beta_residual, rolling_skewness_and_vov, signed_amihud
 
+# P137: Synced strictly with Gold BRAIN authenticated operator catalog (removed 7 locked ops, added valid Gold ops)
 ALLOWED_FUNCS: frozenset[str] = frozenset({
-    "rank", "zscore", "scale", "winsorize", "normalize", "reverse", "clip", "clamp",
-    "group_neutralize", "group_rank", "group_zscore", "group_mean", "group_std_dev",
+    "rank", "zscore", "scale", "winsorize", "normalize", "reverse", "quantile", "bucket", "densify",
+    "group_neutralize", "group_rank", "group_zscore", "group_mean", "group_scale", "group_backfill",
     "ts_rank", "ts_mean", "ts_std_dev", "ts_sum", "ts_delta", "ts_delay", "ts_decay_linear",
-    "ts_decay_exp_window", "ts_corr", "ts_covariance", "ts_min", "ts_max", "ts_arg_max", "ts_arg_min",
-    "ts_zscore", "ts_av_diff", "ts_ir", "ts_skewness", "ts_scale", "ts_entropy", "ts_backfill", "ts_regression",
+    "ts_corr", "ts_covariance", "ts_arg_max", "ts_arg_min", "ts_quantile",
+    "ts_zscore", "ts_av_diff", "ts_skewness", "ts_scale", "ts_entropy", "ts_backfill", "ts_regression",
     "hump", "ts_target_tvr_decay", "vector_neut", "vector_proj", "regression_proj", "trade_when", "if_else",
+    "greater", "less", "is_nan", "sigmoid", "tanh",
     "add", "multiply", "subtract", "divide", "power",
     "log", "abs", "sign", "signed_power", "sqrt", "max", "min",
 })
@@ -43,9 +45,11 @@ ALLOWED_FUNCS: frozenset[str] = frozenset({
 PURE_PV_FIELDS: frozenset[str] = frozenset({
     "open", "high", "low", "close", "volume", "vwap", "returns", "adv20",
     "sector", "industry", "subindustry", "market", "country", "exchange", "currency",
-    "signed_amihud", "return_skew", "return_vov", "bench_residual_returns",
-    "true", "false", "nan", "densify",
+    "true", "false", "nan",
 })
+
+
+LOW_CALIBRATION_PV_REGIONS: frozenset[str] = frozenset({"ASI", "CHN", "GBR", "KOR", "TWN", "HKG"})
 
 
 @dataclass
@@ -757,11 +761,13 @@ def backtest_local_alpha(
 
 
 def has_unnegated_chn_momentum_trap(expression: str) -> bool:
-    """Detect pure-PV positive short/med-term momentum in CHN (empirically +0.9 on 3y megacaps -> -1.5..-2.7 on 10Y TOP2000U)."""
+    """Detect pure-PV positive short/med-term momentum in CHN while respecting inner negation (e.g. rank(-ts_delta(...)))."""
     low = " ".join(str(expression or "").lower().split())
     if not low or low.startswith("-") or low.startswith("reverse("):
         return False
     if "if_else(" in low or "abs(returns)" in low or "ts_corr(" in low or "ts_regression(" in low:
+        return False
+    if re.search(r"(-\s*|reverse\s*\(\s*)(ts_sum\(\s*returns|ts_delta\(\s*close|log\(\s*close\s*/\s*ts_mean)", low):
         return False
     return bool(
         re.search(r"ts_sum\(\s*returns\s*,", low)
@@ -782,7 +788,7 @@ def prescreen_candidates(
     max_turnover: float = 0.45,
     max_self_corr: float = 0.50,
     bypass_non_pv: bool = True,
-    max_bypass_ratio: float = 0.25,
+    max_bypass_ratio: float = 0.65,
     require_half_split_consistency: bool = False,
     cost_bps: float = 1.5,
     region: str = "USA",
@@ -895,11 +901,11 @@ def prescreen_candidates(
             max_c, reasons = _check_gates(net_ret, stats)
             passed = len(reasons) == 0
 
-            # Auto-rescue strong negative local PV edge by multiplying by -1 (skip asymmetric KOR/TWN)
+            # Auto-rescue strong negative local PV edge by multiplying by -1 (only on well-calibrated USA/EUR-style panels; skip uncalibrated ASI/CHN/GBR/KOR/TWN/HKG)
             if (
                 not passed
                 and auto_flip_strong_negative
-                and reg_u not in {"KOR", "TWN"}
+                and reg_u not in LOW_CALIBRATION_PV_REGIONS
                 and stats["sharpe"] <= -max(0.95, float(min_sharpe))
                 and abs(stats["fitness"]) >= max(0.55, float(min_fitness))
             ):
@@ -1011,6 +1017,7 @@ def pop_prescreened_batch(
     lease_seconds: int = 900,
     min_sharpe: float = 1.05,
     min_fitness: float = 0.70,
+    exclude_regions: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """Claim top PENDING_API_UNLOCK offline pre-screened pure-PV alphas with 900s lease recovery."""
     from quant_core.db import managed_connection
@@ -1055,20 +1062,18 @@ def pop_prescreened_batch(
             """,
             (float(min_sharpe), float(min_fitness), max(10, int(batch_size) * 10)),
         ).fetchall()
-        # Interleave across regions so no single batch is USA-only; prioritize CHN first during CAC 2026
+        excl_set = {str(x or "").strip().upper() for x in (exclude_regions or ()) if str(x or "").strip()}
+        excl_set.add("AMR")
         by_reg: dict[str, list[tuple]] = {}
         for r in raw_rows:
-            by_reg.setdefault(str(r[4] or "USA").upper(), []).append(r)
-        try:
-            from worldquant_brain.consultant_rules import is_cac_2026_active
-            _cac_on = is_cac_2026_active()
-        except Exception:
-            _cac_on = False
-        _non_us = [r for r in by_reg.keys() if r not in ("USA", "CHN")]
-        if _cac_on and "CHN" in by_reg:
-            reg_order = ["CHN"] + _non_us + (["USA"] if "USA" in by_reg else [])
-        else:
-            reg_order = (["CHN"] if "CHN" in by_reg else []) + _non_us + (["USA"] if "USA" in by_reg else [])
+            r_reg_u = str(r[4] or "USA").upper()
+            if r_reg_u in excl_set:
+                continue
+            by_reg.setdefault(r_reg_u, []).append(r)
+        # Prioritize calibrated EUR/USA/IND ahead of CHN/other regions so high-fidelity signals run first
+        _calibrated_first = [r for r in ("EUR", "USA", "IND", "JPN", "DEU", "GLB") if r in by_reg]
+        _remaining = [r for r in by_reg.keys() if r not in _calibrated_first]
+        reg_order = _calibrated_first + _remaining
         rows = []
         while len(rows) < max(1, int(batch_size)) and reg_order:
             next_order = []

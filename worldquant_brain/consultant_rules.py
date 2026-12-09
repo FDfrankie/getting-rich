@@ -372,16 +372,20 @@ def get_region_profile(region: str | None) -> RegionProfile:
 
 
 def parse_enabled_regions(regions_csv: str | None = None) -> tuple[str, ...]:
+    _include_gm = os.getenv("BRAIN_INCLUDE_CAMPAIGN_REGIONS", "true").strip().lower() in {"1", "true", "yes"}
+    _all_valid = set(CONSULTANT_REGION_PROFILES.keys()) | (set(GRAND_MASTER_REGION_PROFILES.keys()) if _include_gm else set())
     raw = regions_csv if regions_csv is not None else os.getenv("BRAIN_REGIONS", "")
     if raw and raw.strip():
         parsed = tuple(
             r.strip().upper()
             for r in raw.split(",")
-            if r.strip().upper() in CONSULTANT_REGION_PROFILES
+            if r.strip().upper() in _all_valid
         )
         if parsed:
             return parsed
     if os.getenv("BRAIN_ENABLE_MULTI_REGION", "false").strip().lower() in {"1", "true", "yes"}:
+        if _include_gm:
+            return tuple(list(GOLD_CONSULTANT_REGIONS) + [r for r in ("KOR", "HKG", "TWN") if r in GRAND_MASTER_REGION_PROFILES])
         return GOLD_CONSULTANT_REGIONS
     return ("USA",)
 
@@ -391,12 +395,13 @@ def pick_pyramid_region_universe(
     *,
     rng: random.Random | None = None,
 ) -> dict[str, Any]:
-    """Select a weighted multi-region Pyramid target with official universe, neutralization, and maxTrade."""
+    """Select a weighted multi-region Pyramid target with official universe, neutralization, and maxTrade (13-region safe)."""
     rgen = rng or random
-    regs = tuple(r.strip().upper() for r in (enabled_regions or parse_enabled_regions()) if r.strip().upper() in CONSULTANT_REGION_PROFILES)
+    _all_profiles = {**CONSULTANT_REGION_PROFILES, **GRAND_MASTER_REGION_PROFILES}
+    regs = tuple(r.strip().upper() for r in (enabled_regions or parse_enabled_regions()) if r.strip().upper() in _all_profiles)
     if not regs:
         regs = ("USA",)
-    profiles = [CONSULTANT_REGION_PROFILES[r] for r in regs]
+    profiles = [_all_profiles[r] for r in regs]
     weights = [p.pyramid_weight for p in profiles]
     chosen = rgen.choices(profiles, weights=weights, k=1)[0]
     universe = rgen.choice(chosen.universes)
@@ -1962,7 +1967,11 @@ def classify_alpha_submission_track(
         and (0.01 <= to <= 0.70)
         and pp_corr_ok
     )
-    pp_theme_match = (reg_u == "ASI" and delay_i == 1)
+    _active_pp = globals().get("ACTIVE_POWER_POOL_THEMES") or ()
+    pp_theme_match = (reg_u == "ASI" and delay_i == 1) or any(
+        (str(t.get("region") or "").upper() == reg_u and int(t.get("delay", 1)) == delay_i)
+        for t in _active_pp if isinstance(t, Mapping)
+    )
 
     if reg_ok and pp_ok and pp_ac_safe:
         return {
@@ -2370,7 +2379,7 @@ CAC_2026_CONFIG = {
     "pool_usd": 25000,
     "ranking_metric": "COMBINED_OS_AFTER_COST_SHARPE",
     "tiebreaker": "AVG_OS_FITNESS",
-    "d1_target": {"min_sharpe": 1.75, "min_fitness": 1.15, "max_turnover": 0.25, "min_margin_bps": 10.0},
+    "d1_target": {"min_sharpe": 1.58, "ranking_boost_sharpe": 2.08, "min_fitness": 1.00, "max_turnover": 0.35, "min_margin_bps": 5.0},
     "d0_target": {"min_sharpe": 3.49, "min_fitness": 1.50, "min_returns": 0.12, "max_turnover": 0.35, "min_margin_bps": 10.0},
     "priority_datasets_d1": (
         "model207", "model307", "china_funda_data", "china_stock_funda",

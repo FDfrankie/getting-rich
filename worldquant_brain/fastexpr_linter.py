@@ -255,6 +255,27 @@ def lint_fastexpr(
             warnings.append(f"FE12: short-window ts_delta with decay={decay_val}<6 and no ts_decay_linear/hump risks >90% turnover")
             rules.append("FE12")
 
+    # P137/P138 FE14: maxTrade="ON" required for ASI/KOR/TWN/HKG when explicitly provided
+    if sett and "maxTrade" in sett:
+        _reg_u = str(sett.get("region") or "").strip().upper()
+        _mt = str(sett.get("maxTrade") or "OFF").strip().upper()
+        if _reg_u in ("ASI", "KOR", "TWN", "HKG") and _mt != "ON":
+            errors.append(f"FE14: region {_reg_u} requires maxTrade='ON' (got '{_mt}')")
+            rules.append("FE14")
+    if sett:
+        _reg_u = str(sett.get("region") or "").strip().upper()
+        _uni = str(sett.get("universe") or "").strip().upper()
+        if _reg_u and _uni:
+            _rp_u = get_region_profile(_reg_u)
+            if _rp_u.universes and _uni not in _rp_u.universes:
+                warnings.append(f"FE16: universe '{_uni}' not in official {_reg_u} universes {_rp_u.universes}")
+                rules.append("FE16")
+
+    # P137 FE15: rank(vector_neut(...)) anti-pattern warning (breaks orthogonality)
+    if re.search(r"\brank\s*\(\s*vector_neut\s*\(", expr, flags=re.IGNORECASE):
+        warnings.append("FE15: rank(vector_neut(...)) breaks linear orthogonality; wrap vector_neut outside rank or use zscore")
+        rules.append("FE15")
+
     return {
         "ok": len(errors) == 0,
         "errors": errors,

@@ -254,9 +254,11 @@ class MultiSymbolBotManager:
                     _rm = getattr(bot, "risk_manager", None)
                     _init_cap = float(getattr(_rm, "initial_capital", 0.0) or 0.0) if _rm is not None else 0.0
                     _above_prin = bool(_init_cap > 0.0 and _bot_bal >= _init_cap)
-                    _prop_side = pos_side if pos_side in ("LONG", "SHORT") else "LONG"
+                    # P137: Do not force LONG crash-VaR penalty on flat pyramiding bots before signal direction is evaluated
+                    _last_sig_dir = getattr(bot, "_last_signal_dir", 0)
+                    _prop_side = pos_side if pos_side in ("LONG", "SHORT") else ("SHORT" if _last_sig_dir == -1 else "NEUTRAL")
                     est_notional = (
-                        max(10.0, _bot_bal * (2.5 if is_flat else 6.2))
+                        max(10.0, _bot_bal * (3.0 if is_flat else 6.5))
                         if is_pyr
                         else max(10.0, _bot_bal * 0.50)
                     )

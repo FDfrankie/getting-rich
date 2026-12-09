@@ -1379,13 +1379,20 @@ def run_headless_miner(
                     _pending_full_retests = int(_p120_row[0]) if _p120_row else 0
             except Exception:
                 _pending_full_retests = 0
-        if _pending_full_retests > 0:
+        # P137_UNBLOCK_FLUSH_LIVELOCK: Never starve daily submit quota behind background STAGE2 retests
+        _allow_flush_during_retest = os.getenv("BRAIN_ALLOW_FLUSH_DURING_RETEST", "true").strip().lower() in ("1", "true", "yes")
+        if _pending_full_retests > 0 and not _allow_flush_during_retest:
             print(
                 f"[FLUSH_DEFERRED_FOR_FULL_SIM] Holding daily submit until {_pending_full_retests} pending FULL 10Y retest job(s) complete.",
                 flush=True,
             )
             flushed = []
         else:
+            if _pending_full_retests > 0:
+                print(
+                    f"[P137_FLUSH_UNBLOCKED] Proceeding with daily submit alongside {_pending_full_retests} pending STAGE2 retest(s).",
+                    flush=True,
+                )
             flushed = client.flush_daily_candidates(max_daily_submissions=max_daily)
         for sr in (flushed or []):
             aid = str(sr.get("alpha_id") or "")
@@ -2033,6 +2040,7 @@ def run_headless_miner(
                                     batch_size=eff_batch,
                                     min_sharpe=_pre_min_sh,
                                     min_fitness=_pre_min_fit,
+                                    exclude_regions=("ASI", "GBR", "KOR", "TWN", "HKG"),
                                 )
                                 if _pre_b:
                                     batch = _pre_b
@@ -2171,6 +2179,8 @@ def run_headless_miner(
                                         _b_sett["universe"] = _batch_tgt["universe"]
                                         _b_sett["neutralization"] = _batch_tgt["neutralization"]
                                         _b_sett["maxTrade"] = _batch_tgt["maxTrade"]
+                                if str(_b_sett.get("region") or "").strip().upper() == "CHN" and _b_stage == "STAGE1" and str(_b_sett.get("neutralization") or "").strip().upper() in ("", "SUBINDUSTRY"):
+                                    _b_sett["neutralization"] = "SECTOR"
                                 try:
                                     _b_sett = sanitize_regional_sim_settings(_b_sett, consultant_mode=True, quick_mode=(_b_stage == "STAGE1"))
                                 except Exception as _exc:
@@ -2400,9 +2410,19 @@ def prescreen_pure_pv_batch_if_ready(
             kept_pv.extend(reg_items)
             continue
         eff_panel = attach_panel_groups(eff_panel)
+        from worldquant_brain.local_alpha_prescreener import LOW_CALIBRATION_PV_REGIONS
+
         _batch_neut = str((reg_items[0].get("settings") or {}).get("neutralization") or "SUBINDUSTRY").strip().upper()
-        _min_sh_gate = 1.30 if reg_u == "CHN" else 1.15
-        _min_fit_gate = 0.85 if reg_u == "CHN" else 0.70
+        _is_uncal = reg_u in LOW_CALIBRATION_PV_REGIONS
+        if reg_u == "CHN":
+            _min_sh_gate = 1.55
+            _min_fit_gate = 1.00
+        elif _is_uncal:
+            _min_sh_gate = 1.90
+            _min_fit_gate = 1.25
+        else:
+            _min_sh_gate = 1.15
+            _min_fit_gate = 0.70
         res_list = prescreen_candidates(
             [str(b.get("expression") or "") for b in reg_items],
             eff_panel,
@@ -2416,13 +2436,16 @@ def prescreen_pure_pv_batch_if_ready(
             cost_bps=1.5,
             region=reg_u,
             neutralization=_batch_neut,
-            auto_flip_strong_negative=True,
+            auto_flip_strong_negative=(not _is_uncal),
         )
         passed_map: dict[str, Any] = {r.expression: r for r in res_list if r.passed and not r.bypassed_non_pv}
-        if db_path is not None:
+        if db_path is not None and (reg_u not in {"ASI", "GBR", "KOR", "TWN", "HKG"}):
+            _enq_min_sh = 1.55 if reg_u == "CHN" else 1.20
+            _enq_min_fit = 1.00 if reg_u == "CHN" else 0.75
             strong = [
                 r for r in res_list
-                if r.passed and not r.bypassed_non_pv and r.local_sharpe >= 1.20 and r.local_fitness >= 0.75
+                if r.passed and not r.bypassed_non_pv and r.reason != "PASS_AUTO_SIGN_FLIP"
+                and r.local_sharpe >= _enq_min_sh and r.local_fitness >= _enq_min_fit
             ]
             if strong:
                 try:

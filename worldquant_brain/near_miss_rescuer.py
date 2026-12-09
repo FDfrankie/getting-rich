@@ -308,6 +308,12 @@ def load_near_miss_rescue_batch(
                     if _ov_k in mut and mut[_ov_k] is not None:
                         sett[_ov_k] = mut[_ov_k]
                 sett["simulationMode"] = "FULL"
+                if sanitize_regional_sim_settings is not None:
+                    try:
+                        sett = sanitize_regional_sim_settings(sett, consultant_mode=True, quick_mode=False)
+                        sett["simulationMode"] = "FULL"
+                    except Exception:
+                        pass
                 try:
                     from worldquant_brain.fastexpr_linter import lint_fastexpr
                     from worldquant_brain.two_stage_funnel import contains_locked_above_gold_operator
@@ -324,12 +330,6 @@ def load_near_miss_rescue_batch(
                     continue
                 seen_hashes.add(h)
                 new_hist.append((h, m_expr, reg, now_iso))
-                if sanitize_regional_sim_settings is not None:
-                    try:
-                        sett = sanitize_regional_sim_settings(sett, consultant_mode=True, quick_mode=False)
-                        sett["simulationMode"] = "FULL"
-                    except Exception:
-                        pass
                 jobs.append(
                     {
                         "expression": m_expr,
@@ -426,14 +426,15 @@ def _build_offline_pv_candidates(
 def run_offline_cooldown_prescreen_cycle(
     db_path: str | Path,
     *,
-    regions: Sequence[str] = ("CHN", "ASI", "KOR", "TWN", "HKG", "USA", "EUR", "JPN", "IND", "GBR", "DEU", "GLB"),
+    regions: Sequence[str] = ("EUR", "USA", "IND", "CHN"),
     candidate_expressions: Sequence[str] | None = None,
     min_local_sharpe: float = 1.15,
     seed_offset: int = 0,
 ) -> dict[str, Any]:
-    """P109/P136: Tightened continuous multi-region offline local alpha mining & DB queuing when BRAIN session is expired or throttled."""
+    """P109/P138: Calibrated offline local alpha mining & DB queuing (disables blind sign-flips on uncalibrated ASI/CHN/GBR panels)."""
     from worldquant_brain.consultant_rules import get_region_profile
     from worldquant_brain.local_alpha_prescreener import (
+        LOW_CALIBRATION_PV_REGIONS,
         enqueue_prescreened_candidates,
         prescreen_candidates,
     )
@@ -465,7 +466,8 @@ def run_offline_cooldown_prescreen_cycle(
         )
         prof = get_region_profile(reg_u)
         neut = str(prof.preferred_neutralizations[0] if prof.preferred_neutralizations else "SUBINDUSTRY")
-        eff_sh = float(min_local_sharpe) * 1.13 if reg_u == "CHN" else float(min_local_sharpe)
+        _is_uncal = reg_u in LOW_CALIBRATION_PV_REGIONS
+        eff_sh = float(min_local_sharpe) * 1.25 if reg_u == "CHN" else (float(min_local_sharpe) * 1.60 if _is_uncal else float(min_local_sharpe))
         eff_fit = max(0.45, round(eff_sh * 0.62, 2))
         res_list = prescreen_candidates(
             exprs,
@@ -480,7 +482,7 @@ def run_offline_cooldown_prescreen_cycle(
             cost_bps=1.5,
             region=reg_u,
             neutralization=neut,
-            auto_flip_strong_negative=True,
+            auto_flip_strong_negative=(not _is_uncal),
         )
         # P118_NESTED_LOCAL_SHARPE_GUARD: Enforce strictly positive local_sharpe > 0.0 fail-closed
         pos_res = [r for r in res_list if r.passed and not r.bypassed_non_pv and r.local_sharpe > 0.0]

@@ -1451,6 +1451,49 @@ class TwoStageAlphaFunnel:
                     return True
         return False
 
+    def _rank_and_prune_regional_datasets(
+        self,
+        conn: sqlite3.Connection,
+        datasets_fields: Mapping[str, Sequence[str]],
+        *,
+        region: str,
+    ) -> dict[str, Sequence[str]]:
+        """Prune empirically negative/zero-yield regional datasets (>=25 trials, 0>=1.25, avg<=-0.25) and sort best first."""
+        reg_u = str(region or "USA").strip().upper() or "USA"
+        if len(datasets_fields) <= 2:
+            return dict(datasets_fields)
+        stats_map: dict[str, tuple[int, int, float]] = {}
+        try:
+            for ds_k, cnt, ge125, avg_s in conn.execute(
+                """
+                SELECT dataset_id, COUNT(*),
+                       SUM(CASE WHEN sharpe >= 1.25 THEN 1 ELSE 0 END),
+                       AVG(sharpe)
+                FROM funnel_reference_db
+                WHERE UPPER(COALESCE(json_extract(settings_json, '$.region'), 'USA')) = ?
+                  AND sharpe IS NOT NULL AND dataset_id != ''
+                GROUP BY dataset_id
+                """,
+                (reg_u,),
+            ).fetchall():
+                stats_map[str(ds_k or "").strip()] = (int(cnt or 0), int(ge125 or 0), float(avg_s or 0.0))
+        except Exception:
+            stats_map = {}
+        if not stats_map:
+            return dict(datasets_fields)
+
+        surviving: list[tuple[tuple[float, float, float], str, Sequence[str]]] = []
+        for ds_k, f_list in datasets_fields.items():
+            cnt, ge125, avg_s = stats_map.get(str(ds_k), (0, 0, 0.0))
+            if cnt >= 25 and ge125 == 0 and avg_s <= -0.25:
+                continue
+            win_tier = 2.0 if ge125 > 0 else (1.0 if cnt < 10 else 0.0)
+            surviving.append(((win_tier, avg_s, -float(cnt)), ds_k, f_list))
+        if not surviving:
+            return dict(datasets_fields)
+        surviving.sort(key=lambda item: item[0], reverse=True)
+        return {ds_k: f_list for _, ds_k, f_list in surviving}
+
     def pending_refinement_count(self) -> int:
         return len(self._session_refinement_queue)
 
@@ -1726,10 +1769,11 @@ class TwoStageAlphaFunnel:
                 else STAGE1_PROBES
             )
             _cur_region = str(self.base_settings.get("region") or "USA").strip().upper() or "USA"
-            arms = self._ucb_rank_arms(conn, list(datasets_fields.keys()), active_probes, region=_cur_region)
+            eff_datasets_fields = self._rank_and_prune_regional_datasets(conn, datasets_fields, region=_cur_region)
+            arms = self._ucb_rank_arms(conn, list(eff_datasets_fields.keys()), active_probes, region=_cur_region)
             submitted_skels, failure_toks = self._load_reference_guards(conn)
             # P30/P107: Inject untried curated v8 seeds filtered by 10-region Gold whitelist (exclude KOR/TWN/HKG)
-            active_ds_low = {str(k).lower() for k in datasets_fields.keys()}
+            active_ds_low = {str(k).lower() for k in eff_datasets_fields.keys()}
             max_econ = min(3, max(1, batch_size))
             econ_added = 0
             for seed in filter_v8_seeds_for_region(_cur_region, V8_ECONOMIC_HYPOTHESIS_SEEDS):
@@ -1758,6 +1802,8 @@ class TwoStageAlphaFunnel:
                         from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
                         s_sett["region"] = _cur_region
                         s_sett["decay"] = max(int(s_sett.get("decay") or 0), 4)
+                        if _cur_region == "CHN" and str(s_sett.get("neutralization") or "").upper() in ("", "SUBINDUSTRY"):
+                            s_sett["neutralization"] = "SECTOR"
                         s_sett = sanitize_regional_sim_settings(s_sett, consultant_mode=is_cons, quick_mode=True)
                     except Exception:
                         pass
@@ -1795,7 +1841,7 @@ class TwoStageAlphaFunnel:
             _p99_out_limit = batch_size if batch_size > 6 else max(1, batch_size - 1)
             if len(out) < _p99_out_limit and _p99_added < _p99_cap:
                 _p99_region = str(self.base_settings.get("region") or "USA").upper()
-                for _ft_ds, _ft_fields in datasets_fields.items():
+                for _ft_ds, _ft_fields in eff_datasets_fields.items():
                     if len(out) >= _p99_out_limit or _p99_added >= _p99_cap:
                         break
                     if str(_ft_ds or "").lower() == "univ1" or not _ft_fields:
@@ -1857,6 +1903,8 @@ class TwoStageAlphaFunnel:
                                 from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
                                 _fsett["region"] = _p99_region
                                 _fsett["decay"] = max(int(_fsett.get("decay") or 0), 4)
+                                if _p99_region == "CHN" and str(_fsett.get("neutralization") or "").upper() in ("", "SUBINDUSTRY"):
+                                    _fsett["neutralization"] = "SECTOR"
                                 _fsett = sanitize_regional_sim_settings(_fsett, consultant_mode=is_cons, quick_mode=True)
                             except Exception:
                                 pass
@@ -1867,7 +1915,8 @@ class TwoStageAlphaFunnel:
                             self._mark_tried(conn, _fsh, _fexpr, _fsett, "REPELLED", str(_ft_ds))
                             continue
                         _mm_ft, _ = self.compute_minmax_push_pull_score(_fexpr, region=_p99_region)
-                        if _mm_ft < -1.80:
+                        _mm_cut_ft = -0.85 if _p99_region == "CHN" else -1.15
+                        if _mm_ft < _mm_cut_ft:
                             self._mark_tried(conn, _fsh, _fexpr, _fsett, "REPELLED_MINMAX", str(_ft_ds))
                             continue
                         if contains_locked_above_gold_operator(_fexpr) or not lint_fastexpr(_fexpr, _fsett).get("ok", False):
@@ -1954,7 +2003,8 @@ class TwoStageAlphaFunnel:
                 ):
                     continue
                 arm_yielded = False
-                for field in datasets_fields.get(ds_id, ()):
+                _arm_fields = eff_datasets_fields.get(ds_id, ())
+                for field in _arm_fields:
                     if len(out) >= batch_size:
                         out = filter_batch_canonical_equiv(out, seen_keys=self._session_canon_keys)
                         if len(out) >= batch_size:
@@ -1993,6 +2043,8 @@ class TwoStageAlphaFunnel:
                             from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
                             sett["region"] = _cur_region
                             sett["decay"] = max(int(sett.get("decay") or 0), 4)
+                            if _cur_region == "CHN" and str(sett.get("neutralization") or "").upper() in ("", "SUBINDUSTRY"):
+                                sett["neutralization"] = "SECTOR"
                             sett = sanitize_regional_sim_settings(sett, consultant_mode=is_cons, quick_mode=True)
                         except Exception:
                             pass
@@ -2003,7 +2055,8 @@ class TwoStageAlphaFunnel:
                         self._mark_tried(conn, sh, expr, sett, "REPELLED", ds_id)
                         continue
                     _mm_score, _ = self.compute_minmax_push_pull_score(expr, region=_cur_region)
-                    if _mm_score < -1.80:
+                    _mm_cut_arm = -0.85 if _cur_region == "CHN" else -1.15
+                    if _mm_score < _mm_cut_arm:
                         self._mark_tried(conn, sh, expr, sett, "REPELLED_MINMAX", ds_id)
                         continue
                     if not lint_fastexpr(expr, sett, consultant_mode=is_cons).get("ok", False):
@@ -2706,7 +2759,9 @@ def filter_v8_seeds_for_region(
 ) -> list[dict[str, Any]]:
     """Filter V8_ECONOMIC_HYPOTHESIS_SEEDS against the 10-region Gold whitelist (strictly excluding KOR/TWN/HKG)."""
     reg_u = str(region or "USA").strip().upper() or "USA"
-    if reg_u in LOCKED_GM_REGIONS or reg_u not in GOLD_REGION_WHITELIST:
+    _allow_campaign = os.getenv("BRAIN_INCLUDE_CAMPAIGN_REGIONS", "true").strip().lower() in ("1", "true", "yes")
+    _allowed_regs = GOLD_REGION_WHITELIST | (LOCKED_GM_REGIONS if _allow_campaign else set())
+    if reg_u not in _allowed_regs:
         return []
     src_seeds = V8_ECONOMIC_HYPOTHESIS_SEEDS if seeds is None else seeds
     out: list[dict[str, Any]] = []
@@ -2765,8 +2820,8 @@ def build_usa_d0_low_freq_candidates(
                 "universe": "TOP3000",
                 "delay": 0,
                 "decay": 6,
-                "neutralization": "SUBINDUSTRY",
-                "truncation": 0.08,
+                "neutralization": "SECTOR",
+                "truncation": 0.05,
                 "pasteurization": "ON",
                 "unitHandling": "VERIFY",
                 "nanHandling": "ON",
@@ -2813,7 +2868,7 @@ def build_chn_d0_cac_candidates(
                 "universe": "TOP2000U",
                 "delay": dly,
                 "decay": dcy,
-                "neutralization": "SUBINDUSTRY",
+                "neutralization": "SECTOR",
                 "truncation": 0.08,
                 "pasteurization": "ON",
                 "unitHandling": "VERIFY",
@@ -2942,17 +2997,23 @@ def build_four_track_candidates(
         else:
             expr = f"group_rank(ts_zscore({rf}, 63), industry) * (1 - 0.5 * rank(ts_std_dev(returns, 60)))"
         _push("TRACK_B_ECONOMIC_PAIR", f"econ_rev_vol_{ri}", expr, pp_clean=False)
-    # 4) Pairwise fallback across distinct non-vector fields
+    # 4) Pairwise fallback across distinct non-vector fields (backfill fundamental ratios to prevent sparse 0.0 metrics)
+    _ds_is_fnd = any(k in str(dataset_id or "").lower() for k in ("fnd", "fundamental", "balance", "income", "cashflow"))
     for i in range(0, max(0, len(non_vec) - 1)):
         if len(out) >= n_b_target:
             break
         f1, f2 = non_vec[i], non_vec[(i + 1) % len(non_vec)]
         if f1 != f2:
+            _n_expr = (
+                f"ts_backfill({f1}, 60) / (abs(ts_backfill({f2}, 60)) + 0.001)"
+                if (_ds_is_fnd and "vec_" not in str(f1) and "vec_" not in str(f2))
+                else f"{f1} / (abs({f2}) + 0.001)"
+            )
             _push(
                 "TRACK_B_ECONOMIC_PAIR",
                 f"econ_ratio_{i}",
-                f"ts_target_tvr_decay(group_neutralize(rank({f1} / (abs({f2}) + 0.001)), industry), lambda_min=0, lambda_max=1, target_tvr=0.15)",
-                pp_clean=True,
+                f"ts_target_tvr_decay(group_neutralize(rank({_n_expr}), industry), lambda_min=0, lambda_max=1, target_tvr=0.15)",
+                pp_clean=(not _ds_is_fnd),
             )
 
     # Track C (15%): Unused Gold Operators & Surveyed Region-Specialized Templates

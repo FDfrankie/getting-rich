@@ -1,16 +1,16 @@
-# Antigravity Quant — Unified AI Hot Index (`worldquant_brain_official_kb_v241_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz`)
+# Antigravity Quant — Unified AI Hot Index (`worldquant_brain_official_kb_v263_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz`)
 
-> **STOP! Never open raw `.json.gz` KBs (`~11,406,553` combined tokens).**
+> **STOP! Never open raw `.json.gz` KBs (`~12,649,295` combined tokens).**
 > 1. Read this single file (~2.5K tokens, **99.97% token reduction**) + `PATCH_REGISTRY.json` + `docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md`.
-> 2. To search **100%** of all `41,351` indexed BRAIN + Crypto records in `< 50 ms`, run:
+> 2. To search **100%** of all `43,776` indexed BRAIN + Crypto records in `< 50 ms`, run:
 >    `python scripts/query_kb_index.py --q "<keywords>" --kb all --top 8`
 > 3. Runtime artifacts auto-loaded by code:
->    - BRAIN clean seeds: `data_persistence/kb_runtime_seeds.json` (`3,754` Gold-safe; `3,646` Power-Pool)
+>    - BRAIN clean seeds: `data_persistence/kb_runtime_seeds.json` (`3,761` Gold-safe; `3,653` Power-Pool)
 >    - Crypto rules: `data_persistence/crypto_kb_runtime_rules.json` (`2,105` actionable rules from `10,589` papers)
 >    - Full catalog map: `data_persistence/kb_catalog_summary.json`
 
 ## 1. Unified Knowledge Hygiene & Index Coverage
-- **BRAIN KB (`worldquant_brain_official_kb_v241_clean_quant.json.gz`)**: `25.31 MB` (`313` keys) -> `30,762` searchable docs + **`3,754`** verified placeholder-free FastExpr seeds (`3,646` Power Pool `<= 8` ops). Auto-dropped `7,121` `See Mechanism` stubs, scrubbed `2,302` `1e-6` traps, and filtered `4,802` doc-template/invalid snippets.
+- **BRAIN KB (`worldquant_brain_official_kb_v263_clean_quant.json.gz`)**: `28.86 MB` (`335` keys) -> `33,187` searchable docs + **`3,761`** verified placeholder-free FastExpr seeds (`3,653` Power Pool `<= 8` ops). Auto-dropped `7,121` `See Mechanism` stubs, scrubbed `2,302` `1e-6` traps, and filtered `4,864` doc-template/invalid snippets.
 - **Crypto KB (`crypto_quant_kb_v67.json.gz`)**: `7.33 MB` (`10,589` papers across 8 pillars) -> `10,589` searchable docs + **`2,105`** explicit implementation rules.
 - **Local FTS5 Index**: `C:\quant_envs\state\kb_search_index.sqlite` (strictly local disk per `AGENTS.md` Rule 2).
 
@@ -48,10 +48,11 @@
 - **[order_flow_and_microstructure]** Test contrarian polarity inversion alongside standard Engulfing rules and apply multi-bar holding windows.
 - **[cross_sectional_and_alt_alpha]** Subject candidate crypto technical factors to SPA and Lucky Factors screening, prioritizing short-horizon log-MA ratios.
 
-## 4. Top Verified Placeholder-Free Power-Pool Runtime Seeds (Sample 20 of 3,646)
+## 4. Top Verified Placeholder-Free Power-Pool Runtime Seeds (Sample 20 of 3,653)
 - `group_rank((intangibles / (amortization + 0.001)) / (enterprise_value / ebitda), subindustry)`
 - `group_rank((rd_expense / sales) * (cash / assets), subindustry)`
 - `group_rank(0.5 * (implied_volatility_call_30 + implied_volatility_put_30) - implied_volatility_mean_30, industry)`
+- `group_rank(fnd2_ebitdm, industry)`
 - `group_rank(implied_volatility_put_60 - implied_volatility_call_60, subindustry)`
 - `group_rank(rd_expense / cap, industry)`
 - `group_rank(ts_backfill(industry_relative_valuation_score, 60), industry)`
@@ -68,4 +69,3 @@
 - `rank((est_eps_fy1_mean - est_eps_fy1_median) / (est_eps_fy1_std + 0.000001))`
 - `rank((high + low) / 2 - close) / (high - low + 0.000001)`
 - `rank((implied_volatility_call_60 - implied_volatility_call_30) / (implied_volatility_put_30 - implied_volatility_call_30 + 0.05))`
-- `rank(1.2 * working_capital / assets + 1.4 * retained_earnings / assets + 3.3 * ebit / assets + 0.6 * cap / liabilities + sales / assets)`

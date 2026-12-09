@@ -48,6 +48,7 @@ def test_gold_consultant_10_regions_and_grand_master_split(monkeypatch) -> None:
     )
     assert san_usa["neutralization"] == "REVERSION_AND_MOMENTUM"
 
+    monkeypatch.setenv("BRAIN_INCLUDE_CAMPAIGN_REGIONS", "false")
     monkeypatch.setenv("BRAIN_REGIONS", "USA,GLB,KOR,AMR,GBR,TWN,HKG")
     parsed = parse_enabled_regions()
     assert parsed == ("USA", "GLB", "AMR", "GBR")
@@ -55,6 +56,10 @@ def test_gold_consultant_10_regions_and_grand_master_split(monkeypatch) -> None:
     monkeypatch.delenv("BRAIN_REGIONS", raising=False)
     monkeypatch.setenv("BRAIN_ENABLE_MULTI_REGION", "true")
     assert parse_enabled_regions() == GOLD_CONSULTANT_REGIONS
+
+    monkeypatch.setenv("BRAIN_INCLUDE_CAMPAIGN_REGIONS", "true")
+    monkeypatch.setenv("BRAIN_REGIONS", "USA,GLB,KOR,AMR,GBR,TWN,HKG")
+    assert parse_enabled_regions() == ("USA", "GLB", "KOR", "AMR", "GBR", "TWN", "HKG")
 
 
 def test_gold_85_unlocked_operators_and_linter_gate() -> None:

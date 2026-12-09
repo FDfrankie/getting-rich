@@ -25,6 +25,10 @@ class TimeframePolicy:
         "5m": TimeframeStatus.PRODUCTION_READY,
         "15m": TimeframeStatus.PRODUCTION_READY,
         "1h": TimeframeStatus.PRODUCTION_READY,
+        "2h": TimeframeStatus.PRODUCTION_READY,
+        "4h": TimeframeStatus.PRODUCTION_READY,
+        "6h": TimeframeStatus.PRODUCTION_READY,
+        "12h": TimeframeStatus.PRODUCTION_READY,
         "1d": TimeframeStatus.PRODUCTION_READY,
     }
 

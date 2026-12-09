@@ -155,8 +155,11 @@ class BitunixClient:
         try:
             import requests
 
-            url = f"{self.base_url}/api/v1/futures/account"
-            headers = self._get_headers()
+            # P137: Bitunix v1 /api/v1/futures/account requires marginCoin=USDT in signed query params
+            params = {"marginCoin": "USDT"}
+            qs = "&".join(f"{k}={v}" for k, v in sorted(params.items()))
+            url = f"{self.base_url}/api/v1/futures/account?{qs}"
+            headers = self._get_headers(query_params=params)
             resp = requests.get(url, headers=headers, timeout=5)
             if resp.status_code == 200:
                 payload = resp.json()
@@ -259,6 +262,7 @@ class BitunixClient:
                         "side": norm_side,
                         "contracts": contracts,
                         "entry_price": float(p.get("openPrice", 0.0) or 0.0),
+                        "liquidation_price": float(p.get("liqPrice", p.get("liquidationPrice", 0.0)) or 0.0),
                         "unrealized_pnl": float(p.get("unrealizedPnl", 0.0) or 0.0),
                         "leverage": int(float(p.get("leverage", 1) or 1)),
                         "exchange": "bitunix",
@@ -405,13 +409,15 @@ class BitunixClient:
         try:
             import requests
 
+            # P137: Bitunix Futures v1 string protocol (side=BUY/SELL, orderType=LIMIT/MARKET, tradeSide=OPEN/CLOSE)
             url = f"{self.base_url}/api/v1/futures/trade/place_order"
             payload: dict[str, Any] = {
                 "symbol": clean_symbol,
-                "side": 1 if side == "BUY" else 2,
-                "type": 1 if order_type == "LIMIT" else 2,
+                "side": "BUY" if side == "BUY" else "SELL",
+                "orderType": "LIMIT" if order_type == "LIMIT" else "MARKET",
+                "tradeSide": "CLOSE" if reduce_only else "OPEN",
                 "qty": str(norm_amount),
-                "reduceOnly": 1 if reduce_only else 0,
+                "reduceOnly": bool(reduce_only),
             }
             if client_order_id:
                 payload["clientId"] = str(client_order_id)
@@ -424,7 +430,7 @@ class BitunixClient:
             elif eff_tif in ("IOC", "FOK"):
                 payload["effect"] = eff_tif
 
-            body_str = json.dumps(payload, separators=(",", ":"))
+            body_str = json.dumps(payload, separators=(",", ":"), sort_keys=True)
             headers = self._get_headers(body=body_str)
 
             resp = requests.post(url, headers=headers, data=body_str, timeout=5)
@@ -445,6 +451,15 @@ class BitunixClient:
                     "code": res_data.get("code"),
                     "message": f"Bitunix 拒絕委託: {res_data.get('msg')}",
                 }
+        except requests.Timeout as e:
+            return {
+                "success": False,
+                "mode": "BITUNIX_LIVE_TIMEOUT",
+                "ambiguous_timeout": True,
+                "client_order_id": client_order_id,
+                "error": str(e),
+                "message": f"Bitunix 下單逾時(狀態未明，禁止直接重送，請查詢 clientId={client_order_id}): {e!s}",
+            }
         except Exception as e:
             return {
                 "success": False,
@@ -541,22 +556,22 @@ class BitunixClient:
 
     def set_leverage(self, symbol: str, leverage: int) -> dict[str, Any]:
         lev = max(1, min(20, int(leverage)))
-        norm_sym = str(symbol).replace("/", "").upper()
+        norm_sym = _format_bitunix_symbol(symbol)
         if not self.is_live:
             return {"success": True, "symbol": norm_sym, "leverage": lev, "simulated": True}
         return self._signed_post("/api/v1/futures/account/change_leverage", {"symbol": norm_sym, "marginCoin": "USDT", "leverage": lev})
 
     def set_margin_mode(self, symbol: str, margin_mode: str = "CROSS") -> dict[str, Any]:
         mode = str(margin_mode or "CROSS").upper()
-        norm_sym = str(symbol).replace("/", "").upper()
+        norm_sym = _format_bitunix_symbol(symbol)
         if not self.is_live:
             return {"success": True, "symbol": norm_sym, "marginMode": mode, "simulated": True}
-        return self._signed_post("/api/v1/futures/account/change_margin_mode", {"symbol": norm_sym, "marginMode": mode})
+        return self._signed_post("/api/v1/futures/account/change_margin_mode", {"symbol": norm_sym, "marginCoin": "USDT", "marginMode": mode})
 
     def fetch_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
         if not self.is_live:
             return []
-        params = {"symbol": str(symbol).replace("/", "").upper()} if symbol else {}
+        params = {"symbol": _format_bitunix_symbol(symbol)} if symbol else {}
         res = self._signed_get("/api/v1/futures/trade/get_pending_orders", params)
         data = res.get("data") if isinstance(res, dict) else []
         if isinstance(data, dict):

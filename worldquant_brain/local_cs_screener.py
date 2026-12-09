@@ -375,7 +375,14 @@ class LocalCrossSectionalScreener:
             return self._panel
         if self.cache_path.exists():
             try:
-                loaded = pd.read_pickle(self.cache_path)
+                if self.cache_path.suffix.lower() == ".parquet":
+                    _pq = pd.read_parquet(self.cache_path)
+                    if isinstance(_pq.columns, pd.MultiIndex):
+                        loaded = {str(lvl).lower(): _pq[lvl] for lvl in _pq.columns.get_level_values(0).unique()}
+                    else:
+                        loaded = {"close": _pq}
+                else:
+                    loaded = pd.read_pickle(self.cache_path)
                 if isinstance(loaded, dict) and "close" in loaded and isinstance(loaded["close"], pd.DataFrame):
                     self._panel = attach_panel_groups(loaded)
                     return self._panel
@@ -444,7 +451,8 @@ class LocalCrossSectionalScreener:
             sd = float(daily_pnl.std(ddof=1))
             sharpe = (mu / sd) * np.sqrt(252.0) if sd > 1e-12 else 0.0
             turnover = float(weights.diff().abs().sum(axis=1).mean())
-            ann_ret = mu * 252.0
+            # P137: BRAIN Fitness uses Returns = PnL / (Booksize / 2) => 2.0x multiplier on unit-L1 booksize
+            ann_ret = mu * 252.0 * 2.0
             fitness = sharpe * np.sqrt(abs(ann_ret) / max(turnover, 0.125))
 
             max_corr = 0.0

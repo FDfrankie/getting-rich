@@ -1,0 +1,99 @@
+"""
+quant_core/cross_domain_signals.py (P137)
+Unified BRAIN <-> Crypto bidirectional signal & operator bridge.
+
+1. BRAIN -> Crypto:
+   - `hump_deadband_weights`: BRAIN `hump(x, hump=0.01)` turnover deadband for Crypto position sizing.
+   - `winsorize_series`: BRAIN `winsorize(x, std=4)` outlier clipping for Crypto funding/OI/ATR feeds.
+   - `ts_rank_series` / `ts_zscore_series`: BRAIN time-series operators directly reusable on Crypto 4h OHLCV.
+2. Crypto -> BRAIN:
+   - `CRYPTO_MICROSTRUCTURE_FASTEXPR_TEMPLATES`: Power-Pool-safe (`<=8 ops, <=3 fields`) Gold BRAIN FastExpr
+     templates translating Crypto Amihud illiquidity, realized skew, Vol-of-Vol, crash asymmetry, and
+     Kaufman Efficiency Ratio (ER) into native WorldQuant BRAIN expressions.
+"""
+from __future__ import annotations
+
+from typing import Sequence
+
+import numpy as np
+import pandas as pd
+
+
+def winsorize_series(series: pd.Series, std: float = 4.0) -> pd.Series:
+    """BRAIN `winsorize(x, std=4)` equivalent for Crypto signal stabilization."""
+    s = pd.to_numeric(series, errors="coerce").astype(float)
+    mu = float(s.mean()) if len(s.dropna()) else 0.0
+    sd = float(s.std(ddof=0)) if len(s.dropna()) else 0.0
+    if not np.isfinite(sd) or sd <= 1e-12:
+        return s.fillna(mu)
+    lo, hi = mu - std * sd, mu + std * sd
+    return s.clip(lower=lo, upper=hi)
+
+
+def ts_rank_series(series: pd.Series, window: int = 20) -> pd.Series:
+    """BRAIN `ts_rank(x, d)` equivalent returning percentile rank in [0, 1]."""
+    w = max(2, int(window))
+    s = pd.to_numeric(series, errors="coerce").astype(float)
+    return s.rolling(w, min_periods=max(2, w // 2)).apply(
+        lambda a: float(np.sum(a <= a[-1])) / float(len(a)),
+        raw=True,
+    )
+
+
+def ts_zscore_series(series: pd.Series, window: int = 20) -> pd.Series:
+    """BRAIN `ts_zscore(x, d)` equivalent."""
+    w = max(2, int(window))
+    s = pd.to_numeric(series, errors="coerce").astype(float)
+    mu = s.rolling(w, min_periods=max(2, w // 2)).mean()
+    sd = s.rolling(w, min_periods=max(2, w // 2)).std(ddof=0).replace(0.0, np.nan)
+    return ((s - mu) / sd).fillna(0.0)
+
+
+def hump_deadband_weights(target_weights: Sequence[float], hump: float = 0.05) -> list[float]:
+    """BRAIN `hump()` deadband applied to Crypto target leverage/weight sequence to cut fee bleed."""
+    threshold = max(0.0, float(hump))
+    out: list[float] = []
+    prev = 0.0
+    for raw in target_weights:
+        val = float(raw) if np.isfinite(raw) else prev
+        if not out:
+            prev = val
+        elif abs(val - prev) >= threshold or (val == 0.0 and prev != 0.0):
+            prev = val
+        out.append(prev)
+    return out
+
+
+# Power-Pool-safe (<= 8 operators, <= 3 fields) Gold BRAIN FastExpr templates distilled from Crypto microstructure
+CRYPTO_MICROSTRUCTURE_FASTEXPR_TEMPLATES: tuple[dict[str, str], ...] = (
+    {
+        "id": "xdom_amihud_illiquidity_rev",
+        "origin": "crypto_signed_amihud",
+        "expression": "-rank(ts_mean(divide(abs(returns), add(multiply(close, volume), 1.0)), 20))",
+        "note": "Amihud illiquidity reversal (6 ops, 3 fields, Power-Pool safe)",
+    },
+    {
+        "id": "xdom_realized_skew_crash_asymmetry",
+        "origin": "crypto_realized_skewness",
+        "expression": "-rank(ts_skewness(returns, 20))",
+        "note": "Lottery/crash skewness reversal (2 ops, 1 field, Power-Pool safe)",
+    },
+    {
+        "id": "xdom_vov_regime_penalty",
+        "origin": "crypto_vol_of_vol",
+        "expression": "-rank(ts_std_dev(ts_std_dev(returns, 10), 20))",
+        "note": "Vol-of-Vol stability factor (3 ops, 1 field, Power-Pool safe)",
+    },
+    {
+        "id": "xdom_kaufman_er_trend_efficiency",
+        "origin": "crypto_donchian_er",
+        "expression": "rank(divide(ts_delta(close, 20), add(ts_sum(abs(ts_delta(close, 1)), 20), 0.0001)))",
+        "note": "Kaufman Efficiency Ratio trend quality (7 ops, 1 field, Power-Pool safe)",
+    },
+    {
+        "id": "xdom_vwap_pressure_reversion",
+        "origin": "crypto_vwap_imbalance",
+        "expression": "-rank(ts_zscore(divide(subtract(close, vwap), add(vwap, 0.0001)), 15))",
+        "note": "VWAP deviation mean-reversion (6 ops, 2 fields, Power-Pool safe)",
+    },
+)

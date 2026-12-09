@@ -14,17 +14,33 @@
     "GLB",
     "CHN"
   ],
-  "locked_regions": [
+  "campaign_unlocked_regions": [
     "HKG",
     "KOR",
     "TWN"
   ],
+  "live_unlocked_regions": [
+    "AMR",
+    "ASI",
+    "CHN",
+    "DEU",
+    "EUR",
+    "GBR",
+    "GLB",
+    "HKG",
+    "IND",
+    "JPN",
+    "KOR",
+    "TWN",
+    "USA"
+  ],
+  "locked_regions": [],
   "runtime_switches": {
     "brain_max_concurrent_sims": 8,
     "brain_multi_sim_batch_size": 10,
     "brain_max_daily_signins": 4,
     "brain_min_signin_gap_sec": 900,
-    "brain_auto_submit_default": false,
+    "brain_auto_submit_default": "respect_env",
     "crypto_settlement_currency": "USDT",
     "crypto_pyramider_enabled": true
   },
@@ -32,7 +48,7 @@
     "worldquant_brain": 65,
     "crypto_trading": 61,
     "portfolio": 3,
-    "quant_core": 9,
+    "quant_core": 10,
     "taiwan_stock": 12,
     "us_stock": 3,
     "model_governance": 2,

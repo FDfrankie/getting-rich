@@ -1,15 +1,15 @@
 {
-  "compiled_at_utc": "2026-12-08T19:38:11.357061+00:00",
-  "source_kb": "worldquant_brain_official_kb_v241_clean_quant.json.gz",
+  "compiled_at_utc": "2026-12-09T14:26:25.098602+00:00",
+  "source_kb": "worldquant_brain_official_kb_v263_clean_quant.json.gz",
   "completeness_audit": {
-    "uncompressed_mb": 25.31,
-    "estimated_raw_tokens": 8845957,
-    "top_level_keys": 313,
+    "uncompressed_mb": 28.86,
+    "estimated_raw_tokens": 10088699,
+    "top_level_keys": 335,
     "see_mechanism_placeholders": 7121,
     "sci_1e6_remnants_in_raw": 2302,
-    "executable_gold_safe_seeds": 3754,
-    "power_pool_eligible_seeds": 3646,
-    "rejected_placeholders_and_invalid": 4802
+    "executable_gold_safe_seeds": 3761,
+    "power_pool_eligible_seeds": 3653,
+    "rejected_placeholders_and_invalid": 4864
   },
   "seeds": [
     {
@@ -32,6 +32,13 @@
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "03a0c33031151a26d65e"
+    },
+    {
+      "expression": "group_rank(fnd2_ebitdm, industry)",
+      "source_key": "v252_scheduled_dfs_round76_net_new_2026_12_09",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "a799f6556fc5efdf6cb2"
     },
     {
       "expression": "group_rank(implied_volatility_put_60 - implied_volatility_call_60, subindustry)",
@@ -797,6 +804,13 @@
       "expr_hash": "479b5a50cbea42991c46"
     },
     {
+      "expression": "bucket(rank(assets), range='0.1, 1, 0.1')",
+      "source_key": "v262_scheduled_dfs_round86_net_new_2026_12_09",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "af4ef36715b101ee3ddd"
+    },
+    {
       "expression": "bucket(rank(cap), range=\"0,1,0.1\")",
       "source_key": "v81_v82_mega_literature_integration",
       "op_count": 2,
@@ -830,6 +844,13 @@
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "fe29e9eebae96d4d40de"
+    },
+    {
+      "expression": "bucket(ts_rank(volume,120),range='0,1,0.1')",
+      "source_key": "v244_scheduled_dfs_round68_net_new_2026_12_09",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "625d321aeeee1a7febf6"
     },
     {
       "expression": "group_neutralize(-rank((close - low) / (high - low + 0.000001) - (open - low) / (high - low + 0.000001)), subindustry)",
@@ -2197,6 +2218,13 @@
       "expr_hash": "ba3fd8d592adda92d3bc"
     },
     {
+      "expression": "rank(ts_mean(returns, 20))",
+      "source_key": "v257_scheduled_dfs_round81_net_new_2026_12_09",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "bd5eb3dd5530613b73ba"
+    },
+    {
       "expression": "rank(ts_rank(close, 60))",
       "source_key": "v228_scheduled_dfs_round52_net_new_2026_12_08",
       "op_count": 2,
@@ -2902,6 +2930,13 @@
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "8c82f70a374cdfabb126"
+    },
+    {
+      "expression": "bucket(rank(assets), range='0.1, 1, 0.1') + densify()",
+      "source_key": "v262_scheduled_dfs_round86_net_new_2026_12_09",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "242e5176b7f96f428b39"
     },
     {
       "expression": "bucket(rank(ebitda / (interest_expense + 0.0001)) - rank(debt / (assets + 0.000001)), range=\"-1,1,0.4\")",
@@ -5865,6 +5900,13 @@
       "expr_hash": "7b388fd2f31d920dac2e"
     },
     {
+      "expression": "rank(anl4_afv4_eps_number) * rank(ts_rank(anl4_afv4_eps_mean / close, 40))",
+      "source_key": "v244_scheduled_dfs_round68_net_new_2026_12_09",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "763575360c270f5f9d75"
+    },
+    {
       "expression": "rank(assets / ts_delay(assets, 252)) - rank(gross_profit / assets)",
       "source_key": "v82b_v83_mega_literature_integration",
       "op_count": 3,
@@ -6598,6 +6640,13 @@
       "op_count": 3,
       "power_pool_op_ok": true,
       "expr_hash": "9344136f8067baec0d9e"
+    },
+    {
+      "expression": "ts_delta(close,60)+(ts_delay(close,60)-ts_delay(close,120))",
+      "source_key": "v244_scheduled_dfs_round68_net_new_2026_12_09",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "ebe98f4cf1583fc3d186"
     },
     {
       "expression": "ts_delta(ts_regression(returns, group_mean(returns, 1, sector), 63, rettype=1), 21)",

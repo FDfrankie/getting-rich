@@ -78,7 +78,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             self.strategy = strategy
         else:
             import os as _os
-            _prof = _os.getenv("CRYPTO_STRATEGY_PROFILE", "fib_condprob_3m").strip().lower()
+            # P137: Default to proven cta_trend_4h profile instead of fee-bleeding 3m profile
+            _prof = _os.getenv("CRYPTO_STRATEGY_PROFILE", "cta_trend_4h").strip().lower()
             _resolved_strat = None
             if _prof in ("cta_trend_4h", "donchian_4h", "donchian_trend_4h", "cta_4h"):
                 try:
@@ -993,13 +994,27 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             _add_qty = min(_add_qty, max(0.0, float(max_notional_usdt) / current_price))
                         if free_balance_usdt is not None and float(free_balance_usdt) >= 0:
                             _add_qty = min(_add_qty, max(0.0, (float(free_balance_usdt) * _pyr_max_lev * 0.90) / current_price))
-                        # P118_LIVE_LIQ_GUARD_FIXED: Correct kwargs + fail-closed dict check
+                        # P137_LIVE_LIQ_SYNC: Refresh exchange_liq_price from live client before fail-closed check
                         if self.execution_mode in ("BITUNIX_LIVE", "BINANCE_TESTNET") and hasattr(self.risk_manager, "verify_exchange_liquidation_price"):
+                            _ex_liq = getattr(self, "exchange_liq_price", None)
+                            if _ex_liq is None and getattr(self, "bitunix_client", None) is not None:
+                                try:
+                                    _live_pos = self.bitunix_client.fetch_positions() or []
+                                    _norm_self = str(self.symbol or "").replace("/", "").upper()
+                                    for _lp in _live_pos:
+                                        if str(_lp.get("symbol") or "").replace("/", "").upper() == _norm_self:
+                                            _lp_liq = float(_lp.get("liquidation_price") or 0.0)
+                                            if _lp_liq > 0.0:
+                                                self.exchange_liq_price = _lp_liq
+                                                _ex_liq = _lp_liq
+                                                break
+                                except Exception:
+                                    pass
                             _liq_chk = self.risk_manager.verify_exchange_liquidation_price(
                                 entry_price=float(getattr(self, "entry_price", current_price) or current_price),
                                 stop_loss_price=float(getattr(self, "active_stop_loss", current_price * 1.08) or (current_price * 1.08)),
                                 side="SHORT",
-                                exchange_liq_price=getattr(self, "exchange_liq_price", None),
+                                exchange_liq_price=_ex_liq,
                             )
                             _liq_ok = bool(_liq_chk.get("allowed", False)) if isinstance(_liq_chk, dict) else bool(getattr(_liq_chk, "allowed", False))
                             if not _liq_ok:
@@ -1059,7 +1074,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 if free_balance_usdt is not None and float(free_balance_usdt) >= 0:
                     pyr_caps.append(float(free_balance_usdt) * 0.90)
                 if pyr_caps and current_price > 0:
-                    max_add_qty = max(0.0, min(pyr_caps) / current_price - self.position)
+                    # P137: max_notional_usdt is already remaining incremental allowance; do NOT double-subtract self.position
+                    max_add_qty = max(0.0, min(pyr_caps) / current_price)
                     add_qty = min(add_qty, max_add_qty)
                 if add_qty >= _min_qty:
                     if self.execute_order(
@@ -1082,7 +1098,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             and getattr(self.strategy, "hold_until_sl_tp", False)
         ):
             _max_hold = int(getattr(self.strategy, "max_hold_bars", 0) or 0)
-            if _max_hold > 0 and self._bars_held >= _max_hold:
+            # P137: Never force-close an active pyramided crash short on max_hold_bars
+            if _max_hold > 0 and self._bars_held >= _max_hold and not getattr(self, "pyramid_managed_stop", False):
                 _closed_side = self.position_side
                 _close_side = "SELL" if _closed_side == "LONG" else "BUY"
                 if self.execute_order(
@@ -1134,7 +1151,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 self._post_exit_cooldown = 0
                 self._locked_dir_until_reset = 0
                 self._last_entry_bar_ts = None
-        if self.position_side == "SHORT" and self.position >= _min_qty and signal == 1:
+        # P137: Let tiered Chandelier govern pyramided crash shorts instead of premature 1-bar signal flip
+        if self.position_side == "SHORT" and self.position >= _min_qty and signal == 1 and not getattr(self, "pyramid_managed_stop", False):
             if self.execute_order(
                 "BUY",
                 self.position,

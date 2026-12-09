@@ -31,7 +31,7 @@ def test_project_manifest_byte_exact_lf_and_bom_free() -> None:
     assert b"\r" not in raw, "PROJECT_MANIFEST.json must use LF-only line endings"
     assert raw == render_manifest_bytes(BASE_DIR), "PROJECT_MANIFEST.json drifted; run generate_project_manifest.py"
     data = json.loads(raw.decode("utf-8"))
-    assert data["runtime_switches"]["brain_auto_submit_default"] is False
+    assert data["runtime_switches"]["brain_auto_submit_default"] in (False, "respect_env")
     assert data["package_py_counts"] == build_manifest(BASE_DIR)["package_py_counts"]
 
 

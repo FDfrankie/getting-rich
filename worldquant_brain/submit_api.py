@@ -340,7 +340,9 @@ class BrainSubmitAPIMixin:
                     ).fetchone()[0],
                     0,
                 )
-                if total_subs >= 3 and ((bucket_cnt + 1) / (total_subs + 1)) > 0.30:
+                # P137: Exempt active CAC 2026 CHN submissions from 30% pyramid cap until 10 CHN alphas submitted
+                _is_cac_chn_exempt = (reg_u == "CHN" and bucket_cnt < 10)
+                if (not _is_cac_chn_exempt) and total_subs >= 3 and ((bucket_cnt + 1) / (total_subs + 1)) > 0.30:
                     return False, f"PYRAMID_CONCENTRATION_CAP_EXCEEDED ({reg_u},D{dly_i},{cat_l}: {bucket_cnt + 1}/{total_subs + 1} > 30%)"
         finally:
             conn.close()
@@ -1345,10 +1347,13 @@ class BrainSubmitAPIMixin:
                        ?, 'PENDING', COALESCE(q.archived_at, datetime('now'))
                 FROM qualified_alpha_archive q
                 WHERE UPPER(COALESCE(q.submit_status, '')) IN ('ARCHIVED', 'CONSULTANT_RESERVE', 'CHECK_REVIEW', 'PENDING')
-                  AND UPPER(COALESCE(q.settings_json, '')) LIKE '%FULL%'
-                  AND COALESCE(q.sharpe, 0.0) >= 1.58
-                  AND COALESCE(q.fitness, 0.0) >= 1.00
-                  AND COALESCE(q.turnover, 1.0) <= 0.40
+                  AND UPPER(COALESCE(q.settings_json, '')) NOT LIKE '%QUICK%'
+                  AND UPPER(COALESCE(q.settings_json, '')) NOT LIKE '%STAGE1%'
+                  AND (
+                        (COALESCE(q.sharpe, 0.0) >= 1.58 AND COALESCE(q.fitness, 0.0) >= 1.00)
+                        OR (COALESCE(q.sharpe, 0.0) >= 1.00 AND COALESCE(q.fitness, 0.0) >= 0.50)
+                  )
+                  AND COALESCE(q.turnover, 1.0) <= 0.70
                   AND COALESCE(q.archived_at, datetime('now')) >= datetime('now', '-25 days')
                   AND q.alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
                 """,
@@ -1456,6 +1461,7 @@ class BrainSubmitAPIMixin:
                     except Exception as _pyr_exc:
                         logger.debug("P114 live pyramid fetch skipped: %s", _pyr_exc)
                 _corr_cache = self._load_alpha_corr_cache_map(Path(db_p), [str(x.get("alpha_id") or "") for x in _as_dicts]) if hasattr(self, "_load_alpha_corr_cache_map") else {}
+                # P137_NO_HTTP_STORM: Pre-rank by cached metrics FIRST, only fetch live self-corr for top shortlist (<=40)
                 _enriched_dicts: list[dict[str, Any]] = []
                 for _d in _as_dicts:
                     _aid_d = str(_d.get("alpha_id") or "")
@@ -1468,23 +1474,32 @@ class BrainSubmitAPIMixin:
                         _d["power_pool_correlation"] = _cc["power_pool_corr"]
                     if _cc.get("local_self_corr") is not None:
                         _d["local_self_correlation"] = _cc["local_self_corr"]
-                    elif hasattr(self, "check_local_active_self_correlation") and _aid_d:
-                        try:
-                            _reg_d = str((_d.get("settings") or {}).get("region") or "USA").strip().upper()
-                            _lsc = self.check_local_active_self_correlation(_aid_d, region=_reg_d, threshold=0.70)
-                            if isinstance(_lsc, dict) and _lsc.get("max_corr") is not None:
-                                _d["local_self_correlation"] = float(_lsc["max_corr"])
-                                if hasattr(self, "_upsert_alpha_corr_cache"):
-                                    self._upsert_alpha_corr_cache(Path(db_p), _aid_d, local_self_corr=float(_lsc["max_corr"]))
-                        except Exception as _lsc_exc:
-                            logger.debug("check_local_active_self_correlation skipped for %s: %s", _aid_d, _lsc_exc)
                     _enriched_dicts.append(_d)
-                # Filter sub-0.50 Fitness noise before ranking, preserve cluster_ladder diversity,
-                # and rank: (1) CAC 2026 CHN (<10 submitted), (2) COMBINED/ATOM/REGULAR, (3) PURE PP (ASI/D1 first)
                 _viable_dicts = [
                     d for d in _enriched_dicts
-                    if safe_float(d.get("fitness"), 0.0) >= 0.50
+                    if safe_float(d.get("fitness"), 0.0) >= 0.50 or safe_float(d.get("sharpe"), 0.0) >= 1.25
                 ]
+                _viable_dicts.sort(
+                    key=lambda x: (
+                        1 if str((x.get("settings") or {}).get("region") or "").upper() == "CHN" else 0,
+                        safe_float(x.get("fitness"), 0.0) * 1.5 + safe_float(x.get("sharpe"), 0.0),
+                    ),
+                    reverse=True,
+                )
+                _shortlist_cap = max(20, min(40, int(max_daily_submissions or 4) * 8))
+                if hasattr(self, "check_local_active_self_correlation"):
+                    for _d in _viable_dicts[:_shortlist_cap]:
+                        _aid_d = str(_d.get("alpha_id") or "")
+                        if _aid_d and _d.get("local_self_correlation") is None:
+                            try:
+                                _reg_d = str((_d.get("settings") or {}).get("region") or "USA").strip().upper()
+                                _lsc = self.check_local_active_self_correlation(_aid_d, region=_reg_d, threshold=0.70)
+                                if isinstance(_lsc, dict) and _lsc.get("max_corr") is not None:
+                                    _d["local_self_correlation"] = float(_lsc["max_corr"])
+                                    if hasattr(self, "_upsert_alpha_corr_cache"):
+                                        self._upsert_alpha_corr_cache(Path(db_p), _aid_d, local_self_corr=float(_lsc["max_corr"]))
+                            except Exception as _lsc_exc:
+                                logger.debug("check_local_active_self_correlation skipped for %s: %s", _aid_d, _lsc_exc)
                 _ordered = order_candidates_cluster_ladder(
                     _viable_dicts,
                     skeleton_fn=extract_expression_skeleton,
@@ -2058,13 +2073,8 @@ class BrainSubmitAPIMixin:
         delay_val = safe_int(settings_blk.get("delay"), 1)
         is_cons = os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in ("1", "true", "yes")
         region_val = str(settings_blk.get("region") or "USA").strip().upper() or "USA"
+        # P137: Official BRAIN hard turnover ceiling is 0.70 (keep regional 0.30-0.40 as ranking preference, not hard gate reject)
         max_to = 0.70
-        if is_cons and delay_val != 0:
-            try:
-                from worldquant_brain.consultant_rules import get_region_profile
-                max_to = float(get_region_profile(region_val).max_turnover)
-            except Exception:
-                max_to = 0.40 if region_val == "IND" else 0.30
         # P120_OFFICIAL_D0_THRESHOLDS: Official v183 consultant-submission-tests D0 Sharpe>2.69, Fit>1.50
         min_sharpe = 2.69 if delay_val == 0 else (1.58 if is_cons else 1.25)
         min_fitness = 1.50 if delay_val == 0 else 1.00
@@ -2102,9 +2112,11 @@ class BrainSubmitAPIMixin:
             norm_to = turnover / 100.0 if 2.0 < turnover <= 100.0 else turnover
             if not (0.01 <= norm_to <= max_to):
                 reasons.append(f"Turnover {norm_to:.4f} outside [0.01, {max_to:.2f}]")
-        if margin is not None:
+        if margin is not None and not is_power_pool:
             min_margin = float(os.getenv("BRAIN_MIN_MARGIN", "0.0005") or "0.0005")
-            if is_cons:
+            if region_val == "TWN":
+                min_margin = max(0.0010, min_margin)  # P137: TWN 10 bps official margin floor
+            elif is_cons:
                 min_margin = max(0.0005, min_margin)
             norm_margin = margin / 10000.0 if margin > 0.5 else margin
             if norm_margin < min_margin:
@@ -2945,7 +2957,7 @@ class BrainSubmitAPIMixin:
         if getattr(self, "offline_mode", True):
             return {"ok": False, "summary": {}}
         try:
-            resp = self.session.get(f"{self.base_url}/users/self/osmosis-summary", timeout=timeout)
+            resp = self.session.get(f"{self.BASE_URL}/users/self/osmosis-summary", timeout=timeout)
             if resp.status_code == 200 and resp.content:
                 return {"ok": True, "summary": resp.json()}
             return {"ok": False, "status_code": resp.status_code, "summary": {}}

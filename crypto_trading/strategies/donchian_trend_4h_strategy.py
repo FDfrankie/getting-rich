@@ -358,31 +358,32 @@ class DonchianTrend4hStrategy(BaseStrategy):
                 (d == 1 and taker_imbalance[i] > 0.0 and q_i == "FRESH_LONG")
                 or (d == -1 and taker_imbalance[i] < 0.0 and q_i == "FRESH_SHORT")
             )
+            # P137: Do not penalize confirmed bear crash shorts for negative funding or elevated DVOL
             crowded = (
-                (d == 1 and (q_i == "SHORT_COVER" or fr_arr[i] > 0.00025))
-                or (d == -1 and fr_arr[i] < -0.00025)
-                or (dvol_z_arr[i] > 2.0)
+                (d == 1 and (q_i == "SHORT_COVER" or fr_arr[i] > 0.00025 or dvol_z_arr[i] > 2.0))
+                or (d == -1 and fr_arr[i] < -0.00050 and taker_imbalance[i] > 0.05)
                 or bool(is_expiry_win[i])
                 or wknd_unconf
             )
             if crowded:
                 pen_sum += 0.50
 
-            if vol_squeeze_ratio[i] > 2.2:
+            if vol_squeeze_ratio[i] > 2.2 and d == 1:
                 pen_sum += 0.25
 
             if self.enable_mtf_structure:
                 m_mtf = mtf_multiplier_at(mtf_feat, i, d, float(close[i]))
                 mtf_align_mult[i] = m_mtf
-                if m_mtf < 0.99:
+                if m_mtf < 0.99 and not (d == -1 and (is_fast_crash or er[i] >= 0.25)):
                     pen_sum += 0.20
 
             raw_pen[i] = max(0.50, 1.0 - pen_sum)
             bar_drop_atr = (prev_c_arr[i] - close[i]) / max(atr[i], 1e-9)
             if d == -1 and (
                 is_fast_crash
-                or bar_drop_atr >= 1.2
-                or (er[i] >= 0.32 and taker_imbalance[i] <= -0.15)
+                or bar_drop_atr >= 1.0
+                or (is_std_short and er[i] >= 0.25)
+                or (er[i] >= 0.30 and taker_imbalance[i] <= -0.10)
             ):
                 entry_styles[i] = "taker_ioc_crash"
 
@@ -431,9 +432,9 @@ class DonchianTrend4hStrategy(BaseStrategy):
         meta_gate = (meta_probs >= 0.50) | (fast_crash_flags == 1)
         geom_scale = np.sqrt(np.clip(raw_pen, 0.0, 4.0) * np.clip(meta_probs, 0.0, 1.0))
         mag = np.clip(vol_lev * geom_scale * _sf_mult, max(0.20, self.min_signal_threshold + 0.05), self.max_leverage_scale)
-        # P129_CRASH_BASE_LEVERAGE_FLOOR: prevent 0.24x inverse-vol collapse on confirmed crash shorts
+        # P137_CRASH_BASE_LEVERAGE_FLOOR_3X: prevent inverse-vol collapse on both fast & stepped bear crashes
         is_crash_short = (raw_dir == -1) & ((fast_crash_flags == 1) | (entry_styles == "taker_ioc_crash"))
-        crash_floor = min(getattr(self, "fast_crash_base_leverage", 2.5), self.max_leverage_scale)
+        crash_floor = min(max(3.0, float(getattr(self, "fast_crash_base_leverage", 3.0) or 3.0)), self.max_leverage_scale)
         mag = np.where(is_crash_short, np.maximum(mag, crash_floor), mag)
         signals = np.where((raw_dir != 0) & meta_gate, raw_dir.astype(np.float64) * mag, 0.0)
 
