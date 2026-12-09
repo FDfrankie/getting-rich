@@ -1479,13 +1479,20 @@ class BrainSubmitAPIMixin:
                     d for d in _enriched_dicts
                     if safe_float(d.get("fitness"), 0.0) >= 0.50 or safe_float(d.get("sharpe"), 0.0) >= 1.25
                 ]
-                _viable_dicts.sort(
-                    key=lambda x: (
-                        1 if str((x.get("settings") or {}).get("region") or "").upper() == "CHN" else 0,
-                        safe_float(x.get("fitness"), 0.0) * 1.5 + safe_float(x.get("sharpe"), 0.0),
-                    ),
-                    reverse=True,
-                )
+                def _pre_shortlist_key(x: dict[str, Any]) -> tuple[int, float]:
+                    _xr = str(x.get("region") or (x.get("settings") or {}).get("region") or "").strip().upper()
+                    _xmg_raw = safe_float(x.get("margin"), 0.0)
+                    _xmg_bps = (_xmg_raw * 10000.0) if abs(_xmg_raw) < 0.5 else _xmg_raw
+                    _xbase = safe_float(x.get("fitness"), 0.0) * 1.5 + safe_float(x.get("sharpe"), 0.0)
+                    if _xr == "CHN":
+                        return (3 if _xmg_bps >= 20.0 else 2, _xbase)
+                    if _xr == "ASI" and _xmg_bps >= 16.0:
+                        return (3, _xbase)
+                    if _xr in ("KOR", "TWN", "HKG"):
+                        return (1, _xbase)
+                    return (0, _xbase)
+
+                _viable_dicts.sort(key=_pre_shortlist_key, reverse=True)
                 _shortlist_cap = max(20, min(40, int(max_daily_submissions or 4) * 8))
                 if hasattr(self, "check_local_active_self_correlation"):
                     for _d in _viable_dicts[:_shortlist_cap]:
@@ -1533,10 +1540,29 @@ class BrainSubmitAPIMixin:
                             except Exception:
                                 _chn_submitted = 0
 
+                        _bw5_active = "2026-12-08" <= day <= "2026-12-22"
+                        _asi_bw_submitted = 0
+                        if _bw5_active:
+                            try:
+                                _c_asi = open_managed_connection(db_p, timeout=5.0)
+                                try:
+                                    _asi_bw_submitted = safe_int(
+                                        _c_asi.execute(
+                                            "SELECT COUNT(*) FROM brain_daily_submissions WHERE UPPER(COALESCE(region,'')) = 'ASI' AND submitted_date >= '2026-12-08'"
+                                        ).fetchone()[0],
+                                        0,
+                                    )
+                                finally:
+                                    _c_asi.close()
+                            except Exception:
+                                _asi_bw_submitted = 0
+
                         def _track_tier_rank(item: dict[str, Any]) -> tuple[int, float]:
                             _sett = item.get("settings") if isinstance(item.get("settings"), dict) else {}
                             _reg = str(item.get("region") or _sett.get("region") or "USA").strip().upper()
                             _dly = safe_int(item.get("delay") if item.get("delay") is not None else _sett.get("delay"), 1)
+                            _mg_raw = safe_float(item.get("margin"), 0.0)
+                            _mg_bps = (_mg_raw * 10000.0) if abs(_mg_raw) < 0.5 else _mg_raw
                             _trk = classify_alpha_submission_track(
                                 str(item.get("expression") or ""),
                                 sharpe=safe_float(item.get("sharpe"), 0.0),
@@ -1550,12 +1576,18 @@ class BrainSubmitAPIMixin:
                                 power_pool_correlation=item.get("power_pool_correlation"),
                             )
                             _tname = str(_trk.get("track") or "REGULAR")
-                            if _cac_live and _chn_submitted < 10 and _reg == "CHN":
+                            # Tier 0: Double-dip CAC 2026 (CHN) + Bi-Weekly #5 High-Margin (CHN > 20bps, ASI > 16bps)
+                            if _cac_live and _reg == "CHN":
                                 _cac_sc = score_cac_2026_ac_priority({**item, "region": "CHN", "delay": _dly})
-                                if _cac_sc > 0.0 and _tname != "POWER_POOL_PURE":
-                                    return (0, -_cac_sc)
+                                _bw_bonus = (50.0 + _mg_bps) if (_bw5_active and _mg_bps > 20.0) else 0.0
+                                _non_pure_bonus = 5.0 if _tname != "POWER_POOL_PURE" else 0.0
+                                if (_chn_submitted < 10 or _bw_bonus > 0.0) and (_cac_sc > 0.0 or _bw_bonus > 0.0):
+                                    return (0, -(_cac_sc + _bw_bonus + _non_pure_bonus))
+                            if _bw5_active and _asi_bw_submitted < 8 and _reg == "ASI" and _mg_bps > 16.0:
+                                _asi_non_pure = 5.0 if _tname != "POWER_POOL_PURE" else 0.0
+                                return (0, -(30.0 + _mg_bps + _asi_non_pure))
                             if _tname in ("POWER_POOL_COMBINED", "REGULAR_ATOM", "REGULAR"):
-                                return (1, 0.0)
+                                return (1, -1.0 if _reg in ("KOR", "TWN", "HKG") else 0.0)
                             if _tname == "POWER_POOL_PURE":
                                 return (2 if _trk.get("pp_theme_match") else 3, 0.0)
                             return (4, 0.0)
