@@ -476,6 +476,33 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     return True
                 else:
                     err_reason = res.get("error") or res.get("message") or "未知錯誤"
+                    err_low = str(err_reason).lower()
+                    if reduce_only and ("-2022" in err_low or "reduceonly order is rejected" in err_low):
+                        # Reconcile phantom local position when exchange confirms flat (-2022 ReduceOnly rejected)
+                        self.log(
+                            f"⚠️ [交易所平倉同步] {self.symbol} 收到 -2022 ReduceOnly 拒絕 ({err_reason})，核對交易所實際持倉..."
+                        )
+                        try:
+                            rem_qty = 0.0
+                            if hasattr(self.exchange_adapter, "get_position"):
+                                pos_info = self.exchange_adapter.get_position(self.symbol)
+                                rem_qty = abs(float((pos_info or {}).get("contracts") or (pos_info or {}).get("amount") or 0.0))
+                            elif hasattr(self.exchange_adapter, "get_positions"):
+                                for _p in (self.exchange_adapter.get_positions() or []):
+                                    if str(_p.get("symbol") or "") == self.symbol:
+                                        rem_qty += abs(float(_p.get("contracts") or _p.get("amount") or 0.0))
+                            if rem_qty <= 1e-8:
+                                self.position = 0.0
+                                self.position_side = "FLAT"
+                                self.entry_price = 0.0
+                                self.entry_fee_usdt = 0.0
+                                self.partial_tp_taken = False
+                                self.pyramided = False
+                                self.sync.update_position(symbol=self.symbol, side="FLAT", contracts=0.0, entry_price=0.0)
+                                self.log(f"✅ [持倉已對齊歸零] {self.symbol} 交易所已無持倉，解除重複 ReduceOnly 重試。")
+                                return False
+                        except Exception as _reconcile_exc:
+                            self.log(f"⚠️ [持倉核對失敗] {_reconcile_exc}")
                     self.log(
                         f"⚠️ [交易所下單未成交或被拒] 原因: {err_reason}。保持原狀，嚴禁污染本地沙盒！"
                     )

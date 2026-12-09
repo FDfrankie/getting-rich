@@ -44,11 +44,12 @@ def get_local_index_path() -> Path:
     return base / "kb_search_index.sqlite"
 
 
-def _sanitize_fts_query(q: str) -> str:
+def _sanitize_fts_query(q: str, *, use_or: bool = False) -> str:
     tokens = re.findall(r"[A-Za-z0-9_\u4e00-\u9fff]+", q or "")
     if not tokens:
         return ""
-    return " ".join(f'"{t}"' for t in tokens[:12])
+    joined = (" OR " if use_or else " ").join(f'"{t}"' for t in tokens[:12])
+    return joined
 
 
 def search_kb(
@@ -64,31 +65,62 @@ def search_kb(
             f"Local KB FTS5 index not found at {db_path}. "
             "Run `python scripts/compile_kb_for_ai_and_runtime.py` and `python scripts/index_all_project_data.py` first."
         )
-    fts_q = _sanitize_fts_query(query)
-    if not fts_q:
+    fts_and = _sanitize_fts_query(query, use_or=False)
+    if not fts_and:
         return []
+    fts_or = _sanitize_fts_query(query, use_or=True)
 
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     try:
-        where_kb = ""
-        params: list[Any] = [fts_q]
-        if kb != "all" and kb in VALID_KBS:
-            where_kb = " AND d.source_kb = ?"
-            params.append(kb)
-        params.append(max(1, min(int(top), 50)))
+        cap = max(1, min(int(top), 50))
+        where_kb = " AND d.source_kb = ?" if (kb != "all" and kb in VALID_KBS) else ""
 
-        sql = f"""
-            SELECT d.source_kb, d.section_key, d.title, d.tags, d.formula, d.body,
-                   bm25(kb_fts) AS score
-            FROM kb_fts
-            JOIN kb_docs d ON kb_fts.rowid = d.id
-            WHERE kb_fts MATCH ? {where_kb}
-            ORDER BY score ASC
-            LIMIT ?
-        """
-        rows = conn.execute(sql, params).fetchall()
-        return [dict(r) for r in rows]
+        def _run_fts(expr_q: str, lim: int) -> list[sqlite3.Row]:
+            params: list[Any] = [expr_q]
+            if where_kb:
+                params.append(kb)
+            params.append(lim)
+            sql = f"""
+                SELECT d.id AS doc_id, d.source_kb, d.section_key, d.title, d.tags, d.formula, d.body,
+                       bm25(kb_fts) AS score
+                FROM kb_fts
+                JOIN kb_docs d ON kb_fts.rowid = d.id
+                WHERE kb_fts MATCH ? {where_kb}
+                ORDER BY score ASC
+                LIMIT ?
+            """
+            return conn.execute(sql, params).fetchall()
+
+        rows = _run_fts(fts_and, cap)
+        seen_ids = {int(r["doc_id"]) for r in rows}
+        out = [{k: r[k] for k in r.keys() if k != "doc_id"} for r in rows]
+        if len(out) < cap and fts_or != fts_and:
+            for r in _run_fts(fts_or, cap * 2):
+                did = int(r["doc_id"])
+                if did not in seen_ids:
+                    seen_ids.add(did)
+                    out.append({k: r[k] for k in r.keys() if k != "doc_id"})
+                    if len(out) >= cap:
+                        break
+        return out
+    finally:
+        conn.close()
+
+
+def list_kb_sections(kb: str = "all", index_path: Path | None = None) -> list[dict[str, Any]]:
+    db_path = index_path or get_local_index_path()
+    if not db_path.exists():
+        return []
+    conn = sqlite3.connect(str(db_path))
+    try:
+        where_kb = "WHERE source_kb = ?" if (kb != "all" and kb in VALID_KBS) else ""
+        params = (kb,) if where_kb else ()
+        rows = conn.execute(
+            f"SELECT source_kb, section_key, COUNT(*) AS cnt FROM kb_docs {where_kb} GROUP BY source_kb, section_key ORDER BY cnt DESC",
+            params,
+        ).fetchall()
+        return [{"source_kb": r[0], "section_key": r[1], "count": int(r[2])} for r in rows]
     finally:
         conn.close()
 
@@ -122,10 +154,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-chars", type=int, default=3500)
     parser.add_argument("--json", dest="as_json", action="store_true")
     parser.add_argument("--stats", action="store_true")
+    parser.add_argument("--list-sections", action="store_true")
     args = parser.parse_args(argv)
 
     if args.stats:
         print(json.dumps(get_index_stats(), ensure_ascii=False, indent=2))
+        return 0
+    if args.list_sections:
+        print(json.dumps(list_kb_sections(kb=args.kb), ensure_ascii=False, indent=2))
         return 0
 
     if not args.query.strip():

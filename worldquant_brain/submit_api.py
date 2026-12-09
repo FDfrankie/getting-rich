@@ -1589,7 +1589,9 @@ class BrainSubmitAPIMixin:
                             if _tname in ("POWER_POOL_COMBINED", "REGULAR_ATOM", "REGULAR"):
                                 return (1, -1.0 if _reg in ("KOR", "TWN", "HKG") else 0.0)
                             if _tname == "POWER_POOL_PURE":
-                                return (2 if _trk.get("pp_theme_match") else 3, 0.0)
+                                # v215 PowerPool KB: Return ~ V^0.8; prioritize higher-volatility/returns over pure low-turnover
+                                _pp_ret_sc = abs(safe_float(item.get("returns"), 0.0)) * 2.0 + safe_float(item.get("sharpe"), 0.0)
+                                return (2 if _trk.get("pp_theme_match") else 3, -_pp_ret_sc)
                             return (4, 0.0)
 
                         # Python's Timsort is stable: preserves cluster_ladder order within each tier
