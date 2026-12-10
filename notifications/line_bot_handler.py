@@ -175,10 +175,32 @@ def request_brain_persona_challenge(
     }
 
 
+def _is_brain_miner_running() -> bool:
+    """True if a headless_brain_miner.py process is alive (it hot-reloads fresh cookies by itself)."""
+    if os.name != "nt":
+        return False
+    try:
+        out = subprocess.run(
+            [
+                "powershell", "-NoProfile", "-Command",
+                "(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+                "Where-Object { $_.CommandLine -match 'headless_brain_miner' } | Measure-Object).Count",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        return int((out.stdout or "0").strip() or "0") > 0
+    except Exception:
+        return False
+
+
 def restart_brain_miner_runner() -> bool:
-    """Trigger Quant_BrainMiner scheduled task or fallback background runner on Windows."""
+    """Ensure Quant_BrainMiner is running without spawning a duplicate (live miner hot-reloads the new cookie)."""
     if os.name == "nt":
         try:
+            if _is_brain_miner_running():
+                return True
             subprocess.run(
                 ["schtasks", "/Run", "/TN", "Quant_BrainMiner"],
                 capture_output=True,
@@ -240,15 +262,24 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
     if not crypto_st:
         crypto_st = _load_json_safe(root / "crypto_pnl_status.json")
 
+    pool = brain_pending.get("candidate_pool_counts") or {}
+    stats = brain_pending.get("miner_stats") or {}
+    exch = crypto_st.get("exchange") or {}
     pending_cnt = brain_pending.get("pending_count", "?")
-    sub_cnt = brain_pending.get("submitted_count", brain_pending.get("SUBMITTED", "?"))
-    eq = crypto_st.get("equity_usdt", crypto_st.get("total_equity", "?"))
+    sub_cnt = pool.get("SUBMITTED", "?")
+    eq = exch.get("total_equity_usdt", crypto_st.get("equity_usdt", "?"))
+    blocked_until = str(auth.get("auth_429_blocked_until_utc") or "")
+    miner_up = "🟢 運行中" if _is_brain_miner_running() else "🔴 未運行"
     return (
         f"📊 即時系統狀態 ({now_tpe} UTC+8)\n"
         f"• BRAIN 生物辨識：{'🔴 需要驗證' if bio else '🟢 正常'}\n"
-        f"• 上次驗證(UTC)：{last_sign[:19]}\n"
+        f"• 上次登入：{last_sign[:19]}\n"
+        f"• 登入冷卻至(UTC)：{blocked_until[:19] or '無'}\n"
+        f"• Quant_BrainMiner：{miner_up}\n"
         f"• BRAIN Pending / 已提交：{pending_cnt} / {sub_cnt}\n"
-        f"• Crypto 模擬盤權益：{eq} USDT"
+        f"• 本輪 Sim：completed={stats.get('completed', '?')} accepted={stats.get('accepted', '?')}\n"
+        f"• Crypto 模式：{crypto_st.get('trading_mode', '?')}\n"
+        f"• Crypto 權益：{eq} USDT"
     )
 
 
@@ -256,12 +287,18 @@ def _build_profit_report(root: Path) -> str:
     now_tpe = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M")
     brain_pending = _load_json_safe(root / "data_persistence" / "brain_pending_status.json")
     crypto_st = _load_json_safe(root / "data_persistence" / "crypto_pnl_status.json")
+    pool = brain_pending.get("candidate_pool_counts") or {}
+    exch = crypto_st.get("exchange") or {}
+    sq = crypto_st.get("sqlite") or {}
     return (
         f"💰 收益與研究報表 ({now_tpe} UTC+8)\n"
         f"• BRAIN Pending：{brain_pending.get('pending_count', '?')}\n"
-        f"• BRAIN Reserve：{brain_pending.get('CONSULTANT_RESERVE', '?')}\n"
-        f"• Crypto 權益：{crypto_st.get('equity_usdt', crypto_st.get('total_equity', '?'))} USDT\n"
-        f"• Crypto 淨損益：{crypto_st.get('net_pnl_usdt', '?')} USDT"
+        f"• BRAIN Reserve：{brain_pending.get('consultant_reserve_count', '?')}\n"
+        f"• BRAIN 已提交：{pool.get('SUBMITTED', '?')}\n"
+        f"• Crypto 權益：{exch.get('total_equity_usdt', '?')} USDT\n"
+        f"• Crypto 未實現損益：{exch.get('unrealized_pnl_usdt', '?')} USDT\n"
+        f"• Crypto 本次運行損益：{exch.get('session_pnl_usdt', '?')} USDT\n"
+        f"• Crypto 累計已實現(模擬)：{sq.get('realized_pnl_usdt', '?')} USDT"
     )
 
 
@@ -323,12 +360,14 @@ def handle_line_text_command(
         return {"ok": True, "action": "REPORT", "message": msg}
 
     if cmd in ("告警已讀", "已讀") or low == "ack":
-        wd_p = sdir / "brain_watchdog_state.json"
-        if wd_p.exists():
-            wd = _load_json_safe(wd_p)
-            wd["crash_loop_count"] = 0
-            wd["backoff_until_utc"] = None
-            _write_json_atomic(wd_p, wd)
+        for wd_name in ("watchdog_restart_state.json", "brain_watchdog_state.json"):
+            wd_p = sdir / wd_name
+            if wd_p.exists():
+                wd = _load_json_safe(wd_p)
+                wd["crash_loop_count"] = 0
+                wd["backoff_until_utc"] = None
+                wd["restart_timestamps_utc"] = []
+                _write_json_atomic(wd_p, wd)
         msg = "✅ 已清除看門狗告警與退避狀態。"
         if reply_token:
             replier(reply_token, [msg])

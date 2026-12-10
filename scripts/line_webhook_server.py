@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -53,11 +54,26 @@ class LineWebhookHandler(BaseHTTPRequestHandler):
         print(f"[LINE_WEBHOOK] {self.address_string()} - {format % args}", flush=True)
 
 
+class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
+    """Refuse to share the port: on Windows SO_REUSEADDR lets duplicate listeners bind the same port."""
+
+    allow_reuse_address = False
+
+    def server_bind(self) -> None:
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def main() -> int:
     _load_dotenv_if_present(BASE_DIR)
     host = os.getenv("LINE_WEBHOOK_HOST", "127.0.0.1")
     port = int(os.getenv("LINE_WEBHOOK_PORT", "8788") or "8788")
-    srv = ThreadingHTTPServer((host, port), LineWebhookHandler)
+    try:
+        srv = ExclusiveThreadingHTTPServer((host, port), LineWebhookHandler)
+    except OSError as exc:
+        print(f"[LINE_WEBHOOK] Port {host}:{port} already in use ({exc}); another instance is serving. Exiting.", flush=True)
+        return 0
     print(f"[LINE_WEBHOOK] Listening on http://{host}:{port}/line/webhook", flush=True)
     srv.serve_forever()
     return 0

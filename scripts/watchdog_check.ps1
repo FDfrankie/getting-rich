@@ -299,6 +299,27 @@ try {
     Write-Audit "ERR PnL sync: $($_.Exception.Message)"
 }
 
+# 4.4 LINE Webhook Server (P139): keep scripts\line_webhook_server.py alive as a single background instance (starts with BrainMiner at logon, self-heals on crash)
+try {
+    $lineWebhookScript = Join-Path $dir "scripts\line_webhook_server.py"
+    if ((-not $isDryRun) -and (Test-Path $lineWebhookScript)) {
+        $lineWebProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]line_webhook_server\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
+        if ($lineWebProcs.Count -eq 0) {
+            $env:PYTHONIOENCODING = "utf-8"
+            $env:PYTHONUTF8 = "1"
+            $lineOut = Join-Path $localLogsDir "line_webhook_stdout.log"
+            $lineErr = Join-Path $localLogsDir "line_webhook_err.log"
+            $lp = Start-Process -FilePath $pyExe -ArgumentList "-B -u `"$lineWebhookScript`"" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $lineOut -RedirectStandardError $lineErr -PassThru
+            Write-Audit "STARTED line_webhook_server.py PID=$($lp.Id)"
+        } elseif ($lineWebProcs.Count -gt 1) {
+            $lineWebProcs | Select-Object -Skip 1 | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Write-Audit "DEDUP line_webhook_server.py (kept oldest PID=$($lineWebProcs[0].ProcessId))"
+        }
+    }
+} catch {
+    Write-Audit "WARN P139 LINE webhook supervisor failed: $($_.Exception.Message)"
+}
+
 # 4.5 LINE Messaging API 4h BRAIN Biometrics Mobile Login Reminder (P138)
 if (-not $isDryRun) {
     $lineReminderScript = Join-Path $dir "scripts\line_biometrics_reminder.py"

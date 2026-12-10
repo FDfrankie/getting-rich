@@ -233,8 +233,16 @@ def check_and_remind_brain_biometrics(
         if last_sent is None or (now - last_sent) >= timedelta(minutes=bio_cooldown_min):
             trigger_reason = "BIOMETRICS_REQUIRED"
     elif proactive_enabled:
+        _epoch_anchor = None
+        try:
+            _ep = float(auth.get("last_signin_epoch") or 0.0)
+            if _ep > 0.0:
+                _epoch_anchor = datetime.fromtimestamp(_ep, tz=timezone.utc)
+        except (TypeError, ValueError, OSError):
+            _epoch_anchor = None
         anchor_dt = (
             _parse_iso_utc(auth.get("last_signin_utc"))
+            or _epoch_anchor
             or _parse_iso_utc(auth.get("last_auth_utc"))
             or _parse_iso_utc(auth.get("updated_at_utc"))
             or last_sent
