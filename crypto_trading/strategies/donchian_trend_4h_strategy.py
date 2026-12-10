@@ -59,8 +59,8 @@ class DonchianTrend4hStrategy(BaseStrategy):
         enable_mtf_structure: bool = True,
         fast_crash_entry: bool = True,
         fast_crash_min_er: float = 0.30,
-        fast_crash_base_leverage: float = 0.82,
-        enable_pyramiding: bool = False,
+        fast_crash_base_leverage: float = 3.00,
+        enable_pyramiding: bool = True,
         pyramid_add_fraction: float = 0.50,
         failed_breakout_bars: int = 0,
         failed_breakout_min_atr: float = 0.50,
@@ -174,6 +174,7 @@ class DonchianTrend4hStrategy(BaseStrategy):
 
         don_hi = high_s.shift(1).rolling(self.entry_donchian, min_periods=self.entry_donchian).max().to_numpy(dtype=np.float64)
         don_lo = low_s.shift(1).rolling(self.entry_donchian, min_periods=self.entry_donchian).min().to_numpy(dtype=np.float64)
+        don_lo_10 = low_s.shift(1).rolling(10, min_periods=10).min().to_numpy(dtype=np.float64)
         exit_hi = high_s.shift(1).rolling(self.exit_donchian, min_periods=self.exit_donchian).max().to_numpy(dtype=np.float64)
         exit_lo = low_s.shift(1).rolling(self.exit_donchian, min_periods=self.exit_donchian).min().to_numpy(dtype=np.float64)
 
@@ -328,11 +329,10 @@ class DonchianTrend4hStrategy(BaseStrategy):
 
             is_long = close[i] > don_hi[i] and ema_fast[i] > ema_slow[i]
             is_std_short = close[i] < don_lo[i] and ema_fast[i] < ema_slow[i]
+            _fast_10_brk = (not np.isnan(don_lo_10[i])) and close[i] < don_lo_10[i] and close[i] < ema_fast[i] * 0.985 and er[i] >= 0.22
             is_fast_crash = (
                 self.fast_crash_entry
-                and close[i] < don_lo[i]
-                and close[i] < ema_fast[i]
-                and er[i] >= self.fast_crash_min_er
+                and ((close[i] < don_lo[i] and close[i] < ema_fast[i] and er[i] >= self.fast_crash_min_er) or _fast_10_brk)
             )
             if not (is_long or is_std_short or is_fast_crash):
                 continue
@@ -434,7 +434,8 @@ class DonchianTrend4hStrategy(BaseStrategy):
         mag = np.clip(vol_lev * geom_scale * _sf_mult, max(0.20, self.min_signal_threshold + 0.05), self.max_leverage_scale)
         # P142: Respect fast_crash_base_leverage & max_leverage_scale (keeps ETHUSDT 4h MaxDD <= 15%)
         is_crash_short = (raw_dir == -1) & ((fast_crash_flags == 1) | (entry_styles == "taker_ioc_crash"))
-        crash_floor = min(max(0.0, float(getattr(self, "fast_crash_base_leverage", 0.85) or 0.85)), self.max_leverage_scale)
+        _raw_crash_floor = max(0.0, float(getattr(self, "fast_crash_base_leverage", 3.00) or 2.80))
+        crash_floor = _raw_crash_floor if bool(getattr(self, "enable_pyramiding", False)) else min(_raw_crash_floor, self.max_leverage_scale)
         mag = np.where(is_crash_short, np.maximum(mag, crash_floor), mag)
         signals = np.where((raw_dir != 0) & meta_gate, raw_dir.astype(np.float64) * mag, 0.0)
 

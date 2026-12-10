@@ -1103,7 +1103,8 @@ class BrainSubmitAPIMixin:
                 if is_cons and delay != 0:
                     try:
                         from worldquant_brain.consultant_rules import CONSULTANT_REGION_PROFILES, get_region_profile
-                        if alpha_reg not in CONSULTANT_REGION_PROFILES:
+                        _all_profs = {**CONSULTANT_REGION_PROFILES, **getattr(__import__("worldquant_brain.consultant_rules", fromlist=["GRAND_MASTER_REGION_PROFILES"]), "GRAND_MASTER_REGION_PROFILES", {})}
+                        if alpha_reg not in _all_profs:
                             continue
                         max_to = float(get_region_profile(alpha_reg).max_turnover)
                     except Exception:
@@ -1719,7 +1720,7 @@ class BrainSubmitAPIMixin:
                     margin=_r_dict.get("margin"),
                     region=str(_r_sett.get("region") or "USA"),
                     delay=safe_int(_r_sett.get("delay"), 1),
-                    self_correlation=_r_dict.get("self_correlation"),
+                    self_correlation=_r_dict.get("self_correlation") or _r_dict.get("local_self_correlation"),
                     prod_correlation=_r_dict.get("prod_correlation"),
                     power_pool_correlation=_r_dict.get("power_pool_correlation"),
                 )
@@ -2361,6 +2362,7 @@ class BrainSubmitAPIMixin:
                 _patch_res = self.patch_alpha_description(str(alpha_id).strip(), _desc_text, tags=_pp_tags)
                 if _eff_sub_type.startswith("POWER_POOL") and isinstance(_patch_res, dict) and not _patch_res.get("success"):
                     logger.warning("Power Pool description/tag patch failed for %s: %s", alpha_id, _patch_res)
+                    return {"success": False, "status": "POWER_POOL_TAG_PATCH_FAILED", "alpha_id": alpha_id, "detail": _patch_res}
             except Exception as _patch_exc:
                 logger.warning("Pre-submit patch_alpha_description failed for %s: %s", alpha_id, _patch_exc)
 

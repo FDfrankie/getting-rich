@@ -388,6 +388,11 @@ class TaiwanStockMLRanker:
 
     @classmethod
     def load_model(cls, path: str) -> TaiwanStockMLRanker:
+        try:
+            from model_governance.governance import validate_model_manifest
+            validate_model_manifest(path, require_inference_approval=False)
+        except ImportError:
+            pass
         payload = joblib.load(path)
         obj = cls(payload.get("model_type", "lightgbm"))
         obj.model = payload["model"]

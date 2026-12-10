@@ -304,8 +304,11 @@ class CrossSectionalStatArbRunner:
             if abs(delta_notional) < self.min_trade_notional_usdt:
                 continue
             spec = get_instrument_spec(sym)
-            step = float(spec.quantity_step) if float(spec.quantity_step) > 0 else 0.001
-            qty = round(abs(delta_notional) / px / step) * step
+            try:
+                qty = float(spec.normalize_quantity(abs(delta_notional) / px))
+            except Exception:
+                step = float(spec.quantity_step) if float(spec.quantity_step) > 0 else 0.001
+                qty = round(abs(delta_notional) / px / step) * step
             if qty < float(spec.min_quantity) or qty * px < self.min_trade_notional_usdt:
                 continue
             side = "BUY" if delta_notional > 0 else "SELL"
@@ -313,8 +316,14 @@ class CrossSectionalStatArbRunner:
                 cur_notional < 0 and delta_notional > 0 and abs(delta_notional) <= abs(cur_notional)
             )
             try:
-                adapter.place_order(symbol=sym, side=side, order_type="market", amount=qty, reduce_only=reduce_only)
-                executed += 1
+                ord_res = adapter.place_order(symbol=sym, side=side, order_type="market", amount=qty, reduce_only=reduce_only)
+                if isinstance(ord_res, dict) and ord_res.get("success") is False:
+                    if bot_logger:
+                        bot_logger.warning(
+                            f"[STATARB_ORDER_WARN] {sym} {side} qty={qty}: {ord_res.get('message') or ord_res.get('error') or ord_res}"
+                        )
+                else:
+                    executed += 1
             except Exception as _ord_exc:
                 if bot_logger:
                     bot_logger.warning(f"[STATARB_ORDER_WARN] {sym} {side} qty={qty}: {_ord_exc}")

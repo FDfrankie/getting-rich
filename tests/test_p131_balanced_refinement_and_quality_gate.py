@@ -137,7 +137,7 @@ def test_prescreener_half_consistency_and_pop_floor(tmp_path: Path) -> None:
             [
                 ("h_low", "rank(close)", 0.45, 0.30, "USA"),
                 ("h_amr", "rank(close/open)", 1.50, 1.20, "AMR"),
-                ("h_chn", "rank(vwap/close)", 1.10, 0.85, "CHN"),
+                ("h_chn", "rank(vwap/close)", 1.45, 0.85, "CHN"),
             ],
         )
         conn.commit()

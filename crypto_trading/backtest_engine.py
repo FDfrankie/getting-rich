@@ -103,7 +103,10 @@ class BacktestEngine:
         # 4.5 資金費率成本 (Funding Cost)
         if "funding_rate" in df.columns:
             _fr = pd.to_numeric(df["funding_rate"], errors="coerce").fillna(0.0)
-            funding_costs = strategy_pos * _fr
+            _tf_s = str(getattr(self, "timeframe", "1h") or "1h").lower()
+            _tf_mins = int(_tf_s[:-1]) * (60 if _tf_s.endswith("h") else (1440 if _tf_s.endswith("d") else 1)) if _tf_s[:-1].isdigit() else 60
+            _bars_per_8h = max(1.0, 480.0 / max(1, _tf_mins))
+            funding_costs = strategy_pos * (_fr / _bars_per_8h)
         else:
             funding_costs = strategy_pos * self.fee_schedule.funding_rate_per_bar
 

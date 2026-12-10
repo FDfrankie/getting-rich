@@ -383,7 +383,7 @@ def validate_fastexpr_ast(expression: str) -> ast.Expression:
         if isinstance(node, (ast.Import, ast.ImportFrom, ast.Lambda, ast.Attribute, ast.Subscript, ast.ListComp, ast.DictComp)):
             raise ValueError(f"Disallowed AST node: {type(node).__name__}")
         if isinstance(node, ast.Call):
-            if not isinstance(node.func, ast.Name) or node.func.id not in ALLOWED_FUNCS:
+            if not isinstance(node.func, ast.Name) or node.func.id.lower() not in ALLOWED_FUNCS:
                 fn_name = node.func.id if isinstance(node.func, ast.Name) else type(node.func).__name__
                 raise ValueError(f"Disallowed function: {fn_name}")
     return tree
@@ -501,7 +501,7 @@ def evaluate_fastexpr(
                 return _as_df(left, template) ** right
             raise ValueError(f"Unsupported binary op: {type(node.op).__name__}")
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            fn = node.func.id
+            fn = node.func.id.lower()
             args = [_eval(a) for a in node.args]
             kwargs = {kw.arg: _eval(kw.value) for kw in node.keywords if kw.arg}
             if fn == "rank":
@@ -776,6 +776,10 @@ def has_unnegated_chn_momentum_trap(expression: str) -> bool:
     )
 
 
+def _region_expr_hash(region: str, norm_expr: str) -> str:
+    return hashlib.sha256(f"{region}|{norm_expr}".encode("utf-8")).hexdigest()[:16]
+
+
 def prescreen_candidates(
     expressions: list[str],
     panel: Mapping[str, pd.DataFrame],
@@ -825,11 +829,11 @@ def prescreen_candidates(
     _pre_bypass = 0
     for expr in expressions:
         norm = " ".join(expr.strip().split())
-        eh = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+        eh = _region_expr_hash(reg_u, norm)
         if eh in _pre_seen:
             continue
         _pre_seen.add(eh)
-        if bypass_non_pv and not is_pure_pv_fastexpr(norm, available_fields=panel_fields):
+        if bypass_non_pv and not is_pure_pv_fastexpr(norm, available_fields=PURE_PV_FIELDS):
             if _pre_bypass < max_bypass_count:
                 _pre_bypass += 1
             continue
@@ -894,7 +898,7 @@ def prescreen_candidates(
 
     for expr in expressions:
         norm = " ".join(expr.strip().split())
-        eh = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+        eh = _region_expr_hash(reg_u, norm)
         if eh in seen_hashes:
             continue
         seen_hashes.add(eh)
@@ -919,7 +923,7 @@ def prescreen_candidates(
             # Guard CHN short/med momentum trap: auto-test contrarian negation instead of false-positive megacap momentum
             if reg_u == "CHN" and has_unnegated_chn_momentum_trap(norm):
                 flipped_chn = f"-({norm})"
-                eh_chn = hashlib.sha256(flipped_chn.encode("utf-8")).hexdigest()[:16]
+                eh_chn = _region_expr_hash(reg_u, flipped_chn)
                 if eh_chn not in seen_hashes:
                     net_f, stats_f = _get_eval(flipped_chn)
                     max_cf, reasons_f = _check_gates(net_f, stats_f)
@@ -957,7 +961,7 @@ def prescreen_candidates(
                 and abs(stats["fitness"]) >= max(0.55, float(min_fitness))
             ):
                 flipped = norm[2:-1].strip() if (norm.startswith("-(") and norm.endswith(")")) else (norm[1:].strip() if norm.startswith("-") else f"-({norm})")
-                eh_flip = hashlib.sha256(flipped.encode("utf-8")).hexdigest()[:16]
+                eh_flip = _region_expr_hash(reg_u, flipped)
                 if eh_flip not in seen_hashes:
                     net_f, stats_f = _get_eval(flipped)
                     max_cf, reasons_f = _check_gates(net_f, stats_f)

@@ -323,6 +323,8 @@ def load_panel_for_region(region: str, *, allow_download: bool = False, period: 
     scr = LocalCrossSectionalScreener(region=reg_u)
     pnl = scr.load_or_fetch_panel(allow_download=allow_download, period=period)
     if pnl is None and reg_u != "USA":
+        return None
+    if False and reg_u != "USA":
         if "USA" in _REGION_PANEL_CACHE:
             return _REGION_PANEL_CACHE["USA"]
         pnl = LocalCrossSectionalScreener(region="USA").load_or_fetch_panel(allow_download=False)
@@ -450,7 +452,7 @@ class LocalCrossSectionalScreener:
             mu = float(daily_pnl.mean())
             sd = float(daily_pnl.std(ddof=1))
             sharpe = (mu / sd) * np.sqrt(252.0) if sd > 1e-12 else 0.0
-            turnover = float(weights.diff().abs().sum(axis=1).mean())
+            turnover = float(weights.loc[daily_pnl.index].diff().abs().sum(axis=1).iloc[1:].mean()) if len(daily_pnl) > 1 else 0.0
             # P137: BRAIN Fitness uses Returns = PnL / (Booksize / 2) => 2.0x multiplier on unit-L1 booksize
             ann_ret = mu * 252.0 * 2.0
             fitness = sharpe * np.sqrt(abs(ann_ret) / max(turnover, 0.125))

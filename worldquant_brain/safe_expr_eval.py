@@ -79,6 +79,12 @@ def safe_eval_expr(expr: str, env: Mapping[str, Any]) -> Any:
                 result = cur if result is None else (result & cur)
                 left = right
             return result
+        if isinstance(node, ast.BoolOp):
+            vals = [_eval(v) for v in node.values]
+            acc = vals[0]
+            for nxt in vals[1:]:
+                acc = (acc & nxt) if isinstance(node.op, ast.And) else (acc | nxt)
+            return acc
         if isinstance(node, ast.IfExp):
             return _eval(node.body) if _eval(node.test) else _eval(node.orelse)
         if isinstance(node, ast.Call):

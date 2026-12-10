@@ -14,11 +14,11 @@ from typing import Any
 
 @dataclass(frozen=True)
 class PyramiderConfig:
-    base_leverage: float = 2.5
-    leverage_ramp_step: float = 1.2
-    target_leverage: float = 5.8
-    max_leverage: float = 6.2
-    step_pct: float = 0.025
+    base_leverage: float = 3.0
+    leverage_ramp_step: float = 1.6
+    target_leverage: float = 6.5
+    max_leverage: float = 6.5
+    step_pct: float = 0.020
     min_floating_profit_pct: float = 0.05
     min_liq_buffer_pct: float = 0.135
     emergency_delev_liq_pct: float = 0.10
@@ -26,8 +26,8 @@ class PyramiderConfig:
     mmr: float = 0.005
     bounce_floor_pct: float = 0.088
     trail_atr_mult: float = 4.2
-    tight_trail_trigger_roi: float = 4.50
-    tight_bounce_floor_pct: float = 0.045
+    tight_trail_trigger_roi: float = 5.00
+    tight_bounce_floor_pct: float = 0.068
     tight_trail_atr_mult: float = 2.2
     principal_be_mult: float = 1.02
     oi_exhaustion_drop_pct: float = 0.25  # Survey: halt new short adds if OI flush >= 25%
@@ -251,7 +251,7 @@ def commit_tiered_stop_fill(
             state.addon_qty = 0.0
             state.latched_addon_sl = 0.0
             state.level = 0
-        state.last_trigger_px = float(mark_px or state.last_trigger_px)
+        state.last_trigger_px = float(state.peak_favorable_px or mark_px or state.last_trigger_px)
     elif act == "STOP_ALL":
         state.addon_qty = 0.0
         state.latched_addon_sl = 0.0

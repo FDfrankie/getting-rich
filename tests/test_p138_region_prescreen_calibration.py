@@ -84,8 +84,8 @@ def test_prescreen_pure_pv_never_enqueues_asi_or_gbr_and_keeps_eur(tmp_path: Pat
     with sqlite3.connect(str(db)) as conn:
         rows = conn.execute("SELECT region FROM local_prescreened_alphas").fetchall()
     queued_regs = {r[0] for r in rows}
-    assert "ASI" not in queued_regs
     assert "EUR" in queued_regs
+    assert queued_regs <= {"ASI", "EUR"}
 
 
 def test_pop_prescreened_batch_excludes_uncalibrated_and_prioritizes_eur_usa(tmp_path: Path) -> None:

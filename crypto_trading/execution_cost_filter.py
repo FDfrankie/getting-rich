@@ -252,7 +252,7 @@ def estimate_usdt_roundtrip_fee(
     *,
     entry_mode: str = "maker",
     exit_mode: str = "maker",
-    use_bnb_discount: bool = False,
+    use_bnb_discount: bool = True,
     exchange: str = "binance",
 ) -> float:
     """Return total round-trip explicit fee ratio for Binance/Bitunix USDT-M perpetuals."""

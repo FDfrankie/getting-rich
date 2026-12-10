@@ -304,6 +304,11 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 "min_notional": float(_spec.min_notional),
                 "auto_quantize_step": True,
                 "allow_pyramid_leverage": bool(getattr(self.strategy, "enable_pyramiding", False)),
+                "effective_equity_usdt": float(
+                    self.get_equity(current_price)
+                    if (hasattr(self, "get_equity") and hasattr(self, "balance_usdt"))
+                    else getattr(self, "balance_usdt", 0.0)
+                ),
                 "total_exposure_notional": (float(self.position) * current_price if (not reduce_only and float(self.position) > 0) else 0.0),
             },
         )
@@ -561,7 +566,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     if status_tok in ("closed", "filled"):
                         if cid:
                             self.order_manager.update_order_state(str(cid), OrderState.FILLED, exchange_order_id=ex_oid)
-                        fill_px = float((remote or {}).get("average") or (remote or {}).get("avgPrice") or (remote or {}).get("price") or pend.get("price") or 0.0)
+                        fill_px = float((remote or {}).get("average") or (remote or {}).get("avgPrice") or (remote or {}).get("price") or pend.get("limit_price") or pend.get("price") or 0.0)
                         fill_qty = float((remote or {}).get("filled") or (remote or {}).get("amount") or pend.get("amount") or 0.0)
                         fill_side = str(pend.get("side") or (remote or {}).get("side") or "").upper()
                         if not pend.get("reduce_only") and self.position_side == "FLAT" and fill_qty > 0.0 and fill_px > 0.0 and fill_side in ("BUY", "SELL"):
@@ -940,6 +945,9 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         prefer_maker=False,
                     ) is not False:
                         self._record_close_state("SHORT")
+                        if getattr(self.strategy, "enable_pyramiding", False):
+                            self._post_exit_cooldown = 0
+                            self._locked_dir_until_reset = 0
                         return
                 elif _st_dec["action"] == "STOP_ADDON_ONLY" and float(_st_dec["delta_qty"]) >= _min_qty:
                     if self.execute_order(
@@ -1041,9 +1049,10 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         # P137_LIVE_LIQ_SYNC: Refresh exchange_liq_price from live client before fail-closed check
                         if self.execution_mode in ("BITUNIX_LIVE", "BINANCE_TESTNET") and hasattr(self.risk_manager, "verify_exchange_liquidation_price"):
                             _ex_liq = getattr(self, "exchange_liq_price", None)
-                            if _ex_liq is None and getattr(self, "bitunix_client", None) is not None:
+                            _live_cli = getattr(self, "bitunix_client", None) or getattr(self, "exchange_adapter", None)
+                            if _ex_liq is None and _live_cli is not None and hasattr(_live_cli, "fetch_positions"):
                                 try:
-                                    _live_pos = self.bitunix_client.fetch_positions() or []
+                                    _live_pos = _live_cli.fetch_positions() or []
                                     _norm_self = str(self.symbol or "").replace("/", "").upper()
                                     for _lp in _live_pos:
                                         if str(_lp.get("symbol") or "").replace("/", "").upper() == _norm_self:
@@ -1277,7 +1286,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             _cost_dec = evaluate_usdt_cost_barrier(
                 expected_return=_edge_val,
                 entry_mode="maker" if _prefer_maker else "taker",
-                exit_mode="taker",
+                exit_mode="maker",
                 exchange=getattr(self, "exchange_name", "binance"),
             )
             if not _cost_dec.trade_allowed:
@@ -1320,7 +1329,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 else:
                     _def_mult = 0.5 if getattr(self.risk_manager, "defensive_mode", False) else 1.0
                     _kelly_mult = 1.0 if _kelly_f > 0 else 0.75
-                    _target_lev = min(abs(_raw_sig_f), _lev_cap) * _def_mult * _kelly_mult * _bcave_mult
+                    _eff_cap = max(_lev_cap, float(getattr(self.strategy, "fast_crash_base_leverage", _lev_cap) or _lev_cap)) if (getattr(self.strategy, "enable_pyramiding", False) and signal == -1 and _is_crash_taker) else _lev_cap
+                    _target_lev = min(abs(_raw_sig_f), _eff_cap) * _def_mult * _kelly_mult * _bcave_mult
                     size = (total_equity * _target_lev) / current_price
                 if notional_caps and current_price > 0:
                     size = min(size, min(notional_caps) / current_price)

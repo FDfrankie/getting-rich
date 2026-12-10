@@ -130,7 +130,12 @@ def test_donchian_signals_future_mutation_prefix_identical() -> None:
     assert {"mtf_1d_dir", "mtf_1d_rsi", "mtf_align_mult"} <= set(base.columns)
     assert (base["signal"] != 0.0).any()
     assert (base["mtf_1d_dir"] != 0).any()
-    assert np.all(np.abs(base["signal"].to_numpy()) <= strat.max_leverage_scale + 1e-12)
+    max_cap = (
+        max(strat.max_leverage_scale, getattr(strat, "fast_crash_base_leverage", strat.max_leverage_scale))
+        if getattr(strat, "enable_pyramiding", False)
+        else strat.max_leverage_scale
+    )
+    assert np.all(np.abs(base["signal"].to_numpy()) <= max_cap + 1e-12)
     for t in (600, 611, 750):
         mod = _mutate_future(df, t)
         res = strat.generate_signals(mod)
@@ -145,7 +150,12 @@ def test_fib_signals_future_mutation_prefix_identical() -> None:
     assert (base["mtf_4h_dir"] != 0).any()
     m = base["mtf_align_mult"].to_numpy()
     assert np.all(np.isfinite(m)) and np.all((m >= 0.45 - 1e-12) & (m <= 1.15 + 1e-12))
-    assert np.all(np.abs(base["signal"].to_numpy()) <= strat.max_leverage_scale + 1e-12)
+    max_cap = (
+        max(strat.max_leverage_scale, getattr(strat, "fast_crash_base_leverage", strat.max_leverage_scale))
+        if getattr(strat, "enable_pyramiding", False)
+        else strat.max_leverage_scale
+    )
+    assert np.all(np.abs(base["signal"].to_numpy()) <= max_cap + 1e-12)
     assert np.all(base["ambush_size"].to_numpy() <= strat.max_leverage_scale + 1e-12)
     for t in (3000, 3037):
         mod = _mutate_future(df, t)

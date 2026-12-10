@@ -159,7 +159,7 @@ class BitunixClient:
             params = {"marginCoin": "USDT"}
             qs = "&".join(f"{k}={v}" for k, v in sorted(params.items()))
             url = f"{self.base_url}/api/v1/futures/account?{qs}"
-            headers = self._get_headers(query_params=params)
+            headers = self._get_headers(query_params=qs)
             resp = requests.get(url, headers=headers, timeout=5)
             if resp.status_code == 200:
                 payload = resp.json()
@@ -427,13 +427,15 @@ class BitunixClient:
                     payload["effect"] = "POST_ONLY"
                 elif eff_tif in ("IOC", "FOK", "GTC"):
                     payload["effect"] = eff_tif
-            elif eff_tif in ("IOC", "FOK"):
+            elif order_type.upper() != "MARKET" and eff_tif in ("IOC", "FOK"):
                 payload["effect"] = eff_tif
 
             body_str = json.dumps(payload, separators=(",", ":"), sort_keys=True)
             headers = self._get_headers(body=body_str)
 
             resp = requests.post(url, headers=headers, data=body_str, timeout=5)
+            if resp.status_code >= 500:
+                return {"success": False, "status": "AMBIGUOUS_TIMEOUT", "http_status": resp.status_code, "client_order_id": client_order_id}
             res_data = resp.json()
             if resp.status_code == 200 and res_data.get("code") == 0:
                 return {
@@ -579,14 +581,14 @@ class BitunixClient:
         return list(data) if isinstance(data, list) else []
 
     def cancel_order(self, symbol: str, order_id: str) -> dict[str, Any]:
-        norm_sym = str(symbol).replace("/", "").upper()
+        norm_sym = _format_bitunix_symbol(symbol)
         if not self.is_live:
             return {"success": True, "symbol": norm_sym, "orderId": str(order_id), "simulated": True}
         return self._signed_post("/api/v1/futures/trade/cancel_orders", {"symbol": norm_sym, "orderList": [{"orderId": str(order_id)}]})
 
     def partial_close(self, symbol: str, pct: float = 0.5) -> dict[str, Any]:
         frac = max(0.01, min(1.0, float(pct)))
-        norm_sym = str(symbol).replace("/", "").upper()
+        norm_sym = _format_bitunix_symbol(symbol)
         positions = self.fetch_positions() or []
         for pos in positions:
             psym = str(pos.get("symbol") or "").replace("/", "").upper()

@@ -169,7 +169,7 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
     ),
     "EUR": RegionProfile(
         region="EUR",
-        universes=("TOP2500", "TOP1200", "TOP800", "TOP400", "ILLIQUID_MINVOL1M"),
+        universes=("TOP2500", "TOPCS1600", "TOP1200", "TOP800", "TOP400", "ILLIQUID_MINVOL1M"),
         default_universe="TOP2500",
         delays=(1,),
         preferred_neutralizations=("COUNTRY", "CROWDING", "SLOW_AND_FAST", "SUBINDUSTRY", "INDUSTRY", "SECTOR"),
@@ -201,7 +201,7 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
     ),
     "ASI": RegionProfile(
         region="ASI",
-        universes=("MINVOL1M", "ILLIQUID_MINVOL1M"),
+        universes=("MINVOL1M", "MINVOL10M", "ILLIQUID_MINVOL1M"),
         default_universe="MINVOL1M",
         delays=(1,),
         preferred_neutralizations=("CROWDING", "REVERSION_AND_MOMENTUM", "COUNTRY", "SUBINDUSTRY", "INDUSTRY", "MARKET"),
@@ -254,9 +254,9 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
         delays=(1, 0),
         preferred_neutralizations=("SECTOR", "MARKET", "SUBINDUSTRY", "INDUSTRY"),
         require_max_trade_on=False,
-        max_turnover=0.30,
-        min_sharpe_d1=2.08,
-        min_sharpe_d0=3.50,
+        max_turnover=0.35,
+        min_sharpe_d1=1.58,
+        min_sharpe_d0=3.49,
         recommended_decay_range=(6, 14),
         required_sub_checks=("SUB_UNIVERSE_SHARPE", "ROBUST_RETENTION>=0.40"),
         priority_datasets=("model207", "china_funda_data", "ai_equity_alpha", "model307", "china_stock_funda", "pv1", "fundamental6"),
@@ -992,8 +992,9 @@ def build_superalpha_selection_plan(
         "combo_a_120": "combo_a(alpha, nlength=120, mode='algo1')",
     }
     combo_expr = combo_map.get(combo_mode, "combo_a(alpha, nlength=255, mode='algo1')")
+    _usa_prod_guard = "(prod_correlation > 0) && " if str(region or "").strip().upper() == "USA" else ""
     sel_expr = (
-        "own && (self_correlation < 0.30) && (prod_correlation < 0.70) "
+        f"own && {_usa_prod_guard}(self_correlation < 0.30) && (prod_correlation < 0.70) "
         "&& (turnover >= 0.02) && (turnover <= 0.40) && (operator_count <= 200) "
         "? (sharpe * fitness) : 0"
     )
@@ -2446,4 +2447,17 @@ P129_V214_V228_RULES = {
     'POWER_POOL_VOL_RETURN_EXPONENT': 0.80,
     'PREFER_CROWDING_NEUT_FOR_ORTHOGONAL': True,
     'AVOID_RAW_MODEL_SCORE_FOR_ORTHOGONAL': True,
+}
+
+
+# P147: KB v264-v338 D0 IS-Ladder & Power Pool Scopes
+D0_IS_LADDER_MIN_SHARPE: dict[int, float] = {5: 3.96, 6: 3.64, 7: 3.33, 8: 3.17, 9: 2.85, 10: 2.69}
+D0_VS_D1_SHARPE_MULTIPLIER: float = 1.10
+POWER_POOL_MIN_TAGGED_PER_THEME: int = 5
+POWER_POOL_REGIONAL_SCOPES: dict[str, tuple[str, ...]] = {
+    "USA": ("USA",),
+    "EUR": ("EUR",),
+    "ASI": ("ASI",),
+    "GLB": ("GLB",),
+    "OTHER": ("JPN", "CHN", "HKG", "TWN", "KOR", "AMR", "IND"),
 }

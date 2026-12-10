@@ -24,13 +24,14 @@ def test_default_settlement_is_usdt_and_fee_schedule_calibrated():
 
 
 def test_usdt_roundtrip_fee_and_cost_barrier_maker_vs_taker():
-    rt_maker = estimate_usdt_roundtrip_fee(entry_mode="maker", exit_mode="maker")
-    rt_taker = estimate_usdt_roundtrip_fee(entry_mode="taker", exit_mode="taker")
+    rt_maker = estimate_usdt_roundtrip_fee(entry_mode="maker", exit_mode="maker", use_bnb_discount=False)
+    rt_taker = estimate_usdt_roundtrip_fee(entry_mode="taker", exit_mode="taker", use_bnb_discount=False)
     rt_maker_bnb = estimate_usdt_roundtrip_fee(entry_mode="maker", exit_mode="maker", use_bnb_discount=True)
 
     assert abs(rt_maker - 0.0004) < 1e-9
     assert abs(rt_taker - 0.0010) < 1e-9
     assert abs(rt_maker_bnb - 0.00036) < 1e-9
+    assert abs(estimate_usdt_roundtrip_fee(entry_mode="maker", exit_mode="maker") - 0.00036) < 1e-9
     assert USDT_M_MAKER_FEE_ONE_WAY == 0.0002
     assert USDT_M_TAKER_FEE_ONE_WAY == 0.0005
 

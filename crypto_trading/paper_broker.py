@@ -214,7 +214,7 @@ class PaperBrokerMixin:
     def _compute_order_fee(self, notional: float, *, order_type: str, post_only: bool) -> float:
         """Calculate USDT-M Futures fee: 0.02% Maker (LIMIT+post_only) vs 0.05% Taker (MARKET)."""
         if "USDC" in self.symbol.upper():
-            return 0.0
+            return 0.0 if (order_type.upper() == "LIMIT" and post_only) else float(notional) * 0.0004
         rate = self.maker_fee_pct if (order_type.upper() == "LIMIT" and post_only) else self.taker_fee_pct
         return float(notional) * rate
 

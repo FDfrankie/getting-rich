@@ -1,10 +1,10 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-10T14:49:57.437333+00:00",
-  "head_applied_patch": "P139",
-  "next_patch_id": 140,
+  "updated_at_utc": "2026-12-10T16:39:36.253032+00:00",
+  "head_applied_patch": "P147",
+  "next_patch_id": 148,
   "active_kb": {
-    "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v263_clean_quant.json.gz",
+    "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v342_clean_quant.json.gz",
     "crypto": "BRAIN_官方知識庫與研究紀錄/crypto_quant_kb_v67.json.gz",
     "ai_hot_index": "docs/AI_QUANT_HOT_INDEX.md",
     "runtime_seeds": "data_persistence/kb_runtime_seeds.json",
@@ -13,7 +13,7 @@
     "kb_query_cli": "scripts/query_kb_index.py",
     "local_fts5_index": "<QUANT_LOCAL_STATE_DIR>/kb_search_index.sqlite",
     "zero_orphan_indexer": "scripts/index_all_project_data.py",
-    "brain_vol1_base": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v230_clean_quant.json.gz"
+    "brain_vol1_base": "BRAIN_官方知識庫與研究紀錄/_archive/kb_snapshots/worldquant_brain_official_kb_v230_clean_quant.json.gz"
   },
   "canonical_scripts": {
     "unsubmitted_sweeper": "scripts/sweep_all_unsubmitted_alphas_v3.py",
@@ -29,7 +29,11 @@
     "cross_domain_bridge": "quant_core/cross_domain_signals.py",
     "line_biometrics_reminder": "scripts/line_biometrics_reminder.py",
     "line_webhook_server": "scripts/line_webhook_server.py",
-    "line_rich_menu_setup": "scripts/setup_line_rich_menu.py"
+    "line_rich_menu_setup": "scripts/setup_line_rich_menu.py",
+    "line_tunnel_runner": "scripts/line_tunnel_runner.py",
+    "backtest_crypto_usdt_walkforward": "scripts/backtest_crypto_usdt_walkforward.py",
+    "crypto_strategy_prejudge": "scripts/crypto_strategy_prejudge.py",
+    "verify_bundle_and_readiness": "scripts/verify_bundle_and_readiness.py"
   },
   "governance_docs": {
     "agent_contract": "AGENTS.md",
@@ -54,7 +58,18 @@
     "P133",
     "P134",
     "P135",
-    "P136"
+    "P136",
+    "P137",
+    "P138",
+    "P139",
+    "P140",
+    "P141",
+    "P142",
+    "P143",
+    "P144",
+    "P145",
+    "P146",
+    "P147"
   ],
   "pending_upgrade": null
 }

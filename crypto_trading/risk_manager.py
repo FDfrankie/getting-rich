@@ -456,9 +456,11 @@ class RiskManager:
             reasons.append("INVALID_EXPOSURE: total_exposure_notional must be finite")
             base_exposure = 0.0
         _pyr_allowed = bool(ctx.get("allow_pyramid_leverage", False))
+        _eff_equity = float(ctx.get("effective_equity_usdt", 0.0) or 0.0)
+        _eff_capital = max(self.current_capital, _eff_equity) if _pyr_allowed else self.current_capital
         eff_max_exposure_pct = max(float(self.max_exposure_pct), 6.5) if _pyr_allowed else float(self.max_exposure_pct)
         total_exposure = base_exposure + (0.0 if is_reduce_only else notional)
-        max_exposure = self.current_capital * eff_max_exposure_pct
+        max_exposure = _eff_capital * eff_max_exposure_pct
         if not is_reduce_only and total_exposure > max_exposure:
             reasons.append(f"Total exposure {total_exposure:.2f} exceeds cap {max_exposure:.2f}")
 
@@ -481,8 +483,8 @@ class RiskManager:
                     req_lev = float("inf")
                 if not math.isfinite(req_lev) or req_lev <= 0 or req_lev > eff_max_leverage:
                     reasons.append(f"Requested leverage {req_lev_raw}x exceeds max_leverage {eff_max_leverage}x")
-            if self.current_capital > 0:
-                implied_leverage = total_exposure / self.current_capital
+            if _eff_capital > 0:
+                implied_leverage = total_exposure / _eff_capital
                 if implied_leverage > eff_max_leverage + 1e-9:
                     reasons.append(f"Implied leverage {implied_leverage:.2f}x exceeds max_leverage {eff_max_leverage}x")
 

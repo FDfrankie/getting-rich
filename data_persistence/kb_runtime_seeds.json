@@ -1,17 +1,24 @@
 {
-  "compiled_at_utc": "2026-12-09T14:26:25.098602+00:00",
-  "source_kb": "worldquant_brain_official_kb_v263_clean_quant.json.gz",
+  "compiled_at_utc": "2026-12-10T16:39:22.775723+00:00",
+  "source_kb": "worldquant_brain_official_kb_v342_clean_quant.json.gz",
   "completeness_audit": {
-    "uncompressed_mb": 28.86,
-    "estimated_raw_tokens": 10088699,
-    "top_level_keys": 335,
+    "uncompressed_mb": 40.25,
+    "estimated_raw_tokens": 14067103,
+    "top_level_keys": 414,
     "see_mechanism_placeholders": 7121,
-    "sci_1e6_remnants_in_raw": 2302,
-    "executable_gold_safe_seeds": 3761,
-    "power_pool_eligible_seeds": 3653,
-    "rejected_placeholders_and_invalid": 4864
+    "sci_1e6_remnants_in_raw": 2375,
+    "executable_gold_safe_seeds": 3883,
+    "power_pool_eligible_seeds": 3771,
+    "rejected_placeholders_and_invalid": 5195
   },
   "seeds": [
+    {
+      "expression": "group_neutralize(returns,subindustry)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "a1735c4fa380eba800f4"
+    },
     {
       "expression": "group_rank((intangibles / (amortization + 0.001)) / (enterprise_value / ebitda), subindustry)",
       "source_key": "v82b_v83_mega_literature_integration",
@@ -25,6 +32,13 @@
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "560fb39847428517547f"
+    },
+    {
+      "expression": "group_rank((sales-cogs)/assets, subindustry)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "faf97e91fbb8d130899e"
     },
     {
       "expression": "group_rank(0.5 * (implied_volatility_call_30 + implied_volatility_put_30) - implied_volatility_mean_30, industry)",
@@ -55,11 +69,32 @@
       "expr_hash": "6a58845ce71546a557af"
     },
     {
+      "expression": "group_rank(rd_expense/cap, subindustry)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "87a6d3d216fcdd750669"
+    },
+    {
       "expression": "group_rank(ts_backfill(industry_relative_valuation_score, 60), industry)",
       "source_key": "live_85ops_and_10region_datasets_catalog_2026_12_05",
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "cdce22f5daeba0b3e295"
+    },
+    {
+      "expression": "group_rank(ts_backfill(rd_expense,252)/cap,subindustry)",
+      "source_key": "v266_scheduled_dfs_round90_net_new_2026_12_10",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "f1569d9905e06db1e660"
+    },
+    {
+      "expression": "group_rank(ts_backfill(snt1_d1_netearningsrevision, 20), subindustry)",
+      "source_key": "v270_scheduled_dfs_round94_net_new_2026_12_10",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "435b674e194e7155862f"
     },
     {
       "expression": "group_rank(ts_backfill(star_val_fwd5_eps_cagr, 60), industry)",
@@ -102,6 +137,13 @@
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "3b0428bb2258f09b19b8"
+    },
+    {
+      "expression": "hump(fnd6_aqi)",
+      "source_key": "v265_scheduled_dfs_round89_net_new_2026_12_10",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "552bef82b55ddfd7cc92"
     },
     {
       "expression": "rank((capex - cashflow_op) / assets)",
@@ -151,6 +193,13 @@
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "3bae078e3caaa97cb78c"
+    },
+    {
+      "expression": "rank(-returns)",
+      "source_key": "v284_scheduled_dfs_round108_net_new_2026_12_10",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "6ed935e95612356e863a"
     },
     {
       "expression": "rank(1.2 * working_capital / assets + 1.4 * retained_earnings / assets + 3.3 * ebit / assets + 0.6 * cap / liabilities + sales / assets)",
@@ -265,6 +314,13 @@
       "expr_hash": "a2024d71a113ccb22a9f"
     },
     {
+      "expression": "rank(scl12_sentiment)",
+      "source_key": "v278_scheduled_dfs_round102_net_new_2026_12_10",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "2dfbc6a19607959400ea"
+    },
+    {
       "expression": "rank(ts_backfill(anl4_dts_rspe, 21))",
       "source_key": "live_85ops_and_10region_datasets_catalog_2026_12_05",
       "op_count": 1,
@@ -272,8 +328,15 @@
       "expr_hash": "abaa307240c2f1c1fe08"
     },
     {
+      "expression": "rank(ts_backfill(nws12_prez_4l, 120))",
+      "source_key": "v277_scheduled_dfs_round101_net_new_2026_12_10",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "55ed9efa23e7daf1aa9d"
+    },
+    {
       "expression": "ts_backfill(-vec_sum(scl12_alltype_buzzvec), 20)",
-      "source_key": "v168_overnight_round1_10track_official_deep_dive_2026_12_07",
+      "source_key": "v280_scheduled_dfs_round104_net_new_2026_12_10",
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "5f568206b823a8fef587"
@@ -319,6 +382,27 @@
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "2e1441ae65dabc43f7ea"
+    },
+    {
+      "expression": "ts_backfill(vec_avg(nws12_prez_4l), 504)",
+      "source_key": "v274_scheduled_dfs_round98_net_new_2026_12_10",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "92f7ee105e054a419787"
+    },
+    {
+      "expression": "ts_backfill(vec_avg(shrt3_bar), 5)",
+      "source_key": "v277_scheduled_dfs_round101_net_new_2026_12_10",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "8340783a01450067f6e7"
+    },
+    {
+      "expression": "ts_backfill(vec_avg(shrt3_bar),10)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "5c9aa19a899c1ba1103c"
     },
     {
       "expression": "ts_decay_linear(anl4_adjusted_netincome_ft, 5)",
@@ -531,6 +615,13 @@
       "expr_hash": "d3ed492cd71374a759e9"
     },
     {
+      "expression": "ts_mean(cashflow_op, 252) / (debt_lt + 0.01)",
+      "source_key": "v265_scheduled_dfs_round89_net_new_2026_12_10",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "3e3b79f9434cbed6fc21"
+    },
+    {
       "expression": "ts_mean(close, 20)",
       "source_key": "v210_scheduled_dfs_round34_net_new_2026_12_08",
       "op_count": 1,
@@ -581,7 +672,7 @@
     },
     {
       "expression": "ts_mean(volume, 20)",
-      "source_key": "official_support_and_community_sweep_v38",
+      "source_key": "v298_scheduled_dfs_round122_net_new_2026_12_10",
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "fb548bc73af133025883"
@@ -606,6 +697,13 @@
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "9340d68522373a47e313"
+    },
+    {
+      "expression": "ts_rank((high+low)/2-close,252)",
+      "source_key": "v266_scheduled_dfs_round90_net_new_2026_12_10",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "4a2d5164740978f3812c"
     },
     {
       "expression": "ts_rank(anl15_gr_12_m_3m_chg, 126)",
@@ -727,6 +825,13 @@
       "expr_hash": "8cb52e817b099c8f18df"
     },
     {
+      "expression": "ts_sum(returns,21)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "69a8ae72201e12ae43cf"
+    },
+    {
       "expression": "ts_sum(volume, 30)",
       "source_key": "official_support_and_community_sweep_v52",
       "op_count": 1,
@@ -760,6 +865,13 @@
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "f72fe475d2826328dfb5"
+    },
+    {
+      "expression": "ts_zscore(actual_eps_value_quarterly - anl4_afv4_eps_mean, 60)",
+      "source_key": "v276_scheduled_dfs_round100_net_new_2026_12_10",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "d7e110168a8ecf85a326"
     },
     {
       "expression": "ts_zscore(close, 120)",
@@ -797,6 +909,13 @@
       "expr_hash": "e2c7a550d91032c7e1e5"
     },
     {
+      "expression": "vector_neut(scl12_buzz, volume)",
+      "source_key": "v268_scheduled_dfs_round92_net_new_2026_12_10",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "e2f422fdfd9900473234"
+    },
+    {
       "expression": "winsorize(ebitda / sales, std=3)",
       "source_key": "v82b_v83_mega_literature_integration",
       "op_count": 1,
@@ -811,6 +930,20 @@
       "expr_hash": "af4ef36715b101ee3ddd"
     },
     {
+      "expression": "bucket(rank(bookvalue_ps/close), range=\"0,1,0.2\")",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "5233a6a197bb857e5f62"
+    },
+    {
+      "expression": "bucket(rank(cap), '0,1,0.5')",
+      "source_key": "v303_scheduled_dfs_round127_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "efd4f15c516920dda5b9"
+    },
+    {
       "expression": "bucket(rank(cap), range=\"0,1,0.1\")",
       "source_key": "v81_v82_mega_literature_integration",
       "op_count": 2,
@@ -818,11 +951,32 @@
       "expr_hash": "da7a8d40df4b9f44b1db"
     },
     {
+      "expression": "bucket(rank(cap), range=\"0,1,0.2\")",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "7e36fec4ed4534a4308a"
+    },
+    {
       "expression": "bucket(rank(cap), range='0,1,0.1')",
       "source_key": "official_support_and_community_sweep_v42",
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "c8bf9dd1cf21a46ba896"
+    },
+    {
+      "expression": "bucket(rank(ebitda/enterprise_value), range=\"0,1,0.2\")",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "8073d0e67275713e2005"
+    },
+    {
+      "expression": "bucket(rank(operating_income/assets), range=\"0,1,0.2\")",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "426f3f2fa185f15b05cd"
     },
     {
       "expression": "bucket(rank(volume), range=\"0,1,0.1\")",
@@ -1252,6 +1406,13 @@
       "expr_hash": "fdfaab02574d7eb420cc"
     },
     {
+      "expression": "group_neutralize(ts_rank(mdl110_score, 20), industry)",
+      "source_key": "v272_scheduled_dfs_round96_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "f2f567c7fd2baee66e65"
+    },
+    {
       "expression": "group_neutralize(ts_regression(gross_profit / sales, cogs / sales, 252, rettype=2), subindustry)",
       "source_key": "v78_v79_mega_literature_integration",
       "op_count": 2,
@@ -1285,6 +1446,13 @@
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "810a184b36d7fb77b01f"
+    },
+    {
+      "expression": "group_neutralize(ts_zscore(oth455_competitor_n2v_p10_q200_w4_pca_fact2_value, 60), oth455_competitor_n2v_p10_q200_w4_kmeans_cluster_10)",
+      "source_key": "v272_scheduled_dfs_round96_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "13ad5dedea4da7cff70f"
     },
     {
       "expression": "group_neutralize(zscore(est_ptp_mean / close - 1), subindustry)",
@@ -1371,6 +1539,13 @@
       "expr_hash": "9df9450a64bcff951bf5"
     },
     {
+      "expression": "group_rank((est_ptp/close-1)-ts_mean(est_ptp/close-1,252), industry)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "cbaa8676f3d9eaccb637"
+    },
+    {
       "expression": "group_rank((gross_profit / sales) / (ts_std_dev(inventory / cogs, 252) + 0.0001), subindustry)",
       "source_key": "v78_v79_mega_literature_integration",
       "op_count": 2,
@@ -1383,6 +1558,13 @@
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "8038d2c62d4ff0789b97"
+    },
+    {
+      "expression": "group_rank((revenue-cogs)/assets, industry) + 0.5*group_rank(equity/cap, industry)",
+      "source_key": "v265_scheduled_dfs_round89_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "c6b8b4aabc9ce2d29fa2"
     },
     {
       "expression": "group_rank((sales - cogs) / assets / (ts_std_dev(returns, 60) + 0.01), subindustry)",
@@ -1574,11 +1756,32 @@
       "expr_hash": "db0a5b6fa40aadb335bf"
     },
     {
+      "expression": "group_rank(ts_mean(returns, 21), industry)",
+      "source_key": "v270_scheduled_dfs_round94_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "94fe454b1cee995c5398"
+    },
+    {
       "expression": "group_rank(ts_quantile(returns, 252, 0.05), subindustry)",
       "source_key": "v78_v79_mega_literature_integration",
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "4508f34f28c8ff6b90dd"
+    },
+    {
+      "expression": "group_rank(ts_rank((fnd6_che - fnd6_dlc) / fnd6_ceq, 126), subindustry)",
+      "source_key": "v276_scheduled_dfs_round100_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "38eab9e679f0f2573f97"
+    },
+    {
+      "expression": "group_rank(ts_rank(cashflow_op/cap,60), subindustry) (Decay=4, Trunc=0.08)",
+      "source_key": "v265_scheduled_dfs_round89_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "dd974826a540dcf8ae1d"
     },
     {
       "expression": "group_rank(ts_rank(eps, 252), industry)",
@@ -1602,6 +1805,13 @@
       "expr_hash": "e5a9e0b216a88887fe98"
     },
     {
+      "expression": "group_rank(ts_rank(gross_profit/assets,126),subindustry)",
+      "source_key": "v266_scheduled_dfs_round90_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "125a0484645865a9a71c"
+    },
+    {
       "expression": "group_rank(ts_rank(operating_income / (equity + 0.001), 126), subindustry)",
       "source_key": "live_platform_audit_2026_11_23_0225",
       "op_count": 2,
@@ -1610,10 +1820,24 @@
     },
     {
       "expression": "group_rank(ts_rank(operating_income / equity, 126), subindustry)",
-      "source_key": "external_quant_papers_and_playbooks_v10",
+      "source_key": "v272_scheduled_dfs_round96_net_new_2026_12_10",
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "24c12629e1486eaf37c2"
+    },
+    {
+      "expression": "group_rank(ts_rank(ts_backfill(fnd28_a_value_08326, 126), 126), sector)",
+      "source_key": "v276_scheduled_dfs_round100_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "c1e53910761d7ce6b3e3"
+    },
+    {
+      "expression": "group_rank(ts_rank(ts_backfill(fnd28_a_value_08326, 66), 252), subindustry)",
+      "source_key": "v272_scheduled_dfs_round96_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "919ce6bb2a5af75e6f5d"
     },
     {
       "expression": "group_rank(ts_std_dev(operating_income / sales, 252), subindustry)",
@@ -1831,6 +2055,13 @@
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "e92b94d05268c6bf5f38"
+    },
+    {
+      "expression": "rank((anl69_aeps_best_eeps_nxt_yr - anl69_aeps_best_eeps_cur_yr) / abs(anl69_aeps_best_eeps_cur_yr))",
+      "source_key": "v264_scheduled_dfs_round88_net_new_2026_12_09",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "c9cedb4c79eba7e90c36"
     },
     {
       "expression": "rank((close - low) - (high - close)) / (high - low + 0.000001) * ts_zscore(volume, 20)",
@@ -2106,6 +2337,13 @@
       "expr_hash": "0ce3f0dc33867b25c89e"
     },
     {
+      "expression": "rank(returns)*rank(volume)",
+      "source_key": "v270_scheduled_dfs_round94_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "bf9accc82c78474502cd"
+    },
+    {
       "expression": "rank(returns)^2 + rank(cap)",
       "source_key": "official_support_and_community_sweep_v39",
       "op_count": 2,
@@ -2127,11 +2365,32 @@
       "expr_hash": "e7bffdeb1fc87821e1fc"
     },
     {
+      "expression": "rank(ts_arg_max(close, 30))",
+      "source_key": "v280_scheduled_dfs_round104_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "132baa1a32225fa4fd0a"
+    },
+    {
       "expression": "rank(ts_backfill(unsystematic_risk_last_360_days, 20) - last_diff_value(ts_backfill(unsystematic_risk_last_360_days, 20), 1))",
       "source_key": "platform_live_audit_2026_11_22",
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "adb7578f9d1dbb643d2d"
+    },
+    {
+      "expression": "rank(ts_backfill(vec_avg(forecasted_value_sales_orig), 60))",
+      "source_key": "v270_scheduled_dfs_round94_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "b4e72ce85bae1f123a94"
+    },
+    {
+      "expression": "rank(ts_corr(close - vwap, volume, 10))",
+      "source_key": "v302_scheduled_dfs_round126_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "83f02fa57740baf02334"
     },
     {
       "expression": "rank(ts_corr(returns, volume / adv20, 20))",
@@ -2141,11 +2400,25 @@
       "expr_hash": "3f5b5899adb07144e9bb"
     },
     {
+      "expression": "rank(ts_decay_linear(close/vwap,10))",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "4299b1351b231cb9c5ad"
+    },
+    {
       "expression": "rank(ts_decay_linear(implied_volatility_call_180 - implied_volatility_call_30, 10))",
       "source_key": "chapter_91_v74_3round_30track_upload",
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "ea81ed4112aea77388bb"
+    },
+    {
+      "expression": "rank(ts_decay_linear(returns*volume/adv20,5))",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "5cb86f88031fd859c878"
     },
     {
       "expression": "rank(ts_delta(fnd17_abepsxclxo, 60))",
@@ -2204,6 +2477,13 @@
       "expr_hash": "1e250e28a5c50f7ad488"
     },
     {
+      "expression": "rank(ts_mean((close - vwap)/(high - low + 0.000001), 5))",
+      "source_key": "v302_scheduled_dfs_round126_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "5d62d3795b54a7f05d96"
+    },
+    {
       "expression": "rank(ts_mean((high - low) / (volume / adv20 + 0.000001), 5))",
       "source_key": "chapter_79_v71_rounds_1_to_3_mega_survey",
       "op_count": 2,
@@ -2216,6 +2496,13 @@
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "ba3fd8d592adda92d3bc"
+    },
+    {
+      "expression": "rank(ts_mean(implied_volatility_call_120 - implied_volatility_put_120, 20))",
+      "source_key": "v268_scheduled_dfs_round92_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "0e5a50a19671e59add4d"
     },
     {
       "expression": "rank(ts_mean(returns, 20))",
@@ -2330,6 +2617,13 @@
       "expr_hash": "55f071b708487b8a5a8d"
     },
     {
+      "expression": "rank(vec_avg(mdl216_armpreferredrevisionscore))",
+      "source_key": "v264_scheduled_dfs_round88_net_new_2026_12_09",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "da00c140944dcee15c9f"
+    },
+    {
       "expression": "signed_power(group_rank(adv20, industry), 2)",
       "source_key": "official_support_and_community_sweep_v27",
       "op_count": 2,
@@ -2363,6 +2657,13 @@
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "0d6a3cdafdf1069e50d1"
+    },
+    {
+      "expression": "ts_decay_linear(rank((implied_volatility_call_60-implied_volatility_put_60)/(implied_volatility_mean_60+0.001)), 5)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "ebbb2f9c51cf59728a7f"
     },
     {
       "expression": "ts_decay_linear(rank(cashflow_op / (interest_expense + debt_st + 0.000001)), 60)",
@@ -2412,6 +2713,20 @@
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "7adc7c573b41b56beee7"
+    },
+    {
+      "expression": "ts_delta(est_eps,126)/(ts_delay(close,126)+0.000001)",
+      "source_key": "v268_scheduled_dfs_round92_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "1c08c30c9afe96a35f2a"
+    },
+    {
+      "expression": "ts_delta(est_eps,21)/(ts_delay(close,21)+0.000001)",
+      "source_key": "v268_scheduled_dfs_round92_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "02e5f12e7535f87b007f"
     },
     {
       "expression": "ts_delta(est_val, 21) / (ts_std_dev(est_val, 126) + 0.0001)",
@@ -2540,6 +2855,13 @@
       "expr_hash": "d6d903de3a3007044ce8"
     },
     {
+      "expression": "ts_mean(abs(returns)/(close*volume), 20)",
+      "source_key": "v265_scheduled_dfs_round89_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "75e436f62338ebd71028"
+    },
+    {
       "expression": "ts_mean(log(high / (low + 0.0001)), 21)",
       "source_key": "v82b_v83_mega_literature_integration",
       "op_count": 2,
@@ -2589,6 +2911,13 @@
       "expr_hash": "54f8cc43c994e929110e"
     },
     {
+      "expression": "ts_mean(volume/sharesout,5)/ts_mean(volume/sharesout,60)",
+      "source_key": "v265_scheduled_dfs_round89_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "1e5a6d301b396479c620"
+    },
+    {
       "expression": "ts_rank(group_mean(returns, 1, market), 126)",
       "source_key": "v82b_v83_mega_literature_integration",
       "op_count": 2,
@@ -2636,6 +2965,13 @@
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "6b47d7ac21910f2afede"
+    },
+    {
+      "expression": "ts_rank(ts_std_dev(returns,60),126)",
+      "source_key": "v266_scheduled_dfs_round90_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "10a84430fbdffd554537"
     },
     {
       "expression": "ts_regression(close, group_mean(close, 1, subindustry), 60, rettype=0)",
@@ -2764,6 +3100,13 @@
       "expr_hash": "7e033d85103338287d78"
     },
     {
+      "expression": "ts_regression(returns,group_mean(returns,cap,market),252,rettype=0)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "38953f8d77b21787bd6c"
+    },
+    {
       "expression": "ts_regression(returns,ts_delay(snt_buzz_ret,1),120)",
       "source_key": "v199_dfs_mega_sweep_round23_116_net_new_2026_12_08",
       "op_count": 2,
@@ -2776,6 +3119,13 @@
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "ab5de8238b4b6c47462b"
+    },
+    {
+      "expression": "ts_regression(volume, abs(returns), 50, lag=5, rettype=0)",
+      "source_key": "v266_scheduled_dfs_round90_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "9397d2da6485c624b814"
     },
     {
       "expression": "ts_sum(group_mean(returns, 1, country), 20)",
@@ -2860,6 +3210,20 @@
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "6bd3d5dd67671a129964"
+    },
+    {
+      "expression": "ts_zscore(eps-ts_delay(eps,252),504)",
+      "source_key": "v268_scheduled_dfs_round92_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "d4c7d376ea9edcad34bb"
+    },
+    {
+      "expression": "ts_zscore(fnd2_asdm,252)-8*ts_rank(assets/liabilities,752)",
+      "source_key": "v279_scheduled_dfs_round103_net_new_2026_12_10",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "e995758e24ac3304d552"
     },
     {
       "expression": "ts_zscore(group_mean(returns, 1, sector), 252)",
@@ -3072,6 +3436,20 @@
       "expr_hash": "133cd34c199db74ccbcc"
     },
     {
+      "expression": "group_neutralize(-rank(anl4_afv4_dts_spe / abs(anl4_epsr_mean + 0.01)), subindustry)",
+      "source_key": "v280_scheduled_dfs_round104_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "59f790cdb517e7c62456"
+    },
+    {
+      "expression": "group_neutralize(-rank(anl4_ebit_std / abs(anl4_ebit_mean)), subindustry)",
+      "source_key": "v264_scheduled_dfs_round88_net_new_2026_12_09",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "92b9987b60a50a956723"
+    },
+    {
       "expression": "group_neutralize(-rank(cap) * rank(sales / assets), country)",
       "source_key": "v76_v77_mega_literature_integration",
       "op_count": 3,
@@ -3245,6 +3623,13 @@
       "op_count": 3,
       "power_pool_op_ok": true,
       "expr_hash": "53b6b35de91b9d685788"
+    },
+    {
+      "expression": "group_neutralize(-rank(mdl177_5shortsentimentfactor_act_util / (ts_mean(volume/sharesout, 20)+0.0001)), industry)",
+      "source_key": "v265_scheduled_dfs_round89_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "b33e6641eb06fb527564"
     },
     {
       "expression": "group_neutralize(-rank(sga / assets) + rank(cashflow_op / liabilities), subindustry)",
@@ -3632,6 +4017,13 @@
       "expr_hash": "d5634bdec4a8532b7dd3"
     },
     {
+      "expression": "group_neutralize(0.5 * rank(ts_backfill(mdl110_score, 5)) + 0.5 * rank(ts_backfill(mdl110_tree, 5)), industry)",
+      "source_key": "v277_scheduled_dfs_round101_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "8eb919fe9ad47bc4f049"
+    },
+    {
       "expression": "group_neutralize(0.6 * rank(book_value / cap) + 0.4 * rank(free_cash_flow / cap), industry)",
       "source_key": "chapter_77_v70_round3_mega_survey",
       "op_count": 3,
@@ -3784,6 +4176,13 @@
       "op_count": 3,
       "power_pool_op_ok": true,
       "expr_hash": "a59fd5eded43824ed20c"
+    },
+    {
+      "expression": "group_neutralize(rank(-star_val_piv_ratio) + rank(region_relative_valuation_score_float), country)",
+      "source_key": "v277_scheduled_dfs_round101_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "0655f2c55ddc38e33515"
     },
     {
       "expression": "group_neutralize(rank(-ts_std_dev((close - vwap) / (close + 0.001), 63)), subindustry)",
@@ -4430,6 +4829,13 @@
       "expr_hash": "1b4f23e95d9d34ba4020"
     },
     {
+      "expression": "group_neutralize(rank(ts_decay_linear(ts_backfill(anl10_cpsfq1_pred_surps_v0_6305, 60), 5)), subindustry)",
+      "source_key": "v280_scheduled_dfs_round104_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "96b0524fb223bb6a8790"
+    },
+    {
       "expression": "group_neutralize(rank(ts_delta(adv20 * close, 21) / (adv20 * close + 0.000001)), sector)",
       "source_key": "v84_to_v97_mega_literature_integration",
       "op_count": 3,
@@ -4540,6 +4946,13 @@
       "op_count": 3,
       "power_pool_op_ok": true,
       "expr_hash": "b1ed4771202ed6985380"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_delta(star_val_earnings_projection_fy1, 20) / close), subindustry)",
+      "source_key": "v264_scheduled_dfs_round88_net_new_2026_12_09",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "a701d447fb4e7eab993f"
     },
     {
       "expression": "group_neutralize(rank(ts_mean((2 * close - high - low) / (high - low + 0.000001), 5)), subindustry)",
@@ -4694,6 +5107,20 @@
       "op_count": 3,
       "power_pool_op_ok": true,
       "expr_hash": "4fba67c56353df4fd25e"
+    },
+    {
+      "expression": "group_neutralize(ts_decay_linear(rank(anl82_delta_epsq_q1_predict/(anl82_delta_epsq_q1_madp+0.001)),5), industry)",
+      "source_key": "v266_scheduled_dfs_round90_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "5d6b27e622fea44d7996"
+    },
+    {
+      "expression": "group_neutralize(ts_decay_linear(rank(scl12_sentiment_fast_d1 * scl12_buzz_fast_d1), 5), industry)",
+      "source_key": "v280_scheduled_dfs_round104_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "9a9160c6b2595c144dba"
     },
     {
       "expression": "group_neutralize(ts_decay_linear(returns * volume / (adv20 + 0.000001), 5) - ts_decay_linear(returns * volume / (adv20 + 0.000001), 20), subindustry)",
@@ -4878,6 +5305,20 @@
       "expr_hash": "a576ed61c1328e7f0d94"
     },
     {
+      "expression": "group_neutralize(ts_sum(returns,21)/(ts_std_dev(returns,63)+0.000001), subindustry)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "db1e33f4c2ffed8f63c2"
+    },
+    {
+      "expression": "group_neutralize(ts_zscore((high - low) / close, 20) * (-ts_delta(close, 2) / close), sector)",
+      "source_key": "v299_scheduled_dfs_round123_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "6e21f2949803a97dcc0d"
+    },
+    {
       "expression": "group_neutralize(ts_zscore(anl4_eps_mean / close, 63) - ts_zscore(anl4_eps_median / close, 63), subindustry)",
       "source_key": "v104_dual_track_integration",
       "op_count": 3,
@@ -4932,6 +5373,13 @@
       "op_count": 3,
       "power_pool_op_ok": true,
       "expr_hash": "0e3dd3e6c29440e52156"
+    },
+    {
+      "expression": "group_neutralize(ts_zscore(vec_avg(mdl216_armpreferredrevisionscore), 60), industry)",
+      "source_key": "v281_scheduled_dfs_round105_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "3478b2b941a69bb6b654"
     },
     {
       "expression": "group_neutralize(ts_zscore(volume / adv20, 20) * -sign(returns), sector)",
@@ -5312,6 +5760,13 @@
       "expr_hash": "8ec47c638e9d91aaac30"
     },
     {
+      "expression": "group_rank(ts_delta(vec_avg(anl10_bpspast_det_estvalue_6397), 20), subindustry)",
+      "source_key": "v270_scheduled_dfs_round94_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "4d35d78d667b7d73edaf"
+    },
+    {
       "expression": "group_rank(ts_mean(cogs / inventory, 252) / (ts_std_dev(gross_profit / sales, 252) + 0.01), subindustry)",
       "source_key": "v78_v79_mega_literature_integration",
       "op_count": 3,
@@ -5338,6 +5793,13 @@
       "op_count": 3,
       "power_pool_op_ok": true,
       "expr_hash": "6505612a57010859e0bc"
+    },
+    {
+      "expression": "group_rank(ts_rank(vec_avg(anl69_best_ebit_chg_pct), 63), industry)",
+      "source_key": "v276_scheduled_dfs_round100_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "4218b66c1e8162689b3b"
     },
     {
       "expression": "group_rank(ts_sum(returns, 60) - 3 * ts_sum(returns, 5), industry)",
@@ -5753,6 +6215,13 @@
       "expr_hash": "4e87c08dd4a98c88ad51"
     },
     {
+      "expression": "rank(-(close / open - 1)) + 0.5 * rank(ts_rank(operating_income / equity, 126))",
+      "source_key": "v272_scheduled_dfs_round96_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "f54eaf53577893f8a7db"
+    },
+    {
       "expression": "rank(-1 * (implied_volatility_call_30 - ts_std_dev(returns, 20)) / (abs(implied_volatility_put_30 - implied_volatility_call_30) + 0.000001))",
       "source_key": "chapter_88_v73_3round_30track_upload",
       "op_count": 3,
@@ -5786,6 +6255,13 @@
       "op_count": 3,
       "power_pool_op_ok": true,
       "expr_hash": "ed4827dbdb5307cc2c3d"
+    },
+    {
+      "expression": "rank(-mdl175_volatility * log(volume)) * (1 + group_rank(mdl175_revenuettm, sector))",
+      "source_key": "v282_scheduled_dfs_round106_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "4bff81069b41665dbcd3"
     },
     {
       "expression": "rank(-ts_corr(returns, ts_delta(implied_volatility_mean_30, 1), 20))",
@@ -6019,6 +6495,13 @@
       "expr_hash": "5bbc3c98437eba48555e"
     },
     {
+      "expression": "rank(log(implied_volatility_mean_60/historical_volatility_60)) - 0.5*rank(implied_volatility_mean_30 - implied_volatility_mean_90)",
+      "source_key": "v268_scheduled_dfs_round92_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "3b7c7492d9e239fa717b"
+    },
+    {
       "expression": "rank(news_sentiment_score) * rank(-ts_std_dev(returns, 20))",
       "source_key": "chapter_79_v71_rounds_1_to_3_mega_survey",
       "op_count": 3,
@@ -6066,6 +6549,27 @@
       "op_count": 3,
       "power_pool_op_ok": true,
       "expr_hash": "235384a5bad59819d3d5"
+    },
+    {
+      "expression": "rank(ts_av_diff(close,10))+rank(debt/enterprise_value)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "764566fbf45878d7461f"
+    },
+    {
+      "expression": "rank(ts_backfill(fnd6_txndb+fnd6_capxv,250)), -(rank(ts_backfill(fnd6_txdi+fnd6_newqv1300_rdipaq,250))), rank(ts_backfill(fnd6_mfma2_opeps+fnd6_cptmfmq_oibdpq,250))",
+      "source_key": "v274_scheduled_dfs_round98_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "92b0b4294a6e88f5ad9a"
+    },
+    {
+      "expression": "rank(ts_backfill(vec_avg(anl4_dez1qfv4_est)-vec_avg(anl4_dez1qfv4_preest), 63))",
+      "source_key": "v268_scheduled_dfs_round92_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "2855834dfcdd3e4e5ccc"
     },
     {
       "expression": "rank(ts_corr(high - close, volume, 10) - ts_corr(close - low, volume, 10))",
@@ -6143,6 +6647,13 @@
       "op_count": 3,
       "power_pool_op_ok": true,
       "expr_hash": "7b9540b0e015b058deca"
+    },
+    {
+      "expression": "rank(ts_decay_linear(snt1_d1_earningssurprise,20)) + 0.5*rank(snt1_d1_netearningsrevision)",
+      "source_key": "v265_scheduled_dfs_round89_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "16c3d5d552693e6a1335"
     },
     {
       "expression": "rank(ts_delay(ts_sum(returns, 231), 21))",
@@ -6509,6 +7020,13 @@
       "expr_hash": "7cb510b27f03187a76f8"
     },
     {
+      "expression": "rank(ts_sum(vec_avg(nws12_afterhsz_sl), 60))",
+      "source_key": "v268_scheduled_dfs_round92_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "13b70207a3d28f8e0f58"
+    },
+    {
       "expression": "rank(ts_zscore(close - vwap, 10)) * rank(adv20)",
       "source_key": "v76_v77_mega_literature_integration",
       "op_count": 3,
@@ -6649,6 +7167,13 @@
       "expr_hash": "ebe98f4cf1583fc3d186"
     },
     {
+      "expression": "ts_delta(est_eps,21)/(abs(ts_delay(est_eps,21))+0.01)",
+      "source_key": "v268_scheduled_dfs_round92_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "11af874bd07cd35c4528"
+    },
+    {
       "expression": "ts_delta(ts_regression(returns, group_mean(returns, 1, sector), 63, rettype=1), 21)",
       "source_key": "v82b_v83_mega_literature_integration",
       "op_count": 3,
@@ -6703,6 +7228,13 @@
       "op_count": 3,
       "power_pool_op_ok": true,
       "expr_hash": "427948bc82e4605ce7ee"
+    },
+    {
+      "expression": "ts_mean(returns,252)+1.41*ts_std_dev(returns,63)*sqrt(252)-2.13*(cash/(cap+liabilities))+0.075*(cap/equity)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "c7582f500f824462e0e9"
     },
     {
       "expression": "ts_mean(ts_delta(close, 5) / ts_std_dev(close, 20), 10)",
@@ -6761,6 +7293,13 @@
       "expr_hash": "9d1c34f390bbc10b6e8e"
     },
     {
+      "expression": "ts_regression(returns, sign(returns)*sqrt(volume*close), 63, rettype=2)",
+      "source_key": "v266_scheduled_dfs_round90_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "21f95a5dca74c329d22d"
+    },
+    {
       "expression": "ts_regression(ts_delta(operating_income, 63) / (assets + 0.0001), ts_delta(sales, 63) / (assets + 0.0001), 504, rettype=2)",
       "source_key": "v82b_v83_mega_literature_integration",
       "op_count": 3,
@@ -6780,6 +7319,13 @@
       "op_count": 3,
       "power_pool_op_ok": true,
       "expr_hash": "974ed04406f6623c9726"
+    },
+    {
+      "expression": "ts_sum(power(log(high/low),2),2)",
+      "source_key": "v265_scheduled_dfs_round89_net_new_2026_12_10",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "8981b65b2a53870bd625"
     },
     {
       "expression": "ts_sum(returns * ts_zscore(returns, 60), 20) / ts_std_dev(returns, 60)",
@@ -6962,6 +7508,13 @@
       "op_count": 4,
       "power_pool_op_ok": true,
       "expr_hash": "6ebf6de5b27ad77d57fb"
+    },
+    {
+      "expression": "group_neutralize(-rank((close - open) / (high - low + 0.000001)) * ts_mean(returns, 20) / (ts_std_dev(returns, 20) + 0.000001), subindustry)",
+      "source_key": "v298_scheduled_dfs_round122_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "0d0868b6af7685f12ed7"
     },
     {
       "expression": "group_neutralize(-rank((close - vwap) / (high - low + 0.000001)) * rank(volume / ts_mean(volume, 20)), industry)",
@@ -7349,6 +7902,13 @@
       "expr_hash": "73d88570ada36e12dbf6"
     },
     {
+      "expression": "group_neutralize(-rank(mdl177_2_sensitivityfactor400_chg12msip) - rank(ts_delta(mdl177_5shortsentimentfactor_act_util, 21)), subindustry)",
+      "source_key": "v265_scheduled_dfs_round89_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "856844d06aa2f4c6ae9d"
+    },
+    {
       "expression": "group_neutralize(-rank(rd_expense / assets) * rank(ts_std_dev(returns, 63)), subindustry)",
       "source_key": "v84_to_v97_mega_literature_integration",
       "op_count": 4,
@@ -7718,6 +8278,13 @@
       "op_count": 4,
       "power_pool_op_ok": true,
       "expr_hash": "8537d3d085403a87e382"
+    },
+    {
+      "expression": "group_neutralize(-rank(ts_regression(returns,group_mean(returns,cap,market),252,lag=0,rettype=2)),market)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "83769c6f19e9e04f1dc9"
     },
     {
       "expression": "group_neutralize(-rank(ts_regression(ts_delta(implied_volatility_call_30, 1), returns, 60, rettype=2)), sector)",
@@ -10443,6 +11010,13 @@
       "expr_hash": "365ed364525ea35c304c"
     },
     {
+      "expression": "group_neutralize(rank(ts_mean(abs(close-open)/(open*vwap*volume+1), 21)), subindustry)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "3198e533b516671b93d4"
+    },
+    {
       "expression": "group_neutralize(rank(ts_mean(abs(implied_volatility_call_30 - implied_volatility_put_30), 10) * pcr_oi_30), sector)",
       "source_key": "v98_mega_literature_integration",
       "op_count": 4,
@@ -10539,6 +11113,13 @@
       "op_count": 4,
       "power_pool_op_ok": true,
       "expr_hash": "5b047094dc41c02ad876"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_mean(implied_volatility_call_30 - implied_volatility_put_30, 5))*(1 - 0.5*rank(adv20)), subindustry)",
+      "source_key": "v265_scheduled_dfs_round89_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "fe7ab75bf1dfc10ebbad"
     },
     {
       "expression": "group_neutralize(rank(ts_mean(operating_income / (assets + 0.000001), 252) / (ts_std_dev(interest_expense / (assets + 0.000001), 252) + 0.000001)), subindustry)",
@@ -11227,6 +11808,13 @@
       "expr_hash": "32bb470a269136fe5cca"
     },
     {
+      "expression": "group_neutralize(winsorize(rank(ts_backfill(anl10_cpsfq1_pred_surps_v1_6289,20))+rank(ts_backfill(anl10_cpsfq2_pred_surps_v0_6298,20))), industry)",
+      "source_key": "v266_scheduled_dfs_round90_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "afaa9c11e776aa36e069"
+    },
+    {
       "expression": "group_neutralize(winsorize(ts_rank(volume * close, 60) * ts_zscore(close, 20), std=4), subindustry)",
       "source_key": "chapter_86_cycle12_30track_survey",
       "op_count": 4,
@@ -11493,6 +12081,13 @@
       "expr_hash": "86625080fdaecf1c7533"
     },
     {
+      "expression": "group_rank(ts_delta(est_eps,21)*(1-rank(ts_std_dev(est_eps,63))), industry)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "63668a9edeca7e19ab1c"
+    },
+    {
       "expression": "group_rank(ts_delta(inventory / sales, 63) / ts_std_dev(inventory / sales, 252), subindustry) * (1 + rank(debt / equity))",
       "source_key": "v81_v82_mega_literature_integration",
       "op_count": 4,
@@ -11540,6 +12135,13 @@
       "op_count": 4,
       "power_pool_op_ok": true,
       "expr_hash": "757a6f32217372f674bd"
+    },
+    {
+      "expression": "group_rank(ts_regression((high/close - ts_mean(high/close, 90))/ts_std_dev(high/close, 90), scl12_buzz, 90), sector)",
+      "source_key": "v278_scheduled_dfs_round102_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "ce7a877d7587ca5635a5"
     },
     {
       "expression": "group_rank(ts_sum(returns, 5), sector) * group_rank(abs(returns) / (volume * close + 0.000001), sector)",
@@ -11948,6 +12550,13 @@
       "expr_hash": "b6cb5ea897dae35f51f2"
     },
     {
+      "expression": "rank(-ts_delta(close, 1)) * rank(volume / ts_mean(volume, 100))",
+      "source_key": "v273_scheduled_dfs_round97_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "840d865a21e395bc405d"
+    },
+    {
       "expression": "rank(-ts_delta(goodwill / assets, 252)) * rank(ts_delta(operating_income / assets, 252))",
       "source_key": "v81_v82_mega_literature_integration",
       "op_count": 4,
@@ -12158,6 +12767,13 @@
       "expr_hash": "65a50c341bbe101a0d6c"
     },
     {
+      "expression": "rank(ts_corr(ts_delta(cogs,63), ts_delta(sales,63), 252))",
+      "source_key": "v265_scheduled_dfs_round89_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "6bf143cec0178035a661"
+    },
+    {
       "expression": "rank(ts_corr(ts_delta(ebitda / sales, 63), ts_delta(interest_expense / debt, 63), 252))",
       "source_key": "v82b_v83_mega_literature_integration",
       "op_count": 4,
@@ -12268,6 +12884,13 @@
       "op_count": 4,
       "power_pool_op_ok": true,
       "expr_hash": "3c93aac3b72196a9b14a"
+    },
+    {
+      "expression": "rank(ts_delta(cash,63)/(assets+0.01)) - rank(ts_delta(debt,63)/(assets+0.01))",
+      "source_key": "v265_scheduled_dfs_round89_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "a9c86963b970dd644d97"
     },
     {
       "expression": "rank(ts_delta(cash_st / (assets + 0.000001), 63)) * rank(ts_mean(returns, 5))",
@@ -12501,6 +13124,13 @@
       "expr_hash": "dd1f2e8bb4e35f88b61e"
     },
     {
+      "expression": "rank(ts_mean(returns, 20)) - 0.5 * rank(abs(returns) / (volume * vwap + 0.000001))",
+      "source_key": "v299_scheduled_dfs_round123_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "ace3376c8b5aedb2b3a1"
+    },
+    {
       "expression": "rank(ts_mean(returns, 21) - ts_delay(ts_mean(returns, 21), 252))",
       "source_key": "v99_mega_literature_integration",
       "op_count": 4,
@@ -12620,6 +13250,13 @@
       "expr_hash": "9b9ee65566c80e97db59"
     },
     {
+      "expression": "rank(ts_std_dev(returns, 10) / (ts_mean(ts_std_dev(returns, 10), 60) + 0.000001))",
+      "source_key": "v299_scheduled_dfs_round123_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "1f6346533828b7256856"
+    },
+    {
       "expression": "rank(ts_std_dev(returns, 20) / sqrt(ts_std_dev(returns, 120) + 0.000001))",
       "source_key": "chapter_79_v71_rounds_1_to_3_mega_survey",
       "op_count": 4,
@@ -12639,6 +13276,13 @@
       "op_count": 4,
       "power_pool_op_ok": true,
       "expr_hash": "c7fb64a3bee6771348cc"
+    },
+    {
+      "expression": "rank(ts_std_dev(returns, 5) / (ts_std_dev(returns, 20) + 0.000001)) * rank(1 - close / vwap)",
+      "source_key": "v299_scheduled_dfs_round123_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "7d029a6396e11c668307"
     },
     {
       "expression": "rank(ts_std_dev(returns, 5) / ts_std_dev(returns, 63)) * rank(implied_volatility_30)",
@@ -12725,6 +13369,20 @@
       "expr_hash": "87ec4083ae189a059830"
     },
     {
+      "expression": "rank(ts_sum(returns,21))*(2*rank(ts_mean(volume/sharesout,21))-1)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "33085bf2cc7e55cbb261"
+    },
+    {
+      "expression": "rank(ts_sum(returns,5))*ts_zscore(ts_std_dev(returns,21),252)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "b00bc7cfa86ee1ca5528"
+    },
+    {
       "expression": "rank(ts_zscore(abs(returns), 60) * ts_zscore(volume / adv20, 60))",
       "source_key": "v100_mega_literature_integration",
       "op_count": 4,
@@ -12788,6 +13446,20 @@
       "expr_hash": "1b0cd0a18b2e571e7fb5"
     },
     {
+      "expression": "rank(volume/ts_mean(volume, 20)) - rank(abs(close - open)/(high - low + 0.000001))",
+      "source_key": "v302_scheduled_dfs_round126_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "bf79f1c00af7a4ae71bb"
+    },
+    {
+      "expression": "rank(winsorize(log(sharesout / ts_delay(sharesout, 252)), std=4))",
+      "source_key": "v266_scheduled_dfs_round90_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "aa3370e3a3e0aaee5ee2"
+    },
+    {
       "expression": "signed_power(group_neutralize(implied_volatility_mean_skew_60, subindustry), 0.5) * ts_rank(ts_mean(implied_volatility_mean_60, 20), 252)",
       "source_key": "v81_v82_mega_literature_integration",
       "op_count": 4,
@@ -12814,6 +13486,13 @@
       "op_count": 4,
       "power_pool_op_ok": true,
       "expr_hash": "43ffa02d0f43b94a49a5"
+    },
+    {
+      "expression": "ts_decay_linear(group_neutralize(-rank((close-vwap)/vwap)*rank(volume/adv20), subindustry), 3)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "1d2f8f7f0254d2120ce5"
     },
     {
       "expression": "ts_decay_linear(group_neutralize(-rank(log(cap)), sector), 21)",
@@ -12919,6 +13598,13 @@
       "op_count": 4,
       "power_pool_op_ok": true,
       "expr_hash": "09aff3b827996a502720"
+    },
+    {
+      "expression": "ts_decay_linear(rank(mdl110_quality) + rank(mdl110_value) - 0.5 * rank(mdl110_price_momentum_reversal), 10)",
+      "source_key": "v277_scheduled_dfs_round101_net_new_2026_12_10",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "dfda73f2307d9da33f0f"
     },
     {
       "expression": "ts_decay_linear(rank(ts_delta(close,20))*rank(volume/adv20),4)",
@@ -13906,6 +14592,13 @@
       "op_count": 5,
       "power_pool_op_ok": true,
       "expr_hash": "1856af03ac2cded7f8e8"
+    },
+    {
+      "expression": "group_neutralize(-rank(ts_mean(ts_backfill(daily_equity_mood_indicator,5),63))*rank(ts_std_dev(returns,63)), industry)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "0d16ddc56cf941ded0cb"
     },
     {
       "expression": "group_neutralize(-rank(ts_regression(log(historical_volatility_20), log(close), 120, rettype=2)), sector)",
@@ -16477,6 +17170,13 @@
       "expr_hash": "f157fcfb93ded8fd19f9"
     },
     {
+      "expression": "group_neutralize(rank(ts_mean(abs(close - vwap) / (high - low + 0.000001), 5)) * ts_zscore(volume / adv20, 20), industry)",
+      "source_key": "v299_scheduled_dfs_round123_net_new_2026_12_10",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "2cf272449d550b41faa3"
+    },
+    {
       "expression": "group_neutralize(rank(ts_mean(abs(returns) / (adv20 * close + 0.000001), 20)) * ts_zscore(historical_volatility_60, 252), sector)",
       "source_key": "v123_3round_dual_track_integration",
       "op_count": 5,
@@ -17373,6 +18073,13 @@
       "expr_hash": "a7ea7c79f8448a82743e"
     },
     {
+      "expression": "group_neutralize(ts_decay_linear(0.45*rank(ts_backfill(mdl110_tree,5))+0.30*rank(ts_backfill(mdl110_quality,5))+0.25*rank(ts_backfill(mdl110_value,5)),5),industry)",
+      "source_key": "v280_scheduled_dfs_round104_net_new_2026_12_10",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "ab21bc9ca79e616897cf"
+    },
+    {
       "expression": "group_neutralize(ts_decay_linear(0.5 * ts_sum(returns, 10) + 0.3 * ts_sum(returns, 21) + 0.2 * ts_sum(returns, 63), 5), subindustry)",
       "source_key": "v82b_v83_mega_literature_integration",
       "op_count": 5,
@@ -17427,6 +18134,13 @@
       "op_count": 5,
       "power_pool_op_ok": true,
       "expr_hash": "327c7e196a17e03c09b3"
+    },
+    {
+      "expression": "group_neutralize(ts_decay_linear(rank(pv13_custretsig_retsig) * rank(pv13_com_page_rank), 5), densify(pv13_rcsed_6l))",
+      "source_key": "v282_scheduled_dfs_round106_net_new_2026_12_10",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "7f2d3d2d3f75ec602e53"
     },
     {
       "expression": "group_neutralize(ts_decay_linear(rank(sue) * rank(volume / ts_mean(volume, 60)), 15), industry)",
@@ -18136,6 +18850,13 @@
       "expr_hash": "a0b5e91094f45c2a00be"
     },
     {
+      "expression": "rank((open - ts_delay(close, 1)) / ts_delay(close, 1)) * rank(-ts_std_dev(returns, 10))",
+      "source_key": "v299_scheduled_dfs_round123_net_new_2026_12_10",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "d55b1de4cdadea1dd241"
+    },
+    {
       "expression": "rank((open - ts_delay(close, 1)) / ts_delay(close, 1)) * rank(ts_std_dev(returns, 20))",
       "source_key": "chapter_73_v70_round1_mega_survey",
       "op_count": 5,
@@ -18451,6 +19172,13 @@
       "expr_hash": "22d2c9e076e4580abf33"
     },
     {
+      "expression": "rank(ts_delta(close, 20) / ts_delay(close, 20)) * rank(volume / (ts_mean(volume, 20) + 0.000001))",
+      "source_key": "v299_scheduled_dfs_round123_net_new_2026_12_10",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "9e991189b3b24459817e"
+    },
+    {
       "expression": "rank(ts_delta(inventory, 252) / ts_delay(inventory, 252)) - rank(ts_sum(returns, 126))",
       "source_key": "v76_v77_mega_literature_integration",
       "op_count": 5,
@@ -18731,6 +19459,13 @@
       "expr_hash": "c193a1df179f0afa9cb3"
     },
     {
+      "expression": "ts_decay_linear(0.5*rank(((close-vwap)/(high-low+0.001))*(volume/adv20)) + 0.5*rank(group_mean(ts_delay(((close-vwap)/(high-low+0.001))*(volume/adv20),1),1,subindustry)), 3)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "10aaf79583504e5161ac"
+    },
+    {
       "expression": "ts_decay_linear(group_neutralize(-rank(ts_delta(assets, 252) / ts_delay(assets, 252)), subindustry), 20)",
       "source_key": "v76_v77_mega_literature_integration",
       "op_count": 5,
@@ -18757,6 +19492,13 @@
       "op_count": 5,
       "power_pool_op_ok": true,
       "expr_hash": "ca7f9f053763cbb4408b"
+    },
+    {
+      "expression": "ts_decay_linear(group_neutralize(rank(implied_volatility_mean_180-implied_volatility_mean_30)-0.5*rank(ts_delta(implied_volatility_call_20-implied_volatility_put_20,5)), subindustry), 5)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "b86c0ba3ea84e9f66f9d"
     },
     {
       "expression": "ts_decay_linear(group_neutralize(rank(rd_expense / (assets + 0.000001)) * rank(ts_mean(returns, 126)), subindustry), 10)",
@@ -20208,6 +20950,13 @@
       "expr_hash": "c46f035cc88c389a2f05"
     },
     {
+      "expression": "group_neutralize(rank((cashflow_op-capex)/(cap+0.000001))+rank(ts_delta(cashflow_op,252)/(abs(ts_delay(cashflow_op,252))+0.000001)), industry)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 6,
+      "power_pool_op_ok": true,
+      "expr_hash": "33cc42788a179fbdcaac"
+    },
+    {
       "expression": "group_neutralize(rank((ts_sum(returns, 231) - ts_sum(returns, 21)) / signed_power(ts_std_dev(returns, 231) + 0.000001, 1.5)), subindustry)",
       "source_key": "v84_to_v97_mega_literature_integration",
       "op_count": 6,
@@ -20430,6 +21179,13 @@
       "op_count": 6,
       "power_pool_op_ok": true,
       "expr_hash": "b84aaefa867f0fe7b1df"
+    },
+    {
+      "expression": "group_neutralize(rank(cash/(assets+0.000001))*rank(rd_expense/(assets+0.000001))*rank(ts_std_dev(group_mean(returns,1,market),63)), industry)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 6,
+      "power_pool_op_ok": true,
+      "expr_hash": "12316d8d9734cc8ff300"
     },
     {
       "expression": "group_neutralize(rank(cashflow_op / (assets + 0.000001)) - rank(ts_std_dev(returns, 63) / (ts_mean(abs(returns), 252) + 0.000001)), subindustry)",
@@ -22406,6 +23162,13 @@
       "expr_hash": "8f72bca20920ef190604"
     },
     {
+      "expression": "rank(-ts_mean((high - low) / vwap, 5) / (ts_mean((high - low) / vwap, 60) + 0.000001)) * rank(ts_mean(volume * close, 20) / (ts_mean(volume * close, 120) + 0.000001))",
+      "source_key": "v299_scheduled_dfs_round123_net_new_2026_12_10",
+      "op_count": 6,
+      "power_pool_op_ok": true,
+      "expr_hash": "355073d6d9fc724dae33"
+    },
+    {
       "expression": "rank(-ts_mean(min(returns, 0), 63) + group_mean(ts_mean(min(returns, 0), 63), 1, subindustry))",
       "source_key": "v78_v79_mega_literature_integration",
       "op_count": 6,
@@ -22455,6 +23218,13 @@
       "expr_hash": "ed92a6188a129755cc6b"
     },
     {
+      "expression": "rank(close/ts_delay(close,220)-1)*rank(ts_std_dev(returns-group_mean(returns,cap,market),60))*(1-rank(cap))",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 6,
+      "power_pool_op_ok": true,
+      "expr_hash": "19769b0a9b6f96b99bb2"
+    },
+    {
       "expression": "rank(group_mean(ts_sum(returns, 21), cap, subindustry) - ts_sum(returns, 21)) + rank(group_zscore(operating_income/sales, subindustry))",
       "source_key": "v111_3round_dual_track_integration",
       "op_count": 6,
@@ -22488,6 +23258,13 @@
       "op_count": 6,
       "power_pool_op_ok": true,
       "expr_hash": "af582e784a7a81481c46"
+    },
+    {
+      "expression": "rank(ts_mean(close, 5) / ts_mean(close, 60) - 1) / (1 + rank(ts_std_dev(close - ts_mean(close, 5), 20) / (close + 0.000001)))",
+      "source_key": "v299_scheduled_dfs_round123_net_new_2026_12_10",
+      "op_count": 6,
+      "power_pool_op_ok": true,
+      "expr_hash": "5cc984349a6295a2605f"
     },
     {
       "expression": "rank(ts_mean(divide(gross_profit, sales), 252)) * rank(-ts_std_dev(divide(cogs, sales), 252))",
@@ -22866,6 +23643,13 @@
       "op_count": 7,
       "power_pool_op_ok": true,
       "expr_hash": "aab798844efe0afacb12"
+    },
+    {
+      "expression": "group_neutralize(-rank(ts_corr(abs(returns), volume, 20)) * rank(ts_std_dev(returns, 20) / (ts_std_dev(returns, 120) + 0.000001)), sector)",
+      "source_key": "v298_scheduled_dfs_round122_net_new_2026_12_10",
+      "op_count": 7,
+      "power_pool_op_ok": true,
+      "expr_hash": "55f7be6ffc424bb5a5f2"
     },
     {
       "expression": "group_neutralize(-rank(ts_corr(min(returns, 0), min(group_mean(returns, 1, sector), 0), 120) * ts_std_dev(returns, 60)), subindustry)",
@@ -23608,6 +24392,13 @@
       "op_count": 7,
       "power_pool_op_ok": true,
       "expr_hash": "74d5bddda505042e2da0"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_delta(goodwill,252)/(assets+0.000001))*rank(ts_delta(debt,252)/(assets+0.000001))*rank(-ts_delta(cash,252)/(assets+0.000001)), industry)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 7,
+      "power_pool_op_ok": true,
+      "expr_hash": "5f868b6ee7c40aa11f40"
     },
     {
       "expression": "group_neutralize(rank(ts_delta(operating_income, 126) / (abs(ts_delta(sales, 126)) + 0.00001)) * sign(ts_delta(sales, 126)), subindustry)",
@@ -24513,6 +25304,13 @@
       "expr_hash": "0dc943cdb46f65959379"
     },
     {
+      "expression": "rank(group_mean(ts_sum(close/open-1,21),1,subindustry)) - 0.5*rank(group_mean(ts_sum(open/ts_delay(close,1)-1,21),1,subindustry))",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 7,
+      "power_pool_op_ok": true,
+      "expr_hash": "914fa766e0fd5fcbeb40"
+    },
+    {
       "expression": "rank(ts_delta(returns, 5)) - rank(ts_regression(ts_delta(returns, 5), ts_delta(log(volume + 1), 5), 60, rettype=3))",
       "source_key": "v107_dual_track_integration",
       "op_count": 7,
@@ -24737,6 +25535,13 @@
       "expr_hash": "45dee05dd9ab9f205066"
     },
     {
+      "expression": "group_neutralize(-rank(ts_delta(assets,252)/ts_delay(assets,252)) - 0.5*rank(ts_delta(inventory,252)/ts_delay(assets,252)) + 0.5*rank(operating_income/sales), subindustry)",
+      "source_key": "v265_scheduled_dfs_round89_net_new_2026_12_10",
+      "op_count": 8,
+      "power_pool_op_ok": true,
+      "expr_hash": "5643928eb194ff266108"
+    },
+    {
       "expression": "group_neutralize(-rank(ts_delta(group_mean(ts_corr(returns, group_mean(returns, 1, market), 42), 1, market), 5)) * rank(ts_std_dev(returns, 20)), sector)",
       "source_key": "chapter_84_v72_ingestion_and_cycle10_survey",
       "op_count": 8,
@@ -24884,6 +25689,13 @@
       "expr_hash": "726f9ed852b9d23c0695"
     },
     {
+      "expression": "group_neutralize(rank(-ts_delta(sharesout,252)/(ts_delay(sharesout,252)+0.000001))*(rank(-cap)+rank(bookvalue_ps/(close+0.000001))+rank(-ts_sum(returns,126))), sector)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 8,
+      "power_pool_op_ok": true,
+      "expr_hash": "654444e218306c00bfc9"
+    },
+    {
       "expression": "group_neutralize(rank(abs(ts_sum(returns, 5)) / (ts_sum(abs(returns), 5) + 0.000001)) - rank(ts_mean(volume / (adv20 + 0.000001), 5)), subindustry)",
       "source_key": "chapter_87_cycle13_30track_survey",
       "op_count": 8,
@@ -24994,6 +25806,13 @@
       "op_count": 8,
       "power_pool_op_ok": true,
       "expr_hash": "bd44c1b8d0559cb358a6"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_decay_linear(-ts_delta(close, 5) / ts_std_dev(close, 20), 10)) + rank(ts_decay_linear(ts_mean((close - vwap) / (high - low + 0.000001), 5), 10)), sector)",
+      "source_key": "v299_scheduled_dfs_round123_net_new_2026_12_10",
+      "op_count": 8,
+      "power_pool_op_ok": true,
+      "expr_hash": "dd842ea29d5c625c334f"
     },
     {
       "expression": "group_neutralize(rank(ts_decay_linear(0.5 * group_mean(ts_sum(returns, 10), cap, subindustry) + 0.5 * group_mean(ts_sum(returns, 20), volume * close, industry) - ts_sum(returns, 5), 5)), sector)",
@@ -25456,6 +26275,13 @@
       "op_count": 8,
       "power_pool_op_ok": true,
       "expr_hash": "99acc687378bf94ef953"
+    },
+    {
+      "expression": "group_rank(close/ts_mean(close,5),industry)+0.4*group_rank(ts_mean(close,20)/ts_mean(close,120),industry)+0.4*group_rank(ts_mean(close,60)/ts_mean(close,252),industry)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 8,
+      "power_pool_op_ok": true,
+      "expr_hash": "fccf4b7b46c1969d0384"
     },
     {
       "expression": "group_zscore(rank(ts_mean(returns, 63)) * rank(group_mean(ebitda/enterprise_value, cap, sector)), country) - 0.5 * group_zscore(rank(ts_mean(returns, 21)), country)",
@@ -26291,6 +27117,27 @@
       "expr_hash": "d28e8732db91226a7ae1"
     },
     {
+      "expression": "group_neutralize(rank((ts_delay(ts_rank(eps,252),231)+ts_delay(ts_rank(eps,252),483)+ts_delay(ts_rank(eps,252),735)+ts_delay(ts_rank(eps,252),987)+ts_delay(ts_rank(eps,252),1239))/5), subindustry)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 12,
+      "power_pool_op_ok": false,
+      "expr_hash": "592dff22c02d99bda1b5"
+    },
+    {
+      "expression": "group_neutralize(rank((ts_delay(ts_sum(returns,21),231)+ts_delay(ts_sum(returns,21),483)+ts_delay(ts_sum(returns,21),735)+ts_delay(ts_sum(returns,21),987)+ts_delay(ts_sum(returns,21),1239))/5), subindustry)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 12,
+      "power_pool_op_ok": false,
+      "expr_hash": "f95dbd77aca7942c050c"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_delta(sales,252)/(ts_std_dev(ts_delta(sales,252),504)+0.000001))+rank(ts_delta(est_eps,21)/(ts_delay(close,21)+0.000001))+rank(ts_decay_linear(ts_sum(returns-group_mean(returns,1,market),4),21)), sector)",
+      "source_key": "v268_scheduled_dfs_round92_net_new_2026_12_10",
+      "op_count": 12,
+      "power_pool_op_ok": false,
+      "expr_hash": "415b5c875c9c234332a8"
+    },
+    {
       "expression": "group_neutralize(rank(winsorize(divide(ts_mean(returns, 63), max(ts_std_dev(returns, 63), 0.000001)), std=4)) - rank(winsorize(abs(ts_std_dev(returns, 10) - ts_std_dev(returns, 63)), std=4)), subindustry)",
       "source_key": "chapter_90_cycle15_r3_10track_survey",
       "op_count": 12,
@@ -26324,6 +27171,13 @@
       "op_count": 14,
       "power_pool_op_ok": false,
       "expr_hash": "13dd147dcdd0f2b863db"
+    },
+    {
+      "expression": "group_neutralize(rank(0.30*ts_delay(ts_sum(returns,21),231)+0.25*ts_delay(ts_sum(returns,21),483)+0.20*ts_delay(ts_sum(returns,21),735)+0.15*ts_delay(ts_sum(returns,21),987)+0.10*ts_delay(ts_sum(returns,21),1239)-ts_mean(ts_sum(returns,21),1260)), subindustry)",
+      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
+      "op_count": 14,
+      "power_pool_op_ok": false,
+      "expr_hash": "4ddb240e1d1cac052359"
     },
     {
       "expression": "group_neutralize(rank(ts_sum(ts_delta(log(close), 1) * ts_sum(ts_delta(log(volume + 1), 1), 20), 20) - ts_sum(ts_delta(log(volume + 1), 1) * ts_sum(ts_delta(log(close), 1), 20), 20)), subindustry)",

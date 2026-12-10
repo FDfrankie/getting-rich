@@ -74,7 +74,7 @@ def test_secondary_cta_uses_calibrated_p142_defaults() -> None:
     sec_bot = mgr.bots["ETH/USDT@4h:cta_trend_4h"]
     assert sec_bot.strategy.max_leverage_scale == 0.82
     assert sec_bot.strategy.target_ann_vol == 0.17
-    assert sec_bot.strategy.enable_pyramiding is False
+    assert sec_bot.strategy.enable_pyramiding is True
 
 
 def test_per_symbol_optimal_profile_routing_mounts_mixed_families(monkeypatch) -> None:

@@ -176,8 +176,12 @@ def request_brain_persona_challenge(
 
 
 def _is_auth_cooldown_active(state_dir: Path) -> str | None:
-    """Return formatted Taipei cooldown end time if BRAIN login 429 cooldown is currently active."""
+    """Return formatted Taipei cooldown end time ONLY for real HTTP 429 rate-limit blocks (not Persona biometrics)."""
     auth = _load_json_safe(_auth_state_path(state_dir))
+    if bool(auth.get("biometrics_required", False)):
+        err_low = str(auth.get("last_error") or "").lower()
+        if "429" not in err_low and "exceeded" not in err_low:
+            return None
     raw = str(auth.get("auth_429_blocked_until_utc") or "").strip()
     if not raw:
         return None
@@ -326,6 +330,7 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
     sub_cnt = pool.get("SUBMITTED", "?")
     eq = exch.get("total_equity_usdt", crypto_st.get("equity_usdt", "?"))
     cooldown_tpe = _is_auth_cooldown_active(state_dir)
+    cooldown_label = cooldown_tpe or ("無（僅需 Persona 驗證）" if bio else "無")
     miner_up = "🟢 運行中" if _is_brain_miner_running() else "🔴 未運行"
     bot_up = "🟢 運行中" if crypto_st.get("crypto_bot_running") else "🔴 未運行"
     tunnel_ok = "🟢 已同步" if tunnel_st.get("verified") else "🟡 未驗證"
@@ -333,7 +338,7 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
         f"📊 即時系統狀態 ({now_tpe} UTC+8)\n"
         f"• BRAIN 生物辨識：{'🔴 需要驗證' if bio else '🟢 正常'}\n"
         f"• 上次登入：{last_sign}\n"
-        f"• 登入冷卻：{cooldown_tpe or '無'}\n"
+        f"• 登入冷卻：{cooldown_label}\n"
         f"• Quant_BrainMiner：{miner_up}\n"
         f"• CryptoBot ({crypto_st.get('trading_mode', '?')})：{bot_up}\n"
         f"• LINE Tunnel：{tunnel_ok}\n"

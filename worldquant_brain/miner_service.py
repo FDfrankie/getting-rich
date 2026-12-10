@@ -852,7 +852,7 @@ def run_headless_miner(
             with managed_connection(str(vault.db_path), timeout=2.0, readonly=True) as _pc_conn:
                 _row = _pc_conn.execute(
                     "SELECT COUNT(*) FROM local_prescreened_alphas "
-                    "WHERE status = 'PENDING_API_UNLOCK' AND UPPER(COALESCE(region, 'USA')) NOT IN ('ASI', 'GBR', 'KOR', 'TWN', 'HKG', 'AMR')"
+                    "WHERE status = 'PENDING_API_UNLOCK'"
                 ).fetchone()
                 return int(_row[0]) if _row else 0
         except Exception:
@@ -1179,7 +1179,7 @@ def run_headless_miner(
                     if _q_sh < 1.15 or _q_fit < 0.50 or not (0.01 <= _q_to <= 0.70):
                         print(f"[STAGE2_PP_QUICK_FILTERED] Skipped {alpha_id} (Sharpe={_q_sh:.2f}, Fit={_q_fit:.2f}, TO={_q_to:.4f})", flush=True)
                         continue
-                elif _q_sh < 1.85 or _q_fit < 1.10 or not (0.01 <= _q_to <= 0.30):
+                elif _q_sh < 1.85 or _q_fit < 1.10 or not (0.01 <= _q_to <= (0.40 if str(_q_reg).upper() == "IND" else (0.35 if str(_q_reg).upper() == "CHN" else 0.30))):
                     if _q_sh >= 1.45 and _q_fit >= 0.88 and _q_to <= 0.45 and hasattr(funnel, "enqueue_stage2_variants"):
                         try:
                             _enq_nm = funnel.enqueue_stage2_variants(r)
@@ -2075,7 +2075,7 @@ def run_headless_miner(
                                     batch_size=eff_batch,
                                     min_sharpe=_pre_min_sh,
                                     min_fitness=_pre_min_fit,
-                                    exclude_regions=("ASI", "GBR", "KOR", "TWN", "HKG"),
+                                    exclude_regions=(),
                                 )
                                 if _pre_b:
                                     batch = _pre_b
@@ -2479,7 +2479,7 @@ def prescreen_pure_pv_batch_if_ready(
         )
         passed_map: dict[str, Any] = {r.expression: r for r in res_list if r.passed and not r.bypassed_non_pv}
         strong: list[Any] = []
-        if db_path is not None and (reg_u not in {"ASI", "GBR", "KOR", "TWN", "HKG"}):
+        if db_path is not None:
             _enq_min_sh = 1.55 if reg_u == "CHN" else 1.20
             _enq_min_fit = 1.00 if reg_u == "CHN" else 0.75
             strong = [

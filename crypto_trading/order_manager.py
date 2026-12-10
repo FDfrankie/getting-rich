@@ -327,9 +327,21 @@ class OrderManager:
                     or res.get("order_id")
                     or ""
                 )
+                _st_raw = str(_nested.get("status") or "").strip().lower()
+                if _st_raw in ("expired", "rejected", "canceled", "cancelled"):
+                    err_msg = f"Order ended immediately with status={_st_raw.upper()}"
+                    self.update_order_state(cid, OrderState.REJECTED, exchange_order_id=ex_oid, error_message=err_msg)
+                    return {
+                        "success": False,
+                        "client_order_id": cid,
+                        "exchange_order_id": ex_oid,
+                        "state": OrderState.REJECTED.value,
+                        "error": err_msg,
+                        "raw": res,
+                    }
                 new_state = (
                     OrderState.FILLED
-                    if (_nested.get("status") == "closed" or order_type.upper() == "MARKET")
+                    if (_st_raw in ("closed", "filled") or order_type.upper() == "MARKET")
                     else OrderState.ACKNOWLEDGED
                 )
                 self.update_order_state(cid, new_state, exchange_order_id=ex_oid)

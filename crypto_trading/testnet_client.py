@@ -610,6 +610,98 @@ class BinanceTestnetClient:
             post_only=post_only,
         )
 
+    @staticmethod
+    def _normalize_binance_order(raw_order: dict[str, Any], default_symbol: str = "") -> dict[str, Any]:
+        raw_status = str(raw_order.get("status") or "").strip().upper()
+        status_map = {
+            "NEW": "open",
+            "PARTIALLY_FILLED": "partially_filled",
+            "FILLED": "closed",
+            "CANCELED": "canceled",
+            "CANCELLED": "canceled",
+            "REJECTED": "rejected",
+            "EXPIRED": "expired",
+        }
+        norm_status = status_map.get(raw_status, raw_status.lower() or "open")
+        orig_qty = float(raw_order.get("origQty") or raw_order.get("amount") or 0.0)
+        exec_qty = float(raw_order.get("executedQty") or raw_order.get("filled") or 0.0)
+        avg_px = float(raw_order.get("avgPrice") or raw_order.get("average") or 0.0)
+        limit_px = float(raw_order.get("price") or 0.0)
+        return {
+            **raw_order,
+            "id": str(raw_order.get("orderId") or raw_order.get("id") or ""),
+            "orderId": raw_order.get("orderId") or raw_order.get("id"),
+            "clientOrderId": str(raw_order.get("clientOrderId") or ""),
+            "symbol": str(raw_order.get("symbol") or default_symbol),
+            "side": str(raw_order.get("side") or "").upper(),
+            "status": norm_status,
+            "amount": orig_qty,
+            "filled": exec_qty,
+            "average": avg_px if avg_px > 0.0 else limit_px,
+            "avgPrice": avg_px if avg_px > 0.0 else limit_px,
+            "price": limit_px if limit_px > 0.0 else avg_px,
+        }
+
+    def fetch_order(self, order_id: Any, symbol: str = "BTC/USDT") -> dict[str, Any]:
+        """Fetch remote order status for limit-order fill reconciliation."""
+        target_symbol = self.format_symbol(symbol)
+        raw_symbol = self._to_raw_symbol(target_symbol)
+        if self.mock_mode or not self.is_connected or not self.exchange:
+            return {"id": str(order_id), "symbol": target_symbol, "status": "open", "filled": 0.0, "amount": 0.0}
+        params: dict[str, Any] = {"symbol": raw_symbol}
+        if str(order_id).isdigit():
+            params["orderId"] = int(order_id)
+        else:
+            params["origClientOrderId"] = str(order_id)
+        raw = self.exchange.fapiPrivateGetOrder(params)
+        return self._normalize_binance_order(raw if isinstance(raw, dict) else {}, target_symbol)
+
+    def fetch_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        """List currently open Binance Futures orders for reconciliation."""
+        if self.mock_mode or not self.is_connected or not self.exchange:
+            return []
+        params: dict[str, Any] = {}
+        default_sym = ""
+        if symbol:
+            target_symbol = self.format_symbol(symbol)
+            params["symbol"] = self._to_raw_symbol(target_symbol)
+            default_sym = target_symbol
+        raw_list = self.exchange.fapiPrivateGetOpenOrders(params)
+        if not isinstance(raw_list, list):
+            return []
+        return [self._normalize_binance_order(o, default_sym) for o in raw_list if isinstance(o, dict)]
+
+    def cancel_order(
+        self,
+        order_id: Any = None,
+        symbol: str = "BTC/USDT",
+        *,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Cancel an unfilled remote limit order cleanly."""
+        target_symbol = self.format_symbol(symbol)
+        raw_symbol = self._to_raw_symbol(target_symbol)
+        if self.mock_mode or not self.is_connected or not self.exchange:
+            return {"success": True, "id": str(order_id or client_order_id or ""), "status": "canceled"}
+        params: dict[str, Any] = {"symbol": raw_symbol}
+        if order_id is not None and str(order_id).isdigit():
+            params["orderId"] = int(order_id)
+        elif client_order_id:
+            params["origClientOrderId"] = str(client_order_id)
+        elif order_id is not None:
+            params["origClientOrderId"] = str(order_id)
+        try:
+            raw = self.exchange.fapiPrivateDeleteOrder(params)
+            norm = self._normalize_binance_order(raw if isinstance(raw, dict) else {}, target_symbol)
+            norm["success"] = True
+            return norm
+        except Exception as exc:
+            err_s = str(exc)
+            # Binance -2011 (Unknown order sent) means order is already filled or canceled -> unblock locally
+            if "-2011" in err_s:
+                return {"success": True, "already_closed": True, "status": "canceled", "message": err_s}
+            return {"success": False, "error": err_s, "message": err_s}
+
     def close_all_positions(self) -> dict[str, Any]:
         """一鍵平掉所有未平倉部位 (平倉委託必須附帶 reduceOnly=True)"""
         count = 0

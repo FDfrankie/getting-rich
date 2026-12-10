@@ -963,7 +963,7 @@ def classify_verdict(
             eff_max_turnover = min(eff_max_turnover, 0.40 if reg == "IND" else 0.30)
         cons_min_sharpe = max(cons_min_sharpe, 1.58)
 
-    eff_min_sharpe = 2.69 if delay == 0 else cons_min_sharpe
+    eff_min_sharpe = (3.49 if reg == "CHN" else 2.69) if delay == 0 else cons_min_sharpe
     eff_min_fitness = 1.50 if delay == 0 else float(min_fitness)  # Official BRAIN KB 14220836385687
     eff_nm_sharpe = max(float(near_miss_sharpe), 1.80) if delay == 0 else float(near_miss_sharpe)
 
@@ -1964,8 +1964,7 @@ class TwoStageAlphaFunnel:
             elif is_cons and _cur_region == "CHN" and len(out) == 0 and batch_size >= 4:
                 _chn_ds = next((ds_k for ds_k in datasets_fields.keys() if str(ds_k).lower() != "univ1"), "fundamental6")
                 _chn_fields = [f for ds_k, f_list in datasets_fields.items() if str(ds_k).lower() != "univ1" for f in f_list][:10]
-                _chn_delay = int((self.base_settings or {}).get("delay", 1) or 0)
-                for _chn_cand in build_chn_d0_cac_candidates(_chn_fields, dataset_id=str(_chn_ds), delay=_chn_delay, limit=3):
+                for _chn_cand in build_chn_d0_cac_candidates(_chn_fields, dataset_id=str(_chn_ds), delay=0, limit=3):
                     if len(out) >= batch_size:
                         break
                     _c_expr = str(_chn_cand.get("expression") or "").strip()
@@ -2772,8 +2771,10 @@ def filter_v8_seeds_for_region(
         if raw_regs is None and raw.get("region"):
             raw_regs = [raw.get("region")]
         if raw_regs is not None:
-            allowed = {str(r).strip().upper() for r in raw_regs if str(r).strip()} - LOCKED_GM_REGIONS
-            allowed &= GOLD_REGION_WHITELIST
+            _inc_camp = str(os.getenv("BRAIN_INCLUDE_CAMPAIGN_REGIONS", "true")).strip().lower() in ("1", "true", "yes", "on")
+            allowed = {str(r).strip().upper() for r in raw_regs if str(r).strip()}
+            if not _inc_camp:
+                allowed = (allowed - LOCKED_GM_REGIONS) & GOLD_REGION_WHITELIST
         else:
             ds_low = str(raw.get("dataset_id") or "").strip().lower()
             expr_low = str(raw.get("expression") or "").lower()

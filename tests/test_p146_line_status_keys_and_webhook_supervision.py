@@ -214,3 +214,81 @@ def test_persona_respects_429_cooldown_and_unknown_text_replies(tmp_path: Path, 
     assert out_noop["action"] == "NOOP"
     assert "無法識別的指令" in replies2[0][0]
 
+
+def test_persona_biometrics_not_blocked_by_local_429_circuit_breaker(tmp_path: Path) -> None:
+    future_iso = (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat()
+    (tmp_path / "brain_auth_state.json").write_text(
+        json.dumps(
+            {
+                "biometrics_required": True,
+                "auth_429_blocked_until_utc": future_iso,
+                "last_error": '{"inquiry":"inq_test123"}',
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert lbh._is_auth_cooldown_active(tmp_path) is None
+
+
+def test_testnet_client_limit_order_and_statarb_error_handling(tmp_path: Path) -> None:
+    import logging
+    from unittest.mock import MagicMock
+    from crypto_trading.testnet_client import BinanceTestnetClient
+    from crypto_trading.strategies.cross_sectional_crypto_alpha import CrossSectionalStatArbRunner
+    import numpy as np
+    import pandas as pd
+
+    client = BinanceTestnetClient(api_key="", api_secret="")
+    assert client.cancel_order("123", "APT/USDT")["success"] is True
+    assert client.fetch_order("123", "APT/USDT")["status"] == "open"
+    assert client.fetch_open_orders("APT/USDT") == []
+
+    mock_ex = MagicMock()
+    mock_ex.fapiPrivateGetOrder.return_value = {"orderId": 509208193, "status": "FILLED", "executedQty": "10", "origQty": "10", "avgPrice": "0.36"}
+    client.mock_mode = False
+    client.is_connected = True
+    client.exchange = mock_ex
+    fetched = client.fetch_order("509208193", "APT/USDT")
+    assert fetched["status"] == "closed" and fetched["filled"] == 10.0
+
+    # Ensure StatArb normalizes quantities and logs explicit error when place_order returns success=False
+    idx = pd.date_range("2026-01-01", periods=140, freq="4h", tz="UTC")
+    rng = np.random.default_rng(7)
+    panel = {
+        sym: pd.DataFrame(
+            {
+                "OpenTime": (idx.astype("int64") // 10**6),
+                "Open": 100.0,
+                "High": 105.0,
+                "Low": 95.0,
+                "Close": 100.0 + np.cumsum(rng.normal(0.0, 1.0, 140)),
+                "Volume": 1000.0,
+            },
+            index=idx,
+        )
+        for sym in ("BNB/USDT", "ADA/USDT", "UNI/USDT", "ARB/USDT")
+    }
+    runner = CrossSectionalStatArbRunner(
+        universe=("BNB/USDT", "ADA/USDT", "UNI/USDT", "ARB/USDT"),
+        state_path=tmp_path / "sa.json",
+    )
+    fake_adapter = MagicMock()
+    fake_adapter.mock_mode = False
+    fake_adapter.is_connected = True
+    fake_adapter.fetch_positions.return_value = []
+    fake_adapter.place_order.return_value = {"success": False, "error": "precision error"}
+    fake_recon = MagicMock()
+    fake_recon.is_ready_for_trading.return_value = True
+    fake_logger = MagicMock(spec=logging.Logger)
+    w = runner.maybe_rebalance(
+        adapter=fake_adapter,
+        recon_svc=fake_recon,
+        account_equity=5000.0,
+        mode_str="BINANCE_TESTNET",
+        bot_logger=fake_logger,
+        ohlcv_map=panel,
+    )
+    assert isinstance(w, dict)
+    assert fake_adapter.place_order.called
+    assert fake_logger.warning.called
+
