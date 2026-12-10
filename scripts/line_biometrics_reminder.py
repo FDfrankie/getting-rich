@@ -22,22 +22,34 @@ if str(BASE_DIR) not in sys.path:
 
 
 def _load_dotenv_if_present(root: Path) -> None:
-    """Read KEY=VALUE pairs from local .env into os.environ (setdefault only; read-only)."""
-    env_path = root / ".env"
-    if not env_path.exists():
-        return
+    """Read KEY=VALUE pairs from C:\\quant_envs\\secrets\\.env (priority) and local .env into os.environ."""
+    candidates: list[Path] = []
     try:
-        for raw_line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            k = k.strip()
-            v = v.strip().strip('"').strip("'")
-            if k and k not in os.environ:
-                os.environ[k] = v
+        from data_persistence.env_loader import resolve_quant_env_path
+        resolved = resolve_quant_env_path(repo_root=root)
+        if resolved is not None:
+            candidates.append(resolved)
     except Exception:
         pass
+    local_env = root / ".env"
+    if local_env not in candidates:
+        candidates.append(local_env)
+
+    for env_path in candidates:
+        if not env_path.exists():
+            continue
+        try:
+            for raw_line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and k not in os.environ:
+                    os.environ[k] = v
+        except Exception:
+            pass
 
 
 def main() -> int:
