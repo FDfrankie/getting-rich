@@ -56,7 +56,7 @@ def test_p81_final_multi_symbol_instrument_precision_and_order_service():
         ("SOL/USDT", Decimal("0.01"), Decimal("0.01"), 150.456, Decimal("150.45"), 2.349, Decimal("2.34")),
         ("XRP/USDT", Decimal("0.0001"), Decimal("0.1"), 2.34567, Decimal("2.3456"), 10.78, Decimal("10.7")),
         ("DOGE/USDT", Decimal("0.00001"), Decimal("1"), 0.345678, Decimal("0.34567"), 50.9, Decimal("50")),
-        ("AVAX/USDT", Decimal("0.01"), Decimal("0.1"), 35.678, Decimal("35.67"), 3.49, Decimal("3.4")),
+        ("AVAX/USDT", Decimal("0.001"), Decimal("1"), 35.6789, Decimal("35.678"), 3.49, Decimal("3")),
         ("LINK/USDT", Decimal("0.001"), Decimal("0.01"), 18.2349, Decimal("18.234"), 1.567, Decimal("1.56")),
     ]
     for sym, tick, step, raw_p, exp_p, raw_q, exp_q in cases:

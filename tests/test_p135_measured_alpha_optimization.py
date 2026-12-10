@@ -39,8 +39,14 @@ def test_build_mutations_for_failed_checks_corr_and_high_to_pending() -> None:
     )
     corr_strats = {m["strategy"]: m for m in corr_muts}
     assert corr_strats["corr_neut_ortho"]["neutralization"] == "STATISTICAL"
+    assert corr_strats["corr_neut_risk_theme"]["neutralization"] == "SLOW_AND_FAST"
     assert "ts_regression(" in corr_strats["corr_tsreg_returns"]["expression"]
     assert "vector_neut(" in corr_strats["corr_breaker_vneut"]["expression"]
+    glb_corr_strats = {
+        m["strategy"]: m
+        for m in build_near_miss_rescue_mutations(corr_expr, sharpe=2.1, fitness=2.8, turnover=0.05, fail_reason="FAILED_CORR", region="GLB")
+    }
+    assert glb_corr_strats["corr_neut_risk_theme"]["neutralization"] == "FAST"
 
     high_to_expr = "rank(ts_delta(close, 3))"
     to_muts = build_near_miss_rescue_mutations(

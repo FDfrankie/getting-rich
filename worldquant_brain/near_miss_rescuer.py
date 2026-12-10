@@ -137,6 +137,12 @@ def build_near_miss_rescue_mutations(
     if is_corr_fail:
         corr_neut = "STATISTICAL" if reg_u in {"USA", "GBR", "EUR", "JPN"} else "CROWDING"
         out.append({"strategy": "corr_neut_ortho", "expression": expr, "neutralization": corr_neut})
+        if reg_u in {"USA", "EUR"}:
+            out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": "SLOW_AND_FAST"})
+        elif reg_u == "GLB":
+            out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": "FAST"})
+        elif reg_u == "ASI":
+            out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": "REVERSION_AND_MOMENTUM"})
         if "ts_regression(" not in expr:
             out.append({"strategy": "corr_tsreg_returns", "expression": f"ts_regression(({expr}), returns, 120, rettype=0)"})
     if (is_corr_fail or sh_val >= 1.45) and "vector_neut(" not in expr:

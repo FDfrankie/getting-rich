@@ -1,8 +1,8 @@
-# Antigravity Quant — Unified AI Hot Index (`worldquant_brain_official_kb_v342_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz`)
+# Antigravity Quant — Unified AI Hot Index (`worldquant_brain_official_kb_v348_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz`)
 
-> **STOP! Never open raw `.json.gz` KBs (`~16,627,699` combined tokens).**
+> **STOP! Never open raw `.json.gz` KBs (`~16,900,154` combined tokens).**
 > 1. Read this single file (~2.5K tokens, **99.97% token reduction**) + `PATCH_REGISTRY.json` + `docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md`.
-> 2. To search **100%** of all `55,261` indexed BRAIN + Crypto records in `< 50 ms`, run:
+> 2. To search **100%** of all `56,185` indexed BRAIN + Crypto records in `< 50 ms`, run:
 >    `python scripts/query_kb_index.py --q "<keywords>" --kb all --top 8`
 > 3. Runtime artifacts auto-loaded by code:
 >    - BRAIN clean seeds: `data_persistence/kb_runtime_seeds.json` (`3,883` Gold-safe; `3,771` Power-Pool)
@@ -10,7 +10,7 @@
 >    - Full catalog map: `data_persistence/kb_catalog_summary.json`
 
 ## 1. Unified Knowledge Hygiene & Index Coverage
-- **BRAIN KB (`worldquant_brain_official_kb_v342_clean_quant.json.gz`)**: `40.25 MB` (`414` keys) -> `44,672` searchable docs + **`3,883`** verified placeholder-free FastExpr seeds (`3,771` Power Pool `<= 8` ops). Auto-dropped `7,121` `See Mechanism` stubs, scrubbed `2,375` `1e-6` traps, and filtered `5,195` doc-template/invalid snippets.
+- **BRAIN KB (`worldquant_brain_official_kb_v348_clean_quant.json.gz`)**: `41.03 MB` (`420` keys) -> `45,596` searchable docs + **`3,883`** verified placeholder-free FastExpr seeds (`3,771` Power Pool `<= 8` ops). Auto-dropped `7,121` `See Mechanism` stubs, scrubbed `2,375` `1e-6` traps, and filtered `5,195` doc-template/invalid snippets.
 - **Crypto KB (`crypto_quant_kb_v67.json.gz`)**: `7.33 MB` (`10,589` papers across 8 pillars) -> `10,589` searchable docs + **`2,105`** explicit implementation rules.
 - **Local FTS5 Index**: `C:\quant_envs\state\kb_search_index.sqlite` (strictly local disk per `AGENTS.md` Rule 2).
 
