@@ -52,19 +52,19 @@ class DonchianTrend4hStrategy(BaseStrategy):
         atr_span: int = 14,
         sl_atr_mult: float = 3.0,
         trail_atr_mult: float = 3.5,
-        target_ann_vol: float = 0.18,
+        target_ann_vol: float = 0.17,
         min_leverage_scale: float = 0.25,
-        max_leverage_scale: float = 0.85,
+        max_leverage_scale: float = 0.82,
         hurst_window: int = 64,
         enable_mtf_structure: bool = True,
         fast_crash_entry: bool = True,
         fast_crash_min_er: float = 0.30,
-        fast_crash_base_leverage: float = 0.85,
+        fast_crash_base_leverage: float = 0.82,
         enable_pyramiding: bool = False,
         pyramid_add_fraction: float = 0.50,
         failed_breakout_bars: int = 0,
         failed_breakout_min_atr: float = 0.50,
-        breakeven_trigger_atr: float = 1.60,
+        breakeven_trigger_atr: float = 1.30,
     ) -> None:
         self.timeframe = str(timeframe or "4h").strip().lower()
         self.preferred_timeframe = self.timeframe

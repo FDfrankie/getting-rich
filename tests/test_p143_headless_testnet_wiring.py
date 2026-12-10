@@ -72,5 +72,27 @@ def test_secondary_cta_uses_calibrated_p142_defaults() -> None:
         secondary_profiles=[{"symbol": "ETH/USDT", "timeframe": "4h", "strategy": "cta_trend_4h"}],
     )
     sec_bot = mgr.bots["ETH/USDT@4h:cta_trend_4h"]
-    assert sec_bot.strategy.max_leverage_scale == 0.85
+    assert sec_bot.strategy.max_leverage_scale == 0.82
+    assert sec_bot.strategy.target_ann_vol == 0.17
     assert sec_bot.strategy.enable_pyramiding is False
+
+
+def test_per_symbol_optimal_profile_routing_mounts_mixed_families(monkeypatch) -> None:
+    monkeypatch.setenv(
+        "CRYPTO_SYMBOL_PROFILES",
+        "ETH/USDT:cta_trend_4h:4h,XRP/USDT:condprob_3m:3m,DOGE/USDT:condprob_1m:1m",
+    )
+    monkeypatch.setenv(
+        "CRYPTO_SYMBOL_TIMEFRAMES",
+        "ETH/USDT:4h,XRP/USDT:3m,DOGE/USDT:1m",
+    )
+    from scripts.headless_crypto_bot import resolve_default_interval_sec
+
+    mgr = MultiSymbolBotManager(symbols=["ETH/USDT", "XRP/USDT", "DOGE/USDT"])
+    assert type(mgr.bots["ETH/USDT"].strategy).__name__ == "DonchianTrend4hStrategy"
+    assert mgr.bots["ETH/USDT"].exec_timeframe == "4h"
+    assert type(mgr.bots["XRP/USDT"].strategy).__name__ == "ConditionalProbRLStrategy"
+    assert mgr.bots["XRP/USDT"].exec_timeframe == "3m"
+    assert type(mgr.bots["DOGE/USDT"].strategy).__name__ == "ConditionalProbRLStrategy"
+    assert mgr.bots["DOGE/USDT"].exec_timeframe == "1m"
+    assert resolve_default_interval_sec("cta_trend_4h") == 15.0

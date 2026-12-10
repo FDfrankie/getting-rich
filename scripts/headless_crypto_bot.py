@@ -408,10 +408,13 @@ def resolve_default_interval_sec(
     profile: str | None = None,
     env_interval: str | None = None,
 ) -> float:
-    """Resolve polling interval: explicit env var wins; otherwise 60s for 4h profiles and 15s for 3m/5m."""
+    """Resolve polling interval: explicit env var wins; otherwise 15s when any 1m/3m/5m symbol runs, else 60s."""
     raw_env = env_interval if env_interval is not None else os.getenv("CRYPTO_BOT_INTERVAL_SEC", "")
     if str(raw_env).strip():
         return max(1.0, float(raw_env))
+    tfs_raw = (os.getenv("CRYPTO_SYMBOL_TIMEFRAMES", "") + "," + os.getenv("CRYPTO_SYMBOL_PROFILES", "")).lower()
+    if any(tok in tfs_raw for tok in (":1m", ":3m", ":5m")):
+        return 15.0
     prof = (profile if profile is not None else (os.getenv("CRYPTO_STRATEGY_PROFILE") or "cta_trend_4h")).strip().lower()
     return 60.0 if "4h" in prof else 15.0
 

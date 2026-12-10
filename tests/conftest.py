@@ -30,6 +30,8 @@ os.environ["BRAIN_AUTH_STATE_PATH"] = str(_PYTEST_STATE_DIR / "brain_auth_state.
 os.environ["BRAIN_CONSULTANT_MODE"] = "false"
 os.environ["BRAIN_ENABLE_MULTI_REGION"] = "false"
 os.environ["BRAIN_AUTO_SUBMIT_ENABLED"] = "false"
+os.environ["TRADING_MODE"] = "LOCAL_PAPER"
+os.environ["CRYPTO_SYMBOL_PROFILES"] = ""
 os.environ["HOST"] = "127.0.0.1"
 for _secret_env_var in (
     "BINANCE_API_KEY",
@@ -77,7 +79,11 @@ def _isolate_per_test_auth_and_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "false")
     monkeypatch.setenv("BRAIN_ENABLE_MULTI_REGION", "false")
     monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "false")
+    monkeypatch.setenv("TRADING_MODE", "LOCAL_PAPER")
+    monkeypatch.setenv("CRYPTO_SYMBOL_PROFILES", "")
     monkeypatch.setenv("HOST", "127.0.0.1")
+    if "crypto_trading.settings" in sys.modules:
+        sys.modules["crypto_trading.settings"]._DEFAULT_SETTINGS = None
 
     t_state_db = str(t_state / "system_state.db")
     t_backup_dir = str(t_data / "backups")

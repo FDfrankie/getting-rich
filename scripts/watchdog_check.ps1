@@ -223,25 +223,19 @@ try {
         $chosenProfile = "cta_trend_4h"
         $chosenSymbols = "ETH/USDT,BTC/USDT"
         $chosenTfs = "ETH/USDT:4h,BTC/USDT:4h"
+        $chosenSymProfiles = ""
         $approvedJsonPath = "$dir\data_persistence\approved_crypto_profiles.json"
         if (Test-Path $approvedJsonPath) {
             try {
                 $apObj = Get-Content -Path $approvedJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
                 $eligible = @($apObj.profiles | Where-Object { $_.verdict -in @("PROMOTE", "PAPER_ONLY") })
-                $promoted = @($eligible | Where-Object { $_.verdict -eq "PROMOTE" })
-                $pool = if ($promoted.Count -gt 0) { $promoted } else { $eligible }
-                if ($pool.Count -gt 0) {
-                    $top = $pool | Sort-Object -Property @{Expression = { [double]$_.crypto_fitness }; Descending = $true } | Select-Object -First 1
-                    $topStrat = [string]$top.strategy_name
-                    $familyBase = $topStrat -replace '_(1m|3m|5m|15m|1h|4h)$', ''
-                    $sameFamily = @($pool | Where-Object {
-                        ([string]$_.strategy_name -replace '_(1m|3m|5m|15m|1h|4h)$', '') -eq $familyBase
-                    })
-                    if ($sameFamily.Count -eq 0) { $sameFamily = @($top) }
-                    $chosenProfile = $topStrat
+                if ($eligible.Count -gt 0) {
+                    $ranked = @($eligible | Sort-Object -Property @{Expression = { if ($_.verdict -eq "PROMOTE") { 1 } else { 0 } }; Descending = $true }, @{Expression = { [double]$_.full_net_return_pct }; Descending = $true }, @{Expression = { [double]$_.crypto_fitness }; Descending = $true })
+                    $chosenProfile = [string]$ranked[0].strategy_name
                     $symList = @()
                     $tfList = @()
-                    foreach ($row in $sameFamily) {
+                    $profList = @()
+                    foreach ($row in $ranked) {
                         $sRaw = ([string]$row.symbol).ToUpper().Trim()
                         if ($sRaw -and ($sRaw -notmatch '/') -and $sRaw.EndsWith("USDT") -and $sRaw.Length -gt 4) {
                             $sNorm = $sRaw.Substring(0, $sRaw.Length - 4) + "/USDT"
@@ -249,26 +243,29 @@ try {
                             $sNorm = $sRaw
                         }
                         $tfNorm = ([string]$row.timeframe).ToLower().Trim()
-                        if ($sNorm -and $tfNorm -and ($symList -notcontains $sNorm)) {
+                        $pName = ([string]$row.strategy_name).ToLower().Trim()
+                        if ($sNorm -and $tfNorm -and $pName -and ($symList -notcontains $sNorm)) {
                             $symList += $sNorm
                             $tfList += "${sNorm}:${tfNorm}"
+                            $profList += "${sNorm}:${pName}:${tfNorm}"
                         }
                     }
                     if ($symList.Count -gt 0) {
                         $chosenSymbols = ($symList -join ",")
                         $chosenTfs = ($tfList -join ",")
+                        $chosenSymProfiles = ($profList -join ",")
                     }
                 }
             } catch {
-                Write-Audit "WARN Failed reading approved_crypto_profiles.json, using safe ETH 4h fallback: $($_.Exception.Message)"
+                Write-Audit "WARN Failed reading approved_crypto_profiles.json, using safe multi-symbol fallback: $($_.Exception.Message)"
             }
         }
         $env:CRYPTO_STRATEGY_PROFILE = $chosenProfile
         $env:CRYPTO_BOT_SYMBOLS = $chosenSymbols
         $env:CRYPTO_SYMBOL_TIMEFRAMES = $chosenTfs
+        $env:CRYPTO_SYMBOL_PROFILES = $chosenSymProfiles
         $env:CRYPTO_MULTI_FAMILY_ENABLED = "true"
-        # P127_DEDUP_SECONDARY_PROFILES: avoid mounting duplicate DonchianTrend4hStrategy slots
-if ($chosenProfile -eq "cta_trend_4h") { $env:CRYPTO_SECONDARY_PROFILES = "" } else { $env:CRYPTO_SECONDARY_PROFILES = "cta_trend_4h:ETH/USDT:4h,cta_trend_4h:BTC/USDT:4h" }
+        $env:CRYPTO_SECONDARY_PROFILES = ""
         $env:PYTHONIOENCODING = "utf-8"
         $env:PYTHONUTF8 = "1"
         $botOut = Join-Path $localLogsDir "headless_crypto_bot_stdout.log"

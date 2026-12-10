@@ -51,6 +51,72 @@ def should_skip_rebalance_no_trade_band(
     rel_delta = abs(tgt - cur) / max(cur, 1e-9)
     return rel_delta < max(0.0, float(band_pct))
 
+def _resolve_profile_for_symbol(symbol: str, default_profile: str = "cta_trend_4h") -> tuple[str, str | None]:
+    """Resolve per-symbol (strategy_profile, timeframe_override) from CRYPTO_SYMBOL_PROFILES or fallback."""
+    import os as _os
+    from crypto_trading.multi_symbol_runner import _normalize_usdt_symbol, parse_symbol_profiles_from_env
+
+    sym_norm = _normalize_usdt_symbol(symbol)
+    per_sym = parse_symbol_profiles_from_env()
+    if sym_norm in per_sym:
+        p_name, p_tf = per_sym[sym_norm]
+        return p_name, (p_tf or None)
+    return (_os.getenv("CRYPTO_STRATEGY_PROFILE", "cta_trend_4h") or default_profile).strip().lower(), None
+
+
+def _build_strategy_for_profile_name(prof: str, exec_timeframe: str | None = None) -> BaseStrategy:
+    """Instantiate concrete strategy for a named profile + timeframe uniformly."""
+    _prof = str(prof or "cta_trend_4h").strip().lower()
+    _resolved_strat = None
+    if _prof in ("cta_trend_4h", "donchian_4h", "donchian_trend_4h", "cta_4h"):
+        try:
+            from crypto_trading.strategies.donchian_trend_4h_strategy import DonchianTrend4hStrategy
+            _cta_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or "4h"
+            _resolved_strat = DonchianTrend4hStrategy(timeframe=_cta_tf)
+        except Exception:
+            _resolved_strat = None
+    elif _prof in ("regime_adaptive", "regime_adaptive_router", "regime_adaptive_4h"):
+        try:
+            from crypto_trading.strategies.regime_adaptive_router import RegimeAdaptiveRouter
+            _ra_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or "4h"
+            _resolved_strat = RegimeAdaptiveRouter(timeframe=_ra_tf)
+        except Exception:
+            _resolved_strat = None
+    elif _prof in ("fib_condprob", "fib_condprob_3m", "fib_condprob_5m", "fib_condprob_15m", "fib_3m", "elite_fib_3m"):
+        try:
+            from crypto_trading.strategies.fib_condprob_kline_strategy import FibCondProbKLineStrategy
+            _tf_map = {
+                "fib_condprob": "3m", "fib_condprob_3m": "3m", "fib_3m": "3m", "elite_fib_3m": "3m",
+                "fib_condprob_5m": "5m", "fib_condprob_15m": "15m",
+            }
+            _fib_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or _tf_map.get(_prof, "3m")
+            _resolved_strat = FibCondProbKLineStrategy(timeframe=_fib_tf, maker_mode=True)
+        except Exception:
+            _resolved_strat = None
+    elif _prof in ("institutional_3m", "router_3m"):
+        try:
+            from crypto_trading.strategies.institutional_alpha_router import InstitutionalAlphaRouter
+            _resolved_strat = InstitutionalAlphaRouter(timeframe="3m", maker_mode=True)
+        except Exception:
+            _resolved_strat = None
+    elif _prof in ("condprob_1m", "condprob_3m", "condprob_5m", "condprob_15m", "condprob", "default", ""):
+        try:
+            from crypto_trading.strategies.conditional_prob_rl_strategy import ConditionalProbRLStrategy
+            _c_tf_map = {"condprob_1m": "1m", "condprob_3m": "3m", "condprob_5m": "5m", "condprob_15m": "15m"}
+            _c_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or _c_tf_map.get(_prof, "3m")
+            _resolved_strat = ConditionalProbRLStrategy(timeframe=_c_tf, maker_mode=True)
+        except Exception:
+            _resolved_strat = None
+    if _resolved_strat is None:
+        try:
+            from crypto_trading.strategies.native_ensemble_strategy import NativeCryptoEnsembleStrategy
+            _resolved_strat = NativeCryptoEnsembleStrategy()
+        except Exception:
+            from crypto_trading.strategies.conditional_prob_strategy import ConditionalProbTechStrategy
+            _resolved_strat = ConditionalProbTechStrategy()
+    return _resolved_strat
+
+
 class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
     """
     虛擬貨幣自動操盤機器人核心
@@ -77,57 +143,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         if strategy is not None:
             self.strategy = strategy
         else:
-            import os as _os
-            # P137: Default to proven cta_trend_4h profile instead of fee-bleeding 3m profile
-            _prof = _os.getenv("CRYPTO_STRATEGY_PROFILE", "cta_trend_4h").strip().lower()
-            _resolved_strat = None
-            if _prof in ("cta_trend_4h", "donchian_4h", "donchian_trend_4h", "cta_4h"):
-                try:
-                    from crypto_trading.strategies.donchian_trend_4h_strategy import DonchianTrend4hStrategy
-                    _cta_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or "4h"
-                    _resolved_strat = DonchianTrend4hStrategy(timeframe=_cta_tf)
-                except Exception:
-                    _resolved_strat = None
-            elif _prof in ("regime_adaptive", "regime_adaptive_router", "regime_adaptive_4h"):
-                try:
-                    from crypto_trading.strategies.regime_adaptive_router import RegimeAdaptiveRouter
-                    _ra_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or "4h"
-                    _resolved_strat = RegimeAdaptiveRouter(timeframe=_ra_tf)
-                except Exception:
-                    _resolved_strat = None
-            elif _prof in ("fib_condprob", "fib_condprob_3m", "fib_condprob_5m", "fib_condprob_15m", "fib_3m", "elite_fib_3m"):
-                try:
-                    from crypto_trading.strategies.fib_condprob_kline_strategy import FibCondProbKLineStrategy
-                    _tf_map = {
-                        "fib_condprob": "3m", "fib_condprob_3m": "3m", "fib_3m": "3m", "elite_fib_3m": "3m",
-                        "fib_condprob_5m": "5m", "fib_condprob_15m": "15m",
-                    }
-                    _fib_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or _tf_map.get(_prof, "3m")
-                    _resolved_strat = FibCondProbKLineStrategy(timeframe=_fib_tf, maker_mode=True)
-                except Exception:
-                    _resolved_strat = None
-            elif _prof in ("institutional_3m", "router_3m"):
-                try:
-                    from crypto_trading.strategies.institutional_alpha_router import InstitutionalAlphaRouter
-                    _resolved_strat = InstitutionalAlphaRouter(timeframe="3m", maker_mode=True)
-                except Exception:
-                    _resolved_strat = None
-            elif _prof in ("condprob_3m", "condprob_5m", "condprob_15m", "condprob", "default", ""):
-                try:
-                    from crypto_trading.strategies.conditional_prob_rl_strategy import ConditionalProbRLStrategy
-                    _c_tf_map = {"condprob_5m": "5m", "condprob_15m": "15m", "condprob_3m": "3m"}
-                    _c_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or _c_tf_map.get(_prof, "3m")
-                    _resolved_strat = ConditionalProbRLStrategy(timeframe=_c_tf, maker_mode=True)
-                except Exception:
-                    _resolved_strat = None
-            if _resolved_strat is None:
-                try:
-                    from crypto_trading.strategies.native_ensemble_strategy import NativeCryptoEnsembleStrategy
-                    _resolved_strat = NativeCryptoEnsembleStrategy()
-                except Exception:
-                    from crypto_trading.strategies.conditional_prob_strategy import ConditionalProbTechStrategy
-                    _resolved_strat = ConditionalProbTechStrategy()
-            self.strategy = _resolved_strat
+            _sym_prof, _sym_tf = _resolve_profile_for_symbol(symbol)
+            self.strategy = _build_strategy_for_profile_name(_sym_prof, exec_timeframe=exec_timeframe or _sym_tf)
         self.exec_timeframe = exec_timeframe or getattr(self.strategy, "preferred_timeframe", None) or _resolve_default_timeframe()
         self.risk_manager = RiskManager(initial_capital=INITIAL_BALANCE_USDT)
         self.order_manager = OrderManager()

@@ -96,7 +96,7 @@ def build_strategy_for_profile(
         return RegimeAdaptiveRouter(timeframe=timeframe), 0.0002, 0.00003, "MAKER_ADAPTIVE"
     if key in ("fib_condprob", "fib_condprob_elite", "elite_fib"):
         return FibCondProbKLineStrategy(timeframe=timeframe, fee_roundtrip=0.0004, maker_mode=True), 0.0002, 0.00003, "MAKER_AMBUSH"
-    if key in ("condprob", "condprob_maker"):
+    if key in ("condprob", "condprob_maker") or key.startswith("condprob_"):
         return ConditionalProbRLStrategy(timeframe=timeframe, fee_roundtrip=0.0004 if maker_mode else 0.0010, maker_mode=maker_mode), (0.0002 if maker_mode else 0.0005), (0.00003 if maker_mode else 0.00010), ("MAKER_FIRST" if maker_mode else "TAKER")
     if key in ("institutional_router", "institutional"):
         return InstitutionalAlphaRouter(timeframe=timeframe, fee_roundtrip=0.00036, maker_mode=True), 0.00018, 0.00003, "MAKER_BNB"

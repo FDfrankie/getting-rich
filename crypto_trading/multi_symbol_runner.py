@@ -23,23 +23,44 @@ DEFAULT_SYMBOL_TIMEFRAMES: dict[str, str] = {
 }
 
 
+def _normalize_usdt_symbol(symbol: str) -> str:
+    sym_norm = str(symbol or "").strip().upper()
+    if "/" not in sym_norm and sym_norm.endswith("USDT") and len(sym_norm) > 4:
+        sym_norm = f"{sym_norm[:-4]}/USDT"
+    return sym_norm
+
+
+def parse_symbol_profiles_from_env(raw: str | None = None) -> dict[str, tuple[str, str]]:
+    """Parse per-symbol optimal strategy & timeframe overrides from CRYPTO_SYMBOL_PROFILES."""
+    text = raw if raw is not None else os.getenv("CRYPTO_SYMBOL_PROFILES", "")
+    out: dict[str, tuple[str, str]] = {}
+    for entry in str(text or "").split(","):
+        parts = [p.strip() for p in entry.split(":") if p.strip()]
+        if len(parts) >= 2:
+            sym_norm = _normalize_usdt_symbol(parts[0])
+            prof = parts[1].lower()
+            tf = parts[2].lower() if len(parts) >= 3 else ""
+            if sym_norm and prof:
+                out[sym_norm] = (prof, tf)
+    return out
+
+
 def resolve_symbol_timeframe(symbol: str, default_tf: str | None = None) -> str | None:
-    """Resolve per-symbol execution timeframe from CRYPTO_SYMBOL_TIMEFRAMES env or Walk-Forward defaults."""
+    """Resolve per-symbol execution timeframe from CRYPTO_SYMBOL_TIMEFRAMES / CRYPTO_SYMBOL_PROFILES or defaults."""
     if default_tf:
         return str(default_tf).strip().lower()
+    sym_norm = _normalize_usdt_symbol(symbol)
+    prof_map = parse_symbol_profiles_from_env()
+    if sym_norm in prof_map and prof_map[sym_norm][1]:
+        return prof_map[sym_norm][1]
     raw_map = os.getenv("CRYPTO_SYMBOL_TIMEFRAMES", "").strip()
     overrides: dict[str, str] = {}
     for entry in raw_map.split(","):
         if ":" in entry:
             k, v = entry.split(":", 1)
-            k_norm = k.strip().upper()
-            if "/" not in k_norm and k_norm.endswith("USDT") and len(k_norm) > 4:
-                k_norm = f"{k_norm[:-4]}/USDT"
+            k_norm = _normalize_usdt_symbol(k)
             if k_norm and v.strip():
                 overrides[k_norm] = v.strip().lower()
-    sym_norm = symbol.strip().upper()
-    if "/" not in sym_norm and sym_norm.endswith("USDT") and len(sym_norm) > 4:
-        sym_norm = f"{sym_norm[:-4]}/USDT"
     return overrides.get(sym_norm) or DEFAULT_SYMBOL_TIMEFRAMES.get(sym_norm)
 
 
