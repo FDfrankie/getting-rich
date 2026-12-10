@@ -175,8 +175,25 @@ def request_brain_persona_challenge(
     }
 
 
-def _is_brain_miner_running() -> bool:
-    """True if a headless_brain_miner.py process is alive (it hot-reloads fresh cookies by itself)."""
+def _is_auth_cooldown_active(state_dir: Path) -> str | None:
+    """Return formatted Taipei cooldown end time if BRAIN login 429 cooldown is currently active."""
+    auth = _load_json_safe(_auth_state_path(state_dir))
+    raw = str(auth.get("auth_429_blocked_until_utc") or "").strip()
+    if not raw:
+        return None
+    try:
+        iso = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+        dt = datetime.fromisoformat(iso)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        if dt > datetime.now(timezone.utc):
+            return dt.astimezone(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M UTC+8")
+    except Exception:
+        return None
+    return None
+
+
+def _is_process_running(pattern: str) -> bool:
     if os.name != "nt":
         return False
     try:
@@ -184,7 +201,7 @@ def _is_brain_miner_running() -> bool:
             [
                 "powershell", "-NoProfile", "-Command",
                 "(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
-                "Where-Object { $_.CommandLine -match 'headless_brain_miner' } | Measure-Object).Count",
+                f"Where-Object {{ $_.CommandLine -match '{pattern}' }} | Measure-Object).Count",
             ],
             capture_output=True,
             text=True,
@@ -195,12 +212,30 @@ def _is_brain_miner_running() -> bool:
         return False
 
 
-def restart_brain_miner_runner() -> bool:
-    """Ensure Quant_BrainMiner is running without spawning a duplicate (live miner hot-reloads the new cookie)."""
+def _is_brain_miner_running() -> bool:
+    """True if a headless_brain_miner.py process is alive (it hot-reloads fresh cookies by itself)."""
+    return _is_process_running("headless_brain_miner")
+
+
+def restart_brain_miner_runner(*, force_restart: bool = False) -> bool:
+    """Ensure Quant_BrainMiner is running cleanly; only stops existing miner when force_restart=True."""
     if os.name == "nt":
         try:
-            if _is_brain_miner_running():
+            running = _is_brain_miner_running()
+            if running and not force_restart:
                 return True
+            if running and force_restart:
+                subprocess.run(
+                    [
+                        "powershell", "-NoProfile", "-Command",
+                        "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+                        "Where-Object { $_.CommandLine -match 'headless_brain_miner' } | "
+                        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
+                    ],
+                    capture_output=True,
+                    timeout=15,
+                )
+                time.sleep(1.0)
             subprocess.run(
                 ["schtasks", "/Run", "/TN", "Quant_BrainMiner"],
                 capture_output=True,
@@ -250,17 +285,39 @@ def poll_and_complete_persona(
     return {"ok": False, "reason": "TIMEOUT"}
 
 
+def _format_last_signin(auth: dict[str, Any]) -> str:
+    raw_utc = str(auth.get("last_signin_utc") or "").strip()
+    if raw_utc:
+        try:
+            iso = raw_utc[:-1] + "+00:00" if raw_utc.endswith("Z") else raw_utc
+            dt = datetime.fromisoformat(iso)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M UTC+8")
+        except Exception:
+            return raw_utc[:19]
+    try:
+        ep = float(auth.get("last_signin_epoch") or 0.0)
+        if ep > 0.0:
+            return datetime.fromtimestamp(ep, tz=TAIPEI_TZ).strftime("%Y-%m-%d %H:%M UTC+8")
+    except (TypeError, ValueError, OSError):
+        pass
+    attempt = str(auth.get("last_auth_attempt_utc") or "").strip()
+    return attempt[:19] if attempt else "未知"
+
+
 def _build_status_report(root: Path, state_dir: Path) -> str:
     now_tpe = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M")
     auth = _load_json_safe(_auth_state_path(state_dir))
     bio = bool(auth.get("biometrics_required", False))
-    last_sign = str(auth.get("last_signin_utc") or "未知")
+    last_sign = _format_last_signin(auth)
     brain_pending = _load_json_safe(root / "data_persistence" / "brain_pending_status.json")
     if not brain_pending:
         brain_pending = _load_json_safe(root / "brain_pending_status.json")
     crypto_st = _load_json_safe(root / "data_persistence" / "crypto_pnl_status.json")
     if not crypto_st:
         crypto_st = _load_json_safe(root / "crypto_pnl_status.json")
+    tunnel_st = _load_json_safe(state_dir / "line_tunnel_state.json")
 
     pool = brain_pending.get("candidate_pool_counts") or {}
     stats = brain_pending.get("miner_stats") or {}
@@ -268,17 +325,20 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
     pending_cnt = brain_pending.get("pending_count", "?")
     sub_cnt = pool.get("SUBMITTED", "?")
     eq = exch.get("total_equity_usdt", crypto_st.get("equity_usdt", "?"))
-    blocked_until = str(auth.get("auth_429_blocked_until_utc") or "")
+    cooldown_tpe = _is_auth_cooldown_active(state_dir)
     miner_up = "🟢 運行中" if _is_brain_miner_running() else "🔴 未運行"
+    bot_up = "🟢 運行中" if crypto_st.get("crypto_bot_running") else "🔴 未運行"
+    tunnel_ok = "🟢 已同步" if tunnel_st.get("verified") else "🟡 未驗證"
     return (
         f"📊 即時系統狀態 ({now_tpe} UTC+8)\n"
         f"• BRAIN 生物辨識：{'🔴 需要驗證' if bio else '🟢 正常'}\n"
-        f"• 上次登入：{last_sign[:19]}\n"
-        f"• 登入冷卻至(UTC)：{blocked_until[:19] or '無'}\n"
+        f"• 上次登入：{last_sign}\n"
+        f"• 登入冷卻：{cooldown_tpe or '無'}\n"
         f"• Quant_BrainMiner：{miner_up}\n"
+        f"• CryptoBot ({crypto_st.get('trading_mode', '?')})：{bot_up}\n"
+        f"• LINE Tunnel：{tunnel_ok}\n"
         f"• BRAIN Pending / 已提交：{pending_cnt} / {sub_cnt}\n"
         f"• 本輪 Sim：completed={stats.get('completed', '?')} accepted={stats.get('accepted', '?')}\n"
-        f"• Crypto 模式：{crypto_st.get('trading_mode', '?')}\n"
         f"• Crypto 權益：{eq} USDT"
     )
 
@@ -286,19 +346,27 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
 def _build_profit_report(root: Path) -> str:
     now_tpe = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M")
     brain_pending = _load_json_safe(root / "data_persistence" / "brain_pending_status.json")
+    if not brain_pending:
+        brain_pending = _load_json_safe(root / "brain_pending_status.json")
     crypto_st = _load_json_safe(root / "data_persistence" / "crypto_pnl_status.json")
+    if not crypto_st:
+        crypto_st = _load_json_safe(root / "crypto_pnl_status.json")
     pool = brain_pending.get("candidate_pool_counts") or {}
     exch = crypto_st.get("exchange") or {}
     sq = crypto_st.get("sqlite") or {}
+    open_pos = exch.get("open_positions")
+    pos_cnt = len(open_pos) if isinstance(open_pos, list) else 0
+    free_bal = exch.get("free_balance_usdt", exch.get("session_pnl_usdt", "?"))
     return (
         f"💰 收益與研究報表 ({now_tpe} UTC+8)\n"
         f"• BRAIN Pending：{brain_pending.get('pending_count', '?')}\n"
         f"• BRAIN Reserve：{brain_pending.get('consultant_reserve_count', '?')}\n"
         f"• BRAIN 已提交：{pool.get('SUBMITTED', '?')}\n"
         f"• Crypto 權益：{exch.get('total_equity_usdt', '?')} USDT\n"
+        f"• Crypto 可用餘額：{free_bal} USDT（持倉 {pos_cnt} 筆）\n"
         f"• Crypto 未實現損益：{exch.get('unrealized_pnl_usdt', '?')} USDT\n"
-        f"• Crypto 本次運行損益：{exch.get('session_pnl_usdt', '?')} USDT\n"
-        f"• Crypto 累計已實現(模擬)：{sq.get('realized_pnl_usdt', '?')} USDT"
+        f"• Crypto 累計已實現(模擬)：{sq.get('realized_pnl_usdt', '?')} USDT\n"
+        f"• Crypto 勝率 / 平倉：{sq.get('win_rate_pct', '?')}% ({sq.get('total_closes', '?')} 筆)"
     )
 
 
@@ -324,6 +392,12 @@ def handle_line_text_command(
     sdir = state_dir or resolve_local_state_dir()
 
     if cmd in ("Persona 驗證", "驗證", "重登") or low in ("persona", "reauth", "login"):
+        cooldown_until = _is_auth_cooldown_active(sdir)
+        if cooldown_until:
+            msg = f"⏳ BRAIN 登入目前在 429 冷卻中（至 {cooldown_until}），請待冷卻結束後再試，以免延長限流。"
+            if reply_token:
+                replier(reply_token, [msg])
+            return {"ok": False, "action": "PERSONA_COOLDOWN", "cooldown_until": cooldown_until}
         if reply_token:
             replier(reply_token, ["請稍等，正在向 WorldQuant BRAIN 申請 Persona 驗證連結..."])
         chal = request_brain_persona_challenge(state_dir=sdir)
@@ -374,8 +448,8 @@ def handle_line_text_command(
         return {"ok": True, "action": "ACK"}
 
     if cmd in ("平滑重啟", "重啟") or low == "restart":
-        ok = restart_brain_miner_runner()
-        msg = "🔄 已觸發 Quant_BrainMiner 平滑重啟。" if ok else "⚠️ 重啟指令僅支援 Windows 排程主機。"
+        ok = restart_brain_miner_runner(force_restart=True)
+        msg = "🔄 已停止舊進程並觸發 Quant_BrainMiner 單實例平滑重啟。" if ok else "⚠️ 重啟指令僅支援 Windows 排程主機。"
         if reply_token:
             replier(reply_token, [msg])
         return {"ok": ok, "action": "RESTART"}
@@ -390,6 +464,11 @@ def handle_line_text_command(
             replier(reply_token, [msg])
         return {"ok": True, "action": "HELP"}
 
+    if cmd and reply_token:
+        replier(
+            reply_token,
+            ["❓ 無法識別的指令。可用：Persona 驗證｜即時狀態｜收益報表｜告警已讀｜平滑重啟｜wq_brain"],
+        )
     return {"ok": True, "action": "NOOP", "text": cmd}
 
 

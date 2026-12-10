@@ -320,6 +320,29 @@ try {
     Write-Audit "WARN P139 LINE webhook supervisor failed: $($_.Exception.Message)"
 }
 
+# 4.4b LINE Public Tunnel: keep scripts\line_tunnel_runner.py alive as a single background instance (auto-updates LINE Webhook URL)
+try {
+    $lineTunnelScript = Join-Path $dir "scripts\line_tunnel_runner.py"
+    if ((-not $isDryRun) -and (Test-Path $lineTunnelScript)) {
+        $tunnelProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]line_tunnel_runner\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
+        if ($tunnelProcs.Count -eq 0) {
+            $orphanCf = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "cloudflared*" -and $_.CommandLine -match '127\.0\.0\.1:8788' })
+            $orphanCf | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            $env:PYTHONIOENCODING = "utf-8"
+            $env:PYTHONUTF8 = "1"
+            $tunOut = Join-Path $localLogsDir "line_tunnel_stdout.log"
+            $tunErr = Join-Path $localLogsDir "line_tunnel_err.log"
+            $tp = Start-Process -FilePath $pyExe -ArgumentList "-B -u `"$lineTunnelScript`"" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $tunOut -RedirectStandardError $tunErr -PassThru
+            Write-Audit "STARTED line_tunnel_runner.py PID=$($tp.Id)"
+        } elseif ($tunnelProcs.Count -gt 1) {
+            $tunnelProcs | Select-Object -Skip 1 | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Write-Audit "DEDUP line_tunnel_runner.py (kept oldest PID=$($tunnelProcs[0].ProcessId))"
+        }
+    }
+} catch {
+    Write-Audit "WARN LINE tunnel supervisor failed: $($_.Exception.Message)"
+}
+
 # 4.5 LINE Messaging API 4h BRAIN Biometrics Mobile Login Reminder (P138)
 if (-not $isDryRun) {
     $lineReminderScript = Join-Path $dir "scripts\line_biometrics_reminder.py"

@@ -33,27 +33,51 @@ RICH_MENU_SPEC = {
 }
 
 
+def _load_rich_menu_fonts():
+    from PIL import ImageFont
+
+    for font_path in (
+        r"C:\Windows\Fonts\msjhbd.ttc",
+        r"C:\Windows\Fonts\msjh.ttc",
+        r"C:\Windows\Fonts\kaiu.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+    ):
+        if Path(font_path).is_file():
+            try:
+                return ImageFont.truetype(font_path, 74), ImageFont.truetype(font_path, 44)
+            except Exception:
+                continue
+    try:
+        return ImageFont.load_default(size=64), ImageFont.load_default(size=40)
+    except TypeError:
+        default = ImageFont.load_default()
+        return default, default
+
+
 def render_rich_menu_png(out_path: Path) -> Path:
     from PIL import Image, ImageDraw
     img = Image.new("RGB", (2500, 1686), (16, 20, 30))
     draw = ImageDraw.Draw(img)
+    title_font, sub_font = _load_rich_menu_fonts()
     cells = [
-        (0, 0, (46, 204, 113), "Persona Auth", "Auto Poll"),
-        (1, 0, (52, 152, 219), "Live Status", "Session / Queue"),
-        (2, 0, (243, 156, 18), "PnL Report", "Vault / Crypto"),
-        (0, 1, (46, 204, 113), "Ack Alerts", "Clear Unread"),
-        (1, 1, (155, 89, 182), "Safe Restart", "Runner Ops"),
-        (2, 1, (52, 152, 219), "wq_brain", "QUANT OPS"),
+        (0, 0, (46, 204, 113), "Persona 驗證", "Auto Poll / Reauth"),
+        (1, 0, (52, 152, 219), "即時狀態", "Live Status / Queue"),
+        (2, 0, (243, 156, 18), "收益報表", "Vault / Crypto PnL"),
+        (0, 1, (46, 204, 113), "告警已讀", "Clear Watchdog Ack"),
+        (1, 1, (155, 89, 182), "平滑重啟", "Safe Miner Restart"),
+        (2, 1, (52, 152, 219), "說明 / 選單", "wq_brain Help"),
     ]
     cw, ch = 833, 843
     for col, row, accent, title, sub in cells:
         x0, y0 = col * cw + 18, row * ch + 18
         x1, y1 = x0 + cw - 36, y0 + ch - 36
         draw.rounded_rectangle([x0, y0, x1, y1], radius=36, fill=(24, 30, 44), outline=(52, 63, 86), width=4)
-        cx, cy = (x0 + x1) // 2, y0 + 280
-        draw.ellipse([cx - 90, cy - 90, cx + 90, cy + 90], outline=accent, width=10)
-        draw.text((cx - 120, cy + 140), title, fill=(240, 244, 248))
-        draw.text((cx - 110, cy + 210), sub, fill=(148, 163, 184))
+        cx, cy = (x0 + x1) // 2, y0 + 250
+        draw.ellipse([cx - 88, cy - 88, cx + 88, cy + 88], outline=accent, width=12)
+        draw.ellipse([cx - 24, cy - 24, cx + 24, cy + 24], fill=accent)
+        draw.text((cx, cy + 165), title, fill=(240, 244, 248), font=title_font, anchor="mm")
+        draw.text((cx, cy + 260), sub, fill=(148, 163, 184), font=sub_font, anchor="mm")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(out_path, format="PNG")
     return out_path
@@ -78,6 +102,14 @@ def main() -> int:
         print("ERROR: LINE_CHANNEL_ACCESS_TOKEN not set in .env", file=sys.stderr)
         return 1
     png_path = render_rich_menu_png(BASE_DIR / "_staging" / "rich_menu_p139.png")
+    try:
+        existing = _api("https://api.line.me/v2/bot/richmenu/list", token, method="GET").get("richmenus") or []
+        for old_rm in existing:
+            old_id = str(old_rm.get("richMenuId") or "")
+            if old_id and old_rm.get("name") == RICH_MENU_SPEC["name"]:
+                _api(f"https://api.line.me/v2/bot/richmenu/{old_id}", token, method="DELETE")
+    except Exception:
+        pass
     created = _api(
         "https://api.line.me/v2/bot/richmenu",
         token,

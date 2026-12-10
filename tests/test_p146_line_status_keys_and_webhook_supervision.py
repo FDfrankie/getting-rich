@@ -109,3 +109,108 @@ def test_webhook_server_binds_exclusively_to_prevent_duplicate_listeners() -> No
 
     assert ExclusiveThreadingHTTPServer.allow_reuse_address is False
 
+
+def test_tunnel_runner_extracts_url_and_syncs_line_endpoint() -> None:
+    from scripts.line_tunnel_runner import extract_trycloudflare_url, sync_line_webhook_endpoint
+
+    sample = "2026-12-10T15:40:00Z INF |  https://quant-ops-demo.trycloudflare.com  |"
+    origin = extract_trycloudflare_url(sample)
+    assert origin == "https://quant-ops-demo.trycloudflare.com"
+
+    calls: list[tuple[str, str, dict | None]] = []
+
+    def _fake_api(url: str, token: str, *, method: str = "GET", payload: dict | None = None) -> dict:
+        calls.append((method, url, payload))
+        if method == "PUT":
+            return {}
+        if method == "POST":
+            return {"success": True, "statusCode": 200}
+        return {"endpoint": f"{origin}/line/webhook", "active": True}
+
+    res = sync_line_webhook_endpoint(f"{origin}/line/webhook", "tok", retries=1, retry_delay=0.0, api_fn=_fake_api)
+    assert res["ok"] is True
+    assert res["verified"] is True
+    assert res["webhook_active"] is True
+    assert [c[0] for c in calls] == ["PUT", "POST", "GET"]
+
+
+def test_watchdog_supervises_line_tunnel_runner_single_instance() -> None:
+    wd = (ROOT / "scripts" / "watchdog_check.ps1").read_text(encoding="utf-8")
+    assert "line_tunnel_runner.py" in wd
+    assert "STARTED line_tunnel_runner.py" in wd
+    assert "DEDUP line_tunnel_runner.py" in wd
+
+
+def test_status_formats_epoch_and_profit_reads_real_exchange_fields(tmp_path: Path, monkeypatch) -> None:
+    dp = tmp_path / "data_persistence"
+    dp.mkdir(parents=True, exist_ok=True)
+    (dp / "brain_pending_status.json").write_text(
+        json.dumps({"pending_count": 100, "consultant_reserve_count": 50, "candidate_pool_counts": {"SUBMITTED": 5}}),
+        encoding="utf-8",
+    )
+    (dp / "crypto_pnl_status.json").write_text(
+        json.dumps(
+            {
+                "trading_mode": "BINANCE_TESTNET",
+                "crypto_bot_running": True,
+                "exchange": {
+                    "total_equity_usdt": 4874.91,
+                    "free_balance_usdt": 4756.63,
+                    "unrealized_pnl_usdt": -2.4,
+                    "open_positions": [{"symbol": "BNB/USDT"}, {"symbol": "ARB/USDT"}],
+                },
+                "sqlite": {"realized_pnl_usdt": -1102.19, "win_rate_pct": 29.89, "total_closes": 87},
+            }
+        ),
+        encoding="utf-8",
+    )
+    sdir = tmp_path / "state"
+    sdir.mkdir()
+    (sdir / "brain_auth_state.json").write_text(
+        json.dumps({"biometrics_required": True, "last_signin_epoch": 1796913683.0}),
+        encoding="utf-8",
+    )
+    (sdir / "line_tunnel_state.json").write_text(json.dumps({"verified": True}), encoding="utf-8")
+    monkeypatch.setattr(lbh, "_is_brain_miner_running", lambda: True)
+    monkeypatch.setenv("QUANT_AUTH_STATE_PATH", str(sdir / "brain_auth_state.json"))
+
+    st = lbh._build_status_report(tmp_path, sdir)
+    assert "上次登入：未知" not in st
+    assert "已同步" in st
+    assert "運行中" in st
+    prof = lbh._build_profit_report(tmp_path)
+    assert "4756.63" in prof and "持倉 2 筆" in prof and "29.89%" in prof
+    assert "?" not in prof
+
+
+def test_persona_respects_429_cooldown_and_unknown_text_replies(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("LINE_USER_ID", "U_OWNER")
+    future_iso = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    (tmp_path / "brain_auth_state.json").write_text(
+        json.dumps({"auth_429_blocked_until_utc": future_iso}),
+        encoding="utf-8",
+    )
+    replies: list[list[str]] = []
+    out_cd = lbh.handle_line_text_command(
+        "Persona 驗證",
+        reply_token="rt_cd",
+        user_id="U_OWNER",
+        root=tmp_path,
+        state_dir=tmp_path,
+        replier=lambda rt, msgs: replies.append(msgs) or {"ok": True},
+    )
+    assert out_cd["action"] == "PERSONA_COOLDOWN"
+    assert "429 冷卻中" in replies[0][0]
+
+    replies2: list[list[str]] = []
+    out_noop = lbh.handle_line_text_command(
+        "hello",
+        reply_token="rt_x",
+        user_id="U_OWNER",
+        root=tmp_path,
+        state_dir=tmp_path,
+        replier=lambda rt, msgs: replies2.append(msgs) or {"ok": True},
+    )
+    assert out_noop["action"] == "NOOP"
+    assert "無法識別的指令" in replies2[0][0]
+
