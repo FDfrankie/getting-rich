@@ -360,6 +360,77 @@ def load_near_miss_rescue_batch(
     return jobs
 
 
+_PURE_PV_DOMAINS: tuple[str, ...] = (
+    "PV_RESIDUAL_HUMP",
+    "VOLATILITY_LIQ_DECAY",
+    "LOTTERY_MAX_EFFECT",
+    "IDIOSYNCRATIC_VOL_IVOL",
+    "AMIHUD_ILLIQUIDITY",
+    "HIGHER_MOMENTS_SKEWNESS",
+    "CRYPTO_PV1_NON_US_PYRAMID",
+)
+
+
+def _synthesize_parametric_pv_candidates(
+    region: str,
+    *,
+    count: int = 24,
+    seed_offset: int = 0,
+) -> list[str]:
+    """Synthesize diverse parametric pure-PV expressions so continuous mining stays novel."""
+    import random as _rnd
+
+    rng = _rnd.Random(f"{region}:{seed_offset}:{_rnd.getrandbits(32)}")
+    reg_u = str(region or "USA").strip().upper() or "USA"
+    wins_s = (3, 5, 7, 10, 14)
+    wins_m = (15, 20, 21, 30, 42)
+    wins_l = (60, 63, 90, 120)
+    grps = ("sector", "industry", "subindustry") if reg_u == "CHN" else ("subindustry", "industry", "sector", "market")
+    decays = (3, 5, 6, 8, 10, 12)
+    out: list[str] = []
+    for _ in range(max(4, count * 2)):
+        w1 = rng.choice(wins_s)
+        w2 = rng.choice(wins_m)
+        w3 = rng.choice(wins_l)
+        d_len = rng.choice(decays)
+        grp = rng.choice(grps)
+        sign = rng.choice(("-", ""))
+        core_pool = (
+            f"{sign}ts_zscore(close / (vwap + 0.0001), {w2})",
+            f"{sign}ts_delta(close, {w1}) / (ts_std_dev(close, {w2}) + 0.0001)",
+            f"{sign}ts_mean((close - open) / (high - low + 0.0001), {w1})",
+            f"{sign}ts_corr(close, volume, {w2})",
+            f"{sign}ts_corr(returns, volume / (adv20 + 1.0), {w2})",
+            f"{sign}ts_av_diff(close, {w2}) / (close + 0.0001)",
+            f"{sign}ts_skewness(returns, {rng.choice((20, 30, 60))})",
+            f"{sign}ts_mean(abs(returns) / (volume * close + 1.0), {w2})",
+            f"{sign}ts_ir(returns, {w1}) * rank(volume / (adv20 + 1.0))",
+            f"rank(ts_std_dev(returns, {w1}) / (ts_std_dev(returns, {w3}) + 0.0001))",
+            f"{sign}ts_regression((close - vwap) / (vwap + 0.0001), returns, {w2}, rettype=0)",
+            f"{sign}ts_delta(ts_rank(close, {w2}), {w1})",
+            f"rank(signed_power(-ts_delta(close, {w1}), {rng.choice(('0.75', '1.0', '1.25'))})) * rank(volume / (ts_mean(volume, {w2}) + 1.0))",
+        )
+        core = rng.choice(core_pool)
+        mode = rng.randint(0, 4)
+        if mode == 0:
+            expr = f"ts_decay_linear(group_rank({core}, {grp}), {d_len})"
+        elif mode == 1:
+            expr = f"group_neutralize(ts_decay_linear(rank({core}), {d_len}), {grp})"
+        elif mode == 2:
+            expr = f"hump(group_rank({core}, {grp}), {rng.choice(('0.01', '0.02'))})"
+        elif mode == 3:
+            cond = "abs(returns) < 0.095" if reg_u == "CHN" else f"volume > adv20 * {rng.choice(('0.5', '0.75', '1.0'))}"
+            expr = f"trade_when({cond}, ts_decay_linear(group_rank({core}, {grp}), {d_len}), -1)"
+        else:
+            expr = f"group_rank(ts_decay_linear({core}, {d_len}), {grp})"
+        if reg_u == "CHN" and "0.095" not in expr:
+            expr = f"if_else(abs(returns) < 0.095, {expr}, nan)"
+        out.append(expr)
+        if len(out) >= count:
+            break
+    return out
+
+
 def _build_offline_pv_candidates(
     region: str,
     *,
@@ -377,19 +448,32 @@ def _build_offline_pv_candidates(
             seen.add(s)
             out.append(s)
 
-    # 1. Diverse domain PV formulas
+    # 1. Pure-PV domain templates (skipping non-PV domains so zero attempts are wasted)
     try:
         from worldquant_brain.alpha_template_expander import generate_diverse_domain_candidate
         from worldquant_brain.local_alpha_prescreener import is_pure_pv_fastexpr
-        for _ in range(max(12, max_candidates // 2)):
-            cand = generate_diverse_domain_candidate()
+        _grps = ("sector", "industry", "subindustry") if reg_u == "CHN" else ("subindustry", "industry", "sector")
+        for idx in range(max(12, max_candidates // 2)):
+            dom = _PURE_PV_DOMAINS[(seed_offset + idx) % len(_PURE_PV_DOMAINS)]
+            cand = generate_diverse_domain_candidate(domain=dom, neutralization=_grps[idx % len(_grps)])
             e = str((cand or {}).get("expression") or "").strip()
             if e and is_pure_pv_fastexpr(e):
                 _add(e)
     except Exception:
         pass
 
-    # 2. Pure-PV KB runtime seeds
+    # 2. Fresh parametric pure-PV synthesis (ensures continuous uncapped mining keeps finding novel formulas)
+    try:
+        from worldquant_brain.local_alpha_prescreener import is_pure_pv_fastexpr
+        for synth_e in _synthesize_parametric_pv_candidates(reg_u, count=max_candidates, seed_offset=seed_offset):
+            if len(out) >= max_candidates:
+                break
+            if is_pure_pv_fastexpr(synth_e):
+                _add(synth_e)
+    except Exception:
+        pass
+
+    # 3. Pure-PV KB runtime seeds
     try:
         from worldquant_brain.local_alpha_prescreener import is_pure_pv_fastexpr
         from worldquant_brain.two_stage_funnel import load_compiled_kb_runtime_seeds
@@ -401,7 +485,7 @@ def _build_offline_pv_candidates(
     except Exception:
         pass
 
-    # 3. Region-aware baseline PV library
+    # 4. Region-aware baseline PV library
     baselines = (
         "ts_decay_linear(group_rank(-ts_zscore(close / vwap, 20), subindustry), 6)",
         "group_neutralize(rank(-ts_delta(close, 5)) * rank(volume / ts_mean(volume, 20)), industry)",

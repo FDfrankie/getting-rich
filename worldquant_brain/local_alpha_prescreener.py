@@ -1062,7 +1062,7 @@ def pop_prescreened_batch(
     batch_size: int = 5,
     *,
     lease_seconds: int = 900,
-    min_sharpe: float = 1.05,
+    min_sharpe: float = 1.15,
     min_fitness: float = 0.70,
     exclude_regions: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
@@ -1096,6 +1096,10 @@ def pop_prescreened_batch(
         has_dly = "delay" in cols
         sel_reg = "COALESCE(UPPER(region), 'USA')" if has_reg else "'USA'"
         sel_dly = "COALESCE(delay, 1)" if has_dly else "1"
+        excl_set = {str(x or "").strip().upper() for x in (exclude_regions or ()) if str(x or "").strip()}
+        excl_set.add("AMR")
+        excl_sorted = sorted(excl_set)
+        excl_placeholders = ",".join("?" for _ in excl_sorted)
         raw_rows = conn.execute(
             f"""
             SELECT expr_hash, expression, local_sharpe, local_fitness, {sel_reg} AS reg, {sel_dly} AS dly
@@ -1103,14 +1107,13 @@ def pop_prescreened_batch(
             WHERE status = 'PENDING_API_UNLOCK'
               AND local_sharpe >= ?
               AND local_fitness >= ?
-              AND UPPER(COALESCE({sel_reg}, 'USA')) != 'AMR'
+              AND UPPER(COALESCE({sel_reg}, 'USA')) NOT IN ({excl_placeholders})
+              AND (UPPER(COALESCE({sel_reg}, 'USA')) != 'CHN' OR (local_sharpe >= 1.40 AND local_fitness >= 0.75))
             ORDER BY local_fitness DESC, local_sharpe DESC
             LIMIT ?
             """,
-            (float(min_sharpe), float(min_fitness), max(10, int(batch_size) * 10)),
+            (float(min_sharpe), float(min_fitness), *excl_sorted, max(100, int(batch_size) * 30)),
         ).fetchall()
-        excl_set = {str(x or "").strip().upper() for x in (exclude_regions or ()) if str(x or "").strip()}
-        excl_set.add("AMR")
         by_reg: dict[str, list[tuple]] = {}
         for r in raw_rows:
             r_reg_u = str(r[4] or "USA").upper()
@@ -1127,8 +1130,16 @@ def pop_prescreened_batch(
         if reg_order:
             target_bsize = max(1, int(batch_size))
             _full_cands = [rkey for rkey in reg_order if len(by_reg[rkey]) >= min(target_bsize, 4)]
-            chosen_reg = _full_cands[0] if _full_cands else reg_order[0]
-            rows = list(by_reg[chosen_reg][:target_bsize])
+            if _full_cands:
+                rows = list(by_reg[_full_cands[0]][:target_bsize])
+            else:
+                for rkey in reg_order:
+                    for item in by_reg[rkey]:
+                        rows.append(item)
+                        if len(rows) >= target_bsize:
+                            break
+                    if len(rows) >= target_bsize:
+                        break
         for eh, expr, lsh, lfit, reg_code, dly_val in rows:
             reg_u = str(reg_code or "USA").upper()
             prof = get_region_profile(reg_u)

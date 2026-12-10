@@ -858,7 +858,7 @@ def run_headless_miner(
         except Exception:
             return 0
 
-    def _standby_prescreen(max_pending_cap: int = 500) -> int:
+    def _standby_prescreen(max_pending_cap: int = 0) -> int:
         if not get_bool_env("BRAIN_LOCAL_PV_SCREENING", default=True):
             return 0
         if max_pending_cap > 0 and _count_pending_calibrated_prescreened() >= max_pending_cap:
@@ -874,7 +874,7 @@ def run_headless_miner(
             res = run_offline_cooldown_prescreen_cycle(
                 vault.db_path,
                 regions=slice_regs,
-                seed_offset=(cur_i * 37) % 500,
+                seed_offset=cur_i * 37,
                 max_candidates=48,
             )
             enq = int(res.get("enqueued", 0) or 0)
@@ -1969,7 +1969,7 @@ def run_headless_miner(
                     _bg_prescreen_state["last_ts"] = time.monotonic()
                     def _bg_local_prescreen() -> None:
                         try:
-                            _standby_prescreen(max_pending_cap=500)
+                            _standby_prescreen(max_pending_cap=0)
                         except Exception as _lp_exc:
                             _logger.debug("_bg_local_prescreen skipped: %s", _lp_exc)
                         finally:
@@ -2170,7 +2170,12 @@ def run_headless_miner(
                             for x in batch
                             if isinstance(x, Mapping)
                         )
-                        if pv_panel_ready and batch and not _has_protected_job and not _ran_local_prescreen:
+                        _all_pre_popped = bool(batch) and all(
+                            str(x.get("dataset_id") or "").startswith("local_prescreened_pv_")
+                            for x in batch
+                            if isinstance(x, Mapping)
+                        )
+                        if pv_panel_ready and batch and not _has_protected_job and not _ran_local_prescreen and not _all_pre_popped:
                             try:
                                 _batch_reg = str((batch[0].get("settings") or {}).get("region") or "USA").strip().upper() or "USA"
                                 from worldquant_brain.local_cs_screener import load_panel_for_region
