@@ -1468,8 +1468,9 @@ def run_headless_miner(
                         _known_bad_exact.add((_kr, _ke_n))
     except Exception:
         pass
-    # P111: sustainable AIMD initial cap=6 + dispatch jitter
-    _aimd: dict[str, int] = {"cap": max(1, min(6, eff_workers)), "clean_streak": 0}
+    # P111/P148: Conservative initial AIMD cap=4 avoids burst Child simulation CANCELLED on wakeup
+    _init_cap = int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "4") or "4")
+    _aimd: dict[str, int] = {"cap": max(1, min(_init_cap, eff_workers)), "clean_streak": 0}
     _ra_probe_state: dict[str, float] = {"last_ts": 0.0, "idx": 0}
     _bg_prescreen_state: dict[str, Any] = {"running": False, "last_ts": 0.0}
     in_flight: list[Future[list[dict[str, Any]]]] = []
@@ -1629,6 +1630,17 @@ def run_headless_miner(
             print(f"[FLUSH_STARTUP_ERROR] {_fexc}")
             time.sleep(1.0)
     _dispatch_seen_exact: set[tuple[str, str, str, int, str, str]] = set()
+    try:
+        import json as _seen_json
+        with managed_connection(str(vault.db_path), timeout=3.0, readonly=True) as _seen_conn:
+            for _se, _sr, _su, _sd, _sn in _seen_conn.execute(
+                "SELECT expression, COALESCE(UPPER(region),'USA'), COALESCE(UPPER(universe),''), COALESCE(delay,1), COALESCE(tags,'') FROM alphas ORDER BY rowid DESC LIMIT 2000"
+            ).fetchall():
+                _se_n = " ".join(str(_se or "").strip().split())
+                if _se_n:
+                    _dispatch_seen_exact.add((str(_sr or "USA"), str(_su or ""), _se_n, int(_sd if _sd is not None else 1), "", ""))
+    except Exception:
+        pass
     _dispatch_blocked_skels = _load_blocked_region_skeletons(vault.db_path)
     _infinite_region_cursor: dict[str, int] = {"idx": 0}
     _initial_datasets_fields: dict[str, list[str]] = {str(k): list(v) for k, v in datasets_fields.items()}
@@ -1797,7 +1809,6 @@ def run_headless_miner(
         except Exception:
             pass
         funnel._exhausted_arms.clear()
-        _dispatch_seen_exact.clear()
         _rot_msg = f"[INFINITE_ROTATE_EXPANSION] Rotated continuous discovery to region={_next_reg} (datasets={len(datasets_fields)})"
         print(_rot_msg, flush=True)
         _logger.info(_rot_msg)
@@ -1830,6 +1841,9 @@ def run_headless_miner(
                                     print(f"[DAILY_SIM_LIMIT_REACHED] Remaining~{_rem_g} & 429 limit hit; switching to offline local mining until EST midnight reset.", flush=True)
                                     wait_in_auth_standby(_next_est_sim_reset_utc_iso(), heartbeat_sec=45.0, standby_prescreen_fn=_standby_prescreen)
                                     _daily_sim_guard.update({"est_date": _current_est_date(), "remaining": None, "conserve_mode": False, "conc_429_streak": 0})
+                            elif batch_res and all(not bool(r.get("success")) for r in batch_res) and any("cancel" in str(r.get("error") or "").lower() for r in batch_res):
+                                _aimd["cap"] = max(2, int(_aimd.get("cap", 4)) - 1)
+                                _aimd["clean_streak"] = 0
                         except Exception as exc:
                             stats["failed"] += 1
                             print(f"[BATCH_ERROR] {exc}")
@@ -2273,6 +2287,40 @@ def run_headless_miner(
                             seen_exact_keys=_dispatch_seen_exact,
                             blocked_region_skeletons=_dispatch_blocked_skels,
                         )
+                        if _all_pre_popped and _dedup_dropped > 0 and len(batch) < eff_batch:
+                            try:
+                                from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
+                                _topup = pop_prescreened_batch(
+                                    vault.db_path,
+                                    batch_size=max(1, eff_batch - len(batch)),
+                                    min_sharpe=1.25 if _daily_sim_guard["conserve_mode"] else 1.15,
+                                    min_fitness=0.80 if _daily_sim_guard["conserve_mode"] else 0.75,
+                                    exclude_regions=(),
+                                )
+                                if _topup:
+                                    if is_consultant_mode():
+                                        for _ti in _topup:
+                                            _ts = sanitize_regional_sim_settings(dict(_ti.get("settings") or {}), consultant_mode=True, quick_mode=True)
+                                            _ti["settings"] = apply_consultant_quick_mode(_ts, quick_mode=True)
+                                    _topup_clean, _extra_drop = dedup_and_filter_dispatch_batch(
+                                        _topup,
+                                        seen_exact_keys=_dispatch_seen_exact,
+                                        blocked_region_skeletons=_dispatch_blocked_skels,
+                                    )
+                                    _dedup_dropped += _extra_drop
+                                    _b_sig = (
+                                        str(((batch[0].get("settings") or {}).get("region")) or "").upper() if batch else "",
+                                        str(((batch[0].get("settings") or {}).get("universe")) or "").upper() if batch else "",
+                                    )
+                                    for _ti in _topup_clean:
+                                        _t_sig = (
+                                            str(((_ti.get("settings") or {}).get("region")) or "").upper(),
+                                            str(((_ti.get("settings") or {}).get("universe")) or "").upper(),
+                                        )
+                                        if not batch or _t_sig == _b_sig:
+                                            batch.append(_ti)
+                            except Exception:
+                                pass
                         if _dedup_dropped > 0:
                             print(f"[PRE_DISPATCH_DEDUP] Dropped {_dedup_dropped} duplicate/high-corr clone(s) before simulation", flush=True)
                         if not batch:

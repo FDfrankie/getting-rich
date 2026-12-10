@@ -241,9 +241,9 @@ AVAX_USDT_BINANCE_TESTNET = InstrumentSpec(
     quote_asset="USDT",
     settlement_asset="USDT",
     contract_size=Decimal("1"),
-    price_tick=Decimal("0.01"),
-    quantity_step=Decimal("0.1"),
-    min_quantity=Decimal("0.1"),
+    price_tick=Decimal("0.001"),
+    quantity_step=Decimal("1"),
+    min_quantity=Decimal("1"),
     min_notional=Decimal("5"),
 )
 
@@ -273,9 +273,121 @@ APT_USDT_BINANCE_TESTNET = InstrumentSpec(
     quote_asset="USDT",
     settlement_asset="USDT",
     contract_size=Decimal("1"),
-    price_tick=Decimal("0.001"),
+    price_tick=Decimal("0.0001"),
     quantity_step=Decimal("0.1"),
     min_quantity=Decimal("0.1"),
+    min_notional=Decimal("5"),
+)
+
+ADA_USDT_BINANCE_TESTNET = InstrumentSpec(
+    canonical_id="BINANCE_TESTNET:ADAUSDT:PERPETUAL",
+    display_symbol="ADA/USDT",
+    venue_symbol="ADA/USDT:USDT",
+    venue="BINANCE_TESTNET",
+    market_type="PERPETUAL",
+    base_asset="ADA",
+    quote_asset="USDT",
+    settlement_asset="USDT",
+    contract_size=Decimal("1"),
+    price_tick=Decimal("0.0001"),
+    quantity_step=Decimal("1"),
+    min_quantity=Decimal("1"),
+    min_notional=Decimal("5"),
+)
+
+UNI_USDT_BINANCE_TESTNET = InstrumentSpec(
+    canonical_id="BINANCE_TESTNET:UNIUSDT:PERPETUAL",
+    display_symbol="UNI/USDT",
+    venue_symbol="UNI/USDT:USDT",
+    venue="BINANCE_TESTNET",
+    market_type="PERPETUAL",
+    base_asset="UNI",
+    quote_asset="USDT",
+    settlement_asset="USDT",
+    contract_size=Decimal("1"),
+    price_tick=Decimal("0.001"),
+    quantity_step=Decimal("1"),
+    min_quantity=Decimal("1"),
+    min_notional=Decimal("5"),
+)
+
+NEAR_USDT_BINANCE_TESTNET = InstrumentSpec(
+    canonical_id="BINANCE_TESTNET:NEARUSDT:PERPETUAL",
+    display_symbol="NEAR/USDT",
+    venue_symbol="NEAR/USDT:USDT",
+    venue="BINANCE_TESTNET",
+    market_type="PERPETUAL",
+    base_asset="NEAR",
+    quote_asset="USDT",
+    settlement_asset="USDT",
+    contract_size=Decimal("1"),
+    price_tick=Decimal("0.001"),
+    quantity_step=Decimal("1"),
+    min_quantity=Decimal("1"),
+    min_notional=Decimal("5"),
+)
+
+SUI_USDT_BINANCE_TESTNET = InstrumentSpec(
+    canonical_id="BINANCE_TESTNET:SUIUSDT:PERPETUAL",
+    display_symbol="SUI/USDT",
+    venue_symbol="SUI/USDT:USDT",
+    venue="BINANCE_TESTNET",
+    market_type="PERPETUAL",
+    base_asset="SUI",
+    quote_asset="USDT",
+    settlement_asset="USDT",
+    contract_size=Decimal("1"),
+    price_tick=Decimal("0.0001"),
+    quantity_step=Decimal("0.1"),
+    min_quantity=Decimal("0.1"),
+    min_notional=Decimal("5"),
+)
+
+ARB_USDT_BINANCE_TESTNET = InstrumentSpec(
+    canonical_id="BINANCE_TESTNET:ARBUSDT:PERPETUAL",
+    display_symbol="ARB/USDT",
+    venue_symbol="ARB/USDT:USDT",
+    venue="BINANCE_TESTNET",
+    market_type="PERPETUAL",
+    base_asset="ARB",
+    quote_asset="USDT",
+    settlement_asset="USDT",
+    contract_size=Decimal("1"),
+    price_tick=Decimal("0.0001"),
+    quantity_step=Decimal("0.1"),
+    min_quantity=Decimal("0.1"),
+    min_notional=Decimal("5"),
+)
+
+DOT_USDT_BINANCE_TESTNET = InstrumentSpec(
+    canonical_id="BINANCE_TESTNET:DOTUSDT:PERPETUAL",
+    display_symbol="DOT/USDT",
+    venue_symbol="DOT/USDT:USDT",
+    venue="BINANCE_TESTNET",
+    market_type="PERPETUAL",
+    base_asset="DOT",
+    quote_asset="USDT",
+    settlement_asset="USDT",
+    contract_size=Decimal("1"),
+    price_tick=Decimal("0.0001"),
+    quantity_step=Decimal("0.1"),
+    min_quantity=Decimal("0.1"),
+    min_notional=Decimal("5"),
+)
+
+LTC_USDT_BINANCE_TESTNET = InstrumentSpec(
+    canonical_id="BINANCE_TESTNET:LTCUSDT:PERPETUAL",
+    display_symbol="LTC/USDT",
+    venue_symbol="LTC/USDT:USDT",
+    venue="BINANCE_TESTNET",
+    market_type="PERPETUAL",
+    base_asset="LTC",
+    quote_asset="USDT",
+    settlement_asset="USDT",
+    contract_size=Decimal("1"),
+    price_tick=Decimal("0.01"),
+    quantity_step=Decimal("0.001"),
+    min_quantity=Decimal("0.001"),
     min_notional=Decimal("5"),
 )
 
@@ -298,6 +410,20 @@ INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
     "LINKUSDT": LINK_USDT_BINANCE_TESTNET,
     "APT/USDT": APT_USDT_BINANCE_TESTNET,
     "APTUSDT": APT_USDT_BINANCE_TESTNET,
+    "ADA/USDT": ADA_USDT_BINANCE_TESTNET,
+    "ADAUSDT": ADA_USDT_BINANCE_TESTNET,
+    "UNI/USDT": UNI_USDT_BINANCE_TESTNET,
+    "UNIUSDT": UNI_USDT_BINANCE_TESTNET,
+    "NEAR/USDT": NEAR_USDT_BINANCE_TESTNET,
+    "NEARUSDT": NEAR_USDT_BINANCE_TESTNET,
+    "SUI/USDT": SUI_USDT_BINANCE_TESTNET,
+    "SUIUSDT": SUI_USDT_BINANCE_TESTNET,
+    "ARB/USDT": ARB_USDT_BINANCE_TESTNET,
+    "ARBUSDT": ARB_USDT_BINANCE_TESTNET,
+    "DOT/USDT": DOT_USDT_BINANCE_TESTNET,
+    "DOTUSDT": DOT_USDT_BINANCE_TESTNET,
+    "LTC/USDT": LTC_USDT_BINANCE_TESTNET,
+    "LTCUSDT": LTC_USDT_BINANCE_TESTNET,
 }
 
 

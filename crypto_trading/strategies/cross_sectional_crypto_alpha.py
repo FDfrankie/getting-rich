@@ -223,14 +223,21 @@ class CrossSectionalStatArbRunner:
             import json
             raw = json.loads(self.state_path.read_text(encoding="utf-8"))
             last_ts = float(raw.get("last_rebalance_ts", 0.0) or 0.0)
+            failed_orders = int(raw.get("failed_orders", 0) or 0)
+            if failed_orders > 0:
+                return (t - last_ts) >= min(self.rebalance_interval_sec, 300.0)
             return (t - last_ts) >= self.rebalance_interval_sec
         except Exception:
             return True
 
-    def _save_state(self, weights: Mapping[str, float], now_ts: float) -> None:
+    def _save_state(self, weights: Mapping[str, float], now_ts: float, *, failed_orders: int = 0) -> None:
         import json
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"last_rebalance_ts": float(now_ts), "weights": dict(weights)}
+        payload = {
+            "last_rebalance_ts": float(now_ts),
+            "failed_orders": int(failed_orders),
+            "weights": dict(weights),
+        }
         self.state_path.write_text(json.dumps(payload, indent=2), encoding="utf-8", newline="\n")
 
     def maybe_rebalance(
@@ -292,6 +299,7 @@ class CrossSectionalStatArbRunner:
         from crypto_trading.instruments import get_instrument_spec
 
         executed = 0
+        failed = 0
         for sym, w in weights.items():
             if sym not in panel:
                 continue
@@ -318,6 +326,7 @@ class CrossSectionalStatArbRunner:
             try:
                 ord_res = adapter.place_order(symbol=sym, side=side, order_type="market", amount=qty, reduce_only=reduce_only)
                 if isinstance(ord_res, dict) and ord_res.get("success") is False:
+                    failed += 1
                     if bot_logger:
                         bot_logger.warning(
                             f"[STATARB_ORDER_WARN] {sym} {side} qty={qty}: {ord_res.get('message') or ord_res.get('error') or ord_res}"
@@ -325,10 +334,11 @@ class CrossSectionalStatArbRunner:
                 else:
                     executed += 1
             except Exception as _ord_exc:
+                failed += 1
                 if bot_logger:
                     bot_logger.warning(f"[STATARB_ORDER_WARN] {sym} {side} qty={qty}: {_ord_exc}")
 
         if bot_logger:
-            bot_logger.info(f"[STATARB_FIB_REBALANCE] mode={mode_str} orders={executed} weights={weights}")
-        self._save_state(weights, now_ts)
+            bot_logger.info(f"[STATARB_FIB_REBALANCE] mode={mode_str} orders={executed} failed={failed} weights={weights}")
+        self._save_state(weights, now_ts, failed_orders=failed)
         return weights

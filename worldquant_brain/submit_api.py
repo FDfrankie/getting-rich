@@ -1791,9 +1791,9 @@ class BrainSubmitAPIMixin:
                     failed_corr_skels[skel] = max(safe_float(failed_corr_skels.get(skel), 0.0), sh_val)
                 new_status = "FAILED_CORR" if is_corr else "FAILED_CHECKS"
                 _err_low = str(res.get("error") or status_val or "").lower()
-                # Strip metric check metadata "(value=..., limit=...)" so IS-check thresholds do not
-                # masquerade as daily/rate quota limits; preserve real quota checks such as REGULAR_SUBMISSION.
-                _err_no_metric_limit = re.sub(r"\([^)]*\blimit\s*=[^)]*\)", "", _err_low)
+                # Strip metric check metadata "(value=..., limit=...)" so IS-check thresholds or
+                # decimal values containing digits like 0.196429 never masquerade as HTTP 429 limits.
+                _err_no_metric_limit = re.sub(r"\([^)]*\b(?:value|limit)\s*=[^)]*\)", "", _err_low)
                 _quota_tokens = (
                     "regular_submission",
                     "power_pool_submission",
@@ -1814,10 +1814,10 @@ class BrainSubmitAPIMixin:
                     "too many",
                     "biometric",
                     "persona",
-                    "http_429",
-                    "429",
                 )
-                _quota_or_bio = any(k in _err_no_metric_limit for k in _quota_tokens)
+                _quota_or_bio = any(k in _err_no_metric_limit for k in _quota_tokens) or bool(
+                    re.search(r"(?:http[_\s]*429|\b429\b)", _err_no_metric_limit)
+                )
                 try:
                     # P110: per-alpha unavailable skips with continue instead of breaking entire flush
                     _is_per_alpha_transient = any(k in _err_low for k in ("unavailable", "fetch_error", "timeout", "http_5", "verify_", "needs_full_simulate"))

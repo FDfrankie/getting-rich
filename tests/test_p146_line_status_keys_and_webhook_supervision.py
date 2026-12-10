@@ -292,3 +292,48 @@ def test_testnet_client_limit_order_and_statarb_error_handling(tmp_path: Path) -
     assert fake_adapter.place_order.called
     assert fake_logger.warning.called
 
+    # Partial failure must schedule a 300s retry instead of a 72h lockout
+    saved = json.loads((tmp_path / "sa.json").read_text(encoding="utf-8"))
+    assert saved["failed_orders"] > 0
+    assert runner._is_rebalance_due(now_ts=saved["last_rebalance_ts"] + 30.0) is False
+    assert runner._is_rebalance_due(now_ts=saved["last_rebalance_ts"] + 310.0) is True
+
+
+def test_instrument_registry_exact_binance_specs_and_submit_429_decimal_guard(tmp_path: Path, monkeypatch) -> None:
+    from decimal import Decimal
+    from crypto_trading.instrument_registry import get_instrument_spec
+    from worldquant_brain.brain_client import BrainClient
+
+    assert get_instrument_spec("ADA/USDT").quantity_step == Decimal("1")
+    assert get_instrument_spec("UNI/USDT").quantity_step == Decimal("1")
+    assert get_instrument_spec("NEAR/USDT").quantity_step == Decimal("1")
+    assert get_instrument_spec("SUI/USDT").price_tick == Decimal("0.0001")
+    assert get_instrument_spec("ARB/USDT").price_tick == Decimal("0.0001")
+    assert get_instrument_spec("APT/USDT").price_tick == Decimal("0.0001")
+    assert get_instrument_spec("AVAX/USDT").quantity_step == Decimal("1")
+
+    monkeypatch.setenv("ALPHA_VAULT_DB_PATH", str(tmp_path / "vault.db"))
+    monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "true")
+    monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
+    cli = BrainClient(email="t@example.com", password="pw")
+    cli.authenticated = True
+    cli.stage_candidate_for_daily_selection(
+        "wp3e_mock",
+        "rank(-returns)",
+        sharpe=2.5,
+        fitness=2.0,
+        turnover=0.2,
+        margin=0.002,
+        settings={"region": "CHN", "delay": 1, "universe": "TOP2000U", "simulationMode": "FULL"},
+    )
+    cli.submit_alpha = lambda *a, **k: {
+        "success": False,
+        "status": "SUBMISSION_CHECK_FAILED",
+        "retryable": False,
+        "error": "未通過 WorldQuant BRAIN 提交前檢核: CONCENTRATED_WEIGHT=FAIL (value=0.196429); LOW_DURATION=FAIL (value=14)",
+    }
+    res = cli.flush_daily_candidates(max_daily_submissions=2)
+    assert len(res) == 1
+    assert res[0].get("retryable") is False
+    assert res[0].get("server_quota_exhausted") is not True
+
