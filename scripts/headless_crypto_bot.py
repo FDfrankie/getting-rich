@@ -648,6 +648,17 @@ def _run_headless_crypto_loop(
 
     _export_interval = max(60.0, float(os.getenv("CRYPTO_PNL_EXPORT_INTERVAL_SEC", "300") or "300"))
     _last_export_ts = 0.0
+    _statarb_runner = None
+    if (
+        manager is None
+        and not os.getenv("PYTEST_CURRENT_TEST")
+        and os.getenv("CROSS_SECTIONAL_STATARB_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+    ):
+        try:
+            from crypto_trading.strategies.cross_sectional_crypto_alpha import CrossSectionalStatArbRunner
+            _statarb_runner = CrossSectionalStatArbRunner(excluded_symbols=syms)
+        except Exception as _sa_exc:
+            _emit_log(bot_logger, "warning", f"[STATARB_INIT_WARN] {_sa_exc}")
     cycle = 0
     last_snap: dict[str, Any] = {}
     while True:
@@ -667,6 +678,18 @@ def _run_headless_crypto_loop(
         except Exception as exc:
             err_msg = f"[CRYPTO_CYCLE_ERROR] cycle={cycle} error={exc}"
             _emit_log(bot_logger, "error", err_msg)
+        if _statarb_runner is not None:
+            try:
+                _cur_eq = float((last_snap or {}).get("total_equity_usdt") or initial_eq or 0.0)
+                _statarb_runner.maybe_rebalance(
+                    adapter=_adapter,
+                    recon_svc=_recon_svc,
+                    account_equity=_cur_eq,
+                    mode_str=mode_str,
+                    bot_logger=bot_logger,
+                )
+            except Exception as _sa_run_exc:
+                _emit_log(bot_logger, "warning", f"[STATARB_RUN_WARN] {_sa_run_exc}")
         snap_ok = False
         try:
             last_snap = build_pnl_snapshot(

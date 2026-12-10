@@ -263,6 +263,22 @@ LINK_USDT_BINANCE_TESTNET = InstrumentSpec(
     min_notional=Decimal("5"),
 )
 
+APT_USDT_BINANCE_TESTNET = InstrumentSpec(
+    canonical_id="BINANCE_TESTNET:APTUSDT:PERPETUAL",
+    display_symbol="APT/USDT",
+    venue_symbol="APT/USDT:USDT",
+    venue="BINANCE_TESTNET",
+    market_type="PERPETUAL",
+    base_asset="APT",
+    quote_asset="USDT",
+    settlement_asset="USDT",
+    contract_size=Decimal("1"),
+    price_tick=Decimal("0.001"),
+    quantity_step=Decimal("0.1"),
+    min_quantity=Decimal("0.1"),
+    min_notional=Decimal("5"),
+)
+
 INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
     "BTC/USDT": BTC_USDT_BINANCE_TESTNET,
     "BTCUSDT": BTC_USDT_BINANCE_TESTNET,
@@ -280,6 +296,8 @@ INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
     "AVAXUSDT": AVAX_USDT_BINANCE_TESTNET,
     "LINK/USDT": LINK_USDT_BINANCE_TESTNET,
     "LINKUSDT": LINK_USDT_BINANCE_TESTNET,
+    "APT/USDT": APT_USDT_BINANCE_TESTNET,
+    "APTUSDT": APT_USDT_BINANCE_TESTNET,
 }
 
 
