@@ -1970,8 +1970,13 @@ def classify_alpha_submission_track(
     )
     _active_pp = globals().get("ACTIVE_POWER_POOL_THEMES") or ()
     pp_theme_match = (reg_u == "ASI" and delay_i == 1) or any(
-        (str(t.get("region") or "").upper() == reg_u and int(t.get("delay", 1)) == delay_i)
-        for t in _active_pp if isinstance(t, Mapping)
+        (
+            isinstance(t, tuple) and len(t) == 2 and str(t[0] or "").upper() == reg_u and int(t[1]) == delay_i
+        )
+        or (
+            isinstance(t, Mapping) and str(t.get("region") or "").upper() == reg_u and int(t.get("delay", 1)) == delay_i
+        )
+        for t in _active_pp
     )
 
     if reg_ok and pp_ok and pp_ac_safe:

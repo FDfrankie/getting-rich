@@ -613,14 +613,17 @@ def fetch_available_datasets(
             }
         )
 
-    # P36 Sort: prioritize empirical high-pass-rate tiers (Fundamental 40% > Analyst/Option > Model/News/PV13 > PV1/Other)
+    # P36 Sort: prioritize empirical high-pass-rate tiers while preserving model*/risk* discovery
     def _dataset_tier(d: Mapping[str, Any]) -> int:
         ds_id_l = str(d.get("id") or "").lower()
         if ds_id_l in {"fundamental6", "fundamental2"} or ds_id_l.startswith("fundamental"):
             return 0
         if ds_id_l.startswith("analyst") or ds_id_l in {"option8", "option9"} or ds_id_l.startswith("option"):
             return 1
-        if ds_id_l in {"model16", "model51", "pv13", "news12", "news18", "socialmedia12"}:
+        if (
+            ds_id_l in {"model16", "model51", "pv13", "news12", "news18", "socialmedia12"}
+            or ds_id_l.startswith(("model", "risk"))
+        ):
             return 2
         return 3
 
@@ -649,13 +652,15 @@ def fetch_dataset_fields(
         return list(CURATED_DATASET_FIELDS.get(dataset_id, ()))
 
     base_url = getattr(client, "BASE_URL", "https://api.worldquantbrain.com")
-    fields: list[str] = []
+    fields_meta: list[tuple[int, int, float, int, str]] = []
+    seen_fids: set[str] = set()
     offset = 0
+    fetch_cap = max(int(limit), min(200, int(limit) * 2))
     page_size = min(50, max(10, int(limit)))
 
     max_pages = 200
     pages_fetched = 0
-    while len(fields) < limit and offset < 10000 and pages_fetched < max_pages:
+    while len(fields_meta) < fetch_cap and offset < 10000 and pages_fetched < max_pages:
         pages_fetched += 1
         params = {
             "dataset.id": dataset_id,
@@ -686,14 +691,26 @@ def fetch_dataset_fields(
                 if ftype not in ("MATRIX", "VECTOR"):
                     continue
                 cov = row.get("coverage")
+                cov_f = 1.0
                 if cov is not None:
                     try:
-                        if float(cov) < min_coverage:
+                        cov_f = float(cov)
+                        if cov_f < min_coverage:
                             continue
                     except (TypeError, ValueError) as _cov_exc:
                         logger.debug("Non-numeric field coverage ignored for %s: %s", fid, _cov_exc)
-                fields.append(f"VEC:{fid}" if ftype == "VECTOR" else fid)
-                if len(fields) >= limit:
+                tok = f"VEC:{fid}" if ftype == "VECTOR" else fid
+                if tok in seen_fids:
+                    continue
+                seen_fids.add(tok)
+                raw_ac = row.get("alphaCount")
+                try:
+                    ac_i = int(raw_ac) if raw_ac is not None else 999999
+                except (TypeError, ValueError):
+                    ac_i = 999999
+                # Prioritize Alphas=0 free fields first, then low-crowding + high-coverage fields, preserving API order on ties
+                fields_meta.append((0 if ac_i == 0 else 1, ac_i, -round(cov_f, 3), len(fields_meta), tok))
+                if len(fields_meta) >= fetch_cap:
                     break
             if len(results) < page_size:
                 break
@@ -702,7 +719,10 @@ def fetch_dataset_fields(
             logger.warning("fetch_dataset_fields(%s) error: %s", dataset_id, exc)
             break
 
-    return fields if fields else list(CURATED_DATASET_FIELDS.get(dataset_id, ()))
+    if not fields_meta:
+        return list(CURATED_DATASET_FIELDS.get(dataset_id, ()))
+    fields_meta.sort()
+    return [row[4] for row in fields_meta[:limit]]
 
 
 _UNAVAILABLE_NEUT_RE = re.compile(r"Neutralization\s+([A-Z0-9_]+)\s+is\s+not\s+available", re.IGNORECASE)
@@ -931,6 +951,7 @@ def simulate_multi_alpha(
                 "settings": sanitize_sim_settings(it.get("settings"), dataset_id=str(it.get("dataset_id") or "")),
                 "stage": it.get("stage", "STAGE1"),
                 "dataset_id": it.get("dataset_id", ""),
+                "probe": it.get("probe", ""),
                     "job_id": it.get("job_id", ""),
                 "error": "offline_mode=True",
             }
@@ -983,6 +1004,7 @@ def simulate_multi_alpha(
                 "settings": sanitize_sim_settings(it.get("settings"), dataset_id=str(it.get("dataset_id") or "")),
                 "stage": it.get("stage", "STAGE1"),
                 "dataset_id": it.get("dataset_id", ""),
+                "probe": it.get("probe", ""),
                     "job_id": it.get("job_id", ""),
                 "error": "BRAIN authentication failed",
             }
@@ -1021,6 +1043,7 @@ def simulate_multi_alpha(
                     "settings": payloads[idx]["settings"],
                     "stage": items[idx].get("stage", "STAGE1"),
                     "dataset_id": items[idx].get("dataset_id", ""),
+                    "probe": items[idx].get("probe", ""),
                     "job_id": items[idx].get("job_id", ""),
                     "error": err_msg,
                 }
@@ -1037,6 +1060,7 @@ def simulate_multi_alpha(
                     "settings": payloads[idx]["settings"],
                     "stage": items[idx].get("stage", "STAGE1"),
                     "dataset_id": items[idx].get("dataset_id", ""),
+                    "probe": items[idx].get("probe", ""),
                     "job_id": items[idx].get("job_id", ""),
                     "error": err_msg,
                 }
@@ -1056,6 +1080,7 @@ def simulate_multi_alpha(
                     "settings": payloads[idx]["settings"],
                     "stage": items[idx].get("stage", "STAGE1"),
                     "dataset_id": items[idx].get("dataset_id", ""),
+                    "probe": items[idx].get("probe", ""),
                     "job_id": items[idx].get("job_id", ""),
                     "error": err_msg,
                 }
@@ -1111,6 +1136,7 @@ def simulate_multi_alpha(
                 "settings": payloads[idx]["settings"],
                 "stage": items[idx].get("stage", "STAGE1"),
                 "dataset_id": items[idx].get("dataset_id", ""),
+                "probe": items[idx].get("probe", ""),
                     "job_id": items[idx].get("job_id", ""),
                 "error": err_msg,
             }
@@ -1139,6 +1165,7 @@ def simulate_multi_alpha(
                     "settings": sett,
                     "stage": it.get("stage", "STAGE1"),
                     "dataset_id": it.get("dataset_id", ""),
+                    "probe": it.get("probe", ""),
                     "job_id": it.get("job_id", ""),
                     "error": str(c_data.get("message") or f"Child simulation {c_status}"),
                 }
@@ -1160,6 +1187,7 @@ def simulate_multi_alpha(
                 "settings": sett,
                 "stage": it.get("stage", "STAGE1"),
                 "dataset_id": it.get("dataset_id", ""),
+                "probe": it.get("probe", ""),
                     "job_id": it.get("job_id", ""),
                 "metrics": metrics,
                 "sharpe": metrics.get("sharpe"),

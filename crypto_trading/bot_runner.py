@@ -64,15 +64,31 @@ def _resolve_profile_for_symbol(symbol: str, default_profile: str = "cta_trend_4
     return (_os.getenv("CRYPTO_STRATEGY_PROFILE", "cta_trend_4h") or default_profile).strip().lower(), None
 
 
+def _load_mtf_structure_defaults() -> dict[str, bool]:
+    try:
+        from pathlib import Path as _P
+        import json as _j
+        _ap = _P(__file__).resolve().parents[1] / "data_persistence" / "approved_crypto_profiles.json"
+        if _ap.exists():
+            _d = _j.loads(_ap.read_text(encoding="utf-8")).get("mtf_structure_defaults")
+            if isinstance(_d, dict):
+                return {str(k): bool(v) for k, v in _d.items()}
+    except Exception:
+        pass
+    return {}
+
+
 def _build_strategy_for_profile_name(prof: str, exec_timeframe: str | None = None) -> BaseStrategy:
     """Instantiate concrete strategy for a named profile + timeframe uniformly."""
     _prof = str(prof or "cta_trend_4h").strip().lower()
+    _mtf_defs = _load_mtf_structure_defaults()
     _resolved_strat = None
     if _prof in ("cta_trend_4h", "donchian_4h", "donchian_trend_4h", "cta_4h"):
         try:
             from crypto_trading.strategies.donchian_trend_4h_strategy import DonchianTrend4hStrategy
             _cta_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or "4h"
-            _resolved_strat = DonchianTrend4hStrategy(timeframe=_cta_tf)
+            _mtf_flag = _mtf_defs.get("DonchianTrend4hStrategy", True)
+            _resolved_strat = DonchianTrend4hStrategy(timeframe=_cta_tf, enable_mtf_structure=_mtf_flag)
         except Exception:
             _resolved_strat = None
     elif _prof in ("regime_adaptive", "regime_adaptive_router", "regime_adaptive_4h"):
@@ -90,7 +106,8 @@ def _build_strategy_for_profile_name(prof: str, exec_timeframe: str | None = Non
                 "fib_condprob_5m": "5m", "fib_condprob_15m": "15m",
             }
             _fib_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or _tf_map.get(_prof, "3m")
-            _resolved_strat = FibCondProbKLineStrategy(timeframe=_fib_tf, maker_mode=True)
+            _fib_mtf_flag = _mtf_defs.get("FibCondProbKLineStrategy", False)
+            _resolved_strat = FibCondProbKLineStrategy(timeframe=_fib_tf, maker_mode=True, enable_mtf_structure=_fib_mtf_flag)
         except Exception:
             _resolved_strat = None
     elif _prof in ("institutional_3m", "router_3m"):
@@ -104,7 +121,7 @@ def _build_strategy_for_profile_name(prof: str, exec_timeframe: str | None = Non
             from crypto_trading.strategies.conditional_prob_rl_strategy import ConditionalProbRLStrategy
             _c_tf_map = {"condprob_1m": "1m", "condprob_3m": "3m", "condprob_5m": "5m", "condprob_15m": "15m"}
             _c_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or _c_tf_map.get(_prof, "3m")
-            _resolved_strat = ConditionalProbRLStrategy(timeframe=_c_tf, maker_mode=True)
+            _resolved_strat = ConditionalProbRLStrategy(timeframe=_c_tf, maker_mode=True, fee_roundtrip=0.0004)
         except Exception:
             _resolved_strat = None
     if _resolved_strat is None:
@@ -303,7 +320,14 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 "tick_size": float(_spec.price_tick),
                 "min_notional": float(_spec.min_notional),
                 "auto_quantize_step": True,
-                "allow_pyramid_leverage": bool(getattr(self.strategy, "enable_pyramiding", False)),
+                "open_positions_count": max(
+                    int(getattr(self, "_manager_open_positions_count", 0) or 0),
+                    1 if (float(self.position) > 0 and self.position_side != "FLAT") else 0,
+                ),
+                "allow_pyramid_leverage": bool(
+                    getattr(self.strategy, "enable_crash_short_pyramider", False)
+                    or getattr(self.strategy, "enable_pyramiding", False)
+                ),
                 "effective_equity_usdt": float(
                     self.get_equity(current_price)
                     if (hasattr(self, "get_equity") and hasattr(self, "balance_usdt"))
@@ -698,6 +722,20 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         return skip_bar
                 except Exception as exc:
                     self.log(f"⚠️ [待成交委託查詢異常] {self.symbol}: {exc}")
+            # P151: Respect strategy limit_timeout_minutes TTL while resting on exchange book instead of cancelling on next 15s cycle
+            _created_raw = str(pend.get("created_at") or "").strip()
+            _ttl_min = float(pend.get("limit_timeout_minutes") or getattr(self.strategy, "limit_timeout_minutes", 15.0) or 15.0)
+            if _created_raw and _ttl_min > 0.0:
+                try:
+                    _cts_norm = _created_raw[:-1] + "+00:00" if _created_raw.endswith("Z") else _created_raw
+                    _c_dt = datetime.fromisoformat(_cts_norm)
+                    if _c_dt.tzinfo is None:
+                        _c_dt = _c_dt.replace(tzinfo=timezone.utc)
+                    _elapsed_s = (datetime.now(timezone.utc) - _c_dt.astimezone(timezone.utc)).total_seconds()
+                    if _elapsed_s < (_ttl_min * 60.0):
+                        return True
+                except Exception:
+                    pass
             if hasattr(adapter, "cancel_order") and (ex_oid or cid):
                 cancel_exc_msg = ""
                 cancel_res: Any = None
@@ -1039,7 +1077,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             self.position_side == "SHORT"
             and self.position >= _min_qty
             and self.entry_price > 0
-            and getattr(self.strategy, "enable_pyramiding", False)
+            and getattr(self.strategy, "enable_crash_short_pyramider", False)
         ):
             try:
                 from crypto_trading.floating_profit_pyramider import (
@@ -1088,7 +1126,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         prefer_maker=False,
                     ) is not False:
                         self._record_close_state("SHORT")
-                        if getattr(self.strategy, "enable_pyramiding", False):
+                        if getattr(self.strategy, "enable_crash_short_pyramider", False):
                             self._post_exit_cooldown = 0
                             self._locked_dir_until_reset = 0
                         return
@@ -1133,7 +1171,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             self.position_side == "SHORT"
             and self.position >= _min_qty
             and self.entry_price > 0
-            and getattr(self.strategy, "enable_pyramiding", False)
+            and getattr(self.strategy, "enable_crash_short_pyramider", False)
         ):
             try:
                 from crypto_trading.floating_profit_pyramider import (
@@ -1389,6 +1427,28 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 _ambush_triggered = True
                 _ambush_px = _a_px
                 _ambush_scale = max(0.5, min(2.0, _a_sz))
+        # P151: In live adapter mode, place true resting GTX Post-Only Maker ambush orders ahead of touch (instead of chasing after touch)
+        if (
+            signal == 0
+            and self.exchange_adapter is not None
+            and self.position_side == "FLAT"
+            and self._post_exit_cooldown == 0
+            and self._last_entry_bar_ts != curr_bar_ts
+            and "ambush_dir" in curr.index
+        ):
+            _cur_a_dir = int(curr.get("ambush_dir", 0) or 0)
+            _cur_a_px = float(curr.get("ambush_limit_price", 0.0) or 0.0)
+            _cur_a_sz = float(curr.get("ambush_size", 1.0) or 1.0)
+            if _cur_a_dir == 1 and 0 < _cur_a_px <= current_price * 0.9995 and self._locked_dir_until_reset != 1:
+                signal = 1
+                _ambush_triggered = True
+                _ambush_px = _cur_a_px
+                _ambush_scale = max(0.5, min(2.0, _cur_a_sz))
+            elif _cur_a_dir == -1 and _cur_a_px >= current_price * 1.0005 and self._locked_dir_until_reset != -1:
+                signal = -1
+                _ambush_triggered = True
+                _ambush_px = _cur_a_px
+                _ambush_scale = max(0.5, min(2.0, _cur_a_sz))
 
         _can_open_fresh = (
             self._post_exit_cooldown == 0
@@ -1505,9 +1565,21 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     self.pending_limit_order = None
                     reason = f"P102 急殺突破保護價 IOC 追擊 ({_exec_px:.2f})"
                 elif _entry_style == "post_only_maker_pullback" and atr > 0:
-                    # P88: No phantom paper price-improvement; execute at realistic current_price
-                    _exec_px = current_price
-                    reason = f"4h CTA Post-Only Maker 突破進場 ({_exec_px:.2f})"
+                    _pb_raw = curr.get("pullback_limit_price", current_price) if hasattr(curr, "get") else current_price
+                    try:
+                        _pb_cand = float(_pb_raw)
+                    except (TypeError, ValueError):
+                        _pb_cand = float(current_price)
+                    if (
+                        self.exchange_adapter is not None
+                        and _pb_cand > 0.0
+                        and math.isfinite(_pb_cand)
+                    ):
+                        _exec_px = min(float(current_price), _pb_cand) if signal == 1 else max(float(current_price), _pb_cand)
+                    else:
+                        # P88: No phantom paper price-improvement; execute at realistic current_price
+                        _exec_px = current_price
+                    reason = f"4h CTA Post-Only Maker 突破回踩 ({_exec_px:.2f})"
                 else:
                     _exec_px = current_price
                     reason = "條件機率+技術指標達標做多" if signal == 1 else "條件機率+技術指標達標做空"
@@ -1518,7 +1590,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         self._last_entry_bar_ts = curr_bar_ts
                         self._bars_held = 0
                         self._locked_dir_until_reset = 0
-                        if self.position_side == "SHORT" and getattr(self.strategy, "enable_pyramiding", False):
+                        if self.position_side == "SHORT" and getattr(self.strategy, "enable_crash_short_pyramider", False):
                             from crypto_trading.floating_profit_pyramider import (
                                 FloatingProfitPyramider,
                                 PyramidState,

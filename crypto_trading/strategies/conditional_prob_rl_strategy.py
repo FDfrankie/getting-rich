@@ -193,7 +193,7 @@ class ConditionalProbRLStrategy(BaseStrategy):
         self.hold_until_sl_tp = True
         self.bypass_external_regime_filter = True
         self.partial_tp_atr_mult = 2.0
-        self.max_hold_bars = 48 if tf in ("1m", "3m") else 36
+        self.max_hold_bars = 96 if tf in ("1m", "3m") else 48
         self.prior_strength = float(prior_strength)
         self.min_history_bars = max(80, int(min_history_bars))
         self.rebalance_cooldown = max(1, int(rebalance_cooldown if rebalance_cooldown is not None else preset[4]))
@@ -492,6 +492,16 @@ class ConditionalProbRLStrategy(BaseStrategy):
         cost_gate_pass = np.zeros(n, dtype=bool)
 
         htf_trend_z_arr = out["HTF_TREND_Z"].to_numpy(dtype=np.float64)
+        _ch_conf_l = None
+        _ch_conf_s = None
+        try:
+            from crypto_trading.chart_patterns import compute_trader_chart_features
+            _ch_rl = compute_trader_chart_features(df, swing_left=4, swing_right=2)
+            _ch_conf_l = _ch_rl["chart_confluence_long"].to_numpy()
+            _ch_conf_s = _ch_rl["chart_confluence_short"].to_numpy()
+        except Exception:
+            _ch_conf_l = None
+            _ch_conf_s = None
         pos = 0.0
         held_bars = 0
         bars_since_trade = self.rebalance_cooldown
@@ -672,6 +682,9 @@ class ConditionalProbRLStrategy(BaseStrategy):
                     kelly_boost = 1.35
                 elif conf < 0.40 or vol_reg[i] > 1.0:
                     kelly_boost = 0.60
+                if _ch_conf_l is not None and _ch_conf_s is not None:
+                    _cc = float(_ch_conf_l[i] if target_pos > 0 else _ch_conf_s[i])
+                    kelly_boost *= min(1.20, 1.0 + 0.20 * _cc)
                 vol_scale = min(1.0, 0.010 / float(atr_pct[i])) if atr_pct[i] > 0.012 else 1.0
                 target_pos = round(float(np.clip(target_pos * kelly_boost * vol_scale, -1.35, 1.35)), 2)
             elif (not _is_new_or_flip) and pos != 0.0 and target_pos != 0.0:

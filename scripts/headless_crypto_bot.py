@@ -576,9 +576,20 @@ def _sync_headless_reconciliation(
                 b.entry_price = remote_entry_map[bsym]
             if abs(target_pos) > 0.0:
                 loc_pos[bsym] = target_pos
+        bot_syms = {_normalize_recon_symbol(getattr(b, "symbol", "")) for b in bots_list}
         for rsym, ramt in remote_map.items():
             if rsym not in loc_pos and abs(ramt) > 1e-4:
                 loc_pos[rsym] = ramt
+        ext_pos_map: dict[str, float] = {}
+        for rsym, ramt in remote_map.items():
+            if rsym not in bot_syms and abs(float(ramt or 0.0)) > 1e-8:
+                _ep = abs(float(ramt) * float(remote_entry_map.get(rsym, 0.0) or 0.0))
+                if _ep > 0.0:
+                    ext_pos_map[rsym] = float(_ep) if float(ramt) > 0 else -float(_ep)
+        try:
+            mgr.external_positions_notional = ext_pos_map
+        except Exception:
+            pass
         recon_svc.reconcile(
             local_positions=loc_pos,
             remote_positions=rem_pos,
@@ -655,6 +666,19 @@ def _run_headless_crypto_loop(
     if _adapter is not None and _recon_svc is not None:
         _recon_ok = _sync_headless_reconciliation(mgr, _adapter, _recon_svc, mode_str, bot_logger)
         _emit_log(bot_logger, "info", f"[CRYPTO_EXCHANGE_ATTACHED] mode={mode_str} adapter={type(_adapter).__name__} reconciled={_recon_ok}")
+    if "BITUNIX_LIVE" in str(mode_str or "").upper():
+        try:
+            _ap_p = BASE_DIR / "data_persistence" / "approved_crypto_profiles.json"
+            if _ap_p.exists():
+                _ap_cfg = json.loads(_ap_p.read_text(encoding="utf-8"))
+                if _ap_cfg.get("live_order_entry_approved") is False:
+                    for _bt in getattr(mgr, "bots", {}).values():
+                        _rm = getattr(_bt, "risk_manager", None)
+                        if _rm is not None:
+                            _rm.kill_switch_triggered = True
+                    _emit_log(bot_logger, "warning", "[LIVE_ENTRY_GUARD] approved_crypto_profiles.json live_order_entry_approved=false -> BITUNIX_LIVE new entries blocked")
+        except Exception as _lg_exc:
+            _emit_log(bot_logger, "warning", f"[LIVE_ENTRY_GUARD_WARN] {_lg_exc}")
     restored_init = restore_paper_state_from_heartbeat(mgr, out_path, mode_str) if manager is None else None
 
     initial_rows = mgr.status_summary()

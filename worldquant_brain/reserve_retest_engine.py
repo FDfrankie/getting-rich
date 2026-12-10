@@ -332,8 +332,11 @@ class ReserveRetestEngine:
             for tgt in regs:
                 if tgt == orig_reg or tgt in GRAND_MASTER_LOCKED_REGIONS:
                     continue
-                if (not _is_pv) and (tgt in _reg_cache_fields) and any(t not in _reg_cache_fields[tgt] for t in _expr_tokens):
-                    continue
+                if not _is_pv:
+                    if tgt not in _reg_cache_fields:
+                        continue
+                    if any(t not in _reg_cache_fields[tgt] for t in _expr_tokens):
+                        continue
                 sett = sanitize_regional_sim_settings(
                     {"region": tgt, "delay": 1, "simulationMode": "QUICK"},
                     consultant_mode=True,
@@ -365,8 +368,11 @@ class ReserveRetestEngine:
                 if not ea or not eb or ea == eb:
                     continue
                 reg = str(a.get("region") or "USA").upper()
+                reg_b = str(b.get("region") or "USA").upper()
+                if reg != reg_b:
+                    continue
                 if reg in GRAND_MASTER_LOCKED_REGIONS:
-                    reg = "USA"
+                    continue
                 sett = sanitize_regional_sim_settings({"region": reg, "delay": 1, "simulationMode": "FULL"}, consultant_mode=True, quick_mode=False)
                 sett["simulationMode"] = "FULL"
                 prio = round((float(a.get("sharpe") or 0.0) + float(b.get("sharpe") or 0.0)) * 0.5 + 7.0, 4)
@@ -455,7 +461,7 @@ class ReserveRetestEngine:
                         "job_id": jid,
                         "expression": expr,
                         "settings": sett,
-                        "stage": "STAGE2_FULL_PROMOTE" if smode == "FULL" else "STAGE1",
+                        "stage": ("STAGE2_FULL_PROMOTE" if jtype == "STAGE2_FULL_PROMOTE" else (jtype if smode == "FULL" else "STAGE1")),
                         "dataset_id": f"{jtype.lower()}_{reg.lower()}",
                         "source_alpha_id": src_id,
                     }

@@ -394,8 +394,10 @@ def compute_mtf_alignment_multiplier(
     mult = 1.0
 
     tdir = int(np.sign(float(htf_trend_dir))) if _finite(htf_trend_dir) else 0
+    # Reversal-confirmed exceptions (causal HTF RSI divergence mitigates lagging-EMA counter-trend penalty)
+    has_rev_conf = (d > 0 and bool(htf_bull_div)) or (d < 0 and bool(htf_bear_div))
     if d * tdir < 0:
-        mult *= counter_trend_mult
+        mult *= (0.80 if has_rev_conf else counter_trend_mult)
     elif d * tdir > 0:
         mult *= aligned_trend_mult
 

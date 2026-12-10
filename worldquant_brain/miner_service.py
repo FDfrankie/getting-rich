@@ -1131,13 +1131,17 @@ def run_headless_miner(
                     _pp_to_raw = float(turnover or 0.0)
                     _pp_to = _pp_to_raw / 100.0 if 2.0 < _pp_to_raw <= 100.0 else _pp_to_raw
                     _pp_expr = str(r.get("expression") or "").strip()
-                    _pp_reg = str((r.get("settings") or {}).get("region") or "USA").strip().upper() or "USA"
-                    # Webinar v233 rule: Power Pool alphas must have Fitness >= 0.50 to lift Combined Alpha Performance
+                    _pp_sett = r.get("settings") or {}
+                    _pp_reg = str(_pp_sett.get("region") or "USA").strip().upper() or "USA"
+                    _pp_dly = int(_pp_sett.get("delay", 1) if _pp_sett.get("delay") is not None else 1)
+                    # Webinar v233 rule: Pure PP focuses on ACTIVE_POWER_POOL_THEMES or strong Fitness >= 0.85 so USA FULL slots aren't flooded
                     if _pp_expr and float(sharpe) >= 1.0 and float(fitness) >= 0.50 and (0.01 <= _pp_to <= 0.70):
-                        from worldquant_brain.consultant_rules import tag_special_alpha_programs
-                        _pp_lane_tag = tag_special_alpha_programs(_pp_expr, sharpe=float(sharpe), region=_pp_reg)
-                        if _pp_lane_tag.get("power_pool_eligible"):
-                            _is_pure_pp_lane = True
+                        from worldquant_brain.consultant_rules import ACTIVE_POWER_POOL_THEMES, tag_special_alpha_programs
+                        _pp_theme_ok = (_pp_reg, _pp_dly) in ACTIVE_POWER_POOL_THEMES
+                        if _pp_theme_ok or float(fitness) >= 0.85:
+                            _pp_lane_tag = tag_special_alpha_programs(_pp_expr, sharpe=float(sharpe), region=_pp_reg)
+                            if _pp_lane_tag.get("power_pool_eligible"):
+                                _is_pure_pp_lane = True
                 except Exception as _pp_lane_exc:
                     _logger.debug("Power Pool mining lane check skipped: %s", _pp_lane_exc)
             if not qualified and not _is_pure_pp_lane:
@@ -1171,6 +1175,7 @@ def run_headless_miner(
             )
             if _is_quick_pass:
                 # P111: Deflated-Sharpe QUICK->FULL retention gate (Sharpe>=1.85, Fitness>=1.10, TO<=0.30)
+                _q_reg = str(_rec_settings.get("region") or "USA").strip().upper() or "USA"
                 _q_sh = float(sharpe or 0.0)
                 _q_fit = float(fitness or 0.0)
                 _q_to_raw = float(turnover or 0.0)
@@ -1433,6 +1438,11 @@ def run_headless_miner(
                     ):
                         break
                     continue
+                _reason_u = reason.upper()
+                if "OLD_SIMULATION" in _reason_u or "CLUSTER_TEST=ERROR" in _reason_u:
+                    _remove_from_app_list(aid)
+                    print(f"[FLUSH_EXPIRED_REMOVED] Alpha {aid} retired without poisoning RL ({reason})")
+                    continue
                 funnel.mark_submit_failed(alpha_id=aid, reason=f"{st}:{reason}")
                 _remove_from_app_list(aid)
                 stats["submit_failed_deleted"] += 1
@@ -1468,8 +1478,8 @@ def run_headless_miner(
                         _known_bad_exact.add((_kr, _ke_n))
     except Exception:
         pass
-    # P111/P148: Conservative initial AIMD cap=4 avoids burst Child simulation CANCELLED on wakeup
-    _init_cap = int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "4") or "4")
+    # P151: Start AIMD cap at 6 (up to 6x10=60 concurrent slots, auto-throttled if 429 occurs)
+    _init_cap = int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "6") or "6")
     _aimd: dict[str, int] = {"cap": max(1, min(_init_cap, eff_workers)), "clean_streak": 0}
     _ra_probe_state: dict[str, float] = {"last_ts": 0.0, "idx": 0}
     _bg_prescreen_state: dict[str, Any] = {"running": False, "last_ts": 0.0}
@@ -1527,6 +1537,13 @@ def run_headless_miner(
                 _maybe_sync_to_drive(force=True)
         except Exception as _dup_exc:
             print(f"[PENDING_DEDUP_SWEEP_WARN] {_dup_exc}")
+    if hasattr(funnel, "purge_false_failures"):
+        try:
+            _pf_res = funnel.purge_false_failures()
+            if int(_pf_res.get("deleted_tried", 0) or 0) > 0:
+                print(f"[FUNNEL_PURGE] Released {_pf_res['deleted_tried']} unsimulated funnel_tried row(s)", flush=True)
+        except Exception as _pf_exc:
+            _logger.debug("Startup purge_false_failures skipped: %s", _pf_exc)
     # P79-v2: Load Consultant Reserve Activation & Cross-Region Porting queue in Consultant mode
     consultant_port_queue: list[list[dict[str, Any]]] = []
     stage2_full_promote_queue: list[dict[str, Any]] = []  # P98: Mandatory QUICK -> FULL promote queue
@@ -1607,7 +1624,7 @@ def run_headless_miner(
         if not auto_submit:
             return
         with _flush_state["lock"]:
-            if _flush_state["running"] or (time.monotonic() - float(_flush_state["last_ts"])) < 60.0:
+            if _flush_state["running"] or (time.monotonic() - float(_flush_state["last_ts"])) < 300.0:
                 return
             _flush_state["running"] = True
             _flush_state["last_ts"] = time.monotonic()
@@ -1751,9 +1768,19 @@ def run_headless_miner(
                     if _rp_rot is not None
                     else (_camp_rot[0] if _camp_rot is not None else "TOP1200")
                 )
-                _disc_rot = fetch_available_datasets(client, region=_next_reg, universe=_rot_univ, max_datasets=18)
+                _disc_rot = fetch_available_datasets(client, region=_next_reg, universe=_rot_univ, max_datasets=32)
+                # P151: Balance category diversity (fundamental, analyst, model, other, option, risk, news) so campaign datasets aren't starved
+                _by_cat: dict[str, list[dict[str, Any]]] = {}
+                for _dr in (_disc_rot or []):
+                    _cat_k = str(_dr.get("category") or re.sub(r"\d+$", "", str(_dr.get("id") or ""))).lower()
+                    _by_cat.setdefault(_cat_k, []).append(_dr)
+                _balanced_ds: list[dict[str, Any]] = []
+                while len(_balanced_ds) < 18 and any(_by_cat.values()):
+                    for _ck in list(_by_cat.keys()):
+                        if _by_cat[_ck] and len(_balanced_ds) < 18:
+                            _balanced_ds.append(_by_cat[_ck].pop(0))
                 _live_reg_map: dict[str, list[str]] = {}
-                for _drow in (_disc_rot or [])[:15]:
+                for _drow in _balanced_ds:
                     _did = str(_drow.get("id") or "").strip()
                     if not _did:
                         continue
@@ -2133,7 +2160,8 @@ def run_headless_miner(
                                             _rotate_infinite_exploration_space(force_region=_target_reg)
                                 except Exception:
                                     pass
-                            raw_size = eff_batch * 4 if (local_screener and pv_panel_ready) else eff_batch
+                            _has_pv_ds = any(str(dk).lower().startswith("pv") for dk in (datasets_fields or {}).keys())
+                            raw_size = (eff_batch * 2) if (local_screener and pv_panel_ready and _has_pv_ds) else eff_batch
                             try:
                                 batch = funnel.next_batch(datasets_fields, batch_size=raw_size)
                             except Exception as _nb_exc:
@@ -2141,14 +2169,22 @@ def run_headless_miner(
                                 time.sleep(1.0)
                                 break
                             if batch and _known_bad_exact:
-                                batch = [
-                                    _bi for _bi in batch
-                                    if str(_bi.get("stage") or "STAGE1").upper() != "STAGE1"
-                                    or (
-                                        str((_bi.get("settings") or {}).get("region") or "USA").strip().upper() or "USA",
-                                        " ".join(str(_bi.get("expression") or "").strip().split()),
-                                    ) not in _known_bad_exact
-                                ]
+                                _kept_kb: list[dict[str, Any]] = []
+                                _dropped_kb: list[dict[str, Any]] = []
+                                for _bi in batch:
+                                    if (
+                                        str(_bi.get("stage") or "STAGE1").upper() != "STAGE1"
+                                        or (
+                                            str((_bi.get("settings") or {}).get("region") or "USA").strip().upper() or "USA",
+                                            " ".join(str(_bi.get("expression") or "").strip().split()),
+                                        ) not in _known_bad_exact
+                                    ):
+                                        _kept_kb.append(_bi)
+                                    else:
+                                        _dropped_kb.append(_bi)
+                                if _dropped_kb and hasattr(funnel, "release_unsimulated_items"):
+                                    funnel.release_unsimulated_items(_dropped_kb)
+                                batch = _kept_kb
                             if pv_panel_ready and batch:
                                 _has_prot_pre = any(
                                     bool(x.get("job_id")) or str(x.get("stage") or "").upper() == "STAGE2_FULL_PROMOTE"
@@ -2204,6 +2240,7 @@ def run_headless_miner(
                                     limit=eff_batch,
                                     min_sharpe=1.35,
                                     min_fitness=0.75,
+                                    homogeneous_region=True,
                                 )
                                 if _nm_b:
                                     batch = _nm_b
@@ -2243,8 +2280,12 @@ def run_headless_miner(
                             except Exception as _sc_exc:
                                 print(f"[P99_LOCAL_PRESCREEN_WARN] {_sc_exc}")
                             if len(batch) > eff_batch:
+                                if hasattr(funnel, "release_unsimulated_items"):
+                                    funnel.release_unsimulated_items(batch[eff_batch:])
                                 batch = batch[:eff_batch]
                         elif len(batch) > eff_batch:
+                            if hasattr(funnel, "release_unsimulated_items"):
+                                funnel.release_unsimulated_items(batch[eff_batch:])
                             batch = batch[:eff_batch]
                         if is_consultant_mode() and batch:
                             # Only rotate exploration region at whole-batch level when ALL items are uncalibrated pure-PV STAGE1
@@ -2360,7 +2401,8 @@ def run_headless_miner(
                                 if len(batch) >= eff_batch:
                                     break
                                 try:
-                                    _f_topup = funnel.next_batch(datasets_fields, batch_size=max(eff_batch * 2, (eff_batch - len(batch)) * 3))
+                                    _need_n = max(1, eff_batch - len(batch))
+                                    _f_topup = funnel.next_batch(datasets_fields, batch_size=_need_n)
                                 except Exception:
                                     break
                                 if not _f_topup:
@@ -2402,6 +2444,8 @@ def run_headless_miner(
                                         batch.append(_fi)
                                         if _anchor_tu is None:
                                             _anchor_tu = _f_sig
+                                    elif hasattr(funnel, "release_unsimulated_items"):
+                                        funnel.release_unsimulated_items([_fi])
                         if _dedup_dropped > 0:
                             print(f"[PRE_DISPATCH_DEDUP] Dropped {_dedup_dropped} duplicate/high-corr clone(s) before simulation", flush=True)
                         if not batch:
@@ -2420,8 +2464,6 @@ def run_headless_miner(
                         print(_disp_msg, flush=True)
                         _logger.info(_disp_msg)
                         in_flight.append(pool.submit(simulate_multi_alpha, client, batch))
-                        if infinite and len(in_flight) < dispatch_cap:
-                            time.sleep(random.uniform(1.5, 2.5))
 
                 else:
                     # P99/P134: While cooling down, continuously mine local equity panels & wake immediately if fresh T arrives
@@ -2604,7 +2646,7 @@ def prescreen_pure_pv_batch_if_ready(
             cost_bps=1.5,
             region=reg_u,
             neutralization=_batch_neut,
-            auto_flip_strong_negative=(not _is_uncal),
+            auto_flip_strong_negative=False,
         )
         passed_map: dict[str, Any] = {r.expression: r for r in res_list if r.passed and not r.bypassed_non_pv}
         strong: list[Any] = []

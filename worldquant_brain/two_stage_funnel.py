@@ -675,7 +675,7 @@ def _format_probe(template: str, raw_field: str) -> str:
     return template.format(f=base_f)
 
 _DEFAULT_STAGE2_NEUTRALIZATIONS: tuple[str, ...] = (
-    ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "SLOW", "FAST", "MARKET")
+    ("CROWDING", "SUBINDUSTRY", "FAST", "SLOW", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM", "INDUSTRY", "SECTOR", "STATISTICAL", "MARKET")
     if os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in {"1", "true", "yes"}
     else ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET")
 )
@@ -1278,6 +1278,30 @@ class TwoStageAlphaFunnel:
             ),
         )
 
+    def release_unsimulated_items(self, items: Sequence[Mapping[str, Any]]) -> int:
+        """Release pre-marked STAGE1 items that were filtered/sliced out before dispatch."""
+        hashes: list[str] = []
+        for it in items or ():
+            if not isinstance(it, Mapping):
+                continue
+            expr = str(it.get("expression") or "").strip()
+            sett = it.get("settings") if isinstance(it.get("settings"), Mapping) else {}
+            if not expr:
+                continue
+            sh = _sim_hash(expr, sett)
+            hashes.append(sh)
+            self._session_seen_hashes.discard(sh)
+        if not hashes:
+            return 0
+        try:
+            with self._connect() as conn:
+                placeholders = ",".join("?" for _ in hashes)
+                cur = conn.execute(f"DELETE FROM funnel_tried WHERE sim_hash IN ({placeholders})", hashes)
+                self._db_tried_sig = None
+                return int(cur.rowcount or 0)
+        except Exception:
+            return 0
+
     def _update_rl_arm(
         self,
         conn: sqlite3.Connection,
@@ -1505,13 +1529,17 @@ class TwoStageAlphaFunnel:
         expr = str(result.get("expression") or "").strip()
         if not expr:
             return 0
-        sharpe = result.get("sharpe")
-        is_neg_sharpe = sharpe is not None and float(sharpe) < 0
-        if is_neg_sharpe:
-            expr = _negate_expression(expr)
         base_sett = dict(self.base_settings)
         if isinstance(result.get("settings"), Mapping):
             base_sett.update(dict(result["settings"]))
+        base_sett["simulationMode"] = "FULL"
+        _reg_s2 = str(base_sett.get("region") or "USA").strip().upper() or "USA"
+        sharpe = result.get("sharpe")
+        is_neg_sharpe = sharpe is not None and float(sharpe) < 0
+        if is_neg_sharpe:
+            if _reg_s2 in ("KOR", "TWN"):
+                return 0
+            expr = _negate_expression(expr)
         ds_id = str(result.get("dataset_id") or "")
         src_to = result.get("turnover")
 
@@ -1598,6 +1626,11 @@ class TwoStageAlphaFunnel:
         weight_issue = ("WEIGHT" in reason or "SUB_UNIVERSE" in reason)
 
         _sweep_candidates: list[tuple[str, dict[str, Any]]] = []
+        # P151: Turnover-conditioned & 2X theme-aware neutralization priority (KB v282)
+        if _norm_src_to is not None and _norm_src_to > 0.70 and "FAST" not in self._unavailable_neutralizations:
+            _sweep_candidates.append((expr, dict(base_sett, neutralization="FAST")))
+        elif _norm_src_to is not None and _norm_src_to < 0.50 and "SLOW" not in self._unavailable_neutralizations:
+            _sweep_candidates.append((expr, dict(base_sett, neutralization="SLOW")))
         for neut in STAGE2_NEUTRALIZATIONS:
             if neut == base_neut or neut in self._unavailable_neutralizations:
                 continue
@@ -2001,9 +2034,12 @@ class TwoStageAlphaFunnel:
                     or "est_eps" not in {str(x).lower() for x in datasets_fields.get("analyst4", ())}
                 ):
                     continue
-                arm_yielded = False
+                arm_yielded = 0
+                _max_per_arm = 2 if len(datasets_fields) > 1 else batch_size
                 _arm_fields = eff_datasets_fields.get(ds_id, ())
                 for field in _arm_fields:
+                    if arm_yielded >= _max_per_arm:
+                        break
                     if len(out) >= batch_size:
                         out = filter_batch_canonical_equiv(out, seen_keys=self._session_canon_keys)
                         if len(out) >= batch_size:
@@ -2073,8 +2109,8 @@ class TwoStageAlphaFunnel:
                             "_minmax_score": _mm_score,
                         }
                     )
-                    arm_yielded = True
-                if not arm_yielded and len(out) < batch_size:
+                    arm_yielded += 1
+                if arm_yielded == 0 and len(out) < batch_size:
                     self._exhausted_arms.add((ds_id, probe_name))
         if is_cons and len(datasets_fields) > 1 and len(out) < batch_size:
             _kb_reg = str(self.base_settings.get("region") or "USA").strip().upper() or "USA"

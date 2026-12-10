@@ -204,6 +204,9 @@ class MultiSymbolBotManager:
                     # Preserve gross exposure magnitude when opposing strategies share a symbol
                     dom_sign = 1.0 if abs(prev) >= notional else sign
                     out[real_sym] = dom_sign * (abs(prev) + notional)
+        for ext_sym, ext_notional in (getattr(self, "external_positions_notional", None) or {}).items():
+            if abs(float(ext_notional or 0.0)) >= DEFAULT_DUST_NOTIONAL_USDT and ext_sym not in out:
+                out[str(ext_sym)] = float(ext_notional)
         return out
 
     @staticmethod
@@ -335,8 +338,9 @@ class MultiSymbolBotManager:
                             else:
                                 try:
                                     from crypto_trading.data_loader import CryptoDataLoader
+                                    _btc_limit = max(1000, int(getattr(bot.strategy, "min_history_bars", 1000) or 1000))
                                     btc_df = CryptoDataLoader("BTC/USDT").fetch_ohlcv(
-                                        limit=1000, timeframe=bot_tf, allow_synthetic=False, allow_cache=False
+                                        limit=_btc_limit, timeframe=bot_tf, allow_synthetic=False, allow_cache=False
                                     )
                                     if btc_df is not None and not getattr(btc_df, "empty", False):
                                         self._btc_df_ttl_cache[bot_tf] = (now_mono, btc_df)
@@ -345,6 +349,13 @@ class MultiSymbolBotManager:
                         btc_df_cache[bot_tf] = btc_df
 
                 try:
+                    _open_cnt = sum(
+                        1
+                        for _ob in self.bots.values()
+                        if float(getattr(_ob, "position", 0.0) or 0.0) > 0.0
+                        and str(getattr(_ob, "position_side", "FLAT") or "FLAT").upper() != "FLAT"
+                    )
+                    bot._manager_open_positions_count = int(_open_cnt)
                     # P118_PYRAMID_MARK_EQUITY_FREE_BAL: Use mark equity when pyramiding unrealized profit
                     _fb_usdt = self._bot_mark_equity(bot, mark_prices) if getattr(bot, 'position', 0.0) > 0 else float(getattr(bot, 'balance_usdt', 0.0) or 0.0)
                     bot.step(max_notional_usdt=approved_notional, btc_df=btc_df, free_balance_usdt=_fb_usdt)

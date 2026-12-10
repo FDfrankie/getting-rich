@@ -109,7 +109,11 @@ class CrossSectionalCryptoAlpha:
                 h_max = float(high_panel[sym].tail(self.fib_window).max())
                 l_min = float(low_panel[sym].tail(self.fib_window).min())
                 last_c = float(c_s.iloc[-1])
-                fib_pos = (last_c - l_min) / max(h_max - l_min, 1e-9)
+                retr = 1.0 - ((last_c - l_min) / max(h_max - l_min, 1e-9))
+                # Presto Fib-band scoring: overweight Golden Pocket (0.618-0.786) dip longs and stretched 0.236 resistance shorts
+                fib_dist = (retr - 0.50) * 2.0 + 0.35 * (retr - 0.618)
+                mom_hint = float(r.tail(min(self.mom_window, len(r))).sum()) / max(vol / np.sqrt(self.bars_per_year), 1e-6)
+                fib_pos = 0.70 * fib_dist + 0.30 * float(np.tanh(mom_hint))
                 if np.isfinite(fib_pos):
                     factor_vals[sym] = fib_pos
                     realized_vol[sym] = vol
@@ -136,7 +140,7 @@ class CrossSectionalCryptoAlpha:
             return {sym: 0.0 for sym in ohlcv_map}
 
         scores = pd.Series(factor_vals).rank(pct=True) - 0.5
-        if self.alpha_mode != "fib_trend_invvol" and len(fundings) >= 3:
+        if len(fundings) >= 3:
             last_fz = pd.Series(
                 {s: float(v.iloc[-1]) for s, v in fundings.items() if s in scores.index and np.isfinite(v.iloc[-1])}
             )
@@ -175,6 +179,10 @@ class CrossSectionalCryptoAlpha:
         port_vol = float(np.sqrt(max(w_ser.to_numpy() @ cov_mat @ w_ser.to_numpy(), 1e-12)))
         scale = min(1.5, self.target_ann_vol / port_vol)
         w_final = (w_ser * scale).clip(-self.max_weight_per_asset, self.max_weight_per_asset)
+        # P151: Preserve exact dollar-neutrality after weight clipping
+        if abs(float(w_final.sum())) > 1e-4 and (w_final != 0.0).any():
+            nz = w_final != 0.0
+            w_final[nz] = (w_final[nz] - float(w_final[nz].mean())).clip(-self.max_weight_per_asset, self.max_weight_per_asset)
         return {sym: round(float(w_final.get(sym, 0.0)), 4) for sym in ohlcv_map}
 
 
@@ -324,7 +332,23 @@ class CrossSectionalStatArbRunner:
                 cur_notional < 0 and delta_notional > 0 and abs(delta_notional) <= abs(cur_notional)
             )
             try:
-                ord_res = adapter.place_order(symbol=sym, side=side, order_type="market", amount=qty, reduce_only=reduce_only)
+                _placed_maker = False
+                if callable(getattr(adapter, "fetch_ticker", None)):
+                    try:
+                        _tkr = adapter.fetch_ticker(sym) or {}
+                        _b = float(_tkr.get("bid") or 0.0)
+                        _a = float(_tkr.get("ask") or 0.0)
+                        _tk = max(float(getattr(spec, "price_tick", 0.0) or 0.0), 1e-8)
+                        _lim_px = (min(_b, _a - _tk) if _b > 0 and _a > 0 else (px - _tk)) if side == "BUY" else (max(_a, _b + _tk) if _b > 0 and _a > 0 else (px + _tk))
+                        if _lim_px > 0.0:
+                            _m_res = adapter.place_order(symbol=sym, side=side, order_type="limit", amount=qty, price=_lim_px, reduce_only=reduce_only, post_only=True, time_in_force="GTX")
+                            if isinstance(_m_res, dict) and _m_res.get("success") is not False:
+                                ord_res = _m_res
+                                _placed_maker = True
+                    except Exception:
+                        _placed_maker = False
+                if not _placed_maker:
+                    ord_res = adapter.place_order(symbol=sym, side=side, order_type="market", amount=qty, reduce_only=reduce_only)
                 if isinstance(ord_res, dict) and ord_res.get("success") is False:
                     failed += 1
                     if bot_logger:

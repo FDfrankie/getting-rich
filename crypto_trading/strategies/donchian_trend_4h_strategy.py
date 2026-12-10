@@ -92,6 +92,7 @@ class DonchianTrend4hStrategy(BaseStrategy):
         self.hold_until_sl_tp = True
         self.max_hold_bars = 0
         self.enable_pyramiding = bool(enable_pyramiding)
+        self.enable_crash_short_pyramider = bool(enable_pyramiding)
         self.pyramid_add_fraction = float(pyramid_add_fraction)
         self.failed_breakout_bars = max(0, int(failed_breakout_bars))
         self.failed_breakout_min_atr = float(failed_breakout_min_atr)
@@ -117,6 +118,7 @@ class DonchianTrend4hStrategy(BaseStrategy):
         **kwargs: Any,
     ) -> pd.DataFrame:
         """Strictly causal Donchian(30/15) + Fast-Crash + Bounded Additive Risk Scaling + 1D MTF."""
+        from crypto_trading.chart_patterns import compute_trader_chart_features
         from crypto_trading.derivatives_data_loader import normalize_derivative_columns
         from crypto_trading.meta_labeling import compute_4h_meta_label_probability
         from crypto_trading.mtf_structure import build_causal_htf_features, mtf_multiplier_at
@@ -310,6 +312,18 @@ class DonchianTrend4hStrategy(BaseStrategy):
             mtf_1d = build_causal_htf_features(out.iloc[0:0], "1D", target=out)
         mtf_feat = {c: mtf_1d[c].to_numpy() for c in mtf_1d.columns}
         mtf_align_mult = np.ones(n, dtype=np.float64)
+        try:
+            _chart_4h = compute_trader_chart_features(out, swing_left=3, swing_right=2)
+        except Exception:
+            _chart_4h = compute_trader_chart_features(out.iloc[0:0])
+        _c4_res = _chart_4h["sr_resistance"].to_numpy()
+        _c4_sup = _chart_4h["sr_support"].to_numpy()
+        _c4_tl_up = _chart_4h["tl_up_support"].to_numpy()
+        _c4_tl_dn = _chart_4h["tl_dn_resist"].to_numpy()
+        _c4_flip_l = _chart_4h["sr_flip_long"].to_numpy()
+        _c4_flip_s = _chart_4h["sr_flip_short"].to_numpy()
+        _c4_conf_l = _chart_4h["chart_confluence_long"].to_numpy()
+        _c4_conf_s = _chart_4h["chart_confluence_short"].to_numpy()
 
         raw_dir = np.zeros(n, dtype=np.int8)
         raw_pen = np.ones(n, dtype=np.float64)
@@ -327,8 +341,10 @@ class DonchianTrend4hStrategy(BaseStrategy):
             if np.isnan(don_hi[i]) or np.isnan(don_lo[i]) or er[i] < self.min_er:
                 continue
 
-            is_long = close[i] > don_hi[i] and ema_fast[i] > ema_slow[i]
-            is_std_short = close[i] < don_lo[i] and ema_fast[i] < ema_slow[i]
+            _tl_break_l = bool(_c4_flip_l[i] or (np.isfinite(_c4_tl_dn[i]) and close[i] > _c4_tl_dn[i] and ema_fast[i] > ema_slow[i] and taker_imbalance[i] > 0.0))
+            _tl_break_s = bool(_c4_flip_s[i] or (np.isfinite(_c4_tl_up[i]) and close[i] < _c4_tl_up[i] and ema_fast[i] < ema_slow[i] and taker_imbalance[i] < 0.0))
+            is_long = (close[i] > don_hi[i] or _tl_break_l) and ema_fast[i] > ema_slow[i]
+            is_std_short = (close[i] < don_lo[i] or _tl_break_s) and ema_fast[i] < ema_slow[i]
             _fast_10_brk = (not np.isnan(don_lo_10[i])) and close[i] < don_lo_10[i] and close[i] < ema_fast[i] * 0.985 and er[i] >= 0.22
             is_fast_crash = (
                 self.fast_crash_entry
@@ -428,9 +444,10 @@ class DonchianTrend4hStrategy(BaseStrategy):
         except Exception as _sf_exc:
             _logger.debug("Shared factors scaling skipped: %s", _sf_exc)
 
-        # P103: Enforce meta_prob >= 0.50 gate (unless fast_crash_flags == 1) & geometric mean scaling
+        # P103: Enforce meta_prob >= 0.50 gate (unless fast_crash_flags == 1) & geometric mean scaling + trader chart boost
         meta_gate = (meta_probs >= 0.50) | (fast_crash_flags == 1)
-        geom_scale = np.sqrt(np.clip(raw_pen, 0.0, 4.0) * np.clip(meta_probs, 0.0, 1.0))
+        _ch_bonus = np.where(raw_dir == 1, 1.0 + 0.15 * np.clip(_c4_conf_l, 0.0, 1.0), np.where(raw_dir == -1, 1.0 + 0.15 * np.clip(_c4_conf_s, 0.0, 1.0), 1.0))
+        geom_scale = np.sqrt(np.clip(raw_pen, 0.0, 4.0) * np.clip(meta_probs, 0.0, 1.0)) * _ch_bonus
         mag = np.clip(vol_lev * geom_scale * _sf_mult, max(0.20, self.min_signal_threshold + 0.05), self.max_leverage_scale)
         # P142: Respect fast_crash_base_leverage & max_leverage_scale (keeps ETHUSDT 4h MaxDD <= 15%)
         is_crash_short = (raw_dir == -1) & ((fast_crash_flags == 1) | (entry_styles == "taker_ioc_crash"))
@@ -442,11 +459,20 @@ class DonchianTrend4hStrategy(BaseStrategy):
         out["entry_style"] = entry_styles
         out["pullback_atr_mult"] = self.pullback_atr_mult
         out["limit_timeout_minutes"] = self.limit_timeout_minutes
+        _default_pb_l = np.maximum(1e-9, close - self.pullback_atr_mult * atr)
+        _default_pb_s = close + self.pullback_atr_mult * atr
+        # Snap pullback limit onto S/R flip level (broken resistance / support) when tighter than 1.2*ATR
+        _sr_pb_l = np.where(np.isfinite(_c4_res) & (_c4_res < close) & ((close - _c4_res) <= 1.2 * atr), np.maximum(_default_pb_l, _c4_res), _default_pb_l)
+        _sr_pb_s = np.where(np.isfinite(_c4_sup) & (_c4_sup > close) & ((_c4_sup - close) <= 1.2 * atr), np.minimum(_default_pb_s, _c4_sup), _default_pb_s)
         out["pullback_limit_price"] = np.where(
             (signals > 0.0) & (entry_styles != "taker_ioc_crash"),
-            np.maximum(1e-9, close - self.pullback_atr_mult * atr),
-            np.where((signals < 0.0) & (entry_styles != "taker_ioc_crash"), close + self.pullback_atr_mult * atr, close),
+            _sr_pb_l,
+            np.where((signals < 0.0) & (entry_styles != "taker_ioc_crash"), _sr_pb_s, close),
         )
+        out["sr_flip_long"] = _c4_flip_l
+        out["sr_flip_short"] = _c4_flip_s
+        out["tl_up_support"] = _c4_tl_up
+        out["tl_dn_resist"] = _c4_tl_dn
         out["exit_signal"] = exit_signals
         out["signal"] = signals
         if "oi_flush_pct" not in out.columns:

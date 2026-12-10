@@ -957,7 +957,7 @@ def prescreen_candidates(
                 not passed
                 and auto_flip_strong_negative
                 and reg_u not in LOW_CALIBRATION_PV_REGIONS
-                and stats["sharpe"] <= -max(0.95, float(min_sharpe))
+                and stats["sharpe"] <= (-max(1.85, float(min_sharpe) * 1.40) if float(min_sharpe) >= 1.0 else -max(0.95, float(min_sharpe)))
                 and abs(stats["fitness"]) >= max(0.55, float(min_fitness))
             ):
                 flipped = norm[2:-1].strip() if (norm.startswith("-(") and norm.endswith(")")) else (norm[1:].strip() if norm.startswith("-") else f"-({norm})")
@@ -1135,7 +1135,10 @@ def pop_prescreened_batch(
             target_bsize = max(1, int(batch_size))
             _full_cands = [rkey for rkey in reg_order if len(by_reg[rkey]) >= min(target_bsize, 4)]
             if _full_cands:
-                rows = list(by_reg[_full_cands[0]][:target_bsize])
+                _rr_idx = int(globals().get("_PRESCREEN_RR_IDX", 0) or 0)
+                _chosen_reg = _full_cands[_rr_idx % len(_full_cands)]
+                globals()["_PRESCREEN_RR_IDX"] = _rr_idx + 1
+                rows = list(by_reg[_chosen_reg][:target_bsize])
             else:
                 for rkey in reg_order:
                     for item in by_reg[rkey]:

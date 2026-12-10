@@ -175,6 +175,7 @@ def load_near_miss_rescue_batch(
     limit: int = 20,
     min_sharpe: float = 1.20,
     min_fitness: float = 0.75,
+    homogeneous_region: bool = False,
 ) -> list[dict[str, Any]]:
     """Load measured optimization candidates (FAILED_CHECKS, FAILED_CORR, high-TO PENDING, NEAR_MISS, strong negatives) and return deduplicated FULL rescue jobs."""
     from datetime import datetime, timezone
@@ -300,10 +301,14 @@ def load_near_miss_rescue_batch(
             sanitize_regional_sim_settings = None  # type: ignore[assignment]
         now_iso = datetime.now(timezone.utc).isoformat()
         new_hist: list[tuple[str, str, str, str]] = []
+        anchor_reg: str | None = None
         for expr, sh, fit, tv, reg, st, base_sett in src_rows:
-            if str(reg or "").strip().upper() == "AMR":
+            reg_u = str(reg or "USA").strip().upper() or "USA"
+            if reg_u == "AMR":
                 continue
-            for mut in build_near_miss_rescue_mutations(expr, sharpe=sh, fitness=fit, turnover=tv, fail_reason=st, region=reg):
+            if anchor_reg is not None and homogeneous_region and reg_u != anchor_reg:
+                continue
+            for mut in build_near_miss_rescue_mutations(expr, sharpe=sh, fitness=fit, turnover=tv, fail_reason=st, region=reg_u):
                 m_expr = str(mut.get("expression") or "").strip()
                 if not m_expr:
                     continue
@@ -334,12 +339,14 @@ def load_near_miss_rescue_batch(
                 h = hashlib.sha256(f"{reg}|{_norm_skel(m_expr)}{_ov_sig}".encode("utf-8")).hexdigest()[:16]
                 if h in seen_hashes or h in tried_history:
                     continue
+                if anchor_reg is None:
+                    anchor_reg = reg_u
                 seen_hashes.add(h)
-                new_hist.append((h, m_expr, reg, now_iso))
+                new_hist.append((h, m_expr, reg_u, now_iso))
                 jobs.append(
                     {
                         "expression": m_expr,
-                        "region": reg,
+                        "region": reg_u,
                         "stage": "STAGE2_FULL_NEAR_MISS",
                         "dataset_id": f"near_miss_rescue_{mut['strategy']}",
                         "probe": f"p135_opt_{mut['strategy']}_sh{sh:.2f}",

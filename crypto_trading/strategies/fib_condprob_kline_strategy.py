@@ -258,6 +258,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
         self.min_leverage_scale = float(min_leverage_scale)
         self.max_leverage_scale = float(max_leverage_scale)
         self.enable_pyramiding = bool(enable_pyramiding)
+        self.enable_crash_short_pyramider = False  # P151: Only 4h CTA uses FloatingProfitPyramider
         self.pyramid_add_fraction = float(pyramid_add_fraction)
         self.enable_ambush_limits = bool(enable_ambush_limits)
         self.vpin_toxicity_threshold = float(vpin_toxicity_threshold)
@@ -508,7 +509,24 @@ class FibCondProbKLineStrategy(BaseStrategy):
         squeeze_block = np.zeros(n, dtype=np.int8)
 
         # P87: Strictly causal 1h / 4h HTF structure (each shifted one completed HTF bar before backward merge_asof)
+        from crypto_trading.chart_patterns import compute_trader_chart_features
         from crypto_trading.mtf_structure import build_causal_htf_features, mtf_multiplier_at
+
+        try:
+            chart_df = compute_trader_chart_features(out, swing_left=4, swing_right=2)
+        except Exception:
+            chart_df = compute_trader_chart_features(out.iloc[0:0])
+        chart_cols = {col: chart_df[col].to_numpy() for col in chart_df.columns}
+        chart_conf_l = chart_cols["chart_confluence_long"]
+        chart_conf_s = chart_cols["chart_confluence_short"]
+        c_fib_618 = chart_cols["fib_618_px"]
+        c_fib_382 = chart_cols["fib_382_px"]
+        c_tl_up = chart_cols["tl_up_support"]
+        c_tl_dn = chart_cols["tl_dn_resist"]
+        c_sr_flip_l = chart_cols["sr_flip_long"]
+        c_sr_flip_s = chart_cols["sr_flip_short"]
+        c_liq_l = chart_cols["liq_sweep_long"]
+        c_liq_s = chart_cols["liq_sweep_short"]
 
         try:
             mtf_1h = build_causal_htf_features(out, "1h")
@@ -602,9 +620,14 @@ class FibCondProbKLineStrategy(BaseStrategy):
                     brain_ambush_mult = 1.15 if b_score >= 0.20 else (0.95 if b_score <= -0.35 else 1.0)
                     ls_m = self._ls_crowd_multiplier(1, float(ls_z_arr[i]))
                     ls_crowd_mult_arr[i] = ls_m
-                    ambush_px[i] = float(fib_618_px[i])
+                    # P151: Anchor Maker ambush at confirmed swing-pivot Fib 0.618 or rising trendline support
+                    _target_l = float(c_fib_618[i]) if np.isfinite(c_fib_618[i]) and (0.2 * atr[i] <= close[i] - c_fib_618[i] <= 2.2 * atr[i]) else float(fib_618_px[i])
+                    if np.isfinite(c_tl_up[i]) and (0.1 * atr[i] <= close[i] - c_tl_up[i] <= 1.4 * atr[i]):
+                        _target_l = max(_target_l, float(c_tl_up[i]))
+                    _chart_boost_l = min(1.25, 1.0 + 0.25 * float(chart_conf_l[i]))
+                    ambush_px[i] = float(_target_l)
                     ambush_dir[i] = 1
-                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult * brain_ambush_mult * pd_mult * ls_m, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
+                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult * brain_ambush_mult * pd_mult * ls_m * _chart_boost_l, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
                     if self.enable_mtf_structure:
                         m_mtf = _mtf_mult(i, int(ambush_dir[i]))
                         mtf_align_mult[i] = m_mtf
@@ -621,9 +644,13 @@ class FibCondProbKLineStrategy(BaseStrategy):
                     brain_ambush_mult = 1.15 if (-b_score) >= 0.20 else (0.95 if (-b_score) <= -0.35 else 1.0)
                     ls_m = self._ls_crowd_multiplier(-1, float(ls_z_arr[i]))
                     ls_crowd_mult_arr[i] = ls_m
-                    ambush_px[i] = float(fib_382_px[i])
+                    _target_s = float(c_fib_382[i]) if np.isfinite(c_fib_382[i]) and (0.2 * atr[i] <= c_fib_382[i] - close[i] <= 2.2 * atr[i]) else float(fib_382_px[i])
+                    if np.isfinite(c_tl_dn[i]) and (0.1 * atr[i] <= c_tl_dn[i] - close[i] <= 1.4 * atr[i]):
+                        _target_s = min(_target_s, float(c_tl_dn[i]))
+                    _chart_boost_s = min(1.25, 1.0 + 0.25 * float(chart_conf_s[i]))
+                    ambush_px[i] = float(_target_s)
                     ambush_dir[i] = -1
-                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult * brain_ambush_mult * pd_mult * ls_m, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
+                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult * brain_ambush_mult * pd_mult * ls_m * _chart_boost_s, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
                     if self.enable_mtf_structure:
                         m_mtf = _mtf_mult(i, int(ambush_dir[i]))
                         mtf_align_mult[i] = m_mtf
@@ -648,8 +675,10 @@ class FibCondProbKLineStrategy(BaseStrategy):
 
             cur_pat = patterns[i]
             cur_zone = fib_zones[i]
-            fib_long_ok = cur_zone in ("GOLDEN_POCKET_SUPPORT", "SWING_LOW_EXTREME") or (cur_reg == 1 and cur_zone == "MID_RANGE")
-            fib_short_ok = cur_zone in ("SHALLOW_PULLBACK_RESIST", "SWING_HIGH_EXTREME") or (cur_reg == -1 and cur_zone == "MID_RANGE")
+            _has_chart_l = bool(c_sr_flip_l[i] or c_liq_l[i] or chart_conf_l[i] >= 0.40)
+            _has_chart_s = bool(c_sr_flip_s[i] or c_liq_s[i] or chart_conf_s[i] >= 0.40)
+            fib_long_ok = cur_zone in ("GOLDEN_POCKET_SUPPORT", "SWING_LOW_EXTREME") or (cur_reg == 1 and (cur_zone == "MID_RANGE" or _has_chart_l))
+            fib_short_ok = cur_zone in ("SHALLOW_PULLBACK_RESIST", "SWING_HIGH_EXTREME") or (cur_reg == -1 and (cur_zone == "MID_RANGE" or _has_chart_s))
             if cur_dir == 1 and not fib_long_ok:
                 continue
             if cur_dir == -1 and not fib_short_ok:
@@ -685,7 +714,9 @@ class FibCondProbKLineStrategy(BaseStrategy):
                 brain_mult = 1.15 if dir_b >= 0.20 else (0.95 if dir_b <= -0.35 else 1.0)
                 ls_m = self._ls_crowd_multiplier(cur_dir, float(ls_z_arr[i]))
                 ls_crowd_mult_arr[i] = ls_m
-                raw_size = vol_lev[i] * (0.75 + 1.25 * kelly_f) * rs_mult * qh_mult * cascade_mult * v129_mult * brain_mult * pd_mult * ls_m
+                _ch_sc = float(chart_conf_l[i] if cur_dir == 1 else chart_conf_s[i])
+                _chart_mult = min(1.25, 1.0 + 0.25 * _ch_sc)
+                raw_size = vol_lev[i] * (0.75 + 1.25 * kelly_f) * rs_mult * qh_mult * cascade_mult * v129_mult * brain_mult * pd_mult * ls_m * _chart_mult
                 size = float(np.clip(raw_size, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
                 if self.enable_mtf_structure:
                     m_mtf = _mtf_mult(i, cur_dir)
@@ -693,13 +724,23 @@ class FibCondProbKLineStrategy(BaseStrategy):
                     size = float(np.clip(size * m_mtf, 0.0, self.max_leverage_scale))
                 signals[i] = float(cur_dir) * size
 
+        out["ATR"] = atr
         out["ATR_PCT"] = atr_pct
         out["fib_retracement"] = fib_retr
         out["fib_zone"] = fib_zones
         out["kline_pattern"] = patterns
         out["htf_regime"] = htf_regime
         out["cond_win_prob"] = post_probs
+        out["meta_prob"] = post_probs
         out["expected_ev_bps"] = ev_bps_arr
+        out["expected_edge"] = ev_bps_arr / 10000.0
+        for _ckey in (
+            "sr_support", "sr_resistance", "tl_up_support", "tl_dn_resist",
+            "sr_flip_long", "sr_flip_short", "liq_sweep_long", "liq_sweep_short",
+            "fib_ext_1272_long", "fib_ext_1618_long", "fib_ext_1272_short", "fib_ext_1618_short",
+            "chart_confluence_long", "chart_confluence_short",
+        ):
+            out[_ckey] = chart_cols[_ckey]
         out["vol_leverage"] = vol_lev
         out["ambush_limit_price"] = ambush_px
         out["ambush_dir"] = ambush_dir

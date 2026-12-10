@@ -442,9 +442,17 @@ class RiskManager:
 
         tick_size = float(ctx.get("tick_size", 0.01) or 0.0)
         if tick_size > 0 and prc_valid:
-            remainder_p = prc_f % tick_size
-            if round(remainder_p, 6) != 0 and round(abs(remainder_p - tick_size), 6) != 0:
-                reasons.append(f"Price {price} violates tick_size {tick_size}")
+            try:
+                from decimal import Decimal
+                _d_prc = Decimal(str(prc_f))
+                _d_tick = Decimal(str(tick_size))
+                _rem_p = _d_prc % _d_tick
+                if _rem_p != Decimal("0") and abs(_rem_p - _d_tick) > Decimal("1e-9"):
+                    reasons.append(f"Price {price} violates tick_size {tick_size}")
+            except Exception:
+                remainder_p = prc_f % tick_size
+                if round(remainder_p, 6) != 0 and round(abs(remainder_p - tick_size), 6) != 0:
+                    reasons.append(f"Price {price} violates tick_size {tick_size}")
 
         # 部位與槓桿限額
         open_positions = ctx.get("open_positions_count", 0)

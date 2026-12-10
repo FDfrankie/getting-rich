@@ -176,7 +176,7 @@ class PositionLifecycleMixin:
         if (
             partial_tp_mult > 0
             and not getattr(self, "partial_tp_taken", False)
-            and not getattr(self.strategy, "enable_pyramiding", False)
+            and not getattr(self.strategy, "enable_crash_short_pyramider", False)
             and not getattr(self, "pyramid_managed_stop", False)
             and atr > 0
             and self.position >= min_qty * 2

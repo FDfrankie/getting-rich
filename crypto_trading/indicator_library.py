@@ -151,19 +151,65 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     sign = np.sign(c.diff()).fillna(0.0)
     out["obv"] = (sign * v).cumsum()
 
-    # 17-18. VWAP & Anchored VWAP (rolling 60-bar swing low anchor)
+    # 17-18. VWAP & Anchored VWAP (anchored at latest rolling swing high/low inside lookback)
     out["vwap_cum"] = (tp * v).cumsum() / v.cumsum().replace(0, np.nan)
     out["vwap_24"] = (tp * v).rolling(24, min_periods=4).sum() / v.rolling(24, min_periods=4).sum().replace(0, np.nan)
-    out["anchored_vwap_60"] = (tp * v).rolling(60, min_periods=10).sum() / v.rolling(60, min_periods=10).sum().replace(0, np.nan)
+    tp_arr = tp.to_numpy(dtype=np.float64)
+    v_arr = v.to_numpy(dtype=np.float64)
+    h_arr = h.to_numpy(dtype=np.float64)
+    l_arr = l.to_numpy(dtype=np.float64)
+    c_arr = c.to_numpy(dtype=np.float64)
+    avwap = np.full(len(c_arr), np.nan, dtype=np.float64)
+    vpoc = np.full(len(c_arr), np.nan, dtype=np.float64)
+    for _i in range(9, len(c_arr)):
+        _s = max(0, _i - 59)
+        _sub_h = h_arr[_s : _i + 1]
+        _sub_l = l_arr[_s : _i + 1]
+        _sub_v = v_arr[_s : _i + 1]
+        _sub_tp = tp_arr[_s : _i + 1]
+        if np.any(np.isfinite(_sub_h)) and np.any(np.isfinite(_sub_l)):
+            # Anchor at most recent dominant swing extremum (low in uptrend, high in downtrend)
+            _lo_idx = int(np.nanargmin(_sub_l))
+            _hi_idx = int(np.nanargmax(_sub_h))
+            _anch = _lo_idx if _lo_idx >= _hi_idx else _hi_idx
+            _sv = _sub_v[_anch:]
+            _stp = _sub_tp[_anch:]
+            _vsum = float(np.nansum(_sv))
+            avwap[_i] = float(np.nansum(_stp * _sv) / _vsum) if _vsum > 0.0 else float(c_arr[_i])
+            # 19. Histogram Volume Profile POC (12 price buckets over rolling 60-bar window)
+            _pmin = float(np.nanmin(_sub_l))
+            _pmax = float(np.nanmax(_sub_h))
+            if _pmax > _pmin and _vsum > 0.0:
+                _hist, _edges = np.histogram(_sub_tp, bins=12, range=(_pmin, _pmax), weights=_sub_v)
+                _mbin = int(np.argmax(_hist))
+                vpoc[_i] = 0.5 * float(_edges[_mbin] + _edges[_mbin + 1])
+            elif float(np.nansum(_sub_v)) > 0.0:
+                vpoc[_i] = float(np.nansum(c_arr[_s : _i + 1] * _sub_v) / np.nansum(_sub_v))
+    out["anchored_vwap_60"] = pd.Series(avwap, index=out.index)
 
-    # 19. Volume Profile POC (rolling 60-bar modal volume price approximation)
-    out["vpoc_60"] = (c * v).rolling(60, min_periods=10).sum() / v.rolling(60, min_periods=10).sum().replace(0, np.nan)
+    # 19. Volume Profile POC (histogram-binned rolling 60-bar modal volume price)
+    out["vpoc_60"] = pd.Series(vpoc, index=out.index)
 
-    # 20. Supertrend
-    hl2 = (h + l) / 2.0
-    out["supertrend_lower"] = hl2 - 3.0 * out["atr_14"]
-    out["supertrend_upper"] = hl2 + 3.0 * out["atr_14"]
-    out["supertrend_dir"] = np.where(c >= out["supertrend_lower"].rolling(10, min_periods=1).max(), 1.0, -1.0)
+    # 20. Supertrend (stateful final upper/lower band latching)
+    hl2_arr = ((h + l) / 2.0).to_numpy(dtype=np.float64)
+    atr_arr = out["atr_14"].to_numpy(dtype=np.float64)
+    basic_up = hl2_arr + 3.0 * np.where(np.isfinite(atr_arr), atr_arr, 0.0)
+    basic_dn = hl2_arr - 3.0 * np.where(np.isfinite(atr_arr), atr_arr, 0.0)
+    fin_up = basic_up.copy()
+    fin_dn = basic_dn.copy()
+    st_dir = np.ones(len(c_arr), dtype=np.float64)
+    for _i in range(1, len(c_arr)):
+        if np.isfinite(fin_up[_i - 1]):
+            fin_up[_i] = min(basic_up[_i], fin_up[_i - 1]) if c_arr[_i - 1] <= fin_up[_i - 1] else basic_up[_i]
+        if np.isfinite(fin_dn[_i - 1]):
+            fin_dn[_i] = max(basic_dn[_i], fin_dn[_i - 1]) if c_arr[_i - 1] >= fin_dn[_i - 1] else basic_dn[_i]
+        if st_dir[_i - 1] >= 0.0:
+            st_dir[_i] = -1.0 if (np.isfinite(fin_dn[_i]) and c_arr[_i] < fin_dn[_i]) else 1.0
+        else:
+            st_dir[_i] = 1.0 if (np.isfinite(fin_up[_i]) and c_arr[_i] > fin_up[_i]) else -1.0
+    out["supertrend_lower"] = pd.Series(fin_dn, index=out.index)
+    out["supertrend_upper"] = pd.Series(fin_up, index=out.index)
+    out["supertrend_dir"] = pd.Series(st_dir, index=out.index)
 
     # 21. Donchian Channels
     out["donchian_high_20"] = h.rolling(20, min_periods=20).max()
