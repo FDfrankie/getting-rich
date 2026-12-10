@@ -122,12 +122,23 @@ def lint_fastexpr(
         errors.append(f"FE15: unresolved placeholder token(s): {sorted(set(ph))}")
         rules.append("FE15")
 
-    # FE01: winsorize() MUST use named parameter std=...
-    for arg_str in _extract_func_calls(expr, "winsorize"):
-        args = _split_top_args(arg_str)
-        if len(args) >= 2 and not any(a.replace(" ", "").lower().startswith("std=") for a in args[1:]):
-            errors.append(f"FE01: winsorize() must use named std= parameter (got: winsorize({arg_str}))")
-            rules.append("FE01")
+    # FE01: Single-input operators with optional kwargs MUST use named keyword arguments
+    _FE01_NAMED_KWARGS: dict[str, tuple[str, ...]] = {
+        "winsorize": ("std=",),
+        "hump": ("hump=",),
+        "normalize": ("usestd=", "limit="),
+        "quantile": ("driver=", "sigma="),
+        "scale": ("scale=", "longscale=", "shortscale="),
+        "rank": ("rate=",),
+    }
+    for _fn_name, _req_kws in _FE01_NAMED_KWARGS.items():
+        for arg_str in _extract_func_calls(expr, _fn_name):
+            args = _split_top_args(arg_str)
+            if len(args) >= 2 and not any(a.replace(" ", "").lower().startswith(_req_kws) for a in args[1:]):
+                errors.append(
+                    f"FE01: {_fn_name}() optional parameter must be named ({'/'.join(k.rstrip('=') for k in _req_kws)}=...), got: {_fn_name}({arg_str})"
+                )
+                rules.append("FE01")
 
     # FE02: group_mean(x, weight, group) MUST pass 3 arguments
     for arg_str in _extract_func_calls(expr, "group_mean"):

@@ -2070,7 +2070,7 @@ def run_headless_miner(
                             except Exception:
                                 pass
                         batch: list[dict[str, Any]] = []
-                        # Priority 1: Freshly promoted high-conviction seeds -> FULL 10Y
+                        # Priority 1: Freshly promoted high-conviction QUICK winners -> FULL 10Y (in-memory + SQLite STAGE2_FULL_PROMOTE)
                         if stage2_full_promote_queue:
                             _promo_batch = [stage2_full_promote_queue.pop(0) for _ in range(min(eff_batch, len(stage2_full_promote_queue)))]
                             for _pi in _promo_batch:
@@ -2078,12 +2078,31 @@ def run_headless_miner(
                                 _ps["simulationMode"] = "FULL"
                                 _pi["settings"] = _ps
                             batch = _promo_batch
-                        # Priority 2 (New-Sim-First): Locally prescreened high-bar PV candidates (no longer % 5 throttled)
-                        if not batch and pv_panel_ready:
+                        if not batch and reserve_retest_engine is not None:
+                            try:
+                                batch = reserve_retest_engine.pop_next_batch(batch_size=eff_batch, job_types=("STAGE2_FULL_PROMOTE",))
+                            except Exception as _s2_exc:
+                                _logger.debug("DB STAGE2_FULL_PROMOTE pop skipped: %s", _s2_exc)
+                        # Priority 1.5 (Measured Optimization cadence after initial STAGE1): rescue FAILED_CHECKS/FAILED_CORR/NEAR_MISS
+                        if not batch and not _daily_sim_guard["conserve_mode"] and stats["batches"] > 0 and (stats["batches"] % 4 == 3):
+                            try:
+                                from worldquant_brain.near_miss_rescuer import load_near_miss_rescue_batch
+                                _nm_cad = load_near_miss_rescue_batch(
+                                    vault.db_path,
+                                    limit=eff_batch,
+                                    min_sharpe=1.35,
+                                    min_fitness=0.75,
+                                )
+                                if _nm_cad:
+                                    batch = _nm_cad
+                            except Exception as _nmc_exc:
+                                _logger.debug("Cadence load_near_miss_rescue_batch skipped: %s", _nmc_exc)
+                        # Priority 2 (Balanced 1-in-4 PV vs 3-in-4 KB/Fundamental/Analyst exploration): avoid starving non-PV & STAGE2
+                        if not batch and pv_panel_ready and ((stats["batches"] % 4 == 2) or _daily_sim_guard["conserve_mode"]):
                             try:
                                 from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
-                                _pre_min_sh = 1.25 if _daily_sim_guard["conserve_mode"] else 1.15
-                                _pre_min_fit = 0.80 if _daily_sim_guard["conserve_mode"] else 0.75
+                                _pre_min_sh = 1.40 if _daily_sim_guard["conserve_mode"] else 1.35
+                                _pre_min_fit = 1.05 if _daily_sim_guard["conserve_mode"] else 1.00
                                 _pre_b = pop_prescreened_batch(
                                     vault.db_path,
                                     batch_size=eff_batch,
@@ -2153,6 +2172,20 @@ def run_headless_miner(
                                                 _logger.info(_ps_msg)
                                     except Exception as _sc_exc:
                                         print(f"[P99_LOCAL_PRESCREEN_WARN] {_sc_exc}")
+                        if not batch and pv_panel_ready:
+                            try:
+                                from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
+                                _pre_b_fb = pop_prescreened_batch(
+                                    vault.db_path,
+                                    batch_size=eff_batch,
+                                    min_sharpe=1.35,
+                                    min_fitness=1.00,
+                                    exclude_regions=(),
+                                )
+                                if _pre_b_fb:
+                                    batch = _pre_b_fb
+                            except Exception:
+                                pass
                         # Priority 4 (Fallback ONLY when NO qualifying new sims were ready or conserve_mode active): improve/port/retest existing alphas
                         # P117_PRIORITY_DRAIN_FULL_SIM
                         if not batch and reserve_retest_engine is not None and reserve_retest_engine.pending_count() > 0:
@@ -2214,10 +2247,11 @@ def run_headless_miner(
                         elif len(batch) > eff_batch:
                             batch = batch[:eff_batch]
                         if is_consultant_mode() and batch:
-                            # Only rotate exploration region at whole-batch level when ALL items are pure-PV
+                            # Only rotate exploration region at whole-batch level when ALL items are uncalibrated pure-PV STAGE1
                             _all_pv_stage1 = bool(_explore_targets) and all(
                                 str(_bi.get("stage") or "STAGE1").strip().upper() == "STAGE1"
                                 and not str(_bi.get("dataset_id") or "").startswith(("port_", "reserve_"))
+                                and not str(_bi.get("dataset_id") or "").startswith("local_prescreened_")
                                 and str((_bi.get("settings") or {}).get("region") or "").strip().upper() in ("", "USA")
                                 and is_price_volume_only(str(_bi.get("expression") or ""))
                                 for _bi in batch
@@ -2321,6 +2355,53 @@ def run_headless_miner(
                                             batch.append(_ti)
                             except Exception:
                                 pass
+                        elif not _all_pre_popped and not _has_protected_job and _dedup_dropped > 0 and len(batch) < eff_batch and not _daily_sim_guard["conserve_mode"]:
+                            for _top_round in range(2):
+                                if len(batch) >= eff_batch:
+                                    break
+                                try:
+                                    _f_topup = funnel.next_batch(datasets_fields, batch_size=max(eff_batch * 2, (eff_batch - len(batch)) * 3))
+                                except Exception:
+                                    break
+                                if not _f_topup:
+                                    break
+                                _cons_t = is_consultant_mode()
+                                _clean_ft: list[dict[str, Any]] = []
+                                for _fi in _f_topup:
+                                    _fs = dict(_fi.get("settings") or {})
+                                    if _cons_t:
+                                        try:
+                                            _fs = sanitize_regional_sim_settings(_fs, consultant_mode=True, quick_mode=(str(_fi.get("stage") or "STAGE1").upper() == "STAGE1"))
+                                        except Exception:
+                                            pass
+                                        _fs = apply_consultant_quick_mode(_fs, quick_mode=(str(_fi.get("stage") or "STAGE1").upper() == "STAGE1"))
+                                        _fi["settings"] = _fs
+                                    if lint_fastexpr(str(_fi.get("expression") or ""), _fs, consultant_mode=_cons_t).get("ok", False):
+                                        _clean_ft.append(_fi)
+                                _ft_dedup, _ft_drop = dedup_and_filter_dispatch_batch(
+                                    _clean_ft,
+                                    seen_exact_keys=_dispatch_seen_exact,
+                                    blocked_region_skeletons=_dispatch_blocked_skels,
+                                )
+                                _dedup_dropped += _ft_drop
+                                _anchor_tu = (
+                                    str(((batch[0].get("settings") or {}).get("region")) or "USA").upper(),
+                                    str(((batch[0].get("settings") or {}).get("universe")) or "").upper(),
+                                    int(((batch[0].get("settings") or {}).get("delay", 1)) if ((batch[0].get("settings") or {}).get("delay") is not None) else 1),
+                                ) if batch else None
+                                for _fi in _ft_dedup:
+                                    if len(batch) >= eff_batch:
+                                        break
+                                    _fs = _fi.get("settings") or {}
+                                    _f_sig = (
+                                        str(_fs.get("region") or "USA").upper(),
+                                        str(_fs.get("universe") or "").upper(),
+                                        int(_fs.get("delay", 1) if _fs.get("delay") is not None else 1),
+                                    )
+                                    if _anchor_tu is None or _f_sig == _anchor_tu:
+                                        batch.append(_fi)
+                                        if _anchor_tu is None:
+                                            _anchor_tu = _f_sig
                         if _dedup_dropped > 0:
                             print(f"[PRE_DISPATCH_DEDUP] Dropped {_dedup_dropped} duplicate/high-corr clone(s) before simulation", flush=True)
                         if not batch:

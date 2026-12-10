@@ -60,7 +60,7 @@ P109_GOLD_OPERATOR_TEMPLATES: tuple[str, ...] = (
     "trade_when(greater(ts_mean(inst_pnl({sig}), 20), 0), {sig}, -1)",
     # Low-turnover conditional gate using Gold comparison operators
     "trade_when(greater_equal(ts_rank(ts_std_dev(returns, 20), 63), 0.5), ts_decay_linear({sig}, 6), -1)",
-    "trade_when(less(abs(ts_zscore(volume, 20)), 2.5), hump({sig}, 0.01), -1)",
+    "trade_when(less(abs(ts_zscore(volume, 20)), 2.5), hump({sig}, hump=0.01), -1)",
 )
 
 
@@ -108,10 +108,10 @@ def build_near_miss_rescue_mutations(
         if "ts_decay_linear(" not in expr:
             out.append({"strategy": "tvr_decay6", "expression": f"ts_decay_linear(({expr}), 6)"})
         if tvr_val > 0.30:
-            decay_expr = f"ts_decay_linear(({expr}), 8)" if "ts_decay_linear(" not in expr else f"hump(({expr}), 0.015)"
+            decay_expr = f"ts_decay_linear(({expr}), 8)" if "ts_decay_linear(" not in expr else f"hump(({expr}), hump=0.015)"
             out.append({"strategy": "tvr_decay8_trunc05", "expression": decay_expr, "decay": 8, "truncation": 0.05})
         if "hump(" not in expr:
-            out.append({"strategy": "tvr_hump01", "expression": f"hump(({expr}), 0.01)"})
+            out.append({"strategy": "tvr_hump01", "expression": f"hump(({expr}), hump=0.01)"})
         if "ts_target_tvr_decay(" not in expr:
             out.append({"strategy": "tvr_target15", "expression": f"ts_target_tvr_decay(({expr}), lambda_min=0, lambda_max=1, target_tvr=0.15)"})
 
@@ -406,15 +406,15 @@ def _synthesize_parametric_pv_candidates(
             f"{sign}ts_delta(close, {w1}) / (ts_std_dev(close, {w2}) + 0.0001)",
             f"{sign}ts_mean((close - open) / (high - low + 0.0001), {w1})",
             f"{sign}ts_corr(close, volume, {w2})",
-            f"{sign}ts_corr(returns, volume / (adv20 + 1.0), {w2})",
+            f"{sign}ts_corr(returns, divide(volume, adv20), {w2})",
             f"{sign}ts_av_diff(close, {w2}) / (close + 0.0001)",
-            f"{sign}ts_skewness(returns, {rng.choice((20, 30, 60))})",
-            f"{sign}ts_mean(abs(returns) / (volume * close + 1.0), {w2})",
-            f"{sign}ts_ir(returns, {w1}) * rank(volume / (adv20 + 1.0))",
+            f"{sign}ts_zscore(vwap / (close + 0.0001), {w2})",
+            f"{sign}ts_mean(divide(abs(returns), volume * close), {w2})",
+            f"{sign}(ts_mean(returns, {w1}) / (ts_std_dev(returns, {w1}) + 0.0001)) * rank(divide(volume, adv20))",
             f"rank(ts_std_dev(returns, {w1}) / (ts_std_dev(returns, {w3}) + 0.0001))",
             f"{sign}ts_regression((close - vwap) / (vwap + 0.0001), returns, {w2}, rettype=0)",
             f"{sign}ts_delta(ts_rank(close, {w2}), {w1})",
-            f"rank(signed_power(-ts_delta(close, {w1}), {rng.choice(('0.75', '1.0', '1.25'))})) * rank(volume / (ts_mean(volume, {w2}) + 1.0))",
+            f"rank(signed_power(-ts_delta(close, {w1}), {rng.choice(('0.75', '1.0', '1.25'))})) * rank(divide(volume, ts_mean(volume, {w2})))",
         )
         core = rng.choice(core_pool)
         mode = rng.randint(0, 4)
@@ -423,7 +423,7 @@ def _synthesize_parametric_pv_candidates(
         elif mode == 1:
             expr = f"group_neutralize(ts_decay_linear(rank({core}), {d_len}), {grp})"
         elif mode == 2:
-            expr = f"hump(group_rank({core}, {grp}), {rng.choice(('0.01', '0.02'))})"
+            expr = f"hump(group_rank({core}, {grp}), hump={rng.choice(('0.01', '0.02'))})"
         elif mode == 3:
             cond = "abs(returns) < 0.095" if reg_u == "CHN" else f"volume > adv20 * {rng.choice(('0.5', '0.75', '1.0'))}"
             expr = f"trade_when({cond}, ts_decay_linear(group_rank({core}, {grp}), {d_len}), -1)"
@@ -498,7 +498,7 @@ def _build_offline_pv_candidates(
         "ts_decay_linear(rank(vwap / close - 1), 6)",
         "group_rank(-ts_zscore(returns, 20), subindustry)",
         "trade_when(greater(ts_rank(ts_std_dev(returns, 20), 63), 0.5), rank(-ts_delta(close, 10)), -1)",
-        "hump(rank(ts_corr(close, volume, 20)), 0.01)",
+        "hump(rank(ts_corr(close, volume, 20)), hump=0.01)",
         "ts_decay_linear(group_rank(-ts_rank(returns, 21) * ts_std_dev(returns, 20), industry), 6)",
         "group_neutralize(rank((close - low) / (high - low + 0.000001) - 0.5), subindustry)",
     )

@@ -396,22 +396,36 @@ class ReserveRetestEngine:
             conn.commit()
         return inserted
 
-    def pop_next_batch(self, batch_size: int = 2) -> list[dict[str, Any]]:
+    def pop_next_batch(self, batch_size: int = 2, *, job_types: Sequence[str] | None = None) -> list[dict[str, Any]]:
         """Atomically claim a homogeneous (region, mode, delay, universe) PENDING batch from reserve_retest_queue."""
         now = datetime.now(timezone.utc).isoformat()
         claimed: list[dict[str, Any]] = []
         want = max(1, int(batch_size))
+        type_filter = [str(t).strip() for t in (job_types or ()) if str(t).strip()]
         with managed_connection(self.db_path, immediate_write=True) as conn:
-            rows = conn.execute(
-                """
-                SELECT job_id, job_type, source_alpha_id, target_region, simulation_mode, expression, settings_json
-                FROM reserve_retest_queue
-                WHERE status = 'PENDING'
-                ORDER BY priority DESC, created_at ASC
-                LIMIT ?
-                """,
-                (want * 8,),
-            ).fetchall()
+            if type_filter:
+                placeholders = ",".join("?" for _ in type_filter)
+                rows = conn.execute(
+                    f"""
+                    SELECT job_id, job_type, source_alpha_id, target_region, simulation_mode, expression, settings_json
+                    FROM reserve_retest_queue
+                    WHERE status = 'PENDING' AND job_type IN ({placeholders})
+                    ORDER BY priority DESC, created_at ASC
+                    LIMIT ?
+                    """,
+                    (*type_filter, want * 8),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT job_id, job_type, source_alpha_id, target_region, simulation_mode, expression, settings_json
+                    FROM reserve_retest_queue
+                    WHERE status = 'PENDING'
+                    ORDER BY priority DESC, created_at ASC
+                    LIMIT ?
+                    """,
+                    (want * 8,),
+                ).fetchall()
             anchor_sig: tuple[str, str, int, str] | None = None
             for jid, jtype, src_id, reg, smode, expr, sjson in rows:
                 sett = json.loads(sjson) if sjson else {"region": reg, "simulationMode": smode}
