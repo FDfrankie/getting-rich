@@ -431,6 +431,7 @@ def run_offline_cooldown_prescreen_cycle(
     min_local_sharpe: float = 1.15,
     seed_offset: int = 0,
     max_workers: int = 4,
+    max_candidates: int = 48,
 ) -> dict[str, Any]:
     """P109/P140: Parallel multi-region offline local alpha mining & DB queuing (disables blind sign-flips on uncalibrated ASI/CHN/GBR panels)."""
     from concurrent.futures import ThreadPoolExecutor
@@ -464,7 +465,7 @@ def run_offline_cooldown_prescreen_cycle(
         exprs = (
             list(candidate_expressions)
             if candidate_expressions is not None
-            else _build_offline_pv_candidates(reg_u, max_candidates=28, seed_offset=seed_offset + r_idx * 17)
+            else _build_offline_pv_candidates(reg_u, max_candidates=max(8, int(max_candidates or 48)), seed_offset=seed_offset + r_idx * 17)
         )
         prof = get_region_profile(reg_u)
         neut = str(prof.preferred_neutralizations[0] if prof.preferred_neutralizations else "SUBINDUSTRY")

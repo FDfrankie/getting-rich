@@ -845,23 +845,37 @@ def run_headless_miner(
         return stats
 
     _offline_search_cursor = {"idx": 0, "last_ts": 0.0}
-    _ALL_12_OFFLINE_REGIONS = ("CHN", "ASI", "KOR", "TWN", "HKG", "USA", "EUR", "JPN", "IND", "GBR", "DEU", "GLB")
+    _CALIBRATED_PRESCREEN_REGIONS = ("CHN", "USA", "EUR", "JPN", "IND", "DEU", "GLB")
 
-    def _standby_prescreen() -> int:
+    def _count_pending_calibrated_prescreened() -> int:
+        try:
+            with managed_connection(str(vault.db_path), timeout=2.0, readonly=True) as _pc_conn:
+                _row = _pc_conn.execute(
+                    "SELECT COUNT(*) FROM local_prescreened_alphas "
+                    "WHERE status = 'PENDING_API_UNLOCK' AND UPPER(COALESCE(region, 'USA')) NOT IN ('ASI', 'GBR', 'KOR', 'TWN', 'HKG', 'AMR')"
+                ).fetchone()
+                return int(_row[0]) if _row else 0
+        except Exception:
+            return 0
+
+    def _standby_prescreen(max_pending_cap: int = 500) -> int:
         if not get_bool_env("BRAIN_LOCAL_PV_SCREENING", default=True):
+            return 0
+        if max_pending_cap > 0 and _count_pending_calibrated_prescreened() >= max_pending_cap:
             return 0
         try:
             from worldquant_brain.near_miss_rescuer import run_offline_cooldown_prescreen_cycle
             cur_i = _offline_search_cursor["idx"]
             _offline_search_cursor["idx"] = cur_i + 1
             slice_regs = tuple(
-                _ALL_12_OFFLINE_REGIONS[(cur_i * 3 + k) % len(_ALL_12_OFFLINE_REGIONS)]
+                _CALIBRATED_PRESCREEN_REGIONS[(cur_i * 3 + k) % len(_CALIBRATED_PRESCREEN_REGIONS)]
                 for k in range(3)
             )
             res = run_offline_cooldown_prescreen_cycle(
                 vault.db_path,
                 regions=slice_regs,
-                seed_offset=(cur_i * 29) % 400,
+                seed_offset=(cur_i * 37) % 500,
+                max_candidates=48,
             )
             enq = int(res.get("enqueued", 0) or 0)
             acc = int(res.get("accepted", 0) or 0)
@@ -1457,6 +1471,7 @@ def run_headless_miner(
     # P111: sustainable AIMD initial cap=6 + dispatch jitter
     _aimd: dict[str, int] = {"cap": max(1, min(6, eff_workers)), "clean_streak": 0}
     _ra_probe_state: dict[str, float] = {"last_ts": 0.0, "idx": 0}
+    _bg_prescreen_state: dict[str, Any] = {"running": False, "last_ts": 0.0}
     in_flight: list[Future[list[dict[str, Any]]]] = []
     cooldown_until = 0.0
     auth_blocked = False
@@ -1940,6 +1955,26 @@ def run_headless_miner(
                             cooldown_until = max(cooldown_until, time.monotonic() + 120.0)
 
                 exhausted = False
+                # P142: Continuous 24/7 background local PV prescreener (runs even when online / short cooldown)
+                if (
+                    infinite
+                    and is_consultant_mode()
+                    and not ((vault_db_path is not None) or (datasets is not None))
+                    and not os.getenv("PYTEST_CURRENT_TEST")
+                    and get_bool_env("BRAIN_CONTINUOUS_LOCAL_PRESCREEN", default=True)
+                    and not _bg_prescreen_state.get("running")
+                    and (time.monotonic() - float(_bg_prescreen_state.get("last_ts", 0.0))) >= 25.0
+                ):
+                    _bg_prescreen_state["running"] = True
+                    _bg_prescreen_state["last_ts"] = time.monotonic()
+                    def _bg_local_prescreen() -> None:
+                        try:
+                            _standby_prescreen(max_pending_cap=500)
+                        except Exception as _lp_exc:
+                            _logger.debug("_bg_local_prescreen skipped: %s", _lp_exc)
+                        finally:
+                            _bg_prescreen_state["running"] = False
+                    threading.Thread(target=_bg_local_prescreen, name="brain-local-prescreen-bg", daemon=True).start()
                 if time.monotonic() >= cooldown_until:
                     dispatch_cap = max(1, min(eff_workers, _aimd["cap"]))
                     if is_consultant_mode():

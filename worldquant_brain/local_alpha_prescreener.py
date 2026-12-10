@@ -1117,20 +1117,18 @@ def pop_prescreened_batch(
             if r_reg_u in excl_set:
                 continue
             by_reg.setdefault(r_reg_u, []).append(r)
-        # Prioritize calibrated EUR/USA/IND ahead of CHN/other regions so high-fidelity signals run first
+        # P142: Return a homogeneous single-region batch (prioritizing calibrated EUR/USA/IND/JPN/DEU/GLB
+        # ahead of CHN, preferring regions with >= batch_size queued) so Multi-Sim packs up to 10 alphas/slot
+        # instead of fragmenting mixed regions into 1-alpha API calls.
         _calibrated_first = [r for r in ("EUR", "USA", "IND", "JPN", "DEU", "GLB") if r in by_reg]
         _remaining = [r for r in by_reg.keys() if r not in _calibrated_first]
         reg_order = _calibrated_first + _remaining
         rows = []
-        while len(rows) < max(1, int(batch_size)) and reg_order:
-            next_order = []
-            for rkey in reg_order:
-                bucket = by_reg.get(rkey) or []
-                if bucket and len(rows) < max(1, int(batch_size)):
-                    rows.append(bucket.pop(0))
-                if bucket:
-                    next_order.append(rkey)
-            reg_order = next_order
+        if reg_order:
+            target_bsize = max(1, int(batch_size))
+            _full_cands = [rkey for rkey in reg_order if len(by_reg[rkey]) >= min(target_bsize, 4)]
+            chosen_reg = _full_cands[0] if _full_cands else reg_order[0]
+            rows = list(by_reg[chosen_reg][:target_bsize])
         for eh, expr, lsh, lfit, reg_code, dly_val in rows:
             reg_u = str(reg_code or "USA").upper()
             prof = get_region_profile(reg_u)
