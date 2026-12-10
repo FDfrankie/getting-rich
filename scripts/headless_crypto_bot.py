@@ -123,7 +123,7 @@ except ImportError as _env_exc:
     logging.getLogger("HeadlessCryptoBot").debug("env_loader unavailable: %s", _env_exc)
 
 from crypto_trading.multi_symbol_runner import MultiSymbolBotManager, parse_configured_symbols
-from crypto_trading.settings import get_settings
+from crypto_trading.settings import TradingMode, get_settings
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -456,9 +456,136 @@ def run_headless_crypto(
             bot_logger=bot_logger,
             mode_str=mode_str,
             exec_tf=exec_tf,
+            settings=settings,
         )
     finally:
         release_single_instance_lock(_lock_fh)
+
+
+def _build_headless_exchange_context(
+    settings: Any,
+    bot_logger: logging.Logger,
+) -> tuple[Any | None, Any | None]:
+    """Instantiate real exchange adapter + ReconciliationService for BINANCE_TESTNET / BITUNIX_LIVE."""
+    mode = getattr(settings, "trading_mode", TradingMode.LOCAL_PAPER)
+    if mode == TradingMode.BINANCE_TESTNET:
+        from crypto_trading.reconciliation_service import ReconciliationService
+        from crypto_trading.settings import DEFAULT_SETTLEMENT_CURRENCY
+        from crypto_trading.testnet_client import BinanceTestnetClient
+
+        adapter = BinanceTestnetClient(
+            api_key=getattr(settings, "binance_api_key", "") or None,
+            api_secret=getattr(settings, "binance_api_secret", "") or None,
+            market_type="future",
+            settlement=DEFAULT_SETTLEMENT_CURRENCY,
+        )
+        recon = ReconciliationService()
+        if getattr(adapter, "mock_mode", True) or not getattr(adapter, "is_connected", False):
+            _emit_log(
+                bot_logger,
+                "warning",
+                "[CRYPTO_TESTNET_UNCONFIGURED] BINANCE_TESTNET active without valid API keys; staying fail-closed (reconciliation disabled).",
+            )
+        return adapter, recon
+    if mode == TradingMode.BITUNIX_LIVE:
+        from crypto_trading.bitunix_client import BitunixClient
+        from crypto_trading.reconciliation_service import ReconciliationService
+
+        adapter = BitunixClient(
+            api_key=getattr(settings, "bitunix_api_key", "") or None,
+            api_secret=getattr(settings, "bitunix_api_secret", "") or None,
+            settings=settings,
+        )
+        recon = ReconciliationService()
+        return adapter, recon
+    return None, None
+
+
+def _sync_headless_reconciliation(
+    mgr: MultiSymbolBotManager,
+    adapter: Any,
+    recon_svc: Any,
+    mode_str: str,
+    bot_logger: logging.Logger,
+) -> bool:
+    """Reconcile headless MultiSymbolBotManager state with remote Testnet/Bitunix exchange."""
+    if adapter is None or recon_svc is None:
+        return True
+    mode_u = str(mode_str or "").upper()
+    if "BINANCE_TESTNET" in mode_u and (
+        getattr(adapter, "mock_mode", True) or not getattr(adapter, "is_connected", False)
+    ):
+        recon_svc.is_reconciled = False
+        return False
+    try:
+        from crypto_trading.reconciliation_service import _normalize_recon_symbol
+
+        bal = adapter.fetch_balance() if hasattr(adapter, "fetch_balance") else {}
+        rem_pos = (adapter.fetch_positions() if hasattr(adapter, "fetch_positions") else []) or []
+        bots_list = list(getattr(mgr, "bots", {}).values())
+        rem_orders: list[dict[str, Any]] = []
+        oo_fn = getattr(adapter, "fetch_open_orders", None)
+        if callable(oo_fn):
+            seen_syms: set[str] = set()
+            for b in bots_list:
+                bsym = getattr(b, "symbol", "")
+                if bsym and bsym not in seen_syms:
+                    seen_syms.add(bsym)
+                    try:
+                        rem_orders.extend(oo_fn(bsym) or [])
+                    except Exception:
+                        pass
+        raw_eq = (bal or {}).get("total_equity")
+        if raw_eq is None:
+            _emit_log(bot_logger, "warning", f"[CRYPTO_RECON_WARN] Unavailable remote total_equity: {(bal or {}).get('error')}")
+            return bool(getattr(recon_svc, "is_reconciled", False))
+        rem_eq = float(raw_eq)
+        remote_map: dict[str, float] = {}
+        remote_entry_map: dict[str, float] = {}
+        for rp in rem_pos:
+            nsym = _normalize_recon_symbol(str(rp.get("symbol", "")))
+            amt = abs(float(rp.get("contracts") or rp.get("amount") or 0.0))
+            side = str(rp.get("side", "LONG")).upper()
+            if nsym and amt > 0.0:
+                remote_map[nsym] = amt if side in ("LONG", "BUY") else -amt
+                ep = float(rp.get("entry_price") or rp.get("entryPrice") or 0.0)
+                if ep > 0.0:
+                    remote_entry_map[nsym] = ep
+        loc_pos: dict[str, float] = {}
+        for b in bots_list:
+            b.balance_usdt = rem_eq
+            rm = getattr(b, "risk_manager", None)
+            if rm is not None and rem_eq > 0.0 and not getattr(b, "_risk_capital_anchored", False):
+                rm.initial_capital = rem_eq
+                rm.peak_capital = rem_eq
+                rm.current_capital = rem_eq
+                rm.is_halted = False
+                b._risk_capital_anchored = True
+            bsym = _normalize_recon_symbol(getattr(b, "symbol", "BTC/USDT"))
+            target_pos = remote_map.get(bsym, 0.0)
+            b.position = abs(target_pos)
+            b.position_side = "LONG" if target_pos > 0.0 else ("SHORT" if target_pos < 0.0 else "FLAT")
+            if b.position_side == "FLAT":
+                b.entry_price = 0.0
+            elif bsym in remote_entry_map:
+                b.entry_price = remote_entry_map[bsym]
+            if abs(target_pos) > 0.0:
+                loc_pos[bsym] = target_pos
+        for rsym, ramt in remote_map.items():
+            if rsym not in loc_pos and abs(ramt) > 1e-4:
+                loc_pos[rsym] = ramt
+        recon_svc.reconcile(
+            local_positions=loc_pos,
+            remote_positions=rem_pos,
+            local_orders=[],
+            remote_orders=rem_orders,
+            local_balance=rem_eq,
+            remote_balance=rem_eq,
+        )
+        return bool(recon_svc.is_ready_for_trading())
+    except Exception as _recon_exc:
+        _emit_log(bot_logger, "warning", f"[CRYPTO_RECON_ERROR] {_recon_exc}")
+        return False
 
 
 def _run_headless_crypto_loop(
@@ -471,6 +598,7 @@ def _run_headless_crypto_loop(
     bot_logger: logging.Logger,
     mode_str: str,
     exec_tf: str | None,
+    settings: Any | None = None,
 ) -> dict[str, Any]:
     _secondary_profiles: list[dict[str, Any]] = []
     try:
@@ -479,13 +607,25 @@ def _run_headless_crypto_loop(
     except Exception as _prof_exc:
         _emit_log(bot_logger, "warning", f"[CRYPTO_SECONDARY_PROFILES_WARN] {_prof_exc}")
         _secondary_profiles = []
+    _adapter: Any | None = None
+    _recon_svc: Any | None = None
     if manager is not None:
         mgr = manager
     else:
+        _eff_settings = settings or get_settings()
+        _adapter, _recon_svc = _build_headless_exchange_context(_eff_settings, bot_logger)
+        _mgr_kwargs: dict[str, Any] = {"symbols": syms, "exec_timeframe": exec_tf, "secondary_profiles": _secondary_profiles}
+        if _adapter is not None:
+            _mgr_kwargs["exchange_adapter"] = _adapter
+            _mgr_kwargs["reconciliation_service"] = _recon_svc
         try:
-            mgr = MultiSymbolBotManager(symbols=syms, exec_timeframe=exec_tf, secondary_profiles=_secondary_profiles)
+            mgr = MultiSymbolBotManager(**_mgr_kwargs)
         except TypeError:
-            mgr = MultiSymbolBotManager(symbols=syms, exec_timeframe=exec_tf)
+            _mgr_kwargs.pop("secondary_profiles", None)
+            mgr = MultiSymbolBotManager(**_mgr_kwargs)
+    if _adapter is not None and _recon_svc is not None:
+        _recon_ok = _sync_headless_reconciliation(mgr, _adapter, _recon_svc, mode_str, bot_logger)
+        _emit_log(bot_logger, "info", f"[CRYPTO_EXCHANGE_ATTACHED] mode={mode_str} adapter={type(_adapter).__name__} reconciled={_recon_ok}")
     restored_init = restore_paper_state_from_heartbeat(mgr, out_path, mode_str) if manager is None else None
 
     initial_rows = mgr.status_summary()
@@ -509,6 +649,8 @@ def _run_headless_crypto_loop(
     last_snap: dict[str, Any] = {}
     while True:
         cycle += 1
+        if _adapter is not None and _recon_svc is not None:
+            _sync_headless_reconciliation(mgr, _adapter, _recon_svc, mode_str, bot_logger)
         try:
             step_results = mgr.step_all()
             if isinstance(step_results, dict):

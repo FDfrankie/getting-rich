@@ -130,7 +130,7 @@ class MultiSymbolBotManager:
             if "cta_trend_4h" in p_strat_name or "donchian" in p_strat_name:
                 try:
                     from crypto_trading.strategies.donchian_trend_4h_strategy import DonchianTrend4hStrategy
-                    p_strat = DonchianTrend4hStrategy(timeframe=p_tf, enable_pyramiding=True, max_leverage_scale=3.5)
+                    p_strat = DonchianTrend4hStrategy(timeframe=p_tf)
                 except Exception:
                     p_strat = None
             elif callable(strategy_factory):
