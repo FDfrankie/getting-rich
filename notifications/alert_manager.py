@@ -359,3 +359,9 @@ def notify_alert(
         now=now,
     )
     return True
+
+
+def notify_line_biometrics(*, force: bool = False, dry_run: bool = False) -> dict[str, Any]:
+    """P138: Trigger LINE Messaging API 4h BRAIN Biometrics reminder check."""
+    from notifications.line_notifier import check_and_remind_brain_biometrics
+    return check_and_remind_brain_biometrics(force=force, dry_run=dry_run)

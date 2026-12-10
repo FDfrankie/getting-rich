@@ -55,7 +55,7 @@
     "data_persistence": 6,
     "web_ui": 7,
     "observability": 3,
-    "notifications": 2,
-    "scripts": 27
+    "notifications": 4,
+    "scripts": 30
   }
 }

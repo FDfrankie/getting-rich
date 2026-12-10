@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-09T14:26:33.016295+00:00",
-  "head_applied_patch": "P137",
-  "next_patch_id": 138,
+  "updated_at_utc": "2026-12-10T14:49:57.437333+00:00",
+  "head_applied_patch": "P139",
+  "next_patch_id": 140,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v263_clean_quant.json.gz",
     "crypto": "BRAIN_官方知識庫與研究紀錄/crypto_quant_kb_v67.json.gz",
@@ -26,7 +26,10 @@
     "headless_crypto_bot": "scripts/headless_crypto_bot.py",
     "zero_orphan_indexer": "scripts/index_all_project_data.py",
     "cac2026_tracker": "scripts/cac2026_progress_tracker.py",
-    "cross_domain_bridge": "quant_core/cross_domain_signals.py"
+    "cross_domain_bridge": "quant_core/cross_domain_signals.py",
+    "line_biometrics_reminder": "scripts/line_biometrics_reminder.py",
+    "line_webhook_server": "scripts/line_webhook_server.py",
+    "line_rich_menu_setup": "scripts/setup_line_rich_menu.py"
   },
   "governance_docs": {
     "agent_contract": "AGENTS.md",

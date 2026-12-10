@@ -299,6 +299,18 @@ try {
     Write-Audit "ERR PnL sync: $($_.Exception.Message)"
 }
 
+# 4.5 LINE Messaging API 4h BRAIN Biometrics Mobile Login Reminder (P138)
+if (-not $isDryRun) {
+    $lineReminderScript = Join-Path $dir "scripts\line_biometrics_reminder.py"
+    if (Test-Path $lineReminderScript) {
+        try {
+            & $pyExe -B $lineReminderScript --check | Out-Null
+        } catch {
+            Write-Audit "WARN P138 LINE reminder check failed: $($_.Exception.Message)"
+        }
+    }
+}
+
 # 5. Drive Hygiene (keep SQLite & recursive __pycache__/.pytest_cache out of Google Drive)
 try {
     $cloudVaultDb = "$dir\worldquant_brain\alpha_vault.db"
