@@ -20,22 +20,43 @@ from crypto_trading.config import (
 
 
 def _is_ambiguous_timeout_error(exc: BaseException) -> bool:
-    """Detect network/timeout errors whose remote exchange outcome may already be accepted (-1007, 502/503/504, TimeoutError)."""
+    """Detect network/timeout errors whose remote exchange outcome may already be accepted (-1007, 502/503/504, TimeoutError).
+
+    Deterministic Binance business rejections (e.g. -5022 Post Only rejected, -2022 ReduceOnly,
+    -2019 Margin insufficient, -4003 Qty less than min) MUST return False so orders transition
+    to REJECTED instead of poisoning idempotent_orders with false UNKNOWN locks.
+    """
     if isinstance(exc, (TimeoutError, ConnectionError)):
         return True
     cls_name = type(exc).__name__
     if any(tok in cls_name for tok in ("Timeout", "NetworkError", "Connection")):
         return True
+    import re
+
     msg = str(exc).lower()
+    if any(
+        rej in msg
+        for rej in (
+            "-5022",
+            "post only",
+            "-2022",
+            "reduceonly",
+            "-2019",
+            "-4003",
+            "-4164",
+            "-1111",
+            "-2011",
+        )
+    ):
+        return False
+    if re.search(r"(?<!-)\b(?:502|503|504)\b", msg):
+        return True
     return any(
         tok in msg
         for tok in (
             "-1007",
             "timed out",
             "timeout",
-            "502",
-            "503",
-            "504",
             "bad gateway",
             "service unavailable",
             "gateway timeout",
@@ -135,7 +156,29 @@ class BinanceTestnetClient:
         raw_symbol = self._to_raw_symbol(symbol)
         try:
             if self.exchange:
-                # 優先使用 fapiPublic 獲取合約即時行情
+                # 優先使用 bookTicker 取得真實買一/賣一 (供 Post-Only GTX 精準掛單)，回退 TickerPrice
+                try:
+                    if hasattr(self.exchange, "fapiPublicGetTickerBookTicker"):
+                        bt = self.exchange.fapiPublicGetTickerBookTicker({"symbol": raw_symbol})
+                        if isinstance(bt, dict):
+                            bid_p = float(bt.get("bidPrice") or 0.0)
+                            ask_p = float(bt.get("askPrice") or 0.0)
+                            if bid_p > 0.0 and ask_p > 0.0:
+                                return {
+                                    "symbol": target_symbol,
+                                    "last": 0.5 * (bid_p + ask_p),
+                                    "bid": bid_p,
+                                    "ask": ask_p,
+                                    "high": ask_p,
+                                    "low": bid_p,
+                                    "volume": 10000.0,
+                                    "timestamp": int(bt.get("time", time.time() * 1000)),
+                                    "settlement": self.settlement,
+                                    "zero_fee_usdc": self.settlement == "USDC",
+                                }
+                except Exception as _bt_exc:
+                    _logger.debug("crypto_trading/testnet_client.py bookTicker fallback: %s", _bt_exc)
+                # 回退 fapiPublicGetTickerPrice
                 try:
                     res = self.exchange.fapiPublicGetTickerPrice({"symbol": raw_symbol})
                     price = float(res.get("price", 0.0))
@@ -143,10 +186,10 @@ class BinanceTestnetClient:
                         return {
                             "symbol": target_symbol,
                             "last": price,
-                            "bid": round(price * 0.9999, 2),
-                            "ask": round(price * 1.0001, 2),
-                            "high": round(price * 1.01, 2),
-                            "low": round(price * 0.99, 2),
+                            "bid": price,
+                            "ask": price,
+                            "high": price,
+                            "low": price,
                             "volume": 10000.0,
                             "timestamp": int(res.get("time", time.time() * 1000)),
                             "settlement": self.settlement,

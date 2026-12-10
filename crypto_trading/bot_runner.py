@@ -321,6 +321,14 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         # 1. 若有對接真實 Testnet 或 Bitunix Adapter，且處於活動狀態
         if self.exchange_adapter:
             try:
+                _tick_sz = max(float(getattr(_spec, "price_tick", 0.0) or 0.0), 0.0)
+                _exec_price = float(current_price)
+                if prefer_maker:
+                    _exec_price = self._compute_passive_bbo_price(
+                        order_side=order_side,
+                        fallback_price=_exec_price,
+                        tick_size=_tick_sz,
+                    )
                 _exec_order_type = "limit" if prefer_maker else "market"
                 _tif = "GTX" if prefer_maker else "IOC"
                 res = self.order_manager.execute_with_idempotency(
@@ -329,11 +337,51 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     side=order_side,
                     order_type=_exec_order_type,
                     amount=amount,
-                    price=current_price,
+                    price=_exec_price,
                     reduce_only=reduce_only,
                     post_only=bool(prefer_maker),
                     time_in_force=_tif,
                 )
+                # P150: Recover from deterministic -5022 Post-Only BBO crossing without poisoning OrderManager:
+                # - Exits (reduce_only=True) fall back immediately to IOC market close so risk is never trapped.
+                # - Entries step 2 ticks deeper passive and retry once cleanly.
+                if (not res.get("success", False)) and prefer_maker:
+                    _err_lo = str(res.get("error") or res.get("message") or "").lower()
+                    if "-5022" in _err_lo or "post only" in _err_lo:
+                        _r_tag = f"p150_{int(time.time() * 1000)}_{hash(self.symbol) & 0xFFFF}"
+                        if reduce_only:
+                            _exec_order_type = "market"
+                            _tif = "IOC"
+                            res = self.order_manager.execute_with_idempotency(
+                                client=self.exchange_adapter,
+                                symbol=self.symbol,
+                                side=order_side,
+                                order_type="market",
+                                amount=amount,
+                                price=float(current_price),
+                                reduce_only=True,
+                                post_only=False,
+                                time_in_force="IOC",
+                                client_tag=_r_tag,
+                            )
+                        else:
+                            _step = max(_tick_sz * 2.0, float(_exec_price) * 0.0002)
+                            _retry_px = (_exec_price - _step) if order_side.upper() == "BUY" else (_exec_price + _step)
+                            if _tick_sz > 0.0:
+                                _retry_px = round(round(_retry_px / _tick_sz) * _tick_sz, 8)
+                            _exec_price = float(max(_retry_px, _tick_sz or 1e-8))
+                            res = self.order_manager.execute_with_idempotency(
+                                client=self.exchange_adapter,
+                                symbol=self.symbol,
+                                side=order_side,
+                                order_type="limit",
+                                amount=amount,
+                                price=_exec_price,
+                                reduce_only=False,
+                                post_only=True,
+                                time_in_force="GTX",
+                                client_tag=_r_tag,
+                            )
                 if res.get("success", False):
                     _raw = res.get("raw") if isinstance(res.get("raw"), dict) else {}
                     _nested_order = (
@@ -358,14 +406,14 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             "symbol": self.symbol,
                             "side": order_side,
                             "amount": amount,
-                            "limit_price": current_price,
+                            "limit_price": _exec_price,
                             "client_order_id": res.get("client_order_id"),
                             "exchange_order_id": order_id,
                             "state": _ord_state or "ACKNOWLEDGED",
                             "created_at": datetime.now(timezone.utc).isoformat(),
                         }
                         self.log(
-                            f"⏳ [委託掛單待成交] {order_side} {amount:.4f} {self.symbol} @ {current_price:.2f} | state={_ord_state} | order_id={order_id} (嚴禁預先入帳)"
+                            f"⏳ [委託掛單待成交] {order_side} {amount:.4f} {self.symbol} @ {_exec_price:.4f} | state={_ord_state} | order_id={order_id} (嚴禁預先入帳)"
                         )
                         return False
                     _raw_px = (
@@ -531,8 +579,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     self.sync.record_order(
                         symbol=self.symbol,
                         side=order_side,
-                        order_type="MARKET",
-                        price=current_price,
+                        order_type=_exec_order_type.upper(),
+                        price=_exec_price,
                         amount=amount,
                         status="ORDER_REJECTED",
                         exchange_order_id="NONE",
@@ -549,6 +597,89 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         paper_res = self.execute_paper_order(side, amount, current_price, reason, reduce_only=reduce_only, prefer_maker=prefer_maker)
         return True if paper_res is None else bool(paper_res)
 
+    def _compute_passive_bbo_price(
+        self,
+        *,
+        order_side: str,
+        fallback_price: float,
+        tick_size: float = 0.0,
+    ) -> float:
+        """Compute a passive Post-Only (GTX) limit price anchored safely inside BBO so it does not cross the spread."""
+        from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+
+        px = float(fallback_price)
+        tick = float(tick_size or 0.0)
+        adapter = getattr(self, "exchange_adapter", None)
+        bid = 0.0
+        ask = 0.0
+        if adapter is not None and callable(getattr(adapter, "fetch_ticker", None)):
+            try:
+                tkr = adapter.fetch_ticker(self.symbol) or {}
+                bid = float(tkr.get("bid") or 0.0)
+                ask = float(tkr.get("ask") or 0.0)
+            except Exception:
+                bid = 0.0
+                ask = 0.0
+        step = tick if tick > 0.0 else max(px * 0.0001, 1e-8)
+        if bid > 0.0 and ask > 0.0:
+            if order_side.upper() == "BUY":
+                max_passive = (ask - step) if (ask - bid) <= (step * 1.5) else min(bid, ask - step)
+                px = min(px, max_passive if max_passive > 0.0 else px)
+            else:
+                min_passive = (bid + step) if (ask - bid) <= (step * 1.5) else max(ask, bid + step)
+                px = max(px, min_passive)
+        if tick > 0.0 and px > 0.0:
+            d_px = Decimal(str(px))
+            d_tick = Decimal(str(tick))
+            rounding = ROUND_FLOOR if order_side.upper() == "BUY" else ROUND_CEILING
+            px = float((d_px / d_tick).to_integral_value(rounding=rounding) * d_tick)
+        return float(max(px, tick or 1e-8))
+
+    def _apply_remote_pending_order_status(
+        self,
+        pend: dict[str, Any],
+        remote: dict[str, Any] | None,
+        *,
+        cid: Any,
+        ex_oid: Any,
+    ) -> tuple[bool, bool]:
+        """Apply terminal remote status (filled/canceled/expired/rejected) to pending_limit_order.
+
+        Returns (handled_terminal, should_skip_bar).
+        """
+        from crypto_trading.order_manager import OrderState
+
+        status_tok = str((remote or {}).get("status") or "").strip().lower()
+        if status_tok in ("closed", "filled"):
+            if cid:
+                self.order_manager.update_order_state(str(cid), OrderState.FILLED, exchange_order_id=ex_oid)
+            fill_px = float(
+                (remote or {}).get("average")
+                or (remote or {}).get("avgPrice")
+                or (remote or {}).get("price")
+                or pend.get("limit_price")
+                or pend.get("price")
+                or 0.0
+            )
+            fill_qty = float((remote or {}).get("filled") or (remote or {}).get("amount") or pend.get("amount") or 0.0)
+            fill_side = str(pend.get("side") or (remote or {}).get("side") or "").upper()
+            if not pend.get("reduce_only") and self.position_side == "FLAT" and fill_qty > 0.0 and fill_px > 0.0 and fill_side in ("BUY", "SELL"):
+                self.position = fill_qty
+                self.entry_price = fill_px
+                self.position_side = "LONG" if fill_side == "BUY" else "SHORT"
+                self._bars_held = 0
+                self._peak_favorable_px = fill_px
+            self.pending_limit_order = None
+            return True, False
+        if status_tok in ("canceled", "cancelled", "expired", "rejected", "failed"):
+            new_st = OrderState.REJECTED if status_tok in ("rejected", "failed") else OrderState.CANCELLED
+            if cid:
+                self.order_manager.update_order_state(str(cid), new_st, exchange_order_id=ex_oid)
+            self.pending_limit_order = None
+            self.log(f"🔄 [限價單已結束] {self.symbol} status={status_tok} order_id={ex_oid or cid}")
+            return True, False
+        return False, True
+
     def _reconcile_pending_limit_order(self) -> bool:
         """Reconcile or cancel any pending ACKNOWLEDGED limit order before placing new orders."""
         pend = getattr(self, "pending_limit_order", None)
@@ -562,24 +693,14 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             if hasattr(adapter, "fetch_order") and (ex_oid or cid):
                 try:
                     remote = adapter.fetch_order(ex_oid or cid, self.symbol)
-                    status_tok = str((remote or {}).get("status") or "").strip().lower()
-                    if status_tok in ("closed", "filled"):
-                        if cid:
-                            self.order_manager.update_order_state(str(cid), OrderState.FILLED, exchange_order_id=ex_oid)
-                        fill_px = float((remote or {}).get("average") or (remote or {}).get("avgPrice") or (remote or {}).get("price") or pend.get("limit_price") or pend.get("price") or 0.0)
-                        fill_qty = float((remote or {}).get("filled") or (remote or {}).get("amount") or pend.get("amount") or 0.0)
-                        fill_side = str(pend.get("side") or (remote or {}).get("side") or "").upper()
-                        if not pend.get("reduce_only") and self.position_side == "FLAT" and fill_qty > 0.0 and fill_px > 0.0 and fill_side in ("BUY", "SELL"):
-                            self.position = fill_qty
-                            self.entry_price = fill_px
-                            self.position_side = "LONG" if fill_side == "BUY" else "SHORT"
-                            self._bars_held = 0
-                            self._peak_favorable_px = fill_px
-                        self.pending_limit_order = None
-                        return False
+                    handled, skip_bar = self._apply_remote_pending_order_status(pend, remote, cid=cid, ex_oid=ex_oid)
+                    if handled:
+                        return skip_bar
                 except Exception as exc:
                     self.log(f"⚠️ [待成交委託查詢異常] {self.symbol}: {exc}")
             if hasattr(adapter, "cancel_order") and (ex_oid or cid):
+                cancel_exc_msg = ""
+                cancel_res: Any = None
                 try:
                     import inspect
                     fn = adapter.cancel_order
@@ -595,17 +716,39 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         cancel_res = fn(**kw)
                     else:
                         cancel_res = fn(ex_oid or cid, self.symbol)
-                    if isinstance(cancel_res, dict) and cancel_res.get("success") is False:
-                        self.log(f"⚠️ [撤單失敗，保留防重鎖] {self.symbol}: {cancel_res}")
-                        return True
-                    if cid:
-                        self.order_manager.update_order_state(str(cid), OrderState.CANCELLED, exchange_order_id=ex_oid)
-                    self.pending_limit_order = None
-                    self.log(f"🔄 [已撤銷未成交限價單] {self.symbol} order_id={ex_oid or cid}")
-                    return self.position_side == "FLAT"
                 except Exception as exc:
-                    self.log(f"⚠️ [撤單異常，保留防重鎖] {self.symbol}: {exc}")
+                    cancel_exc_msg = str(exc)
+                    cancel_res = {"success": False, "error": cancel_exc_msg}
+
+                if isinstance(cancel_res, dict) and cancel_res.get("success") is False:
+                    err_s = str(cancel_res.get("error") or cancel_res.get("message") or cancel_exc_msg or "").lower()
+                    # Cancel failed (e.g. -2011 Unknown order sent because it filled or expired concurrently) -> re-query remote status
+                    if hasattr(adapter, "fetch_order") and (ex_oid or cid):
+                        try:
+                            remote2 = adapter.fetch_order(ex_oid or cid, self.symbol)
+                            handled2, skip_bar2 = self._apply_remote_pending_order_status(pend, remote2, cid=cid, ex_oid=ex_oid)
+                            if handled2:
+                                return skip_bar2
+                        except Exception as f2_exc:
+                            err_s = f"{err_s} {str(f2_exc).lower()}"
+                    if any(tok in err_s for tok in ("-2011", "-2013", "unknown order", "order does not exist")):
+                        if cid:
+                            self.order_manager.update_order_state(
+                                str(cid),
+                                OrderState.CANCELLED,
+                                exchange_order_id=ex_oid,
+                                error_message=f"CANCEL_RACE_RESOLVED:{err_s[:120]}",
+                            )
+                        self.pending_limit_order = None
+                        self.log(f"🔄 [撤單競態解除] {self.symbol} order_id={ex_oid or cid} 已不在交易所掛單簿")
+                        return False
+                    self.log(f"⚠️ [撤單失敗，保留防重鎖] {self.symbol}: {cancel_res}")
                     return True
+                if cid:
+                    self.order_manager.update_order_state(str(cid), OrderState.CANCELLED, exchange_order_id=ex_oid)
+                self.pending_limit_order = None
+                self.log(f"🔄 [已撤銷未成交限價單] {self.symbol} order_id={ex_oid or cid}")
+                return self.position_side == "FLAT"
         self.log(f"⏳ [尚有未結限價單] {self.symbol} order_id={ex_oid or cid}，跳過本輪防重複下單")
         return True
 

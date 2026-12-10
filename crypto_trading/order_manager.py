@@ -371,8 +371,34 @@ class OrderManager:
                     "error": err_msg,
                 }
         except Exception as e:
-            # 發生連線逾時或其他例外，進入 UNKNOWN 狀態
-            self.update_order_state(cid, OrderState.UNKNOWN, error_message=str(e))
+            err_s = str(e)
+            err_lo = err_s.lower()
+            is_det_reject = any(
+                tok in err_lo
+                for tok in (
+                    "-5022",
+                    "post only",
+                    "-2022",
+                    "reduceonly",
+                    "-2019",
+                    "margin is insufficient",
+                    "-4003",
+                    "-4164",
+                    "-1111",
+                    "-1013",
+                )
+            )
+            if is_det_reject:
+                self.update_order_state(cid, OrderState.REJECTED, error_message=err_s)
+                return {
+                    "success": False,
+                    "client_order_id": cid,
+                    "state": OrderState.REJECTED.value,
+                    "error": err_s,
+                    "message": "交易所確定性拒絕下單 (未進簿)，已標記 REJECTED",
+                }
+            # 發生連線逾時或其他不確定例外，進入 UNKNOWN 狀態
+            self.update_order_state(cid, OrderState.UNKNOWN, error_message=err_s)
             return {
                 "success": False,
                 "client_order_id": cid,
@@ -423,3 +449,127 @@ class OrderManager:
         except Exception as exc:
             logger.error("has_unknown_orders DB error (Fail-Closed -> True): %s", exc)
             return True
+
+    def reconcile_open_orders(
+        self,
+        remote_open_orders: list[dict[str, Any]],
+        *,
+        symbol: str | None = None,
+        fetch_order_fn: Any = None,
+        stale_ack_seconds: float = 300.0,
+    ) -> dict[str, int]:
+        """Reconcile persisted UNKNOWN / stale ACKNOWLEDGED / stale SUBMITTING locks against exchange state.
+
+        Any order not present in remote_open_orders whose age exceeds stale_ack_seconds (or whose
+        state is UNKNOWN and confirmed terminal/absent via fetch_order_fn or error payload) is transitioned
+        to FILLED / CANCELLED / REJECTED so transient/historical rows never deadlock trading forever.
+        """
+        summary = {"resolved_filled": 0, "resolved_cancelled": 0, "resolved_rejected": 0, "still_open": 0}
+        open_by_eid: set[str] = set()
+        open_by_cid: set[str] = set()
+        for ro in remote_open_orders or []:
+            if not isinstance(ro, dict):
+                continue
+            eid = str(ro.get("id") or ro.get("orderId") or "").strip()
+            cid = str(ro.get("clientOrderId") or ro.get("client_order_id") or ro.get("origClientOrderId") or "").strip()
+            if eid:
+                open_by_eid.add(eid)
+            if cid:
+                open_by_cid.add(cid)
+
+        candidates: list[tuple[str, str | None, str, str, str | None, str | None, str | None]] = []
+        try:
+            with _DB_LOCK:
+                conn = self._connect()
+                try:
+                    target_states = (
+                        OrderState.UNKNOWN.value,
+                        OrderState.ACKNOWLEDGED.value,
+                        OrderState.SUBMITTING.value,
+                    )
+                    if symbol:
+                        candidates = conn.execute(
+                            "SELECT client_order_id, exchange_order_id, symbol, state, error_message, updated_at, created_at "
+                            "FROM idempotent_orders WHERE symbol = ? AND state IN (?, ?, ?)",
+                            (str(symbol), *target_states),
+                        ).fetchall()
+                    else:
+                        candidates = conn.execute(
+                            "SELECT client_order_id, exchange_order_id, symbol, state, error_message, updated_at, created_at "
+                            "FROM idempotent_orders WHERE state IN (?, ?, ?)",
+                            target_states,
+                        ).fetchall()
+                finally:
+                    self._close_conn(conn)
+        except Exception as exc:
+            logger.warning("reconcile_open_orders query failed: %s", exc)
+            return summary
+
+        now_utc = datetime.now(timezone.utc)
+        stale_sec = max(0.0, float(stale_ack_seconds))
+        for cid, eid, sym, st, err_msg, upd_at, crt_at in candidates:
+            cid_s = str(cid or "")
+            eid_s = str(eid or "")
+            if (eid_s and eid_s in open_by_eid) or (cid_s and cid_s in open_by_cid):
+                summary["still_open"] += 1
+                continue
+
+            age_sec = stale_sec + 1.0
+            raw_ts = str(upd_at or crt_at or "").strip()
+            if raw_ts:
+                try:
+                    if raw_ts.endswith("Z"):
+                        raw_ts = raw_ts[:-1] + "+00:00"
+                    dt = datetime.fromisoformat(raw_ts)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    age_sec = (now_utc - dt.astimezone(timezone.utc)).total_seconds()
+                except Exception:
+                    age_sec = stale_sec + 1.0
+
+            err_low = str(err_msg or "").lower()
+            is_known_reject = any(tok in err_low for tok in ("-5022", "post only", "-2022", "-2019", "-4003", "-4164", "-1111"))
+            if st == OrderState.UNKNOWN.value and is_known_reject:
+                self.update_order_state(cid_s, OrderState.REJECTED, error_message=f"RECONCILED_REJECT:{err_msg or ''}")
+                summary["resolved_rejected"] += 1
+                continue
+
+            if age_sec < stale_sec and st != OrderState.UNKNOWN.value:
+                continue
+
+            new_state = OrderState.CANCELLED
+            note = f"RECONCILED_NOT_IN_OPEN_ORDERS (was={st})"
+            if callable(fetch_order_fn) and (eid_s or cid_s):
+                try:
+                    remote_info = fetch_order_fn(eid_s or cid_s, sym)
+                    rst = str((remote_info or {}).get("status") or "").strip().lower()
+                    if rst in ("open", "partially_filled", "new", "partially_filled"):
+                        summary["still_open"] += 1
+                        continue
+                    if rst in ("closed", "filled"):
+                        new_state = OrderState.FILLED
+                        note = f"RECONCILED_REMOTE_{rst.upper()}"
+                    elif rst in ("rejected", "failed"):
+                        new_state = OrderState.REJECTED
+                        note = f"RECONCILED_REMOTE_{rst.upper()}"
+                    elif rst in ("canceled", "cancelled", "expired"):
+                        new_state = OrderState.CANCELLED
+                        note = f"RECONCILED_REMOTE_{rst.upper()}"
+                except Exception as _fe_exc:
+                    if st == OrderState.UNKNOWN.value and age_sec < min(60.0, stale_sec):
+                        # Fresh UNKNOWN order without remote order confirmation yet -> keep safe if fetch errored ambiguously
+                        _fe_low = str(_fe_exc).lower()
+                        if "-2013" not in _fe_low and "order does not exist" not in _fe_low:
+                            continue
+                    note = f"RECONCILED_ABSENT ({_fe_exc})"
+            elif st == OrderState.UNKNOWN.value and age_sec < min(60.0, stale_sec):
+                continue
+
+            self.update_order_state(cid_s, new_state, error_message=note)
+            if new_state == OrderState.FILLED:
+                summary["resolved_filled"] += 1
+            elif new_state == OrderState.REJECTED:
+                summary["resolved_rejected"] += 1
+            else:
+                summary["resolved_cancelled"] += 1
+        return summary

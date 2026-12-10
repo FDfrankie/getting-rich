@@ -1558,6 +1558,18 @@ class BrainSubmitAPIMixin:
                             except Exception:
                                 _asi_bw_submitted = 0
 
+                        _pp_pure_ok = True
+                        _pp_pure_reason = ""
+                        try:
+                            if is_consultant_mode_enabled():
+                                _pp_pure_ok, _pp_pure_reason = self._check_consultant_pool_quotas(
+                                    submission_type="POWER_POOL_PURE",
+                                    power_pool_scope="PURE",
+                                    day_str=day,
+                                )
+                        except Exception:
+                            _pp_pure_ok = True
+
                         def _track_tier_rank(item: dict[str, Any]) -> tuple[int, float]:
                             _sett = item.get("settings") if isinstance(item.get("settings"), dict) else {}
                             _reg = str(item.get("region") or _sett.get("region") or "USA").strip().upper()
@@ -1577,6 +1589,9 @@ class BrainSubmitAPIMixin:
                                 power_pool_correlation=item.get("power_pool_correlation"),
                             )
                             _tname = str(_trk.get("track") or "REGULAR")
+                            if (not _pp_pure_ok) and _tname == "POWER_POOL_PURE":
+                                _pp_ret_sc = abs(safe_float(item.get("returns"), 0.0)) * 2.0 + safe_float(item.get("sharpe"), 0.0)
+                                return (9, -_pp_ret_sc)
                             # Tier 0: Double-dip CAC 2026 (CHN) + Bi-Weekly #5 High-Margin (CHN > 20bps, ASI > 16bps)
                             if _cac_live and _reg == "CHN":
                                 _cac_sc = score_cac_2026_ac_priority({**item, "region": "CHN", "delay": _dly})
@@ -1651,6 +1666,17 @@ class BrainSubmitAPIMixin:
         submitted_count = 0
         submitted_skels: set[str] = set()
         failed_corr_skels: dict[str, float] = {}  # P102: skel -> max failed sharpe for +10% ladder override
+        _blocked_pure_pp = False
+        try:
+            if is_consultant_mode_enabled():
+                _pp_chk_ok, _ = self._check_consultant_pool_quotas(
+                    submission_type="POWER_POOL_PURE",
+                    power_pool_scope="PURE",
+                    day_str=day,
+                )
+                _blocked_pure_pp = not _pp_chk_ok
+        except Exception:
+            _blocked_pure_pp = False
         mutated = False
         for row in eligible_rows:
             if submitted_count >= remaining:
@@ -1727,6 +1753,8 @@ class BrainSubmitAPIMixin:
                 if _track.get("track") in ("POWER_POOL_COMBINED", "POWER_POOL_PURE"):
                     _p116_sub_type = str(_track.get("submission_type") or "")
                     _p116_pp_scope = str(_track.get("power_pool_scope") or "")
+                if _blocked_pure_pp and str(_track.get("track") or "") == "POWER_POOL_PURE":
+                    continue
             except Exception as _trk_exc:
                 logger.debug("P116 track classification fallback: %s", _trk_exc)
             res = self.submit_alpha(
@@ -1759,6 +1787,8 @@ class BrainSubmitAPIMixin:
                     logger.debug("Could not mark candidate SUBMITTED for %s: %s", aid, _ok_exc)
             elif status_val in ("DAILY_QUOTA_REACHED", "AUTH_FAILED", "OFFLINE", "SUBMIT_TRANSIENT_ERROR"):
                 break
+            elif status_val == "CONSULTANT_POOL_QUOTA_BLOCKED" and "POWER_POOL_PURE" in str(res.get("error") or "").upper():
+                _blocked_pure_pp = True
             elif status_val in ("NEEDS_FULL_SIMULATE", "OLD_SIMULATION") or "OLD_SIMULATION" in str(res.get("error") or "") or "BLOCKED_QUICK_SIM_ONLY" in str(res.get("error") or ""):
                 # P110: auto-retire OLD_SIMULATION and QUICK_ONLY candidates from brain_candidate_pool
                 mutated = True
@@ -2237,6 +2267,19 @@ class BrainSubmitAPIMixin:
         _pre_sub_type = str(submission_type or os.getenv("BRAIN_SUBMISSION_MODE", "REGULAR") or "REGULAR").strip().upper()
         _pre_pp_scope = str(power_pool_scope or "").strip().upper()
         _is_pure_pp_verify = (_pre_sub_type in ("POWER_POOL", "POWER_POOL_PURE") or _pre_pp_scope == "PURE") and _pre_pp_scope != "COMBINED" and _pre_sub_type != "POWER_POOL_COMBINED"
+        if _is_pure_pp_verify and is_consultant_mode_enabled() and not _bypass_regular_daily_cap:
+            _pp_ok, _pp_reason = self._check_consultant_pool_quotas(
+                submission_type=_pre_sub_type or "POWER_POOL_PURE",
+                power_pool_scope=_pre_pp_scope or "PURE",
+                day_str=day_str,
+            )
+            if not _pp_ok and "POWER_POOL_" in str(_pp_reason):
+                return {
+                    "success": False,
+                    "status": "CONSULTANT_POOL_QUOTA_BLOCKED",
+                    "alpha_id": alpha_id,
+                    "error": _pp_reason,
+                }
         chk: dict[str, Any] = {}
         if enforce_checks:
             chk = self.verify_alpha_for_submission(str(alpha_id).strip(), is_power_pool=_is_pure_pp_verify)

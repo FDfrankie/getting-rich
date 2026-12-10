@@ -527,6 +527,7 @@ def _sync_headless_reconciliation(
         rem_pos = (adapter.fetch_positions() if hasattr(adapter, "fetch_positions") else []) or []
         bots_list = list(getattr(mgr, "bots", {}).values())
         rem_orders: list[dict[str, Any]] = []
+        _oo_ok_syms: set[str] = set()
         oo_fn = getattr(adapter, "fetch_open_orders", None)
         if callable(oo_fn):
             seen_syms: set[str] = set()
@@ -536,6 +537,7 @@ def _sync_headless_reconciliation(
                     seen_syms.add(bsym)
                     try:
                         rem_orders.extend(oo_fn(bsym) or [])
+                        _oo_ok_syms.add(bsym)
                     except Exception:
                         pass
         raw_eq = (bal or {}).get("total_equity")
@@ -585,6 +587,30 @@ def _sync_headless_reconciliation(
             local_balance=rem_eq,
             remote_balance=rem_eq,
         )
+        # P150: Reconcile SQLite idempotent_orders (UNKNOWN / stale ACKNOWLEDGED / stale SUBMITTING)
+        # per symbol whenever remote open orders were fetched cleanly.
+        if _oo_ok_syms:
+            _fetch_order_fn = getattr(adapter, "fetch_order", None)
+            _reconciled_oms: set[int] = set()
+            for b in bots_list:
+                bsym = getattr(b, "symbol", "")
+                bom = getattr(b, "order_manager", None)
+                if not bsym or bsym not in _oo_ok_syms or bom is None or not hasattr(bom, "reconcile_open_orders"):
+                    continue
+                if (id(bom), bsym) in _reconciled_oms:
+                    continue
+                _reconciled_oms.add((id(bom), bsym))
+                try:
+                    _rec_res = bom.reconcile_open_orders(
+                        rem_orders,
+                        symbol=bsym,
+                        fetch_order_fn=_fetch_order_fn if callable(_fetch_order_fn) else None,
+                        stale_ack_seconds=300.0,
+                    )
+                    if sum(_rec_res.get(k, 0) for k in ("resolved_filled", "resolved_cancelled", "resolved_rejected")) > 0:
+                        _emit_log(bot_logger, "info", f"[ORDER_LOCK_RECONCILED] {bsym}: {_rec_res}")
+                except Exception as _om_exc:
+                    _emit_log(bot_logger, "debug", f"[ORDER_LOCK_RECON_SKIP] {bsym}: {_om_exc}")
         return bool(recon_svc.is_ready_for_trading())
     except Exception as _recon_exc:
         _emit_log(bot_logger, "warning", f"[CRYPTO_RECON_ERROR] {_recon_exc}")
