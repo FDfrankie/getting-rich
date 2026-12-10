@@ -200,3 +200,62 @@ def test_brain_probe_propagation_alphas0_sort_and_funnel_burn_fixes(tmp_path: Pa
         "NEG_SHARPE",
     )
     assert kor_flip == 0
+
+
+def test_p152_country_group_purge_index_structural_brackets_and_trendline_trail(tmp_path: Path, monkeypatch) -> None:
+    import sqlite3
+    from worldquant_brain.local_cs_screener import infer_panel_groups
+    from crypto_trading.order_manager import OrderManager
+    from crypto_trading.strategies.cross_sectional_crypto_alpha import CrossSectionalStatArbRunner
+
+    # 1. infer_panel_groups provides real country mapping for COUNTRY neutralization
+    grp = infer_panel_groups(["AAPL", "7203.T", "AZN.L", "SAP.DE", "2330.TW", "005930.KS", "0700.HK", "600519.SS"])
+    assert list(grp["country"]) == ["USA", "JPN", "GBR", "DEU", "TWN", "KOR", "HKG", "CHN"]
+
+    # 2. purge_false_failures indexes funnel_reference_db & removes NULL/absent rows cleanly via NOT EXISTS
+    f_db = tmp_path / "purge_p152.db"
+    f = TwoStageAlphaFunnel(db_path=f_db)
+    with sqlite3.connect(str(f_db)) as conn:
+        conn.execute(
+            "INSERT INTO funnel_tried VALUES ('h_keep', 'rank(close)', '{}', 'STAGE1', 'pv1', '2026-12-10')"
+        )
+        conn.execute(
+            "INSERT INTO funnel_tried VALUES ('h_drop', 'rank(open)', '{}', 'STAGE1', 'pv1', '2026-12-10')"
+        )
+        conn.execute(
+            "INSERT INTO funnel_reference_db (sim_hash, expression, skeleton, settings_json, outcome, reason, sharpe, updated_at) "
+            "VALUES ('h_keep', 'rank(close)', 'rank(close)', '{}', 'PASSED', 'OK', 2.0, '2026-12-10')"
+        )
+        conn.commit()
+    p_res = f.purge_false_failures()
+    assert p_res["before_tried"] == 2 and p_res["after_tried"] == 1
+
+    # 3. Structural chart SL/TP + trendline trailing lock on CryptoTradingBot
+    monkeypatch.setenv("STATE_DB_PATH", str(tmp_path / "st_p152.db"))
+    bot = CryptoTradingBot(symbol="ETH/USDT", exec_timeframe="5m")
+    bot.position_side = "LONG"
+    bot.position = 1.0
+    bot.entry_price = 2000.0
+    bot.active_stop_loss = 1950.0  # wider initial 2.5*ATR
+    bot.active_take_profit = 2070.0
+    chart_row = {
+        "sr_support": 1978.0,
+        "tl_up_support": 1982.0,
+        "fib_ext_1272_long": 2110.0,
+        "fib_ext_1618_long": 2150.0,
+    }
+    bot.apply_structural_chart_brackets("LONG", 2000.0, 20.0, chart_row)
+    # SL tightened right below rising trendline support 1982 - 0.25*20 = 1977.0 (> 1950.0)
+    assert bot.active_stop_loss == 1977.0
+    # TP extended to Fib 1.272 extension 2110.0 (>= 1.8 R:R)
+    assert bot.active_take_profit == 2110.0
+
+    # Trendline trailing lock raises SL when price advances >= 1.0*ATR above entry
+    bot.ratchet_trendline_stop("LONG", 2040.0, 20.0, {"tl_up_support": 2015.0})
+    assert bot.active_stop_loss == 2010.0
+
+    # 4. CrossSectionalStatArbRunner accepts OrderManager cleanly
+    om = OrderManager(db_path=str(tmp_path / "sa_om.db"))
+    runner = CrossSectionalStatArbRunner(order_manager=om, state_path=tmp_path / "sa_st.json")
+    assert runner.order_manager is om
+

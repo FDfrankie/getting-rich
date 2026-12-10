@@ -706,7 +706,8 @@ def _run_headless_crypto_loop(
     ):
         try:
             from crypto_trading.strategies.cross_sectional_crypto_alpha import CrossSectionalStatArbRunner
-            _statarb_runner = CrossSectionalStatArbRunner(excluded_symbols=syms)
+            _sa_om = getattr(next(iter(getattr(mgr, "bots", {}).values()), None), "order_manager", None)
+            _statarb_runner = CrossSectionalStatArbRunner(excluded_symbols=syms, order_manager=_sa_om)
         except Exception as _sa_exc:
             _emit_log(bot_logger, "warning", f"[STATARB_INIT_WARN] {_sa_exc}")
     cycle = 0

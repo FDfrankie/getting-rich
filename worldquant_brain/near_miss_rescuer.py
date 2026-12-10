@@ -567,8 +567,12 @@ def run_offline_cooldown_prescreen_cycle(
         prof = get_region_profile(reg_u)
         neut = str(prof.preferred_neutralizations[0] if prof.preferred_neutralizations else "SUBINDUSTRY")
         _is_uncal = reg_u in LOW_CALIBRATION_PV_REGIONS
-        eff_sh = float(min_local_sharpe) * 1.25 if reg_u == "CHN" else (float(min_local_sharpe) * 1.60 if _is_uncal else float(min_local_sharpe))
-        eff_fit = max(0.45, round(eff_sh * 0.62, 2))
+        if candidate_expressions is None and reg_u in ("GLB", "IND"):
+            eff_sh = max(float(min_local_sharpe) * 1.35, 1.80)
+            eff_fit = max(1.25, round(eff_sh * 0.68, 2))
+        else:
+            eff_sh = float(min_local_sharpe) * 1.25 if reg_u == "CHN" else (float(min_local_sharpe) * 1.60 if _is_uncal else float(min_local_sharpe))
+            eff_fit = max(0.45, round(eff_sh * 0.62, 2))
         res_list = prescreen_candidates(
             exprs,
             panel,

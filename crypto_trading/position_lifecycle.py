@@ -225,5 +225,71 @@ class PositionLifecycleMixin:
         self._init_or_ratchet_stops(side, current_price, atr)
         return False
 
+    def apply_structural_chart_brackets(self, side: str, entry_px: float, atr: float, row: Any) -> None:
+        """Anchor initial SL behind swing S/R or trendline support & extend TP toward Fib 1.272/1.618 when R:R >= 1.8."""
+        import math
+
+        if row is None or entry_px <= 0.0 or atr <= 0.0:
+            return
+        _getter = row.get if hasattr(row, "get") else (lambda k, d=None: getattr(row, k, d))
+        _eff_max_sl_pct = float(getattr(self.strategy, "max_stop_loss_pct", 0.0) or self.max_stop_loss_pct or 0.08)
+        _sl_mult = float(getattr(self.strategy, "sl_atr_mult", 0.0) or 2.0)
+
+        def _num(key: str) -> float:
+            try:
+                v = float(_getter(key, float("nan")))
+                return v if (math.isfinite(v) and v > 0.0) else float("nan")
+            except (TypeError, ValueError):
+                return float("nan")
+
+        if side == "LONG":
+            sup_cands = [x for x in (_num("sr_support"), _num("tl_up_support")) if math.isfinite(x)]
+            valid_sups = [s for s in sup_cands if (entry_px - _sl_mult * atr) <= s <= (entry_px - 0.70 * atr)]
+            if valid_sups:
+                struct_sl = max(valid_sups) - 0.25 * atr
+                floor_sl = entry_px * (1.0 - _eff_max_sl_pct)
+                self.active_stop_loss = max(self.active_stop_loss, max(struct_sl, floor_sl))
+            if self.active_take_profit > 0.0:
+                risk = max(entry_px - self.active_stop_loss, 0.5 * atr)
+                tp_cands = [x for x in (_num("fib_ext_1272_long"), _num("fib_ext_1618_long"), _num("sr_resistance")) if math.isfinite(x) and x >= entry_px + 1.8 * risk]
+                if tp_cands:
+                    best_tp = min(max(self.active_take_profit, min(tp_cands)), entry_px + 7.5 * atr)
+                    self.active_take_profit = float(best_tp)
+        elif side == "SHORT" and not bool(getattr(self, "pyramid_managed_stop", False)):
+            res_cands = [x for x in (_num("sr_resistance"), _num("tl_dn_resist")) if math.isfinite(x)]
+            valid_res = [r for r in res_cands if (entry_px + 0.70 * atr) <= r <= (entry_px + _sl_mult * atr)]
+            if valid_res:
+                struct_sl = min(valid_res) + 0.25 * atr
+                ceil_sl = entry_px * (1.0 + _eff_max_sl_pct)
+                self.active_stop_loss = min(self.active_stop_loss, min(struct_sl, ceil_sl)) if self.active_stop_loss > 0.0 else min(struct_sl, ceil_sl)
+            if self.active_take_profit > 0.0:
+                risk = max(self.active_stop_loss - entry_px, 0.5 * atr) if self.active_stop_loss > 0.0 else _sl_mult * atr
+                tp_cands = [x for x in (_num("fib_ext_1272_short"), _num("fib_ext_1618_short"), _num("sr_support")) if math.isfinite(x) and 0.0 < x <= entry_px - 1.8 * risk]
+                if tp_cands:
+                    best_tp = max(min(self.active_take_profit, max(tp_cands)), max(1e-8, entry_px - 7.5 * atr))
+                    self.active_take_profit = float(best_tp)
+
+    def ratchet_trendline_stop(self, side: str, current_price: float, atr: float, row: Any) -> None:
+        """Snap trailing stop along confirmed causal ascending/descending trendline once in >= 1.0*ATR profit."""
+        import math
+
+        if row is None or current_price <= 0.0 or atr <= 0.0 or self.entry_price <= 0.0:
+            return
+        if bool(getattr(self, "pyramid_managed_stop", False)):
+            return
+        _getter = row.get if hasattr(row, "get") else (lambda k, d=None: getattr(row, k, d))
+        try:
+            if side == "LONG" and (current_price - self.entry_price) >= 1.0 * atr:
+                tl = float(_getter("tl_up_support", float("nan")))
+                if math.isfinite(tl) and self.entry_price < tl < current_price - 0.35 * atr:
+                    self.active_stop_loss = max(self.active_stop_loss, tl - 0.25 * atr)
+            elif side == "SHORT" and (self.entry_price - current_price) >= 1.0 * atr:
+                tl = float(_getter("tl_dn_resist", float("nan")))
+                if math.isfinite(tl) and (current_price + 0.35 * atr) < tl < self.entry_price:
+                    cand_sl = tl + 0.25 * atr
+                    self.active_stop_loss = min(self.active_stop_loss, cand_sl) if self.active_stop_loss > 0.0 else cand_sl
+        except (TypeError, ValueError):
+            pass
+
 
 __all__ = ["PositionLifecycleMixin"]

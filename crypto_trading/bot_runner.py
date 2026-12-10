@@ -1165,6 +1165,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 bar_open=bar_open,
             ):
                 return
+            if hasattr(self, "ratchet_trendline_stop"):
+                self.ratchet_trendline_stop(self.position_side, current_price, atr, curr)
 
         # 2.05 P104/P107: Multi-Layer FloatingProfitPyramider (60k->40k >= +400% crash engine + emergency deleveraging)
         if (
@@ -1628,6 +1630,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                     self.active_stop_loss = float(_init_ps.latched_base_sl)
                         else:
                             self._init_or_ratchet_stops(self.position_side, self.entry_price, atr)
+                            if hasattr(self, "apply_structural_chart_brackets"):
+                                self.apply_structural_chart_brackets(self.position_side, self.entry_price, atr, curr)
                 else:
                     if not (isinstance(self.pending_limit_order, dict) and self.pending_limit_order.get("state") == "ACKNOWLEDGED"):
                         self.pending_limit_order = None

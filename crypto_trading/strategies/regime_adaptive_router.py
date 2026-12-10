@@ -123,7 +123,7 @@ class RegimeAdaptiveRouter(BaseStrategy):
         var1 = r1.rolling(hurst_window, min_periods=16).var()
         var4 = r4.rolling(hurst_window, min_periods=16).var()
         vr = (var4 / (4.0 * np.maximum(var1, 1e-12))).replace([np.inf, -np.inf], np.nan)
-        hurst = (0.5 + 0.5 * np.log2(np.maximum(vr, 1e-6))).fillna(0.5).clip(0.1, 0.9).to_numpy(dtype=np.float64)
+        hurst = (0.5 + 0.25 * np.log2(np.maximum(vr, 1e-6))).fillna(0.5).clip(0.1, 0.9).to_numpy(dtype=np.float64)
         return er, hurst
 
     def compute_neutral_sleeve_weights(

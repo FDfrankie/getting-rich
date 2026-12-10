@@ -91,26 +91,30 @@ class InstitutionalAlphaRouter(BaseStrategy):
         er = (net_change / sum_abs_change).fillna(0.0).clip(0.0, 1.0)
         out["KAUFMAN_ER"] = er
 
-        # 2. Cumulative Volume Delta (CVD) & CVD Divergence (rolling 12-bar causal)
+        # 2. Causal Pivot-Confirmed Cumulative Volume Delta (CVD) & Divergence (falls back cleanly on short history)
         signed_vol = ofi * vol
         cvd_roll = signed_vol.rolling(30, min_periods=10).sum()
-        prev_low_12 = low.shift(1).rolling(12, min_periods=6).min()
-        prev_high_12 = high.shift(1).rolling(12, min_periods=6).max()
-        prev_cvd_low_12 = cvd_roll.shift(1).rolling(12, min_periods=6).min()
-        prev_cvd_high_12 = cvd_roll.shift(1).rolling(12, min_periods=6).max()
-
-        # Bullish CVD divergence: price sweeps below prior 12-bar low, but CVD is strictly higher than prior 12-bar CVD low
-        bull_cvd_div = (low < prev_low_12) & (cvd_roll > prev_cvd_low_12) & (close > low + 0.35 * (high - low))
-        bear_cvd_div = (high > prev_high_12) & (cvd_roll < prev_cvd_high_12) & (close < high - 0.35 * (high - low))
+        try:
+            from crypto_trading.chart_patterns import compute_trader_chart_features
+            _ch_inst = compute_trader_chart_features(out, swing_left=4, swing_right=2)
+            bull_cvd_div = _ch_inst["cvd_bull_div"]
+            bear_cvd_div = _ch_inst["cvd_bear_div"]
+            liq_sweep_bull = _ch_inst["liq_sweep_long"]
+            liq_sweep_bear = _ch_inst["liq_sweep_short"]
+        except Exception:
+            prev_low_12 = low.shift(1).rolling(12, min_periods=6).min()
+            prev_high_12 = high.shift(1).rolling(12, min_periods=6).max()
+            prev_cvd_low_12 = cvd_roll.shift(1).rolling(12, min_periods=6).min()
+            prev_cvd_high_12 = cvd_roll.shift(1).rolling(12, min_periods=6).max()
+            bull_cvd_div = (low < prev_low_12) & (cvd_roll > prev_cvd_low_12) & (close > low + 0.35 * (high - low))
+            bear_cvd_div = (high > prev_high_12) & (cvd_roll < prev_cvd_high_12) & (close < high - 0.35 * (high - low))
+            swing_low = low.shift(1).rolling(self.swing_window, min_periods=10).min()
+            swing_high = high.shift(1).rolling(self.swing_window, min_periods=10).max()
+            liq_sweep_bull = (low < swing_low) & (close > swing_low)
+            liq_sweep_bear = (high > swing_high) & (close < swing_high)
         out["CVD_ROLL"] = cvd_roll.fillna(0.0)
         out["BULL_CVD_DIV"] = bull_cvd_div.fillna(False)
         out["BEAR_CVD_DIV"] = bear_cvd_div.fillna(False)
-
-        # 3. Liquidity-Pool Stop-Hunt Sweep (breaks rolling N-bar swing extreme & closes back inside!)
-        swing_low = low.shift(1).rolling(self.swing_window, min_periods=10).min()
-        swing_high = high.shift(1).rolling(self.swing_window, min_periods=10).max()
-        liq_sweep_bull = (low < swing_low) & (close > swing_low)
-        liq_sweep_bear = (high > swing_high) & (close < swing_high)
         out["LIQ_SWEEP_BULL"] = liq_sweep_bull.fillna(False)
         out["LIQ_SWEEP_BEAR"] = liq_sweep_bear.fillna(False)
 

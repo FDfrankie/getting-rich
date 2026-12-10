@@ -103,19 +103,21 @@ class FloatingProfitPyramider:
         state: PyramidState,
         oi_flush_pct: float = 0.0,
         skew_25d_zscore: float = 0.0,
+        committed_margin_usdt: float = 0.0,
     ) -> dict[str, Any]:
         if mark_px <= 0.0 or qty <= 0.0:
             return {"action": "HOLD", "delta_qty": 0.0, "reason": "NO_POSITION"}
 
+        eff_balance = max(0.0, float(realized_balance) - max(0.0, float(committed_margin_usdt or 0.0)))
         upnl = qty * (avg_entry_px - mark_px)
-        equity = realized_balance + upnl
+        equity = eff_balance + upnl
         if equity <= 0.0:
             return {"action": "HOLD", "delta_qty": 0.0, "reason": "ZERO_EQUITY"}
 
         if state.peak_favorable_px <= 0.0 or mark_px < state.peak_favorable_px:
             state.peak_favorable_px = mark_px
 
-        liq_buf = compute_short_liq_buffer_pct(mark_px, avg_entry_px, realized_balance, qty, mmr=self.cfg.mmr)
+        liq_buf = compute_short_liq_buffer_pct(mark_px, avg_entry_px, eff_balance, qty, mmr=self.cfg.mmr)
 
         # 1. Emergency Deleveraging if liquidation buffer breaches 10%
         if liq_buf < self.cfg.emergency_delev_liq_pct:

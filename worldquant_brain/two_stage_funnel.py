@@ -1365,7 +1365,17 @@ class TwoStageAlphaFunnel:
     def _load_reference_guards(
         self, conn: sqlite3.Connection
     ) -> tuple[set[str], list[frozenset[str]]]:
-        """Load skeletons + Min-Max Push-Pull anchors (winning pull motifs + severity-weighted bad repulsion)."""
+        """Load skeletons + Min-Max Push-Pull anchors (cached by DB row counts to avoid redundant AST scans)."""
+        try:
+            _tbls = {t[0] for t in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            _c_ref = int(conn.execute("SELECT COUNT(*) FROM funnel_reference_db").fetchone()[0] or 0) if "funnel_reference_db" in _tbls else 0
+            _c_pool = int(conn.execute("SELECT COUNT(*) FROM brain_candidate_pool").fetchone()[0] or 0) if "brain_candidate_pool" in _tbls else 0
+            _sig = (_c_ref, _c_pool)
+        except Exception:
+            _tbls = set()
+            _sig = (-1, -1)
+        if getattr(self, "_db_ref_guards_sig", None) == _sig and hasattr(self, "_cached_ref_guards"):
+            return self._cached_ref_guards
         rows = conn.execute(
             """
             SELECT expression, skeleton, outcome, sharpe, settings_json
@@ -1429,7 +1439,10 @@ class TwoStageAlphaFunnel:
             _logger.debug("Reference guard load skipped: %s", _guard_exc)
         self._minmax_good_anchors = good_anchors[:250]
         self._minmax_bad_anchors = bad_anchors[:400]
-        return submitted_or_passed_skeletons, failure_tokens
+        _res_guards = (submitted_or_passed_skeletons, failure_tokens)
+        self._cached_ref_guards = _res_guards
+        self._db_ref_guards_sig = _sig
+        return _res_guards
 
     def compute_minmax_push_pull_score(self, expression: str, *, region: str = "USA") -> tuple[float, float]:
         """Score candidate via contrastive Min-Max Push-Pull: pull toward winning motifs, push from severe bad alphas."""
@@ -1805,8 +1818,13 @@ class TwoStageAlphaFunnel:
             eff_datasets_fields = self._rank_and_prune_regional_datasets(conn, datasets_fields, region=_cur_region)
             arms = self._ucb_rank_arms(conn, list(eff_datasets_fields.keys()), active_probes, region=_cur_region)
             submitted_skels, failure_toks = self._load_reference_guards(conn)
-            # P30/P107: Inject untried curated v8 seeds filtered by 10-region Gold whitelist (exclude KOR/TWN/HKG)
+            # P30/P107: Inject untried curated v8 seeds filtered by 10-region Gold whitelist & live fields
             active_ds_low = {str(k).lower() for k in eff_datasets_fields.keys()}
+            _avail_toks_low = {
+                str(f[4:] if str(f).startswith("VEC:") else f).lower()
+                for fl in eff_datasets_fields.values()
+                for f in (fl or ())
+            } | {"close", "open", "high", "low", "volume", "vwap", "returns", "adv20", "cap", "sharesout", "sector", "industry", "subindustry", "market", "country", "exchange", "currency", "std", "hump", "driver", "range", "lag", "rettype"}
             max_econ = min(3, max(1, batch_size))
             econ_added = 0
             for seed in filter_v8_seeds_for_region(_cur_region, V8_ECONOMIC_HYPOTHESIS_SEEDS):
@@ -1816,6 +1834,10 @@ class TwoStageAlphaFunnel:
                 if active_ds_low and s_ds.lower() not in active_ds_low and len(active_ds_low) == 1:
                     continue
                 s_expr = str(seed["expression"])
+                if len(eff_datasets_fields) >= 6 and _avail_toks_low:
+                    _s_toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", s_expr)}
+                    if any(t not in _avail_toks_low for t in _s_toks):
+                        continue
                 s_sett = dict(self.base_settings)
                 s_sett.update(default_sim_profile_for_dataset(s_ds))
                 if seed.get("neutralization"):
@@ -2559,6 +2581,10 @@ class TwoStageAlphaFunnel:
             before_tried = int(conn.execute("SELECT COUNT(*) FROM funnel_tried").fetchone()[0] or 0)
             before_ref = int(conn.execute("SELECT COUNT(*) FROM funnel_reference_db").fetchone()[0] or 0)
 
+            # P152: Ensure indexes exist so 600k+ purge runs in <0.5s via NOT EXISTS instead of O(N*M) NOT IN scan
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_funnel_ref_simhash ON funnel_reference_db(sim_hash)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_funnel_tried_simhash ON funnel_tried(sim_hash)")
+
             # 1. Remove REJECTED rows in funnel_reference_db that have NULL sharpe (unsimulated API failures)
             cur_ref = conn.execute(
                 "DELETE FROM funnel_reference_db WHERE UPPER(outcome) = 'REJECTED' AND sharpe IS NULL"
@@ -2568,8 +2594,9 @@ class TwoStageAlphaFunnel:
             # 2. Remove funnel_tried rows that do NOT have a real simulated entry (sharpe IS NOT NULL) in funnel_reference_db
             cur_tried = conn.execute(
                 """DELETE FROM funnel_tried
-                   WHERE sim_hash NOT IN (
-                       SELECT sim_hash FROM funnel_reference_db WHERE sharpe IS NOT NULL
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM funnel_reference_db r
+                       WHERE r.sim_hash = funnel_tried.sim_hash AND r.sharpe IS NOT NULL
                    )"""
             )
             deleted_tried = int(cur_tried.rowcount or 0)

@@ -812,11 +812,14 @@ def prescreen_candidates(
     max_bypass_count = max(1, int(len(expressions) * max(0.0, min(1.0, float(max_bypass_ratio)))))
     bypass_count = 0
 
+    _reg_decay = 8 if reg_u == "CHN" else (6 if reg_u in ("ASI", "GLB") else 4)
+
     def _eval_and_score(expr_txt: str) -> tuple[pd.Series, dict[str, float]]:
         alpha_df = evaluate_fastexpr(expr_txt, enriched_panel, groups=groups)
         return backtest_local_alpha(
             alpha_df,
             enriched_panel["close"],
+            decay=_reg_decay,
             cost_bps=float(cost_bps),
             neutralization=neutralization,
             groups=groups,

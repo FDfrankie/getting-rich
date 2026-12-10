@@ -281,6 +281,13 @@ def infer_panel_groups(columns: Sequence[Any]) -> dict[str, pd.Series]:
     sec_vals: list[str] = []
     ind_vals: list[str] = []
     sub_vals: list[str] = []
+    ctry_vals: list[str] = []
+    _suffix_ctry = {
+        ".T": "JPN", ".L": "GBR", ".DE": "DEU", ".TW": "TWN", ".KS": "KOR",
+        ".KQ": "KOR", ".HK": "HKG", ".SS": "CHN", ".SZ": "CHN", ".SA": "BRA",
+        ".TO": "CAN", ".NS": "IND", ".BO": "IND", ".AS": "NLD", ".PA": "FRA",
+        ".SW": "CHE", ".MI": "ITA", ".MC": "ESP",
+    }
     for c in cols:
         key = c.strip().upper()
         if key in live_map:
@@ -296,13 +303,16 @@ def infer_panel_groups(columns: Sequence[Any]) -> dict[str, pd.Series]:
             sec = _STATIC_SECTOR_HINTS[h % len(_STATIC_SECTOR_HINTS)]
             ind = f"{sec}_G{(h >> 4) % 3}"
             sub = f"{ind}_S{(h >> 8) % 2}"
+        ctry = next((v for suf, v in _suffix_ctry.items() if key.endswith(suf)), "USA")
         sec_vals.append(sec)
         ind_vals.append(ind)
         sub_vals.append(sub)
+        ctry_vals.append(ctry)
     return {
         "sector": pd.Series(sec_vals, index=columns, dtype=object),
         "industry": pd.Series(ind_vals, index=columns, dtype=object),
         "subindustry": pd.Series(sub_vals, index=columns, dtype=object),
+        "country": pd.Series(ctry_vals, index=columns, dtype=object),
     }
 
 

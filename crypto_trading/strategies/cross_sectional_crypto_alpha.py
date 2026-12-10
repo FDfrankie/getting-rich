@@ -198,7 +198,9 @@ class CrossSectionalStatArbRunner:
         gross_sleeve_pct: float = 0.25,
         min_trade_notional_usdt: float = 25.0,
         state_path: str | Path | None = None,
+        order_manager: Any | None = None,
     ) -> None:
+        self.order_manager = order_manager
         excl = {self._norm_sym(s) for s in (excluded_symbols or ())}
         self.universe: tuple[str, ...] = tuple(
             self._norm_sym(s) for s in universe if self._norm_sym(s) not in excl
@@ -333,6 +335,7 @@ class CrossSectionalStatArbRunner:
             )
             try:
                 _placed_maker = False
+                _om = getattr(self, "order_manager", None)
                 if callable(getattr(adapter, "fetch_ticker", None)):
                     try:
                         _tkr = adapter.fetch_ticker(sym) or {}
@@ -341,14 +344,28 @@ class CrossSectionalStatArbRunner:
                         _tk = max(float(getattr(spec, "price_tick", 0.0) or 0.0), 1e-8)
                         _lim_px = (min(_b, _a - _tk) if _b > 0 and _a > 0 else (px - _tk)) if side == "BUY" else (max(_a, _b + _tk) if _b > 0 and _a > 0 else (px + _tk))
                         if _lim_px > 0.0:
-                            _m_res = adapter.place_order(symbol=sym, side=side, order_type="limit", amount=qty, price=_lim_px, reduce_only=reduce_only, post_only=True, time_in_force="GTX")
+                            if _om is not None and hasattr(_om, "execute_with_idempotency"):
+                                _m_res = _om.execute_with_idempotency(
+                                    client=adapter, symbol=sym, side=side, order_type="limit", amount=qty,
+                                    price=_lim_px, reduce_only=reduce_only, post_only=True, time_in_force="GTX",
+                                    client_tag=f"sa_gtx_{int(now_ts // 60)}_{sym}",
+                                )
+                            else:
+                                _m_res = adapter.place_order(symbol=sym, side=side, order_type="limit", amount=qty, price=_lim_px, reduce_only=reduce_only, post_only=True, time_in_force="GTX")
                             if isinstance(_m_res, dict) and _m_res.get("success") is not False:
                                 ord_res = _m_res
                                 _placed_maker = True
                     except Exception:
                         _placed_maker = False
                 if not _placed_maker:
-                    ord_res = adapter.place_order(symbol=sym, side=side, order_type="market", amount=qty, reduce_only=reduce_only)
+                    if _om is not None and hasattr(_om, "execute_with_idempotency"):
+                        ord_res = _om.execute_with_idempotency(
+                            client=adapter, symbol=sym, side=side, order_type="market", amount=qty,
+                            price=px, reduce_only=reduce_only, post_only=False, time_in_force="IOC",
+                            client_tag=f"sa_mkt_{int(now_ts // 60)}_{sym}",
+                        )
+                    else:
+                        ord_res = adapter.place_order(symbol=sym, side=side, order_type="market", amount=qty, reduce_only=reduce_only)
                 if isinstance(ord_res, dict) and ord_res.get("success") is False:
                     failed += 1
                     if bot_logger:
