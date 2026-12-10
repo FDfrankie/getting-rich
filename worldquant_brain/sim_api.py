@@ -126,7 +126,7 @@ class BrainSimAPIMixin:
                 if attempt >= max_retries:
                     _detail_429 = mask_sensitive_data(str(getattr(response, "text", "") or "")[:240])
                     raise requests.HTTPError(
-                        f"429 Client Error: Too Many Requests ({_detail_429}) for url: {url}",
+                        f"429 Client Error: Too Many Requests ({_detail_429}) for url: {submit_url}",
                         response=response,
                     )
                 time.sleep(retry_after)
