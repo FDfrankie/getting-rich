@@ -641,7 +641,9 @@ def compile_kb(
         for r in top_crypto_rules
     ) or "- (No explicit implementation_rule entries found)"
 
-    hot_md = f"""# Antigravity Quant — Unified AI Hot Index (`{b_path.name}` + `{c_path.name if c_path else 'N/A'}`)
+    hot_md = f"""MANDATORY FIRST READ: docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md
+
+# Antigravity Quant — Unified AI Hot Index (`{b_path.name}` + `{c_path.name if c_path else 'N/A'}`)
 
 > **STOP! Never open raw `.json.gz` KBs (`~{total_raw_tokens:,}` combined tokens).**
 > 1. Read this single file (~2.5K tokens, **99.97% token reduction**) + `PATCH_REGISTRY.json` + `docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md`.

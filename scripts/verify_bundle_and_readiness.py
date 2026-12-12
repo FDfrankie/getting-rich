@@ -26,6 +26,7 @@ def verify_readiness(root: Path | None = None) -> dict[str, object]:
         "GEMINI.md",
         "PATCH_REGISTRY.json",
         "PROJECT_MANIFEST.json",
+        "docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md",
         "docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md",
         "docs/AI_QUANT_HOT_INDEX.md",
         "docs/AI_SURVEY_AND_LIFECYCLE_REGISTRY.md",

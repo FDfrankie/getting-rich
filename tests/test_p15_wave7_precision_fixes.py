@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -73,7 +74,8 @@ class TestP15Wave7PrecisionFixes(unittest.TestCase):
     def test_auth_manager_thread_safe_cleanup_and_no_dead_csrf_dict(self) -> None:
         auth = AuthManager(max_sessions=10)
         self.assertFalse(hasattr(auth, "csrf_tokens"))
-        sid_old = auth.create_session("u1", Role.VIEWER, ttl=-1)
+        sid_old = auth.create_session("u1", Role.VIEWER, ttl=3600)
+        auth.sessions[sid_old]["expires_at"] = time.time() - 1
         sid_new = auth.create_session("u2", Role.ADMIN, ttl=3600)
         self.assertIsNone(auth.get_session(sid_old))
         self.assertIsNotNone(auth.get_session(sid_new))

@@ -1,3 +1,5 @@
+MANDATORY FIRST READ: docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md
+
 # CLAUDE.md — Thin Pointer (SSOT = AGENTS.md)
 
 All operational rules, resource paths, Windows Task Scheduler single-instance restart procedures, and safety red lines are governed exclusively by [`AGENTS.md`](AGENTS.md).

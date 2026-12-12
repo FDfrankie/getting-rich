@@ -1,3 +1,5 @@
+MANDATORY FIRST READ: docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md
+
 # Antigravity Quant — Unified AI Hot Index (`worldquant_brain_official_kb_v502_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz`)
 
 > **STOP! Never open raw `.json.gz` KBs (`~12,660,664` combined tokens).**

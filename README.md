@@ -1,3 +1,5 @@
+MANDATORY FIRST READ: docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md
+
 # Antigravity Quant
 
 Dual-track 24/7 quantitative research & trading engine governed by [`AGENTS.md`](AGENTS.md) (Master Control Contract & AI Resource Map) and [`PATCH_REGISTRY.json`](PATCH_REGISTRY.json):

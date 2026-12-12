@@ -1,6 +1,8 @@
+MANDATORY FIRST READ: docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md
+
 # Antigravity Quant — Master Control Contract & AI Resource Map
 
-> **Single Source of Truth**: This file is the primary operational contract and unified resource map for all AI agents (`agy`, Claude Code, Codex, Gemini) operating on `FDfrankie/getting-rich`. Keep edits BOM-free UTF-8 with pure LF (`\n`).
+> **Single Source of Truth**: This file is the primary operational contract and unified resource map for all AI agents (`agy`, Claude Code, Codex, Gemini) operating on `FDfrankie/getting-rich`, paired with [`docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md`](docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md). Keep edits BOM-free UTF-8 with pure LF (`\n`).
 
 ## 1. AI Fast-Bootstrap (Read First Every Session)
 1. Inspect `_staging/` for pending `PATCH_P###_AUTO_*.md` or `PENDING_UPGRADE_*.json`: apply ascending by `P###`, verify, and Delete-After-Apply.

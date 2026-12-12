@@ -37,6 +37,7 @@
   },
   "governance_docs": {
     "agent_contract": "AGENTS.md",
+    "alpha_yield_playbook": "docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md",
     "survey_and_lifecycle_registry": "docs/AI_SURVEY_AND_LIFECYCLE_REGISTRY.md",
     "brain_submission_rules": "docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md",
     "staging_readme": "_staging/README.md"

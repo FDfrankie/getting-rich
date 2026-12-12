@@ -159,6 +159,7 @@ def test_miner_dispatches_new_sims_before_existing_alpha_rescue(tmp_path: Path, 
         ]
 
     with (
+        patch("worldquant_brain.ai_tuned_pool_loader.load_ai_tuned_pool_batch", return_value=[]),
         patch("worldquant_brain.miner_service.simulate_multi_alpha", side_effect=_fake_sim),
         patch("worldquant_brain.miner_service.fetch_dataset_fields", return_value=["close", "open", "high", "low", "volume"]),
     ):

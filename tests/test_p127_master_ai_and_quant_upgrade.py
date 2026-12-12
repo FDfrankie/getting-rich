@@ -70,6 +70,9 @@ def test_p127_unified_local_state_dir_and_readiness_gate(tmp_path: Path):
     # Verify readiness gate passes on valid structure
     for rel in (
         "AGENTS.md", "CLAUDE.md", "GEMINI.md", "docs/AI_QUANT_HOT_INDEX.md",
+        "docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md",
+        "docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md",
+        "docs/AI_SURVEY_AND_LIFECYCLE_REGISTRY.md",
         "data_persistence/kb_runtime_seeds.json", "data_persistence/crypto_kb_runtime_rules.json",
         "scripts/compile_kb_for_ai_and_runtime.py", "scripts/index_all_project_data.py", "scripts/query_kb_index.py",
     ):

@@ -1,3 +1,5 @@
+MANDATORY FIRST READ: docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md
+
 # GEMINI.md — Thin Pointer (SSOT = AGENTS.md)
 
 All architecture contracts, AI resource paths, Windows Task Scheduler single-instance rules, safety red lines, and 5-namespace search workflows are governed exclusively by [`AGENTS.md`](AGENTS.md):
