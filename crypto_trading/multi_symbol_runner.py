@@ -139,7 +139,7 @@ class MultiSymbolBotManager:
         for prof in (secondary_profiles or []):
             if not isinstance(prof, dict):
                 continue
-            p_sym = str(prof.get("symbol") or "").strip().upper()
+            p_sym = _normalize_usdt_symbol(str(prof.get("symbol") or ""))
             p_tf = str(prof.get("timeframe") or "4h").strip().lower()
             p_strat_name = str(prof.get("strategy") or "cta_trend_4h").strip().lower()
             if not p_sym:
@@ -165,7 +165,45 @@ class MultiSymbolBotManager:
             attach_bot_safety_context(sec_bot, reconciliation_service)
             self.bots[slot_key] = sec_bot
         if self.portfolio_allocator is None:
-            self.portfolio_allocator = PortfolioRiskAllocator(max_open_positions=max(4, len(self.bots)))
+            _env_max_pos = int(os.getenv("CRYPTO_MAX_OPEN_POSITIONS", "4") or 4)
+            self.portfolio_allocator = PortfolioRiskAllocator(max_open_positions=max(1, min(_env_max_pos, max(2, len(self.bots)))))
+
+    def sync_external_positions(self, force: bool = False) -> dict[str, float]:
+        """Sync exchange positions for symbols NOT managed by self.bots into external_positions_notional."""
+        adapter = self.exchange_adapter
+        if adapter is None:
+            return dict(getattr(self, "external_positions_notional", None) or {})
+        now_m = time.monotonic()
+        if not force and (now_m - float(getattr(self, "_last_ext_sync_ts", 0.0))) < 30.0:
+            return dict(getattr(self, "external_positions_notional", None) or {})
+        self._last_ext_sync_ts = now_m
+        adapter = self.exchange_adapter
+        if adapter is None:
+            return dict(getattr(self, "external_positions_notional", None) or {})
+        getter = getattr(adapter, "get_open_positions", None) or getattr(adapter, "fetch_positions", None)
+        if not callable(getter):
+            return dict(getattr(self, "external_positions_notional", None) or {})
+        managed = {_normalize_usdt_symbol(str(getattr(b, "symbol", s)).split(":")[0]) for s, b in self.bots.items()}
+        ext: dict[str, float] = {}
+        try:
+            for pos in (getter() or []):
+                raw_sym = str(pos.get("symbol") or "").split(":")[0]
+                norm_sym = _normalize_usdt_symbol(raw_sym)
+                if not norm_sym or norm_sym in managed:
+                    continue
+                qty = float(pos.get("contracts") or pos.get("qty") or pos.get("size") or pos.get("positionAmt") or 0.0)
+                px = float(pos.get("markPrice") or pos.get("mark_price") or pos.get("entryPrice") or pos.get("entry_price") or 0.0)
+                notional = abs(qty * px)
+                if notional > 0.0:
+                    side = str(pos.get("side") or ("SHORT" if qty < 0 else "LONG")).upper()
+                    ext[norm_sym] = (-notional if side == "SHORT" else notional)
+        except Exception as exc:
+            _logger.warning("sync_external_positions failed: %s", exc)
+            return dict(getattr(self, "external_positions_notional", None) or {})
+        self.external_positions_notional = ext
+        if ext:
+            _logger.warning("Detected %d unmanaged external exchange positions: %s", len(ext), sorted(ext.keys()))
+        return ext
 
     @property
     def primary_symbol(self) -> str:
@@ -235,8 +273,17 @@ class MultiSymbolBotManager:
         allow_pyramid_leverage: bool = False,
         slot_key: str | None = None,
     ) -> PortfolioAllocationDecision:
-        # P118_NO_4BOT_EQUITY_DILUTION: Preserve pyramiding bot mark equity without 1/N dilution
-        _avg_eq = sum(self._bot_mark_equity(b, mark_prices) for b in self.bots.values()) / max(1, len(self.bots))
+        # P118_NO_4BOT_EQUITY_DILUTION: Preserve pyramiding bot mark equity & LOCAL_PAPER PnL aggregation parity
+        _bots_vals = list(self.bots.values())
+        _n_bots = max(1, len(_bots_vals))
+        if self.exchange_adapter is None and _n_bots > 1:
+            _init_anchor = float(getattr(getattr(_bots_vals[0], "risk_manager", None), "initial_capital", 0.0) or getattr(_bots_vals[0], "balance_usdt", 0.0) or 0.0)
+            if _init_anchor > 0.0:
+                _avg_eq = max(0.0, _init_anchor + sum(self._bot_mark_equity(b, mark_prices) - _init_anchor for b in _bots_vals))
+            else:
+                _avg_eq = sum(self._bot_mark_equity(b, mark_prices) for b in _bots_vals) / _n_bots
+        else:
+            _avg_eq = sum(self._bot_mark_equity(b, mark_prices) for b in _bots_vals) / _n_bots
         _sym_bot = (self.bots.get(slot_key) if slot_key else None) or self.bots.get(symbol)
         total_eq = max(_avg_eq, self._bot_mark_equity(_sym_bot, mark_prices)) if (allow_pyramid_leverage and _sym_bot is not None) else _avg_eq
         self.portfolio_allocator.update_equity(total_eq)
@@ -264,6 +311,7 @@ class MultiSymbolBotManager:
             bot.strategy = strategy_factory(sym)
 
     def step_all(self, mark_prices: dict[str, float] | None = None) -> dict[str, dict[str, Any]]:
+        self.sync_external_positions()
         results: dict[str, dict[str, Any]] = {}
         btc_df_cache: dict[str, Any] = {}
         for sym, bot in self.bots.items():
@@ -354,10 +402,17 @@ class MultiSymbolBotManager:
                         for _ob in self.bots.values()
                         if float(getattr(_ob, "position", 0.0) or 0.0) > 0.0
                         and str(getattr(_ob, "position_side", "FLAT") or "FLAT").upper() != "FLAT"
-                    )
+                    ) + len(getattr(self, "external_positions_notional", None) or {})
                     bot._manager_open_positions_count = int(_open_cnt)
+                    _active_map = self.active_positions_notional(mark_prices)
+                    _other_notional = sum(
+                        abs(float(_nv or 0.0))
+                        for _ns, _nv in _active_map.items()
+                        if str(_ns).upper() != real_sym.upper()
+                    )
+                    bot._external_committed_margin_usdt = float(_other_notional)
                     # P118_PYRAMID_MARK_EQUITY_FREE_BAL: Use mark equity when pyramiding unrealized profit
-                    _fb_usdt = self._bot_mark_equity(bot, mark_prices) if getattr(bot, 'position', 0.0) > 0 else float(getattr(bot, 'balance_usdt', 0.0) or 0.0)
+                    _fb_usdt = self._bot_mark_equity(bot, mark_prices) if float(getattr(bot, "position", 0.0) or 0.0) > 0.0 else float(getattr(bot, "balance_usdt", 0.0) or 0.0)
                     bot.step(max_notional_usdt=approved_notional, btc_df=btc_df, free_balance_usdt=_fb_usdt)
                 except TypeError:
                     try:
@@ -439,7 +494,15 @@ def parse_secondary_family_profiles_from_env() -> list[dict[str, str]]:
         return []
     out: list[dict[str, str]] = []
     for item in raw.split(","):
-        parts = [x.strip() for x in item.split(":") if x.strip()]
-        if len(parts) == 3:
-            out.append({"strategy": parts[0], "symbol": parts[1].upper(), "timeframe": parts[2].lower()})
+        s = item.strip()
+        if not s:
+            continue
+        first_sep = s.find(":")
+        last_sep = s.rfind(":")
+        if first_sep > 0 and last_sep > first_sep:
+            strat = s[:first_sep].strip()
+            sym = _normalize_usdt_symbol(s[first_sep + 1 : last_sep].strip().split(":")[0])
+            tf = s[last_sep + 1 :].strip().lower()
+            if strat and sym and tf:
+                out.append({"strategy": strat, "symbol": sym, "timeframe": tf})
     return out

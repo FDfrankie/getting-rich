@@ -3,10 +3,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import logging
 import math
 import time
+import uuid  # P216_PAPER_SAFE
 from typing import Any
 
 _logger = logging.getLogger(__name__)
@@ -20,10 +21,15 @@ from crypto_trading.trading_snapshot import (
 
 def calculate_pnl(side: str, quantity: Decimal | str | float, entry_price: Decimal | str | float, mark_price: Decimal | str | float) -> Decimal:
     """Sign-safe PnL: always uses abs(quantity) so negative short quantities never invert profit."""
-    abs_qty = abs(Decimal(str(quantity)))
-    entry_d = Decimal(str(entry_price))
-    mark_d = Decimal(str(mark_price))
-    norm_side = str(side).upper()
+    try:
+        abs_qty = abs(Decimal(str(quantity)))
+        entry_d = Decimal(str(entry_price))
+        mark_d = Decimal(str(mark_price))
+    except (InvalidOperation, ValueError, TypeError):
+        return Decimal("0")
+    if not (abs_qty.is_finite() and entry_d.is_finite() and mark_d.is_finite()):
+        return Decimal("0")
+    norm_side = str(side or "").strip().upper()
     if norm_side == "LONG":
         return (mark_d - entry_d) * abs_qty
     if norm_side == "SHORT":
@@ -58,7 +64,10 @@ class MarketDataService:
                 return MarketTick(symbol, None, "UNAVAILABLE", "MOCK_REJECTED", None, recv_now, "UNAVAILABLE")
             raw = self.public_adapter.fetch_ticker(symbol)
             last_val = raw.get("last") if isinstance(raw, dict) else None
-            if last_val is None or float(last_val) <= 0:
+            if last_val is None:
+                return MarketTick(symbol, None, "UNAVAILABLE", "BINANCE", None, recv_now, "UNAVAILABLE")
+            last_f = float(last_val)
+            if not math.isfinite(last_f) or last_f <= 0.0:
                 return MarketTick(symbol, None, "UNAVAILABLE", "BINANCE", None, recv_now, "UNAVAILABLE")
             ts_ms = raw.get("timestamp")
             if ts_ms is not None:
@@ -228,6 +237,13 @@ class PaperBrokerMixin:
         prefer_maker: bool = True,
     ) -> bool:
         """執行合約保證金模擬訂單撮合 (支援 USDT Maker 0.02% / Taker 0.05% 手續費與淨損益入帳)"""
+        try:
+            amount = float(amount)
+            current_price = float(current_price)
+        except (TypeError, ValueError):
+            return False
+        if not (math.isfinite(amount) and math.isfinite(current_price) and amount > 0.0 and current_price > 0.0):
+            return False
         _ot = "LIMIT" if prefer_maker else "MARKET"
         order_side = side.upper()
 
@@ -243,11 +259,14 @@ class PaperBrokerMixin:
             fee = self._compute_order_fee(cost, order_type=_ot, post_only=prefer_maker)
             close_ratio = close_amount / max(self.position, close_amount)
             closed_entry_fee = float(getattr(self, "entry_fee_usdt", 0.0)) * close_ratio
-            gross_pnl = (
-                (current_price - self.entry_price) * close_amount
-                if self.position_side == "LONG"
-                else (self.entry_price - current_price) * close_amount
-            )
+            if self.entry_price > 0.0:
+                gross_pnl = (
+                    (current_price - self.entry_price) * close_amount
+                    if self.position_side == "LONG"
+                    else (self.entry_price - current_price) * close_amount
+                )
+            else:
+                gross_pnl = 0.0
             pnl = gross_pnl - fee - closed_entry_fee
             pnl_pct = (
                 ((current_price - self.entry_price) / self.entry_price * 100.0)
@@ -269,7 +288,7 @@ class PaperBrokerMixin:
                 price=current_price,
                 amount=close_amount,
                 status="FILLED",
-                exchange_order_id=f"PAPER_{int(time.time() * 1000)}",
+                exchange_order_id=f"PAPER_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}",
                 cost=cost,
                 fee=fee,
                 reason=reason,
@@ -338,7 +357,7 @@ class PaperBrokerMixin:
                 price=current_price,
                 amount=amount,
                 status="FILLED",
-                exchange_order_id=f"PAPER_{int(time.time() * 1000)}",
+                exchange_order_id=f"PAPER_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}",
                 cost=cost,
                 fee=fee,
                 reason=reason,
@@ -361,10 +380,16 @@ class PaperBrokerMixin:
 
     def get_equity(self, current_price: float) -> float:
         """合約淨值計算：equity = wallet_balance + unrealized_pnl"""
+        try:
+            px = float(current_price)
+        except (TypeError, ValueError):
+            return float(self.balance_usdt)
+        if not (math.isfinite(px) and px > 0.0):
+            return float(self.balance_usdt)
         if self.position_side == "LONG" and self.entry_price > 0:
-            unrealized_pnl = (current_price - self.entry_price) * self.position
+            unrealized_pnl = (px - self.entry_price) * self.position
         elif self.position_side == "SHORT" and self.entry_price > 0:
-            unrealized_pnl = (self.entry_price - current_price) * self.position
+            unrealized_pnl = (self.entry_price - px) * self.position
         else:
             unrealized_pnl = 0.0
         return self.balance_usdt + unrealized_pnl
@@ -377,4 +402,12 @@ def passes_net_edge_hurdle(
     hurdle_mult: float = 2.5,
 ) -> bool:
     """P98 Profit-Max: Require expected edge >= 2.5x round-trip fee+slippage before entry."""
-    return float(expected_edge_bps) >= max(0.0, float(round_trip_cost_bps)) * float(hurdle_mult)
+    try:
+        edge = float(expected_edge_bps)
+        cost = float(round_trip_cost_bps)
+        mult = float(hurdle_mult)
+    except (TypeError, ValueError):
+        return False
+    if not (math.isfinite(edge) and math.isfinite(cost) and math.isfinite(mult)):
+        return False
+    return edge >= max(0.0, cost) * max(0.0, mult)

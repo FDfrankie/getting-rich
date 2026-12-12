@@ -1,22 +1,22 @@
 {
-  "compiled_at_utc": "2026-12-10T17:57:15.251611+00:00",
-  "brain_kb": "worldquant_brain_official_kb_v348_clean_quant.json.gz",
+  "compiled_at_utc": "2026-12-12T04:29:47.325408+00:00",
+  "brain_kb": "worldquant_brain_official_kb_v475_clean_quant.json.gz",
   "crypto_kb": "crypto_quant_kb_v67.json.gz",
   "local_fts5_index_path": "C:\\quant_envs\\state\\kb_search_index.sqlite",
   "fts5_stats": {
-    "total_indexed_docs": 56185,
-    "brain_indexed_docs": 45596,
+    "total_indexed_docs": 42771,
+    "brain_indexed_docs": 32182,
     "crypto_indexed_docs": 10589
   },
   "brain_audit": {
-    "uncompressed_mb": 41.03,
-    "estimated_raw_tokens": 14339558,
-    "top_level_keys": 420,
+    "uncompressed_mb": 25.99,
+    "estimated_raw_tokens": 9085813,
+    "top_level_keys": 327,
     "see_mechanism_placeholders": 7121,
-    "sci_1e6_remnants_in_raw": 2375,
-    "executable_gold_safe_seeds": 3883,
-    "power_pool_eligible_seeds": 3771,
-    "rejected_placeholders_and_invalid": 5195
+    "sci_1e6_remnants_in_raw": 2302,
+    "executable_gold_safe_seeds": 3751,
+    "power_pool_eligible_seeds": 3643,
+    "rejected_placeholders_and_invalid": 4743
   },
   "crypto_audit": {
     "source_kb": "crypto_quant_kb_v67.json.gz",
@@ -171,10 +171,6 @@
       220
     ],
     [
-      "v269_scheduled_dfs_round93_net_new_2026_12_10",
-      209
-    ],
-    [
       "chapter_77_v70_round3_mega_survey",
       208
     ],
@@ -195,8 +191,12 @@
       199
     ],
     [
-      "v268_scheduled_dfs_round92_net_new_2026_12_10",
-      198
+      "chapter_87_cycle13_30track_survey",
+      191
+    ],
+    [
+      "v152_r1_to_r10_10round_mega_fusion",
+      191
     ]
   ],
   "crypto_pillars": {
@@ -210,13 +210,13 @@
     "volatility_and_tail_risk": 164,
     "cross_sectional_and_alt_alpha": 91
   },
-  "zero_orphan_indexed_at_utc": "2026-12-10T17:57:21.014670+00:00",
+  "zero_orphan_indexed_at_utc": "2026-12-12T04:29:56.155722+00:00",
   "project_data_namespaces": {
-    "brain": 45596,
+    "brain": 32182,
     "catalog": 2837,
     "crypto": 10589,
     "reports": 27,
     "vault": 1630
   },
-  "total_searchable_docs": 60679
+  "total_searchable_docs": 47265
 }

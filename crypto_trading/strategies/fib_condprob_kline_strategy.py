@@ -527,6 +527,12 @@ class FibCondProbKLineStrategy(BaseStrategy):
         c_sr_flip_s = chart_cols["sr_flip_short"]
         c_liq_l = chart_cols["liq_sweep_long"]
         c_liq_s = chart_cols["liq_sweep_short"]
+        c_wedge_l = chart_cols.get("wedge_break_long", np.zeros(n, dtype=bool))
+        c_wedge_s = chart_cols.get("wedge_break_short", np.zeros(n, dtype=bool))
+        c_dbl_l = chart_cols.get("double_bottom_long", np.zeros(n, dtype=bool))
+        c_dbl_s = chart_cols.get("double_top_short", np.zeros(n, dtype=bool))
+        c_psych_sup = chart_cols.get("psych_round_support", np.full(n, np.nan, dtype=np.float64))
+        c_psych_res = chart_cols.get("psych_round_resist", np.full(n, np.nan, dtype=np.float64))
 
         try:
             mtf_1h = build_causal_htf_features(out, "1h")
@@ -549,12 +555,32 @@ class FibCondProbKLineStrategy(BaseStrategy):
             return float(min(self.mtf_mult_cap, max(self.mtf_mult_floor, g)))
 
         for i in range(n):
-            # 1. Update Bayesian table strictly from COMPLETED past outcomes (i - h -> i)
+            # 1. Update Bayesian table strictly from COMPLETED past Triple-Barrier outcomes (i - h -> i)
             past_i = i - h
             if past_i >= 2 and pat_dirs[past_i] != 0:
                 p_dir = int(pat_dirs[past_i])
                 key_past = (patterns[past_i], fib_zones[past_i], int(htf_regime[past_i]))
-                realized_ret_bps = p_dir * ((close[i] - close[past_i]) / max(close[past_i], 1e-9)) * 10000.0
+                c_p0 = max(float(close[past_i]), 1e-9)
+                a_p0 = max(float(atr[past_i]), c_p0 * 0.001)
+                tp_dist = self.tp_atr_mult * a_p0
+                sl_dist = self.sl_atr_mult * a_p0
+                tb_ret_bps: float | None = None
+                for k_tb in range(past_i + 1, i + 1):
+                    if p_dir == 1:
+                        if float(low[k_tb]) <= c_p0 - sl_dist:
+                            tb_ret_bps = -(sl_dist / c_p0) * 10000.0
+                            break
+                        if float(high[k_tb]) >= c_p0 + tp_dist:
+                            tb_ret_bps = (tp_dist / c_p0) * 10000.0
+                            break
+                    else:
+                        if float(high[k_tb]) >= c_p0 + sl_dist:
+                            tb_ret_bps = -(sl_dist / c_p0) * 10000.0
+                            break
+                        if float(low[k_tb]) <= c_p0 - tp_dist:
+                            tb_ret_bps = (tp_dist / c_p0) * 10000.0
+                            break
+                realized_ret_bps = tb_ret_bps if tb_ret_bps is not None else (p_dir * ((close[i] - c_p0) / c_p0) * 10000.0)
                 st = stats[key_past]
                 st[1] += 1.0
                 if realized_ret_bps > fee_bps:
@@ -620,10 +646,12 @@ class FibCondProbKLineStrategy(BaseStrategy):
                     brain_ambush_mult = 1.15 if b_score >= 0.20 else (0.95 if b_score <= -0.35 else 1.0)
                     ls_m = self._ls_crowd_multiplier(1, float(ls_z_arr[i]))
                     ls_crowd_mult_arr[i] = ls_m
-                    # P151: Anchor Maker ambush at confirmed swing-pivot Fib 0.618 or rising trendline support
+                    # P151/P153: Anchor Maker ambush at confirmed swing-pivot Fib 0.618, rising trendline, & front-run psychological round-number buy wall by ~0.04*ATR
                     _target_l = float(c_fib_618[i]) if np.isfinite(c_fib_618[i]) and (0.2 * atr[i] <= close[i] - c_fib_618[i] <= 2.2 * atr[i]) else float(fib_618_px[i])
                     if np.isfinite(c_tl_up[i]) and (0.1 * atr[i] <= close[i] - c_tl_up[i] <= 1.4 * atr[i]):
                         _target_l = max(_target_l, float(c_tl_up[i]))
+                    if np.isfinite(c_psych_sup[i]) and abs(_target_l - float(c_psych_sup[i])) <= 0.15 * atr[i]:
+                        _target_l = min(float(close[i]) * 0.9995, float(c_psych_sup[i]) + 0.04 * atr[i])
                     _chart_boost_l = min(1.25, 1.0 + 0.25 * float(chart_conf_l[i]))
                     ambush_px[i] = float(_target_l)
                     ambush_dir[i] = 1
@@ -647,6 +675,8 @@ class FibCondProbKLineStrategy(BaseStrategy):
                     _target_s = float(c_fib_382[i]) if np.isfinite(c_fib_382[i]) and (0.2 * atr[i] <= c_fib_382[i] - close[i] <= 2.2 * atr[i]) else float(fib_382_px[i])
                     if np.isfinite(c_tl_dn[i]) and (0.1 * atr[i] <= c_tl_dn[i] - close[i] <= 1.4 * atr[i]):
                         _target_s = min(_target_s, float(c_tl_dn[i]))
+                    if np.isfinite(c_psych_res[i]) and abs(_target_s - float(c_psych_res[i])) <= 0.15 * atr[i]:
+                        _target_s = max(float(close[i]) * 1.0005, float(c_psych_res[i]) - 0.04 * atr[i])
                     _chart_boost_s = min(1.25, 1.0 + 0.25 * float(chart_conf_s[i]))
                     ambush_px[i] = float(_target_s)
                     ambush_dir[i] = -1
@@ -675,8 +705,8 @@ class FibCondProbKLineStrategy(BaseStrategy):
 
             cur_pat = patterns[i]
             cur_zone = fib_zones[i]
-            _has_chart_l = bool(c_sr_flip_l[i] or c_liq_l[i] or chart_conf_l[i] >= 0.40)
-            _has_chart_s = bool(c_sr_flip_s[i] or c_liq_s[i] or chart_conf_s[i] >= 0.40)
+            _has_chart_l = bool(c_sr_flip_l[i] or c_liq_l[i] or c_wedge_l[i] or c_dbl_l[i] or chart_conf_l[i] >= 0.40)
+            _has_chart_s = bool(c_sr_flip_s[i] or c_liq_s[i] or c_wedge_s[i] or c_dbl_s[i] or chart_conf_s[i] >= 0.40)
             fib_long_ok = cur_zone in ("GOLDEN_POCKET_SUPPORT", "SWING_LOW_EXTREME") or (cur_reg == 1 and (cur_zone == "MID_RANGE" or _has_chart_l))
             fib_short_ok = cur_zone in ("SHALLOW_PULLBACK_RESIST", "SWING_HIGH_EXTREME") or (cur_reg == -1 and (cur_zone == "MID_RANGE" or _has_chart_s))
             if cur_dir == 1 and not fib_long_ok:

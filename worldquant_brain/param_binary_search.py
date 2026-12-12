@@ -40,10 +40,16 @@ class BinarySearchBracket:
         return out
 
 
+def _format_float_param(value: float) -> str:
+    formatted = f"{float(value):.4f}".rstrip("0").rstrip(".")
+    return formatted if formatted else "0"
+
+
 def _replace_hump(expr: str, new_hump: float) -> str:
+    num_str = _format_float_param(new_hump)
     if re.search(r"hump\s*=\s*\d+(?:\.\d+)?", expr):
-        return re.sub(r"(hump\s*=\s*)\d+(?:\.\d+)?", rf"\g<1>{new_hump:.4f}".rstrip("0").rstrip("."), expr, count=1)
-    return f"hump({expr}, hump={new_hump:.4f})".replace("0)", ")")
+        return re.sub(r"(hump\s*=\s*)\d+(?:\.\d+)?", rf"\g<1>{num_str}", expr, count=1)
+    return f"hump({expr}, hump={num_str})"
 
 
 def _replace_first_window(expr: str, old_w: int, new_w: int) -> str:
@@ -76,8 +82,10 @@ def generate_single_failure_binary_search(
     if not expr:
         return []
 
-    base_decay = int(base_settings.get("decay", 4) or 4)
-    base_trunc = float(base_settings.get("truncation", 0.05) or 0.05)
+    raw_decay = base_settings.get("decay")
+    base_decay = 4 if raw_decay is None else int(raw_decay)
+    raw_trunc = base_settings.get("truncation")
+    base_trunc = 0.05 if raw_trunc is None else float(raw_trunc)
     out: list[dict[str, Any]] = []
 
     if "TURNOVER" in check or "FITNESS" in check:

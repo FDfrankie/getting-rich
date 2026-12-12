@@ -53,6 +53,8 @@ def normalize_htf_rule(htf_rule: str) -> str:
     if not m:
         raise ValueError(f"Unsupported htf_rule: {htf_rule!r}")
     num = int(m.group(1) or 1)
+    if num <= 0:
+        raise ValueError(f"htf_rule multiplier must be positive: {htf_rule!r}")
     unit_key = m.group(2).lower()
     unit = _UNIT_MAP.get(unit_key)
     if unit is None:
@@ -383,6 +385,8 @@ def compute_mtf_alignment_multiplier(
     exhaustion_mult: float = 0.60,
 ) -> float:
     """HTF alignment / anti-wall / exhaustion size multiplier (graceful ``1.0`` fallback)."""
+    if not _finite(direction):
+        return 1.0
     try:
         d = int(np.sign(float(direction)))
     except (TypeError, ValueError):
@@ -430,10 +434,12 @@ def mtf_multiplier_at(features: pd.DataFrame | dict[str, np.ndarray], idx: int, 
 
     if not bool(_get("htf_ready", False)):
         return 1.0
+    raw_tdir = _get("htf_trend_dir", 0)
+    tdir = int(raw_tdir) if _finite(raw_tdir) else 0
     return compute_mtf_alignment_multiplier(
         direction,
         close,
-        htf_trend_dir=int(_get("htf_trend_dir", 0)),
+        htf_trend_dir=tdir,
         htf_sr_high=float(_get("htf_sr_high", np.nan)),
         htf_sr_low=float(_get("htf_sr_low", np.nan)),
         htf_atr=float(_get("htf_atr", np.nan)),

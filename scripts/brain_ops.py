@@ -43,9 +43,13 @@ def main() -> int:
         print(json.dumps(BrainDailyScheduler(args.db).status(), indent=2, ensure_ascii=False))
         return 0
     if args.command == "manual":
+        expr = str(args.expression or "").strip()
+        if not expr:
+            print(json.dumps({"ok": False, "error": "EMPTY_EXPRESSION"}))
+            return 2
         queue = ManualPriorityQueue(args.db)
         job, created = queue.enqueue(
-            args.expression, requested_by=args.requested_by, manual_note=args.note,
+            expr, requested_by=args.requested_by, manual_note=args.note,
             priority=args.priority, source="MANUAL", simulation_only=True,
         )
         print(json.dumps({
@@ -54,7 +58,9 @@ def main() -> int:
             "priority": job["priority"], "simulation_only": bool(job["simulation_only"]),
         }, indent=2, ensure_ascii=False))
         return 0
-    with sqlite3.connect(args.db) as conn:
+    from contextlib import closing
+    with closing(sqlite3.connect(args.db, timeout=15.0)) as conn:
+        conn.execute("PRAGMA busy_timeout=15000")
         conn.row_factory = sqlite3.Row
         cols = {r[1] for r in conn.execute("PRAGMA table_info(alphas)")}
         sim_col = "brain_simulation_id" if "brain_simulation_id" in cols else "NULL"

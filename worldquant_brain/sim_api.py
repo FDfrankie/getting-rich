@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections import deque
+from collections.abc import Mapping
 import hashlib
 import json
 import logging
+import math
+import re
 import time
-from collections.abc import Mapping
 from typing import Any
 
 import requests
@@ -27,26 +30,25 @@ class BrainSimAPIMixin:
 
     @staticmethod
     def _number(obj: Mapping[str, Any], *names: str) -> float | None:
-        stack = [obj]
-        while stack:
-            cur = stack.pop()
+        queue: deque[Any] = deque([obj])
+        target_names = tuple(n.lower() for n in names)
+        while queue:
+            cur = queue.popleft()
             if isinstance(cur, dict):
                 lowered = {str(k).lower(): v for k, v in cur.items()}
-                for n in names:
-                    if n.lower() in lowered:
-                        val = lowered[n.lower()]
-                        if val is not None:
-                            try:
-                                f_val = float(val)
-                                import math
-
-                                if not math.isnan(f_val) and not math.isinf(f_val):
-                                    return f_val
-                            except (TypeError, ValueError) as _num_exc:
-                                logger.debug("Non-numeric metric field ignored: %s", _num_exc)
-                stack.extend(v for v in cur.values() if isinstance(v, (dict, list)))
+                for n in target_names:
+                    if n in lowered and lowered[n] is not None:
+                        try:
+                            f_val = float(lowered[n])
+                            if math.isfinite(f_val):
+                                return f_val
+                        except (TypeError, ValueError) as _num_exc:
+                            logger.debug("Non-numeric metric field ignored: %s", _num_exc)
+                for v in cur.values():
+                    if isinstance(v, (dict, list)):
+                        queue.append(v)
             elif isinstance(cur, list):
-                stack.extend(cur)
+                queue.extend(cur)
         return None
 
     def _offline_result(self, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -77,8 +79,9 @@ class BrainSimAPIMixin:
         key = self._key(body)
         cached = self._get_cached_submitted(key)
         if cached is not None:
-            cached["deduplicated"] = True
-            return cached
+            cached_copy = dict(cached)
+            cached_copy["deduplicated"] = True
+            return cached_copy
         if self.offline_mode:
             result = self._offline_result(body)
             self._cache_submitted(key, result)
@@ -118,6 +121,8 @@ class BrainSimAPIMixin:
                 self.authenticated = False
                 if self.authenticate():
                     continue
+                if response.status_code == 204:
+                    raise RuntimeError(f"WorldQuant POST /simulations returned HTTP 204 (session expired) and re-authentication failed for url: {submit_url}")
                 response.raise_for_status()
             if response.status_code == 429:
                 hdr_ra = _parse_retry_after(response.headers.get("Retry-After"), default=float(2 ** (attempt + 1)), cap=30.0)
@@ -179,6 +184,7 @@ class BrainSimAPIMixin:
         deadline = time.monotonic() + float(max_wait_seconds)
         last: dict[str, Any] = {}
         poll_net_errors = 0
+        poll_srv_errors = 0
         poll_reauth_used = False
 
         # Poll simulation
@@ -200,18 +206,24 @@ class BrainSimAPIMixin:
                 )
                 if poll_net_errors >= 4:
                     raise
+                if isinstance(poll_exc, (requests.exceptions.SSLError, requests.exceptions.ConnectionError, requests.exceptions.ChunkedEncodingError)):
+                    self._reset_thread_session()
                 time.sleep(min(15.0, interval * poll_net_errors))
                 continue
             elapsed = time.monotonic() - t0
 
-            if poll.status_code in (204, 401) and not poll_reauth_used:
-                poll_reauth_used = True
-                logger.warning("Polling hit HTTP %d (session expired); clearing cookies and re-authenticating...", poll.status_code)
-                self._clear_session_cookies()
-                self.authenticated = False
-                if self.authenticate():
-                    time.sleep(1.0)
-                    continue
+            if poll.status_code in (204, 401):
+                if not poll_reauth_used:
+                    poll_reauth_used = True
+                    logger.warning("Polling hit HTTP %d (session expired); clearing cookies and re-authenticating...", poll.status_code)
+                    self._clear_session_cookies()
+                    self.authenticated = False
+                    if self.authenticate():
+                        time.sleep(1.0)
+                        continue
+                if poll.status_code == 204:
+                    raise RuntimeError(f"WorldQuant simulation polling returned HTTP 204 (session expired) and re-authentication failed; Location={location}")
+                poll.raise_for_status()
             if poll.status_code == 429:
                 retry_header = poll.headers.get("Retry-After")
                 sleep_sec = _parse_retry_after(retry_header, default=interval, cap=30.0)
@@ -219,12 +231,29 @@ class BrainSimAPIMixin:
                 time.sleep(max(interval, sleep_sec))
                 continue
             elif poll.status_code in (502, 503, 504):
-                logger.warning("Polling server error %d. Retrying in %.1fs", poll.status_code, interval)
-                time.sleep(interval)
+                poll_srv_errors += 1
+                backoff_s = min(30.0, max(interval, 1.0) * (2 ** min(4, poll_srv_errors - 1)))
+                logger.warning("Polling server error %d (%d). Retrying in %.1fs", poll.status_code, poll_srv_errors, backoff_s)
+                time.sleep(backoff_s)
                 continue
+            poll_srv_errors = 0
 
             poll.raise_for_status()
-            last = poll.json() if poll.content else {}
+            try:
+                last = poll.json() if poll.content else {}
+            except ValueError as json_exc:
+                poll_net_errors += 1
+                logger.warning(
+                    "WorldQuant simulation poll invalid JSON (%d/4): %s",
+                    poll_net_errors,
+                    mask_sensitive_data(str(json_exc)),
+                )
+                if poll_net_errors >= 4:
+                    raise
+                time.sleep(min(15.0, interval * poll_net_errors))
+                continue
+            if not isinstance(last, dict):
+                last = {}
             status = str(last.get("status") or last.get("state") or "").upper()
 
             if status in ("COMPLETE", "COMPLETED") or (status == "WARNING" and last.get("alpha")):
@@ -241,11 +270,20 @@ class BrainSimAPIMixin:
                 alpha_data = {}
                 if last.get("alpha"):
                     alpha_url = f"{self.BASE_URL}/alphas/{last['alpha']}"
+                    alpha_reauth_used = False
                     for _a_try in range(3):
                         try:
                             alpha_resp = self.session.get(alpha_url, timeout=self.timeout)
                             if alpha_resp.status_code == 200 and getattr(alpha_resp, "content", None):
                                 alpha_data = alpha_resp.json() or {}
+                                break
+                            if alpha_resp.status_code in (204, 401) and not alpha_reauth_used and _a_try < 2:
+                                alpha_reauth_used = True
+                                self._clear_session_cookies()
+                                self.authenticated = False
+                                if self.authenticate():
+                                    time.sleep(1.0)
+                                    continue
                                 break
                             if alpha_resp.status_code in (429, 502, 503, 504) and _a_try < 2:
                                 time.sleep(2.0 * (_a_try + 1))
@@ -306,7 +344,8 @@ class BrainSimAPIMixin:
                     "location": location,
                     "deduplicated": False,
                 }
-                self._cache_submitted(key, result)
+                if has_valid_metrics:
+                    self._cache_submitted(key, result)
                 return dict(result)
 
             if status in {"ERROR", "FAILED", "CANCELLED", "CANCELED", "WARNING"}:
@@ -320,14 +359,36 @@ class BrainSimAPIMixin:
                 raise RuntimeError(f"WorldQuant simulation {status}: {err_msg}")
 
             retry = poll.headers.get("Retry-After")
-            if retry:
-                try:
-                    sleep_time = min(max(0.5, float(retry)), 60.0)
-                except (TypeError, ValueError):
-                    sleep_time = interval
-            else:
-                sleep_time = interval
-            time.sleep(sleep_time)
+            sleep_time = _parse_retry_after(retry, default=interval, cap=60.0) if retry else interval
+            time.sleep(max(0.5, sleep_time) if retry else sleep_time)
+
+    @staticmethod
+    def _count_fastexpr_operators(expression: str) -> int:
+        func_calls = len(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\s*\(", expression))
+        infix_ops = len(re.findall(r"<=|>=|==|!=|&&|\|\||[+\-*/<>?]", expression))
+        return func_calls + infix_ops
+
+    def _get_with_reauth(self, url: str, *, params: dict[str, Any] | None = None, timeout: float | None = None):
+        req_timeout = self.timeout if timeout is None else timeout
+        reauth_done = False
+        resp = None
+        for attempt in range(3):
+            resp = self.session.get(url, params=params, timeout=req_timeout)
+            if resp.status_code in (204, 401) and not reauth_done:
+                reauth_done = True
+                self._clear_session_cookies()
+                self.authenticated = False
+                if self.authenticate():
+                    continue
+            if resp.status_code == 429 and attempt < 2:
+                retry_s = _parse_retry_after(resp.headers.get("Retry-After"), default=float(2 ** (attempt + 1)), cap=30.0)
+                time.sleep(retry_s)
+                continue
+            if resp.status_code in (502, 503, 504) and attempt < 2:
+                time.sleep(float(2 ** (attempt + 1)))
+                continue
+            break
+        return resp
 
     def simulate_alpha(
         self,
@@ -337,6 +398,15 @@ class BrainSimAPIMixin:
     ) -> dict[str, Any]:
         from worldquant_brain.multi_sim_client import sanitize_sim_settings, strip_universe_flag_backfill
         clean_expr = strip_universe_flag_backfill(expression)
+        op_count = self._count_fastexpr_operators(clean_expr)
+        if op_count > 64:
+            return {
+                "success": False,
+                "status": "OPERATOR_LIMIT_EXCEEDED",
+                "submitted": False,
+                "error": f"Expression exceeds BRAIN 64-operator limit ({op_count})",
+                "retryable": False,
+            }
         safe_settings = sanitize_sim_settings(settings)
         payload = {
             "type": "REGULAR",
@@ -429,7 +499,8 @@ class BrainSimAPIMixin:
             try:
                 resp = self.session.get(url, timeout=self.timeout)
                 last_status = resp.status_code
-                if resp.status_code in (401, 403):
+                if resp.status_code in (204, 401, 403):
+                    self._clear_session_cookies()
                     self.authenticated = False
                     if self.authenticate():
                         resp = self.session.get(url, timeout=self.timeout)
@@ -581,20 +652,22 @@ class BrainSimAPIMixin:
             return []
         if not self.is_authenticated and not self.authenticate():
             return []
+        safe_limit = max(1, min(100, int(limit)))
+        safe_offset = max(0, int(offset))
         try:
-            resp = self.session.get(
+            resp = self._get_with_reauth(
                 f"{self.BASE_URL}/data-fields",
                 params={
                     "instrumentType": "EQUITY",
                     "region": region,
                     "universe": universe,
                     "delay": int(delay),
-                    "limit": int(limit),
-                    "offset": int(offset),
+                    "limit": safe_limit,
+                    "offset": safe_offset,
                 },
                 timeout=min(self.timeout, 20.0),
             )
-            if resp.status_code != 200:
+            if resp is None or resp.status_code != 200:
                 return []
             payload = resp.json() or {}
             results = payload.get("results") if isinstance(payload, dict) else []
@@ -609,11 +682,11 @@ class BrainSimAPIMixin:
         if not self.is_authenticated and not self.authenticate():
             return []
         try:
-            resp = self.session.get(
+            resp = self._get_with_reauth(
                 f"{self.BASE_URL}/alphas/{alpha_id}/recordsets/pnl",
                 timeout=min(self.timeout, 20.0),
             )
-            if resp.status_code != 200:
+            if resp is None or resp.status_code != 200:
                 return []
             data = resp.json() or {}
             records = data.get("records") if isinstance(data, dict) else []

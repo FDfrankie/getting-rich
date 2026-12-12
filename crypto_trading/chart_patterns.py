@@ -24,14 +24,15 @@ def compute_wilder_atr(
     close: np.ndarray,
     span: int = 14,
 ) -> np.ndarray:
-    """Standard Wilder ATR matching exchange charting platforms."""
+    """Standard Wilder ATR matching exchange charting platforms (strictly causal)."""
     h = pd.Series(high, dtype="float64")
     l = pd.Series(low, dtype="float64")
     c = pd.Series(close, dtype="float64")
     prev = c.shift(1)
     tr = pd.concat([(h - l).abs(), (h - prev).abs(), (l - prev).abs()], axis=1).max(axis=1)
     a = tr.ewm(alpha=1.0 / float(max(2, span)), adjust=False, min_periods=max(2, span)).mean()
-    return a.bfill().fillna(0.0).to_numpy(dtype=np.float64)
+    causal_warmup = tr.expanding(min_periods=1).mean()
+    return a.fillna(causal_warmup).fillna(0.0).to_numpy(dtype=np.float64)
 
 
 def compute_wilder_rsi(close: np.ndarray, span: int = 14) -> np.ndarray:
@@ -104,7 +105,7 @@ def _cluster_sr_level(
         if not placed:
             clusters.append([piv])
     best_lvl = np.nan
-    best_score = -1.0
+    best_score = -float("inf")
     best_touches = 0
     for cl in clusters:
         avg_px = sum(x[2] for x in cl) / len(cl)
@@ -167,6 +168,26 @@ def _project_trendline(
     return (float(proj), float(slope), int(touches))
 
 
+def _nearest_psych_round_levels(price: float) -> tuple[float, float]:
+    """Return nearest psychological round-number support & resistance levels (KB JBEF 2024 / FRL 2020)."""
+    import math
+
+    if not math.isfinite(price) or price <= 0.0:
+        return (np.nan, np.nan)
+    mag = 10.0 ** math.floor(math.log10(price))
+    # Major psychological grid: e.g. 5000 on 50k BTC, 100 on 2k ETH, 5 on 60 SOL, 0.05 on 0.78 XRP
+    lead = price / mag
+    step = mag * (0.5 if lead < 2.5 else 1.0) * 0.1
+    if step <= 0.0:
+        return (np.nan, np.nan)
+    low_rnd = math.floor(price / step) * step
+    high_rnd = math.ceil(price / step) * step
+    if abs(high_rnd - low_rnd) < 1e-12:
+        low_rnd -= step
+        high_rnd += step
+    return (float(low_rnd), float(high_rnd))
+
+
 def compute_trader_chart_features(
     df: pd.DataFrame,
     *,
@@ -195,6 +216,12 @@ def compute_trader_chart_features(
         "sr_flip_short": np.zeros(n, dtype=bool),
         "liq_sweep_long": np.zeros(n, dtype=bool),
         "liq_sweep_short": np.zeros(n, dtype=bool),
+        "wedge_break_long": np.zeros(n, dtype=bool),
+        "wedge_break_short": np.zeros(n, dtype=bool),
+        "double_bottom_long": np.zeros(n, dtype=bool),
+        "double_top_short": np.zeros(n, dtype=bool),
+        "psych_round_support": np.full(n, np.nan, dtype=np.float64),
+        "psych_round_resist": np.full(n, np.nan, dtype=np.float64),
         "rsi_bull_div": np.zeros(n, dtype=bool),
         "rsi_bear_div": np.zeros(n, dtype=bool),
         "cvd_bull_div": np.zeros(n, dtype=bool),
@@ -257,7 +284,10 @@ def compute_trader_chart_features(
         h = float(high[j])
         l = float(low[j])
         o = float(open_[j])
-        a = max(float(atr[j]), c * 0.001, 1e-9)
+        if not (np.isfinite(c) and np.isfinite(c_prev) and np.isfinite(h) and np.isfinite(l) and np.isfinite(o) and c > 0.0):
+            continue
+        atr_val = float(atr[j]) if np.isfinite(atr[j]) else 0.0
+        a = max(atr_val, c * 0.001, 1e-9)
         v_rel = float(vol[j]) / max(float(vol_ma[j]), 1e-9)
 
         sup, sup_t = _cluster_sr_level(active_lows, c, a, want_support=True)
@@ -318,7 +348,7 @@ def compute_trader_chart_features(
             if h > recent_high + 0.08 * a and c < recent_high and c < o and (h - max(o, c)) >= 0.35 * max(h - l, 1e-9):
                 cols["liq_sweep_short"][j] = True
 
-        # Causal 2-pivot RSI & CVD Divergence
+        # Causal 2-pivot RSI & CVD Divergence + Double Bottom (W) / Double Top (M) Neckline Breakouts
         if len(active_lows) >= 2:
             _, k1, l1 = active_lows[-2]
             c2_j, k2, l2 = active_lows[-1]
@@ -327,6 +357,11 @@ def compute_trader_chart_features(
                     cols["rsi_bull_div"][j] = True
                 if cvd[k2] > cvd[k1]:
                     cols["cvd_bull_div"][j] = True
+            if (j - c2_j) <= div_lookback and (k2 - k1) >= 4 and abs(l2 - l1) <= 0.45 * a:
+                mid_highs = [ph[2] for ph in active_highs if k1 < ph[1] < k2]
+                neckline = max(mid_highs) if mid_highs else float(np.max(high[k1 : k2 + 1]))
+                if neckline >= max(l1, l2) + 0.8 * a and c_prev <= neckline and c > neckline + 0.08 * a and v_rel >= 1.05:
+                    cols["double_bottom_long"][j] = True
         if len(active_highs) >= 2:
             _, k1, h1 = active_highs[-2]
             c2_j, k2, h2 = active_highs[-1]
@@ -335,13 +370,33 @@ def compute_trader_chart_features(
                     cols["rsi_bear_div"][j] = True
                 if cvd[k2] < cvd[k1]:
                     cols["cvd_bear_div"][j] = True
+            if (j - c2_j) <= div_lookback and (k2 - k1) >= 4 and abs(h2 - h1) <= 0.45 * a:
+                mid_lows = [pl[2] for pl in active_lows if k1 < pl[1] < k2]
+                neckline = min(mid_lows) if mid_lows else float(np.min(low[k1 : k2 + 1]))
+                if neckline <= min(h1, h2) - 0.8 * a and c_prev >= neckline and c < neckline - 0.08 * a and v_rel >= 1.05:
+                    cols["double_top_short"][j] = True
+
+        # Converging Wedge / Triangle Squeeze Breakout & Psychological Round-Number Walls
+        p_sup, p_res = _nearest_psych_round_levels(c)
+        cols["psych_round_support"][j] = p_sup
+        cols["psych_round_resist"][j] = p_res
+        if np.isfinite(tl_dn) and tl_dn_slp < 0.0:
+            prev_dn = tl_dn - tl_dn_slp
+            _tight = (not np.isfinite(tl_up)) or (0.0 < (tl_dn - tl_up) <= 4.0 * a and tl_dn_slp < tl_up_slp)
+            if _tight and c_prev <= prev_dn and c > tl_dn + 0.12 * a and v_rel >= 1.10:
+                cols["wedge_break_long"][j] = True
+        if np.isfinite(tl_up) and tl_up_slp > 0.0:
+            prev_up = tl_up - tl_up_slp
+            _tight_s = (not np.isfinite(tl_dn)) or (0.0 < (tl_dn - tl_up) <= 4.0 * a and tl_dn_slp < tl_up_slp)
+            if _tight_s and c_prev >= prev_up and c < tl_up - 0.12 * a and v_rel >= 1.10:
+                cols["wedge_break_short"][j] = True
 
         # Trader Confluence Score [0, 1] combining drawn structural cues
         l_sc = 0.0
         s_sc = 0.0
         if np.isfinite(tl_up) and abs(l - tl_up) <= 0.45 * a and c >= tl_up and tl_up_slp > 0.0:
             l_sc += 0.30
-        if cols["sr_flip_long"][j]:
+        if cols["sr_flip_long"][j] or cols["wedge_break_long"][j] or cols["double_bottom_long"][j]:
             l_sc += 0.30
         if cols["liq_sweep_long"][j]:
             l_sc += 0.25
@@ -349,10 +404,12 @@ def compute_trader_chart_features(
             l_sc += 0.20
         if np.isfinite(cols["fib_618_px"][j]) and abs(c - cols["fib_618_px"][j]) <= 0.65 * a:
             l_sc += 0.20
+        if np.isfinite(p_sup) and 0.0 <= (l - p_sup) <= 0.30 * a and c > p_sup:
+            l_sc += 0.10
 
         if np.isfinite(tl_dn) and abs(h - tl_dn) <= 0.45 * a and c <= tl_dn and tl_dn_slp < 0.0:
             s_sc += 0.30
-        if cols["sr_flip_short"][j]:
+        if cols["sr_flip_short"][j] or cols["wedge_break_short"][j] or cols["double_top_short"][j]:
             s_sc += 0.30
         if cols["liq_sweep_short"][j]:
             s_sc += 0.25
@@ -360,6 +417,8 @@ def compute_trader_chart_features(
             s_sc += 0.20
         if np.isfinite(cols["fib_382_px"][j]) and abs(c - cols["fib_382_px"][j]) <= 0.65 * a:
             s_sc += 0.20
+        if np.isfinite(p_res) and 0.0 <= (p_res - h) <= 0.30 * a and c < p_res:
+            s_sc += 0.10
 
         cols["chart_confluence_long"][j] = float(min(1.0, l_sc))
         cols["chart_confluence_short"][j] = float(min(1.0, s_sc))

@@ -78,11 +78,13 @@ def run_future_tampering_audit(
             reason="OUTPUT_LENGTH_MISMATCH",
         )
 
-    b_pre = np.nan_to_num(base_out[:cutoff], nan=0.0)
-    t_pre = np.nan_to_num(tamp_out[:cutoff], nan=0.0)
-    diffs = np.abs(b_pre - t_pre)
+    raw_b = base_out[:cutoff]
+    raw_t = tamp_out[:cutoff]
+    nan_mismatch = np.isnan(raw_b) != np.isnan(raw_t)
+    both_nan = np.isnan(raw_b) & np.isnan(raw_t)
+    diffs = np.where(both_nan, 0.0, np.abs(np.nan_to_num(raw_b, nan=0.0) - np.nan_to_num(raw_t, nan=0.0)))
     max_diff = float(np.max(diffs)) if len(diffs) > 0 else 0.0
-    changed = int(np.sum(diffs > atol))
+    changed = int(np.sum(nan_mismatch | (diffs > atol)))
 
     if changed > 0:
         return LeakageAuditReport(

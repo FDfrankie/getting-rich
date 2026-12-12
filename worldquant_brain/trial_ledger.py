@@ -8,6 +8,7 @@ Enforces:
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import uuid
@@ -44,7 +45,7 @@ class UnifiedTrialLedger:
     ) -> tuple[str, bool]:
         """Idempotently create or return existing trial_id for the same input snapshot."""
         now = datetime.now(timezone.utc).isoformat()
-        with self._connect() as conn:
+        with contextlib.closing(self._connect()) as conn, conn:
             row = conn.execute(
                 """
                 SELECT trial_id FROM unified_trials
@@ -57,22 +58,34 @@ class UnifiedTrialLedger:
 
             tid = str(uuid.uuid4())
             eff_root = root_trial_id or parent_trial_id or tid
-            conn.execute(
-                """
-                INSERT INTO unified_trials (
-                    trial_id, domain, stage, result_status, parent_trial_id, root_trial_id,
-                    hypothesis_id, policy_version, evaluator_version, schema_version,
-                    code_commit_sha, config_hash, data_snapshot_hash, input_snapshot_hash,
-                    evidence_level, created_at
-                ) VALUES (?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, 'trial-ledger-v1', ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    tid, domain, stage, parent_trial_id, eff_root, hypothesis_id,
-                    policy_version, evaluator_version, code_commit_sha, config_hash,
-                    data_snapshot_hash, input_snapshot_hash, evidence_level, now,
-                ),
-            )
-            return tid, True
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO unified_trials (
+                        trial_id, domain, stage, result_status, parent_trial_id, root_trial_id,
+                        hypothesis_id, policy_version, evaluator_version, schema_version,
+                        code_commit_sha, config_hash, data_snapshot_hash, input_snapshot_hash,
+                        evidence_level, created_at
+                    ) VALUES (?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, 'trial-ledger-v1', ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        tid, domain, stage, parent_trial_id, eff_root, hypothesis_id,
+                        policy_version, evaluator_version, code_commit_sha, config_hash,
+                        data_snapshot_hash, input_snapshot_hash, evidence_level, now,
+                    ),
+                )
+                return tid, True
+            except sqlite3.IntegrityError:
+                existing = conn.execute(
+                    """
+                    SELECT trial_id FROM unified_trials
+                    WHERE domain = ? AND input_snapshot_hash = ? AND policy_version = ? AND evaluator_version = ?
+                    """,
+                    (domain, input_snapshot_hash, policy_version, evaluator_version),
+                ).fetchone()
+                if existing:
+                    return str(existing["trial_id"]), False
+                raise
 
     def append_event(
         self,
@@ -85,7 +98,7 @@ class UnifiedTrialLedger:
     ) -> bool:
         """Append an exactly-once event; returns True if inserted, False if duplicate."""
         now = datetime.now(timezone.utc).isoformat()
-        with self._connect() as conn:
+        with contextlib.closing(self._connect()) as conn, conn:
             cur = conn.execute(
                 """
                 INSERT OR IGNORE INTO unified_trial_events (
@@ -106,7 +119,7 @@ class UnifiedTrialLedger:
     ) -> None:
         """Log test-period reveal and mark trial contaminated if generator consumed test results."""
         now = datetime.now(timezone.utc).isoformat()
-        with self._connect() as conn:
+        with contextlib.closing(self._connect()) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO trial_test_access_log (
@@ -127,7 +140,7 @@ class UnifiedTrialLedger:
             )
 
     def is_promotion_blocked_by_contamination(self, trial_id: str) -> bool:
-        with self._connect() as conn:
+        with contextlib.closing(self._connect()) as conn:
             row = conn.execute(
                 "SELECT modified_after_test FROM unified_trials WHERE trial_id = ?",
                 (trial_id,),

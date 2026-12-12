@@ -279,6 +279,7 @@ def test_p107_submit_api_consultant_quotas_db_sync_patch_transient_and_superalph
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
     monkeypatch.setenv("BRAIN_RESERVE_PROTECT_ENABLED", "true")
     monkeypatch.setenv("BRAIN_SUBMIT_ORDER", "cluster_ladder")
+    monkeypatch.setenv("BRAIN_ELITE_MIN_FITNESS", "1.00")
     monkeypatch.setenv("BRAIN_MAX_DAILY_SUBMISSIONS", "4")
 
     # Stage weak then strong of same skeleton: cluster_ladder preserves full low-to-high +10% DP ladder

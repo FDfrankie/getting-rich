@@ -253,7 +253,7 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
         default_universe="TOP2000U",
         delays=(1, 0),
         preferred_neutralizations=("SECTOR", "MARKET", "SUBINDUSTRY", "INDUSTRY"),
-        require_max_trade_on=False,
+        require_max_trade_on=True,  # P209_CHN_MAXTRADE_ON
         max_turnover=0.35,
         min_sharpe_d1=1.58,
         min_sharpe_d0=3.49,
@@ -1613,10 +1613,13 @@ def load_live_gold_catalog(data_dir: str | Path | None = None) -> dict[str, Any]
         except Exception as _cap_exc:
             _logger.debug("Failed loading consultant_platform_capabilities.json: %s", _cap_exc)
 
-    regions_accessible = [r for r in regions_unlocked if r not in set(regions_unavailable)]
-    if is_kor_hkg_twn_campaign_active():
+    unavailable_set = set(regions_unavailable)
+    regions_accessible = [r for r in regions_unlocked if r not in unavailable_set]
+    if is_kor_hkg_twn_campaign_active():  # P169_SYNC_13_REGIONS
         for _gm_r in ("KOR", "TWN", "HKG"):
-            if _gm_r not in regions_accessible:
+            if _gm_r not in regions_unlocked:
+                regions_unlocked.append(_gm_r)
+            if _gm_r not in regions_accessible and _gm_r not in unavailable_set:
                 regions_accessible.append(_gm_r)
 
     return {
@@ -2054,10 +2057,11 @@ def _load_cached_alpha_description(db_path: str | Path | None, expr_hash: str) -
             return None
         conn = sqlite3.connect(str(p), timeout=5.0)
         try:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS alpha_description_cache ("
-                "expr_hash TEXT PRIMARY KEY, description TEXT NOT NULL, source TEXT NOT NULL, updated_at TEXT NOT NULL)"
-            )
+            has_tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alpha_description_cache' LIMIT 1"
+            ).fetchone()
+            if not has_tbl:
+                return None
             row = conn.execute(
                 "SELECT description FROM alpha_description_cache WHERE expr_hash = ? AND COALESCE(source, '') != 'deterministic_fallback'",
                 (expr_hash,),
@@ -2121,7 +2125,7 @@ def generate_alpha_description_with_gemini_fallback(
     use_gemini = os.getenv("BRAIN_USE_GEMINI_DESC", "true").strip().lower() not in ("0", "false", "no")
     if api_key and use_gemini:
         model = (os.getenv("BRAIN_GEMINI_DESC_MODEL") or "gemini-2.5-flash").strip()
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         prompt = (
             "Write a concise, authentic English WorldQuant BRAIN Power Pool Alpha description "
             "for the following FastExpr formula. Output ONLY the exact three sections below "
@@ -2137,6 +2141,7 @@ def generate_alpha_description_with_gemini_fallback(
             import requests
             resp = requests.post(
                 url,
+                headers={"x-goog-api-key": api_key},
                 json={
                     "contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {"temperature": 0.35, "maxOutputTokens": 600, "thinkingConfig": {"thinkingBudget": 0}},
@@ -2175,11 +2180,11 @@ P120_OFFICIAL_D0_MIN_SHARPE: float = 2.69
 P120_OFFICIAL_D0_MIN_FITNESS: float = 1.50
 P120_TWN_MIN_MARGIN: float = 0.0010  # 10 bps per v182 official HKG/KOR/TWN guide
 P120_CAMPAIGN_DATASETS_BY_REGION: dict[str, tuple[str, ...]] = {
-    "ASI": ("mdl109", "anl14", "mdl25", "oth466"),
-    "TWN": ("oth423", "mdl25", "fundamental94"),
-    "KOR": ("mdl26", "oth176", "risk72"),
-    "HKG": ("mdl25", "oth466", "mdl31"),
-    "GLB": ("mdl77", "risk62", "anl69"),
+    "ASI": ("model109", "mdl109", "analyst14", "anl14", "model25", "mdl25", "other466", "oth466"),
+    "TWN": ("other423", "oth423", "model25", "mdl25", "fundamental94"),
+    "KOR": ("model26", "mdl26", "other176", "oth176", "risk72"),
+    "HKG": ("model25", "mdl25", "other466", "oth466", "model31", "mdl31"),
+    "GLB": ("model77", "mdl77", "risk62", "analyst69", "anl69"),
 }
 
 

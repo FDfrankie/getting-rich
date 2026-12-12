@@ -1,8 +1,9 @@
-"""Thread-safe standard-library SSEHub for Web UI War Room (P103)."""
+"""Thread-safe standard-library SSEHub for Web UI War Room (P103, hardened P226)."""
 from __future__ import annotations
 
 import json
 import logging
+import math
 import queue
 import threading
 import time
@@ -10,6 +11,16 @@ from collections import deque
 from typing import Any
 
 _logger = logging.getLogger(__name__)
+
+
+def _sanitize_for_json(obj: Any) -> Any:
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_for_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_for_json(v) for v in obj]
+    return obj
 
 
 class SSEHub:
@@ -22,10 +33,13 @@ class SSEHub:
         self._seq: int = 0
 
     def publish(self, event: str, payload: dict[str, Any]) -> int:
+        safe_event = str(event or "message").replace("\r", "").replace("\n", "").strip() or "message"
+        clean_payload = _sanitize_for_json(payload)
+        serialized = json.dumps(clean_payload, ensure_ascii=False, allow_nan=False, default=str)
         with self._lock:
             self._seq += 1
             seq = self._seq
-            msg = f"id: {seq}\nevent: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            msg = f"id: {seq}\nevent: {safe_event}\ndata: {serialized}\n\n"
             self._ring.append((seq, msg))
             dead: list[queue.Queue[str]] = []
             for q in self._clients:
@@ -42,7 +56,11 @@ class SSEHub:
                     self._clients.remove(d)
             return seq
 
-    def subscribe(self, last_event_id: int = 0) -> queue.Queue[str]:
+    def subscribe(self, last_event_id: int | str | None = 0) -> queue.Queue[str]:
+        try:
+            since_id = max(0, int(last_event_id or 0))
+        except (TypeError, ValueError):
+            since_id = 0
         q: queue.Queue[str] = queue.Queue(maxsize=self.ring_size)
         with self._lock:
             if len(self._clients) >= self.max_clients:
@@ -58,7 +76,7 @@ class SSEHub:
                 except Exception as _evict_exc:
                     _logger.debug("SSEHub client eviction sentinel skipped: %s", _evict_exc)
             for seq, msg in self._ring:
-                if seq > last_event_id:
+                if seq > since_id:
                     try:
                         q.put_nowait(msg)
                     except queue.Full:

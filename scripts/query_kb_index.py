@@ -32,6 +32,13 @@ from typing import Any
 VALID_KBS = ("all", "brain", "crypto", "catalog", "vault", "reports")
 
 
+def _connect_ro(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(db_path), timeout=10.0)
+    conn.execute("PRAGMA busy_timeout=10000")
+    conn.execute("PRAGMA query_only=ON")
+    return conn
+
+
 def get_local_index_path() -> Path:
     # P127_UNIFIED_STATE_DIR
     env_dir = os.environ.get("QUANT_LOCAL_STATE_DIR", "").strip()
@@ -70,7 +77,7 @@ def search_kb(
         return []
     fts_or = _sanitize_fts_query(query, use_or=True)
 
-    conn = sqlite3.connect(str(db_path))
+    conn = _connect_ro(db_path)
     conn.row_factory = sqlite3.Row
     try:
         cap = max(1, min(int(top), 50))
@@ -112,7 +119,7 @@ def list_kb_sections(kb: str = "all", index_path: Path | None = None) -> list[di
     db_path = index_path or get_local_index_path()
     if not db_path.exists():
         return []
-    conn = sqlite3.connect(str(db_path))
+    conn = _connect_ro(db_path)
     try:
         where_kb = "WHERE source_kb = ?" if (kb != "all" and kb in VALID_KBS) else ""
         params = (kb,) if where_kb else ()
@@ -129,7 +136,7 @@ def get_index_stats(index_path: Path | None = None) -> dict[str, Any]:
     db_path = index_path or get_local_index_path()
     if not db_path.exists():
         return {"exists": False, "path": str(db_path)}
-    conn = sqlite3.connect(str(db_path))
+    conn = _connect_ro(db_path)
     try:
         rows = conn.execute(
             "SELECT source_kb, COUNT(*) FROM kb_docs GROUP BY source_kb"
@@ -183,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
         block = f"\n[{idx}] ({r['source_kb']} | {r['section_key']}) {r['title']}"
         if r["formula"]:
             block += f"\n    Formula/Ref: {r['formula'][:240]}"
-        block += f"\n    {r['body'][:360]}"
+        block += f"\n    {(r['body'] or '')[:360]}"
         if used + len(block) > args.max_chars and idx > 1:
             break
         out_lines.append(block)

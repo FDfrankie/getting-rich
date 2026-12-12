@@ -9,14 +9,25 @@ Provides ``managed_connection`` with:
 from __future__ import annotations
 
 import logging
+import math
 import os
 import random
 import sqlite3
-
-_UNSET = object()
 import time
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator, TypeVar
+
+_UNSET = object()
+
+
+def _safe_timeout_seconds(timeout: Any, *, default: float = 15.0) -> float:
+    try:
+        val = float(timeout)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(val):
+        return default
+    return max(0.1, val)
 
 _logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -65,7 +76,7 @@ def configure_sqlite_connection(
 ) -> None:
     is_cloud = bool(db_path and db_path != ":memory:" and is_cloud_sync_path(db_path))
     pragmas = [
-        f"PRAGMA busy_timeout = {int(max(1.0, float(timeout)) * 1000)}",
+        f"PRAGMA busy_timeout = {int(max(1.0, _safe_timeout_seconds(timeout, default=15.0)) * 1000)}",
         "PRAGMA temp_store = MEMORY",
     ]
     if not readonly:
@@ -109,21 +120,25 @@ def open_managed_connection(
         if target.startswith("file:"):
             uri = True
         else:
+            from urllib.parse import quote
             norm = os.path.abspath(target).replace("\\", "/")
-            target = f"file:{norm}?mode=ro"
+            encoded = quote(norm, safe="/:")
+            prefix = "file:///" if (len(norm) >= 2 and norm[1] == ":") else "file:"
+            target = f"{prefix}{encoded}?mode=ro"
             uri = True
     elif target != ":memory:":
         parent = os.path.dirname(os.path.abspath(target))
         if parent:
             os.makedirs(parent, exist_ok=True)
 
+    safe_timeout = _safe_timeout_seconds(timeout, default=15.0)
     last_exc: Exception | None = None
     attempts = max(1, int(max_retries))
     for attempt in range(attempts):
         conn: sqlite3.Connection | None = None
         try:
             kwargs: dict[str, Any] = {
-                "timeout": float(timeout),
+                "timeout": safe_timeout,
                 "check_same_thread": bool(check_same_thread),
                 "uri": uri,
             }
@@ -139,7 +154,7 @@ def open_managed_connection(
             configure_sqlite_connection(
                 conn,
                 db_path,
-                timeout=float(timeout),
+                timeout=safe_timeout,
                 journal_mode=journal_mode,
                 readonly=readonly,
             )
@@ -194,11 +209,12 @@ def managed_connection(
                     conn.execute(_begin_sql)
                     break
                 except sqlite3.OperationalError as _op_err:
-                    if "locked" not in str(_op_err).lower() and "busy" not in str(_op_err).lower():
+                    _msg_l = str(_op_err).lower()
+                    if not is_transient_sqlite_error(_op_err) and "locked" not in _msg_l and "busy" not in _msg_l:
                         raise
                     if _attempt >= max(1, int(max_retries)) - 1:
                         raise
-                    time.sleep(base_delay * (2 ** _attempt))
+                    time.sleep(base_delay * (2 ** _attempt) + random.uniform(0.0, 0.03))
         yield conn
         if not readonly and conn.in_transaction:
             for _c_attempt in range(max(1, int(max_retries))):

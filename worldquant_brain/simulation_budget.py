@@ -53,6 +53,7 @@ class ThreeMinuteSimulationBudget:
         self._last_queued_ts: float | None = None
         self._pending_ids: set[str] = set()
         self._active_families: set[str] = set()
+        self._family_counts: dict[str, int] = {}
 
     @staticmethod
     def compute_priority(c: Candidate) -> float:
@@ -102,10 +103,17 @@ class ThreeMinuteSimulationBudget:
             prio = round(prio * 0.55, 4)
 
         self._pending_ids.add(candidate.candidate_id)
+        self._family_counts[candidate.blueprint_family] = self._family_counts.get(candidate.blueprint_family, 0) + 1
         self._active_families.add(candidate.blueprint_family)
         self._last_queued_ts = now
         return QueueDecision(True, f"ADMITTED_{corr_dec.decision}", prio)
 
     def release(self, candidate_id: str, blueprint_family: str) -> None:
-        self._pending_ids.discard(candidate_id)
-        self._active_families.discard(blueprint_family)
+        if candidate_id in self._pending_ids:
+            self._pending_ids.discard(candidate_id)
+            cnt = self._family_counts.get(blueprint_family, 0) - 1
+            if cnt <= 0:
+                self._family_counts.pop(blueprint_family, None)
+                self._active_families.discard(blueprint_family)
+            else:
+                self._family_counts[blueprint_family] = cnt

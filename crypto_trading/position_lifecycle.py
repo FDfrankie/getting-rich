@@ -1,6 +1,7 @@
 """Position lifecycle state-machine mixin for CryptoTradingBot (cooldowns, stops, SL/TP/trailing)."""
 from __future__ import annotations
 
+import math
 from typing import Any
 
 
@@ -44,11 +45,26 @@ class PositionLifecycleMixin:
         self.pyramid_last_trigger_px = 0.0
         self.pyramid_initial_equity = 0.0
         self.pyramid_managed_stop = False
+        self.active_stop_loss = 0.0
+        self.active_take_profit = 0.0
+        self.partial_tp_taken = False
+        self.entry_fee_usdt = 0.0
 
     def _init_or_ratchet_stops(self, side: str, price: float, atr: float) -> None:
         """Anchor stop-loss at entry (capped at max_stop_loss_pct) and only trail favorably."""
+        try:
+            price = float(price)
+            atr = float(atr)
+        except (TypeError, ValueError):
+            return
+        if not (math.isfinite(price) and price > 0.0):
+            return
+        if not (math.isfinite(atr) and atr >= 0.0):
+            atr = 0.0
         pos_risk = self.risk_manager.calculate_position_size(price, atr)
-        _eff_max_sl_pct = float(getattr(self.strategy, "max_stop_loss_pct", 0.0) or self.max_stop_loss_pct)
+        # P172_MANDATORY_HARD_SL_GUARD: Cap max stop-loss distance at 1.5% across all strategies
+        _raw_sl_pct = float(getattr(self.strategy, "max_stop_loss_pct", 0.0) or self.max_stop_loss_pct or 0.015)
+        _eff_max_sl_pct = min(_raw_sl_pct, 0.015) if _raw_sl_pct > 0.0 else 0.015
         max_dist = price * _eff_max_sl_pct
         _strat_sl_mult = float(getattr(self.strategy, "sl_atr_mult", 0.0) or 0.0)
         _has_explicit_tp_attr = hasattr(self.strategy, "tp_atr_mult")
@@ -60,7 +76,11 @@ class PositionLifecycleMixin:
                 target_tp = 0.0
             else:
                 target_tp = (price + _strat_tp_mult * atr) if (_strat_tp_mult > 0 and atr > 0) else float(pos_risk["take_profit_long"])
+            if raw_sl <= 0.0 or raw_sl >= price:
+                raw_sl = price - max_dist
             capped_sl = max(raw_sl, price - max_dist)
+            if target_tp <= price and not (_has_explicit_tp_attr and _strat_tp_mult <= 0.0):
+                target_tp = price + (2.0 * max_dist)
             if self.active_stop_loss <= 0.0:
                 self._peak_favorable_px = price
                 self.active_stop_loss = capped_sl
@@ -91,7 +111,11 @@ class PositionLifecycleMixin:
                 target_tp = 0.0
             else:
                 target_tp = (price - _strat_tp_mult * atr) if (_strat_tp_mult > 0 and atr > 0) else float(pos_risk["take_profit_short"])
+            if raw_sl <= 0.0 or raw_sl <= price:
+                raw_sl = price + max_dist
             capped_sl = min(raw_sl, price + max_dist)
+            if (target_tp <= 0.0 or target_tp >= price) and not (_has_explicit_tp_attr and _strat_tp_mult <= 0.0):
+                target_tp = max(price * 0.01, price - (2.0 * max_dist))
             if self.active_stop_loss <= 0.0:
                 self._peak_favorable_px = price
                 self.active_stop_loss = capped_sl
@@ -126,10 +150,39 @@ class PositionLifecycleMixin:
         bar_open: float | None = None,
     ) -> bool:
         """Manage hard SL, 50% Maker partial TP, full Maker TP, Break-Even & Chandelier ratchets."""
+        try:
+            current_price = float(current_price)
+        except (TypeError, ValueError):
+            return False
+        if not (math.isfinite(current_price) and current_price > 0.0):
+            return False
+        try:
+            _bh = float(bar_high)
+            safe_high = _bh if (math.isfinite(_bh) and _bh > 0.0) else current_price
+        except (TypeError, ValueError):
+            safe_high = current_price
+        try:
+            _bl = float(bar_low)
+            safe_low = _bl if (math.isfinite(_bl) and _bl > 0.0) else current_price
+        except (TypeError, ValueError):
+            safe_low = current_price
+        safe_open: float | None = None
+        if bar_open is not None:
+            try:
+                _bo = float(bar_open)
+                if math.isfinite(_bo) and _bo > 0.0:
+                    safe_open = _bo
+            except (TypeError, ValueError):
+                safe_open = None
         is_long = side == "LONG"
         close_side = "SELL" if is_long else "BUY"
         if self.active_stop_loss <= 0.0:
             self._init_or_ratchet_stops(side, self.entry_price, atr)
+        if self.active_stop_loss <= 0.0 and self.entry_price > 0.0:
+            # P172_FAILSAFE_SL: Guarantee no naked position can ever survive without hard SL/TP
+            self.active_stop_loss = self.entry_price * (0.985 if is_long else 1.015)
+            if self.active_take_profit <= 0.0:
+                self.active_take_profit = self.entry_price * (1.030 if is_long else 0.970)
 
         # P97 Fix: When stop-loss has already been ratcheted to break-even/profit, NEVER use stale
         # intrabar bar_low/bar_high from earlier in the same bar (prevents false stop-outs on 2s polls).
@@ -138,24 +191,24 @@ class PositionLifecycleMixin:
             or ((not is_long) and self.entry_price > 0 and self.active_stop_loss <= self.entry_price)
         )
         _eff_intrabar_sl = use_intrabar and (not _sl_is_ratcheted)
-        sl_trigger_px = (min(current_price, bar_low) if is_long else max(current_price, bar_high)) if _eff_intrabar_sl else current_price
-        fav_px = (max(current_price, bar_high) if is_long else min(current_price, bar_low)) if use_intrabar else current_price
+        sl_trigger_px = (min(current_price, safe_low) if is_long else max(current_price, safe_high)) if _eff_intrabar_sl else current_price
+        fav_px = (max(current_price, safe_high) if is_long else min(current_price, safe_low)) if use_intrabar else current_price
 
         sl_hit = (sl_trigger_px <= self.active_stop_loss) if is_long else (sl_trigger_px >= self.active_stop_loss)
         if sl_hit:
             if self.exchange_adapter is None:
                 stop_slip = 0.0003
                 if is_long:
-                    if bar_open is not None and bar_open <= self.active_stop_loss:
-                        sl_exec_px = bar_open
+                    if safe_open is not None and safe_open <= self.active_stop_loss:
+                        sl_exec_px = safe_open
                     else:
-                        worst_px = min(current_price, bar_low) if use_intrabar else current_price
+                        worst_px = min(current_price, safe_low) if use_intrabar else current_price
                         sl_exec_px = min(self.active_stop_loss, max(worst_px, self.active_stop_loss * (1.0 - stop_slip)))
                 else:
-                    if bar_open is not None and bar_open >= self.active_stop_loss:
-                        sl_exec_px = bar_open
+                    if safe_open is not None and safe_open >= self.active_stop_loss:
+                        sl_exec_px = safe_open
                     else:
-                        worst_px = max(current_price, bar_high) if use_intrabar else current_price
+                        worst_px = max(current_price, safe_high) if use_intrabar else current_price
                         sl_exec_px = max(self.active_stop_loss, min(worst_px, self.active_stop_loss * (1.0 + stop_slip)))
             else:
                 sl_exec_px = current_price if ((current_price <= self.active_stop_loss) if is_long else (current_price >= self.active_stop_loss)) else self.active_stop_loss
@@ -164,7 +217,7 @@ class PositionLifecycleMixin:
                 close_side,
                 self.position,
                 sl_exec_px,
-                reason=f"觸發{side_label}棘輪停損 ({self.active_stop_loss:.2f})",
+                reason=f"觸發{side_label}棘輪停損 ({self.active_stop_loss:.6g})",
                 reduce_only=True,
                 prefer_maker=False,
             )
@@ -180,10 +233,13 @@ class PositionLifecycleMixin:
             and not getattr(self, "pyramid_managed_stop", False)
             and atr > 0
             and self.position >= min_qty * 2
+            and (self.position * 0.5 * fav_px) >= 12.0  # P170_DUST_PARTIAL_TP_GUARD: prevent sub-min_notional dust remnants
         ):
             partial_tp_px = (self.entry_price + partial_tp_mult * atr) if is_long else (self.entry_price - partial_tp_mult * atr)
             partial_hit = (fav_px >= partial_tp_px) if is_long else (fav_px <= partial_tp_px)
             if partial_hit:
+                # Lock partial_tp_taken BEFORE execute_order so resting ACKNOWLEDGED GTX orders NEVER re-halve on subsequent 15s cycles
+                self.partial_tp_taken = True
                 side_label = "多頭" if is_long else "空頭"
                 executed = self.execute_order(
                     close_side,
@@ -194,7 +250,6 @@ class PositionLifecycleMixin:
                     prefer_maker=True,
                 )
                 if executed is not False:
-                    self.partial_tp_taken = True
                     # P103: Uncap remaining 50% runner so crash/trend waves ride Chandelier without fixed TP ceiling
                     self.active_take_profit = 0.0
                     self.active_stop_loss = (
@@ -202,6 +257,35 @@ class PositionLifecycleMixin:
                         if is_long
                         else (min(self.active_stop_loss, self.entry_price * 0.9984) if self.active_stop_loss > 0 else self.entry_price * 0.9984)
                     )
+                    return True
+                if not isinstance(getattr(self, "pending_limit_order", None), dict) or not self.pending_limit_order:
+                    self.partial_tp_taken = False
+                return False
+
+        # KB Markov Occupation-Time Stop (Drawdowns, drawups, and occupation times under general Markov models):
+        # Exit chronically underwater non-pyramided positions stuck > 1.5*ATR against entry past 55% of max_hold_bars.
+        if (
+            not getattr(self, "pyramid_managed_stop", False)
+            and not getattr(self.strategy, "enable_crash_short_pyramider", False)
+            and atr > 0.0
+            and self.entry_price > 0.0
+        ):
+            _occ_max_hold = int(getattr(self.strategy, "max_hold_bars", 0) or 0)
+            _occ_bars = int(getattr(self, "_bars_held", 0) or 0)
+            _occ_cut = max(12, int(_occ_max_hold * 0.55)) if _occ_max_hold > 0 else 24
+            _adverse_dist = (self.entry_price - current_price) if is_long else (current_price - self.entry_price)
+            if _occ_bars >= _occ_cut and _adverse_dist >= 1.5 * atr:
+                side_label = "多頭" if is_long else "空頭"
+                executed = self.execute_order(
+                    close_side,
+                    self.position,
+                    current_price,
+                    reason=f"觸發{side_label}水下滯留時間止損 ({_occ_bars} bars, -{_adverse_dist / atr:.2f}x ATR)",
+                    reduce_only=True,
+                    prefer_maker=False,
+                )
+                if executed is not False:
+                    self._record_close_state(side)
                     return True
                 return False
 
@@ -212,7 +296,7 @@ class PositionLifecycleMixin:
                 close_side,
                 self.position,
                 self.active_take_profit,
-                reason=f"達到{side_label}策略目標停利 ({self.active_take_profit:.2f})",
+                reason=f"達到{side_label}策略目標停利 ({self.active_take_profit:.6g})",
                 reduce_only=True,
                 prefer_maker=True,
             )
@@ -227,12 +311,11 @@ class PositionLifecycleMixin:
 
     def apply_structural_chart_brackets(self, side: str, entry_px: float, atr: float, row: Any) -> None:
         """Anchor initial SL behind swing S/R or trendline support & extend TP toward Fib 1.272/1.618 when R:R >= 1.8."""
-        import math
-
         if row is None or entry_px <= 0.0 or atr <= 0.0:
             return
         _getter = row.get if hasattr(row, "get") else (lambda k, d=None: getattr(row, k, d))
-        _eff_max_sl_pct = float(getattr(self.strategy, "max_stop_loss_pct", 0.0) or self.max_stop_loss_pct or 0.08)
+        _raw_sl_pct = float(getattr(self.strategy, "max_stop_loss_pct", 0.0) or self.max_stop_loss_pct or 0.015)
+        _eff_max_sl_pct = min(_raw_sl_pct, 0.015) if _raw_sl_pct > 0.0 else 0.015
         _sl_mult = float(getattr(self.strategy, "sl_atr_mult", 0.0) or 2.0)
 
         def _num(key: str) -> float:
@@ -243,7 +326,7 @@ class PositionLifecycleMixin:
                 return float("nan")
 
         if side == "LONG":
-            sup_cands = [x for x in (_num("sr_support"), _num("tl_up_support")) if math.isfinite(x)]
+            sup_cands = [x for x in (_num("sr_support"), _num("tl_up_support"), _num("psych_round_support")) if math.isfinite(x)]
             valid_sups = [s for s in sup_cands if (entry_px - _sl_mult * atr) <= s <= (entry_px - 0.70 * atr)]
             if valid_sups:
                 struct_sl = max(valid_sups) - 0.25 * atr
@@ -254,9 +337,12 @@ class PositionLifecycleMixin:
                 tp_cands = [x for x in (_num("fib_ext_1272_long"), _num("fib_ext_1618_long"), _num("sr_resistance")) if math.isfinite(x) and x >= entry_px + 1.8 * risk]
                 if tp_cands:
                     best_tp = min(max(self.active_take_profit, min(tp_cands)), entry_px + 7.5 * atr)
+                    p_res = _num("psych_round_resist")
+                    if math.isfinite(p_res) and abs(best_tp - p_res) <= 0.18 * atr and p_res > entry_px + 1.5 * risk:
+                        best_tp = p_res - 0.06 * atr
                     self.active_take_profit = float(best_tp)
         elif side == "SHORT" and not bool(getattr(self, "pyramid_managed_stop", False)):
-            res_cands = [x for x in (_num("sr_resistance"), _num("tl_dn_resist")) if math.isfinite(x)]
+            res_cands = [x for x in (_num("sr_resistance"), _num("tl_dn_resist"), _num("psych_round_resist")) if math.isfinite(x)]
             valid_res = [r for r in res_cands if (entry_px + 0.70 * atr) <= r <= (entry_px + _sl_mult * atr)]
             if valid_res:
                 struct_sl = min(valid_res) + 0.25 * atr
@@ -267,12 +353,13 @@ class PositionLifecycleMixin:
                 tp_cands = [x for x in (_num("fib_ext_1272_short"), _num("fib_ext_1618_short"), _num("sr_support")) if math.isfinite(x) and 0.0 < x <= entry_px - 1.8 * risk]
                 if tp_cands:
                     best_tp = max(min(self.active_take_profit, max(tp_cands)), max(1e-8, entry_px - 7.5 * atr))
+                    p_sup = _num("psych_round_support")
+                    if math.isfinite(p_sup) and abs(best_tp - p_sup) <= 0.18 * atr and 0.0 < p_sup < entry_px - 1.5 * risk:
+                        best_tp = p_sup + 0.06 * atr
                     self.active_take_profit = float(best_tp)
 
     def ratchet_trendline_stop(self, side: str, current_price: float, atr: float, row: Any) -> None:
         """Snap trailing stop along confirmed causal ascending/descending trendline once in >= 1.0*ATR profit."""
-        import math
-
         if row is None or current_price <= 0.0 or atr <= 0.0 or self.entry_price <= 0.0:
             return
         if bool(getattr(self, "pyramid_managed_stop", False)):

@@ -34,12 +34,19 @@ def generate_idempotency_key(
     price: float | Decimal | None,
     client_tag: str = "",
     reduce_only: bool = False,
+    post_only: bool = False,
+    time_in_force: str | None = None,
 ) -> str:
     norm_amt = Decimal(str(amount)).normalize()
     norm_prc = Decimal(str(price if price is not None else 0)).normalize()
     bucket = client_tag or f"bucket_{int(time.time() // 5)}"
     ro_flag = "RO1" if reduce_only else "RO0"
-    raw = f"{symbol}_{side.upper()}_{order_type.upper()}_{norm_amt:f}_{norm_prc:f}_{ro_flag}_{bucket}"
+    po_flag = "PO1" if post_only else "PO0"
+    tif_flag = str(time_in_force or "").strip().upper() or "DEFAULT"
+    raw = (
+        f"{symbol}_{side.upper()}_{order_type.upper()}_{norm_amt:f}_"
+        f"{norm_prc:f}_{ro_flag}_{po_flag}_{tif_flag}_{bucket}"
+    )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -74,27 +81,27 @@ class OrderManager:
             conn.close()
 
     def _init_db(self):
+        ddl = """
+            CREATE TABLE IF NOT EXISTS idempotent_orders (
+                client_order_id TEXT PRIMARY KEY,
+                idempotency_key TEXT UNIQUE NOT NULL,
+                exchange_order_id TEXT,
+                symbol TEXT NOT NULL,
+                side TEXT NOT NULL,
+                order_type TEXT NOT NULL,
+                amount REAL NOT NULL,
+                price REAL,
+                state TEXT NOT NULL,
+                error_message TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """
         with _DB_LOCK:
             conn = self._connect()
             try:
-                cur = conn.cursor()
-                cur.execute("""
-                    CREATE TABLE IF NOT EXISTS idempotent_orders (
-                        client_order_id TEXT PRIMARY KEY,
-                        idempotency_key TEXT UNIQUE NOT NULL,
-                        exchange_order_id TEXT,
-                        symbol TEXT NOT NULL,
-                        side TEXT NOT NULL,
-                        order_type TEXT NOT NULL,
-                        amount REAL NOT NULL,
-                        price REAL,
-                        state TEXT NOT NULL,
-                        error_message TEXT,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL
-                    )
-                """)
-                ensure_schema_from_ddl(cur.connection, '\n                CREATE TABLE IF NOT EXISTS idempotent_orders (\n                    client_order_id TEXT PRIMARY KEY,\n                    idempotency_key TEXT UNIQUE NOT NULL,\n                    exchange_order_id TEXT,\n                    symbol TEXT NOT NULL,\n                    side TEXT NOT NULL,\n                    order_type TEXT NOT NULL,\n                    amount REAL NOT NULL,\n                    price REAL,\n                    state TEXT NOT NULL,\n                    error_message TEXT,\n                    created_at TEXT NOT NULL,\n                    updated_at TEXT NOT NULL\n                )\n            ')
+                conn.execute(ddl)
+                ensure_schema_from_ddl(conn, ddl)
                 conn.commit()
             finally:
                 self._close_conn(conn)
@@ -121,7 +128,17 @@ class OrderManager:
             client_order_id
             or f"ord_{int(time.time() * 1000)}_{hashlib.md5(f'{symbol}_{amount}_{time.time()}'.encode()).hexdigest()[:8]}"
         )
-        ikey = generate_idempotency_key(symbol, side, order_type, amount, price, client_tag, reduce_only=reduce_only)
+        ikey = generate_idempotency_key(
+            symbol,
+            side,
+            order_type,
+            amount,
+            price,
+            client_tag,
+            reduce_only=reduce_only,
+            post_only=post_only,
+            time_in_force=time_in_force,
+        )
 
         with _DB_LOCK:
             conn = self._connect()
@@ -161,6 +178,23 @@ class OrderManager:
                 )
                 row = cur.fetchone()
                 existing_cid, existing_state, ex_oid = row if row else (cid, OrderState.UNKNOWN.value, None)
+                if row and existing_state == OrderState.REJECTED.value and existing_cid != cid:
+                    cur.execute(
+                        """
+                        UPDATE idempotent_orders
+                        SET client_order_id = ?, exchange_order_id = NULL, state = ?, error_message = NULL, updated_at = ?
+                        WHERE idempotency_key = ? AND state = ?
+                        """,
+                        (cid, OrderState.SUBMITTING.value, now, ikey, OrderState.REJECTED.value),
+                    )
+                    if cur.rowcount == 1:
+                        conn.commit()
+                        return {
+                            "claimed": True,
+                            "client_order_id": cid,
+                            "idempotency_key": ikey,
+                            "state": OrderState.SUBMITTING.value,
+                        }
                 return {
                     "claimed": False,
                     "error": "DUPLICATE_ORDER_REJECTED",
@@ -245,8 +279,6 @@ class OrderManager:
         post_only: bool = False,
         time_in_force: str | None = None,
     ) -> dict[str, Any]:
-        if str(time_in_force or "").strip().upper() == "IOC":
-            post_only = False
         """
         執行安全冪等下單流程：
         1. DB Claim -> SUBMITTING
@@ -255,6 +287,8 @@ class OrderManager:
         4. 成功更新為 ACKNOWLEDGED / FILLED
         5. 逾時或異常轉入 UNKNOWN 並先查詢遠端狀態，嚴禁重送
         """
+        if str(time_in_force or "").strip().upper() == "IOC":
+            post_only = False
         import math
         if not math.isfinite(float(amount)) or float(amount) <= 0.0:
             err_msg = f"INVALID_ORDER_QUANTITY: amount={amount} must be strictly positive (prevents -4003)"
@@ -273,6 +307,8 @@ class OrderManager:
             price,
             client_tag=client_tag,
             reduce_only=reduce_only,
+            post_only=post_only,
+            time_in_force=time_in_force,
         )
         if not claim_res["claimed"]:
             return {"success": False, **claim_res}
@@ -408,28 +444,29 @@ class OrderManager:
             }
 
     def has_unknown_orders(self, symbol: str | None = None, *, stale_ack_seconds: float = 300.0) -> bool:
-        """Return True if any persisted order is UNKNOWN or has been stuck in ACKNOWLEDGED past stale_ack_seconds."""
+        """Return True if any persisted order is UNKNOWN, or stuck in ACKNOWLEDGED / SUBMITTING past timeout."""
         try:
             with _DB_LOCK:
                 conn = self._connect()
                 try:
-                    states = (OrderState.UNKNOWN.value, OrderState.ACKNOWLEDGED.value)
+                    states = (OrderState.UNKNOWN.value, OrderState.ACKNOWLEDGED.value, OrderState.SUBMITTING.value)
                     if symbol:
                         rows = conn.execute(
-                            "SELECT state, updated_at, created_at FROM idempotent_orders WHERE symbol = ? AND state IN (?, ?)",
-                            (str(symbol), states[0], states[1]),
+                            "SELECT state, updated_at, created_at FROM idempotent_orders WHERE symbol = ? AND state IN (?, ?, ?)",
+                            (str(symbol), *states),
                         ).fetchall()
                     else:
                         rows = conn.execute(
-                            "SELECT state, updated_at, created_at FROM idempotent_orders WHERE state IN (?, ?)",
+                            "SELECT state, updated_at, created_at FROM idempotent_orders WHERE state IN (?, ?, ?)",
                             states,
                         ).fetchall()
                     now_utc = datetime.now(timezone.utc)
                     stale_sec = max(0.0, float(stale_ack_seconds))
+                    submitting_stale_sec = min(30.0, stale_sec)
                     for st, upd_at, crt_at in rows:
                         if st == OrderState.UNKNOWN.value:
                             return True
-                        if st == OrderState.ACKNOWLEDGED.value:
+                        if st in (OrderState.ACKNOWLEDGED.value, OrderState.SUBMITTING.value):
                             raw_ts = str(upd_at or crt_at or "").strip()
                             if not raw_ts:
                                 return True
@@ -439,7 +476,8 @@ class OrderManager:
                                 dt = datetime.fromisoformat(raw_ts)
                                 if dt.tzinfo is None:
                                     dt = dt.replace(tzinfo=timezone.utc)
-                                if (now_utc - dt.astimezone(timezone.utc)).total_seconds() >= stale_sec:
+                                limit_s = submitting_stale_sec if st == OrderState.SUBMITTING.value else stale_sec
+                                if (now_utc - dt.astimezone(timezone.utc)).total_seconds() >= limit_s:
                                     return True
                             except Exception:
                                 return True
@@ -534,7 +572,9 @@ class OrderManager:
                 summary["resolved_rejected"] += 1
                 continue
 
-            if age_sec < stale_sec and st != OrderState.UNKNOWN.value:
+            submitting_stale_sec = min(30.0, stale_sec)
+            effective_stale_sec = submitting_stale_sec if st == OrderState.SUBMITTING.value else stale_sec
+            if age_sec < effective_stale_sec and st != OrderState.UNKNOWN.value:
                 continue
 
             new_state = OrderState.CANCELLED
@@ -543,7 +583,7 @@ class OrderManager:
                 try:
                     remote_info = fetch_order_fn(eid_s or cid_s, sym)
                     rst = str((remote_info or {}).get("status") or "").strip().lower()
-                    if rst in ("open", "partially_filled", "new", "partially_filled"):
+                    if rst in ("open", "partially_filled", "part_filled", "new"):
                         summary["still_open"] += 1
                         continue
                     if rst in ("closed", "filled"):

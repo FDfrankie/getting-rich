@@ -1596,8 +1596,22 @@ class TwoStageAlphaFunnel:
             candidates.append((f"ts_decay_linear({expr}, 5)", dict(base_sett, decay=8)))
             # KB #242: volatility regime gate pushes stuck 0.85-0.99 Fitness > 1.0 without hurting Sharpe
             candidates.append((f"trade_when(ts_rank(ts_std_dev(returns, 20), 63) > 0.5, {expr}, -1)", dict(base_sett, decay=2)))
+        # KB v231 Exact Identity Rescue: when MaxTrade=OFF has investabilityConstrained Sharpe>=1.58 & Fit>=1.0, flipping maxTrade=ON directly unlocks investable sub-universe viability
+        _res_metrics = result.get("metrics") if isinstance(result.get("metrics"), Mapping) else {}
+        _ic_sh = result.get("ic_sharpe") if result.get("ic_sharpe") is not None else _res_metrics.get("ic_sharpe")
+        _ic_fit = result.get("ic_fitness") if result.get("ic_fitness") is not None else _res_metrics.get("ic_fitness")
+        if (
+            str(base_sett.get("maxTrade") or "OFF").upper() == "OFF"
+            and _ic_sh is not None
+            and _ic_fit is not None
+            and float(_ic_sh) >= 1.58
+            and float(_ic_fit) >= 1.00
+        ):
+            candidates.insert(0, (expr, dict(base_sett, maxTrade="ON")))
         if "SUB_UNIVERSE" in reason:
-            # Official Sub-universe Sharpe FAQ: liquidity-tiered decay + KB #178 hump(group_neutralize)
+            # KB v266 + Official Sub-universe Sharpe FAQ: MaxTrade=ON + winsorize -> group_neutralize -> hump=0.01 + liquidity-tiered decay
+            if str(base_sett.get("maxTrade") or "OFF").upper() == "OFF":
+                candidates.append((f"hump(group_neutralize(winsorize({expr}, std=3), subindustry), hump=0.01)", dict(base_sett, maxTrade="ON", truncation=0.05)))
             candidates.append((
                 f"ts_decay_linear({expr}, 5) * rank(volume * close) + ts_decay_linear({expr}, 10) * (1 - rank(volume * close))",
                 dict(base_sett, decay=0),
@@ -1644,6 +1658,18 @@ class TwoStageAlphaFunnel:
             _sweep_candidates.append((expr, dict(base_sett, neutralization="FAST")))
         elif _norm_src_to is not None and _norm_src_to < 0.50 and "SLOW" not in self._unavailable_neutralizations:
             _sweep_candidates.append((expr, dict(base_sett, neutralization="SLOW")))
+        # KB v252 PowerPoolSelected optimal config: STATISTICAL neutralization + decay=10 + pasteurization=ON when Power-Pool eligible & TO >= 8%
+        try:
+            from worldquant_brain.multi_sim_client import check_power_pool_eligibility
+            if (
+                _reg_s2 != "CHN"
+                and not low_turnover
+                and "STATISTICAL" not in self._unavailable_neutralizations
+                and check_power_pool_eligibility(expr).get("eligible", False)
+            ):
+                _sweep_candidates.append((expr, dict(base_sett, neutralization="STATISTICAL", decay=10, pasteurization="ON")))
+        except Exception:
+            pass
         for neut in STAGE2_NEUTRALIZATIONS:
             if neut == base_neut or neut in self._unavailable_neutralizations:
                 continue

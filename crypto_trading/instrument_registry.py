@@ -7,7 +7,7 @@ and avoiding string-based guesswork like '"BTC" in close_df'.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace  # P216_VENUE_FIX
 from decimal import Decimal, ROUND_DOWN
 
 
@@ -54,22 +54,22 @@ class InstrumentRegistry:
         if instrument.base_asset.upper() not in self._instruments:
             self._instruments[instrument.base_asset.upper()] = instrument
 
-    def get(self, key: str) -> Instrument | None:
-        return self._instruments.get(key.upper().strip())
+    def get(self, key: str | None) -> Instrument | None:
+        return self._instruments.get(str(key or "").strip().upper())
 
-    def resolve_base_asset(self, key: str) -> str:
+    def resolve_base_asset(self, key: str | None) -> str:
         inst = self.get(key)
         if inst:
             return inst.base_asset
         # Fallback parsing
-        clean = key.split("/")[0].split(":")[0].upper()
+        clean = str(key or "").strip().split("/")[0].split(":")[0].upper()
         for suffix in ("USDT", "USDC", "USD"):
             if clean.endswith(suffix) and len(clean) > len(suffix):
                 return clean[: -len(suffix)]
         return clean
 
-    def has_instrument(self, key: str) -> bool:
-        return key.upper().strip() in self._instruments
+    def has_instrument(self, key: str | None) -> bool:
+        return str(key or "").strip().upper() in self._instruments
 
     def list_symbols(self) -> set[str]:
         return {inst.symbol for inst in self._instruments.values()}
@@ -429,22 +429,30 @@ INSTRUMENT_SPECS: dict[str, InstrumentSpec] = {
 
 def get_instrument_spec(symbol: str, venue: str = "BINANCE_TESTNET") -> InstrumentSpec:
     """Resolve an InstrumentSpec by display or venue symbol, with safe generic fallback."""
+    req_venue = str(venue or "BINANCE_TESTNET").strip().upper() or "BINANCE_TESTNET"
     key = (symbol or "BTC/USDT").strip().upper().replace(":USDT", "").replace(":USDC", "")
-    if key in INSTRUMENT_SPECS:
-        return INSTRUMENT_SPECS[key]
+    spec = INSTRUMENT_SPECS.get(key)
     norm = key.replace("_", "/")
-    if "/" not in norm and norm.endswith("USDT") and len(norm) > 4:
-        norm = f"{norm[:-4]}/USDT"
-    elif "/" not in norm and norm.endswith("USDC") and len(norm) > 4:
-        norm = f"{norm[:-4]}/USDC"
-    if norm in INSTRUMENT_SPECS:
-        return INSTRUMENT_SPECS[norm]
+    if spec is None:
+        if "/" not in norm and norm.endswith("USDT") and len(norm) > 4:
+            norm = f"{norm[:-4]}/USDT"
+        elif "/" not in norm and norm.endswith("USDC") and len(norm) > 4:
+            norm = f"{norm[:-4]}/USDC"
+        spec = INSTRUMENT_SPECS.get(norm)
+    if spec is not None:
+        if spec.venue.upper() != req_venue:
+            return replace(
+                spec,
+                venue=req_venue,
+                canonical_id=f"{req_venue}:{spec.base_asset}{spec.quote_asset}:{spec.market_type}",
+            )
+        return spec
     base, quote = (norm.split("/", 1) + ["USDT"])[:2]
     return InstrumentSpec(
-        canonical_id=f"{venue.upper()}:{base}{quote}:PERPETUAL",
+        canonical_id=f"{req_venue}:{base}{quote}:PERPETUAL",
         display_symbol=f"{base}/{quote}",
         venue_symbol=f"{base}/{quote}:{quote}",
-        venue=venue.upper(),
+        venue=req_venue,
         market_type="PERPETUAL",
         base_asset=base,
         quote_asset=quote,

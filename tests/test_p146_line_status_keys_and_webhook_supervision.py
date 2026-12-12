@@ -145,7 +145,29 @@ def test_status_formats_epoch_and_profit_reads_real_exchange_fields(tmp_path: Pa
     dp = tmp_path / "data_persistence"
     dp.mkdir(parents=True, exist_ok=True)
     (dp / "brain_pending_status.json").write_text(
-        json.dumps({"pending_count": 100, "consultant_reserve_count": 50, "candidate_pool_counts": {"SUBMITTED": 5}}),
+        json.dumps(
+            {
+                "pending_count": 100,
+                "consultant_reserve_count": 50,
+                "candidate_pool_counts": {"SUBMITTED": 5},
+                "miner_stats": {
+                    "batches": 3,
+                    "mined": 30,
+                    "completed": 28,
+                    "seeds_promoted": 4,
+                    "accepted": 2,
+                    "failed": 2,
+                },
+                "pyramid_coverage": {
+                    "filled_pyramids": 12,
+                    "total_blueprint_pyramids": 45,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (dp / "crypto_bot_heartbeat.json").write_text(
+        json.dumps({"cycle": 42, "pnl_usdt": 12.5}),
         encoding="utf-8",
     )
     (dp / "crypto_pnl_status.json").write_text(

@@ -91,11 +91,13 @@ def build_strategy_for_profile(
     """Return (strategy, fee_one_way, slippage_one_way, execution_mode) for a named profile."""
     key = profile.strip().lower()
     if key in ("cta_trend_4h", "cta_trend", "donchian_4h", "donchian_trend_4h"):
-        return DonchianTrend4hStrategy(timeframe=timeframe), 0.0002, 0.00003, "MAKER_PULLBACK"
+        fee_rt = 0.0007 if maker_mode else 0.0010
+        return DonchianTrend4hStrategy(timeframe=timeframe), (0.00035 if maker_mode else 0.0005), (0.00010 if maker_mode else 0.00015), ("MAKER_PULLBACK" if maker_mode else "TAKER")
     if key in ("regime_adaptive", "regime_adaptive_router", "regime_adaptive_4h"):
-        return RegimeAdaptiveRouter(timeframe=timeframe), 0.0002, 0.00003, "MAKER_ADAPTIVE"
-    if key in ("fib_condprob", "fib_condprob_elite", "elite_fib"):
-        return FibCondProbKLineStrategy(timeframe=timeframe, fee_roundtrip=0.0004, maker_mode=True), 0.0002, 0.00003, "MAKER_AMBUSH"
+        return RegimeAdaptiveRouter(timeframe=timeframe), 0.00035, 0.00010, "MAKER_ADAPTIVE"
+    if key in ("fib_condprob", "fib_condprob_elite", "elite_fib") or key.startswith("fib_condprob_"):
+        fee_rt = 0.0007 if maker_mode else 0.0010
+        return FibCondProbKLineStrategy(timeframe=timeframe, fee_roundtrip=fee_rt, maker_mode=maker_mode), (0.00035 if maker_mode else 0.0005), (0.00010 if maker_mode else 0.00015), ("MAKER_ENTRY_TAKER_SL" if maker_mode else "TAKER")
     if key in ("condprob", "condprob_maker") or key.startswith("condprob_"):
         return ConditionalProbRLStrategy(timeframe=timeframe, fee_roundtrip=0.0004 if maker_mode else 0.0010, maker_mode=maker_mode), (0.0002 if maker_mode else 0.0005), (0.00003 if maker_mode else 0.00010), ("MAKER_FIRST" if maker_mode else "TAKER")
     if key in ("institutional_router", "institutional"):
@@ -110,7 +112,7 @@ def _classify_verdict(
 ) -> tuple[str, list[str]]:
     folds_pos = sum(1 for f in folds if f.positive)
     req_pos = max(1, math.ceil((2 * len(folds)) / 3.0)) if folds else 1
-    reasons: list[str] = list(full.gate_reasons)
+    reasons: list[str] = list(getattr(full, "gate_reasons", None) or [])
     if folds and folds_pos < req_pos:
         reasons.append(f"folds_positive {folds_pos}/{len(folds)} < {req_pos}")
     if crypto_fitness < 1.25:
@@ -164,7 +166,7 @@ def prejudge_strategy(
     )
 
     n = len(df)
-    eval_start = min(warmup_bars, max(100, n // 4))
+    eval_start = min(warmup_bars, max(1, n // 4)) if n < 100 else min(warmup_bars, max(100, n // 4))
     usable = max(0, n - eval_start)
     folds: list[FoldPreJudgeResult] = []
     actual_folds = max(1, min(int(n_folds), max(1, usable // 60)))
@@ -212,7 +214,9 @@ def prejudge_strategy(
             warmup_bars=fold_warmup,
             execution_mode=execution_mode,
         )
-        is_pos = bool(float(fm.net_return_pct) > 0.0 and float(fm.profit_factor) >= 1.0 and int(fm.trades) >= 5)
+        _net_ret = float(fm.net_return_pct)
+        _pf = float(fm.profit_factor)
+        is_pos = bool(math.isfinite(_net_ret) and math.isfinite(_pf) and _net_ret > 0.0 and _pf >= 1.0 and int(fm.trades) >= 5)
         folds.append(
             FoldPreJudgeResult(
                 fold_index=int(idx + 1),
@@ -254,8 +258,9 @@ def prejudge_strategy(
 
 
 def _atomic_write(path: pathlib.Path, content: str) -> None:
+    import threading
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(content, encoding="utf-8", newline="\n")
     os.replace(tmp, path)
 
@@ -267,7 +272,11 @@ def write_prejudge_report(
     """Atomically write BRAIN-style Crypto Strategy Pre-Judgment JSON and Markdown reports."""
     ts = datetime.now(TZ_TAIPEI).strftime("%Y-%m-%d %H:%M:%S+08:00")
     promoted = [r for r in reports if r.verdict == "PROMOTE"]
-    best = max(promoted, key=lambda r: r.crypto_fitness) if promoted else (max(reports, key=lambda r: r.crypto_fitness) if reports else None)
+
+    def _fitness_key(r: PreJudgeReport) -> float:
+        return r.crypto_fitness if math.isfinite(r.crypto_fitness) else float("-inf")
+
+    best = max(promoted, key=_fitness_key) if promoted else (max(reports, key=_fitness_key) if reports else None)
     payload = {
         "generated_at_taipei": ts,
         "recommended": asdict(best) if best else None,

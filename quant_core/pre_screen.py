@@ -18,12 +18,14 @@ def triple_barrier_outcomes(
     labels: dict[pd.Timestamp, int] = {}
     idx_pos = close.index.get_indexer(events)
     prices = close.to_numpy(dtype=float)
-    vols = vol.to_numpy(dtype=float)
+    vols = vol.reindex(close.index).to_numpy(dtype=float)
 
     for ts, pos in zip(events, idx_pos):
         if pos < 0 or pos >= len(prices) - 1 or not np.isfinite(vols[pos]) or vols[pos] <= 0:
             continue
         entry = prices[pos]
+        if not np.isfinite(entry) or entry <= 0.0:
+            continue
         up = entry * (1.0 + pt_mult * vols[pos])
         dn = entry * (1.0 - sl_mult * vols[pos])
         end = min(len(prices) - 1, pos + int(max_horizon))
@@ -55,8 +57,12 @@ def regime_split_sharpe_gate(
     hi = aligned.loc[aligned["v"] > med_v, "r"]
 
     def _sr(s: pd.Series) -> float:
+        if len(s) < 2:
+            return 0.0
         std = float(s.std(ddof=1))
-        return 0.0 if std <= 1e-12 else float(s.mean() / std * np.sqrt(ann_factor))
+        if not np.isfinite(std) or std <= 1e-12:
+            return 0.0
+        return float(s.mean() / std * np.sqrt(ann_factor))
 
     sr_lo, sr_hi = _sr(lo), _sr(hi)
     return {

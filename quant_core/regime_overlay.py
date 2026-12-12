@@ -12,10 +12,14 @@ def ts_decay_linear(x: FrameOrSeries, window: int = 5) -> FrameOrSeries:
     w = max(1, int(window))
     weights = np.arange(1, w + 1, dtype=float)
     weights /= weights.sum()
-    return x.rolling(w, min_periods=1).apply(
-        lambda s: float(np.dot(s, weights[-len(s):]) / weights[-len(s):].sum()),
-        raw=True,
-    )
+    def _decay_valid(s: np.ndarray) -> float:
+        w_slice = weights[-len(s):]
+        mask = np.isfinite(s)
+        if not np.any(mask):
+            return float("nan")
+        return float(np.dot(s[mask], w_slice[mask]) / w_slice[mask].sum())
+
+    return x.rolling(w, min_periods=1).apply(_decay_valid, raw=True)
 
 
 def vol_scaled_decay(

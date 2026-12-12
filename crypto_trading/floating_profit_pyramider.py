@@ -105,7 +105,7 @@ class FloatingProfitPyramider:
         skew_25d_zscore: float = 0.0,
         committed_margin_usdt: float = 0.0,
     ) -> dict[str, Any]:
-        if mark_px <= 0.0 or qty <= 0.0:
+        if mark_px <= 0.0 or qty <= 0.0 or avg_entry_px <= 0.0:
             return {"action": "HOLD", "delta_qty": 0.0, "reason": "NO_POSITION"}
 
         eff_balance = max(0.0, float(realized_balance) - max(0.0, float(committed_margin_usdt or 0.0)))
@@ -139,7 +139,10 @@ class FloatingProfitPyramider:
         # 3. Check floating-profit & step-drop trigger
         ref_px = state.last_trigger_px if state.last_trigger_px > 0.0 else avg_entry_px
         drop_from_ref = (ref_px - mark_px) / max(ref_px, 1e-9)
-        floating_roi = upnl / max(state.initial_equity or realized_balance, 1e-9)
+        base_eq = state.initial_equity if state.initial_equity > 0.0 else eff_balance
+        if base_eq <= 0.0:
+            return {"action": "HOLD", "delta_qty": 0.0, "liq_buffer_pct": liq_buf, "reason": "ZERO_BASE_EQUITY"}
+        floating_roi = upnl / base_eq
         if drop_from_ref < self.cfg.step_pct or floating_roi < self.cfg.min_floating_profit_pct:
             return {"action": "HOLD", "delta_qty": 0.0, "liq_buffer_pct": liq_buf, "reason": "STEP_NOT_REACHED"}
 
@@ -174,21 +177,24 @@ def evaluate_tiered_stops(
     atr: float,
     state: PyramidState,
     cfg: PyramiderConfig = PyramiderConfig(),
+    committed_margin_usdt: float = 0.0,
 ) -> dict[str, Any]:
     """P104: Tiered stop-loss protecting 2.5x base_qty from early dead-cat bounce shakeouts.
 
     - Early bounce hits latched_addon_sl -> STOP_ADDON_ONLY (unloads only addon_qty, preserves base_qty).
     - Wide Anti-Bounce Chandelier (8.8%/4.2 ATR; tightens to 4.5%/2.2 ATR at ROI >= 450%) -> STOP_ALL.
     """
-    if mark_px <= 0.0 or total_qty <= 0.0:
+    if mark_px <= 0.0 or total_qty <= 0.0 or avg_entry_px <= 0.0:
         return {"action": "HOLD", "delta_qty": 0.0, "addon_sl": 0.0, "base_sl": 0.0}
 
     if state.peak_favorable_px <= 0.0 or mark_px < state.peak_favorable_px:
         state.peak_favorable_px = mark_px
 
-    cur_eq = realized_balance + total_qty * (avg_entry_px - mark_px)
-    init_eq = max(state.initial_equity or realized_balance, 1e-9)
-    roi = (cur_eq / init_eq) - 1.0
+    eff_balance = max(0.0, float(realized_balance) - max(0.0, float(committed_margin_usdt or 0.0)))
+    cur_eq = eff_balance + total_qty * (avg_entry_px - mark_px)
+    raw_init_eq = state.initial_equity if state.initial_equity > 0.0 else eff_balance
+    init_eq = max(raw_init_eq, 1e-9)
+    roi = ((cur_eq / raw_init_eq) - 1.0) if raw_init_eq > 0.0 else 0.0
 
     # Wide Chandelier for base_qty (tightens only after ROI >= 450%)
     if roi >= cfg.tight_trail_trigger_roi:

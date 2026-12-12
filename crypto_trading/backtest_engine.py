@@ -73,7 +73,30 @@ class BacktestEngine:
         timeframe: str = "1h",
         data_source: str | None = None,
     ) -> dict[str, Any]:
-        df = df_with_signals.copy()
+        df = df_with_signals.copy()  # P216_BACKTEST_SAFE
+        if df.empty:
+            return {
+                "initial_capital": self.initial_capital,
+                "final_equity": round(float(self.initial_capital), 2),
+                "gross_return_pct": 0.0,
+                "net_return_pct": 0.0,
+                "total_return_pct": 0.0,
+                "max_drawdown_pct": 0.0,
+                "sharpe_ratio": 0.0,
+                "sortino_ratio": 0.0,
+                "calmar_ratio": 0.0,
+                "turnover": 0.0,
+                "exposure": 0.0,
+                "hit_rate_pct": 0.0,
+                "win_rate_pct": 0.0,
+                "bar_hit_rate_pct": 0.0,
+                "profit_factor": 0.0,
+                "trade_count": 0,
+                "total_trade_actions": 0,
+                "total_bars_tested": 0,
+                "signal_delay": self.fee_schedule.delay_bars,
+                "data_source": data_source or getattr(df, "data_source", self.fee_schedule.source),
+            }
         close = df["Close"]
         signal = df["signal"]
 
@@ -103,8 +126,8 @@ class BacktestEngine:
         # 4.5 資金費率成本 (Funding Cost)
         if "funding_rate" in df.columns:
             _fr = pd.to_numeric(df["funding_rate"], errors="coerce").fillna(0.0)
-            _tf_s = str(getattr(self, "timeframe", "1h") or "1h").lower()
-            _tf_mins = int(_tf_s[:-1]) * (60 if _tf_s.endswith("h") else (1440 if _tf_s.endswith("d") else 1)) if _tf_s[:-1].isdigit() else 60
+            _tf_s = str(timeframe or "1h").strip().lower()
+            _tf_mins = int(_tf_s[:-1]) * (60 if _tf_s.endswith("h") else (1440 if _tf_s.endswith("d") else 1)) if len(_tf_s) >= 2 and _tf_s[:-1].isdigit() else 60
             _bars_per_8h = max(1.0, 480.0 / max(1, _tf_mins))
             funding_costs = strategy_pos * (_fr / _bars_per_8h)
         else:
@@ -113,12 +136,12 @@ class BacktestEngine:
         # 總摩擦成本
         total_friction_cost = taker_costs + maker_costs + spread_costs + slippage_costs + funding_costs
 
-        # 5. 毛收益率 vs 淨收益率
-        gross_returns = strategy_pos * market_returns
-        net_returns = gross_returns - total_friction_cost
+        # 5. 毛收益率 vs 淨收益率 (過濾 NaN/Inf 避免污染累積淨值)
+        gross_returns = (strategy_pos * market_returns).replace([np.inf, -np.inf], 0.0).fillna(0.0)
+        net_returns = (gross_returns - total_friction_cost).replace([np.inf, -np.inf], 0.0).fillna(0.0)
 
         # 累積淨值曲線 (Gross vs Net)
-        gross_equity = (1.0 + gross_returns).cumprod() * self.initial_capital
+        gross_equity = (1.0 + gross_returns).clip(lower=0.0).cumprod() * self.initial_capital
         net_equity = (1.0 + net_returns).clip(lower=0.0).cumprod() * self.initial_capital
 
         gross_return_pct = (gross_equity.iloc[-1] - self.initial_capital) / self.initial_capital
@@ -126,7 +149,7 @@ class BacktestEngine:
 
         # 6. 回撤 (Drawdown) 計算
         net_rolling_max = net_equity.cummax()
-        drawdowns = (net_equity - net_rolling_max) / net_rolling_max
+        drawdowns = ((net_equity - net_rolling_max) / net_rolling_max.replace(0.0, np.nan)).fillna(0.0)
         max_drawdown = float(drawdowns.min())
 
         # 7. 年化因子與 Sharpe, Sortino, Calmar
@@ -144,18 +167,24 @@ class BacktestEngine:
         }
         annual_factor = tf_map.get(str(timeframe).lower(), 8760.0)
 
-        mean_net = net_returns.mean()
-        std_net = net_returns.std()
-        sharpe = float((mean_net / (std_net + 1e-9)) * np.sqrt(annual_factor))
+        mean_net = float(net_returns.mean()) if len(net_returns) > 0 else 0.0
+        std_net = float(net_returns.std()) if len(net_returns) >= 2 else 0.0
+        if not np.isfinite(std_net) or std_net <= 1e-12:
+            sharpe = 0.0
+        else:
+            sharpe = float((mean_net / std_net) * np.sqrt(annual_factor))
 
         downside_returns = net_returns[net_returns < 0]
         downside_std = float(downside_returns.std()) if len(downside_returns) >= 2 else 0.0
-        if not np.isfinite(downside_std) or downside_std <= 0.0:
+        if not np.isfinite(downside_std) or downside_std <= 1e-12:
             sortino = 0.0 if mean_net <= 0 else float(sharpe)
         else:
-            sortino = float((mean_net / (downside_std + 1e-9)) * np.sqrt(annual_factor))
+            sortino = float((mean_net / downside_std) * np.sqrt(annual_factor))
 
-        calmar = float(net_return_pct / (abs(max_drawdown) + 1e-9))
+        if not np.isfinite(max_drawdown) or abs(max_drawdown) <= 1e-9:
+            calmar = 0.0
+        else:
+            calmar = float(net_return_pct / abs(max_drawdown))
 
         # 8. Exposure, Hit Rate, Profit Factor, Trade Count
         exposure = float((strategy_pos != 0).mean())
@@ -176,10 +205,11 @@ class BacktestEngine:
             p_i = close.iloc[i]
             if pos_i != curr_pos:
                 if in_trade and curr_pos != 0.0:
-                    trade_pnl = (p_i - entry_p) / entry_p if curr_pos > 0 else (entry_p - p_i) / entry_p
-                    fee_roundtrip = (self.fee_schedule.taker_fee_rate + slippage_rate + spread_rate) * 2
-                    trades_pnl.append(trade_pnl - fee_roundtrip)
-                    trade_count += 1
+                    if np.isfinite(entry_p) and entry_p > 0.0 and np.isfinite(p_i):
+                        trade_pnl = (p_i - entry_p) / entry_p if curr_pos > 0 else (entry_p - p_i) / entry_p
+                        fee_roundtrip = (self.fee_schedule.taker_fee_rate + slippage_rate + spread_rate) * 2
+                        trades_pnl.append(trade_pnl - fee_roundtrip)
+                        trade_count += 1
                 if pos_i != 0.0:
                     in_trade = True
                     curr_pos = pos_i

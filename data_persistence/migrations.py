@@ -464,6 +464,7 @@ def _ensure_schema_migrations_text_pk(conn: sqlite3.Connection) -> None:
     ver_col = next((c for c in cols if str(c[1]).lower() == "version"), None)
     if ver_col is not None and str(ver_col[2] or "").strip().upper() != "TEXT":
         with conn:
+            conn.execute("DROP TABLE IF EXISTS schema_migrations_v2")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS schema_migrations_v2 (
@@ -510,13 +511,41 @@ def apply_sql_migration_files(conn: sqlite3.Connection, migrations_dir: Path | N
         if ver in applied_existing:
             continue
         sql_text = sql_file.read_text(encoding="utf-8")
-        if sql_text.strip():
-            conn.executescript(sql_text)
-        with conn:
-            conn.execute(
-                "INSERT OR IGNORE INTO schema_migrations (version, applied_at, description) VALUES (?, ?, ?)",
-                (ver, now, f"SQL migration {sql_file.name}"),
-            )
+        sql_stripped = sql_text.strip()
+        if sql_stripped:
+            has_tx = bool(re.search(r"\b(BEGIN|COMMIT)\b", sql_stripped, re.IGNORECASE))
+            if has_tx:
+                conn.executescript(sql_stripped)
+                with conn:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO schema_migrations (version, applied_at, description) VALUES (?, ?, ?)",
+                        (ver, now, f"SQL migration {sql_file.name}"),
+                    )
+            else:
+                esc_ver = ver.replace("'", "''")
+                esc_now = now.replace("'", "''")
+                esc_desc = f"SQL migration {sql_file.name}".replace("'", "''")
+                wrapped = (
+                    "BEGIN IMMEDIATE;\n"
+                    f"{sql_stripped};\n"
+                    f"INSERT OR IGNORE INTO schema_migrations (version, applied_at, description) "
+                    f"VALUES ('{esc_ver}', '{esc_now}', '{esc_desc}');\n"
+                    "COMMIT;\n"
+                )
+                try:
+                    conn.executescript(wrapped)
+                except Exception:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass
+                    raise
+        else:
+            with conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO schema_migrations (version, applied_at, description) VALUES (?, ?, ?)",
+                    (ver, now, f"SQL migration {sql_file.name}"),
+                )
         newly_applied.append(ver)
     return newly_applied
 

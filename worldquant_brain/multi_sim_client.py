@@ -21,6 +21,14 @@ _AUTH_FAIL_COOLDOWN_SEC = 30.0
 _AUTH_REFRESH_REUSE_SEC = 5.0
 
 
+def _carry_afv2_metadata(dst: dict[str, Any], src: Mapping[str, Any]) -> dict[str, Any]:
+    """Propagate AlphaFactoryV2 routing/bandit metadata across multi-sim results."""
+    for key in ("archetype", "_primary_field", "source_quick_alpha_id", "_afv2_queue_type", "_afv2_sim_hash", "_afv2_managed"):
+        if key in src:
+            dst[key] = src[key]
+    return dst
+
+
 def _is_rate_limit_error(text: str) -> bool:
     low = (text or "").lower()
     return "429" in low or "too many requests" in low or "rate limit" in low
@@ -476,6 +484,11 @@ def _extract_alpha_metrics(alpha_data: Mapping[str, Any]) -> dict[str, Any]:
     margin = is_blk.get("margin") if isinstance(is_blk, Mapping) else None
     returns = is_blk.get("returns") if isinstance(is_blk, Mapping) else None
     drawdown = is_blk.get("drawdown") if isinstance(is_blk, Mapping) else None
+    ic_blk = is_blk.get("investabilityConstrained") if isinstance(is_blk, Mapping) else None
+    ic_sharpe = ic_blk.get("sharpe") if isinstance(ic_blk, Mapping) else None
+    ic_fitness = ic_blk.get("fitness") if isinstance(ic_blk, Mapping) else None
+    ic_turnover = ic_blk.get("turnover") if isinstance(ic_blk, Mapping) else None
+    ic_margin = ic_blk.get("margin") if isinstance(ic_blk, Mapping) else None
     return {
         "sharpe": float(sharpe) if sharpe is not None else None,
         "fitness": float(fitness) if fitness is not None else None,
@@ -483,6 +496,10 @@ def _extract_alpha_metrics(alpha_data: Mapping[str, Any]) -> dict[str, Any]:
         "margin": float(margin) if margin is not None else None,
         "returns": float(returns) if returns is not None else None,
         "drawdown": float(drawdown) if drawdown is not None else None,
+        "ic_sharpe": float(ic_sharpe) if ic_sharpe is not None else None,
+        "ic_fitness": float(ic_fitness) if ic_fitness is not None else None,
+        "ic_turnover": float(ic_turnover) if ic_turnover is not None else None,
+        "ic_margin": float(ic_margin) if ic_margin is not None else None,
         "checks_passed": bool(isinstance(checks, list) and len(checks) > 0 and len(failed_checks) == 0),
         "failed_checks": failed_checks,
     }
@@ -920,8 +937,8 @@ def bronze_max_concurrent_sims() -> int:
 
 
 def api_min_spacing_seconds() -> float:
-    """Official BRAIN API rate-limit community consensus: >= 2.0s spacing between requests."""
-    return max(2.0, float(os.getenv("BRAIN_API_MIN_SPACING_SEC", "2.0") or "2.0"))
+    """P169_API_SPACING: High-throughput safe spacing (default 1.2s, floor 0.8s)."""
+    return max(0.8, float(os.getenv("BRAIN_API_MIN_SPACING_SEC", "1.2") or "1.2"))
 
 
 def simulate_multi_alpha(
@@ -929,8 +946,9 @@ def simulate_multi_alpha(
     items: Sequence[Mapping[str, Any]],
     *,
     max_wait_seconds: float | None = None,
-    poll_interval: float = 5.0,
-    fallback_item_delay: float = 2.5,
+    poll_interval: float = float(os.getenv("BRAIN_SIM_POLL_INTERVAL_SEC", "3.0") or "3.0"),  # P169_POLL_3_0
+    fallback_item_delay: float = 1.5,
+    _split_depth: int = 0,  # P169_R3_PARENT_SPLIT_RESCUE
 ) -> list[dict[str, Any]]:
     """Run 2-10 alpha expressions in a single WorldQuant BRAIN Multi-Simulation batch.
 
@@ -993,7 +1011,7 @@ def simulate_multi_alpha(
         out["job_id"] = str(it.get("job_id") or "")
         if it.get("probe") is not None:
             out.setdefault("probe", it.get("probe"))
-        return [out]
+        return [_carry_afv2_metadata(out, it)]
 
     if not _ensure_authenticated(client, force_refresh=False):
         return [
@@ -1102,7 +1120,10 @@ def simulate_multi_alpha(
                         if status in ("COMPLETE", "COMPLETED", "WARNING", "ERROR", "FAIL", "FAILED"):
                             break
                 retry_after = poll.headers.get("Retry-After") if poll is not None else None
-                sleep_s = float(retry_after) if retry_after else float(poll_interval)
+                try:
+                    sleep_s = float(retry_after) if retry_after else float(poll_interval)
+                except (TypeError, ValueError):
+                    sleep_s = float(poll_interval)
                 time.sleep(min(max(sleep_s, 0.05), 30.0))
 
     if _fallback_needed:
@@ -1127,19 +1148,46 @@ def simulate_multi_alpha(
 
     children = parent_data.get("children")
     if not isinstance(children, list) or not children:
-        err_msg = str(parent_data.get("message") or parent_data.get("status") or "MULTI_SIM_NO_CHILDREN")
+        _p_status = str(parent_data.get("status") or "").upper()
+        _p_prog = parent_data.get("progress")
+        _p_msg = str(parent_data.get("message") or "").strip()
+        if not _p_msg and not _p_status and _p_prog is not None:
+            err_msg = f"MULTI_SIM_TIMEOUT (progress={_p_prog})"
+        else:
+            err_msg = str(_p_msg or _p_status or "MULTI_SIM_NO_CHILDREN")
+        _b_reg = str((payloads[0].get("settings") or {}).get("region") or "USA") if payloads else "USA"
+        _b_ds = str(items[0].get("dataset_id") or "") if items else ""
+        logger.warning(
+            "[P169_R3_PARENT_FAIL] len=%d depth=%d region=%s ds=%s status=%s progress=%s msg=%s",
+            len(items), _split_depth, _b_reg, _b_ds, _p_status or "NONE", _p_prog, err_msg[:180],
+        )
+        if _split_depth == 0 and len(items) >= 4 and ("429" not in err_msg) and ("AUTH" not in err_msg.upper()) and ("MULTI_SIM_TIMEOUT" not in err_msg):  # P170_NO_SPLIT_ON_TIMEOUT
+            _mid = len(items) // 2
+            logger.warning("[P169_R3_SPLIT_RESCUE] Binary-splitting failed %d-alpha batch into %d + %d", len(items), _mid, len(items) - _mid)
+            _left = simulate_multi_alpha(
+                client, items[:_mid], max_wait_seconds=max_wait_seconds,
+                poll_interval=poll_interval, fallback_item_delay=fallback_item_delay, _split_depth=1,
+            )
+            _right = simulate_multi_alpha(
+                client, items[_mid:], max_wait_seconds=max_wait_seconds,
+                poll_interval=poll_interval, fallback_item_delay=fallback_item_delay, _split_depth=1,
+            )
+            return list(_left) + list(_right)
         return [
-            {
-                "success": False,
-                "status": "FAILED",
-                "expression": payloads[idx]["regular"],
-                "settings": payloads[idx]["settings"],
-                "stage": items[idx].get("stage", "STAGE1"),
-                "dataset_id": items[idx].get("dataset_id", ""),
-                "probe": items[idx].get("probe", ""),
+            _carry_afv2_metadata(
+                {
+                    "success": False,
+                    "status": "FAILED",
+                    "expression": payloads[idx]["regular"],
+                    "settings": payloads[idx]["settings"],
+                    "stage": items[idx].get("stage", "STAGE1"),
+                    "dataset_id": items[idx].get("dataset_id", ""),
+                    "probe": items[idx].get("probe", ""),
                     "job_id": items[idx].get("job_id", ""),
-                "error": err_msg,
-            }
+                    "error": err_msg,
+                },
+                items[idx],
+            )
             for idx in range(len(items))
         ]
 
@@ -1151,52 +1199,66 @@ def simulate_multi_alpha(
         c_url = child_id if str(child_id).startswith("http") else f"{base_url}/simulations/{child_id}"
         c_resp = _request_with_retry(client, "GET", c_url, max_retries=2)
         c_code = int(getattr(c_resp, "status_code", 0) or 0)
-        c_data = c_resp.json() if (c_code == 200 and getattr(c_resp, "content", None)) else {}
+        try:
+            c_data = c_resp.json() if (c_code == 200 and getattr(c_resp, "content", None)) else {}
+        except Exception as _json_exc:
+            logger.debug("Child sim JSON decode failed: %s", _json_exc)
+            c_data = {}
         alpha_id = str(c_data.get("alpha") or "").strip() if isinstance(c_data, Mapping) else ""
         c_status = str(c_data.get("status") or "FAILED").upper() if isinstance(c_data, Mapping) else "FAILED"
 
         if not alpha_id:
             results.append(
+                _carry_afv2_metadata(
+                    {
+                        "success": False,
+                        "status": c_status,
+                        "alpha_id": None,
+                        "expression": expr,
+                        "settings": sett,
+                        "stage": it.get("stage", "STAGE1"),
+                        "dataset_id": it.get("dataset_id", ""),
+                        "probe": it.get("probe", ""),
+                        "job_id": it.get("job_id", ""),
+                        "error": str(c_data.get("message") or f"Child simulation {c_status}"),
+                    },
+                    it,
+                )
+            )
+            continue
+
+        a_resp = _request_with_retry(client, "GET", f"{base_url}/alphas/{alpha_id}", max_retries=2)
+        a_code = int(getattr(a_resp, "status_code", 0) or 0)
+        try:
+            a_data = a_resp.json() if (a_code == 200 and getattr(a_resp, "content", None)) else {}
+        except Exception as _a_json_exc:
+            logger.debug("Alpha metrics JSON decode failed for %s: %s", alpha_id, _a_json_exc)
+            a_data = {}
+        metrics = _extract_alpha_metrics(a_data) if isinstance(a_data, Mapping) else {}
+        has_valid_metrics = metrics.get("sharpe") is not None and metrics.get("fitness") is not None
+        results.append(
+            _carry_afv2_metadata(
                 {
-                    "success": False,
-                    "status": c_status,
-                    "alpha_id": None,
+                    "success": bool(has_valid_metrics),
+                    "status": "COMPLETED" if has_valid_metrics else "INCOMPLETE_METRICS",
+                    "sim_warning": str(c_data.get("message") or "") if isinstance(c_data, Mapping) else "",
+                    "alpha_id": alpha_id,
                     "expression": expr,
                     "settings": sett,
                     "stage": it.get("stage", "STAGE1"),
                     "dataset_id": it.get("dataset_id", ""),
                     "probe": it.get("probe", ""),
                     "job_id": it.get("job_id", ""),
-                    "error": str(c_data.get("message") or f"Child simulation {c_status}"),
-                }
+                    "metrics": metrics,
+                    "sharpe": metrics.get("sharpe"),
+                    "fitness": metrics.get("fitness"),
+                    "turnover": metrics.get("turnover"),
+                    "margin": metrics.get("margin"),
+                    "checks_passed": metrics.get("checks_passed", False),
+                    "failed_checks": metrics.get("failed_checks", []),
+                },
+                it,
             )
-            continue
-
-        a_resp = _request_with_retry(client, "GET", f"{base_url}/alphas/{alpha_id}", max_retries=2)
-        a_code = int(getattr(a_resp, "status_code", 0) or 0)
-        a_data = a_resp.json() if (a_code == 200 and getattr(a_resp, "content", None)) else {}
-        metrics = _extract_alpha_metrics(a_data) if isinstance(a_data, Mapping) else {}
-        has_valid_metrics = metrics.get("sharpe") is not None and metrics.get("fitness") is not None
-        results.append(
-            {
-                "success": bool(has_valid_metrics),
-                "status": "COMPLETED" if has_valid_metrics else "INCOMPLETE_METRICS",
-                "sim_warning": str(c_data.get("message") or "") if isinstance(c_data, Mapping) else "",
-                "alpha_id": alpha_id,
-                "expression": expr,
-                "settings": sett,
-                "stage": it.get("stage", "STAGE1"),
-                "dataset_id": it.get("dataset_id", ""),
-                "probe": it.get("probe", ""),
-                    "job_id": it.get("job_id", ""),
-                "metrics": metrics,
-                "sharpe": metrics.get("sharpe"),
-                "fitness": metrics.get("fitness"),
-                "turnover": metrics.get("turnover"),
-                "margin": metrics.get("margin"),
-                "checks_passed": metrics.get("checks_passed", False),
-                "failed_checks": metrics.get("failed_checks", []),
-            }
         )
 
     return results

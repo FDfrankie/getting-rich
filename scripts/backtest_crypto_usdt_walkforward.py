@@ -179,6 +179,54 @@ def simulate_walkforward_oos(
     ambush_dir = pd.to_numeric(sig_df.get("ambush_dir", pd.Series(0, index=sig_df.index)), errors="coerce").fillna(0).to_numpy(dtype=np.int8)
     ambush_size = pd.to_numeric(sig_df.get("ambush_size", pd.Series(0.0, index=sig_df.index)), errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
     pullback_px = pd.to_numeric(sig_df.get("pullback_limit_price", pd.Series(0.0, index=sig_df.index)), errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+    from crypto_trading.chart_patterns import compute_trader_chart_features
+    try:
+        _chart_bt = compute_trader_chart_features(sig_df, swing_left=4, swing_right=2)
+    except Exception:
+        _chart_bt = compute_trader_chart_features(sig_df.iloc[0:0])
+    sr_sup_arr = _chart_bt["sr_support"].to_numpy(dtype=np.float64)
+    sr_res_arr = _chart_bt["sr_resistance"].to_numpy(dtype=np.float64)
+    tl_up_arr = _chart_bt["tl_up_support"].to_numpy(dtype=np.float64)
+    tl_dn_arr = _chart_bt["tl_dn_resist"].to_numpy(dtype=np.float64)
+    fib_1272_l_arr = _chart_bt["fib_ext_1272_long"].to_numpy(dtype=np.float64)
+    fib_1618_l_arr = _chart_bt["fib_ext_1618_long"].to_numpy(dtype=np.float64)
+    fib_1272_s_arr = _chart_bt["fib_ext_1272_short"].to_numpy(dtype=np.float64)
+    fib_1618_s_arr = _chart_bt["fib_ext_1618_short"].to_numpy(dtype=np.float64)
+    psych_sup_arr = _chart_bt["psych_round_support"].to_numpy(dtype=np.float64)
+    psych_res_arr = _chart_bt["psych_round_resist"].to_numpy(dtype=np.float64)
+    enable_crash_pyr = bool(getattr(strategy, "enable_crash_short_pyramider", False))
+
+    def _apply_bt_chart_brackets(idx_b: int, p_side: int, ep: float, atr_b: float, sl_in: float, tp_in: float) -> tuple[float, float]:
+        sl_o, tp_o = float(sl_in), float(tp_in)
+        if ep <= 0.0 or atr_b <= 0.0:
+            return sl_o, tp_o
+        if p_side > 0:
+            sups = [x for x in (sr_sup_arr[idx_b], tl_up_arr[idx_b], psych_sup_arr[idx_b]) if math.isfinite(x) and (ep - sl_atr_mult * atr_b) <= x <= (ep - 0.70 * atr_b)]
+            if sups:
+                floor_sl = ep * (1.0 - eff_max_sl_pct) if eff_max_sl_pct > 0.0 else 0.0
+                sl_o = max(sl_o, max(max(sups) - 0.25 * atr_b, floor_sl))
+            if tp_o > 0.0:
+                risk = max(ep - sl_o, 0.5 * atr_b)
+                tps = [x for x in (fib_1272_l_arr[idx_b], fib_1618_l_arr[idx_b], sr_res_arr[idx_b]) if math.isfinite(x) and x >= ep + 1.8 * risk]
+                if tps:
+                    tp_o = min(max(tp_o, min(tps)), ep + 7.5 * atr_b)
+                    pr = psych_res_arr[idx_b]
+                    if math.isfinite(pr) and abs(tp_o - pr) <= 0.18 * atr_b and pr > ep + 1.5 * risk:
+                        tp_o = pr - 0.06 * atr_b
+        elif not enable_crash_pyr:
+            ress = [x for x in (sr_res_arr[idx_b], tl_dn_arr[idx_b], psych_res_arr[idx_b]) if math.isfinite(x) and (ep + 0.70 * atr_b) <= x <= (ep + sl_atr_mult * atr_b)]
+            if ress:
+                ceil_sl = ep * (1.0 + eff_max_sl_pct) if eff_max_sl_pct > 0.0 else (ep * 1.15)
+                sl_o = min(sl_o, min(min(ress) + 0.25 * atr_b, ceil_sl))
+            if tp_o > 0.0:
+                risk = max(sl_o - ep, 0.5 * atr_b)
+                tps = [x for x in (fib_1272_s_arr[idx_b], fib_1618_s_arr[idx_b], sr_sup_arr[idx_b]) if math.isfinite(x) and 0.0 < x <= ep - 1.8 * risk]
+                if tps:
+                    tp_o = max(min(tp_o, max(tps)), max(1e-8, ep - 7.5 * atr_b))
+                    ps = psych_sup_arr[idx_b]
+                    if math.isfinite(ps) and abs(tp_o - ps) <= 0.18 * atr_b and 0.0 < ps < ep - 1.5 * risk:
+                        tp_o = ps + 0.06 * atr_b
+        return sl_o, tp_o
     enable_pyramiding = bool(getattr(strategy, "enable_pyramiding", False))
     pyramid_add_frac = float(getattr(strategy, "pyramid_add_fraction", 0.50))
     trail_atr_mult = float(getattr(strategy, "trail_atr_mult", 0.0) or 0.0)
@@ -252,6 +300,7 @@ def simulate_walkforward_oos(
                     hard_sl = entry_price * (1.0 + sl_dist_pct)
                     hard_tp = (entry_price - tp_atr_mult * atr_abs) if tp_atr_mult > 0.0 else 0.0
                     partial_tp_price = (entry_price - partial_tp_mult * atr_abs) if partial_tp_mult > 0.0 else 0.0
+                hard_sl, hard_tp = _apply_bt_chart_brackets(i, 1 if pos > 0 else -1, entry_price, atr_abs, hard_sl, hard_tp)
                 partial_taken = False
                 fee_in = abs(pos) * fee_one_way  # Pure Maker, ZERO slippage!
                 cash_equity *= (1.0 - fee_in)
@@ -286,7 +335,8 @@ def simulate_walkforward_oos(
                         cur_rt_pnl += net_part
                         pos -= half_pos
                         partial_taken = True
-                        hard_sl = max(hard_sl, entry_price * 1.0012)
+                        hard_tp = 0.0
+                        hard_sl = max(hard_sl, entry_price * 1.0016)
                     if hard_tp > 0.0 and high[i] >= hard_tp:
                         exit_p = hard_tp
                         exited = True
@@ -296,7 +346,7 @@ def simulate_walkforward_oos(
                     else:
                         gain = high[i] - entry_price
                         if gain >= 1.6 * atr_abs:
-                            hard_sl = max(hard_sl, entry_price * 1.0012)
+                            hard_sl = max(hard_sl, entry_price * 1.0016)
                             breakeven_locked = True
                         if enable_pyramiding and breakeven_locked and (not pyramided) and target > 0:
                             add_sz = min(max_lev_cap - abs(pos), abs(pos) * pyramid_add_frac)
@@ -310,8 +360,16 @@ def simulate_walkforward_oos(
                                 pos = new_pos
                                 hard_sl = max(hard_sl, entry_price * 1.0012)
                                 pyramided = True
-                        if gain >= 2.8 * atr_abs:
-                            hard_sl = max(hard_sl, high[i] - 1.5 * atr_abs)
+                        if gain >= 2.2 * atr_abs:
+                            _ch_m = 2.5 if gain >= 6.0 * atr_abs else 1.5
+                            hard_sl = max(hard_sl, high[i] - _ch_m * atr_abs)
+                    if (close[i] - entry_price) >= 1.0 * atr_abs and math.isfinite(tl_up_arr[i]) and entry_price < tl_up_arr[i] < (close[i] - 0.35 * atr_abs):
+                        hard_sl = max(hard_sl, tl_up_arr[i] - 0.25 * atr_abs)
+                    _occ_cut_l = max(12, int(max_hold_bars * 0.55)) if max_hold_bars > 0 else 24
+                    if (not exited) and (not enable_crash_pyr) and bars_held >= _occ_cut_l and (entry_price - close[i]) >= 1.5 * atr_abs:
+                        exit_p = close[i]
+                        exited = True
+                        is_stop_exit = True
                     if eff_max_sl_pct > 0.0:
                         hard_sl = max(hard_sl, entry_price * (1.0 - eff_max_sl_pct))
             else:
@@ -320,7 +378,7 @@ def simulate_walkforward_oos(
                     exited = True
                     is_stop_exit = True
                 elif not same_bar_fill:
-                    if (not partial_taken) and partial_tp_price > 0 and low[i] <= partial_tp_price:
+                    if (not partial_taken) and (not enable_crash_pyr) and partial_tp_price > 0 and low[i] <= partial_tp_price:
                         half_pos = pos * 0.5
                         raw_part = half_pos * ((partial_tp_price - entry_price) / entry_price)
                         fee_part = abs(half_pos) * fee_one_way
@@ -331,7 +389,8 @@ def simulate_walkforward_oos(
                         cur_rt_pnl += net_part
                         pos -= half_pos
                         partial_taken = True
-                        hard_sl = min(hard_sl, entry_price * 0.9988)
+                        hard_tp = 0.0
+                        hard_sl = min(hard_sl, entry_price * 0.9984)
                     if hard_tp > 0.0 and low[i] <= hard_tp:
                         exit_p = hard_tp
                         exited = True
@@ -341,7 +400,7 @@ def simulate_walkforward_oos(
                     else:
                         gain = entry_price - low[i]
                         if gain >= 1.6 * atr_abs:
-                            hard_sl = min(hard_sl, entry_price * 0.9988)
+                            hard_sl = min(hard_sl, entry_price * 0.9984)
                             breakeven_locked = True
                         if enable_pyramiding and breakeven_locked and (not pyramided) and target < 0:
                             add_sz = min(max_lev_cap - abs(pos), abs(pos) * pyramid_add_frac)
@@ -355,8 +414,16 @@ def simulate_walkforward_oos(
                                 pos = new_pos
                                 hard_sl = min(hard_sl, entry_price * 0.9988)
                                 pyramided = True
-                        if gain >= 2.8 * atr_abs:
-                            hard_sl = min(hard_sl, low[i] + 1.5 * atr_abs)
+                        if gain >= 2.2 * atr_abs:
+                            _ch_ms = 2.5 if gain >= 6.0 * atr_abs else 1.5
+                            hard_sl = min(hard_sl, low[i] + _ch_ms * atr_abs)
+                    if (not enable_crash_pyr) and (entry_price - close[i]) >= 1.0 * atr_abs and math.isfinite(tl_dn_arr[i]) and (close[i] + 0.35 * atr_abs) < tl_dn_arr[i] < entry_price:
+                        hard_sl = min(hard_sl, tl_dn_arr[i] + 0.25 * atr_abs)
+                    _occ_cut_s = max(12, int(max_hold_bars * 0.55)) if max_hold_bars > 0 else 24
+                    if (not exited) and (not enable_crash_pyr) and bars_held >= _occ_cut_s and (close[i] - entry_price) >= 1.5 * atr_abs:
+                        exit_p = close[i]
+                        exited = True
+                        is_stop_exit = True
                     if eff_max_sl_pct > 0.0:
                         hard_sl = min(hard_sl, entry_price * (1.0 + eff_max_sl_pct))
 
@@ -446,6 +513,7 @@ def simulate_walkforward_oos(
                     hard_sl = entry_price * (1.0 + sl_dist_pct)
                     hard_tp = (entry_price * (1.0 - ap * tp_atr_mult)) if tp_atr_mult > 0.0 else 0.0
                     partial_tp_price = (entry_price * (1.0 - ap * partial_tp_mult)) if partial_tp_mult > 0.0 else 0.0
+                hard_sl, hard_tp = _apply_bt_chart_brackets(i, 1 if pos > 0 else -1, entry_price, entry_price * ap, hard_sl, hard_tp)
 
         # Arm resting Maker Limit Ambush at bar i close for evaluation on bar i+1
         if pos == 0.0 and pending_ambush is None and post_exit_cooldown == 0 and ambush_dir[i] != 0 and ambush_px[i] > 0.0 and target == 0.0:

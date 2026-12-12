@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
@@ -34,7 +35,7 @@ class ManualPriorityQueue:
         return conn
 
     def initialize(self) -> None:
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             conn.executescript("""
             CREATE TABLE IF NOT EXISTS brain_priority_jobs (
                 job_id TEXT PRIMARY KEY,
@@ -76,7 +77,7 @@ class ManualPriorityQueue:
         if not normalized:
             raise ValueError("expression is required")
         ehash = expression_hash(expression)
-        with self.connect() as conn:
+        with closing(self.connect()) as conn:
             existing = conn.execute("""
                 SELECT * FROM brain_priority_jobs
                 WHERE expression_hash=? AND status IN ('PENDING','CLAIMED','RUNNING','COMPLETED')
@@ -98,19 +99,30 @@ class ManualPriorityQueue:
                 "status": "PENDING",
                 "queued_at": datetime.now(timezone.utc).isoformat(),
             }
-            conn.execute("""
-                INSERT INTO brain_priority_jobs (
-                    job_id, expression_hash, normalized_expression, expression, settings_json,
-                    priority, source, requested_by, manual_note, simulation_only, status, queued_at
-                ) VALUES (:job_id,:expression_hash,:normalized_expression,:expression,:settings_json,
-                    :priority,:source,:requested_by,:manual_note,:simulation_only,:status,:queued_at)
-            """, job)
+            try:
+                with conn:
+                    conn.execute("""
+                        INSERT INTO brain_priority_jobs (
+                            job_id, expression_hash, normalized_expression, expression, settings_json,
+                            priority, source, requested_by, manual_note, simulation_only, status, queued_at
+                        ) VALUES (:job_id,:expression_hash,:normalized_expression,:expression,:settings_json,
+                            :priority,:source,:requested_by,:manual_note,:simulation_only,:status,:queued_at)
+                    """, job)
+            except sqlite3.IntegrityError:
+                existing = conn.execute("""
+                    SELECT * FROM brain_priority_jobs
+                    WHERE expression_hash=? AND status IN ('PENDING','CLAIMED','RUNNING','COMPLETED')
+                    ORDER BY queued_at DESC LIMIT 1
+                """, (ehash,)).fetchone()
+                if existing:
+                    return dict(existing), False
+                raise
             row = conn.execute("SELECT * FROM brain_priority_jobs WHERE job_id=?", (job["job_id"],)).fetchone()
             return dict(row), True
 
     def claim_next(self, worker_id: str) -> dict[str, Any] | None:
         now = datetime.now(timezone.utc).isoformat()
-        with self.connect() as conn:
+        with closing(self.connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("""
                 SELECT job_id FROM brain_priority_jobs
@@ -132,7 +144,7 @@ class ManualPriorityQueue:
             return dict(claimed) if claimed else None
 
     def queue_position(self, job_id: str) -> int | None:
-        with self.connect() as conn:
+        with closing(self.connect()) as conn:
             target = conn.execute(
                 "SELECT priority, queued_at, status FROM brain_priority_jobs WHERE job_id=?", (job_id,)
             ).fetchone()

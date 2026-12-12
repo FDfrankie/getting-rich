@@ -176,11 +176,14 @@ class CrossSectionalCryptoAlpha:
 
         sub_ret = ret_panel[w_ser.index].tail(min(self.beta_window, len(ret_panel))).fillna(0.0)
         cov_mat = sub_ret.cov().to_numpy() * self.bars_per_year
-        port_vol = float(np.sqrt(max(w_ser.to_numpy() @ cov_mat @ w_ser.to_numpy(), 1e-12)))
+        raw_var = float(w_ser.to_numpy() @ cov_mat @ w_ser.to_numpy())
+        port_vol = float(np.sqrt(raw_var)) if (np.isfinite(raw_var) and raw_var > 1e-12) else 1e-6
         scale = min(1.5, self.target_ann_vol / port_vol)
         w_final = (w_ser * scale).clip(-self.max_weight_per_asset, self.max_weight_per_asset)
-        # P151: Preserve exact dollar-neutrality after weight clipping
-        if abs(float(w_final.sum())) > 1e-4 and (w_final != 0.0).any():
+        # P151 / P229: Preserve dollar-neutrality after weight clipping (2-pass residual recenter)
+        for _ in range(2):
+            if abs(float(w_final.sum())) <= 1e-4 or not (w_final != 0.0).any():
+                break
             nz = w_final != 0.0
             w_final[nz] = (w_final[nz] - float(w_final[nz].mean())).clip(-self.max_weight_per_asset, self.max_weight_per_asset)
         return {sym: round(float(w_final.get(sym, 0.0)), 4) for sym in ohlcv_map}
@@ -248,7 +251,9 @@ class CrossSectionalStatArbRunner:
             "failed_orders": int(failed_orders),
             "weights": dict(weights),
         }
-        self.state_path.write_text(json.dumps(payload, indent=2), encoding="utf-8", newline="\n")
+        tmp_path = self.state_path.with_suffix(".tmp")
+        tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8", newline="\n")
+        os.replace(tmp_path, self.state_path)
 
     def maybe_rebalance(
         self,
@@ -306,7 +311,10 @@ class CrossSectionalStatArbRunner:
                 bot_logger.warning(f"[STATARB_POS_WARN] {_pos_exc}")
             return None
 
-        from crypto_trading.instruments import get_instrument_spec
+        try:
+            from crypto_trading.instruments import get_instrument_spec
+        except ImportError:
+            from crypto_trading.instrument_registry import get_instrument_spec
 
         executed = 0
         failed = 0
@@ -321,6 +329,10 @@ class CrossSectionalStatArbRunner:
             delta_notional = target_notional - cur_notional
             if abs(delta_notional) < self.min_trade_notional_usdt:
                 continue
+            # P170_STATARB_DEADBAND_15PCT: Skip minor same-sign weight drifts (<15%) to slash fee churn
+            if cur_notional != 0.0 and (cur_notional * target_notional) > 0.0:
+                if abs(delta_notional) < (0.15 * abs(cur_notional)):
+                    continue
             spec = get_instrument_spec(sym)
             try:
                 qty = float(spec.normalize_quantity(abs(delta_notional) / px))
@@ -341,8 +353,10 @@ class CrossSectionalStatArbRunner:
                         _tkr = adapter.fetch_ticker(sym) or {}
                         _b = float(_tkr.get("bid") or 0.0)
                         _a = float(_tkr.get("ask") or 0.0)
-                        _tk = max(float(getattr(spec, "price_tick", 0.0) or 0.0), 1e-8)
+                        _tk = max(float(getattr(spec, "price_tick", 0.0) or getattr(spec, "tick_size", 0.0) or 0.0), 1e-8)
                         _lim_px = (min(_b, _a - _tk) if _b > 0 and _a > 0 else (px - _tk)) if side == "BUY" else (max(_a, _b + _tk) if _b > 0 and _a > 0 else (px + _tk))
+                        if hasattr(spec, "normalize_price") and _lim_px > 0.0:
+                            _lim_px = float(spec.normalize_price(_lim_px))
                         if _lim_px > 0.0:
                             if _om is not None and hasattr(_om, "execute_with_idempotency"):
                                 _m_res = _om.execute_with_idempotency(

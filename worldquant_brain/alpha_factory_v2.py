@@ -1,0 +1,1453 @@
+"""
+AlphaFactoryV2 (P169_r3): Closed-Loop Multi-Region Consultant Alpha Factory (>=100 Usable Alphas/Day).
+
+P169_r3 Critical Reliability & Yield Fixes (Root-Cause Audit 2026-12-11):
+1. 100% Homogeneous Multi-Sim Batches: Every item in a Multi-Sim batch shares identical
+   (region, universe, delay, neutralization, decay, nanHandling, maxTrade, simulationMode).
+   Rotates neutralization & decay ACROSS batches instead of mixing them inside one batch
+   (eliminates BRAIN Multi-Sim parent aborts & MULTI_SIM_NO_CHILDREN).
+2. Dataset-Calibrated nanHandling: Uses nanHandling="OFF" ONLY for pure PV datasets (pv1/pv*),
+   and nanHandling="ON" for ALL non-PV datasets (fundamental, analyst, model, news, socialmedia,
+   sentiment, option, short, pv13), preventing sparse-data NaN collapses.
+3. Safe CHN Limit-Guard: Replaces `if_else(abs(returns) < 0.095, expr, nan)` with
+   `trade_when(abs(returns) < 0.095, expr, -1)` (zero invalid `nan` literal).
+4. Dataset Isolation & Auto-Quarantine: Stage-1 batches pack at most 2 datasets per batch
+   (prioritizing high-coverage datasets before sparse event datasets) and auto-quarantine
+   any (region, dataset_id) that hits 2 consecutive zero-completion batch failures for 6 hours.
+5. 429 Rate-Limit Hash Release: Never permanently burns `afv2_tried` hashes on HTTP 429
+   RATE_LIMITED responses so throttled candidates retry cleanly after cooldown.
+6. Daily 4/4 Fast-Start Seed Booster (`seed_daily_fast_start`): Automatically seeds
+   100% homogeneous 10/10 FULL batches for 0-submitted Blue-Ocean regions (JPN, ASI, GLB,
+   DEU, AMR, CHN) + top CONSULTANT_RESERVE decay/turnover rescues so daily 4/4 quota fills fast.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import math
+import os
+import random
+import re
+import sqlite3
+import time
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping, Sequence
+
+_logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# 1. Official Regional Configs & Consultant-Unlocked Operators
+# ---------------------------------------------------------------------------
+REGION_CONFIGS: dict[str, dict[str, Any]] = {
+    "KOR": {"universe": "TOP600", "maxTrade": "ON", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": True},
+    "TWN": {"universe": "TOP500", "maxTrade": "ON", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": True},
+    "HKG": {"universe": "TOP500", "maxTrade": "ON", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": False},
+    "CHN": {"universe": "TOP2000U", "maxTrade": "ON", "max_to": 0.50, "neuts": ("SECTOR", "INDUSTRY", "SUBINDUSTRY", "MARKET"), "no_sign_flip": True},  # P208_CHN_MAXTRADE_ON
+    "ASI": {"universe": "MINVOL1M", "maxTrade": "ON", "max_to": 0.55, "neuts": ("COUNTRY", "SUBINDUSTRY", "INDUSTRY", "SECTOR"), "no_sign_flip": False},
+    "EUR": {"universe": "TOP2500", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("COUNTRY", "SUBINDUSTRY", "INDUSTRY", "SECTOR", "CROWDING"), "no_sign_flip": False},
+    "JPN": {"universe": "TOP1600", "maxTrade": "ON", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": False},
+    "IND": {"universe": "TOP500", "maxTrade": "OFF", "max_to": 0.40, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": False},
+    "GBR": {"universe": "TOP700", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": False},
+    "DEU": {"universe": "TOP500", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": False},
+    "GLB": {"universe": "TOP3000", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("COUNTRY", "SUBINDUSTRY", "INDUSTRY", "SECTOR", "CROWDING"), "no_sign_flip": False},
+    "USA": {"universe": "TOP3000", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "CROWDING", "FAST", "SLOW"), "no_sign_flip": False},
+    "AMR": {"universe": "TOP600", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("COUNTRY", "SUBINDUSTRY", "INDUSTRY", "SECTOR"), "no_sign_flip": False},
+}
+
+# Verified 10 Gold/Consultant unlocked regions (KOR/TWN/HKG are Grand-Master only)
+UNLOCKED_CONSULTANT_REGIONS: tuple[str, ...] = (
+    "JPN", "ASI", "CHN", "GLB", "EUR", "DEU", "AMR", "GBR", "IND", "USA",
+)
+
+GOLD_OPERATORS: frozenset[str] = frozenset({
+    "abs", "add", "and", "bucket", "clamp", "days_from_last_change", "densify", "divide",
+    "equal", "greater", "greater_equal", "group_backfill", "group_cartesian_product",
+    "group_count", "group_max", "group_mean", "group_median", "group_min",
+    "group_neutralize", "group_rank", "group_scale", "group_std_dev", "group_sum",
+    "group_zscore", "hump", "if_else", "inverse", "is_nan", "last_diff_value", "less",
+    "less_equal", "log", "max", "min", "multiply", "not", "not_equal", "or", "pasteurize",
+    "power", "quantile", "rank", "reverse", "scale", "sign", "signed_power", "sqrt",
+    "subtract", "tail", "tanh", "trade_when", "ts_arg_max", "ts_arg_min", "ts_av_diff",
+    "ts_backfill", "ts_corr", "ts_count_nans", "ts_covariance", "ts_decay_exp_window",
+    "ts_decay_linear", "ts_delay", "ts_delta", "ts_entropy", "ts_mean", "ts_min_diff",
+    "ts_product", "ts_quantile", "ts_rank", "ts_regression", "ts_scale", "ts_skewness",
+    "ts_std_dev", "ts_step", "ts_sum", "ts_target_tvr_decay", "ts_zscore",
+    "vec_avg", "vec_count", "vec_max", "vec_min", "vec_stddev", "vec_sum",
+    "vector_neut", "winsorize", "zscore",
+})
+
+_BAD_FIELD_SUBSTRS: tuple[str, ...] = (
+    "_is_active", "_filer", "_status", "_flag", "company_is_active", "_id", "_code",
+    "_name", "_desc", "_text", "_date", "_currency", "_country", "_ticker", "_cusip",
+    "_isin", "_sedol", "_cik", "_url", "_source", "_headline", "_body", "_title",
+)
+
+_HIGH_RELIABILITY_DS_PREFIXES: tuple[str, ...] = (
+    "pv1", "fundamental", "model", "analyst", "earnings", "short", "option", "pv13",
+)
+_SPARSE_EVENT_DS_PREFIXES: tuple[str, ...] = (
+    "news", "social", "sentiment", "other", "insiders",
+)
+
+_VECTOR_PREFIX_RE = re.compile(r"^vec:\s*(.+)$", re.IGNORECASE)
+_FUNC_RE = re.compile(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(")
+_TOKEN_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
+
+
+def _is_pure_pv_dataset(dataset_id: str) -> bool:
+    ds = str(dataset_id or "").strip().lower()
+    if not ds:
+        return False
+    if ds.startswith("pv13"):
+        return False
+    return ds in ("pv", "pv1", "price_volume", "afv2_blue_ocean_pv") or ds.startswith("pv1_") or ds.startswith("blue_ocean_pv")
+
+
+def _default_nan_handling(dataset_id: str) -> str:
+    return "OFF" if _is_pure_pv_dataset(dataset_id) else "ON"
+
+
+def _dataset_priority_tier(dataset_id: str) -> int:
+    ds = str(dataset_id or "").strip().lower()
+    if ds in ("pv1", "pv"):
+        return 0
+    if any(ds.startswith(p) for p in _HIGH_RELIABILITY_DS_PREFIXES):
+        return 1
+    if any(ds.startswith(p) for p in _SPARSE_EVENT_DS_PREFIXES):
+        return 3
+    return 2
+
+
+def get_active_regions() -> list[str]:
+    env_r = os.getenv("BRAIN_AFV2_REGIONS", "").strip()
+    if env_r:
+        regs = [r.strip().upper() for r in env_r.split(",") if r.strip().upper() in REGION_CONFIGS]
+        if regs:
+            return regs
+    return list(UNLOCKED_CONSULTANT_REGIONS)
+
+
+def _infer_dataset_category(dataset_id: str) -> str:
+    """P218_OSMOSIS_PYRAMID_SCHEDULER: Map dataset_id prefix to BRAIN Pyramid category."""
+    d = str(dataset_id or "").strip().lower()
+    for prefix, cat in (
+        ("fundamental", "fundamental"),
+        ("fnd", "fundamental"),
+        ("analyst", "analyst"),
+        ("anl", "analyst"),
+        ("model", "model"),
+        ("mdl", "model"),
+        ("option", "option"),
+        ("opt", "option"),
+        ("risk", "risk"),
+        ("rsk", "risk"),
+        ("macro", "macro"),
+        ("mcr", "macro"),
+        ("news", "news"),
+        ("nws", "news"),
+        ("socialmedia", "socialmedia"),
+        ("scl", "socialmedia"),
+        ("sentiment", "sentiment"),
+        ("short", "short"),
+        ("insider", "insider"),
+        ("pv", "pv"),
+        ("univ", "pv"),
+    ):
+        if d.startswith(prefix):
+            return cat
+    return "other"
+
+
+def get_weighted_region_ring() -> list[str]:
+    """P218_OSMOSIS_PYRAMID_SCHEDULER: 3x Osmosis sprint (ASI/EUR), 2x secondary blue-ocean (GLB/IND/JPN), 1x USA/others."""
+    allow_chn = os.getenv("BRAIN_ALLOW_CHN_EXPLORE", "0").strip() in ("1", "true", "TRUE")
+    base = [r for r in get_active_regions() if allow_chn or r != "CHN"]
+    sprint_raw = os.getenv("BRAIN_OSMOSIS_SPRINT_REGIONS", "ASI,EUR").strip()
+    sprint_regs = {x.strip().upper() for x in sprint_raw.split(",") if x.strip()} or {"ASI", "EUR"}
+    secondary_blue = {"GLB", "IND", "JPN"}
+    ring: list[str] = []
+    for r in base:
+        copies = 3 if r in sprint_regs else (2 if r in secondary_blue else 1)
+        ring.extend([r] * copies)
+    return ring or ["ASI", "EUR", "ASI", "EUR", "GLB", "IND", "USA"]
+
+
+def is_usable_numeric_field(raw_field: str) -> bool:
+    f = str(raw_field or "").strip()
+    if not f or len(f) < 2:
+        return False
+    m = _VECTOR_PREFIX_RE.match(f)
+    clean = m.group(1).strip() if m else f
+    low = clean.lower()
+    if not re.match(r"^[a-z_][a-z0-9_]*$", low):
+        return False
+    if any(low.endswith(s) or s in low for s in _BAD_FIELD_SUBSTRS):
+        return False
+    return True
+
+
+def wrap_field_safe(raw_field: str, *, vec_op: str = "vec_avg", backfill: int = 60) -> str:
+    """Safely wrap MATRIX or VEC:VECTOR fields so BRAIN never throws event-input errors."""
+    f = str(raw_field or "").strip()
+    m = _VECTOR_PREFIX_RE.match(f)
+    if m:
+        base = m.group(1).strip()
+        op = vec_op if vec_op in ("vec_avg", "vec_sum", "vec_stddev", "vec_count", "vec_max", "vec_min") else "vec_avg"
+        inner = f"{op}({base})"
+    else:
+        inner = f
+    if backfill > 0:
+        return f"ts_backfill({inner}, {int(backfill)})"
+    return inner
+
+
+def _wrap_chn_limit_guard(expr: str, region: str) -> str:
+    """P209: Mandatory CHN limit-up/down + zero-volume halt guard on all CHN expressions."""
+    if region.upper() == "CHN" and "0.095" not in expr:
+        return f"trade_when(and(less(abs(returns), 0.095), greater(volume, 0)), {expr}, -1)"
+    return expr
+
+
+# ---------------------------------------------------------------------------
+# 2. 12 Empirically Proven Consultant FastExpr Archetypes
+# ---------------------------------------------------------------------------
+def _arch_group_rank_level(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"winsorize(group_rank({x}, {grp}), std=3)", 4
+
+
+def _arch_industry_zscore_mom(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"group_neutralize(ts_zscore({x}, {win}), {grp})", 4
+
+
+def _arch_long_ts_rank(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    w = max(120, win)
+    return f"group_rank(ts_rank({x}, {w}), {grp})", 2
+
+
+def _arch_yoy_delta_scale(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"group_scale(zscore(ts_delta({x}, 252)), {grp})", 0
+
+
+def _arch_tanh_zscore_decay(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    core = f"-(group_neutralize(tanh(ts_zscore({x}, {win})), {grp}))"
+    if reg == "CHN":
+        core = _wrap_chn_limit_guard(core, reg)
+    return f"ts_decay_linear({core}, 6)", 4
+
+
+def _arch_vol_regime_trade_when(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return (
+        f"winsorize(trade_when(greater(ts_rank(ts_std_dev(returns, 20), 63), 0.5), "
+        f"group_rank(ts_zscore({x}, {win}), {grp}), -1), std=3)",
+        4,
+    )
+
+
+def _arch_skewness_moment(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"winsorize(-(group_rank(-ts_skewness({x}, {win}), {grp})), std=3)", 4
+
+
+def _arch_signed_power_nl(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"group_neutralize(signed_power(rank({x}), 0.7), {grp})", 4
+
+
+def _arch_liq_tiered_dual_decay(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    sig = f"group_neutralize(rank({x}), {grp})"
+    return f"ts_decay_linear({sig}, 5) * rank(volume * close) + ts_decay_linear({sig}, 10) * (1 - rank(volume * close))", 2
+
+
+def _arch_cap_norm_ratio(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"group_rank(ts_rank({x} / (cap + 1.0), 252), {grp})", 0
+
+
+def _arch_ret_orthog_resid(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"group_neutralize(ts_regression(winsorize(rank({x}), std=3.5), returns, {win}, lag=0, rettype=0), {grp})", 4
+
+
+def _arch_av_diff_hump(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"hump(group_rank(ts_av_diff({x}, {win}), {grp}), hump=0.001)", 2
+
+
+SINGLE_FIELD_ARCHETYPES: tuple[tuple[str, Callable[[str, str, int, str], tuple[str, int]]], ...] = (
+    ("A01_grp_rank_lvl", _arch_group_rank_level),
+    ("A02_ind_zscore", _arch_industry_zscore_mom),
+    ("A03_long_ts_rank", _arch_long_ts_rank),
+    ("A04_yoy_delta_scale", _arch_yoy_delta_scale),
+    ("A05_tanh_z_decay", _arch_tanh_zscore_decay),
+    ("A06_vol_trade_when", _arch_vol_regime_trade_when),
+    ("A07_ts_skewness", _arch_skewness_moment),
+    ("A08_signed_pow", _arch_signed_power_nl),
+    ("A09_liq_dual_decay", _arch_liq_tiered_dual_decay),
+    ("A10_cap_ratio_rank", _arch_cap_norm_ratio),
+    ("A11_ret_orthog_reg", _arch_ret_orthog_resid),
+    ("A12_av_diff_hump", _arch_av_diff_hump),
+)
+
+# Battle-tested universal PV/volume/liquidity/volatility seeds (zero missing-field risk across all regions)
+BLUE_OCEAN_UNIVERSAL_SEEDS: tuple[tuple[str, str], ...] = (
+    ("BO01_rev_vol_liq", "ts_decay_linear(-group_neutralize(winsorize(ts_zscore(returns, 20), std=3), subindustry) * (1 - rank(ts_std_dev(returns, 20))), 6)"),
+    ("BO02_vwap_close_mr", "hump(group_neutralize(ts_decay_linear(rank((vwap - close) / (high - low + 0.0001)), 8), industry), hump=0.001)"),
+    ("BO03_vol_surge_rev", "group_neutralize(ts_decay_linear(-rank(ts_delta(close, 5) / (close + 0.0001)) * rank(volume / (ts_mean(volume, 20) + 1.0)), 6), subindustry)"),
+    ("BO04_skew_mom", "winsorize(group_rank(-ts_skewness(returns, 60), industry), std=3)"),
+    ("BO05_corr_pv_decay", "ts_decay_linear(-group_neutralize(ts_corr(rank(close), rank(volume), 20), subindustry), 6)"),
+    ("BO06_amihud_illig", "group_rank(ts_decay_linear(-ts_mean(abs(returns) / (volume * close + 1.0), 20), 6), industry)"),
+    ("BO07_hl_range_comp", "group_neutralize(ts_decay_linear(-ts_zscore((high - low) / (close + 0.0001), 60), 6), subindustry)"),
+    ("BO08_open_close_gap", "hump(group_neutralize(ts_decay_linear(-rank((open - ts_delay(close, 1)) / (ts_delay(close, 1) + 0.0001)), 8), industry), hump=0.001)"),
+    ("BO09_ret_vol_ratio", "winsorize(group_rank(ts_decay_linear(ts_mean(returns, 60) / (ts_std_dev(returns, 60) + 0.0001), 6), subindustry), std=3)"),
+    ("BO10_turnover_orth", "group_neutralize(ts_regression(winsorize(rank(-ts_delta(close, 10) / (close + 0.0001)), std=3.5), rank(volume * close), 60, lag=0, rettype=0), industry)"),
+)
+
+
+def build_pairwise_synergy_expr(raw_x: str, raw_y: str, *, grp: str = "industry", variant: int = 0) -> tuple[str, int]:
+    """Build orthogonal 2-field synergy formulas."""
+    fx = wrap_field_safe(raw_x, backfill=20)
+    fy = wrap_field_safe(raw_y, backfill=20)
+    v = int(variant) % 5
+    if v == 0:
+        return f"group_scale(zscore(ts_delta({fx}, 252)) - zscore(ts_delta({fy}, 252)), {grp})", 4
+    if v == 1:
+        return f"group_neutralize(0.5 * winsorize(rank({fx}), std=3.5) + 0.5 * winsorize(rank({fy}), std=3.5), {grp})", 4
+    if v == 2:
+        return f"group_neutralize(vector_neut(winsorize(rank({fx}), std=3.5), winsorize(rank({fy}), std=3.5)), {grp})", 4
+    if v == 3:
+        return f"group_rank(ts_regression(winsorize(rank({fx}), std=3.5), winsorize(rank({fy}), std=3.5), 60, lag=0, rettype=0), {grp})", 4
+    return f"hump(group_neutralize(ts_zscore({fx}, 60) - ts_zscore({fy}, 60), {grp}), hump=0.001)", 4
+
+
+def _expr_tokens(expr: str) -> frozenset[str]:
+    return frozenset(t.lower() for t in _TOKEN_RE.findall(expr) if len(t) >= 2)
+
+
+def _jaccard(a: frozenset[str], b: frozenset[str]) -> float:
+    if not a or not b:
+        return 0.0
+    inter = len(a & b)
+    if inter == 0:
+        return 0.0
+    return inter / float(len(a | b))
+
+
+def _canonical_hash(
+    region: str,
+    universe: str,
+    delay: int,
+    neut: str,
+    decay: int,
+    expr: str,
+    mode: str = "QUICK",
+    nan_handling: str = "ON",
+) -> str:
+    norm = " ".join(str(expr or "").strip().split())
+    key = f"{region.upper()}|{universe.upper()}|{int(delay)}|{neut.upper()}|{int(decay)}|{mode.upper()}|{nan_handling.upper()}|{norm}"
+    return hashlib.sha256(key.encode("utf-8", errors="ignore")).hexdigest()[:28]
+
+
+def _lint_ok(expr: str, settings: Mapping[str, Any]) -> bool:
+    if not expr or expr.count("(") != expr.count(")"):
+        return False
+    for fn in _FUNC_RE.findall(expr):
+        if fn.lower() not in GOLD_OPERATORS:
+            return False
+    try:
+        from worldquant_brain.fastexpr_linter import lint_fastexpr
+        res = lint_fastexpr(expr, settings, consultant_mode=True)
+        return bool(res.get("ok", False))
+    except Exception:
+        return True
+
+
+def _sanitize_settings(
+    region: str,
+    *,
+    universe: str | None = None,
+    neut: str | None = None,
+    decay: int = 4,
+    quick_mode: bool = True,
+    delay: int = 1,
+    dataset_id: str = "",
+    nan_handling: str | None = None,
+) -> dict[str, Any]:
+    reg_u = str(region or "USA").strip().upper()
+    cfg = REGION_CONFIGS.get(reg_u, REGION_CONFIGS["USA"])
+    eff_neut = str(neut or cfg["neuts"][0]).strip().upper()
+    if reg_u == "CHN" and eff_neut in ("COUNTRY", "STATISTICAL"):
+        eff_neut = "SECTOR"
+    eff_nan = str(nan_handling or _default_nan_handling(dataset_id)).strip().upper()
+    if eff_nan not in ("ON", "OFF"):
+        eff_nan = "ON"
+    sett: dict[str, Any] = {
+        "instrumentType": "EQUITY",
+        "region": reg_u,
+        "universe": str(universe or cfg["universe"]).strip().upper(),
+        "delay": int(delay),
+        "decay": max(0, min(20, int(decay))),
+        "neutralization": eff_neut,
+        "truncation": 0.08,
+        "pasteurization": "ON",
+        "unitHandling": "VERIFY",
+        "nanHandling": eff_nan,
+        "maxTrade": cfg["maxTrade"],
+        "language": "FASTEXPR",
+        "visualization": False,
+        "simulationMode": "QUICK" if quick_mode else "FULL",
+    }
+    try:
+        from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
+        sett = sanitize_regional_sim_settings(sett, consultant_mode=True, quick_mode=quick_mode)
+    except Exception:
+        pass
+    sett["nanHandling"] = eff_nan
+    sett["simulationMode"] = "QUICK" if quick_mode else "FULL"
+    return sett
+
+
+def _settings_homogeneity_sig(sett: Mapping[str, Any]) -> tuple[str, str, int, str, int, str, str]:
+    return (
+        str(sett.get("region") or "USA").upper(),
+        str(sett.get("universe") or "").upper(),
+        int(sett.get("delay", 1) if sett.get("delay") is not None else 1),
+        str(sett.get("neutralization") or "SUBINDUSTRY").upper(),
+        int(sett.get("decay", 4) if sett.get("decay") is not None else 4),
+        str(sett.get("nanHandling") or "ON").upper(),
+        str(sett.get("simulationMode") or "QUICK").upper(),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3. AlphaFactoryV2 Core Engine (P169_r3)
+# ---------------------------------------------------------------------------
+class AlphaFactoryV2:
+    """Closed-loop homogeneous 10/10 Multi-Sim Alpha Factory (P169_r3)."""
+
+    def __init__(
+        self,
+        db_path: str | Path,
+        *,
+        batch_size: int = 10,
+        target_usable_per_day: int = 100,
+        min_full_coalesce: int = 8,
+    ) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.batch_size = max(2, min(10, int(batch_size)))
+        self.target_usable_per_day = max(10, int(target_usable_per_day))
+        self.min_full_coalesce = max(2, min(self.batch_size, int(min_full_coalesce)))
+        self._dispatch_counter = 0
+        self._full_flush_counter = 0
+        self._region_cursor = 0
+        self._session_start_ts = time.monotonic()
+        self._tried_hashes: set[str] = set()
+        self._quarantined_fields: set[str] = set()
+        self._quarantined_datasets: dict[tuple[str, str], float] = {}
+        self._ds_fail_streak: dict[tuple[str, str], int] = defaultdict(int)
+        self._accepted_tokens_by_region: dict[str, list[frozenset[str]]] = defaultdict(list)
+        self._strong_fields_by_region: dict[str, list[tuple[str, str, float]]] = defaultdict(list)
+        self._region_pop_counts: dict[str, int] = defaultdict(int)
+        self._last_seed_est_date: str = ""
+        self.metrics: dict[str, Any] = {
+            "dispatched_batches": 0,
+            "dispatched_sims": 0,
+            "completed_sims": 0,
+            "failed_sims": 0,
+            "rate_limited_released": 0,
+            "datasets_quarantined": 0,
+            "quick_passed": 0,
+            "full_promoted": 0,
+            "usable_alphas": 0,
+            "stage2_enqueued": 0,
+            "pairwise_enqueued": 0,
+            "healer_enqueued": 0,
+            "fast_start_seeded": 0,
+            "lint_rejected": 0,
+            "diversity_skipped": 0,
+            "mode": "BALANCED_50_35_15",
+        }
+        self._init_db()
+        self._load_state_from_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS afv2_tried (
+                    sim_hash TEXT PRIMARY KEY,
+                    region TEXT NOT NULL,
+                    dataset_id TEXT,
+                    archetype TEXT,
+                    stage TEXT,
+                    expression TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS afv2_bandit_arms (
+                    arm_key TEXT PRIMARY KEY,
+                    region TEXT NOT NULL,
+                    dataset_id TEXT NOT NULL,
+                    archetype TEXT NOT NULL,
+                    pulls INTEGER DEFAULT 0,
+                    hits INTEGER DEFAULT 0,
+                    usable INTEGER DEFAULT 0,
+                    reward_sum REAL DEFAULT 0.0,
+                    pruned_until REAL DEFAULT 0.0,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS afv2_strong_fields (
+                    region TEXT NOT NULL,
+                    dataset_id TEXT NOT NULL,
+                    field_name TEXT NOT NULL,
+                    best_sharpe REAL DEFAULT 0.0,
+                    best_fitness REAL DEFAULT 0.0,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (region, field_name)
+                );
+                CREATE TABLE IF NOT EXISTS afv2_queue (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sim_hash TEXT UNIQUE NOT NULL,
+                    queue_type TEXT NOT NULL,
+                    region TEXT NOT NULL,
+                    universe TEXT NOT NULL,
+                    delay INTEGER NOT NULL DEFAULT 1,
+                    sim_mode TEXT NOT NULL DEFAULT 'QUICK',
+                    priority REAL NOT NULL DEFAULT 0.0,
+                    dataset_id TEXT,
+                    archetype TEXT,
+                    expression TEXT NOT NULL,
+                    settings_json TEXT NOT NULL,
+                    source_alpha_id TEXT DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'PENDING',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_afv2_q_bucket
+                    ON afv2_queue(status, queue_type, region, universe, delay, sim_mode, priority DESC);
+                CREATE TABLE IF NOT EXISTS afv2_quarantine (
+                    field_name TEXT PRIMARY KEY,
+                    reason TEXT,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+            conn.commit()
+
+    def _load_state_from_db(self) -> None:
+        now_ts = time.time()
+        with self._connect() as conn:
+            for r in conn.execute("SELECT sim_hash FROM afv2_tried").fetchall():
+                self._tried_hashes.add(str(r[0]))
+            for r in conn.execute("SELECT field_name, reason FROM afv2_quarantine").fetchall():
+                fname = str(r[0])
+                if fname.startswith("ds:"):
+                    parts = fname.split(":", 2)
+                    if len(parts) == 3:
+                        try:
+                            exp_ts = float(r[1] or 0.0)
+                        except Exception:
+                            exp_ts = 0.0
+                        if exp_ts > now_ts:
+                            self._quarantined_datasets[(parts[1].upper(), parts[2])] = exp_ts
+                else:
+                    self._quarantined_fields.add(fname.lower())
+            for r in conn.execute(
+                "SELECT region, dataset_id, field_name, best_sharpe FROM afv2_strong_fields ORDER BY best_sharpe DESC"
+            ).fetchall():
+                self._strong_fields_by_region[str(r[0]).upper()].append((str(r[2]), str(r[1]), float(r[3] or 0.0)))
+            try:
+                tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "alphas" in tbls:
+                    for r in conn.execute("SELECT region, expression FROM alphas WHERE expression IS NOT NULL ORDER BY id DESC LIMIT 3000").fetchall():
+                        reg = str(r[0] or "USA").upper()
+                        self._accepted_tokens_by_region[reg].append(_expr_tokens(str(r[1])))
+            except Exception:
+                pass
+
+    def _is_dataset_quarantined(self, region: str, dataset_id: str) -> bool:
+        key = (str(region or "USA").upper(), str(dataset_id or ""))
+        exp = self._quarantined_datasets.get(key)
+        if exp is None:
+            return False
+        if time.time() >= exp:
+            self._quarantined_datasets.pop(key, None)
+            return False
+        return True
+
+    def _quarantine_dataset(self, conn: sqlite3.Connection, region: str, dataset_id: str, hours: float = 6.0) -> None:
+        reg_u = str(region or "USA").upper()
+        ds = str(dataset_id or "").strip()
+        if not ds or ds == "unknown" or _is_pure_pv_dataset(ds):
+            return
+        exp_ts = time.time() + float(hours) * 3600.0
+        self._quarantined_datasets[(reg_u, ds)] = exp_ts
+        self.metrics["datasets_quarantined"] += 1
+        conn.execute(
+            "INSERT OR REPLACE INTO afv2_quarantine (field_name, reason, created_at) VALUES (?, ?, ?)",
+            (f"ds:{reg_u}:{ds}", str(exp_ts), datetime.now(timezone.utc).isoformat()),
+        )
+        _logger.warning("[AFV2_QUARANTINE] Quarantined dataset (%s, %s) for %.1fh after repeated whole-batch failures", reg_u, ds, hours)
+
+    def _passes_diversity_guard(self, region: str, expr: str) -> bool:
+        toks = _expr_tokens(expr)
+        for existing in self._accepted_tokens_by_region.get(region.upper(), ())[-400:]:
+            if _jaccard(toks, existing) > 0.72:
+                self.metrics["diversity_skipped"] += 1
+                return False
+        return True
+
+    def _enqueue_item(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        queue_type: str,
+        expr: str,
+        settings: Mapping[str, Any],
+        priority: float,
+        dataset_id: str = "",
+        archetype: str = "",
+        source_alpha_id: str = "",
+        skip_diversity: bool = False,
+    ) -> bool:
+        reg = str(settings.get("region") or "USA").upper()
+        univ = str(settings.get("universe") or REGION_CONFIGS.get(reg, REGION_CONFIGS["USA"])["universe"]).upper()
+        delay = int(settings.get("delay", 1) if settings.get("delay") is not None else 1)
+        neut = str(settings.get("neutralization") or "SUBINDUSTRY").upper()
+        decay = int(settings.get("decay", 4) if settings.get("decay") is not None else 4)
+        nan_h = str(settings.get("nanHandling") or _default_nan_handling(dataset_id)).upper()
+        mode = str(settings.get("simulationMode") or "QUICK").upper()
+        expr_clean = str(expr or "").strip()
+        sh = _canonical_hash(reg, univ, delay, neut, decay, expr_clean, mode, nan_h)
+        if sh in self._tried_hashes:
+            return False
+        if not _lint_ok(expr_clean, settings):
+            self.metrics["lint_rejected"] += 1
+            return False
+        if not skip_diversity and not self._passes_diversity_guard(reg, expr_clean):
+            return False
+        now_iso = datetime.now(timezone.utc).isoformat()
+        cur = conn.execute(
+            """
+            INSERT OR IGNORE INTO afv2_queue
+            (sim_hash, queue_type, region, universe, delay, sim_mode, priority, dataset_id, archetype, expression, settings_json, source_alpha_id, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+            """,
+            (
+                sh, queue_type, reg, univ, delay, mode, float(priority),
+                dataset_id, archetype, expr_clean, json.dumps(dict(settings), sort_keys=True),
+                str(source_alpha_id or ""), now_iso,
+            ),
+        )
+        return cur.rowcount > 0
+
+    def seed_daily_fast_start(self, vault_json_path: str | Path | None = None) -> int:
+        """
+        Once per EST day, enqueue 100% homogeneous 10/10 FULL batches in 0-submitted Blue-Ocean
+        regions (JPN, ASI, GLB, DEU, AMR, CHN) + top CONSULTANT_RESERVE decay/turnover rescues
+        so daily 4/4 Regular submission quota fills quickly and reliably.
+        """
+        est_today = (datetime.now(timezone.utc) - timedelta(hours=5)).strftime("%Y-%m-%d")
+        if self._last_seed_est_date == est_today:
+            return 0
+        self._last_seed_est_date = est_today
+        added = 0
+
+        with self._connect() as conn:
+            # 1. Zero-submitted Blue-Ocean 10/10 Homogeneous FULL batches (0.0 self-corr!)
+            blue_ocean_targets = [
+                ("JPN", "SUBINDUSTRY", 4, 130.0),
+                ("ASI", "COUNTRY", 4, 128.0),
+                ("GLB", "COUNTRY", 4, 126.0),
+                ("DEU", "INDUSTRY", 4, 124.0),
+                ("AMR", "COUNTRY", 4, 122.0),
+                *( [("CHN", "SECTOR", 4, 120.0)] if os.getenv("BRAIN_ALLOW_CHN_EXPLORE", "0").strip() in ("1", "true", "TRUE") else [] ),  # P209_GUARD_CHN_FAST_START
+            ]
+            for reg, neut, dec, base_prio in blue_ocean_targets:
+                sett = _sanitize_settings(
+                    reg,
+                    neut=neut,
+                    decay=dec,
+                    quick_mode=False,
+                    delay=1,
+                    dataset_id="afv2_blue_ocean_pv",
+                    nan_handling="OFF",
+                )
+                for idx, (tag, raw_expr) in enumerate(BLUE_OCEAN_UNIVERSAL_SEEDS):
+                    expr = _wrap_chn_limit_guard(raw_expr, reg) if reg == "CHN" else raw_expr
+                    if self._enqueue_item(
+                        conn,
+                        queue_type="FULL_PROMOTE",
+                        expr=expr,
+                        settings=sett,
+                        priority=base_prio - idx * 0.05,
+                        dataset_id="afv2_blue_ocean_pv",
+                        archetype=tag,
+                        skip_diversity=True,
+                    ):
+                        added += 1
+
+            # 2. Top CONSULTANT_RESERVE decay/turnover rescue batch (homogeneous USA/EUR FULL)
+            cand_paths: list[Path] = []
+            if vault_json_path:
+                cand_paths.append(Path(vault_json_path))
+            cand_paths.append(self.db_path.parent / "qualified_alpha_formulas_vault.json")
+            for vp in cand_paths:
+                if vp.exists():
+                    try:
+                        vdata = json.loads(vp.read_text(encoding="utf-8"))
+                        reserves = vdata.get("consultant_reserve") or []
+                        reserves = sorted(reserves, key=lambda x: float(x.get("sharpe") or 0.0), reverse=True)
+                        # Group top reserves by region and emit clean homogeneous decay-rescued FULL variants
+                        usa_sett = _sanitize_settings("USA", neut="SUBINDUSTRY", decay=8, quick_mode=False, delay=1, dataset_id="reserve_rescue", nan_handling="ON")
+                        rescued = 0
+                        for item in reserves[:25]:
+                            if rescued >= 10:
+                                break
+                            r_expr = str(item.get("expression") or "").strip()
+                            r_reg = str(item.get("region") or "USA").upper()
+                            r_id = str(item.get("alpha_id") or "")
+                            r_sh = float(item.get("sharpe") or 0.0)
+                            if not r_expr or r_reg != "USA" or r_sh < 1.50:
+                                continue
+                            healed_expr = f"hump(ts_decay_linear({r_expr}, 6), hump=0.001)"
+                            if self._enqueue_item(
+                                conn,
+                                queue_type="FULL_PROMOTE",
+                                expr=healed_expr,
+                                settings=usa_sett,
+                                priority=135.0 + min(5.0, r_sh),
+                                dataset_id="reserve_rescue",
+                                archetype="RES_HUMP_DECAY6",
+                                source_alpha_id=r_id,
+                                skip_diversity=True,
+                            ):
+                                added += 1
+                                rescued += 1
+                    except Exception as exc:
+                        _logger.debug("AFV2 reserve fast-start load skipped: %s", exc)
+                    break
+
+            conn.commit()
+
+        if added > 0:
+            self.metrics["fast_start_seeded"] += added
+            _logger.info("[AFV2_FAST_START] Seeded %d homogeneous FULL Blue-Ocean & Reserve alphas for EST %s", added, est_today)
+        # P171_OFFICIAL_ALPHA_IDEAS_SEEDS: 3 low-turnover fundamental seeds from BRAIN Alpha Ideas Series
+        _official_seeds = [
+            ("USA", "fundamental6", "rank(ts_backfill(fnd6_fopo, 60) / (abs(ts_backfill(debt_lt, 60)) + 1e-6))", "IDEA_DEBT_SAFETY"),
+            ("USA", "fundamental6", "rank(ts_delta(ts_backfill(fnd6_fopo, 60) / (abs(ts_backfill(debt_lt, 60)) + 1e-6), 63))", "IDEA_DEBT_SAFETY_DELTA"),
+            ("USA", "fundamental6", "rank(ts_mean(ts_backfill(fn_oth_income_loss_fx_transaction_and_tax_translation_adj_a, 60), 252))", "IDEA_FX_APPRECIATION"),
+            ("USA", "fundamental6", "rank(ts_backfill(liabilities, 60) / (abs(ts_backfill(assets, 60)) + 1e-6))", "IDEA_LEVERAGE_USA"),
+            ("CHN", "fundamental6", "rank(ts_backfill(liabilities, 60) / (abs(ts_backfill(assets, 60)) + 1e-6))", "IDEA_LEVERAGE_CHN"),
+            ("ASI", "fundamental6", "rank(ts_backfill(liabilities, 60) / (abs(ts_backfill(assets, 60)) + 1e-6))", "IDEA_LEVERAGE_ASI"),
+        ]
+        try:
+            with self._connect() as _sconn:
+                for _sreg, _sds, _sexpr, _sarch in _official_seeds:
+                    if _sreg not in REGION_CONFIGS or (_sreg == "CHN" and os.getenv("BRAIN_ALLOW_CHN_EXPLORE", "0").strip() not in ("1", "true", "TRUE")):  # P209_GUARD_CHN_OFFICIAL_SEED
+                        continue
+                    _ssett = _sanitize_settings(_sreg, neut="SUBINDUSTRY", decay=10, quick_mode=True, dataset_id=_sds, nan_handling="ON")
+                    if self._enqueue_item(
+                        _sconn,
+                        queue_type="STAGE2_EXPLOIT",  # P207_AFV2_YIELD_BUGFIX
+                        expr=_sexpr,
+                        settings=_ssett,
+                        priority=65.0,
+                        dataset_id=_sds,
+                        archetype=_sarch,
+                        skip_diversity=True,
+                    ):
+                        added += 1
+                _sconn.commit()
+        except Exception:
+            pass
+        return added
+
+    def _pop_homogeneous_queue_batch(
+        self,
+        queue_types: Sequence[str],
+        *,
+        batch_size: int | None = None,
+        min_bucket_size: int = 1,
+    ) -> list[dict[str, Any]]:
+        """
+        Pop up to batch_size items sharing 100% IDENTICAL Multi-Sim settings:
+        (region, universe, delay, neutralization, decay, nanHandling, simulationMode).
+        """
+        lim = int(batch_size or self.batch_size)
+        if not queue_types:
+            return []
+        placeholders = ",".join("?" for _ in queue_types)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT id, sim_hash, queue_type, region, universe, delay, sim_mode, priority,
+                       dataset_id, archetype, expression, settings_json, source_alpha_id
+                FROM afv2_queue
+                WHERE status = 'PENDING' AND queue_type IN ({placeholders})
+                ORDER BY (CASE queue_type WHEN 'FULL_PROMOTE' THEN 0 WHEN 'PAIRWISE' THEN 1 WHEN 'STAGE2_EXPLOIT' THEN 2 ELSE 3 END) ASC,
+                         priority DESC, id ASC
+                LIMIT 400
+                """,
+                (*queue_types,),
+            ).fetchall()
+            if not rows:
+                return []
+
+            # Bucket strictly by full 7-tuple homogeneous settings signature
+            buckets: dict[tuple[str, str, int, str, int, str, str], list[sqlite3.Row]] = defaultdict(list)
+            for r in rows:
+                try:
+                    sett = json.loads(r["settings_json"])
+                except Exception:
+                    sett = _sanitize_settings(r["region"], quick_mode=(r["queue_type"] not in ("FULL_PROMOTE", "HEALER")), dataset_id=str(r["dataset_id"] or ""))
+                sig = _settings_homogeneity_sig(sett)
+                buckets[sig].append(r)
+
+            eligible = [(sig, rlist) for sig, rlist in buckets.items() if len(rlist) >= int(min_bucket_size)]
+            if not eligible:
+                return []
+
+            blue_ocean = {"JPN", "ASI", "CHN", "GLB", "DEU", "AMR"}
+            best_sig, best_rows = min(
+                eligible,
+                key=lambda item: (
+                    0 if len(item[1]) >= lim else 1,
+                    self._region_pop_counts.get(item[0][0], 0) + (-3 if item[0][0] in blue_ocean else 0),
+                    -max(float(x["priority"]) for x in item[1]),
+                ),
+            )
+            chosen = best_rows[:lim]
+            self._region_pop_counts[best_sig[0]] += 1
+            ids = [int(r["id"]) for r in chosen]
+            conn.execute(f"UPDATE afv2_queue SET status = 'DISPATCHED' WHERE id IN ({','.join('?' for _ in ids)})", ids)
+            now_iso = datetime.now(timezone.utc).isoformat()
+            conn.executemany(
+                "INSERT OR IGNORE INTO afv2_tried (sim_hash, region, dataset_id, archetype, stage, expression, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(r["sim_hash"], r["region"], r["dataset_id"], r["archetype"], r["queue_type"], r["expression"], now_iso) for r in chosen],
+            )
+            conn.commit()
+
+        out: list[dict[str, Any]] = []
+        for r in chosen:
+            try:
+                sett = json.loads(r["settings_json"])
+            except Exception:
+                sett = _sanitize_settings(r["region"], quick_mode=(r["queue_type"] not in ("FULL_PROMOTE", "HEALER")), dataset_id=str(r["dataset_id"] or ""))
+            is_full_mode = str(sett.get("simulationMode") or "").upper() == "FULL" or r["queue_type"] in ("FULL_PROMOTE", "HEALER")
+            stage_label = "STAGE2_FULL_PROMOTE" if is_full_mode else "STAGE1"
+            out.append(
+                {
+                    "expression": r["expression"],
+                    "settings": sett,
+                    "stage": stage_label,
+                    "dataset_id": r["dataset_id"] or f"afv2_{r['queue_type'].lower()}",
+                    "archetype": r["archetype"],
+                    "source_quick_alpha_id": r["source_alpha_id"] or "",
+                    "_afv2_queue_type": r["queue_type"],
+                    "_afv2_sim_hash": r["sim_hash"],
+                    "_afv2_managed": True,
+                }
+            )
+        return out
+
+    def _ucb_rank_datasets(self, conn: sqlite3.Connection, region: str, dataset_ids: Sequence[str]) -> list[str]:
+        """Rank non-quarantined datasets for `region` combining reliability tier + UCB1 bandit score."""
+        now_ts = time.time()
+        stats_map: dict[str, tuple[int, float, int]] = defaultdict(lambda: (0, 0.0, 0))
+        total_pulls = 1
+        for r in conn.execute(
+            "SELECT dataset_id, SUM(pulls) AS p, SUM(reward_sum) AS rs, SUM(hits) AS h, MAX(pruned_until) AS pu "
+            "FROM afv2_bandit_arms WHERE region = ? GROUP BY dataset_id",
+            (region.upper(),),
+        ).fetchall():
+            ds = str(r["dataset_id"])
+            p = int(r["p"] or 0)
+            rs = float(r["rs"] or 0.0)
+            h = int(r["h"] or 0)
+            total_pulls += p
+            stats_map[ds] = (p, rs, h)
+
+        # P218: Pyramid-deficit awareness — finish 1/3 & 2/3 cells first (+1.50), then 0/3 cells (+0.60)
+        cat_submitted: dict[str, int] = defaultdict(int)
+        try:
+            tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "brain_candidate_pool" in tbls:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(brain_candidate_pool)").fetchall()}
+                if "region" in cols and "dataset_id" in cols:
+                    for row in conn.execute(
+                        "SELECT dataset_id FROM brain_candidate_pool WHERE UPPER(COALESCE(status,'')) = 'SUBMITTED' AND UPPER(COALESCE(region,'USA')) = ?",
+                        (region.upper(),),
+                    ).fetchall():
+                        cat_submitted[_infer_dataset_category(str(row[0] or ""))] += 1
+        except Exception:
+            pass
+
+        scored: list[tuple[int, float, str]] = []
+        for ds in dataset_ids:
+            if self._is_dataset_quarantined(region, ds):
+                continue
+            tier = _dataset_priority_tier(ds)
+            p, rs, _h = stats_map.get(ds, (0, 0.0, 0))
+            if p == 0:
+                score = 2.2 + random.random() * 0.25
+            else:
+                score = (rs / float(p)) + 1.35 * math.sqrt(math.log(float(total_pulls + 1)) / float(p))
+            cat = _infer_dataset_category(ds)
+            sub_cnt = cat_submitted.get(cat, 0)
+            if 1 <= sub_cnt < 3:
+                score += 1.50
+            elif sub_cnt == 0:
+                score += 0.60
+            scored.append((tier, -score, ds))
+        scored.sort()
+        return [ds for _, _, ds in scored]
+
+    def _build_stage1_discovery_batch(
+        self,
+        region: str,
+        datasets_fields: Mapping[str, Sequence[str]],
+        batch_size: int | None = None,
+        *,
+        forced_neut: str | None = None,
+        forced_decay: int | None = None,
+        forced_nan: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        Build a 100% HOMOGENEOUS, dataset-isolated (<=2 datasets), lint-clean Stage-1 QUICK batch.
+        Every item in the returned batch has IDENTICAL (region, universe, delay, neutralization,
+        decay, nanHandling, maxTrade, simulationMode="QUICK").
+        """
+        lim = int(batch_size or self.batch_size)
+        reg_u = str(region or "USA").upper()
+        cfg = REGION_CONFIGS.get(reg_u, REGION_CONFIGS["USA"])
+        valid_ds = {
+            ds: [f for f in fields if is_usable_numeric_field(f) and f.lower().replace("vec:", "") not in self._quarantined_fields]
+            for ds, fields in (datasets_fields or {}).items()
+            if not self._is_dataset_quarantined(reg_u, ds)
+        }
+        valid_ds = {ds: fl for ds, fl in valid_ds.items() if fl}
+        if not valid_ds:
+            return []
+
+        # Rotate neutralization & decay ACROSS batches (never mix inside one Multi-Sim!)
+        batch_neut = forced_neut or cfg["neuts"][self._dispatch_counter % len(cfg["neuts"])]
+        batch_decay = int(forced_decay) if forced_decay is not None else (4, 2, 0, 6)[self._dispatch_counter % 4]
+
+        batch: list[dict[str, Any]] = []
+        tried_insert: list[tuple[str, str, str, str, str, str, str]] = []
+        now_iso = datetime.now(timezone.utc).isoformat()
+        used_pairs: set[tuple[str, str]] = set()
+
+        with self._connect() as conn:
+            ranked_ds = self._ucb_rank_datasets(conn, reg_u, list(valid_ds.keys()))
+            if not ranked_ds:
+                return []
+
+            # Pick 1 primary dataset (or up to 2 compatible datasets sharing the same nanHandling)
+            primary_ds = ranked_ds[0]
+            batch_nan = forced_nan or _default_nan_handling(primary_ds)
+            chosen_datasets = [primary_ds]
+            for ds_cand in ranked_ds[1:]:
+                if len(chosen_datasets) >= 2:
+                    break
+                if _default_nan_handling(ds_cand) == batch_nan and _dataset_priority_tier(ds_cand) <= 2:
+                    chosen_datasets.append(ds_cand)
+
+            batch_sett = _sanitize_settings(
+                reg_u,
+                neut=batch_neut,
+                decay=batch_decay,
+                quick_mode=True,
+                delay=1,
+                dataset_id=primary_ds,
+                nan_handling=batch_nan,
+            )
+
+            archs = list(SINGLE_FIELD_ARCHETYPES)
+            random.shuffle(archs)
+            # P218: Bias compact <=6-op archetypes first on Osmosis/Power-Pool regions for Regular+PP+Pyramid triple qualification
+            _compact_ids = {"group_rank_level", "industry_zscore_mom", "long_ts_rank", "skewness_moment", "signed_power_nl"}
+            if reg_u in ("ASI", "EUR", "GLB", "IND", "JPN") and (self._dispatch_counter % 2 == 0):
+                archs.sort(key=lambda item: (0 if str(item[0]) in _compact_ids else 1))
+            for ds_id in chosen_datasets:
+                if len(batch) >= lim:
+                    break
+                fields = list(valid_ds.get(ds_id) or [])
+                random.shuffle(fields)
+                for f_idx, raw_f in enumerate(fields):
+                    if len(batch) >= lim:
+                        break
+                    for arch_id, arch_fn in archs:
+                        if len(batch) >= lim:
+                            break
+                        if (raw_f, arch_id) in used_pairs:
+                            continue
+                        grp = "country" if (reg_u in ("EUR", "ASI", "GLB") and (f_idx % 3 == 0)) else ("subindustry" if (f_idx % 2 == 0) else "industry")
+                        win = random.choice((20, 60, 63, 120))
+                        vec_op = random.choice(("vec_avg", "vec_sum", "vec_stddev", "vec_count"))
+                        wrapped_f = wrap_field_safe(raw_f, vec_op=vec_op, backfill=60)
+                        expr, _sugg_dec = arch_fn(wrapped_f, grp, win, reg_u)
+                        if reg_u == "CHN":
+                            expr = _wrap_chn_limit_guard(expr, reg_u)
+                        sh = _canonical_hash(
+                            reg_u,
+                            batch_sett["universe"],
+                            1,
+                            batch_sett["neutralization"],
+                            batch_sett["decay"],
+                            expr,
+                            "QUICK",
+                            batch_sett["nanHandling"],
+                        )
+                        if sh in self._tried_hashes:
+                            continue
+                        if not _lint_ok(expr, batch_sett):
+                            self.metrics["lint_rejected"] += 1
+                            continue
+                        if not self._passes_diversity_guard(reg_u, expr):
+                            continue
+                        self._tried_hashes.add(sh)
+                        used_pairs.add((raw_f, arch_id))
+                        tried_insert.append((sh, reg_u, ds_id, arch_id, "STAGE1", expr, now_iso))
+                        batch.append(
+                            {
+                                "expression": expr,
+                                "settings": dict(batch_sett),
+                                "stage": "STAGE1",
+                                "dataset_id": ds_id,
+                                "archetype": arch_id,
+                                "_primary_field": raw_f,
+                                "_afv2_queue_type": "STAGE1_DISCOVERY",
+                                "_afv2_sim_hash": sh,
+                                "_afv2_managed": True,
+                            }
+                        )
+                        break
+
+            if tried_insert:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO afv2_tried (sim_hash, region, dataset_id, archetype, stage, expression, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    tried_insert,
+                )
+                conn.commit()
+        return batch
+
+    def _top_up_quick_batch(
+        self,
+        batch: list[dict[str, Any]],
+        region_datasets_fields: Mapping[str, Mapping[str, Sequence[str]]],
+        lim: int,
+    ) -> list[dict[str, Any]]:
+        """Auto-top-up any partial QUICK batch to 10/10 with 100% IDENTICAL settings."""
+        if not batch or len(batch) >= lim:
+            return batch
+        s0 = batch[0].get("settings") or {}
+        if str(s0.get("simulationMode") or "").upper() != "QUICK":
+            return batch
+        anchor_sig = _settings_homogeneity_sig(s0)
+        reg = anchor_sig[0]
+        ds_map = region_datasets_fields.get(reg)
+        if not ds_map:
+            return batch
+        need = lim - len(batch)
+        extra = self._build_stage1_discovery_batch(
+            reg,
+            ds_map,
+            batch_size=need,
+            forced_neut=anchor_sig[3],
+            forced_decay=anchor_sig[4],
+            forced_nan=anchor_sig[5],
+        )
+        for it in extra:
+            if len(batch) >= lim:
+                break
+            if _settings_homogeneity_sig(it.get("settings") or {}) == anchor_sig:
+                batch.append(it)
+        return batch
+
+    def next_batch(
+        self,
+        region_datasets_fields: Mapping[str, Mapping[str, Sequence[str]]],
+        *,
+        batch_size: int | None = None,
+        flush_partial_full: bool = False,
+    ) -> list[dict[str, Any]]:
+        """
+        Emit a 100% homogeneous Multi-Sim batch:
+          0. Daily Fast-Start Seed Check (1x per EST day -> Blue-Ocean + Reserve FULL batches)
+          1. Coalesced homogeneous FULL batch (`FULL_PROMOTE` + `HEALER`)
+          2. High-yield PAIRWISE + STAGE2_EXPLOIT slots (topped up to 10/10 with exact same settings)
+          3. Blue-Ocean weighted Stage-1 Multi-Region Discovery (<=2 datasets/batch, 100% homogeneous)
+        """
+        lim = int(batch_size or self.batch_size)
+        self._dispatch_counter += 1
+        self._full_flush_counter += 1
+
+        # 0. Auto-seed daily fast-start once per EST day
+        self.seed_daily_fast_start()
+
+        # 1. Coalesced homogeneous FULL batch
+        # P207_FULL_UNBLOCK: Never starve FULL_PROMOTE across 320 setting buckets
+        if flush_partial_full or self._full_flush_counter >= 10:
+            full_min = 1
+        elif self._full_flush_counter >= 5:
+            full_min = 2
+        else:
+            full_min = min(4, self.min_full_coalesce)
+        full_b = self._pop_homogeneous_queue_batch(("FULL_PROMOTE", "HEALER"), batch_size=lim, min_bucket_size=full_min)
+        if full_b:
+            self._full_flush_counter = 0
+            self.metrics["dispatched_batches"] += 1
+            self.metrics["dispatched_sims"] += len(full_b)
+            return full_b
+
+        turbo_exploit = self.metrics["mode"] == "TURBO_EXPLOIT_30_55_15"
+        slot = self._dispatch_counter % 10
+        exploit_slots = {1, 3, 5, 7, 9} if turbo_exploit else {1, 3, 6, 8}  # P219_FASTER_STAGE2_DRAIN
+
+        # 2. High-yield PAIRWISE + STAGE2_EXPLOIT slots
+        if slot in exploit_slots:
+            exp_b = self._pop_homogeneous_queue_batch(("PAIRWISE", "STAGE2_EXPLOIT"), batch_size=lim, min_bucket_size=min(6, lim))
+            if not exp_b:
+                exp_b = self._pop_homogeneous_queue_batch(("PAIRWISE", "STAGE2_EXPLOIT"), batch_size=lim, min_bucket_size=2)
+            if exp_b:
+                exp_b = self._top_up_quick_batch(exp_b, region_datasets_fields, lim)
+                self.metrics["dispatched_batches"] += 1
+                self.metrics["dispatched_sims"] += len(exp_b)
+                return exp_b
+
+        # 3. Blue-Ocean weighted Stage-1 Multi-Region Discovery
+        ring = [r for r in get_weighted_region_ring() if r in region_datasets_fields and region_datasets_fields[r]]
+        if not ring:
+            ring = [r for r, dm in region_datasets_fields.items() if dm]
+        for offset in range(len(ring)):
+            reg = ring[(self._region_cursor + offset) % len(ring)]
+            b = self._build_stage1_discovery_batch(reg, region_datasets_fields[reg], batch_size=lim)
+            if b:
+                self._region_cursor = (self._region_cursor + offset + 1) % len(ring)
+                self.metrics["dispatched_batches"] += 1
+                self.metrics["dispatched_sims"] += len(b)
+                return b
+
+        # 4. Final fallback: drain any remaining queued items
+        fb = self._pop_homogeneous_queue_batch(("FULL_PROMOTE", "HEALER", "PAIRWISE", "STAGE2_EXPLOIT"), batch_size=lim, min_bucket_size=1)
+        if fb:
+            fb = self._top_up_quick_batch(fb, region_datasets_fields, lim)
+            self.metrics["dispatched_batches"] += 1
+            self.metrics["dispatched_sims"] += len(fb)
+        return fb
+
+    def ingest_results(self, results: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+        """Process completed simulation results, quarantine broken datasets, release 429 hashes, and promote winners."""
+        res_list = list(results)
+        summary = {"completed": 0, "failed": 0, "usable": 0, "promoted_full": 0, "stage2_enqueued": 0, "pairwise_enqueued": 0, "healer_enqueued": 0}
+        now_iso = datetime.now(timezone.utc).isoformat()
+        now_ts = time.time()
+
+        # Detect whole-batch non-429 server/parent failure per (region, dataset_id)
+        ds_batch_counts: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])  # [ok, non429_fail]
+
+        with self._connect() as conn:
+            for r in res_list:
+                expr = str(r.get("expression") or "").strip()
+                sett = dict(r.get("settings") or {})
+                reg = str(sett.get("region") or "USA").upper()
+                cfg = REGION_CONFIGS.get(reg, REGION_CONFIGS["USA"])
+                ds_id = str(r.get("dataset_id") or "unknown")
+                arch_id = str(r.get("archetype") or "A00_ext")
+                mode = str(sett.get("simulationMode") or ("QUICK" if str(r.get("stage") or "").upper() == "STAGE1" else "FULL")).upper()
+                alpha_id = str(r.get("alpha_id") or "")
+                status_u = str(r.get("status") or "").upper()
+                err_s = str(r.get("error") or "")
+                is_429 = (status_u == "RATE_LIMITED") or ("429" in err_s) or ("CONCURRENT_SIMULATION" in err_s.upper()) or ("TOO MANY REQUESTS" in err_s.upper())
+
+                if not r.get("success") or r.get("sharpe") is None:
+                    self.metrics["failed_sims"] += 1
+                    summary["failed"] += 1
+                    if is_429:
+                        # Release hash so throttled items can be retried after cooldown
+                        sh = str(r.get("_afv2_sim_hash") or "")
+                        if not sh:
+                            sh = _canonical_hash(
+                                reg,
+                                str(sett.get("universe") or cfg["universe"]),
+                                int(sett.get("delay", 1) or 1),
+                                str(sett.get("neutralization") or cfg["neuts"][0]),
+                                int(sett.get("decay", 4) or 4),
+                                expr,
+                                mode,
+                                str(sett.get("nanHandling") or _default_nan_handling(ds_id)),
+                            )
+                        self._tried_hashes.discard(sh)
+                        conn.execute("DELETE FROM afv2_tried WHERE sim_hash = ?", (sh,))
+                        conn.execute("UPDATE afv2_queue SET status = 'PENDING' WHERE sim_hash = ? AND status = 'DISPATCHED'", (sh,))
+                        self.metrics["rate_limited_released"] += 1
+                        continue
+
+                    ds_batch_counts[(reg, ds_id)][1] += 1
+                    m_unk = re.search(r'unknown variable\s+"([A-Za-z_][A-Za-z0-9_]*)"', err_s, re.I)
+                    if m_unk:
+                        bad_f = m_unk.group(1).lower()
+                        self._quarantined_fields.add(bad_f)
+                        conn.execute("INSERT OR IGNORE INTO afv2_quarantine VALUES (?, 'unknown_variable', ?)", (bad_f, now_iso))
+                    continue
+
+                ds_batch_counts[(reg, ds_id)][0] += 1
+                self._ds_fail_streak[(reg, ds_id)] = 0
+                self.metrics["completed_sims"] += 1
+                summary["completed"] += 1
+                sh = float(r.get("sharpe") or 0.0)
+                fit = float(r.get("fitness") or 0.0)
+                to_raw = float(r.get("turnover") or 0.0)
+                to = to_raw / 100.0 if 2.0 < to_raw <= 100.0 else to_raw
+                failed_chks = r.get("failed_checks") or ()
+                checks_ok = bool(r.get("checks_passed", len(failed_chks) == 0))
+                if "corr_passed" in r:
+                    corr_ok = bool(r.get("corr_passed"))
+                else:
+                    corr_ok = not any("CORR" in str(c).upper() for c in failed_chks)
+
+                # 1. Update UCB1 Bandit Arm (P209: ONLY positive Sharpe counts as a hit; never reward Sharpe -4!)
+                arm_key = f"{reg}|{ds_id}|{arch_id}"
+                is_hit = (sh >= 1.20 and fit >= 0.68)
+                is_usable_full = (
+                    mode == "FULL"
+                    and checks_ok
+                    and corr_ok
+                    and sh >= (2.08 if reg == "CHN" else 1.58)
+                    and fit >= 1.00
+                    and (0.01 <= to <= cfg["max_to"])
+                )
+                reward = 3.0 if is_usable_full else (1.5 if (sh >= 1.50 and fit >= 0.90) else (0.75 if is_hit else 0.0))
+                row = conn.execute("SELECT pulls, hits, usable, reward_sum FROM afv2_bandit_arms WHERE arm_key = ?", (arm_key,)).fetchone()
+                if row:
+                    pulls = int(row["pulls"]) + 1
+                    hits = int(row["hits"]) + (1 if is_hit else 0)
+                    us = int(row["usable"]) + (1 if is_usable_full else 0)
+                    rsum = float(row["reward_sum"]) + reward
+                    pruned_until = (now_ts + 7 * 86400.0) if (pulls >= 16 and hits == 0) else 0.0
+                    conn.execute(
+                        "UPDATE afv2_bandit_arms SET pulls=?, hits=?, usable=?, reward_sum=?, pruned_until=?, updated_at=? WHERE arm_key=?",
+                        (pulls, hits, us, rsum, pruned_until, now_iso, arm_key),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO afv2_bandit_arms VALUES (?, ?, ?, ?, 1, ?, ?, ?, 0.0, ?)",
+                        (arm_key, reg, ds_id, arch_id, 1 if is_hit else 0, 1 if is_usable_full else 0, reward, now_iso),
+                    )
+
+                # 2. Record strong field & spawn Cross-Dataset Pairwise Synergy (P209: STRICTLY positive Sharpe & Fitness only!)
+                prim_field = str(r.get("_primary_field") or "").strip()
+                if prim_field and sh >= 1.20 and fit >= 0.68:
+                    conn.execute(
+                        """
+                        INSERT INTO afv2_strong_fields (region, dataset_id, field_name, best_sharpe, best_fitness, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(region, field_name) DO UPDATE SET
+                            best_sharpe = MAX(best_sharpe, excluded.best_sharpe),
+                            best_fitness = MAX(best_fitness, excluded.best_fitness),
+                            updated_at = excluded.updated_at
+                        """,
+                        (reg, ds_id, prim_field, sh, fit, now_iso),
+                    )
+                    peers = [p for p in self._strong_fields_by_region[reg] if p[0] != prim_field]
+                    peers.sort(key=lambda p: (0 if p[1] != ds_id else 1, -p[2]))
+                    if not any(p[0] == prim_field for p in self._strong_fields_by_region[reg]):
+                        self._strong_fields_by_region[reg].append((prim_field, ds_id, abs(sh)))
+                    p_sett = _sanitize_settings(reg, neut=cfg["neuts"][0], decay=4, quick_mode=True, dataset_id=ds_id, nan_handling="ON")
+                    for peer_idx, (peer_f, peer_ds, peer_sh) in enumerate(peers[:8]):
+                        p_expr, _p_dec = build_pairwise_synergy_expr(prim_field, peer_f, grp="industry", variant=peer_idx)
+                        if self._enqueue_item(
+                            conn,
+                            queue_type="PAIRWISE",
+                            expr=p_expr,
+                            settings=p_sett,
+                            priority=max(abs(sh), peer_sh) + 0.8,
+                            dataset_id=f"{ds_id}_x_{peer_ds}",
+                            archetype="PAIRWISE_SYN",
+                        ):
+                            self.metrics["pairwise_enqueued"] += 1
+                            summary["pairwise_enqueued"] += 1
+
+                # 3. Usable FULL Alpha accepted!
+                if is_usable_full:
+                    self.metrics["usable_alphas"] += 1
+                    summary["usable"] += 1
+                    self._accepted_tokens_by_region[reg].append(_expr_tokens(expr))
+                    continue
+
+                # 4. QUICK -> FULL 10Y Promotion (Regular + P210_ACTIVE_PP_QUICK_PROMOTE for active Power Pool themes)
+                quick_sh_min = 1.58 if reg == "CHN" else float(os.getenv("BRAIN_QUICK_PROMOTE_SHARPE", "1.50") or "1.50")  # P207_CHN_UNBLOCK
+                quick_fit_min = float(os.getenv("BRAIN_QUICK_PROMOTE_FITNESS", "0.90") or "0.90")
+                _p210_pp_theme_promote = False
+                if mode == "QUICK" and sh >= 1.25 and fit >= 0.75 and (0.01 <= to <= min(0.55, cfg["max_to"])):
+                    try:
+                        from worldquant_brain.consultant_rules import ACTIVE_POWER_POOL_THEMES as _AFV2_PP_THEMES
+                        _dly_q = int(sett.get("delay", 1) if sett.get("delay") is not None else 1)
+                        if (reg, _dly_q) in _AFV2_PP_THEMES:
+                            _p210_pp_theme_promote = True
+                    except Exception:
+                        _p210_pp_theme_promote = False
+                if mode == "QUICK" and ((sh >= quick_sh_min and fit >= quick_fit_min and (0.01 <= to <= cfg["max_to"])) or _p210_pp_theme_promote):
+                    self.metrics["quick_passed"] += 1
+                    full_sett = _sanitize_settings(
+                        reg,
+                        universe=sett.get("universe"),
+                        neut=sett.get("neutralization"),
+                        decay=int(sett.get("decay", 4) or 4),
+                        quick_mode=False,
+                        delay=int(sett.get("delay", 1) or 1),
+                        dataset_id=ds_id,
+                        nan_handling=sett.get("nanHandling"),
+                    )
+                    # P171_COMPETITION_MARGIN_BOOST: Prioritize Bi-Weekly #5 (ASI>16bps, CHN>20bps) & CAC 2026
+                    _comp_boost = 0.0
+                    if reg == "CHN" and mg >= 0.0020 and to <= 0.25:
+                        _comp_boost = 25.0
+                    elif reg == "ASI" and mg >= 0.0016 and to <= 0.25:
+                        _comp_boost = 20.0
+                    if self._enqueue_item(
+                        conn,
+                        queue_type="FULL_PROMOTE",
+                        expr=expr,
+                        settings=full_sett,
+                        priority=100.0 + sh + _comp_boost,
+                        dataset_id=ds_id,
+                        archetype=arch_id,
+                        source_alpha_id=alpha_id,
+                        skip_diversity=True,
+                    ):
+                        self.metrics["full_promoted"] += 1
+                        summary["promoted_full"] += 1
+
+                # 5. P209/P219_STAGE2_SURGICAL_FLIP: Prevent recursive Stage-2 nesting bloat & target lower turnover / higher Fitness
+                _is_already_s2 = str(arch_id).startswith(("S2_", "HEAL_")) or expr.count("group_") >= 3 or len(expr) > 220 or len(_FUNC_RE.findall(expr)) >= 24
+                if abs(sh) >= 1.38 and abs(fit) >= 0.70 and mode == "QUICK" and not _is_already_s2:
+                    eff_expr = expr
+                    if sh < 0:
+                        if cfg["no_sign_flip"]:
+                            continue
+                        eff_expr = expr[2:-1].strip() if (expr.startswith("-(") and expr.endswith(")")) else (expr[1:].strip() if expr.startswith("-") else f"-({expr})")
+                    base_dec = int(sett.get("decay", 4) or 4)
+                    s2_sett = _sanitize_settings(
+                        reg,
+                        neut=str(sett.get("neutralization") or cfg["neuts"][0]),
+                        decay=base_dec,
+                        quick_mode=True,
+                        dataset_id=ds_id,
+                        nan_handling=sett.get("nanHandling"),
+                    )
+                    if sh < 0:
+                        variants: list[tuple[str, str]] = [
+                            (eff_expr, "S2_FLIP_VERIFY"),
+                            (f"ts_decay_linear({eff_expr}, 6)", "S2_FLIP_SMOOTH6"),
+                        ]
+                    else:
+                        variants = [
+                            (f"ts_target_tvr_decay({eff_expr}, lambda_min=0, lambda_max=1, target_tvr=0.14)", "S2_FIT_TVR14"),
+                            (f"ts_decay_linear(hump({eff_expr}, hump=0.002), 12)", "S2_FIT_HUMP12"),
+                            (f"ts_decay_linear({eff_expr}, 8)", "S2_SMOOTH8"),
+                            (f"winsorize(group_rank({eff_expr}, subindustry), std=3)", "S2_WINSOR_SUB"),
+                            (f"group_neutralize(signed_power(rank({eff_expr}), 1.35), subindustry)", "S2_FIT_CONC135"),
+                            (f"hump({eff_expr}, hump=0.001)", "S2_HUMP"),
+                        ]
+                    # P171_SURGICAL_MARGIN_HEALER (Agent #10 Check 判讀員 + #15 14維紅隊外科修補)
+                    _need_margin_heal = (
+                        (reg == "CHN" and mg < 0.0020)
+                        or (reg == "ASI" and mg < 0.0016)
+                        or to > 0.30
+                    )
+                    if _need_margin_heal:
+                        variants.extend([
+                            (f"ts_decay_linear(hump({eff_expr}, hump=0.003), 12)", "S2_MARGIN_HUMP12"),
+                            (f"ts_mean({eff_expr}, 20)", "S2_MARGIN_MEAN20"),
+                            (f"ts_decay_linear(hump({eff_expr}, hump=0.004), 16)", "S2_MARGIN_HUMP16"),
+                        ])
+                        s2_sett = _sanitize_settings(
+                            reg,
+                            neut=str(sett.get("neutralization") or cfg["neuts"][0]),
+                            decay=max(base_dec, 10),
+                            quick_mode=True,
+                            dataset_id=ds_id,
+                            nan_handling=sett.get("nanHandling"),
+                        )
+                    for v_expr, v_tag in variants:
+                        if len(_FUNC_RE.findall(v_expr)) > 58:
+                            continue
+                        if self._enqueue_item(
+                            conn,
+                            queue_type="STAGE2_EXPLOIT",
+                            expr=v_expr,
+                            settings=s2_sett,
+                            priority=abs(sh) + (0.35 if abs(sh) >= 1.50 else 0.0),
+                            dataset_id=ds_id,
+                            archetype=v_tag,
+                        ):
+                            self.metrics["stage2_enqueued"] += 1
+                            summary["stage2_enqueued"] += 1
+
+                # 6. Targeted Homogeneous Auto-Healer for FULL failures
+                if mode == "FULL" and not is_usable_full and sh >= 1.40:
+                    heal_sett = _sanitize_settings(
+                        reg,
+                        neut=str(sett.get("neutralization") or cfg["neuts"][0]),
+                        decay=4,
+                        quick_mode=False,
+                        dataset_id=ds_id,
+                        nan_handling=sett.get("nanHandling"),
+                    )
+                    heal_list: list[tuple[str, str]] = []
+                    if not corr_ok:
+                        heal_list.extend([
+                            (f"group_neutralize(vector_neut(winsorize(rank({expr}), std=3.5), rank(returns)), industry)", "HEAL_CORR_VNEUT"),
+                            (f"group_neutralize(ts_regression(winsorize(rank({expr}), std=3.5), log(cap + 1.0), 60, lag=0, rettype=0), sector)", "HEAL_CORR_CAPREG"),
+                        ])
+                    if to > cfg["max_to"] or fit < 1.00:
+                        heal_list.extend([
+                            (f"ts_target_tvr_decay({expr}, lambda_min=0, lambda_max=1, target_tvr=0.22)", "HEAL_TO_TARGET"),
+                            (f"hump(ts_decay_linear({expr}, 8), hump=0.001)", "HEAL_TO_HUMP8"),
+                        ])
+                    for h_expr, h_tag in heal_list:
+                        if self._enqueue_item(
+                            conn,
+                            queue_type="HEALER",
+                            expr=h_expr,
+                            settings=heal_sett,
+                            priority=50.0 + sh,
+                            dataset_id=ds_id,
+                            archetype=h_tag,
+                        ):
+                            self.metrics["healer_enqueued"] += 1
+                            summary["healer_enqueued"] += 1
+
+            # P170_FAST_SPARSE_QUARANTINE: Sparse event datasets quarantine after 1 failed batch (4h); others after 2 (6h)
+            for (reg_k, ds_k), (ok_c, fail_c) in ds_batch_counts.items():
+                if ok_c == 0 and fail_c >= 3:
+                    self._ds_fail_streak[(reg_k, ds_k)] += 1
+                    _is_sparse = _dataset_priority_tier(ds_k) >= 3
+                    _thresh = 1 if _is_sparse else 2
+                    _q_hrs = 4.0 if _is_sparse else 6.0
+                    if self._ds_fail_streak[(reg_k, ds_k)] >= _thresh:
+                        self._quarantine_dataset(conn, reg_k, ds_k, hours=_q_hrs)
+                        self._ds_fail_streak[(reg_k, ds_k)] = 0
+
+            conn.commit()
+
+        # 7. Closed-Loop Adaptive Pace Controller
+        if self.metrics["completed_sims"] >= 200:
+            yield_rate = self.metrics["usable_alphas"] / float(max(1, self.metrics["completed_sims"]))
+            self.metrics["mode"] = "TURBO_EXPLOIT_30_55_15" if yield_rate < 0.030 else "BALANCED_50_35_15"
+        return summary
+
+    def telemetry(self) -> dict[str, Any]:
+        elapsed_h = max(1e-4, (time.monotonic() - self._session_start_ts) / 3600.0)
+        comp = max(1, int(self.metrics["completed_sims"]))
+        return {
+            **self.metrics,
+            "avg_batch_fill": round(self.metrics["dispatched_sims"] / float(max(1, self.metrics["dispatched_batches"])), 2),
+            "usable_yield_pct": round(100.0 * self.metrics["usable_alphas"] / float(comp), 2),
+            "projected_usable_per_day": round((self.metrics["usable_alphas"] / elapsed_h) * 24.0, 1),
+        }

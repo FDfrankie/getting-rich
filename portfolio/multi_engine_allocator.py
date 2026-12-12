@@ -34,13 +34,21 @@ def compute_inverse_vol_hrp_weights(returns_df: pd.DataFrame) -> dict[str, float
         return {}
     if len(cols) == 1:
         return {cols[0]: 1.0}
-    vols = returns_df.std(ddof=1).replace(0.0, np.nan).fillna(1e-4).clip(lower=1e-4)
-    inv_v = 1.0 / vols
-    corr = returns_df.corr().fillna(0.0).clip(lower=0.0, upper=1.0)
+    clean_df = returns_df.replace([np.inf, -np.inf], np.nan)
+    raw_vols = clean_df.std(ddof=1)
+    active_mask = raw_vols.notna() & (raw_vols > 1e-12)
+    if not bool(active_mask.any()):
+        return {c: round(1.0 / len(cols), 4) for c in cols}
+    inv_v = pd.Series(0.0, index=cols, dtype=float)
+    inv_v.loc[active_mask] = 1.0 / raw_vols.loc[active_mask].clip(lower=1e-4)
+    corr = clean_df.corr().fillna(0.0).clip(lower=0.0, upper=1.0)
     # Penalize engines with higher average positive correlation to peers
     avg_pos_corr = (corr.sum(axis=1) - 1.0) / max(1, len(cols) - 1)
     adj = inv_v / (1.0 + avg_pos_corr.clip(lower=0.0))
-    w = adj / float(adj.sum())
+    adj_sum = float(adj.sum())
+    if not math.isfinite(adj_sum) or adj_sum <= 0.0:
+        return {c: round(1.0 / len(cols), 4) for c in cols}
+    w = adj / adj_sum
     return {c: round(float(w[c]), 4) for c in cols}
 
 
@@ -54,7 +62,11 @@ def optimize_multi_engine_portfolio(
     defensive_scale: float = 0.50,
 ) -> MultiEnginePortfolioStats:
     """Optimize gross leverage & dynamic defensive throttling across orthogonal engines."""
-    df = pd.DataFrame({k: pd.to_numeric(v, errors="coerce") for k, v in engine_returns.items()}).fillna(0.0)
+    df = (
+        pd.DataFrame({k: pd.to_numeric(v, errors="coerce") for k, v in engine_returns.items()})
+        .replace([np.inf, -np.inf], np.nan)
+        .fillna(0.0)
+    )
     if df.empty or len(df) < 20:
         return MultiEnginePortfolioStats({}, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
 
@@ -66,6 +78,35 @@ def optimize_multi_engine_portfolio(
     n_eng = len(df.columns)
     avg_corr = float(corr_mat[~np.eye(n_eng, dtype=bool)].mean()) if n_eng > 1 else 0.0
 
+    try:
+        bars_yr = float(bars_per_year)
+        if not math.isfinite(bars_yr) or bars_yr <= 0.0:
+            bars_yr = 2190.0
+    except (TypeError, ValueError):
+        bars_yr = 2190.0
+    try:
+        max_dd_cap = float(max_portfolio_dd_pct)
+        if not math.isfinite(max_dd_cap) or max_dd_cap < 0.0:
+            max_dd_cap = 12.0
+    except (TypeError, ValueError):
+        max_dd_cap = 12.0
+    try:
+        upper_lev = float(max_gross_leverage)
+        upper_lev = max(0.0, upper_lev) if math.isfinite(upper_lev) else 0.0
+    except (TypeError, ValueError):
+        upper_lev = 0.0
+    try:
+        def_trigger = float(defensive_dd_trigger_pct)
+        if not math.isfinite(def_trigger) or def_trigger < 0.0:
+            def_trigger = 6.0
+    except (TypeError, ValueError):
+        def_trigger = 6.0
+    try:
+        def_scale = float(defensive_scale)
+        def_scale = max(0.0, min(1.0, def_scale)) if math.isfinite(def_scale) else 0.50
+    except (TypeError, ValueError):
+        def_scale = 0.50
+
     def _simulate(gross_lev: float) -> tuple[float, float, float, float, float, int]:
         eq = 1.0
         peak = 1.0
@@ -74,8 +115,8 @@ def optimize_multi_engine_portfolio(
         port_rets = np.empty(len(base_ret), dtype=float)
         for i, r in enumerate(base_ret):
             cur_dd_pct = (1.0 - eq / peak) * 100.0 if peak > 0 else 0.0
-            eff_lev = gross_lev * defensive_scale if cur_dd_pct >= defensive_dd_trigger_pct else gross_lev
-            if cur_dd_pct >= defensive_dd_trigger_pct:
+            eff_lev = gross_lev * def_scale if cur_dd_pct >= def_trigger else gross_lev
+            if cur_dd_pct >= def_trigger:
                 def_bars += 1
             pr = max(-0.95, eff_lev * float(r))
             port_rets[i] = pr
@@ -86,21 +127,21 @@ def optimize_multi_engine_portfolio(
             if dd > max_dd:
                 max_dd = dd
         tot_ret_pct = (eq - 1.0) * 100.0
-        years = max(1e-3, len(base_ret) / float(bars_per_year))
+        years = max(1e-3, len(base_ret) / bars_yr)
         cagr_pct = ((max(eq, 1e-6) ** (1.0 / years)) - 1.0) * 100.0
-        sh = float((np.mean(port_rets) / (np.std(port_rets, ddof=1) + 1e-12)) * math.sqrt(bars_per_year))
+        std_ret = float(np.std(port_rets, ddof=1)) if len(port_rets) > 1 else 0.0
+        sh = float((np.mean(port_rets) / std_ret) * math.sqrt(bars_yr)) if (math.isfinite(std_ret) and std_ret > 1e-12) else 0.0
         calmar = cagr_pct / max(1.0, max_dd)
         return tot_ret_pct, cagr_pct, sh, calmar, max_dd, def_bars
 
     # P100: Strictly enforce max_portfolio_dd_pct via feasible search down to 0.1x
     best_lev = 0.0
     best_tuple = (0.0, 0.0, 0.0, 0.0, 0.0, 0)
-    upper_lev = max(0.0, float(max_gross_leverage))
     low_lev = min(0.05, upper_lev)
     if upper_lev > 0.0:
         for cand_lev in np.linspace(low_lev, upper_lev, 25):
             res = _simulate(float(cand_lev))
-            if res[4] <= max_portfolio_dd_pct and res[0] > best_tuple[0]:
+            if res[4] <= max_dd_cap and res[0] > best_tuple[0]:
                 best_lev = float(cand_lev)
                 best_tuple = res
 
@@ -120,9 +161,16 @@ def optimize_multi_engine_portfolio(
 
 def evaluate_idle_margin_funding_carry(funding_rate_8h: float, *, min_apr_pct: float = 25.0) -> dict[str, float | bool]:
     """Check if positive 8h perpetual funding justifies delta-neutral Spot-Long / Perp-Short carry."""
-    apr_pct = float(funding_rate_8h) * 3.0 * 365.0 * 100.0
+    try:
+        fr = float(funding_rate_8h)
+        min_apr = float(min_apr_pct)
+    except (TypeError, ValueError):
+        return {"funding_rate_8h": 0.0, "annualized_apr_pct": 0.0, "carry_attractive": False}
+    if not (math.isfinite(fr) and math.isfinite(min_apr)):
+        return {"funding_rate_8h": 0.0, "annualized_apr_pct": 0.0, "carry_attractive": False}
+    apr_pct = fr * 3.0 * 365.0 * 100.0
     return {
-        "funding_rate_8h": round(float(funding_rate_8h), 6),
+        "funding_rate_8h": round(fr, 6),
         "annualized_apr_pct": round(apr_pct, 2),
-        "carry_attractive": bool(apr_pct >= min_apr_pct),
+        "carry_attractive": bool(apr_pct >= min_apr),
     }

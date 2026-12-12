@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+import math
 import os
 import sqlite3
 import time
@@ -155,23 +156,25 @@ class AlphaVault:
         - Sharpe Ratio >= 1.25
         - Fitness >= 1.0
         - Turnover 在 1% ~ 70% 之間 (0.01 ~ 0.70)
-        修補：原始實作中若 turnover > 1.0 誤直接除以 100（例如 turnover=1.20 代表換手率 120% 嚴重超標，被誤除以 100 變 0.012 偽通過）。
-        區分方式：
-        1. 若 turnover > 70.0，無論是小數還是百分比皆嚴重超標，不可通過。
-        2. 若 0.70 < turnover <= 2.0，代表真實換手率小數值超標（如 0.85, 1.20 等，換手率 85%~200%），嚴禁誤除以 100 放行，直接不通過！
-        3. 若 2.0 < turnover <= 70.0，為整數級百分比輸入（如 22.0 代表 22%），正規化為小數（turnover / 100.0）。
-        4. 若 0.01 <= turnover <= 0.70，為標準小數換手率，直接通過。
         """
-        if turnover < 0:
+        try:
+            s_val = float(sharpe)
+            f_val = float(fitness)
+            t_val = float(turnover)
+        except (TypeError, ValueError):
             return False
-        if 0.01 <= turnover <= 0.70:
-            norm_turnover = turnover
-        elif 2.0 < turnover <= 70.0:
-            norm_turnover = turnover / 100.0
+        if not (math.isfinite(s_val) and math.isfinite(f_val) and math.isfinite(t_val)):
+            return False
+        if t_val < 0:
+            return False
+        if 0.01 <= t_val <= 0.70:
+            norm_turnover = t_val
+        elif 2.0 < t_val <= 100.0:
+            norm_turnover = t_val / 100.0
         else:
             return False
 
-        return (sharpe >= 1.25) and (fitness >= 1.0) and (0.01 <= norm_turnover <= 0.70)
+        return (s_val >= 1.25) and (f_val >= 1.0) and (0.01 <= norm_turnover <= 0.70)
 
     def save_alpha(
         self,
@@ -199,19 +202,41 @@ class AlphaVault:
         production_correlation: float | None = None,
     ) -> dict[str, Any]:
         """儲存 Alpha。若未達標且 force=False，則拒絕存入"""
-        is_qualified = self.passes_qualification(sharpe, fitness, turnover)
-        if not is_qualified and not force:
+        try:
+            sharpe_f = float(sharpe)
+            fitness_f = float(fitness)
+            turnover_f = float(turnover)
+            returns_f = float(returns or 0.0)
+            drawdown_f = float(drawdown or 0.0)
+        except (TypeError, ValueError):
             return {
                 "success": False,
-                "message": f"未達 BRAIN 官方審核門檻 (Sharpe>=1.25, Fitness>=1.0, Turnover 1%~70%)。目前: Sharpe={sharpe}, Fitness={fitness}, Turnover={turnover}",
+                "message": "Alpha 指標必須為有效數值 (sharpe/fitness/turnover/returns/drawdown)",
+                "qualified": False,
+            }
+        if not all(math.isfinite(v) for v in (sharpe_f, fitness_f, turnover_f, returns_f, drawdown_f)):
+            return {
+                "success": False,
+                "message": "Alpha 指標不得包含 NaN 或 Inf",
                 "qualified": False,
             }
 
-        if 2.0 < turnover <= 70.0:
-            norm_turnover = turnover / 100.0
+        is_qualified = self.passes_qualification(sharpe_f, fitness_f, turnover_f)
+        if not is_qualified and not force:
+            return {
+                "success": False,
+                "message": f"未達 BRAIN 官方審核門檻 (Sharpe>=1.25, Fitness>=1.0, Turnover 1%~70%)。目前: Sharpe={sharpe_f}, Fitness={fitness_f}, Turnover={turnover_f}",
+                "qualified": False,
+            }
+
+        if 2.0 < turnover_f <= 100.0:
+            norm_turnover = turnover_f / 100.0
         else:
-            norm_turnover = turnover
+            norm_turnover = turnover_f
         now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        reg_norm = str(region or "USA").strip().upper() or "USA"
+        univ_norm = str(universe or "TOP3000").strip().upper() or "TOP3000"
+        delay_norm = int(delay)
 
         with self._managed_conn(immediate_write=True) as conn:
             cursor = conn.cursor()
@@ -220,26 +245,51 @@ class AlphaVault:
             try:
                 from worldquant_brain.alpha_miner import extract_expression_skeleton
                 new_skel = extract_expression_skeleton(expr_clean)
-                existing_rows = cursor.execute(
-                    "SELECT id, expression, expression_hash, sharpe, status, brain_alpha_id FROM alphas"
-                ).fetchall()
-                for er in existing_rows:
-                    if str(er["expression_hash"] or "") == expr_hash:
-                        continue
-                    if extract_expression_skeleton(str(er["expression"] or "")) == new_skel:
-                        if float(er["sharpe"] or 0.0) >= float(sharpe):
-                            return {
-                                "success": False,
-                                "qualified": False,
-                                "alpha_id": er["id"],
-                                "message": "同結構骨架 Alpha 已存在且 Sharpe 更高，已略過重複入庫",
-                            }
-                        if str(er["status"] or "").upper() not in {"SUBMITTED", "ACTIVE"} and not er["brain_alpha_id"]:
-                            cursor.execute("DELETE FROM alphas WHERE id = ?", (er["id"],))
-            except Exception as _dedup_exc:
-                _logger.debug("AlphaVault skeleton dedup check skipped: %s", _dedup_exc)
-            norm_margin = round(float(margin), 6) if margin is not None else None
-            reg_norm = str(region or "USA").strip().upper() or "USA"
+            except Exception as _skel_exc:
+                _logger.debug("AlphaVault skeleton extraction skipped: %s", _skel_exc)
+                new_skel = None
+
+            existing_rows = cursor.execute(
+                """
+                SELECT id, expression, expression_hash, sharpe, status, brain_alpha_id
+                FROM alphas
+                WHERE COALESCE(UPPER(region), 'USA') = ?
+                  AND COALESCE(UPPER(universe), 'TOP3000') = ?
+                  AND COALESCE(delay, 1) = ?
+                """,
+                (reg_norm, univ_norm, delay_norm),
+            ).fetchall()
+            for er in existing_rows:
+                same_exact = str(er["expression_hash"] or "") == expr_hash
+                same_skel = False
+                if not same_exact and new_skel is not None:
+                    try:
+                        same_skel = extract_expression_skeleton(str(er["expression"] or "")) == new_skel
+                    except Exception:
+                        same_skel = False
+                if same_exact or same_skel:
+                    if float(er["sharpe"] or 0.0) >= sharpe_f and (not brain_alpha_id or er["brain_alpha_id"]):
+                        return {
+                            "success": False,
+                            "qualified": False,
+                            "alpha_id": er["id"],
+                            "message": (
+                                "同區域完全相同 Alpha 已存在且 Sharpe 更高，已略過重複入庫"
+                                if same_exact
+                                else "同區域同結構骨架 Alpha 已存在且 Sharpe 更高，已略過重複入庫"
+                            ),
+                        }
+                    if str(er["status"] or "").upper() not in {"SUBMITTED", "ACTIVE"} and not er["brain_alpha_id"]:
+                        cursor.execute("DELETE FROM alphas WHERE id = ?", (er["id"],))
+
+            norm_margin: float | None = None
+            if margin is not None:
+                try:
+                    margin_f = float(margin)
+                    if math.isfinite(margin_f):
+                        norm_margin = round(margin_f, 6)
+                except (TypeError, ValueError):
+                    norm_margin = None
             cursor.execute(
                 """
                 INSERT INTO alphas (
@@ -256,14 +306,14 @@ class AlphaVault:
                     expr_hash,
                     category,
                     reg_norm,
-                    universe,
+                    univ_norm,
                     decay,
-                    delay,
-                    round(sharpe, 4),
-                    round(fitness, 4),
+                    delay_norm,
+                    round(sharpe_f, 4),
+                    round(fitness_f, 4),
                     round(norm_turnover, 4),
-                    round(returns, 4),
-                    round(drawdown, 4),
+                    round(returns_f, 4),
+                    round(drawdown_f, 4),
                     norm_margin,
                     (status_override or ("VERIFIED" if is_qualified else "SUB_THRESHOLD")),
                     tags,
@@ -361,9 +411,21 @@ class AlphaVault:
     def _bucket_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
         if not rows:
             return {"count": 0, "avg_sharpe": 0.0, "avg_fitness": 0.0, "avg_turnover": 0.0, "avg_turnover_pct": 0.0}
-        avg_s = sum(float(r["sharpe"]) for r in rows) / len(rows)
-        avg_f = sum(float(r["fitness"]) for r in rows) / len(rows)
-        avg_t = sum(float(r["turnover"]) for r in rows) / len(rows)
+
+        def _safe_mean(key: str) -> float:
+            vals: list[float] = []
+            for r in rows:
+                try:
+                    v = float(r.get(key))
+                    if math.isfinite(v):
+                        vals.append(v)
+                except (TypeError, ValueError):
+                    continue
+            return (sum(vals) / len(vals)) if vals else 0.0
+
+        avg_s = _safe_mean("sharpe")
+        avg_f = _safe_mean("fitness")
+        avg_t = _safe_mean("turnover")
         return {
             "count": len(rows),
             "avg_sharpe": round(avg_s, 4),
@@ -372,11 +434,11 @@ class AlphaVault:
             "avg_turnover_pct": round(avg_t * 100.0, 2),
         }
 
-    def list_discovered_alphas(self) -> list[dict[str, Any]]:
-        """列出所有已完成 BRAIN 官方模擬並取得結果的 Alpha，不受每日提交配額或後續 Gate 隱藏。"""
+    @staticmethod
+    def _filter_discovered_alphas(alphas: list[dict[str, Any]]) -> list[dict[str, Any]]:
         discovered_statuses = {"BRAIN_COMPLETE", "IS_CHECK_PASSED", "CORRELATION_PASSED", "SUBMISSION_CANDIDATE", "SUBMITTED"}
         out = []
-        for a in self.list_alphas():
+        for a in alphas:
             st = str(a.get("status") or "").upper()
             has_official_id = bool(a.get("brain_alpha_id") or a.get("brain_simulation_id"))
             if st in discovered_statuses or (has_official_id and st not in {"TEMPLATE_SEED", "LOCAL_VERIFIED", "VERIFIED"}):
@@ -385,6 +447,10 @@ class AlphaVault:
                     item["brain_alpha_id"] = str(item["name"])
                 out.append(item)
         return out
+
+    def list_discovered_alphas(self) -> list[dict[str, Any]]:
+        """列出所有已完成 BRAIN 官方模擬並取得結果的 Alpha，不受每日提交配額或後續 Gate 隱藏。"""
+        return self._filter_discovered_alphas(self.list_alphas())
 
     def get_stats(self) -> dict[str, Any]:
         """統計目前倉庫指標與分狀態分佈（保證 count 與平均使用完全同一組資料集）"""
@@ -417,7 +483,7 @@ class AlphaVault:
         candidates = [a for a in alphas if str(a.get("status") or "").upper() == "SUBMISSION_CANDIDATE"]
         submitted = [a for a in alphas if str(a.get("status") or "").upper() == "SUBMITTED"]
         rejected = [a for a in alphas if str(a.get("status") or "").upper() == "REJECTED"]
-        discovered = self.list_discovered_alphas()
+        discovered = self._filter_discovered_alphas(alphas)
 
         v_stats = self._bucket_stats(verified)
         d_stats = self._bucket_stats(discovered)
@@ -428,6 +494,7 @@ class AlphaVault:
             "discovered_count": d_stats["count"],
             "avg_sharpe": round(v_stats["avg_sharpe"], 2),
             "avg_fitness": round(v_stats["avg_fitness"], 2),
+            "avg_turnover": v_stats["avg_turnover"],
             "avg_turnover_pct": v_stats["avg_turnover_pct"],
             "discovered_avg_sharpe": round(d_stats["avg_sharpe"], 2),
             "discovered_avg_fitness": round(d_stats["avg_fitness"], 2),
@@ -524,42 +591,57 @@ class AlphaVault:
         3. Turnover 換手率懲罰 (Penalty):
            - 若換手率 > 50%，每高出 10% 扣減 5% 獎金以反映真實滑價成本
         """
-        if not is_consultant or sharpe < 1.25 or quarterly_pnl_usd <= 0:
+        try:
+            q_pnl = float(quarterly_pnl_usd)
+            s_val = float(sharpe)
+            to_pct = float(turnover_pct)
+        except (TypeError, ValueError):
             return {
                 "quarterly_pnl_usd": quarterly_pnl_usd,
                 "sharpe": sharpe,
                 "payout_usd": 0.0,
+                "final_estimated_payout_usd": 0.0,
+                "formula_notes": "輸入指標無效，無法估算分潤。",
+                "status": "UNQUALIFIED",
+            }
+        if not (math.isfinite(q_pnl) and math.isfinite(s_val) and math.isfinite(to_pct)) or not is_consultant or s_val < 1.25 or q_pnl <= 0:
+            return {
+                "quarterly_pnl_usd": quarterly_pnl_usd,
+                "sharpe": sharpe,
+                "payout_usd": 0.0,
+                "final_estimated_payout_usd": 0.0,
                 "formula_notes": "未達 BRAIN 顧問資格或 Sharpe < 1.25，無季度提成。",
-                "status": "QUALIFIED" if sharpe >= 1.25 else "UNQUALIFIED",
+                "status": "QUALIFIED" if (math.isfinite(s_val) and s_val >= 1.25) else "UNQUALIFIED",
             }
 
         # 基礎提成率 8%
         base_rate = 0.08
-        base_payout = quarterly_pnl_usd * base_rate
+        base_payout = q_pnl * base_rate
 
         # 夏普乘數
-        if sharpe >= 2.0:
+        if s_val >= 2.0:
             sharpe_mult = 1.5
-        elif sharpe >= 1.5:
+        elif s_val >= 1.5:
             sharpe_mult = 1.2
         else:
             sharpe_mult = 1.0
 
         # 換手率衰減
         to_penalty = 1.0
-        if turnover_pct > 50.0:
-            excess = turnover_pct - 50.0
+        if to_pct > 50.0:
+            excess = to_pct - 50.0
             to_penalty = max(0.6, 1.0 - (excess / 10.0) * 0.05)
 
         final_payout = base_payout * sharpe_mult * to_penalty
 
         return {
-            "quarterly_pnl_usd": quarterly_pnl_usd,
-            "sharpe": sharpe,
-            "turnover_pct": turnover_pct,
+            "quarterly_pnl_usd": q_pnl,
+            "sharpe": s_val,
+            "turnover_pct": to_pct,
             "base_payout_usd": round(base_payout, 2),
             "sharpe_multiplier": sharpe_mult,
             "turnover_penalty": round(to_penalty, 3),
+            "payout_usd": round(final_payout, 2),
             "final_estimated_payout_usd": round(final_payout, 2),
             "status": "CONSULTANT_TIER_PAYOUT",
         }

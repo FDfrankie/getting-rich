@@ -21,9 +21,10 @@ import pandas as pd
 
 def winsorize_series(series: pd.Series, std: float = 4.0) -> pd.Series:
     """BRAIN `winsorize(x, std=4)` equivalent for Crypto signal stabilization."""
-    s = pd.to_numeric(series, errors="coerce").astype(float)
-    mu = float(s.mean()) if len(s.dropna()) else 0.0
-    sd = float(s.std(ddof=0)) if len(s.dropna()) else 0.0
+    s = pd.to_numeric(series, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
+    valid = s.dropna()
+    mu = float(valid.mean()) if len(valid) else 0.0
+    sd = float(valid.std(ddof=0)) if len(valid) else 0.0
     if not np.isfinite(sd) or sd <= 1e-12:
         return s.fillna(mu)
     lo, hi = mu - std * sd, mu + std * sd
@@ -33,11 +34,17 @@ def winsorize_series(series: pd.Series, std: float = 4.0) -> pd.Series:
 def ts_rank_series(series: pd.Series, window: int = 20) -> pd.Series:
     """BRAIN `ts_rank(x, d)` equivalent returning percentile rank in [0, 1]."""
     w = max(2, int(window))
-    s = pd.to_numeric(series, errors="coerce").astype(float)
-    return s.rolling(w, min_periods=max(2, w // 2)).apply(
-        lambda a: float(np.sum(a <= a[-1])) / float(len(a)),
-        raw=True,
-    )
+    s = pd.to_numeric(series, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
+
+    def _rank_last(a: np.ndarray) -> float:
+        if len(a) == 0 or not np.isfinite(a[-1]):
+            return float("nan")
+        valid = a[np.isfinite(a)]
+        if len(valid) == 0:
+            return float("nan")
+        return float(np.sum(valid <= a[-1])) / float(len(valid))
+
+    return s.rolling(w, min_periods=max(2, w // 2)).apply(_rank_last, raw=True)
 
 
 def ts_zscore_series(series: pd.Series, window: int = 20) -> pd.Series:

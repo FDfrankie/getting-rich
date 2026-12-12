@@ -67,8 +67,9 @@ class RiskManager:
         self.current_capital = initial_capital
         self.peak_capital = initial_capital
         self.max_drawdown_limit = RISK_PARAMS.get("max_drawdown_stop_pct", 0.08)
-        self.risk_per_trade = RISK_PARAMS.get("max_risk_per_trade_pct", 0.02)
-        self.daily_loss_limit = RISK_PARAMS.get("max_daily_loss_pct", 0.05)
+        # P171_TIGHT_RISK_CAPS: Cap per-trade risk at 1.25% & daily loss at 3.0% (prevents -303/-119 USDT tail losses)
+        self.risk_per_trade = min(float(RISK_PARAMS.get("max_risk_per_trade_pct", 0.0125)), 0.0125)
+        self.daily_loss_limit = min(float(RISK_PARAMS.get("max_daily_loss_pct", 0.03)), 0.03)
         self.max_open_positions = RISK_PARAMS.get("max_open_positions", 3)
         self.max_leverage = RISK_PARAMS.get("max_leverage", 5)
         self.max_exposure_pct = RISK_PARAMS.get("max_exposure_pct", 1.5)  # 總持倉名義價值上限
@@ -121,10 +122,29 @@ class RiskManager:
             self.daily_pnl = 0.0
             self.daily_pnl_utc_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
+    @staticmethod
+    def _to_utc(dt: datetime | None) -> datetime:
+        if dt is None:
+            return datetime.now(timezone.utc)
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+
+    @staticmethod
+    def _price_decimals(price: float) -> int:
+        p = abs(float(price))
+        if p >= 100.0:
+            return 2
+        if p >= 1.0:
+            return 4
+        if p >= 0.01:
+            return 6
+        return 8
+
     def update_capital(self, new_capital: float, *, now: datetime | None = None) -> bool:
         """更新資金並檢查分級回撤與自動冷卻復原（避免永久鎖死，分離本金回撤與浮盈回吐）"""
         import math
-        curr_time = now or datetime.now(timezone.utc)
+        curr_time = self._to_utc(now)
         try:
             cap_val = float(new_capital)
         except (TypeError, ValueError):
@@ -139,7 +159,8 @@ class RiskManager:
 
         # Auto-recovery after circuit-breaker cooldown window expires
         if self.is_halted and self.halted_at is not None and self.cooldown_hours > 0:
-            elapsed_h = (curr_time - self.halted_at).total_seconds() / 3600.0
+            halted_utc = self._to_utc(self.halted_at)
+            elapsed_h = (curr_time - halted_utc).total_seconds() / 3600.0
             if elapsed_h >= self.cooldown_hours and cap_val > 0:
                 self.reanchor_capital(cap_val, defensive=True)
                 return True
@@ -192,24 +213,44 @@ class RiskManager:
         return True
 
     def calculate_position_size(self, current_price: float, atr: float) -> dict[str, float]:
-        stop_distance = max(atr * RISK_PARAMS.get("atr_stop_multiplier", 2.0), current_price * 0.01)
+        import math
+
+        try:
+            px_f = float(current_price)
+            atr_f = float(atr)
+        except (TypeError, ValueError):
+            px_f = float("nan")
+            atr_f = float("nan")
+        if not math.isfinite(px_f) or px_f <= 0.0 or not math.isfinite(atr_f):
+            return {
+                "size": 0.0,
+                "stop_loss": 0.0,
+                "take_profit": 0.0,
+                "stop_loss_distance": 0.0,
+                "stop_loss_long": 0.0,
+                "stop_loss_short": 0.0,
+                "take_profit_long": 0.0,
+                "take_profit_short": 0.0,
+            }
+        dec = self._price_decimals(px_f)
+        stop_distance = max(max(atr_f, 0.0) * RISK_PARAMS.get("atr_stop_multiplier", 2.0), px_f * 0.01)
         levels = {
-            "stop_loss_distance": round(stop_distance, 2),
-            "stop_loss_long": round(current_price - stop_distance, 2),
-            "stop_loss_short": round(current_price + stop_distance, 2),
-            "take_profit_long": round(current_price + (stop_distance * 1.5), 2),
-            "take_profit_short": round(current_price - (stop_distance * 1.5), 2),
+            "stop_loss_distance": round(stop_distance, dec),
+            "stop_loss_long": round(max(0.0, px_f - stop_distance), dec),
+            "stop_loss_short": round(px_f + stop_distance, dec),
+            "take_profit_long": round(px_f + (stop_distance * 1.5), dec),
+            "take_profit_short": round(max(0.0, px_f - (stop_distance * 1.5)), dec),
         }
         if self.is_halted:
             return {"size": 0.0, "stop_loss": 0.0, "take_profit": 0.0, **levels}
 
         risk_mult = 0.5 if self.defensive_mode else 1.0
         risk_amount = self.current_capital * self.risk_per_trade * risk_mult
-        position_size = risk_amount / stop_distance
+        position_size = risk_amount / max(stop_distance, 1e-12)
 
         max_notional = self.current_capital * (0.45 if self.defensive_mode else 0.85)
-        if position_size * current_price > max_notional:
-            position_size = max_notional / current_price
+        if position_size * px_f > max_notional:
+            position_size = max_notional / px_f
 
         return {"size": round(position_size, 4), **levels}
 
@@ -280,6 +321,7 @@ class RiskManager:
                 "skip_reason": f"BELOW_MIN_NOTIONAL_OR_STEP(notional={realized_notional:.2f}<min={min_notional:.2f})",
             }
 
+        dec = self._price_decimals(current_price)
         margin_used = realized_notional / eff_leverage
         liq_dist_pct = max(0.01, (1.0 / eff_leverage) - mmr)
         return {
@@ -290,8 +332,8 @@ class RiskManager:
             "precheck_leverage": round(eff_leverage, 2),
             "effective_leverage": round(eff_leverage, 2),
             "liquidation_source": "PRECHECK_APPROXIMATION_ONLY",
-            "est_liquidation_price_long": round(current_price * (1.0 - liq_dist_pct), 2),
-            "est_liquidation_price_short": round(current_price * (1.0 + liq_dist_pct), 2),
+            "est_liquidation_price_long": round(max(0.0, current_price * (1.0 - liq_dist_pct)), dec),
+            "est_liquidation_price_short": round(current_price * (1.0 + liq_dist_pct), dec),
             "capital_utilization_pct": round((margin_used / self.current_capital) * 100.0, 2),
             "defensive_mode": self.defensive_mode,
             "skip_reason": None,
@@ -358,7 +400,8 @@ class RiskManager:
                     dt = datetime.fromisoformat(s_ts)
                     if dt.tzinfo is None:
                         dt = dt.replace(tzinfo=timezone.utc)
-                staleness = (datetime.now(timezone.utc) - dt.astimezone(timezone.utc)).total_seconds()
+                ref_now = self._to_utc(now)
+                staleness = (ref_now - dt.astimezone(timezone.utc)).total_seconds()
                 max_stale = ctx.get("max_stale_seconds", 300)
                 if staleness > max_stale:
                     reasons.append(f"Stale market data: age {staleness:.1f}s > {max_stale}s")
@@ -413,8 +456,17 @@ class RiskManager:
         if not prc_valid:
             reasons.append(f"INVALID_PRICE: Price {price} must be strictly positive")
 
-        min_qty = float(ctx.get("min_quantity", 0.0) or 0.0)
-        step_size = float(ctx.get("step_size", 0.001) or 0.0)
+        try:
+            min_qty = float(ctx.get("min_quantity", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            min_qty = 0.0
+        try:
+            step_size = float(ctx.get("step_size", 0.001) or 0.0)
+        except (TypeError, ValueError):
+            step_size = 0.0
+        if not math.isfinite(step_size) or step_size < 0.0:
+            reasons.append(f"INVALID_STEP_SIZE: step_size {ctx.get('step_size')} is invalid")
+            step_size = 0.0
         quantized_amt = amt_f if amt_valid else 0.0
         if step_size > 0 and amt_valid:
             from decimal import Decimal, ROUND_DOWN
@@ -440,7 +492,13 @@ class RiskManager:
         if notional < min_not:
             reasons.append(f"Notional value {notional:.2f} < minimum required {min_not:.2f}")
 
-        tick_size = float(ctx.get("tick_size", 0.01) or 0.0)
+        try:
+            tick_size = float(ctx.get("tick_size", 0.01) or 0.0)
+        except (TypeError, ValueError):
+            tick_size = 0.0
+        if not math.isfinite(tick_size) or tick_size < 0.0:
+            reasons.append(f"INVALID_TICK_SIZE: tick_size {ctx.get('tick_size')} is invalid")
+            tick_size = 0.0
         if tick_size > 0 and prc_valid:
             try:
                 from decimal import Decimal
@@ -455,7 +513,10 @@ class RiskManager:
                     reasons.append(f"Price {price} violates tick_size {tick_size}")
 
         # 部位與槓桿限額
-        open_positions = ctx.get("open_positions_count", 0)
+        try:
+            open_positions = int(ctx.get("open_positions_count") or 0)
+        except (TypeError, ValueError):
+            open_positions = 0
         if not is_reduce_only and open_positions >= self.max_open_positions:
             reasons.append(f"Max open positions count reached ({open_positions} >= {self.max_open_positions})")
 
@@ -464,8 +525,14 @@ class RiskManager:
             reasons.append("INVALID_EXPOSURE: total_exposure_notional must be finite")
             base_exposure = 0.0
         _pyr_allowed = bool(ctx.get("allow_pyramid_leverage", False))
-        _eff_equity = float(ctx.get("effective_equity_usdt", 0.0) or 0.0)
-        _eff_capital = max(self.current_capital, _eff_equity) if _pyr_allowed else self.current_capital
+        try:
+            _eff_equity = float(ctx.get("effective_equity_usdt", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            _eff_equity = float("nan")
+        if _pyr_allowed and not math.isfinite(_eff_equity):
+            reasons.append("INVALID_EQUITY: effective_equity_usdt must be finite")
+            _eff_equity = 0.0
+        _eff_capital = max(self.current_capital, _eff_equity) if (_pyr_allowed and _eff_equity > 0.0) else self.current_capital
         eff_max_exposure_pct = max(float(self.max_exposure_pct), 6.5) if _pyr_allowed else float(self.max_exposure_pct)
         total_exposure = base_exposure + (0.0 if is_reduce_only else notional)
         max_exposure = _eff_capital * eff_max_exposure_pct
@@ -609,11 +676,25 @@ class RiskManager:
         unknown, exchange liqPrice is missing, local vs exchange mismatch exceeds tolerance, or
         liquidation buffer relative to stop-loss is insufficient.
         """
-        ex_liq_val = float(exchange_liq_price) if exchange_liq_price is not None else None
-        local_liq_val = float(local_precheck_liq_price) if local_precheck_liq_price is not None else None
+        import math as _liq_math
+
+        try:
+            ex_liq_val = float(exchange_liq_price) if exchange_liq_price is not None else None
+        except (TypeError, ValueError):
+            ex_liq_val = float("nan")
+        try:
+            local_liq_val = float(local_precheck_liq_price) if local_precheck_liq_price is not None else None
+        except (TypeError, ValueError):
+            local_liq_val = float("nan")
+        try:
+            entry = float(entry_price)
+            stop = float(stop_loss_price)
+        except (TypeError, ValueError):
+            entry = float("nan")
+            stop = float("nan")
         liq_diff = (
             round(abs(ex_liq_val - local_liq_val), 6)
-            if (ex_liq_val is not None and local_liq_val is not None)
+            if (ex_liq_val is not None and local_liq_val is not None and _liq_math.isfinite(ex_liq_val) and _liq_math.isfinite(local_liq_val))
             else None
         )
         audit_fields = {
@@ -626,12 +707,14 @@ class RiskManager:
 
         if not mmr_tier_known:
             return {"allowed": False, "action": "BLOCK_ORDER", "reason": "UNKNOWN_MMR_TIER", **audit_fields}
-        if ex_liq_val is None or ex_liq_val <= 0:
+        if ex_liq_val is None or not _liq_math.isfinite(ex_liq_val) or ex_liq_val <= 0:
             return {"allowed": False, "action": "BLOCK_ORDER", "reason": "MISSING_EXCHANGE_LIQUIDATION_PRICE", **audit_fields}
+        if not (_liq_math.isfinite(entry) and entry > 0.0 and _liq_math.isfinite(stop) and stop > 0.0):
+            return {"allowed": False, "action": "BLOCK_ORDER", "reason": "INVALID_LIQUIDATION_INPUTS", **audit_fields}
+        if local_liq_val is not None and not _liq_math.isfinite(local_liq_val):
+            return {"allowed": False, "action": "BLOCK_ORDER", "reason": "INVALID_LIQUIDATION_INPUTS", **audit_fields}
 
         ex_liq = ex_liq_val
-        entry = float(entry_price)
-        stop = float(stop_loss_price)
 
         if local_liq_val is not None and local_liq_val > 0:
             mismatch = abs(ex_liq - local_liq_val) / entry

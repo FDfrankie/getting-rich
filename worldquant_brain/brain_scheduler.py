@@ -16,6 +16,14 @@ from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
 TAIPEI = ZoneInfo("Asia/Taipei")
 
 
+def _to_taipei(now: datetime | None = None) -> datetime:
+    if now is None:
+        return datetime.now(TAIPEI)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=TAIPEI)
+    return now.astimezone(TAIPEI)
+
+
 @dataclass(frozen=True)
 class DailyClaim:
     acquired: bool
@@ -61,12 +69,12 @@ class BrainDailyScheduler:
             ensure_schema_from_ddl(conn, '\n                CREATE TABLE IF NOT EXISTS brain_daily_runs (\n                    taipei_date TEXT PRIMARY KEY,\n                    run_id TEXT NOT NULL UNIQUE,\n                    scheduled_at TEXT NOT NULL,\n                    claimed_at TEXT NOT NULL,\n                    claimed_by TEXT NOT NULL,\n                    started_at TEXT,\n                    completed_at TEXT,\n                    status TEXT NOT NULL,\n                    candidates_considered INTEGER NOT NULL DEFAULT 0,\n                    candidates_submitted INTEGER NOT NULL DEFAULT 0,\n                    error_code TEXT,\n                    error_message TEXT\n                )\n            ')
 
     def next_flush_at(self, now: datetime | None = None) -> datetime:
-        current = (now or datetime.now(TAIPEI)).astimezone(TAIPEI)
+        current = _to_taipei(now)
         today = datetime.combine(current.date(), time(self.flush_hour), TAIPEI)
         return today if current < today else today + timedelta(days=1)
 
     def claim_due_run(self, *, worker_id: str, now: datetime | None = None) -> DailyClaim:
-        current = (now or datetime.now(TAIPEI)).astimezone(TAIPEI)
+        current = _to_taipei(now)
         scheduled = datetime.combine(current.date(), time(self.flush_hour), TAIPEI)
         date_key = current.date().isoformat()
         if current < scheduled:
@@ -83,8 +91,13 @@ class BrainDailyScheduler:
                 conn.execute("COMMIT")
                 return DailyClaim(True, date_key, run_id, "CLAIMED")
             except sqlite3.IntegrityError:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 return DailyClaim(False, date_key, None, "ALREADY_CLAIMED")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
 
     def finish(
         self,
@@ -100,7 +113,7 @@ class BrainDailyScheduler:
         shadow_settings: dict | None = None,
         shadow_metrics: dict | None = None,
     ) -> None:
-        current = (now or datetime.now(TAIPEI)).astimezone(TAIPEI)
+        current = _to_taipei(now)
         with contextlib.closing(self.connect()) as conn, conn:
             conn.execute("""
                 UPDATE brain_daily_runs SET completed_at=?, status=?,
@@ -120,7 +133,7 @@ class BrainDailyScheduler:
                 _logger.debug("Shadow writeback skipped in scheduler: %s", _shadow_exc)
 
     def status(self, now: datetime | None = None) -> dict:
-        current = (now or datetime.now(TAIPEI)).astimezone(TAIPEI)
+        current = _to_taipei(now)
         with contextlib.closing(self.connect()) as conn:
             row = conn.execute(
                 "SELECT * FROM brain_daily_runs ORDER BY taipei_date DESC LIMIT 1"

@@ -217,6 +217,7 @@ def test_p79_v2_brain_client_consultant_daily_cap_and_submit_order(monkeypatch):
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
     monkeypatch.delenv("BRAIN_SUBMIT_ORDER", raising=False)
     monkeypatch.delenv("BRAIN_MAX_DAILY_SUBMISSIONS", raising=False)
+    monkeypatch.delenv("BRAIN_ROLLOUT_DAILY_CAP", raising=False)
     assert WorldQuantBrainClient._submit_order_mode() == "cluster_ladder"
 
     monkeypatch.delenv("BRAIN_EMAIL", raising=False)

@@ -13,6 +13,7 @@ Implements three P0 execution safeguards:
 """
 from __future__ import annotations
 
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -59,6 +60,16 @@ class TradeGateDecision:
     reason: str
 
 
+def _safe_finite_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
 def evaluate_cost_barrier(
     *,
     expected_return: float,
@@ -72,23 +83,63 @@ def evaluate_cost_barrier(
     minimum_edge_multiple: float = 1.25,
 ) -> TradeGateDecision:
     """Only allow trade if expected_net_edge exceeds `minimum_edge_multiple * total_cost`."""
+    parsed = {
+        "expected_return": _safe_finite_float(expected_return),
+        "explicit_fee": _safe_finite_float(explicit_fee),
+        "spread_cost": _safe_finite_float(spread_cost),
+        "slippage": _safe_finite_float(slippage),
+        "market_impact": _safe_finite_float(market_impact),
+        "funding": _safe_finite_float(funding),
+        "borrow": _safe_finite_float(borrow),
+        "uncertainty_buffer": _safe_finite_float(uncertainty_buffer),
+        "minimum_edge_multiple": _safe_finite_float(minimum_edge_multiple),
+    }
+    if any(v is None for v in parsed.values()):
+        est = CostEstimate(
+            gross_edge=parsed["expected_return"] or 0.0,
+            explicit_fee=parsed["explicit_fee"] or 0.0,
+            spread_cost=parsed["spread_cost"] or 0.0,
+            slippage=parsed["slippage"] or 0.0,
+            market_impact=parsed["market_impact"] or 0.0,
+            funding=parsed["funding"] or 0.0,
+            borrow=parsed["borrow"] or 0.0,
+            uncertainty_buffer=parsed["uncertainty_buffer"] or 0.0,
+        )
+        return TradeGateDecision(
+            trade_allowed=False,
+            cost_estimate=est,
+            minimum_edge_multiple=parsed["minimum_edge_multiple"] or 0.0,
+            required_net_edge=float("inf"),
+            reason="NO_TRADE_NON_FINITE_INPUT",
+        )
+
+    mult = parsed["minimum_edge_multiple"]
+    assert mult is not None
     est = CostEstimate(
-        gross_edge=float(expected_return),
-        explicit_fee=float(explicit_fee),
-        spread_cost=float(spread_cost),
-        slippage=float(slippage),
-        market_impact=float(market_impact),
-        funding=float(funding),
-        borrow=float(borrow),
-        uncertainty_buffer=float(uncertainty_buffer),
+        gross_edge=parsed["expected_return"],  # type: ignore[arg-type]
+        explicit_fee=parsed["explicit_fee"],  # type: ignore[arg-type]
+        spread_cost=parsed["spread_cost"],  # type: ignore[arg-type]
+        slippage=parsed["slippage"],  # type: ignore[arg-type]
+        market_impact=parsed["market_impact"],  # type: ignore[arg-type]
+        funding=parsed["funding"],  # type: ignore[arg-type]
+        borrow=parsed["borrow"],  # type: ignore[arg-type]
+        uncertainty_buffer=parsed["uncertainty_buffer"],  # type: ignore[arg-type]
     )
-    req = float(minimum_edge_multiple) * est.estimated_total_cost
+    if mult < 0.0:
+        return TradeGateDecision(
+            trade_allowed=False,
+            cost_estimate=est,
+            minimum_edge_multiple=mult,
+            required_net_edge=float("inf"),
+            reason="NO_TRADE_NEGATIVE_EDGE_MULTIPLE",
+        )
+    req = mult * est.estimated_total_cost
     allowed = est.net_edge > req
     reason = "EDGE_CLEARS_COST_BARRIER" if allowed else f"NO_TRADE_COST_BARRIER(net={est.net_edge:.5f}<=req={req:.5f})"
     return TradeGateDecision(
         trade_allowed=allowed,
         cost_estimate=est,
-        minimum_edge_multiple=float(minimum_edge_multiple),
+        minimum_edge_multiple=mult,
         required_net_edge=req,
         reason=reason,
     )
@@ -187,7 +238,8 @@ class CentralRateLimitBudget:
             if t < self.retry_after_until:
                 return False, self.retry_after_until - t
             if self.used_weight + w > self.weight_limit:
-                wait_sec = max(0.1, 60.0 - (t - self._window_start)) if self._window_start is not None else 5.0
+                raw_rem = 60.0 - (t - self._window_start) if self._window_start is not None else 5.0
+                wait_sec = max(0.1, min(60.0, raw_rem))
                 return False, wait_sec
             if reserve and w > 0:
                 self.used_weight += w
@@ -206,15 +258,16 @@ class CentralRateLimitBudget:
         now: float | None = None,
     ) -> None:
         t = time.monotonic() if now is None else float(now)
+        ra = _safe_finite_float(retry_after_seconds)
         with self._lock:
             self._rollover_window_locked(t)
             if used_weight_header is not None:
-                self.used_weight = max(0, int(used_weight_header))
+                self.used_weight = max(self.used_weight, max(0, int(used_weight_header)))
             if status_code == 429:
-                wait = max(1.0, float(retry_after_seconds or 30.0))
+                wait = max(1.0, ra if (ra is not None and ra > 0.0) else 30.0)
                 self.retry_after_until = max(self.retry_after_until, t + wait)
             elif status_code == 418:
-                wait = max(120.0, float(retry_after_seconds or 300.0))
+                wait = max(120.0, ra if (ra is not None and ra > 0.0) else 300.0)
                 self.banned_until = max(self.banned_until, t + wait)
 
 
@@ -258,8 +311,8 @@ def estimate_usdt_roundtrip_fee(
     """Return total round-trip explicit fee ratio for Binance/Bitunix USDT-M perpetuals."""
     ex_key = str(exchange or "binance").strip().lower()
     fees = EXCHANGE_FEE_TABLE.get(ex_key, EXCHANGE_FEE_TABLE["binance"])
-    e_fee = fees["maker"] if str(entry_mode).lower() == "maker" else fees["taker"]
-    x_fee = fees["maker"] if str(exit_mode).lower() == "maker" else fees["taker"]
+    e_fee = fees["maker"] if str(entry_mode or "").strip().lower() == "maker" else fees["taker"]
+    x_fee = fees["maker"] if str(exit_mode or "").strip().lower() == "maker" else fees["taker"]
     total = e_fee + x_fee
     if use_bnb_discount and ex_key == "binance":
         total *= USDT_M_BNB_DISCOUNT_MULT
@@ -270,7 +323,7 @@ def evaluate_usdt_cost_barrier(
     *,
     expected_return: float,
     entry_mode: str = "maker",
-    exit_mode: str = "maker",
+    exit_mode: str = "taker",
     use_bnb_discount: bool = False,
     spread_cost: float | None = None,
     slippage: float | None = None,
@@ -286,8 +339,8 @@ def evaluate_usdt_cost_barrier(
         use_bnb_discount=use_bnb_discount,
         exchange=exchange,
     )
-    is_maker_entry = str(entry_mode).lower() == "maker"
-    is_maker_exit = str(exit_mode).lower() == "maker"
+    is_maker_entry = str(entry_mode or "").strip().lower() == "maker"
+    is_maker_exit = str(exit_mode or "").strip().lower() == "maker"
     is_both_maker = is_maker_entry and is_maker_exit
     eff_spread = 0.00005 if (spread_cost is None and is_both_maker) else (0.00015 if spread_cost is None else float(spread_cost))
     eff_slip = 0.00005 if (slippage is None and is_both_maker) else (0.00030 if slippage is None else float(slippage))

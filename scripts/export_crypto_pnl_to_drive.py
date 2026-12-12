@@ -13,10 +13,12 @@ import time
 import argparse
 import json
 import logging
+import math
 import os
 import sqlite3
 import subprocess
 import sys
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -49,11 +51,90 @@ from crypto_trading.settings import get_settings
 from data_persistence.state_paths import resolve_sqlite_path
 
 TAIPEI_TZ = timezone(timedelta(hours=8))
+DEFAULT_P170_CUTOFF_UTC = "2026-12-11T15:42:00Z"  # P212_COHORT_SPLIT_ENABLED (2026-12-11 23:42:00+08:00)
+
+
+def _parse_utc_ts(raw: Any) -> datetime | None:
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        try:
+            dt = datetime.strptime(s[:19], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _resolve_cohort_cutoff_utc() -> datetime:
+    raw = os.getenv("CRYPTO_PNL_COHORT_CUTOFF_UTC", "").strip() or DEFAULT_P170_CUTOFF_UTC
+    return _parse_utc_ts(raw) or datetime(2026, 12, 11, 15, 42, 0, tzinfo=timezone.utc)
+
+
+def _safe_finite_float(val: Any, default: float = 0.0) -> float:
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _sanitize_json_obj(obj: Any) -> Any:
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_obj(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json_obj(v) for v in obj]
+    return obj
+
+
+def _summarize_cohort(closes: list[dict[str, Any]], fees_usdt: float) -> dict[str, Any]:
+    n = len(closes)
+    safe_fees = _safe_finite_float(fees_usdt, 0.0)
+    wins = 0
+    realized = 0.0
+    by_sym: dict[str, dict[str, Any]] = {}
+    for r in closes:
+        sym = str(r.get("symbol") or "UNKNOWN")
+        rec = by_sym.setdefault(sym, {"closes": 0, "wins": 0, "realized_pnl_usdt": 0.0})
+        rec["closes"] += 1
+        pv = _safe_finite_float(r.get("pnl_usdt"), 0.0)
+        if pv > 0.0:
+            wins += 1
+            rec["wins"] += 1
+        realized += pv
+        rec["realized_pnl_usdt"] += pv
+    by_sym_out: dict[str, dict[str, Any]] = {}
+    for sym, rec in sorted(by_sym.items(), key=lambda kv: (-kv[1]["closes"], kv[0])):
+        c = int(rec["closes"])
+        w = int(rec["wins"])
+        by_sym_out[sym] = {
+            "closes": c,
+            "wins": w,
+            "win_rate_pct": round((w / c * 100.0) if c > 0 else 0.0, 2),
+            "realized_pnl_usdt": round(float(rec["realized_pnl_usdt"]), 4),
+        }
+    return {
+        "total_closes": n,
+        "win_count": wins,
+        "win_rate_pct": round((wins / n * 100.0) if n > 0 else 0.0, 2),
+        "realized_pnl_usdt": round(realized, 4),
+        "total_fees_usdt": round(safe_fees, 4),
+        "gross_pnl_before_fees_usdt": round(realized + safe_fees, 4),
+        "by_symbol": by_sym_out,
+    }
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
+    tmp = path.parent / f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
         tmp.write_text(content, encoding="utf-8", newline="\n")
         for _att in range(5):
@@ -73,7 +154,11 @@ def _atomic_write_text(path: Path, content: str) -> None:
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    _atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False))
+    clean_payload = _sanitize_json_obj(payload)
+    _atomic_write_text(
+        path,
+        json.dumps(clean_payload, indent=2, ensure_ascii=False, allow_nan=False, default=str),
+    )
 
 
 def _connect_sqlite_ro(db_path: Path) -> sqlite3.Connection:
@@ -170,7 +255,19 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
             realized_pnl_usdt = sum(r["pnl_usdt"] for r in real_closes)
             recent_closes = real_closes[:20]
 
+        cutoff_dt = _resolve_cohort_cutoff_utc()
+        legacy_closes: list[dict[str, Any]] = []
+        clean_closes: list[dict[str, Any]] = []
+        for _rc in (real_closes if "trade_logs" in tables else []):
+            _rc_dt = _parse_utc_ts(_rc.get("timestamp"))
+            if _rc_dt is not None and _rc_dt >= cutoff_dt:
+                clean_closes.append(_rc)
+            else:
+                legacy_closes.append(_rc)
+
         total_fees_usdt = 0.0
+        legacy_fees_usdt = 0.0
+        clean_fees_usdt = 0.0
         if "orders" in tables:
             try:
                 order_cols = {r[1] for r in conn.execute("PRAGMA table_info(orders)").fetchall()}
@@ -180,12 +277,36 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
                     if "amount" in order_cols
                     else "AND (exchange_order_id NOT LIKE 'PAPER_%' OR price NOT IN (45000.0, 50000.0, 55000.0))"
                 )
-                fee_row = conn.execute(
-                    f"SELECT COALESCE(SUM(fee), 0.0) FROM orders WHERE status = 'FILLED' {reason_clause}{fixture_clause}"
-                ).fetchone()
-                total_fees_usdt = float(fee_row[0] or 0.0) if fee_row else 0.0
+                ts_col = next((c for c in ("created_at", "timestamp", "updated_at") if c in order_cols), None)
+                if ts_col:
+                    fee_rows = conn.execute(
+                        f"SELECT COALESCE(fee, 0.0) AS fee_val, {ts_col} AS ts_val FROM orders WHERE status = 'FILLED' {reason_clause}{fixture_clause}"
+                    ).fetchall()
+                    for fr in fee_rows:
+                        fv = float(fr[0] or 0.0)
+                        total_fees_usdt += fv
+                        fdt = _parse_utc_ts(fr[1])
+                        if fdt is not None and fdt >= cutoff_dt:
+                            clean_fees_usdt += fv
+                        else:
+                            legacy_fees_usdt += fv
+                else:
+                    fee_row = conn.execute(
+                        f"SELECT COALESCE(SUM(fee), 0.0) FROM orders WHERE status = 'FILLED' {reason_clause}{fixture_clause}"
+                    ).fetchone()
+                    total_fees_usdt = float(fee_row[0] or 0.0) if fee_row else 0.0
+                    legacy_fees_usdt = total_fees_usdt
             except Exception:
                 total_fees_usdt = 0.0
+                legacy_fees_usdt = 0.0
+                clean_fees_usdt = 0.0
+
+        cohorts = {
+            "cutoff_utc": cutoff_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "cutoff_taipei": cutoff_dt.astimezone(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00"),
+            "legacy_pre_p170": _summarize_cohort(legacy_closes, legacy_fees_usdt),
+            "clean_post_p170": _summarize_cohort(clean_closes, clean_fees_usdt),
+        }
 
         bot_state: dict[str, Any] = {}
         if "bot_state" in tables:
@@ -203,6 +324,7 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
             "total_fees_usdt": round(total_fees_usdt, 4),
             "filtered_test_rows_count": filtered_test_rows_count,
             "recent_closes": recent_closes,
+            "cohorts": cohorts,
             "bot_state": bot_state,
         }
     finally:
@@ -454,15 +576,46 @@ def render_dashboard_md(payload: dict[str, Any]) -> str:
         f"| Active Strategy / Symbols | `{', '.join(ex.get('active_strategies') or []) or 'N/A'}` / `{', '.join(ex.get('monitored_symbols') or []) or 'N/A'}` |",
         f"| Free Balance (USDT) | `{ex.get('free_balance_usdt')}` |",
         f"| Unrealized PnL (USDT) | `{ex.get('unrealized_pnl_usdt')}` |",
+        f"| Gross Open Notional / Exposure | `{round(sum(abs(float(p.get('size') or 0.0)) * float(p.get('mark_price') or p.get('entry_price') or 0.0) for p in (ex.get('open_positions') or [])), 2)} USDT` (`{round(sum(abs(float(p.get('size') or 0.0)) * float(p.get('mark_price') or p.get('entry_price') or 0.0) for p in (ex.get('open_positions') or [])) / max(float(ex.get('total_equity_usdt') or 0.0), 1e-9), 2)}x`) |",
         f"| Settlement Currency | `USDT` (VIP0 Maker 0.02% / Taker 0.05%) |",
         f"| Realized Net PnL (SQLite, USDT) | `{sq.get('realized_pnl_usdt', 0.0)}` |",
         f"| Cumulative Recorded Fees (USDT) | `{sq.get('total_fees_usdt', 0.0)}` |",
         f"| Total Real Closes / Win Rate | `{sq.get('total_closes', 0)}` / `{sq.get('win_rate_pct', 0.0)}%` |",
         f"| Filtered Unit-Test Rows | `{sq.get('filtered_test_rows_count', 0)}` |",
         f"| Exchange Error | `{ex.get('exchange_error') or 'None'}` |",
+    ]
+    cohorts = sq.get("cohorts") or {}
+    if cohorts:
+        leg = cohorts.get("legacy_pre_p170") or {}
+        cln = cohorts.get("clean_post_p170") or {}
+        lines.extend(
+            [
+                "",
+                f"## Cohort Split (Cutoff: `{cohorts.get('cutoff_taipei', '')}`)",
+                "| Cohort | Closes | Win Rate | Realized Net PnL (USDT) | Recorded Fees (USDT) | Gross PnL ex-Fees (USDT) |",
+                "|---|---:|---:|---:|---:|---:|",
+                f"| Legacy (Pre-P170) | {leg.get('total_closes', 0)} | {leg.get('win_rate_pct', 0.0)}% | {leg.get('realized_pnl_usdt', 0.0)} | {leg.get('total_fees_usdt', 0.0)} | {leg.get('gross_pnl_before_fees_usdt', 0.0)} |",
+                f"| Clean (Post-P170) | {cln.get('total_closes', 0)} | {cln.get('win_rate_pct', 0.0)}% | {cln.get('realized_pnl_usdt', 0.0)} | {cln.get('total_fees_usdt', 0.0)} | {cln.get('gross_pnl_before_fees_usdt', 0.0)} |",
+            ]
+        )
+        cln_syms = cln.get("by_symbol") or {}
+        if cln_syms:
+            lines.extend(
+                [
+                    "",
+                    "### Clean Era (Post-P170) Per-Symbol Breakdown",
+                    "| Symbol | Closes | Wins | Win Rate | Realized Net PnL (USDT) |",
+                    "|---|---:|---:|---:|---:|",
+                ]
+            )
+            for sym, srec in cln_syms.items():
+                lines.append(
+                    f"| {sym} | {srec['closes']} | {srec['wins']} | {srec['win_rate_pct']}% | {srec['realized_pnl_usdt']} |"
+                )
+    lines.extend([
         "",
         "## Open Positions",
-    ]
+    ])
     positions = ex.get("open_positions") or []
     if positions:
         lines.extend(

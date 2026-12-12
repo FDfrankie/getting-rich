@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -56,6 +58,18 @@ def _parse_hhmm(raw: str) -> tuple[int, int] | None:
     return None
 
 
+def _safe_int_env(name: str, default: int, *, minimum: int | None = None) -> int:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        val = int(default)
+    else:
+        try:
+            val = int(raw)
+        except ValueError:
+            val = int(default)
+    return max(minimum, val) if minimum is not None else val
+
+
 def is_quiet_hours(
     now_local: datetime | None = None,
     quiet_hours_spec: str | None = None,
@@ -75,7 +89,12 @@ def is_quiet_hours(
     en = _parse_hhmm(end_s)
     if st is None or en is None:
         return False
-    dt = now_local.astimezone(TAIPEI_TZ) if now_local is not None else datetime.now(TAIPEI_TZ)
+    if now_local is None:
+        dt = datetime.now(TAIPEI_TZ)
+    elif now_local.tzinfo is None:
+        dt = now_local.replace(tzinfo=TAIPEI_TZ)
+    else:
+        dt = now_local.astimezone(TAIPEI_TZ)
     cur_min = dt.hour * 60 + dt.minute
     st_min = st[0] * 60 + st[1]
     en_min = en[0] * 60 + en[1]
@@ -156,9 +175,26 @@ def _load_json_safe(path: Path) -> dict[str, Any]:
 
 def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
-    tmp.write_bytes((json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
-    tmp.replace(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write((json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+            fh.flush()
+            os.fsync(fh.fileno())
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt >= 4:
+                    raise
+                time.sleep(0.05 * (2 ** attempt))
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 def resolve_local_state_dir() -> Path:
@@ -195,7 +231,7 @@ def check_and_remind_brain_biometrics(
     if not isinstance(monthly_counts, dict):
         monthly_counts = {}
     used_this_month = int(monthly_counts.get(month_key, 0) or 0)
-    quota_cap = int(os.getenv("LINE_MONTHLY_QUOTA_CAP", "190") or "190")
+    quota_cap = _safe_int_env("LINE_MONTHLY_QUOTA_CAP", 190, minimum=1)
 
     if (not force) and used_this_month >= quota_cap:
         return {
@@ -222,9 +258,9 @@ def check_and_remind_brain_biometrics(
     ).strip()
 
     last_sent = _parse_iso_utc(rem_state.get("last_sent_utc"))
-    bio_cooldown_min = max(15, int(os.getenv("LINE_BIOMETRICS_COOLDOWN_MINUTES", "120") or "120"))
+    bio_cooldown_min = _safe_int_env("LINE_BIOMETRICS_COOLDOWN_MINUTES", 120, minimum=15)
     proactive_enabled = os.getenv("LINE_PROACTIVE_4H_REMINDER", "true").strip().lower() in ("1", "true", "yes")
-    interval_min = max(60, int(os.getenv("LINE_REMINDER_INTERVAL_MINUTES", "230") or "230"))
+    interval_min = _safe_int_env("LINE_REMINDER_INTERVAL_MINUTES", 230, minimum=60)
 
     trigger_reason = ""
     if force:

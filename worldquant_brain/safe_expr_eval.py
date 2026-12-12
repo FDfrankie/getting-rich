@@ -66,7 +66,13 @@ def safe_eval_expr(expr: str, env: Mapping[str, Any]) -> Any:
             op_fn = _BIN_OPS.get(type(node.op))
             if op_fn is None:
                 raise ValueError(f"Disallowed binary operator: {type(node.op).__name__}")
-            return op_fn(_eval(node.left), _eval(node.right))
+            left_val = _eval(node.left)
+            right_val = _eval(node.right)
+            if isinstance(node.op, ast.Pow) and isinstance(right_val, (int, float)) and abs(right_val) > 100:
+                raise ValueError(f"Exponent exceeds safe limit: {right_val}")
+            if isinstance(node.op, ast.Mult) and (isinstance(left_val, str) or isinstance(right_val, str)):
+                raise ValueError("String repetition is not allowed in safe_eval_expr")
+            return op_fn(left_val, right_val)
         if isinstance(node, ast.Compare):
             left = _eval(node.left)
             result = None

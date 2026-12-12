@@ -27,6 +27,21 @@ except ImportError as _env_exc:
 from worldquant_brain.brain_client import BrainClient
 
 
+def _atomic_replace_with_retry(src: Path, dst: Path, retries: int = 3, delay_sec: float = 0.5) -> None:
+    import time
+    last_exc: Exception | None = None
+    for attempt in range(max(1, retries)):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            last_exc = exc
+            if attempt + 1 < retries:
+                time.sleep(delay_sec * (attempt + 1))
+    if last_exc is not None:
+        raise last_exc
+
+
 def export_vault_to_xlsx(vault_payload: dict, xlsx_path: Path) -> dict[str, int]:
     """Export ONLY active unsubmitted non-rejected qualified alphas to the backup spreadsheet.
 
@@ -37,7 +52,10 @@ def export_vault_to_xlsx(vault_payload: dict, xlsx_path: Path) -> dict[str, int]
       - Bronze Submittable (unsubmitted non-rejected, worst/dup-first)
     """
     summary = vault_payload.get("summary") or {}
-    excluded_statuses = {"SUBMITTED", "FAILED_CORR", "FAILED_CHECKS", "SUBMIT_REJECTED"}
+    excluded_statuses = {
+        "SUBMITTED", "FAILED_CORR", "FAILED_CHECKS", "SUBMIT_REJECTED",
+        "SUBMIT_FAILED", "EXPIRED_LEGACY", "DEDUP_SKIPPED",
+    }
 
     def _is_active_unsubmitted(r: dict) -> bool:
         st = str(r.get("submit_status") or "").strip().upper()
@@ -114,7 +132,12 @@ def export_vault_to_xlsx(vault_payload: dict, xlsx_path: Path) -> dict[str, int]
                 c.font = header_font
                 c.alignment = Alignment(horizontal="center")
             for b_name, r in tagged_rows:
-                ws.append(_row_values(b_name, r))
+                row_vals = _row_values(b_name, r)
+                ws.append(row_vals)
+                expr_cell = ws.cell(ws.max_row, len(headers))
+                if isinstance(expr_cell.value, str) and expr_cell.value.startswith(("=", "+", "-", "@")):
+                    expr_cell.data_type = "s"
+                    expr_cell.number_format = "@"
             ws.freeze_panes = "A2"
 
         _write_sheet_openpyxl("All Unsubmitted Backups", all_unsub_rows)
@@ -122,9 +145,14 @@ def export_vault_to_xlsx(vault_payload: dict, xlsx_path: Path) -> dict[str, int]
         _write_sheet_openpyxl("Bronze Submittable", [("BRONZE_SUBMITTABLE", r) for r in bronze_rows])
 
         tmp_xlsx = xlsx_path.parent / f".{xlsx_path.name}.tmp.xlsx"
-        wb.save(tmp_xlsx)
-        os.replace(tmp_xlsx, xlsx_path)
-        return counts
+        try:
+            wb.save(tmp_xlsx)
+            _atomic_replace_with_retry(tmp_xlsx, xlsx_path)
+            counts["exported"] = 1
+            return counts
+        except Exception:
+            tmp_xlsx.unlink(missing_ok=True)
+            raise
     except ImportError as _openpyxl_exc:
         _logger.debug("openpyxl unavailable, falling back to xlsxwriter: %s", _openpyxl_exc)
 
@@ -155,16 +183,25 @@ def export_vault_to_xlsx(vault_payload: dict, xlsx_path: Path) -> dict[str, int]
                 ws.write(0, c_idx, h, hdr_fmt)
             for out_row, (b_name, r) in enumerate(tagged_rows, start=1):
                 for c_idx, val in enumerate(_row_values(b_name, r)):
-                    ws.write(out_row, c_idx, val)
+                    if c_idx == len(headers) - 1 and val is not None:
+                        ws.write_string(out_row, c_idx, str(val))
+                    else:
+                        ws.write(out_row, c_idx, val)
             ws.freeze_panes(1, 0)
 
         _write_sheet_xlsxwriter("All Unsubmitted Backups", all_unsub_rows)
         _write_sheet_xlsxwriter("Consultant Reserve", [("CONSULTANT_RESERVE", r) for r in reserve_rows])
         _write_sheet_xlsxwriter("Bronze Submittable", [("BRONZE_SUBMITTABLE", r) for r in bronze_rows])
 
-        wb.close()
-        os.replace(tmp_xlsx, xlsx_path)
+        try:
+            wb.close()
+            _atomic_replace_with_retry(tmp_xlsx, xlsx_path)
+            counts["exported"] = 1
+        except Exception:
+            tmp_xlsx.unlink(missing_ok=True)
+            raise
     except ImportError:
+        counts["exported"] = 0
         print("[WARN] Neither openpyxl nor xlsxwriter installed; skipping xlsx export.")
     return counts
 
@@ -183,8 +220,11 @@ def main() -> int:
         if dp_vault_json.parent.exists() and dp_vault_json.resolve() != vault_json.resolve():
             client.export_qualified_formula_vault(output_path=dp_vault_json)
         payload = json.loads(vault_json.read_text(encoding="utf-8"))
-        export_vault_to_xlsx(payload, xlsx_out)
-        print(f"[OK] Exported {res.get('total_archived')} qualified alphas to {xlsx_out}")
+        exp_counts = export_vault_to_xlsx(payload, xlsx_out)
+        if not exp_counts.get("exported"):
+            print(f"[ERROR] Failed to export xlsx to {xlsx_out}")
+            return 1
+        print(f"[OK] Exported {exp_counts['all_unsubmitted']} active unsubmitted alphas (archived={res.get('total_archived')}) to {xlsx_out}")
         return 0
     return 1
 

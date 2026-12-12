@@ -6,8 +6,10 @@ Complies with docs/ROUND4_BRAIN_TAIWAN_GOVERNANCE_COMPACT.md (P11).
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
+import math
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -98,7 +100,12 @@ class ArtifactRegistry:
         if not os.path.exists(artifact_path):
             return False, "ARTIFACT_NOT_FOUND"
 
-        _transfer = shutil.move if quarantine_move else shutil.copy2
+        def _transfer(src: str, dst: str) -> None:
+            if os.path.abspath(src) == os.path.abspath(dst):
+                return
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            (shutil.move if quarantine_move else shutil.copy2)(src, dst)
+
         if not manifest_path or not os.path.exists(manifest_path):
             dest = os.path.join(self.legacy_unverified_dir, os.path.basename(artifact_path))
             _transfer(artifact_path, dest)
@@ -121,7 +128,8 @@ class ArtifactRegistry:
             return False, f"WEIGHTS_ONLY_REQUIRED_QUARANTINED_TO_{dest}"
 
         actual_sha = compute_file_sha256(artifact_path)
-        if actual_sha != manifest.weights_sha256:
+        expected_sha = str(manifest.weights_sha256 or "").strip().lower()
+        if not expected_sha or not hmac.compare_digest(actual_sha.lower(), expected_sha):
             dest = os.path.join(self.legacy_unverified_dir, f"tampered_{os.path.basename(artifact_path)}")
             _transfer(artifact_path, dest)
             return False, f"SHA256_MISMATCH_QUARANTINED_TO_{dest}"
@@ -170,8 +178,6 @@ def validate_ppo_action_distribution(
     Validate that PPO agent's action probability distribution has not collapsed to a degenerate state.
     Computes Shannon entropy: -sum(p * log(p))
     """
-    import math
-
     if not action_probabilities:
         return False, 0.0
 
@@ -283,6 +289,6 @@ def validate_model_manifest(
     if not expected_hash:
         return ManifestDecision(False, "ARTIFACT_HASH_MISSING", "no model hash", manifest)
     actual_hash = sha256_file(model)
-    if actual_hash.lower() != str(expected_hash).lower():
+    if not hmac.compare_digest(actual_hash.lower(), str(expected_hash).strip().lower()):
         return ManifestDecision(False, "ARTIFACT_HASH_MISMATCH", actual_hash, manifest)
     return ManifestDecision(True, "APPROVED", "manifest and artifact verified", manifest)

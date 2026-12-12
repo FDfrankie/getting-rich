@@ -753,7 +753,7 @@ class QuantAppContext(TelemetryReaderMixin):
                             self.brain_scheduler.finish(
                                 claim.run_id, status="COMPLETED", considered=len(flushed or []), submitted=sub_cnt, now=taipei_now
                             )
-                        elif claim.reason == "ALREADY_CLAIMED" and self.brain_client.get_daily_submission_count() < max_daily:
+                        elif claim.reason == "ALREADY_COMPLETED" and self.brain_client.get_daily_submission_count() < max_daily:
                             flushed = self.brain_client.flush_daily_candidates(max_daily_submissions=max_daily)
                             self._handle_daily_flush_results(flushed, label="BRAIN 當日配額補齊送出")
             except Exception as exc:
@@ -841,6 +841,11 @@ class QuantAppContext(TelemetryReaderMixin):
                                 self.active_bot.position_side = "LONG" if rpos > 0 else ("SHORT" if rpos < 0 else "FLAT")
                                 if self.active_bot.position_side == "FLAT":
                                     self.active_bot.entry_price = 0.0
+                                    self.active_bot.active_stop_loss = None
+                                    self.active_bot.active_take_profit = None
+                                    self.active_bot.partial_tp_taken = False
+                                    self.active_bot.pyramided = False
+                                    self.active_bot.pyramid_managed_stop = False
                         elif self.execution_mode == "BITUNIX_LIVE":
                             signed_local = (
                                 -abs(self.active_bot.position)
@@ -857,14 +862,20 @@ class QuantAppContext(TelemetryReaderMixin):
                                 self.active_bot.position_side = "LONG" if rpos > 0 else ("SHORT" if rpos < 0 else "FLAT")
                                 if self.active_bot.position_side == "FLAT":
                                     self.active_bot.entry_price = 0.0
+                                    self.active_bot.active_stop_loss = None
+                                    self.active_bot.active_take_profit = None
+                                    self.active_bot.partial_tp_taken = False
+                                    self.active_bot.pyramided = False
+                                    self.active_bot.pyramid_managed_stop = False
                             self._run_reconciliation_sync()
                         else:
                             self._run_reconciliation_sync()
 
                     # 每 30 秒記錄一次常駐心跳
                     if int(time.time()) % 30 < 5:
+                        px_str = f"{float(curr_price):.1f}" if curr_price is not None else "N/A"
                         self.add_log(
-                            f"常駐巡航心跳: 標的 {self.active_bot.symbol} @ {curr_price:.1f} | 淨值: {equity:.2f} | 模式: {self.execution_mode}"
+                            f"常駐巡航心跳: 標的 {self.active_bot.symbol} @ {px_str} | 淨值: {equity:.2f} | 模式: {self.execution_mode}"
                         )
             except Exception as e:
                 self.add_log(f"背景掃描異常 (已自動重試): {e!s}")
@@ -907,7 +918,8 @@ class QuantAppContext(TelemetryReaderMixin):
                         rm.initial_capital = rem_eq
                         rm.peak_capital = rem_eq
                         rm.current_capital = rem_eq
-                        rm.is_halted = False
+                        if not bool(getattr(rm, "kill_switch_triggered", False)):
+                            rm.is_halted = False
                         b._risk_capital_anchored = True
                     bsym = _normalize_recon_symbol(getattr(b, "symbol", "BTC/USDT"))
                     target_pos = remote_map.get(bsym, 0.0)
@@ -915,6 +927,11 @@ class QuantAppContext(TelemetryReaderMixin):
                     b.position_side = "LONG" if target_pos > 0 else ("SHORT" if target_pos < 0 else "FLAT")
                     if b.position_side == "FLAT":
                         b.entry_price = 0.0
+                        b.active_stop_loss = None
+                        b.active_take_profit = None
+                        b.partial_tp_taken = False
+                        b.pyramided = False
+                        b.pyramid_managed_stop = False
                     elif bsym in remote_entry_map:
                         b.entry_price = remote_entry_map[bsym]
                     if abs(target_pos) > 0:
@@ -933,16 +950,69 @@ class QuantAppContext(TelemetryReaderMixin):
                     local_balance=rem_eq,
                     remote_balance=rem_eq,
                 )
+            elif self.execution_mode == "BITUNIX_LIVE" and getattr(self.bitunix_client, "is_live", False):
+                bal = self.bitunix_client.fetch_balance() or {}
+                rem_pos = self.bitunix_client.fetch_positions() or []
+                oo_fn = getattr(self.bitunix_client, "fetch_open_orders", None)
+                rem_orders = (oo_fn(self.active_bot.symbol) or []) if callable(oo_fn) else []
+                rem_eq = float(bal.get("total_equity") or 0.0) if bal.get("total_equity") is not None else float(self.active_bot.balance_usdt)
+                remote_map: dict[str, float] = {}
+                remote_entry_map: dict[str, float] = {}
+                for rp in rem_pos:
+                    nsym = _normalize_recon_symbol(str(rp.get("symbol", "")))
+                    amt = abs(float(rp.get("qty") or rp.get("contracts") or rp.get("positionAmt") or 0.0))
+                    side = str(rp.get("side", "LONG")).upper()
+                    if nsym and amt > 0:
+                        remote_map[nsym] = amt if side == "LONG" else -amt
+                        ep = float(rp.get("entry_price") or rp.get("entryPrice") or 0.0)
+                        if ep > 0:
+                            remote_entry_map[nsym] = ep
+                loc_pos: dict[str, float] = {}
+                for b in all_bots:
+                    b.balance_usdt = rem_eq
+                    rm = getattr(b, "risk_manager", None)
+                    if rm is not None and rem_eq > 0 and not getattr(b, "_risk_capital_anchored", False):
+                        rm.initial_capital = rem_eq
+                        rm.peak_capital = rem_eq
+                        rm.current_capital = rem_eq
+                        if not bool(getattr(rm, "kill_switch_triggered", False)):
+                            rm.is_halted = False
+                        b._risk_capital_anchored = True
+                    bsym = _normalize_recon_symbol(getattr(b, "symbol", "BTC/USDT"))
+                    target_pos = remote_map.get(bsym, 0.0)
+                    b.position = abs(target_pos)
+                    b.position_side = "LONG" if target_pos > 0 else ("SHORT" if target_pos < 0 else "FLAT")
+                    if b.position_side == "FLAT":
+                        b.entry_price = 0.0
+                        b.active_stop_loss = None
+                        b.active_take_profit = None
+                        b.partial_tp_taken = False
+                        b.pyramided = False
+                        b.pyramid_managed_stop = False
+                    elif bsym in remote_entry_map:
+                        b.entry_price = remote_entry_map[bsym]
+                    if abs(target_pos) > 0:
+                        loc_pos[bsym] = target_pos
+                self.reconciliation_service.reconcile(
+                    local_positions=loc_pos,
+                    remote_positions=rem_pos,
+                    local_orders=[],
+                    remote_orders=rem_orders,
+                    local_balance=rem_eq,
+                    remote_balance=rem_eq,
+                )
             else:
                 eq = float(getattr(self.active_bot, "balance_usdt", 0.0) or 0.0)
                 loc_pos = {}
                 rem_pos = []
                 for b in all_bots:
-                    pos = float(getattr(b, "position", 0.0) or 0.0)
+                    raw_pos = abs(float(getattr(b, "position", 0.0) or 0.0))
+                    pside = str(getattr(b, "position_side", "FLAT") or "FLAT").upper()
+                    signed_pos = -raw_pos if pside == "SHORT" else (raw_pos if pside == "LONG" else 0.0)
                     sym = _normalize_recon_symbol(getattr(b, "symbol", "BTC/USDT"))
-                    if abs(pos) > 0:
-                        loc_pos[sym] = pos
-                        rem_pos.append({"symbol": sym, "contracts": abs(pos), "side": "LONG" if pos >= 0 else "SHORT"})
+                    if abs(signed_pos) > 0:
+                        loc_pos[sym] = signed_pos
+                        rem_pos.append({"symbol": sym, "contracts": abs(signed_pos), "side": "LONG" if signed_pos > 0 else "SHORT"})
                 self.reconciliation_service.reconcile(
                     local_positions=loc_pos,
                     remote_positions=rem_pos,
@@ -972,8 +1042,11 @@ class QuantAppContext(TelemetryReaderMixin):
         super().add_log(msg)
         try:
             hub = getattr(self, "sse_hub", None)
-            if hub is not None and self.bot_logs:
-                hub.publish("log", {"message": self.bot_logs[-1]})
+            if hub is not None:
+                with self._state_lock:
+                    latest = self.bot_logs[-1] if self.bot_logs else None
+                if latest:
+                    hub.publish("log", {"message": latest})
         except Exception as _silent_exc:
             _logger.debug("web_ui/server.py:add_log SSE publish failed: %s", _silent_exc)
 

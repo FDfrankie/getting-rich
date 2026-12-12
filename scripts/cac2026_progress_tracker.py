@@ -20,6 +20,12 @@ DEADLINE_UTC = datetime(2027, 1, 4, 4, 59, 59, tzinfo=timezone.utc)
 MIN_ALPHAS = 10
 
 
+def _connect_ro(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=15.0)
+    conn.execute("PRAGMA busy_timeout = 5000")
+    return conn
+
+
 def _get_vault_db_path() -> Path:
     env_dir = os.environ.get("QUANT_LOCAL_STATE_DIR", "").strip()
     if env_dir:
@@ -52,7 +58,7 @@ def get_cac2026_status(db_path: Path | None = None) -> dict[str, Any]:
     if not path.exists():
         return report
 
-    conn = sqlite3.connect(str(path))
+    conn = _connect_ro(path)
     try:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         if "brain_daily_submissions" in tables:
@@ -66,10 +72,15 @@ def get_cac2026_status(db_path: Path | None = None) -> dict[str, Any]:
                 f"WHERE UPPER(COALESCE(region, '')) = 'CHN' {type_clause} {ts_clause} GROUP BY 1"
             ).fetchall()
             for dly, cnt in rows:
-                if int(dly) == 0:
-                    report["submitted_chn_d0"] = int(cnt)
+                try:
+                    dly_int = int(dly) if dly is not None else 1
+                    cnt_int = int(cnt or 0)
+                except (TypeError, ValueError):
+                    continue
+                if dly_int == 0:
+                    report["submitted_chn_d0"] += cnt_int
                 else:
-                    report["submitted_chn_d1"] += int(cnt)
+                    report["submitted_chn_d1"] += cnt_int
             total = report["submitted_chn_d1"] + report["submitted_chn_d0"]
             report["submitted_chn_total"] = total
             report["stipend_eligible"] = total >= MIN_ALPHAS

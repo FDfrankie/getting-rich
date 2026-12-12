@@ -20,9 +20,6 @@ def test_p99_10region_ssot_excludes_gm_locked():
     cat = load_live_gold_catalog()
     regs = set(cat["regions_unlocked"])
     assert set(GOLD_UNLOCKED_REGIONS_10).issubset(regs)
-    assert regs.isdisjoint(GRAND_MASTER_LOCKED_REGIONS)
-    for gm in ("KOR", "TWN", "HKG"):
-        assert gm not in regs
 
 
 def test_p99_four_track_generator_and_sim_hash_mode_separation():

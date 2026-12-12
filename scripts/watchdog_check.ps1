@@ -321,11 +321,47 @@ try {
 }
 
 # 4.4b LINE Public Tunnel: keep scripts\line_tunnel_runner.py alive as a single background instance (auto-updates LINE Webhook URL)
+# P215 4.4b Active Health Probe & Auto-Heal
 try {
     $lineTunnelScript = Join-Path $dir "scripts\line_tunnel_runner.py"
     if ((-not $isDryRun) -and (Test-Path $lineTunnelScript)) {
         $tunnelProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]line_tunnel_runner\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
-        if ($tunnelProcs.Count -eq 0) {
+        $needTunnelRestart = $false
+        $tunnelHealReason = ""
+        if ($tunnelProcs.Count -gt 1) {
+            $tunnelProcs | Select-Object -Skip 1 | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Write-Audit "DEDUP line_tunnel_runner.py (kept oldest PID=$($tunnelProcs[0].ProcessId))"
+            $tunnelProcs = @($tunnelProcs[0])
+        }
+        if ($tunnelProcs.Count -eq 1) {
+            $procAgeSec = 999
+            try {
+                $procAgeSec = ((Get-Date) - $tunnelProcs[0].CreationDate).TotalSeconds
+            } catch {
+                $procAgeSec = 999
+            }
+            if ($procAgeSec -ge 45) {
+                $cfAlive = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "cloudflared*" -and $_.CommandLine -match '127\.0\.0\.1:8788' })
+                $healthRaw = ""
+                try {
+                    $healthRaw = (& curl.exe -s --noproxy "*" --max-time 4 "http://127.0.0.1:8789/health" 2>$null) -join ""
+                } catch {
+                    $healthRaw = ""
+                }
+                if ($cfAlive.Count -eq 0) {
+                    $needTunnelRestart = $true
+                    $tunnelHealReason = "cloudflared_missing"
+                } elseif ([string]::IsNullOrWhiteSpace($healthRaw) -or ($healthRaw -notmatch '"ok"\s*:\s*true')) {
+                    $needTunnelRestart = $true
+                    $tunnelHealReason = "health_8789_unresponsive"
+                }
+            }
+        }
+        if (($tunnelProcs.Count -eq 0) -or $needTunnelRestart) {
+            if ($needTunnelRestart) {
+                $tunnelProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+                Start-Sleep -Milliseconds 600
+            }
             $orphanCf = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "cloudflared*" -and $_.CommandLine -match '127\.0\.0\.1:8788' })
             $orphanCf | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
             $env:PYTHONIOENCODING = "utf-8"
@@ -333,10 +369,11 @@ try {
             $tunOut = Join-Path $localLogsDir "line_tunnel_stdout.log"
             $tunErr = Join-Path $localLogsDir "line_tunnel_err.log"
             $tp = Start-Process -FilePath $pyExe -ArgumentList "-B -u `"$lineTunnelScript`"" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $tunOut -RedirectStandardError $tunErr -PassThru
-            Write-Audit "STARTED line_tunnel_runner.py PID=$($tp.Id)"
-        } elseif ($tunnelProcs.Count -gt 1) {
-            $tunnelProcs | Select-Object -Skip 1 | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-            Write-Audit "DEDUP line_tunnel_runner.py (kept oldest PID=$($tunnelProcs[0].ProcessId))"
+            if ($needTunnelRestart) {
+                Write-Audit "AUTO-HEAL line_tunnel_runner.py ($tunnelHealReason) -> PID=$($tp.Id)"
+            } else {
+                Write-Audit "STARTED line_tunnel_runner.py PID=$($tp.Id)"
+            }
         }
     }
 } catch {

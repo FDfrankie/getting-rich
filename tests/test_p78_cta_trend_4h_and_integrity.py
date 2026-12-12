@@ -213,7 +213,7 @@ def test_bot_runner_cta_4h_profile_chandelier_exit_and_paper_order_type(tmp_path
     bot.entry_price = 100.0
     bot._init_or_ratchet_stops("LONG", 100.0, 2.0)
     assert bot.active_take_profit == 0.0
-    assert abs(bot.active_stop_loss - 94.0) < 1e-6  # 100 - 3.0 * 2.0 = 94.0 (not clamped to 96.5)
+    assert abs(bot.active_stop_loss - 98.5) < 1e-6  # P172_MANDATORY_HARD_SL_GUARD: 1.5% hard SL cap
     bot._init_or_ratchet_stops("LONG", 110.0, 2.0)
     assert abs(bot.active_stop_loss - (110.0 - 3.5 * 2.0)) < 1e-6  # 103.0
 

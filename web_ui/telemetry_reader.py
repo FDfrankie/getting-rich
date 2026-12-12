@@ -63,6 +63,7 @@ class TelemetryReaderMixin:
 
     def _init_persistence(self):
         """初始化日誌與部位持久化資料庫"""
+        conn = None
         try:
             conn = open_managed_connection(_resolve_state_db_path())
             cur = conn.cursor()
@@ -83,12 +84,18 @@ class TelemetryReaderMixin:
             """)
             ensure_schema_from_ddl(cur.connection, "\n                CREATE TABLE IF NOT EXISTS bot_state (\n                    key TEXT PRIMARY KEY,\n                    value TEXT NOT NULL,\n                    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))\n                )\n            ")
             conn.commit()
-            conn.close()
         except Exception as e:
             print(f"[!] 初始化持久化資料庫異常: {e}")
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     def _load_persisted_state(self):
         """從磁碟載入歷史日誌與最後狀態"""
+        conn = None
         try:
             conn = open_managed_connection(_resolve_state_db_path())
             cur = conn.cursor()
@@ -119,9 +126,14 @@ class TelemetryReaderMixin:
                             rm.peak_capital = b_val
                             rm.current_capital = b_val
                             rm.is_halted = False
-            conn.close()
         except Exception as e:
             print(f"[!] 載入持久化狀態失敗: {e}")
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     def get_taiwan_market_analysis(self, force_refresh: bool = False) -> dict[str, Any]:
         """
@@ -144,12 +156,14 @@ class TelemetryReaderMixin:
         """
         now = time.time()
         with self._state_lock:
-            if not force_refresh and self.last_taiwan_screener_detailed and (now - self.last_taiwan_calc_time < 60):
+            last_ts = getattr(self, "last_taiwan_screener_calc_time", 0.0)
+            if not force_refresh and self.last_taiwan_screener_detailed and (now - last_ts < 60):
                 return self.last_taiwan_screener_detailed
 
         detailed = self.stock_screener.run_screener_detailed()
         with self._state_lock:
             self.last_taiwan_screener_detailed = detailed
+            self.last_taiwan_screener_calc_time = time.time()
         return detailed
 
     def _parse_recon_snapshot(self, now: datetime) -> ReconciliationSnapshot:
@@ -215,6 +229,60 @@ class TelemetryReaderMixin:
                     open_orders=(),
                     reconciliation=recon_snap,
                     risk=RiskSnapshot(False, ("VIEW", "REDUCE_ONLY", "CLOSE_ALL"), ("BITUNIX_UNAVAILABLE",)),
+                    configured_strategy=self.bot_strategy_name,
+                    effective_strategy=self.bot_strategy_name,
+                    model_id=None,
+                ).validated()
+            t0 = time.perf_counter()
+            try:
+                t = bclient.fetch_ticker(self.active_bot.symbol) if hasattr(bclient, "fetch_ticker") else {}
+                b = bclient.fetch_balance() if hasattr(bclient, "fetch_balance") else {}
+                ps = bclient.fetch_positions() if hasattr(bclient, "fetch_positions") else []
+                oo_fn = getattr(bclient, "fetch_open_orders", None)
+                open_orders = tuple(oo_fn(self.active_bot.symbol) or ()) if callable(oo_fn) else ()
+                latency_ms = round((time.perf_counter() - t0) * 1000)
+                last_p = (t or {}).get("last")
+                price = Decimal(str(last_p)) if last_p is not None else None
+                acc = normalize_binance_balance(b or {}, default_currency=str((b or {}).get("settlement_currency", "USDT")), now=now)
+                pos_snaps = normalize_remote_positions(ps or [], self.active_bot.symbol, "BITUNIX_LIVE", now)
+                ctx = RuntimeTradingContext(
+                    requested_mode=TradingMode.BITUNIX_LIVE,
+                    effective_mode=TradingMode.BITUNIX_LIVE,
+                    environment_id="live",
+                    account_id="bitunix-live",
+                    venue="BITUNIX_LIVE",
+                    connection_state=ConnectionState.AUTHENTICATED,
+                )
+                return TradingSnapshot(
+                    context=ctx,
+                    connection=ConnectionSnapshot("BITUNIX_LIVE", True, True, latency_ms, now),
+                    market=MarketSnapshot(self.active_bot.symbol, self.active_bot.symbol, "PERPETUAL", acc.currency, price, price, "EXCHANGE_REST", now, 0.0, "RECEIVE_TIME"),
+                    account=acc,
+                    positions=pos_snaps,
+                    open_orders=open_orders,
+                    reconciliation=recon_snap,
+                    risk=RiskSnapshot(True, ("VIEW", "OPEN_LONG", "OPEN_SHORT", "REDUCE_ONLY", "CLOSE_ALL"), ()),
+                    configured_strategy=self.bot_strategy_name,
+                    effective_strategy=self.bot_strategy_name,
+                    model_id=None,
+                ).validated()
+            except Exception as exc:
+                ctx = RuntimeTradingContext.degraded_from_remote(
+                    TradingMode.BITUNIX_LIVE,
+                    account_id="bitunix-degraded",
+                    venue="BITUNIX_LIVE",
+                    reason=f"BITUNIX_FETCH_FAILED:{type(exc).__name__}",
+                    connection_state=ConnectionState.DEGRADED,
+                )
+                return TradingSnapshot(
+                    context=ctx,
+                    connection=ConnectionSnapshot("BITUNIX_LIVE", False, True, None, None, "DEGRADED", f"Bitunix live fetch failed: {type(exc).__name__}"),
+                    market=MarketSnapshot(self.active_bot.symbol, self.active_bot.symbol, "PERPETUAL", "USDT", None, None, "UNAVAILABLE", None, None),
+                    account=AccountSnapshot(None, None, None, None, None, None, None, "USDT", source="UNAVAILABLE", timestamp=None),
+                    positions=(),
+                    open_orders=(),
+                    reconciliation=recon_snap,
+                    risk=RiskSnapshot(False, ("VIEW", "REDUCE_ONLY", "CLOSE_ALL"), ("BITUNIX_FETCH_FAILED",)),
                     configured_strategy=self.bot_strategy_name,
                     effective_strategy=self.bot_strategy_name,
                     model_id=None,
@@ -325,6 +393,7 @@ class TelemetryReaderMixin:
             bot_bal = self.active_bot.balance_usdt
 
         # 寫入磁碟 SQLite
+        conn = None
         try:
             now_dt = _now_taipei().strftime("%Y-%m-%d %H:%M:%S")
             conn = open_managed_connection(_resolve_state_db_path())
@@ -347,6 +416,11 @@ class TelemetryReaderMixin:
                 (str(bot_bal), now_dt),
             )
             conn.commit()
-            conn.close()
         except Exception as _silent_exc:
             _logger.debug("web_ui/server.py:L467 suppressed exception: %s", _silent_exc)
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass

@@ -34,6 +34,10 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SESSION_COOKIE_NAME = "ag_session"
 
 
+def _norm_perp_symbol(sym: Any) -> str:
+    return str(sym or "").split(":", 1)[0].replace("/", "").replace("-", "").strip().upper()
+
+
 def _invoke_with_supported_kwargs(fn: Any, /, *args: Any, **kwargs: Any) -> Any:
     """Invoke callable passing only keyword args accepted by its signature (supports mocks)."""
     try:
@@ -428,7 +432,11 @@ class ControlRoutesMixin:
 
         # 3. 切換執行模式 (本地沙盒 vs 幣安合約 Testnet vs Bitunix 實盤)
         if path == "/api/crypto/switch_mode":
-            mode = str(post_data.get("mode", "BINANCE_TESTNET"))
+            mode = str(post_data.get("mode", "BINANCE_TESTNET")).strip().upper()
+            allowed_modes = {"LOCAL_PAPER", "PAPER_SANDBOX", "BINANCE_TESTNET", "BITUNIX_LIVE"}
+            if mode not in allowed_modes:
+                self._write_audit("crypto_control", "switch_mode", "INVALID_MODE", actor=actor, details={"mode": mode})
+                return self._send_error_json("INVALID_MODE", f"Unsupported execution mode: {mode}", status=400)
             with APP_STATE._state_lock:
                 APP_STATE.execution_mode = mode
             APP_STATE.add_log(f"已切換加密操盤模式為: 【{mode}】")
@@ -440,6 +448,12 @@ class ControlRoutesMixin:
         if path == "/api/crypto/bot_control":
             action = post_data.get("action")
             strat = post_data.get("strategy")
+            if action is not None and str(action).strip() != "":
+                action_s = str(action).strip().lower()
+                if action_s not in ("start", "stop"):
+                    self._write_audit("crypto_control", "bot_control", "INVALID_ACTION", actor=actor, details={"action": action})
+                    return self._send_error_json("INVALID_ACTION", f"Unsupported bot action: {action}", status=400)
+                action = action_s
             with APP_STATE._state_lock:
                 cur_strat = APP_STATE.bot_strategy_name
             if strat and strat != cur_strat:
@@ -481,55 +495,72 @@ class ControlRoutesMixin:
                         raise ValueError("pct out of range")
                 except (TypeError, ValueError):
                     return self._send_error_json("INVALID_ORDER_PARAMS", "pct must be finite in (0, 1]", status=400)
-                symbol = post_data.get("symbol", bot.symbol)
+                raw_sym = post_data.get("symbol")
+                symbol = str(raw_sym if (raw_sym is not None and str(raw_sym).strip()) else (getattr(bot, "symbol", "") or "")).strip()
+                if not symbol:
+                    return self._send_error_json("INVALID_ORDER_PARAMS", "symbol is required", status=400)
                 if exec_mode == "BITUNIX_LIVE":
-                    positions = APP_STATE.bitunix_client.fetch_positions() or []
-                    _target_sym = str(symbol or "").replace("/", "").upper()
-                    for pos in positions:
-                        _pos_sym = str(pos.get("symbol") or "").replace("/", "").upper()
-                        if _target_sym and _pos_sym and _pos_sym != _target_sym:
-                            continue
-                        contracts = abs(float(pos.get("qty") or pos.get("contracts") or pos.get("positionAmt") or 0.0))
-                        if contracts > 0:
-                            close_qty = round(contracts * pct, 4)
-                            pos_side = str(pos.get("side") or "LONG").upper()
-                            close_side = "SELL" if pos_side == "LONG" else "BUY"
-                            res = APP_STATE.bitunix_client.create_order(
-                                symbol=symbol, side=close_side, order_type="market", amount=close_qty, reduce_only=True
-                            )
-                            APP_STATE.add_log(f"Bitunix 實盤部分減倉 ({int(pct * 100)}%): {close_side} {close_qty} {symbol} (reduce_only=True)")
-                            self._write_audit("crypto_order", "partial_close", "OK" if res.get("success") else "ERROR", actor=actor, entity_type="symbol", entity_id=str(symbol), details={"mode": exec_mode, "pct": pct, "side": close_side, "qty": close_qty})
-                            return self._send_json_response({"success": bool(res.get("success")), "message": f"Bitunix 實盤減倉 {close_qty} {symbol}", "result": res})
+                    try:
+                        positions = APP_STATE.bitunix_client.fetch_positions() or []
+                        _target_sym = _norm_perp_symbol(symbol)
+                        for pos in positions:
+                            _pos_sym = _norm_perp_symbol(pos.get("symbol"))
+                            if _target_sym and _pos_sym and _pos_sym != _target_sym:
+                                continue
+                            contracts = abs(float(pos.get("qty") or pos.get("contracts") or pos.get("positionAmt") or 0.0))
+                            if contracts > 0:
+                                close_qty = round(contracts * pct, 4)
+                                if close_qty <= 0:
+                                    continue
+                                pos_side = str(pos.get("side") or "LONG").upper()
+                                close_side = "SELL" if pos_side == "LONG" else "BUY"
+                                res = APP_STATE.bitunix_client.create_order(
+                                    symbol=symbol, side=close_side, order_type="market", amount=close_qty, reduce_only=True
+                                )
+                                APP_STATE.add_log(f"Bitunix 實盤部分減倉 ({int(pct * 100)}%): {close_side} {close_qty} {symbol} (reduce_only=True)")
+                                self._write_audit("crypto_order", "partial_close", "OK" if res.get("success") else "ERROR", actor=actor, entity_type="symbol", entity_id=str(symbol), details={"mode": exec_mode, "pct": pct, "side": close_side, "qty": close_qty})
+                                return self._send_json_response({"success": bool(res.get("success")), "message": f"Bitunix 實盤減倉 {close_qty} {symbol}", "result": res})
+                    except Exception as exc:
+                        _logger.exception("Bitunix partial_close failed for %s", symbol)
+                        self._write_audit("crypto_order", "partial_close", "ERROR", actor=actor, entity_type="symbol", entity_id=str(symbol), details={"mode": exec_mode, "error": type(exc).__name__})
+                        return self._send_error_json("EXCHANGE_ERROR", f"Exchange request failed: {type(exc).__name__}", status=502, retryable=True)
                     self._write_audit("crypto_order", "partial_close", "NO_POSITION", actor=actor, entity_type="symbol", entity_id=str(symbol))
                     return self._send_json_response({"success": False, "message": "Bitunix 實盤目前無持倉可減倉"})
                 if exec_mode == "BINANCE_TESTNET":
-                    positions = APP_STATE.testnet_client.fetch_positions() or []
-                    _target_sym = str(symbol or "").replace("/", "").upper()
-                    for pos in positions:
-                        _pos_sym = str(pos.get("symbol") or "").replace("/", "").upper()
-                        if _target_sym and _pos_sym and _pos_sym != _target_sym:
-                            continue
-                        contracts = abs(float(pos.get("contracts") or pos.get("positionAmt") or 0.0))
-                        if contracts > 0:
-                            close_qty = round(contracts * pct, 4)
-                            pos_side = str(pos.get("side") or "LONG").upper()
-                            close_side = "SELL" if pos_side == "LONG" else "BUY"
-                            res = APP_STATE.testnet_client.create_order(
-                                symbol=symbol, side=close_side, order_type="market", amount=close_qty, reduce_only=True
-                            )
-                            APP_STATE.add_log(
-                                f"幣安 Testnet 部分減倉 ({int(pct * 100)}%): {close_side} {close_qty} {symbol} (reduce_only=True)"
-                            )
-                            self._write_audit(
-                                "crypto_order",
-                                "partial_close",
-                                "OK" if res.get("success") else "FAILED",
-                                actor=actor,
-                                entity_type="symbol",
-                                entity_id=str(symbol),
-                                details={"mode": exec_mode, "side": close_side, "qty": close_qty, "reduce_only": True},
-                            )
-                            return self._send_json_response(res)
+                    try:
+                        positions = APP_STATE.testnet_client.fetch_positions() or []
+                        _target_sym = _norm_perp_symbol(symbol)
+                        for pos in positions:
+                            _pos_sym = _norm_perp_symbol(pos.get("symbol"))
+                            if _target_sym and _pos_sym and _pos_sym != _target_sym:
+                                continue
+                            contracts = abs(float(pos.get("qty") or pos.get("contracts") or pos.get("positionAmt") or 0.0))
+                            if contracts > 0:
+                                close_qty = round(contracts * pct, 4)
+                                if close_qty <= 0:
+                                    continue
+                                pos_side = str(pos.get("side") or "LONG").upper()
+                                close_side = "SELL" if pos_side == "LONG" else "BUY"
+                                res = APP_STATE.testnet_client.create_order(
+                                    symbol=symbol, side=close_side, order_type="market", amount=close_qty, reduce_only=True
+                                )
+                                APP_STATE.add_log(
+                                    f"幣安 Testnet 部分減倉 ({int(pct * 100)}%): {close_side} {close_qty} {symbol} (reduce_only=True)"
+                                )
+                                self._write_audit(
+                                    "crypto_order",
+                                    "partial_close",
+                                    "OK" if res.get("success") else "FAILED",
+                                    actor=actor,
+                                    entity_type="symbol",
+                                    entity_id=str(symbol),
+                                    details={"mode": exec_mode, "side": close_side, "qty": close_qty, "reduce_only": True},
+                                )
+                                return self._send_json_response(res)
+                    except Exception as exc:
+                        _logger.exception("Binance Testnet partial_close failed for %s", symbol)
+                        self._write_audit("crypto_order", "partial_close", "ERROR", actor=actor, entity_type="symbol", entity_id=str(symbol), details={"mode": exec_mode, "error": type(exc).__name__})
+                        return self._send_error_json("EXCHANGE_ERROR", f"Exchange request failed: {type(exc).__name__}", status=502, retryable=True)
                     self._write_audit(
                         "crypto_order", "partial_close", "NO_POSITION", actor=actor, entity_type="symbol", entity_id=str(symbol)
                     )
@@ -542,8 +573,14 @@ class ControlRoutesMixin:
                         pos_side = "SHORT"
                     close_side = "BUY" if pos_side == "SHORT" else "SELL"
                     close_qty = round(abs(raw_pos) * pct, 4)
-                    ticker = APP_STATE.testnet_client.fetch_ticker(bot.symbol)
-                    px = ticker.get("last") or getattr(bot, "entry_price", 0.0)
+                    px = float(getattr(bot, "entry_price", 0.0) or 0.0)
+                    try:
+                        ticker = APP_STATE.testnet_client.fetch_ticker(bot.symbol) or {}
+                        last_px = float(ticker.get("last") or 0.0)
+                        if math.isfinite(last_px) and last_px > 0.0:
+                            px = last_px
+                    except Exception as _tk_exc:
+                        _logger.debug("Sandbox partial_close ticker fallback to entry_price: %s", _tk_exc)
                     _invoke_with_supported_kwargs(
                         bot.execute_paper_order,
                         close_side,
@@ -585,7 +622,10 @@ class ControlRoutesMixin:
                 amount = float(post_data.get("amount", 0.01))
                 if not (math.isfinite(amount) and amount > 0.0):
                     raise ValueError("amount must be finite > 0")
-                symbol = post_data.get("symbol", bot.symbol)
+                raw_sym = post_data.get("symbol")
+                symbol = str(raw_sym if (raw_sym is not None and str(raw_sym).strip()) else (getattr(bot, "symbol", "") or "")).strip()
+                if not symbol:
+                    raise ValueError("symbol is required")
                 order_type = str(post_data.get("order_type", "market")).strip().lower()
                 if order_type not in ("market", "limit"):
                     raise ValueError("order_type must be market or limit")
@@ -613,7 +653,7 @@ class ControlRoutesMixin:
             if leverage and exec_mode == "BINANCE_TESTNET" and getattr(APP_STATE.testnet_client, "exchange", None):
                 try:
                     APP_STATE.testnet_client.exchange.fapiPrivatePostLeverage(
-                        {"symbol": str(symbol).replace("/", ""), "leverage": int(leverage)}
+                        {"symbol": _norm_perp_symbol(symbol), "leverage": int(leverage)}
                     )
                 except Exception as _silent_exc:
                     _logger.debug("Leverage update skipped: %s", _silent_exc)
@@ -633,7 +673,12 @@ class ControlRoutesMixin:
                 order_kwargs["take_profit"] = take_profit
 
             if exec_mode == "BITUNIX_LIVE":
-                res = _invoke_with_supported_kwargs(APP_STATE.bitunix_client.create_order, **order_kwargs)
+                try:
+                    res = _invoke_with_supported_kwargs(APP_STATE.bitunix_client.create_order, **order_kwargs)
+                except Exception as exc:
+                    _logger.exception("Bitunix place_order failed for %s", symbol)
+                    self._write_audit("crypto_order", "place_order", "ERROR", actor=actor, entity_type="symbol", entity_id=str(symbol), details={"mode": exec_mode, "error": type(exc).__name__})
+                    return self._send_error_json("EXCHANGE_ERROR", f"Exchange request failed: {type(exc).__name__}", status=502, retryable=True)
                 if res.get("success"):
                     if stop_loss is not None:
                         bot.active_stop_loss = stop_loss
@@ -658,7 +703,12 @@ class ControlRoutesMixin:
                 )
                 return self._send_json_response(res)
             elif exec_mode == "BINANCE_TESTNET":
-                res = _invoke_with_supported_kwargs(APP_STATE.testnet_client.create_order, **order_kwargs)
+                try:
+                    res = _invoke_with_supported_kwargs(APP_STATE.testnet_client.create_order, **order_kwargs)
+                except Exception as exc:
+                    _logger.exception("Binance Testnet place_order failed for %s", symbol)
+                    self._write_audit("crypto_order", "place_order", "ERROR", actor=actor, entity_type="symbol", entity_id=str(symbol), details={"mode": exec_mode, "error": type(exc).__name__})
+                    return self._send_error_json("EXCHANGE_ERROR", f"Exchange request failed: {type(exc).__name__}", status=502, retryable=True)
                 if res.get("success"):
                     if stop_loss is not None:
                         bot.active_stop_loss = stop_loss
@@ -683,8 +733,18 @@ class ControlRoutesMixin:
                 )
                 return self._send_json_response(res)
             else:  # PAPER_SANDBOX
-                ticker = APP_STATE.testnet_client.fetch_ticker(symbol)
-                price = float(limit_price) if (order_type == "limit" and limit_price) else ticker["last"]
+                if order_type == "limit" and limit_price:
+                    price = float(limit_price)
+                else:
+                    try:
+                        ticker = APP_STATE.testnet_client.fetch_ticker(symbol) or {}
+                        price = float(ticker.get("last") or 0.0)
+                        if not (math.isfinite(price) and price > 0.0):
+                            raise ValueError("invalid ticker price")
+                    except Exception as exc:
+                        _logger.exception("Sandbox fetch_ticker failed for %s", symbol)
+                        self._write_audit("crypto_order", "place_order", "ERROR", actor=actor, entity_type="symbol", entity_id=str(symbol), details={"mode": exec_mode, "error": type(exc).__name__})
+                        return self._send_error_json("EXCHANGE_ERROR", f"Market price unavailable: {type(exc).__name__}", status=502, retryable=True)
                 _invoke_with_supported_kwargs(
                     bot.execute_paper_order,
                     side,
@@ -732,14 +792,24 @@ class ControlRoutesMixin:
                 exec_mode = APP_STATE.execution_mode
                 bot = APP_STATE.active_bot
             if exec_mode == "BITUNIX_LIVE":
-                res = APP_STATE.bitunix_client.close_all_positions()
+                try:
+                    res = APP_STATE.bitunix_client.close_all_positions()
+                except Exception as exc:
+                    _logger.exception("Bitunix close_all_positions failed")
+                    self._write_audit("crypto_order", "close_all", "ERROR", actor=actor, details={"mode": exec_mode, "error": type(exc).__name__})
+                    return self._send_error_json("EXCHANGE_ERROR", f"Exchange request failed: {type(exc).__name__}", status=502, retryable=True)
                 APP_STATE.add_log("Bitunix 實盤一鍵全平倉完成")
                 self._write_audit(
                     "crypto_order", "close_all", "OK" if res.get("success") else "FAILED", actor=actor, details={"mode": exec_mode}
                 )
                 return self._send_json_response(res)
             elif exec_mode == "BINANCE_TESTNET":
-                res = APP_STATE.testnet_client.close_all_positions()
+                try:
+                    res = APP_STATE.testnet_client.close_all_positions()
+                except Exception as exc:
+                    _logger.exception("Binance Testnet close_all_positions failed")
+                    self._write_audit("crypto_order", "close_all", "ERROR", actor=actor, details={"mode": exec_mode, "error": type(exc).__name__})
+                    return self._send_error_json("EXCHANGE_ERROR", f"Exchange request failed: {type(exc).__name__}", status=502, retryable=True)
                 APP_STATE.add_log(f"幣安合約 Testnet 一鍵平倉: {res.get('message')}")
                 self._write_audit(
                     "crypto_order", "close_all", "OK" if res.get("success") else "FAILED", actor=actor, details={"mode": exec_mode}
@@ -755,12 +825,19 @@ class ControlRoutesMixin:
                         pos_side = "SHORT"
                     close_side = "BUY" if pos_side == "SHORT" else "SELL"
                     close_qty = abs(raw_pos)
-                    ticker = APP_STATE.testnet_client.fetch_ticker(bot.symbol)
+                    px = float(getattr(bot, "entry_price", 0.0) or 0.0)
+                    try:
+                        ticker = APP_STATE.testnet_client.fetch_ticker(bot.symbol) or {}
+                        last_px = float(ticker.get("last") or 0.0)
+                        if math.isfinite(last_px) and last_px > 0.0:
+                            px = last_px
+                    except Exception as _tk_exc:
+                        _logger.debug("Sandbox close_all ticker fallback to entry_price: %s", _tk_exc)
                     _invoke_with_supported_kwargs(
                         bot.execute_paper_order,
                         close_side,
                         close_qty,
-                        ticker.get("last") or getattr(bot, "entry_price", 0.0),
+                        px,
                         reason="Web UI 一鍵全數平倉",
                         reduce_only=True,
                     )
@@ -914,11 +991,18 @@ class ControlRoutesMixin:
                     status=409,
                 )
 
-            name = post_data.get("name", "Custom_Alpha")
-            expr = post_data.get("expression", "").strip()
-            sharpe = float(post_data.get("sharpe", 1.35))
-            fitness = float(post_data.get("fitness", 1.15))
-            turnover = float(post_data.get("turnover", 25.0))
+            name = str(post_data.get("name") or "Custom_Alpha").strip() or "Custom_Alpha"
+            expr = str(post_data.get("expression") or "").strip()
+            if not expr:
+                return self._send_error_json("INVALID_ALPHA_PARAMS", "expression is required", status=400)
+            try:
+                sharpe = float(post_data.get("sharpe", 1.35))
+                fitness = float(post_data.get("fitness", 1.15))
+                turnover = float(post_data.get("turnover", 25.0))
+                if not all(math.isfinite(v) for v in (sharpe, fitness, turnover)):
+                    raise ValueError("metrics must be finite")
+            except (TypeError, ValueError) as _a_err:
+                return self._send_error_json("INVALID_ALPHA_PARAMS", str(_a_err), status=400)
             category = post_data.get("category", "Momentum")
             notes = post_data.get("notes", "")
             brain_alpha_id = str(post_data.get("brain_alpha_id") or post_data.get("alpha_id") or "").strip()
@@ -1073,7 +1157,13 @@ class ControlRoutesMixin:
                     self._write_audit("brain_sim", "manual_simulation", "INVALID_INPUT", actor=actor)
                     return self._send_error_json("INVALID_EXPRESSION", "Alpha expression is required", status=400)
                 requested_by = str(post_data.get("requested_by") or actor or "manual-ui")
-                priority = max(80, min(100, int(post_data.get("priority", 100))))
+                raw_prio = post_data.get("priority", 100)
+                try:
+                    prio_val = int(100 if raw_prio is None else raw_prio)
+                except (TypeError, ValueError):
+                    self._write_audit("brain_sim", "manual_simulation", "INVALID_INPUT", actor=actor)
+                    return self._send_error_json("INVALID_PRIORITY", "priority must be an integer", status=400)
+                priority = max(80, min(100, prio_val))
                 job, is_new = APP_STATE.brain_job_queue.create_job(
                     expr,
                     settings=post_data.get("settings"),
@@ -1121,10 +1211,15 @@ class ControlRoutesMixin:
                     return self._send_error_json("INVALID_EXPRESSION", "Alpha 表達式不可為空", status=400)
 
                 settings = post_data.get("settings")
-                vault_id = post_data.get("vault_id")
-                auto_submit = bool(post_data.get("auto_submit", vault_id is not None))
+                raw_vault_id = post_data.get("vault_id")
+                parsed_vault_id: int | None = None
+                if raw_vault_id is not None and str(raw_vault_id).strip() != "":
+                    if not str(raw_vault_id).strip().isdigit():
+                        return self._send_error_json("INVALID_VAULT_ID", "vault_id must be a positive integer", status=400)
+                    parsed_vault_id = int(str(raw_vault_id).strip())
+                auto_submit = bool(post_data.get("auto_submit", parsed_vault_id is not None)) and is_auto_submit_enabled()
                 job, is_new = APP_STATE.brain_job_queue.create_job(
-                    expr, settings, vault_id=int(vault_id) if vault_id is not None else None, auto_submit=auto_submit
+                    expr, settings, vault_id=parsed_vault_id, auto_submit=auto_submit
                 )
                 APP_STATE.add_log(
                     f"🚀 [Quant 測試佇列] Alpha Job {job.job_id} ({'新增' if is_new else '去重複用'}) 已排入"

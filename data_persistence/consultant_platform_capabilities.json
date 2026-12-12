@@ -1,5 +1,5 @@
 {
-  "synced_at_taipei": "2026-12-09T03:28:04.846555+08:00",
+  "synced_at_taipei": "2026-12-12T01:02:56.987484+08:00",
   "user_tier_snapshot": {
     "id": "FJ10089",
     "genius_level": "GOLD",
@@ -149,7 +149,7 @@
           "id": "analyst10",
           "name": "Performance-Weighted Analyst Estimates",
           "category": "analyst",
-          "valueScore": 3.0,
+          "valueScore": 2.0,
           "fieldCount": 2258
         },
         {
@@ -639,7 +639,7 @@
           "id": "fundamental3",
           "name": "Fundamentals Data for US Equities",
           "category": "fundamental",
-          "valueScore": 1.0,
+          "valueScore": 2.0,
           "fieldCount": 788
         },
         {
@@ -737,7 +737,7 @@
           "id": "insider_matrix",
           "name": "Aggregated Insider Transaction Matrix",
           "category": "other",
-          "valueScore": 3.0,
+          "valueScore": 2.0,
           "fieldCount": 33
         },
         {
@@ -758,7 +758,7 @@
           "id": "insiders3",
           "name": "SEC Report Data",
           "category": "insiders",
-          "valueScore": 2.0,
+          "valueScore": 1.0,
           "fieldCount": 61
         },
         {
@@ -1031,7 +1031,7 @@
           "id": "model307",
           "name": "Global Sales Allocation Model Data",
           "category": "model",
-          "valueScore": 5.0,
+          "valueScore": 6.0,
           "fieldCount": 15
         },
         {
@@ -1269,7 +1269,7 @@
           "id": "news73",
           "name": "Story by Story Sentiment",
           "category": "news",
-          "valueScore": 3.0,
+          "valueScore": 2.0,
           "fieldCount": 22
         },
         {
@@ -1332,7 +1332,7 @@
           "id": "news_sentiment_dl",
           "name": "Deep Learning News Sentiment Signals",
           "category": "other",
-          "valueScore": 6.0,
+          "valueScore": 5.0,
           "fieldCount": 88
         },
         {
@@ -1500,7 +1500,7 @@
           "id": "other327",
           "name": "Sensitivity to Interest Rates Model",
           "category": "other",
-          "valueScore": 4.0,
+          "valueScore": 3.0,
           "fieldCount": 3
         },
         {
@@ -1892,7 +1892,7 @@
           "id": "pv_tech_indicators",
           "name": "Price Volume Technical Indicators",
           "category": "model",
-          "valueScore": 6.0,
+          "valueScore": 5.0,
           "fieldCount": 56
         },
         {
@@ -2177,7 +2177,7 @@
           "id": "analyst10",
           "name": "Performance-Weighted Analyst Estimates",
           "category": "analyst",
-          "valueScore": 3.0,
+          "valueScore": 2.0,
           "fieldCount": 1730
         },
         {
@@ -2380,7 +2380,7 @@
           "id": "fundamental3",
           "name": "Fundamentals Data for US Equities",
           "category": "fundamental",
-          "valueScore": 1.0,
+          "valueScore": 2.0,
           "fieldCount": 2
         },
         {
@@ -2408,7 +2408,7 @@
           "id": "insider_matrix",
           "name": "Aggregated Insider Transaction Matrix",
           "category": "other",
-          "valueScore": 3.0,
+          "valueScore": 2.0,
           "fieldCount": 16
         },
         {
@@ -2646,7 +2646,7 @@
           "id": "news73",
           "name": "Story by Story Sentiment",
           "category": "news",
-          "valueScore": 3.0,
+          "valueScore": 2.0,
           "fieldCount": 22
         },
         {
@@ -3640,7 +3640,7 @@
           "id": "model262",
           "name": "DNN prediction of fundamentals",
           "category": "model",
-          "valueScore": 5.0,
+          "valueScore": 6.0,
           "fieldCount": 127
         },
         {
@@ -3668,7 +3668,7 @@
           "id": "model307",
           "name": "Global Sales Allocation Model Data",
           "category": "model",
-          "valueScore": 6.0,
+          "valueScore": 7.0,
           "fieldCount": 11
         },
         {
@@ -3787,7 +3787,7 @@
           "id": "news17",
           "name": "PR Edition Data",
           "category": "news",
-          "valueScore": 4.0,
+          "valueScore": 5.0,
           "fieldCount": 24
         },
         {
@@ -3885,14 +3885,14 @@
           "id": "news54",
           "name": "Key Developments Data",
           "category": "news",
-          "valueScore": 4.0,
+          "valueScore": 5.0,
           "fieldCount": 40
         },
         {
           "id": "news59",
           "name": "Corporate Events Data",
           "category": "news",
-          "valueScore": 5.0,
+          "valueScore": 4.0,
           "fieldCount": 2
         },
         {
@@ -3941,7 +3941,7 @@
           "id": "news84",
           "name": "Headline Sentiment Analysis using DNN",
           "category": "news",
-          "valueScore": 5.0,
+          "valueScore": 6.0,
           "fieldCount": 23
         },
         {
@@ -4609,7 +4609,7 @@
           "id": "analyst8",
           "name": "Daily Split Data",
           "category": "analyst",
-          "valueScore": 5.0,
+          "valueScore": 4.0,
           "fieldCount": 10
         },
         {
@@ -4721,7 +4721,7 @@
           "id": "euro_equity_imbalance",
           "name": "European Equity Trading Imbalance Indicators",
           "category": "other",
-          "valueScore": 7.0,
+          "valueScore": 6.0,
           "fieldCount": 4
         },
         {
@@ -4805,14 +4805,14 @@
           "id": "fundamental89",
           "name": "Accrual based Earnings Model",
           "category": "fundamental",
-          "valueScore": 5.0,
+          "valueScore": 6.0,
           "fieldCount": 42
         },
         {
           "id": "fundamental90",
           "name": "Governance, Accounting, Management, and Equality",
           "category": "fundamental",
-          "valueScore": 4.0,
+          "valueScore": 5.0,
           "fieldCount": 63
         },
         {
@@ -4847,7 +4847,7 @@
           "id": "insider_matrix",
           "name": "Aggregated Insider Transaction Matrix",
           "category": "other",
-          "valueScore": 4.0,
+          "valueScore": 3.0,
           "fieldCount": 33
         },
         {
@@ -4910,7 +4910,7 @@
           "id": "london_sentiment",
           "name": "London Stock Sentiment Signals",
           "category": "model",
-          "valueScore": 5.0,
+          "valueScore": 6.0,
           "fieldCount": 7
         },
         {
@@ -5969,7 +5969,7 @@
           "id": "equity_forum_data",
           "name": "International Equity Forum Activity",
           "category": "other",
-          "valueScore": 6.0,
+          "valueScore": 5.0,
           "fieldCount": 8
         },
         {
@@ -6165,7 +6165,7 @@
           "id": "model106",
           "name": "Analysts rating model",
           "category": "model",
-          "valueScore": 3.0,
+          "valueScore": 4.0,
           "fieldCount": 14
         },
         {
@@ -6284,7 +6284,7 @@
           "id": "model31",
           "name": "Earnings Quality Model",
           "category": "model",
-          "valueScore": 1.0,
+          "valueScore": 2.0,
           "fieldCount": 74
         },
         {
@@ -6431,7 +6431,7 @@
           "id": "news38",
           "name": "News Analytic Model Data",
           "category": "news",
-          "valueScore": 2.0,
+          "valueScore": 3.0,
           "fieldCount": 30
         },
         {
@@ -6823,7 +6823,7 @@
           "id": "quant_factor_lib",
           "name": "Multi-Domain Quantitative Factor Library",
           "category": "model",
-          "valueScore": 4.0,
+          "valueScore": 5.0,
           "fieldCount": 126
         },
         {
@@ -6921,7 +6921,7 @@
           "id": "stock_cluster_dl",
           "name": "Deep Learning Stock Clusters",
           "category": "other",
-          "valueScore": 6.0,
+          "valueScore": 5.0,
           "fieldCount": 5
         },
         {
@@ -7203,7 +7203,7 @@
           "id": "event_sentiment_signals",
           "name": "Corporate Event Sentiment Signals",
           "category": "other",
-          "valueScore": 7.0,
+          "valueScore": 6.0,
           "fieldCount": 52
         },
         {
@@ -7245,7 +7245,7 @@
           "id": "fundamental6",
           "name": "Company Fundamental Data for Equity",
           "category": "fundamental",
-          "valueScore": 2.0,
+          "valueScore": 3.0,
           "fieldCount": 196
         },
         {
@@ -7308,7 +7308,7 @@
           "id": "insider_matrix",
           "name": "Aggregated Insider Transaction Matrix",
           "category": "other",
-          "valueScore": 6.0,
+          "valueScore": 5.0,
           "fieldCount": 33
         },
         {
@@ -7357,14 +7357,14 @@
           "id": "intraday_pv_feats",
           "name": "Daily Intraday Price Volume Features",
           "category": "pv",
-          "valueScore": 3.0,
+          "valueScore": 4.0,
           "fieldCount": 585
         },
         {
           "id": "macro27",
           "name": "Job records from job posting",
           "category": "macro",
-          "valueScore": 5.0,
+          "valueScore": 4.0,
           "fieldCount": 13
         },
         {
@@ -7378,7 +7378,7 @@
           "id": "model109",
           "name": "Fundamentals and Technical Indicators Model",
           "category": "model",
-          "valueScore": 4.0,
+          "valueScore": 5.0,
           "fieldCount": 544
         },
         {
@@ -7462,7 +7462,7 @@
           "id": "model238",
           "name": "SmartHoldings Model",
           "category": "model",
-          "valueScore": 4.0,
+          "valueScore": 5.0,
           "fieldCount": 22
         },
         {
@@ -7721,7 +7721,7 @@
           "id": "news7",
           "name": "Real Time News Feed Data",
           "category": "news",
-          "valueScore": 5.0,
+          "valueScore": 4.0,
           "fieldCount": 23
         },
         {
@@ -7917,7 +7917,7 @@
           "id": "other635",
           "name": "Thomson Reuters News Analytics Equities",
           "category": "other",
-          "valueScore": 7.0,
+          "valueScore": 6.0,
           "fieldCount": 3
         },
         {
@@ -7973,7 +7973,7 @@
           "id": "pv103",
           "name": "Interval and MOO&MOC statistics",
           "category": "pv",
-          "valueScore": 3.0,
+          "valueScore": 4.0,
           "fieldCount": 8
         },
         {
@@ -8185,7 +8185,7 @@
           "id": "acquisition_model",
           "name": "Corporate Acquisition Likelihood Model",
           "category": "other",
-          "valueScore": 4.0,
+          "valueScore": 3.0,
           "fieldCount": 15
         },
         {
@@ -8234,7 +8234,7 @@
           "id": "analyst15",
           "name": "Earnings forecasts",
           "category": "analyst",
-          "valueScore": 2.0,
+          "valueScore": 1.0,
           "fieldCount": 1437
         },
         {
@@ -8297,7 +8297,7 @@
           "id": "analyst_consensus",
           "name": "Standardized Analyst Consensus Forecasts",
           "category": "analyst",
-          "valueScore": 4.0,
+          "valueScore": 3.0,
           "fieldCount": 2372
         },
         {
@@ -8381,7 +8381,7 @@
           "id": "equity_forum_data",
           "name": "International Equity Forum Activity",
           "category": "other",
-          "valueScore": 6.0,
+          "valueScore": 5.0,
           "fieldCount": 8
         },
         {
@@ -8654,7 +8654,7 @@
           "id": "model31",
           "name": "Earnings Quality Model",
           "category": "model",
-          "valueScore": 1.0,
+          "valueScore": 2.0,
           "fieldCount": 156
         },
         {
@@ -8976,7 +8976,7 @@
           "id": "other436",
           "name": "Dividend model",
           "category": "other",
-          "valueScore": 4.0,
+          "valueScore": 3.0,
           "fieldCount": 3
         },
         {
@@ -8997,14 +8997,14 @@
           "id": "other545",
           "name": "Linked Firms Momentum Data",
           "category": "other",
-          "valueScore": 4.0,
+          "valueScore": 3.0,
           "fieldCount": 4
         },
         {
           "id": "other546",
           "name": "Institutional Network Analysis Dataset",
           "category": "other",
-          "valueScore": 6.0,
+          "valueScore": 5.0,
           "fieldCount": 10
         },
         {
@@ -9165,7 +9165,7 @@
           "id": "quant_factor_lib",
           "name": "Multi-Domain Quantitative Factor Library",
           "category": "model",
-          "valueScore": 5.0,
+          "valueScore": 4.0,
           "fieldCount": 32
         },
         {
@@ -9748,7 +9748,7 @@
           "id": "model29",
           "name": "EBITDA Estimate Model",
           "category": "model",
-          "valueScore": 2.0,
+          "valueScore": 3.0,
           "fieldCount": 91
         },
         {
@@ -10273,7 +10273,7 @@
           "id": "univ1",
           "name": "Universe Dataset",
           "category": "pv",
-          "valueScore": 5.0,
+          "valueScore": 6.0,
           "fieldCount": 1
         }
       ],
@@ -10555,7 +10555,7 @@
           "id": "insider_agg_matrix",
           "name": "Smart Insider Transaction Aggregates",
           "category": "insiders",
-          "valueScore": 2.0,
+          "valueScore": 1.0,
           "fieldCount": 17
         },
         {
@@ -10695,7 +10695,7 @@
           "id": "model29",
           "name": "EBITDA Estimate Model",
           "category": "model",
-          "valueScore": 2.0,
+          "valueScore": 3.0,
           "fieldCount": 43
         },
         {
@@ -10926,7 +10926,7 @@
           "id": "other424",
           "name": "Dividend prediction model",
           "category": "other",
-          "valueScore": 3.0,
+          "valueScore": 2.0,
           "fieldCount": 3
         },
         {
@@ -11171,7 +11171,7 @@
           "id": "search_interest",
           "name": "Rapid Search Interest Signals",
           "category": "other",
-          "valueScore": 3.0,
+          "valueScore": 2.0,
           "fieldCount": 3
         },
         {
@@ -11243,8 +11243,8 @@
     },
     "CHN": {
       "default_universe": "TOP2000U",
-      "require_max_trade_on": false,
-      "max_turnover": 0.3,
+      "require_max_trade_on": true,
+      "max_turnover": 0.35,
       "datasets_d1": [
         {
           "id": "acquisition_model",
@@ -11320,7 +11320,7 @@
           "id": "china_funda_data",
           "name": "China Equity Fundamentals Data",
           "category": "fundamental",
-          "valueScore": 7.0,
+          "valueScore": 6.0,
           "fieldCount": 613
         },
         {
@@ -11341,14 +11341,14 @@
           "id": "cn_stock_sentiment",
           "name": "China Stock Social Sentiment Scores",
           "category": "other",
-          "valueScore": 4.0,
+          "valueScore": 3.0,
           "fieldCount": 49
         },
         {
           "id": "continuation_score",
           "name": "Price Chart Continuation Pattern Similarity",
           "category": "pv",
-          "valueScore": 6.0,
+          "valueScore": 5.0,
           "fieldCount": 560
         },
         {
@@ -11439,7 +11439,7 @@
           "id": "model138",
           "name": "Stock Selection from Accounting-based Factors",
           "category": "model",
-          "valueScore": 4.0,
+          "valueScore": 3.0,
           "fieldCount": 120
         },
         {
@@ -11460,7 +11460,7 @@
           "id": "model170",
           "name": "Asia Technical and Fundamental ranking model",
           "category": "model",
-          "valueScore": 6.0,
+          "valueScore": 5.0,
           "fieldCount": 11
         },
         {
@@ -11516,14 +11516,14 @@
           "id": "model36",
           "name": "SmartRatios Model",
           "category": "model",
-          "valueScore": 6.0,
+          "valueScore": 5.0,
           "fieldCount": 21
         },
         {
           "id": "model37",
           "name": "Text Mining Data",
           "category": "model",
-          "valueScore": 7.0,
+          "valueScore": 6.0,
           "fieldCount": 49
         },
         {
@@ -11600,14 +11600,14 @@
           "id": "news_sentiment_enriched",
           "name": "Chinese News Sentiment Enrichment",
           "category": "other",
-          "valueScore": 7.0,
+          "valueScore": 6.0,
           "fieldCount": 7
         },
         {
           "id": "other315",
           "name": "Equity Swap Data",
           "category": "other",
-          "valueScore": 7.0,
+          "valueScore": 6.0,
           "fieldCount": 32
         },
         {
@@ -11691,7 +11691,7 @@
           "id": "pv106",
           "name": "Microstructure Spread Data",
           "category": "pv",
-          "valueScore": 4.0,
+          "valueScore": 3.0,
           "fieldCount": 11
         },
         {
@@ -11740,7 +11740,7 @@
           "id": "search_sentiment_cn",
           "name": "China Stock Search Sentiment Index",
           "category": "other",
-          "valueScore": 5.0,
+          "valueScore": 4.0,
           "fieldCount": 3
         },
         {
@@ -11808,7 +11808,7 @@
           "id": "china_funda_data",
           "name": "China Equity Fundamentals Data",
           "category": "fundamental",
-          "valueScore": 7.0,
+          "valueScore": 6.0,
           "fieldCount": 6
         },
         {
@@ -11822,7 +11822,7 @@
           "id": "cn_stock_sentiment",
           "name": "China Stock Social Sentiment Scores",
           "category": "other",
-          "valueScore": 4.0,
+          "valueScore": 3.0,
           "fieldCount": 49
         },
         {
@@ -11864,7 +11864,7 @@
           "id": "model37",
           "name": "Text Mining Data",
           "category": "model",
-          "valueScore": 7.0,
+          "valueScore": 6.0,
           "fieldCount": 25
         },
         {

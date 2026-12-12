@@ -7,7 +7,9 @@ payload itself exposes a matching daily cap field.
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import math
 import sqlite3
 import uuid
 from dataclasses import asdict, dataclass
@@ -39,10 +41,11 @@ class ScoreSnapshot:
 
 
 def _number(value: Any) -> float | None:
-    if value in (None, ""):
+    if value in (None, "") or isinstance(value, bool):
         return None
     try:
-        return float(value)
+        num = float(value)
+        return num if math.isfinite(num) else None
     except (TypeError, ValueError):
         return None
 
@@ -118,7 +121,7 @@ class ScoreTracker:
         return conn
 
     def initialize(self) -> None:
-        with self.connect() as conn:
+        with contextlib.closing(self.connect()) as conn, conn:
             conn.executescript("""
             CREATE TABLE IF NOT EXISTS brain_score_snapshots (
                 snapshot_id TEXT PRIMARY KEY,
@@ -152,7 +155,7 @@ class ScoreTracker:
             ensure_schema_from_ddl(conn, '\n            CREATE TABLE IF NOT EXISTS brain_score_snapshots (\n                snapshot_id TEXT PRIMARY KEY,\n                observed_at TEXT NOT NULL,\n                taipei_date TEXT NOT NULL,\n                total_score REAL,\n                daily_score REAL,\n                daily_cap REAL,\n                rank_value INTEGER,\n                submission_days_60d INTEGER,\n                uniqueness REAL,\n                is_score REAL,\n                source TEXT NOT NULL,\n                cap_evidence TEXT NOT NULL,\n                raw_payload_json TEXT NOT NULL\n            );\n            CREATE INDEX IF NOT EXISTS ix_brain_score_date\n                ON brain_score_snapshots(taipei_date, observed_at);\n            CREATE TABLE IF NOT EXISTS brain_submission_score_attribution (\n                attribution_id TEXT PRIMARY KEY,\n                brain_alpha_id TEXT NOT NULL,\n                submitted_at TEXT NOT NULL,\n                score_before REAL,\n                score_after REAL,\n                score_delta REAL,\n                score_observed_at TEXT,\n                attribution_status TEXT NOT NULL,\n                batch_date TEXT NOT NULL\n            );\n            ')
 
     def record(self, snapshot: ScoreSnapshot) -> ScoreSnapshot:
-        with self.connect() as conn:
+        with contextlib.closing(self.connect()) as conn, conn:
             conn.execute("""
                 INSERT INTO brain_score_snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
@@ -172,7 +175,7 @@ class ScoreTracker:
         return self.record(parse_score_payload(payload, source=source))
 
     def latest(self) -> ScoreSnapshot | None:
-        with self.connect() as conn:
+        with contextlib.closing(self.connect()) as conn:
             row = conn.execute(
                 "SELECT * FROM brain_score_snapshots ORDER BY observed_at DESC LIMIT 1"
             ).fetchone()
@@ -198,8 +201,10 @@ class ScoreTracker:
                 "stop_allowed": False,
             }
         confirmed = latest.cap_evidence == "AUTHENTICATED_API_CONFIRMED"
+        today_taipei = datetime.now(timezone.utc).astimezone(TAIPEI).date().isoformat()
+        is_today = latest.taipei_date == today_taipei
         reached = (
-            confirmed and latest.daily_score is not None and latest.daily_cap is not None
+            confirmed and is_today and latest.daily_score is not None and latest.daily_cap is not None
             and latest.daily_score >= latest.daily_cap
         )
         return {
@@ -215,7 +220,7 @@ class ScoreTracker:
         }
 
     def history(self, limit: int = 30) -> list[dict[str, Any]]:
-        with self.connect() as conn:
+        with contextlib.closing(self.connect()) as conn:
             rows = conn.execute(
                 "SELECT * FROM brain_score_snapshots ORDER BY observed_at DESC LIMIT ?",
                 (int(limit),),

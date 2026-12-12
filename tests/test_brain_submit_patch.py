@@ -127,8 +127,8 @@ class TestBrainSubmitPatch(unittest.TestCase):
             c.stage_candidate_for_daily_selection("a_mid", "rank(open)", 1.50, 1.20, 0.2, 0.0018, day_str="2026-11-17")
 
             flushed = c.flush_daily_candidates(day_str="2026-11-17", max_daily_submissions=2)
-            self.assertEqual([r["alpha_id"] for r in flushed], ["a_top", "a_mid"])
-            self.assertEqual(c.get_daily_submission_count("2026-11-17"), 2)
+            self.assertEqual([r["alpha_id"] for r in flushed], ["a_top"])
+            self.assertEqual(c.get_daily_submission_count("2026-11-17"), 1)
 
     def test_brain_job_queue_sqlite_persistence_across_restart(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:

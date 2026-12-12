@@ -93,8 +93,13 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     delta = c.diff()
     gain = delta.clip(lower=0.0)
     loss = -delta.clip(upper=0.0)
-    rs = gain.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean() / loss.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean().replace(0, np.nan)
-    out["rsi_14"] = 100.0 - 100.0 / (1.0 + rs)
+    avg_gain = gain.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
+    avg_loss = loss.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
+    rs = avg_gain / avg_loss.replace(0, np.nan)
+    rsi = 100.0 - 100.0 / (1.0 + rs)
+    rsi = rsi.where(~((avg_loss == 0.0) & (avg_gain > 0.0)), 100.0)
+    rsi = rsi.where(~((avg_loss == 0.0) & (avg_gain == 0.0)), 50.0)
+    out["rsi_14"] = rsi
 
     # 8. Stochastic
     high14, low14 = h.rolling(14, min_periods=14).max(), l.rolling(14, min_periods=14).min()
@@ -145,7 +150,10 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     pos_mf = pd.Series(np.where(tp > tp.shift(1), raw_mf, 0.0), index=out.index).rolling(14, min_periods=14).sum()
     neg_mf = pd.Series(np.where(tp < tp.shift(1), raw_mf, 0.0), index=out.index).rolling(14, min_periods=14).sum()
     mfr = pos_mf / neg_mf.replace(0, np.nan)
-    out["mfi_14"] = 100.0 - (100.0 / (1.0 + mfr))
+    mfi = 100.0 - (100.0 / (1.0 + mfr))
+    mfi = mfi.where(~((neg_mf == 0.0) & (pos_mf > 0.0)), 100.0)
+    mfi = mfi.where(~((neg_mf == 0.0) & (pos_mf == 0.0)), 50.0)
+    out["mfi_14"] = mfi
 
     # 16. OBV
     sign = np.sign(c.diff()).fillna(0.0)
@@ -179,12 +187,17 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
             # 19. Histogram Volume Profile POC (12 price buckets over rolling 60-bar window)
             _pmin = float(np.nanmin(_sub_l))
             _pmax = float(np.nanmax(_sub_h))
-            if _pmax > _pmin and _vsum > 0.0:
-                _hist, _edges = np.histogram(_sub_tp, bins=12, range=(_pmin, _pmax), weights=_sub_v)
+            _valid = np.isfinite(_sub_tp) & np.isfinite(_sub_v) & (_sub_v > 0.0)
+            _win_vsum = float(np.sum(_sub_v[_valid]))
+            if _pmax > _pmin and _win_vsum > 0.0:
+                _hist, _edges = np.histogram(_sub_tp[_valid], bins=12, range=(_pmin, _pmax), weights=_sub_v[_valid])
                 _mbin = int(np.argmax(_hist))
                 vpoc[_i] = 0.5 * float(_edges[_mbin] + _edges[_mbin + 1])
-            elif float(np.nansum(_sub_v)) > 0.0:
-                vpoc[_i] = float(np.nansum(c_arr[_s : _i + 1] * _sub_v) / np.nansum(_sub_v))
+            elif _win_vsum > 0.0:
+                _sub_c = c_arr[_s : _i + 1]
+                _c_valid = _valid & np.isfinite(_sub_c)
+                if np.any(_c_valid):
+                    vpoc[_i] = float(np.sum(_sub_c[_c_valid] * _sub_v[_c_valid]) / np.sum(_sub_v[_c_valid]))
     out["anchored_vwap_60"] = pd.Series(avwap, index=out.index)
 
     # 19. Volume Profile POC (histogram-binned rolling 60-bar modal volume price)

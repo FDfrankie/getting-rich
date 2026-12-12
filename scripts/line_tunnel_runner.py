@@ -167,6 +167,27 @@ class _TunnelHealthHandler(BaseHTTPRequestHandler):
         return
 
 
+def _probe_public_health(tunnel_url: str, timeout_s: float = 10.0) -> tuple[bool, str]:
+    """P217_PUBLIC_HEALTH_WATCHDOG: Verify end-to-end reachability via public Cloudflare URL."""
+    url = str(tunnel_url or "").strip().rstrip("/")
+    if not url:
+        return False, "empty_tunnel_url"
+    req = urllib.request.Request(
+        f"{url}/health",
+        headers={"User-Agent": "AntigravityQuant-TunnelProbe/1.0"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            status = int(getattr(resp, "status", 0))
+            body = resp.read().decode("utf-8", errors="replace")
+            if 200 <= status < 300 and '"ok": true' in body.lower():
+                return True, ""
+            return False, f"http_{status}"
+    except Exception as exc:
+        return False, str(exc)[:180]
+
+
 def _terminate_child(proc: subprocess.Popen | None) -> None:
     if proc is None or proc.poll() is not None:
         return
@@ -212,6 +233,50 @@ def main() -> int:
         sig = getattr(signal, sig_name, None)
         if sig is not None:
             signal.signal(sig, lambda *_a: _cleanup())
+
+    probe_interval = max(30.0, float(os.getenv("LINE_TUNNEL_PROBE_INTERVAL_SEC", "120") or "120"))
+    max_probe_fails = max(2, int(os.getenv("LINE_TUNNEL_PROBE_MAX_FAILS", "3") or "3"))
+
+    def _public_liveness_loop() -> None:
+        consec_fails = 0
+        while not stop_event.wait(probe_interval):
+            child = current_child[0]
+            if child is None or child.poll() is not None:
+                consec_fails = 0
+                continue
+            with _STATE_LOCK:
+                cur_url = str(_TUNNEL_STATE.get("tunnel_url") or "")
+                cur_ok = bool(_TUNNEL_STATE.get("ok"))
+                updated_ep = float(_TUNNEL_STATE.get("updated_at_epoch") or 0.0)
+            age_s = time.time() - updated_ep if updated_ep > 0 else 0.0
+            if not cur_ok:
+                if updated_ep > 0 and age_s >= 90.0:
+                    print("[LINE_TUNNEL] P217: tunnel unverified >90s; recycling cloudflared...", flush=True)
+                    _terminate_child(child)
+                    consec_fails = 0
+                continue
+            ok_pub, err_pub = _probe_public_health(cur_url, timeout_s=10.0)
+            if ok_pub:
+                consec_fails = 0
+                continue
+            consec_fails += 1
+            print(
+                f"[LINE_TUNNEL] P217 public probe failed ({consec_fails}/{max_probe_fails}): {err_pub}",
+                flush=True,
+            )
+            if consec_fails >= max_probe_fails:
+                with _STATE_LOCK:
+                    _TUNNEL_STATE["ok"] = False
+                    _TUNNEL_STATE["verified"] = False
+                    _TUNNEL_STATE["last_error"] = f"public_probe_failed: {err_pub}"
+                    _TUNNEL_STATE["updated_at_epoch"] = time.time()
+                    snap = dict(_TUNNEL_STATE)
+                _persist_state(state_dir, snap)
+                print("[LINE_TUNNEL] P217: recycling dead Cloudflare Quick Tunnel...", flush=True)
+                _terminate_child(child)
+                consec_fails = 0
+
+    threading.Thread(target=_public_liveness_loop, daemon=True, name="line-tunnel-liveness").start()
 
     backoff = 5.0
     while not stop_event.is_set():

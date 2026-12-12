@@ -94,8 +94,13 @@ def _build_strategy_for_profile_name(prof: str, exec_timeframe: str | None = Non
     elif _prof in ("regime_adaptive", "regime_adaptive_router", "regime_adaptive_4h"):
         try:
             from crypto_trading.strategies.regime_adaptive_router import RegimeAdaptiveRouter
-            _ra_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or "4h"
-            _resolved_strat = RegimeAdaptiveRouter(timeframe=_ra_tf)
+            if getattr(RegimeAdaptiveRouter, "DO_NOT_DEPLOY", False) and not os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ALLOW_QUARANTINED_ROUTER", "false").lower() != "true":
+                from crypto_trading.strategies.donchian_trend_4h_strategy import DonchianTrend4hStrategy
+                _cta_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or "4h"
+                _resolved_strat = DonchianTrend4hStrategy(timeframe=_cta_tf, enable_mtf_structure=_mtf_defs.get("DonchianTrend4hStrategy", True))
+            else:
+                _ra_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or "4h"
+                _resolved_strat = RegimeAdaptiveRouter(timeframe=_ra_tf)
         except Exception:
             _resolved_strat = None
     elif _prof in ("fib_condprob", "fib_condprob_3m", "fib_condprob_5m", "fib_condprob_15m", "fib_3m", "elite_fib_3m"):
@@ -113,7 +118,11 @@ def _build_strategy_for_profile_name(prof: str, exec_timeframe: str | None = Non
     elif _prof in ("institutional_3m", "router_3m"):
         try:
             from crypto_trading.strategies.institutional_alpha_router import InstitutionalAlphaRouter
-            _resolved_strat = InstitutionalAlphaRouter(timeframe="3m", maker_mode=True)
+            if getattr(InstitutionalAlphaRouter, "DO_NOT_DEPLOY", False) and not os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ALLOW_QUARANTINED_ROUTER", "false").lower() != "true":
+                from crypto_trading.strategies.fib_condprob_kline_strategy import FibCondProbKLineStrategy
+                _resolved_strat = FibCondProbKLineStrategy(timeframe="5m", maker_mode=True, enable_mtf_structure=_mtf_defs.get("FibCondProbKLineStrategy", False))
+            else:
+                _resolved_strat = InstitutionalAlphaRouter(timeframe="3m", maker_mode=True)
         except Exception:
             _resolved_strat = None
     elif _prof in ("condprob_1m", "condprob_3m", "condprob_5m", "condprob_15m", "condprob", "default", ""):
@@ -431,6 +440,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             "side": order_side,
                             "amount": amount,
                             "limit_price": _exec_price,
+                            "reduce_only": bool(reduce_only),
+                            "reason": str(reason or ""),
                             "client_order_id": res.get("client_order_id"),
                             "exchange_order_id": order_id,
                             "state": _ord_state or "ACKNOWLEDGED",
@@ -687,18 +698,48 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             )
             fill_qty = float((remote or {}).get("filled") or (remote or {}).get("amount") or pend.get("amount") or 0.0)
             fill_side = str(pend.get("side") or (remote or {}).get("side") or "").upper()
-            if not pend.get("reduce_only") and self.position_side == "FLAT" and fill_qty > 0.0 and fill_px > 0.0 and fill_side in ("BUY", "SELL"):
+            _is_red = bool(pend.get("reduce_only")) or (
+                (self.position_side == "LONG" and fill_side == "SELL")
+                or (self.position_side == "SHORT" and fill_side == "BUY")
+            )
+            if _is_red and self.position_side in ("LONG", "SHORT") and fill_qty > 0.0 and fill_px > 0.0:
+                close_amt = min(float(self.position), fill_qty)
+                _fee_r = self._compute_order_fee(fill_px * close_amt, order_type="limit", post_only=True)
+                _gross = ((fill_px - self.entry_price) * close_amt) if self.position_side == "LONG" else ((self.entry_price - fill_px) * close_amt)
+                self.balance_usdt += _gross - _fee_r
+                self.position = max(0.0, float(self.position) - close_amt)
+                _rsn = str(pend.get("reason") or "Resting Maker Limit Exit")
+                if "分批止盈" in _rsn:
+                    self.partial_tp_taken = True
+                    self.active_take_profit = 0.0
+                    if self.entry_price > 0.0:
+                        self.active_stop_loss = (
+                            max(self.active_stop_loss, self.entry_price * 1.0016)
+                            if self.position_side == "LONG"
+                            else (min(self.active_stop_loss, self.entry_price * 0.9984) if self.active_stop_loss > 0 else self.entry_price * 0.9984)
+                        )
+                if self.position <= 1e-12:
+                    _closed_s = self.position_side
+                    self._reset_flat_state()
+                    self._record_close_state(_closed_s)
+                if hasattr(self, "sync"):
+                    self.sync.update_position(symbol=self.symbol, side=self.position_side, contracts=self.position, entry_price=self.entry_price)
+            elif not pend.get("reduce_only") and self.position_side == "FLAT" and fill_qty > 0.0 and fill_px > 0.0 and fill_side in ("BUY", "SELL"):
                 self.position = fill_qty
                 self.entry_price = fill_px
                 self.position_side = "LONG" if fill_side == "BUY" else "SHORT"
                 self._bars_held = 0
                 self._peak_favorable_px = fill_px
+                if hasattr(self, "sync"):
+                    self.sync.update_position(symbol=self.symbol, side=self.position_side, contracts=self.position, entry_price=self.entry_price)
             self.pending_limit_order = None
             return True, False
         if status_tok in ("canceled", "cancelled", "expired", "rejected", "failed"):
             new_st = OrderState.REJECTED if status_tok in ("rejected", "failed") else OrderState.CANCELLED
             if cid:
                 self.order_manager.update_order_state(str(cid), new_st, exchange_order_id=ex_oid)
+            if "分批止盈" in str(pend.get("reason") or ""):
+                self.partial_tp_taken = False
             self.pending_limit_order = None
             self.log(f"🔄 [限價單已結束] {self.symbol} status={status_tok} order_id={ex_oid or cid}")
             return True, False
@@ -1108,6 +1149,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     atr=atr,
                     state=_pstate,
                     cfg=_pyramider.cfg,
+                    committed_margin_usdt=max(0.0, float(getattr(self, "_external_committed_margin_usdt", 0.0) or 0.0)),
                 )
                 self._peak_favorable_px = _pstate.peak_favorable_px
                 if _pstate.latched_base_sl > 0.0:
@@ -1197,6 +1239,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     _pyramider = FloatingProfitPyramider()
                 _oi_flush = float(curr.get("oi_flush_pct", 0.0) or 0.0) if hasattr(curr, "get") else 0.0
                 _skew_z = float(curr.get("skew_25d_zscore", 0.0) or 0.0) if hasattr(curr, "get") else 0.0
+                _ext_comm = max(0.0, float(getattr(self, "_external_committed_margin_usdt", 0.0) or 0.0))
                 _pdec = _pyramider.evaluate(
                     mark_px=current_price,
                     avg_entry_px=self.entry_price,
@@ -1205,6 +1248,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     state=_pstate,
                     oi_flush_pct=_oi_flush,
                     skew_25d_zscore=_skew_z,
+                    committed_margin_usdt=_ext_comm,
                 )
                 self._peak_favorable_px = _pstate.peak_favorable_px
                 if _pdec["action"] == "DELEVERAGE" and float(_pdec["delta_qty"]) >= _min_qty:
@@ -1285,6 +1329,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                 atr=atr,
                                 state=_pstate,
                                 cfg=_pyramider.cfg,
+                                committed_margin_usdt=_ext_comm,
                             )
                             if _pstate.latched_base_sl > 0.0:
                                 self.active_stop_loss = float(_pstate.latched_base_sl)

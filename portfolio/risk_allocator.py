@@ -12,6 +12,14 @@ _logger = logging.getLogger(__name__)
 DEFAULT_DUST_NOTIONAL_USDT: float = 5.0
 
 
+def _safe_finite_float(val: Any, default: float) -> float:
+    try:
+        out = float(val)
+    except (TypeError, ValueError):
+        return default
+    return out if math.isfinite(out) else default
+
+
 def compute_conformal_var_leverage_cap(
     returns_series: Sequence[float] | Any,
     *,
@@ -42,14 +50,16 @@ def compute_conformal_var_leverage_cap(
 
     _side_s = -1.0 if str(proposed_side or "LONG").strip().upper() in ("SHORT", "SELL") else 1.0
     losses = np.maximum(0.0, -(_side_s * arr))
-    alpha = max(1e-4, min(0.25, float(target_alpha)))
+    alpha = max(1e-4, min(0.25, _safe_finite_float(target_alpha, 0.025)))
     q_target = 1.0 - alpha
     # Finite-sample conformal correction: ceil((n + 1) * (1 - alpha)) / n capped <= 1.0
     q_conformal = min(1.0, max(q_target, math.ceil((n + 1) * q_target) / max(1, n)))
 
     exponents = np.arange(n - 1, -1, -1, dtype=np.float64)
-    weights = np.power(max(0.5, min(0.999, float(decay))), exponents)
-    weights /= np.sum(weights)
+    decay_f = max(0.5, min(0.999, _safe_finite_float(decay, 0.94)))
+    weights = np.power(decay_f, exponents)
+    w_sum = float(np.sum(weights))
+    weights = weights / w_sum if (math.isfinite(w_sum) and w_sum > 0.0) else np.full(n, 1.0 / n)
 
     order = np.argsort(losses, kind="mergesort")
     sorted_losses = losses[order]
@@ -62,8 +72,11 @@ def compute_conformal_var_leverage_cap(
     full_vol = float(np.std(arr)) if n >= 5 else 0.01
     vol_ratio = recent_vol / max(full_vol, 1e-8)
 
-    raw_cap = float(max_tail_loss_pct) / max(conformal_var, 1e-4)
-    lev_cap = max(float(min_leverage), min(float(max_leverage), raw_cap))
+    tail_loss_f = max(0.0, _safe_finite_float(max_tail_loss_pct, 0.04))
+    min_lev_f = max(0.0, _safe_finite_float(min_leverage, 0.25))
+    max_lev_f = max(min_lev_f, _safe_finite_float(max_leverage, 3.0))
+    raw_cap = tail_loss_f / max(conformal_var, 1e-4)
+    lev_cap = max(min_lev_f, min(max_lev_f, raw_cap))
     return {
         "conformal_var_pct": round(conformal_var, 6),
         "leverage_cap": round(lev_cap, 4),
@@ -109,7 +122,7 @@ def apply_correlation_discount(
         return {"adjusted_notional": req, "discount_factor": 1.0, "correlated_peers": []}
 
     sym_u = _normalize_symbol(symbol)
-    side_sign = -1.0 if str(proposed_side or "LONG").strip().upper() == "SHORT" else 1.0
+    side_sign = -1.0 if str(proposed_side or "LONG").strip().upper() in ("SHORT", "SELL") else 1.0
     corr_sum = 0.0
     peers: list[dict[str, Any]] = []
 
@@ -374,31 +387,51 @@ def compute_hrp_herc_weights(
     max_weight: float = 0.65,
 ) -> dict[str, float]:
     """Inverse-variance / HRP-style regularized allocation with linear-to-diagonal covariance shrinkage."""
-    symbols = [s for s, vals in returns_matrix.items() if vals and len(vals) >= 5]
+    clean_matrix = {
+        s: [float(x) for x in vals if _is_finite_number(x)]
+        for s, vals in (returns_matrix or {}).items()
+        if vals
+    }
+    symbols = [s for s, vals in clean_matrix.items() if len(vals) >= 5]
     if not symbols:
         return {}
     if len(symbols) == 1:
         return {symbols[0]: 1.0}
-    n = min(len(returns_matrix[s]) for s in symbols)
-    import math
-    means = {s: sum(returns_matrix[s][-n:]) / n for s in symbols}
+    n = min(len(clean_matrix[s]) for s in symbols)
+    shrink_f = max(0.0, min(1.0, _safe_finite_float(shrinkage, 0.25)))
+    min_w = max(0.0, _safe_finite_float(min_weight, 0.0))
+    max_w = max(min_w, _safe_finite_float(max_weight, 1.0))
+    means = {s: sum(clean_matrix[s][-n:]) / n for s in symbols}
     variances = {}
     for s in symbols:
-        xs = returns_matrix[s][-n:]
+        xs = clean_matrix[s][-n:]
         mu = means[s]
         var = sum((x - mu) ** 2 for x in xs) / max(1, n - 1)
-        variances[s] = max(1e-10, var)
+        variances[s] = max(1e-10, var if math.isfinite(var) else 1e-10)
     avg_var = sum(variances.values()) / len(variances)
     shrunk_var = {
-        s: (1.0 - float(shrinkage)) * variances[s] + float(shrinkage) * avg_var
+        s: (1.0 - shrink_f) * variances[s] + shrink_f * avg_var
         for s in symbols
     }
     inv_v = {s: 1.0 / math.sqrt(shrunk_var[s]) for s in symbols}
     tot = sum(inv_v.values())
-    raw = {s: inv_v[s] / tot for s in symbols}
-    clipped = {s: max(float(min_weight), min(float(max_weight), w)) for s, w in raw.items()}
-    ctot = sum(clipped.values())
-    return {s: round(w / ctot, 6) for s, w in clipped.items()}
+    if not math.isfinite(tot) or tot <= 0.0:
+        eq = round(1.0 / len(symbols), 6)
+        weights = {s: eq for s in symbols}
+    else:
+        raw = {s: inv_v[s] / tot for s in symbols}
+        clipped = {s: max(min_w, min(max_w, w)) for s, w in raw.items()}
+        ctot = sum(clipped.values())
+        if not math.isfinite(ctot) or ctot <= 0.0:
+            eq = round(1.0 / len(symbols), 6)
+            weights = {s: eq for s in symbols}
+        else:
+            weights = {s: round(w / ctot, 6) for s, w in clipped.items()}
+    diff = round(1.0 - sum(weights.values()), 6)
+    if diff != 0.0 and weights:
+        top_sym = max(weights, key=lambda k: weights[k])
+        weights[top_sym] = round(max(0.0, weights[top_sym] + diff), 6)
+    return weights
 
 
 def compute_wasserstein_cvar_cap(

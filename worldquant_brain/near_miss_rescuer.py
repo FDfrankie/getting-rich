@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import re
 import sqlite3
 from pathlib import Path
@@ -68,6 +69,31 @@ def _norm_skel(expr: str) -> str:
     return re.sub(r"\b\d+(?:\.\d+)?\b", "N", re.sub(r"\s+", "", str(expr or "")))
 
 
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        out = float(default if val is None else val)
+        return out if math.isfinite(out) else float(default)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _strip_outer_neg_parens(expr: str) -> str:
+    if expr.startswith("-(") and expr.endswith(")"):
+        depth = 0
+        for idx, ch in enumerate(expr[1:], start=1):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    if idx == len(expr) - 1:
+                        return expr[2:-1].strip()
+                    break
+    if expr.startswith("-") and not expr.startswith("-("):
+        return expr[1:].strip()
+    return f"-({expr})"
+
+
 def build_near_miss_rescue_mutations(
     expression: str,
     *,
@@ -79,9 +105,9 @@ def build_near_miss_rescue_mutations(
 ) -> list[dict[str, Any]]:
     """Generate targeted BRAIN playbook rescue mutations for NEAR_MISS, FAILED_CHECKS/CORR, high-TO PENDING, and strong-negative sign-flip gems."""
     expr = str(expression or "").strip()
-    sh_val = float(sharpe or 0.0)
-    fit_val = float(fitness or 0.0)
-    tvr_val = float(turnover or 0.0)
+    sh_val = _safe_float(sharpe, 0.0)
+    fit_val = _safe_float(fitness, 0.0)
+    tvr_val = _safe_float(turnover, 0.0)
     reg_u = str(region or "USA").strip().upper() or "USA"
     if not expr:
         return []
@@ -91,10 +117,10 @@ def build_near_miss_rescue_mutations(
         min_neg_mag = 1.65 if reg_u in {"KOR", "TWN"} else 1.35
         if abs(sh_val) < min_neg_mag or fit_val > -0.75:
             return []
-        neg_expr = expr[2:-1].strip() if (expr.startswith("-(") and expr.endswith(")")) else (expr[1:].strip() if expr.startswith("-") else f"-({expr})")
+        neg_expr = _strip_outer_neg_parens(expr)
         out.append({"strategy": "neg_sign_flip", "expression": neg_expr})
         if reg_u == "CHN":
-            out.append({"strategy": "chn_robust_sign_flip", "expression": f"if_else(abs(returns) < 0.095, {neg_expr}, nan)"})
+            out.append({"strategy": "chn_robust_sign_flip", "expression": f"trade_when(and(less(abs(returns), 0.095), greater(volume, 0)), {neg_expr}, -1)"})  # P209_NO_INVALID_NAN
         if "ts_decay_linear(" not in neg_expr:
             out.append({"strategy": "neg_flip_decay6", "expression": f"ts_decay_linear(({neg_expr}), 6)"})
         return out
@@ -187,6 +213,7 @@ def load_near_miss_rescue_batch(
     seen_hashes: set[str] = set()
     try:
         conn = sqlite3.connect(str(db_p), timeout=5.0)
+        conn.execute("PRAGMA busy_timeout=5000")
     except Exception as exc:
         _logger.debug("load_near_miss_rescue_batch open failed: %s", exc)
         return []
@@ -313,7 +340,7 @@ def load_near_miss_rescue_batch(
                 if not m_expr:
                     continue
                 sett = dict(base_sett) if isinstance(base_sett, dict) else {}
-                sett["region"] = reg
+                sett["region"] = reg_u
                 sett.setdefault("delay", 1)
                 for _ov_k in ("neutralization", "truncation", "decay"):
                     if _ov_k in mut and mut[_ov_k] is not None:
@@ -336,7 +363,7 @@ def load_near_miss_rescue_batch(
                 _ov_sig = ""
                 if any(k in mut for k in ("neutralization", "truncation", "decay")):
                     _ov_sig = f"|N={sett.get('neutralization','')}|T={sett.get('truncation','')}|D={sett.get('decay','')}"
-                h = hashlib.sha256(f"{reg}|{_norm_skel(m_expr)}{_ov_sig}".encode("utf-8")).hexdigest()[:16]
+                h = hashlib.sha256(f"{reg_u}|{_norm_skel(m_expr)}{_ov_sig}".encode("utf-8")).hexdigest()[:16]
                 if h in seen_hashes or h in tried_history:
                     continue
                 if anchor_reg is None:
@@ -359,13 +386,13 @@ def load_near_miss_rescue_batch(
                 break
         if new_hist:
             try:
-                conn.executemany(
-                    "INSERT OR IGNORE INTO near_miss_rescue_history (rescue_hash, expression, region, created_at) VALUES (?, ?, ?, ?)",
-                    new_hist,
-                )
-                conn.commit()
-            except Exception:
-                pass
+                with conn:
+                    conn.executemany(
+                        "INSERT OR IGNORE INTO near_miss_rescue_history (rescue_hash, expression, region, created_at) VALUES (?, ?, ?, ?)",
+                        new_hist,
+                    )
+            except Exception as _hist_exc:
+                _logger.warning("near_miss_rescue_history write failed: %s", _hist_exc)
     except Exception as exc:
         _logger.warning("load_near_miss_rescue_batch query warning: %s", exc)
     finally:
@@ -437,7 +464,7 @@ def _synthesize_parametric_pv_candidates(
         else:
             expr = f"group_rank(ts_decay_linear({core}, {d_len}), {grp})"
         if reg_u == "CHN" and "0.095" not in expr:
-            expr = f"if_else(abs(returns) < 0.095, {expr}, nan)"
+            expr = f"trade_when(and(less(abs(returns), 0.095), greater(volume, 0)), {expr}, -1)"  # P209_NO_INVALID_NAN
         out.append(expr)
         if len(out) >= count:
             break
@@ -511,8 +538,8 @@ def _build_offline_pv_candidates(
     )
     if reg_u == "CHN":
         baselines = (
-            "if_else(abs(returns) < 0.095, ts_decay_linear(group_rank(-ts_zscore(close / vwap, 20), sector), 8), nan)",
-            "if_else(abs(returns) < 0.095, ts_decay_linear(group_neutralize(-rank(ts_rank(returns, 21)), sector), 6), nan)",
+            "trade_when(and(less(abs(returns), 0.095), greater(volume, 0)), ts_decay_linear(group_rank(-ts_zscore(close / vwap, 20), sector), 8), -1)",
+            "trade_when(and(less(abs(returns), 0.095), greater(volume, 0)), ts_decay_linear(group_neutralize(-rank(ts_rank(returns, 21)), sector), 6), -1)",
             "trade_when(volume > adv20 * 0.5, ts_decay_linear(group_rank(-ts_delta(close, 10), sector), 8), abs(returns) > 0.095)",
         ) + baselines
     for b in baselines:

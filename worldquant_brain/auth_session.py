@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -178,13 +179,18 @@ def _parse_retry_after(header_val: str | None, default: float = 2.0, cap: float 
         return default
     raw = str(header_val).strip()
     try:
-        return min(max(float(raw), 0.1), cap)
+        val = float(raw)
+        if not math.isfinite(val):
+            return default
+        return min(max(val, 0.1), cap)
     except ValueError:
         try:
             from datetime import datetime, timezone
             from email.utils import parsedate_to_datetime
             dt = parsedate_to_datetime(raw)
             delta = (dt - datetime.now(dt.tzinfo or timezone.utc)).total_seconds()
+            if not math.isfinite(delta):
+                return default
             return min(max(delta, 0.5), cap)
         except Exception:
             return default
@@ -495,7 +501,7 @@ class BrainAuthSessionMixin:
         return bool(self.authenticated and not self.offline_mode)
 
 
-    def _consume_local_signin_budget(self) -> None:
+    def _consume_local_signin_budget(self, *, dry_run: bool = False) -> None:
         """Hard local guard: max 4 POST /authentication calls per UTC day and >=900s min gap."""
         from datetime import datetime as _dt, timezone as _tz
 
@@ -522,8 +528,15 @@ class BrainAuthSessionMixin:
                 )
             if last_ep > 0.0 and (now_ep - last_ep) < min_gap:
                 wait_left = int(min_gap - (now_ep - last_ep))
+                wait_until = _dt.fromtimestamp(last_ep + min_gap, tz=_tz.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 self.last_auth_error = f"LOCAL_SIGNIN_COOLDOWN_{wait_left}s"
-                raise RuntimeError(f"Local sign-in cooldown active ({wait_left}s remaining); skipping POST /authentication.")
+                raise AuthDailyLimitError(
+                    f"Local sign-in cooldown active ({wait_left}s remaining); skipping POST /authentication.",
+                    blocked_until_utc=wait_until,
+                    reason="LOCAL_SIGNIN_COOLDOWN",
+                )
+            if dry_run:
+                return
             state["signin_utc_date"] = today_str
             state["signin_attempts_today"] = cnt + 1
             state["last_signin_epoch"] = now_ep
@@ -568,8 +581,7 @@ class BrainAuthSessionMixin:
                         self._auth_obtained_at_monotonic = time.monotonic()
                         _t_ck = self._extract_session_cookies(self.session).get("t", "")
                         _exp_v = extract_jwt_exp(_t_ck)
-                        if _exp_v:
-                            self._jwt_exp_epoch = _exp_v
+                        self._jwt_exp_epoch = float(_exp_v) if _exp_v else 0.0
                         self._save_persisted_cookies()
                         self._clear_auth_429_block()
                         logger.info("Reused persisted WorldQuant BRAIN session cookies (0 POST /authentication calls)")
@@ -579,10 +591,14 @@ class BrainAuthSessionMixin:
                         logger.info("Persisted WorldQuant BRAIN cookies expired (HTTP 401); clearing before fresh login.")
                         self.authenticated = False
                         self._clear_session_cookies()
-                    elif _pcode == 403 or _pcode >= 500:
+                    elif _pcode == 403:
                         self.authenticated = False
                         self._clear_session_cookies()
-                        logger.warning("GET /users/self HTTP %s; cleared stale cookies & skipping POST /authentication to protect daily quota.", _pcode)
+                        logger.warning("GET /users/self HTTP 403; cleared stale cookies & skipping POST /authentication to protect daily quota.")
+                        return False
+                    elif _pcode >= 500:
+                        self.authenticated = False
+                        logger.warning("GET /users/self transient HTTP %s; keeping cookies & skipping POST /authentication to protect daily quota.", _pcode)
                         return False
                     elif _pcode != 200:
                         self.authenticated = False
@@ -594,6 +610,7 @@ class BrainAuthSessionMixin:
                     return False
 
             self._check_and_record_auth_attempt()
+            self._consume_local_signin_budget(dry_run=True)
 
             t0 = time.monotonic()
             self._consume_local_signin_budget()
@@ -657,8 +674,7 @@ class BrainAuthSessionMixin:
                 self._auth_obtained_at_monotonic = time.monotonic()
                 _t_v = self._extract_session_cookies(self.session).get('t', '')
                 _e_v = extract_jwt_exp(_t_v)
-                if _e_v:
-                    self._jwt_exp_epoch = _e_v
+                self._jwt_exp_epoch = float(_e_v) if _e_v else 0.0
                 self._save_persisted_cookies()
                 self._clear_auth_429_block()
                 logger.info("WorldQuant authentication successful in %.2fs", elapsed)

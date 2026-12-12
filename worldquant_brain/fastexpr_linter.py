@@ -104,10 +104,11 @@ def lint_fastexpr(
     sett = dict(settings or {})
     is_cons = is_consultant_mode() if consultant_mode is None else bool(consultant_mode)
     errors: list[str] = []
-    if "VEC:" in str(expression or "").upper():
-        errors.append("FE04: Raw VEC: prefix must be stripped and wrapped in vec_* operator")
     warnings: list[str] = []
     rules: list[str] = []
+    if "VEC:" in str(expression or "").upper():
+        errors.append("FE04: Raw VEC: prefix must be stripped and wrapped in vec_* operator")
+        rules.append("FE04")
 
     if not expr:
         return {"ok": False, "errors": ["FE15: empty expression"], "warnings": [], "rules_triggered": ["FE15"]}
@@ -134,7 +135,7 @@ def lint_fastexpr(
     for _fn_name, _req_kws in _FE01_NAMED_KWARGS.items():
         for arg_str in _extract_func_calls(expr, _fn_name):
             args = _split_top_args(arg_str)
-            if len(args) >= 2 and not any(a.replace(" ", "").lower().startswith(_req_kws) for a in args[1:]):
+            if len(args) >= 2 and not all(re.sub(r"\s+", "", a).lower().startswith(_req_kws) for a in args[1:]):
                 errors.append(
                     f"FE01: {_fn_name}() optional parameter must be named ({'/'.join(k.rstrip('=') for k in _req_kws)}=...), got: {_fn_name}({arg_str})"
                 )
@@ -181,7 +182,7 @@ def lint_fastexpr(
             rules.append("FE04")
 
     # FE05: Literal division by zero guard
-    if re.search(r"/\s*0(?:\.0+)?(?:\s|$|\))", expr):
+    if re.search(r"/\s*0(?:\.0+)?(?![0-9.])", expr):
         errors.append("FE05: literal division by zero")
         rules.append("FE05")
 
@@ -261,18 +262,21 @@ def lint_fastexpr(
 
     # FE12: Turnover control warning for un-decayed short-window ts_delta(..., 1..5)
     if _FAST_DELTA_RE.search(expr) and "ts_decay_linear" not in expr.lower() and "hump(" not in expr.lower():
-        decay_val = int(sett.get("decay", 0) or 0) if sett else 0
+        try:
+            decay_val = int(float(sett.get("decay", 0) or 0)) if sett else 0
+        except (TypeError, ValueError):
+            decay_val = 0
         if decay_val < 6:
             warnings.append(f"FE12: short-window ts_delta with decay={decay_val}<6 and no ts_decay_linear/hump risks >90% turnover")
             rules.append("FE12")
 
-    # P137/P138 FE14: maxTrade="ON" required for ASI/KOR/TWN/HKG when explicitly provided
+    # P137/P138 FE17: maxTrade="ON" required for ASI/KOR/TWN/HKG when explicitly provided
     if sett and "maxTrade" in sett:
         _reg_u = str(sett.get("region") or "").strip().upper()
         _mt = str(sett.get("maxTrade") or "OFF").strip().upper()
         if _reg_u in ("ASI", "KOR", "TWN", "HKG") and _mt != "ON":
-            errors.append(f"FE14: region {_reg_u} requires maxTrade='ON' (got '{_mt}')")
-            rules.append("FE14")
+            errors.append(f"FE17: region {_reg_u} requires maxTrade='ON' (got '{_mt}')")
+            rules.append("FE17")
     if sett:
         _reg_u = str(sett.get("region") or "").strip().upper()
         _uni = str(sett.get("universe") or "").strip().upper()
@@ -282,10 +286,44 @@ def lint_fastexpr(
                 warnings.append(f"FE16: universe '{_uni}' not in official {_reg_u} universes {_rp_u.universes}")
                 rules.append("FE16")
 
-    # P137 FE15: rank(vector_neut(...)) anti-pattern warning (breaks orthogonality)
+    # P137 FE18: rank(vector_neut(...)) anti-pattern warning (breaks orthogonality)
     if re.search(r"\brank\s*\(\s*vector_neut\s*\(", expr, flags=re.IGNORECASE):
-        warnings.append("FE15: rank(vector_neut(...)) breaks linear orthogonality; wrap vector_neut outside rank or use zscore")
-        rules.append("FE15")
+        warnings.append("FE18: rank(vector_neut(...)) breaks linear orthogonality; wrap vector_neut outside rank or use zscore")
+        rules.append("FE18")
+
+    # P215 FE19: Operator count & compute complexity gate (prevents 64-op & resource-timeout failures)
+    _fe19_func_calls = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", expr)
+    _fe19_sym_ops = re.findall(r"(?:==|!=|<=|>=|&&|\|\||[+\-*/^?:<>])", expr)
+    _fe19_est_ops = len(_fe19_func_calls) + len(_fe19_sym_ops)
+    if _fe19_est_ops > 60:
+        errors.append(
+            f"FE19: estimated operator count {_fe19_est_ops} exceeds safe cap 60 (BRAIN hard limit 64)"
+        )
+        rules.append("FE19")
+    _fe19_lower_calls = [c.lower() for c in _fe19_func_calls]
+    _fe19_ts_reg_cnt = sum(1 for c in _fe19_lower_calls if c == "ts_regression")
+    if _fe19_ts_reg_cnt >= 3:
+        errors.append(
+            f"FE19: {_fe19_ts_reg_cnt} ts_regression() calls risk BRAIN compute resource timeout (max 2)"
+        )
+        rules.append("FE19")
+    _fe19_heavy_set = {
+        "ts_regression",
+        "ts_corr",
+        "ts_covariance",
+        "group_neutralize",
+        "group_backfill",
+        "group_zscore",
+        "group_rank",
+        "group_regression",
+        "vector_neut",
+    }
+    _fe19_heavy_cnt = sum(1 for c in _fe19_lower_calls if c in _fe19_heavy_set)
+    if _fe19_heavy_cnt >= 6:
+        errors.append(
+            f"FE19: {_fe19_heavy_cnt} stacked heavy ts/group operators risk BRAIN resource timeout (max 5)"
+        )
+        rules.append("FE19")
 
     return {
         "ok": len(errors) == 0,

@@ -11,6 +11,7 @@ import argparse
 import json
 import logging
 import logging.handlers
+import math
 import os
 import faulthandler
 import sys
@@ -216,16 +217,26 @@ def evaluate_microstructure_entry_guard(
     min_cooldown_sec: float = 180.0,
 ) -> tuple[bool, str]:
     """P60 (V107-V108 A69/A77/A84): Block fee-bleeding churn and adverse funding-carry entries."""
-    if seconds_since_last_close < min_cooldown_sec:
-        return False, f"COOLDOWN_ACTIVE:{seconds_since_last_close:.0f}s<{min_cooldown_sec:.0f}s"
+    if not (math.isfinite(float(seconds_since_last_close)) and math.isfinite(float(min_cooldown_sec))):
+        return False, "NON_FINITE_COOLDOWN"
+    if float(seconds_since_last_close) < float(min_cooldown_sec):
+        return False, f"COOLDOWN_ACTIVE:{float(seconds_since_last_close):.0f}s<{float(min_cooldown_sec):.0f}s"
+    if not (math.isfinite(float(expected_edge_bps)) and math.isfinite(float(round_trip_fee_bps)) and math.isfinite(float(min_edge_to_fee_ratio))):
+        return False, "NON_FINITE_EDGE_OR_FEE"
     min_req_bps = max(0.0, float(round_trip_fee_bps) * float(min_edge_to_fee_ratio))
     if float(expected_edge_bps) < min_req_bps:
-        return False, f"EDGE_BELOW_FEE_FLOOR:{expected_edge_bps:.1f}bps<{min_req_bps:.1f}bps"
-    side_u = str(proposed_side or "").upper()
+        return False, f"EDGE_BELOW_FEE_FLOOR:{float(expected_edge_bps):.1f}bps<{min_req_bps:.1f}bps"
+    if not (math.isfinite(float(funding_rate_8h)) and math.isfinite(float(max_adverse_funding_8h))):
+        return False, "NON_FINITE_FUNDING_RATE"
+    side_u = str(proposed_side or "").strip().upper()
+    if side_u == "BUY":
+        side_u = "LONG"
+    elif side_u == "SELL":
+        side_u = "SHORT"
     if side_u == "LONG" and float(funding_rate_8h) > float(max_adverse_funding_8h):
-        return False, f"ADVERSE_LONG_FUNDING:{funding_rate_8h:.5f}"
+        return False, f"ADVERSE_LONG_FUNDING:{float(funding_rate_8h):.5f}"
     if side_u == "SHORT" and float(funding_rate_8h) < -float(max_adverse_funding_8h):
-        return False, f"ADVERSE_SHORT_FUNDING:{funding_rate_8h:.5f}"
+        return False, f"ADVERSE_SHORT_FUNDING:{float(funding_rate_8h):.5f}"
     return True, "OK"
 
 
@@ -285,7 +296,9 @@ def build_pnl_snapshot(
             pnl_usdt = sum(float(r["equity_usdt"]) - initial_total_equity for r in per_symbol)
             total_equity = initial_total_equity + pnl_usdt
         else:
-            total_equity = total_equity / n_syms
+            shared_bal = sum(float(r["balance_usdt"]) for r in per_symbol) / n_syms
+            total_unrealized = sum(float(r["equity_usdt"]) - float(r["balance_usdt"]) for r in per_symbol)
+            total_equity = shared_bal + total_unrealized
             pnl_usdt = total_equity - initial_total_equity
     else:
         pnl_usdt = total_equity - initial_total_equity
@@ -564,7 +577,8 @@ def _sync_headless_reconciliation(
                 rm.initial_capital = rem_eq
                 rm.peak_capital = rem_eq
                 rm.current_capital = rem_eq
-                rm.is_halted = False
+                if not bool(getattr(rm, "kill_switch_triggered", False)):
+                    rm.is_halted = False
                 b._risk_capital_anchored = True
             bsym = _normalize_recon_symbol(getattr(b, "symbol", "BTC/USDT"))
             target_pos = remote_map.get(bsym, 0.0)
@@ -572,6 +586,21 @@ def _sync_headless_reconciliation(
             b.position_side = "LONG" if target_pos > 0.0 else ("SHORT" if target_pos < 0.0 else "FLAT")
             if b.position_side == "FLAT":
                 b.entry_price = 0.0
+                b.active_stop_loss = None
+                b.active_take_profit = None
+                b.partial_tp_taken = False
+                b.pyramided = False
+                b.pyramid_managed_stop = False
+                if hasattr(b, "_bars_held"):
+                    b._bars_held = 0
+                if hasattr(b, "_pyramid_state"):
+                    b._pyramid_state = None
+                if hasattr(b, "entry_fee_usdt"):
+                    b.entry_fee_usdt = 0.0  # P170_CRYPTO_FEE_AND_DRIFT_GUARD
+                if hasattr(b, "_entry_fee_usdt"):
+                    b._entry_fee_usdt = 0.0
+                if hasattr(b, "_entry_bar_ts"):
+                    b._entry_bar_ts = None
             elif bsym in remote_entry_map:
                 b.entry_price = remote_entry_map[bsym]
             if abs(target_pos) > 0.0:
@@ -672,9 +701,13 @@ def _run_headless_crypto_loop(
             if _ap_p.exists():
                 _ap_cfg = json.loads(_ap_p.read_text(encoding="utf-8"))
                 if _ap_cfg.get("live_order_entry_approved") is False:
+                    from datetime import datetime as _dt, timezone as _tz
+                    _halt_ts = _dt.now(_tz.utc)
                     for _bt in getattr(mgr, "bots", {}).values():
                         _rm = getattr(_bt, "risk_manager", None)
                         if _rm is not None:
+                            _rm.is_halted = True
+                            _rm.halted_at = _halt_ts
                             _rm.kill_switch_triggered = True
                     _emit_log(bot_logger, "warning", "[LIVE_ENTRY_GUARD] approved_crypto_profiles.json live_order_entry_approved=false -> BITUNIX_LIVE new entries blocked")
         except Exception as _lg_exc:
@@ -710,6 +743,8 @@ def _run_headless_crypto_loop(
             _statarb_runner = CrossSectionalStatArbRunner(excluded_symbols=syms, order_manager=_sa_om)
         except Exception as _sa_exc:
             _emit_log(bot_logger, "warning", f"[STATARB_INIT_WARN] {_sa_exc}")
+    _p170_prof_path = BASE_DIR / "data_persistence" / "approved_crypto_profiles.json"
+    _p170_prof_mtime = _p170_prof_path.stat().st_mtime if _p170_prof_path.exists() else 0.0
     cycle = 0
     last_snap: dict[str, Any] = {}
     while True:
@@ -780,6 +815,19 @@ def _run_headless_crypto_loop(
                 f"pnl={sign}{last_snap['pnl_usdt']:.2f} USDT ({sign}{last_snap['pnl_pct']:.2f}%) | {sym_details}"
             )
             _emit_log(bot_logger, "info", cycle_msg)
+        if iterations is None and _p170_prof_path.exists():
+            try:
+                _cur_mt = _p170_prof_path.stat().st_mtime
+                if _cur_mt > _p170_prof_mtime + 1.0:
+                    _all_flat = all(
+                        str(getattr(_b, "position_side", "FLAT") or "FLAT").upper() == "FLAT"
+                        for _b in getattr(mgr, "bots", {}).values()
+                    )
+                    if _all_flat:
+                        _emit_log(bot_logger, "warning", "[CRYPTO_PROFILE_DRIFT_RELOAD] approved_crypto_profiles.json updated while all directional bots FLAT -> exiting cleanly for scheduler reload")
+                        break
+            except Exception:
+                pass
         if iterations is not None and cycle >= iterations:
             break
         time.sleep(effective_interval)

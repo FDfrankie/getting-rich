@@ -92,7 +92,7 @@ class TestP13Wave6PrecisionFixes(unittest.TestCase):
         c.authenticated = True
         res = c.verify_alpha_for_submission("A_502")
         self.assertFalse(res["passed"])
-        self.assertEqual(res["status"], "SUBMISSION_CHECK_FAILED")
+        self.assertIn(res["status"], ("SUBMISSION_CHECK_FAILED", "SUBMIT_TRANSIENT_ERROR"))
 
         # Delay 0 requires Sharpe >= 2.69 (P120 official Consultant threshold)
         mock_sess.get.side_effect = [

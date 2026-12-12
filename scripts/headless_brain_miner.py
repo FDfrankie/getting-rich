@@ -21,19 +21,31 @@ except Exception as _reconf_exc:
 class _FlushingRotatingFileHandler(logging.handlers.RotatingFileHandler):
     def emit(self, record: logging.LogRecord) -> None:
         super().emit(record)
-        self.flush()
+        if getattr(self, "stream", None) is not None and not getattr(self.stream, "closed", False):
+            self.flush()
 
 
 def configure_brain_miner_runtime_log() -> Path:
     """Route miner log outside Google Drive sync folder to prevent 0-byte buffering & lock contention."""
-    runtime_dir = Path((os.getenv("QUANT_LOCAL_RUNTIME_DIR") or "").strip() or r"C:\quant_envs\runtime")
+    import tempfile
+
+    default_runtime = r"C:\quant_envs\runtime" if os.name == "nt" else str(Path.home() / ".antigravity_quant_runtime")
+    runtime_dir = Path((os.getenv("QUANT_LOCAL_RUNTIME_DIR") or "").strip() or default_runtime)
     if os.getenv("PYTEST_CURRENT_TEST"):
-        import tempfile
         runtime_dir = Path(tempfile.gettempdir()) / "quant_pytest_runtime"
-    runtime_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        runtime_dir = Path(tempfile.gettempdir()) / "antigravity_quant_runtime"
+        runtime_dir.mkdir(parents=True, exist_ok=True)
     log_path = runtime_dir / "headless_miner.log"
     root_log = logging.getLogger()
-    if not any(isinstance(h, _FlushingRotatingFileHandler) and getattr(h, "baseFilename", "") == str(log_path) for h in root_log.handlers):
+    norm_target = os.path.normcase(os.path.abspath(str(log_path)))
+    if not any(
+        isinstance(h, _FlushingRotatingFileHandler)
+        and os.path.normcase(os.path.abspath(getattr(h, "baseFilename", ""))) == norm_target
+        for h in root_log.handlers
+    ):
         fh = _FlushingRotatingFileHandler(str(log_path), maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8")
         fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
         root_log.addHandler(fh)

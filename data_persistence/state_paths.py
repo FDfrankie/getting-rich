@@ -32,7 +32,11 @@ def _atomic_sqlite_backup(src_db: Path, dst_db: Path, *, timeout: float = 10.0) 
             except sqlite3.OperationalError:
                 pass
             with closing(sqlite3.connect(str(tmp_path), timeout=timeout)) as dst_conn:
-                src_conn.backup(dst_conn)
+                try:
+                    dst_conn.execute("PRAGMA journal_mode = DELETE")
+                except sqlite3.OperationalError:
+                    pass
+                src_conn.backup(dst_conn, pages=256, sleep=0.05)
         _replace_with_retry(tmp_path, dst_db)
     finally:
         if tmp_path.exists():

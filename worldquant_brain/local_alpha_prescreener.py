@@ -725,6 +725,11 @@ def backtest_local_alpha(
     # STRICT delay=1: signal at T-1 earns return from T-1 to T
     w_lag = w.shift(1).fillna(0.0)
     rets = close_df.pct_change().replace([np.inf, -np.inf], np.nan).fillna(0.0)
+    # P208: Penalize extreme limit-up/down days (>=9.5% move) where positions cannot rebalance cleanly
+    limit_mask = rets.abs() >= 0.095
+    if bool(limit_mask.any().any()):
+        can_rebalance = ~(limit_mask.shift(1, fill_value=False).astype(bool))
+        w_lag = w_lag.where(can_rebalance, w_lag.shift(1).fillna(0.0))
     gross = (w_lag * rets).sum(axis=1)
     turnover = w_lag.diff().abs().sum(axis=1).fillna(0.0)  # P104: Double-sided turnover matching BRAIN
     net = gross - turnover * (float(cost_bps) / 10000.0)

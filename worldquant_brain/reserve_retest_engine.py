@@ -354,9 +354,11 @@ class ReserveRetestEngine:
                 jid = _job_id("RESERVE_10REGION_PORT", tgt, expr, "QUICK")
                 jobs.append((jid, "RESERVE_10REGION_PORT", str(r.get("alpha_id") or ""), tgt, "QUICK", expr, json.dumps(sett), round(base_prio + 11.0, 4)))
 
-        # (c) RESERVE_ORTHO_EVOLVE — pairwise orthogonal synthesis of distinct-skeleton top reserves
+        # (c) RESERVE_ORTHO_EVOLVE — pairwise orthogonal synthesis of distinct-skeleton, numeric-only top reserves
+        from worldquant_brain.multi_sim_client import is_non_numeric_metadata_field
         top_list = list(reserve_alphas)[: max(2, int(max_ortho_pairs ** 0.5) + 8)]
         pairs_added = 0
+        seen_ortho_skels: set[tuple[str, str]] = set()
         for i in range(len(top_list)):
             if pairs_added >= max_ortho_pairs:
                 break
@@ -366,6 +368,11 @@ class ReserveRetestEngine:
                 a, b = top_list[i], top_list[j]
                 ea, eb = _strip_ts_backfill_balanced(str(a.get("expression") or "").strip()), _strip_ts_backfill_balanced(str(b.get("expression") or "").strip())
                 if not ea or not eb or ea == eb:
+                    continue
+                if _canonical_skeleton(ea) == _canonical_skeleton(eb):
+                    continue
+                _toks_ab = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", f"{ea} {eb}")
+                if any(is_non_numeric_metadata_field(_tk) for _tk in _toks_ab):
                     continue
                 reg = str(a.get("region") or "USA").upper()
                 reg_b = str(b.get("region") or "USA").upper()
@@ -383,6 +390,10 @@ class ReserveRetestEngine:
                 ):
                     if contains_locked_above_gold_operator(synth_expr) or not lint_fastexpr(synth_expr, sett, consultant_mode=True).get("ok", False):
                         continue
+                    _sk_syn = _canonical_skeleton(synth_expr)
+                    if (reg, _sk_syn) in seen_ortho_skels:
+                        continue
+                    seen_ortho_skels.add((reg, _sk_syn))
                     jid = _job_id("RESERVE_ORTHO_EVOLVE", reg, synth_expr, "FULL")
                     jobs.append((jid, "RESERVE_ORTHO_EVOLVE", f"{a.get('alpha_id','')}+{b.get('alpha_id','')}", reg, "FULL", synth_expr, json.dumps(sett), prio))
                 pairs_added += 1

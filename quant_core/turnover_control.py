@@ -1,6 +1,8 @@
 """Shared turnover & fee-bleed control for Crypto USDT-M (1D) and BRAIN Panels (2D)."""
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pandas as pd
 
@@ -13,7 +15,11 @@ def hump_deadband(
     hump: float = 0.05,
 ) -> FrameOrSeries:
     """Strictly causal BRAIN-style hump() deadband eliminating micro-rebalance fee drag."""
-    h = max(0.0, float(hump))
+    try:
+        h_raw = float(hump)
+    except (TypeError, ValueError):
+        h_raw = 0.05
+    h = max(0.0, h_raw) if math.isfinite(h_raw) else 0.05
     arr = target_weights.to_numpy(dtype=float, copy=True)
     is_1d = arr.ndim == 1
     mat = arr[:, None] if is_1d else arr
@@ -38,26 +44,52 @@ def trade_when_mask(
     exit_trigger: FrameOrSeries | None = None,
 ) -> FrameOrSeries:
     """Causal equivalent of BRAIN trade_when(trigger, signal, exit_trigger)."""
-    trig = trigger.astype(bool)
-    sig = signal.astype(float)
-    out = sig.where(trig).ffill().fillna(0.0)
+    trig = trigger.astype("boolean").fillna(False).astype(bool)
+    if isinstance(signal, pd.DataFrame):
+        sig = signal.apply(pd.to_numeric, errors="coerce")
+    else:
+        sig = pd.to_numeric(signal, errors="coerce")
+    out = sig.where(trig)
     if exit_trigger is not None:
-        out = out.where(~exit_trigger.astype(bool), 0.0)
-    return out
+        exit_mask = exit_trigger.astype("boolean").fillna(False).astype(bool)
+        out = out.where(~exit_mask, 0.0)
+    return out.ffill().fillna(0.0)
 
 
 def turnover_kink_penalty(turnover: float, *, low_kink: float = 0.125, high_kink: float = 0.30) -> float:
     """Unified BRAIN IPS / Crypto fee-drag kink penalty (0.125 floor per v212/v213)."""
-    tv = max(0.0, float(turnover))
+    try:
+        tv_raw = float(turnover)
+        lk_raw = float(low_kink)
+        hk_raw = float(high_kink)
+    except (TypeError, ValueError):
+        return 1.0
+    if not (math.isfinite(tv_raw) and math.isfinite(lk_raw) and math.isfinite(hk_raw)):
+        return 1.0
+    tv = max(0.0, tv_raw)
+    lk = max(0.0, lk_raw)
+    hk = max(lk + 1e-9, hk_raw)
     if tv < 0.01:
         return 0.50
-    if tv <= low_kink:
+    if tv <= lk:
         return 0.0
-    if tv <= high_kink:
-        return 0.85 * ((tv - low_kink) / max(1e-9, high_kink - low_kink))
-    return 0.85 + 2.20 * ((tv - high_kink) / 0.40)
+    if tv <= hk:
+        return 0.85 * ((tv - lk) / max(1e-9, hk - lk))
+    return 0.85 + 2.20 * ((tv - hk) / 0.40)
 
 
 def emit_brain_cusum_trade_when(alpha_expr: str, *, z_window: int = 20, z_thresh: float = 2.0) -> str:
     """Emit Power-Pool-safe FastExpr gating an alpha on volatility-scaled return shocks."""
-    return f"trade_when(abs(ts_zscore(returns, {int(z_window)})) > {float(z_thresh):.2f}, {alpha_expr}, -1)"
+    expr = str(alpha_expr or "").strip()
+    if not expr:
+        raise ValueError("alpha_expr must be non-empty")
+    try:
+        win = max(2, int(z_window))
+    except (TypeError, ValueError):
+        win = 20
+    try:
+        thresh_raw = float(z_thresh)
+    except (TypeError, ValueError):
+        thresh_raw = 2.0
+    thresh = max(0.0, thresh_raw) if math.isfinite(thresh_raw) else 2.0
+    return f"trade_when(abs(ts_zscore(returns, {win})) > {thresh:.2f}, {expr}, -1)"

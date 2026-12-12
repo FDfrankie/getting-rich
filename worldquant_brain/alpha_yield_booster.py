@@ -13,8 +13,8 @@ _HIGH_YIELD_ATOMS: dict[str, list[str]] = {
     "FUND_QUALITY": [
         "ebitda / (assets + 0.001)",
         "cashflow_op / (cap + debt + 0.001)",
-        "(cashflow_op - operating_income) / (assets + 0.001)",
-        "operating_income / (sales + 0.001)",
+        "(cashflow_op - ebit) / (assets + 0.001)",
+        "ebit / (sales + 0.001)",
         "-1 * ts_delta(debt / (assets + 0.001), 60)",
         "sales / (assets + 0.001)",
         "-1 * ts_backfill(goodwill / (abs(sales) + 0.001), 60)",
@@ -23,7 +23,7 @@ _HIGH_YIELD_ATOMS: dict[str, list[str]] = {
         "ts_zscore(est_eps, 40)",
         "ts_delta(est_eps, 20) / (abs(est_eps) + 0.01)",
         "est_eps / (close + 0.001)",
-        "ts_regression(rank(ts_delta(anl4_qf_az_eps, 10)), rank(ts_delta(close, 10)), 40, rettype=0)",
+        "ts_regression(rank(ts_delta(ts_backfill(anl4_afv4_eps_mean, 5), 10)), rank(ts_delta(close, 10)), 40, rettype=0)",
     ],
     "SENTIMENT_OPT": [
         "ts_zscore(scl12_buzz, 40)",

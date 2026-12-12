@@ -53,17 +53,30 @@ class OrderExecutionService:
         mark_price: float,
         risk_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        if intent.caller == "BOT" and self.manual_controller.is_symbol_locked(intent.symbol):
+        spec = self._resolve_instrument(intent.symbol)
+        if intent.caller == "BOT" and (
+            self.manual_controller.is_symbol_locked(intent.symbol)
+            or self.manual_controller.is_symbol_locked(spec.display_symbol)
+        ):
             return {
                 "success": False,
                 "status": "BLOCKED_BY_MANUAL_OVERRIDE",
-                "error": f"{intent.symbol} is locked by manual_override",
+                "error": f"{spec.display_symbol} is locked by manual_override",
             }
 
-        spec = self._resolve_instrument(intent.symbol)
+        from decimal import InvalidOperation
+
         norm_qty = spec.normalize_quantity(intent.quantity)
-        ref_price = Decimal(str(intent.price if intent.price is not None else mark_price))
+        raw_px = intent.price if intent.price is not None else mark_price
+        try:
+            ref_price = Decimal(str(raw_px))
+        except (InvalidOperation, ValueError, TypeError):
+            return {"success": False, "status": "INVALID_PRICE", "error": f"Invalid reference price: {raw_px!r}"}
+        if not ref_price.is_finite() or ref_price <= 0:
+            return {"success": False, "status": "INVALID_PRICE", "error": f"Invalid reference price: {raw_px!r}"}
         norm_price = spec.normalize_price(ref_price)
+        if norm_qty <= 0:
+            return {"success": False, "status": "INVALID_QUANTITY", "error": "Normalized quantity must be > 0"}
         if not intent.reduce_only:
             spec.validate_order(norm_qty, norm_price)
 
@@ -110,11 +123,22 @@ class OrderExecutionService:
         """Stateful flatten workflow: FETCH_REMOTE_POSITIONS -> GENERATE_REDUCE_ONLY -> SUBMIT -> COMPLETE/PARTIAL/FAILED."""
         if client is None or not hasattr(client, "fetch_positions"):
             return {"status": "FAILED", "closed": [], "failed": ["CLIENT_UNAVAILABLE"]}
-        positions = client.fetch_positions() or []
+        try:
+            positions = client.fetch_positions() or []
+        except Exception as exc:
+            return {"status": "FAILED", "closed": [], "failed": [f"FETCH_POSITIONS_FAILED:{type(exc).__name__}"]}
         target_display = self._resolve_instrument(symbol).display_symbol if symbol is not None else None
         targets: list[tuple[dict[str, Any], float, InstrumentSpec]] = []
         for p in positions:
-            contracts_val = float(p.get("contracts", 0) or 0)
+            raw_amt = p.get("contracts")
+            if raw_amt is None:
+                raw_amt = p.get("qty")
+            if raw_amt is None:
+                raw_amt = p.get("positionAmt")
+            try:
+                contracts_val = float(raw_amt if raw_amt is not None else 0.0)
+            except (TypeError, ValueError):
+                continue
             if abs(contracts_val) <= 0:
                 continue
             raw_sym = str(p.get("symbol") or symbol or "BTC/USDT")
@@ -129,12 +153,15 @@ class OrderExecutionService:
         failed = []
         for pos, contracts_val, spec in targets:
             sym = spec.display_symbol
-            qty = abs(Decimal(str(pos.get("contracts"))))
+            qty = abs(Decimal(str(contracts_val)))
             raw_side = str(pos.get("side", "") or "").upper()
             is_short = contracts_val < 0 or raw_side in {"SHORT", "SELL"}
             side = "BUY" if is_short else "SELL"
             try:
                 norm_q = spec.normalize_quantity(qty)
+                if norm_q <= 0:
+                    failed.append({"symbol": sym, "error": "DUST_QUANTITY_ZERO_AFTER_STEP"})
+                    continue
                 res = self.order_manager.execute_with_idempotency(
                     client=client,
                     symbol=sym,
@@ -142,7 +169,7 @@ class OrderExecutionService:
                     order_type="MARKET",
                     amount=float(norm_q),
                     price=None,
-                    client_tag=f"flatten_{sym}_{int(datetime.now(timezone.utc).timestamp() // 5)}",
+                    client_tag=f"flatten_{sym.replace('/', '').replace(':', '')}_{int(datetime.now(timezone.utc).timestamp() // 5)}",
                     reduce_only=True,
                 )
                 if res.get("success"):
@@ -191,14 +218,17 @@ def build_binance_futures_order_params(
         raise ValueError(f"quantity must be positive, got {quantity}")
     otype = str(order_type).upper()
     endpoint = "/fapi/v1/algoOrder" if otype in CONDITIONAL_ORDER_TYPES else "/fapi/v1/order"
+    clean_symbol = str(symbol).split(":", 1)[0].replace("/", "").replace("-", "").strip().upper()
     params: dict[str, Any] = {
-        "symbol": str(symbol).replace("/", ""),
+        "symbol": clean_symbol,
         "side": str(side).upper(),
         "type": otype,
         "quantity": qty_f,
         "selfTradePreventionMode": "EXPIRE_MAKER",
     }
-    if otype == "LIMIT" and price is not None:
+    if otype == "LIMIT":
+        if price is None or not (math.isfinite(float(price)) and float(price) > 0.0):
+            raise ValueError(f"LIMIT order requires finite positive price, got {price!r}")
         params["price"] = float(price)
         params["timeInForce"] = "GTX" if post_only else "GTC"
     if hedge_mode:

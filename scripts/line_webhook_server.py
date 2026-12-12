@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-scripts/line_webhook_server.py (P139)
+scripts/line_webhook_server.py (P139, hardened P226)
 Lightweight standalone HTTP server for LINE Messaging API Webhook (`/line/webhook`).
 Pair with `cloudflared tunnel --url http://127.0.0.1:8788` so LINE can reach your local PC securely.
 """
@@ -12,6 +12,7 @@ import socket
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
@@ -20,16 +21,45 @@ if str(BASE_DIR) not in sys.path:
 from scripts.line_biometrics_reminder import _load_dotenv_if_present
 from notifications.line_bot_handler import process_line_webhook_payload
 
+MAX_BODY_BYTES = 1_048_576
+
+
+def _parse_content_length(header_val: str | None) -> tuple[int | None, str | None]:
+    raw_val = (header_val or "0").strip()
+    try:
+        length = int(raw_val)
+    except ValueError:
+        return None, "invalid_content_length"
+    if length < 0:
+        return None, "invalid_content_length"
+    if length > MAX_BODY_BYTES:
+        return None, "payload_too_large"
+    return length, None
+
+
+def _parse_port(raw_port: str | None, default: int = 8788) -> int:
+    try:
+        port = int((raw_port or str(default)).strip())
+        if 1 <= port <= 65535:
+            return port
+    except ValueError:
+        pass
+    return default
+
 
 class LineWebhookHandler(BaseHTTPRequestHandler):
+    def _send_json(self, code: int, obj: dict[str, Any]) -> None:
+        out = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
     def do_GET(self) -> None:
-        if self.path.rstrip("/") in ("", "/health", "/line/webhook"):
-            body = json.dumps({"ok": True, "service": "line_webhook_p139"}).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+        clean_path = self.path.split("?", 1)[0].rstrip("/")
+        if clean_path in ("", "/health", "/line/webhook"):
+            self._send_json(200, {"ok": True, "service": "line_webhook_p139"})
             return
         self.send_response(404)
         self.end_headers()
@@ -39,16 +69,17 @@ class LineWebhookHandler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             return
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        raw = self.rfile.read(min(length, 1_048_576))
+        length, err = _parse_content_length(self.headers.get("Content-Length"))
+        if err == "invalid_content_length":
+            self._send_json(400, {"ok": False, "error": err})
+            return
+        if err == "payload_too_large" or length is None:
+            self._send_json(413, {"ok": False, "error": "payload_too_large"})
+            return
+        raw = self.rfile.read(length) if length > 0 else b""
         sig = str(self.headers.get("X-Line-Signature") or "")
         code, resp_obj = process_line_webhook_payload(raw, sig, root=BASE_DIR)
-        out = json.dumps(resp_obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(out)))
-        self.end_headers()
-        self.wfile.write(out)
+        self._send_json(code, resp_obj)
 
     def log_message(self, format: str, *args) -> None:
         print(f"[LINE_WEBHOOK] {self.address_string()} - {format % args}", flush=True)
@@ -68,14 +99,18 @@ class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
 def main() -> int:
     _load_dotenv_if_present(BASE_DIR)
     host = os.getenv("LINE_WEBHOOK_HOST", "127.0.0.1")
-    port = int(os.getenv("LINE_WEBHOOK_PORT", "8788") or "8788")
+    port = _parse_port(os.getenv("LINE_WEBHOOK_PORT"), default=8788)
     try:
         srv = ExclusiveThreadingHTTPServer((host, port), LineWebhookHandler)
     except OSError as exc:
         print(f"[LINE_WEBHOOK] Port {host}:{port} already in use ({exc}); another instance is serving. Exiting.", flush=True)
         return 0
     print(f"[LINE_WEBHOOK] Listening on http://{host}:{port}/line/webhook", flush=True)
-    srv.serve_forever()
+    with srv:
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            print("[LINE_WEBHOOK] Shutdown requested.", flush=True)
     return 0
 
 
