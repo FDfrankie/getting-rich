@@ -100,3 +100,22 @@ def test_p239_p240_sqlite_schema_and_kb_alpha_factory(tmp_path):
     assert "FAST" in REGION_CONFIGS["GLB"]["neuts"]
     assert "CROWDING" in REGION_CONFIGS["ASI"]["neuts"]
     assert "SLOW_AND_FAST" in REGION_CONFIGS["USA"]["neuts"]
+
+
+def test_p239_line_webhook_server_loopback_health():
+    import threading
+    import urllib.request
+    from scripts.line_webhook_server import ExclusiveThreadingHTTPServer, LineWebhookHandler
+
+    srv = ExclusiveThreadingHTTPServer(("127.0.0.1", 0), LineWebhookHandler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        port = srv.server_address[1]
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        assert resp.status == 200
+        assert data["ok"] is True
+    finally:
+        srv.shutdown()
+        srv.server_close()

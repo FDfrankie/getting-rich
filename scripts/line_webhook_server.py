@@ -48,9 +48,12 @@ def _parse_port(raw_port: str | None, default: int = 8788) -> int:
 
 
 class LineWebhookHandler(BaseHTTPRequestHandler):
+    timeout = 15.0
+
     def setup(self) -> None:
-        self.connection.settimeout(15.0)
         super().setup()
+        if getattr(self, "connection", None) is not None:
+            self.connection.settimeout(15.0)
 
     def _send_json(self, code: int, obj: dict[str, Any]) -> None:
         out = json.dumps(obj, ensure_ascii=False).encode("utf-8")
