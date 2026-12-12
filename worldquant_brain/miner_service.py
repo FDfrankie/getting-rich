@@ -1201,6 +1201,12 @@ def sync_vault_snapshot_to_drive(
                     _logger.debug('Suppressed non-fatal exception: %s', _exc)
         out["status_written"] = True
         out["pending_count"] = len(pending_alphas)
+        # AI_TUNED_FAILED_CHECKS_TELEMETRY_HOOK
+        try:
+            from worldquant_brain.failed_checks_exporter import export_failed_checks_feedback
+            export_failed_checks_feedback(src, status_path.parent / "failed_checks_feedback.json")
+        except Exception as _fc_exc:
+            _logger.debug("Failed checks feedback export skipped: %s", _fc_exc)
         try:
             feedback_path = status_path.parent / "brain_failed_checks_feedback.json"
             feedback_payload = build_failed_checks_feedback(src, now_utc=now_utc)

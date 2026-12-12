@@ -22,7 +22,7 @@
 - **運行期匯出回饋（`data_persistence/`）**：
   - `data_persistence/brain_pending_status.json`：待送出佇列、`pyramid_coverage` 金字塔覆蓋缺口、動態配槽與統計快照。
   - `data_persistence/qualified_alpha_formulas_vault.json`：已達標公式完整典藏金庫（含 Consultant Reserve）。
-  - `data_persistence/brain_failed_checks_feedback.json`：由 `miner_service.sync_vault_snapshot_to_drive()` 同步產出之近期 `FAILED_CHECKS` / `FAILED_CORR` 與卡住 `> 48h` `PENDING`（含 `RReoNlgn`、`xAl7r1Pn`、`E5mn6LYP`、`Jjo5kqEA` 等）精準死因回饋（含失敗 check 名稱、region、expression、settings、建議對策）。
+  - `data_persistence/failed_checks_feedback.json`：由 `miner_service.sync_vault_snapshot_to_drive()` 同步產出之近期 `FAILED_CHECKS` / `FAILED_CORR` 與卡住 `> 48h` `PENDING`（含 `RReoNlgn`、`xAl7r1Pn`、`E5mn6LYP`、`Jjo5kqEA` 等）精準死因回饋（含失敗 check 名稱、region、expression、settings、建議對策）。
 - **15 分鐘 AI 調參救援池（`ai_tuned_alphas/`）**：
   - 外部 15 分鐘調參批次投遞區（`ai_tuned_batch_*.json`），由 [`worldquant_brain/ai_tuned_pool_loader.py`](../worldquant_brain/ai_tuned_pool_loader.py) 載入並經 [`worldquant_brain/miner_service.py`](../worldquant_brain/miner_service.py) 以 **Priority 0.5** 優先派發 FULL 10Y Multi-Sim（`AI_TUNED_RESCUE` 保護，不經骨架去重丟棄）。
 - **知識庫與編譯腳本（`BRAIN_官方知識庫與研究紀錄/`）**：
@@ -39,7 +39,7 @@
 
 ## 3. 產出率提升 5 大鐵律（Five Iron Laws of Alpha Yield & Tuning）
 
-1. **禁止盲調：先讀 `data_persistence/brain_failed_checks_feedback.json` 再對症下藥**
+1. **禁止盲調：先讀 `data_persistence/failed_checks_feedback.json` 再對症下藥**
    - `CONCENTRATED_WEIGHT` → 將 `truncation` 收緊至 `0.03~0.05`，外層包 `rank(...)` / `group_rank(..., subindustry|industry)` / `winsorize(..., std=3|4)` 分散權重。
    - `HIGH_TURNOVER` → 提高 `decay` 至 `4~12`，加入 `hump(..., hump=0.002~0.005)` 或 `ts_decay_linear(..., 5~10)` / `trade_when(...)` 壓低換手率。
    - `LOW_2Y_SHARPE` → 縮短時間窗 lookback（如 `126/252` 降為 `20/40/63`），並避開近期已失效的純 PV 反轉樣板。
@@ -53,5 +53,5 @@
    - 嚴禁輸出 Expert+ 鎖定運算子（`regression_neut`, `ts_ir`, `ts_max`, `ts_min`, `clamp`, `keep`, `convert`, `scale_down`, `ts_kurtosis`, `ts_theilsen`, `ts_vector_neut`, `ts_vector_proj`, `group_sum`）與科學記號（如 `1e-6` 必須改為 `0.000001`）。
    - 任何進場批次之 `AI_TUNED_RESCUE` 必須保留於 `worldquant_brain/miner_service.py` 的 `is_rescue` 與 `_has_protected_job` 白名單內，不得被去重或局部快篩誤殺。
 5. **送審池衛生與 KB 全量利用**
-   - 凡卡在 `PENDING > 48h` 之候選（含 `RReoNlgn`、`xAl7r1Pn`、`E5mn6LYP`、`Jjo5kqEA` 等）須於 `brain_failed_checks_feedback.json` 揭露確切卡關主因，立即依原因分流淘汰或交由 15 分鐘調參生成低相關新變體修復，不可長期佔用佇列。
+   - 凡卡在 `PENDING > 48h` 之候選（含 `RReoNlgn`、`xAl7r1Pn`、`E5mn6LYP`、`Jjo5kqEA` 等）須於 `failed_checks_feedback.json` 揭露確切卡關主因，立即依原因分流淘汰或交由 15 分鐘調參生成低相關新變體修復，不可長期佔用佇列。
    - 每次全專案體檢必透過 FTS5（`scripts/query_kb_index.py`）程式化檢索 `42,771+` 筆知識庫並將新規與有效配方直接寫入程式碼或種子樣板。
