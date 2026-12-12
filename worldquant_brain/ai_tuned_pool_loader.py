@@ -1,0 +1,392 @@
+"""Drop-in loader for 15-minute AI-tuned BRAIN sim alphas (`ai_tuned_alphas/`).
+
+Reads `ai_tuned_batch_*.json` files from `<project_root>/ai_tuned_alphas`,
+enforces Gold-safe syntax & regional guardrails, deduplicates permanently via
+SQLite (`ai_tuned_ingest_history` in `alpha_vault.db`), and returns homogeneous
+`(region, universe, delay, simulationMode)` FULL-sim batches ready for
+`miner_service.py` Multi-Sim dispatch.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping
+
+_logger = logging.getLogger(__name__)
+
+_DEFAULT_POOL_DIR = Path(__file__).resolve().parents[1] / "ai_tuned_alphas"
+
+_MAX_TRADE_REQUIRED_REGIONS = frozenset({"ASI", "CHN", "JPN", "HKG", "KOR", "TWN"})
+
+_LOCKED_ABOVE_GOLD_OPS = frozenset({
+    "regression_neut",
+    "ts_ir",
+    "ts_max",
+    "ts_min",
+    "clamp",
+    "keep",
+    "convert",
+    "scale_down",
+    "ts_kurtosis",
+    "ts_theilsen",
+    "ts_vector_neut",
+    "ts_vector_proj",
+    "group_sum",
+})
+
+_SCI_NOTATION_RE = re.compile(r"(?<![A-Za-z0-9_])\d+(?:\.\d+)?[eE][+-]?\d+(?![A-Za-z0-9_])")
+_OP_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_INFIX_OP_RE = re.compile(r"<=|>=|==|!=|&&|\|\||[+\-*/<>?]")
+
+
+def _normalize_expr(expr: str) -> str:
+    return " ".join(str(expr or "").strip().split())
+
+
+def _candidate_hash(region: str, expression: str, decay: int, neutralization: str, truncation: float) -> str:
+    payload = f"{region.upper()}|{_normalize_expr(expression)}|{int(decay)}|{neutralization.upper()}|{round(float(truncation), 4)}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+
+def _is_gold_safe_expression(expression: str) -> bool:
+    expr = str(expression or "").strip()
+    if not expr or len(expr) < 4:
+        return False
+    if _SCI_NOTATION_RE.search(expr):
+        return False
+    raw_ops = _OP_CALL_RE.findall(expr)
+    if len(raw_ops) + len(_INFIX_OP_RE.findall(expr)) > 64:
+        return False
+    ops = {m.lower() for m in raw_ops}
+    if ops & _LOCKED_ABOVE_GOLD_OPS:
+        return False
+    depth = 0
+    for ch in expr:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
+def _sanitize_settings(raw: Mapping[str, Any] | None) -> dict[str, Any]:
+    s = dict(raw or {})
+    region = str(s.get("region") or "USA").strip().upper() or "USA"
+    s["region"] = region
+    if not s.get("universe"):
+        s["universe"] = {
+            "USA": "TOP3000",
+            "EUR": "TOP2500",
+            "ASI": "MINVOL1M",
+            "JPN": "TOP1600",
+            "CHN": "TOP2000U",
+            "IND": "TOP500",
+            "GBR": "TOP700",
+            "DEU": "TOP500",
+            "GLB": "TOP3000",
+            "KOR": "TOP600",
+            "TWN": "TOP500",
+            "HKG": "TOP800",
+        }.get(region, "TOP3000")
+    s["delay"] = int(s.get("delay", 1) if s.get("delay") is not None else 1)
+    s["decay"] = int(s.get("decay", 4) if s.get("decay") is not None else 4)
+    s["truncation"] = float(s.get("truncation", 0.08) if s.get("truncation") is not None else 0.08)
+    s["neutralization"] = str(s.get("neutralization") or "SUBINDUSTRY").strip().upper()
+    if region in _MAX_TRADE_REQUIRED_REGIONS:
+        s["maxTrade"] = "ON"
+    else:
+        s["maxTrade"] = str(s.get("maxTrade") or "OFF").strip().upper()
+    s["instrumentType"] = str(s.get("instrumentType") or "EQUITY").strip().upper()
+    s["language"] = "FASTEXPR"
+    s["nanHandling"] = str(s.get("nanHandling") or "ON").strip().upper()
+    s["pasteurization"] = str(s.get("pasteurization") or "ON").strip().upper()
+    s["unitHandling"] = str(s.get("unitHandling") or "VERIFY").strip().upper()
+    s["visualization"] = False
+    # AI-tuned alphas must always run FULL 10Y simulations so winners are immediately submittable.
+    s["simulationMode"] = "FULL"
+    return s
+
+
+def _ensure_history_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ai_tuned_ingest_history (
+            candidate_hash TEXT PRIMARY KEY,
+            parent_alpha_id TEXT,
+            batch_id TEXT,
+            expression TEXT NOT NULL,
+            region TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'DISPATCHED',
+            ingested_at TEXT NOT NULL
+        )
+        """
+    )
+
+
+def _iter_batch_files(pool_dir: Path) -> list[Path]:
+    if not pool_dir.exists() or not pool_dir.is_dir():
+        return []
+    return sorted(pool_dir.glob("ai_tuned_batch_*.json"), key=lambda p: p.name, reverse=True)
+
+
+def load_ai_tuned_pool_batch(
+    db_path: str | Path,
+    *,
+    limit: int = 10,
+    pool_dir: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Pop up to `limit` homogeneous, deduplicated, Gold-safe AI-tuned candidates.
+
+    Candidates are grouped by `(region, universe, delay, simulationMode)` so
+    every returned item passes `miner_service.py`'s homogeneous Multi-Sim check
+    without drops. Dispatched hashes are recorded in `ai_tuned_ingest_history`.
+    """
+    target_dir = Path(pool_dir) if pool_dir is not None else _DEFAULT_POOL_DIR
+    batch_files = _iter_batch_files(target_dir)
+    if not batch_files:
+        return []
+
+    db_p = Path(db_path)
+    db_p.parent.mkdir(parents=True, exist_ok=True)
+    eff_limit = max(1, int(limit))
+
+    try:
+        conn = sqlite3.connect(str(db_p), timeout=5.0)
+        conn.execute("PRAGMA busy_timeout=5000")
+    except Exception as exc:
+        _logger.debug("load_ai_tuned_pool_batch db open failed: %s", exc)
+        return []
+
+    with closing(conn):
+        _ensure_history_table(conn)
+        seen_hashes = {
+            str(row[0])
+            for row in conn.execute("SELECT candidate_hash FROM ai_tuned_ingest_history").fetchall()
+            if row and row[0]
+        }
+
+        pending: list[tuple[int, str, str, str, dict[str, Any]]] = []
+        local_seen: set[str] = set()
+
+        for bf in batch_files:
+            try:
+                raw = json.loads(bf.read_text(encoding="utf-8-sig"))
+            except Exception as exc:
+                _logger.warning("Skipping unreadable AI-tuned batch %s: %s", bf.name, exc)
+                continue
+            if not isinstance(raw, Mapping):
+                continue
+            batch_id = str(raw.get("batch_id") or bf.stem)
+            items = raw.get("candidates")
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, Mapping):
+                    continue
+                expr = str(item.get("expression") or "").strip()
+                if not _is_gold_safe_expression(expr):
+                    continue
+                sett = _sanitize_settings(item.get("settings") if isinstance(item.get("settings"), Mapping) else {})
+                chash = _candidate_hash(
+                    sett["region"],
+                    expr,
+                    sett["decay"],
+                    sett["neutralization"],
+                    sett["truncation"],
+                )
+                if chash in seen_hashes or chash in local_seen:
+                    continue
+                local_seen.add(chash)
+                prio = int(item.get("priority", 90) if item.get("priority") is not None else 90)
+                parent_id = str(item.get("parent_alpha_id") or "")
+                job = {
+                    "expression": expr,
+                    "settings": sett,
+                    "stage": "AI_TUNED_RESCUE",
+                    "dataset_id": str(item.get("dataset_id") or "ai_tuned_pool"),
+                    "source": str(item.get("source") or "AI_TUNED_15M"),
+                    "parent_alpha_id": parent_id,
+                    "track_hint": str(item.get("track_hint") or "REGULAR"),
+                    "tuning_rationale": str(item.get("tuning_rationale") or ""),
+                    "ai_tuned_hash": chash,
+                    "ai_tuned_batch_id": batch_id,
+                }
+                pending.append((prio, batch_id, parent_id, chash, job))
+
+        if not pending:
+            return []
+
+        # Sort highest priority first, then newest batch_id first (descending)
+        pending.sort(key=lambda t: t[1], reverse=True)
+        pending.sort(key=lambda t: t[0], reverse=True)
+        # Pick homogeneous group anchored by the top-priority candidate
+        top_sett = pending[0][4]["settings"]
+        anchor_sig = (
+            top_sett["region"],
+            top_sett["universe"],
+            top_sett["delay"],
+            top_sett["simulationMode"],
+        )
+
+        selected: list[tuple[str, str, str, dict[str, Any]]] = []
+        for _prio, batch_id, parent_id, chash, job in pending:
+            s = job["settings"]
+            sig = (s["region"], s["universe"], s["delay"], s["simulationMode"])
+            if sig == anchor_sig:
+                selected.append((batch_id, parent_id, chash, job))
+                if len(selected) >= eff_limit:
+                    break
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with conn:
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO ai_tuned_ingest_history
+                    (candidate_hash, parent_alpha_id, batch_id, expression, region, status, ingested_at)
+                VALUES (?, ?, ?, ?, ?, 'DISPATCHED', ?)
+                """,
+                [
+                    (chash, parent_id, batch_id, job["expression"], job["settings"]["region"], now_iso)
+                    for batch_id, parent_id, chash, job in selected
+                ],
+            )
+        return [job for _, _, _, job in selected]
+
+
+def get_ai_tuned_pool_stats(
+    db_path: str | Path,
+    *,
+    pool_dir: str | Path | None = None,
+) -> dict[str, int]:
+    """Return counts of batch files, total valid candidates, already dispatched, and pending."""
+    target_dir = Path(pool_dir) if pool_dir is not None else _DEFAULT_POOL_DIR
+    batch_files = _iter_batch_files(target_dir)
+    dispatched = 0
+    seen_hashes: set[str] = set()
+    db_p = Path(db_path)
+    if db_p.exists():
+        try:
+            with closing(sqlite3.connect(str(db_p), timeout=3.0)) as conn:
+                _ensure_history_table(conn)
+                rows = conn.execute("SELECT candidate_hash FROM ai_tuned_ingest_history").fetchall()
+                seen_hashes = {str(r[0]) for r in rows if r and r[0]}
+                dispatched = len(seen_hashes)
+        except Exception:
+            pass
+    total_valid = 0
+    pending_count = 0
+    local_seen: set[str] = set()
+    for bf in batch_files:
+        try:
+            raw = json.loads(bf.read_text(encoding="utf-8-sig"))
+        except Exception:
+            continue
+        for item in (raw.get("candidates") or []) if isinstance(raw, Mapping) else []:
+            if not isinstance(item, Mapping):
+                continue
+            expr = str(item.get("expression") or "").strip()
+            if not _is_gold_safe_expression(expr):
+                continue
+            sett = _sanitize_settings(item.get("settings") if isinstance(item.get("settings"), Mapping) else {})
+            chash = _candidate_hash(sett["region"], expr, sett["decay"], sett["neutralization"], sett["truncation"])
+            if chash in local_seen:
+                continue
+            local_seen.add(chash)
+            total_valid += 1
+            if chash not in seen_hashes:
+                pending_count += 1
+    return {
+        "batch_files": len(batch_files),
+        "total_valid": total_valid,
+        "dispatched": dispatched,
+        "pending": pending_count,
+    }
+
+
+def prune_dispatched_ai_tuned_batches(
+    db_path: str | Path,
+    *,
+    pool_dir: str | Path | None = None,
+    max_age_days: int = 3,
+    now_utc: datetime | None = None,
+) -> list[str]:
+    """Delete old `ai_tuned_batch_*.json` files older than `max_age_days` whose valid candidates are all DISPATCHED."""
+    target_dir = Path(pool_dir) if pool_dir is not None else _DEFAULT_POOL_DIR
+    batch_files = _iter_batch_files(target_dir)
+    if not batch_files:
+        return []
+    db_p = Path(db_path)
+    if not db_p.exists():
+        return []
+    try:
+        with closing(sqlite3.connect(str(db_p), timeout=3.0)) as conn:
+            _ensure_history_table(conn)
+            seen_hashes = {
+                str(r[0])
+                for r in conn.execute("SELECT candidate_hash FROM ai_tuned_ingest_history").fetchall()
+                if r and r[0]
+            }
+    except Exception:
+        return []
+
+    ref_now = (now_utc or datetime.now(timezone.utc)).timestamp()
+    cutoff_sec = max(1, int(max_age_days)) * 86400.0
+    pruned: list[str] = []
+    for bf in batch_files:
+        try:
+            age_sec = ref_now - bf.stat().st_mtime
+            if age_sec < cutoff_sec:
+                continue
+            raw = json.loads(bf.read_text(encoding="utf-8-sig"))
+        except Exception:
+            continue
+        items = (raw.get("candidates") or []) if isinstance(raw, Mapping) else []
+        valid_hashes: list[str] = []
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            expr = str(item.get("expression") or "").strip()
+            if not _is_gold_safe_expression(expr):
+                continue
+            sett = _sanitize_settings(item.get("settings") if isinstance(item.get("settings"), Mapping) else {})
+            valid_hashes.append(
+                _candidate_hash(sett["region"], expr, sett["decay"], sett["neutralization"], sett["truncation"])
+            )
+        if valid_hashes and all(h in seen_hashes for h in valid_hashes):
+            try:
+                bf.unlink()
+                pruned.append(bf.name)
+            except OSError:
+                pass
+    return pruned
+
+
+def release_unsimulated_ai_tuned(db_path: str | Path, hashes: list[str] | tuple[str, ...] | set[str]) -> int:
+    """Release transient 429/AUTH_FAILED ai_tuned_ingest_history entries so unsimulated alphas retry later."""
+    clean = [str(h or "").strip() for h in hashes if str(h or "").strip()]
+    if not clean:
+        return 0
+    db_p = Path(db_path)
+    if not db_p.exists():
+        return 0
+    try:
+        with closing(sqlite3.connect(str(db_p), timeout=5.0)) as conn:
+            conn.execute("PRAGMA busy_timeout=5000")
+            _ensure_history_table(conn)
+            with conn:
+                cur = conn.executemany(
+                    "DELETE FROM ai_tuned_ingest_history WHERE candidate_hash = ?",
+                    [(h,) for h in clean],
+                )
+            return int(cur.rowcount or 0)
+    except Exception as exc:
+        _logger.debug("release_unsimulated_ai_tuned skipped: %s", exc)
+        return 0

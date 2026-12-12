@@ -513,7 +513,13 @@ def apply_sql_migration_files(conn: sqlite3.Connection, migrations_dir: Path | N
         sql_text = sql_file.read_text(encoding="utf-8")
         sql_stripped = sql_text.strip()
         if sql_stripped:
-            has_tx = bool(re.search(r"\b(BEGIN|COMMIT)\b", sql_stripped, re.IGNORECASE))
+            has_tx = bool(
+                re.search(
+                    r"^\s*BEGIN(?:\s+(?:DEFERRED|IMMEDIATE|EXCLUSIVE))?(?:\s+TRANSACTION)?\s*;",
+                    sql_stripped,
+                    re.IGNORECASE | re.MULTILINE,
+                )
+            )
             if has_tx:
                 conn.executescript(sql_stripped)
                 with conn:
@@ -571,7 +577,8 @@ def apply_sqlite_migrations(conn: sqlite3.Connection) -> dict[str, Any]:
     }
     missing = [t for t in REQUIRED_TABLES if t not in tables]
     apply_alpha_vault_quality_columns(conn, "alphas")
-    apply_alpha_vault_quality_columns(conn, "alpha_vault")
+    if "alpha_vault" in tables:
+        apply_alpha_vault_quality_columns(conn, "alpha_vault")
     return {
         "applied_version": "20261119_002_blueprint_robustness",
         "sql_migrations_applied": sql_applied,

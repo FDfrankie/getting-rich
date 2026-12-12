@@ -9,9 +9,21 @@ class BCaveChangePointDetector:
     """Bounded CUSUM / Variance-Adaptive online change-point detector (2-4 bars faster than 14-bar ATR/MA)."""
 
     def __init__(self, *, window: int = 20, threshold_z: float = 3.0, drift: float = 0.5) -> None:
-        self.window = max(5, int(window))
-        self.threshold_z = max(1.0, float(threshold_z))
-        self.drift = max(0.0, float(drift))
+        try:
+            win = int(window)
+        except (TypeError, ValueError):
+            win = 20
+        self.window = max(5, win)
+        try:
+            tz = float(threshold_z)
+            self.threshold_z = max(1.0, tz) if math.isfinite(tz) else 3.0
+        except (TypeError, ValueError):
+            self.threshold_z = 3.0
+        try:
+            dr = float(drift)
+            self.drift = max(0.0, dr) if math.isfinite(dr) else 0.5
+        except (TypeError, ValueError):
+            self.drift = 0.5
         self._buf: deque[float] = deque(maxlen=self.window)
         self._cusum_pos: float = 0.0
         self._cusum_neg: float = 0.0

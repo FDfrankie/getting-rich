@@ -105,17 +105,18 @@ class LocalPersistenceService:
             except Exception:
                 db_path = os.environ.get("STATE_DB_PATH", "").strip() or STATE_DB_PATH
         self.db_path = db_path
+        db_parent = os.path.dirname(os.path.abspath(self.db_path))
+        if db_parent:
+            os.makedirs(db_parent, exist_ok=True)
         os.makedirs(DATA_DIR, exist_ok=True)
         os.makedirs(BACKUP_DIR, exist_ok=True)
         self.init_db()
 
     def get_connection(self):
-        """獲取帶有超時、WAL 與外鍵保護的 SQLite 連線"""
+        """獲取帶有超時、同步保護與外鍵保護的 SQLite 連線"""
         conn = sqlite3.connect(self.db_path, timeout=25.0)
         conn.execute("PRAGMA busy_timeout = 25000;")
-        conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA synchronous = NORMAL;")
-        conn.execute("PRAGMA wal_autocheckpoint = 1000;")
         conn.execute("PRAGMA foreign_keys = ON;")
         return conn
 
@@ -123,6 +124,14 @@ class LocalPersistenceService:
         with _DB_LOCK:
             try:
                 with closing(self.get_connection()) as conn, conn:
+                    try:
+                        from data_persistence.state_paths import is_cloud_synced_path
+                        _jmode = "DELETE" if is_cloud_synced_path(self.db_path) else "WAL"
+                    except Exception:
+                        _jmode = "WAL"
+                    conn.execute(f"PRAGMA journal_mode = {_jmode};")
+                    if _jmode == "WAL":
+                        conn.execute("PRAGMA wal_autocheckpoint = 1000;")
                     conn.execute("BEGIN IMMEDIATE")
                     cur = conn.cursor()
                     cur.execute("""
@@ -629,7 +638,8 @@ class LocalPersistenceService:
                 service = build("drive", "v3", credentials=credentials)
 
                 _atomic_sqlite_backup(self.db_path, upload_snapshot, timeout=30.0)
-                query = f"name = 'system_state.db' and '{folder_id}' in parents and trashed = false"
+                safe_folder_id = folder_id.strip().replace("'", "\\'")
+                query = f"name = 'system_state.db' and '{safe_folder_id}' in parents and trashed = false"
                 response = service.files().list(q=query, spaces="drive", fields="files(id, name)").execute()
                 files = response.get("files", [])
 

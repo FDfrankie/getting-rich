@@ -109,18 +109,24 @@ def get_settings() -> QuantSettings:
     repo_root = Path(__file__).resolve().parents[1]
     default_data_dir = str(repo_root / "data_persistence")
     default_reports_dir = str(repo_root / "taiwan_stock" / "reports")
-    default_local_state = r"C:\quant_envs\state"
+    default_local_state = (
+        r"C:\quant_envs\state"
+        if os.name == "nt"
+        else str(Path.home() / ".quant_envs" / "state")
+    )
+    raw_port = get_int_env("PORT", 8000)
+    safe_port = raw_port if 1 <= raw_port <= 65535 else 8000
     return QuantSettings(
         brain_auto_submit_enabled=is_auto_submit_enabled(),
         brain_consultant_mode=is_consultant_mode_enabled(),
         brain_reserve_protect_enabled=is_reserve_protect_enabled(),
         brain_enable_multi_region=is_multi_region_enabled(),
-        brain_reserve_min_sharpe=get_float_env("BRAIN_RESERVE_MIN_SHARPE", 1.50),
-        brain_reserve_min_fitness=get_float_env("BRAIN_RESERVE_MIN_FITNESS", 1.20),
+        brain_reserve_min_sharpe=max(0.0, get_float_env("BRAIN_RESERVE_MIN_SHARPE", 1.50)),
+        brain_reserve_min_fitness=max(0.0, get_float_env("BRAIN_RESERVE_MIN_FITNESS", 1.20)),
         brain_submit_order=get_env("BRAIN_SUBMIT_ORDER", "cluster_ladder").lower(),
         trading_mode=get_env("TRADING_MODE", "LOCAL_PAPER").upper(),
         webui_host=get_env("HOST", "127.0.0.1"),
-        webui_port=get_int_env("PORT", 8000),
+        webui_port=safe_port,
         data_dir=get_env("DATA_DIR", default_data_dir),
         reports_dir=get_env("REPORTS_DIR", default_reports_dir),
         local_state_dir=get_env("QUANT_LOCAL_STATE_DIR", default_local_state),

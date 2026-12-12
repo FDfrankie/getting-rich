@@ -20,12 +20,15 @@ from typing import Any, Dict, List, Optional, Tuple
 logger = logging.getLogger("ModelGovernance")
 
 
+def _safe_sha256_match(actual_hex: str, expected_raw: Any) -> bool:
+    exp = str(expected_raw or "").strip().lower()
+    if not exp or not exp.isascii():
+        return False
+    return hmac.compare_digest(actual_hex.lower(), exp)
+
+
 def compute_file_sha256(filepath: str) -> str:
-    h = hashlib.sha256()
-    with open(filepath, "rb") as f:
-        while chunk := f.read(8192):
-            h.update(chunk)
-    return h.hexdigest()
+    return sha256_file(filepath)
 
 
 class ModelManifest:
@@ -73,7 +76,7 @@ class ModelManifest:
             weights_only=data.get("weights_only", True),
             training_date=data.get("training_date"),
             author=data.get("author"),
-            metrics=data.get("metrics"),
+            metrics=(dict(data["metrics"]) if isinstance(data.get("metrics"), dict) else {}),
         )
 
 
@@ -128,8 +131,7 @@ class ArtifactRegistry:
             return False, f"WEIGHTS_ONLY_REQUIRED_QUARANTINED_TO_{dest}"
 
         actual_sha = compute_file_sha256(artifact_path)
-        expected_sha = str(manifest.weights_sha256 or "").strip().lower()
-        if not expected_sha or not hmac.compare_digest(actual_sha.lower(), expected_sha):
+        if not _safe_sha256_match(actual_sha, manifest.weights_sha256):
             dest = os.path.join(self.legacy_unverified_dir, f"tampered_{os.path.basename(artifact_path)}")
             _transfer(artifact_path, dest)
             return False, f"SHA256_MISMATCH_QUARANTINED_TO_{dest}"
@@ -180,6 +182,12 @@ def validate_ppo_action_distribution(
     """
     if not action_probabilities:
         return False, 0.0
+    try:
+        min_ent = float(min_entropy_threshold)
+    except (TypeError, ValueError):
+        return False, 0.0
+    if not math.isfinite(min_ent) or min_ent < 0.0:
+        return False, 0.0
 
     cleaned: List[float] = []
     for p in action_probabilities:
@@ -203,7 +211,7 @@ def validate_ppo_action_distribution(
         return False, 0.0
 
     # If entropy is lower than threshold, distribution has collapsed
-    is_valid = entropy >= min_entropy_threshold
+    is_valid = entropy >= min_ent
     return is_valid, round(entropy, 4)
 
 
@@ -289,6 +297,6 @@ def validate_model_manifest(
     if not expected_hash:
         return ManifestDecision(False, "ARTIFACT_HASH_MISSING", "no model hash", manifest)
     actual_hash = sha256_file(model)
-    if not hmac.compare_digest(actual_hash.lower(), str(expected_hash).strip().lower()):
+    if not _safe_sha256_match(actual_hash, expected_hash):
         return ManifestDecision(False, "ARTIFACT_HASH_MISMATCH", actual_hash, manifest)
     return ManifestDecision(True, "APPROVED", "manifest and artifact verified", manifest)

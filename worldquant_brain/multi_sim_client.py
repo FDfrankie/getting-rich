@@ -22,8 +22,21 @@ _AUTH_REFRESH_REUSE_SEC = 5.0
 
 
 def _carry_afv2_metadata(dst: dict[str, Any], src: Mapping[str, Any]) -> dict[str, Any]:
-    """Propagate AlphaFactoryV2 routing/bandit metadata across multi-sim results."""
-    for key in ("archetype", "_primary_field", "source_quick_alpha_id", "_afv2_queue_type", "_afv2_sim_hash", "_afv2_managed"):
+    """Propagate AlphaFactoryV2 & AI-tuned pool routing metadata across multi-sim results."""
+    for key in (
+        "archetype",
+        "_primary_field",
+        "source_quick_alpha_id",
+        "_afv2_queue_type",
+        "_afv2_sim_hash",
+        "_afv2_managed",
+        "ai_tuned_hash",
+        "ai_tuned_batch_id",
+        "parent_alpha_id",
+        "track_hint",
+        "tuning_rationale",
+        "source",
+    ):
         if key in src:
             dst[key] = src[key]
     return dst
@@ -962,17 +975,20 @@ def simulate_multi_alpha(
 
     if getattr(client, "offline_mode", True):
         return [
-            {
-                "success": False,
-                "status": "OFFLINE",
-                "expression": strip_universe_flag_backfill(str(it.get("expression") or "")),
-                "settings": sanitize_sim_settings(it.get("settings"), dataset_id=str(it.get("dataset_id") or "")),
-                "stage": it.get("stage", "STAGE1"),
-                "dataset_id": it.get("dataset_id", ""),
-                "probe": it.get("probe", ""),
+            _carry_afv2_metadata(
+                {
+                    "success": False,
+                    "status": "OFFLINE",
+                    "expression": strip_universe_flag_backfill(str(it.get("expression") or "")),
+                    "settings": sanitize_sim_settings(it.get("settings"), dataset_id=str(it.get("dataset_id") or "")),
+                    "stage": it.get("stage", "STAGE1"),
+                    "dataset_id": it.get("dataset_id", ""),
+                    "probe": it.get("probe", ""),
                     "job_id": it.get("job_id", ""),
-                "error": "offline_mode=True",
-            }
+                    "error": "offline_mode=True",
+                },
+                it,
+            )
             for it in items
         ]
 
@@ -1015,17 +1031,20 @@ def simulate_multi_alpha(
 
     if not _ensure_authenticated(client, force_refresh=False):
         return [
-            {
-                "success": False,
-                "status": "AUTH_FAILED",
-                "expression": strip_universe_flag_backfill(str(it.get("expression") or "")),
-                "settings": sanitize_sim_settings(it.get("settings"), dataset_id=str(it.get("dataset_id") or "")),
-                "stage": it.get("stage", "STAGE1"),
-                "dataset_id": it.get("dataset_id", ""),
-                "probe": it.get("probe", ""),
+            _carry_afv2_metadata(
+                {
+                    "success": False,
+                    "status": "AUTH_FAILED",
+                    "expression": strip_universe_flag_backfill(str(it.get("expression") or "")),
+                    "settings": sanitize_sim_settings(it.get("settings"), dataset_id=str(it.get("dataset_id") or "")),
+                    "stage": it.get("stage", "STAGE1"),
+                    "dataset_id": it.get("dataset_id", ""),
+                    "probe": it.get("probe", ""),
                     "job_id": it.get("job_id", ""),
-                "error": "BRAIN authentication failed",
-            }
+                    "error": "BRAIN authentication failed",
+                },
+                it,
+            )
             for it in items
         ]
 

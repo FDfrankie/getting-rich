@@ -15,6 +15,14 @@ def triple_barrier_outcomes(
     max_horizon: int = 20,
 ) -> pd.Series:
     """Causal Triple-Barrier labels (+1 TP hit first, -1 SL hit first, 0 vertical expiry)."""
+    if close.empty or len(events) == 0:
+        return pd.Series(dtype=int)
+    if not close.index.is_unique:
+        close = close[~close.index.duplicated(keep="last")]
+    pt_m = float(pt_mult) if (isinstance(pt_mult, (int, float)) and np.isfinite(pt_mult) and pt_mult > 0.0) else 2.0
+    sl_m = float(sl_mult) if (isinstance(sl_mult, (int, float)) and np.isfinite(sl_mult) and sl_mult > 0.0) else 1.0
+    horizon = max(1, int(max_horizon))
+
     labels: dict[pd.Timestamp, int] = {}
     idx_pos = close.index.get_indexer(events)
     prices = close.to_numpy(dtype=float)
@@ -26,9 +34,9 @@ def triple_barrier_outcomes(
         entry = prices[pos]
         if not np.isfinite(entry) or entry <= 0.0:
             continue
-        up = entry * (1.0 + pt_mult * vols[pos])
-        dn = entry * (1.0 - sl_mult * vols[pos])
-        end = min(len(prices) - 1, pos + int(max_horizon))
+        up = entry * (1.0 + pt_m * vols[pos])
+        dn = entry * (1.0 - sl_m * vols[pos])
+        end = min(len(prices) - 1, pos + horizon)
         hit = 0
         for j in range(pos + 1, end + 1):
             if prices[j] >= up:
@@ -38,7 +46,7 @@ def triple_barrier_outcomes(
                 hit = -1
                 break
         labels[ts] = hit
-    return pd.Series(labels, dtype=int)
+    return pd.Series(labels, dtype=int) if labels else pd.Series(dtype=int)
 
 
 def regime_split_sharpe_gate(
@@ -49,6 +57,8 @@ def regime_split_sharpe_gate(
     ann_factor: float = 252.0,
 ) -> dict[str, float | bool]:
     """Reject alphas that only profit in one volatility regime."""
+    ann_f = float(ann_factor) if (isinstance(ann_factor, (int, float)) and np.isfinite(ann_factor) and ann_factor > 0.0) else 252.0
+    min_sr = float(min_regime_sharpe) if (isinstance(min_regime_sharpe, (int, float)) and np.isfinite(min_regime_sharpe)) else 0.50
     aligned = pd.concat([strategy_returns.rename("r"), market_vol.rename("v")], axis=1).dropna()
     if len(aligned) < 40:
         return {"passed": False, "low_vol_sharpe": 0.0, "high_vol_sharpe": 0.0}
@@ -62,11 +72,11 @@ def regime_split_sharpe_gate(
         std = float(s.std(ddof=1))
         if not np.isfinite(std) or std <= 1e-12:
             return 0.0
-        return float(s.mean() / std * np.sqrt(ann_factor))
+        return float(s.mean() / std * np.sqrt(ann_f))
 
     sr_lo, sr_hi = _sr(lo), _sr(hi)
     return {
-        "passed": (sr_lo >= min_regime_sharpe) and (sr_hi >= min_regime_sharpe),
+        "passed": (sr_lo >= min_sr) and (sr_hi >= min_sr),
         "low_vol_sharpe": round(sr_lo, 4),
         "high_vol_sharpe": round(sr_hi, 4),
     }

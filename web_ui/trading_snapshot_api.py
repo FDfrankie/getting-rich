@@ -13,7 +13,7 @@ def get_trading_snapshot_response(provider: SnapshotProvider) -> tuple[int, dict
     try:
         snapshot = provider().validated()
         payload = snapshot.to_dict()
-        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
         return 200, {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store"}, body
     except Exception as exc:
         payload = {

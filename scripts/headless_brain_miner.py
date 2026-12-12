@@ -22,7 +22,10 @@ class _FlushingRotatingFileHandler(logging.handlers.RotatingFileHandler):
     def emit(self, record: logging.LogRecord) -> None:
         super().emit(record)
         if getattr(self, "stream", None) is not None and not getattr(self.stream, "closed", False):
-            self.flush()
+            try:
+                self.flush()
+            except OSError:
+                pass
 
 
 def configure_brain_miner_runtime_log() -> Path:

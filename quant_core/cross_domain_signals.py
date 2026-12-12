@@ -21,13 +21,19 @@ import pandas as pd
 
 def winsorize_series(series: pd.Series, std: float = 4.0) -> pd.Series:
     """BRAIN `winsorize(x, std=4)` equivalent for Crypto signal stabilization."""
+    try:
+        std_mult = float(std)
+    except (TypeError, ValueError):
+        std_mult = 4.0
+    if not np.isfinite(std_mult) or std_mult < 0.0:
+        std_mult = 4.0
     s = pd.to_numeric(series, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
     valid = s.dropna()
     mu = float(valid.mean()) if len(valid) else 0.0
     sd = float(valid.std(ddof=0)) if len(valid) else 0.0
     if not np.isfinite(sd) or sd <= 1e-12:
         return s.fillna(mu)
-    lo, hi = mu - std * sd, mu + std * sd
+    lo, hi = mu - std_mult * sd, mu + std_mult * sd
     return s.clip(lower=lo, upper=hi)
 
 
@@ -50,7 +56,7 @@ def ts_rank_series(series: pd.Series, window: int = 20) -> pd.Series:
 def ts_zscore_series(series: pd.Series, window: int = 20) -> pd.Series:
     """BRAIN `ts_zscore(x, d)` equivalent."""
     w = max(2, int(window))
-    s = pd.to_numeric(series, errors="coerce").astype(float)
+    s = pd.to_numeric(series, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
     mu = s.rolling(w, min_periods=max(2, w // 2)).mean()
     sd = s.rolling(w, min_periods=max(2, w // 2)).std(ddof=0).replace(0.0, np.nan)
     return ((s - mu) / sd).fillna(0.0)
@@ -58,11 +64,19 @@ def ts_zscore_series(series: pd.Series, window: int = 20) -> pd.Series:
 
 def hump_deadband_weights(target_weights: Sequence[float], hump: float = 0.05) -> list[float]:
     """BRAIN `hump()` deadband applied to Crypto target leverage/weight sequence to cut fee bleed."""
-    threshold = max(0.0, float(hump))
+    try:
+        h_raw = float(hump)
+        threshold = max(0.0, h_raw) if np.isfinite(h_raw) else 0.05
+    except (TypeError, ValueError):
+        threshold = 0.05
     out: list[float] = []
     prev = 0.0
     for raw in target_weights:
-        val = float(raw) if np.isfinite(raw) else prev
+        try:
+            cand = float(raw)
+            val = cand if np.isfinite(cand) else prev
+        except (TypeError, ValueError):
+            val = prev
         if not out:
             prev = val
         elif abs(val - prev) >= threshold or (val == 0.0 and prev != 0.0):

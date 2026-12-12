@@ -168,6 +168,7 @@ def build_near_miss_rescue_mutations(
         elif reg_u == "GLB":
             out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": "FAST"})
         elif reg_u == "ASI":
+            out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": "CROWDING"})
             out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": "REVERSION_AND_MOMENTUM"})
         if "ts_regression(" not in expr:
             out.append({"strategy": "corr_tsreg_returns", "expression": f"ts_regression(({expr}), returns, 120, rettype=0)"})

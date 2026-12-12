@@ -1,4 +1,5 @@
 import os
+import re
 import sqlite3
 import time
 import uuid
@@ -9,7 +10,7 @@ from typing import Any
 import data_persistence.gdrive_sync as _gdrive_sync
 from data_persistence.gdrive_sync import _DB_LOCK, BACKUP_DIR, STATE_DB_PATH
 from data_persistence.migrations import apply_sqlite_migrations
-from data_persistence.state_paths import resolve_sqlite_path
+from data_persistence.state_paths import is_cloud_synced_path, resolve_sqlite_path
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
 
 
@@ -53,18 +54,23 @@ class DatabaseMigrationManager:
     def get_connection(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=15.0)
         conn.execute("PRAGMA busy_timeout = 15000;")
-        conn.execute("PRAGMA journal_mode = WAL;")
+        is_cloud = bool(str(self.db_path) != ":memory:" and is_cloud_synced_path(self.db_path))
+        if is_cloud:
+            conn.execute("PRAGMA journal_mode = DELETE;")
+        else:
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("PRAGMA wal_autocheckpoint = 1000;")
         conn.execute("PRAGMA synchronous = FULL;")
-        conn.execute("PRAGMA wal_autocheckpoint = 1000;")
         conn.execute("PRAGMA foreign_keys = ON;")
         return conn
 
     def backup_database(self, prefix: str = "migration") -> str:
         """升級前線上熱備份 (sqlite3.backup())"""
+        safe_prefix = re.sub(r"[^A-Za-z0-9._-]+", "_", str(prefix or "migration")).strip("._") or "migration"
         ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        backup_file = os.path.join(self.backup_dir, f"{prefix}_backup_{ts}.db")
+        backup_file = os.path.join(self.backup_dir, f"{safe_prefix}_backup_{ts}.db")
         tmp_file = os.path.join(
-            self.backup_dir, f".{prefix}_backup_{ts}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+            self.backup_dir, f".{safe_prefix}_backup_{ts}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
         )
         with _DB_LOCK:
             if os.path.exists(self.db_path):
@@ -187,9 +193,16 @@ class DatabaseMigrationManager:
             }
         except Exception as e:
             # 自動還原 (連線已由 closing() 關閉)
+            restore_error = ""
             if backup_file:
-                self.restore_database(backup_file)
-            return {"success": False, "error": str(e), "restored_from": backup_file}
+                try:
+                    self.restore_database(backup_file)
+                except Exception as r_exc:
+                    restore_error = str(r_exc)
+            out = {"success": False, "error": str(e), "restored_from": backup_file}
+            if restore_error:
+                out["restore_error"] = restore_error
+            return out
 
     def _migration_v1(self, conn: sqlite3.Connection):
         ddl = """

@@ -79,7 +79,9 @@ class CrossSectionalCryptoAlpha:
             highs[sym] = pd.to_numeric(df["High"], errors="coerce").fillna(c) if "High" in df.columns else c
             lows[sym] = pd.to_numeric(df["Low"], errors="coerce").fillna(c) if "Low" in df.columns else c
             if "funding_rate" in df.columns:
-                fr = pd.to_numeric(df["funding_rate"], errors="coerce")
+                fr_raw = pd.to_numeric(df["funding_rate"], errors="coerce")
+                # Crypto KB funding_basis_and_carry: suppress <=0.05% Binance funding clamp deadband jitter
+                fr = fr_raw.where(fr_raw.abs() > 0.0005, 0.0)
                 fr_z = (fr - fr.rolling(self.funding_z_window, min_periods=24).mean()) / (
                     fr.rolling(self.funding_z_window, min_periods=24).std(ddof=1) + 1e-8
                 )

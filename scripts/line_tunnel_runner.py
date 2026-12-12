@@ -26,7 +26,7 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 from scripts.line_biometrics_reminder import _load_dotenv_if_present
-from scripts.line_webhook_server import ExclusiveThreadingHTTPServer
+from scripts.line_webhook_server import ExclusiveThreadingHTTPServer, _parse_port
 
 _TRYCLOUDFLARE_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 _DEFAULT_CLOUDFLARED_PATHS = (
@@ -209,9 +209,10 @@ def main() -> int:
         return 1
 
     host = os.getenv("LINE_WEBHOOK_HOST", "127.0.0.1").strip() or "127.0.0.1"
-    webhook_port = int(os.getenv("LINE_WEBHOOK_PORT", "8788") or "8788")
-    status_port = int(os.getenv("LINE_TUNNEL_STATUS_PORT", "8789") or "8789")
-    state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
+    webhook_port = _parse_port(os.getenv("LINE_WEBHOOK_PORT"), default=8788)
+    status_port = _parse_port(os.getenv("LINE_TUNNEL_STATUS_PORT"), default=8789)
+    default_state_dir = r"C:\quant_envs\state" if os.name == "nt" else str(Path.home() / ".quant_envs" / "state")
+    state_dir = Path((os.getenv("QUANT_LOCAL_STATE_DIR") or "").strip() or default_state_dir)
 
     try:
         srv = ExclusiveThreadingHTTPServer(("127.0.0.1", status_port), _TunnelHealthHandler)
@@ -234,8 +235,14 @@ def main() -> int:
         if sig is not None:
             signal.signal(sig, lambda *_a: _cleanup())
 
-    probe_interval = max(30.0, float(os.getenv("LINE_TUNNEL_PROBE_INTERVAL_SEC", "120") or "120"))
-    max_probe_fails = max(2, int(os.getenv("LINE_TUNNEL_PROBE_MAX_FAILS", "3") or "3"))
+    try:
+        probe_interval = max(30.0, float(os.getenv("LINE_TUNNEL_PROBE_INTERVAL_SEC", "120") or "120"))
+    except ValueError:
+        probe_interval = 120.0
+    try:
+        max_probe_fails = max(2, int(os.getenv("LINE_TUNNEL_PROBE_MAX_FAILS", "3") or "3"))
+    except ValueError:
+        max_probe_fails = 3
 
     def _public_liveness_loop() -> None:
         consec_fails = 0
@@ -343,7 +350,8 @@ def main() -> int:
             _TUNNEL_STATE["ok"] = False
             _TUNNEL_STATE["last_error"] = f"cloudflared exited with code {proc.returncode}"
             _TUNNEL_STATE["updated_at_epoch"] = time.time()
-            _persist_state(state_dir, dict(_TUNNEL_STATE))
+            exit_snap = dict(_TUNNEL_STATE)
+        _persist_state(state_dir, exit_snap)
         print(f"[LINE_TUNNEL] cloudflared exited ({proc.returncode}); restarting in {backoff:.0f}s", flush=True)
         stop_event.wait(backoff)
         backoff = min(60.0, backoff * 2.0)

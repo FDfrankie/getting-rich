@@ -32,7 +32,7 @@ class AuthManager:
         role_u = str(role or "").strip().upper()
         if role_u not in self._VALID_ROLES:
             raise ValueError(f"Unsupported role: {role!r}")
-        safe_ttl = int(ttl)
+        safe_ttl = max(1, int(ttl))
         now = time.time()
         session_id = secrets.token_urlsafe(32)
         with self._lock:

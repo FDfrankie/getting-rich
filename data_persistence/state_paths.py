@@ -1,6 +1,7 @@
 """Resolve non-synced local SQLite state paths (avoiding Google Drive disk I/O locks) with safe backup."""
 from __future__ import annotations
 
+import math
 import os
 import sqlite3
 import time
@@ -23,15 +24,22 @@ def _replace_with_retry(src_path: Path, dst_path: Path, *, attempts: int = 5, ba
 
 def _atomic_sqlite_backup(src_db: Path, dst_db: Path, *, timeout: float = 10.0) -> None:
     """Snapshot a SQLite database safely via sqlite3.backup() and atomic replace."""
+    try:
+        t_val = float(timeout)
+        safe_timeout = min(max(1.0, t_val), 300.0) if math.isfinite(t_val) else 10.0
+    except (TypeError, ValueError):
+        safe_timeout = 10.0
+    if src_db.resolve() == dst_db.resolve():
+        return
     dst_db.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = dst_db.parent / f".{dst_db.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
     try:
-        with closing(sqlite3.connect(str(src_db), timeout=timeout)) as src_conn:
+        with closing(sqlite3.connect(str(src_db), timeout=safe_timeout)) as src_conn:
             try:
-                src_conn.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
+                src_conn.execute(f"PRAGMA busy_timeout = {int(safe_timeout * 1000)}")
             except sqlite3.OperationalError:
                 pass
-            with closing(sqlite3.connect(str(tmp_path), timeout=timeout)) as dst_conn:
+            with closing(sqlite3.connect(str(tmp_path), timeout=safe_timeout)) as dst_conn:
                 try:
                     dst_conn.execute("PRAGMA journal_mode = DELETE")
                 except sqlite3.OperationalError:
@@ -96,6 +104,7 @@ def backup_sqlite_to_drive(local_db_path: str | Path, backup_dir: str | Path, fi
     if not src_path.exists() or str(local_db_path) == ":memory:":
         return None
     dest_dir = Path(backup_dir)
-    dest_path = dest_dir / (filename or src_path.name)
+    safe_name = Path(str(filename).strip()).name if (filename and str(filename).strip()) else src_path.name
+    dest_path = dest_dir / safe_name
     _atomic_sqlite_backup(src_path, dest_path, timeout=10.0)
     return str(dest_path)

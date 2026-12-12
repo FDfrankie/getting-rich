@@ -1,22 +1,22 @@
 {
-  "compiled_at_utc": "2026-12-12T04:29:47.325408+00:00",
-  "brain_kb": "worldquant_brain_official_kb_v475_clean_quant.json.gz",
+  "compiled_at_utc": "2026-12-12T11:50:44.924360+00:00",
+  "brain_kb": "worldquant_brain_official_kb_v502_clean_quant.json.gz",
   "crypto_kb": "crypto_quant_kb_v67.json.gz",
   "local_fts5_index_path": "C:\\quant_envs\\state\\kb_search_index.sqlite",
   "fts5_stats": {
-    "total_indexed_docs": 42771,
-    "brain_indexed_docs": 32182,
+    "total_indexed_docs": 45935,
+    "brain_indexed_docs": 35346,
     "crypto_indexed_docs": 10589
   },
   "brain_audit": {
-    "uncompressed_mb": 25.99,
-    "estimated_raw_tokens": 9085813,
-    "top_level_keys": 327,
+    "uncompressed_mb": 28.9,
+    "estimated_raw_tokens": 10100068,
+    "top_level_keys": 354,
     "see_mechanism_placeholders": 7121,
     "sci_1e6_remnants_in_raw": 2302,
     "executable_gold_safe_seeds": 3751,
     "power_pool_eligible_seeds": 3643,
-    "rejected_placeholders_and_invalid": 4743
+    "rejected_placeholders_and_invalid": 4744
   },
   "crypto_audit": {
     "source_kb": "crypto_quant_kb_v67.json.gz",
@@ -210,13 +210,13 @@
     "volatility_and_tail_risk": 164,
     "cross_sectional_and_alt_alpha": 91
   },
-  "zero_orphan_indexed_at_utc": "2026-12-12T04:29:56.155722+00:00",
+  "zero_orphan_indexed_at_utc": "2026-12-12T11:50:59.431074+00:00",
   "project_data_namespaces": {
-    "brain": 32182,
+    "brain": 35346,
     "catalog": 2837,
     "crypto": 10589,
     "reports": 27,
     "vault": 1630
   },
-  "total_searchable_docs": 47265
+  "total_searchable_docs": 50429
 }

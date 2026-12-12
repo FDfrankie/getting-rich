@@ -45,7 +45,11 @@ def _load_dotenv_if_present(root: Path) -> None:
                     continue
                 k, v = line.split("=", 1)
                 k = k.strip()
-                v = v.strip().strip('"').strip("'")
+                if k.startswith("export "):
+                    k = k[7:].strip()
+                v = v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                    v = v[1:-1]
                 if k and k not in os.environ:
                     os.environ[k] = v
         except Exception:

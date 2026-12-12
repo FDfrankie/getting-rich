@@ -1,6 +1,8 @@
 """Causal volatility-scaled decay, regime damping, and MTF alignment (CKB-006/011)."""
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pandas as pd
 
@@ -9,7 +11,10 @@ FrameOrSeries = pd.Series | pd.DataFrame
 
 def ts_decay_linear(x: FrameOrSeries, window: int = 5) -> FrameOrSeries:
     """Strictly causal linear-weighted moving average matching BRAIN ts_decay_linear."""
-    w = max(1, int(window))
+    try:
+        w = max(1, int(window))
+    except (TypeError, ValueError):
+        w = 5
     weights = np.arange(1, w + 1, dtype=float)
     weights /= weights.sum()
     def _decay_valid(s: np.ndarray) -> float:
@@ -32,9 +37,12 @@ def vol_scaled_decay(
     max_leverage: float = 2.0,
 ) -> FrameOrSeries:
     """Smooth signal with linear decay and scale inversely by realized volatility."""
+    vw = max(2, int(vol_window))
+    tv = float(target_vol) if (isinstance(target_vol, (int, float)) and math.isfinite(target_vol) and target_vol >= 0.0) else 0.01
+    mlev = float(max_leverage) if (isinstance(max_leverage, (int, float)) and math.isfinite(max_leverage) and max_leverage >= 0.0) else 2.0
     smoothed = ts_decay_linear(signal, decay_window)
-    vol = returns.rolling(vol_window, min_periods=max(5, vol_window // 2)).std()
-    scale = (float(target_vol) / (vol + 1e-6)).clip(lower=0.0, upper=float(max_leverage))
+    vol = returns.rolling(vw, min_periods=max(2, vw // 2)).std()
+    scale = (tv / (vol + 1e-6)).clip(lower=0.0, upper=mlev)
     return (smoothed * scale).fillna(0.0)
 
 
@@ -47,7 +55,8 @@ def causal_mtf_align(
     """Enforce CKB-006: shift completed higher-timeframe bars before forward-fill onto LTF."""
     if shift_bars < 1:
         raise ValueError("shift_bars must be >= 1 to guarantee zero HTF lookahead bias.")
-    shifted = htf_features.shift(int(shift_bars))
+    ordered = htf_features.sort_index() if not htf_features.index.is_monotonic_increasing else htf_features
+    shifted = ordered.shift(int(shift_bars))
     return shifted.reindex(ltf_index, method="ffill")
 
 
@@ -59,6 +68,10 @@ def vol_regime_damper(
     floor: float = 0.25,
 ) -> FrameOrSeries:
     """Continuous causal high-vol regime damper in [floor, 1.0]."""
-    vol = returns.rolling(vol_window, min_periods=max(5, vol_window // 2)).std()
-    vol_pct = vol.rolling(rank_window, min_periods=vol_window).rank(pct=True).fillna(0.5)
-    return (1.0 - (1.0 - float(floor)) * vol_pct).clip(lower=float(floor), upper=1.0)
+    vw = max(2, int(vol_window))
+    rw = max(vw, int(rank_window))
+    fl = float(floor) if (isinstance(floor, (int, float)) and math.isfinite(floor)) else 0.25
+    fl = min(max(fl, 0.0), 1.0)
+    vol = returns.rolling(vw, min_periods=max(2, vw // 2)).std()
+    vol_pct = vol.rolling(rw, min_periods=vw).rank(pct=True).fillna(0.5)
+    return (1.0 - (1.0 - fl) * vol_pct).clip(lower=fl, upper=1.0)

@@ -645,6 +645,7 @@ def compile_kb(
 
 > **STOP! Never open raw `.json.gz` KBs (`~{total_raw_tokens:,}` combined tokens).**
 > 1. Read this single file (~2.5K tokens, **99.97% token reduction**) + `PATCH_REGISTRY.json` + `docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md`.
+>    Hourly auto-audit patch format & KB retention rules: [`docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md`](docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md).
 > 2. To search **100%** of all `{fts_stats['total_indexed_docs']:,}` indexed BRAIN + Crypto records in `< 50 ms`, run:
 >    `python scripts/query_kb_index.py --q "<keywords>" --kb all --top 8`
 > 3. Runtime artifacts auto-loaded by code:

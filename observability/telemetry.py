@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 import logging
+import math
 import os
 from pathlib import Path
 from typing import Any, Mapping
@@ -13,6 +14,16 @@ from quant_core.settings import is_auto_submit_enabled
 _logger = logging.getLogger(__name__)
 _DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "data_persistence"
 _QUARANTINED_STAGES = frozenset({"RESEARCH_ONLY", "QUARANTINED", "REJECTED", "ARCHIVED"})
+
+
+def _safe_float(value: Any, default: float | None = 0.0) -> float | None:
+    if value is None:
+        return default
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return default
+    return num if math.isfinite(num) else default
 
 
 def build_platform_observability_report(
@@ -52,9 +63,9 @@ def build_platform_observability_report(
             },
             "models": {
                 "manifest_validity": bool(mm.get("manifest_validity", True)),
-                "rolling_rank_ic": float(mm["rolling_rank_ic"]) if mm.get("rolling_rank_ic") is not None else None,
-                "rolling_sharpe": float(mm["rolling_sharpe"]) if mm.get("rolling_sharpe") is not None else None,
-                "shadow_pnl": float(mm["shadow_pnl"]) if mm.get("shadow_pnl") is not None else 0.0,
+                "rolling_rank_ic": _safe_float(mm.get("rolling_rank_ic"), default=None),
+                "rolling_sharpe": _safe_float(mm.get("rolling_sharpe"), default=None),
+                "shadow_pnl": _safe_float(mm.get("shadow_pnl"), default=0.0),
             },
             "trading": {
                 "unknown_orders": int(tm.get("unknown_orders", 0)),
@@ -232,7 +243,7 @@ def build_seven_domain_observability(
         if (not isinstance(latest_rec, dict) or latest_rec.get("in_sync", True))
         else int(latest_rec.get("discrepancy_count", 1) or 1)
     )
-    shadow_pnl = float(getattr(bot, "unrealized_pnl", getattr(bot, "total_pnl", 0.0)) or 0.0) if bot is not None else 0.0
+    shadow_pnl = _safe_float(getattr(bot, "unrealized_pnl", getattr(bot, "total_pnl", 0.0)), default=0.0) if bot is not None else 0.0
 
     try:
         tw_universe_size = len(state.tw_universe.search(limit=2500))
@@ -307,13 +318,16 @@ def build_seven_domain_observability(
     )
 
     is_halted = bool(getattr(rm, "is_halted", False)) if rm is not None else False
+    raw_cap = getattr(rm, "current_capital", None) if rm is not None else None
+    if raw_cap is None and bot is not None:
+        raw_cap = getattr(bot, "balance_usdt", 0.0)
     obs["domains"]["risk"] = {
         "is_halted": is_halted,
         "halt_reason": getattr(rm, "halt_reason", None) if rm is not None else None,
-        "current_capital": float(getattr(rm, "current_capital", getattr(bot, "balance_usdt", 0.0)) or 0.0),
-        "peak_capital": float(getattr(rm, "peak_capital", 0.0) or 0.0) if rm is not None else 0.0,
-        "daily_pnl": float(getattr(rm, "daily_pnl", 0.0) or 0.0) if rm is not None else 0.0,
-        "max_drawdown_pct": float(getattr(rm, "max_drawdown_pct", 0.0) or 0.0) if rm is not None else 0.0,
+        "current_capital": _safe_float(raw_cap, default=0.0),
+        "peak_capital": _safe_float(getattr(rm, "peak_capital", 0.0), default=0.0) if rm is not None else 0.0,
+        "daily_pnl": _safe_float(getattr(rm, "daily_pnl", 0.0), default=0.0) if rm is not None else 0.0,
+        "max_drawdown_pct": _safe_float(getattr(rm, "max_drawdown_pct", 0.0), default=0.0) if rm is not None else 0.0,
     }
     if is_halted:
         obs["degraded_components"].append({"component": "RISK_MANAGER", "reason": "TRADING_HALTED"})
@@ -352,7 +366,7 @@ def build_seven_domain_observability(
         recent_alerts = _DEFAULT_ALERT_MANAGER.recent_alerts(limit=50)
         notif_domain = {
             "webhook_configured": bool(os.getenv("ALERT_WEBHOOK_URL", "").strip()),
-            "cooldown_seconds": float(_DEFAULT_ALERT_MANAGER.cooldown_seconds),
+            "cooldown_seconds": _safe_float(_DEFAULT_ALERT_MANAGER.cooldown_seconds, default=300.0),
             "recent_alert_count": len(recent_alerts),
             "recent_alerts": [
                 {

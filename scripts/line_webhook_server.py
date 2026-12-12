@@ -48,6 +48,10 @@ def _parse_port(raw_port: str | None, default: int = 8788) -> int:
 
 
 class LineWebhookHandler(BaseHTTPRequestHandler):
+    def setup(self) -> None:
+        self.connection.settimeout(15.0)
+        super().setup()
+
     def _send_json(self, code: int, obj: dict[str, Any]) -> None:
         out = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
@@ -78,7 +82,11 @@ class LineWebhookHandler(BaseHTTPRequestHandler):
             return
         raw = self.rfile.read(length) if length > 0 else b""
         sig = str(self.headers.get("X-Line-Signature") or "")
-        code, resp_obj = process_line_webhook_payload(raw, sig, root=BASE_DIR)
+        try:
+            code, resp_obj = process_line_webhook_payload(raw, sig, root=BASE_DIR)
+        except Exception as exc:
+            self._send_json(500, {"ok": False, "error": f"internal_error:{type(exc).__name__}"})
+            return
         self._send_json(code, resp_obj)
 
     def log_message(self, format: str, *args) -> None:
@@ -89,6 +97,7 @@ class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
     """Refuse to share the port: on Windows SO_REUSEADDR lets duplicate listeners bind the same port."""
 
     allow_reuse_address = False
+    daemon_threads = True
 
     def server_bind(self) -> None:
         if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):

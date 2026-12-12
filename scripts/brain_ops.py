@@ -35,6 +35,7 @@ def main() -> int:
     q.add_argument("--note")
     q.add_argument("--priority", type=int, default=100)
     sub.add_parser("discovered")
+    sub.add_parser("purge-false-failures")
     args = p.parse_args()
     if not args.db.exists():
         print(json.dumps({"ok": False, "error": "DB_NOT_FOUND", "db": str(args.db)}))
@@ -58,14 +59,26 @@ def main() -> int:
             "priority": job["priority"], "simulation_only": bool(job["simulation_only"]),
         }, indent=2, ensure_ascii=False))
         return 0
+    if args.command == "purge-false-failures":
+        from worldquant_brain.two_stage_funnel import TwoStageAlphaFunnel
+        from scripts.headless_brain_miner import sync_vault_snapshot_to_drive
+
+        res = TwoStageAlphaFunnel(args.db).purge_false_failures()
+        sync_res = sync_vault_snapshot_to_drive(args.db)
+        print(json.dumps({"ok": True, "db": str(args.db), "result": res, "drive_sync": sync_res}, indent=2, ensure_ascii=False))
+        return 0
     from contextlib import closing
     with closing(sqlite3.connect(args.db, timeout=15.0)) as conn:
         conn.execute("PRAGMA busy_timeout=15000")
         conn.row_factory = sqlite3.Row
         cols = {r[1] for r in conn.execute("PRAGMA table_info(alphas)")}
+        if not cols:
+            print(json.dumps({"count": 0, "alphas": []}, indent=2, ensure_ascii=False))
+            return 0
+        id_col = "id" if "id" in cols else ("alpha_id" if "alpha_id" in cols else "rowid")
         sim_col = "brain_simulation_id" if "brain_simulation_id" in cols else "NULL"
         rows = conn.execute(f"""
-            SELECT id, name, expression, sharpe, fitness, turnover, margin, status,
+            SELECT {id_col} AS id, name, expression, sharpe, fitness, turnover, margin, status,
                    {sim_col} AS brain_simulation_id, created_at
             FROM alphas
             WHERE status IN ('BRAIN_COMPLETE','IS_CHECK_PASSED','CORRELATION_PASSED',

@@ -1,10 +1,10 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-12T04:29:56.197461+00:00",
-  "head_applied_patch": "P232",
-  "next_patch_id": 233,
+  "updated_at_utc": "2026-12-12T11:50:59.482741+00:00",
+  "head_applied_patch": "P240",
+  "next_patch_id": 241,
   "active_kb": {
-    "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v475_clean_quant.json.gz",
+    "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v502_clean_quant.json.gz",
     "crypto": "BRAIN_官方知識庫與研究紀錄/crypto_quant_kb_v67.json.gz",
     "ai_hot_index": "docs/AI_QUANT_HOT_INDEX.md",
     "runtime_seeds": "data_persistence/kb_runtime_seeds.json",
@@ -42,11 +42,11 @@
     "staging_readme": "_staging/README.md"
   },
   "rules_for_all_ai": [
-    "Read PATCH_REGISTRY.json and docs/AI_SURVEY_AND_LIFECYCLE_REGISTRY.md FIRST before inventing any P### number.",
+    "Read AGENTS.md, PATCH_REGISTRY.json, and docs/AI_SURVEY_AND_LIFECYCLE_REGISTRY.md FIRST before inventing any P### number.",
     "Read docs/AI_QUANT_HOT_INDEX.md and query full KBs on demand via python scripts/query_kb_index.py --q \"<keywords>\" --kb all --top 8 (never open raw .json.gz files).",
     "For WorldQuant BRAIN submission rules, read docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md.",
     "Place transient survey notes or one-off patchers ONLY in _staging/ and delete them immediately after verification (Delete-After-Apply).",
-    "NEVER modify .env or scripts/archive_zips/p39_golden_baseline_backup_20261123.zip.",
+    "NEVER modify .env or delete C:\\quant_envs\\state\\*.db / latest KBs (v454 full base + newest v### + crypto_quant_kb_v67).",
     "NEVER use git add -A or git add . — always stage explicit paths.",
     "NEVER force BRAIN_AUTO_SUBMIT_ENABLED=false; respect .env.",
     "Write all JSON, script, and governance files as BOM-free UTF-8 with pure LF (\\n)."
@@ -154,9 +154,17 @@
     "P229",
     "P230",
     "P231",
-    "P232"
+    "P232",
+    "P233",
+    "P234",
+    "P235",
+    "P236",
+    "P237",
+    "P238",
+    "P239",
+    "P240"
   ],
   "pending_upgrade": null,
-  "latest_patch": "P232",
-  "updated_utc": "2026-12-12T04:41:19Z"
+  "latest_patch": "P240",
+  "updated_utc": "2026-12-12T11:50:25Z"
 }

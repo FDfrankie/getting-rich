@@ -17,8 +17,11 @@ def _sanitize_for_json(obj: Any) -> Any:
     if isinstance(obj, float):
         return obj if math.isfinite(obj) else None
     if isinstance(obj, dict):
-        return {k: _sanitize_for_json(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
+        return {
+            (k if isinstance(k, (str, int, bool)) or k is None else str(k)): _sanitize_for_json(v)
+            for k, v in obj.items()
+        }
+    if isinstance(obj, (list, tuple, set, frozenset)):
         return [_sanitize_for_json(v) for v in obj]
     return obj
 

@@ -18,6 +18,11 @@ _URL_USER_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+)@")
 _BEARER_RE = re.compile(r"(?i)\b(Bearer)\s+[A-Za-z0-9\-._~+/]+=*")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?\b")
 _COOKIE_HDR_RE = re.compile(r"(?i)\b((?:set-)?cookie)\s*:\s*[^\r\n]+")
+_INLINE_SECRET_RE = re.compile(
+    r"(?i)\b(password|passwd|secret|token|authorization|api[_-]?key|credential|private[_-]?key)\b"
+    r"(\s*[:=]\s*)"
+    r"('[^']*'|\"[^\"]*\"|[^\s,;]+)"
+)
 
 
 def _scrub_str(text: str) -> str:
@@ -26,13 +31,14 @@ def _scrub_str(text: str) -> str:
     text = _BEARER_RE.sub(r"\1 ***", text)
     text = _JWT_RE.sub("***", text)
     text = _COOKIE_HDR_RE.sub(r"\1: ***", text)
+    text = _INLINE_SECRET_RE.sub(r"\1\2***", text)
     return text
 
 
 def scrub(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {str(k): ("***" if _SECRET.search(str(k)) else scrub(v)) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple, set, frozenset)):
         return [scrub(v) for v in value]
     if isinstance(value, str):
         return _scrub_str(value)

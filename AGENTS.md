@@ -1,41 +1,48 @@
-# Antigravity Quant — AI Agent Contract (Thin Layer)
+# Antigravity Quant — Master Control Contract & AI Resource Map
 
-## AI Fast-Bootstrap (Read First Every Session)
-- Check `_staging/PENDING_UPGRADE_*.json` first: if present, execute its `apply_cmd`, verify, and delete the `_staging/` transient bundle (Delete-After-Apply).
-- Single Source of Truth: `PATCH_REGISTRY.json` (`head_applied_patch`, `next_patch_id`, `active_kb`), `PROJECT_MANIFEST.json`, and `docs/AI_QUANT_HOT_INDEX.md`.
+> **Single Source of Truth**: This file is the primary operational contract and unified resource map for all AI agents (`agy`, Claude Code, Codex, Gemini) operating on `FDfrankie/getting-rich`. Keep edits BOM-free UTF-8 with pure LF (`\n`).
 
-## Architecture & Source of Truth
-- **Repository**: GitHub `FDfrankie/getting-rich` (portable workspace root; never hardcode local drive letters).
-- **Manifest & Patch Registry**: `PROJECT_MANIFEST.json` (generated via `python -B scripts/generate_project_manifest.py`) and `PATCH_REGISTRY.json` (single source of truth for `next_patch_id`, active KBs, and canonical scripts).
-- **Dual Tracks**:
-  1. **WorldQuant BRAIN (`worldquant_brain/`)**: Research Consultant (Gold), 10 Gold base regions (`USA, JPN, AMR, GBR, EUR, DEU, ASI, IND, GLB, CHN`) + 3 Grand Master campaign-unlocked regions (`KOR, HKG, TWN`, live `2026-12-07`–`2027-01-03`) = 13 live-unlocked regions, `8 x 10 = 80` max concurrent Multi-Sim capacity, 4h Biometrics TTL.
-  2. **Crypto USDT-M (`crypto_trading/`, `portfolio/`)**: `LOCAL_PAPER` / `BITUNIX_LIVE` multi-symbol runner (`3m/5m` + `cta_trend_4h` on `BTC/USDT:4h`, `ETH/USDT:4h`).
+## 1. AI Fast-Bootstrap (Read First Every Session)
+1. Inspect `_staging/` for pending `PATCH_P###_AUTO_*.md` or `PENDING_UPGRADE_*.json`: apply ascending by `P###`, verify, and Delete-After-Apply.
+2. Check [`PATCH_REGISTRY.json`](PATCH_REGISTRY.json) (`head_applied_patch`, `next_patch_id`, `active_kb`), [`PROJECT_MANIFEST.json`](PROJECT_MANIFEST.json), and [`docs/AI_QUANT_HOT_INDEX.md`](docs/AI_QUANT_HOT_INDEX.md).
+3. Never open raw 20+ MB `BRAIN_官方知識庫與研究紀錄/*.json.gz` files directly; query **100%** of all 5 namespaces in `< 50 ms`:
+   ```powershell
+   python scripts/query_kb_index.py --q "<keywords>" --kb all --top 8
+   ```
 
-## AI Survey Priority Order & File Lifecycle
-- Follow the strict **P0 -> P4 Survey Priority Order** and **Package Ownership Registry** in [`docs/AI_SURVEY_AND_LIFECYCLE_REGISTRY.md`](docs/AI_SURVEY_AND_LIFECYCLE_REGISTRY.md) before reading or modifying source modules.
-- **Transient `_staging/` & Delete-After-Apply**: Put temporary survey deltas, notes, or one-off migration helpers ONLY in `_staging/`, verify changes through the Verification Gate, and delete the transient files immediately after apply. Never accumulate `apply_p*.py` or `archive_patches/` clutter in `scripts/`.
+## 2. Unified AI Resource Map
+- **本機運行狀態與資料庫 (`C:\quant_envs\state\` / `QUANT_LOCAL_STATE_DIR`)**:
+  - `C:\quant_envs\state\alpha_vault.db`: Verified alpha vault, candidate pool, submission quotas, and `ai_tuned_ingest_history` permanent deduplication table.
+  - `C:\quant_envs\state\crypto_testnet.db` & `C:\quant_envs\state\system_state.db`: Crypto Testnet / Live trade journal, orders, and PnL cohorts.
+  - `C:\quant_envs\state\kb_search_index.sqlite`: Local FTS5 index across all 5 namespaces (`brain`, `crypto`, `catalog`, `vault`, `reports`).
+  - `C:\quant_envs\state\brain_pending_status.json`, `brain_miner_cumulative_stats.json`, `line_tunnel_state.json`: Live telemetry snapshots synced off Google Drive SQLite locks.
+- **AI 調參救援池 (`ai_tuned_alphas/`)**:
+  - 15-minute external AI tuning batch drop zone (`ai_tuned_batch_*.json`), consumed by [`worldquant_brain/ai_tuned_pool_loader.py`](worldquant_brain/ai_tuned_pool_loader.py) and dispatched by [`worldquant_brain/miner_service.py`](worldquant_brain/miner_service.py) at **Priority 0.5** as FULL 10Y Multi-Sim (`AI_TUNED_RESCUE`, deduplicated in `ai_tuned_ingest_history`).
+  - Old batch files whose candidates are all `DISPATCHED` and older than 3 days may be pruned during daily hygiene checks.
+- **知識庫與全量索引 (`BRAIN_官方知識庫與研究紀錄/`)**:
+  - Retain ONLY the full base snapshot `worldquant_brain_official_kb_v454_clean_quant.json.gz` + the single newest incremental snapshot `worldquant_brain_official_kb_v###_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz` (alongside active runtime files `consultant_retest_master_vault.json` and `worldquant_brain_qualified_alphas_latest.xlsx`).
+  - Recompilation & indexing scripts: [`scripts/compile_kb_for_ai_and_runtime.py`](scripts/compile_kb_for_ai_and_runtime.py), [`scripts/index_all_project_data.py`](scripts/index_all_project_data.py), [`scripts/query_kb_index.py`](scripts/query_kb_index.py).
+  - Runtime compiled artifacts: `data_persistence/kb_runtime_seeds.json`, `data_persistence/crypto_kb_runtime_rules.json`, `data_persistence/kb_catalog_summary.json`.
+- **治理與規則文件索引（全部一覽）**:
+  - [`docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md`](docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md) — 每小時自動審計補丁格式、批次套用流程與 KB 保留規則
+  - [`docs/AI_QUANT_HOT_INDEX.md`](docs/AI_QUANT_HOT_INDEX.md) — 高頻 FTS5 知識庫熱索引、2X/3X 主題規則與實作樣板
+  - [`docs/AI_SURVEY_AND_LIFECYCLE_REGISTRY.md`](docs/AI_SURVEY_AND_LIFECYCLE_REGISTRY.md) — P0~P4 調研優先序與套件權責對照表
+  - [`docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md`](docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md) — BRAIN 官方 5 軌提交與 3 段式英文說明規範
+- **核心模組與常駐服務地圖**:
+  - **WorldQuant BRAIN 挖礦 / 送審**: [`worldquant_brain/`](worldquant_brain/), [`scripts/headless_brain_miner.py`](scripts/headless_brain_miner.py), [`worldquant_brain/submit_api.py`](worldquant_brain/submit_api.py), [`worldquant_brain/alpha_factory_v2.py`](worldquant_brain/alpha_factory_v2.py)
+  - **Crypto Testnet StatArb**: [`crypto_trading/`](crypto_trading/), [`portfolio/`](portfolio/), [`scripts/headless_crypto_bot.py`](scripts/headless_crypto_bot.py) (`BINANCE_TESTNET` / `LOCAL_PAPER` / `BITUNIX_LIVE`)
+  - **LINE 雙向 Webhook 與 Rich Menu**: [`notifications/`](notifications/), [`scripts/line_webhook_server.py`](scripts/line_webhook_server.py), [`scripts/line_tunnel_runner.py`](scripts/line_tunnel_runner.py), [`scripts/setup_line_rich_menu.py`](scripts/setup_line_rich_menu.py), [`scripts/line_biometrics_reminder.py`](scripts/line_biometrics_reminder.py)
+  - **自動補丁區**: [`_staging/`](_staging/) (`PATCH_P###_AUTO_*.md`, always Delete-After-Apply)
 
-## AI Knowledge & Data Access Protocol (100% Zero-Waste Utilization)
-- **Never** open raw 20+ MB `BRAIN_官方知識庫與研究紀錄/*.json.gz` files directly.
-- Read `docs/AI_QUANT_HOT_INDEX.md` (~2.5K tokens) + `PATCH_REGISTRY.json` + `docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md` first.
-- To query **100%** of all surveyed BRAIN + Crypto records in `<50 ms`, run:
-  `python scripts/query_kb_index.py --q "<keywords>" --kb all --top 8`
-- Machine-readable runtime artifacts compiled by `python scripts/compile_kb_for_ai_and_runtime.py`:
-  - `data_persistence/kb_runtime_seeds.json` (verified placeholder-free Gold-safe BRAIN FastExpr seeds)
-  - `data_persistence/crypto_kb_runtime_rules.json` (distilled Crypto KB pillars & actionable rules)
-  - `data_persistence/kb_catalog_summary.json` (complete map of all indexed sections & pillars)
+## 3. Non-Negotiable Safety Red Lines
+1. Never modify, delete, or commit `.env` (workspace or `c:\quant_envs\secrets\.env`) or any API key / credential.
+2. Never delete local runtime SQLite DBs in `C:\quant_envs\state\*.db` or the active KBs (`v454` full base + latest `v###` incremental + `crypto_quant_kb_v67.json.gz`); never keep `.db`/`.sqlite` files inside cloud-synced drives.
+3. Never set `BRAIN_AUTO_SUBMIT_ENABLED=false`; never set `live_order_entry_approved=true` without explicit user approval.
+4. Never run `git add -A` or `git add .`; always stage explicit paths and write all JSON, scripts, and docs as **BOM-free UTF-8 with pure LF (`\n`)**.
+5. **Windows Task Scheduler Single-Instance Restart Rule**: Before starting/restarting `Quant_BrainMiner`, `Quant_CryptoBot`, `Quant_LineWebhook`, or `Quant_LineTunnel`, query `Get-CimInstance Win32_Process` filtered by `CommandLine` and terminate any lingering `python.exe` child processes first.
 
-## Non-Negotiable Safety Red Lines
-1. Never touch `.env` or `scripts/archive_zips/p39_golden_baseline_backup_20261123.zip`.
-2. Keep `alpha_vault.db`, `kb_search_index.sqlite`, and all runtime SQLite DBs strictly on local disk (`QUANT_LOCAL_STATE_DIR`), NEVER inside cloud-synced drives.
-3. Never run `git add -A` or `git add .`; always stage files explicitly and verify no `.env`, keys, DBs, or `__pycache__` are tracked.
-4. Before restarting `Quant_BrainMiner` or `Quant_CryptoBot`, kill orphan Python processes first so scheduled tasks stay single-instance.
-5. Always write JSON, script, and governance files as **BOM-free UTF-8 with pure LF (`\n`)** (never PowerShell 5.1 `Set-Content -Encoding UTF8`).
-
-## Verification Gate
+## 4. Verification Gate
 ```powershell
-python -B -m pytest tests -m "not live and not brain_live and not binance_testnet_live and not bitunix_live and not e2e" -q
+python -B -m pytest -o cache_dir=C:\quant_envs\runtime\pytest_cache tests -m "not live and not brain_live and not binance_testnet_live and not bitunix_live and not e2e" -q
 python -B scripts/generate_project_manifest.py --check
 ```
-
-- **5-Namespace Zero-Orphan Search (`scripts/index_all_project_data.py` + `scripts/query_kb_index.py`)**: Query `--kb all|brain|crypto|catalog|vault|reports` to access 100% of BRAIN KBs, Crypto KBs, authenticated operators/datasets/Alphas=0 fields, historical retest vault, and live strategy reports in `<50 ms`.

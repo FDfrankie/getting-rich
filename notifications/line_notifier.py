@@ -16,6 +16,7 @@ Optional .env tuning:
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 import urllib.error
@@ -141,7 +142,12 @@ def send_line_push_message(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        t_val = float(timeout)
+        safe_timeout = min(max(1.0, t_val), 30.0) if math.isfinite(t_val) else 10.0
+    except (TypeError, ValueError):
+        safe_timeout = 10.0
+    try:
+        with urllib.request.urlopen(req, timeout=safe_timeout) as resp:
             status = int(getattr(resp, "status", 200))
             return {"ok": 200 <= status < 300, "status_code": status, "skipped": False}
     except urllib.error.HTTPError as exc:
@@ -222,7 +228,12 @@ def check_and_remind_brain_biometrics(
     )
     rem_path = reminder_state_path or (state_dir / "line_biometrics_reminder_state.json")
 
-    now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    if now_utc is None:
+        now = datetime.now(timezone.utc)
+    elif now_utc.tzinfo is None:
+        now = now_utc.replace(tzinfo=timezone.utc)
+    else:
+        now = now_utc.astimezone(timezone.utc)
     now_tpe = now.astimezone(TAIPEI_TZ)
     month_key = now_tpe.strftime("%Y-%m")
 
@@ -230,7 +241,10 @@ def check_and_remind_brain_biometrics(
     monthly_counts = rem_state.get("monthly_push_counts")
     if not isinstance(monthly_counts, dict):
         monthly_counts = {}
-    used_this_month = int(monthly_counts.get(month_key, 0) or 0)
+    try:
+        used_this_month = max(0, int(monthly_counts.get(month_key, 0) or 0))
+    except (TypeError, ValueError):
+        used_this_month = 0
     quota_cap = _safe_int_env("LINE_MONTHLY_QUOTA_CAP", 190, minimum=1)
 
     if (not force) and used_this_month >= quota_cap:
@@ -272,9 +286,9 @@ def check_and_remind_brain_biometrics(
         _epoch_anchor = None
         try:
             _ep = float(auth.get("last_signin_epoch") or 0.0)
-            if _ep > 0.0:
+            if math.isfinite(_ep) and _ep > 0.0:
                 _epoch_anchor = datetime.fromtimestamp(_ep, tz=timezone.utc)
-        except (TypeError, ValueError, OSError):
+        except (TypeError, ValueError, OSError, OverflowError):
             _epoch_anchor = None
         anchor_dt = (
             _parse_iso_utc(auth.get("last_signin_utc"))

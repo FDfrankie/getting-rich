@@ -46,14 +46,14 @@ REGION_CONFIGS: dict[str, dict[str, Any]] = {
     "TWN": {"universe": "TOP500", "maxTrade": "ON", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": True},
     "HKG": {"universe": "TOP500", "maxTrade": "ON", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": False},
     "CHN": {"universe": "TOP2000U", "maxTrade": "ON", "max_to": 0.50, "neuts": ("SECTOR", "INDUSTRY", "SUBINDUSTRY", "MARKET"), "no_sign_flip": True},  # P208_CHN_MAXTRADE_ON
-    "ASI": {"universe": "MINVOL1M", "maxTrade": "ON", "max_to": 0.55, "neuts": ("COUNTRY", "SUBINDUSTRY", "INDUSTRY", "SECTOR"), "no_sign_flip": False},
-    "EUR": {"universe": "TOP2500", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("COUNTRY", "SUBINDUSTRY", "INDUSTRY", "SECTOR", "CROWDING"), "no_sign_flip": False},
+    "ASI": {"universe": "MINVOL1M", "maxTrade": "ON", "max_to": 0.55, "neuts": ("COUNTRY", "CROWDING", "REVERSION_AND_MOMENTUM", "SUBINDUSTRY", "INDUSTRY", "SECTOR"), "no_sign_flip": False},
+    "EUR": {"universe": "TOP2500", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("COUNTRY", "CROWDING", "SLOW_AND_FAST", "SUBINDUSTRY", "INDUSTRY", "SECTOR"), "no_sign_flip": False},
     "JPN": {"universe": "TOP1600", "maxTrade": "ON", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": False},
     "IND": {"universe": "TOP500", "maxTrade": "OFF", "max_to": 0.40, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": False},
     "GBR": {"universe": "TOP700", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": False},
     "DEU": {"universe": "TOP500", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": False},
-    "GLB": {"universe": "TOP3000", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("COUNTRY", "SUBINDUSTRY", "INDUSTRY", "SECTOR", "CROWDING"), "no_sign_flip": False},
-    "USA": {"universe": "TOP3000", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "CROWDING", "FAST", "SLOW"), "no_sign_flip": False},
+    "GLB": {"universe": "TOP3000", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("COUNTRY", "FAST", "CROWDING", "SLOW_AND_FAST", "SUBINDUSTRY", "INDUSTRY", "SECTOR"), "no_sign_flip": False},
+    "USA": {"universe": "TOP3000", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "CROWDING", "SLOW_AND_FAST", "FAST", "SLOW"), "no_sign_flip": False},
     "AMR": {"universe": "TOP600", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("COUNTRY", "SUBINDUSTRY", "INDUSTRY", "SECTOR"), "no_sign_flip": False},
 }
 
@@ -63,7 +63,7 @@ UNLOCKED_CONSULTANT_REGIONS: tuple[str, ...] = (
 )
 
 GOLD_OPERATORS: frozenset[str] = frozenset({
-    "abs", "add", "and", "bucket", "clamp", "days_from_last_change", "densify", "divide",
+    "abs", "add", "and", "bucket", "days_from_last_change", "densify", "divide",
     "equal", "greater", "greater_equal", "group_backfill", "group_cartesian_product",
     "group_count", "group_max", "group_mean", "group_median", "group_min",
     "group_neutralize", "group_rank", "group_scale", "group_std_dev", "group_sum",

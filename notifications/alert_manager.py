@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import ipaddress
+import logging
+import math
 import os
 import socket
 import threading
@@ -14,6 +16,16 @@ from urllib.parse import urlparse, urlunparse
 
 import requests
 from requests.adapters import HTTPAdapter
+
+_logger = logging.getLogger(__name__)
+
+
+def _safe_nonneg_float(val: Any, default: float) -> float:
+    try:
+        f = float(val)
+        return max(0.0, f) if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
 
 
 class SSRFBlockedError(requests.RequestException):
@@ -205,7 +217,7 @@ class AlertManager:
         max_history: int = 200,
         sink: Callable[[AlertEvent], None] | None = None,
     ) -> None:
-        self.cooldown_seconds = max(0.0, float(cooldown_seconds))
+        self.cooldown_seconds = _safe_nonneg_float(cooldown_seconds, 60.0)
         self._history: deque[AlertEvent] = deque(maxlen=max(10, int(max_history)))
         self._last_sent: dict[str, float] = {}
         self._sink = sink
@@ -220,8 +232,13 @@ class AlertManager:
         cooldown_seconds: float | None = None,
         force: bool = False,
     ) -> bool:
-        ts = time.time() if now is None else float(now)
-        eff_cooldown = self.cooldown_seconds if cooldown_seconds is None else max(0.0, float(cooldown_seconds))
+        now_fallback = time.time()
+        ts = now_fallback if now is None else _safe_nonneg_float(now, now_fallback)
+        eff_cooldown = (
+            self.cooldown_seconds
+            if cooldown_seconds is None
+            else _safe_nonneg_float(cooldown_seconds, self.cooldown_seconds)
+        )
         key = f"{severity.value}:{category}"
         with self._lock:
             last = self._last_sent.get(key)
@@ -238,7 +255,8 @@ class AlertManager:
         details: dict[str, Any] | None = None,
         now: float | None = None,
     ) -> AlertEvent:
-        ts = time.time() if now is None else float(now)
+        now_fallback = time.time()
+        ts = now_fallback if now is None else _safe_nonneg_float(now, now_fallback)
         key = f"{severity.value}:{category}"
         ev = AlertEvent(
             category=category,
@@ -252,7 +270,10 @@ class AlertManager:
             self._history.append(ev)
             sink = self._sink
         if sink is not None:
-            sink(ev)
+            try:
+                sink(ev)
+            except Exception as exc:
+                _logger.warning("AlertManager sink failed for %s: %s", key, exc)
         return ev
 
     def emit(
@@ -266,8 +287,13 @@ class AlertManager:
         cooldown_seconds: float | None = None,
         force: bool = False,
     ) -> bool:
-        ts = time.time() if now is None else float(now)
-        eff_cooldown = self.cooldown_seconds if cooldown_seconds is None else max(0.0, float(cooldown_seconds))
+        now_fallback = time.time()
+        ts = now_fallback if now is None else _safe_nonneg_float(now, now_fallback)
+        eff_cooldown = (
+            self.cooldown_seconds
+            if cooldown_seconds is None
+            else _safe_nonneg_float(cooldown_seconds, self.cooldown_seconds)
+        )
         key = f"{severity.value}:{category}"
         with self._lock:
             last = self._last_sent.get(key)
@@ -284,7 +310,10 @@ class AlertManager:
             self._history.append(ev)
             sink = self._sink
         if sink is not None:
-            sink(ev)
+            try:
+                sink(ev)
+            except Exception as exc:
+                _logger.warning("AlertManager sink failed for %s: %s", key, exc)
         return True
 
     def recent_alerts(self, limit: int = 50) -> list[AlertEvent]:
@@ -307,13 +336,20 @@ def send_webhook_notification(
     if not _is_safe_webhook_url(clean_url):
         return False
 
-    text = f"**{title}**\n{content}"[:1900]
+    safe_title = str(title or "").strip()
+    safe_content = str(content or "").strip()
+    text = f"**{safe_title}**\n{safe_content}"[:1900]
     payload = {"content": text, "text": text}
+    try:
+        t_out = float(timeout)
+        safe_timeout = min(max(0.5, t_out), 30.0) if math.isfinite(t_out) else 10.0
+    except (TypeError, ValueError):
+        safe_timeout = 10.0
     try:
         with requests.Session() as sess:
             sess.trust_env = False
             sess.mount("https://", PinnedDNSHTTPAdapter())
-            resp = sess.post(clean_url, json=payload, timeout=timeout, allow_redirects=False)
+            resp = sess.post(clean_url, json=payload, timeout=safe_timeout, allow_redirects=False)
         return 200 <= resp.status_code < 300
     except requests.RequestException:
         return False

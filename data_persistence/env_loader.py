@@ -7,7 +7,11 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SECRETS_ENV_PATH = Path(r"C:\quant_envs\secrets\.env")
+DEFAULT_SECRETS_ENV_PATH = (
+    Path(r"C:\quant_envs\secrets\.env")
+    if os.name == "nt"
+    else (Path.home() / ".quant_envs" / "secrets" / ".env")
+)
 
 
 def resolve_quant_env_path(repo_root: Path | None = None) -> Path | None:
@@ -25,6 +29,24 @@ def resolve_quant_env_path(repo_root: Path | None = None) -> Path | None:
     return None
 
 
+def _load_dotenv_fallback(env_path: Path, *, override: bool = False) -> None:
+    for raw_line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        if key.startswith("export "):
+            key = key[7:].strip()
+        if not key:
+            continue
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        if override or key not in os.environ:
+            os.environ[key] = val
+
+
 def load_quant_dotenv(repo_root: Path | None = None, *, override: bool = False) -> Path | None:
     """Load env vars from secrets .env first, falling back to repo .env only if secrets .env is absent."""
     chosen = resolve_quant_env_path(repo_root=repo_root)
@@ -34,5 +56,10 @@ def load_quant_dotenv(repo_root: Path | None = None, *, override: bool = False) 
         from dotenv import load_dotenv
         load_dotenv(chosen, override=override)
     except ImportError:
-        pass
+        try:
+            _load_dotenv_fallback(chosen, override=override)
+        except OSError as exc:
+            logger.warning("Fallback .env load failed for %s: %s", chosen, exc)
+    except OSError as exc:
+        logger.warning("load_dotenv failed for %s: %s", chosen, exc)
     return chosen

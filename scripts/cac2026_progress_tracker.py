@@ -21,7 +21,8 @@ MIN_ALPHAS = 10
 
 
 def _connect_ro(path: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=15.0)
+    uri = f"{path.resolve().as_uri()}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=15.0)
     conn.execute("PRAGMA busy_timeout = 5000")
     return conn
 
@@ -96,11 +97,21 @@ def get_cac2026_status(db_path: Path | None = None) -> dict[str, Any]:
                 report["staged_chn_candidates"] = int(row[0] if row else 0)
             elif "alphas" in tables:
                 alpha_cols = {r[1] for r in conn.execute("PRAGMA table_info(alphas)").fetchall()}
-                if "region" in alpha_cols and "alpha_id" in pool_cols:
+                id_exprs = [
+                    expr
+                    for col, expr in (
+                        ("brain_alpha_id", "NULLIF(a.brain_alpha_id, '')"),
+                        ("alpha_id", "NULLIF(a.alpha_id, '')"),
+                        ("id", "CAST(a.id AS TEXT)"),
+                    )
+                    if col in alpha_cols
+                ]
+                if "region" in alpha_cols and "alpha_id" in pool_cols and id_exprs:
+                    join_rhs = id_exprs[0] if len(id_exprs) == 1 else f"COALESCE({', '.join(id_exprs)})"
                     row = conn.execute(
-                        "SELECT COUNT(DISTINCT p.alpha_id) FROM brain_candidate_pool p "
-                        "JOIN alphas a ON p.alpha_id = COALESCE(NULLIF(a.brain_alpha_id, ''), NULLIF(a.alpha_id, ''), CAST(a.id AS TEXT)) "
-                        "WHERE UPPER(COALESCE(a.region, '')) = 'CHN' AND UPPER(COALESCE(p.status, '')) = 'PENDING'"
+                        f"SELECT COUNT(DISTINCT p.alpha_id) FROM brain_candidate_pool p "
+                        f"JOIN alphas a ON p.alpha_id = {join_rhs} "
+                        f"WHERE UPPER(COALESCE(a.region, '')) = 'CHN' AND UPPER(COALESCE(p.status, '')) = 'PENDING'"
                     ).fetchone()
                     report["staged_chn_candidates"] = int(row[0] if row else 0)
         if report["staged_chn_candidates"] == 0 and "qualified_alpha_archive" in tables:

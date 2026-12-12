@@ -17,18 +17,19 @@ if str(BASE_DIR) not in sys.path:
 
 from scripts.line_biometrics_reminder import _load_dotenv_if_present
 
+# P219_RICH_MENU_UPGRADE
 RICH_MENU_SPEC = {
     "size": {"width": 2500, "height": 1686},
     "selected": True,
-    "name": "QuantOps_P139",
+    "name": "QuantOps_P219",
     "chatBarText": "選單",
     "areas": [
         {"bounds": {"x": 0, "y": 0, "width": 833, "height": 843}, "action": {"type": "message", "text": "Persona 驗證"}},
         {"bounds": {"x": 833, "y": 0, "width": 834, "height": 843}, "action": {"type": "message", "text": "即時狀態"}},
         {"bounds": {"x": 1667, "y": 0, "width": 833, "height": 843}, "action": {"type": "message", "text": "收益報表"}},
-        {"bounds": {"x": 0, "y": 843, "width": 833, "height": 843}, "action": {"type": "message", "text": "告警已讀"}},
-        {"bounds": {"x": 833, "y": 843, "width": 834, "height": 843}, "action": {"type": "message", "text": "平滑重啟"}},
-        {"bounds": {"x": 1667, "y": 843, "width": 833, "height": 843}, "action": {"type": "message", "text": "wq_brain"}},
+        {"bounds": {"x": 0, "y": 843, "width": 833, "height": 843}, "action": {"type": "message", "text": "詳細說明"}},
+        {"bounds": {"x": 833, "y": 843, "width": 834, "height": 843}, "action": {"type": "message", "text": "持倉與菁英"}},
+        {"bounds": {"x": 1667, "y": 843, "width": 833, "height": 843}, "action": {"type": "message", "text": "官網連結"}},
     ],
 }
 
@@ -64,9 +65,9 @@ def render_rich_menu_png(out_path: Path) -> Path:
         (0, 0, (46, 204, 113), "Persona 驗證", "Auto Poll / Reauth"),
         (1, 0, (52, 152, 219), "即時狀態", "Live Status / Queue"),
         (2, 0, (243, 156, 18), "收益報表", "Vault / Crypto PnL"),
-        (0, 1, (46, 204, 113), "告警已讀", "Clear Watchdog Ack"),
-        (1, 1, (155, 89, 182), "平滑重啟", "Safe Miner Restart"),
-        (2, 1, (52, 152, 219), "說明 / 選單", "wq_brain Help"),
+        (0, 1, (46, 204, 113), "詳細說明", "Report Glossary"),
+        (1, 1, (155, 89, 182), "持倉與菁英", "Positions / Top Alphas"),
+        (2, 1, (52, 152, 219), "官網連結", "BRAIN / Binance"),
     ]
     cw, ch = 833, 843
     for col, row, accent, title, sub in cells:
@@ -103,28 +104,30 @@ def main() -> int:
         return 1
     png_path = render_rich_menu_png(BASE_DIR / "_staging" / "rich_menu_p139.png")
     try:
+        created = _api(
+            "https://api.line.me/v2/bot/richmenu",
+            token,
+            data=json.dumps(RICH_MENU_SPEC, ensure_ascii=False).encode("utf-8"),
+        )
+        rm_id = created["richMenuId"]
+        _api(
+            f"https://api-data.line.me/v2/bot/richmenu/{rm_id}/content",
+            token,
+            data=png_path.read_bytes(),
+            content_type="image/png",
+        )
+        _api(f"https://api.line.me/v2/bot/user/all/richmenu/{rm_id}", token, data=b"")
+    finally:
+        try:
+            png_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    try:
         existing = _api("https://api.line.me/v2/bot/richmenu/list", token, method="GET").get("richmenus") or []
         for old_rm in existing:
             old_id = str(old_rm.get("richMenuId") or "")
-            if old_id and old_rm.get("name") == RICH_MENU_SPEC["name"]:
+            if old_id and old_id != rm_id and str(old_rm.get("name") or "").startswith("QuantOps_"):
                 _api(f"https://api.line.me/v2/bot/richmenu/{old_id}", token, method="DELETE")
-    except Exception:
-        pass
-    created = _api(
-        "https://api.line.me/v2/bot/richmenu",
-        token,
-        data=json.dumps(RICH_MENU_SPEC, ensure_ascii=False).encode("utf-8"),
-    )
-    rm_id = created["richMenuId"]
-    _api(
-        f"https://api-data.line.me/v2/bot/richmenu/{rm_id}/content",
-        token,
-        data=png_path.read_bytes(),
-        content_type="image/png",
-    )
-    _api(f"https://api.line.me/v2/bot/user/all/richmenu/{rm_id}", token, data=b"")
-    try:
-        png_path.unlink(missing_ok=True)
     except Exception:
         pass
     print(json.dumps({"ok": True, "richMenuId": rm_id}, indent=2))

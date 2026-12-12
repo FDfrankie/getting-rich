@@ -11,10 +11,11 @@ def signed_amihud(
     window: int = 20,
 ) -> pd.Series | pd.DataFrame:
     """Strictly causal Signed Amihud illiquidity: sign(ret) * |ret| / (close * volume + eps)."""
-    ret = close.pct_change().fillna(0.0)
+    w = max(1, int(window))
+    ret = close.pct_change(fill_method=None).fillna(0.0)
     dollar_vol = (close.astype(float) * volume.astype(float)).clip(lower=0.0)
     raw = np.sign(ret) * (ret.abs() / (dollar_vol + 1e-6))
-    return raw.rolling(window, min_periods=max(2, window // 4)).mean().fillna(0.0)
+    return raw.rolling(w, min_periods=max(2, w // 4)).mean().fillna(0.0)
 
 
 def rolling_skewness_and_vov(
@@ -22,10 +23,11 @@ def rolling_skewness_and_vov(
     window: int = 20,
 ) -> tuple[pd.Series | pd.DataFrame, pd.Series | pd.DataFrame]:
     """Strictly causal rolling skewness and Volatility-of-Volatility (VoV)."""
-    min_p = max(5, window // 2)
-    skew = returns.rolling(window, min_periods=min_p).skew().fillna(0.0)
-    vol = returns.rolling(window, min_periods=min_p).std().fillna(0.0)
-    vov = vol.rolling(window, min_periods=min_p).std().fillna(0.0)
+    w = max(5, int(window))
+    min_p = max(5, w // 2)
+    skew = returns.rolling(w, min_periods=min_p).skew().fillna(0.0)
+    vol = returns.rolling(w, min_periods=min_p).std().fillna(0.0)
+    vov = vol.rolling(w, min_periods=min_p).std().fillna(0.0)
     return skew, vov
 
 
@@ -35,15 +37,16 @@ def benchmark_beta_residual(
     window: int = 24,
 ) -> pd.Series | pd.DataFrame:
     """Strictly causal rolling residual return orthogonal to benchmark (BTC or Market)."""
+    w = max(6, int(window))
     if isinstance(bench_returns, pd.DataFrame):
         bench_returns = bench_returns.iloc[:, 0]
-    min_p = max(6, window // 3)
-    var_b = bench_returns.rolling(window, min_periods=min_p).var().replace(0.0, np.nan)
+    min_p = max(6, w // 3)
+    var_b = bench_returns.rolling(w, min_periods=min_p).var().replace(0.0, np.nan)
     if isinstance(asset_returns, pd.DataFrame):
-        cov = asset_returns.rolling(window, min_periods=min_p).cov(bench_returns)
+        cov = asset_returns.rolling(w, min_periods=min_p).cov(bench_returns)
         beta = cov.div(var_b, axis=0).fillna(0.0)
         return (asset_returns - beta.mul(bench_returns, axis=0)).fillna(0.0)
-    cov = asset_returns.rolling(window, min_periods=min_p).cov(bench_returns)
+    cov = asset_returns.rolling(w, min_periods=min_p).cov(bench_returns)
     beta = (cov / var_b).fillna(0.0)
     return (asset_returns - beta * bench_returns).fillna(0.0)
 

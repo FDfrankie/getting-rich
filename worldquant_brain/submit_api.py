@@ -1493,7 +1493,7 @@ class BrainSubmitAPIMixin:
                     if _cc.get("local_self_corr") is not None:
                         _d["local_self_correlation"] = _cc["local_self_corr"]
                     _enriched_dicts.append(_d)
-                # P210_POWER_POOL_PREFILTER_UNLOCK: Admit Regular (>=1.58/1.00) AND active-theme Pure Power Pool
+                # P210_POWER_POOL_PREFILTER_UNLOCK + P221_TIERED_PENDING_UNBLOCK_AND_HYGIENE
                 if is_consultant_mode_enabled():
                     from worldquant_brain.consultant_rules import ACTIVE_POWER_POOL_THEMES as _P210_PP_THEMES
                     from worldquant_brain.consultant_rules import classify_alpha_submission_track as _p210_classify_track
@@ -1504,72 +1504,124 @@ class BrainSubmitAPIMixin:
                             _tr, _td = _tok.split(":", 1)
                             if _tr.strip():
                                 _p210_themes.add((_tr.strip().upper(), safe_int(_td.strip(), 1)))
-                    # P214/P219_TIERED_VF_ELITE_FLOOR: Prefer highest Fit (>=1.80 sorts first), admit >=1.20 so >=1.58/1.20+ gems never starve
+                    # Tier A (Ultra-Elite) sorts first; Tier B (Official Consultant >=1.58/1.00, corr<0.68) prevents 0/2 daily starvation
                     _p214_min_fit = safe_float(os.getenv("BRAIN_ELITE_MIN_FITNESS", "1.20"), 1.20)
                     _p214_max_sc = safe_float(os.getenv("BRAIN_ELITE_MAX_SELF_CORR", "0.50"), 0.50)
                     _p214_max_pc = safe_float(os.getenv("BRAIN_ELITE_MAX_PROD_CORR", "0.55"), 0.55)
+                    _p221_fallback_fit = safe_float(os.getenv("BRAIN_CONSULTANT_FALLBACK_FITNESS", "1.00"), 1.00)
+                    _p221_fallback_corr = safe_float(os.getenv("BRAIN_CONSULTANT_FALLBACK_MAX_CORR", "0.68"), 0.68)
                     _p214_pp_min_sh = safe_float(os.getenv("BRAIN_PP_ELITE_MIN_SHARPE", "1.25"), 1.25)
                     _p214_pp_max_sc = safe_float(os.getenv("BRAIN_PP_ELITE_MAX_SELF_CORR", "0.30"), 0.30)
                     _viable_dicts = []
+                    _p221_park_corr: list[str] = []
+                    _p221_park_reserve: list[str] = []
                     for _d in _enriched_dicts:
+                        _aid_p = str(_d.get("alpha_id") or "")
                         _sh_d = safe_float(_d.get("sharpe"), 0.0)
                         _fit_d = safe_float(_d.get("fitness"), 0.0)
                         _to_d = safe_float(_d.get("turnover"), 0.0)
                         _pc_d = _d.get("prod_correlation")
                         _sc_d = _d.get("self_correlation") if _d.get("self_correlation") is not None else _d.get("local_self_correlation")
                         _ppc_d = _d.get("power_pool_correlation") if _d.get("power_pool_correlation") is not None else _sc_d
-                        if _sh_d >= 1.58 and _fit_d >= _p214_min_fit:
-                            if _pc_d is not None and abs(safe_float(_pc_d, 0.0)) >= _p214_max_pc:
+                        _pc_abs = abs(safe_float(_pc_d, 0.0)) if _pc_d is not None else None
+                        _sc_abs = abs(safe_float(_sc_d, 0.0)) if _sc_d is not None else None
+                        if (_pc_abs is not None and _pc_abs >= 0.70) or (_sc_abs is not None and _sc_abs >= 0.70):
+                            if _aid_p:
+                                _p221_park_corr.append(_aid_p)
+                            continue
+                        if _sh_d >= 1.58 and _fit_d >= _p221_fallback_fit:
+                            _tier_a_ok = (
+                                _fit_d >= _p214_min_fit
+                                and (_pc_abs is None or _pc_abs < _p214_max_pc)
+                                and (_sc_abs is None or _sc_abs < _p214_max_sc)
+                            )
+                            _tier_b_ok = (
+                                (_pc_abs is None or _pc_abs < _p221_fallback_corr)
+                                and (_sc_abs is None or _sc_abs < _p221_fallback_corr)
+                            )
+                            if _tier_a_ok:
+                                _d["_p221_tier"] = 0
+                                _viable_dicts.append(_d)
                                 continue
-                            if _sc_d is not None and abs(safe_float(_sc_d, 0.0)) >= _p214_max_sc:
+                            if _tier_b_ok:
+                                _d["_p221_tier"] = 1
+                                _viable_dicts.append(_d)
                                 continue
-                            _viable_dicts.append(_d)
                             continue
                         _sett_d = _d.get("settings") if isinstance(_d.get("settings"), dict) else {}
                         _reg_d = str(_d.get("region") or _sett_d.get("region") or "USA").strip().upper()
                         _dly_d = safe_int(_d.get("delay") if _d.get("delay") is not None else _sett_d.get("delay"), 1)
-                        if (_reg_d, _dly_d) not in _p210_themes:
-                            continue
-                        if _sh_d < _p214_pp_min_sh or _fit_d < 0.50:
-                            continue
-                        if not (0.01 <= _to_d <= 0.70):
-                            continue
-                        if _ppc_d is not None and abs(safe_float(_ppc_d, 0.0)) >= _p214_pp_max_sc:
-                            continue
-                        _trk_d = _p210_classify_track(
-                            str(_d.get("expression") or ""),
-                            sharpe=_sh_d,
-                            fitness=_fit_d,
-                            turnover=_to_d,
-                            margin=_d.get("margin"),
-                            region=_reg_d,
-                            delay=_dly_d,
-                            self_correlation=_sc_d,
-                            prod_correlation=_pc_d,
-                            power_pool_correlation=_ppc_d,
-                        )
-                        if str(_trk_d.get("track") or "") == "POWER_POOL_PURE":
-                            _d["_p210_active_pp_pure"] = True
-                            _viable_dicts.append(_d)
+                        _admitted_pp = False
+                        if (
+                            (_reg_d, _dly_d) in _p210_themes
+                            and _sh_d >= _p214_pp_min_sh
+                            and _fit_d >= 0.50
+                            and (0.01 <= _to_d <= 0.70)
+                            and (_ppc_d is None or abs(safe_float(_ppc_d, 0.0)) < _p214_pp_max_sc)
+                        ):
+                            _trk_d = _p210_classify_track(
+                                str(_d.get("expression") or ""),
+                                sharpe=_sh_d,
+                                fitness=_fit_d,
+                                turnover=_to_d,
+                                margin=_d.get("margin"),
+                                region=_reg_d,
+                                delay=_dly_d,
+                                self_correlation=_sc_d,
+                                prod_correlation=_pc_d,
+                                power_pool_correlation=_ppc_d,
+                            )
+                            if str(_trk_d.get("track") or "") == "POWER_POOL_PURE":
+                                _d["_p210_active_pp_pure"] = True
+                                _d["_p221_tier"] = 0
+                                _viable_dicts.append(_d)
+                                _admitted_pp = True
+                        if (not _admitted_pp) and _aid_p and _fit_d < _p221_fallback_fit:
+                            _p221_park_reserve.append(_aid_p)
+                    if _p221_park_corr or _p221_park_reserve:
+                        try:
+                            _c_p221 = open_managed_connection(db_p, timeout=5.0)
+                            try:
+                                for _pid in _p221_park_corr:
+                                    _c_p221.execute(
+                                        "UPDATE brain_candidate_pool SET status = 'FAILED_CORR' WHERE alpha_id = ? AND status = 'PENDING'",
+                                        (_pid,),
+                                    )
+                                for _rid in _p221_park_reserve:
+                                    _c_p221.execute(
+                                        "UPDATE brain_candidate_pool SET status = 'CONSULTANT_RESERVE' WHERE alpha_id = ? AND status = 'PENDING'",
+                                        (_rid,),
+                                    )
+                                _c_p221.commit()
+                                logger.info(
+                                    "[P221_PENDING_HYGIENE] Parked %d hard-corr (>=0.70) -> FAILED_CORR, %d sub-1.00 non-PP -> CONSULTANT_RESERVE",
+                                    len(_p221_park_corr),
+                                    len(_p221_park_reserve),
+                                )
+                            finally:
+                                _c_p221.close()
+                        except Exception as _p221_exc:
+                            logger.debug("P221 pending hygiene update skipped: %s", _p221_exc)
                 else:
                     _viable_dicts = [
                         d for d in _enriched_dicts
                         if safe_float(d.get("fitness"), 0.0) >= 0.50 or safe_float(d.get("sharpe"), 0.0) >= 1.25
                     ]
-                def _pre_shortlist_key(x: dict[str, Any]) -> tuple[int, float]:
+                def _pre_shortlist_key(x: dict[str, Any]) -> tuple[int, int, float]:
                     _xr = str(x.get("region") or (x.get("settings") or {}).get("region") or "").strip().upper()
                     _xmg_raw = safe_float(x.get("margin"), 0.0)
                     _xmg_bps = (_xmg_raw * 10000.0) if abs(_xmg_raw) < 0.5 else _xmg_raw
                     _xbase = safe_float(x.get("fitness"), 0.0) * 1.5 + safe_float(x.get("sharpe"), 0.0)
+                    _tier_prio = 1 if int(x.get("_p221_tier", 0) or 0) == 0 else 0
                     if _xr == "CHN":
-                        return (3 if _xmg_bps >= 20.0 else 2, _xbase)
+                        return (3 if _xmg_bps >= 20.0 else 2, _tier_prio, _xbase)
                     if _xr == "ASI" and _xmg_bps >= 16.0:
-                        return (3, _xbase)
+                        return (3, _tier_prio, _xbase)
                     if x.get("_p210_active_pp_pure"):  # P210_PP_SHORTLIST_PRIORITY
-                        return (2, _xbase)
+                        return (2, _tier_prio, _xbase)
                     if _xr in ("KOR", "TWN", "HKG"):
-                        return (1, _xbase)
-                    return (0, _xbase)
+                        return (1, _tier_prio, _xbase)
+                    return (0, _tier_prio, _xbase)
 
                 _viable_dicts.sort(key=_pre_shortlist_key, reverse=True)
                 _shortlist_cap = max(4, min(8, int(max_daily_submissions or 2) * 3))  # P211_STOP_FLUSH_429_STORM

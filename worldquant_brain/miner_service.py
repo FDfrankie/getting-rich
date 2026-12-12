@@ -270,7 +270,7 @@ def dedup_and_filter_dispatch_batch(
             continue
 
         stage_u = str(item.get("stage") or "STAGE1").strip().upper()
-        is_rescue = stage_u in ("STAGE2_FULL_PROMOTE", "NEAR_MISS_RESCUE") or bool(item.get("job_id"))
+        is_rescue = stage_u in ("STAGE2_FULL_PROMOTE", "NEAR_MISS_RESCUE", "AI_TUNED_RESCUE") or bool(item.get("job_id"))
         if (not is_rescue) and skel:
             if (reg, skel) in blocked_region_skeletons or (reg, skel, mode) in seen_region_mode_skeletons:
                 dropped += 1
@@ -785,6 +785,17 @@ def sync_vault_snapshot_to_drive(
             _dynamic_slot_allocation = compute_dynamic_slot_allocation(_real_vault_alphas, unlocked_regions=_regions_unlocked, total_slots=8)
         except Exception as _exc:
             _logger.debug('Suppressed non-fatal exception: %s', _exc)
+    # P219_MINER_CUMULATIVE_LEDGER: Bank monotonic cumulative miner stats on every Drive sync
+    _p219_cum_stats: dict[str, Any] = {}
+    try:
+        from notifications.line_bot_handler import _update_and_load_cumulative_miner_stats as _p219_upd_cum
+        _p219_cum_stats = _p219_upd_cum(
+            src.parent,
+            dict(miner_stats or {}),
+            updated_at_taipei=now_tpe.strftime("%Y-%m-%d %H:%M:%S+08:00"),
+        )
+    except Exception as _p219_exc:
+        _logger.debug("P219 cumulative stats sync skipped: %s", _p219_exc)
     payload = {
         "updated_at_utc": now_utc.isoformat(),
         "updated_at_taipei": now_tpe.strftime("%Y-%m-%d %H:%M:%S+08:00"),
@@ -804,6 +815,7 @@ def sync_vault_snapshot_to_drive(
         "historical_reference_counts": historical_ref_counts,
         "pending_alphas": pending_alphas,
         "miner_stats": dict(miner_stats or {}),
+        "miner_stats_cumulative": _p219_cum_stats,
     }
     try:
         status_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1362,6 +1374,28 @@ def run_headless_miner(
                         print(f"[QUALIFIED_ARCHIVED] Alpha {alpha_id} ({r.get('stage')}) Sharpe={sharpe:.2f} Fitness={fitness:.2f} tier={_arch_res} archived (auto_submit=false)")
 
         err_suffix = f" | sample_err={sample_error}" if (batch_failed > 0 and sample_error) else ""
+        # Release unsimulated AI_TUNED_RESCUE items aborted by 429/auth/offline so they can retry automatically
+        _ait_release_hashes = [
+            str(r.get("ai_tuned_hash") or "").strip()
+            for r in results
+            if isinstance(r, Mapping)
+            and (not r.get("success"))
+            and str(r.get("ai_tuned_hash") or "").strip()
+            and (
+                str(r.get("status") or "").upper() in ("RATE_LIMITED", "AUTH_FAILED", "OFFLINE", "AUTH_REQUIRED", "UNAUTHENTICATED")
+                or "429" in str(r.get("error") or "").lower()
+                or "concurrent_simulation" in str(r.get("error") or "").lower()
+                or "too many requests" in str(r.get("error") or "").lower()
+            )
+        ]
+        if _ait_release_hashes:
+            try:
+                from worldquant_brain.ai_tuned_pool_loader import release_unsimulated_ai_tuned
+                _ait_rel = release_unsimulated_ai_tuned(vault.db_path, _ait_release_hashes)
+                if _ait_rel > 0:
+                    _logger.info("[AI_TUNED_POOL] Released %d rate-limited/auth-blocked candidate(s) for retry", _ait_rel)
+            except Exception as _ait_rel_exc:
+                _logger.debug("release_unsimulated_ai_tuned skipped: %s", _ait_rel_exc)
         _batch_msg = (
             f"[BATCH_RESULT] batch_size={len(results)} (ok={batch_completed}, fail={batch_failed}) | totals: mined={stats['mined']} "
             f"completed={stats['completed']} failed={stats['failed']} "
@@ -2240,6 +2274,20 @@ def run_headless_miner(
                             except Exception:
                                 pass
                         batch: list[dict[str, Any]] = []
+                        # Priority 0.5 (AI_TUNED_POOL_BRIDGE): Drop-in 15m Gemini-tuned FULL 10Y alphas from ai_tuned_alphas/
+                        if not batch and not _daily_sim_guard["conserve_mode"]:
+                            try:
+                                from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
+                                _ai_tuned_b = load_ai_tuned_pool_batch(vault.db_path, limit=eff_batch)
+                                if _ai_tuned_b:
+                                    batch = _ai_tuned_b
+                                    print(
+                                        f"[AI_TUNED_POOL] Dispatched {len(batch)} tuned FULL-sim alpha(s) "
+                                        f"({batch[0]['settings'].get('region')}/{batch[0]['settings'].get('universe')})",
+                                        flush=True,
+                                    )
+                            except Exception as _ait_exc:
+                                _logger.debug("load_ai_tuned_pool_batch skipped: %s", _ait_exc)
                         # P169_AFV2_DISPATCH: Primary 10/10 homogeneous AlphaFactoryV2 engine
                         if not batch and not _daily_sim_guard["conserve_mode"] and _afv2_holder.get("engine") is not None:
                             try:
@@ -2253,7 +2301,7 @@ def run_headless_miner(
                             except Exception as _af_disp_exc:
                                 _logger.debug("P169 AFV2 next_batch skipped: %s", _af_disp_exc)
                         # Priority 1: Freshly promoted high-conviction QUICK winners -> FULL 10Y (in-memory + SQLite STAGE2_FULL_PROMOTE)
-                        if stage2_full_promote_queue:
+                        if not batch and stage2_full_promote_queue:
                             _promo_batch = [stage2_full_promote_queue.pop(0) for _ in range(min(eff_batch, len(stage2_full_promote_queue)))]
                             for _pi in _promo_batch:
                                 _ps = dict(_pi.get("settings") or {})
@@ -2342,7 +2390,7 @@ def run_headless_miner(
                                 batch = _kept_kb
                             if pv_panel_ready and batch:
                                 _has_prot_pre = any(
-                                    bool(x.get("job_id")) or str(x.get("stage") or "").upper() == "STAGE2_FULL_PROMOTE"
+                                    bool(x.get("job_id")) or str(x.get("stage") or "").upper() in ("STAGE2_FULL_PROMOTE", "AI_TUNED_RESCUE")
                                     for x in batch
                                     if isinstance(x, Mapping)
                                 )
@@ -2405,7 +2453,7 @@ def run_headless_miner(
                             exhausted = True
                             break
                         _has_protected_job = any(
-                            bool(x.get("job_id")) or str(x.get("stage") or "").upper() == "STAGE2_FULL_PROMOTE" or str(x.get("_afv2_queue_type") or "").upper() in ("FULL_PROMOTE", "HEALER")  # P208_REQUIRE_LOCAL_PRESCREEN_FOR_STAGE1
+                            bool(x.get("job_id")) or str(x.get("stage") or "").upper() in ("STAGE2_FULL_PROMOTE", "AI_TUNED_RESCUE") or str(x.get("_afv2_queue_type") or "").upper() in ("FULL_PROMOTE", "HEALER")  # P208_REQUIRE_LOCAL_PRESCREEN_FOR_STAGE1
                             for x in batch
                             if isinstance(x, Mapping)
                         )

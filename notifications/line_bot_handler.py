@@ -698,6 +698,7 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
     miner_up = "🟢 運行中" if _is_brain_miner_running() else "🔴 未運行"
     bot_up = "🟢 運行中" if crypto_st.get("crypto_bot_running") else "🔴 未運行"
     tunnel_ok = "🟢 已同步" if tunnel_st.get("verified") else "🟡 未驗證"
+    _st_today = _load_today_brain_submissions(root, state_dir)
     return (
         f"📊 即時系統狀態 ({now_tpe} UTC+8)\n"
         f"• BRAIN 生物辨識：{'🔴 需要驗證' if bio else '🟢 正常'}\n"
@@ -706,9 +707,350 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
         f"• Quant_BrainMiner：{miner_up}\n"
         f"• CryptoBot ({crypto_st.get('trading_mode', '?')})：{bot_up}\n"
         f"• LINE Tunnel：{tunnel_ok}\n"
-        f"• BRAIN Pending / 已提交：{pending_cnt} / {sub_cnt}\n"
+        f"• BRAIN Pending / 已提交：{pending_cnt} / {sub_cnt}（今日 {_st_today['count']}/{_st_today['daily_cap']}）\n"
         f"• 本輪 Sim：completed={stats.get('completed', '?')} accepted={stats.get('accepted', '?')}\n"
         f"• Crypto 權益：{eq} USDT"
+    )
+
+
+# P219_CUMULATIVE_STATS_AND_MENU
+_P219_STAT_KEYS = ("batches", "mined", "completed", "seeds_promoted", "accepted", "failed")
+
+
+def _update_and_load_cumulative_miner_stats(
+    state_dir: Path | None,
+    mstats: dict[str, Any] | None,
+    updated_at_taipei: str = "",
+    *,
+    now_taipei_dt: datetime | None = None,
+) -> dict[str, Any]:
+    """P223_DAILY_RESET_MINER_STATS: Accumulate within each Taipei day (restart-safe), auto-reset at 00:00 Taipei."""
+    raw = mstats if isinstance(mstats, dict) else {}
+    has_numeric = any(isinstance(raw.get(k), (int, float)) for k in _P219_STAT_KEYS)
+    cur_vals = {k: max(0, int(raw.get(k) or 0)) for k in _P219_STAT_KEYS} if has_numeric else None
+    now_dt = now_taipei_dt.astimezone(TAIPEI_TZ) if now_taipei_dt is not None else datetime.now(TAIPEI_TZ)
+    now_tpe = now_dt.strftime("%Y-%m-%d %H:%M")
+    today_tpe = now_dt.strftime("%Y-%m-%d")
+
+    if state_dir is None:
+        return {
+            "active_day": today_tpe,
+            "started_at_taipei": (updated_at_taipei[:16] if len(updated_at_taipei) >= 16 else now_tpe),
+            "totals": cur_vals if cur_vals is not None else {k: raw.get(k, "?") for k in _P219_STAT_KEYS},
+            "last_session": cur_vals or {},
+        }
+
+    ledger_path = state_dir / "brain_miner_cumulative_stats.json"
+    rec = _load_json_safe(ledger_path)
+    if not isinstance(rec, dict) or not isinstance(rec.get("totals"), dict):
+        started = (updated_at_taipei[:16] if len(updated_at_taipei) >= 16 else now_tpe)
+        init_vals = cur_vals or {k: 0 for k in _P219_STAT_KEYS}
+        rec = {
+            "active_day": today_tpe,
+            "started_at_taipei": started,
+            "started_at_utc": now_dt.astimezone(timezone.utc).isoformat(),
+            "totals": dict(init_vals),
+            "last_session": dict(init_vals),
+            "daily_history": {},
+            "updated_at_taipei": now_tpe,
+        }
+        try:
+            _write_json_atomic(ledger_path, rec)
+        except Exception:
+            pass
+        return rec
+
+    totals = {k: max(0, int(rec.get("totals", {}).get(k) or 0)) for k in _P219_STAT_KEYS}
+    last_sess = {k: max(0, int(rec.get("last_session", {}).get(k) or 0)) for k in _P219_STAT_KEYS}
+    active_day = str(rec.get("active_day") or str(rec.get("started_at_taipei") or "")[:10] or today_tpe)
+    changed = False
+
+    if active_day != today_tpe:
+        hist = rec.get("daily_history") if isinstance(rec.get("daily_history"), dict) else {}
+        hist[active_day] = dict(totals)
+        if len(hist) > 30:
+            for old_k in sorted(hist.keys())[:-30]:
+                hist.pop(old_k, None)
+        rec["daily_history"] = hist
+        rec["active_day"] = today_tpe
+        rec["started_at_taipei"] = f"{today_tpe} 00:00"
+        rec["started_at_utc"] = now_dt.astimezone(timezone.utc).isoformat()
+        if cur_vals is not None:
+            new_totals = {}
+            for k in _P219_STAT_KEYS:
+                cur_v = cur_vals[k]
+                prev_v = last_sess[k]
+                new_totals[k] = max(0, (cur_v - prev_v) if cur_v >= prev_v else cur_v)
+                last_sess[k] = cur_v
+            totals = new_totals
+        else:
+            totals = {k: 0 for k in _P219_STAT_KEYS}
+        changed = True
+    elif cur_vals is not None:
+        for k in _P219_STAT_KEYS:
+            cur_v = cur_vals[k]
+            prev_v = last_sess[k]
+            if cur_v != prev_v:
+                delta = (cur_v - prev_v) if cur_v >= prev_v else cur_v
+                totals[k] = max(0, totals[k] + max(0, delta))
+                last_sess[k] = cur_v
+                changed = True
+
+    if changed or rec.get("active_day") != today_tpe:
+        rec["active_day"] = today_tpe
+        rec["totals"] = totals
+        rec["last_session"] = last_sess
+        rec["updated_at_taipei"] = now_tpe
+        try:
+            _write_json_atomic(ledger_path, rec)
+        except Exception:
+            pass
+    return rec
+
+
+# P220_TODAY_SUBMISSIONS_TRACKER
+def _today_brain_quota_day_str() -> str:
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+    except Exception:
+        return datetime.now(timezone(timedelta(hours=-5))).strftime("%Y-%m-%d")
+
+
+def _load_today_brain_submissions(root: Path, state_dir: Path | None = None) -> dict[str, Any]:
+    """Read today's (US Eastern quota day) BRAIN submissions from alpha_vault.db (read-only)."""
+    import sqlite3
+
+    qday = _today_brain_quota_day_str()
+    try:
+        cap = max(1, int(os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS") or os.getenv("BRAIN_ROLLOUT_DAILY_CAP") or "2"))
+    except (TypeError, ValueError):
+        cap = 2
+    out: dict[str, Any] = {
+        "quota_day": qday,
+        "count": 0,
+        "daily_cap": cap,
+        "quota_exhausted": False,
+        "items": [],
+    }
+    candidates: list[Path] = []
+    if state_dir is not None:
+        candidates.append(state_dir / "alpha_vault.db")
+    candidates.append(root / "data_persistence" / "alpha_vault.db")
+    db_path = next((p for p in candidates if p.is_file()), None)
+    if db_path is None:
+        return out
+
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3.0)
+        cur = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='brain_daily_submissions'"
+        ).fetchone()
+        if not cur:
+            return out
+        cols = {
+            str(r[1]).lower()
+            for r in conn.execute("PRAGMA table_info(brain_daily_submissions)").fetchall()
+        }
+        has_pool = bool(
+            conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='brain_candidate_pool'"
+            ).fetchone()
+        )
+        type_filter = (
+            " AND COALESCE(UPPER(s.submission_type), 'REGULAR') != 'SUPERALPHA'"
+            if "submission_type" in cols
+            else ""
+        )
+        if has_pool:
+            rows = conn.execute(
+                f"SELECT s.alpha_id, s.created_at, p.sharpe, p.fitness, p.turnover "
+                f"FROM brain_daily_submissions s "
+                f"LEFT JOIN brain_candidate_pool p ON s.alpha_id = p.alpha_id "
+                f"WHERE s.submitted_date = ?{type_filter} "
+                f"ORDER BY s.created_at DESC",
+                (qday,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                f"SELECT s.alpha_id, s.created_at, NULL, NULL, NULL "
+                f"FROM brain_daily_submissions s "
+                f"WHERE s.submitted_date = ?{type_filter} "
+                f"ORDER BY s.created_at DESC",
+                (qday,),
+            ).fetchall()
+
+        items: list[dict[str, Any]] = []
+        for aid, created_at, sh, ft, to in rows:
+            tpe_hm = ""
+            if created_at:
+                try:
+                    raw_ts = str(created_at).strip()
+                    if raw_ts.endswith("Z"):
+                        raw_ts = raw_ts[:-1] + "+00:00"
+                    dt = datetime.fromisoformat(raw_ts)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    tpe_hm = dt.astimezone(TAIPEI_TZ).strftime("%H:%M")
+                except Exception:
+                    tpe_hm = str(created_at)[11:16]
+            items.append(
+                {
+                    "alpha_id": str(aid or "?"),
+                    "time_taipei": tpe_hm,
+                    "sharpe": (float(sh) if sh is not None else None),
+                    "fitness": (float(ft) if ft is not None else None),
+                    "turnover": (float(to) if to is not None else None),
+                }
+            )
+        out["items"] = items
+        out["count"] = len(items)
+
+        has_qst = bool(
+            conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='brain_daily_quota_state'"
+            ).fetchone()
+        )
+        if has_qst:
+            qrow = conn.execute(
+                "SELECT exhausted_regular FROM brain_daily_quota_state WHERE quota_day = ?",
+                (qday,),
+            ).fetchone()
+            out["quota_exhausted"] = bool(qrow and int(qrow[0] or 0) > 0)
+    except Exception:
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return out
+
+
+def _format_today_submissions_lines(today_sub: dict[str, Any]) -> list[str]:
+    items = today_sub.get("items") if isinstance(today_sub.get("items"), list) else []
+    cap = int(today_sub.get("daily_cap") or 2)
+    cnt = int(today_sub.get("count") or 0)
+    exhausted = bool(today_sub.get("quota_exhausted", False))
+    lines: list[str] = []
+    if items:
+        for it in items[:10]:
+            aid = str(it.get("alpha_id") or "?")
+            sh = it.get("sharpe")
+            ft = it.get("fitness")
+            tm = str(it.get("time_taipei") or "")
+            metric = f"｜Sh {sh:.2f} / Fit {ft:.2f}" if sh is not None and ft is not None else ""
+            t_tag = f"（{tm}）" if tm else ""
+            lines.append(f"  - {aid}{metric}{t_tag}")
+    else:
+        if exhausted:
+            lines.append("  - 今日尚未紀錄，但伺服器配額已鎖定")
+        else:
+            lines.append(f"  - 今日尚未提交（剩餘配額 {max(0, cap - cnt)} 支）")
+    return lines
+
+
+def _build_today_submissions_report(root: Path, state_dir: Path | None = None) -> str:
+    now_tpe = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M")
+    ts = _load_today_brain_submissions(root, state_dir)
+    qday = ts["quota_day"]
+    cnt = ts["count"]
+    cap = ts["daily_cap"]
+    ex_tag = "｜⚠️ 配額已滿" if ts.get("quota_exhausted") else ""
+    lines = _format_today_submissions_lines(ts)
+    return (
+        f"📤 BRAIN 今日已提交 ({now_tpe} UTC+8)\n"
+        f"• 配額日（美東）：{qday}（台北 13:00 日切）\n"
+        f"• 今日進度：{cnt} / {cap} 支{ex_tag}\n"
+        + "\n".join(lines)
+    )
+
+
+def _build_report_glossary() -> str:
+    return (
+        "📖 收益報表詳細說明\n"
+        "• BRAIN 累計收益：WorldQuant 顧問分潤總額（Base＝每日基礎分潤；Other＝競賽與額外獎金）。\n"
+        "• BRAIN 今日挖礦：當日（台北 00:00 自動重計）跨重啟累計的進度——批次（送出批數）、挖（模擬總數）、完（成功回傳數）、晉級（通過初篩進二階）、錄取（達標入庫）、敗（語法或系統失敗）；Pending 待送出池不歸零。\n"
+        "• BRAIN Pending：待送審池總數（可送菁英＝Sharpe≥1.58 且 Fitness≥1.00；舊庫存＝較舊低階候選）。\n"
+        "• BRAIN Reserve：高潛力儲備池，待自動修復降換手率或提升 Fitness 後再送審。\n"
+        "• BRAIN 已提交｜今日送出數量：正式通過並計酬的總 Alpha 數，以及今天（台北 13:00 美東日切重置）已送出數量與每日上限。\n"
+        "• Crypto 權益：加密貨幣帳戶總淨值（Cycle＝巡檢輪數；本輪＝本次啟動後的淨值浮動）。\n"
+        "• Crypto 可用餘額：尚未佔用保證金的閒置資金；括號內為持倉筆數、名義倉位與實際槓桿倍數。\n"
+        "• Crypto 未實現損益：目前場上所有未平倉部位的即時浮動盈虧。\n"
+        "• Crypto 新版已實現(P170後)：P170 低換手改版後的真實平倉損益、勝率與手續費。\n"
+        "• Crypto 歷史舊帳(P170前)：改版前的歷史模擬紀錄，獨立分帳不影響新版評估。"
+    )
+
+
+def _build_positions_and_elites_report(root: Path, state_dir: Path | None = None) -> str:
+    now_tpe = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M")
+    brain_pending = _load_status_snapshot(root, state_dir, "brain_pending_status.json")
+    crypto_st = _load_status_snapshot(root, state_dir, "crypto_pnl_status.json")
+
+    exch = crypto_st.get("exchange") or {}
+    open_pos = exch.get("open_positions") if isinstance(exch.get("open_positions"), list) else []
+    pos_lines: list[str] = []
+    if open_pos:
+        for op in open_pos[:10]:
+            if not isinstance(op, dict):
+                continue
+            sym = str(op.get("symbol") or "?").replace(":USDT", "")
+            side = "多" if str(op.get("side") or "").upper() == "LONG" else "空"
+            upnl = float(op.get("unrealized_pnl") or 0.0)
+            entry_p = op.get("entry_price")
+            mark_p = op.get("mark_price")
+            px_part = f" ({entry_p}→{mark_p})" if entry_p is not None and mark_p is not None else ""
+            pos_lines.append(f"  - {sym} [{side}] {upnl:+.2f} USDT{px_part}")
+    else:
+        pos_lines.append("  - 目前空手待機（無持倉）")
+
+    p_list = brain_pending.get("pending_alphas") if isinstance(brain_pending.get("pending_alphas"), list) else []
+    elites = []
+    for it in p_list:
+        if not isinstance(it, dict):
+            continue
+        try:
+            sh = float(it.get("sharpe") or 0.0)
+            ft = float(it.get("fitness") or 0.0)
+            if sh >= 1.58 and ft >= 1.0:
+                elites.append(it)
+        except (TypeError, ValueError):
+            continue
+    elites.sort(key=lambda x: float(x.get("score") or 0.0), reverse=True)
+    elite_lines: list[str] = []
+    if elites:
+        for it in elites[:5]:
+            aid = str(it.get("alpha_id") or "?")
+            sh = float(it.get("sharpe") or 0.0)
+            ft = float(it.get("fitness") or 0.0)
+            to = float(it.get("turnover") or 0.0)
+            dt = str(it.get("candidate_date") or "")[:10]
+            elite_lines.append(f"  - {aid}｜Sh {sh:.2f} / Fit {ft:.2f} / TO {to:.2f}" + (f" ({dt})" if dt else ""))
+    else:
+        elite_lines.append("  - 目前無可送菁英候選")
+
+    tot_upnl = exch.get("unrealized_pnl_usdt", "?")
+    today_sub = _load_today_brain_submissions(root, state_dir)
+    today_lines = _format_today_submissions_lines(today_sub)
+    return (
+        f"📌 持倉與菁英明細 ({now_tpe} UTC+8)\n"
+        f"🪙 Crypto 持倉（共 {len(open_pos)} 筆｜浮盈 {tot_upnl} USDT）\n"
+        + "\n".join(pos_lines)
+        + f"\n\n📤 今日已提交（{today_sub['quota_day']} 美東｜{today_sub['count']}/{today_sub['daily_cap']} 支）\n"
+        + "\n".join(today_lines)
+        + f"\n\n🏆 BRAIN 可送菁英 Top {min(5, len(elites))}（共 {len(elites)} 支）\n"
+        + "\n".join(elite_lines)
+    )
+
+
+def _build_official_links_message() -> str:
+    return (
+        "🔗 官方網站快速連結\n"
+        f"• WorldQuant BRAIN 官網：{DEFAULT_BRAIN_LOGIN_URL}\n"
+        "• Binance 幣安官網：https://www.binance.com/\n"
+        "• Binance 合約測試網：https://testnet.binancefuture.com/"
     )
 
 
@@ -740,24 +1082,30 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
                 continue
     pending_str = f"{p_total}（可送菁英 {p_consult} / 舊庫存 {max(0, int(p_total) - p_consult)}）" if isinstance(p_total, int) and isinstance(p_list, list) else str(p_total)
 
-    # Miner live telemetry
-    m_batches = mstats.get("batches", "?")
-    m_mined = mstats.get("mined", "?")
-    m_comp = mstats.get("completed", "?")
-    m_seeds = mstats.get("seeds_promoted", "?")
-    m_acc = mstats.get("accepted", "?")
-    m_fail = mstats.get("failed", "?")
-    m_upd = str(brain_pending.get("updated_at_taipei") or "")[11:16]
+    # Miner cumulative telemetry (P219: persists across restarts & LINE updates with start timestamp)
+    _upd_full = str(brain_pending.get("updated_at_taipei") or "")
+    _cum_rec = _update_and_load_cumulative_miner_stats(state_dir, mstats, updated_at_taipei=_upd_full)
+    _cum_tot = _cum_rec.get("totals") if isinstance(_cum_rec.get("totals"), dict) else {}
+    _cum_start = str(_cum_rec.get("started_at_taipei") or "")
+    m_batches = _cum_tot.get("batches", mstats.get("batches", "?"))
+    m_mined = _cum_tot.get("mined", mstats.get("mined", "?"))
+    m_comp = _cum_tot.get("completed", mstats.get("completed", "?"))
+    m_seeds = _cum_tot.get("seeds_promoted", mstats.get("seeds_promoted", "?"))
+    m_acc = _cum_tot.get("accepted", mstats.get("accepted", "?"))
+    m_fail = _cum_tot.get("failed", mstats.get("failed", "?"))
+    m_upd = _upd_full[11:16]
     m_err = str(mstats.get("last_batch_error") or "").strip()
-    miner_line = f"• BRAIN 挖礦進度：批次 {m_batches}｜挖 {m_mined} / 完 {m_comp} / 晉級 {m_seeds} / 錄取 {m_acc} / 敗 {m_fail}"
+    _start_tag = f"（自 {_cum_start} 起）" if _cum_start else ""
+    miner_line = f"• BRAIN 今日挖礦{_start_tag}：批次 {m_batches}｜挖 {m_mined} / 完 {m_comp} / 晉級 {m_seeds} / 錄取 {m_acc} / 敗 {m_fail}"
     if m_upd:
-        miner_line += f"（{m_upd}）"
+        miner_line += f"（更新 {m_upd}）"
     if m_err:
         miner_line += f"｜⚠️ {m_err[:40]}"
 
     # Pyramid coverage
     pyr_filled = pyr.get("filled_pyramids", "?")
     pyr_total = pyr.get("total_blueprint_pyramids", "?")
+    _pf_today = _load_today_brain_submissions(root, state_dir)
 
     # Crypto telemetry (P213_LINE_COHORT_AND_NOTIONAL)
     open_pos = exch.get("open_positions")
@@ -812,7 +1160,7 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
         f"{miner_line}\n"
         f"• BRAIN Pending：{pending_str}\n"
         f"• BRAIN Reserve：{brain_pending.get('consultant_reserve_count', '?')}（待降換手/提Fit修復）\n"
-        f"• BRAIN 已提交：{pool.get('SUBMITTED', '?')}｜Pyramid：{pyr_filled}/{pyr_total}\n"
+        f"• BRAIN 已提交：{pool.get('SUBMITTED', '?')}｜今日送出數量：{_pf_today['count']}/{_pf_today['daily_cap']}\n"  # P222_REPLACE_PYRAMID_WITH_TODAY_COUNT
         f"• Crypto 權益：{exch.get('total_equity_usdt', '?')} USDT（{hb_str}）\n"
         f"• Crypto 可用餘額：{free_bal} USDT（{pos_detail}）\n"
         f"• Crypto 未實現損益：{exch.get('unrealized_pnl_usdt', '?')} USDT\n"
@@ -920,20 +1268,34 @@ def handle_line_text_command(
             replier(reply_token, [msg])
         return {"ok": ok, "action": "RESTART"}
 
-    if low == "wq_brain" or cmd in ("說明", "選單"):
-        msg = (
-            "🤖 Antigravity Quant (P139)\n"
-            "可用指令：Persona 驗證｜即時狀態｜收益報表｜告警已讀｜平滑重啟\n"
-            f"快速登入：{DEFAULT_BRAIN_LOGIN_URL}"
-        )
+    if cmd in ("詳細說明", "報表說明", "指標說明") or low in ("glossary", "explain"):
+        msg = _build_report_glossary()
         if reply_token:
             replier(reply_token, [msg])
-        return {"ok": True, "action": "HELP"}
+        return {"ok": True, "action": "GLOSSARY", "message": msg}
+
+    if cmd in ("今日已提交", "今日提交", "今天已提交", "已提交") or low in ("today", "submitted"):
+        msg = _build_today_submissions_report(proj_root, sdir)
+        if reply_token:
+            replier(reply_token, [msg])
+        return {"ok": True, "action": "TODAY_SUBMISSIONS", "message": msg}
+
+    if cmd in ("持倉與菁英", "持倉明細", "持倉", "菁英") or low in ("positions", "elites", "top"):
+        msg = _build_positions_and_elites_report(proj_root, sdir)
+        if reply_token:
+            replier(reply_token, [msg])
+        return {"ok": True, "action": "POSITIONS_ELITES", "message": msg}
+
+    if cmd in ("官網連結", "官網", "連結", "說明", "選單") or low in ("wq_brain", "links", "help", "menu"):
+        msg = _build_official_links_message()
+        if reply_token:
+            replier(reply_token, [msg])
+        return {"ok": True, "action": "OFFICIAL_LINKS", "message": msg}
 
     if cmd and reply_token:
         replier(
             reply_token,
-            ["❓ 無法識別的指令。可用：Persona 驗證｜即時狀態｜收益報表｜告警已讀｜平滑重啟｜wq_brain"],
+            ["❓ 無法識別的指令。可用：Persona 驗證｜即時狀態｜收益報表｜詳細說明｜持倉與菁英｜官網連結"],
         )
     return {"ok": True, "action": "NOOP", "text": cmd}
 
