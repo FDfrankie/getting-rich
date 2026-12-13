@@ -11,6 +11,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+from quant_core.io_utils import atomic_write_bytes
+
 MANIFEST_PATH = BASE_DIR / "PROJECT_MANIFEST.json"
 CORE_PACKAGES = [
     "worldquant_brain",
@@ -101,7 +103,7 @@ def main() -> int:
         print("PROJECT_MANIFEST.json OK (strict LF, BOM-free, byte-exact)")
         return 0
 
-    MANIFEST_PATH.write_bytes(expected_bytes)
+    atomic_write_bytes(MANIFEST_PATH, expected_bytes)
     print(f"Wrote {MANIFEST_PATH} ({len(expected_bytes)} bytes, LF)")
     return 0
 

@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import sys
+import uuid
 from pathlib import Path
 
 _logger = logging.getLogger(__name__)
@@ -144,7 +145,7 @@ def export_vault_to_xlsx(vault_payload: dict, xlsx_path: Path) -> dict[str, int]
         _write_sheet_openpyxl("Consultant Reserve", [("CONSULTANT_RESERVE", r) for r in reserve_rows])
         _write_sheet_openpyxl("Bronze Submittable", [("BRONZE_SUBMITTABLE", r) for r in bronze_rows])
 
-        tmp_xlsx = xlsx_path.parent / f".{xlsx_path.name}.tmp.xlsx"
+        tmp_xlsx = xlsx_path.parent / f".{xlsx_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.xlsx"
         try:
             wb.save(tmp_xlsx)
             _atomic_replace_with_retry(tmp_xlsx, xlsx_path)
@@ -159,7 +160,7 @@ def export_vault_to_xlsx(vault_payload: dict, xlsx_path: Path) -> dict[str, int]
     try:
         import xlsxwriter
 
-        tmp_xlsx = xlsx_path.parent / f".{xlsx_path.name}.tmp.xlsx"
+        tmp_xlsx = xlsx_path.parent / f".{xlsx_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.xlsx"
         wb = xlsxwriter.Workbook(str(tmp_xlsx))
         title_fmt = wb.add_format({"bold": True, "font_size": 13})
         hdr_fmt = wb.add_format({"bold": True, "font_color": "#FFFFFF", "bg_color": "#1F4E78", "align": "center"})
@@ -183,7 +184,10 @@ def export_vault_to_xlsx(vault_payload: dict, xlsx_path: Path) -> dict[str, int]
                 ws.write(0, c_idx, h, hdr_fmt)
             for out_row, (b_name, r) in enumerate(tagged_rows, start=1):
                 for c_idx, val in enumerate(_row_values(b_name, r)):
-                    if c_idx == len(headers) - 1 and val is not None:
+                    if (
+                        (c_idx == len(headers) - 1 and val is not None)
+                        or (isinstance(val, str) and val.startswith(("=", "+", "-", "@")))
+                    ):
                         ws.write_string(out_row, c_idx, str(val))
                     else:
                         ws.write(out_row, c_idx, val)

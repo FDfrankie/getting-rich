@@ -8,6 +8,7 @@ un-decayed delta probes.
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Mapping
 
@@ -216,10 +217,7 @@ def lint_fastexpr(
             args = _split_top_args(arg_str)
             if len(args) > win_idx:
                 raw_w = args[win_idx].strip()
-                if "=" in raw_w:
-                    k_part, v_part = raw_w.split("=", 1)
-                    raw_w = v_part.strip() if k_part.strip().lower() in _WINDOW_KWARG_KEYS else ""
-                if raw_w and re.fullmatch(r"-?\d+(?:\.\d+)?", raw_w):
+                if "=" not in raw_w and re.fullmatch(r"-?\d+(?:\.\d+)?", raw_w):
                     val = float(raw_w)
                     if val <= 0 or val != int(val):
                         errors.append(f"FE10: {op_name}() window must be a positive integer (got {raw_w})")
@@ -252,19 +250,28 @@ def lint_fastexpr(
             rules.append("FE11")
         trunc = sett.get("truncation")
         if trunc is not None:
-            try:
-                if float(trunc) > 0.10 or float(trunc) < 0.0:
-                    warnings.append(f"FE11: truncation={trunc} outside recommended [0.0, 0.10]")
-                    rules.append("FE11")
-            except (TypeError, ValueError):
+            if isinstance(trunc, bool):
                 errors.append(f"FE11: non-numeric truncation '{trunc}'")
                 rules.append("FE11")
+            else:
+                try:
+                    tval = float(trunc)
+                    if not math.isfinite(tval):
+                        errors.append(f"FE11: non-finite truncation '{trunc}'")
+                        rules.append("FE11")
+                    elif tval > 0.10 or tval < 0.0:
+                        warnings.append(f"FE11: truncation={trunc} outside recommended [0.0, 0.10]")
+                        rules.append("FE11")
+                except (TypeError, ValueError):
+                    errors.append(f"FE11: non-numeric truncation '{trunc}'")
+                    rules.append("FE11")
 
     # FE12: Turnover control warning for un-decayed short-window ts_delta(..., 1..5)
     if _FAST_DELTA_RE.search(expr) and "ts_decay_linear" not in expr.lower() and "hump(" not in expr.lower():
         try:
-            decay_val = int(float(sett.get("decay", 0) or 0)) if sett else 0
-        except (TypeError, ValueError):
+            raw_decay = float(sett.get("decay", 0) or 0) if sett else 0.0
+            decay_val = int(raw_decay) if math.isfinite(raw_decay) else 0
+        except (TypeError, ValueError, OverflowError):
             decay_val = 0
         if decay_val < 6:
             warnings.append(f"FE12: short-window ts_delta with decay={decay_val}<6 and no ts_decay_linear/hump risks >90% turnover")
@@ -325,9 +332,75 @@ def lint_fastexpr(
         )
         rules.append("FE19")
 
+    # FE20: Reject double-nested ts_target_tvr_decay(...) / hump(...) turnover wrappers
+    if has_nested_turnover_wrapper(expr):
+        errors.append("FE20: nested ts_target_tvr_decay()/hump() turnover wrapper prohibited")
+        rules.append("FE20")
+
     return {
         "ok": len(errors) == 0,
         "errors": errors,
         "warnings": warnings,
         "rules_triggered": sorted(set(rules)),
     }
+
+
+_TURNOVER_WRAPPER_OPS = frozenset({"ts_target_tvr_decay", "hump"})
+
+
+def contains_turnover_wrapper(expr: str) -> bool:
+    """Return True if expr already calls ts_target_tvr_decay(...) or hump(...)."""
+    low = str(expr or "").lower()
+    return bool(re.search(r"\b(?:ts_target_tvr_decay|hump)\s*\(", low))
+
+
+def has_nested_turnover_wrapper(expr: str) -> bool:
+    """Return True if ts_target_tvr_decay(...) or hump(...) wraps another turnover wrapper call."""
+    text = str(expr or "")
+    if not text:
+        return False
+    wrapper_depths: list[int] = []
+    depth = 0
+    i = 0
+    n = len(text)
+    in_quote: str | None = None
+    while i < n:
+        ch = text[i]
+        if in_quote:
+            if ch == in_quote and (i == 0 or text[i - 1] != "\\"):
+                in_quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+            i += 1
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            ident = text[i:j].lower()
+            k = j
+            while k < n and text[k].isspace():
+                k += 1
+            if k < n and text[k] == "(":
+                if ident in _TURNOVER_WRAPPER_OPS:
+                    if wrapper_depths:
+                        return True
+                    depth += 1
+                    wrapper_depths.append(depth)
+                    i = k + 1
+                    continue
+                depth += 1
+                i = k + 1
+                continue
+            i = j
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if wrapper_depths and wrapper_depths[-1] == depth:
+                wrapper_depths.pop()
+            depth = max(0, depth - 1)
+        i += 1
+    return False

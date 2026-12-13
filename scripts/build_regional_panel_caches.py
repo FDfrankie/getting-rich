@@ -29,6 +29,7 @@ from worldquant_brain.local_cs_screener import (  # noqa: E402
     infer_panel_groups,
     reload_ticker_groups_cache,
 )
+from quant_core.io_utils import atomic_write_bytes, atomic_write_json  # noqa: E402
 
 # Active accessible Consultant + Grand Master unlocked regions (excluding dormant AMR)
 ACTIVE_PANEL_REGIONS: tuple[str, ...] = (
@@ -82,7 +83,7 @@ def hydrate_ticker_groups_cache(tickers: list[str], state_dir: Path, max_workers
                 added += 1
 
     if added > 0 or not cache_path.exists():
-        cache_path.write_text(json.dumps(existing, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        atomic_write_json(cache_path, existing, indent=2, sort_keys=True)
         reload_ticker_groups_cache()
     print(f"[GROUPS] cached={len(existing)} added={added} missing={len(missing) - added}")
     return existing
@@ -121,7 +122,8 @@ def build_region_panel(region: str, tickers: list[str], period: str = "3y") -> d
 
 
 def main() -> int:
-    state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR", r"C:\quant_envs\state"))
+    default_state = r"C:\quant_envs\state" if os.name == "nt" else str(Path.home() / ".quant_envs" / "state")
+    state_dir = Path((os.getenv("QUANT_LOCAL_STATE_DIR") or "").strip() or default_state)
     out_dir = state_dir / "brain_panels"
     out_dir.mkdir(parents=True, exist_ok=True)
     all_tickers = [tk for tks in REGIONAL_TICKERS.values() for tk in tks]
@@ -135,8 +137,7 @@ def main() -> int:
                 print(f"[WARN] {region}: empty panel skipped")
                 continue
             out_path = out_dir / f"panel_{region}.pkl"
-            with out_path.open("wb") as f:
-                pickle.dump(panel, f, protocol=pickle.HIGHEST_PROTOCOL)
+            atomic_write_bytes(out_path, pickle.dumps(panel, protocol=pickle.HIGHEST_PROTOCOL), fsync=True)
             rows, cols = panel["close"].shape
             n_sec = int(panel["_groups"]["sector"].nunique()) if "_groups" in panel else 0
             print(f"[OK] {region}: shape=({rows}, {cols}) sectors={n_sec} -> {out_path}")

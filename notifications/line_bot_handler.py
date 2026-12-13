@@ -678,6 +678,99 @@ def _load_status_snapshot(root: Path, state_dir: Path | None, filename: str) -> 
     return {}
 
 
+
+# P258_LABS_BRIDGE_AND_COMBINED_OPS_REPORT
+# P273_MERGED_RECIPES_AND_NO_RESERVE
+def _load_labs_bridge_summary(root: Path) -> dict[str, Any]:
+    ledger_path = root / "data_persistence" / "labs_ingested_recipes.json"
+    data = _load_json_safe(ledger_path)
+    recipes_map = data.get("recipes") if isinstance(data.get("recipes"), dict) else {}
+    legacy_seen = data.get("seen") if isinstance(data.get("seen"), dict) else {}
+    merged: dict[str, dict[str, Any]] = {}
+    for rkey, rec in recipes_map.items():
+        if isinstance(rec, dict):
+            merged[str(rkey)] = {"recipe": str(rec.get("recipe") or rkey), **rec}
+    for _h, rec in legacy_seen.items():
+        if isinstance(rec, dict):
+            rkey = str(rec.get("recipe") or _h)
+            if rkey not in merged:
+                merged[rkey] = {"recipe": rkey, **rec}
+    batches = data.get("batches") if isinstance(data.get("batches"), list) else []
+    def _finite_f(val: Any) -> float:
+        try:
+            f = float(val or 0.0)
+            return f if (f == f and abs(f) < 1e12) else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    items: list[dict[str, Any]] = []
+    for rec in merged.values():
+        sh = _finite_f(rec.get("sharpe"))
+        fit = _finite_f(rec.get("fitness"))
+        tvr = _finite_f(rec.get("turnover"))
+        items.append({
+            "recipe": str(rec.get("recipe") or ""),
+            "sharpe": sh,
+            "fitness": fit,
+            "turnover": tvr,
+            "ingested_at": str(rec.get("ingested_at_utc") or rec.get("ingested_at") or ""),
+        })
+    items.sort(key=lambda x: x["sharpe"], reverse=True)
+    latest_batch = batches[-1] if batches and isinstance(batches[-1], dict) else None
+    latest_tpe = ""
+    if latest_batch and latest_batch.get("created_utc"):
+        try:
+            dt = datetime.fromisoformat(str(latest_batch["created_utc"]).replace("Z", "+00:00"))
+            latest_tpe = dt.astimezone(TAIPEI_TZ).strftime("%m-%d %H:%M")
+        except Exception:
+            latest_tpe = str(latest_batch["created_utc"])[:16]
+    return {
+        "total_ingested": len(merged),
+        "batches_written": len(batches),
+        "best_sharpe": items[0]["sharpe"] if items else None,
+        "latest_batch": latest_batch,
+        "latest_tpe": latest_tpe,
+        "top_items": items[:5],
+    }
+
+
+def _format_labs_bridge_oneliner(root: Path) -> str:
+    lb = _load_labs_bridge_summary(root)
+    tot = int(lb["total_ingested"])
+    if tot <= 0:
+        return "• 🧪 Labs 橋接：尚無收件（待 Labs 達標觸發）"
+    best = lb["best_sharpe"]
+    best_str = f"｜最高 S={best:+.2f}" if isinstance(best, (int, float)) else ""
+    t_str = f"｜最新 {lb['latest_tpe']}" if lb["latest_tpe"] else ""
+    return f"• 🧪 Labs 橋接：已收件 {tot} 支（{lb['batches_written']} 批{best_str}{t_str}）"
+
+
+def _build_labs_bridge_report(root: Path) -> str:
+    now_tpe = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M")
+    lb = _load_labs_bridge_summary(root)
+    tot = int(lb["total_ingested"])
+    if tot <= 0:
+        return (
+            f"🧪 BRAIN Labs 自動橋接 ({now_tpe} UTC+8)\n"
+            "• 狀態：目前尚無達標收件\n"
+            "• 門檻：Sharpe >= 1.45 且 Turnover <= 0.45\n"
+            "• 提示：確認 Labs 光速演化正在跑，且該分頁 F12 Console 已啟動 [LabsBridge]。"
+        )
+    lines = [
+        f"🧪 BRAIN Labs 自動橋接 ({now_tpe} UTC+8)",
+        f"• 累計轉譯收件：{tot} 支（共 {lb['batches_written']} 批進 ai_tuned_alphas/）",
+    ]
+    if lb["latest_tpe"]:
+        lb_cnt = (lb["latest_batch"] or {}).get("count", "?")
+        lines.append(f"• 最新同步：{lb['latest_tpe']}（本批 {lb_cnt} 支，已交由 Quant_BrainMiner Priority 0.5 排隊模擬）")
+    lines.append("• Top 5 初篩配方：")
+    for idx, it in enumerate(lb["top_items"], 1):
+        lines.append(
+            f"  {idx}. S={it['sharpe']:+.2f} F={it['fitness']:+.2f} T={it['turnover']:.3f} | {it['recipe']}"
+        )
+    return "\n".join(lines)
+
+
 def _build_status_report(root: Path, state_dir: Path) -> str:
     now_tpe = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M")
     auth = _load_json_safe(_auth_state_path(state_dir))
@@ -709,7 +802,8 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
         f"• LINE Tunnel：{tunnel_ok}\n"
         f"• BRAIN Pending / 已提交：{pending_cnt} / {sub_cnt}（今日 {_st_today['count']}/{_st_today['daily_cap']}）\n"
         f"• 本輪 Sim：completed={stats.get('completed', '?')} accepted={stats.get('accepted', '?')}\n"
-        f"• Crypto 權益：{eq} USDT"
+        f"• Crypto 權益：{eq} USDT\n"
+        f"{_format_labs_bridge_oneliner(root)}"
     )
 
 
@@ -974,13 +1068,11 @@ def _build_report_glossary() -> str:
         "• BRAIN 累計收益：WorldQuant 顧問分潤總額（Base＝每日基礎分潤；Other＝競賽與額外獎金）。\n"
         "• BRAIN 今日挖礦：當日（台北 00:00 自動重計）跨重啟累計的進度——批次（送出批數）、挖（模擬總數）、完（成功回傳數）、晉級（通過初篩進二階）、錄取（達標入庫）、敗（語法或系統失敗）；Pending 待送出池不歸零。\n"
         "• BRAIN Pending：待送審池總數（可送菁英＝Sharpe≥1.58 且 Fitness≥1.00；舊庫存＝較舊低階候選）。\n"
-        "• BRAIN Reserve：高潛力儲備池，待自動修復降換手率或提升 Fitness 後再送審。\n"
         "• BRAIN 已提交｜今日送出數量：正式通過並計酬的總 Alpha 數，以及今天（台北 13:00 美東日切重置）已送出數量與每日上限。\n"
         "• Crypto 權益：加密貨幣帳戶總淨值（Cycle＝巡檢輪數；本輪＝本次啟動後的淨值浮動）。\n"
         "• Crypto 可用餘額：尚未佔用保證金的閒置資金；括號內為持倉筆數、名義倉位與實際槓桿倍數。\n"
         "• Crypto 未實現損益：目前場上所有未平倉部位的即時浮動盈虧。\n"
-        "• Crypto 新版已實現(P170後)：P170 低換手改版後的真實平倉損益、勝率與手續費。\n"
-        "• Crypto 歷史舊帳(P170前)：改版前的歷史模擬紀錄，獨立分帳不影響新版評估。"
+        "• Crypto 已實現損益：平倉後的累計已實現損益、勝率與手續費。"
     )
 
 
@@ -1100,7 +1192,7 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     if m_upd:
         miner_line += f"（更新 {m_upd}）"
     if m_err:
-        miner_line += f"｜⚠️ {m_err[:40]}"
+        miner_line += f"｜⚠️ {m_err[:220]}"
 
     # Pyramid coverage
     pyr_filled = pyr.get("filled_pyramids", "?")
@@ -1135,21 +1227,11 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     hb_pnl = crypto_hb.get("pnl_usdt")
     hb_str = f"Cycle {hb_cyc}" + (f"｜本輪 {float(hb_pnl):+.2f} USDT" if isinstance(hb_pnl, (int, float)) else "")
 
-    cohorts = sq.get("cohorts") if isinstance(sq.get("cohorts"), dict) else None
-    if cohorts and isinstance(cohorts.get("clean_post_p170"), dict) and isinstance(cohorts.get("legacy_pre_p170"), dict):
-        cln = cohorts["clean_post_p170"]
-        leg = cohorts["legacy_pre_p170"]
-        crypto_pnl_block = (
-            f"• Crypto 新版已實現(P170後)：{float(cln.get('realized_pnl_usdt') or 0.0):+.2f} USDT"
-            f"（勝率 {cln.get('win_rate_pct', 0.0)}% / {cln.get('total_closes', 0)} 筆｜手續費 {float(cln.get('total_fees_usdt') or 0.0):.2f}）\n"
-            f"• Crypto 歷史舊帳(P170前)：{float(leg.get('realized_pnl_usdt') or 0.0):+.2f} USDT"
-            f"（勝率 {leg.get('win_rate_pct', 0.0)}% / {leg.get('total_closes', 0)} 筆｜手續費 {float(leg.get('total_fees_usdt') or 0.0):.2f}）"
-        )
-    else:
-        crypto_pnl_block = (
-            f"• Crypto 累計已實現(模擬)：{sq.get('realized_pnl_usdt', '?')} USDT\n"
-            f"• Crypto 勝率 / 平倉：{sq.get('win_rate_pct', '?')}% ({sq.get('total_closes', '?')} 筆)"
-        )
+    # P256_CLEAN_SINGLE_CRYPTO_PNL: single clean realized PnL line (no legacy pre-P170 split)
+    crypto_pnl_block = (
+        f"• Crypto 已實現損益：{float(sq.get('realized_pnl_usdt') or 0.0):+.2f} USDT"
+        f"（勝率 {sq.get('win_rate_pct', 0.0)}% / {sq.get('total_closes', 0)} 筆｜手續費 {float(sq.get('total_fees_usdt') or 0.0):.2f}）"
+    )
 
     brain_earn = fetch_brain_earnings_summary(state_dir=state_dir, allow_network=(state_dir is not None))
     earn_block = "\n".join(_format_brain_earnings_lines(brain_earn))
@@ -1159,12 +1241,12 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
         f"{earn_block}\n"
         f"{miner_line}\n"
         f"• BRAIN Pending：{pending_str}\n"
-        f"• BRAIN Reserve：{brain_pending.get('consultant_reserve_count', '?')}（待降換手/提Fit修復）\n"
         f"• BRAIN 已提交：{pool.get('SUBMITTED', '?')}｜今日送出數量：{_pf_today['count']}/{_pf_today['daily_cap']}\n"  # P222_REPLACE_PYRAMID_WITH_TODAY_COUNT
         f"• Crypto 權益：{exch.get('total_equity_usdt', '?')} USDT（{hb_str}）\n"
         f"• Crypto 可用餘額：{free_bal} USDT（{pos_detail}）\n"
         f"• Crypto 未實現損益：{exch.get('unrealized_pnl_usdt', '?')} USDT\n"
-        f"{crypto_pnl_block}"
+        f"{crypto_pnl_block}\n"
+        f"{_format_labs_bridge_oneliner(root)}"
     )
 
 
@@ -1280,6 +1362,12 @@ def handle_line_text_command(
             replier(reply_token, [msg])
         return {"ok": True, "action": "TODAY_SUBMISSIONS", "message": msg}
 
+    if cmd in ("Labs 橋接", "Labs橋接", "Labs狀態", "Labs") or low in ("labs", "labs_bridge"):
+        msg = _build_labs_bridge_report(proj_root)
+        if reply_token:
+            replier(reply_token, [msg])
+        return {"ok": True, "action": "LABS_BRIDGE", "message": msg}
+
     if cmd in ("持倉與菁英", "持倉明細", "持倉", "菁英") or low in ("positions", "elites", "top"):
         msg = _build_positions_and_elites_report(proj_root, sdir)
         if reply_token:
@@ -1292,10 +1380,44 @@ def handle_line_text_command(
             replier(reply_token, [msg])
         return {"ok": True, "action": "OFFICIAL_LINKS", "message": msg}
 
+    # P247_LINE_REMOTE_OPS_HOOK
+    try:
+        from notifications.line_remote_ops import handle_remote_ops_command as _p247_remote_ops
+        _ro_out = _p247_remote_ops(
+            cmd,
+            proj_root=proj_root,
+            reply_token=reply_token,
+            user_id=user_id,
+            replier=replier,
+            pusher=pusher,
+            async_exec=async_persona,
+        )
+        if _ro_out is not None:
+            return _ro_out
+    except Exception as _ro_exc:
+        if reply_token:
+            replier(reply_token, [f"⚠️ 遠端運維模組錯誤：{_ro_exc}"])
+        return {"ok": False, "action": "REMOTE_OPS_ERROR", "error": str(_ro_exc)}
+
+    # P248_NATURAL_LANGUAGE_INBOX_HOOK
+    try:
+        from notifications.line_remote_ops import capture_natural_language_inbox as _p248_inbox
+        _inb_out = _p248_inbox(
+            cmd,
+            proj_root=proj_root,
+            reply_token=reply_token,
+            user_id=user_id,
+            replier=replier,
+        )
+        if _inb_out is not None:
+            return _inb_out
+    except Exception:
+        pass
+
     if cmd and reply_token:
         replier(
             reply_token,
-            ["❓ 無法識別的指令。可用：Persona 驗證｜即時狀態｜收益報表｜詳細說明｜持倉與菁英｜官網連結"],
+            ["❓ 無法識別的指令。可用：Persona 驗證｜即時狀態｜收益報表｜持倉與菁英｜補包清單｜套用最新補包｜交辦 <內容>｜任務清單｜跑測試｜平滑重啟"],
         )
     return {"ok": True, "action": "NOOP", "text": cmd}
 

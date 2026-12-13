@@ -27,7 +27,7 @@
   - 外部 15 分鐘調參批次投遞區（`ai_tuned_batch_*.json`），由 [`worldquant_brain/ai_tuned_pool_loader.py`](../worldquant_brain/ai_tuned_pool_loader.py) 載入並經 [`worldquant_brain/miner_service.py`](../worldquant_brain/miner_service.py) 以 **Priority 0.5** 優先派發 FULL 10Y Multi-Sim（`AI_TUNED_RESCUE` 保護，不經骨架去重丟棄）。
 - **知識庫與編譯腳本（`BRAIN_官方知識庫與研究紀錄/`）**：
   - 保留 `worldquant_brain_official_kb_v454_clean_quant.json.gz` + 最新單一增量 `worldquant_brain_official_kb_v###_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz`（搭配 `consultant_retest_master_vault.json` 與 `worldquant_brain_qualified_alphas_latest.xlsx`）。
-  - 編譯與查詢腳本：`scripts/compile_kb_for_ai_and_runtime.py`、`scripts/index_all_project_data.py`、`scripts/query_kb_index.py`。
+  - 編譯與查詢統一入口：[`scripts/kb_pipeline.py`](../scripts/kb_pipeline.py)（`compile` / `index` / `query`；舊腳本 `compile_kb_for_ai_and_runtime.py`、`index_all_project_data.py`、`query_kb_index.py` 保留薄相容層）。
 - **治理與規則文件索引（`docs/`）**：
   - [`docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md`](AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md) — **唯一必讀產出率鐵律、安全紅線與資源總地圖**
   - [`docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md`](AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md) — 每小時自動審計補丁格式與批次套用規則

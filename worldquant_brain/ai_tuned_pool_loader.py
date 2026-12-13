@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 import sqlite3
 from contextlib import closing
@@ -40,9 +41,40 @@ _LOCKED_ABOVE_GOLD_OPS = frozenset({
     "group_sum",
 })
 
-_SCI_NOTATION_RE = re.compile(r"(?<![A-Za-z0-9_])\d+(?:\.\d+)?[eE][+-]?\d+(?![A-Za-z0-9_])")
+_SCI_NOTATION_RE = re.compile(r"(?<![A-Za-z0-9_.])\d+(?:\.\d+)?[eE][+-]?\d+(?![A-Za-z0-9_])")
 _OP_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 _INFIX_OP_RE = re.compile(r"<=|>=|==|!=|&&|\|\||[+\-*/<>?]")
+
+
+def _safe_int(val: Any, default: int, *, lo: int | None = None, hi: int | None = None) -> int:
+    if val is None or isinstance(val, bool):
+        out = default
+    else:
+        try:
+            out = int(val)
+        except (TypeError, ValueError):
+            out = default
+    if lo is not None:
+        out = max(lo, out)
+    if hi is not None:
+        out = min(hi, out)
+    return out
+
+
+def _safe_float(val: Any, default: float, *, lo: float | None = None, hi: float | None = None) -> float:
+    if val is None or isinstance(val, bool):
+        out = default
+    else:
+        try:
+            f = float(val)
+            out = f if math.isfinite(f) else default
+        except (TypeError, ValueError):
+            out = default
+    if lo is not None:
+        out = max(lo, out)
+    if hi is not None:
+        out = min(hi, out)
+    return out
 
 
 def _normalize_expr(expr: str) -> str:
@@ -96,9 +128,9 @@ def _sanitize_settings(raw: Mapping[str, Any] | None) -> dict[str, Any]:
             "TWN": "TOP500",
             "HKG": "TOP800",
         }.get(region, "TOP3000")
-    s["delay"] = int(s.get("delay", 1) if s.get("delay") is not None else 1)
-    s["decay"] = int(s.get("decay", 4) if s.get("decay") is not None else 4)
-    s["truncation"] = float(s.get("truncation", 0.08) if s.get("truncation") is not None else 0.08)
+    s["delay"] = _safe_int(s.get("delay"), 1, lo=0, hi=1)
+    s["decay"] = _safe_int(s.get("decay"), 4, lo=0, hi=252)
+    s["truncation"] = _safe_float(s.get("truncation"), 0.08, lo=0.001, hi=0.5)
     s["neutralization"] = str(s.get("neutralization") or "SUBINDUSTRY").strip().upper()
     if region in _MAX_TRADE_REQUIRED_REGIONS:
         s["maxTrade"] = "ON"
@@ -205,7 +237,7 @@ def load_ai_tuned_pool_batch(
                 if chash in seen_hashes or chash in local_seen:
                     continue
                 local_seen.add(chash)
-                prio = int(item.get("priority", 90) if item.get("priority") is not None else 90)
+                prio = _safe_int(item.get("priority"), 90, lo=0, hi=1000)
                 parent_id = str(item.get("parent_alpha_id") or "")
                 job = {
                     "expression": expr,
@@ -246,19 +278,21 @@ def load_ai_tuned_pool_batch(
                     break
 
         now_iso = datetime.now(timezone.utc).isoformat()
+        claimed_jobs: list[dict[str, Any]] = []
         with conn:
-            conn.executemany(
-                """
-                INSERT OR IGNORE INTO ai_tuned_ingest_history
-                    (candidate_hash, parent_alpha_id, batch_id, expression, region, status, ingested_at)
-                VALUES (?, ?, ?, ?, ?, 'DISPATCHED', ?)
-                """,
-                [
-                    (chash, parent_id, batch_id, job["expression"], job["settings"]["region"], now_iso)
-                    for batch_id, parent_id, chash, job in selected
-                ],
-            )
-        return [job for _, _, _, job in selected]
+            conn.execute("BEGIN IMMEDIATE")
+            for batch_id, parent_id, chash, job in selected:
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO ai_tuned_ingest_history
+                        (candidate_hash, parent_alpha_id, batch_id, expression, region, status, ingested_at)
+                    VALUES (?, ?, ?, ?, ?, 'DISPATCHED', ?)
+                    """,
+                    (chash, parent_id, batch_id, job["expression"], job["settings"]["region"], now_iso),
+                )
+                if cur.rowcount == 1:
+                    claimed_jobs.append(job)
+        return claimed_jobs
 
 
 def get_ai_tuned_pool_stats(

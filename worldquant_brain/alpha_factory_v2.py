@@ -33,6 +33,12 @@ import sqlite3
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+
+from worldquant_brain.fastexpr_linter import contains_turnover_wrapper, has_nested_turnover_wrapper
+from worldquant_brain.throughput_and_prescreen import (
+    PreFlightAlphaScreener as _P246Screener,
+    get_feedback_circuit_breaker as _p246_circuit_breaker,
+)  # P246_THROUGHPUT_PRESCREEN_IMPORT
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -48,10 +54,10 @@ REGION_CONFIGS: dict[str, dict[str, Any]] = {
     "CHN": {"universe": "TOP2000U", "maxTrade": "ON", "max_to": 0.50, "neuts": ("SECTOR", "INDUSTRY", "SUBINDUSTRY", "MARKET"), "no_sign_flip": True},  # P208_CHN_MAXTRADE_ON
     "ASI": {"universe": "MINVOL1M", "maxTrade": "ON", "max_to": 0.55, "neuts": ("COUNTRY", "CROWDING", "REVERSION_AND_MOMENTUM", "SUBINDUSTRY", "INDUSTRY", "SECTOR"), "no_sign_flip": False},
     "EUR": {"universe": "TOP2500", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("COUNTRY", "CROWDING", "SLOW_AND_FAST", "SUBINDUSTRY", "INDUSTRY", "SECTOR"), "no_sign_flip": False},
-    "JPN": {"universe": "TOP1600", "maxTrade": "ON", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": False},
-    "IND": {"universe": "TOP500", "maxTrade": "OFF", "max_to": 0.40, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": False},
-    "GBR": {"universe": "TOP700", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": False},
-    "DEU": {"universe": "TOP500", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": False},
+    "JPN": {"universe": "TOP1600", "maxTrade": "ON", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "CROWDING", "REVERSION_AND_MOMENTUM", "SECTOR", "MARKET"), "no_sign_flip": False},
+    "IND": {"universe": "TOP500", "maxTrade": "OFF", "max_to": 0.40, "neuts": ("SUBINDUSTRY", "INDUSTRY", "CROWDING", "SLOW_AND_FAST", "SECTOR", "MARKET"), "no_sign_flip": False},
+    "GBR": {"universe": "TOP700", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "CROWDING", "FAST", "SECTOR", "MARKET"), "no_sign_flip": False},
+    "DEU": {"universe": "TOP500", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "CROWDING", "SLOW_AND_FAST", "SECTOR", "MARKET"), "no_sign_flip": False},
     "GLB": {"universe": "TOP3000", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("COUNTRY", "FAST", "CROWDING", "SLOW_AND_FAST", "SUBINDUSTRY", "INDUSTRY", "SECTOR"), "no_sign_flip": False},
     "USA": {"universe": "TOP3000", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "CROWDING", "SLOW_AND_FAST", "FAST", "SLOW"), "no_sign_flip": False},
     "AMR": {"universe": "TOP600", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("COUNTRY", "SUBINDUSTRY", "INDUSTRY", "SECTOR"), "no_sign_flip": False},
@@ -162,17 +168,30 @@ def _infer_dataset_category(dataset_id: str) -> str:
 
 
 def get_weighted_region_ring() -> list[str]:
-    """P218_OSMOSIS_PYRAMID_SCHEDULER: 3x Osmosis sprint (ASI/EUR), 2x secondary blue-ocean (GLB/IND/JPN), 1x USA/others."""
+    """P218_OSMOSIS_PYRAMID_SCHEDULER: Boost blank-pyramid Sprint regions (ASI/EUR/GLB/USA/IND/JPN)."""
     allow_chn = os.getenv("BRAIN_ALLOW_CHN_EXPLORE", "0").strip() in ("1", "true", "TRUE")
     base = [r for r in get_active_regions() if allow_chn or r != "CHN"]
-    sprint_raw = os.getenv("BRAIN_OSMOSIS_SPRINT_REGIONS", "ASI,EUR").strip()
+    sprint_raw = os.getenv("BRAIN_OSMOSIS_SPRINT_REGIONS", "ASI,EUR,GLB,USA").strip()
     sprint_regs = {x.strip().upper() for x in sprint_raw.split(",") if x.strip()} or {"ASI", "EUR"}
-    secondary_blue = {"GLB", "IND", "JPN"}
+    secondary_blue = {"IND", "JPN", "DEU", "GBR"}
+    # Boost regions with blank pyramids in live brain_pending_status.json
+    deficit_regs: set[str] = set()
+    try:
+        bps_p = Path(__file__).resolve().parents[1] / "data_persistence" / "brain_pending_status.json"
+        if bps_p.exists():
+            bps = json.loads(bps_p.read_text(encoding="utf-8", errors="ignore"))
+            for mt in ((bps.get("pyramid_coverage") or {}).get("missing_targets") or []):
+                if isinstance(mt, Mapping) and int(mt.get("deficit") or 0) > 0:
+                    r_u = str(mt.get("region") or "").strip().upper()
+                    if r_u:
+                        deficit_regs.add(r_u)
+    except Exception:
+        pass
     ring: list[str] = []
     for r in base:
-        copies = 3 if r in sprint_regs else (2 if r in secondary_blue else 1)
+        copies = 3 if (r in sprint_regs or r in deficit_regs & {"EUR", "GLB", "ASI", "USA"}) else (2 if r in secondary_blue else 1)
         ring.extend([r] * copies)
-    return ring or ["ASI", "EUR", "ASI", "EUR", "GLB", "IND", "USA"]
+    return ring or ["ASI", "EUR", "GLB", "USA", "IND", "JPN"]
 
 
 def is_usable_numeric_field(raw_field: str) -> bool:
@@ -271,6 +290,34 @@ def _arch_av_diff_hump(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
     return f"hump(group_rank(ts_av_diff({x}, {win}), {grp}), hump=0.001)", 2
 
 
+def _arch_liq_bucket_neutralize(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f'group_neutralize(rank({x}), densify(bucket(rank(volume), range="0,1,0.1")))', 4
+
+
+def _arch_size_bucket_neutralize(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f'group_neutralize(ts_zscore({x}, {win}), densify(bucket(rank(cap), range="0,1,0.2")))', 4
+
+
+def _arch_quantile_gauss_decay(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"ts_decay_linear(quantile(group_rank({x}, {grp}), driver=gaussian, sigma=1.0), 6)", 4
+
+
+def _arch_trade_when_vol_gate(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"trade_when(greater(volume, ts_mean(volume, 20)), hump(group_rank(ts_zscore({x}, {win}), {grp}), hump=0.002), -1)", 4
+
+
+def _arch_hump_double_neut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    reg_u = str(reg or "USA").strip().upper()
+    second = "sector" if reg_u in ("USA", "CHN", "JPN") else "country"
+    first = "subindustry" if second == "sector" else "industry"
+    return f"hump(group_neutralize(ts_decay_linear(rank({x}), 6), densify(group_cartesian_product({first}, {second}))), hump=0.002)", 4
+
+
+def _arch_sector_country_rank(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    eff_grp = "country" if str(reg or "").upper() in ("EUR", "GLB", "ASI", "AMR") else "sector"
+    return f"winsorize(group_rank(ts_decay_linear(ts_delta({x}, 5), 6), {eff_grp}), std=3.5)", 6
+
+
 SINGLE_FIELD_ARCHETYPES: tuple[tuple[str, Callable[[str, str, int, str], tuple[str, int]]], ...] = (
     ("A01_grp_rank_lvl", _arch_group_rank_level),
     ("A02_ind_zscore", _arch_industry_zscore_mom),
@@ -284,6 +331,12 @@ SINGLE_FIELD_ARCHETYPES: tuple[tuple[str, Callable[[str, str, int, str], tuple[s
     ("A10_cap_ratio_rank", _arch_cap_norm_ratio),
     ("A11_ret_orthog_reg", _arch_ret_orthog_resid),
     ("A12_av_diff_hump", _arch_av_diff_hump),
+    ("A13_liq_bucket_neut", _arch_liq_bucket_neutralize),
+    ("A14_size_bucket_neut", _arch_size_bucket_neutralize),
+    ("A15_quantile_gauss_decay", _arch_quantile_gauss_decay),
+    ("A16_trade_when_vol_gate", _arch_trade_when_vol_gate),
+    ("A17_hump_double_neut", _arch_hump_double_neut),
+    ("A18_sector_country_rank", _arch_sector_country_rank),
 )
 
 # Battle-tested universal PV/volume/liquidity/volatility seeds (zero missing-field risk across all regions)
@@ -346,6 +399,10 @@ def _canonical_hash(
 
 
 def _lint_ok(expr: str, settings: Mapping[str, Any]) -> bool:
+    # P246_PREFLIGHT_LINT_HOOK
+    _ok_pf, _, _ = _P246Screener.check_expression(expr)
+    if not _ok_pf:
+        return False
     if not expr or expr.count("(") != expr.count(")"):
         return False
     for fn in _FUNC_RE.findall(expr):
@@ -567,6 +624,13 @@ class AlphaFactoryV2:
                 pass
 
     def _is_dataset_quarantined(self, region: str, dataset_id: str) -> bool:
+        # P246_FEEDBACK_CIRCUIT_BREAKER_HOOK
+        try:
+            _cb_blocked, _ = _p246_circuit_breaker().is_blocked(region, dataset_id)
+            if _cb_blocked:
+                return True
+        except Exception:
+            pass
         key = (str(region or "USA").upper(), str(dataset_id or ""))
         exp = self._quarantined_datasets.get(key)
         if exp is None:
@@ -619,6 +683,9 @@ class AlphaFactoryV2:
         nan_h = str(settings.get("nanHandling") or _default_nan_handling(dataset_id)).upper()
         mode = str(settings.get("simulationMode") or "QUICK").upper()
         expr_clean = str(expr or "").strip()
+        if has_nested_turnover_wrapper(expr_clean):
+            self.metrics["lint_rejected"] += 1
+            return False
         sh = _canonical_hash(reg, univ, delay, neut, decay, expr_clean, mode, nan_h)
         if sh in self._tried_hashes:
             return False
@@ -711,7 +778,12 @@ class AlphaFactoryV2:
                             r_sh = float(item.get("sharpe") or 0.0)
                             if not r_expr or r_reg != "USA" or r_sh < 1.50:
                                 continue
-                            healed_expr = f"hump(ts_decay_linear({r_expr}, 6), hump=0.001)"
+                            if contains_turnover_wrapper(r_expr):
+                                if "ts_decay_linear(" in r_expr.lower():
+                                    continue
+                                healed_expr = f"ts_decay_linear({r_expr}, 6)"
+                            else:
+                                healed_expr = f"hump(ts_decay_linear({r_expr}, 6), hump=0.001)"
                             if self._enqueue_item(
                                 conn,
                                 queue_type="FULL_PROMOTE",
@@ -734,14 +806,14 @@ class AlphaFactoryV2:
         if added > 0:
             self.metrics["fast_start_seeded"] += added
             _logger.info("[AFV2_FAST_START] Seeded %d homogeneous FULL Blue-Ocean & Reserve alphas for EST %s", added, est_today)
-        # P171_OFFICIAL_ALPHA_IDEAS_SEEDS: 3 low-turnover fundamental seeds from BRAIN Alpha Ideas Series
+        # P171_OFFICIAL_ALPHA_IDEAS_SEEDS: Gold-safe (decimal epsilon, no scientific notation) fundamental seeds
         _official_seeds = [
-            ("USA", "fundamental6", "rank(ts_backfill(fnd6_fopo, 60) / (abs(ts_backfill(debt_lt, 60)) + 1e-6))", "IDEA_DEBT_SAFETY"),
-            ("USA", "fundamental6", "rank(ts_delta(ts_backfill(fnd6_fopo, 60) / (abs(ts_backfill(debt_lt, 60)) + 1e-6), 63))", "IDEA_DEBT_SAFETY_DELTA"),
+            ("USA", "fundamental6", "rank(ts_backfill(fnd6_fopo, 60) / (abs(ts_backfill(debt_lt, 60)) + 0.000001))", "IDEA_DEBT_SAFETY"),
+            ("USA", "fundamental6", "rank(ts_delta(ts_backfill(fnd6_fopo, 60) / (abs(ts_backfill(debt_lt, 60)) + 0.000001), 63))", "IDEA_DEBT_SAFETY_DELTA"),
             ("USA", "fundamental6", "rank(ts_mean(ts_backfill(fn_oth_income_loss_fx_transaction_and_tax_translation_adj_a, 60), 252))", "IDEA_FX_APPRECIATION"),
-            ("USA", "fundamental6", "rank(ts_backfill(liabilities, 60) / (abs(ts_backfill(assets, 60)) + 1e-6))", "IDEA_LEVERAGE_USA"),
-            ("CHN", "fundamental6", "rank(ts_backfill(liabilities, 60) / (abs(ts_backfill(assets, 60)) + 1e-6))", "IDEA_LEVERAGE_CHN"),
-            ("ASI", "fundamental6", "rank(ts_backfill(liabilities, 60) / (abs(ts_backfill(assets, 60)) + 1e-6))", "IDEA_LEVERAGE_ASI"),
+            ("USA", "fundamental6", "rank(ts_backfill(liabilities, 60) / (abs(ts_backfill(assets, 60)) + 0.000001))", "IDEA_LEVERAGE_USA"),
+            ("CHN", "fundamental6", "rank(ts_backfill(liabilities, 60) / (abs(ts_backfill(assets, 60)) + 0.000001))", "IDEA_LEVERAGE_CHN"),
+            ("ASI", "fundamental6", "rank(ts_backfill(liabilities, 60) / (abs(ts_backfill(assets, 60)) + 0.000001))", "IDEA_LEVERAGE_ASI"),
         ]
         try:
             with self._connect() as _sconn:
@@ -870,7 +942,30 @@ class AlphaFactoryV2:
             total_pulls += p
             stats_map[ds] = (p, rs, h)
 
-        # P218: Pyramid-deficit awareness — finish 1/3 & 2/3 cells first (+1.50), then 0/3 cells (+0.60)
+        # P218+P275: Pyramid-deficit awareness reading dict & string missing_targets from live status & plan
+        missing_pyramid_cats: set[str] = set()
+        dp_dir = Path(__file__).resolve().parents[1] / "data_persistence"
+        reg_u_target = region.upper()
+        for pyr_file in ("brain_pending_status.json", "consultant_pyramid_and_superalpha_plan.json"):
+            try:
+                _pyr_path = dp_dir / pyr_file
+                if not _pyr_path.exists():
+                    continue
+                _pyr_obj = json.loads(_pyr_path.read_text(encoding="utf-8", errors="ignore"))
+                for _mt in ((_pyr_obj.get("pyramid_coverage") or {}).get("missing_targets") or []):
+                    if isinstance(_mt, Mapping):
+                        if str(_mt.get("region") or "").strip().upper() == reg_u_target and int(_mt.get("deficit") or 1) > 0:
+                            _c = str(_mt.get("category") or "").strip().lower()
+                            if _c:
+                                missing_pyramid_cats.add(_c)
+                    else:
+                        _mt_s = str(_mt or "").strip()
+                        if _mt_s.upper().startswith(f"{reg_u_target}:"):
+                            _cat_part = _mt_s.split(":", 1)[1].strip().lower()
+                            if _cat_part:
+                                missing_pyramid_cats.add(_cat_part)
+            except Exception:
+                pass
         cat_submitted: dict[str, int] = defaultdict(int)
         try:
             tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -879,7 +974,7 @@ class AlphaFactoryV2:
                 if "region" in cols and "dataset_id" in cols:
                     for row in conn.execute(
                         "SELECT dataset_id FROM brain_candidate_pool WHERE UPPER(COALESCE(status,'')) = 'SUBMITTED' AND UPPER(COALESCE(region,'USA')) = ?",
-                        (region.upper(),),
+                        (reg_u_target,),
                     ).fetchall():
                         cat_submitted[_infer_dataset_category(str(row[0] or ""))] += 1
         except Exception:
@@ -901,6 +996,8 @@ class AlphaFactoryV2:
                 score += 1.50
             elif sub_cnt == 0:
                 score += 0.60
+            if cat in missing_pyramid_cats:
+                score += 1.25 + (0.60 if reg_u_target in ("EUR", "GLB", "ASI", "USA") else 0.0)
             scored.append((tier, -score, ds))
         scored.sort()
         return [ds for _, _, ds in scored]
@@ -968,9 +1065,16 @@ class AlphaFactoryV2:
 
             archs = list(SINGLE_FIELD_ARCHETYPES)
             random.shuffle(archs)
-            # P218: Bias compact <=6-op archetypes first on Osmosis/Power-Pool regions for Regular+PP+Pyramid triple qualification
-            _compact_ids = {"group_rank_level", "industry_zscore_mom", "long_ts_rank", "skewness_moment", "signed_power_nl"}
-            if reg_u in ("ASI", "EUR", "GLB", "IND", "JPN") and (self._dispatch_counter % 2 == 0):
+            # P218+P245: Bias compact <=8-op archetypes first on Power-Pool/Osmosis regions
+            _compact_ids = {
+                "A01_grp_rank_lvl",
+                "A02_ind_zscore",
+                "A03_long_ts_rank",
+                "A07_ts_skewness",
+                "A08_signed_pow",
+                "A13_liq_bucket_neut",
+            }
+            if reg_u in ("ASI", "EUR", "GLB", "IND", "JPN", "GBR", "DEU", "USA", "KOR", "TWN", "HKG") and (self._dispatch_counter % 3 != 0):  # P246_PP_67PCT_BIAS
                 archs.sort(key=lambda item: (0 if str(item[0]) in _compact_ids else 1))
             for ds_id in chosen_datasets:
                 if len(batch) >= lim:
@@ -1068,6 +1172,49 @@ class AlphaFactoryV2:
                 batch.append(it)
         return batch
 
+    def _top_up_full_batch(
+        self,
+        full_b: list[dict[str, Any]],
+        region_datasets_fields: Mapping[str, Mapping[str, Sequence[str]]],
+        lim: int,
+    ) -> list[dict[str, Any]]:
+        """P246_FULL10_PACKING: Pad partial FULL Multi-Sim batches up to 10/10 with 100% homogeneous compact Power Pool candidates."""
+        if not full_b or len(full_b) >= lim:
+            return full_b
+        ref_sett = dict(full_b[0].get("settings") or {})
+        reg_u = str(ref_sett.get("region") or "USA").upper()
+        ds_fields = region_datasets_fields.get(reg_u) or {}
+        if not ds_fields:
+            return full_b
+        need = lim - len(full_b)
+        pad_quick = self._build_stage1_discovery_batch(
+            reg_u,
+            ds_fields,
+            batch_size=need * 2,
+            forced_neut=str(ref_sett.get("neutralization") or "SUBINDUSTRY"),
+            forced_decay=int(ref_sett.get("decay", 4) or 4),
+            forced_nan=str(ref_sett.get("nanHandling") or "ON"),
+        )
+        existing_exprs = {str(x.get("expression") or "").strip() for x in full_b}
+        padded = list(full_b)
+        for cand in pad_quick:
+            if len(padded) >= lim:
+                break
+            c_expr = str(cand.get("expression") or "").strip()
+            if not c_expr or c_expr in existing_exprs:
+                continue
+            ok_scr, _, _ = _P246Screener.check_expression(c_expr, require_power_pool=False)
+            if not ok_scr:
+                continue
+            c_copy = dict(cand)
+            c_sett = dict(ref_sett)
+            c_sett["simulationMode"] = "FULL"
+            c_copy["settings"] = c_sett
+            c_copy["stage"] = "STAGE2_FULL_PROMOTE"
+            padded.append(c_copy)
+            existing_exprs.add(c_expr)
+        return padded
+
     def next_batch(
         self,
         region_datasets_fields: Mapping[str, Mapping[str, Sequence[str]]],
@@ -1099,6 +1246,7 @@ class AlphaFactoryV2:
             full_min = min(4, self.min_full_coalesce)
         full_b = self._pop_homogeneous_queue_batch(("FULL_PROMOTE", "HEALER"), batch_size=lim, min_bucket_size=full_min)
         if full_b:
+            full_b = self._top_up_full_batch(full_b, region_datasets_fields, lim)  # P246_FULL10_CALL
             self._full_flush_counter = 0
             self.metrics["dispatched_batches"] += 1
             self.metrics["dispatched_sims"] += len(full_b)
@@ -1291,7 +1439,7 @@ class AlphaFactoryV2:
                             _p210_pp_theme_promote = True
                     except Exception:
                         _p210_pp_theme_promote = False
-                if mode == "QUICK" and ((sh >= quick_sh_min and fit >= quick_fit_min and (0.01 <= to <= cfg["max_to"])) or _p210_pp_theme_promote):
+                if mode == "QUICK" and (not _P246Screener.has_fatal_quick_check(failed_chks)) and ((sh >= quick_sh_min and fit >= quick_fit_min and (0.01 <= to <= cfg["max_to"])) or _p210_pp_theme_promote):  # P246_QUICK_PRESCREEN_GATE
                     self.metrics["quick_passed"] += 1
                     full_sett = _sanitize_settings(
                         reg,
@@ -1346,14 +1494,16 @@ class AlphaFactoryV2:
                             (f"ts_decay_linear({eff_expr}, 6)", "S2_FLIP_SMOOTH6"),
                         ]
                     else:
+                        _has_tvr_wrap = contains_turnover_wrapper(eff_expr)
                         variants = [
-                            (f"ts_target_tvr_decay({eff_expr}, lambda_min=0, lambda_max=1, target_tvr=0.14)", "S2_FIT_TVR14"),
-                            (f"ts_decay_linear(hump({eff_expr}, hump=0.002), 12)", "S2_FIT_HUMP12"),
                             (f"ts_decay_linear({eff_expr}, 8)", "S2_SMOOTH8"),
                             (f"winsorize(group_rank({eff_expr}, subindustry), std=3)", "S2_WINSOR_SUB"),
                             (f"group_neutralize(signed_power(rank({eff_expr}), 1.35), subindustry)", "S2_FIT_CONC135"),
-                            (f"hump({eff_expr}, hump=0.001)", "S2_HUMP"),
                         ]
+                        if not _has_tvr_wrap:
+                            variants.insert(0, (f"ts_target_tvr_decay({eff_expr}, lambda_min=0, lambda_max=1, target_tvr=0.14)", "S2_FIT_TVR14"))
+                            variants.insert(1, (f"ts_decay_linear(hump({eff_expr}, hump=0.002), 12)", "S2_FIT_HUMP12"))
+                            variants.append((f"hump({eff_expr}, hump=0.001)", "S2_HUMP"))
                     # P171_SURGICAL_MARGIN_HEALER (Agent #10 Check 判讀員 + #15 14維紅隊外科修補)
                     _need_margin_heal = (
                         (reg == "CHN" and mg < 0.0020)
@@ -1361,11 +1511,12 @@ class AlphaFactoryV2:
                         or to > 0.30
                     )
                     if _need_margin_heal:
-                        variants.extend([
-                            (f"ts_decay_linear(hump({eff_expr}, hump=0.003), 12)", "S2_MARGIN_HUMP12"),
-                            (f"ts_mean({eff_expr}, 20)", "S2_MARGIN_MEAN20"),
-                            (f"ts_decay_linear(hump({eff_expr}, hump=0.004), 16)", "S2_MARGIN_HUMP16"),
-                        ])
+                        variants.append((f"ts_mean({eff_expr}, 20)", "S2_MARGIN_MEAN20"))
+                        if not contains_turnover_wrapper(eff_expr):
+                            variants.extend([
+                                (f"ts_decay_linear(hump({eff_expr}, hump=0.003), 12)", "S2_MARGIN_HUMP12"),
+                                (f"ts_decay_linear(hump({eff_expr}, hump=0.004), 16)", "S2_MARGIN_HUMP16"),
+                            ])
                         s2_sett = _sanitize_settings(
                             reg,
                             neut=str(sett.get("neutralization") or cfg["neuts"][0]),
@@ -1389,8 +1540,13 @@ class AlphaFactoryV2:
                             self.metrics["stage2_enqueued"] += 1
                             summary["stage2_enqueued"] += 1
 
-                # 6. Targeted Homogeneous Auto-Healer for FULL failures
-                if mode == "FULL" and not is_usable_full and sh >= 1.40:
+                # 6. Targeted Homogeneous Auto-Healer for FULL failures (never recursively re-wrap HEAL_ or nested turnover wrappers)
+                _already_healed_full = (
+                    str(arch_id).startswith("HEAL_")
+                    or len(expr) > 260
+                    or len(_FUNC_RE.findall(expr)) >= 30
+                )
+                if mode == "FULL" and not is_usable_full and sh >= 1.40 and not _already_healed_full:
                     heal_sett = _sanitize_settings(
                         reg,
                         neut=str(sett.get("neutralization") or cfg["neuts"][0]),
@@ -1405,7 +1561,7 @@ class AlphaFactoryV2:
                             (f"group_neutralize(vector_neut(winsorize(rank({expr}), std=3.5), rank(returns)), industry)", "HEAL_CORR_VNEUT"),
                             (f"group_neutralize(ts_regression(winsorize(rank({expr}), std=3.5), log(cap + 1.0), 60, lag=0, rettype=0), sector)", "HEAL_CORR_CAPREG"),
                         ])
-                    if to > cfg["max_to"] or fit < 1.00:
+                    if (to > cfg["max_to"] or fit < 1.00) and not contains_turnover_wrapper(expr):
                         heal_list.extend([
                             (f"ts_target_tvr_decay({expr}, lambda_min=0, lambda_max=1, target_tvr=0.22)", "HEAL_TO_TARGET"),
                             (f"hump(ts_decay_linear({expr}, 8), hump=0.001)", "HEAL_TO_HUMP8"),

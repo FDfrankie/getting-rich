@@ -129,10 +129,10 @@ def update_aimd_concurrency(
     """Real AIMD concurrency control: halve on 429, +1 after 3 clean batches up to max_cap (8x10)."""
     upper = max(1, min(8, int(max_cap)))
     cur = max(1, min(upper, int(current_cap)))
-    if hit_rate_limit:
-        return max(1, cur // 2), 0
+    if hit_rate_limit:  # P246_FAST_AIMD
+        return max(2 if upper >= 4 else 1, cur - 2), 0
     streak = max(0, int(clean_streak)) + 1
-    if streak >= 3:
+    if streak >= 2:
         return min(upper, cur + 1), 0
     return cur, streak
 
@@ -234,20 +234,24 @@ def _load_blocked_region_skeletons(vault_db_path: str | Path) -> set[tuple[str, 
 def dedup_and_filter_dispatch_batch(
     batch: Sequence[Mapping[str, Any]],
     *,
-    seen_exact_keys: set[tuple[str, str, str, int, str, str]],
+    seen_exact_keys: set[tuple[Any, ...]],
     blocked_region_skeletons: set[tuple[str, str]],
+    recent_canon_window: dict[tuple[str, str, str], float] | None = None,
+    canon_cooldown_sec: float = 1800.0,
 ) -> tuple[list[dict[str, Any]], int]:
-    '''P110 Unified Pre-Dispatch Gate: drop exact canonical duplicates and same-region CORR/SUBMITTED clones.'''
+    '''P110+P245 Unified Pre-Dispatch Gate: drop nested turnover wrappers, short-window canon repeats, exact duplicates, and same-region CORR clones.'''
     from worldquant_brain.canonical_ast import parse_fastexpr
+    from worldquant_brain.fastexpr_linter import has_nested_turnover_wrapper
 
     kept: list[dict[str, Any]] = []
     dropped = 0
+    now_wall = time.time()
     seen_region_mode_skeletons: set[tuple[str, str, str]] = set()
     for item in batch:
         if not isinstance(item, Mapping):
             continue
         expr = str(item.get("expression") or "").strip()
-        if not expr:
+        if not expr or has_nested_turnover_wrapper(expr):
             dropped += 1
             continue
         sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
@@ -255,6 +259,7 @@ def dedup_and_filter_dispatch_batch(
         univ = str(sett.get("universe") or "TOP3000").strip().upper() or "TOP3000"
         dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
         neut = str(sett.get("neutralization") or "SUBINDUSTRY").strip().upper() or "SUBINDUSTRY"
+        dec = int(sett.get("decay") if sett.get("decay") is not None else 4)
         mode = str(sett.get("simulationMode") or "FULL").strip().upper() or "FULL"
         try:
             ast_obj = parse_fastexpr(expr)
@@ -264,12 +269,20 @@ def dedup_and_filter_dispatch_batch(
             canon_expr = " ".join(expr.split())
             skel = canon_expr
 
-        exact_key = (canon_expr, reg, univ, dly, neut, mode)
-        if exact_key in seen_exact_keys:
+        exact_key = (canon_expr, reg, univ, dly, neut, dec, mode)
+        legacy_key = (canon_expr, reg, univ, dly, neut, mode)
+        if exact_key in seen_exact_keys or legacy_key in seen_exact_keys:
             dropped += 1
             continue
 
         stage_u = str(item.get("stage") or "STAGE1").strip().upper()
+        canon_win_key = (canon_expr, reg, mode)
+        if recent_canon_window is not None and stage_u != "AI_TUNED_RESCUE":
+            prev_ts = recent_canon_window.get(canon_win_key)
+            if prev_ts is not None and (now_wall - prev_ts) < max(0.0, float(canon_cooldown_sec)):
+                dropped += 1
+                continue
+
         is_rescue = stage_u in ("STAGE2_FULL_PROMOTE", "NEAR_MISS_RESCUE", "AI_TUNED_RESCUE") or bool(item.get("job_id"))
         if (not is_rescue) and skel:
             if (reg, skel) in blocked_region_skeletons or (reg, skel, mode) in seen_region_mode_skeletons:
@@ -278,6 +291,8 @@ def dedup_and_filter_dispatch_batch(
             seen_region_mode_skeletons.add((reg, skel, mode))
 
         seen_exact_keys.add(exact_key)
+        if recent_canon_window is not None:
+            recent_canon_window[canon_win_key] = now_wall
         kept.append(dict(item))
     return kept, dropped
 
@@ -617,86 +632,6 @@ def authenticate_with_backoff(
 
 
 
-def _fc_safe_float(val: Any) -> float | None:
-    if val is None or isinstance(val, bool):
-        return None
-    try:
-        num = float(val)
-        return round(num, 6) if math.isfinite(num) else None
-    except (TypeError, ValueError):
-        return None
-
-
-def _parse_failed_check_names(
-    reason_text: str | None,
-    *,
-    is_check_status: str | None = None,
-    prod_corr: float | None = None,
-    self_corr: float | None = None,
-) -> list[str]:
-    checks: list[str] = []
-    seen: set[str] = set()
-
-    def _add(tok: str) -> None:
-        cleaned = re.sub(r"[^A-Z0-9_.]+", "", str(tok or "").strip().upper())
-        if cleaned and cleaned not in seen:
-            seen.add(cleaned)
-            checks.append(cleaned)
-
-    txt = str(reason_text or "")
-    for m in re.finditer(r"FAILED_CHECKS\(([^)]+)\)", txt, re.IGNORECASE):
-        for part in m.group(1).split(","):
-            _add(part)
-    for m in re.finditer(r"\b([A-Z][A-Z0-9_.]{2,})\s*=\s*(?:FAIL|ERROR)\b", txt):
-        _add(m.group(1))
-    if prod_corr is not None and abs(prod_corr) >= 0.70:
-        _add("PROD_CORRELATION")
-    if self_corr is not None and abs(self_corr) >= 0.70:
-        _add("SELF_CORRELATION")
-    for kw in (
-        "CONCENTRATED_WEIGHT",
-        "HIGH_TURNOVER",
-        "LOW_2Y_SHARPE",
-        "LOW_SUB_UNIVERSE_SHARPE",
-        "LOW_ROBUST_UNIVERSE_SHARPE",
-        "LOW_ASI_JPN_SHARPE",
-        "LOW_ROBUST_UNIVERSE_RETURNS",
-        "IS_LADDER_SHARPE",
-        "CLUSTER_TEST",
-        "OLD_SIMULATION",
-        "FAILED_CORR",
-    ):
-        if kw in txt.upper():
-            _add(kw)
-    if is_check_status and str(is_check_status).strip().upper() not in ("PASS", "PASSED", "OK", ""):
-        _add(str(is_check_status).strip().upper())
-    return checks
-
-
-def _suggest_remedies_for_checks(failed_checks: Sequence[str], region: str) -> list[str]:
-    reg = str(region or "USA").strip().upper() or "USA"
-    remedies: list[str] = []
-    joined = " ".join(failed_checks).upper()
-    if "CONCENTRATED_WEIGHT" in joined:
-        remedies.append("Set truncation=0.03~0.05 and wrap core expression in rank()/group_rank()/winsorize(std=4).")
-    if "HIGH_TURNOVER" in joined:
-        remedies.append("Increase decay=4~12 and apply hump(..., hump=0.002~0.005) or ts_decay_linear(..., 5~10).")
-    if "LOW_2Y_SHARPE" in joined:
-        remedies.append("Shorten lookback windows (20~63) and avoid stale pure-PV reversal templates.")
-    if any(k in joined for k in ("SUB_UNIVERSE", "ROBUST_UNIVERSE", "LOW_ASI_JPN_SHARPE", "IS_LADDER_SHARPE")):
-        remedies.append(
-            "Switch to high-coverage fundamental/analyst fields with SUBINDUSTRY/INDUSTRY or 2X theme neutralization."
-        )
-    if any(k in joined for k in ("CORR", "CLUSTER_TEST")):
-        theme = {"GLB": "FAST", "ASI": "CROWDING", "USA": "SLOW_AND_FAST", "EUR": "SLOW_AND_FAST"}.get(reg, "CROWDING")
-        remedies.append(f"Rotate to 2X Risk-Handled neutralization ({reg}->{theme}) or move to empty pyramid region/dataset.")
-    if "OLD_SIMULATION" in joined:
-        remedies.append("Re-simulate fresh 10Y FULL version before submission or archive duplicate.")
-    if not remedies:
-        remedies.append("Inspect IS checks and target Power Pool (<=8 ops, <=3 fields, FULL 10Y).")
-    return remedies
-
-
 def _parse_ts_utc(raw_ts: Any) -> datetime | None:
     txt = str(raw_ts or "").strip()
     if not txt:
@@ -714,277 +649,6 @@ def _parse_ts_utc(raw_ts: Any) -> datetime | None:
         except ValueError:
             continue
     return None
-
-
-def _load_alpha_metadata_index(conn: Any, tables: set[str], alpha_ids: set[str]) -> dict[str, dict[str, Any]]:
-    import json as _json
-
-    meta: dict[str, dict[str, Any]] = {}
-    if not alpha_ids:
-        return meta
-
-    def _merge(aid: str, patch: dict[str, Any]) -> None:
-        cur = meta.setdefault(aid, {})
-        for k, v in patch.items():
-            if v is not None and v != "" and (k not in cur or cur[k] in (None, "", {})):
-                cur[k] = v
-
-    if "brain_rejected_alphas" in tables:
-        for r in conn.execute("SELECT alpha_id, status, reason, rejected_at FROM brain_rejected_alphas ORDER BY rejected_at DESC").fetchall():
-            aid = str(r[0] or "").strip()
-            if aid in alpha_ids:
-                _merge(aid, {"reject_status": r[1], "reason": r[2], "observed_at": r[3]})
-
-    if "brain_alpha_corr_cache" in tables:
-        ccols = {r[1] for r in conn.execute("PRAGMA table_info(brain_alpha_corr_cache)").fetchall()}
-        sel = [c for c in ("alpha_id", "prod_corr", "power_pool_corr", "local_self_corr") if c in ccols]
-        if "alpha_id" in sel:
-            for r in conn.execute(f"SELECT {', '.join(sel)} FROM brain_alpha_corr_cache").fetchall():
-                d = dict(zip(sel, r))
-                aid = str(d.get("alpha_id") or "").strip()
-                if aid in alpha_ids:
-                    _merge(aid, {
-                        "prod_corr": _fc_safe_float(d.get("prod_corr")),
-                        "power_pool_corr": _fc_safe_float(d.get("power_pool_corr")),
-                        "self_corr": _fc_safe_float(d.get("local_self_corr")),
-                    })
-
-    if "qualified_alpha_archive" in tables:
-        qcols = {r[1] for r in conn.execute("PRAGMA table_info(qualified_alpha_archive)").fetchall()}
-        qsel = [c for c in ("alpha_id", "expression", "settings_json", "sharpe", "fitness", "turnover", "margin", "tier", "updated_at") if c in qcols]
-        if "alpha_id" in qsel:
-            for r in conn.execute(f"SELECT {', '.join(qsel)} FROM qualified_alpha_archive").fetchall():
-                d = dict(zip(qsel, r))
-                aid = str(d.get("alpha_id") or "").strip()
-                if aid not in alpha_ids:
-                    continue
-                sett = {}
-                if d.get("settings_json"):
-                    try:
-                        parsed = _json.loads(str(d["settings_json"]))
-                        if isinstance(parsed, dict):
-                            sett = parsed
-                    except Exception:
-                        sett = {}
-                _merge(aid, {
-                    "expression": d.get("expression"),
-                    "settings": sett,
-                    "region": sett.get("region"),
-                    "sharpe": _fc_safe_float(d.get("sharpe")),
-                    "fitness": _fc_safe_float(d.get("fitness")),
-                    "turnover": _fc_safe_float(d.get("turnover")),
-                    "margin": _fc_safe_float(d.get("margin")),
-                    "tier": d.get("tier"),
-                })
-
-    if "funnel_reference_db" in tables:
-        fcols = {r[1] for r in conn.execute("PRAGMA table_info(funnel_reference_db)").fetchall()}
-        fsel = [c for c in ("alpha_id", "expression", "settings_json", "outcome", "reason", "sharpe", "fitness", "turnover", "margin", "updated_at") if c in fcols]
-        if "alpha_id" in fsel:
-            for r in conn.execute(f"SELECT {', '.join(fsel)} FROM funnel_reference_db WHERE alpha_id IS NOT NULL ORDER BY updated_at DESC").fetchall():
-                d = dict(zip(fsel, r))
-                aid = str(d.get("alpha_id") or "").strip()
-                if aid not in alpha_ids:
-                    continue
-                sett = {}
-                if d.get("settings_json"):
-                    try:
-                        parsed = _json.loads(str(d["settings_json"]))
-                        if isinstance(parsed, dict):
-                            sett = parsed
-                    except Exception:
-                        sett = {}
-                _merge(aid, {
-                    "expression": d.get("expression"),
-                    "settings": sett,
-                    "region": sett.get("region"),
-                    "reason": d.get("reason"),
-                    "sharpe": _fc_safe_float(d.get("sharpe")),
-                    "fitness": _fc_safe_float(d.get("fitness")),
-                    "turnover": _fc_safe_float(d.get("turnover")),
-                    "margin": _fc_safe_float(d.get("margin")),
-                    "observed_at": d.get("updated_at"),
-                })
-
-    if "alphas" in tables:
-        acols = {r[1] for r in conn.execute("PRAGMA table_info(alphas)").fetchall()}
-        asel = [c for c in ("brain_alpha_id", "alpha_id", "expression", "region", "universe", "decay", "delay", "sharpe", "fitness", "turnover", "margin", "is_check_status", "self_correlation", "production_correlation", "rejection_reason", "rejection_code") if c in acols]
-        if asel:
-            for r in conn.execute(f"SELECT {', '.join(asel)} FROM alphas").fetchall():
-                d = dict(zip(asel, r))
-                aid = str(d.get("brain_alpha_id") or d.get("alpha_id") or "").strip()
-                if aid not in alpha_ids:
-                    continue
-                sett = {
-                    k: d[k]
-                    for k in ("region", "universe", "decay", "delay")
-                    if k in d and d[k] is not None
-                }
-                _merge(aid, {
-                    "expression": d.get("expression"),
-                    "region": d.get("region"),
-                    "settings": sett,
-                    "sharpe": _fc_safe_float(d.get("sharpe")),
-                    "fitness": _fc_safe_float(d.get("fitness")),
-                    "turnover": _fc_safe_float(d.get("turnover")),
-                    "margin": _fc_safe_float(d.get("margin")),
-                    "is_check_status": d.get("is_check_status"),
-                    "self_corr": _fc_safe_float(d.get("self_correlation")),
-                    "prod_corr": _fc_safe_float(d.get("production_correlation")),
-                    "reason": d.get("rejection_reason") or d.get("rejection_code"),
-                })
-    return meta
-
-
-def build_failed_checks_feedback(
-    vault_db_path: str | Path,
-    *,
-    now_utc: datetime | None = None,
-    stale_hours: float = 48.0,
-    recent_limit: int = 80,
-) -> dict[str, Any]:
-    """Export FAILED_CHECKS / FAILED_CORR and >48h PENDING diagnostics for the 15-minute AI tuner."""
-    from collections import Counter
-
-    ref_now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    now_tpe = ref_now.astimezone(timezone(timedelta(hours=8)))
-    src = Path(vault_db_path)
-    out: dict[str, Any] = {
-        "updated_at_utc": ref_now.isoformat(),
-        "updated_at_taipei": now_tpe.strftime("%Y-%m-%d %H:%M:%S+08:00"),
-        "source_db": str(src),
-        "stale_threshold_hours": float(stale_hours),
-        "summary": {
-            "stale_pending_count": 0,
-            "recent_failed_count": 0,
-            "stale_pending_ids": [],
-            "failed_check_histogram": {},
-            "region_histogram": {},
-        },
-        "stale_pending_over_48h": [],
-        "recent_failed_checks": [],
-    }
-    if str(vault_db_path) == ":memory:" or not src.exists():
-        return out
-
-    with managed_connection(str(src), timeout=5.0, readonly=True) as conn:
-        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        stale_candidates: list[dict[str, Any]] = []
-        failed_candidates: list[dict[str, Any]] = []
-        seen_failed_ids: set[str] = set()
-        target_ids: set[str] = set()
-
-        if "brain_candidate_pool" in tables:
-            pcols = {r[1] for r in conn.execute("PRAGMA table_info(brain_candidate_pool)").fetchall()}
-            psel = [c for c in ("alpha_id", "expression", "sharpe", "fitness", "turnover", "margin", "score", "candidate_date", "status", "created_at", "self_correlation", "is_check_status") if c in pcols]
-            for r in conn.execute(
-                f"SELECT {', '.join(psel)} FROM brain_candidate_pool WHERE UPPER(status)='PENDING'"
-            ).fetchall():
-                d = dict(zip(psel, r))
-                aid = str(d.get("alpha_id") or "").strip()
-                ts_dt = _parse_ts_utc(d.get("created_at")) or _parse_ts_utc(d.get("candidate_date"))
-                age_h = round((ref_now - ts_dt).total_seconds() / 3600.0, 2) if ts_dt is not None else 0.0
-                if aid and age_h >= float(stale_hours):
-                    d["age_hours"] = age_h
-                    stale_candidates.append(d)
-                    target_ids.add(aid)
-
-            order_col = "created_at DESC" if "created_at" in pcols else "rowid DESC"
-            for r in conn.execute(
-                f"SELECT {', '.join(psel)} FROM brain_candidate_pool WHERE UPPER(status) IN ('FAILED_CHECKS','FAILED_CORR') ORDER BY {order_col} LIMIT ?",
-                (int(recent_limit),),
-            ).fetchall():
-                d = dict(zip(psel, r))
-                aid = str(d.get("alpha_id") or "").strip()
-                if aid and aid not in seen_failed_ids:
-                    seen_failed_ids.add(aid)
-                    failed_candidates.append(d)
-                    target_ids.add(aid)
-
-        if "brain_rejected_alphas" in tables:
-            for r in conn.execute(
-                "SELECT alpha_id, status, reason, rejected_at FROM brain_rejected_alphas ORDER BY rejected_at DESC LIMIT ?",
-                (int(recent_limit),),
-            ).fetchall():
-                aid = str(r[0] or "").strip()
-                if aid and aid not in seen_failed_ids and len(failed_candidates) < int(recent_limit):
-                    seen_failed_ids.add(aid)
-                    failed_candidates.append({
-                        "alpha_id": aid,
-                        "status": str(r[1] or "FAILED_CHECKS").upper(),
-                        "reason": r[2],
-                        "observed_at": r[3],
-                    })
-                    target_ids.add(aid)
-
-        meta = _load_alpha_metadata_index(conn, tables, target_ids)
-
-    def _enrich_item(base: dict[str, Any], *, is_stale: bool) -> dict[str, Any]:
-        aid = str(base.get("alpha_id") or "").strip()
-        m = meta.get(aid, {})
-        sett = dict(m.get("settings") or {})
-        reg = str(m.get("region") or sett.get("region") or "USA").strip().upper() or "USA"
-        if "region" not in sett:
-            sett["region"] = reg
-        prod_corr = m.get("prod_corr")
-        self_corr = _fc_safe_float(base.get("self_correlation"))
-        if self_corr is None:
-            self_corr = m.get("self_corr")
-        reason = str(base.get("reason") or m.get("reason") or "").strip()
-        is_chk = base.get("is_check_status") or m.get("is_check_status")
-        failed_checks = _parse_failed_check_names(
-            reason,
-            is_check_status=str(is_chk or ""),
-            prod_corr=prod_corr,
-            self_corr=self_corr,
-        )
-        if not failed_checks and str(base.get("status") or "").upper() == "FAILED_CORR":
-            failed_checks = ["FAILED_CORR"]
-        entry: dict[str, Any] = {
-            "alpha_id": aid,
-            "status": str(base.get("status") or "UNKNOWN").upper(),
-            "region": reg,
-            "expression": str(base.get("expression") or m.get("expression") or "").strip(),
-            "settings": sett,
-            "sharpe": _fc_safe_float(base.get("sharpe")) if base.get("sharpe") is not None else m.get("sharpe"),
-            "fitness": _fc_safe_float(base.get("fitness")) if base.get("fitness") is not None else m.get("fitness"),
-            "turnover": _fc_safe_float(base.get("turnover")) if base.get("turnover") is not None else m.get("turnover"),
-            "margin": _fc_safe_float(base.get("margin")) if base.get("margin") is not None else m.get("margin"),
-            "prod_corr": prod_corr,
-            "self_corr": self_corr,
-            "failed_checks": failed_checks,
-            "reason": reason or (f"STUCK_PENDING_{base.get('age_hours', 0)}H" if is_stale else "FAILED_CHECKS"),
-            "suggested_remedies": _suggest_remedies_for_checks(failed_checks, reg),
-            "observed_at": base.get("observed_at") or base.get("created_at") or m.get("observed_at") or "",
-        }
-        if is_stale:
-            entry["age_hours"] = base.get("age_hours", 0.0)
-            entry["score"] = _fc_safe_float(base.get("score"))
-        return entry
-
-    stale_rows = sorted(
-        (_enrich_item(row, is_stale=True) for row in stale_candidates),
-        key=lambda x: (-float(x.get("age_hours") or 0.0), -float(x.get("score") or 0.0)),
-    )
-    failed_rows = [_enrich_item(row, is_stale=False) for row in failed_candidates[: int(recent_limit)]]
-
-    check_hist: Counter[str] = Counter()
-    reg_hist: Counter[str] = Counter()
-    for row in stale_rows + failed_rows:
-        reg_hist[str(row.get("region") or "USA")] += 1
-        for chk in row.get("failed_checks") or []:
-            check_hist[str(chk)] += 1
-
-    out["stale_pending_over_48h"] = stale_rows
-    out["recent_failed_checks"] = failed_rows
-    out["summary"] = {
-        "stale_pending_count": len(stale_rows),
-        "recent_failed_count": len(failed_rows),
-        "stale_pending_ids": [r["alpha_id"] for r in stale_rows],
-        "failed_check_histogram": dict(check_hist.most_common()),
-        "region_histogram": dict(reg_hist.most_common()),
-    }
-    return out
 
 
 def sync_vault_snapshot_to_drive(
@@ -1204,30 +868,13 @@ def sync_vault_snapshot_to_drive(
         # AI_TUNED_FAILED_CHECKS_TELEMETRY_HOOK
         try:
             from worldquant_brain.failed_checks_exporter import export_failed_checks_feedback
-            export_failed_checks_feedback(src, status_path.parent / "failed_checks_feedback.json")
-        except Exception as _fc_exc:
-            _logger.debug("Failed checks feedback export skipped: %s", _fc_exc)
-        try:
-            feedback_path = status_path.parent / "brain_failed_checks_feedback.json"
-            feedback_payload = build_failed_checks_feedback(src, now_utc=now_utc)
-            tmp_fb = feedback_path.parent / f".{feedback_path.name}.{os.getpid()}.tmp"
-            try:
-                tmp_fb.write_bytes(
-                    (json.dumps(feedback_payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
-                )
-                os.replace(tmp_fb, feedback_path)
-            finally:
-                if tmp_fb.exists():
-                    try:
-                        tmp_fb.unlink()
-                    except Exception as _exc:
-                        _logger.debug('Suppressed non-fatal exception: %s', _exc)
+            fb_res = export_failed_checks_feedback(src, status_path.parent / "failed_checks_feedback.json")
             out["failed_checks_feedback_written"] = True
-            out["stale_pending_count"] = int(feedback_payload["summary"]["stale_pending_count"])
-            out["recent_failed_count"] = int(feedback_payload["summary"]["recent_failed_count"])
-        except Exception as _fb_exc:
+            out["stale_pending_count"] = len(fb_res.get("stale_pending_alphas") or [])
+            out["recent_failed_count"] = len(fb_res.get("recent_failures") or [])
+        except Exception as _fc_exc:
             out["failed_checks_feedback_written"] = False
-            _logger.debug("Failed exporting brain_failed_checks_feedback.json: %s", _fb_exc)
+            _logger.debug("Failed checks feedback export skipped: %s", _fc_exc)
     except Exception as exc:
         print(f"[DRIVE_SYNC_WARN] Status JSON write failed: {exc}")
     return out
@@ -1972,8 +1619,8 @@ def run_headless_miner(
     except Exception:
         pass
     # P169_R3_BOOT: Boot AlphaFactoryV2 P169_r3 (homogeneous 10/10 + fast-start) with safe AIMD init=2 / ceiling=3
-    _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "6") or "6")))
-    _init_cap = min(2, _max_ms_cap)
+    _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "8") or "8")))  # P246_CAP8
+    _init_cap = min(4, _max_ms_cap)
     if get_bool_env("BRAIN_ALPHA_FACTORY_V2", default=True) and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             from worldquant_brain.alpha_factory_v2 import AlphaFactoryV2, get_active_regions as _afv2_active_regs
@@ -2018,6 +1665,13 @@ def run_headless_miner(
         except Exception as _af_boot_exc:
             print(f"[AFV2_BOOT_WARN] Falling back to legacy funnel: {_af_boot_exc}", flush=True)
     _aimd: dict[str, int] = {"cap": max(1, min(_init_cap, eff_workers, _max_ms_cap)), "clean_streak": 0}
+    # P246_DAILY_SIM_PACER_INIT
+    _p246_pacer = None
+    try:
+        from worldquant_brain.throughput_and_prescreen import DailySimBudgetPacer as _P246Pacer
+        _p246_pacer = _P246Pacer()
+    except Exception:
+        _p246_pacer = None
     _ra_probe_state: dict[str, float] = {"last_ts": 0.0, "idx": 0}
     _bg_prescreen_state: dict[str, Any] = {"running": False, "last_ts": 0.0}
     in_flight: list[Future[list[dict[str, Any]]]] = []
@@ -2188,22 +1842,75 @@ def run_headless_miner(
         except Exception as _fexc:
             print(f"[FLUSH_STARTUP_ERROR] {_fexc}")
             time.sleep(1.0)
-    _dispatch_seen_exact: set[tuple[str, str, str, int, str, str]] = set()
+    _dispatch_seen_exact: set[tuple[Any, ...]] = set()
+    _dispatch_recent_canon: dict[tuple[str, str, str], float] = {}
     try:
+        import json as _seen_j
         from worldquant_brain.canonical_ast import parse_fastexpr as _parse_seen_fe
+        _now_wall_init = time.time()
         with managed_connection(str(vault.db_path), timeout=3.0, readonly=True) as _seen_conn:
-            for _se, _sr, _su, _sd, _sn in _seen_conn.execute(
-                "SELECT expression, COALESCE(UPPER(region),'USA'), COALESCE(UPPER(universe),'TOP3000'), COALESCE(delay,1), COALESCE(tags,'') FROM alphas ORDER BY rowid DESC LIMIT 2000"
-            ).fetchall():
-                _se_raw = str(_se or "").strip()
-                if not _se_raw:
-                    continue
-                try:
-                    _se_c = _parse_seen_fe(_se_raw).canonical_expression
-                except Exception:
-                    _se_c = " ".join(_se_raw.split())
-                for _sm in ("QUICK", "FULL"):
-                    _dispatch_seen_exact.add((_se_c, str(_sr or "USA"), str(_su or "TOP3000"), int(_sd if _sd is not None else 1), "SUBINDUSTRY", _sm))
+            _seen_tbls = {r[0] for r in _seen_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "alphas" in _seen_tbls:
+                for _se, _sr, _su, _sd, _sdec, _sn in _seen_conn.execute(
+                    "SELECT expression, COALESCE(UPPER(region),'USA'), COALESCE(UPPER(universe),'TOP3000'), COALESCE(delay,1), COALESCE(decay,4), COALESCE(tags,'') FROM alphas ORDER BY rowid DESC LIMIT 2000"
+                ).fetchall():
+                    _se_raw = str(_se or "").strip()
+                    if not _se_raw:
+                        continue
+                    try:
+                        _se_c = _parse_seen_fe(_se_raw).canonical_expression
+                    except Exception:
+                        _se_c = " ".join(_se_raw.split())
+                    for _sm in ("QUICK", "FULL"):
+                        _dispatch_seen_exact.add((_se_c, str(_sr or "USA"), str(_su or "TOP3000"), int(_sd if _sd is not None else 1), "SUBINDUSTRY", int(_sdec if _sdec is not None else 4), _sm))
+            if "funnel_reference_db" in _seen_tbls:
+                for _fe, _fsj, _fupd in _seen_conn.execute(
+                    "SELECT expression, settings_json, updated_at FROM funnel_reference_db ORDER BY updated_at DESC LIMIT 2500"
+                ).fetchall():
+                    _fe_raw = str(_fe or "").strip()
+                    if not _fe_raw:
+                        continue
+                    try:
+                        _fe_c = _parse_seen_fe(_fe_raw).canonical_expression
+                    except Exception:
+                        _fe_c = " ".join(_fe_raw.split())
+                    _fsett: dict[str, Any] = {}
+                    if _fsj:
+                        try:
+                            _fp = _seen_j.loads(str(_fsj))
+                            if isinstance(_fp, dict):
+                                _fsett = _fp
+                        except Exception:
+                            _fsett = {}
+                    _fr = str(_fsett.get("region") or "USA").strip().upper() or "USA"
+                    _fu = str(_fsett.get("universe") or "TOP3000").strip().upper() or "TOP3000"
+                    _fd = int(_fsett.get("delay") if _fsett.get("delay") is not None else 1)
+                    _fn = str(_fsett.get("neutralization") or "SUBINDUSTRY").strip().upper() or "SUBINDUSTRY"
+                    _fdec = int(_fsett.get("decay") if _fsett.get("decay") is not None else 4)
+                    _fm = str(_fsett.get("simulationMode") or "FULL").strip().upper() or "FULL"
+                    _dispatch_seen_exact.add((_fe_c, _fr, _fu, _fd, _fn, _fdec, _fm))
+                    _fdt = _parse_ts_utc(_fupd)
+                    if _fdt is not None and (_now_wall_init - _fdt.timestamp()) < 7200.0:
+                        _dispatch_recent_canon[(_fe_c, _fr, _fm)] = max(_dispatch_recent_canon.get((_fe_c, _fr, _fm), 0.0), _fdt.timestamp())
+            if "brain_candidate_pool" in _seen_tbls:
+                for _be, _bcrt in _seen_conn.execute(
+                    "SELECT expression, created_at FROM brain_candidate_pool ORDER BY created_at DESC LIMIT 500"
+                ).fetchall():
+                    _be_raw = str(_be or "").strip()
+                    if not _be_raw:
+                        continue
+                    _bdt = _parse_ts_utc(_bcrt)
+                    if _bdt is None or (_now_wall_init - _bdt.timestamp()) >= 7200.0:
+                        continue
+                    try:
+                        _be_c = _parse_seen_fe(_be_raw).canonical_expression
+                    except Exception:
+                        _be_c = " ".join(_be_raw.split())
+                    for _breg_k in ("USA", "EUR", "ASI", "CHN", "JPN", "IND", "GBR", "DEU", "GLB", "AMR"):
+                        for _bm in ("QUICK", "FULL"):
+                            _ck = (_be_c, _breg_k, _bm)
+                            if _ck not in _dispatch_recent_canon:
+                                _dispatch_recent_canon[_ck] = _bdt.timestamp()
     except Exception:
         pass
     _dispatch_blocked_skels = _load_blocked_region_skeletons(vault.db_path)
@@ -2671,6 +2378,18 @@ def run_headless_miner(
                             except Exception:
                                 pass
                         batch: list[dict[str, Any]] = []
+                        # P246_DAILY_SIM_PACER_CHECK
+                        if _p246_pacer is not None and (not _daily_sim_guard["conserve_mode"]):
+                            _p246_dec = _p246_pacer.evaluate(
+                                est_date=_now_est_d,
+                                daily_sims_done=int(stats["completed"] + stats["failed"]),
+                                is_high_priority=False,
+                            )
+                            if not _p246_dec.get("allow_stage1", True):
+                                _daily_sim_guard["conserve_mode"] = True
+                                print(f"[P246_PACER] {_p246_dec.get('reason')}; pausing blind Stage-1 (rescues stay active)", flush=True)
+                            elif float(_p246_dec.get("sleep_sec") or 0.0) > 0.0 and not in_flight:
+                                time.sleep(min(5.0, float(_p246_dec["sleep_sec"])))
                         # Priority 0.5 (AI_TUNED_POOL_BRIDGE): Drop-in 15m Gemini-tuned FULL 10Y alphas from ai_tuned_alphas/
                         if not batch and not _daily_sim_guard["conserve_mode"]:
                             try:
@@ -2678,6 +2397,19 @@ def run_headless_miner(
                                 _ai_tuned_b = load_ai_tuned_pool_batch(vault.db_path, limit=eff_batch)
                                 if _ai_tuned_b:
                                     batch = _ai_tuned_b
+                                    # P249_PAD_AI_TUNED_FULL10: Fill partial 1-3 alpha AI-tuned buckets to 10/10
+                                    if len(batch) < eff_batch and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
+                                        try:
+                                            _p249_cat = _afv2_holder.get("catalog") or {}
+                                            _p249_reg = str((batch[0].get("settings") or {}).get("region") or "USA").strip().upper()
+                                            if datasets_fields and not _p249_cat.get(_p249_reg) and _p249_reg == str(funnel.base_settings.get("region") or "USA").strip().upper():
+                                                _p249_cat[_p249_reg] = dict(datasets_fields)
+                                            _orig_n = len(batch)
+                                            batch = _afv2_holder["engine"]._top_up_full_batch(batch, _p249_cat, eff_batch)
+                                            if len(batch) > _orig_n:
+                                                print(f"[AI_TUNED_POOL] P249 padded {_orig_n} -> {len(batch)}/{eff_batch} homogeneous FULL alphas ({_p249_reg})", flush=True)
+                                        except Exception as _p249_exc:
+                                            _logger.debug("P249 AI_TUNED pad skipped: %s", _p249_exc)
                                     print(
                                         f"[AI_TUNED_POOL] Dispatched {len(batch)} tuned FULL-sim alpha(s) "
                                         f"({batch[0]['settings'].get('region')}/{batch[0]['settings'].get('universe')})",
@@ -2705,6 +2437,12 @@ def run_headless_miner(
                                 _ps["simulationMode"] = "FULL"
                                 _pi["settings"] = _ps
                             batch = _promo_batch
+                            # P249_PAD_STAGE2_FULL10: Fill partial STAGE2_FULL_PROMOTE buckets to 10/10
+                            if len(batch) < eff_batch and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
+                                try:
+                                    batch = _afv2_holder["engine"]._top_up_full_batch(batch, _afv2_holder.get("catalog") or {}, eff_batch)
+                                except Exception:
+                                    pass
                         if not batch and reserve_retest_engine is not None:
                             try:
                                 batch = reserve_retest_engine.pop_next_batch(batch_size=eff_batch, job_types=("STAGE2_FULL_PROMOTE",))
@@ -2963,6 +2701,7 @@ def run_headless_miner(
                             batch,
                             seen_exact_keys=_dispatch_seen_exact,
                             blocked_region_skeletons=_dispatch_blocked_skels,
+                            recent_canon_window=_dispatch_recent_canon,
                         )
                         if _all_pre_popped and _dedup_dropped > 0 and len(batch) < eff_batch:
                             try:
@@ -2983,6 +2722,7 @@ def run_headless_miner(
                                         _topup,
                                         seen_exact_keys=_dispatch_seen_exact,
                                         blocked_region_skeletons=_dispatch_blocked_skels,
+                                        recent_canon_window=_dispatch_recent_canon,
                                     )
                                     _dedup_dropped += _extra_drop
                                     _b_sig = (
@@ -3026,6 +2766,7 @@ def run_headless_miner(
                                     _clean_ft,
                                     seen_exact_keys=_dispatch_seen_exact,
                                     blocked_region_skeletons=_dispatch_blocked_skels,
+                                    recent_canon_window=_dispatch_recent_canon,
                                 )
                                 _dedup_dropped += _ft_drop
                                 _anchor_tu = (

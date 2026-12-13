@@ -18,8 +18,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-from scripts.line_biometrics_reminder import _load_dotenv_if_present
+from data_persistence.env_loader import load_quant_dotenv
 from notifications.line_bot_handler import process_line_webhook_payload
+from worldquant_brain.labs_recipe_transpiler import get_labs_bridge_status, ingest_labs_payload
 
 MAX_BODY_BYTES = 1_048_576
 
@@ -55,24 +56,76 @@ class LineWebhookHandler(BaseHTTPRequestHandler):
         if getattr(self, "connection", None) is not None:
             self.connection.settimeout(15.0)
 
-    def _send_json(self, code: int, obj: dict[str, Any]) -> None:
+    def _is_loopback(self) -> bool:
+        ip = str((self.client_address or ("",))[0] or "")
+        return ip in ("127.0.0.1", "::1", "localhost")
+
+    def _send_cors_headers(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+
+    def _send_json(self, code: int, obj: dict[str, Any], *, cors: bool = False) -> None:
         out = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(out)))
+        if cors:
+            self._send_cors_headers()
         self.end_headers()
         self.wfile.write(out)
+
+    def do_OPTIONS(self) -> None:
+        clean_path = self.path.split("?", 1)[0].rstrip("/")
+        if clean_path in ("/labs_ingest", "/labs_ingest/status"):
+            self.send_response(204)
+            self._send_cors_headers()
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(404)
+        self.end_headers()
 
     def do_GET(self) -> None:
         clean_path = self.path.split("?", 1)[0].rstrip("/")
         if clean_path in ("", "/health", "/line/webhook"):
             self._send_json(200, {"ok": True, "service": "line_webhook_p139"})
             return
+        if clean_path == "/labs_ingest/status":
+            if not self._is_loopback():
+                self._send_json(403, {"ok": False, "error": "loopback_only"}, cors=True)
+                return
+            self._send_json(200, get_labs_bridge_status(BASE_DIR), cors=True)
+            return
         self.send_response(404)
         self.end_headers()
 
     def do_POST(self) -> None:
-        if self.path.split("?", 1)[0].rstrip("/") != "/line/webhook":
+        clean_path = self.path.split("?", 1)[0].rstrip("/")
+        if clean_path == "/labs_ingest":
+            if not self._is_loopback():
+                self._send_json(403, {"ok": False, "error": "loopback_only"}, cors=True)
+                return
+            length, err = _parse_content_length(self.headers.get("Content-Length"))
+            if err == "invalid_content_length":
+                self._send_json(400, {"ok": False, "error": err}, cors=True)
+                return
+            if err == "payload_too_large" or length is None:
+                self._send_json(413, {"ok": False, "error": "payload_too_large"}, cors=True)
+                return
+            raw = self.rfile.read(length) if length > 0 else b""
+            try:
+                body = json.loads(raw.decode("utf-8")) if raw else {}
+                if not isinstance(body, dict):
+                    raise ValueError("json_object_required")
+                resp = ingest_labs_payload(body, root=BASE_DIR)
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": f"bad_payload:{type(exc).__name__}"}, cors=True)
+                return
+            self._send_json(200, resp, cors=True)
+            return
+        if clean_path != "/line/webhook":
             self.send_response(404)
             self.end_headers()
             return
@@ -109,7 +162,7 @@ class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
 
 
 def main() -> int:
-    _load_dotenv_if_present(BASE_DIR)
+    load_quant_dotenv(BASE_DIR, override=False)
     host = os.getenv("LINE_WEBHOOK_HOST", "127.0.0.1")
     port = _parse_port(os.getenv("LINE_WEBHOOK_PORT"), default=8788)
     try:

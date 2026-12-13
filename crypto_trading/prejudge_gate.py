@@ -66,12 +66,21 @@ class PreJudgeReport:
 
 def compute_crypto_fitness(metrics: WalkForwardMetrics) -> float:
     """Compute a BRAIN-inspired risk-adjusted fitness score from OOS backtest metrics."""
-    if metrics.trades <= 0 or metrics.net_return_pct <= 0.0 or metrics.sharpe_annualized <= 0.0:
-        return round(min(0.0, float(metrics.sharpe_annualized) * 0.25), 3)
-    ret_dd_ratio = max(0.0, float(metrics.net_return_pct)) / max(1.0, float(metrics.max_drawdown_pct))
-    pf_factor = min(3.0, max(0.5, float(metrics.profit_factor))) / 1.5
-    fitness = float(metrics.sharpe_annualized) * math.sqrt(ret_dd_ratio) * pf_factor
-    return round(fitness, 3)
+    try:
+        net_ret = float(metrics.net_return_pct)
+        sharpe = float(metrics.sharpe_annualized)
+        max_dd = float(metrics.max_drawdown_pct)
+        pf = float(metrics.profit_factor)
+    except (TypeError, ValueError):
+        return 0.0
+    if not (math.isfinite(net_ret) and math.isfinite(sharpe) and math.isfinite(max_dd) and math.isfinite(pf)):
+        return 0.0
+    if metrics.trades <= 0 or net_ret <= 0.0 or sharpe <= 0.0:
+        return round(min(0.0, sharpe * 0.25), 3)
+    ret_dd_ratio = max(0.0, net_ret) / max(1.0, max_dd)
+    pf_factor = min(3.0, max(0.5, pf)) / 1.5
+    fitness = sharpe * math.sqrt(ret_dd_ratio) * pf_factor
+    return round(fitness, 3) if math.isfinite(fitness) else 0.0
 
 
 def _bind_btc_lead(strategy: Any, btc_slice: pd.DataFrame | None) -> Any:
@@ -113,6 +122,11 @@ def _classify_verdict(
     folds_pos = sum(1 for f in folds if f.positive)
     req_pos = max(1, math.ceil((2 * len(folds)) / 3.0)) if folds else 1
     reasons: list[str] = list(getattr(full, "gate_reasons", None) or [])
+    sharpe = float(getattr(full, "sharpe_annualized", 0.0) or 0.0)
+    net_ret = float(getattr(full, "net_return_pct", 0.0) or 0.0)
+    if not all(math.isfinite(v) for v in (sharpe, net_ret, float(crypto_fitness))):
+        reasons.append("non_finite_oos_metrics")
+        return "REJECT", reasons
     if folds and folds_pos < req_pos:
         reasons.append(f"folds_positive {folds_pos}/{len(folds)} < {req_pos}")
     if crypto_fitness < 1.25:
@@ -121,13 +135,13 @@ def _classify_verdict(
     _gross = float(getattr(full, "gross_return_pct", 0.0) or 0.0)
     _fees = float(getattr(full, "total_fees_pct", 0.0) or 0.0)
     _fee_drag_ok = True
-    if _gross > 0.0 and _fees > 0.40 * _gross:
+    if math.isfinite(_gross) and math.isfinite(_fees) and _gross > 0.0 and _fees > 0.40 * _gross:
         _fee_drag_ok = False
         reasons.append(f"fee_drag_excessive ({_fees:.2f}% > 40% of gross {_gross:.2f}%)")
 
-    if full.gate_passed and _fee_drag_ok and folds_pos >= req_pos and full.sharpe_annualized >= 1.50 and crypto_fitness >= 1.25:
+    if full.gate_passed and _fee_drag_ok and folds_pos >= req_pos and sharpe >= 1.50 and crypto_fitness >= 1.25:
         return "PROMOTE", []
-    if full.gate_passed and _fee_drag_ok and full.net_return_pct > 0.0 and full.sharpe_annualized >= 0.80 and folds_pos >= req_pos:
+    if full.gate_passed and _fee_drag_ok and net_ret > 0.0 and sharpe >= 0.80 and folds_pos >= req_pos:
         return "PAPER_ONLY", reasons
     return "REJECT", reasons
 
@@ -258,11 +272,21 @@ def prejudge_strategy(
 
 
 def _atomic_write(path: pathlib.Path, content: str) -> None:
-    import threading
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(content, encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    from quant_core.io_utils import atomic_write_text
+
+    atomic_write_text(path, content, fsync=True)
+
+
+def _sanitize_json_value(obj: Any) -> Any:
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_value(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json_value(v) for v in obj]
+    if hasattr(obj, "item"):
+        return _sanitize_json_value(obj.item())
+    return obj
 
 
 def write_prejudge_report(
@@ -282,9 +306,10 @@ def write_prejudge_report(
         "recommended": asdict(best) if best else None,
         "reports": [asdict(r) for r in reports],
     }
+
     json_path = out_dir / "CRYPTO_STRATEGY_PREJUDGE_REPORT.json"
     md_path = out_dir / "CRYPTO_STRATEGY_PREJUDGE_REPORT.md"
-    _atomic_write(json_path, json.dumps(payload, indent=2, ensure_ascii=False, default=lambda o: o.item() if hasattr(o, "item") else str(o)))
+    _atomic_write(json_path, json.dumps(_sanitize_json_value(payload), indent=2, ensure_ascii=False, allow_nan=False, default=str))
 
     lines = [
         "# Crypto Strategy Pre-Judgment Gate Report (P66 Multi-Fold Historical Replay)",
@@ -308,7 +333,11 @@ def write_prejudge_report(
     # P86/P87: Atomically write Prejudge-approved (PROMOTE / PAPER_ONLY) whitelist; NEVER include REJECT pairs.
     approved_rows = [r for r in reports if str(r.verdict).upper() in ("PROMOTE", "PAPER_ONLY")]
     approved_rows.sort(
-        key=lambda r: (0 if str(r.verdict).upper() == "PROMOTE" else 1, -float(r.crypto_fitness), -float(r.full_sharpe))
+        key=lambda r: (
+            0 if str(r.verdict).upper() == "PROMOTE" else 1,
+            -(float(r.crypto_fitness) if math.isfinite(float(r.crypto_fitness)) else float("-inf")),
+            -(float(r.full_sharpe) if math.isfinite(float(r.full_sharpe)) else float("-inf")),
+        )
     )
     approved_payload = {
         "generated_at_taipei": ts,
@@ -342,10 +371,11 @@ def write_prejudge_report(
     _atomic_write(
         approved_path,
         json.dumps(
-            approved_payload,
+            _sanitize_json_value(approved_payload),
             indent=2,
             ensure_ascii=False,
-            default=lambda o: o.item() if hasattr(o, "item") else str(o),
+            allow_nan=False,
+            default=str,
         ),
     )
     return json_path, md_path

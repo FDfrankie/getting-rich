@@ -1533,10 +1533,23 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     _edge_mult = 2.0
                 _edge_val = (atr / max(current_price, 1e-9)) * _edge_mult
             from crypto_trading.execution_cost_filter import evaluate_usdt_cost_barrier
+            _raw_fr8 = 0.0001
+            if hasattr(curr, "get"):
+                for _fr_k in ("FUNDING_RATE_8H", "funding_rate"):
+                    try:
+                        _cand_fr = float(curr.get(_fr_k))
+                        if _cost_math.isfinite(_cand_fr):
+                            _raw_fr8 = _cand_fr
+                            break
+                    except (TypeError, ValueError):
+                        continue
+            # Directional funding carry cost: LONGS pay positive funding; SHORTS pay negative funding
+            _dir_funding = max(0.0, _raw_fr8 if signal > 0 else -_raw_fr8)
             _cost_dec = evaluate_usdt_cost_barrier(
                 expected_return=_edge_val,
                 entry_mode="maker" if _prefer_maker else "taker",
-                exit_mode="maker",
+                exit_mode="taker",
+                funding=_dir_funding,
                 exchange=getattr(self, "exchange_name", "binance"),
             )
             if not _cost_dec.trade_allowed:

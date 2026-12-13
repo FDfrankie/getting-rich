@@ -23,6 +23,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from data_persistence.state_paths import resolve_sqlite_path
+from quant_core.io_utils import atomic_write_json
 from worldquant_brain.alpha_miner import extract_expression_skeleton
 from worldquant_brain.consultant_rules import (
     CONSULTANT_REGION_PROFILES,
@@ -38,17 +39,7 @@ from worldquant_brain.pre_submission_gate import compute_deflated_sharpe_ratio
 
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
-    tmp_path = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
-    try:
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2, ensure_ascii=False)
-        os.replace(tmp_path, path)
-    finally:
-        if tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError as _unlink_exc:
-                _logger.warning("Failed removing temp file %s: %s", tmp_path, _unlink_exc)
+    atomic_write_json(path, payload, indent=2, ensure_ascii=False, fsync=True)
 
 DEFAULT_PENDING_STATUS = PROJECT_ROOT / "data_persistence" / "brain_pending_status.json"
 DEFAULT_MASTER_VAULT = PROJECT_ROOT / "BRAIN_官方知識庫與研究紀錄" / "consultant_retest_master_vault.json"
@@ -157,7 +148,7 @@ def _read_db_readonly(db_path: Path) -> tuple[list[dict[str, Any]], list[dict[st
         return [], []
     archive_rows: list[dict[str, Any]] = []
     submitted_rows: list[dict[str, Any]] = []
-    uri = f"file:{db_path.as_posix()}?mode=ro"
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
     try:
         conn = sqlite3.connect(uri, uri=True, timeout=5.0)
         conn.row_factory = sqlite3.Row
@@ -410,7 +401,6 @@ def build_consultant_plans(
 
     os.makedirs(reserve_out_path.parent, exist_ok=True)
     _atomic_write_json(reserve_out_path, reserve_output)
-    _atomic_write_json(pyramid_out_path, pyramid_output)
     basket_out_path = reserve_out_path.parent / "superalpha_basket_plan.json"
     basket = assemble_superalpha_candidate_basket(
         superalpha_pool,

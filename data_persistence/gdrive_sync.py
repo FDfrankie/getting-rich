@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import os
 import sqlite3
 import threading
@@ -58,7 +59,7 @@ def _atomic_write_json(target_path: str, payload: Any) -> None:
     tmp_path = os.path.join(parent, f".{os.path.basename(target_abs)}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
     try:
         with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
+            json.dump(payload, f, ensure_ascii=False, indent=2, allow_nan=False)
             f.flush()
             os.fsync(f.fileno())
         _replace_with_retry(tmp_path, target_abs)
@@ -257,6 +258,9 @@ class LocalPersistenceService:
                 conn.execute(
                     "INSERT INTO bot_logs (timestamp, message) VALUES (?, ?)",
                     (now_str, message),
+                )
+                conn.execute(
+                    "DELETE FROM bot_logs WHERE id NOT IN (SELECT id FROM bot_logs ORDER BY id DESC LIMIT 1000)"
                 )
         except Exception as e:
             print(f"[!] 寫入資料庫日誌失敗: {e}")
@@ -499,6 +503,10 @@ class LocalPersistenceService:
 
     def record_equity(self, total_equity: float, balance_usdt: float, unrealized_pnl: float = 0.0):
         try:
+            vals = (float(total_equity), float(balance_usdt), float(unrealized_pnl))
+            if not all(math.isfinite(v) for v in vals):
+                _logger.warning("Skipped non-finite equity snapshot: %s", vals)
+                return
             now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
             with closing(self.get_connection()) as conn, conn:
                 conn.execute("BEGIN IMMEDIATE")
@@ -507,7 +515,7 @@ class LocalPersistenceService:
                     INSERT INTO account_equity (total_equity, balance_usdt, unrealized_pnl, timestamp)
                     VALUES (?, ?, ?, ?)
                 """,
-                    (total_equity, balance_usdt, unrealized_pnl, now_str),
+                    (vals[0], vals[1], vals[2], now_str),
                 )
         except Exception as e:
             print(f"[!] 記錄權益歷史失敗: {e}")
@@ -594,17 +602,24 @@ class LocalPersistenceService:
 
     def create_rolling_backup(self):
         try:
-            if os.path.exists(self.db_path):
-                ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-                backup_file = os.path.join(BACKUP_DIR, f"state_backup_{ts}.db")
-                _atomic_sqlite_backup(self.db_path, backup_file, timeout=30.0)
-                existing = sorted([os.path.join(BACKUP_DIR, f) for f in os.listdir(BACKUP_DIR) if f.endswith(".db")])
-                if len(existing) > 10:
-                    for old_file in existing[:-10]:
-                        try:
-                            os.remove(old_file)
-                        except Exception as _rm_exc:
-                            _logger.warning("Failed removing old backup %s: %s", old_file, _rm_exc)
+            with _DB_LOCK:
+                if os.path.exists(self.db_path):
+                    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+                    backup_file = os.path.join(BACKUP_DIR, f"state_backup_{ts}.db")
+                    _atomic_sqlite_backup(self.db_path, backup_file, timeout=30.0)
+                    existing = sorted(
+                        [
+                            os.path.join(BACKUP_DIR, f)
+                            for f in os.listdir(BACKUP_DIR)
+                            if f.startswith("state_backup_") and f.endswith(".db")
+                        ]
+                    )
+                    if len(existing) > 10:
+                        for old_file in existing[:-10]:
+                            try:
+                                os.remove(old_file)
+                            except Exception as _rm_exc:
+                                _logger.warning("Failed removing old backup %s: %s", old_file, _rm_exc)
         except Exception as e:
             print(f"[!] 建立自動備份失敗: {e}")
 
@@ -615,7 +630,7 @@ class LocalPersistenceService:
         若無真實 OAuth/服務帳戶，則誠實以 LOCAL_PERSISTENCE 運作。
         """
         creds_json = os.getenv("GOOGLE_DRIVE_CREDENTIALS", "") or os.getenv("GOOGLE_DRIVE_CREDENTIALS_JSON", "")
-        folder_id = os.getenv("GOOGLE_DRIVE_FOLDER_ID", "")
+        folder_id = (os.getenv("GOOGLE_DRIVE_FOLDER_ID", "") or "").strip()
         snapshot_file = self.export_snapshot_json()
 
         if creds_json and folder_id:
@@ -637,8 +652,16 @@ class LocalPersistenceService:
                 )
                 service = build("drive", "v3", credentials=credentials)
 
-                _atomic_sqlite_backup(self.db_path, upload_snapshot, timeout=30.0)
-                safe_folder_id = folder_id.strip().replace("'", "\\'")
+                if not os.path.exists(self.db_path):
+                    return {
+                        "status": "SKIPPED_MISSING_DB",
+                        "mode": "LOCAL_PERSISTENCE",
+                        "snapshot": snapshot_file,
+                        "synced_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                with _DB_LOCK:
+                    _atomic_sqlite_backup(self.db_path, upload_snapshot, timeout=30.0)
+                safe_folder_id = folder_id.replace("'", "\\'")
                 query = f"name = 'system_state.db' and '{safe_folder_id}' in parents and trashed = false"
                 response = service.files().list(q=query, spaces="drive", fields="files(id, name)").execute()
                 files = response.get("files", [])

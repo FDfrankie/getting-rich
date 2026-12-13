@@ -415,13 +415,13 @@ class BrainAuthSessionMixin:
             st["last_auth_attempt_utc"] = cur.strftime("%Y-%m-%dT%H:%M:%SZ")
             st["auth_429_blocked_until_utc"] = blocked_until
             st["biometrics_required"] = bool(biometrics_required)
-            st["last_error"] = reason[:250]
+            st["last_error"] = reason[:500]
             _atomic_write_json_file(spath, st)
         try:
             from notifications.alert_manager import AlertSeverity, notify_alert
             notify_alert(
                 "BRAIN_AUTH_429",
-                f"WorldQuant BRAIN auth circuit breaker tripped until {blocked_until} (biometrics={bool(biometrics_required)}): {reason[:160]}",
+                f"WorldQuant BRAIN auth circuit breaker tripped until {blocked_until} (biometrics={bool(biometrics_required)}): {reason[:400]}",
                 severity=AlertSeverity.CRITICAL,
             )
         except Exception as exc:
@@ -642,7 +642,7 @@ class BrainAuthSessionMixin:
                     is_rate_limit = (r.status_code == 429) or ("exceeded the number of sign-ins" in body_lower)
                     if is_rate_limit or is_biometrics:
                         blocked_until = self._record_auth_429_block(
-                            mask_sensitive_data(r.text[:250] or www_auth[:250]),
+                            mask_sensitive_data(r.text[:500] or www_auth[:500]),
                             biometrics_required=is_biometrics,
                         )
                         raise AuthDailyLimitError(

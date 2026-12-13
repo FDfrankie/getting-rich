@@ -130,15 +130,18 @@ def build_near_miss_rescue_mutations(
     is_high_to_pending = "HIGH_TO" in reason_u or (sh_val >= 1.60 and tvr_val > 0.30)
 
     # 1. High-turnover ladder (turnover > 0.22 -> decay -> hump -> target_tvr -> aggressive decay)
+    from worldquant_brain.fastexpr_linter import contains_turnover_wrapper as _contains_tvr_wrap
+    _has_tvr_wrap = _contains_tvr_wrap(expr)
     if tvr_val > 0.22 or "TURNOVER" in reason_u or "FITNESS" in reason_u or is_high_to_pending:
         if "ts_decay_linear(" not in expr:
             out.append({"strategy": "tvr_decay6", "expression": f"ts_decay_linear(({expr}), 6)"})
         if tvr_val > 0.30:
-            decay_expr = f"ts_decay_linear(({expr}), 8)" if "ts_decay_linear(" not in expr else f"hump(({expr}), hump=0.015)"
-            out.append({"strategy": "tvr_decay8_trunc05", "expression": decay_expr, "decay": 8, "truncation": 0.05})
-        if "hump(" not in expr:
+            if "ts_decay_linear(" not in expr:
+                out.append({"strategy": "tvr_decay8_trunc05", "expression": f"ts_decay_linear(({expr}), 8)", "decay": 8, "truncation": 0.05})
+            elif not _has_tvr_wrap:
+                out.append({"strategy": "tvr_decay8_trunc05", "expression": f"hump(({expr}), hump=0.015)", "decay": 8, "truncation": 0.05})
+        if not _has_tvr_wrap:
             out.append({"strategy": "tvr_hump01", "expression": f"hump(({expr}), hump=0.01)"})
-        if "ts_target_tvr_decay(" not in expr:
             out.append({"strategy": "tvr_target15", "expression": f"ts_target_tvr_decay(({expr}), lambda_min=0, lambda_max=1, target_tvr=0.15)"})
 
     # 2. Failed-Checks surgical repair (concentrated weight / ladder / sub-universe -> tighter truncation + winsorize + SECTOR/CROWDING shift)

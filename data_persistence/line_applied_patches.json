@@ -1,0 +1,106 @@
+{
+  "applied": {
+    "install_p250_line_rich_menu_v2.py": {
+      "applied_at": "2026-12-13 01:36:10",
+      "ok": true,
+      "test_summary": "2 passed in 3.73s"
+    },
+    "install_p251_python_alpha_api_probe.py": {
+      "applied_at": "2026-12-13 01:41:14",
+      "ok": true,
+      "test_summary": "3 passed in 6.92s"
+    },
+    "install_p254_fix_probe_max_wait_arg.py": {
+      "applied_at": "2026-12-13 14:18:31",
+      "ok": true,
+      "test_summary": "1 passed in 2.44s"
+    },
+    "install_p255_python_alpha_settings_schema.py": {
+      "applied_at": "2026-12-13 14:18:19",
+      "ok": true,
+      "test_summary": "1 passed in 2.42s"
+    },
+    "install_p256_remove_legacy_cohort_and_fix_statarb_pnl_log.py": {
+      "applied_at": "2026-12-13 14:17:45",
+      "ok": true,
+      "test_summary": "1 passed in 12.07s"
+    },
+    "install_p257_labs_auto_bridge.py": {
+      "applied_at": "2026-12-13 14:15:02",
+      "ok": true,
+      "test_summary": "3 passed in 7.55s"
+    },
+    "install_p262_labs_ocr_background_window.py": {
+      "applied_at": "2026-12-13 05:52:37",
+      "ok": true,
+      "test_summary": "2 passed in 13.15s"
+    },
+    "install_p263_labs_ocr_en_upscale_fuzzy.py": {
+      "applied_at": "2026-12-13 06:04:52",
+      "ok": true,
+      "test_summary": "3 passed in 8.66s"
+    },
+    "install_p264_agent_skills.py": {
+      "applied_at": "2026-12-13 06:57:28",
+      "ok": true,
+      "test_summary": "1 passed in 5.98s"
+    },
+    "install_p265_labs_ocr_auto_fullscreen_fallback.py": {
+      "applied_at": "2026-12-13 07:02:44",
+      "ok": true,
+      "test_summary": "1 passed in 9.51s"
+    },
+    "install_p266_labs_ocr_bigfont_checksum.py": {
+      "applied_at": "2026-12-13 07:12:08",
+      "ok": true,
+      "test_summary": "2 passed in 23.46s"
+    },
+    "install_p267_labs_orthogonal_5families.py": {
+      "applied_at": "2026-12-13 07:38:50",
+      "ok": true,
+      "test_summary": "2 passed in 5.85s"
+    },
+    "install_p268_labs_vol_ortho.py": {
+      "applied_at": "2026-12-13 07:44:35",
+      "ok": true,
+      "test_summary": "1 passed in 4.52s"
+    },
+    "install_p269_labs_10families_diverse.py": {
+      "applied_at": "2026-12-13 07:50:24",
+      "ok": true,
+      "test_summary": "2 passed in 3.68s"
+    },
+    "install_p270_crypto_statarb_ledger_and_profitability.py": {
+      "applied_at": "2026-12-13 14:32:39",
+      "ok": true,
+      "test_summary": "4 passed in 28.48s"
+    },
+    "install_p271_labs_14families_blend_upgrade.py": {
+      "applied_at": "2026-12-13 15:23:10",
+      "ok": true,
+      "test_summary": "2 passed in 20.29s"
+    },
+    "install_p272_labs_ocr_row_stitching_and_compat.py": {
+      "applied_at": "2026-12-13 20:08:13",
+      "ok": false,
+      "test_summary": ""
+    },
+    "install_p272b_labs_ocr_row_stitching_and_compat.py": {
+      "applied_at": "2026-12-13 15:36:43",
+      "ok": true,
+      "test_summary": ""
+    },
+    "install_p273_line_report_remove_reserve_and_fix_labs_count.py": {
+      "applied_at": "2026-12-13 22:56:23",
+      "ok": true,
+      "test_summary": "2 passed in 3.77s"
+    },
+    "install_p274_crypto_profit_lock_and_statarb_safety.py": {
+      "applied_at": "2026-12-13 23:00:04",
+      "ok": true,
+      "test_summary": "1 passed in 10.54s"
+    }
+  },
+  "registry_head": "P274",
+  "aligned_at_utc": "2026-12-13T19:58:12.078535+00:00"
+}

@@ -19,6 +19,8 @@ def triple_barrier_outcomes(
         return pd.Series(dtype=int)
     if not close.index.is_unique:
         close = close[~close.index.duplicated(keep="last")]
+    if not vol.index.is_unique:
+        vol = vol[~vol.index.duplicated(keep="last")]
     pt_m = float(pt_mult) if (isinstance(pt_mult, (int, float)) and np.isfinite(pt_mult) and pt_mult > 0.0) else 2.0
     sl_m = float(sl_mult) if (isinstance(sl_mult, (int, float)) and np.isfinite(sl_mult) and sl_mult > 0.0) else 1.0
     horizon = max(1, int(max_horizon))

@@ -1,0 +1,2675 @@
+{
+  "seen": {
+    "5b8691bda434cebab429a53e": {
+      "recipe": "P|ba=0.04,sa=0.18,wv=0.57",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.57 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.45,
+      "fitness": 1.89,
+      "turnover": 0.301,
+      "batch_id": "labs_20261212_231702",
+      "ingested_at": "2026-12-12T23:17:02.773165+00:00"
+    },
+    "76ffb29376fd4e8b8ec1a267": {
+      "recipe": "P|ba=0.15,sa=0.18,wv=0.79",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.79 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.42,
+      "fitness": 1.82,
+      "turnover": 0.303,
+      "batch_id": "labs_20261212_231702",
+      "ingested_at": "2026-12-12T23:17:02.773165+00:00"
+    },
+    "1f5b2fdc2bbc1f19cf7a02f0": {
+      "recipe": "P|ba=0.02,sa=0.12,wv=0.76",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.76 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.22,
+      "fitness": 1.87,
+      "turnover": 0.241,
+      "batch_id": "labs_20261212_231702",
+      "ingested_at": "2026-12-12T23:17:02.773165+00:00"
+    },
+    "c64868a375ccf1a5e7c0d3c6": {
+      "recipe": "P|ba=0.02,sa=0.12,wv=0.65",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.65 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.16,
+      "fitness": 1.79,
+      "turnover": 0.242,
+      "batch_id": "labs_20261212_231702",
+      "ingested_at": "2026-12-12T23:17:02.773165+00:00"
+    },
+    "9b5942f31fc56e451b0ad7f4": {
+      "recipe": "F|wy=0.72,wc=0.28,wd=0.57,a=0.4",
+      "expression": "ts_decay_linear(0.72 * zscore(ebitda / enterprise_value) + 0.28 * zscore(cashflow_op / assets) - 0.57 * zscore(returns), 4)",
+      "sharpe": 2.11,
+      "fitness": 1.79,
+      "turnover": 0.253,
+      "batch_id": "labs_20261212_231702",
+      "ingested_at": "2026-12-12T23:17:02.773165+00:00"
+    },
+    "4ca57158d1940d38fbc899be": {
+      "recipe": "F|wy=0.51,wc=0.49,wd=0.61,a=0.4",
+      "expression": "ts_decay_linear(0.51 * zscore(ebitda / enterprise_value) + 0.49 * zscore(cashflow_op / assets) - 0.61 * zscore(returns), 4)",
+      "sharpe": 2.06,
+      "fitness": 1.8,
+      "turnover": 0.231,
+      "batch_id": "labs_20261212_231702",
+      "ingested_at": "2026-12-12T23:17:02.773165+00:00"
+    },
+    "3cecd77a4758ffe5c8b9af21": {
+      "recipe": "P|ba=0.08,sa=0.18,wv=0.81",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.81 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.52,
+      "fitness": 1.96,
+      "turnover": 0.301,
+      "batch_id": "labs_20261212_231730",
+      "ingested_at": "2026-12-12T23:17:30.544280+00:00"
+    },
+    "b15fee0780acffa9e028fc6a": {
+      "recipe": "P|ba=0.02,sa=0.18,wv=0.62",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.62 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.53,
+      "fitness": 2.01,
+      "turnover": 0.3,
+      "batch_id": "labs_20261212_231819",
+      "ingested_at": "2026-12-12T23:18:19.589264+00:00"
+    },
+    "1a6207bb8f53ceae1f3a1475": {
+      "recipe": "F|wy=0.65,wc=0.35,wd=0.7,a=0.4",
+      "expression": "ts_decay_linear(0.65 * zscore(ebitda / enterprise_value) + 0.35 * zscore(cashflow_op / assets) - 0.7 * zscore(returns), 4)",
+      "sharpe": 2.43,
+      "fitness": 2.13,
+      "turnover": 0.274,
+      "batch_id": "labs_20261212_231819",
+      "ingested_at": "2026-12-12T23:18:19.589264+00:00"
+    },
+    "5d5c1e8a5390529cc3eee15d": {
+      "recipe": "P|ba=0.04,sa=0.18,wv=0.5",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.5 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.4,
+      "fitness": 1.83,
+      "turnover": 0.302,
+      "batch_id": "labs_20261212_231819",
+      "ingested_at": "2026-12-12T23:18:19.589264+00:00"
+    },
+    "3c00716090dd38d483ea3eaa": {
+      "recipe": "P|ba=0.15,sa=0.18,wv=0.7",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.7 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.36,
+      "fitness": 1.75,
+      "turnover": 0.304,
+      "batch_id": "labs_20261212_231819",
+      "ingested_at": "2026-12-12T23:18:19.589264+00:00"
+    },
+    "6c5f7d695167f0d705edcc1c": {
+      "recipe": "F|wy=0.53,wc=0.47,wd=0.7,a=0.4",
+      "expression": "ts_decay_linear(0.53 * zscore(ebitda / enterprise_value) + 0.47 * zscore(cashflow_op / assets) - 0.7 * zscore(returns), 4)",
+      "sharpe": 2.34,
+      "fitness": 2.07,
+      "turnover": 0.256,
+      "batch_id": "labs_20261212_231819",
+      "ingested_at": "2026-12-12T23:18:19.589264+00:00"
+    },
+    "b8e62bb291a28fbc3e069d96": {
+      "recipe": "P|ba=0.04,sa=0.12,wv=0.83",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.83 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.21,
+      "fitness": 1.84,
+      "turnover": 0.241,
+      "batch_id": "labs_20261212_231819",
+      "ingested_at": "2026-12-12T23:18:19.589264+00:00"
+    },
+    "ace970d22404a07ce4454548": {
+      "recipe": "P|ba=0.02,sa=0.18,wv=0.56",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.56 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.49,
+      "fitness": 1.96,
+      "turnover": 0.301,
+      "batch_id": "labs_20261212_232124",
+      "ingested_at": "2026-12-12T23:21:24.665957+00:00"
+    },
+    "79a26ec2cb64236c24dd829f": {
+      "recipe": "P|ba=0.15,sa=0.18,wv=0.42",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.42 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.14,
+      "fitness": 1.51,
+      "turnover": 0.306,
+      "batch_id": "labs_20261212_232124",
+      "ingested_at": "2026-12-12T23:21:24.665957+00:00"
+    },
+    "2ec42513f91fadcd645dc7d2": {
+      "recipe": "P|ba=0.08,sa=0.18,wv=0.57",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.57 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.36,
+      "fitness": 1.78,
+      "turnover": 0.303,
+      "batch_id": "labs_20261212_232136",
+      "ingested_at": "2026-12-12T23:21:36.965294+00:00"
+    },
+    "c3cce4abe47e8df425b12c59": {
+      "recipe": "P|ba=0.15,sa=0.18,wv=0.68",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.68 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.35,
+      "fitness": 1.74,
+      "turnover": 0.304,
+      "batch_id": "labs_20261212_232136",
+      "ingested_at": "2026-12-12T23:21:36.965294+00:00"
+    },
+    "9602b735383ec3b9eb080065": {
+      "recipe": "F|wy=0.45,wc=0.55,wd=0.62,a=0.4",
+      "expression": "ts_decay_linear(0.45 * zscore(ebitda / enterprise_value) + 0.55 * zscore(cashflow_op / assets) - 0.62 * zscore(returns), 4)",
+      "sharpe": 2.04,
+      "fitness": 1.79,
+      "turnover": 0.226,
+      "batch_id": "labs_20261212_232136",
+      "ingested_at": "2026-12-12T23:21:36.965294+00:00"
+    },
+    "fd0fe66c34d85af487fbd095": {
+      "recipe": "P|ba=0.08,sa=0.18,wv=0.8",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.8 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.52,
+      "fitness": 1.96,
+      "turnover": 0.301,
+      "batch_id": "labs_20261212_232149",
+      "ingested_at": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "9010402be2448de2b2e6308f": {
+      "recipe": "P|ba=0.04,sa=0.18,wv=0.58",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.58 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.46,
+      "fitness": 1.9,
+      "turnover": 0.301,
+      "batch_id": "labs_20261212_232149",
+      "ingested_at": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "4831e0f0e53663f450bed42f": {
+      "recipe": "P|ba=0.02,sa=0.18,wv=0.41",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.41 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.38,
+      "fitness": 1.82,
+      "turnover": 0.301,
+      "batch_id": "labs_20261212_232149",
+      "ingested_at": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "0bd46e9c62bfbbc2553fa691": {
+      "recipe": "F|wy=0.9,wc=0.1,wd=0.63,a=0.4",
+      "expression": "ts_decay_linear(0.9 * zscore(ebitda / enterprise_value) + 0.1 * zscore(cashflow_op / assets) - 0.63 * zscore(returns), 4)",
+      "sharpe": 2.38,
+      "fitness": 2.0,
+      "turnover": 0.296,
+      "batch_id": "labs_20261212_232149",
+      "ingested_at": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "c28531c854b85e718ec48f82": {
+      "recipe": "P|ba=0.02,sa=0.18,wv=0.29",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.29 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.27,
+      "fitness": 1.7,
+      "turnover": 0.302,
+      "batch_id": "labs_20261212_232149",
+      "ingested_at": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "ac1ff6cb7a4187adf11b1df4": {
+      "recipe": "P|ba=0.04,sa=0.12,wv=0.75",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.75 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.17,
+      "fitness": 1.79,
+      "turnover": 0.242,
+      "batch_id": "labs_20261212_232149",
+      "ingested_at": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "dfb8a4848476dda0ee12b175": {
+      "recipe": "P|ba=0.08,sa=0.12,wv=0.79",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.79 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.11,
+      "fitness": 1.7,
+      "turnover": 0.243,
+      "batch_id": "labs_20261212_232149",
+      "ingested_at": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "bb1ba8577cea94d3d06cab38": {
+      "recipe": "P|ba=0.02,sa=0.12,wv=0.49",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.49 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.07,
+      "fitness": 1.67,
+      "turnover": 0.243,
+      "batch_id": "labs_20261212_232149",
+      "ingested_at": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "cd77fb18ee31bf048cd99daf": {
+      "recipe": "P|ba=0.15,sa=0.12,wv=0.83",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.83 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.05,
+      "fitness": 1.61,
+      "turnover": 0.245,
+      "batch_id": "labs_20261212_232149",
+      "ingested_at": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "f7b263d65f9915761d502ccd": {
+      "recipe": "F|wy=0.63,wc=0.37,wd=0.52,a=0.4",
+      "expression": "ts_decay_linear(0.63 * zscore(ebitda / enterprise_value) + 0.37 * zscore(cashflow_op / assets) - 0.52 * zscore(returns), 4)",
+      "sharpe": 1.87,
+      "fitness": 1.58,
+      "turnover": 0.225,
+      "batch_id": "labs_20261212_232149",
+      "ingested_at": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "555deead2a5a6a75f4d400ae": {
+      "recipe": "P|ba=0.02,sa=0.18,wv=0.7",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.7 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.58,
+      "fitness": 2.07,
+      "turnover": 0.3,
+      "batch_id": "labs_20261212_232203",
+      "ingested_at": "2026-12-12T23:22:03.788340+00:00"
+    },
+    "03fbfc737cba2b4d2e22565e": {
+      "recipe": "P|ba=0.04,sa=0.18,wv=0.62",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.62 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.48,
+      "fitness": 1.93,
+      "turnover": 0.301,
+      "batch_id": "labs_20261212_232203",
+      "ingested_at": "2026-12-12T23:22:03.788340+00:00"
+    },
+    "a834bbd020cf41b8aedc391f": {
+      "recipe": "P|ba=0.08,sa=0.18,wv=0.31",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.31 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.15,
+      "fitness": 1.53,
+      "turnover": 0.304,
+      "batch_id": "labs_20261212_232203",
+      "ingested_at": "2026-12-12T23:22:03.788340+00:00"
+    },
+    "b81e8ca561565fb30da90127": {
+      "recipe": "F|wy=0.73,wc=0.27,wd=0.56,a=0.4",
+      "expression": "ts_decay_linear(0.73 * zscore(ebitda / enterprise_value) + 0.27 * zscore(cashflow_op / assets) - 0.56 * zscore(returns), 4)",
+      "sharpe": 2.08,
+      "fitness": 1.76,
+      "turnover": 0.252,
+      "batch_id": "labs_20261212_232203",
+      "ingested_at": "2026-12-12T23:22:03.788340+00:00"
+    },
+    "17a07904134cc5899e73ca3f": {
+      "recipe": "F|wy=0.55,wc=0.45,wd=0.55,a=0.4",
+      "expression": "ts_decay_linear(0.55 * zscore(ebitda / enterprise_value) + 0.45 * zscore(cashflow_op / assets) - 0.55 * zscore(returns), 4)",
+      "sharpe": 1.91,
+      "fitness": 1.64,
+      "turnover": 0.221,
+      "batch_id": "labs_20261212_232203",
+      "ingested_at": "2026-12-12T23:22:03.788340+00:00"
+    },
+    "84c90cd5ecb15cfe92c14f12": {
+      "recipe": "P|ba=0.04,sa=0.18,wv=0.65",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.65 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.5,
+      "fitness": 1.96,
+      "turnover": 0.301,
+      "batch_id": "labs_20261212_232217",
+      "ingested_at": "2026-12-12T23:22:17.339765+00:00"
+    },
+    "daab8c2559c34fb5cb404c88": {
+      "recipe": "F|wy=0.57,wc=0.43,wd=0.54,a=0.4",
+      "expression": "ts_decay_linear(0.57 * zscore(ebitda / enterprise_value) + 0.43 * zscore(cashflow_op / assets) - 0.54 * zscore(returns), 4)",
+      "sharpe": 1.89,
+      "fitness": 1.62,
+      "turnover": 0.222,
+      "batch_id": "labs_20261212_232217",
+      "ingested_at": "2026-12-12T23:22:17.339765+00:00"
+    },
+    "d153f16015878db46ecdf47d": {
+      "recipe": "P|ba=0.02,sa=0.12,wv=0.36",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.36 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 1.97,
+      "fitness": 1.56,
+      "turnover": 0.244,
+      "batch_id": "labs_20261212_232230",
+      "ingested_at": "2026-12-12T23:22:30.555942+00:00"
+    },
+    "03985991bba4b95623f78aa8": {
+      "recipe": "P|ba=0.04,sa=0.18,wv=0.37",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.37 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.29,
+      "fitness": 1.71,
+      "turnover": 0.302,
+      "batch_id": "labs_20261212_232245",
+      "ingested_at": "2026-12-12T23:22:45.824382+00:00"
+    },
+    "b2dc5784aaf44b9b11b9e88a": {
+      "recipe": "P|ba=0.08,sa=0.12,wv=0.73",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.73 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.08,
+      "fitness": 1.66,
+      "turnover": 0.243,
+      "batch_id": "labs_20261212_232245",
+      "ingested_at": "2026-12-12T23:22:45.824382+00:00"
+    },
+    "0fbfa8b0f50aca69868e49a2": {
+      "recipe": "P|ba=0.04,sa=0.18,wv=0.76",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.76 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.57,
+      "fitness": 2.04,
+      "turnover": 0.3,
+      "batch_id": "labs_20261212_232301",
+      "ingested_at": "2026-12-12T23:23:01.031225+00:00"
+    },
+    "e5f369d24ca4a5f8def3c854": {
+      "recipe": "P|ba=0.02,sa=0.18,wv=0.51",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.51 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.45,
+      "fitness": 1.91,
+      "turnover": 0.301,
+      "batch_id": "labs_20261212_232301",
+      "ingested_at": "2026-12-12T23:23:01.031225+00:00"
+    },
+    "c53464f0265a1f5fdcd3d83c": {
+      "recipe": "P|ba=0.08,sa=0.18,wv=0.39",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.39 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.22,
+      "fitness": 1.61,
+      "turnover": 0.304,
+      "batch_id": "labs_20261212_232301",
+      "ingested_at": "2026-12-12T23:23:01.031225+00:00"
+    },
+    "aa7bb6447aedda769411960f": {
+      "recipe": "P|ba=0.02,sa=0.18,wv=0.77",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.77 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.62,
+      "fitness": 2.12,
+      "turnover": 0.299,
+      "batch_id": "labs_20261212_232332",
+      "ingested_at": "2026-12-12T23:23:32.428396+00:00"
+    },
+    "b5a438a452a3dba39f8960f4": {
+      "recipe": "F|wy=0.48,wc=0.52,wd=0.68,a=0.4",
+      "expression": "ts_decay_linear(0.48 * zscore(ebitda / enterprise_value) + 0.52 * zscore(cashflow_op / assets) - 0.68 * zscore(returns), 4)",
+      "sharpe": 2.24,
+      "fitness": 1.98,
+      "turnover": 0.244,
+      "batch_id": "labs_20261212_232332",
+      "ingested_at": "2026-12-12T23:23:32.428396+00:00"
+    },
+    "3a694dabcbc56ef5011d48e2": {
+      "recipe": "F|wy=0.92,wc=0.08,wd=0.69,a=0.4",
+      "expression": "ts_decay_linear(0.92 * zscore(ebitda / enterprise_value) + 0.08 * zscore(cashflow_op / assets) - 0.69 * zscore(returns), 4)",
+      "sharpe": 2.54,
+      "fitness": 2.15,
+      "turnover": 0.31,
+      "batch_id": "labs_20261212_232345",
+      "ingested_at": "2026-12-12T23:23:45.892312+00:00"
+    },
+    "d7685f871a592eef45739805": {
+      "recipe": "F|wy=0.38,wc=0.62,wd=0.65,a=0.4",
+      "expression": "ts_decay_linear(0.38 * zscore(ebitda / enterprise_value) + 0.62 * zscore(cashflow_op / assets) - 0.65 * zscore(returns), 4)",
+      "sharpe": 2.07,
+      "fitness": 1.83,
+      "turnover": 0.224,
+      "batch_id": "labs_20261212_232345",
+      "ingested_at": "2026-12-12T23:23:45.892312+00:00"
+    },
+    "783ddefa2c1f4425d12c3fef": {
+      "recipe": "P|ba=0.04,sa=0.12,wv=0.42",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.42 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 1.97,
+      "fitness": 1.53,
+      "turnover": 0.244,
+      "batch_id": "labs_20261212_232358",
+      "ingested_at": "2026-12-12T23:23:58.177533+00:00"
+    },
+    "7e1b81ecde840e5b01dbbe84": {
+      "recipe": "F|wy=0.5,wc=0.5,wd=0.7,a=0.4",
+      "expression": "ts_decay_linear(0.5 * zscore(ebitda / enterprise_value) + 0.5 * zscore(cashflow_op / assets) - 0.7 * zscore(returns), 4)",
+      "sharpe": 2.31,
+      "fitness": 2.05,
+      "turnover": 0.251,
+      "batch_id": "labs_20261212_232411",
+      "ingested_at": "2026-12-12T23:24:11.712899+00:00"
+    },
+    "8869683c4109c92f684b93ef": {
+      "recipe": "P|ba=0.04,sa=0.18,wv=0.31",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.31 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.24,
+      "fitness": 1.65,
+      "turnover": 0.303,
+      "batch_id": "labs_20261212_232411",
+      "ingested_at": "2026-12-12T23:24:11.712899+00:00"
+    },
+    "d3b62697df5609b956b3c5aa": {
+      "recipe": "P|ba=0.04,sa=0.18,wv=0.52",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.52 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.41,
+      "fitness": 1.85,
+      "turnover": 0.302,
+      "batch_id": "labs_20261212_232544",
+      "ingested_at": "2026-12-12T23:25:44.522687+00:00"
+    },
+    "0d5dae3ee9907f4a0527df7b": {
+      "recipe": "P|ba=0.15,sa=0.18,wv=0.55",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.55 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.25,
+      "fitness": 1.63,
+      "turnover": 0.305,
+      "batch_id": "labs_20261212_232544",
+      "ingested_at": "2026-12-12T23:25:44.522687+00:00"
+    },
+    "4a957d9a97f1fc9d9f5a38a8": {
+      "recipe": "P|ba=0.02,sa=0.12,wv=0.43",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.43 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.02,
+      "fitness": 1.62,
+      "turnover": 0.243,
+      "batch_id": "labs_20261212_232544",
+      "ingested_at": "2026-12-12T23:25:44.522687+00:00"
+    },
+    "402b83040f41bfb34b8efb1f": {
+      "recipe": "F|wy=0.75,wc=0.25,wd=0.63,a=0.4",
+      "expression": "ts_decay_linear(0.75 * zscore(ebitda / enterprise_value) + 0.25 * zscore(cashflow_op / assets) - 0.63 * zscore(returns), 4)",
+      "sharpe": 2.31,
+      "fitness": 1.98,
+      "turnover": 0.273,
+      "batch_id": "labs_20261212_232556",
+      "ingested_at": "2026-12-12T23:25:56.685587+00:00"
+    },
+    "5ce321d2f43a91756b9e331e": {
+      "recipe": "F|wy=0.67,wc=0.33,wd=0.59,a=0.4",
+      "expression": "ts_decay_linear(0.67 * zscore(ebitda / enterprise_value) + 0.33 * zscore(cashflow_op / assets) - 0.59 * zscore(returns), 4)",
+      "sharpe": 2.13,
+      "fitness": 1.83,
+      "turnover": 0.25,
+      "batch_id": "labs_20261212_232556",
+      "ingested_at": "2026-12-12T23:25:56.685587+00:00"
+    },
+    "bffcdfeaf9c5440d71f89785": {
+      "recipe": "F|wy=0.85,wc=0.15,wd=0.68,a=0.4",
+      "expression": "ts_decay_linear(0.85 * zscore(ebitda / enterprise_value) + 0.15 * zscore(cashflow_op / assets) - 0.68 * zscore(returns), 4)",
+      "sharpe": 2.5,
+      "fitness": 2.13,
+      "turnover": 0.3,
+      "batch_id": "labs_20261212_232608",
+      "ingested_at": "2026-12-12T23:26:08.941434+00:00"
+    },
+    "a0665df11d2a3d93ed049507": {
+      "recipe": "P|ba=0.02,sa=0.18,wv=0.35",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.35 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.32,
+      "fitness": 1.76,
+      "turnover": 0.302,
+      "batch_id": "labs_20261212_232608",
+      "ingested_at": "2026-12-12T23:26:08.941434+00:00"
+    },
+    "8f698ea83e3ae921b811890e": {
+      "recipe": "F|wy=0.67,wc=0.33,wd=0.64,a=0.4",
+      "expression": "ts_decay_linear(0.67 * zscore(ebitda / enterprise_value) + 0.33 * zscore(cashflow_op / assets) - 0.64 * zscore(returns), 4)",
+      "sharpe": 2.28,
+      "fitness": 1.98,
+      "turnover": 0.263,
+      "batch_id": "labs_20261212_232608",
+      "ingested_at": "2026-12-12T23:26:08.941434+00:00"
+    },
+    "927fedcf1fa0d961ae805072": {
+      "recipe": "P|ba=0.02,sa=0.12,wv=0.8",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.8 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.24,
+      "fitness": 1.89,
+      "turnover": 0.241,
+      "batch_id": "labs_20261212_232608",
+      "ingested_at": "2026-12-12T23:26:08.941434+00:00"
+    },
+    "21b6815e7514761d2706721b": {
+      "recipe": "F|wy=0.66,wc=0.34,wd=0.69,a=0.4",
+      "expression": "ts_decay_linear(0.66 * zscore(ebitda / enterprise_value) + 0.34 * zscore(cashflow_op / assets) - 0.69 * zscore(returns), 4)",
+      "sharpe": 2.42,
+      "fitness": 2.11,
+      "turnover": 0.273,
+      "batch_id": "labs_20261212_232620",
+      "ingested_at": "2026-12-12T23:26:20.965907+00:00"
+    },
+    "a3fa69e2fb3854b0bfa1e7ac": {
+      "recipe": "P|ba=0.08,sa=0.18,wv=0.65",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.65 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.42,
+      "fitness": 1.84,
+      "turnover": 0.302,
+      "batch_id": "labs_20261212_232620",
+      "ingested_at": "2026-12-12T23:26:20.965907+00:00"
+    },
+    "1e41e05d274cfdf85642dfd2": {
+      "recipe": "P|ba=0.02,sa=0.18,wv=0.22",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.22 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.2,
+      "fitness": 1.62,
+      "turnover": 0.302,
+      "batch_id": "labs_20261212_232620",
+      "ingested_at": "2026-12-12T23:26:20.965907+00:00"
+    },
+    "47f30bdc04f8b8e13d561872": {
+      "recipe": "P|ba=0.15,sa=0.18,wv=0.47",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.47 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.19,
+      "fitness": 1.55,
+      "turnover": 0.306,
+      "batch_id": "labs_20261212_232620",
+      "ingested_at": "2026-12-12T23:26:20.965907+00:00"
+    },
+    "4228af8f271d86236d4211d1": {
+      "recipe": "P|ba=0.04,sa=0.12,wv=0.6",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.6 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.09,
+      "fitness": 1.68,
+      "turnover": 0.243,
+      "batch_id": "labs_20261212_232632",
+      "ingested_at": "2026-12-12T23:26:32.948517+00:00"
+    },
+    "31cd8a0bd45692099a322093": {
+      "recipe": "P|ba=0.02,sa=0.12,wv=0.71",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.71 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.2,
+      "fitness": 1.83,
+      "turnover": 0.241,
+      "batch_id": "labs_20261212_232645",
+      "ingested_at": "2026-12-12T23:26:45.626817+00:00"
+    },
+    "a65524cacbcc9d79c0e1265a": {
+      "recipe": "P|ba=0.02,sa=0.12,wv=0.52",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.52 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.09,
+      "fitness": 1.69,
+      "turnover": 0.243,
+      "batch_id": "labs_20261212_232645",
+      "ingested_at": "2026-12-12T23:26:45.626817+00:00"
+    },
+    "7fae32459b1d3becc3690615": {
+      "recipe": "P|ba=0.15,sa=0.12,wv=0.85",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.85 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.06,
+      "fitness": 1.62,
+      "turnover": 0.244,
+      "batch_id": "labs_20261212_232700",
+      "ingested_at": "2026-12-12T23:27:00.807263+00:00"
+    },
+    "d91324eba5b7065233e25c87": {
+      "recipe": "F|wy=0.48,wc=0.52,wd=0.6,a=0.4",
+      "expression": "ts_decay_linear(0.48 * zscore(ebitda / enterprise_value) + 0.52 * zscore(cashflow_op / assets) - 0.6 * zscore(returns), 4)",
+      "sharpe": 2.01,
+      "fitness": 1.75,
+      "turnover": 0.225,
+      "batch_id": "labs_20261212_232713",
+      "ingested_at": "2026-12-12T23:27:13.849228+00:00"
+    },
+    "cc5f42b5ca77b033d1984664": {
+      "recipe": "P|ba=0.02,sa=0.18,wv=0.38",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.38 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.35,
+      "fitness": 1.79,
+      "turnover": 0.302,
+      "batch_id": "labs_20261212_232728",
+      "ingested_at": "2026-12-12T23:27:28.585455+00:00"
+    },
+    "0fbfaec9b6f25045f9184003": {
+      "recipe": "F|wy=0.95,wc=0.05,wd=0.55,a=0.4",
+      "expression": "ts_decay_linear(0.95 * zscore(ebitda / enterprise_value) + 0.05 * zscore(cashflow_op / assets) - 0.55 * zscore(returns), 4)",
+      "sharpe": 2.14,
+      "fitness": 1.74,
+      "turnover": 0.283,
+      "batch_id": "labs_20261212_232728",
+      "ingested_at": "2026-12-12T23:27:28.585455+00:00"
+    },
+    "86eb1b0ab8c898f1d0f73cf4": {
+      "recipe": "P|ba=0.04,sa=0.18,wv=0.73",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.73 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.55,
+      "fitness": 2.02,
+      "turnover": 0.3,
+      "batch_id": "labs_20261212_232742",
+      "ingested_at": "2026-12-12T23:27:42.423695+00:00"
+    },
+    "60a9f924b63c9a2c31ccb336": {
+      "recipe": "F|wy=0.62,wc=0.38,wd=0.56,a=0.4",
+      "expression": "ts_decay_linear(0.62 * zscore(ebitda / enterprise_value) + 0.38 * zscore(cashflow_op / assets) - 0.56 * zscore(returns), 4)",
+      "sharpe": 2.0,
+      "fitness": 1.71,
+      "turnover": 0.235,
+      "batch_id": "labs_20261212_232756",
+      "ingested_at": "2026-12-12T23:27:56.377878+00:00"
+    },
+    "f56ed8769d7a31610c5f1f4d": {
+      "recipe": "P|ba=0.02,sa=0.12,wv=0.57",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.57 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.12,
+      "fitness": 1.73,
+      "turnover": 0.242,
+      "batch_id": "labs_20261212_232809",
+      "ingested_at": "2026-12-12T23:28:09.816783+00:00"
+    },
+    "4363589235544c3ceb68bb7b": {
+      "recipe": "P|ba=0.04,sa=0.12,wv=0.39",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.39 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 1.94,
+      "fitness": 1.51,
+      "turnover": 0.244,
+      "batch_id": "labs_20261212_232809",
+      "ingested_at": "2026-12-12T23:28:09.816783+00:00"
+    },
+    "1b8bab159b07438d6d445fef": {
+      "recipe": "P|ba=0.04,sa=0.12,wv=0.71",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.71 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.15,
+      "fitness": 1.76,
+      "turnover": 0.242,
+      "batch_id": "labs_20261212_232823",
+      "ingested_at": "2026-12-12T23:28:23.229833+00:00"
+    },
+    "fd876e14c8431d43cbc6ce86": {
+      "recipe": "F|wy=0.74,wc=0.26,wd=0.54,a=0.4",
+      "expression": "ts_decay_linear(0.74 * zscore(ebitda / enterprise_value) + 0.26 * zscore(cashflow_op / assets) - 0.54 * zscore(returns), 4)",
+      "sharpe": 2.02,
+      "fitness": 1.69,
+      "turnover": 0.248,
+      "batch_id": "labs_20261212_232922",
+      "ingested_at": "2026-12-12T23:29:22.259866+00:00"
+    },
+    "cbc2bb9f69138dba88e72560": {
+      "recipe": "P|ba=0.15,sa=0.18,wv=0.44",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.44 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.16,
+      "fitness": 1.53,
+      "turnover": 0.306,
+      "batch_id": "labs_20261212_232948",
+      "ingested_at": "2026-12-12T23:29:48.626305+00:00"
+    },
+    "fbe84297a474393b533789ed": {
+      "recipe": "F|wy=0.36,wc=0.64,wd=0.67,a=0.4",
+      "expression": "ts_decay_linear(0.36 * zscore(ebitda / enterprise_value) + 0.64 * zscore(cashflow_op / assets) - 0.67 * zscore(returns), 4)",
+      "sharpe": 2.1,
+      "fitness": 1.87,
+      "turnover": 0.226,
+      "batch_id": "labs_20261212_232948",
+      "ingested_at": "2026-12-12T23:29:48.626305+00:00"
+    },
+    "9775691407d3e2b9876bb382": {
+      "recipe": "P|ba=0.04,sa=0.18,wv=0.8",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.8 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.6,
+      "fitness": 2.07,
+      "turnover": 0.3,
+      "batch_id": "labs_20261212_233017",
+      "ingested_at": "2026-12-12T23:30:17.181708+00:00"
+    },
+    "933fb9884e463d575dcf0c98": {
+      "recipe": "P|ba=0.15,sa=0.18,wv=0.49",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.49 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.2,
+      "fitness": 1.57,
+      "turnover": 0.306,
+      "batch_id": "labs_20261212_233017",
+      "ingested_at": "2026-12-12T23:30:17.181708+00:00"
+    },
+    "ba86b378c8ecefbe1d33bde6": {
+      "recipe": "F|wy=0.83,wc=0.17,wd=0.67,a=0.4",
+      "expression": "ts_decay_linear(0.83 * zscore(ebitda / enterprise_value) + 0.17 * zscore(cashflow_op / assets) - 0.67 * zscore(returns), 4)",
+      "sharpe": 2.46,
+      "fitness": 2.1,
+      "turnover": 0.295,
+      "batch_id": "labs_20261212_233029",
+      "ingested_at": "2026-12-12T23:30:29.158945+00:00"
+    },
+    "d55b3cf439b20bb9150197b5": {
+      "recipe": "P|ba=0.15,sa=0.18,wv=0.64",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.64 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.32,
+      "fitness": 1.71,
+      "turnover": 0.305,
+      "batch_id": "labs_20261212_233029",
+      "ingested_at": "2026-12-12T23:30:29.158945+00:00"
+    },
+    "dce4266f03f818203b6e6f7f": {
+      "recipe": "F|wy=0.65,wc=0.35,wd=0.64,a=0.4",
+      "expression": "ts_decay_linear(0.65 * zscore(ebitda / enterprise_value) + 0.35 * zscore(cashflow_op / assets) - 0.64 * zscore(returns), 4)",
+      "sharpe": 2.27,
+      "fitness": 1.97,
+      "turnover": 0.26,
+      "batch_id": "labs_20261212_233029",
+      "ingested_at": "2026-12-12T23:30:29.158945+00:00"
+    },
+    "2647dda8baffbf602c08756f": {
+      "recipe": "P|ba=0.15,sa=0.18,wv=0.43",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.43 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.15,
+      "fitness": 1.52,
+      "turnover": 0.306,
+      "batch_id": "labs_20261212_233029",
+      "ingested_at": "2026-12-12T23:30:29.158945+00:00"
+    },
+    "d3d947db77a377c47a79c601": {
+      "recipe": "P|ba=0.04,sa=0.12,wv=0.61",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.61 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.09,
+      "fitness": 1.69,
+      "turnover": 0.243,
+      "batch_id": "labs_20261212_233029",
+      "ingested_at": "2026-12-12T23:30:29.158945+00:00"
+    },
+    "45d0c1bbbb742ed4586d761f": {
+      "recipe": "P|ba=0.02,sa=0.18,wv=0.69",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.69 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.57,
+      "fitness": 2.06,
+      "turnover": 0.3,
+      "batch_id": "labs_20261212_233053",
+      "ingested_at": "2026-12-12T23:30:53.576169+00:00"
+    },
+    "6b57f350601c0a13b3286e65": {
+      "recipe": "P|ba=0.15,sa=0.18,wv=0.8",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.8 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.43,
+      "fitness": 1.83,
+      "turnover": 0.303,
+      "batch_id": "labs_20261212_233053",
+      "ingested_at": "2026-12-12T23:30:53.576169+00:00"
+    },
+    "8ba50120865e51c751f40e38": {
+      "recipe": "P|ba=0.04,sa=0.12,wv=0.78",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.78 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.19,
+      "fitness": 1.81,
+      "turnover": 0.242,
+      "batch_id": "labs_20261212_233053",
+      "ingested_at": "2026-12-12T23:30:53.576169+00:00"
+    },
+    "5d9f991081a4815bbc1002cd": {
+      "recipe": "P|ba=0.02,sa=0.12,wv=0.64",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.64 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.16,
+      "fitness": 1.78,
+      "turnover": 0.242,
+      "batch_id": "labs_20261212_233053",
+      "ingested_at": "2026-12-12T23:30:53.576169+00:00"
+    },
+    "6642b05756414f8b6bfcf21f": {
+      "recipe": "P|ba=0.08,sa=0.12,wv=0.8",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.8 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.12,
+      "fitness": 1.7,
+      "turnover": 0.243,
+      "batch_id": "labs_20261212_233105",
+      "ingested_at": "2026-12-12T23:31:05.396179+00:00"
+    },
+    "174c69dd8eca38c236db0468": {
+      "recipe": "F|wy=0.87,wc=0.13,wd=0.7,a=0.25",
+      "expression": "ts_decay_linear(0.87 * zscore(ebitda / enterprise_value) + 0.13 * zscore(cashflow_op / assets) - 0.7 * zscore(returns), 7)",
+      "sharpe": 1.86,
+      "fitness": 1.64,
+      "turnover": 0.21,
+      "batch_id": "labs_20261212_233105",
+      "ingested_at": "2026-12-12T23:31:05.396179+00:00"
+    },
+    "f69e284935966a44b90ad67f": {
+      "recipe": "P|ba=0.02,sa=0.18,wv=0.48",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.48 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.43,
+      "fitness": 1.89,
+      "turnover": 0.301,
+      "batch_id": "labs_20261212_233117",
+      "ingested_at": "2026-12-12T23:31:17.396988+00:00"
+    },
+    "f5ce2434d2fcd293f67f47fe": {
+      "recipe": "F|wy=0.7,wc=0.3,wd=0.66,a=0.4",
+      "expression": "ts_decay_linear(0.7 * zscore(ebitda / enterprise_value) + 0.3 * zscore(cashflow_op / assets) - 0.66 * zscore(returns), 4)",
+      "sharpe": 2.36,
+      "fitness": 2.04,
+      "turnover": 0.272,
+      "batch_id": "labs_20261212_233129",
+      "ingested_at": "2026-12-12T23:31:29.657994+00:00"
+    },
+    "4fbca8ffd6456c8c1eb1ba44": {
+      "recipe": "P|ba=0.02,sa=0.18,wv=0.25",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.25 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.23,
+      "fitness": 1.66,
+      "turnover": 0.302,
+      "batch_id": "labs_20261212_233129",
+      "ingested_at": "2026-12-12T23:31:29.657994+00:00"
+    },
+    "e5388451e5460cd506dccdf7": {
+      "recipe": "F|wy=0.79,wc=0.21,wd=0.58,a=0.4",
+      "expression": "ts_decay_linear(0.79 * zscore(ebitda / enterprise_value) + 0.21 * zscore(cashflow_op / assets) - 0.58 * zscore(returns), 4)",
+      "sharpe": 2.18,
+      "fitness": 1.84,
+      "turnover": 0.267,
+      "batch_id": "labs_20261212_233129",
+      "ingested_at": "2026-12-12T23:31:29.657994+00:00"
+    },
+    "b17691a9d018960e9377f8cb": {
+      "recipe": "P|ba=0.15,sa=0.18,wv=0.71",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.71 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.37,
+      "fitness": 1.76,
+      "turnover": 0.304,
+      "batch_id": "labs_20261212_233141",
+      "ingested_at": "2026-12-12T23:31:41.089816+00:00"
+    },
+    "c41bea8e96f46250db5d56d8": {
+      "recipe": "P|ba=0.04,sa=0.18,wv=0.4",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.4 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.32,
+      "fitness": 1.74,
+      "turnover": 0.302,
+      "batch_id": "labs_20261212_233204",
+      "ingested_at": "2026-12-12T23:32:04.202200+00:00"
+    },
+    "3c2a268a43bb8e852bf113f1": {
+      "recipe": "P|ba=0.02,sa=0.12,wv=0.78",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.78 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.23,
+      "fitness": 1.88,
+      "turnover": 0.241,
+      "batch_id": "labs_20261212_233204",
+      "ingested_at": "2026-12-12T23:32:04.202200+00:00"
+    },
+    "93cdf4dfa0edf92c70ef12b9": {
+      "recipe": "P|ba=0.04,sa=0.18,wv=0.25",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.25 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.18,
+      "fitness": 1.58,
+      "turnover": 0.303,
+      "batch_id": "labs_20261212_233204",
+      "ingested_at": "2026-12-12T23:32:04.202200+00:00"
+    },
+    "e76aa4eeda339ea1bc3e3784": {
+      "recipe": "P|ba=0.04,sa=0.12,wv=0.69",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.69 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 2.14,
+      "fitness": 1.74,
+      "turnover": 0.242,
+      "batch_id": "labs_20261212_233251",
+      "ingested_at": "2026-12-12T23:32:51.716315+00:00"
+    },
+    "9c322eabeaf0fa937f8602db": {
+      "recipe": "F|wy=0.47,wc=0.53,wd=0.6,a=0.4",
+      "expression": "ts_decay_linear(0.47 * zscore(ebitda / enterprise_value) + 0.53 * zscore(cashflow_op / assets) - 0.6 * zscore(returns), 4)",
+      "sharpe": 2.0,
+      "fitness": 1.75,
+      "turnover": 0.223,
+      "batch_id": "labs_20261212_233251",
+      "ingested_at": "2026-12-12T23:32:51.716315+00:00"
+    },
+    "aa5b4b0bef3fd6b8fc634719": {
+      "recipe": "P|ba=0.15,sa=0.12,wv=0.68",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.68 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 1.96,
+      "fitness": 1.5,
+      "turnover": 0.246,
+      "batch_id": "labs_20261212_233321",
+      "ingested_at": "2026-12-12T23:33:21.668482+00:00"
+    },
+    "b76bd5bdc146007da6de3c4c": {
+      "recipe": "P|ba=0.08,sa=0.18,wv=0.4",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.4 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.23,
+      "fitness": 1.62,
+      "turnover": 0.304,
+      "batch_id": "labs_20261212_233347",
+      "ingested_at": "2026-12-12T23:33:47.243685+00:00"
+    },
+    "01a78e084a916f3ffd867fb9": {
+      "recipe": "P|ba=0.02,sa=0.12,wv=0.34",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.34 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 1.96,
+      "fitness": 1.54,
+      "turnover": 0.244,
+      "batch_id": "labs_20261212_233347",
+      "ingested_at": "2026-12-12T23:33:47.243685+00:00"
+    },
+    "4abcf2c9e432325fc6efae10": {
+      "recipe": "P|ba=0.04,sa=0.18,wv=0.54",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.54 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "sharpe": 2.43,
+      "fitness": 1.87,
+      "turnover": 0.302,
+      "batch_id": "labs_20261212_233400",
+      "ingested_at": "2026-12-12T23:34:00.003957+00:00"
+    },
+    "6bb14f9c59af6b2ac6b29918": {
+      "recipe": "F|wy=0.86,wc=0.14,wd=0.69,a=0.4",
+      "expression": "ts_decay_linear(0.86 * zscore(ebitda / enterprise_value) + 0.14 * zscore(cashflow_op / assets) - 0.69 * zscore(returns), 4)",
+      "sharpe": 2.53,
+      "fitness": 2.16,
+      "turnover": 0.303,
+      "batch_id": "labs_20261212_233425",
+      "ingested_at": "2026-12-12T23:34:25.404613+00:00"
+    },
+    "385b4b76446cbe047d4f86bd": {
+      "recipe": "F|wy=0.51,wc=0.49,wd=0.66,a=0.4",
+      "expression": "ts_decay_linear(0.51 * zscore(ebitda / enterprise_value) + 0.49 * zscore(cashflow_op / assets) - 0.66 * zscore(returns), 4)",
+      "sharpe": 2.21,
+      "fitness": 1.95,
+      "turnover": 0.244,
+      "batch_id": "labs_20261212_233454",
+      "ingested_at": "2026-12-12T23:34:54.503832+00:00"
+    },
+    "176d9619e4e5db585e0d0bd3": {
+      "recipe": "F|wy=0.58,wc=0.42,wd=0.75,a=0.31",
+      "expression": "ts_decay_linear(0.58 * zscore(ebitda / enterprise_value) + 0.42 * zscore(cashflow_op / assets) - 0.75 * zscore(returns), 5)",
+      "sharpe": 3.01,
+      "fitness": 2.43,
+      "turnover": 0.307,
+      "batch_id": "labs_20261212_234534",
+      "ingested_at": "2026-12-12T23:45:34.502208+00:00"
+    },
+    "47b18f16714bc1f09765978d": {
+      "recipe": "P|ba=0.03,sa=0.11,wv=0.16",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 66, rettype=0) / (ts_std_dev(returns, 66) + 0.001)) + 0.16 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 17)",
+      "sharpe": 2.84,
+      "fitness": 1.86,
+      "turnover": 0.38,
+      "batch_id": "labs_20261212_234534",
+      "ingested_at": "2026-12-12T23:45:34.502208+00:00"
+    },
+    "7cbaef8ddda426edbf8e0c96": {
+      "recipe": "P|ba=0.13,sa=0.12,wv=0.67",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 14, rettype=0) / (ts_std_dev(returns, 14) + 0.001)) + 0.67 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "sharpe": 3.73,
+      "fitness": 2.7,
+      "turnover": 0.389,
+      "batch_id": "labs_20261212_234547",
+      "ingested_at": "2026-12-12T23:45:47.142720+00:00"
+    },
+    "b7b45af07f3df4be11c6c0cd": {
+      "recipe": "P|ba=0.04,sa=0.11,wv=0.25",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.25 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 17)",
+      "sharpe": 3.02,
+      "fitness": 2.04,
+      "turnover": 0.378,
+      "batch_id": "labs_20261212_234547",
+      "ingested_at": "2026-12-12T23:45:47.142720+00:00"
+    },
+    "ddb41ce93f134cb8cf7a5218": {
+      "recipe": "P|ba=0.05,sa=0.16,wv=0.86",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 39, rettype=0) / (ts_std_dev(returns, 39) + 0.001)) + 0.86 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 12)",
+      "sharpe": 4.32,
+      "fitness": 3.15,
+      "turnover": 0.441,
+      "batch_id": "labs_20261212_234629",
+      "ingested_at": "2026-12-12T23:46:29.202022+00:00"
+    },
+    "13d9eb1495e9cab9a1518cac": {
+      "recipe": "F|wy=0.72,wc=0.28,wd=0.6,a=0.41",
+      "expression": "ts_decay_linear(0.72 * zscore(ebitda / enterprise_value) + 0.28 * zscore(cashflow_op / assets) - 0.6 * zscore(returns), 4)",
+      "sharpe": 3.15,
+      "fitness": 2.36,
+      "turnover": 0.375,
+      "batch_id": "labs_20261212_234659",
+      "ingested_at": "2026-12-12T23:46:59.144616+00:00"
+    },
+    "28c8a95bd32c8e43de676e24": {
+      "recipe": "F|wy=0.15,wc=0.85,wd=0.27,a=0.42",
+      "expression": "ts_decay_linear(0.15 * zscore(ebitda / enterprise_value) + 0.85 * zscore(cashflow_op / assets) - 0.27 * zscore(returns), 4)",
+      "sharpe": 1.91,
+      "fitness": 1.88,
+      "turnover": 0.135,
+      "batch_id": "labs_20261212_234659",
+      "ingested_at": "2026-12-12T23:46:59.144616+00:00"
+    },
+    "adcea58b19f47eb4cf73e2c8": {
+      "recipe": "F|wy=0.22,wc=0.78,wd=0.75,a=0.23",
+      "expression": "ts_decay_linear(0.22 * zscore(ebitda / enterprise_value) + 0.78 * zscore(cashflow_op / assets) - 0.75 * zscore(returns), 8)",
+      "sharpe": 2.47,
+      "fitness": 2.32,
+      "turnover": 0.185,
+      "batch_id": "labs_20261212_234729",
+      "ingested_at": "2026-12-12T23:47:29.780797+00:00"
+    },
+    "d19971cb1d7f9a62cf9f51ac": {
+      "recipe": "F|wy=0.65,wc=0.35,wd=0.84,a=0.26",
+      "expression": "ts_decay_linear(0.65 * zscore(ebitda / enterprise_value) + 0.35 * zscore(cashflow_op / assets) - 0.84 * zscore(returns), 7)",
+      "sharpe": 2.92,
+      "fitness": 2.37,
+      "turnover": 0.297,
+      "batch_id": "labs_20261212_234833",
+      "ingested_at": "2026-12-12T23:48:33.854822+00:00"
+    },
+    "575c28fed319ae419b11fc54": {
+      "recipe": "F|wy=0.56,wc=0.44,wd=0.85,a=0.41,m=3",
+      "expression": "ts_decay_linear(0.56 * zscore(ebitda / enterprise_value) + 0.44 * zscore(cashflow_op / assets) - 0.85 * zscore(returns), 4)",
+      "sharpe": 2.83,
+      "fitness": 1.95,
+      "turnover": 0.4,
+      "batch_id": "labs_20261213_072340",
+      "ingested_at": "2026-12-13T07:23:40.451198+00:00"
+    },
+    "0e9a77f848f30432add0faa7": {
+      "recipe": "F|wy=0.18,wc=0.82,wd=0.83,a=0.27,m=3",
+      "expression": "ts_decay_linear(0.18 * zscore(ebitda / enterprise_value) + 0.82 * zscore(cashflow_op / assets) - 0.83 * zscore(returns), 6)",
+      "sharpe": 1.86,
+      "fitness": 1.44,
+      "turnover": 0.215,
+      "batch_id": "labs_20261213_072553",
+      "ingested_at": "2026-12-13T07:25:53.827986+00:00"
+    },
+    "e1a789b14271748665be92d8": {
+      "recipe": "F|wy=0.72,wc=0.28,wd=0.62,a=0.38,m=1",
+      "expression": "ts_decay_linear(0.72 * zscore(ebitda / enterprise_value) + 0.28 * zscore(cashflow_op / assets) - 0.62 * zscore(returns), 4)",
+      "sharpe": 2.05,
+      "fitness": 1.35,
+      "turnover": 0.343,
+      "batch_id": "labs_20261213_124748",
+      "ingested_at": "2026-12-13T12:47:48.862995+00:00"
+    }
+  },
+  "batches": [
+    {
+      "batch_id": "labs_20261212_231702",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_231702.json",
+      "count": 6,
+      "created_utc": "2026-12-12T23:17:02.773165+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_231730",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_231730.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:17:30.544280+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_231819",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_231819.json",
+      "count": 6,
+      "created_utc": "2026-12-12T23:18:19.589264+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232124",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232124.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:21:24.665957+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232136",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232136.json",
+      "count": 3,
+      "created_utc": "2026-12-12T23:21:36.965294+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232149",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232149.json",
+      "count": 10,
+      "created_utc": "2026-12-12T23:21:49.594543+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232203",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232203.json",
+      "count": 5,
+      "created_utc": "2026-12-12T23:22:03.788340+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232217",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232217.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:22:17.339765+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232230",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232230.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:22:30.555942+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232245",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232245.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:22:45.824382+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232301",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232301.json",
+      "count": 3,
+      "created_utc": "2026-12-12T23:23:01.031225+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232332",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232332.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:23:32.428396+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232345",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232345.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:23:45.892312+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232358",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232358.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:23:58.177533+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232411",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232411.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:24:11.712899+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232544",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232544.json",
+      "count": 3,
+      "created_utc": "2026-12-12T23:25:44.522687+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232556",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232556.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:25:56.685587+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232608",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232608.json",
+      "count": 4,
+      "created_utc": "2026-12-12T23:26:08.941434+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232620",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232620.json",
+      "count": 4,
+      "created_utc": "2026-12-12T23:26:20.965907+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232632",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232632.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:26:32.948517+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232645",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232645.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:26:45.626817+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232700",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232700.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:27:00.807263+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232713",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232713.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:27:13.849228+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232728",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232728.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:27:28.585455+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232742",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232742.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:27:42.423695+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232756",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232756.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:27:56.377878+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232809",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232809.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:28:09.816783+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232823",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232823.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:28:23.229833+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232922",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232922.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:29:22.259866+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_232948",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_232948.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:29:48.626305+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_233017",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_233017.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:30:17.181708+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_233029",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_233029.json",
+      "count": 5,
+      "created_utc": "2026-12-12T23:30:29.158945+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_233053",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_233053.json",
+      "count": 4,
+      "created_utc": "2026-12-12T23:30:53.576169+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_233105",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_233105.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:31:05.396179+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_233117",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_233117.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:31:17.396988+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_233129",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_233129.json",
+      "count": 3,
+      "created_utc": "2026-12-12T23:31:29.657994+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_233141",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_233141.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:31:41.089816+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_233204",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_233204.json",
+      "count": 3,
+      "created_utc": "2026-12-12T23:32:04.202200+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_233251",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_233251.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:32:51.716315+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_233321",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_233321.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:33:21.668482+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_233347",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_233347.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:33:47.243685+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_233400",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_233400.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:34:00.003957+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_233425",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_233425.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:34:25.404613+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_233454",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_233454.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:34:54.503832+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_234534",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_234534.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:45:34.502208+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_234547",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_234547.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:45:47.142720+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_234629",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_234629.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:46:29.202022+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_234659",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_234659.json",
+      "count": 2,
+      "created_utc": "2026-12-12T23:46:59.144616+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_234729",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_234729.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:47:29.780797+00:00"
+    },
+    {
+      "batch_id": "labs_20261212_234833",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261212_234833.json",
+      "count": 1,
+      "created_utc": "2026-12-12T23:48:33.854822+00:00"
+    },
+    {
+      "batch_id": "labs_20261213_072340",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261213_072340.json",
+      "count": 1,
+      "created_utc": "2026-12-13T07:23:40.451198+00:00"
+    },
+    {
+      "batch_id": "labs_20261213_072553",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261213_072553.json",
+      "count": 1,
+      "created_utc": "2026-12-13T07:25:53.827986+00:00"
+    },
+    {
+      "batch_id": "labs_20261213_124748",
+      "file": "ai_tuned_alphas/ai_tuned_batch_labs_20261213_124748.json",
+      "count": 1,
+      "created_utc": "2026-12-13T12:47:48.862995+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_131713.json",
+      "count": 4,
+      "created_utc": "2026-12-13T13:17:13.299217+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_131726.json",
+      "count": 2,
+      "created_utc": "2026-12-13T13:17:26.320900+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_131819.json",
+      "count": 1,
+      "created_utc": "2026-12-13T13:18:19.062989+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_132005.json",
+      "count": 1,
+      "created_utc": "2026-12-13T13:20:05.675882+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_132018.json",
+      "count": 1,
+      "created_utc": "2026-12-13T13:20:18.652476+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_133223.json",
+      "count": 1,
+      "created_utc": "2026-12-13T13:32:23.972898+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_133505.json",
+      "count": 1,
+      "created_utc": "2026-12-13T13:35:05.124499+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_133616.json",
+      "count": 1,
+      "created_utc": "2026-12-13T13:36:16.687852+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_134452.json",
+      "count": 1,
+      "created_utc": "2026-12-13T13:44:52.722399+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_135039.json",
+      "count": 1,
+      "created_utc": "2026-12-13T13:50:39.041947+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_135728.json",
+      "count": 1,
+      "created_utc": "2026-12-13T13:57:28.222927+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_140407.json",
+      "count": 1,
+      "created_utc": "2026-12-13T14:04:07.234394+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_140442.json",
+      "count": 1,
+      "created_utc": "2026-12-13T14:04:42.854197+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_140904.json",
+      "count": 1,
+      "created_utc": "2026-12-13T14:09:04.593799+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_141103.json",
+      "count": 1,
+      "created_utc": "2026-12-13T14:11:03.623283+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_200636.json",
+      "count": 1,
+      "created_utc": "2026-12-13T20:06:36.208273+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_201035.json",
+      "count": 1,
+      "created_utc": "2026-12-13T20:10:35.452141+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_201100.json",
+      "count": 1,
+      "created_utc": "2026-12-13T20:11:00.291298+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_201338.json",
+      "count": 3,
+      "created_utc": "2026-12-13T20:13:38.169464+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_201512.json",
+      "count": 1,
+      "created_utc": "2026-12-13T20:15:12.428614+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_201819.json",
+      "count": 1,
+      "created_utc": "2026-12-13T20:18:19.401348+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_201921.json",
+      "count": 1,
+      "created_utc": "2026-12-13T20:19:21.890155+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_202028.json",
+      "count": 1,
+      "created_utc": "2026-12-13T20:20:28.229071+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_202238.json",
+      "count": 1,
+      "created_utc": "2026-12-13T20:22:38.535258+00:00"
+    }
+  ],
+  "recipes": {
+    "P|ba=0.04,sa=0.18,wv=0.57": {
+      "sharpe": 2.45,
+      "fitness": 1.89,
+      "turnover": 0.301,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.57 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:17:02.773165+00:00"
+    },
+    "P|ba=0.15,sa=0.18,wv=0.79": {
+      "sharpe": 2.42,
+      "fitness": 1.82,
+      "turnover": 0.303,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.79 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:17:02.773165+00:00"
+    },
+    "P|ba=0.02,sa=0.12,wv=0.76": {
+      "sharpe": 2.22,
+      "fitness": 1.87,
+      "turnover": 0.241,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.76 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:17:02.773165+00:00"
+    },
+    "P|ba=0.02,sa=0.12,wv=0.65": {
+      "sharpe": 2.16,
+      "fitness": 1.79,
+      "turnover": 0.242,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.65 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:17:02.773165+00:00"
+    },
+    "F|wy=0.72,wc=0.28,wd=0.57,a=0.4": {
+      "sharpe": 2.11,
+      "fitness": 1.79,
+      "turnover": 0.253,
+      "family": "F",
+      "expression": "ts_decay_linear(0.72 * zscore(ebitda / enterprise_value) + 0.28 * zscore(cashflow_op / assets) - 0.57 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:17:02.773165+00:00"
+    },
+    "F|wy=0.51,wc=0.49,wd=0.61,a=0.4": {
+      "sharpe": 2.06,
+      "fitness": 1.8,
+      "turnover": 0.231,
+      "family": "F",
+      "expression": "ts_decay_linear(0.51 * zscore(ebitda / enterprise_value) + 0.49 * zscore(cashflow_op / assets) - 0.61 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:17:02.773165+00:00"
+    },
+    "P|ba=0.08,sa=0.18,wv=0.81": {
+      "sharpe": 2.52,
+      "fitness": 1.96,
+      "turnover": 0.301,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.81 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:17:30.544280+00:00"
+    },
+    "P|ba=0.02,sa=0.18,wv=0.62": {
+      "sharpe": 2.53,
+      "fitness": 2.01,
+      "turnover": 0.3,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.62 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:18:19.589264+00:00"
+    },
+    "F|wy=0.65,wc=0.35,wd=0.7,a=0.4": {
+      "sharpe": 2.43,
+      "fitness": 2.13,
+      "turnover": 0.274,
+      "family": "F",
+      "expression": "ts_decay_linear(0.65 * zscore(ebitda / enterprise_value) + 0.35 * zscore(cashflow_op / assets) - 0.7 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:18:19.589264+00:00"
+    },
+    "P|ba=0.04,sa=0.18,wv=0.5": {
+      "sharpe": 2.4,
+      "fitness": 1.83,
+      "turnover": 0.302,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.5 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:18:19.589264+00:00"
+    },
+    "P|ba=0.15,sa=0.18,wv=0.7": {
+      "sharpe": 2.36,
+      "fitness": 1.75,
+      "turnover": 0.304,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.7 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:18:19.589264+00:00"
+    },
+    "F|wy=0.53,wc=0.47,wd=0.7,a=0.4": {
+      "sharpe": 2.34,
+      "fitness": 2.07,
+      "turnover": 0.256,
+      "family": "F",
+      "expression": "ts_decay_linear(0.53 * zscore(ebitda / enterprise_value) + 0.47 * zscore(cashflow_op / assets) - 0.7 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:18:19.589264+00:00"
+    },
+    "P|ba=0.04,sa=0.12,wv=0.83": {
+      "sharpe": 2.21,
+      "fitness": 1.84,
+      "turnover": 0.241,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.83 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:18:19.589264+00:00"
+    },
+    "P|ba=0.02,sa=0.18,wv=0.56": {
+      "sharpe": 2.49,
+      "fitness": 1.96,
+      "turnover": 0.301,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.56 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:21:24.665957+00:00"
+    },
+    "P|ba=0.15,sa=0.18,wv=0.42": {
+      "sharpe": 2.14,
+      "fitness": 1.51,
+      "turnover": 0.306,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.42 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:21:24.665957+00:00"
+    },
+    "P|ba=0.08,sa=0.18,wv=0.57": {
+      "sharpe": 2.36,
+      "fitness": 1.78,
+      "turnover": 0.303,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.57 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:21:36.965294+00:00"
+    },
+    "P|ba=0.15,sa=0.18,wv=0.68": {
+      "sharpe": 2.35,
+      "fitness": 1.74,
+      "turnover": 0.304,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.68 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:21:36.965294+00:00"
+    },
+    "F|wy=0.45,wc=0.55,wd=0.62,a=0.4": {
+      "sharpe": 2.04,
+      "fitness": 1.79,
+      "turnover": 0.226,
+      "family": "F",
+      "expression": "ts_decay_linear(0.45 * zscore(ebitda / enterprise_value) + 0.55 * zscore(cashflow_op / assets) - 0.62 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:21:36.965294+00:00"
+    },
+    "P|ba=0.08,sa=0.18,wv=0.8": {
+      "sharpe": 2.52,
+      "fitness": 1.96,
+      "turnover": 0.301,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.8 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "P|ba=0.04,sa=0.18,wv=0.58": {
+      "sharpe": 2.46,
+      "fitness": 1.9,
+      "turnover": 0.301,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.58 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "P|ba=0.02,sa=0.18,wv=0.41": {
+      "sharpe": 2.38,
+      "fitness": 1.82,
+      "turnover": 0.301,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.41 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "F|wy=0.9,wc=0.1,wd=0.63,a=0.4": {
+      "sharpe": 2.38,
+      "fitness": 2.0,
+      "turnover": 0.296,
+      "family": "F",
+      "expression": "ts_decay_linear(0.9 * zscore(ebitda / enterprise_value) + 0.1 * zscore(cashflow_op / assets) - 0.63 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "P|ba=0.02,sa=0.18,wv=0.29": {
+      "sharpe": 2.27,
+      "fitness": 1.7,
+      "turnover": 0.302,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.29 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "P|ba=0.04,sa=0.12,wv=0.75": {
+      "sharpe": 2.17,
+      "fitness": 1.79,
+      "turnover": 0.242,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.75 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "P|ba=0.08,sa=0.12,wv=0.79": {
+      "sharpe": 2.11,
+      "fitness": 1.7,
+      "turnover": 0.243,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.79 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "P|ba=0.02,sa=0.12,wv=0.49": {
+      "sharpe": 2.07,
+      "fitness": 1.67,
+      "turnover": 0.243,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.49 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "P|ba=0.15,sa=0.12,wv=0.83": {
+      "sharpe": 2.05,
+      "fitness": 1.61,
+      "turnover": 0.245,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.83 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "F|wy=0.63,wc=0.37,wd=0.52,a=0.4": {
+      "sharpe": 1.87,
+      "fitness": 1.58,
+      "turnover": 0.225,
+      "family": "F",
+      "expression": "ts_decay_linear(0.63 * zscore(ebitda / enterprise_value) + 0.37 * zscore(cashflow_op / assets) - 0.52 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:21:49.594543+00:00"
+    },
+    "P|ba=0.02,sa=0.18,wv=0.7": {
+      "sharpe": 2.58,
+      "fitness": 2.07,
+      "turnover": 0.3,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.7 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:22:03.788340+00:00"
+    },
+    "P|ba=0.04,sa=0.18,wv=0.62": {
+      "sharpe": 2.48,
+      "fitness": 1.93,
+      "turnover": 0.301,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.62 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:22:03.788340+00:00"
+    },
+    "P|ba=0.08,sa=0.18,wv=0.31": {
+      "sharpe": 2.15,
+      "fitness": 1.53,
+      "turnover": 0.304,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.31 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:22:03.788340+00:00"
+    },
+    "F|wy=0.73,wc=0.27,wd=0.56,a=0.4": {
+      "sharpe": 2.08,
+      "fitness": 1.76,
+      "turnover": 0.252,
+      "family": "F",
+      "expression": "ts_decay_linear(0.73 * zscore(ebitda / enterprise_value) + 0.27 * zscore(cashflow_op / assets) - 0.56 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:22:03.788340+00:00"
+    },
+    "F|wy=0.55,wc=0.45,wd=0.55,a=0.4": {
+      "sharpe": 1.91,
+      "fitness": 1.64,
+      "turnover": 0.221,
+      "family": "F",
+      "expression": "ts_decay_linear(0.55 * zscore(ebitda / enterprise_value) + 0.45 * zscore(cashflow_op / assets) - 0.55 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:22:03.788340+00:00"
+    },
+    "P|ba=0.04,sa=0.18,wv=0.65": {
+      "sharpe": 2.5,
+      "fitness": 1.96,
+      "turnover": 0.301,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.65 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:22:17.339765+00:00"
+    },
+    "F|wy=0.57,wc=0.43,wd=0.54,a=0.4": {
+      "sharpe": 1.89,
+      "fitness": 1.62,
+      "turnover": 0.222,
+      "family": "F",
+      "expression": "ts_decay_linear(0.57 * zscore(ebitda / enterprise_value) + 0.43 * zscore(cashflow_op / assets) - 0.54 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:22:17.339765+00:00"
+    },
+    "P|ba=0.02,sa=0.12,wv=0.36": {
+      "sharpe": 1.97,
+      "fitness": 1.56,
+      "turnover": 0.244,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.36 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:22:30.555942+00:00"
+    },
+    "P|ba=0.04,sa=0.18,wv=0.37": {
+      "sharpe": 2.29,
+      "fitness": 1.71,
+      "turnover": 0.302,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.37 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:22:45.824382+00:00"
+    },
+    "P|ba=0.08,sa=0.12,wv=0.73": {
+      "sharpe": 2.08,
+      "fitness": 1.66,
+      "turnover": 0.243,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.73 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:22:45.824382+00:00"
+    },
+    "P|ba=0.04,sa=0.18,wv=0.76": {
+      "sharpe": 2.57,
+      "fitness": 2.04,
+      "turnover": 0.3,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.76 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:23:01.031225+00:00"
+    },
+    "P|ba=0.02,sa=0.18,wv=0.51": {
+      "sharpe": 2.45,
+      "fitness": 1.91,
+      "turnover": 0.301,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.51 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:23:01.031225+00:00"
+    },
+    "P|ba=0.08,sa=0.18,wv=0.39": {
+      "sharpe": 2.22,
+      "fitness": 1.61,
+      "turnover": 0.304,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.39 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:23:01.031225+00:00"
+    },
+    "P|ba=0.02,sa=0.18,wv=0.77": {
+      "sharpe": 2.62,
+      "fitness": 2.12,
+      "turnover": 0.299,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.77 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:23:32.428396+00:00"
+    },
+    "F|wy=0.48,wc=0.52,wd=0.68,a=0.4": {
+      "sharpe": 2.24,
+      "fitness": 1.98,
+      "turnover": 0.244,
+      "family": "F",
+      "expression": "ts_decay_linear(0.48 * zscore(ebitda / enterprise_value) + 0.52 * zscore(cashflow_op / assets) - 0.68 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:23:32.428396+00:00"
+    },
+    "F|wy=0.92,wc=0.08,wd=0.69,a=0.4": {
+      "sharpe": 2.54,
+      "fitness": 2.15,
+      "turnover": 0.31,
+      "family": "F",
+      "expression": "ts_decay_linear(0.92 * zscore(ebitda / enterprise_value) + 0.08 * zscore(cashflow_op / assets) - 0.69 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:23:45.892312+00:00"
+    },
+    "F|wy=0.38,wc=0.62,wd=0.65,a=0.4": {
+      "sharpe": 2.07,
+      "fitness": 1.83,
+      "turnover": 0.224,
+      "family": "F",
+      "expression": "ts_decay_linear(0.38 * zscore(ebitda / enterprise_value) + 0.62 * zscore(cashflow_op / assets) - 0.65 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:23:45.892312+00:00"
+    },
+    "P|ba=0.04,sa=0.12,wv=0.42": {
+      "sharpe": 1.97,
+      "fitness": 1.53,
+      "turnover": 0.244,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.42 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:23:58.177533+00:00"
+    },
+    "F|wy=0.5,wc=0.5,wd=0.7,a=0.4": {
+      "sharpe": 2.31,
+      "fitness": 2.05,
+      "turnover": 0.251,
+      "family": "F",
+      "expression": "ts_decay_linear(0.5 * zscore(ebitda / enterprise_value) + 0.5 * zscore(cashflow_op / assets) - 0.7 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:24:11.712899+00:00"
+    },
+    "P|ba=0.04,sa=0.18,wv=0.31": {
+      "sharpe": 2.24,
+      "fitness": 1.65,
+      "turnover": 0.303,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.31 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:24:11.712899+00:00"
+    },
+    "P|ba=0.04,sa=0.18,wv=0.52": {
+      "sharpe": 2.41,
+      "fitness": 1.85,
+      "turnover": 0.302,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.52 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:25:44.522687+00:00"
+    },
+    "P|ba=0.15,sa=0.18,wv=0.55": {
+      "sharpe": 2.25,
+      "fitness": 1.63,
+      "turnover": 0.305,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.55 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:25:44.522687+00:00"
+    },
+    "P|ba=0.02,sa=0.12,wv=0.43": {
+      "sharpe": 2.02,
+      "fitness": 1.62,
+      "turnover": 0.243,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.43 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:25:44.522687+00:00"
+    },
+    "F|wy=0.75,wc=0.25,wd=0.63,a=0.4": {
+      "sharpe": 2.31,
+      "fitness": 1.98,
+      "turnover": 0.273,
+      "family": "F",
+      "expression": "ts_decay_linear(0.75 * zscore(ebitda / enterprise_value) + 0.25 * zscore(cashflow_op / assets) - 0.63 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:25:56.685587+00:00"
+    },
+    "F|wy=0.67,wc=0.33,wd=0.59,a=0.4": {
+      "sharpe": 2.13,
+      "fitness": 1.83,
+      "turnover": 0.25,
+      "family": "F",
+      "expression": "ts_decay_linear(0.67 * zscore(ebitda / enterprise_value) + 0.33 * zscore(cashflow_op / assets) - 0.59 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:25:56.685587+00:00"
+    },
+    "F|wy=0.85,wc=0.15,wd=0.68,a=0.4": {
+      "sharpe": 2.5,
+      "fitness": 2.13,
+      "turnover": 0.3,
+      "family": "F",
+      "expression": "ts_decay_linear(0.85 * zscore(ebitda / enterprise_value) + 0.15 * zscore(cashflow_op / assets) - 0.68 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:26:08.941434+00:00"
+    },
+    "P|ba=0.02,sa=0.18,wv=0.35": {
+      "sharpe": 2.32,
+      "fitness": 1.76,
+      "turnover": 0.302,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.35 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:26:08.941434+00:00"
+    },
+    "F|wy=0.67,wc=0.33,wd=0.64,a=0.4": {
+      "sharpe": 2.28,
+      "fitness": 1.98,
+      "turnover": 0.263,
+      "family": "F",
+      "expression": "ts_decay_linear(0.67 * zscore(ebitda / enterprise_value) + 0.33 * zscore(cashflow_op / assets) - 0.64 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:26:08.941434+00:00"
+    },
+    "P|ba=0.02,sa=0.12,wv=0.8": {
+      "sharpe": 2.24,
+      "fitness": 1.89,
+      "turnover": 0.241,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.8 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:26:08.941434+00:00"
+    },
+    "F|wy=0.66,wc=0.34,wd=0.69,a=0.4": {
+      "sharpe": 2.42,
+      "fitness": 2.11,
+      "turnover": 0.273,
+      "family": "F",
+      "expression": "ts_decay_linear(0.66 * zscore(ebitda / enterprise_value) + 0.34 * zscore(cashflow_op / assets) - 0.69 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:26:20.965907+00:00"
+    },
+    "P|ba=0.08,sa=0.18,wv=0.65": {
+      "sharpe": 2.42,
+      "fitness": 1.84,
+      "turnover": 0.302,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.65 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:26:20.965907+00:00"
+    },
+    "P|ba=0.02,sa=0.18,wv=0.22": {
+      "sharpe": 2.2,
+      "fitness": 1.62,
+      "turnover": 0.302,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.22 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:26:20.965907+00:00"
+    },
+    "P|ba=0.15,sa=0.18,wv=0.47": {
+      "sharpe": 2.19,
+      "fitness": 1.55,
+      "turnover": 0.306,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.47 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:26:20.965907+00:00"
+    },
+    "P|ba=0.04,sa=0.12,wv=0.6": {
+      "sharpe": 2.09,
+      "fitness": 1.68,
+      "turnover": 0.243,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.6 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:26:32.948517+00:00"
+    },
+    "P|ba=0.02,sa=0.12,wv=0.71": {
+      "sharpe": 2.2,
+      "fitness": 1.83,
+      "turnover": 0.241,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.71 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:26:45.626817+00:00"
+    },
+    "P|ba=0.02,sa=0.12,wv=0.52": {
+      "sharpe": 2.09,
+      "fitness": 1.69,
+      "turnover": 0.243,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.52 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:26:45.626817+00:00"
+    },
+    "P|ba=0.15,sa=0.12,wv=0.85": {
+      "sharpe": 2.06,
+      "fitness": 1.62,
+      "turnover": 0.244,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.85 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:27:00.807263+00:00"
+    },
+    "F|wy=0.48,wc=0.52,wd=0.6,a=0.4": {
+      "sharpe": 2.01,
+      "fitness": 1.75,
+      "turnover": 0.225,
+      "family": "F",
+      "expression": "ts_decay_linear(0.48 * zscore(ebitda / enterprise_value) + 0.52 * zscore(cashflow_op / assets) - 0.6 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:27:13.849228+00:00"
+    },
+    "P|ba=0.02,sa=0.18,wv=0.38": {
+      "sharpe": 2.35,
+      "fitness": 1.79,
+      "turnover": 0.302,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.38 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:27:28.585455+00:00"
+    },
+    "F|wy=0.95,wc=0.05,wd=0.55,a=0.4": {
+      "sharpe": 2.14,
+      "fitness": 1.74,
+      "turnover": 0.283,
+      "family": "F",
+      "expression": "ts_decay_linear(0.95 * zscore(ebitda / enterprise_value) + 0.05 * zscore(cashflow_op / assets) - 0.55 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:27:28.585455+00:00"
+    },
+    "P|ba=0.04,sa=0.18,wv=0.73": {
+      "sharpe": 2.55,
+      "fitness": 2.02,
+      "turnover": 0.3,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.73 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:27:42.423695+00:00"
+    },
+    "F|wy=0.62,wc=0.38,wd=0.56,a=0.4": {
+      "sharpe": 2.0,
+      "fitness": 1.71,
+      "turnover": 0.235,
+      "family": "F",
+      "expression": "ts_decay_linear(0.62 * zscore(ebitda / enterprise_value) + 0.38 * zscore(cashflow_op / assets) - 0.56 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:27:56.377878+00:00"
+    },
+    "P|ba=0.02,sa=0.12,wv=0.57": {
+      "sharpe": 2.12,
+      "fitness": 1.73,
+      "turnover": 0.242,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.57 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:28:09.816783+00:00"
+    },
+    "P|ba=0.04,sa=0.12,wv=0.39": {
+      "sharpe": 1.94,
+      "fitness": 1.51,
+      "turnover": 0.244,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.39 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:28:09.816783+00:00"
+    },
+    "P|ba=0.04,sa=0.12,wv=0.71": {
+      "sharpe": 2.15,
+      "fitness": 1.76,
+      "turnover": 0.242,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.71 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:28:23.229833+00:00"
+    },
+    "F|wy=0.74,wc=0.26,wd=0.54,a=0.4": {
+      "sharpe": 2.02,
+      "fitness": 1.69,
+      "turnover": 0.248,
+      "family": "F",
+      "expression": "ts_decay_linear(0.74 * zscore(ebitda / enterprise_value) + 0.26 * zscore(cashflow_op / assets) - 0.54 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:29:22.259866+00:00"
+    },
+    "P|ba=0.15,sa=0.18,wv=0.44": {
+      "sharpe": 2.16,
+      "fitness": 1.53,
+      "turnover": 0.306,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.44 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:29:48.626305+00:00"
+    },
+    "F|wy=0.36,wc=0.64,wd=0.67,a=0.4": {
+      "sharpe": 2.1,
+      "fitness": 1.87,
+      "turnover": 0.226,
+      "family": "F",
+      "expression": "ts_decay_linear(0.36 * zscore(ebitda / enterprise_value) + 0.64 * zscore(cashflow_op / assets) - 0.67 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:29:48.626305+00:00"
+    },
+    "P|ba=0.04,sa=0.18,wv=0.8": {
+      "sharpe": 2.6,
+      "fitness": 2.07,
+      "turnover": 0.3,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.8 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:30:17.181708+00:00"
+    },
+    "P|ba=0.15,sa=0.18,wv=0.49": {
+      "sharpe": 2.2,
+      "fitness": 1.57,
+      "turnover": 0.306,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.49 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:30:17.181708+00:00"
+    },
+    "F|wy=0.83,wc=0.17,wd=0.67,a=0.4": {
+      "sharpe": 2.46,
+      "fitness": 2.1,
+      "turnover": 0.295,
+      "family": "F",
+      "expression": "ts_decay_linear(0.83 * zscore(ebitda / enterprise_value) + 0.17 * zscore(cashflow_op / assets) - 0.67 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:30:29.158945+00:00"
+    },
+    "P|ba=0.15,sa=0.18,wv=0.64": {
+      "sharpe": 2.32,
+      "fitness": 1.71,
+      "turnover": 0.305,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.64 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:30:29.158945+00:00"
+    },
+    "F|wy=0.65,wc=0.35,wd=0.64,a=0.4": {
+      "sharpe": 2.27,
+      "fitness": 1.97,
+      "turnover": 0.26,
+      "family": "F",
+      "expression": "ts_decay_linear(0.65 * zscore(ebitda / enterprise_value) + 0.35 * zscore(cashflow_op / assets) - 0.64 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:30:29.158945+00:00"
+    },
+    "P|ba=0.15,sa=0.18,wv=0.43": {
+      "sharpe": 2.15,
+      "fitness": 1.52,
+      "turnover": 0.306,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.43 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:30:29.158945+00:00"
+    },
+    "P|ba=0.04,sa=0.12,wv=0.61": {
+      "sharpe": 2.09,
+      "fitness": 1.69,
+      "turnover": 0.243,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.61 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:30:29.158945+00:00"
+    },
+    "P|ba=0.02,sa=0.18,wv=0.69": {
+      "sharpe": 2.57,
+      "fitness": 2.06,
+      "turnover": 0.3,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.69 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:30:53.576169+00:00"
+    },
+    "P|ba=0.15,sa=0.18,wv=0.8": {
+      "sharpe": 2.43,
+      "fitness": 1.83,
+      "turnover": 0.303,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.8 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:30:53.576169+00:00"
+    },
+    "P|ba=0.04,sa=0.12,wv=0.78": {
+      "sharpe": 2.19,
+      "fitness": 1.81,
+      "turnover": 0.242,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.78 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:30:53.576169+00:00"
+    },
+    "P|ba=0.02,sa=0.12,wv=0.64": {
+      "sharpe": 2.16,
+      "fitness": 1.78,
+      "turnover": 0.242,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.64 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:30:53.576169+00:00"
+    },
+    "P|ba=0.08,sa=0.12,wv=0.8": {
+      "sharpe": 2.12,
+      "fitness": 1.7,
+      "turnover": 0.243,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.8 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:31:05.396179+00:00"
+    },
+    "F|wy=0.87,wc=0.13,wd=0.7,a=0.25": {
+      "sharpe": 1.86,
+      "fitness": 1.64,
+      "turnover": 0.21,
+      "family": "F",
+      "expression": "ts_decay_linear(0.87 * zscore(ebitda / enterprise_value) + 0.13 * zscore(cashflow_op / assets) - 0.7 * zscore(returns), 7)",
+      "ingested_at_utc": "2026-12-12T23:31:05.396179+00:00"
+    },
+    "P|ba=0.02,sa=0.18,wv=0.48": {
+      "sharpe": 2.43,
+      "fitness": 1.89,
+      "turnover": 0.301,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.48 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:31:17.396988+00:00"
+    },
+    "F|wy=0.7,wc=0.3,wd=0.66,a=0.4": {
+      "sharpe": 2.36,
+      "fitness": 2.04,
+      "turnover": 0.272,
+      "family": "F",
+      "expression": "ts_decay_linear(0.7 * zscore(ebitda / enterprise_value) + 0.3 * zscore(cashflow_op / assets) - 0.66 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:31:29.657994+00:00"
+    },
+    "P|ba=0.02,sa=0.18,wv=0.25": {
+      "sharpe": 2.23,
+      "fitness": 1.66,
+      "turnover": 0.302,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.25 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:31:29.657994+00:00"
+    },
+    "F|wy=0.79,wc=0.21,wd=0.58,a=0.4": {
+      "sharpe": 2.18,
+      "fitness": 1.84,
+      "turnover": 0.267,
+      "family": "F",
+      "expression": "ts_decay_linear(0.79 * zscore(ebitda / enterprise_value) + 0.21 * zscore(cashflow_op / assets) - 0.58 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:31:29.657994+00:00"
+    },
+    "P|ba=0.15,sa=0.18,wv=0.71": {
+      "sharpe": 2.37,
+      "fitness": 1.76,
+      "turnover": 0.304,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.71 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:31:41.089816+00:00"
+    },
+    "P|ba=0.04,sa=0.18,wv=0.4": {
+      "sharpe": 2.32,
+      "fitness": 1.74,
+      "turnover": 0.302,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.4 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:32:04.202200+00:00"
+    },
+    "P|ba=0.02,sa=0.12,wv=0.78": {
+      "sharpe": 2.23,
+      "fitness": 1.88,
+      "turnover": 0.241,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.78 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:32:04.202200+00:00"
+    },
+    "P|ba=0.04,sa=0.18,wv=0.25": {
+      "sharpe": 2.18,
+      "fitness": 1.58,
+      "turnover": 0.303,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.25 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:32:04.202200+00:00"
+    },
+    "P|ba=0.04,sa=0.12,wv=0.69": {
+      "sharpe": 2.14,
+      "fitness": 1.74,
+      "turnover": 0.242,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.69 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:32:51.716315+00:00"
+    },
+    "F|wy=0.47,wc=0.53,wd=0.6,a=0.4": {
+      "sharpe": 2.0,
+      "fitness": 1.75,
+      "turnover": 0.223,
+      "family": "F",
+      "expression": "ts_decay_linear(0.47 * zscore(ebitda / enterprise_value) + 0.53 * zscore(cashflow_op / assets) - 0.6 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:32:51.716315+00:00"
+    },
+    "P|ba=0.15,sa=0.12,wv=0.68": {
+      "sharpe": 1.96,
+      "fitness": 1.5,
+      "turnover": 0.246,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 12, rettype=0) / (ts_std_dev(returns, 12) + 0.001)) + 0.68 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:33:21.668482+00:00"
+    },
+    "P|ba=0.08,sa=0.18,wv=0.4": {
+      "sharpe": 2.23,
+      "fitness": 1.62,
+      "turnover": 0.304,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 24, rettype=0) / (ts_std_dev(returns, 24) + 0.001)) + 0.4 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:33:47.243685+00:00"
+    },
+    "P|ba=0.02,sa=0.12,wv=0.34": {
+      "sharpe": 1.96,
+      "fitness": 1.54,
+      "turnover": 0.244,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.34 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:33:47.243685+00:00"
+    },
+    "P|ba=0.04,sa=0.18,wv=0.54": {
+      "sharpe": 2.43,
+      "fitness": 1.87,
+      "turnover": 0.302,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.54 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 10)",
+      "ingested_at_utc": "2026-12-12T23:34:00.003957+00:00"
+    },
+    "F|wy=0.86,wc=0.14,wd=0.69,a=0.4": {
+      "sharpe": 2.53,
+      "fitness": 2.16,
+      "turnover": 0.303,
+      "family": "F",
+      "expression": "ts_decay_linear(0.86 * zscore(ebitda / enterprise_value) + 0.14 * zscore(cashflow_op / assets) - 0.69 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:34:25.404613+00:00"
+    },
+    "F|wy=0.51,wc=0.49,wd=0.66,a=0.4": {
+      "sharpe": 2.21,
+      "fitness": 1.95,
+      "turnover": 0.244,
+      "family": "F",
+      "expression": "ts_decay_linear(0.51 * zscore(ebitda / enterprise_value) + 0.49 * zscore(cashflow_op / assets) - 0.66 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:34:54.503832+00:00"
+    },
+    "F|wy=0.58,wc=0.42,wd=0.75,a=0.31": {
+      "sharpe": 3.01,
+      "fitness": 2.43,
+      "turnover": 0.307,
+      "family": "F",
+      "expression": "ts_decay_linear(0.58 * zscore(ebitda / enterprise_value) + 0.42 * zscore(cashflow_op / assets) - 0.75 * zscore(returns), 5)",
+      "ingested_at_utc": "2026-12-12T23:45:34.502208+00:00"
+    },
+    "P|ba=0.03,sa=0.11,wv=0.16": {
+      "sharpe": 2.84,
+      "fitness": 1.86,
+      "turnover": 0.38,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 66, rettype=0) / (ts_std_dev(returns, 66) + 0.001)) + 0.16 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 17)",
+      "ingested_at_utc": "2026-12-12T23:45:34.502208+00:00"
+    },
+    "P|ba=0.13,sa=0.12,wv=0.67": {
+      "sharpe": 3.73,
+      "fitness": 2.7,
+      "turnover": 0.389,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 14, rettype=0) / (ts_std_dev(returns, 14) + 0.001)) + 0.67 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 16)",
+      "ingested_at_utc": "2026-12-12T23:45:47.142720+00:00"
+    },
+    "P|ba=0.04,sa=0.11,wv=0.25": {
+      "sharpe": 3.02,
+      "fitness": 2.04,
+      "turnover": 0.378,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 49, rettype=0) / (ts_std_dev(returns, 49) + 0.001)) + 0.25 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 17)",
+      "ingested_at_utc": "2026-12-12T23:45:47.142720+00:00"
+    },
+    "P|ba=0.05,sa=0.16,wv=0.86": {
+      "sharpe": 4.32,
+      "fitness": 3.15,
+      "turnover": 0.441,
+      "family": "P",
+      "expression": "ts_decay_linear(zscore(-ts_regression(returns, group_mean(returns, 1, market), 39, rettype=0) / (ts_std_dev(returns, 39) + 0.001)) + 0.86 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), 12)",
+      "ingested_at_utc": "2026-12-12T23:46:29.202022+00:00"
+    },
+    "F|wy=0.72,wc=0.28,wd=0.6,a=0.41": {
+      "sharpe": 3.15,
+      "fitness": 2.36,
+      "turnover": 0.375,
+      "family": "F",
+      "expression": "ts_decay_linear(0.72 * zscore(ebitda / enterprise_value) + 0.28 * zscore(cashflow_op / assets) - 0.6 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:46:59.144616+00:00"
+    },
+    "F|wy=0.15,wc=0.85,wd=0.27,a=0.42": {
+      "sharpe": 1.91,
+      "fitness": 1.88,
+      "turnover": 0.135,
+      "family": "F",
+      "expression": "ts_decay_linear(0.15 * zscore(ebitda / enterprise_value) + 0.85 * zscore(cashflow_op / assets) - 0.27 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-12T23:46:59.144616+00:00"
+    },
+    "F|wy=0.22,wc=0.78,wd=0.75,a=0.23": {
+      "sharpe": 2.47,
+      "fitness": 2.32,
+      "turnover": 0.185,
+      "family": "F",
+      "expression": "ts_decay_linear(0.22 * zscore(ebitda / enterprise_value) + 0.78 * zscore(cashflow_op / assets) - 0.75 * zscore(returns), 8)",
+      "ingested_at_utc": "2026-12-12T23:47:29.780797+00:00"
+    },
+    "F|wy=0.65,wc=0.35,wd=0.84,a=0.26": {
+      "sharpe": 2.92,
+      "fitness": 2.37,
+      "turnover": 0.297,
+      "family": "F",
+      "expression": "ts_decay_linear(0.65 * zscore(ebitda / enterprise_value) + 0.35 * zscore(cashflow_op / assets) - 0.84 * zscore(returns), 7)",
+      "ingested_at_utc": "2026-12-12T23:48:33.854822+00:00"
+    },
+    "F|wy=0.56,wc=0.44,wd=0.85,a=0.41,m=3": {
+      "sharpe": 2.83,
+      "fitness": 1.95,
+      "turnover": 0.4,
+      "family": "F",
+      "expression": "ts_decay_linear(0.56 * zscore(ebitda / enterprise_value) + 0.44 * zscore(cashflow_op / assets) - 0.85 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-13T07:23:40.451198+00:00"
+    },
+    "F|wy=0.18,wc=0.82,wd=0.83,a=0.27,m=3": {
+      "sharpe": 1.86,
+      "fitness": 1.44,
+      "turnover": 0.215,
+      "family": "F",
+      "expression": "ts_decay_linear(0.18 * zscore(ebitda / enterprise_value) + 0.82 * zscore(cashflow_op / assets) - 0.83 * zscore(returns), 6)",
+      "ingested_at_utc": "2026-12-13T07:25:53.827986+00:00"
+    },
+    "F|wy=0.72,wc=0.28,wd=0.62,a=0.38,m=1": {
+      "sharpe": 2.05,
+      "fitness": 1.35,
+      "turnover": 0.343,
+      "family": "F",
+      "expression": "ts_decay_linear(0.72 * zscore(ebitda / enterprise_value) + 0.28 * zscore(cashflow_op / assets) - 0.62 * zscore(returns), 4)",
+      "ingested_at_utc": "2026-12-13T12:47:48.862995+00:00"
+    },
+    "B|f1=6,f2=3,wb=0.66,a=0.12,m=0": {
+      "sharpe": 1.91,
+      "fitness": 1.28,
+      "turnover": 0.101,
+      "family": "B",
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.66 * zscore(-ts_corr(rank(close), rank(volume), 20)) + 0.34 * zscore(-ts_zscore(debt / (abs(equity) + 1), 63)), subindustry), rank(ts_std_dev(returns, 60))), 16)",
+      "ingested_at_utc": "2026-12-13T13:17:13.299217+00:00"
+    },
+    "S|win=40,a=0.4,dir=1,m=3": {
+      "sharpe": 2.22,
+      "fitness": 1.36,
+      "turnover": 0.116,
+      "family": "S",
+      "expression": "ts_decay_linear(vector_neut(group_rank(ts_zscore(operating_income / (abs(sales) + 1), 40), subindustry), rank(ts_mean(returns, 20))), 4)",
+      "ingested_at_utc": "2026-12-13T13:17:13.299217+00:00"
+    },
+    "D|win=63,a=0.34,dir=0,m=0": {
+      "sharpe": 2.19,
+      "fitness": 1.31,
+      "turnover": 0.076,
+      "family": "D",
+      "expression": "ts_decay_linear(vector_neut(group_rank(-ts_zscore(debt / (abs(equity) + 1), 63), subindustry), rank(ts_std_dev(returns, 60))), 5)",
+      "ingested_at_utc": "2026-12-13T13:17:13.299217+00:00"
+    },
+    "R|sub=3,a=0.4,dir=1,m=1": {
+      "sharpe": 2.39,
+      "fitness": 1.3,
+      "turnover": 0.394,
+      "family": "R",
+      "expression": "ts_decay_linear(vector_neut(group_zscore(rank(-debt / (abs(equity) + 1)) * rank((vwap - close) / (abs(close) + 0.01)), subindustry), rank(adv20 * close)), 4)",
+      "ingested_at_utc": "2026-12-13T13:17:13.299217+00:00"
+    },
+    "R|sub=2,a=0.4,dir=1,m=0": {
+      "sharpe": 2.16,
+      "fitness": 1.39,
+      "turnover": 0.291,
+      "family": "R",
+      "expression": "ts_decay_linear(vector_neut(group_rank(rank(operating_income / (abs(sales) + 1)) * rank(-abs(returns) / (volume / (adv20 + 1) + 0.01)), subindustry), rank(ts_std_dev(returns, 60))), 4)",
+      "ingested_at_utc": "2026-12-13T13:17:26.320900+00:00"
+    },
+    "F|wy=0.34,wc=0.66,wd=0.87,a=0.19,m=0": {
+      "sharpe": 2.11,
+      "fitness": 1.45,
+      "turnover": 0.323,
+      "family": "F",
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.34 * zscore(ebitda / (abs(enterprise_value) + 1)) + 0.66 * zscore(cashflow_op / (abs(assets) + 1)) - 0.87 * zscore(returns), subindustry), rank(ts_std_dev(returns, 60))), 10)",
+      "ingested_at_utc": "2026-12-13T13:17:26.320900+00:00"
+    },
+    "B|f1=5,f2=2,wb=0.5,a=0.27,m=0": {
+      "sharpe": 2.73,
+      "fitness": 1.37,
+      "turnover": 0.314,
+      "family": "B",
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.5 * zscore(-(close - open) / (high - low + 0.01)) + 0.5 * zscore(ts_zscore(operating_income / (abs(sales) + 1), 63)), subindustry), rank(ts_std_dev(returns, 60))), 6)",
+      "ingested_at_utc": "2026-12-13T13:18:19.062989+00:00"
+    },
+    "P|ba=0.02,sa=0.1,wv=0.71,m=0": {
+      "sharpe": 2.25,
+      "fitness": 1.37,
+      "turnover": 0.437,
+      "family": "P",
+      "expression": "ts_decay_linear(vector_neut(group_rank(zscore(-ts_regression(returns, group_mean(returns, 1, market), 99, rettype=0) / (ts_std_dev(returns, 99) + 0.001)) + 0.71 * zscore(((vwap - close) / (abs(close) + 0.01)) * sqrt(min(max(volume / (adv20 + 1), 0.2), 3.0))), subindustry), rank(ts_std_dev(returns, 60))), 19)",
+      "ingested_at_utc": "2026-12-13T13:20:05.675882+00:00"
+    },
+    "M|wl=126,wr=0.82,a=0.36,m=0": {
+      "sharpe": 1.76,
+      "fitness": 1.33,
+      "turnover": 0.2,
+      "family": "M",
+      "expression": "ts_decay_linear(vector_neut(group_rank(zscore(ts_mean(returns, 126) / (ts_std_dev(returns, 126) + 0.001)) - 0.82 * zscore(ts_mean(returns, 5) / (ts_std_dev(returns, 20) + 0.001)), subindustry), rank(ts_std_dev(returns, 60))), 5)",
+      "ingested_at_utc": "2026-12-13T13:20:18.652476+00:00"
+    },
+    "B|f1=3,f2=5,wb=0.61,a=0.22,m=1": {
+      "sharpe": 2.6,
+      "fitness": 1.41,
+      "turnover": 0.212,
+      "family": "B",
+      "expression": "ts_decay_linear(vector_neut(group_zscore(0.61 * zscore(-ts_zscore(debt / (abs(equity) + 1), 63)) + 0.39 * zscore(-(close - open) / (high - low + 0.01)), subindustry), rank(adv20 * close)), 8)",
+      "ingested_at_utc": "2026-12-13T13:32:23.972898+00:00"
+    },
+    "B|f1=6,f2=2,wb=0.43,a=0.33,m=0": {
+      "sharpe": 2.43,
+      "fitness": 1.55,
+      "turnover": 0.129,
+      "family": "B",
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.43 * zscore(-ts_corr(rank(close), rank(volume), 20)) + 0.57 * zscore(ts_zscore(operating_income / (abs(sales) + 1), 63)), subindustry), rank(ts_std_dev(returns, 60))), 5)",
+      "ingested_at_utc": "2026-12-13T13:35:05.124499+00:00"
+    },
+    "R|sub=3,a=0.41,dir=1,m=0": {
+      "sharpe": 2.69,
+      "fitness": 1.42,
+      "turnover": 0.41,
+      "family": "R",
+      "expression": "ts_decay_linear(vector_neut(group_rank(rank(-debt / (abs(equity) + 1)) * rank((vwap - close) / (abs(close) + 0.01)), subindustry), rank(ts_std_dev(returns, 60))), 4)",
+      "ingested_at_utc": "2026-12-13T13:36:16.687852+00:00"
+    },
+    "B|f1=5,f2=2,wb=0.31,a=0.32,m=3": {
+      "sharpe": 2.79,
+      "fitness": 1.52,
+      "turnover": 0.206,
+      "family": "B",
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.31 * zscore(-(close - open) / (high - low + 0.01)) + 0.69 * zscore(ts_zscore(operating_income / (abs(sales) + 1), 63)), subindustry), rank(ts_mean(returns, 20))), 5)",
+      "ingested_at_utc": "2026-12-13T13:44:52.722399+00:00"
+    },
+    "B|f1=3,f2=6,wb=0.52,a=0.1,m=0": {
+      "sharpe": 2.35,
+      "fitness": 1.57,
+      "turnover": 0.079,
+      "family": "B",
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.52 * zscore(-ts_zscore(debt / (abs(equity) + 1), 63)) + 0.48 * zscore(-ts_corr(rank(close), rank(volume), 20)), subindustry), rank(ts_std_dev(returns, 60))), 19)",
+      "ingested_at_utc": "2026-12-13T13:50:39.041947+00:00"
+    },
+    "B|f1=2,f2=5,wb=0.34,a=0.24,m=3": {
+      "sharpe": 3.25,
+      "fitness": 1.64,
+      "turnover": 0.439,
+      "family": "B",
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.34 * zscore(ts_zscore(operating_income / (abs(sales) + 1), 63)) + 0.66 * zscore(-(close - open) / (high - low + 0.01)), subindustry), rank(ts_mean(returns, 20))), 7)",
+      "ingested_at_utc": "2026-12-13T13:57:28.222927+00:00"
+    },
+    "B|f1=5,f2=3,wb=0.36,a=0.42,m=3": {
+      "sharpe": 3.22,
+      "fitness": 1.56,
+      "turnover": 0.341,
+      "family": "B",
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.36 * zscore(-(close - open) / (high - low + 0.01)) + 0.64 * zscore(-ts_zscore(debt / (abs(equity) + 1), 63)), subindustry), rank(ts_mean(returns, 20))), 4)",
+      "ingested_at_utc": "2026-12-13T14:04:07.234394+00:00"
+    },
+    "B|f1=5,f2=3,wb=0.57,a=0.19,m=3": {
+      "sharpe": 3.12,
+      "fitness": 1.69,
+      "turnover": 0.305,
+      "family": "B",
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.57 * zscore(-(close - open) / (high - low + 0.01)) + 0.43 * zscore(-ts_zscore(debt / (abs(equity) + 1), 63)), subindustry), rank(ts_mean(returns, 20))), 10)",
+      "ingested_at_utc": "2026-12-13T14:04:42.854197+00:00"
+    },
+    "G|wg=0.83,wv=0.93,a=0.1,m=0": {
+      "sharpe": 2.57,
+      "fitness": 1.55,
+      "turnover": 0.436,
+      "family": "G",
+      "expression": "ts_decay_linear(vector_neut(group_rank(-zscore((close - open) / (high - low + 0.01)) - 0.83 * zscore((open - ts_delay(close, 1)) / (abs(ts_delay(close, 1)) + 0.01)) + 0.93 * zscore((vwap - close) / (high - low + 0.01)), subindustry), rank(ts_std_dev(returns, 60))), 19)",
+      "ingested_at_utc": "2026-12-13T14:09:04.593799+00:00"
+    },
+    "B|f1=2,f2=1,wb=0.58,a=0.35,m=0": {
+      "sharpe": 2.03,
+      "fitness": 1.33,
+      "turnover": 0.068,
+      "family": "B",
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.58 * zscore(ts_zscore(operating_income / (abs(sales) + 1), 63)) + 0.42 * zscore(cashflow_op / (abs(assets) + 1)), subindustry), rank(ts_std_dev(returns, 60))), 5)",
+      "ingested_at_utc": "2026-12-13T14:11:03.623283+00:00"
+    },
+    "G|wg=0.35,wv=0.65,a=0.1,m=1": {
+      "sharpe": 2.27,
+      "fitness": 1.36,
+      "turnover": 0.433,
+      "family": "G",
+      "expression": "ts_decay_linear(vector_neut(group_zscore(-zscore((close - open) / (high - low + 0.01)) - 0.35 * zscore((open - ts_delay(close, 1)) / (abs(ts_delay(close, 1)) + 0.01)) + 0.65 * zscore((vwap - close) / (high - low + 0.01)), subindustry), rank(adv20 * close)), 19)",
+      "ingested_at_utc": "2026-12-13T20:06:36.208273+00:00"
+    },
+    "R|sub=3,a=0.41,dir=1,m=1": {
+      "sharpe": 2.42,
+      "fitness": 1.31,
+      "turnover": 0.404,
+      "family": "R",
+      "expression": "ts_decay_linear(vector_neut(group_zscore(rank(-debt / (abs(equity) + 1)) * rank((vwap - close) / (abs(close) + 0.01)), subindustry), rank(adv20 * close)), 4)",
+      "ingested_at_utc": "2026-12-13T20:10:35.452141+00:00"
+    },
+    "D|win=63,a=0.33,dir=0,m=0": {
+      "sharpe": 2.17,
+      "fitness": 1.3,
+      "turnover": 0.075,
+      "family": "D",
+      "expression": "ts_decay_linear(vector_neut(group_rank(-ts_zscore(debt / (abs(equity) + 1), 63), subindustry), rank(ts_std_dev(returns, 60))), 5)",
+      "ingested_at_utc": "2026-12-13T20:11:00.291298+00:00"
+    },
+    "B|f1=2,f2=5,wb=0.72,a=0.25,m=1": {
+      "sharpe": 2.39,
+      "fitness": 1.35,
+      "turnover": 0.153,
+      "family": "B",
+      "expression": "ts_decay_linear(vector_neut(group_zscore(0.72 * zscore(ts_zscore(operating_income / (abs(sales) + 1), 63)) + 0.28 * zscore(-(close - open) / (high - low + 0.01)), subindustry), rank(adv20 * close)), 7)",
+      "ingested_at_utc": "2026-12-13T20:13:38.169464+00:00"
+    },
+    "B|f1=5,f2=3,wb=0.48,a=0.17,m=0": {
+      "sharpe": 2.58,
+      "fitness": 1.48,
+      "turnover": 0.217,
+      "family": "B",
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.48 * zscore(-(close - open) / (high - low + 0.01)) + 0.52 * zscore(-ts_zscore(debt / (abs(equity) + 1), 63)), subindustry), rank(ts_std_dev(returns, 60))), 11)",
+      "ingested_at_utc": "2026-12-13T20:13:38.169464+00:00"
+    },
+    "B|f1=6,f2=3,wb=0.58,a=0.35,m=0": {
+      "sharpe": 2.11,
+      "fitness": 1.3,
+      "turnover": 0.152,
+      "family": "B",
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.58 * zscore(-ts_corr(rank(close), rank(volume), 20)) + 0.42 * zscore(-ts_zscore(debt / (abs(equity) + 1), 63)), subindustry), rank(ts_std_dev(returns, 60))), 5)",
+      "ingested_at_utc": "2026-12-13T20:13:38.169464+00:00"
+    },
+    "F|wy=0.52,wc=0.48,wd=0.8,a=0.18,m=0": {
+      "sharpe": 1.98,
+      "fitness": 1.33,
+      "turnover": 0.33,
+      "family": "F",
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.52 * zscore(ebitda / (abs(enterprise_value) + 1)) + 0.48 * zscore(cashflow_op / (abs(assets) + 1)) - 0.8 * zscore(returns), subindustry), rank(ts_std_dev(returns, 60))), 10)",
+      "ingested_at_utc": "2026-12-13T20:15:12.428614+00:00"
+    },
+    "B|f1=2,f2=5,wb=0.66,a=0.32,m=0": {
+      "sharpe": 2.75,
+      "fitness": 1.46,
+      "turnover": 0.227,
+      "family": "B",
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.66 * zscore(ts_zscore(operating_income / (abs(sales) + 1), 63)) + 0.34 * zscore(-(close - open) / (high - low + 0.01)), subindustry), rank(ts_std_dev(returns, 60))), 5)",
+      "ingested_at_utc": "2026-12-13T20:18:19.401348+00:00"
+    },
+    "M|wl=126,wr=1,a=0.36,m=0": {
+      "sharpe": 1.96,
+      "fitness": 1.42,
+      "turnover": 0.232,
+      "family": "M",
+      "expression": "ts_decay_linear(vector_neut(group_rank(zscore(ts_mean(returns, 126) / (ts_std_dev(returns, 126) + 0.001)) - 1 * zscore(ts_mean(returns, 5) / (ts_std_dev(returns, 20) + 0.001)), subindustry), rank(ts_std_dev(returns, 60))), 5)",
+      "ingested_at_utc": "2026-12-13T20:19:21.890155+00:00"
+    },
+    "B|f1=3,f2=5,wb=0.43,a=0.14,m=3": {
+      "sharpe": 2.96,
+      "fitness": 1.72,
+      "turnover": 0.237,
+      "family": "B",
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.43 * zscore(-ts_zscore(debt / (abs(equity) + 1), 63)) + 0.57 * zscore(-(close - open) / (high - low + 0.01)), subindustry), rank(ts_mean(returns, 20))), 13)",
+      "ingested_at_utc": "2026-12-13T20:20:28.229071+00:00"
+    },
+    "R|sub=2,a=0.39,dir=1,m=0": {
+      "sharpe": 2.16,
+      "fitness": 1.4,
+      "turnover": 0.284,
+      "family": "R",
+      "expression": "ts_decay_linear(vector_neut(group_rank(rank(operating_income / (abs(sales) + 1)) * rank(-abs(returns) / (volume / (adv20 + 1) + 0.01)), subindustry), rank(ts_std_dev(returns, 60))), 4)",
+      "ingested_at_utc": "2026-12-13T20:22:38.535258+00:00"
+    }
+  }
+}

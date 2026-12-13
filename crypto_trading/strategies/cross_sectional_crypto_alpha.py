@@ -61,6 +61,7 @@ class CrossSectionalCryptoAlpha:
         highs: dict[str, pd.Series] = {}
         lows: dict[str, pd.Series] = {}
         fundings: dict[str, pd.Series] = {}
+        basis_map: dict[str, pd.Series] = {}
         oi_chg: dict[str, pd.Series] = {}
         min_bars = (
             max(self.fib_window, 60) + 5
@@ -86,6 +87,12 @@ class CrossSectionalCryptoAlpha:
                     fr.rolling(self.funding_z_window, min_periods=24).std(ddof=1) + 1e-8
                 )
                 fundings[sym] = fr_z
+            if "basis" in df.columns:
+                bs_raw = pd.to_numeric(df["basis"], errors="coerce")
+                bs_z = (bs_raw - bs_raw.rolling(self.funding_z_window, min_periods=24).mean()) / (
+                    bs_raw.rolling(self.funding_z_window, min_periods=24).std(ddof=1) + 1e-8
+                )
+                basis_map[sym] = bs_z
             if "open_interest" in df.columns:
                 oi = pd.to_numeric(df["open_interest"], errors="coerce")
                 oi_chg[sym] = oi.pct_change(24).replace([np.inf, -np.inf], np.nan)
@@ -112,10 +119,23 @@ class CrossSectionalCryptoAlpha:
                 l_min = float(low_panel[sym].tail(self.fib_window).min())
                 last_c = float(c_s.iloc[-1])
                 retr = 1.0 - ((last_c - l_min) / max(h_max - l_min, 1e-9))
-                # Presto Fib-band scoring: overweight Golden Pocket (0.618-0.786) dip longs and stretched 0.236 resistance shorts
-                fib_dist = (retr - 0.50) * 2.0 + 0.35 * (retr - 0.618)
-                mom_hint = float(r.tail(min(self.mom_window, len(r))).sum()) / max(vol / np.sqrt(self.bars_per_year), 1e-6)
-                fib_pos = 0.70 * fib_dist + 0.30 * float(np.tanh(mom_hint))
+                # P270_TREND_ALIGNED_FIB_ALPHA: Trend-confirmed Golden Pocket + risk-adjusted momentum
+                # Avoid catching falling knives (retr > 0.85) and avoid shorting breakout leaders (retr < 0.15).
+                mom_hint = float(r.tail(min(self.mom_window, len(r))).sum()) / max(
+                    vol / np.sqrt(self.bars_per_year / max(1.0, float(min(self.mom_window, len(r))))),
+                    1e-6,
+                )
+                mom_score = float(np.tanh(mom_hint * 0.5))
+                if retr > 0.85:
+                    gp_quality = -0.60 * min(1.0, (retr - 0.85) / 0.15)
+                elif retr < 0.15:
+                    gp_quality = 0.60 * min(1.0, (0.15 - retr) / 0.15)
+                elif 0.50 <= retr <= 0.786:
+                    # Golden Pocket pullback long quality only when medium-term momentum is not collapsing
+                    gp_quality = 0.50 * max(-0.5, min(1.0, mom_score + 0.25))
+                else:
+                    gp_quality = (0.50 - retr) * 0.60
+                fib_pos = 0.60 * mom_score + 0.40 * gp_quality
                 if np.isfinite(fib_pos):
                     factor_vals[sym] = fib_pos
                     realized_vol[sym] = vol
@@ -156,6 +176,14 @@ class CrossSectionalCryptoAlpha:
                         oi_boost = 1.0 + 0.25 * np.sign(last_oi.reindex(crowd_score.index).fillna(0.0))
                         crowd_score = crowd_score * oi_boost
                 scores = 0.65 * scores + 0.35 * crowd_score.reindex(scores.index).fillna(0.0)
+        if len(basis_map) >= 3:
+            last_bz = pd.Series(
+                {s: float(v.iloc[-1]) for s, v in basis_map.items() if s in scores.index and np.isfinite(v.iloc[-1])}
+            )
+            if len(last_bz) >= 3:
+                # Contango/basis carry tilt: positive cash-and-carry yield on discounted spot / bounded basis
+                carry_tilt = -(last_bz.rank(pct=True) - 0.5)
+                scores = 0.85 * scores + 0.15 * carry_tilt.reindex(scores.index).fillna(0.0)
 
         q_hi = scores.quantile(1.0 - self.long_short_quantile)
         q_lo = scores.quantile(self.long_short_quantile)
@@ -180,7 +208,20 @@ class CrossSectionalCryptoAlpha:
         cov_mat = sub_ret.cov().to_numpy() * self.bars_per_year
         raw_var = float(w_ser.to_numpy() @ cov_mat @ w_ser.to_numpy())
         port_vol = float(np.sqrt(raw_var)) if (np.isfinite(raw_var) and raw_var > 1e-12) else 1e-6
-        scale = min(1.5, self.target_ann_vol / port_vol)
+        # Crypto KB volatility_and_tail_risk ("Volatility Targeting Is Trendy"):
+        # Dampen vol-target expansion when short/long vol ratio spikes or leverage-effect corr(ret, |ret|) >= 0.
+        eff_target_vol = self.target_ann_vol
+        ew_port_ret = ret_panel[w_ser.index].fillna(0.0).mean(axis=1)
+        if len(ew_port_ret) >= 60:
+            v_short = float(ew_port_ret.tail(24).std(ddof=1))
+            v_long = float(ew_port_ret.tail(180).std(ddof=1))
+            if np.isfinite(v_short) and np.isfinite(v_long) and v_long > 1e-8 and (v_short / v_long) > 1.25:
+                eff_target_vol *= max(0.55, 1.25 / (v_short / v_long))
+            tail_r = ew_port_ret.tail(180)
+            lev_corr = float(tail_r.corr(tail_r.abs()))
+            if np.isfinite(lev_corr) and lev_corr > 0.05:
+                eff_target_vol *= max(0.75, 1.0 - min(0.25, lev_corr * 0.5))
+        scale = min(1.5, eff_target_vol / port_vol)
         w_final = (w_ser * scale).clip(-self.max_weight_per_asset, self.max_weight_per_asset)
         # P151 / P229: Preserve dollar-neutrality after weight clipping (2-pass residual recenter)
         for _ in range(2):
@@ -199,13 +240,22 @@ class CrossSectionalStatArbRunner:
         *,
         universe: Sequence[str] = STATARB_ALT_UNIVERSE,
         excluded_symbols: Sequence[str] = (),
-        rebalance_interval_sec: float = 72.0 * 3600.0,
+        rebalance_interval_sec: float = 24.0 * 3600.0,
         gross_sleeve_pct: float = 0.25,
         min_trade_notional_usdt: float = 25.0,
         state_path: str | Path | None = None,
         order_manager: Any | None = None,
+        leg_stop_loss_pct: float | None = None,
+        leg_take_profit_pct: float | None = None,
+        min_rebalance_edge_bps: float = 7.0,
     ) -> None:
+        # P274_PROFIT_LOCK_AND_SAFETY
         self.order_manager = order_manager
+        self.min_rebalance_edge_bps = max(0.0, float(min_rebalance_edge_bps))
+        _env_sl = float(os.getenv("STATARB_LEG_STOP_LOSS_PCT", "0.05") or "0.05")
+        self.leg_stop_loss_pct = max(0.02, min(0.25, float(leg_stop_loss_pct if leg_stop_loss_pct is not None else _env_sl)))
+        _env_tp = float(os.getenv("STATARB_LEG_TAKE_PROFIT_PCT", "0.10") or "0.10")
+        self.leg_take_profit_pct = max(0.04, min(0.50, float(leg_take_profit_pct if leg_take_profit_pct is not None else _env_tp)))
         excl = {self._norm_sym(s) for s in (excluded_symbols or ())}
         self.universe: tuple[str, ...] = tuple(
             self._norm_sym(s) for s in universe if self._norm_sym(s) not in excl
@@ -253,9 +303,16 @@ class CrossSectionalStatArbRunner:
             "failed_orders": int(failed_orders),
             "weights": dict(weights),
         }
-        tmp_path = self.state_path.with_suffix(".tmp")
-        tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8", newline="\n")
-        os.replace(tmp_path, self.state_path)
+        tmp_path = self.state_path.parent / f".{self.state_path.name}.{os.getpid()}.tmp"
+        try:
+            tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8", newline="\n")
+            os.replace(tmp_path, self.state_path)
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
 
     def maybe_rebalance(
         self,
@@ -301,6 +358,7 @@ class CrossSectionalStatArbRunner:
             return None
 
         remote_pos: dict[str, float] = {}
+        remote_entry: dict[str, float] = {}
         try:
             for rp in (adapter.fetch_positions() or []):
                 ns = self._norm_sym(str(rp.get("symbol", "")))
@@ -308,6 +366,7 @@ class CrossSectionalStatArbRunner:
                 sd = str(rp.get("side", "LONG")).upper()
                 if ns in self.universe and amt > 0.0:
                     remote_pos[ns] = amt if sd in ("LONG", "BUY") else -amt
+                    remote_entry[ns] = float(rp.get("entryPrice") or rp.get("entry_price") or 0.0)
         except Exception as _pos_exc:
             if bot_logger:
                 bot_logger.warning(f"[STATARB_POS_WARN] {_pos_exc}")
@@ -331,10 +390,14 @@ class CrossSectionalStatArbRunner:
             delta_notional = target_notional - cur_notional
             if abs(delta_notional) < self.min_trade_notional_usdt:
                 continue
-            # P170_STATARB_DEADBAND_15PCT: Skip minor same-sign weight drifts (<15%) to slash fee churn
+            # P270_STATARB_DEADBAND_25PCT + P275_MAKER_FEE_PROTECTION:
+            # Skip minor same-sign drifts (<25%) and marginal low-score churn where round-trip maker cost > expected edge.
             if cur_notional != 0.0 and (cur_notional * target_notional) > 0.0:
-                if abs(delta_notional) < (0.15 * abs(cur_notional)):
+                if abs(delta_notional) < (0.25 * abs(cur_notional)):
                     continue
+                if self.min_rebalance_edge_bps > 0.0 and abs(float(w)) * 100.0 < (self.min_rebalance_edge_bps * 0.10):
+                    if abs(delta_notional) < (0.40 * abs(cur_notional)):
+                        continue
             spec = get_instrument_spec(sym)
             try:
                 qty = float(spec.normalize_quantity(abs(delta_notional) / px))
@@ -390,6 +453,23 @@ class CrossSectionalStatArbRunner:
                         )
                 else:
                     executed += 1
+                    _ord_status = str(ord_res.get("status") or "").strip().lower() if isinstance(ord_res, dict) else ""
+                    _ord_filled = float(ord_res.get("filled") or 0.0) if isinstance(ord_res, dict) else 0.0
+                    if _placed_maker and _ord_status in {"open", "new", "accepted", "pending"} and _ord_filled <= 0.0:
+                        if bot_logger:
+                            bot_logger.info(f"[STATARB_MAKER_OPEN] {sym} {side} qty={qty} status={_ord_status}; awaiting fill")
+                    else:
+                        self._record_statarb_fill(
+                            sym=sym,
+                            side=side,
+                            qty=float(qty),
+                            ref_px=float(px),
+                            cur_qty=float(remote_pos.get(sym, 0.0)),
+                            entry_px=float(remote_entry.get(sym, 0.0)),
+                            ord_res=ord_res if isinstance(ord_res, dict) else {},
+                            is_maker=bool(_placed_maker),
+                            reason="statarb_rebalance",
+                        )
             except Exception as _ord_exc:
                 failed += 1
                 if bot_logger:
@@ -399,3 +479,208 @@ class CrossSectionalStatArbRunner:
             bot_logger.info(f"[STATARB_FIB_REBALANCE] mode={mode_str} orders={executed} failed={failed} weights={weights}")
         self._save_state(weights, now_ts, failed_orders=failed)
         return weights
+    @staticmethod
+    def _record_statarb_fill(
+        *,
+        sym: str,
+        side: str,
+        qty: float,
+        ref_px: float,
+        cur_qty: float,
+        entry_px: float,
+        ord_res: Mapping[str, Any],
+        is_maker: bool,
+        reason: str = "statarb_rebalance",
+    ) -> dict[str, Any]:
+        """P270: Record StatArb order (with fee) and closing trade_log (net PnL) into SQLite."""
+        raw_fill_px = (
+            ord_res.get("average")
+            or ord_res.get("fill_price")
+            or ord_res.get("price")
+            or ref_px
+        )
+        try:
+            _px_cand = float(raw_fill_px)
+            fill_px = _px_cand if (np.isfinite(_px_cand) and _px_cand > 0.0) else float(ref_px)
+        except (TypeError, ValueError):
+            fill_px = float(ref_px)
+        if not np.isfinite(fill_px) or fill_px <= 0.0:
+            return {"order_recorded": False, "close_recorded": False, "fee_usdt": 0.0, "net_pnl_usdt": 0.0}
+        notional = abs(float(qty) * fill_px)
+        fee_obj = ord_res.get("fee")
+        fee_usdt = 0.0
+        if isinstance(fee_obj, Mapping) and fee_obj.get("cost") is not None:
+            try:
+                _fc = abs(float(fee_obj.get("cost") or 0.0))
+                fee_usdt = _fc if np.isfinite(_fc) else 0.0
+            except (TypeError, ValueError):
+                fee_usdt = 0.0
+        elif ord_res.get("fee_usdt") is not None:
+            try:
+                _fc = abs(float(ord_res.get("fee_usdt") or 0.0))
+                fee_usdt = _fc if np.isfinite(_fc) else 0.0
+            except (TypeError, ValueError):
+                fee_usdt = 0.0
+        if fee_usdt <= 0.0 and notional > 0.0:
+            fee_rate = 0.0002 if is_maker else 0.0005
+            fee_usdt = notional * fee_rate
+        exch_oid = str(ord_res.get("order_id") or ord_res.get("id") or "")
+        order_type = "limit" if is_maker else "market"
+
+        persisted = {"order_recorded": False, "close_recorded": False, "fee_usdt": round(fee_usdt, 6), "net_pnl_usdt": 0.0}
+        try:
+            from data_persistence.gdrive_sync import LocalPersistenceService
+            svc = LocalPersistenceService()
+            svc.record_order(
+                symbol=sym,
+                side=side,
+                order_type=order_type,
+                price=round(fill_px, 6),
+                amount=round(float(qty), 6),
+                status="FILLED",
+                exchange_order_id=exch_oid or None,
+                cost=round(notional, 4),
+                fee=round(fee_usdt, 6),
+                reason=reason,
+            )
+            persisted["order_recorded"] = True
+            is_closing = (cur_qty > 0.0 and side == "SELL") or (cur_qty < 0.0 and side == "BUY")
+            if is_closing:
+                closed_qty = min(abs(cur_qty), float(qty))
+                if closed_qty > 0.0 and entry_px > 0.0:
+                    direction = 1.0 if cur_qty > 0.0 else -1.0
+                    gross_pnl = closed_qty * (fill_px - entry_px) * direction
+                    close_fee = fee_usdt * (closed_qty / max(float(qty), 1e-12))
+                    net_pnl = gross_pnl - close_fee
+                    pnl_pct = ((fill_px - entry_px) / entry_px) * 100.0 * direction
+                    action_lbl = "CLOSE_LONG" if cur_qty > 0.0 else "CLOSE_SHORT"
+                    svc.record_trade_log(
+                        symbol=sym,
+                        action=action_lbl,
+                        side=side,
+                        price=round(fill_px, 6),
+                        amount=round(closed_qty, 6),
+                        pnl=round(net_pnl, 4),
+                        pnl_pct=round(pnl_pct, 4),
+                        reason=reason,
+                    )
+                    persisted["close_recorded"] = True
+                    persisted["net_pnl_usdt"] = round(net_pnl, 4)
+        except Exception as _rec_exc:
+            _logger.debug("StatArb SQLite fill record skipped for %s: %s", sym, _rec_exc)
+        return persisted
+
+    def check_and_cut_losers(
+        self,
+        *,
+        adapter: Any | None = None,
+        recon_svc: Any | None = None,
+        mode_str: str = "LOCAL_PAPER",
+        bot_logger: logging.Logger | None = None,
+    ) -> list[dict[str, Any]]:
+        """P270: Per-cycle hard stop-loss guard for open StatArb legs so single losers cannot bleed for 72h."""
+        if adapter is None or "LOCAL_PAPER" in str(mode_str).upper():
+            return []
+        if recon_svc is not None and hasattr(recon_svc, "is_ready_for_trading") and not recon_svc.is_ready_for_trading():
+            return []
+        if getattr(adapter, "mock_mode", True) or not getattr(adapter, "is_connected", False):
+            return []
+        cuts: list[dict[str, Any]] = []
+        try:
+            positions = adapter.fetch_positions() or []
+        except Exception as _exc:
+            _logger.debug("StatArb leg SL fetch_positions skipped: %s", _exc)
+            return []
+        for rp in positions:
+            if not isinstance(rp, Mapping):
+                continue
+            ns = self._norm_sym(str(rp.get("symbol", "")))
+            if ns not in self.universe:
+                continue
+            try:
+                raw_amt = rp.get("contracts")
+                if raw_amt is None:
+                    raw_amt = rp.get("amount")
+                if raw_amt is None:
+                    raw_amt = rp.get("positionAmt")
+                amt_signed = float(raw_amt or 0.0)
+                qty = abs(amt_signed)
+                entry_px = float(rp.get("entryPrice") or rp.get("entry_price") or 0.0)
+                mark_px = float(rp.get("markPrice") or rp.get("mark_price") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if not (np.isfinite(qty) and np.isfinite(entry_px) and np.isfinite(mark_px)):
+                continue
+            if qty <= 0.0 or entry_px <= 0.0 or mark_px <= 0.0:
+                continue
+            raw_sd = str(rp.get("side") or "").strip().upper()
+            if raw_sd in ("LONG", "BUY"):
+                is_long = True
+                sd = "LONG"
+            elif raw_sd in ("SHORT", "SELL"):
+                is_long = False
+                sd = "SHORT"
+            else:
+                is_long = amt_signed >= 0.0
+                sd = "LONG" if is_long else "SHORT"
+            ret = ((mark_px - entry_px) / entry_px) if is_long else ((entry_px - mark_px) / entry_px)
+            if not np.isfinite(ret):
+                continue
+            if ret <= -float(self.leg_stop_loss_pct):
+                trigger = "stop_loss"
+                close_reason = "statarb_leg_stop_loss"
+                tag_prefix = "sa_sl"
+            elif ret >= float(self.leg_take_profit_pct):
+                trigger = "take_profit"
+                close_reason = "statarb_leg_take_profit"
+                tag_prefix = "sa_tp"
+            else:
+                continue
+            close_side = "SELL" if is_long else "BUY"
+            try:
+                _om = getattr(self, "order_manager", None)
+                if _om is not None and hasattr(_om, "execute_with_idempotency"):
+                    ord_res = _om.execute_with_idempotency(
+                        client=adapter,
+                        symbol=ns,
+                        side=close_side,
+                        order_type="market",
+                        amount=qty,
+                        price=mark_px,
+                        reduce_only=True,
+                        post_only=False,
+                        time_in_force="IOC",
+                        client_tag=f"{tag_prefix}_{int(time.time() // 60)}_{ns}",
+                    )
+                else:
+                    ord_res = adapter.place_order(
+                        symbol=ns,
+                        side=close_side,
+                        order_type="market",
+                        amount=qty,
+                        reduce_only=True,
+                    )
+                if isinstance(ord_res, dict) and ord_res.get("success") is False:
+                    if bot_logger:
+                        bot_logger.warning(f"[STATARB_LEG_{trigger.upper()}_FAIL] {ns} {close_side} qty={qty}: {ord_res}")
+                    continue
+                rec = self._record_statarb_fill(
+                    sym=ns,
+                    side=close_side,
+                    qty=qty,
+                    ref_px=mark_px,
+                    cur_qty=(qty if is_long else -qty),
+                    entry_px=entry_px,
+                    ord_res=ord_res if isinstance(ord_res, dict) else {},
+                    is_maker=False,
+                    reason=close_reason,
+                )
+                cuts.append({"symbol": ns, "side": close_side, "qty": qty, "trigger": trigger, "ret_pct": round(ret * 100.0, 2), **rec})
+                if bot_logger:
+                    bot_logger.warning(
+                        f"[STATARB_LEG_{trigger.upper()}] {ns} {sd} ret={ret*100.0:+.2f}% -> closed qty={qty} net_pnl={rec.get('net_pnl_usdt')}"
+                    )
+            except Exception as _sl_exc:
+                if bot_logger:
+                    bot_logger.warning(f"[STATARB_LEG_SL_ERR] {ns}: {_sl_exc}")
+        return cuts

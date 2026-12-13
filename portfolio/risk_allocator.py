@@ -234,6 +234,7 @@ class PortfolioRiskAllocator:
         proposed_side: str = "LONG",
         above_principal: bool = False,
         allow_pyramid_leverage: bool = False,
+        slot_exempt_symbols: Sequence[str] | set[str] | None = None,
     ) -> PortfolioAllocationDecision:
         if (
             not _is_finite_number(requested_notional_usdt)
@@ -324,12 +325,16 @@ class PortfolioRiskAllocator:
             return PortfolioAllocationDecision(False, symbol, 0.0, "ZERO_EQUITY")
 
         open_syms = {k for k, v in norm_positions.items() if abs(v) >= DEFAULT_DUST_NOTIONAL_USDT}
-        if norm_sym not in open_syms and len(open_syms) >= self.max_open_positions:
+        # P270_STATARB_SLOT_EXEMPT: Exclude market-neutral StatArb sleeve symbols from directional slot count
+        # while still counting their gross notional in current_total below.
+        _slot_exempt = {_normalize_symbol(s) for s in (slot_exempt_symbols or ()) if str(s or '').strip()}
+        counted_open_syms = {k for k in open_syms if k not in _slot_exempt}
+        if norm_sym not in open_syms and norm_sym not in _slot_exempt and len(counted_open_syms) >= self.max_open_positions:
             return PortfolioAllocationDecision(
                 allowed=False,
                 symbol=symbol,
                 approved_notional_usdt=0.0,
-                reason=f"MAX_OPEN_POSITIONS_REACHED:{len(open_syms)}/{self.max_open_positions}",
+                reason=f"MAX_OPEN_POSITIONS_REACHED:{len(counted_open_syms)}/{self.max_open_positions}",
             )
 
         current_total = sum(abs(v) for v in norm_positions.values() if abs(v) >= DEFAULT_DUST_NOTIONAL_USDT)
@@ -420,17 +425,49 @@ def compute_hrp_herc_weights(
         weights = {s: eq for s in symbols}
     else:
         raw = {s: inv_v[s] / tot for s in symbols}
-        clipped = {s: max(min_w, min(max_w, w)) for s, w in raw.items()}
-        ctot = sum(clipped.values())
-        if not math.isfinite(ctot) or ctot <= 0.0:
-            eq = round(1.0 / len(symbols), 6)
-            weights = {s: eq for s in symbols}
+        n_sym = len(symbols)
+        if min_w * n_sym <= 1.0 <= max_w * n_sym:
+            # Exact bounded-simplex projection so min_weight / max_weight are never violated after renormalization
+            cur = dict(raw)
+            for _ in range(n_sym + 2):
+                cur = {s: max(min_w, min(max_w, w)) for s, w in cur.items()}
+                residual = 1.0 - sum(cur.values())
+                if abs(residual) <= 1e-12:
+                    break
+                if residual > 0.0:
+                    free = [s for s in symbols if cur[s] < max_w - 1e-12]
+                    headroom = sum(max_w - cur[s] for s in free)
+                else:
+                    free = [s for s in symbols if cur[s] > min_w + 1e-12]
+                    headroom = sum(cur[s] - min_w for s in free)
+                if not free or headroom <= 1e-12:
+                    break
+                free_tot = sum(cur[s] for s in free)
+                if free_tot > 1e-12:
+                    for s in free:
+                        cur[s] += residual * (cur[s] / free_tot)
+                else:
+                    step = residual / len(free)
+                    for s in free:
+                        cur[s] += step
+            weights = {s: round(max(min_w, min(max_w, cur[s])), 6) for s in symbols}
         else:
-            weights = {s: round(w / ctot, 6) for s, w in clipped.items()}
+            clipped = {s: max(min_w, min(max_w, w)) for s, w in raw.items()}
+            ctot = sum(clipped.values())
+            if not math.isfinite(ctot) or ctot <= 0.0:
+                eq = round(1.0 / n_sym, 6)
+                weights = {s: eq for s in symbols}
+            else:
+                weights = {s: round(w / ctot, 6) for s, w in clipped.items()}
     diff = round(1.0 - sum(weights.values()), 6)
     if diff != 0.0 and weights:
-        top_sym = max(weights, key=lambda k: weights[k])
-        weights[top_sym] = round(max(0.0, weights[top_sym] + diff), 6)
+        if diff > 0.0:
+            cands = [s for s in weights if weights[s] + diff <= max_w + 1e-9] or list(weights.keys())
+            adj_sym = max(cands, key=lambda k: weights[k])
+        else:
+            cands = [s for s in weights if weights[s] + diff >= min_w - 1e-9] or list(weights.keys())
+            adj_sym = max(cands, key=lambda k: weights[k])
+        weights[adj_sym] = round(max(0.0, weights[adj_sym] + diff), 6)
     return weights
 
 

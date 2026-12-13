@@ -41,18 +41,10 @@ from worldquant_brain.consultant_rules import (
 TZ_TAIPEI = timezone(timedelta(hours=8))
 
 
+from quant_core.io_utils import atomic_write_json
+
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
-    try:
-        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except Exception as _unlink_exc:
-                _logger.debug("Temp capabilities file unlink skipped: %s", _unlink_exc)
+    atomic_write_json(path, payload, indent=2, ensure_ascii=False, trailing_newline=False)
 
 
 def harvest_platform_capabilities(client: BrainClient) -> dict[str, Any]:
@@ -156,53 +148,11 @@ def harvest_platform_capabilities(client: BrainClient) -> dict[str, Any]:
             "accessible": False,
         }
         try:
-            all_results: list[dict[str, Any]] = []
-            seen_ds_ids: set[str] = set()
-            total_count: int | None = None
-            offset = 0
-            next_url: str | None = None
-            for page_idx in range(max_dataset_pages):
-                if next_url:
-                    url = f"{base}{next_url}" if next_url.startswith("/") else next_url
-                    r_ds = sess.get(url, timeout=20)
-                else:
-                    params = {
-                        "instrumentType": "EQUITY",
-                        "region": reg_code,
-                        "delay": 1,
-                        "universe": prof.default_universe,
-                        "limit": page_limit,
-                        "offset": offset,
-                    }
-                    r_ds = sess.get(f"{base}/data-sets", params=params, timeout=20)
-                if r_ds.status_code != 200:
-                    if page_idx > 0:
-                        reg_entry["error"] = f"HTTP {r_ds.status_code} on page {page_idx + 1}"
-                    else:
-                        reg_entry["error"] = f"HTTP {r_ds.status_code}"
-                    break
-                payload = r_ds.json() or {}
-                results = payload.get("results") or []
-                if total_count is None and payload.get("count") is not None:
-                    total_count = int(payload.get("count") or 0)
-                if not results:
-                    break
-                for d in results:
-                    ds_id = str(d.get("id") or "")
-                    if ds_id:
-                        if ds_id in seen_ds_ids:
-                            continue
-                        seen_ds_ids.add(ds_id)
-                    all_results.append(d)
-                raw_next = payload.get("next")
-                next_url = str(raw_next).strip() if raw_next else None
-                if next_url:
-                    continue
-                offset += len(results)
-                if total_count is not None and len(all_results) >= total_count:
-                    break
-                if len(results) < page_limit:
-                    break
+            all_results, total_count, d1_err = _fetch_datasets_for_delay(
+                reg_code, prof.default_universe, 1
+            )
+            if d1_err:
+                reg_entry["error"] = d1_err
             reg_entry["accessible"] = len(all_results) > 0
             reg_entry["datasets_count"] = int(total_count if total_count is not None else len(all_results))
             if reg_code in ("USA", "CHN"):

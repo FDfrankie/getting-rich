@@ -46,9 +46,9 @@ def trade_when_mask(
     """Causal equivalent of BRAIN trade_when(trigger, signal, exit_trigger)."""
     trig = trigger.astype("boolean").fillna(False).astype(bool)
     if isinstance(signal, pd.DataFrame):
-        sig = signal.apply(pd.to_numeric, errors="coerce")
+        sig = signal.apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
     else:
-        sig = pd.to_numeric(signal, errors="coerce")
+        sig = pd.to_numeric(signal, errors="coerce").replace([np.inf, -np.inf], np.nan)
     out = sig.where(trig)
     if exit_trigger is not None:
         exit_mask = exit_trigger.astype("boolean").fillna(False).astype(bool)

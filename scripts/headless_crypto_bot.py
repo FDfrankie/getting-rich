@@ -128,25 +128,9 @@ from crypto_trading.settings import TradingMode, get_settings
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
-    try:
-        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8", newline="\n")
-        backoffs = (0.05, 0.10, 0.20)
-        for attempt in range(4):
-            try:
-                os.replace(tmp, path)
-                break
-            except PermissionError:
-                if attempt >= 3:
-                    raise
-                time.sleep(backoffs[attempt])
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except Exception as _unlink_exc:
-                logging.getLogger("HeadlessCryptoBot").warning("Failed cleaning temp file %s: %s", tmp, _unlink_exc)
+    from quant_core.io_utils import atomic_write_json
+
+    atomic_write_json(path, payload, indent=2, ensure_ascii=False, trailing_newline=False, max_retries=4)
 
 
 def acquire_single_instance_lock(lock_path: str | Path | None = None) -> Any:
@@ -754,6 +738,7 @@ def _run_headless_crypto_loop(
         try:
             step_results = mgr.step_all()
             if isinstance(step_results, dict):
+                _skipped_gate = []
                 for _rsym, _rinfo in step_results.items():
                     if isinstance(_rinfo, dict) and _rinfo.get("ok") is False:
                         _emit_log(
@@ -761,11 +746,27 @@ def _run_headless_crypto_loop(
                             "error",
                             f"[CRYPTO_STEP_ERROR] cycle={cycle} symbol={_rsym} error={_rinfo.get('error')}",
                         )
+                    elif isinstance(_rinfo, dict) and _rinfo.get("skipped_by_portfolio_gate"):
+                        _skipped_gate.append(f"{_rsym}({_rinfo.get('reason')})")
+                if _skipped_gate and (cycle == 1 or cycle % 60 == 0):
+                    _emit_log(
+                        bot_logger,
+                        "warning",
+                        f"[CRYPTO_PORTFOLIO_GATE_SKIP] cycle={cycle} skipped={', '.join(_skipped_gate)}",
+                    )
         except Exception as exc:
             err_msg = f"[CRYPTO_CYCLE_ERROR] cycle={cycle} error={exc}"
             _emit_log(bot_logger, "error", err_msg)
         if _statarb_runner is not None:
             try:
+                # P270_HEADLESS_STATARB_SL_AND_GATE_LOG: Per-cycle StatArb leg stop-loss guard
+                if hasattr(_statarb_runner, "check_and_cut_losers"):
+                    _statarb_runner.check_and_cut_losers(
+                        adapter=_adapter,
+                        recon_svc=_recon_svc,
+                        mode_str=mode_str,
+                        bot_logger=bot_logger,
+                    )
                 _cur_eq = float((last_snap or {}).get("total_equity_usdt") or initial_eq or 0.0)
                 _statarb_runner.maybe_rebalance(
                     adapter=_adapter,

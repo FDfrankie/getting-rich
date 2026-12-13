@@ -390,6 +390,18 @@ if (-not $isDryRun) {
             Write-Audit "WARN P138 LINE reminder check failed: $($_.Exception.Message)"
         }
     }
+    # 4.6 Weekly SHADOW crypto_lgbm staleness retrain (P275, preserves approved_for_order_entry=false)
+    $lgbmManifest = "$dir\data_persistence\models\crypto_lgbm_manifest.json"
+    $retrainScript = Join-Path $dir "scripts\retrain_crypto_lgbm.py"
+    if ((Test-Path $retrainScript) -and ((-not (Test-Path $lgbmManifest)) -or (((Get-Date) - (Get-Item $lgbmManifest).LastWriteTime).TotalDays -ge 7))) {
+        try {
+            $rtOut = Join-Path $localLogsDir "retrain_crypto_lgbm.log"
+            Start-Process -FilePath $pyExe -ArgumentList "-B `"$retrainScript`" --if-stale" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $rtOut -RedirectStandardError $rtOut
+            Write-Audit "TRIGGERED background weekly crypto_lgbm SHADOW retrain"
+        } catch {
+            Write-Audit "WARN crypto_lgbm retrain trigger failed: $($_.Exception.Message)"
+        }
+    }
 }
 
 # 5. Drive Hygiene (keep SQLite & recursive __pycache__/.pytest_cache out of Google Drive)

@@ -1,0 +1,548 @@
+#!/usr/bin/env python3
+"""
+Antigravity Quant — Unified LINE Operations CLI (P275 SSOT)
+=============================================================
+Consolidates LINE biometrics reminder, 3x3 rich-menu provisioning, and
+Cloudflare Quick Tunnel webhook synchronization into one canonical CLI:
+
+  python -B scripts/line_ops_cli.py biometrics --check
+  python -B scripts/line_ops_cli.py rich-menu
+  python -B scripts/line_ops_cli.py tunnel
+"""
+from __future__ import annotations
+
+import argparse
+import atexit
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+from data_persistence.env_loader import load_quant_dotenv
+from quant_core.io_utils import atomic_write_json
+from scripts.line_webhook_server import ExclusiveThreadingHTTPServer, _parse_port
+
+# ---------------------------------------------------------------------------
+# 1. LINE 3x3 Dark-Theme Rich Menu (P250 / P259)
+# ---------------------------------------------------------------------------
+_COL_W = (833, 834, 833)
+_COL_X = (0, 833, 1667)
+_ROW_H = (562, 562, 562)
+_ROW_Y = (0, 562, 1124)
+
+BUTTON_CELLS: list[tuple[int, int, tuple[int, int, int], str, str, str]] = [
+    (0, 0, (46, 204, 113), "Persona 驗證", "Auto Poll / Reauth", "Persona 驗證"),
+    (1, 0, (52, 152, 219), "即時狀態", "Live Status / Queue", "即時狀態"),
+    (2, 0, (243, 156, 18), "收益報表", "BRAIN / Crypto PnL", "收益報表"),
+    (0, 1, (26, 188, 156), "套用最新補包", "Zero-agy One-Tap", "套用最新補包"),
+    (1, 1, (99, 102, 241), "補包清單", "Staging Installers", "補包清單"),
+    (2, 1, (155, 89, 182), "平滑重啟", "Safe Miner Restart", "平滑重啟"),
+    (0, 2, (16, 185, 129), "任務清單", "OWNER_INBOX Queue", "任務清單"),
+    (1, 2, (245, 158, 11), "今日已提交", "Today Submissions", "今日已提交"),
+    (2, 2, (56, 189, 248), "Labs 橋接", "Labs Bridge / Top 5", "Labs 橋接"),
+]
+
+RICH_MENU_SPEC = {
+    "size": {"width": 2500, "height": 1686},
+    "selected": True,
+    "name": "QuantOps_P259",
+    "chatBarText": "量化控制台",
+    "areas": [
+        {
+            "bounds": {
+                "x": _COL_X[col],
+                "y": _ROW_Y[row],
+                "width": _COL_W[col],
+                "height": _ROW_H[row],
+            },
+            "action": {"type": "message", "text": send_text},
+        }
+        for col, row, _accent, _title, _sub, send_text in BUTTON_CELLS
+    ],
+}
+
+
+def _load_rich_menu_fonts():
+    from PIL import ImageFont
+
+    for font_path in (
+        r"C:\Windows\Fonts\msjhbd.ttc",
+        r"C:\Windows\Fonts\msjh.ttc",
+        r"C:\Windows\Fonts\kaiu.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ):
+        if Path(font_path).is_file():
+            try:
+                return ImageFont.truetype(font_path, 64), ImageFont.truetype(font_path, 36)
+            except Exception:
+                continue
+    try:
+        return ImageFont.load_default(size=56), ImageFont.load_default(size=32)
+    except TypeError:
+        default = ImageFont.load_default()
+        return default, default
+
+
+def render_rich_menu_png(out_path: Path) -> Path:
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGB", (2500, 1686), (14, 18, 28))
+    draw = ImageDraw.Draw(img)
+    title_font, sub_font = _load_rich_menu_fonts()
+    for col, row, accent, title, sub, _send_text in BUTTON_CELLS:
+        x0 = _COL_X[col] + 16
+        y0 = _ROW_Y[row] + 14
+        x1 = _COL_X[col] + _COL_W[col] - 16
+        y1 = _ROW_Y[row] + _ROW_H[row] - 14
+        draw.rounded_rectangle([x0, y0, x1, y1], radius=30, fill=(24, 31, 46), outline=(54, 67, 92), width=4)
+        draw.rounded_rectangle([x0 + 28, y0 + 18, x1 - 28, y0 + 30], radius=6, fill=accent)
+        cx = (x0 + x1) // 2
+        cy = y0 + 175
+        draw.ellipse([cx - 56, cy - 56, cx + 56, cy + 56], outline=accent, width=10)
+        draw.ellipse([cx - 16, cy - 16, cx + 16, cy + 16], fill=accent)
+        draw.text((cx, y0 + 320), title, fill=(243, 246, 251), font=title_font, anchor="mm")
+        draw.text((cx, y0 + 408), sub, fill=(148, 163, 184), font=sub_font, anchor="mm")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(out_path, format="PNG")
+    return out_path
+
+
+def _rich_menu_api(
+    url: str,
+    token: str,
+    *,
+    method: str = "POST",
+    data: bytes | None = None,
+    content_type: str = "application/json",
+) -> dict:
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Authorization": f"Bearer {token}", "Content-Type": content_type},
+        method=method,
+    )
+    with urllib.request.urlopen(req, timeout=20) as r:
+        raw = r.read().decode("utf-8", errors="replace")
+        return json.loads(raw) if raw.strip() else {"ok": True}
+
+
+def run_rich_menu() -> int:
+    load_quant_dotenv(BASE_DIR, override=False)
+    token = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "").strip()
+    if not token:
+        print("ERROR: LINE_CHANNEL_ACCESS_TOKEN not set in .env", file=sys.stderr)
+        return 1
+    png_path = render_rich_menu_png(BASE_DIR / "_staging" / "rich_menu_p259.png")
+    try:
+        created = _rich_menu_api(
+            "https://api.line.me/v2/bot/richmenu",
+            token,
+            data=json.dumps(RICH_MENU_SPEC, ensure_ascii=False).encode("utf-8"),
+        )
+        rm_id = created["richMenuId"]
+        _rich_menu_api(
+            f"https://api-data.line.me/v2/bot/richmenu/{rm_id}/content",
+            token,
+            data=png_path.read_bytes(),
+            content_type="image/png",
+        )
+        _rich_menu_api(f"https://api.line.me/v2/bot/user/all/richmenu/{rm_id}", token, data=b"")
+    finally:
+        try:
+            png_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    try:
+        existing = _rich_menu_api("https://api.line.me/v2/bot/richmenu/list", token, method="GET").get("richmenus") or []
+        for old_rm in existing:
+            old_id = str(old_rm.get("richMenuId") or "")
+            if old_id and old_id != rm_id and str(old_rm.get("name") or "").startswith("QuantOps_"):
+                _rich_menu_api(f"https://api.line.me/v2/bot/richmenu/{old_id}", token, method="DELETE")
+    except Exception:
+        pass
+    print(json.dumps({"ok": True, "richMenuId": rm_id, "name": RICH_MENU_SPEC["name"]}, indent=2))
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# 2. LINE 4h Biometrics Reminder (P138)
+# ---------------------------------------------------------------------------
+def run_biometrics(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="LINE 4h BRAIN Biometrics Mobile Login Reminder")
+    parser.add_argument("--check", action="store_true", help="Check BRAIN auth state and send reminder if due")
+    parser.add_argument("--test", action="store_true", help="Send a one-off test LINE message now")
+    parser.add_argument("--force", action="store_true", help="Bypass quiet hours / cooldown / interval")
+    parser.add_argument("--dry-run", action="store_true", help="Evaluate without sending HTTP request")
+    args = parser.parse_args(argv)
+
+    load_quant_dotenv(BASE_DIR, override=False)
+
+    from notifications.line_notifier import (
+        DEFAULT_BRAIN_LOGIN_URL,
+        check_and_remind_brain_biometrics,
+        send_line_push_message,
+    )
+
+    if args.test:
+        msg = (
+            "[Antigravity Quant] LINE 4小時 BRAIN 登入提醒測試成功！\n"
+            f"手機登入捷徑：{DEFAULT_BRAIN_LOGIN_URL}"
+        )
+        res = {"dry_run": True, "message": msg} if args.dry_run else send_line_push_message(msg)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0 if (args.dry_run or res.get("ok")) else 1
+
+    res = check_and_remind_brain_biometrics(force=bool(args.force), dry_run=bool(args.dry_run))
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# 3. LINE Cloudflare Quick Tunnel Runner (P217)
+# ---------------------------------------------------------------------------
+_TRYCLOUDFLARE_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+_DEFAULT_CLOUDFLARED_PATHS = (
+    r"C:\Program Files (x86)\cloudflared\cloudflared.exe",
+    r"C:\Program Files\cloudflared\cloudflared.exe",
+)
+
+_STATE_LOCK = threading.Lock()
+_TUNNEL_STATE: dict = {
+    "ok": False,
+    "tunnel_url": "",
+    "webhook_endpoint": "",
+    "webhook_active": None,
+    "verified": False,
+    "last_error": "",
+    "updated_at_epoch": 0.0,
+}
+
+
+def resolve_cloudflared_bin() -> str | None:
+    found = shutil.which("cloudflared")
+    if found:
+        return found
+    candidates = list(_DEFAULT_CLOUDFLARED_PATHS)
+    local_app = os.getenv("LOCALAPPDATA", "").strip()
+    if local_app:
+        candidates.append(str(Path(local_app) / "Microsoft" / "WinGet" / "Links" / "cloudflared.exe"))
+    for path_str in candidates:
+        if Path(path_str).is_file():
+            return path_str
+    return None
+
+
+def extract_trycloudflare_url(text: str) -> str | None:
+    match = _TRYCLOUDFLARE_RE.search(str(text or ""))
+    return match.group(0) if match else None
+
+
+def _line_api(url: str, token: str, *, method: str = "GET", payload: dict | None = None) -> dict:
+    body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {"Authorization": f"Bearer {token}"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        raw = resp.read().decode("utf-8", errors="replace").strip()
+        return json.loads(raw) if raw else {"ok": True}
+
+
+def _wait_local_webhook(host: str, port: int, timeout_s: float = 15.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://{host}:{port}/health", timeout=2.0) as resp:
+                if 200 <= int(getattr(resp, "status", 200)) < 300:
+                    return True
+        except Exception:
+            time.sleep(1.0)
+    return False
+
+
+def sync_line_webhook_endpoint(
+    webhook_url: str,
+    token: str,
+    *,
+    retries: int = 12,
+    retry_delay: float = 5.0,
+    api_fn=_line_api,
+) -> dict:
+    if not token:
+        return {"ok": False, "endpoint": webhook_url, "verified": False, "error": "missing LINE_CHANNEL_ACCESS_TOKEN"}
+    last_err = ""
+    for attempt in range(max(1, retries)):
+        if attempt > 0:
+            time.sleep(retry_delay)
+        try:
+            api_fn(
+                "https://api.line.me/v2/bot/channel/webhook/endpoint",
+                token,
+                method="PUT",
+                payload={"endpoint": webhook_url},
+            )
+            test_res = api_fn(
+                "https://api.line.me/v2/bot/channel/webhook/test",
+                token,
+                method="POST",
+                payload={"endpoint": webhook_url},
+            )
+            info = api_fn(
+                "https://api.line.me/v2/bot/channel/webhook/endpoint",
+                token,
+                method="GET",
+            )
+            verified = bool(test_res.get("success"))
+            if verified:
+                return {
+                    "ok": True,
+                    "endpoint": info.get("endpoint") or webhook_url,
+                    "webhook_active": bool(info.get("active", False)),
+                    "verified": True,
+                    "test_result": test_res,
+                }
+            last_err = f"webhook test returned {test_res}"
+        except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError) as exc:
+            last_err = str(exc)
+    return {"ok": False, "endpoint": webhook_url, "verified": False, "error": last_err}
+
+
+def _persist_state(state_dir: Path, payload: dict) -> None:
+    try:
+        atomic_write_json(state_dir / "line_tunnel_state.json", payload, indent=2, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+class _TunnelHealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        if self.path.split("?", 1)[0].rstrip("/") in ("", "/health"):
+            with _STATE_LOCK:
+                body = json.dumps(_TUNNEL_STATE, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def log_message(self, format: str, *args) -> None:
+        return
+
+
+def _probe_public_health(tunnel_url: str, timeout_s: float = 10.0) -> tuple[bool, str]:
+    url = str(tunnel_url or "").strip().rstrip("/")
+    if not url:
+        return False, "empty_tunnel_url"
+    req = urllib.request.Request(
+        f"{url}/health",
+        headers={"User-Agent": "AntigravityQuant-TunnelProbe/1.0"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            status = int(getattr(resp, "status", 0))
+            body = resp.read().decode("utf-8", errors="replace")
+            if 200 <= status < 300 and '"ok": true' in body.lower():
+                return True, ""
+            return False, f"http_{status}"
+    except Exception as exc:
+        return False, str(exc)[:180]
+
+
+def _terminate_child(proc: subprocess.Popen | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=5)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def run_tunnel() -> int:
+    load_quant_dotenv(BASE_DIR, override=False)
+    cf_bin = resolve_cloudflared_bin()
+    if not cf_bin:
+        print("[LINE_TUNNEL] ERROR: cloudflared.exe not found", file=sys.stderr, flush=True)
+        return 1
+
+    host = os.getenv("LINE_WEBHOOK_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    webhook_port = _parse_port(os.getenv("LINE_WEBHOOK_PORT"), default=8788)
+    status_port = _parse_port(os.getenv("LINE_TUNNEL_STATUS_PORT"), default=8789)
+    default_state_dir = r"C:\quant_envs\state" if os.name == "nt" else str(Path.home() / ".quant_envs" / "state")
+    state_dir = Path((os.getenv("QUANT_LOCAL_STATE_DIR") or "").strip() or default_state_dir)
+
+    try:
+        srv = ExclusiveThreadingHTTPServer(("127.0.0.1", status_port), _TunnelHealthHandler)
+    except OSError as exc:
+        print(f"[LINE_TUNNEL] Status port 127.0.0.1:{status_port} already in use ({exc}); exiting.", flush=True)
+        return 0
+
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    stop_event = threading.Event()
+    current_child: list[subprocess.Popen | None] = [None]
+
+    def _cleanup(*_args) -> None:
+        stop_event.set()
+        _terminate_child(current_child[0])
+
+    atexit.register(_cleanup)
+    for sig_name in ("SIGINT", "SIGTERM"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            signal.signal(sig, lambda *_a: _cleanup())
+
+    try:
+        probe_interval = max(30.0, float(os.getenv("LINE_TUNNEL_PROBE_INTERVAL_SEC", "120") or "120"))
+    except ValueError:
+        probe_interval = 120.0
+    try:
+        max_probe_fails = max(2, int(os.getenv("LINE_TUNNEL_PROBE_MAX_FAILS", "3") or "3"))
+    except ValueError:
+        max_probe_fails = 3
+
+    def _public_liveness_loop() -> None:
+        consec_fails = 0
+        while not stop_event.wait(probe_interval):
+            child = current_child[0]
+            if child is None or child.poll() is not None:
+                consec_fails = 0
+                continue
+            with _STATE_LOCK:
+                cur_url = str(_TUNNEL_STATE.get("tunnel_url") or "")
+                cur_ok = bool(_TUNNEL_STATE.get("ok"))
+                updated_ep = float(_TUNNEL_STATE.get("updated_at_epoch") or 0.0)
+            age_s = time.time() - updated_ep if updated_ep > 0 else 0.0
+            if not cur_ok:
+                if updated_ep > 0 and age_s >= 90.0:
+                    print("[LINE_TUNNEL] P217: tunnel unverified >90s; recycling cloudflared...", flush=True)
+                    _terminate_child(child)
+                    consec_fails = 0
+                continue
+            ok_pub, err_pub = _probe_public_health(cur_url, timeout_s=10.0)
+            if ok_pub:
+                consec_fails = 0
+                continue
+            consec_fails += 1
+            print(f"[LINE_TUNNEL] P217 public probe failed ({consec_fails}/{max_probe_fails}): {err_pub}", flush=True)
+            if consec_fails >= max_probe_fails:
+                with _STATE_LOCK:
+                    _TUNNEL_STATE["ok"] = False
+                    _TUNNEL_STATE["verified"] = False
+                    _TUNNEL_STATE["last_error"] = f"public_probe_failed: {err_pub}"
+                    _TUNNEL_STATE["updated_at_epoch"] = time.time()
+                    snap = dict(_TUNNEL_STATE)
+                _persist_state(state_dir, snap)
+                print("[LINE_TUNNEL] P217: recycling dead Cloudflare Quick Tunnel...", flush=True)
+                _terminate_child(child)
+                consec_fails = 0
+
+    threading.Thread(target=_public_liveness_loop, daemon=True, name="line-tunnel-liveness").start()
+
+    backoff = 5.0
+    while not stop_event.is_set():
+        token = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "").strip()
+        cmd = [cf_bin, "tunnel", "--no-autoupdate", "--url", f"http://{host}:{webhook_port}"]
+        print(f"[LINE_TUNNEL] Starting: {' '.join(cmd)}", flush=True)
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=creationflags,
+        )
+        current_child[0] = proc
+        synced_url = ""
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            line = raw_line.rstrip("\r\n")
+            if line:
+                print(f"[cloudflared] {line}", flush=True)
+            url = extract_trycloudflare_url(line)
+            if url and url != synced_url:
+                synced_url = url
+                webhook_url = f"{url}/line/webhook"
+                load_quant_dotenv(BASE_DIR, override=False)
+                token = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "").strip()
+                _wait_local_webhook(host, webhook_port, timeout_s=15.0)
+                time.sleep(8.0)
+                res = sync_line_webhook_endpoint(webhook_url, token)
+                with _STATE_LOCK:
+                    _TUNNEL_STATE.update(
+                        {
+                            "ok": bool(res.get("ok")),
+                            "tunnel_url": url,
+                            "webhook_endpoint": webhook_url,
+                            "webhook_active": res.get("webhook_active"),
+                            "verified": bool(res.get("verified")),
+                            "last_error": str(res.get("error") or ""),
+                            "updated_at_epoch": time.time(),
+                        }
+                    )
+                    snapshot = dict(_TUNNEL_STATE)
+                _persist_state(state_dir, snapshot)
+                print(f"[LINE_TUNNEL] Sync result: {json.dumps(snapshot, ensure_ascii=False)}", flush=True)
+                if res.get("ok"):
+                    backoff = 5.0
+            if stop_event.is_set():
+                break
+        proc.wait()
+        current_child[0] = None
+        if stop_event.is_set():
+            break
+        with _STATE_LOCK:
+            _TUNNEL_STATE["ok"] = False
+            _TUNNEL_STATE["last_error"] = f"cloudflared exited with code {proc.returncode}"
+            _TUNNEL_STATE["updated_at_epoch"] = time.time()
+            exit_snap = dict(_TUNNEL_STATE)
+        _persist_state(state_dir, exit_snap)
+        print(f"[LINE_TUNNEL] cloudflared exited ({proc.returncode}); restarting in {backoff:.0f}s", flush=True)
+        stop_event.wait(backoff)
+        backoff = min(60.0, backoff * 2.0)
+
+    srv.shutdown()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if not raw or raw[0] not in ("biometrics", "rich-menu", "tunnel"):
+        parser = argparse.ArgumentParser(description="Antigravity Quant Unified LINE Ops CLI")
+        parser.add_argument("command", choices=("biometrics", "rich-menu", "tunnel"))
+        parser.parse_args(raw)
+        return 1
+    sub, rest = raw[0], raw[1:]
+    if sub == "biometrics":
+        return run_biometrics(rest)
+    if sub == "rich-menu":
+        return run_rich_menu()
+    return run_tunnel()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

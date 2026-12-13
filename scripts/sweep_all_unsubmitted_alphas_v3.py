@@ -50,21 +50,9 @@ ALL_REGIONS: tuple[str, ...] = (
 
 
 def _load_dotenv_if_present() -> None:
-    env_p = ROOT / ".env"
-    if not env_p.exists():
-        return
-    try:
-        from dotenv import load_dotenv
-        load_dotenv(env_p, override=False)
-    except Exception:
-        for line in env_p.read_text(encoding="utf-8", errors="ignore").splitlines():
-            s = line.strip()
-            if not s or s.startswith("#") or "=" not in s:
-                continue
-            k, v = s.split("=", 1)
-            k, v = k.strip(), v.strip().strip('"').strip("'")
-            if k and k not in os.environ:
-                os.environ[k] = v
+    from data_persistence.env_loader import load_quant_dotenv
+
+    load_quant_dotenv(ROOT, override=False)
 
 
 def _safe_float(v: Any, default: float = 0.0) -> float:

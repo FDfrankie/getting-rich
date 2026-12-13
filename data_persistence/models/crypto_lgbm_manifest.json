@@ -35,7 +35,7 @@
     "stoch_rsi_14",
     "cmf_20"
   ],
-  "trained_at": "2026-11-25T20:01:48.478268+00:00",
+  "trained_at": "2026-12-13T20:18:19.467437+00:00",
   "symbols": [
     "BTC/USDT",
     "ETH/USDT",
@@ -59,7 +59,6 @@
   "approved_for_inference": true,
   "approved_for_order_entry": false,
   "validation_gate_version": "model-governance-v2",
-  "rejection_reason": "PENDING_GLOBAL_DATE_LOAO_AND_STRESS_COST",
   "oos_metrics": {
     "mean_rank_ic": 0.018466244144981627,
     "mean_sharpe": 0.5071754925560171,

@@ -164,6 +164,19 @@ class MultiSymbolBotManager:
             )
             attach_bot_safety_context(sec_bot, reconciliation_service)
             self.bots[slot_key] = sec_bot
+        # P270_STATARB_SLOT_DECOUPLE: Track market-neutral StatArb sleeve symbols so they do not starve directional slots
+        self.statarb_symbols: set[str] = set()
+        if os.getenv("CROSS_SECTIONAL_STATARB_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on"):
+            try:
+                from crypto_trading.strategies.cross_sectional_crypto_alpha import STATARB_ALT_UNIVERSE
+                _managed_syms = {_normalize_usdt_symbol(str(getattr(b, "symbol", s)).split(":")[0]) for s, b in self.bots.items()}
+                self.statarb_symbols = {
+                    _normalize_usdt_symbol(s)
+                    for s in STATARB_ALT_UNIVERSE
+                    if _normalize_usdt_symbol(s) not in _managed_syms
+                }
+            except Exception:
+                self.statarb_symbols = set()
         if self.portfolio_allocator is None:
             _env_max_pos = int(os.getenv("CRYPTO_MAX_OPEN_POSITIONS", "4") or 4)
             self.portfolio_allocator = PortfolioRiskAllocator(max_open_positions=max(1, min(_env_max_pos, max(2, len(self.bots)))))
@@ -291,15 +304,28 @@ class MultiSymbolBotManager:
         if not is_reduce_only and realized_ann_vol is not None and realized_ann_vol > 1e-6:
             vol_mult = max(0.25, min(1.50, float(target_ann_vol) / float(realized_ann_vol)))
             scaled_req *= vol_mult
-        return self.portfolio_allocator.evaluate_allocation(
-            symbol=symbol,
-            requested_notional_usdt=scaled_req,
-            active_positions_notional=self.active_positions_notional(mark_prices),
-            is_reduce_only=is_reduce_only,
-            proposed_side=proposed_side,
-            above_principal=above_principal,
-            allow_pyramid_leverage=allow_pyramid_leverage,
-        )
+        _sa_exempt = getattr(self, "statarb_symbols", None) or set()
+        try:
+            return self.portfolio_allocator.evaluate_allocation(
+                symbol=symbol,
+                requested_notional_usdt=scaled_req,
+                active_positions_notional=self.active_positions_notional(mark_prices),
+                is_reduce_only=is_reduce_only,
+                proposed_side=proposed_side,
+                above_principal=above_principal,
+                allow_pyramid_leverage=allow_pyramid_leverage,
+                slot_exempt_symbols=_sa_exempt,
+            )
+        except TypeError:
+            return self.portfolio_allocator.evaluate_allocation(
+                symbol=symbol,
+                requested_notional_usdt=scaled_req,
+                active_positions_notional=self.active_positions_notional(mark_prices),
+                is_reduce_only=is_reduce_only,
+                proposed_side=proposed_side,
+                above_principal=above_principal,
+                allow_pyramid_leverage=allow_pyramid_leverage,
+            )
 
     def set_exchange_adapter(self, adapter: Any | None) -> None:
         self.exchange_adapter = adapter
@@ -397,12 +423,18 @@ class MultiSymbolBotManager:
                         btc_df_cache[bot_tf] = btc_df
 
                 try:
+                    _sa_exempt_set = getattr(self, "statarb_symbols", None) or set()
+                    _ext_non_sa_cnt = sum(
+                        1
+                        for _esym in (getattr(self, "external_positions_notional", None) or {})
+                        if _normalize_usdt_symbol(str(_esym).split(":")[0]) not in _sa_exempt_set
+                    )
                     _open_cnt = sum(
                         1
                         for _ob in self.bots.values()
                         if float(getattr(_ob, "position", 0.0) or 0.0) > 0.0
                         and str(getattr(_ob, "position_side", "FLAT") or "FLAT").upper() != "FLAT"
-                    ) + len(getattr(self, "external_positions_notional", None) or {})
+                    ) + _ext_non_sa_cnt
                     bot._manager_open_positions_count = int(_open_cnt)
                     _active_map = self.active_positions_notional(mark_prices)
                     _other_notional = sum(

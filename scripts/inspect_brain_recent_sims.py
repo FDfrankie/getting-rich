@@ -2,6 +2,7 @@
 """Fetch and audit recent simulated alphas directly from WorldQuant BRAIN platform API."""
 from __future__ import annotations
 
+import math
 import sys
 from collections import Counter
 from pathlib import Path
@@ -14,7 +15,12 @@ from worldquant_brain.brain_client import BrainClient
 
 
 def main() -> int:
-    limit = int(sys.argv[1]) if len(sys.argv) > 1 else 100
+    try:
+        raw_limit = int(sys.argv[1]) if len(sys.argv) > 1 else 100
+    except ValueError:
+        print(f"[ERROR] Invalid limit argument: {sys.argv[1]!r}", file=sys.stderr)
+        return 2
+    limit = max(1, min(raw_limit, 500))
     client = BrainClient()
     if not client._load_persisted_cookies() and not client.is_authenticated:
         print("[ERROR] Not authenticated to WorldQuant BRAIN. Please refresh brain_session_cookies.json.")
@@ -26,7 +32,12 @@ def main() -> int:
         print(f"[ERROR] HTTP {resp.status_code}: {resp.text[:300]}")
         return 1
 
-    results = (resp.json() or {}).get("results") or []
+    try:
+        payload = resp.json() or {}
+    except ValueError as exc:
+        print(f"[ERROR] Non-JSON response from BRAIN API: {exc}", file=sys.stderr)
+        return 1
+    results = payload.get("results") or []
     print(f"=== WorldQuant BRAIN Recent {len(results)} Alphas ===")
     by_region: Counter[str] = Counter()
     neg_by_region: Counter[str] = Counter()
@@ -44,7 +55,7 @@ def main() -> int:
         to = is_m.get("turnover")
         code = str((item.get("regular") or {}).get("code") or "").replace("\n", " ")[:75]
         by_region[reg] += 1
-        if isinstance(sh, (int, float)):
+        if isinstance(sh, (int, float)) and not isinstance(sh, bool) and math.isfinite(sh):
             if sh > 0:
                 pos_by_region[reg] += 1
             if sh < 0:

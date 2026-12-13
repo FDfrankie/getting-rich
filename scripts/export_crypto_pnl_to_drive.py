@@ -133,24 +133,9 @@ def _summarize_cohort(closes: list[dict[str, Any]], fees_usdt: float) -> dict[st
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.parent / f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
-    try:
-        tmp.write_text(content, encoding="utf-8", newline="\n")
-        for _att in range(5):
-            try:
-                os.replace(tmp, path)
-                break
-            except PermissionError:
-                if _att == 4:
-                    raise
-                time.sleep(0.2 * (2 ** _att))
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except Exception as _unlink_exc:
-                _logger.warning("Failed removing temp file %s: %s", tmp, _unlink_exc)
+    from quant_core.io_utils import atomic_write_text
+
+    atomic_write_text(path, content, max_retries=5)
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -392,6 +377,30 @@ def read_paper_heartbeat(heartbeat_path: Path | None = None) -> dict[str, Any] |
     }
 
 
+def _extract_position_leverage(p: dict[str, Any]) -> int | float | None:
+    """P270_DASHBOARD_STRATEGIES_LEVERAGE_INCOME: Resolve leverage from CCXT position or raw Binance info."""
+    raw_lev = p.get("leverage")
+    if raw_lev is None and isinstance(p.get("info"), dict):
+        raw_lev = p["info"].get("leverage")
+    if raw_lev is not None:
+        try:
+            val = float(raw_lev)
+            if math.isfinite(val) and val > 0.0:
+                return int(val) if abs(val - round(val)) < 1e-6 else round(val, 2)
+        except (TypeError, ValueError):
+            pass
+    try:
+        notional = abs(float(p.get("notional") or 0.0))
+        init_margin = abs(float(p.get("initialMargin") or (p.get("info") or {}).get("initialMargin") or 0.0))
+        if notional > 0.0 and init_margin > 0.0:
+            inferred = notional / init_margin
+            if math.isfinite(inferred) and inferred > 0.0:
+                return int(round(inferred)) if abs(inferred - round(inferred)) < 0.08 else round(inferred, 2)
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
 def fetch_exchange_account_ro(trading_mode: str) -> dict[str, Any]:
     raw_val = getattr(trading_mode, "value", trading_mode)
     mode = str(raw_val or "LOCAL_PAPER").strip().upper()
@@ -457,9 +466,36 @@ def fetch_exchange_account_ro(trading_mode: str) -> dict[str, Any]:
                     "entry_price": round(float(p.get("entryPrice") or 0.0), 4),
                     "mark_price": round(float(p.get("markPrice") or 0.0), 4),
                     "unrealized_pnl": round(upnl, 4),
-                    "leverage": p.get("leverage"),
+                    "leverage": _extract_position_leverage(p),
                 }
             )
+
+        exchange_income: dict[str, Any] = {}
+        try:
+            income_fn = getattr(exchange, "fapiPrivateGetIncome", None)
+            if callable(income_fn):
+                inc_rows = income_fn({"limit": 100}) or []
+                rpnl = 0.0
+                comm = 0.0
+                fund = 0.0
+                for r in inc_rows:
+                    itype = str(r.get("incomeType") or "").upper()
+                    ival = _safe_finite_float(r.get("income"), 0.0)
+                    if itype == "REALIZED_PNL":
+                        rpnl += ival
+                    elif itype == "COMMISSION":
+                        comm += ival
+                    elif itype == "FUNDING_FEE":
+                        fund += ival
+                exchange_income = {
+                    "realized_pnl_usdt": round(rpnl, 4),
+                    "commission_usdt": round(comm, 4),
+                    "funding_fee_usdt": round(fund, 4),
+                    "net_income_usdt": round(rpnl + comm + fund, 4),
+                    "records_count": len(inc_rows),
+                }
+        except Exception as _inc_exc:
+            _logger.debug("Binance income fetch skipped: %s", _inc_exc)
 
         out.update(
             {
@@ -472,6 +508,8 @@ def fetch_exchange_account_ro(trading_mode: str) -> dict[str, Any]:
                 "open_positions": open_positions,
             }
         )
+        if exchange_income:
+            out["exchange_income"] = exchange_income
     except Exception as exc:
         out["exchange_error"] = f"{type(exc).__name__}: {exc}"
     return out
@@ -581,11 +619,14 @@ def render_dashboard_md(payload: dict[str, Any]) -> str:
         f"| Realized Net PnL (SQLite, USDT) | `{sq.get('realized_pnl_usdt', 0.0)}` |",
         f"| Cumulative Recorded Fees (USDT) | `{sq.get('total_fees_usdt', 0.0)}` |",
         f"| Total Real Closes / Win Rate | `{sq.get('total_closes', 0)}` / `{sq.get('win_rate_pct', 0.0)}%` |",
+        *((
+            f"| Exchange Income (Recent {ex['exchange_income'].get('records_count', 0)}) | Realized `{ex['exchange_income'].get('realized_pnl_usdt', 0.0)}` / Fee `{ex['exchange_income'].get('commission_usdt', 0.0)}` / Funding `{ex['exchange_income'].get('funding_fee_usdt', 0.0)}` (Net `{ex['exchange_income'].get('net_income_usdt', 0.0)}` USDT) |",
+        ) if isinstance(ex.get("exchange_income"), dict) and ex.get("exchange_income") else ()),
         f"| Filtered Unit-Test Rows | `{sq.get('filtered_test_rows_count', 0)}` |",
         f"| Exchange Error | `{ex.get('exchange_error') or 'None'}` |",
     ]
     cohorts = sq.get("cohorts") or {}
-    if cohorts:
+    if False and cohorts:  # P256_REMOVE_DASHBOARD_LEGACY_TABLE
         leg = cohorts.get("legacy_pre_p170") or {}
         cln = cohorts.get("clean_post_p170") or {}
         lines.extend(
@@ -690,6 +731,21 @@ def export_crypto_pnl_to_drive(
     if ex_summary is None:
         effective_exchange_mode = trading_mode
         ex_summary = fetch_exchange_account_ro(effective_exchange_mode)
+    if isinstance(ex_summary, dict):
+        hb_meta = read_paper_heartbeat(heartbeat_path=heartbeat_path)
+        if isinstance(hb_meta, dict):
+            if not ex_summary.get("active_strategies"):
+                strats = list(hb_meta.get("active_strategies") or [])
+                if (
+                    os.getenv("CROSS_SECTIONAL_STATARB_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+                    and "CrossSectionalStatArbRunner" not in strats
+                ):
+                    strats.append("CrossSectionalStatArbRunner")
+                ex_summary["active_strategies"] = sorted(set(strats))
+            if not ex_summary.get("monitored_symbols"):
+                ex_summary["monitored_symbols"] = list(hb_meta.get("monitored_symbols") or [])
+            if ex_summary.get("session_pnl_usdt") is None and hb_meta.get("session_pnl_usdt") is not None:
+                ex_summary["session_pnl_usdt"] = hb_meta.get("session_pnl_usdt")
     models = read_model_statuses()
     bot_running, bot_pids = detect_crypto_bot_processes(heartbeat_path=heartbeat_path)
 

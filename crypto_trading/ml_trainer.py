@@ -220,7 +220,10 @@ class CryptoMLTrainer:
             raise ValueError("No valid rows after feature computation across provided symbols.")
 
         pooled = pd.concat(frames, axis=0).sort_index()
-        features = list(self.feature_engineer.feature_columns)
+        features = [
+            c for c in self.feature_engineer.feature_columns
+            if c in pooled.columns and pd.api.types.is_numeric_dtype(pooled[c])
+        ]
         self.feature_names = features
 
         target_col = (
@@ -366,3 +369,110 @@ class CryptoMLTrainer:
         else:
             prob = self.model.predict_proba(X)[:, 1]
             return prob - 0.5
+
+
+def crypto_lgbm_is_stale(
+    manifest_path: str | os.PathLike[str] = "data_persistence/models/crypto_lgbm_manifest.json",
+    *,
+    max_age_days: float = 7.0,
+) -> bool:
+    """Return True if crypto_lgbm manifest is missing, unparseable, or older than max_age_days."""
+    import json
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    p = Path(manifest_path)
+    if not p.exists():
+        return True
+    try:
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
+        raw_ts = str(data.get("trained_at") or "").strip()
+        if not raw_ts:
+            return True
+        if raw_ts.endswith("Z"):
+            raw_ts = raw_ts[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw_ts)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        age_days = (datetime.now(timezone.utc) - dt.astimezone(timezone.utc)).total_seconds() / 86400.0
+        return age_days >= float(max_age_days)
+    except Exception:
+        return True
+
+
+def retrain_crypto_lgbm_shadow(
+    *,
+    root: str | os.PathLike[str] = ".",
+    symbols: tuple[str, ...] = ("BTC/USDT", "ETH/USDT", "SOL/USDT"),
+    timeframe: str = "1h",
+    refresh_from_exchange: bool = False,
+) -> dict[str, Any]:
+    """Retrain SHADOW-only crypto_lgbm model from real historical cache/live OHLCV without touching order-entry locks."""
+    from pathlib import Path
+    from crypto_trading.data_loader import CryptoDataLoader
+
+    base = Path(root).resolve()
+    cache_dir = base / "crypto_trading" / "data_cache"
+    models_dir = base / "data_persistence" / "models"
+    weights_path = models_dir / "crypto_lgbm_weights.joblib"
+
+    dfs: dict[str, pd.DataFrame] = {}
+    cache_files: list[str] = []
+    bars_per_sym: dict[str, int] = {}
+    for sym in symbols:
+        fname = f"{sym.replace('/', '_')}_{timeframe}_180d.csv"
+        fpath = cache_dir / fname
+        df = None
+        if refresh_from_exchange:
+            try:
+                loader = CryptoDataLoader(sym)
+                df = loader.fetch_ohlcv(limit=1500, timeframe=timeframe, allow_synthetic=False, allow_cache=True)
+            except Exception:
+                df = None
+        if (df is None or len(df) < 300) and fpath.exists():
+            raw_df = pd.read_csv(fpath)
+            ts_col = next((c for c in ("Timestamp", "timestamp", "Date", "date") if c in raw_df.columns), None)
+            if ts_col is not None:
+                raw_df[ts_col] = pd.to_datetime(raw_df[ts_col], utc=True, errors="coerce")
+                raw_df = raw_df.dropna(subset=[ts_col]).set_index(ts_col).sort_index()
+            df = raw_df
+        if df is not None and len(df) >= 300:
+            dfs[sym] = df
+            cache_files.append(fname)
+            bars_per_sym[sym] = int(len(df))
+
+    if not dfs:
+        return {"ok": False, "error": "no_valid_historical_ohlcv_cache"}
+
+    trainer = CryptoMLTrainer(model_type="lightgbm", task="regression", horizon=3, timeframe=timeframe)
+    summary = trainer.walk_forward_train_multi(dfs, n_splits=5, purge_bars=12, embargo_bars=2)
+    meta = {
+        "symbols": list(dfs.keys()),
+        "timeframe": timeframe,
+        "data_source": "HISTORICAL_CACHE" if not refresh_from_exchange else "EXCHANGE_AND_CACHE",
+        "is_synthetic": False,
+        "total_bars": int(sum(bars_per_sym.values())),
+        "bars_per_symbol": bars_per_sym,
+        "cache_files": cache_files,
+        "deployment_stage": "SHADOW",
+        "approved_for_inference": True,
+        "approved_for_order_entry": False,
+        "validation_gate_version": "model-governance-v2",
+        "oos_metrics": {
+            "mean_rank_ic": summary.get("mean_rank_ic", 0.0),
+            "mean_sharpe": summary.get("mean_sharpe", 0.0),
+            "mean_accuracy": summary.get("mean_accuracy", 0.0),
+            "mean_turnover": summary.get("mean_turnover", 0.05),
+        },
+    }
+    manifest = trainer.save_weights(str(weights_path), metadata=meta)
+    canonical_manifest = models_dir / "crypto_lgbm_manifest.json"
+    from quant_core.io_utils import atomic_write_json
+    atomic_write_json(canonical_manifest, manifest, indent=2, ensure_ascii=False, allow_nan=False)
+    alt_mf = models_dir / "crypto_lgbm_weights_manifest.json"
+    if alt_mf.exists() and alt_mf.resolve() != canonical_manifest.resolve():
+        try:
+            alt_mf.unlink()
+        except OSError:
+            pass
+    return {"ok": True, "manifest": manifest, "summary": summary}

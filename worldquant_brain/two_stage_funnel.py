@@ -1574,17 +1574,21 @@ class TwoStageAlphaFunnel:
         _norm_src_to = (
             float(src_to) / 100.0 if (src_to is not None and 2.0 < float(src_to) <= 150.0) else (float(src_to) if src_to is not None else None)
         )
+        from worldquant_brain.fastexpr_linter import contains_turnover_wrapper as _contains_tvr_wrap
+        _expr_has_tvr_wrap = _contains_tvr_wrap(expr)
         if _norm_src_to is not None and _norm_src_to > 0.70:
             # P26 aggressive turnover crush for >70% turnover gems (e.g., P05M7vpq 100.95%)
             candidates.append((f"ts_decay_linear({expr}, 10)", dict(base_sett, decay=10)))
             _w4 = expr if "winsorize(" in expr else f"winsorize({expr}, std=4)"
-            candidates.append((f"hump({_w4}, hump=0.0015)", dict(base_sett, decay=8)))
+            if not _expr_has_tvr_wrap:
+                candidates.append((f"hump({_w4}, hump=0.0015)", dict(base_sett, decay=8)))
             candidates.append((f"trade_when(volume > adv20, {expr}, -1)", dict(base_sett, decay=6)))
         if "TURNOVER" in reason or ("FITNESS" in reason and (_norm_src_to is None or _norm_src_to > 0.25)) or (_norm_src_to is not None and _norm_src_to > 0.40):
             for lw_expr in _log_window_variants(expr, prefer_larger=True):
                 candidates.append((lw_expr, dict(base_sett)))
             _w4b = expr if "winsorize(" in expr else f"winsorize({expr}, std=4)"
-            candidates.append((f"hump({_w4b}, hump=0.0008)", dict(base_sett, decay=4)))
+            if not _expr_has_tvr_wrap:
+                candidates.append((f"hump({_w4b}, hump=0.0008)", dict(base_sett, decay=4)))
             candidates.append((f"ts_decay_linear({expr}, 8)", dict(base_sett, decay=6)))
         if "MARGIN" in reason or (norm_margin is not None and norm_margin < 0.0010):
             candidates.append((f"signed_power(rank({expr}) - 0.5, 2)", dict(base_sett, decay=0)))
@@ -1610,13 +1614,14 @@ class TwoStageAlphaFunnel:
             candidates.insert(0, (expr, dict(base_sett, maxTrade="ON")))
         if "SUB_UNIVERSE" in reason:
             # KB v266 + Official Sub-universe Sharpe FAQ: MaxTrade=ON + winsorize -> group_neutralize -> hump=0.01 + liquidity-tiered decay
-            if str(base_sett.get("maxTrade") or "OFF").upper() == "OFF":
+            if str(base_sett.get("maxTrade") or "OFF").upper() == "OFF" and not _expr_has_tvr_wrap:
                 candidates.append((f"hump(group_neutralize(winsorize({expr}, std=3), subindustry), hump=0.01)", dict(base_sett, maxTrade="ON", truncation=0.05)))
             candidates.append((
                 f"ts_decay_linear({expr}, 5) * rank(volume * close) + ts_decay_linear({expr}, 10) * (1 - rank(volume * close))",
                 dict(base_sett, decay=0),
             ))
-            candidates.append((f"hump(group_neutralize({expr}, subindustry), hump=0.01)", dict(base_sett, decay=0)))
+            if not _expr_has_tvr_wrap:
+                candidates.append((f"hump(group_neutralize({expr}, subindustry), hump=0.01)", dict(base_sett, decay=0)))
         if "DRAWDOWN" in reason:
             # KB #328: 3-step drawdown rescue (clamp extremes + industry neut + mild decay)
             _w3 = expr if "winsorize(" in expr else f"winsorize({expr}, std=3)"
@@ -1633,7 +1638,8 @@ class TwoStageAlphaFunnel:
             _w3b = expr if "winsorize(" in expr else f"winsorize({expr}, std=3)"
             candidates.append((f"group_rank({_w3b}, subindustry)", dict(base_sett, truncation=0.04)))
             candidates.append((f"group_rank(signed_power(group_rank({expr}, industry) - 0.5, 0.5), industry)", dict(base_sett, truncation=0.04)))
-            candidates.append((f"hump({expr}, hump=0.0008)", dict(base_sett, truncation=0.05)))
+            if not _expr_has_tvr_wrap:
+                candidates.append((f"hump({expr}, hump=0.0008)", dict(base_sett, truncation=0.05)))
         if src_to is not None and float(src_to) < 0.08 and ("FITNESS" in reason or "SHARPE" in reason or "TURNOVER" in reason):
             # Official BRAIN Returns/Turnover FAQ: boost stale low-turnover signals via lower decay, liquid TOP1000, shorter window
             candidates.append((expr, dict(base_sett, decay=0, universe="TOP1000")))
@@ -1641,7 +1647,7 @@ class TwoStageAlphaFunnel:
                 candidates.append((sw_expr, dict(base_sett, decay=0)))
         if "2Y_SHARPE" in reason or "LOW_2Y" in reason or "SHARPE" in reason:
             # Official v7 BRAIN Tip: avoid amplifying concentration when WEIGHT also failed
-            if "WEIGHT" not in reason:
+            if "WEIGHT" not in reason and not _expr_has_tvr_wrap:
                 candidates.append((f"hump(group_neutralize(rank({expr}) / (1.5 - rank({expr})), subindustry), hump=0.0008)", dict(base_sett, decay=2)))
             candidates.append((f"group_neutralize(rank({expr}), densify(bucket(rank(volume), range=\"0, 1, 0.1\")))", dict(base_sett, decay=0)))
             for sw_expr in _log_window_variants(expr, prefer_larger=False):
@@ -3153,13 +3159,14 @@ def build_four_track_candidates(
 
     # Track D (15%): Near-Miss Orthogonal Synthesis & Turnover Repair
     nm = [a for a in (near_miss_alphas or []) if str(a.get("expression") or "").strip()]
+    from worldquant_brain.fastexpr_linter import contains_turnover_wrapper as _contains_tvr_wrap
     for i in range(len(nm)):
         if len(out) >= limit:
             break
         expr_a = str(nm[i]["expression"]).strip()
         tv_a = float(nm[i].get("turnover", 0.0) or 0.0)
-        if tv_a > 0.30:
-            _push("TRACK_D_NEARMISS_SYNTH", f"nm_tvr_repair_{i}", f"ts_target_tvr_decay(hump({expr_a}, hump=0.001), lambda_min=0, lambda_max=1, target_tvr=0.20)")
+        if tv_a > 0.30 and not _contains_tvr_wrap(expr_a):
+            _push("TRACK_D_NEARMISS_SYNTH", f"nm_tvr_repair_{i}", f"ts_decay_linear(hump({expr_a}, hump=0.001), 6)")
         if i + 1 < len(nm):
             expr_b = str(nm[i + 1]["expression"]).strip()
             if expr_a != expr_b:

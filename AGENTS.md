@@ -22,8 +22,8 @@ MANDATORY FIRST READ: docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md
   - 15-minute external AI tuning batch drop zone (`ai_tuned_batch_*.json`), consumed by [`worldquant_brain/ai_tuned_pool_loader.py`](worldquant_brain/ai_tuned_pool_loader.py) and dispatched by [`worldquant_brain/miner_service.py`](worldquant_brain/miner_service.py) at **Priority 0.5** as FULL 10Y Multi-Sim (`AI_TUNED_RESCUE`, deduplicated in `ai_tuned_ingest_history`).
   - Old batch files whose candidates are all `DISPATCHED` and older than 3 days may be pruned during daily hygiene checks.
 - **知識庫與全量索引 (`BRAIN_官方知識庫與研究紀錄/`)**:
-  - Retain ONLY the full base snapshot `worldquant_brain_official_kb_v454_clean_quant.json.gz` + the single newest incremental snapshot `worldquant_brain_official_kb_v###_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz` (alongside active runtime files `consultant_retest_master_vault.json` and `worldquant_brain_qualified_alphas_latest.xlsx`).
-  - Recompilation & indexing scripts: [`scripts/compile_kb_for_ai_and_runtime.py`](scripts/compile_kb_for_ai_and_runtime.py), [`scripts/index_all_project_data.py`](scripts/index_all_project_data.py), [`scripts/query_kb_index.py`](scripts/query_kb_index.py).
+  - Retain ONLY the full base snapshot `worldquant_brain_official_kb_v454_clean_quant.json.gz` + the single newest incremental snapshot `worldquant_brain_official_kb_v###_clean_quant.json.gz` (preserving `v596` when pinned) + `crypto_quant_kb_v67.json.gz` (alongside active runtime files `consultant_retest_master_vault.json` and `worldquant_brain_qualified_alphas_latest.xlsx`).
+  - Unified KB CLI: [`scripts/kb_pipeline.py`](scripts/kb_pipeline.py) (`compile` / `index` / `query`; backward-compatible shims in `compile_kb_for_ai_and_runtime.py`, `index_all_project_data.py`, `query_kb_index.py`).
   - Runtime compiled artifacts: `data_persistence/kb_runtime_seeds.json`, `data_persistence/crypto_kb_runtime_rules.json`, `data_persistence/kb_catalog_summary.json`.
 - **治理與規則文件索引（全部一覽）**:
   - [`docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md`](docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md) — 每小時自動審計補丁格式、批次套用流程與 KB 保留規則
@@ -33,7 +33,7 @@ MANDATORY FIRST READ: docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md
 - **核心模組與常駐服務地圖**:
   - **WorldQuant BRAIN 挖礦 / 送審**: [`worldquant_brain/`](worldquant_brain/), [`scripts/headless_brain_miner.py`](scripts/headless_brain_miner.py), [`worldquant_brain/submit_api.py`](worldquant_brain/submit_api.py), [`worldquant_brain/alpha_factory_v2.py`](worldquant_brain/alpha_factory_v2.py)
   - **Crypto Testnet StatArb**: [`crypto_trading/`](crypto_trading/), [`portfolio/`](portfolio/), [`scripts/headless_crypto_bot.py`](scripts/headless_crypto_bot.py) (`BINANCE_TESTNET` / `LOCAL_PAPER` / `BITUNIX_LIVE`)
-  - **LINE 雙向 Webhook 與 Rich Menu**: [`notifications/`](notifications/), [`scripts/line_webhook_server.py`](scripts/line_webhook_server.py), [`scripts/line_tunnel_runner.py`](scripts/line_tunnel_runner.py), [`scripts/setup_line_rich_menu.py`](scripts/setup_line_rich_menu.py), [`scripts/line_biometrics_reminder.py`](scripts/line_biometrics_reminder.py)
+  - **LINE 雙向 Webhook 與 Rich Menu**: [`notifications/`](notifications/), [`scripts/line_webhook_server.py`](scripts/line_webhook_server.py), [`scripts/line_ops_cli.py`](scripts/line_ops_cli.py) (unified CLI for `biometrics` / `rich-menu` / `tunnel`; shims in `line_tunnel_runner.py`, `setup_line_rich_menu.py`, `line_biometrics_reminder.py`)
   - **自動補丁區**: [`_staging/`](_staging/) (`PATCH_P###_AUTO_*.md`, always Delete-After-Apply)
 
 ## 3. Non-Negotiable Safety Red Lines

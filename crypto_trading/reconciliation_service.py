@@ -18,7 +18,10 @@ def _norm_order_state_str(raw_state: Any) -> str:
 
 
 def _normalize_recon_symbol(symbol: str) -> str:
-    s = (symbol or "").strip().upper().replace(":USDT", "").replace(":USDC", "").replace("_", "/")
+    s = (symbol or "").strip().upper()
+    if ":" in s:
+        s = s.split(":", 1)[0]
+    s = s.replace("_", "/").replace("-", "/")
     if "/" not in s and s.endswith("USDT") and len(s) > 4:
         return f"{s[:-4]}/USDT"
     if "/" not in s and s.endswith("USDC") and len(s) > 4:
@@ -90,6 +93,9 @@ class ReconciliationService:
 
         remote_pos_map: dict[str, float] = {}
         for rp in (remote_positions or []):
+            if not isinstance(rp, dict):
+                discrepancies.append(f"Malformed remote position entry: {type(rp).__name__}")
+                continue
             sym = _normalize_recon_symbol(str(rp.get("symbol", "")))
             raw_amt = rp.get("contracts")
             if raw_amt is None:
@@ -142,6 +148,9 @@ class ReconciliationService:
         remote_order_ids: dict[str, dict[str, Any]] = {}
         remote_by_cid: dict[str, dict[str, Any]] = {}
         for ro in (remote_orders or []):
+            if not isinstance(ro, dict):
+                discrepancies.append(f"Malformed remote order entry: {type(ro).__name__}")
+                continue
             roid = str(ro.get("id") or ro.get("orderId") or "").strip()
             rcid = str(ro.get("clientOrderId") or ro.get("client_order_id") or "").strip()
             if roid:
@@ -163,6 +172,9 @@ class ReconciliationService:
         order_diffs = []
         unresolved_unknown_count = 0
         for lo in (local_orders or []):
+            if not isinstance(lo, dict):
+                discrepancies.append(f"Malformed local order entry: {type(lo).__name__}")
+                continue
             ex_id = str(lo.get("exchange_order_id") or "").strip()
             cid = str(lo.get("client_order_id") or "").strip()
             state = _norm_order_state_str(lo.get("state"))
@@ -218,20 +230,22 @@ class ReconciliationService:
         local_active_ex_ids = {
             str(lo.get("exchange_order_id") or "").strip()
             for lo in (local_orders or [])
-            if lo.get("exchange_order_id") and (
+            if isinstance(lo, dict) and lo.get("exchange_order_id") and (
                 _norm_order_state_str(lo.get("state")) in active_local_states or not _norm_order_state_str(lo.get("state"))
             )
         }
         local_active_cids = {
             str(lo.get("client_order_id") or "").strip()
             for lo in (local_orders or [])
-            if lo.get("client_order_id") and (
+            if isinstance(lo, dict) and lo.get("client_order_id") and (
                 _norm_order_state_str(lo.get("state")) in active_local_states or not _norm_order_state_str(lo.get("state"))
             )
         }
         terminal_remote_statuses = {"filled", "closed", "canceled", "cancelled", "rejected", "expired"}
         orphan_remote_orders: list[dict[str, Any]] = []
         for ro in (remote_orders or []):
+            if not isinstance(ro, dict):
+                continue
             r_status_l = str(ro.get("status") or "").strip().lower()
             if r_status_l in terminal_remote_statuses:
                 continue
@@ -254,6 +268,8 @@ class ReconciliationService:
         # 2b. 偵測交易所強制平倉 / ADL / 結算風險事件單 (Binance autoclose-/adl_autoclose)
         exchange_risk_events: list[dict[str, Any]] = []
         for ro in (remote_orders or []):
+            if not isinstance(ro, dict):
+                continue
             cid = str(ro.get("clientOrderId") or ro.get("client_order_id") or "")
             if is_exchange_risk_event_order(cid):
                 sym_ev = _normalize_recon_symbol(str(ro.get("symbol") or ""))
@@ -269,6 +285,7 @@ class ReconciliationService:
                 discrepancies.append(f"Exchange risk event order detected: {cid} ({sym_ev} {st_ev})")
 
         # 3. 餘額比對
+        bal_diff: float | None = None
         try:
             lb = float(local_balance)
             rb = float(remote_balance)
@@ -278,7 +295,7 @@ class ReconciliationService:
             if bal_diff > 1.0:
                 discrepancies.append(f"Balance mismatch: local={lb}, remote={rb}")
         except (TypeError, ValueError):
-            bal_diff = float("inf")
+            bal_diff = None
             discrepancies.append(f"Invalid balance values: local={local_balance!r}, remote={remote_balance!r}")
 
         with self._lock:

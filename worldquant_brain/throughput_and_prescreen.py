@@ -1,0 +1,351 @@
+"""
+P246 Throughput, Pre-Screen & Daily Sim Budget Pacing Engine.
+
+Provides three lightweight, zero-dependency runtime components:
+1. FeedbackCircuitBreaker: Reads `data_persistence/failed_checks_feedback.json` (TTL cached)
+   and automatically quarantines/penalizes (region, dataset_id) pairs that repeatedly die
+   on official IS-Check / Prod-Correlation gates (e.g. LOW_SUB_UNIVERSE_SHARPE,
+   LOW_ASI_JPN_SHARPE, LOW_2Y_SHARPE, LOW_DURATION, PROD_CORRELATION).
+2. PreFlightAlphaScreener: Microsecond static screening before burning a BRAIN sim slot
+   (rejects nested `ts_target_tvr_decay`, literal `nan`, scores Power Pool <=8 ops / <=3 fields).
+3. DailySimBudgetPacer: Smoothly paces Stage-1 exploration to ~8,000 sims/24h rate (~333/hr),
+   landing cleanly at the ~5,000 sims active-day ceiling after ~8-9h sleep/standby, while
+   NEVER throttling high-conviction `AI_TUNED_RESCUE` or `STAGE2_FULL_PROMOTE` batches.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import threading
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+FATAL_CHECK_CODES: frozenset[str] = frozenset({
+    "LOW_SUB_UNIVERSE_SHARPE",
+    "LOW_ASI_JPN_SHARPE",
+    "LOW_2Y_SHARPE",
+    "LOW_DURATION",
+    "LOW_ROBUST_UNIVERSE_SHARPE",
+    "LOW_ROBUST_UNIVERSE_RETURNS",
+    "PROD_CORRELATION",
+    "CONCENTRATED_WEIGHT",
+    "IS_LADDER_SHARPE",
+})
+
+INSTANT_BLOCK_CODES: frozenset[str] = frozenset({
+    "LOW_ASI_JPN_SHARPE",
+    "LOW_DURATION",
+})
+
+_OP_CALL_RE = re.compile(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(")
+_IDENT_RE = re.compile(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\b")
+_RESERVED_WORDS: frozenset[str] = frozenset({
+    "true", "false", "nan", "inf", "sector", "industry", "subindustry", "market",
+    "country", "exchange", "currency", "std", "lag", "rettype", "hump", "lambda_min",
+    "lambda_max", "target_tvr", "driver", "filter", "scale", "longscale", "shortscale",
+    "days", "range", "buckets", "skip", "constant", "pct", "threshold", "sigma",
+})
+
+
+def _resolve_default_feedback_path() -> Path:
+    env_p = (os.getenv("BRAIN_FAILED_CHECKS_FEEDBACK_PATH") or "").strip()
+    if env_p:
+        return Path(env_p)
+    return Path(__file__).resolve().parent.parent / "data_persistence" / "failed_checks_feedback.json"
+
+
+class FeedbackCircuitBreaker:
+    """Live (region, dataset_id) circuit breaker backed by failed_checks_feedback.json."""
+
+    def __init__(
+        self,
+        feedback_path: str | Path | None = None,
+        *,
+        ttl_seconds: float = 180.0,
+        block_threshold: int = 3,
+        instant_block_threshold: int = 2,
+    ) -> None:
+        self.feedback_path = Path(feedback_path) if feedback_path else _resolve_default_feedback_path()
+        self.ttl_seconds = max(10.0, float(ttl_seconds))
+        self.block_threshold = max(1, int(block_threshold))
+        self.instant_block_threshold = max(1, int(instant_block_threshold))
+        self._lock = threading.RLock()
+        self._last_load_ts: float = 0.0
+        self._last_mtime: float = -1.0
+        self._ds_code_counts: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
+        self._blocked_reasons: dict[tuple[str, str], str] = {}
+
+    def refresh(self, *, force: bool = False) -> bool:
+        with self._lock:
+            now = time.monotonic()
+            if not force and (now - self._last_load_ts) < self.ttl_seconds:
+                return False
+            self._last_load_ts = now
+            if not self.feedback_path.exists():
+                had_state = bool(self._ds_code_counts or self._blocked_reasons)
+                self._last_mtime = -1.0
+                self._ds_code_counts = defaultdict(Counter)
+                self._blocked_reasons = {}
+                return had_state
+            try:
+                mtime = self.feedback_path.stat().st_mtime
+                if not force and mtime == self._last_mtime:
+                    return False
+                data = json.loads(self.feedback_path.read_text(encoding="utf-8"))
+            except Exception:
+                return False
+
+            self._last_mtime = mtime
+            counts: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
+            items = data.get("recent_failures") or data.get("failures") or data.get("items") or []
+            if isinstance(items, list):
+                for rec in items:
+                    if not isinstance(rec, Mapping):
+                        continue
+                    reg = str(
+                        rec.get("region")
+                        or (rec.get("settings") or {}).get("region")
+                        or ""
+                    ).strip().upper()
+                    ds = str(rec.get("dataset_id") or "").strip().lower()
+                    if not reg or not ds:
+                        continue
+                    codes_raw = rec.get("failure_codes") or rec.get("failed_checks") or []
+                    if isinstance(codes_raw, str):
+                        codes_raw = [codes_raw]
+                    raw_reason = str(rec.get("raw_reason") or "").upper()
+                    matched_codes: set[str] = set()
+                    for c in codes_raw:
+                        cu = str(c or "").strip().upper()
+                        if cu in FATAL_CHECK_CODES:
+                            matched_codes.add(cu)
+                    if not matched_codes and raw_reason:
+                        for fc in FATAL_CHECK_CODES:
+                            if fc in raw_reason:
+                                matched_codes.add(fc)
+                    for mc in matched_codes:
+                        counts[(reg, ds)][mc] += 1
+
+            blocked: dict[tuple[str, str], str] = {}
+            for key, ctr in counts.items():
+                total_fatal = sum(ctr.values())
+                instant_hits = sum(ctr[c] for c in INSTANT_BLOCK_CODES if c in ctr)
+                if instant_hits >= self.instant_block_threshold:
+                    top_code, top_n = ctr.most_common(1)[0]
+                    blocked[key] = f"{top_code}x{top_n} (instant)"
+                elif total_fatal >= self.block_threshold:
+                    top_code, top_n = ctr.most_common(1)[0]
+                    blocked[key] = f"{top_code}x{top_n} (total={total_fatal})"
+
+            self._ds_code_counts = counts
+            self._blocked_reasons = blocked
+            return True
+
+    def is_blocked(self, region: str, dataset_id: str) -> tuple[bool, str]:
+        with self._lock:
+            self.refresh()
+            reg_u = str(region or "").strip().upper()
+            ds_l = str(dataset_id or "").strip().lower()
+            if not reg_u or not ds_l:
+                return False, ""
+            reason = self._blocked_reasons.get((reg_u, ds_l))
+            if reason:
+                return True, reason
+            # Also block pairwise combinations if either parent dataset is blocked
+            if "_x_" in ds_l:
+                for part in ds_l.split("_x_"):
+                    part_reason = self._blocked_reasons.get((reg_u, part.strip()))
+                    if part_reason:
+                        return True, f"parent:{part}:{part_reason}"
+            return False, ""
+
+    def penalty_multiplier(self, region: str, dataset_id: str) -> float:
+        with self._lock:
+            self.refresh()
+            reg_u = str(region or "").strip().upper()
+            ds_l = str(dataset_id or "").strip().lower()
+            ctr = self._ds_code_counts.get((reg_u, ds_l))
+            if not ctr:
+                return 1.0
+            total = sum(ctr.values())
+            if (reg_u, ds_l) in self._blocked_reasons:
+                return 0.05
+            return max(0.25, 1.0 / (1.0 + 0.35 * total))
+
+    def blocked_summary(self) -> dict[str, str]:
+        with self._lock:
+            self.refresh()
+            return {f"{r}:{d}": reason for (r, d), reason in sorted(self._blocked_reasons.items())}
+
+
+class PreFlightAlphaScreener:
+    """Fast static pre-screener to eliminate malformed, nested, or bloated expressions pre-sim."""
+
+    @staticmethod
+    def count_operators_and_fields(expr: str) -> tuple[int, int]:
+        s = str(expr or "").strip()
+        if not s:
+            return 0, 0
+        ops = _OP_CALL_RE.findall(s)
+        op_set = {o.lower() for o in ops}
+        all_idents = _IDENT_RE.findall(s)
+        fields = {
+            tok.lower()
+            for tok in all_idents
+            if tok.lower() not in op_set and tok.lower() not in _RESERVED_WORDS
+        }
+        return len(ops), len(fields)
+
+    @classmethod
+    def check_expression(cls, expr: str, *, require_power_pool: bool = False) -> tuple[bool, str, dict[str, Any]]:
+        s = str(expr or "").strip()
+        if not s:
+            return False, "EMPTY_EXPR", {"ops": 0, "fields": 0, "power_pool_ready": False}
+        low = s.lower()
+        if re.search(r"\bnan\b", low):
+            return False, "LITERAL_NAN_FORBIDDEN", {"ops": 0, "fields": 0, "power_pool_ready": False}
+        if low.count("ts_target_tvr_decay(") > 1:
+            return False, "NESTED_TS_TARGET_TVR_DECAY", {"ops": 0, "fields": 0, "power_pool_ready": False}
+        if s.count("(") != s.count(")"):
+            return False, "UNBALANCED_PARENS", {"ops": 0, "fields": 0, "power_pool_ready": False}
+
+        n_ops, n_fields = cls.count_operators_and_fields(s)
+        pp_ready = (1 <= n_ops <= 8) and (1 <= n_fields <= 3)
+        meta = {"ops": n_ops, "fields": n_fields, "power_pool_ready": pp_ready}
+        if require_power_pool and not pp_ready:
+            return False, f"EXCEEDS_POWER_POOL_BUDGET(ops={n_ops},fields={n_fields})", meta
+        return True, "OK", meta
+
+    @staticmethod
+    def has_fatal_quick_check(failed_checks: Sequence[str] | None) -> bool:
+        if not failed_checks:
+            return False
+        for c in failed_checks:
+            cu = str(c or "").strip().upper()
+            if cu in {
+                "LOW_SUB_UNIVERSE_SHARPE",
+                "LOW_ASI_JPN_SHARPE",
+                "LOW_2Y_SHARPE",
+                "LOW_DURATION",
+                "LOW_ROBUST_UNIVERSE_SHARPE",
+                "LOW_ROBUST_UNIVERSE_RETURNS",
+            }:
+                return True
+        return False
+
+
+class DailySimBudgetPacer:
+    """
+    Paces blind Stage-1 exploration to hit ~8,000 sims/24h equivalent rate (~333 sims/hr),
+    landing cleanly at ~5,000 sims/day across ~15 active hours (after ~9h sleep/standby),
+    while NEVER throttling high-conviction rescues (`AI_TUNED_RESCUE`, `STAGE2_FULL_PROMOTE`).
+    """
+
+    @staticmethod
+    def _safe_int_env(name: str, default: int, minimum: int) -> int:
+        raw = (os.getenv(name) or "").strip()
+        if not raw:
+            return max(minimum, default)
+        try:
+            return max(minimum, int(raw))
+        except (TypeError, ValueError):
+            return max(minimum, default)
+
+    def __init__(
+        self,
+        *,
+        target_rate_24h: int | None = None,
+        active_daily_cap: int | None = None,
+        burst_allowance: int = 250,
+    ) -> None:
+        self.target_rate_24h = (
+            max(1000, int(target_rate_24h))
+            if target_rate_24h is not None
+            else self._safe_int_env("BRAIN_TARGET_DAILY_SIM_RATE_24H", 8000, 1000)
+        )
+        self.active_daily_cap = (
+            max(500, int(active_daily_cap))
+            if active_daily_cap is not None
+            else self._safe_int_env("BRAIN_ACTIVE_DAILY_SIM_CAP", 5000, 500)
+        )
+        self.burst_allowance = max(50, int(burst_allowance))
+        self.target_sims_per_hour: float = self.target_rate_24h / 24.0
+        self._est_date: str = ""
+        self._session_start_mono: float = time.monotonic()
+        self._session_base_sims: int = 0
+
+    def reset_for_day(self, est_date: str, current_daily_sims: int = 0, *, now_mono: float | None = None) -> None:
+        self._est_date = str(est_date)
+        self._session_start_mono = time.monotonic() if now_mono is None else float(now_mono)
+        self._session_base_sims = max(0, int(current_daily_sims))
+
+    def evaluate(
+        self,
+        *,
+        est_date: str,
+        daily_sims_done: int,
+        is_high_priority: bool = False,
+        now_mono: float | None = None,
+    ) -> dict[str, Any]:
+        now_m = time.monotonic() if now_mono is None else float(now_mono)
+        if self._est_date != str(est_date):
+            self.reset_for_day(est_date, daily_sims_done, now_mono=now_m)
+
+        done = max(0, int(daily_sims_done))
+        if is_high_priority:
+            return {
+                "allow_stage1": True,
+                "sleep_sec": 0.0,
+                "reason": "HIGH_PRIORITY_BYPASS",
+                "daily_sims_done": done,
+                "active_daily_cap": self.active_daily_cap,
+            }
+
+        if done >= self.active_daily_cap:
+            return {
+                "allow_stage1": False,
+                "sleep_sec": 0.0,
+                "reason": f"ACTIVE_DAILY_SIM_CAP_REACHED({done}/{self.active_daily_cap})",
+                "daily_sims_done": done,
+                "active_daily_cap": self.active_daily_cap,
+            }
+
+        elapsed_hr = max(0.05, (now_m - self._session_start_mono) / 3600.0)
+        session_sims = max(0, done - self._session_base_sims)
+        allowed_so_far = (elapsed_hr * self.target_sims_per_hour) + self.burst_allowance
+        if session_sims > allowed_so_far:
+            overshoot = session_sims - allowed_so_far
+            pace_sleep = min(12.0, max(1.0, (overshoot / max(1.0, self.target_sims_per_hour)) * 360.0))
+            return {
+                "allow_stage1": True,
+                "sleep_sec": round(pace_sleep, 2),
+                "reason": f"PACE_SMOOTHING(session={session_sims},target_hr={self.target_sims_per_hour:.1f})",
+                "daily_sims_done": done,
+                "active_daily_cap": self.active_daily_cap,
+            }
+
+        return {
+            "allow_stage1": True,
+            "sleep_sec": 0.0,
+            "reason": "ON_PACE",
+            "daily_sims_done": done,
+            "active_daily_cap": self.active_daily_cap,
+        }
+
+
+_GLOBAL_CIRCUIT_BREAKER_LOCK = threading.RLock()
+_GLOBAL_CIRCUIT_BREAKER: FeedbackCircuitBreaker | None = None
+
+
+def get_feedback_circuit_breaker(feedback_path: str | Path | None = None) -> FeedbackCircuitBreaker:
+    global _GLOBAL_CIRCUIT_BREAKER
+    if feedback_path is not None:
+        return FeedbackCircuitBreaker(feedback_path)
+    with _GLOBAL_CIRCUIT_BREAKER_LOCK:
+        if _GLOBAL_CIRCUIT_BREAKER is None:
+            _GLOBAL_CIRCUIT_BREAKER = FeedbackCircuitBreaker()
+        return _GLOBAL_CIRCUIT_BREAKER

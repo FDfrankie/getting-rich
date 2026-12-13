@@ -40,10 +40,12 @@ def vol_scaled_decay(
     vw = max(2, int(vol_window))
     tv = float(target_vol) if (isinstance(target_vol, (int, float)) and math.isfinite(target_vol) and target_vol >= 0.0) else 0.01
     mlev = float(max_leverage) if (isinstance(max_leverage, (int, float)) and math.isfinite(max_leverage) and max_leverage >= 0.0) else 2.0
-    smoothed = ts_decay_linear(signal, decay_window)
-    vol = returns.rolling(vw, min_periods=max(2, vw // 2)).std()
+    clean_sig = signal.replace([np.inf, -np.inf], np.nan)
+    clean_ret = returns.replace([np.inf, -np.inf], np.nan)
+    smoothed = ts_decay_linear(clean_sig, decay_window)
+    vol = clean_ret.rolling(vw, min_periods=max(2, vw // 2)).std()
     scale = (tv / (vol + 1e-6)).clip(lower=0.0, upper=mlev)
-    return (smoothed * scale).fillna(0.0)
+    return (smoothed * scale).replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
 
 def causal_mtf_align(
@@ -56,6 +58,8 @@ def causal_mtf_align(
     if shift_bars < 1:
         raise ValueError("shift_bars must be >= 1 to guarantee zero HTF lookahead bias.")
     ordered = htf_features.sort_index() if not htf_features.index.is_monotonic_increasing else htf_features
+    if not ordered.index.is_unique:
+        ordered = ordered[~ordered.index.duplicated(keep="last")]
     shifted = ordered.shift(int(shift_bars))
     return shifted.reindex(ltf_index, method="ffill")
 

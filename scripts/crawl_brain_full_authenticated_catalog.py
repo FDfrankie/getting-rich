@@ -15,6 +15,7 @@ import json
 import os
 import sys
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -54,9 +55,15 @@ def _get_json(client: BrainClient, url: str, params: dict[str, Any] | None = Non
     for attempt in range(4):
         resp = client.session.get(url, params=params, timeout=timeout)
         if resp.status_code == 200 and resp.content:
-            return resp.json()
+            try:
+                return resp.json()
+            except ValueError:
+                return None
         if resp.status_code == 429:
-            ra = float(resp.headers.get("Retry-After") or (2.0 * (attempt + 1)))
+            try:
+                ra = float(resp.headers.get("Retry-After") or (2.0 * (attempt + 1)))
+            except (TypeError, ValueError):
+                ra = 2.0 * (attempt + 1)
             time.sleep(min(15.0, max(1.0, ra)))
             continue
         return None
@@ -170,8 +177,13 @@ def main() -> int:
 
     out_path = ROOT / "data" / "brain_full_authenticated_catalog.json.gz"
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    with gzip.open(out_path, "wt", encoding="utf-8") as f:
-        json.dump(out, f, ensure_ascii=False)
+    tmp_path = out_path.with_name(f".{out_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with gzip.open(tmp_path, "wt", encoding="utf-8") as f:
+            json.dump(out, f, ensure_ascii=False)
+        os.replace(tmp_path, out_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
     print(
         f"CATALOG_DUMP_OK regions={len(out['regions'])} datasets={total_ds} "
