@@ -37,7 +37,7 @@ MANDATORY FIRST READ: docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md
   - **自動補丁區**: [`_staging/`](_staging/) (`PATCH_P###_AUTO_*.md`, always Delete-After-Apply)
 
 ## 3. Non-Negotiable Safety Red Lines
-1. Never modify, delete, or commit `.env` (workspace or `c:\quant_envs\secrets\.env`) or any API key / credential.
+1. Local `.env` files (workspace `.env` and `c:\quant_envs\secrets\.env`) MAY be read and updated directly to configure runtime flags, sync settings, or refresh tokens/cookies for the user, but MUST NEVER be deleted, printed in plain text to logs/artifacts, or committed/pushed to Git.
 2. Never delete local runtime SQLite DBs in `C:\quant_envs\state\*.db` or the active KBs (`v454` full base + latest `v###` incremental + `crypto_quant_kb_v67.json.gz`); never keep `.db`/`.sqlite` files inside cloud-synced drives.
 3. Never set `BRAIN_AUTO_SUBMIT_ENABLED=false`; never set `live_order_entry_approved=true` without explicit user approval.
 4. Never run `git add -A` or `git add .`; always stage explicit paths and write all JSON, scripts, and docs as **BOM-free UTF-8 with pure LF (`\n`)**.

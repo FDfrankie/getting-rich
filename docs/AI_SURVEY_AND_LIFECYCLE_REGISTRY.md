@@ -68,7 +68,7 @@ The following files are **permanent protected anchors** and MUST NEVER be delete
 - `PATCH_REGISTRY.json`
 - `PROJECT_MANIFEST.json`
 - `docs/references/BRAIN_OFFICIAL_DATASETS_OPERATORS_AUDIT_2026_11_28.json`
-- `.env` *(runtime secrets — NEVER read, print, modify, or stage in git)*
+- `.env` *(runtime config & secrets — MAY be updated directly when needed, NEVER delete, print secrets in logs/docs, or stage/commit in git)*
 - `docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md`
 - `docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md`
 - `docs/AI_SURVEY_AND_LIFECYCLE_REGISTRY.md`

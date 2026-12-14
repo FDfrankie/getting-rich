@@ -5,7 +5,7 @@
 ---
 
 ## 1. 安全紅線（Non-Negotiable Safety Red Lines）
-1. **嚴禁修改、刪除或提交 `.env`**：包含工作區 `.env`、[`c:\quant_envs\secrets\.env`](file:///c:/quant_envs/secrets/.env) 及任何 API Key / Token / Cookie 憑證。
+1. **`.env` 允許直接修改設定，但嚴禁刪除、洩漏或提交進 Git**：可直接讀取與更新工作區 `.env` 及 [`c:\quant_envs\secrets\.env`](file:///c:/quant_envs/secrets/.env) 的參數、旗標或 Token／Cookie，但**絕不可刪除 `.env`、把完整金鑰／密碼印進日誌或報告，或將任何憑證提交／推送至 Git**。
 2. **嚴禁刪除本機 SQLite 資料庫與最新知識庫**：不可刪除 `C:\quant_envs\state\*.db`（`alpha_vault.db`、`crypto_testnet.db`、`system_state.db`、`kb_search_index.sqlite`），不可刪除 `BRAIN_官方知識庫與研究紀錄/` 下之最新組合（`v454` 全量底包 + 最新 `v###` 增量包 + `crypto_quant_kb_v67.json.gz`）；亦嚴禁將 `.db` / `.sqlite` 放入雲端同步目錄。
 3. **嚴禁強制關閉自動送審**：絕不可將 `BRAIN_AUTO_SUBMIT_ENABLED` 設為 `false`。
 4. **嚴禁未經明確批准開啟實盤下單**：絕不可在未獲明確核准時將 `live_order_entry_approved` 設為 `true`。
