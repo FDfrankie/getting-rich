@@ -4,21 +4,7 @@ setlocal EnableExtensions
 title 加密貨幣即時盈虧狀態
 set "REPO_DIR=%~dp0"
 if "%REPO_DIR:~-1%"=="\" set "REPO_DIR=%REPO_DIR:~0,-1%"
-powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$f = Join-Path $env:REPO_DIR 'data_persistence\crypto_pnl_status.json'; " ^
-  "$run = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'headless_crypto_bot\.py' }; " ^
-  "Write-Host '============================================================'; " ^
-  "if ($run) { Write-Host '  背景狀態: 執行中 (RUNNING)' -ForegroundColor Green } else { Write-Host '  背景狀態: 未執行 (STOPPED)' -ForegroundColor Yellow }; " ^
-  "if (Test-Path $f) { " ^
-  "  $d = Get-Content $f -Raw -Encoding UTF8 | ConvertFrom-Json; " ^
-  "  Write-Host \"  交易模式: $($d.trading_mode) | 更新時間(台北): $($d.updated_at_taipei)\"; " ^
-  "  Write-Host \"  帳戶淨值: $($d.exchange.total_equity_usdt) USDT | 可用餘額: $($d.exchange.free_balance_usdt) USDT\"; " ^
-  "  $pnl = [double]($d.sqlite.realized_pnl_usdt); $sign = if ($pnl -ge 0) { '+' } else { '' }; " ^
-  "  Write-Host \"  已實現損益: $sign$pnl USDT (總平倉: $($d.sqlite.total_closes) 筆 / 勝率: $($d.sqlite.win_rate_pct)%)\" -ForegroundColor Cyan; " ^
-  "  Write-Host '------------------------------------------------------------'; " ^
-  "  if ($d.sqlite.recent_closes) { $d.sqlite.recent_closes | Select-Object -First 5 | Format-Table timestamp, symbol, action, price, amount, pnl_usdt -AutoSize }; " ^
-  "} else { " ^
-  "  Write-Host '  尚未找到 data_persistence\crypto_pnl_status.json（請先啟動 Quant_CryptoBot）' " ^
-  "}; " ^
-  "Write-Host '============================================================'"
+if not defined QUANT_LOCAL_STATE_DIR set "QUANT_LOCAL_STATE_DIR=C:\quant_envs\state"
+
+powershell -NoProfile -ExecutionPolicy Bypass -Command "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $fDrive = Join-Path $env:REPO_DIR 'data_persistence\crypto_pnl_status.json'; $fLocal = Join-Path $env:QUANT_LOCAL_STATE_DIR 'crypto_pnl_status.json'; $f = $null; if ((Test-Path $fDrive) -and (Test-Path $fLocal)) { if ((Get-Item $fLocal).LastWriteTime -gt (Get-Item $fDrive).LastWriteTime) { $f = $fLocal } else { $f = $fDrive } } elseif (Test-Path $fDrive) { $f = $fDrive } elseif (Test-Path $fLocal) { $f = $fLocal }; $run = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -match 'headless_crypto_bot\.py' }); Write-Host '============================================================'; if ($run.Count -gt 0) { Write-Host ('  背景狀態: 執行中 (RUNNING, PID=' + (($run | Select-Object -ExpandProperty ProcessId) -join ',') + ')') -ForegroundColor Green } else { Write-Host '  背景狀態: 未執行 (STOPPED)' -ForegroundColor Yellow }; if ($f) { $d = Get-Content $f -Raw -Encoding UTF8 | ConvertFrom-Json; Write-Host ('  交易模式: ' + $d.trading_mode + ' | 更新時間(台北): ' + $d.updated_at_taipei); Write-Host ('  帳戶淨值: ' + $d.exchange.total_equity_usdt + ' USDT | 可用餘額: ' + $d.exchange.free_balance_usdt + ' USDT'); if ($null -ne $d.exchange.unrealized_pnl_usdt) { $u = [double]$d.exchange.unrealized_pnl_usdt; $us = if ($u -ge 0) { '+' } else { '' }; Write-Host ('  未實現損益: ' + $us + $u + ' USDT') -ForegroundColor White }; $pnl = [double]($d.sqlite.realized_pnl_usdt); $sign = if ($pnl -ge 0) { '+' } else { '' }; Write-Host ('  已實現損益: ' + $sign + $pnl + ' USDT (總平倉: ' + $d.sqlite.total_closes + ' 筆 / 勝率: ' + $d.sqlite.win_rate_pct + '%%)') -ForegroundColor Cyan; if ($d.sqlite.cohorts -and $d.sqlite.cohorts.clean_post_p170) { $c = $d.sqlite.cohorts.clean_post_p170; $cp = [double]$c.realized_pnl_usdt; $cs = if ($cp -ge 0) { '+' } else { '' }; Write-Host ('  P170+淨損益: ' + $cs + $cp + ' USDT (平倉: ' + $c.total_closes + ' 筆 / 勝率: ' + $c.win_rate_pct + '%% / 手續費: ' + $c.total_fees_usdt + ' USDT)') -ForegroundColor Cyan }; if ($d.exchange.open_positions -and @($d.exchange.open_positions).Count -gt 0) { Write-Host '--- 目前持倉 ----------------------------------------------'; $d.exchange.open_positions | Format-Table symbol, side, size, entry_price, mark_price, unrealized_pnl, leverage -AutoSize }; if ($d.sqlite.recent_closes -and @($d.sqlite.recent_closes).Count -gt 0) { Write-Host '--- 最近 5 筆平倉 -----------------------------------------'; $d.sqlite.recent_closes | Select-Object -First 5 | Format-Table timestamp, symbol, action, price, amount, pnl_usdt -AutoSize } } else { Write-Host '  尚未找到 crypto_pnl_status.json（請先啟動 headless_crypto_bot）' -ForegroundColor Yellow }; Write-Host '============================================================'"
 pause

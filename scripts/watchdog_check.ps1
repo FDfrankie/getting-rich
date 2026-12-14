@@ -325,7 +325,7 @@ try {
 try {
     $lineTunnelScript = Join-Path $dir "scripts\line_tunnel_runner.py"
     if ((-not $isDryRun) -and (Test-Path $lineTunnelScript)) {
-        $tunnelProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]line_tunnel_runner\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
+        $tunnelProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/](?:line_tunnel_runner\.py|line_ops_cli\.py\s+tunnel)(?:\s|["'']|$)' } | Sort-Object CreationDate)
         $needTunnelRestart = $false
         $tunnelHealReason = ""
         if ($tunnelProcs.Count -gt 1) {
