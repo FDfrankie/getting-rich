@@ -99,8 +99,63 @@
       "applied_at": "2026-12-13 23:00:04",
       "ok": true,
       "test_summary": "1 passed in 10.54s"
+    },
+    "install_p275_reboot_and_labs_ocr_launchers.py": {
+      "applied_at": "2026-12-14 16:35:19",
+      "ok": true,
+      "test_summary": "8 passed in 22.35s"
+    },
+    "install_p276_line_reminder_4h_interval.py": {
+      "applied_at": "2026-12-14 21:19:44",
+      "ok": true,
+      "test_summary": "3 passed in 4.35s"
+    },
+    "install_p277_line_remind_once_per_expiry.py": {
+      "applied_at": "2026-12-14 21:28:37",
+      "ok": true,
+      "test_summary": "8 passed in 18.12s"
+    },
+    "install_p278_crypto_lifecycle_broker_order_safety.py": {
+      "applied_at": "2026-12-14 21:40:46",
+      "ok": true,
+      "test_summary": "3 passed in 6.06s"
+    },
+    "install_p279_p285_to_p288_audit_rollup.py": {
+      "applied_at": "2026-12-14 21:48:25",
+      "ok": true,
+      "test_summary": "3 passed in 22.56s"
+    },
+    "install_p280_portfolio_gate_recon_auth_safety.py": {
+      "applied_at": "2026-12-14 21:54:21",
+      "ok": true,
+      "test_summary": "3 passed in 15.73s"
+    },
+    "install_p285_quant_core_state_paths_safety.py": {
+      "applied_at": "2026-12-15 02:29:13",
+      "ok": true,
+      "test_summary": "39 passed in 64.44s"
+    },
+    "install_p286_line_remote_ops_root_flag_compat.py": {
+      "applied_at": "2026-12-15 02:32:09",
+      "ok": true,
+      "test_summary": "39 passed in 64.44s"
+    },
+    "p287_kb_rules_split_batch_and_crypto_leg_guard": {
+      "applied_at": "2026-12-15 02:55:00",
+      "ok": true,
+      "test_summary": "9 passed in 31.02s"
+    },
+    "install_p287_strip_code_comments.py": {
+      "applied_at": "2026-12-15 02:59:55",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\pythonw.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p287_consolidate_and_compat.py', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p287_kb_rules_split_batch_and_crypto_leg_guard.py']' timed out after 90 seconds"
+    },
+    "install_p288_crypto_statarb_per_leg_notional_cap.py": {
+      "applied_at": "2026-12-15 03:09:11",
+      "ok": true,
+      "test_summary": "2 passed in 39.86s"
     }
   },
-  "registry_head": "P274",
-  "aligned_at_utc": "2026-12-13T19:58:12.078535+00:00"
+  "registry_head": "P288",
+  "aligned_at_utc": "2026-12-15T02:55:00+00:00"
 }

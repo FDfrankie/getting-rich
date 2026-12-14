@@ -9,27 +9,39 @@ class BCaveChangePointDetector:
     """Bounded CUSUM / Variance-Adaptive online change-point detector (2-4 bars faster than 14-bar ATR/MA)."""
 
     def __init__(self, *, window: int = 20, threshold_z: float = 3.0, drift: float = 0.5) -> None:
-        try:
-            win = int(window)
-        except (TypeError, ValueError):
-            win = 20
+        win = 20
+        if not isinstance(window, bool):
+            try:
+                wf = float(window)
+                if math.isfinite(wf):
+                    win = int(wf)
+            except (TypeError, ValueError, OverflowError):
+                win = 20
         self.window = max(5, win)
-        try:
-            tz = float(threshold_z)
-            self.threshold_z = max(1.0, tz) if math.isfinite(tz) else 3.0
-        except (TypeError, ValueError):
-            self.threshold_z = 3.0
-        try:
-            dr = float(drift)
-            self.drift = max(0.0, dr) if math.isfinite(dr) else 0.5
-        except (TypeError, ValueError):
-            self.drift = 0.5
+        self.threshold_z = 3.0
+        if not isinstance(threshold_z, bool):
+            try:
+                tz = float(threshold_z)
+                if math.isfinite(tz):
+                    self.threshold_z = max(1.0, tz)
+            except (TypeError, ValueError):
+                pass
+        self.drift = 0.5
+        if not isinstance(drift, bool):
+            try:
+                dr = float(drift)
+                if math.isfinite(dr):
+                    self.drift = max(0.0, dr)
+            except (TypeError, ValueError):
+                pass
         self._buf: deque[float] = deque(maxlen=self.window)
         self._cusum_pos: float = 0.0
         self._cusum_neg: float = 0.0
         self.consecutive_alarms: int = 0
 
     def update(self, value: float) -> dict[str, float | bool | int]:
+        if isinstance(value, bool):
+            return {"alarm": False, "z": 0.0, "direction": 0, "consecutive_alarms": self.consecutive_alarms}
         try:
             v = float(value)
         except (TypeError, ValueError):

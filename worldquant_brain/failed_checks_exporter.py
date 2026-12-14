@@ -138,6 +138,26 @@ def export_failed_checks_feedback(
     now_utc = datetime.now(timezone.utc)
     now_tpe = now_utc.astimezone(timezone(timedelta(hours=8)))
 
+    safe_limit = 80
+    if not isinstance(limit, bool):
+        try:
+            lf = float(limit)
+            if math.isfinite(lf) and int(lf) > 0:
+                safe_limit = int(lf)
+        except (TypeError, ValueError, OverflowError):
+            pass
+    limit = safe_limit
+
+    safe_stale_hours = 48.0
+    if not isinstance(stale_hours, bool):
+        try:
+            sf = float(stale_hours)
+            if math.isfinite(sf) and sf > 0.0:
+                safe_stale_hours = sf
+        except (TypeError, ValueError):
+            pass
+    stale_hours = safe_stale_hours
+
     result: dict[str, Any] = {
         "schema_version": "1.1",
         "updated_at_utc": now_utc.isoformat(),

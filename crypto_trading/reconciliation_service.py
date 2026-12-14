@@ -77,10 +77,12 @@ class ReconciliationService:
         """
         discrepancies = []
 
-        # 1. 持倉對帳 (正規化幣對格式，如 BTCUSDT -> BTC/USDT)
         norm_local_positions: dict[str, float] = {}
         for k, v in (local_positions or {}).items():
             nk = _normalize_recon_symbol(str(k))
+            if isinstance(v, bool):
+                discrepancies.append(f"Non-numeric local position on {nk}: {v!r}")
+                continue
             try:
                 fv = float(v if v is not None else 0.0)
             except (TypeError, ValueError):
@@ -102,6 +104,9 @@ class ReconciliationService:
                 raw_amt = rp.get("qty")
             if raw_amt is None:
                 raw_amt = rp.get("positionAmt")
+            if isinstance(raw_amt, bool):
+                discrepancies.append(f"Non-numeric remote position on {sym or 'UNKNOWN'}: {raw_amt!r}")
+                continue
             try:
                 num_amt = float(raw_amt if raw_amt is not None else 0.0)
             except (TypeError, ValueError):
@@ -130,7 +135,6 @@ class ReconciliationService:
                 pos_diffs[s] = {"local": loc, "remote": rem, "discrepancy": diff}
                 discrepancies.append(f"Position mismatch on {s}: local={loc}, remote={rem}")
 
-        # 2. 訂單狀態與未結清掛單比對
         def _map_remote_order_state(raw_status: str) -> OrderState:
             st = str(raw_status or "").strip().lower()
             if st in ("closed", "filled"):
@@ -226,7 +230,6 @@ class ReconciliationService:
                     f"Local active order {cid or ex_id or 'UNKNOWN'} ({state}) missing from exchange orders"
                 )
 
-        # 2a. 偵測孤兒遠端掛單 (遠端仍為開放狀態，但不在本地 OrderManager active/submitted 集合中)
         local_active_ex_ids = {
             str(lo.get("exchange_order_id") or "").strip()
             for lo in (local_orders or [])
@@ -265,7 +268,6 @@ class ReconciliationService:
                 f"Orphan remote open order detected: {roid or rcid or 'UNKNOWN_ID'} ({sym_ro} {orphan_info['status']})"
             )
 
-        # 2b. 偵測交易所強制平倉 / ADL / 結算風險事件單 (Binance autoclose-/adl_autoclose)
         exchange_risk_events: list[dict[str, Any]] = []
         for ro in (remote_orders or []):
             if not isinstance(ro, dict):
@@ -284,9 +286,10 @@ class ReconciliationService:
                 )
                 discrepancies.append(f"Exchange risk event order detected: {cid} ({sym_ev} {st_ev})")
 
-        # 3. 餘額比對
         bal_diff: float | None = None
         try:
+            if isinstance(local_balance, bool) or isinstance(remote_balance, bool):
+                raise ValueError("boolean balance")
             lb = float(local_balance)
             rb = float(remote_balance)
             if not (math.isfinite(lb) and math.isfinite(rb)):

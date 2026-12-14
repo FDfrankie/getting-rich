@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -36,6 +37,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+from quant_core.io_utils import atomic_write_json
 
 SHARPE_BANDS: tuple[tuple[str, float, float | None], ...] = (
     ("ge_2.0", 2.0, None),
@@ -56,8 +59,11 @@ def _load_dotenv_if_present() -> None:
 
 
 def _safe_float(v: Any, default: float = 0.0) -> float:
+    if v is None or isinstance(v, bool):
+        return default
     try:
-        return float(v) if v is not None else default
+        fv = float(v)
+        return fv if math.isfinite(fv) else default
     except Exception:
         return default
 
@@ -120,7 +126,14 @@ def sweep_unsubmitted_v3(
     if not client.is_authenticated and not client.authenticate():
         raise RuntimeError("WorldQuant BRAIN authentication failed.")
 
-    db_p = getattr(client, "_quota_db", lambda: None)() or os.getenv("ALPHA_VAULT_DB_PATH") or r"C:\quant_envs\state\alpha_vault.db"
+    _default_db = (
+        r"C:\quant_envs\state\alpha_vault.db"
+        if os.name == "nt"
+        else str(Path.home() / ".quant_envs" / "state" / "alpha_vault.db")
+    )
+    db_p = getattr(client, "_quota_db", lambda: None)() or os.getenv("ALPHA_VAULT_DB_PATH") or _default_db
+    page_size = max(1, min(100, int(_safe_float(page_size, 100))))
+    max_pages_per_slice = max(1, min(10, int(_safe_float(max_pages_per_slice, 10))))
     retest_engine = ReserveRetestEngine(db_p)
 
     counts: Counter[str] = Counter()
@@ -133,7 +146,6 @@ def sweep_unsubmitted_v3(
         for band_name, lo, hi in SHARPE_BANDS:
             offset = 0
             for _ in range(max_pages_per_slice):
-                # P124_RAW_QUERY_STRING_FIX: BRAIN API requires raw `is.sharpe>=X` (not `is.sharpe>==X`)
                 qs_parts = [
                     "status=UNSUBMITTED",
                     f"settings.region={reg_target}",
@@ -148,7 +160,14 @@ def sweep_unsubmitted_v3(
 
                 resp = None
                 for attempt in range(4):
-                    resp = client.session.get(req_url, timeout=30.0)
+                    try:
+                        resp = client.session.get(req_url, timeout=30.0)
+                    except Exception:
+                        resp = None
+                        if attempt < 3:
+                            time.sleep(min(2.0 * (attempt + 1), 15.0))
+                            continue
+                        break
                     if resp.status_code == 429:
                         ra = _safe_float(resp.headers.get("Retry-After"), 4.0 * (attempt + 1))
                         time.sleep(min(max(ra, 2.0), 25.0))
@@ -162,9 +181,13 @@ def sweep_unsubmitted_v3(
                     counts["slice_api_errors"] += 1
                     break
 
-                payload = resp.json() if resp.content else {}
+                try:
+                    payload = resp.json() if resp.content else {}
+                except ValueError:
+                    counts["slice_api_errors"] += 1
+                    break
                 results = payload.get("results") if isinstance(payload, dict) else []
-                if not results:
+                if not isinstance(results, list) or not results:
                     break
 
                 for alpha in results:
@@ -228,15 +251,19 @@ def sweep_unsubmitted_v3(
                     if is_quick_simulation(alpha) or "quick simulate" in str(is_blk).lower():
                         counts["QUICK_REQUEUE_FULL_SIM"] += 1
                         if not dry_run and expr:
-                            full_sett = sanitize_v183_regional_settings({**dict(sett), "simulationMode": "FULL"})
-                            retest_engine.enqueue_job(
-                                expression=expr,
-                                settings=full_sett,
-                                job_type="STAGE2_FULL_PROMOTE",
-                                priority=99.0 if track.startswith("POWER_POOL") else 95.0,
-                                source_alpha_id=aid,
-                            )
-                            counts["quick_enqueued_ok"] += 1
+                            try:
+                                full_sett = sanitize_v183_regional_settings({**dict(sett), "simulationMode": "FULL"})
+                                retest_engine.enqueue_job(
+                                    expression=expr,
+                                    settings=full_sett,
+                                    job_type="STAGE2_FULL_PROMOTE",
+                                    priority=99.0 if track.startswith("POWER_POOL") else 95.0,
+                                    source_alpha_id=aid,
+                                )
+                                counts["quick_enqueued_ok"] += 1
+                            except Exception as exc:
+                                counts["quick_enqueue_errors"] += 1
+                                print(f"[SWEEP_V3_ENQUEUE_ERR] {aid}: {exc}", flush=True)
                         continue
 
                     if patch_pp_desc and track in ("POWER_POOL_COMBINED", "POWER_POOL_PURE") and expr:
@@ -303,8 +330,7 @@ def sweep_unsubmitted_v3(
         "top_samples": top_samples,
     }
     out_p = ROOT / "data_persistence" / "unsubmitted_sweep_report_v3.json"
-    out_p.parent.mkdir(parents=True, exist_ok=True)
-    out_p.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(out_p, report, indent=2, ensure_ascii=False)
     print(json.dumps({"status": "OK", "report": str(out_p), "counts": dict(counts), "by_region": dict(by_region), "by_band": dict(by_band)}, ensure_ascii=False))
     return report
 

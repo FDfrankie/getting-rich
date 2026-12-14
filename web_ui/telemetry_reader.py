@@ -186,10 +186,10 @@ class TelemetryReaderMixin:
         if comp_at is None:
             return ReconciliationSnapshot("NEVER_RUN", 0, None)
         age = (now - comp_at).total_seconds()
-        disc = int(latest_rec.get("discrepancy_count", 0))
+        disc = int(latest_rec.get("discrepancy_count") or 0)
         if age > 30:
             st = "STALE"
-        elif int(latest_rec.get("unknown_order_count", 0)) > 0:
+        elif int(latest_rec.get("unknown_order_count") or 0) > 0:
             st = "UNKNOWN_ORDERS"
         elif not latest_rec.get("in_sync", False):
             st = "DRIFT"
@@ -317,45 +317,69 @@ class TelemetryReaderMixin:
                     model_id=None,
                 ).validated()
 
-            t = self.testnet_client.fetch_ticker(self.active_bot.symbol)
-            b = self.testnet_client.fetch_balance()
-            ps = self.testnet_client.fetch_positions()
-            oo_fn = getattr(self.testnet_client, "fetch_open_orders", None)
-            open_orders = tuple(oo_fn(self.active_bot.symbol) or ()) if callable(oo_fn) else ()
-            latency_ms = round((time.perf_counter() - t0) * 1000)
+            try:
+                t = self.testnet_client.fetch_ticker(self.active_bot.symbol) or {}
+                b = self.testnet_client.fetch_balance() or {}
+                ps = self.testnet_client.fetch_positions() or []
+                oo_fn = getattr(self.testnet_client, "fetch_open_orders", None)
+                open_orders = tuple(oo_fn(self.active_bot.symbol) or ()) if callable(oo_fn) else ()
+                latency_ms = round((time.perf_counter() - t0) * 1000)
 
-            last_p = t.get("last")
-            price = Decimal(str(last_p)) if last_p is not None else None
-            # 使用即時收到的報價時間，避免 Binance 撮合撮合事件時間間隔大於 5 秒觸發 MARKET_DATA_STALE
-            mkt_ts = now
-            stale_s = 0.0
-            ts_src = "RECEIVE_TIME"
+                last_p = t.get("last")
+                price = None
+                if last_p is not None:
+                    dec_p = Decimal(str(last_p))
+                    if dec_p.is_finite():
+                        price = dec_p
+                mkt_ts = now
+                stale_s = 0.0
+                ts_src = "RECEIVE_TIME"
 
-            acc = normalize_binance_balance(b, default_currency=str(b.get("settlement_currency", "USDT")), now=now)
-            pos_snaps = normalize_remote_positions(ps, self.active_bot.symbol, "BINANCE_TESTNET", now)
-            ctx = RuntimeTradingContext(
-                requested_mode=TradingMode.BINANCE_TESTNET,
-                effective_mode=TradingMode.BINANCE_TESTNET,
-                environment_id="testnet",
-                account_id="binance-testnet",
-                venue="BINANCE_TESTNET",
-                connection_state=ConnectionState.AUTHENTICATED,
-            )
-            return TradingSnapshot(
-                context=ctx,
-                connection=ConnectionSnapshot("BINANCE_TESTNET", True, True, latency_ms, now),
-                market=MarketSnapshot(self.active_bot.symbol, self.active_bot.symbol, "PERPETUAL", acc.currency, price, price, "EXCHANGE_REST", mkt_ts, stale_s, ts_src),
-                account=acc,
-                positions=pos_snaps,
-                open_orders=open_orders,
-                reconciliation=recon_snap,
-                risk=RiskSnapshot(True, ("VIEW", "OPEN_LONG", "OPEN_SHORT", "REDUCE_ONLY", "CLOSE_ALL"), ()),
-                configured_strategy=self.bot_strategy_name,
-                effective_strategy=self.bot_strategy_name,
-                model_id=None,
-            ).validated()
+                acc = normalize_binance_balance(b, default_currency=str(b.get("settlement_currency", "USDT")), now=now)
+                pos_snaps = normalize_remote_positions(ps, self.active_bot.symbol, "BINANCE_TESTNET", now)
+                ctx = RuntimeTradingContext(
+                    requested_mode=TradingMode.BINANCE_TESTNET,
+                    effective_mode=TradingMode.BINANCE_TESTNET,
+                    environment_id="testnet",
+                    account_id="binance-testnet",
+                    venue="BINANCE_TESTNET",
+                    connection_state=ConnectionState.AUTHENTICATED,
+                )
+                return TradingSnapshot(
+                    context=ctx,
+                    connection=ConnectionSnapshot("BINANCE_TESTNET", True, True, latency_ms, now),
+                    market=MarketSnapshot(self.active_bot.symbol, self.active_bot.symbol, "PERPETUAL", acc.currency, price, price, "EXCHANGE_REST", mkt_ts, stale_s, ts_src),
+                    account=acc,
+                    positions=pos_snaps,
+                    open_orders=open_orders,
+                    reconciliation=recon_snap,
+                    risk=RiskSnapshot(True, ("VIEW", "OPEN_LONG", "OPEN_SHORT", "REDUCE_ONLY", "CLOSE_ALL"), ()),
+                    configured_strategy=self.bot_strategy_name,
+                    effective_strategy=self.bot_strategy_name,
+                    model_id=None,
+                ).validated()
+            except Exception as exc:
+                ctx = RuntimeTradingContext.degraded_from_remote(
+                    TradingMode.BINANCE_TESTNET,
+                    account_id="testnet-degraded",
+                    venue="BINANCE_TESTNET",
+                    reason=f"TESTNET_FETCH_FAILED:{type(exc).__name__}",
+                    connection_state=ConnectionState.DEGRADED,
+                )
+                return TradingSnapshot(
+                    context=ctx,
+                    connection=ConnectionSnapshot("BINANCE_TESTNET", False, True, None, None, "DEGRADED", f"Binance testnet fetch failed: {type(exc).__name__}"),
+                    market=MarketSnapshot(self.active_bot.symbol, self.active_bot.symbol, "PERPETUAL", "USDT", None, None, "UNAVAILABLE", None, None),
+                    account=AccountSnapshot(None, None, None, None, None, None, None, "USDT", source="UNAVAILABLE", timestamp=None),
+                    positions=(),
+                    open_orders=(),
+                    reconciliation=recon_snap,
+                    risk=RiskSnapshot(False, ("VIEW", "CANCEL_ENTRY_ORDERS", "REDUCE_ONLY", "CLOSE_ALL"), ("TESTNET_FETCH_FAILED",)),
+                    configured_strategy=self.bot_strategy_name,
+                    effective_strategy=self.bot_strategy_name,
+                    model_id=None,
+                ).validated()
 
-        # LOCAL_PAPER: dedicated MarketDataService + PaperBroker (never uses mock testnet balance)
         ctx = RuntimeTradingContext.local_paper()
         mds = getattr(self, "market_data_service", None) or MarketDataService(getattr(self, "public_market_adapter", None))
         broker = getattr(self, "paper_broker", None) or PaperBroker(self.active_bot)
@@ -392,7 +416,6 @@ class TelemetryReaderMixin:
             bot_pos = self.active_bot.position
             bot_bal = self.active_bot.balance_usdt
 
-        # 寫入磁碟 SQLite
         conn = None
         try:
             now_dt = _now_taipei().strftime("%Y-%m-%d %H:%M:%S")

@@ -1492,6 +1492,16 @@
       "file": "ai_tuned_batch_labs_20261213_202238.json",
       "count": 1,
       "created_utc": "2026-12-13T20:22:38.535258+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_204010_e21852.json",
+      "count": 1,
+      "created_utc": "2026-12-13T20:40:10.624510+00:00"
+    },
+    {
+      "file": "ai_tuned_batch_labs_20261213_204704_650e4f.json",
+      "count": 1,
+      "created_utc": "2026-12-13T20:47:04.525397+00:00"
     }
   ],
   "recipes": {
@@ -2670,6 +2680,22 @@
       "family": "R",
       "expression": "ts_decay_linear(vector_neut(group_rank(rank(operating_income / (abs(sales) + 1)) * rank(-abs(returns) / (volume / (adv20 + 1) + 0.01)), subindustry), rank(ts_std_dev(returns, 60))), 4)",
       "ingested_at_utc": "2026-12-13T20:22:38.535258+00:00"
+    },
+    "B|f1=3,f2=9,wb=0.58,a=0.42,m=0": {
+      "sharpe": 2.0,
+      "fitness": 1.29,
+      "turnover": 0.094,
+      "family": "B",
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.58 * zscore(-ts_zscore(debt / (abs(equity) + 1), 63)) + 0.42 * zscore(-ts_skewness(returns, 40)), subindustry), rank(ts_std_dev(returns, 60))), 4)",
+      "ingested_at_utc": "2026-12-13T20:40:10.624510+00:00"
+    },
+    "B|f1=6,f2=3,wb=0.46,a=0.12,m=0": {
+      "sharpe": 2.36,
+      "fitness": 1.57,
+      "turnover": 0.084,
+      "family": "B",
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.46 * zscore(-ts_corr(rank(close), rank(volume), 20)) + 0.54 * zscore(-ts_zscore(debt / (abs(equity) + 1), 63)), subindustry), rank(ts_std_dev(returns, 60))), 16)",
+      "ingested_at_utc": "2026-12-13T20:47:04.525397+00:00"
     }
   }
 }

@@ -10,7 +10,7 @@ def cauchy_combination_pvalue(pvalues: Sequence[float], weights: Sequence[float]
     use_weights = weights is not None and len(weights) == len(pvalues)
     pairs: list[tuple[float, float]] = []
     for idx, p in enumerate(pvalues):
-        if p is None:
+        if p is None or isinstance(p, bool):
             continue
         try:
             pf = float(p)
@@ -21,11 +21,15 @@ def cauchy_combination_pvalue(pvalues: Sequence[float], weights: Sequence[float]
         p_clamped = min(max(pf, 1e-15), 1.0 - 1e-15)
         wf = 1.0
         if use_weights:
-            try:
-                w_raw = float(weights[idx])  # type: ignore[index]
-                wf = max(0.0, w_raw) if math.isfinite(w_raw) else 0.0
-            except (TypeError, ValueError):
+            w_item = weights[idx]
+            if isinstance(w_item, bool):
                 wf = 0.0
+            else:
+                try:
+                    w_raw = float(w_item)
+                    wf = max(0.0, w_raw) if math.isfinite(w_raw) else 0.0
+                except (TypeError, ValueError):
+                    wf = 0.0
         pairs.append((p_clamped, wf))
     if not pairs:
         return 1.0
@@ -40,6 +44,8 @@ def cauchy_combination_pvalue(pvalues: Sequence[float], weights: Sequence[float]
 
 def stepwise_cauchy_fwer(pvalues: Sequence[float], *, alpha: float = 0.05) -> list[int]:
     """Step-down Cauchy FWER procedure returning indices of hypotheses surviving at family-wise level alpha."""
+    if isinstance(alpha, bool):
+        return []
     try:
         alpha_f = float(alpha)
     except (TypeError, ValueError):
@@ -49,7 +55,7 @@ def stepwise_cauchy_fwer(pvalues: Sequence[float], *, alpha: float = 0.05) -> li
     alpha_f = min(alpha_f, 1.0)
     indexed: list[tuple[int, float]] = []
     for i, p in enumerate(pvalues):
-        if p is None:
+        if p is None or isinstance(p, bool):
             continue
         try:
             pf = float(p)
@@ -58,10 +64,23 @@ def stepwise_cauchy_fwer(pvalues: Sequence[float], *, alpha: float = 0.05) -> li
         if math.isfinite(pf):
             indexed.append((i, min(max(pf, 1e-15), 1.0 - 1e-15)))
     indexed.sort(key=lambda kv: kv[1])
+    n_idx = len(indexed)
+    if n_idx == 0:
+        return []
+    tan_vals = [math.tan((0.5 - p) * math.pi) for _, p in indexed]
+    suffix_sums = [0.0] * n_idx
+    running = 0.0
+    for k in range(n_idx - 1, -1, -1):
+        running += tan_vals[k]
+        suffix_sums[k] = running
+
     accepted: list[int] = []
-    for k in range(len(indexed)):
-        rem_p = [p for _, p in indexed[k:]]
-        comb_p = cauchy_combination_pvalue(rem_p)
+    for k in range(n_idx):
+        t_stat = suffix_sums[k] / float(n_idx - k)
+        if not math.isfinite(t_stat):
+            comb_p = 0.0 if t_stat > 0.0 else 1.0
+        else:
+            comb_p = max(0.0, min(1.0, 0.5 - math.atan(t_stat) / math.pi))
         if comb_p <= alpha_f:
             accepted.append(indexed[k][0])
         else:

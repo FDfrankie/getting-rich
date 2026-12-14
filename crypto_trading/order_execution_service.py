@@ -1,6 +1,7 @@
 """Single OrderExecutionService choke point and stateful EmergencyFlattenWorkflow."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -66,7 +67,13 @@ class OrderExecutionService:
 
         from decimal import InvalidOperation
 
-        norm_qty = spec.normalize_quantity(intent.quantity)
+        try:
+            raw_qty = Decimal(str(intent.quantity))
+        except (InvalidOperation, ValueError, TypeError):
+            return {"success": False, "status": "INVALID_QUANTITY", "error": f"Invalid quantity: {intent.quantity!r}"}
+        if not raw_qty.is_finite() or raw_qty <= 0:
+            return {"success": False, "status": "INVALID_QUANTITY", "error": f"Invalid quantity: {intent.quantity!r}"}
+        norm_qty = spec.normalize_quantity(raw_qty)
         raw_px = intent.price if intent.price is not None else mark_price
         try:
             ref_price = Decimal(str(raw_px))
@@ -78,7 +85,10 @@ class OrderExecutionService:
         if norm_qty <= 0:
             return {"success": False, "status": "INVALID_QUANTITY", "error": "Normalized quantity must be > 0"}
         if not intent.reduce_only:
-            spec.validate_order(norm_qty, norm_price)
+            try:
+                spec.validate_order(norm_qty, norm_price)
+            except Exception as exc:
+                return {"success": False, "status": "INVALID_ORDER", "error": str(exc)}
 
         ctx = dict(risk_context or {})
         ctx.setdefault("data_source", "ORDER_EXECUTION_SERVICE")
@@ -139,7 +149,7 @@ class OrderExecutionService:
                 contracts_val = float(raw_amt if raw_amt is not None else 0.0)
             except (TypeError, ValueError):
                 continue
-            if abs(contracts_val) <= 0:
+            if not math.isfinite(contracts_val) or abs(contracts_val) <= 0:
                 continue
             raw_sym = str(p.get("symbol") or symbol or "BTC/USDT")
             spec = self._resolve_instrument(raw_sym)
@@ -212,7 +222,6 @@ def build_binance_futures_order_params(
     post_only: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Return (endpoint_path, params) compliant with Binance USD-M 2025-12+ Algo Order & Hedge Mode rules."""
-    import math
     qty_f = float(quantity)
     if not math.isfinite(qty_f) or qty_f <= 0.0:
         raise ValueError(f"quantity must be positive, got {quantity}")
@@ -232,7 +241,6 @@ def build_binance_futures_order_params(
         params["price"] = float(price)
         params["timeInForce"] = "GTX" if post_only else "GTC"
     if hedge_mode:
-        # Binance Futures rejects reduceOnly in Hedge Mode; use explicit positionSide instead
         if closing_position_side:
             pos_side = str(closing_position_side).upper()
         elif reduce_only:

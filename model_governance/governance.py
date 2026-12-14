@@ -150,7 +150,7 @@ class ArtifactRegistry:
             torch_mod = sys.modules.get("torch")
             if torch_mod is None and _is_torch_binary:
                 try:
-                    import torch as torch_mod  # type: ignore[no-redef]
+                    import torch as torch_mod
                 except Exception:
                     torch_mod = None
             _is_mocked_loader = (
@@ -210,13 +210,13 @@ def validate_ppo_action_distribution(
     if not math.isfinite(entropy):
         return False, 0.0
 
-    # If entropy is lower than threshold, distribution has collapsed
     is_valid = entropy >= min_ent
     return is_valid, round(entropy, 4)
 
 
 MANIFEST_ALIASES: dict[str, str] = {
     "taiwan_stock_ranker.joblib": "taiwan_stock_manifest.json",
+    "crypto_lgbm_weights.joblib": "crypto_lgbm_manifest.json",
 }
 
 
@@ -239,13 +239,13 @@ def sha256_file(path: str | Path) -> str:
 def normalize_manifest_fields(manifest: dict[str, Any]) -> dict[str, Any]:
     """Ensure both canonical (`feature_columns`, `symbols`) and legacy (`feature_cols`, `universe_symbols`) keys are present."""
     out = dict(manifest)
-    if "feature_columns" not in out and "feature_cols" in out:
+    if "feature_columns" not in out and isinstance(out.get("feature_cols"), (list, tuple)):
         out["feature_columns"] = list(out["feature_cols"])
-    elif "feature_cols" not in out and "feature_columns" in out:
+    elif "feature_cols" not in out and isinstance(out.get("feature_columns"), (list, tuple)):
         out["feature_cols"] = list(out["feature_columns"])
-    if "symbols" not in out and "universe_symbols" in out:
+    if "symbols" not in out and isinstance(out.get("universe_symbols"), (list, tuple)):
         out["symbols"] = list(out["universe_symbols"])
-    elif "universe_symbols" not in out and "symbols" in out:
+    elif "universe_symbols" not in out and isinstance(out.get("symbols"), (list, tuple)):
         out["universe_symbols"] = list(out["symbols"])
     return out
 

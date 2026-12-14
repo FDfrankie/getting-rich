@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 import logging
 import math
 import time
-import uuid  # P216_PAPER_SAFE
+import uuid
 from typing import Any
 
 _logger = logging.getLogger(__name__)
@@ -96,17 +96,32 @@ class PaperBroker:
         self.bot = bot
         self._last_reconciled_at: datetime | None = None
 
+    @staticmethod
+    def _safe_decimal(val: Any, default: Decimal = Decimal("0")) -> Decimal:
+        if val is None:
+            return default
+        try:
+            d = Decimal(str(val))
+            return d if d.is_finite() else default
+        except (InvalidOperation, ValueError, TypeError):
+            return default
+
     def fetch_positions(self, mark_price: Decimal | None, now: datetime | None = None) -> tuple[PositionSnapshot, ...]:
         ts = now or datetime.now(timezone.utc)
-        raw_qty = Decimal(str(getattr(self.bot, "position", 0.0) or 0.0))
+        raw_qty = self._safe_decimal(getattr(self.bot, "position", 0.0), Decimal("0"))
         if raw_qty == 0:
             return ()
-        entry_raw = Decimal(str(getattr(self.bot, "entry_price", 0.0) or 0.0))
+        entry_raw = self._safe_decimal(getattr(self.bot, "entry_price", 0.0), Decimal("0"))
         entry_p = entry_raw if entry_raw > 0 else None
         side = str(getattr(self.bot, "position_side", "LONG" if raw_qty > 0 else "SHORT")).upper()
         if side not in {"LONG", "SHORT"}:
             side = "LONG" if raw_qty > 0 else "SHORT"
-        upnl = calculate_pnl(side, raw_qty, entry_p, mark_price) if (entry_p is not None and mark_price is not None) else None
+        safe_mark = (
+            mark_price
+            if (isinstance(mark_price, Decimal) and mark_price.is_finite() and mark_price > 0)
+            else None
+        )
+        upnl = calculate_pnl(side, raw_qty, entry_p, safe_mark) if (entry_p is not None and safe_mark is not None) else None
         symbol = str(getattr(self.bot, "symbol", "BTC/USDT"))
         return (
             PositionSnapshot(
@@ -135,8 +150,8 @@ class PaperBroker:
 
     def account_snapshot(self, positions: tuple[PositionSnapshot, ...], now: datetime | None = None) -> AccountSnapshot:
         ts = now or datetime.now(timezone.utc)
-        wallet = Decimal(str(getattr(self.bot, "balance_usdt", 10000.0)))
-        if any(p.unrealized_pnl is None for p in positions):
+        wallet = self._safe_decimal(getattr(self.bot, "balance_usdt", 10000.0), Decimal("10000.0"))
+        if any(p.unrealized_pnl is None or not p.unrealized_pnl.is_finite() for p in positions):
             return AccountSnapshot(wallet, None, None, wallet, None, None, None, "USDT", source="LOCAL_PAPER_BROKER", timestamp=ts)
         upnl = sum((p.unrealized_pnl for p in positions if p.unrealized_pnl is not None), Decimal("0"))
         eq = wallet + upnl
@@ -155,7 +170,12 @@ class PaperBrokerMixin:
         """Causal 8h perpetual funding settlement for LOCAL_PAPER positions across UTC 00/08/16 boundaries."""
         if self.exchange_adapter is not None or self.position_side not in ("LONG", "SHORT"):
             return 0.0
-        if float(self.position) <= 0.0 or float(current_price) <= 0.0:
+        try:
+            pos_f = float(self.position)
+            px_f = float(current_price)
+        except (TypeError, ValueError):
+            return 0.0
+        if not (math.isfinite(pos_f) and pos_f > 0.0 and math.isfinite(px_f) and px_f > 0.0):
             return 0.0
 
         dt_utc: datetime | None = None
@@ -329,7 +349,6 @@ class PaperBrokerMixin:
             self.log(f"⚠️ [模擬減倉略過] {self.symbol} 目前無持倉可減倉 (reduce_only=True)")
             return False
         else:
-            # 開倉或同向加碼 (做多或做空)
             cost = amount * current_price
             fee = self._compute_order_fee(cost, order_type=_ot, post_only=prefer_maker)
             self.balance_usdt -= fee

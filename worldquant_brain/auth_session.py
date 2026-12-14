@@ -27,9 +27,7 @@ def mask_sensitive_data(text: Any) -> str:
     if text is None:
         return ""
     text_str = str(text)
-    # Mask basic auth credentials in URLs or strings (e.g. user:password@host)
     text_str = re.sub(r"://([^:]+):([^@]+)@", r"://\1:***@", text_str)
-    # Mask common sensitive keys in JSON / headers / logs
     patterns = [
         (r'(?i)(password|passwd|pwd)[\'"]?\s*[:=]\s*[\'"][^\'"]+[\'"]', r'\1: "***"'),
         (r'(?i)(authorization|bearer|token|secret)[\'"]?\s*[:=]\s*[\'"][^\'"]+[\'"]', r'\1: "***"'),
@@ -109,7 +107,9 @@ def _cross_process_file_lock(lock_path: Path, timeout_sec: float = 5.0) -> Itera
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fh = open(lock_path, "a+b")
     locked = False
-    deadline = time.monotonic() + max(0.2, float(timeout_sec))
+    _t_sec = float(timeout_sec) if isinstance(timeout_sec, (int, float)) and not isinstance(timeout_sec, bool) else 5.0
+    _t_sec = min(30.0, max(0.2, _t_sec)) if math.isfinite(_t_sec) else 5.0
+    deadline = time.monotonic() + _t_sec
     try:
         if fh.tell() == 0:
             try:
@@ -277,7 +277,16 @@ class BrainAuthSessionMixin:
         if not clean_cookies:
             env_t = str(os.getenv("BRAIN_T_COOKIE", "") or os.getenv("BRAIN_COOKIE", "")).strip()
             if env_t:
-                clean_cookies = {"t": env_t} if "=" not in env_t else dict(pt.strip().split("=", 1) for pt in env_t.split(";") if "=" in pt)
+                if "=" not in env_t:
+                    clean_cookies = {"t": env_t}
+                else:
+                    clean_cookies = {
+                        k.strip(): v.strip()
+                        for pt in env_t.split(";")
+                        if "=" in pt
+                        for k, v in (pt.split("=", 1),)
+                        if k.strip() and v.strip()
+                    }
         if not clean_cookies:
             return False
         with self._auth_lock:
@@ -550,7 +559,8 @@ class BrainAuthSessionMixin:
             return False
 
         with self._auth_lock:
-            _ttl_sec = get_float_env("BRAIN_SESSION_TTL_SEC", 13800.0)
+            _ttl_raw = get_float_env("BRAIN_SESSION_TTL_SEC", 13800.0)
+            _ttl_sec = _ttl_raw if (math.isfinite(_ttl_raw) and _ttl_raw > 0.0) else 13800.0
             _auth_ts = float(getattr(self, "_auth_obtained_at_monotonic", 0.0) or 0.0)
             _jwt_exp = float(getattr(self, "_jwt_exp_epoch", 0.0) or 0.0)
             _jwt_fresh = (_jwt_exp <= 0.0) or (time.time() < (_jwt_exp - 600.0))
@@ -563,7 +573,6 @@ class BrainAuthSessionMixin:
                 logger.info("BRAIN session TTL (%.0fs) reached; re-validating via GET /users/self.", _ttl_sec)
                 self.authenticated = False
 
-            # Validate persisted session cookies with lightweight GET /users/self before POST /authentication
             self._load_persisted_cookies()
             existing_cookies = self._extract_session_cookies(self.session)
             if existing_cookies:
@@ -703,6 +712,9 @@ def extract_jwt_exp(cookie_val: str) -> float | None:
             return None
         pad = "=" * (-len(parts[1]) % 4)
         payload = _json.loads(base64.urlsafe_b64decode(parts[1] + pad).decode("utf-8"))
-        return float(payload["exp"]) if "exp" in payload else None
+        if not isinstance(payload, dict) or "exp" not in payload or isinstance(payload["exp"], bool):
+            return None
+        exp_val = float(payload["exp"])
+        return exp_val if math.isfinite(exp_val) else None
     except Exception:
         return None

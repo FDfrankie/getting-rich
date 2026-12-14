@@ -34,7 +34,7 @@ class TimeframePolicy:
 
     @classmethod
     def get_status(cls, timeframe: str) -> TimeframeStatus:
-        key = timeframe.strip().lower()
+        key = str(timeframe or "").strip().lower()
         return cls._TIMEFRAME_STATUS.get(key, TimeframeStatus.EXPERIMENTAL_RESEARCH_ONLY)
 
     @classmethod

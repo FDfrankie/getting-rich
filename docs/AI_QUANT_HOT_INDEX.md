@@ -1,19 +1,19 @@
 MANDATORY FIRST READ: docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md
 
-# Antigravity Quant — Unified AI Hot Index (`worldquant_brain_official_kb_v609_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz`)
+# Antigravity Quant — Unified AI Hot Index (`worldquant_brain_official_kb_v687_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz`)
 
-> **STOP! Never open raw `.json.gz` KBs (`~26,831,126` combined tokens).**
+> **STOP! Never open raw `.json.gz` KBs (`~29,171,859` combined tokens).**
 > 1. Read this single file (~2.5K tokens, **99.97% token reduction**) + `PATCH_REGISTRY.json` + `docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md`.
 >    Hourly auto-audit patch format & KB retention rules: [`docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md`](docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md).
-> 2. To search **100%** of all `87,327` indexed BRAIN + Crypto records in `< 50 ms`, run:
+> 2. To search **100%** of all `94,891` indexed BRAIN + Crypto records in `< 50 ms`, run:
 >    `python scripts/query_kb_index.py --q "<keywords>" --kb all --top 8`
 > 3. Runtime artifacts auto-loaded by code:
->    - BRAIN clean seeds: `data_persistence/kb_runtime_seeds.json` (`3,889` Gold-safe; `3,777` Power-Pool)
+>    - BRAIN clean seeds: `data_persistence/kb_runtime_seeds.json` (`3,897` Gold-safe; `3,785` Power-Pool)
 >    - Crypto rules: `data_persistence/crypto_kb_runtime_rules.json` (`2,105` actionable rules from `10,589` papers)
 >    - Full catalog map: `data_persistence/kb_catalog_summary.json`
 
 ## 1. Unified Knowledge Hygiene & Index Coverage
-- **BRAIN KB (`worldquant_brain_official_kb_v609_clean_quant.json.gz`)**: `69.44 MB` (`655` keys) -> `76,738` searchable docs + **`3,889`** verified placeholder-free FastExpr seeds (`3,777` Power Pool `<= 8` ops). Auto-dropped `7,121` `See Mechanism` stubs, scrubbed `2,376` `1e-6` traps, and filtered `5,286` doc-template/invalid snippets.
+- **BRAIN KB (`worldquant_brain_official_kb_v687_clean_quant.json.gz`)**: `76.14 MB` (`655` keys) -> `84,302` searchable docs + **`3,897`** verified placeholder-free FastExpr seeds (`3,785` Power Pool `<= 8` ops). Auto-dropped `7,121` `See Mechanism` stubs, scrubbed `2,379` `1e-6` traps, and filtered `5,331` doc-template/invalid snippets.
 - **Crypto KB (`crypto_quant_kb_v67.json.gz`)**: `7.33 MB` (`10,589` papers across 8 pillars) -> `10,589` searchable docs + **`2,105`** explicit implementation rules.
 - **Local FTS5 Index**: `C:\quant_envs\state\kb_search_index.sqlite` (strictly local disk per `AGENTS.md` Rule 2).
 
@@ -51,7 +51,7 @@ MANDATORY FIRST READ: docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md
 - **[order_flow_and_microstructure]** Test contrarian polarity inversion alongside standard Engulfing rules and apply multi-bar holding windows.
 - **[cross_sectional_and_alt_alpha]** Subject candidate crypto technical factors to SPA and Lucky Factors screening, prioritizing short-horizon log-MA ratios.
 
-## 4. Top Verified Placeholder-Free Power-Pool Runtime Seeds (Sample 20 of 3,777)
+## 4. Top Verified Placeholder-Free Power-Pool Runtime Seeds (Sample 20 of 3,785)
 - `group_neutralize(returns,subindustry)`
 - `group_rank((intangibles / (amortization + 0.001)) / (enterprise_value / ebitda), subindustry)`
 - `group_rank((rd_expense / sales) * (cash / assets), subindustry)`

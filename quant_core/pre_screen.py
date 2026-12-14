@@ -21,14 +21,29 @@ def triple_barrier_outcomes(
         close = close[~close.index.duplicated(keep="last")]
     if not vol.index.is_unique:
         vol = vol[~vol.index.duplicated(keep="last")]
-    pt_m = float(pt_mult) if (isinstance(pt_mult, (int, float)) and np.isfinite(pt_mult) and pt_mult > 0.0) else 2.0
-    sl_m = float(sl_mult) if (isinstance(sl_mult, (int, float)) and np.isfinite(sl_mult) and sl_mult > 0.0) else 1.0
-    horizon = max(1, int(max_horizon))
+    pt_m = (
+        float(pt_mult)
+        if (not isinstance(pt_mult, bool) and isinstance(pt_mult, (int, float)) and np.isfinite(pt_mult) and pt_mult > 0.0)
+        else 2.0
+    )
+    sl_m = (
+        float(sl_mult)
+        if (not isinstance(sl_mult, bool) and isinstance(sl_mult, (int, float)) and np.isfinite(sl_mult) and sl_mult > 0.0)
+        else 1.0
+    )
+    horizon = 20
+    if not isinstance(max_horizon, bool):
+        try:
+            hf = float(max_horizon)
+            if np.isfinite(hf):
+                horizon = max(1, int(hf))
+        except (TypeError, ValueError, OverflowError):
+            horizon = 20
 
     labels: dict[pd.Timestamp, int] = {}
     idx_pos = close.index.get_indexer(events)
-    prices = close.to_numpy(dtype=float)
-    vols = vol.reindex(close.index).to_numpy(dtype=float)
+    prices = pd.to_numeric(close, errors="coerce").to_numpy(dtype=float)
+    vols = pd.to_numeric(vol.reindex(close.index), errors="coerce").to_numpy(dtype=float)
 
     for ts, pos in zip(events, idx_pos):
         if pos < 0 or pos >= len(prices) - 1 or not np.isfinite(vols[pos]) or vols[pos] <= 0:
@@ -59,9 +74,27 @@ def regime_split_sharpe_gate(
     ann_factor: float = 252.0,
 ) -> dict[str, float | bool]:
     """Reject alphas that only profit in one volatility regime."""
-    ann_f = float(ann_factor) if (isinstance(ann_factor, (int, float)) and np.isfinite(ann_factor) and ann_factor > 0.0) else 252.0
-    min_sr = float(min_regime_sharpe) if (isinstance(min_regime_sharpe, (int, float)) and np.isfinite(min_regime_sharpe)) else 0.50
-    aligned = pd.concat([strategy_returns.rename("r"), market_vol.rename("v")], axis=1).dropna()
+    ann_f = (
+        float(ann_factor)
+        if (not isinstance(ann_factor, bool) and isinstance(ann_factor, (int, float)) and np.isfinite(ann_factor) and ann_factor > 0.0)
+        else 252.0
+    )
+    min_sr = (
+        float(min_regime_sharpe)
+        if (not isinstance(min_regime_sharpe, bool) and isinstance(min_regime_sharpe, (int, float)) and np.isfinite(min_regime_sharpe))
+        else 0.50
+    )
+    aligned = (
+        pd.concat(
+            [
+                pd.to_numeric(strategy_returns, errors="coerce").rename("r"),
+                pd.to_numeric(market_vol, errors="coerce").rename("v"),
+            ],
+            axis=1,
+        )
+        .replace([np.inf, -np.inf], np.nan)
+        .dropna()
+    )
     if len(aligned) < 40:
         return {"passed": False, "low_vol_sharpe": 0.0, "high_vol_sharpe": 0.0}
     med_v = aligned["v"].median()

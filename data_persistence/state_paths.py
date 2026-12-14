@@ -12,23 +12,44 @@ from pathlib import Path
 
 def _replace_with_retry(src_path: Path, dst_path: Path, *, attempts: int = 5, base_delay: float = 0.05) -> None:
     """Atomically replace dst_path with retry on transient Windows PermissionError."""
-    for attempt in range(max(1, attempts)):
+    safe_attempts = 5
+    if not isinstance(attempts, bool):
+        try:
+            af = float(attempts)
+            if math.isfinite(af):
+                safe_attempts = max(1, min(20, int(af)))
+        except (TypeError, ValueError, OverflowError):
+            safe_attempts = 5
+    safe_delay = 0.05
+    if not isinstance(base_delay, bool):
+        try:
+            df = float(base_delay)
+            if math.isfinite(df) and df >= 0.0:
+                safe_delay = min(df, 5.0)
+        except (TypeError, ValueError):
+            safe_delay = 0.05
+    for attempt in range(safe_attempts):
         try:
             os.replace(src_path, dst_path)
             return
         except PermissionError:
-            if attempt >= attempts - 1:
+            if attempt >= safe_attempts - 1:
                 raise
-            time.sleep(base_delay * (2 ** attempt))
+            time.sleep(safe_delay * (2 ** attempt))
 
 
 def _atomic_sqlite_backup(src_db: Path, dst_db: Path, *, timeout: float = 10.0) -> None:
     """Snapshot a SQLite database safely via sqlite3.backup() and atomic replace."""
-    try:
-        t_val = float(timeout)
-        safe_timeout = min(max(1.0, t_val), 300.0) if math.isfinite(t_val) else 10.0
-    except (TypeError, ValueError):
+    if isinstance(timeout, bool):
         safe_timeout = 10.0
+    else:
+        try:
+            t_val = float(timeout)
+            safe_timeout = min(max(1.0, t_val), 300.0) if math.isfinite(t_val) else 10.0
+        except (TypeError, ValueError):
+            safe_timeout = 10.0
+    if not src_db.exists():
+        raise FileNotFoundError(f"Source SQLite DB not found: {src_db}")
     if src_db.resolve() == dst_db.resolve():
         return
     dst_db.parent.mkdir(parents=True, exist_ok=True)
@@ -87,7 +108,8 @@ def resolve_sqlite_path(
         return str(legacy)
 
     target_dir.mkdir(parents=True, exist_ok=True)
-    target = target_dir / default_filename
+    safe_default_name = Path(str(default_filename or "").strip()).name or legacy.name
+    target = target_dir / safe_default_name
     if not target.exists() and legacy.exists():
         try:
             _atomic_sqlite_backup(legacy, target, timeout=15.0)
@@ -104,7 +126,8 @@ def backup_sqlite_to_drive(local_db_path: str | Path, backup_dir: str | Path, fi
     if not src_path.exists() or str(local_db_path) == ":memory:":
         return None
     dest_dir = Path(backup_dir)
-    safe_name = Path(str(filename).strip()).name if (filename and str(filename).strip()) else src_path.name
+    raw_name = Path(str(filename).strip()).name if (filename and str(filename).strip()) else ""
+    safe_name = raw_name if raw_name not in ("", ".", "..") else src_path.name
     dest_path = dest_dir / safe_name
     _atomic_sqlite_backup(src_path, dest_path, timeout=10.0)
     return str(dest_path)

@@ -27,17 +27,25 @@ def main() -> int:
         return 1
 
     url = f"{client.BASE_URL}/users/self/alphas?limit={limit}&offset=0&order=-dateCreated"
-    resp = client.session.get(url, timeout=30)
+    try:
+        resp = client.session.get(url, timeout=30)
+    except Exception as exc:
+        print(f"[ERROR] BRAIN API request failed: {exc}", file=sys.stderr)
+        return 1
     if resp.status_code != 200:
-        print(f"[ERROR] HTTP {resp.status_code}: {resp.text[:300]}")
+        print(f"[ERROR] HTTP {resp.status_code}: {resp.text[:300]}", file=sys.stderr)
         return 1
 
     try:
-        payload = resp.json() or {}
+        payload = resp.json()
     except ValueError as exc:
         print(f"[ERROR] Non-JSON response from BRAIN API: {exc}", file=sys.stderr)
         return 1
-    results = payload.get("results") or []
+    if not isinstance(payload, dict):
+        print("[ERROR] Unexpected JSON payload shape from BRAIN API.", file=sys.stderr)
+        return 1
+    raw_results = payload.get("results")
+    results = raw_results if isinstance(raw_results, list) else []
     print(f"=== WorldQuant BRAIN Recent {len(results)} Alphas ===")
     by_region: Counter[str] = Counter()
     neg_by_region: Counter[str] = Counter()
@@ -45,15 +53,18 @@ def main() -> int:
     pos_by_region: Counter[str] = Counter()
 
     for idx, item in enumerate(results, 1):
+        if not isinstance(item, dict):
+            continue
         aid = item.get("id")
-        sett = item.get("settings") or {}
+        sett = item.get("settings") if isinstance(item.get("settings"), dict) else {}
         reg = str(sett.get("region") or "?")
         mode = str(sett.get("simulationMode") or "?")
-        is_m = item.get("is") or {}
+        is_m = item.get("is") if isinstance(item.get("is"), dict) else {}
         sh = is_m.get("sharpe")
         fit = is_m.get("fitness")
         to = is_m.get("turnover")
-        code = str((item.get("regular") or {}).get("code") or "").replace("\n", " ")[:75]
+        reg_blk = item.get("regular") if isinstance(item.get("regular"), dict) else {}
+        code = str(reg_blk.get("code") or "").replace("\n", " ")[:75]
         by_region[reg] += 1
         if isinstance(sh, (int, float)) and not isinstance(sh, bool) and math.isfinite(sh):
             if sh > 0:

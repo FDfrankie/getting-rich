@@ -55,11 +55,11 @@ def build_platform_observability_report(
         "degraded_components": degraded_components,
         "domains": {
             "brain": {
-                "queue_depth": int(bm.get("queue_depth", 0)),
-                "running_workers": int(bm.get("running_workers", 1)),
-                "candidate_inventory": int(bm.get("candidate_inventory", 0)),
-                "submitted_count": int(bm.get("submitted_count", 0)),
-                "unknown_submission_count": int(bm.get("unknown_submission_count", 0)),
+                "queue_depth": int(bm.get("queue_depth") or 0),
+                "running_workers": int(bm.get("running_workers") if bm.get("running_workers") is not None else 1),
+                "candidate_inventory": int(bm.get("candidate_inventory") or 0),
+                "submitted_count": int(bm.get("submitted_count") or 0),
+                "unknown_submission_count": int(bm.get("unknown_submission_count") or 0),
             },
             "models": {
                 "manifest_validity": bool(mm.get("manifest_validity", True)),
@@ -68,13 +68,13 @@ def build_platform_observability_report(
                 "shadow_pnl": _safe_float(mm.get("shadow_pnl"), default=0.0),
             },
             "trading": {
-                "unknown_orders": int(tm.get("unknown_orders", 0)),
-                "duplicate_orders": int(tm.get("duplicate_orders", 0)),
-                "position_mismatch": int(tm.get("position_mismatch", 0)),
+                "unknown_orders": int(tm.get("unknown_orders") or 0),
+                "duplicate_orders": int(tm.get("duplicate_orders") or 0),
+                "position_mismatch": int(tm.get("position_mismatch") or 0),
             },
             "taiwan": {
                 "universe_size": int(tw.get("universe_size") or 0),
-                "fundamental_lag_violations": int(tw.get("fundamental_lag_violations", 0)),
+                "fundamental_lag_violations": int(tw.get("fundamental_lag_violations") or 0),
             },
         },
     }
@@ -304,7 +304,7 @@ def build_seven_domain_observability(
             "execution_mode": str(getattr(state, "execution_mode", "LOCAL_PAPER")),
             "bot_running": bool(getattr(state, "bot_running", False)),
             "symbol": str(getattr(bot, "symbol", default_symbol)) if bot is not None else default_symbol,
-            "position": float(getattr(bot, "position", 0.0) or 0.0) if bot is not None else 0.0,
+            "position": _safe_float(getattr(bot, "position", 0.0), default=0.0) if bot is not None else 0.0,
             "position_side": str(getattr(bot, "position_side", "FLAT") or "FLAT") if bot is not None else "FLAT",
             "reconciliation_status": getattr(recon_snap, "status", "UNKNOWN"),
         }

@@ -1,16 +1,16 @@
 {
-  "compiled_at_utc": "2026-12-13T20:00:02.278786+00:00",
-  "source_kb": "worldquant_brain_official_kb_v609_clean_quant.json.gz",
-  "kb_version": "v609",
+  "compiled_at_utc": "2026-12-14T18:40:16.960384+00:00",
+  "source_kb": "worldquant_brain_official_kb_v687_clean_quant.json.gz",
+  "kb_version": "v687",
   "completeness_audit": {
-    "uncompressed_mb": 69.44,
-    "estimated_raw_tokens": 24270530,
+    "uncompressed_mb": 76.14,
+    "estimated_raw_tokens": 26611263,
     "top_level_keys": 655,
     "see_mechanism_placeholders": 7121,
-    "sci_1e6_remnants_in_raw": 2376,
-    "executable_gold_safe_seeds": 3889,
-    "power_pool_eligible_seeds": 3777,
-    "rejected_placeholders_and_invalid": 5286
+    "sci_1e6_remnants_in_raw": 2379,
+    "executable_gold_safe_seeds": 3897,
+    "power_pool_eligible_seeds": 3785,
+    "rejected_placeholders_and_invalid": 5331
   },
   "seeds": [
     {
@@ -197,7 +197,7 @@
     },
     {
       "expression": "rank(-returns)",
-      "source_key": "v570_wave375_clean_quant",
+      "source_key": "waves",
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "6ed935e95612356e863a"
@@ -404,6 +404,13 @@
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "5c9aa19a899c1ba1103c"
+    },
+    {
+      "expression": "ts_backfill(vec_sum(scl12_alltype_buzzvec), 20)",
+      "source_key": "waves",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "afe0877491200b2c70fb"
     },
     {
       "expression": "ts_decay_linear(anl4_adjusted_netincome_ft, 5)",
@@ -728,6 +735,13 @@
       "expr_hash": "6868d44c1dc107a38eba"
     },
     {
+      "expression": "ts_rank(implied_volatility_call_120, 20)",
+      "source_key": "waves",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "10c7430de173caeef68e"
+    },
+    {
       "expression": "ts_rank(operating_income / close, 210)",
       "source_key": "wave_380_v575_additions",
       "op_count": 1,
@@ -911,7 +925,7 @@
     },
     {
       "expression": "vector_neut(scl12_buzz, volume)",
-      "source_key": "v268_scheduled_dfs_round92_net_new_2026_12_10",
+      "source_key": "waves",
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "e2f422fdfd9900473234"
@@ -971,6 +985,13 @@
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "8073d0e67275713e2005"
+    },
+    {
+      "expression": "bucket(rank(historical_volatility_120), range=\"0.1,1,0.1\")",
+      "source_key": "waves",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "0ad0f97400e63c102fb1"
     },
     {
       "expression": "bucket(rank(operating_income/assets), range=\"0,1,0.2\")",
@@ -4053,6 +4074,13 @@
       "expr_hash": "aa519a07eabdc366f954"
     },
     {
+      "expression": "group_neutralize(1/mdl175_01dtsv, bucket(rank(cap), range='0.6, 0.9, 0.5'))",
+      "source_key": "waves",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "0eae8bf5047ea63c4a6f"
+    },
+    {
       "expression": "group_neutralize(group_mean(ts_mean(returns, 5), 1, subindustry) - returns, sector)",
       "source_key": "v76_v77_mega_literature_integration",
       "op_count": 3,
@@ -4828,6 +4856,13 @@
       "op_count": 3,
       "power_pool_op_ok": true,
       "expr_hash": "25a4b6647783fd98ec49"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_corr(returns, volume, 10)), subindustry)",
+      "source_key": "waves",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "641a60f61151a2a80d2e"
     },
     {
       "expression": "group_neutralize(rank(ts_decay_linear(rd_expense, 1260) / cap), subindustry)",
@@ -11088,6 +11123,13 @@
       "expr_hash": "7f2a317622d5c8ff2361"
     },
     {
+      "expression": "group_neutralize(rank(ts_mean(close, 5)) - rank(vwap), subindustry)",
+      "source_key": "waves",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "561aedf11caba1cc5106"
+    },
+    {
       "expression": "group_neutralize(rank(ts_mean(ebitda / (sales + 0.000001), 252)) + rank(cashflow_op / (assets + 0.000001)), subindustry)",
       "source_key": "chapter_87_cycle13_30track_survey",
       "op_count": 4,
@@ -13494,6 +13536,13 @@
       "op_count": 4,
       "power_pool_op_ok": true,
       "expr_hash": "1760f9646a0ff4de148c"
+    },
+    {
+      "expression": "trade_when(rank(-ts_delta(close, 5)), ts_arg_max(volume, 5) == 0)",
+      "source_key": "waves",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "60fe41e5709479e71214"
     },
     {
       "expression": "trade_when(ts_arg_max(parkinson_volatility_10, 3) == 0, -rank(ts_delta(close, 2)), -1)",
@@ -17428,6 +17477,13 @@
       "op_count": 5,
       "power_pool_op_ok": true,
       "expr_hash": "4b8fa512619fef8b97ac"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_mean(returns, 5)), densify(group_cartesian_product(industry, country)))",
+      "source_key": "waves",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "ab35220970e095fb2b5d"
     },
     {
       "expression": "group_neutralize(rank(ts_mean(returns, 60)) - rank(ts_std_dev(returns, 60)), country)",

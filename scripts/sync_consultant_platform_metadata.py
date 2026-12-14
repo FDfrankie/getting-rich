@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import sys
 import time
@@ -59,7 +60,11 @@ def harvest_platform_capabilities(client: BrainClient) -> dict[str, Any]:
         raise RuntimeError(
             f"GET /users/self failed with HTTP {r_user.status_code}: {getattr(r_user, 'text', '')[:200]}"
         )
-    user_info: dict[str, Any] = r_user.json() or {}
+    try:
+        raw_user = r_user.json()
+    except ValueError as exc:
+        raise RuntimeError(f"GET /users/self returned non-JSON payload: {exc}") from exc
+    user_info: dict[str, Any] = raw_user if isinstance(raw_user, dict) else {}
 
     r_ops = sess.get(f"{base}/operators", timeout=20)
     if r_ops.status_code != 200:
@@ -67,16 +72,18 @@ def harvest_platform_capabilities(client: BrainClient) -> dict[str, Any]:
             f"GET /operators failed with HTTP {r_ops.status_code}: {getattr(r_ops, 'text', '')[:200]}"
         )
     operators: list[dict[str, Any]] = []
-    raw_ops = r_ops.json()
+    try:
+        raw_ops = r_ops.json()
+    except ValueError as exc:
+        raise RuntimeError(f"GET /operators returned non-JSON payload: {exc}") from exc
     if isinstance(raw_ops, list):
-        operators = raw_ops
-    elif isinstance(raw_ops, dict):
-        operators = list(raw_ops.get("results") or [])
+        operators = [o for o in raw_ops if isinstance(o, dict)]
+    elif isinstance(raw_ops, dict) and isinstance(raw_ops.get("results"), list):
+        operators = [o for o in raw_ops["results"] if isinstance(o, dict)]
 
     unlocked_op_names = sorted({str(o.get("name") or "") for o in operators if o.get("name")})
 
     regions_summary: dict[str, Any] = {}
-    import time as _time
     max_dataset_pages = 60
     page_limit = 50
 
@@ -90,37 +97,59 @@ def harvest_platform_capabilities(client: BrainClient) -> dict[str, Any]:
         for p_idx in range(max_dataset_pages):
             r_ds = None
             for attempt in range(4):
-                if nxt_url:
-                    url = f"{base}{nxt_url}" if nxt_url.startswith("/") else nxt_url
-                    r_ds = sess.get(url, timeout=20)
-                else:
-                    params = {
-                        "instrumentType": "EQUITY",
-                        "region": reg_c,
-                        "delay": int(delay_v),
-                        "universe": univ,
-                        "limit": page_limit,
-                        "offset": off,
-                    }
-                    r_ds = sess.get(f"{base}/data-sets", params=params, timeout=20)
+                try:
+                    if nxt_url:
+                        url = f"{base}{nxt_url}" if nxt_url.startswith("/") else nxt_url
+                        r_ds = sess.get(url, timeout=20)
+                    else:
+                        params = {
+                            "instrumentType": "EQUITY",
+                            "region": reg_c,
+                            "delay": int(delay_v),
+                            "universe": univ,
+                            "limit": page_limit,
+                            "offset": off,
+                        }
+                        r_ds = sess.get(f"{base}/data-sets", params=params, timeout=20)
+                except Exception as req_exc:
+                    r_ds = None
+                    if attempt < 3:
+                        time.sleep(min(3.0 * (attempt + 1), 15.0))
+                        continue
+                    err_msg = f"Request error on page {p_idx + 1}: {req_exc}"
+                    break
                 if r_ds.status_code == 429 and attempt < 3:
                     try:
                         ra = float(r_ds.headers.get("Retry-After") or (3.0 * (attempt + 1)))
+                        if not math.isfinite(ra):
+                            ra = 3.0 * (attempt + 1)
                     except (TypeError, ValueError):
                         ra = 3.0 * (attempt + 1)
-                    _time.sleep(min(max(1.0, ra), 30.0))
+                    time.sleep(min(max(1.0, ra), 30.0))
                     continue
                 break
             if r_ds is None or r_ds.status_code != 200:
-                err_msg = f"HTTP {getattr(r_ds, 'status_code', 0)} on page {p_idx + 1}"
+                if not err_msg:
+                    err_msg = f"HTTP {getattr(r_ds, 'status_code', 0)} on page {p_idx + 1}"
                 break
-            pl = r_ds.json() or {}
+            try:
+                pl = r_ds.json()
+            except ValueError as json_exc:
+                err_msg = f"Non-JSON response on page {p_idx + 1}: {json_exc}"
+                break
+            if not isinstance(pl, dict):
+                err_msg = f"Unexpected payload shape on page {p_idx + 1}"
+                break
             res = pl.get("results") or []
+            if not isinstance(res, list):
+                break
             if tot_cnt is None and pl.get("count") is not None:
                 tot_cnt = int(pl.get("count") or 0)
             if not res:
                 break
             for d in res:
+                if not isinstance(d, dict):
+                    continue
                 ds_id = str(d.get("id") or "")
                 if ds_id:
                     if ds_id in seen_ids:

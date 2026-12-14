@@ -59,7 +59,7 @@ class PreJudgeReport:
     folds_total: int
     fold_consistency: float
     crypto_fitness: float
-    verdict: str  # PROMOTE | PAPER_ONLY | REJECT
+    verdict: str
     reasons: list[str]
     folds: list[FoldPreJudgeResult]
 
@@ -131,7 +131,6 @@ def _classify_verdict(
         reasons.append(f"folds_positive {folds_pos}/{len(folds)} < {req_pos}")
     if crypto_fitness < 1.25:
         reasons.append(f"crypto_fitness {crypto_fitness:.2f} < 1.25")
-    # P97 Fee-Drag Guard: reject high fee-to-gross-profit churn
     _gross = float(getattr(full, "gross_return_pct", 0.0) or 0.0)
     _fees = float(getattr(full, "total_fees_pct", 0.0) or 0.0)
     _fee_drag_ok = True
@@ -183,14 +182,19 @@ def prejudge_strategy(
     eval_start = min(warmup_bars, max(1, n // 4)) if n < 100 else min(warmup_bars, max(100, n // 4))
     usable = max(0, n - eval_start)
     folds: list[FoldPreJudgeResult] = []
-    actual_folds = max(1, min(int(n_folds), max(1, usable // 60)))
+    try:
+        req_folds = int(n_folds)
+    except (TypeError, ValueError):
+        req_folds = 3
+    actual_folds = max(1, min(max(1, req_folds), max(1, usable // 60)))
 
     for idx in range(actual_folds):
         f_start = eval_start + (usable * idx) // actual_folds
         f_end = eval_start + (usable * (idx + 1)) // actual_folds
         slice_start = max(0, f_start - warmup_bars)
         fold_df = df.iloc[slice_start:f_end].copy()
-        fold_warmup = max(100, f_start - slice_start)
+        raw_fw = max(1, f_start - slice_start)
+        fold_warmup = max(100, raw_fw) if n >= 400 else min(max(1, len(fold_df) - 1), raw_fw)
         btc_slice: pd.DataFrame | None = None
         if btc_full is not None and not btc_full.empty:
             if "OpenTime" in fold_df.columns and "OpenTime" in btc_full.columns:
@@ -330,7 +334,6 @@ def write_prejudge_report(
         )
     _atomic_write(md_path, "\n".join(lines) + "\n")
 
-    # P86/P87: Atomically write Prejudge-approved (PROMOTE / PAPER_ONLY) whitelist; NEVER include REJECT pairs.
     approved_rows = [r for r in reports if str(r.verdict).upper() in ("PROMOTE", "PAPER_ONLY")]
     approved_rows.sort(
         key=lambda r: (

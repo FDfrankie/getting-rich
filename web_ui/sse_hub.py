@@ -60,20 +60,23 @@ class SSEHub:
             return seq
 
     def subscribe(self, last_event_id: int | str | None = 0) -> queue.Queue[str]:
-        try:
-            since_id = max(0, int(last_event_id or 0))
-        except (TypeError, ValueError):
+        if isinstance(last_event_id, bool):
             since_id = 0
+        else:
+            try:
+                since_id = max(0, int(last_event_id or 0))
+            except (TypeError, ValueError, OverflowError):
+                since_id = 0
         q: queue.Queue[str] = queue.Queue(maxsize=self.ring_size)
         with self._lock:
             if len(self._clients) >= self.max_clients:
                 evicted = self._clients.pop(0)
                 try:
-                    evicted.put_nowait(None)  # type: ignore[arg-type]
+                    evicted.put_nowait(None)
                 except queue.Full:
                     try:
                         evicted.get_nowait()
-                        evicted.put_nowait(None)  # type: ignore[arg-type]
+                        evicted.put_nowait(None)
                     except Exception as _evict_q_exc:
                         _logger.debug("SSEHub evicted client queue flush skipped: %s", _evict_q_exc)
                 except Exception as _evict_exc:

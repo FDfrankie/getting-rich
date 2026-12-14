@@ -34,22 +34,30 @@ def compute_inverse_vol_hrp_weights(returns_df: pd.DataFrame) -> dict[str, float
         return {}
     if len(cols) == 1:
         return {cols[0]: 1.0}
-    clean_df = returns_df.replace([np.inf, -np.inf], np.nan)
+    clean_df = returns_df.apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
     raw_vols = clean_df.std(ddof=1)
     active_mask = raw_vols.notna() & (raw_vols > 1e-12)
+    def _reconcile_weights(raw_map: dict[str, float]) -> dict[str, float]:
+        if not raw_map:
+            return {}
+        diff = round(1.0 - sum(raw_map.values()), 4)
+        if diff != 0.0:
+            adj_key = max(raw_map, key=lambda k: raw_map[k])
+            raw_map[adj_key] = round(max(0.0, raw_map[adj_key] + diff), 4)
+        return raw_map
+
     if not bool(active_mask.any()):
-        return {c: round(1.0 / len(cols), 4) for c in cols}
+        return _reconcile_weights({c: round(1.0 / len(cols), 4) for c in cols})
     inv_v = pd.Series(0.0, index=cols, dtype=float)
     inv_v.loc[active_mask] = 1.0 / raw_vols.loc[active_mask].clip(lower=1e-4)
     corr = clean_df.corr().fillna(0.0).clip(lower=0.0, upper=1.0)
-    # Penalize engines with higher average positive correlation to peers
     avg_pos_corr = (corr.sum(axis=1) - 1.0) / max(1, len(cols) - 1)
     adj = inv_v / (1.0 + avg_pos_corr.clip(lower=0.0))
     adj_sum = float(adj.sum())
     if not math.isfinite(adj_sum) or adj_sum <= 0.0:
-        return {c: round(1.0 / len(cols), 4) for c in cols}
+        return _reconcile_weights({c: round(1.0 / len(cols), 4) for c in cols})
     w = adj / adj_sum
-    return {c: round(float(w[c]), 4) for c in cols}
+    return _reconcile_weights({c: round(float(w[c]), 4) for c in cols})
 
 
 def optimize_multi_engine_portfolio(
@@ -67,8 +75,13 @@ def optimize_multi_engine_portfolio(
         .replace([np.inf, -np.inf], np.nan)
         .fillna(0.0)
     )
+    try:
+        _short_lev = float(max_gross_leverage)
+        _short_lev = min(1.0, max(0.0, _short_lev)) if math.isfinite(_short_lev) else 0.0
+    except (TypeError, ValueError):
+        _short_lev = 0.0
     if df.empty or len(df) < 20:
-        return MultiEnginePortfolioStats({}, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
+        return MultiEnginePortfolioStats({}, round(_short_lev, 3), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
 
     weights = compute_inverse_vol_hrp_weights(df)
     w_vec = np.array([weights[c] for c in df.columns], dtype=float)
@@ -127,14 +140,17 @@ def optimize_multi_engine_portfolio(
             if dd > max_dd:
                 max_dd = dd
         tot_ret_pct = (eq - 1.0) * 100.0
-        years = max(1e-3, len(base_ret) / bars_yr)
-        cagr_pct = ((max(eq, 1e-6) ** (1.0 / years)) - 1.0) * 100.0
+        years = max(0.05, len(base_ret) / bars_yr)
+        try:
+            cagr_raw = ((max(eq, 1e-6) ** (1.0 / years)) - 1.0) * 100.0
+        except OverflowError:
+            cagr_raw = 1e6
+        cagr_pct = cagr_raw if math.isfinite(cagr_raw) else 1e6
         std_ret = float(np.std(port_rets, ddof=1)) if len(port_rets) > 1 else 0.0
         sh = float((np.mean(port_rets) / std_ret) * math.sqrt(bars_yr)) if (math.isfinite(std_ret) and std_ret > 1e-12) else 0.0
         calmar = cagr_pct / max(1.0, max_dd)
         return tot_ret_pct, cagr_pct, sh, calmar, max_dd, def_bars
 
-    # P100: Strictly enforce max_portfolio_dd_pct via feasible search down to 0.1x
     best_lev = 0.0
     best_tuple = (0.0, 0.0, 0.0, 0.0, 0.0, 0)
     low_lev = min(0.05, upper_lev)
@@ -161,6 +177,8 @@ def optimize_multi_engine_portfolio(
 
 def evaluate_idle_margin_funding_carry(funding_rate_8h: float, *, min_apr_pct: float = 25.0) -> dict[str, float | bool]:
     """Check if positive 8h perpetual funding justifies delta-neutral Spot-Long / Perp-Short carry."""
+    if isinstance(funding_rate_8h, bool) or isinstance(min_apr_pct, bool):
+        return {"funding_rate_8h": 0.0, "annualized_apr_pct": 0.0, "carry_attractive": False}
     try:
         fr = float(funding_rate_8h)
         min_apr = float(min_apr_pct)

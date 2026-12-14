@@ -15,12 +15,19 @@ def hump_deadband(
     hump: float = 0.05,
 ) -> FrameOrSeries:
     """Strictly causal BRAIN-style hump() deadband eliminating micro-rebalance fee drag."""
-    try:
-        h_raw = float(hump)
-    except (TypeError, ValueError):
+    if isinstance(hump, bool):
         h_raw = 0.05
+    else:
+        try:
+            h_raw = float(hump)
+        except (TypeError, ValueError):
+            h_raw = 0.05
     h = max(0.0, h_raw) if math.isfinite(h_raw) else 0.05
-    arr = target_weights.to_numpy(dtype=float, copy=True)
+    if isinstance(target_weights, pd.DataFrame):
+        coerced = target_weights.apply(pd.to_numeric, errors="coerce")
+    else:
+        coerced = pd.to_numeric(target_weights, errors="coerce")
+    arr = coerced.to_numpy(dtype=float, copy=True)
     is_1d = arr.ndim == 1
     mat = arr[:, None] if is_1d else arr
 
@@ -58,6 +65,8 @@ def trade_when_mask(
 
 def turnover_kink_penalty(turnover: float, *, low_kink: float = 0.125, high_kink: float = 0.30) -> float:
     """Unified BRAIN IPS / Crypto fee-drag kink penalty (0.125 floor per v212/v213)."""
+    if any(isinstance(v, bool) for v in (turnover, low_kink, high_kink)):
+        return 1.0
     try:
         tv_raw = float(turnover)
         lk_raw = float(low_kink)
@@ -83,13 +92,20 @@ def emit_brain_cusum_trade_when(alpha_expr: str, *, z_window: int = 20, z_thresh
     expr = str(alpha_expr or "").strip()
     if not expr:
         raise ValueError("alpha_expr must be non-empty")
-    try:
-        win = max(2, int(z_window))
-    except (TypeError, ValueError):
+    if isinstance(z_window, bool):
         win = 20
-    try:
-        thresh_raw = float(z_thresh)
-    except (TypeError, ValueError):
+    else:
+        try:
+            wf = float(z_window)
+            win = max(2, int(wf)) if math.isfinite(wf) else 20
+        except (TypeError, ValueError, OverflowError):
+            win = 20
+    if isinstance(z_thresh, bool):
         thresh_raw = 2.0
+    else:
+        try:
+            thresh_raw = float(z_thresh)
+        except (TypeError, ValueError):
+            thresh_raw = 2.0
     thresh = max(0.0, thresh_raw) if math.isfinite(thresh_raw) else 2.0
     return f"trade_when(abs(ts_zscore(returns, {win})) > {thresh:.2f}, {expr}, -1)"

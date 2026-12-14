@@ -108,8 +108,6 @@ DEFAULT_SIM_SETTINGS: dict[str, Any] = {
     "visualization": False,
 }
 
-# Curated high-coverage non-PV fallback fields when /data-fields is unavailable or offline
-# Live-verified USA TOP3000 D1 fields across all 14 Data Explorer datasets (re-audited 2026-11-28)
 CURATED_DATASET_FIELDS: dict[str, tuple[str, ...]] = {
     "univ1": (
         "topsp500",
@@ -273,7 +271,6 @@ CURATED_DATASET_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 
-# Verified live Bronze account constraints (platform.worldquantbrain.com/simulate & /learn/operators, 2026-11-22)
 BRONZE_ALLOWED_NEUTRALIZATIONS: frozenset[str] = frozenset({
     "NONE", "MARKET", "SECTOR", "INDUSTRY", "SUBINDUSTRY",
 })
@@ -283,29 +280,20 @@ CONSULTANT_ONLY_NEUTRALIZATIONS: frozenset[str] = frozenset({
 DEPRECATED_DATA_FIELDS: frozenset[str] = frozenset({
     "opt6_nexterntod", "opt6_lasterntod",
 })
-# Exact 66 unlocked operators on Bronze accounts (Arithmetic 15, Logical 11, TS 24, CS 6, Vector 2, Transform 2, Group 6)
 BRONZE_UNLOCKED_OPERATORS: frozenset[str] = frozenset({
-    # Arithmetic (15)
     "abs", "add", "densify", "divide", "inverse", "log", "max", "min", "multiply",
     "power", "reverse", "sign", "signed_power", "sqrt", "subtract",
-    # Logical (11) -> named functions
     "and", "if_else", "is_nan", "not", "or",
-    # Time Series (24)
     "days_from_last_change", "hump", "kth_element", "last_diff_value",
     "ts_arg_max", "ts_arg_min", "ts_av_diff", "ts_backfill", "ts_corr",
     "ts_count_nans", "ts_covariance", "ts_decay_linear", "ts_delay", "ts_delta",
     "ts_mean", "ts_product", "ts_quantile", "ts_rank", "ts_regression",
     "ts_scale", "ts_std_dev", "ts_step", "ts_sum", "ts_zscore",
-    # Cross Sectional (6)
     "normalize", "quantile", "rank", "scale", "winsorize", "zscore",
-    # Vector (2)
     "vec_avg", "vec_sum",
-    # Transformational (2)
     "bucket", "trade_when",
-    # Group (6)
     "group_backfill", "group_mean", "group_neutralize", "group_rank", "group_scale", "group_zscore",
 })
-# Official BRAIN Neutralization doc dataset-to-neutralization defaults
 DATASET_NEUTRALIZATION_DEFAULTS: dict[str, str] = {
     "fundamental": "INDUSTRY",
     "analyst": "INDUSTRY",
@@ -334,12 +322,11 @@ def default_neutralization_for_dataset(dataset_id: str = "") -> str:
             return neut
     return "SUBINDUSTRY"
 
-# P36: Empirical USA TOP3000 D1 dataset simulation profiles (wq-alpha-research & AgonAlpha 2026)
 DATASET_SIM_PROFILES: dict[str, dict[str, Any]] = {
     "fundamental": {"neutralization": "SUBINDUSTRY", "decay": 0, "nanHandling": "ON", "truncation": 0.08},
     "analyst": {"neutralization": "SUBINDUSTRY", "decay": 2, "nanHandling": "ON", "truncation": 0.08},
     "earnings": {"neutralization": "INDUSTRY", "decay": 2, "nanHandling": "ON", "truncation": 0.08},
-    "option": {"neutralization": "INDUSTRY", "decay": 6, "nanHandling": "ON", "truncation": 0.08},  # P42: raised 2->6 to stop 96-142% TO explosion
+    "option": {"neutralization": "INDUSTRY", "decay": 6, "nanHandling": "ON", "truncation": 0.08},
     "model": {"neutralization": "INDUSTRY", "decay": 4, "nanHandling": "ON", "truncation": 0.08},
     "news": {"neutralization": "SUBINDUSTRY", "decay": 4, "nanHandling": "ON", "truncation": 0.08},
     "social": {"neutralization": "INDUSTRY", "decay": 4, "nanHandling": "ON", "truncation": 0.08},
@@ -361,7 +348,6 @@ def default_sim_profile_for_dataset(dataset_id: str = "") -> dict[str, Any]:
         if prefix in ds:
             return dict(prof)
     return {"neutralization": default_neutralization_for_dataset(ds), "decay": 4, "nanHandling": "ON", "truncation": 0.08}
-
 
 
 def min_decay_for_expression(expression: str, dataset_id: str = "") -> int:
@@ -390,7 +376,6 @@ def sanitize_sim_settings(settings: Mapping[str, Any] | None = None, *, dataset_
         merged = sanitize_regional_sim_settings(merged, consultant_mode=cons)
     except Exception as exc:
         logger.debug("Regional sim settings sanitization fallback used: %s", exc)
-        # Built-in P96 fail-safe regional & enum guardrails
         _reg_fb = str(merged.get("region") or "USA").strip().upper()
         _neut_fb = str(merged.get("neutralization") or "SUBINDUSTRY").strip().upper()
         if _neut_fb == "RAM":
@@ -643,7 +628,6 @@ def fetch_available_datasets(
             }
         )
 
-    # P36 Sort: prioritize empirical high-pass-rate tiers while preserving model*/risk* discovery
     def _dataset_tier(d: Mapping[str, Any]) -> int:
         ds_id_l = str(d.get("id") or "").lower()
         if ds_id_l in {"fundamental6", "fundamental2"} or ds_id_l.startswith("fundamental"):
@@ -738,7 +722,6 @@ def fetch_dataset_fields(
                     ac_i = int(raw_ac) if raw_ac is not None else 999999
                 except (TypeError, ValueError):
                     ac_i = 999999
-                # Prioritize Alphas=0 free fields first, then low-crowding + high-coverage fields, preserving API order on ties
                 fields_meta.append((0 if ac_i == 0 else 1, ac_i, -round(cov_f, 3), len(fields_meta), tok))
                 if len(fields_meta) >= fetch_cap:
                     break
@@ -757,7 +740,6 @@ def fetch_dataset_fields(
 
 _UNAVAILABLE_NEUT_RE = re.compile(r"Neutralization\s+([A-Z0-9_]+)\s+is\s+not\s+available", re.IGNORECASE)
 
-# P60/P124: Blacklist non-numeric / categorical / event metadata fields (e.g. actuals_value_currency_code, filer, transtime)
 _NON_NUMERIC_FIELD_RE = re.compile(
     r"(?:currency_code|_currency$|_code$|_id$|_flag$|_name$|_date$|_type$|_status$|_country$|_ticker$|_cusip$|_isin$|_sedol$|_cik$|_is_active$|_filer$|company_is_active|transtime|msgtype|checksum)",
     re.IGNORECASE,
@@ -772,7 +754,6 @@ def is_non_numeric_metadata_field(field_id: str) -> bool:
     return bool(fid and _NON_NUMERIC_FIELD_RE.search(fid))
 
 
-# P60: Process-wide concurrency semaphore + inter-POST pacing lock so nested workers NEVER exceed Bronze 3-slot limit
 _GLOBAL_SIM_LOCK = threading.Lock()
 _GLOBAL_SIM_SEM_CAP: int = 0
 _GLOBAL_SIM_SEM: threading.BoundedSemaphore | None = None
@@ -801,7 +782,6 @@ def _pace_global_sim_post(min_spacing: float | None = None) -> None:
         if wait > 0.0:
             time.sleep(wait)
         _GLOBAL_LAST_POST_TS = time.monotonic()
-
 
 
 def _simulate_single_fallback(
@@ -835,8 +815,6 @@ def _simulate_single_fallback(
         except (TypeError, ValueError) as _cap_exc:
             logger.debug("Invalid BRAIN_BRONZE_CONCURRENCY=%r ignored: %s", raw_bronze_env, _cap_exc)
     max_workers = max(1, min(slot_cap, n_items))
-    # Preserve deterministic sequential execution when item_delay_seconds == 0 and mock/test expects strict ordering,
-    # or run concurrently across up to 3 Bronze simulation slots.
     neut_lock = threading.Lock()
     abort_event = threading.Event()
     abort_info: dict[str, str] = {"status": "", "error": ""}
@@ -959,9 +937,9 @@ def simulate_multi_alpha(
     items: Sequence[Mapping[str, Any]],
     *,
     max_wait_seconds: float | None = None,
-    poll_interval: float = float(os.getenv("BRAIN_SIM_POLL_INTERVAL_SEC", "3.0") or "3.0"),  # P169_POLL_3_0
+    poll_interval: float = float(os.getenv("BRAIN_SIM_POLL_INTERVAL_SEC", "3.0") or "3.0"),
     fallback_item_delay: float = 1.5,
-    _split_depth: int = 0,  # P169_R3_PARENT_SPLIT_RESCUE
+    _split_depth: int = 0,
 ) -> list[dict[str, Any]]:
     """Run 2-10 alpha expressions in a single WorldQuant BRAIN Multi-Simulation batch.
 
@@ -992,7 +970,6 @@ def simulate_multi_alpha(
             for it in items
         ]
 
-    # P60: Auto-bypass Multi-Sim batch POST on Bronze accounts (avoids guaranteed HTTP 403 probe) unless BRAIN_FORCE_MULTI_SIM=true
     _bronze_bypass = (not is_consultant_mode()) and (os.getenv("BRAIN_FORCE_MULTI_SIM", "false").lower() != "true")
     if (_bronze_bypass or os.getenv("BRAIN_DISABLE_MULTI_SIM", "false").lower() == "true" or getattr(client, "_multi_sim_forbidden", False)) and len(items) > 1:
         return _simulate_single_fallback(
@@ -1003,7 +980,6 @@ def simulate_multi_alpha(
             item_delay_seconds=fallback_item_delay,
         )
 
-    # Single-item path uses regular single simulation with consistent sanitization & global semaphore guard
     if len(items) == 1:
         it = items[0]
         dataset_id = str(it.get("dataset_id") or "")
@@ -1180,7 +1156,7 @@ def simulate_multi_alpha(
             "[P169_R3_PARENT_FAIL] len=%d depth=%d region=%s ds=%s status=%s progress=%s msg=%s",
             len(items), _split_depth, _b_reg, _b_ds, _p_status or "NONE", _p_prog, err_msg[:180],
         )
-        if _split_depth == 0 and len(items) >= 4 and ("429" not in err_msg) and ("AUTH" not in err_msg.upper()) and ("MULTI_SIM_TIMEOUT" not in err_msg):  # P170_NO_SPLIT_ON_TIMEOUT
+        if _split_depth == 0 and len(items) >= 4 and ("429" not in err_msg) and ("AUTH" not in err_msg.upper()) and ("MULTI_SIM_TIMEOUT" not in err_msg):
             _mid = len(items) // 2
             logger.warning("[P169_R3_SPLIT_RESCUE] Binary-splitting failed %d-alpha batch into %d + %d", len(items), _mid, len(items) - _mid)
             _left = simulate_multi_alpha(
@@ -1280,10 +1256,51 @@ def simulate_multi_alpha(
             )
         )
 
+    if _split_depth == 0 and len(items) >= 4:
+        cancelled_indices = [
+            idx
+            for idx, r in enumerate(results)
+            if not r.get("success")
+            and "CANCELLED" in f"{r.get('status', '')} {r.get('error', '')}".upper()
+            and "429" not in str(r.get("error") or "")
+            and "AUTH" not in str(r.get("status") or "").upper()
+        ]
+        if cancelled_indices:
+            _backoff_sec = min(1.5, max(0.0, float(poll_interval or 0.0) * 0.5))
+            if _backoff_sec > 0.0:
+                time.sleep(_backoff_sec)
+            cancelled_items = [items[i] for i in cancelled_indices]
+            _half_cap = max(2, len(items) // 2)
+            chunk_size = (
+                max(1, min(_half_cap, (len(cancelled_items) + 1) // 2))
+                if len(cancelled_items) >= 4
+                else len(cancelled_items)
+            )
+            logger.warning(
+                "[CHILD_CANCEL_SPLIT_RETRY] Retrying %d/%d cancelled child sim(s) in chunk_size=%d",
+                len(cancelled_items),
+                len(items),
+                chunk_size,
+            )
+            retried_results: list[dict[str, Any]] = []
+            for start in range(0, len(cancelled_items), chunk_size):
+                sub_items = cancelled_items[start : start + chunk_size]
+                sub_res = simulate_multi_alpha(
+                    client,
+                    sub_items,
+                    max_wait_seconds=max_wait_seconds,
+                    poll_interval=poll_interval,
+                    fallback_item_delay=fallback_item_delay,
+                    _split_depth=1,
+                )
+                retried_results.extend(sub_res)
+            for pos, orig_idx in enumerate(cancelled_indices):
+                if pos < len(retried_results):
+                    results[orig_idx] = retried_results[pos]
+
     return results
 
 
-# P40 (KB #277/#279/#280): Sequential correlation polling & Consultant Quick Mode helpers
 def correlation_poll_interval_seconds() -> float:
     """Return safe sequential polling spacing for /correlations/self and /prod (KB #277: 30-40s)."""
     raw = float(os.getenv("BRAIN_CORR_POLL_INTERVAL_SECONDS", "30.0") or "30.0")
@@ -1320,7 +1337,6 @@ def apply_consultant_quick_mode(
             out["simulationMode"] = "FULL"
     return out
 
-# P112_429_AND_FIELD_FILTER
 P112_NON_ALPHA_FIELD_SUBSTRINGS: tuple[str, ...] = (
     "_is_active", "_filer", "_status", "_flag", "company_is_active",
 )

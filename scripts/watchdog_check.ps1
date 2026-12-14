@@ -382,8 +382,15 @@ try {
 
 # 4.5 LINE Messaging API 4h BRAIN Biometrics Mobile Login Reminder (P138)
 if (-not $isDryRun) {
+    $lineOpsCli = Join-Path $dir "scripts\line_ops_cli.py"
     $lineReminderScript = Join-Path $dir "scripts\line_biometrics_reminder.py"
-    if (Test-Path $lineReminderScript) {
+    if (Test-Path $lineOpsCli) {
+        try {
+            & $pyExe -B $lineOpsCli biometrics --check | Out-Null
+        } catch {
+            Write-Audit "WARN P138 LINE reminder check failed: $($_.Exception.Message)"
+        }
+    } elseif (Test-Path $lineReminderScript) {
         try {
             & $pyExe -B $lineReminderScript --check | Out-Null
         } catch {

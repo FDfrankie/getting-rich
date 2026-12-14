@@ -4,6 +4,7 @@ web_ui/auth.py - Web 認證與授權 (Role-Based Access Control)
 """
 
 import hmac
+import math
 import secrets
 import threading
 import time
@@ -22,21 +23,43 @@ class AuthManager:
     _VALID_ROLES = {Role.VIEWER, Role.OPERATOR, Role.ADMIN}
     _ROLE_HIERARCHY = {Role.VIEWER: 1, Role.OPERATOR: 2, Role.ADMIN: 3}
 
+    @staticmethod
+    def _safe_int(val: Any, default: int, minimum: int) -> int:
+        if isinstance(val, bool):
+            return max(minimum, default)
+        try:
+            fval = float(val)
+            if not math.isfinite(fval):
+                return max(minimum, default)
+            return max(minimum, int(fval))
+        except (TypeError, ValueError, OverflowError):
+            return max(minimum, default)
+
+    @staticmethod
+    def _is_expired(session: dict[str, Any], now_epoch: float, now_mono: float) -> bool:
+        if now_epoch > session.get("expires_at", 0):
+            return True
+        mono_exp = session.get("_expires_mono")
+        if isinstance(mono_exp, (int, float)) and not isinstance(mono_exp, bool):
+            return now_mono > mono_exp
+        return False
+
     def __init__(self, secret_key: str | None = None, max_sessions: int = 1000):
         self.secret_key = secret_key or secrets.token_hex(32)
         self._lock = threading.Lock()
-        self._max_sessions = max(10, int(max_sessions))
+        self._max_sessions = self._safe_int(max_sessions, default=1000, minimum=10)
         self.sessions: dict[str, dict[str, Any]] = {}
 
     def create_session(self, username: str, role: str = Role.VIEWER, ttl: int = 86400) -> str:
         role_u = str(role or "").strip().upper()
         if role_u not in self._VALID_ROLES:
             raise ValueError(f"Unsupported role: {role!r}")
-        safe_ttl = max(1, int(ttl))
-        now = time.time()
+        safe_ttl = self._safe_int(ttl, default=86400, minimum=1)
+        now_epoch = time.time()
+        now_mono = time.monotonic()
         session_id = secrets.token_urlsafe(32)
         with self._lock:
-            expired = [sid for sid, s in self.sessions.items() if now > s.get("expires_at", 0)]
+            expired = [sid for sid, s in self.sessions.items() if self._is_expired(s, now_epoch, now_mono)]
             for sid in expired:
                 self.sessions.pop(sid, None)
             while len(self.sessions) >= self._max_sessions:
@@ -45,7 +68,8 @@ class AuthManager:
             self.sessions[session_id] = {
                 "username": username,
                 "role": role_u,
-                "expires_at": now + safe_ttl,
+                "expires_at": now_epoch + safe_ttl,
+                "_expires_mono": now_mono + safe_ttl,
                 "csrf_token": secrets.token_hex(16),
             }
         return session_id
@@ -53,14 +77,16 @@ class AuthManager:
     def get_session(self, session_id: str | None) -> dict[str, Any] | None:
         if not isinstance(session_id, str) or not session_id:
             return None
+        now_epoch = time.time()
+        now_mono = time.monotonic()
         with self._lock:
             session = self.sessions.get(session_id)
             if not session:
                 return None
-            if time.time() > session["expires_at"]:
+            if self._is_expired(session, now_epoch, now_mono):
                 self.sessions.pop(session_id, None)
                 return None
-            return dict(session)
+            return {k: v for k, v in session.items() if not k.startswith("_")}
 
     def revoke_session(self, session_id: str | None) -> bool:
         if not isinstance(session_id, str) or not session_id:
@@ -87,7 +113,6 @@ class AuthManager:
             return False
         session = self.get_session(session_id)
         if not session:
-            # 預設訪客僅擁有 VIEWER 唯讀權限
             return req_u == Role.VIEWER
 
         role = str(session.get("role", Role.VIEWER)).strip().upper()

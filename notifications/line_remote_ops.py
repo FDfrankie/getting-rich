@@ -207,30 +207,58 @@ def _sync_patch_registries(proj_root: Path, patch_name: str, *, ok: bool, test_s
     _save_json_atomic(log_path, log_data)
 
 
+def _resolve_installer_root_flag(target_path: Path) -> str:
+    try:
+        src = target_path.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return "--root"
+    has_root = bool(re.search(r"['\"]--root['\"]", src))
+    has_repo_root = bool(re.search(r"['\"]--repo-root['\"]", src))
+    if has_repo_root and not has_root:
+        return "--repo-root"
+    return "--root"
+
+
 def run_whitelisted_installer(
     proj_root: Path,
     target_path: Path,
     *,
     timeout_sec: int = 120,
 ) -> dict[str, Any]:
-    cmd = [sys.executable, str(target_path), "--root", str(proj_root)]
+    primary_flag = _resolve_installer_root_flag(target_path)
+    alt_flag = "--repo-root" if primary_flag == "--root" else "--root"
+    candidate_cmds = [
+        [sys.executable, str(target_path), primary_flag, str(proj_root)],
+        [sys.executable, str(target_path), alt_flag, str(proj_root)],
+        [sys.executable, str(target_path)],
+    ]
+    proc = None
+    ok = False
+    stdout_s = ""
+    stderr_s = ""
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(proj_root),
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-        )
-        ok = proc.returncode == 0
-        stdout_s = (proc.stdout or "").strip()[-900:]
-        stderr_s = (proc.stderr or "").strip()[-500:]
+        for idx, cmd in enumerate(candidate_cmds):
+            proc = subprocess.run(
+                cmd,
+                cwd=str(proj_root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_sec,
+            )
+            ok = proc.returncode == 0
+            stdout_s = (proc.stdout or "").strip()[-900:]
+            stderr_s = (proc.stderr or "").strip()[-500:]
+            if ok or idx == len(candidate_cmds) - 1:
+                break
+            if "unrecognized arguments:" not in stderr_s:
+                break
     except subprocess.TimeoutExpired:
         return {"ok": False, "name": target_path.name, "error": f"執行逾時（>{timeout_sec}s）"}
     except Exception as exc:
         return {"ok": False, "name": target_path.name, "error": str(exc)}
 
-    # Auto-run matching unit test if one exists (e.g. install_p246_... -> tests/test_p246_*.py)
     test_summary = ""
     m_patch = re.match(r"^install_(p\d+)_", target_path.name, re.IGNORECASE)
     if ok and m_patch:
@@ -254,7 +282,6 @@ def run_whitelisted_installer(
 
     _sync_patch_registries(proj_root, target_path.name, ok=ok, test_summary=test_summary)
 
-    # P252_AUTO_DELETE_APPLIED_PATCH: auto-remove applied _staging/install_*.py on success
     deleted_after_apply = False
     if ok:
         try:
@@ -337,7 +364,6 @@ def enqueue_line_task(proj_root: Path, raw_text: str, *, user_id: str = "") -> d
     }
     data["next_id"] = tid + 1
     data["tasks"].append(task)
-    # Keep last 100 tasks to stay lean
     data["tasks"] = data["tasks"][-100:]
     _save_json_atomic(q_path, data)
     return task
@@ -372,8 +398,6 @@ def complete_line_task(proj_root: Path, task_id: str) -> tuple[bool, str]:
     return False, f"⚠️ 找不到任務編號：{tid_u}"
 
 
-
-# P260_TASK_DELETE_AND_CLEAR
 _OWNER_INBOX_HEADER = (
     "# OWNER_INBOX — LINE 自然語言交辦收件匣\n\n"
     "> 由 LINE Bot 自動寫入並同步至 Google Drive。雲端 Gemini / 每日排程會讀取 `PENDING` 項目，"
@@ -495,8 +519,9 @@ def handle_remote_ops_command(
                         "如需讓挖礦排程載入新程式，請回覆「平滑重啟」。"
                     )
                 else:
+                    t_err = f"測試失敗：{res['test_summary']}\n" if res.get("test_summary") else ""
                     detail = res.get("error") or res.get("stderr") or res.get("stdout") or "未知錯誤"
-                    out_msg = f"❌ 補包套用失敗：{res['name']}\n{str(detail)[:400]}"
+                    out_msg = f"❌ 補包套用失敗：{res['name']}\n{t_err}{str(detail)[:400]}"
                 pusher(out_msg)
                 return res
             finally:
@@ -580,9 +605,6 @@ def handle_remote_ops_command(
         return {"ok": ok, "action": "CLEAR_TASKS", "message": msg}
 
     return None
-# ---------------------------------------------------------------------------
-# P248: Natural-Language OWNER_INBOX.md Capture & Role-Based Decomposition
-# ---------------------------------------------------------------------------
 def _infer_roles_and_needs_doc(raw_text: str) -> tuple[list[str], bool]:
     low = str(raw_text or "").lower()
     roles: list[str] = []

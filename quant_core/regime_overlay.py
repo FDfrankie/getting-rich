@@ -9,12 +9,33 @@ import pandas as pd
 FrameOrSeries = pd.Series | pd.DataFrame
 
 
+def _safe_pos_int(val: object, default: int, *, minimum: int = 1) -> int:
+    if isinstance(val, bool):
+        return default
+    try:
+        fv = float(val)
+        if math.isfinite(fv):
+            return max(minimum, int(fv))
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return default
+
+
+def _safe_nonneg_float(val: object, default: float) -> float:
+    if isinstance(val, bool):
+        return default
+    try:
+        fv = float(val)
+        if math.isfinite(fv) and fv >= 0.0:
+            return fv
+    except (TypeError, ValueError):
+        pass
+    return default
+
+
 def ts_decay_linear(x: FrameOrSeries, window: int = 5) -> FrameOrSeries:
     """Strictly causal linear-weighted moving average matching BRAIN ts_decay_linear."""
-    try:
-        w = max(1, int(window))
-    except (TypeError, ValueError):
-        w = 5
+    w = _safe_pos_int(window, 5, minimum=1)
     weights = np.arange(1, w + 1, dtype=float)
     weights /= weights.sum()
     def _decay_valid(s: np.ndarray) -> float:
@@ -37,9 +58,9 @@ def vol_scaled_decay(
     max_leverage: float = 2.0,
 ) -> FrameOrSeries:
     """Smooth signal with linear decay and scale inversely by realized volatility."""
-    vw = max(2, int(vol_window))
-    tv = float(target_vol) if (isinstance(target_vol, (int, float)) and math.isfinite(target_vol) and target_vol >= 0.0) else 0.01
-    mlev = float(max_leverage) if (isinstance(max_leverage, (int, float)) and math.isfinite(max_leverage) and max_leverage >= 0.0) else 2.0
+    vw = _safe_pos_int(vol_window, 20, minimum=2)
+    tv = _safe_nonneg_float(target_vol, 0.01)
+    mlev = _safe_nonneg_float(max_leverage, 2.0)
     clean_sig = signal.replace([np.inf, -np.inf], np.nan)
     clean_ret = returns.replace([np.inf, -np.inf], np.nan)
     smoothed = ts_decay_linear(clean_sig, decay_window)
@@ -55,8 +76,8 @@ def causal_mtf_align(
     shift_bars: int = 1,
 ) -> pd.DataFrame:
     """Enforce CKB-006: shift completed higher-timeframe bars before forward-fill onto LTF."""
-    if shift_bars < 1:
-        raise ValueError("shift_bars must be >= 1 to guarantee zero HTF lookahead bias.")
+    if isinstance(shift_bars, bool) or not isinstance(shift_bars, int) or shift_bars < 1:
+        raise ValueError("shift_bars must be an int >= 1 to guarantee zero HTF lookahead bias.")
     ordered = htf_features.sort_index() if not htf_features.index.is_monotonic_increasing else htf_features
     if not ordered.index.is_unique:
         ordered = ordered[~ordered.index.duplicated(keep="last")]
@@ -72,9 +93,9 @@ def vol_regime_damper(
     floor: float = 0.25,
 ) -> FrameOrSeries:
     """Continuous causal high-vol regime damper in [floor, 1.0]."""
-    vw = max(2, int(vol_window))
-    rw = max(vw, int(rank_window))
-    fl = float(floor) if (isinstance(floor, (int, float)) and math.isfinite(floor)) else 0.25
+    vw = _safe_pos_int(vol_window, 20, minimum=2)
+    rw = max(vw, _safe_pos_int(rank_window, 252, minimum=vw))
+    fl = _safe_nonneg_float(floor, 0.25)
     fl = min(max(fl, 0.0), 1.0)
     vol = returns.rolling(vw, min_periods=max(2, vw // 2)).std()
     vol_pct = vol.rolling(rw, min_periods=vw).rank(pct=True).fillna(0.5)

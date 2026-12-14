@@ -21,9 +21,28 @@ from quant_core.io_utils import atomic_write_json
 _LEDGER_LOCK = threading.RLock()
 
 _KV_RE = re.compile(r"([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*([+-]?\d+(?:\.\d+)?)")
+_TEXT_RECIPE_RE = re.compile(
+    r"S\s*=\s*([+-]?\d+(?:\.\d+)?)\s+"
+    r"F\s*=\s*([+-]?\d+(?:\.\d+)?)\s+"
+    r"T\s*=\s*([+-]?\d+(?:\.\d+)?)\s*\|\s*"
+    r"([A-Za-z]\|[A-Za-z0-9_=.,+-]+)"
+)
 _SUPPORTED_FAMILIES = ("F", "A", "P", "S", "D", "V", "G", "K", "Q", "M", "R", "B", "T", "L", "E")
 
-# 10 orthogonal building blocks for Cross-Family Blend (B)
+
+def extract_recipes_from_text(text: str) -> list[dict[str, Any]]:
+    """Parse pasted BRAIN Labs text summary lines into structured recipe dicts (P257 compat)."""
+    rows: list[dict[str, Any]] = []
+    for match in _TEXT_RECIPE_RE.finditer(str(text or "")):
+        sh_s, fit_s, tvr_s, rec_s = match.groups()
+        rows.append({
+            "recipe": rec_s.strip(),
+            "sharpe": float(sh_s),
+            "fitness": float(fit_s),
+            "turnover": float(tvr_s),
+        })
+    return rows
+
 _BLEND_CORES: tuple[str, ...] = (
     "ebitda / (abs(enterprise_value) + 1)",
     "cashflow_op / (abs(assets) + 1)",
@@ -278,7 +297,6 @@ def _load_registry(root: Path) -> dict[str, Any]:
             data = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 recipes = data.setdefault("recipes", {})
-                # P272: migrate legacy `seen` entries into `recipes` so total_ingested & dedup stay intact
                 legacy_seen = data.get("seen")
                 if isinstance(legacy_seen, dict) and isinstance(recipes, dict):
                     for _k, _v in legacy_seen.items():
@@ -311,13 +329,22 @@ def ingest_labs_payload(
     *,
     root: Path | str = ".",
     min_sharpe: float = 1.65,
-    min_fitness: float = 1.25,
+    min_fitness: float | None = None,
     max_turnover: float = 0.45,
 ) -> dict[str, Any]:
     """Validate, transpile, deduplicate, and write qualified Labs recipes into ai_tuned_alphas/."""
     root_path = Path(root).resolve()
-    raw_items = payload.get("recipes") if isinstance(payload, dict) else None
-    if not isinstance(raw_items, list):
+    if not isinstance(payload, dict):
+        raise ValueError("payload_recipes_must_be_list")
+    if "recipes" in payload:
+        raw_items = payload.get("recipes")
+        if not isinstance(raw_items, list):
+            raise ValueError("payload_recipes_must_be_list")
+        eff_min_fitness = float(1.25 if min_fitness is None else min_fitness)
+    elif isinstance(payload.get("text"), str):
+        raw_items = extract_recipes_from_text(payload["text"])
+        eff_min_fitness = float(0.90 if min_fitness is None else min_fitness)
+    else:
         raise ValueError("payload_recipes_must_be_list")
 
     with _LEDGER_LOCK:
@@ -348,7 +375,7 @@ def ingest_labs_payload(
                 errors.append(f"non_finite_metrics:{recipe_str}")
                 continue
 
-            if sh < min_sharpe or fit < min_fitness or tvr > max_turnover:
+            if sh < min_sharpe or fit < eff_min_fitness or tvr > max_turnover:
                 skipped_threshold += 1
                 continue
 
@@ -405,9 +432,11 @@ def ingest_labs_payload(
         return {
             "ok": True,
             "received": len(raw_items),
+            "parsed": len(raw_items),
             "qualified": len(accepted) + skipped_duplicate,
             "new_written": len(accepted),
             "skipped_duplicate": skipped_duplicate,
+            "skipped_dups": skipped_duplicate,
             "skipped_threshold": skipped_threshold,
             "batch_file": out_file_name,
             "total_ingested": len(seen),
@@ -437,6 +466,7 @@ def get_labs_bridge_status(root: Path | str = ".") -> dict[str, Any]:
             reverse=True,
         )[:5]
         return {
+            "ok": True,
             "total_ingested": len(recipes),
             "batches_count": len(batches),
             "latest_batch": batches[-1] if batches else None,

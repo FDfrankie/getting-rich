@@ -24,14 +24,13 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from worldquant_brain.local_cs_screener import (  # noqa: E402
+from worldquant_brain.local_cs_screener import (
     REGION_TICKER_POOLS,
     infer_panel_groups,
     reload_ticker_groups_cache,
 )
-from quant_core.io_utils import atomic_write_bytes, atomic_write_json  # noqa: E402
+from quant_core.io_utils import atomic_write_bytes, atomic_write_json
 
-# Active accessible Consultant + Grand Master unlocked regions (excluding dormant AMR)
 ACTIVE_PANEL_REGIONS: tuple[str, ...] = (
     "USA", "CHN", "ASI", "KOR", "TWN", "HKG", "EUR", "JPN", "IND", "GBR", "DEU", "GLB",
 )
@@ -74,7 +73,13 @@ def hydrate_ticker_groups_cache(tickers: list[str], state_dir: Path, max_workers
             return tk, None
 
     added = 0
-    with ThreadPoolExecutor(max_workers=max(1, int(max_workers))) as pool:
+    safe_workers = 6
+    if not isinstance(max_workers, bool):
+        try:
+            safe_workers = max(1, min(16, int(max_workers)))
+        except (TypeError, ValueError, OverflowError):
+            safe_workers = 6
+    with ThreadPoolExecutor(max_workers=safe_workers) as pool:
         futures = [pool.submit(_fetch_one, tk) for tk in missing]
         for fut in as_completed(futures):
             tk, meta = fut.result()
@@ -90,6 +95,8 @@ def hydrate_ticker_groups_cache(tickers: list[str], state_dir: Path, max_workers
 
 
 def build_region_panel(region: str, tickers: list[str], period: str = "3y") -> dict[str, Any] | None:
+    if not tickers:
+        return None
     import yfinance as yf
 
     df = yf.download(tickers, period=period, interval="1d", auto_adjust=True, progress=False, threads=True)
@@ -103,20 +110,26 @@ def build_region_panel(region: str, tickers: list[str], period: str = "3y") -> d
             sub = df[[col_src]].copy()
         else:
             continue
+        sub = sub.astype(np.float64).replace([np.inf, -np.inf], np.nan)
+        if col_dst == "volume":
+            sub = sub.clip(lower=0.0)
+        else:
+            sub = sub.where(sub > 0.0)
         sub = sub.ffill(limit=2).dropna(axis=1, how="all")
-        fields[col_dst] = sub.astype(np.float64)
-    if "close" not in fields or fields["close"].shape[1] < 5:
+        fields[col_dst] = sub
+    if "close" not in fields or fields["close"].shape[1] < 5 or fields["close"].shape[0] < 20:
         return None
     close = fields["close"]
-    fields["returns"] = close.pct_change().replace([np.inf, -np.inf], np.nan).fillna(0.0)
+    for col_dst in ("open", "high", "low", "volume"):
+        if col_dst in fields:
+            fields[col_dst] = fields[col_dst].reindex(index=close.index, columns=close.columns)
+    fields["returns"] = close.pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan).fillna(0.0)
     if all(k in fields for k in ("high", "low", "close")):
-        fields["vwap"] = (fields["high"] + fields["low"] + fields["close"]) / 3.0
+        fields["vwap"] = ((fields["high"] + fields["low"] + close) / 3.0).fillna(close)
     else:
         fields["vwap"] = close.copy()
-    # P111: include adv20 field for 0-API local PV prescreening parity
     if "volume" in fields:
         fields["adv20"] = fields["volume"].rolling(20, min_periods=5).mean().ffill().fillna(0.0)
-    # P132: attach real GICS sector/industry/subindustry mapping aligned to panel columns
     fields["_groups"] = infer_panel_groups(list(close.columns))
     return fields
 

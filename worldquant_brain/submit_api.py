@@ -257,8 +257,6 @@ class BrainSubmitAPIMixin:
             scope_u = sub_type_u.split("POWER_POOL_", 1)[1]
         cat_l = str(pyramid_category or "").strip().lower()
 
-        # Reserve 4-Gate enforcement
-        # P110: unblock legacy CONSULTANT_RESERVE rows when BRAIN_RESERVE_PROTECT_ENABLED=false
         from quant_core.settings import get_bool_env, is_reserve_protect_enabled
         _enforce_4gate = is_reserve_protect_enabled() or get_bool_env("BRAIN_ENFORCE_LOCAL_4GATE", default=False)
         if _enforce_4gate and (is_consultant_reserve or (
@@ -283,7 +281,6 @@ class BrainSubmitAPIMixin:
             )
             self._ensure_daily_submission_pool_columns(conn)
 
-            # 1. D0 5/month quota
             if dly_i == 0:
                 d0_cnt = safe_int(
                     conn.execute(
@@ -295,8 +292,6 @@ class BrainSubmitAPIMixin:
                 if d0_cnt >= 5:
                     return False, f"D0_MONTHLY_QUOTA_REACHED ({d0_cnt}/5)"
 
-            # 2. P108 Official 2026 Rule: ONLY Pure Power Pool is capped at 1/day & 10/month.
-            # [Power Pool + Regular] / [Power Pool + ATOM] (POWER_POOL_COMBINED) are EXEMPT!
             if (sub_type_u in ("POWER_POOL", "POWER_POOL_PURE") or scope_u == "PURE") and sub_type_u != "POWER_POOL_COMBINED" and scope_u != "COMBINED":
                 eff_scope = "PURE"
                 target_type = "POWER_POOL_PURE"
@@ -321,7 +316,6 @@ class BrainSubmitAPIMixin:
                 if pp_month >= 10:
                     return False, f"POWER_POOL_{eff_scope}_MONTHLY_QUOTA_REACHED ({pp_month}/10)"
 
-            # 3. P108: Pyramid (region, delay, category) <= 30% evaluated on CURRENT QUARTER
             if cat_l:
                 _yr = int(day[:4])
                 _mo = int(day[5:7])
@@ -340,7 +334,6 @@ class BrainSubmitAPIMixin:
                     ).fetchone()[0],
                     0,
                 )
-                # P137: Exempt active CAC 2026 CHN submissions from 30% pyramid cap until 10 CHN alphas submitted
                 _is_cac_chn_exempt = (reg_u == "CHN" and bucket_cnt < 10)
                 if (not _is_cac_chn_exempt) and total_subs >= 3 and ((bucket_cnt + 1) / (total_subs + 1)) > 0.30:
                     return False, f"PYRAMID_CONCENTRATION_CAP_EXCEEDED ({reg_u},D{dly_i},{cat_l}: {bucket_cnt + 1}/{total_subs + 1} > 30%)"
@@ -858,7 +851,6 @@ class BrainSubmitAPIMixin:
         day = day_str or self._today_taipei()
         import math
 
-        # P37: Always permanently archive every passing alpha's full FastExpr formula first!
         tier = self.archive_qualified_alpha(
             alpha_id=str(alpha_id),
             expression=str(expression),
@@ -879,7 +871,6 @@ class BrainSubmitAPIMixin:
         f_score = max(0.0, min(1.0, (float(fitness) - 0.7) / 1.3))
         m_score = max(0.0, min(1.0, (m_bps - 5.0) / 20.0)) if m_bps > 0 else 0.30
         t_val = max(0.005, min(1.0, float(turnover) / 100.0 if float(turnover) > 2.0 else float(turnover)))
-        # Official KB 5968273187735: target Turnover < 30% for low transaction cost
         t_bell = math.exp(-((math.log(t_val) - math.log(0.18)) ** 2) / (2.0 * (0.55 ** 2)))
         if t_val <= 0.30:
             t_bell = min(1.0, t_bell + 0.08)
@@ -932,8 +923,6 @@ class BrainSubmitAPIMixin:
                     return "CONSULTANT_RESERVE"
                 worst_first = self._submit_order_mode() == "worst_first"
                 if worst_first:
-                    # P43: In Bronze worst_first mode, only block exact_hash match to already-SUBMITTED alphas;
-                    # allow structural/parameter clones into brain_candidate_pool so Bronze quota tests them first.
                     _sub_rows = conn.execute(
                         "SELECT alpha_id, expression FROM brain_candidate_pool WHERE UPPER(status) = 'SUBMITTED'"
                     ).fetchall()
@@ -999,8 +988,8 @@ class BrainSubmitAPIMixin:
         url = f"{self.BASE_URL}/users/self/alphas"
         worst_first = self._submit_order_mode() == "worst_first"
         pass_orders = [
-            ("is.fitness", True),   # Pass 1: worst qualifying first for Bronze submit
-            ("-is.fitness", False), # Pass 2: archive top UNSUBMITTED gems into CONSULTANT_RESERVE
+            ("is.fitness", True),
+            ("-is.fitness", False),
         ] if worst_first else [("-is.fitness", True)]
 
         existing_ids: set[str] = set()
@@ -1019,7 +1008,6 @@ class BrainSubmitAPIMixin:
                 logger.debug("Preload existing/rejected candidate pool skipped: %s", _pool_exc)
 
         staged = 0
-        # P42: Keep ACTIVE submitted alphas synced in archive alongside paginated UNSUBMITTED harvest
         try:
             act_resp = self.session.get(url, params={"status": "ACTIVE", "limit": 100, "offset": 0}, timeout=min(self.timeout, 15.0))
             if act_resp.status_code == 200 and act_resp.content:
@@ -1128,7 +1116,6 @@ class BrainSubmitAPIMixin:
                     continue
 
                 if not allow_pending_stage:
-                    # Pass 2: archive-only pass (protects top gems without putting them into PENDING)
                     self.archive_qualified_alpha(
                         aid, expr, float(sh), float(fit), float(norm_to), float(mg or 0.0),
                         settings=sett, returns=float(ret), drawdown=float(dd), source="BACKLOG_ARCHIVE",
@@ -1136,7 +1123,6 @@ class BrainSubmitAPIMixin:
                     continue
 
                 if aid in existing_ids:
-                    # Still ensure its formula is permanently archived
                     self.archive_qualified_alpha(
                         aid, expr, float(sh), float(fit), float(norm_to), float(mg or 0.0),
                         settings=sett, returns=float(ret), drawdown=float(dd), source="BACKLOG_SYNC",
@@ -1325,7 +1311,6 @@ class BrainSubmitAPIMixin:
         limit = resolve_effective_daily_submission_cap(max_daily_submissions)
         if self._is_server_quota_exhausted(day):
             return []
-        # P173_DYNAMIC_ELITE_QUOTA: 1/day elite base (+1 conditional slot for competition/blue-ocean gems, max 2/day)
         _p173_already_today = self.get_daily_submission_count(day)
         if is_consultant_mode_enabled():
             _p173_elite_base = max(1, int(os.getenv("BRAIN_ELITE_DAILY_BASE", "1") or "1"))
@@ -1353,8 +1338,6 @@ class BrainSubmitAPIMixin:
                 "CREATE TABLE IF NOT EXISTS brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)"
             )
             self._ensure_qualified_archive_table(conn)
-            # P115: Always preserve & backfill unsubmitted FULL gems from qualified_alpha_archive into brain_candidate_pool
-            # so restarts never forget qualified alphas; only permanent submit/failures leave PENDING.
             conn.execute(
                 """
                 INSERT OR IGNORE INTO brain_candidate_pool
@@ -1409,8 +1392,6 @@ class BrainSubmitAPIMixin:
         finally:
             conn.close()
 
-        # P276_BUFFER_GATED_DAILY_QUOTA: Enforce strict 1/day until unsubmitted high-Fitness
-        # (Sharpe>=1.80, Fitness>=1.20) reserve buffer reaches BRAIN_SLOT2_MIN_BUFFER (default 5 in prod).
         _slot2_min_buffer = max(
             0,
             safe_int(
@@ -1430,7 +1411,6 @@ class BrainSubmitAPIMixin:
                 if remaining == 0:
                     return []
 
-        # P37 Upfront Reserve Sweep: ONLY in Bronze mode (never steals Consultant candidates!)
         _bronze_reserve_sweep = (not is_consultant_mode_enabled()) and (order_mode == "worst_first")
         eligible_rows = []
         for row in rows:
@@ -1459,8 +1439,6 @@ class BrainSubmitAPIMixin:
             else:
                 eligible_rows.append(row)
 
-        # P79: In Consultant cluster_ladder mode, filter by Value Factor, rank families best_first,
-        # and admit best representative per skeleton ordered across orthogonal families.
         if eligible_rows:
             eligible_rows = self.dedup_candidates_by_metric_signature(eligible_rows)
         if order_mode == "cluster_ladder" and eligible_rows:
@@ -1479,7 +1457,6 @@ class BrainSubmitAPIMixin:
                         else:
                             d["settings"] = {}
                     _as_dicts.append(d)
-                # P114_FLUSH_PROFIT_MAX: enrich with live pyramid multipliers + cached prod_corr + local self_corr
                 from worldquant_brain.consultant_rules import LIVE_Q4_2026_PYRAMID_MULTIPLIERS
                 _live_pyr_map: dict[tuple[str, int, str], float] = dict(LIVE_Q4_2026_PYRAMID_MULTIPLIERS)
                 if not getattr(self, "offline_mode", True) and hasattr(self, "fetch_pyramid_live_state"):
@@ -1500,7 +1477,6 @@ class BrainSubmitAPIMixin:
                     except Exception as _pyr_exc:
                         logger.debug("P114 live pyramid fetch skipped: %s", _pyr_exc)
                 _corr_cache = self._load_alpha_corr_cache_map(Path(db_p), [str(x.get("alpha_id") or "") for x in _as_dicts]) if hasattr(self, "_load_alpha_corr_cache_map") else {}
-                # P137_NO_HTTP_STORM: Pre-rank by cached metrics FIRST, only fetch live self-corr for top shortlist (<=40)
                 _enriched_dicts: list[dict[str, Any]] = []
                 for _d in _as_dicts:
                     _aid_d = str(_d.get("alpha_id") or "")
@@ -1508,13 +1484,12 @@ class BrainSubmitAPIMixin:
                     if _cc.get("prod_corr") is not None:
                         _d["prod_correlation"] = _cc["prod_corr"]
                         if float(_cc["prod_corr"]) >= 0.70:
-                            continue  # Skip confirmed high prod_corr
+                            continue
                     if _cc.get("power_pool_corr") is not None:
                         _d["power_pool_correlation"] = _cc["power_pool_corr"]
                     if _cc.get("local_self_corr") is not None:
                         _d["local_self_correlation"] = _cc["local_self_corr"]
                     _enriched_dicts.append(_d)
-                # P210_POWER_POOL_PREFILTER_UNLOCK + P221_TIERED_PENDING_UNBLOCK_AND_HYGIENE
                 if is_consultant_mode_enabled():
                     from worldquant_brain.consultant_rules import ACTIVE_POWER_POOL_THEMES as _P210_PP_THEMES
                     from worldquant_brain.consultant_rules import classify_alpha_submission_track as _p210_classify_track
@@ -1525,7 +1500,6 @@ class BrainSubmitAPIMixin:
                             _tr, _td = _tok.split(":", 1)
                             if _tr.strip():
                                 _p210_themes.add((_tr.strip().upper(), safe_int(_td.strip(), 1)))
-                    # Tier A (Ultra-Elite) sorts first; Tier B (Official Consultant >=1.58/1.00, corr<0.68) prevents 0/2 daily starvation
                     _p214_min_fit = safe_float(os.getenv("BRAIN_ELITE_MIN_FITNESS", "1.20"), 1.20)
                     _p214_max_sc = safe_float(os.getenv("BRAIN_ELITE_MAX_SELF_CORR", "0.50"), 0.50)
                     _p214_max_pc = safe_float(os.getenv("BRAIN_ELITE_MAX_PROD_CORR", "0.55"), 0.55)
@@ -1642,8 +1616,8 @@ class BrainSubmitAPIMixin:
                                 _pyr_counts[(str(_pr), int(_pd), str(_pc))] = _pyr_counts.get((str(_pr), int(_pd), str(_pc)), 0) + 1
                     finally:
                         _cs.close()
-                except Exception:
-                    pass
+                except Exception as _pyr_exc:
+                    logger.debug("Pyramid counts preload skipped: %s", _pyr_exc)
 
                 def _pre_shortlist_key(x: dict[str, Any]) -> tuple[int, int, float]:
                     _xsett = x.get("settings") if isinstance(x.get("settings"), dict) else {}
@@ -1653,27 +1627,26 @@ class BrainSubmitAPIMixin:
                     _xmg_raw = safe_float(x.get("margin"), 0.0)
                     _xmg_bps = (_xmg_raw * 10000.0) if abs(_xmg_raw) < 0.5 else _xmg_raw
                     _xbase = safe_float(x.get("fitness"), 0.0) * 1.5 + safe_float(x.get("sharpe"), 0.0)
-                    # P277 Genius Pyramid & Osmosis (>=3 scopes x >=10 alphas) utility bonus
                     _pyr_have = _pyr_counts.get((_xr, _xd, _xcat), 0) if _xcat else 0
                     if _pyr_have == 2:
-                        _xbase += 0.60  # Completes a 3-alpha Genius Pyramid!
+                        _xbase += 0.60
                     elif _pyr_have == 1:
                         _xbase += 0.30
                     if _xr in ("EUR", "GBR", "IND", "ASI", "GLB", "USA") and _reg_counts.get((_xr, _xd), 0) < 10:
-                        _xbase += 0.25  # Advances an Osmosis target scope toward 10+ alphas
+                        _xbase += 0.25
                     _tier_prio = 1 if int(x.get("_p221_tier", 0) or 0) == 0 else 0
                     if _xr == "CHN":
                         return (3 if _xmg_bps >= 20.0 else 2, _tier_prio, _xbase)
                     if _xr == "ASI" and _xmg_bps >= 16.0:
                         return (3, _tier_prio, _xbase)
-                    if x.get("_p210_active_pp_pure"):  # P210_PP_SHORTLIST_PRIORITY
+                    if x.get("_p210_active_pp_pure"):
                         return (2, _tier_prio, _xbase)
                     if _xr in ("KOR", "TWN", "HKG"):
                         return (1, _tier_prio, _xbase)
                     return (0, _tier_prio, _xbase)
 
                 _viable_dicts.sort(key=_pre_shortlist_key, reverse=True)
-                _shortlist_cap = max(4, min(8, int(max_daily_submissions or 2) * 3))  # P211_STOP_FLUSH_429_STORM
+                _shortlist_cap = max(4, min(8, int(max_daily_submissions or 2) * 3))
                 if hasattr(self, "check_local_active_self_correlation"):
                     for _d in _viable_dicts[:_shortlist_cap]:
                         _aid_d = str(_d.get("alpha_id") or "")
@@ -1772,7 +1745,6 @@ class BrainSubmitAPIMixin:
                             if (not _pp_pure_ok) and _tname == "POWER_POOL_PURE":
                                 _pp_ret_sc = abs(safe_float(item.get("returns"), 0.0)) * 2.0 + safe_float(item.get("sharpe"), 0.0)
                                 return (9, -_pp_ret_sc)
-                            # Tier 0: Double-dip CAC 2026 (CHN) + Bi-Weekly #5 High-Margin (CHN > 20bps, ASI > 16bps)
                             if _cac_live and _reg == "CHN":
                                 _cac_sc = score_cac_2026_ac_priority({**item, "region": "CHN", "delay": _dly})
                                 _bw_bonus = (50.0 + _mg_bps) if (_bw5_active and _mg_bps > 20.0) else 0.0
@@ -1785,26 +1757,20 @@ class BrainSubmitAPIMixin:
                             if _tname in ("POWER_POOL_COMBINED", "REGULAR_ATOM", "REGULAR"):
                                 return (1, -1.0 if _reg in ("KOR", "TWN", "HKG") else 0.0)
                             if _tname == "POWER_POOL_PURE":
-                                # v215 PowerPool KB: Return ~ V^0.8; prioritize higher-volatility/returns over pure low-turnover
                                 _pp_ret_sc = abs(safe_float(item.get("returns"), 0.0)) * 2.0 + safe_float(item.get("sharpe"), 0.0)
                                 return (2 if _trk.get("pp_theme_match") else 3, -_pp_ret_sc)
                             return (4, 0.0)
 
-                        # Python's Timsort is stable: preserves cluster_ladder order within each tier
                         _ordered = sorted(_ordered, key=_track_tier_rank)
                     except Exception as _trk_sort_exc:
                         logger.debug("Track/CAC prioritization skipped: %s", _trk_sort_exc)
-                # P211_NO_PRE_SUBMIT_ASYNC_BURST: Do not fire 8 parallel prod-corr threads right before submit_alpha() (causes HTTP 429)
                 if False and hasattr(self, "prefetch_top_candidates_prod_corr_async") and _ordered:
                     self.prefetch_top_candidates_prod_corr_async(_ordered, max_items=8)
-                # Preserve full ascending +10% Sharpe DP ladder rungs per skeleton
                 eligible_rows = list(_ordered)
             except Exception as _cl_exc:
                 logger.warning("cluster_ladder ordering failed (fail-closed): %s", _cl_exc)
                 eligible_rows = []
 
-        # P43: In Bronze worst_first mode, prioritize likely-duplicate / redundant clones FIRST,
-        # ordered by (dup_priority DESC, fitness ASC, sharpe ASC, score ASC).
         if order_mode == "worst_first" and len(eligible_rows) > 1:
             from worldquant_brain.alpha_novelty import fingerprint as _fp_fn, near_duplicate_score as _sim_fn
 
@@ -1846,7 +1812,7 @@ class BrainSubmitAPIMixin:
         results: list[dict[str, Any]] = []
         submitted_count = 0
         submitted_skels: set[str] = set()
-        failed_corr_skels: dict[str, float] = {}  # P102: skel -> max failed sharpe for +10% ladder override
+        failed_corr_skels: dict[str, float] = {}
         _blocked_pure_pp = False
         try:
             if is_consultant_mode_enabled():
@@ -1864,7 +1830,7 @@ class BrainSubmitAPIMixin:
         for row in eligible_rows:
             if submitted_count >= remaining or _p171_attempts >= _p171_max_attempts:
                 break
-            if _p171_attempts > 0:  # P211_SUBMIT_LOOP_PACING
+            if _p171_attempts > 0:
                 time.sleep(1.0)
             _p171_attempts += 1
             aid = str(row["alpha_id"])
@@ -1874,7 +1840,6 @@ class BrainSubmitAPIMixin:
             to_val = safe_float(row["turnover"], 0.0)
             mg_val = safe_float(row["margin"], 0.0)
 
-            # P173_SLOT2_ELITE_GATE: Once base 1/day is filled, only allow slot #2 for ultra-clean competition / blue-ocean gems
             if is_consultant_mode_enabled() and (_p173_already_today + submitted_count) >= _p173_elite_base:
                 _p173_sett = row.get("settings") if isinstance(row, dict) and isinstance(row.get("settings"), dict) else {}
                 _p173_reg = str(_p173_sett.get("region") or (row.get("region") if isinstance(row, dict) else "") or "USA").strip().upper()
@@ -1882,11 +1847,10 @@ class BrainSubmitAPIMixin:
                 _p173_quality_ok = (sh_val >= 1.80) and (fit_val >= 1.20) and (0.01 <= to_val <= 0.25)
                 _p173_comp_gem = (_p173_reg == "CHN" and _p173_mg_bps >= 20.0) or (_p173_reg == "ASI" and _p173_mg_bps >= 16.0)
                 _p173_blue_ocean = _p173_reg in ("CHN", "ASI", "JPN", "GLB", "EUR", "IND", "AMR", "GBR", "DEU")
-                _p210_pp_slot2_ok = bool(isinstance(row, dict) and row.get("_p210_active_pp_pure")) and (sh_val >= 1.35) and (fit_val >= 0.85) and (0.01 <= to_val <= 0.35)  # P210_SLOT2_POWER_POOL_ALLOW
+                _p210_pp_slot2_ok = bool(isinstance(row, dict) and row.get("_p210_active_pp_pure")) and (sh_val >= 1.35) and (fit_val >= 0.85) and (0.01 <= to_val <= 0.35)
                 if not ((_p173_quality_ok and (_p173_comp_gem or _p173_blue_ocean)) or _p210_pp_slot2_ok):
                     continue
 
-            # P37 Defense-in-Depth: NEVER submit Consultant Reserve gems during Bronze mode
             if _bronze_reserve_sweep and self._is_consultant_reserve(sh_val, fit_val):
                 self.archive_qualified_alpha(
                     aid, expr, sh_val, fit_val, to_val, mg_val,
@@ -1907,11 +1871,11 @@ class BrainSubmitAPIMixin:
 
             skel = extract_expression_skeleton(expr)
             if order_mode != "cluster_ladder" and skel in submitted_skels:
-                continue  # Skip same skeleton only AFTER a sibling succeeded this round
+                continue
             if skel and skel in failed_corr_skels:
                 _failed_sh = safe_float(failed_corr_skels.get(skel), 0.0)
                 if order_mode == "cluster_ladder" and _failed_sh > 0.0 and sh_val >= _failed_sh * 1.10:
-                    pass  # P102: Allow +10% Sharpe ladder override without pruning higher-tier siblings
+                    pass
                 elif order_mode == "cluster_ladder":
                     continue
                 else:
@@ -1922,14 +1886,12 @@ class BrainSubmitAPIMixin:
                         logger.debug("Could not mark clone FAILED_CORR for %s: %s", aid, _skip_exc)
                     continue
 
-            # Ensure formula is permanently archived before submitting
             self.archive_qualified_alpha(aid, expr, sh_val, fit_val, to_val, mg_val, source="PRE_SUBMIT")
 
             _row_status = str(row["status"] if hasattr(row, "keys") and "status" in row.keys() else (row.get("status") if isinstance(row, dict) else "")).strip().upper()
             _row_source = str(row["source"] if hasattr(row, "keys") and "source" in row.keys() else (row.get("source") if isinstance(row, dict) else "")).strip().upper()
             _is_res_row = (_row_status == "CONSULTANT_RESERVE") or (_row_source == "CONSULTANT_RESERVE_LADDER")
             _row_probes = row.get("overfit_probes") if isinstance(row, dict) else None
-            # P116_UNIFIED_TRACK_ROUTER: Classify into COMBINED vs PURE vs REGULAR cleanly
             _p116_sub_type = ""
             _p116_pp_scope = ""
             try:
@@ -1988,7 +1950,6 @@ class BrainSubmitAPIMixin:
             elif status_val == "CONSULTANT_POOL_QUOTA_BLOCKED" and "POWER_POOL_PURE" in str(res.get("error") or "").upper():
                 _blocked_pure_pp = True
             elif status_val in ("NEEDS_FULL_SIMULATE", "OLD_SIMULATION") or "OLD_SIMULATION" in str(res.get("error") or "") or "BLOCKED_QUICK_SIM_ONLY" in str(res.get("error") or ""):
-                # P110: auto-retire OLD_SIMULATION and QUICK_ONLY candidates from brain_candidate_pool
                 mutated = True
                 try:
                     c_exp = open_managed_connection(db_p, timeout=10.0)
@@ -2019,8 +1980,6 @@ class BrainSubmitAPIMixin:
                     failed_corr_skels[skel] = max(safe_float(failed_corr_skels.get(skel), 0.0), sh_val)
                 new_status = "FAILED_CORR" if is_corr else "FAILED_CHECKS"
                 _err_low = str(res.get("error") or status_val or "").lower()
-                # Strip metric check metadata "(value=..., limit=...)" so IS-check thresholds or
-                # decimal values containing digits like 0.196429 never masquerade as HTTP 429 limits.
                 _err_no_metric_limit = re.sub(r"\([^)]*\b(?:value|limit)\s*=[^)]*\)", "", _err_low)
                 _quota_tokens = (
                     "regular_submission",
@@ -2047,10 +2006,9 @@ class BrainSubmitAPIMixin:
                     re.search(r"(?:http[_\s]*429|\b429\b)", _err_no_metric_limit)
                 )
                 try:
-                    # P110: per-alpha unavailable skips with continue instead of breaking entire flush
                     _is_per_alpha_transient = any(k in _err_low for k in ("unavailable", "fetch_error", "timeout", "http_5", "verify_", "needs_full_simulate"))
                     if _quota_or_bio or _is_per_alpha_transient:
-                        res["retryable"] = True  # P102: Never delete/blacklist good alphas on quota, biometrics, verify_, 429, or NEEDS_FULL_SIMULATE
+                        res["retryable"] = True
                     else:
                         self._record_submit_rejection_and_prune(aid, new_status, str(res.get("error") or status_val))
                         mutated = True
@@ -2080,7 +2038,6 @@ class BrainSubmitAPIMixin:
         reasons: list[str] = []
         parsed_any_payload = False
 
-        # 1. Poll /alphas/{alpha_id}/correlations/self (BRAIN often returns Retry-After while computing)
         try:
             url_corr = f"{self.BASE_URL}/alphas/{alpha_id}/correlations/self"
             for _ in range(max(1, int(max_polls))):
@@ -2130,7 +2087,6 @@ class BrainSubmitAPIMixin:
         except Exception as _silent_exc:
             logger.debug("worldquant_brain/brain_client.py:L616 suppressed exception: %s", _silent_exc)
 
-        # 2. Poll /alphas/{alpha_id}/check (official submission check endpoint with SELF_CORRELATION / PROD_CORRELATION)
         try:
             url_chk = f"{self.BASE_URL}/alphas/{alpha_id}/check"
             for _ in range(max(1, int(max_polls))):
@@ -2168,7 +2124,6 @@ class BrainSubmitAPIMixin:
                                 parsed_any_payload = True
                                 passed = False
                                 reasons.append(f"{cname}={cres} (value={cval})")
-                        # P110: accept valid /check payload with 0 correlation FAILs so POST /submit can proceed
                         if checks:
                             parsed_any_payload = True
                         break
@@ -2182,7 +2137,6 @@ class BrainSubmitAPIMixin:
         except Exception as _silent_exc:
             logger.debug("worldquant_brain/brain_client.py:L657 suppressed exception: %s", _silent_exc)
 
-        # 3. Fallback to /alphas/{alpha_id} IS-checks (guarded against mutual recursion)
         if not _skip_verify:
             chk = self.verify_alpha_for_submission(alpha_id, _skip_verify=True)
             for r in chk.get("reasons", []):
@@ -2226,9 +2180,7 @@ class BrainSubmitAPIMixin:
         _skip_verify: bool = False,
         is_power_pool: bool = False,
     ) -> dict[str, Any]:
-        # P115_VERIFY_POWER_POOL_MODE: Exempt Power Pool waived checks when is_power_pool=True
         """Verify official /alphas/{alpha_id} and /alphas/{alpha_id}/check IS-checks (0 FAILs) before calling /submit."""
-        # P211_VERIFY_ALPHA_429_RETRY: Honor Retry-After + bounded backoff on HTTP 429/5xx
         resp = None
         _p211_backoffs = (1.5, 3.0, 5.0, 8.0)
         for _p211_try in range(len(_p211_backoffs) + 1):
@@ -2255,7 +2207,6 @@ class BrainSubmitAPIMixin:
         has_side_effect = getattr(getattr(self.session, "get", None), "side_effect", None) is not None
 
         if not isinstance(getattr(resp, "status_code", None), int) or resp.status_code != 200 or not getattr(resp, "content", None):
-            # P171_TRANSIENT_HTTP_GUARD: HTTP 429/5xx/401/403/empty is transient, NEVER permanently kill alpha as FAILED_CHECKS
             _sc_err = getattr(resp, "status_code", None)
             _is_transient_http = (_sc_err is None) or (_sc_err in (401, 403, 408, 429)) or (isinstance(_sc_err, int) and _sc_err >= 500) or (_sc_err == 200 and not getattr(resp, "content", None))
             return {
@@ -2311,7 +2262,6 @@ class BrainSubmitAPIMixin:
             if failed_checks:
                 reasons.append("Official IS-Check failed: " + ", ".join(failed_checks))
 
-        # Fast-reject: only poll /alphas/{alpha_id}/check when /alphas/{alpha_id} has 0 static IS-check FAILs (or mock side_effect expects it)
         if (not reasons or has_side_effect) and not _skip_verify:
             try:
                 for _poll_chk in range(8):
@@ -2340,7 +2290,7 @@ class BrainSubmitAPIMixin:
                             time.sleep(1.0)
                     elif isinstance(getattr(r_chk, "status_code", None), int) and r_chk.status_code == 200 and not getattr(r_chk, "content", None) and not has_side_effect:
                         time.sleep(1.0)
-                    elif isinstance(getattr(r_chk, "status_code", None), int) and (r_chk.status_code == 429 or r_chk.status_code >= 500) and not has_side_effect:  # P211_CHECK_POLL_429_BACKOFF
+                    elif isinstance(getattr(r_chk, "status_code", None), int) and (r_chk.status_code == 429 or r_chk.status_code >= 500) and not has_side_effect:
                         time.sleep(min(2.0 * (_poll_chk + 1), 10.0))
                     else:
                         break
@@ -2366,9 +2316,7 @@ class BrainSubmitAPIMixin:
         delay_val = safe_int(settings_blk.get("delay"), 1)
         is_cons = os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in ("1", "true", "yes")
         region_val = str(settings_blk.get("region") or "USA").strip().upper() or "USA"
-        # P137: Official BRAIN hard turnover ceiling is 0.70 (keep regional 0.30-0.40 as ranking preference, not hard gate reject)
         max_to = 0.70
-        # P120_OFFICIAL_D0_THRESHOLDS: Official v183 consultant-submission-tests D0 Sharpe>2.69, Fit>1.50
         min_sharpe = 2.69 if delay_val == 0 else (1.58 if is_cons else 1.25)
         min_fitness = 1.50 if delay_val == 0 else 1.00
         if is_cons:
@@ -2408,7 +2356,7 @@ class BrainSubmitAPIMixin:
         if margin is not None and not is_power_pool:
             min_margin = float(os.getenv("BRAIN_MIN_MARGIN", "0.0005") or "0.0005")
             if region_val == "TWN":
-                min_margin = max(0.0010, min_margin)  # P137: TWN 10 bps official margin floor
+                min_margin = max(0.0010, min_margin)
             elif is_cons:
                 min_margin = max(0.0005, min_margin)
             norm_margin = margin / 10000.0 if margin > 0.5 else margin
@@ -2491,7 +2439,6 @@ class BrainSubmitAPIMixin:
         if not self.is_authenticated and not self.authenticate():
             return {"success": False, "status": "AUTH_FAILED", "alpha_id": alpha_id, "error": "BRAIN 登入失敗"}
 
-        # P115_SUBMIT_PASS_IS_POWER_POOL
         _pre_sub_type = str(submission_type or os.getenv("BRAIN_SUBMISSION_MODE", "REGULAR") or "REGULAR").strip().upper()
         _pre_pp_scope = str(power_pool_scope or "").strip().upper()
         _is_pure_pp_verify = (_pre_sub_type in ("POWER_POOL", "POWER_POOL_PURE") or _pre_pp_scope == "PURE") and _pre_pp_scope != "COMBINED" and _pre_sub_type != "POWER_POOL_COMBINED"
@@ -2591,7 +2538,6 @@ class BrainSubmitAPIMixin:
                     "error": _q_reason,
                 }
 
-        # Wire >=100-char 3-part Power Pool / Consultant description patch before submit
         _desc_text = str(description or "").strip()
         if not _desc_text and (is_consultant_mode_enabled() or _eff_sub_type.startswith("POWER_POOL")):
             _rat = None
@@ -2606,10 +2552,8 @@ class BrainSubmitAPIMixin:
                     _rat = _tag.get("power_pool_rationales")
                 except Exception as _tag_exc:
                     logger.debug("tag_special_alpha_programs failed: %s", _tag_exc)
-            # P116_FORMULA_AWARE_DESC: Always generate formula-specific 3-section official description
             if _eff_expr:
                 try:
-                    # P119_USE_GEMINI_DESC_ENGINE: Gemini API (cached) with deterministic fallback
                     from worldquant_brain.consultant_rules import generate_alpha_description_with_gemini_fallback
                     _desc_text = generate_alpha_description_with_gemini_fallback(
                         _eff_expr,
@@ -2641,7 +2585,6 @@ class BrainSubmitAPIMixin:
         deadline = time.monotonic() + float(max(max_wait_seconds, 90.0))
         resp = self.session.post(url, timeout=self.timeout)
 
-        # Only re-authenticate on 401 (or 403 explicitly complaining about auth credentials)
         if resp.status_code == 401 or (
             resp.status_code == 403
             and any(tok in (resp.text or "").lower() for tok in ("authentication", "credentials", "unauthorized"))
@@ -2703,14 +2646,11 @@ class BrainSubmitAPIMixin:
 
         _IN_PROGRESS_STATES = {"PENDING", "RUNNING", "IN_PROGRESS", "PROCESSING", "QUEUED", "COMPUTING", "WAITING"}
 
-        # Immediate 400/403 rule rejection on POST (preserve exact BRAIN rejection reasons without re-auth)
         if resp.status_code in (400, 403):
             err_data = _safe_json(resp)
             failed_checks = _extract_failed_checks(err_data)
             detail_msg = str(err_data.get("detail") or "") if isinstance(err_data, dict) else ""
             if not failed_checks and not detail_msg:
-                # Bare 400/403 with no rule payload is a transient/permission/rate issue, NOT a rule
-                # rejection: never let the caller prune a possibly good alpha on it.
                 return {
                     "success": False,
                     "status": "SUBMIT_TRANSIENT_ERROR",
@@ -2739,8 +2679,6 @@ class BrainSubmitAPIMixin:
                 "error": f"BRAIN 提交伺服器暫時性錯誤 HTTP {resp.status_code}，保留候選",
             }
 
-        # CRITICAL FIX: BRAIN POST /alphas/{id}/submit returns 201/202 with Retry-After (often WITHOUT Location header).
-        # Poll `Location` if present, otherwise poll `GET /alphas/{alpha_id}/submit` until Retry-After clears!
         location = resp.headers.get("Location") or resp.headers.get("location")
         init_retry = resp.headers.get("Retry-After") if hasattr(resp, "headers") and resp.headers else None
         init_data = _safe_json(resp) if resp.status_code in (200, 201, 202) else {}
@@ -3064,8 +3002,6 @@ class BrainSubmitAPIMixin:
             return {"success": False, "status": "PATCH_ERROR", "error": str(exc), "alpha_id": alpha_id}
 
 
-    # --- P108/P114 Consultant Advanced BRAIN API Endpoints (Async Retry-After Polling) ---
-    # P114_ASYNC_CORR_POLLING
     def _poll_async_correlation_endpoint(
         self,
         alpha_id: str,

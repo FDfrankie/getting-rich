@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import sqlite3
 import sys
@@ -102,36 +103,57 @@ def _load_json_safe(path: Path) -> Any:
         return None
 
 
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        fv = float(val)
+        return fv if math.isfinite(fv) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(val: Any, default: int) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        fv = float(val)
+        return int(fv) if math.isfinite(fv) else default
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 def _normalize_record(raw: dict[str, Any]) -> dict[str, Any]:
     sett = raw.get("settings") if isinstance(raw.get("settings"), dict) else {}
     region = str(raw.get("region") or sett.get("region") or "USA").strip().upper() or "USA"
     universe = str(raw.get("universe") or sett.get("universe") or "TOP3000").strip().upper() or "TOP3000"
-    delay = int(raw.get("delay", sett.get("delay", 1)) or 1)
-    decay = int(raw.get("decay", sett.get("decay", 4)) or 4)
+    raw_delay = raw.get("delay") if raw.get("delay") is not None else sett.get("delay")
+    delay = _safe_int(raw_delay, 1)
+    raw_decay = raw.get("decay") if raw.get("decay") is not None else sett.get("decay")
+    decay = _safe_int(raw_decay, 4)
     norm_sett = dict(sett)
     norm_sett.setdefault("region", region)
     norm_sett.setdefault("universe", universe)
     norm_sett.setdefault("delay", delay)
     norm_sett.setdefault("decay", decay)
 
-    to_val = float(raw.get("turnover") or 0.0)
+    to_val = _safe_float(raw.get("turnover"), 0.0)
     if 2.0 < to_val <= 100.0:
         to_val /= 100.0
 
-    mg_raw = raw.get("margin")
-    mg_val = float(mg_raw) if mg_raw is not None else 0.0
+    mg_val = _safe_float(raw.get("margin"), 0.0)
 
     return {
         "alpha_id": str(raw.get("alpha_id") or raw.get("brain_alpha_id") or "").strip(),
         "status": str(raw.get("status") or raw.get("submit_status") or "").strip().upper(),
         "tier": str(raw.get("tier") or "").strip().upper(),
         "expression": str(raw.get("expression") or "").strip(),
-        "sharpe": float(raw.get("sharpe") or 0.0),
-        "fitness": float(raw.get("fitness") or 0.0),
+        "sharpe": _safe_float(raw.get("sharpe"), 0.0),
+        "fitness": _safe_float(raw.get("fitness"), 0.0),
         "turnover": round(to_val, 6),
         "margin": mg_val,
         "sub_universe_sharpe": raw.get("sub_universe_sharpe"),
-        "fail_count": int(raw.get("fail_count") or 0),
+        "fail_count": _safe_int(raw.get("fail_count"), 0),
         "fail_checks": list(raw.get("fail_checks") or []),
         "region": region,
         "universe": universe,
@@ -225,7 +247,6 @@ def build_consultant_plans(
         if rec["status"] in {"SUBMITTED", "ACTIVE"} or rec["tier"] == "SUBMITTED_ACTIVE":
             submitted_map[aid] = rec
         else:
-            # Prefer 0-fail reserve or high-potential unsubmitted items for activation & SuperAlpha screening
             if rec["fail_count"] == 0 or rec["sharpe"] >= 1.50 or rec["fitness"] >= 1.20:
                 reserve_pool.append(rec)
     for rec in db_submitted:
@@ -369,7 +390,6 @@ def build_consultant_plans(
         combo_mode="low_turnover_fitness",
     )
 
-    # Top 10 gems by fitness/sharpe for Consultant overfit-probe suite
     top_sorted = sorted(
         tagged_activation or reserve_pool,
         key=lambda r: (float(r.get("fitness") or 0.0), float(r.get("sharpe") or 0.0)),

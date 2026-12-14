@@ -37,9 +37,19 @@ def winsorize_series(series: pd.Series, std: float = 4.0) -> pd.Series:
     return s.clip(lower=lo, upper=hi)
 
 
+def _safe_window(window: int | float, default: int = 20) -> int:
+    try:
+        w_f = float(window)
+        if not np.isfinite(w_f):
+            return default
+        return max(2, int(w_f))
+    except (TypeError, ValueError):
+        return default
+
+
 def ts_rank_series(series: pd.Series, window: int = 20) -> pd.Series:
     """BRAIN `ts_rank(x, d)` equivalent returning percentile rank in [0, 1]."""
-    w = max(2, int(window))
+    w = _safe_window(window, 20)
     s = pd.to_numeric(series, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
 
     def _rank_last(a: np.ndarray) -> float:
@@ -55,7 +65,7 @@ def ts_rank_series(series: pd.Series, window: int = 20) -> pd.Series:
 
 def ts_zscore_series(series: pd.Series, window: int = 20) -> pd.Series:
     """BRAIN `ts_zscore(x, d)` equivalent."""
-    w = max(2, int(window))
+    w = _safe_window(window, 20)
     s = pd.to_numeric(series, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
     mu = s.rolling(w, min_periods=max(2, w // 2)).mean()
     sd = s.rolling(w, min_periods=max(2, w // 2)).std(ddof=0).replace(0.0, np.nan)
@@ -85,7 +95,6 @@ def hump_deadband_weights(target_weights: Sequence[float], hump: float = 0.05) -
     return out
 
 
-# Power-Pool-safe (<= 8 operators, <= 3 fields) Gold BRAIN FastExpr templates distilled from Crypto microstructure
 CRYPTO_MICROSTRUCTURE_FASTEXPR_TEMPLATES: tuple[dict[str, str], ...] = (
     {
         "id": "xdom_amihud_illiquidity_rev",

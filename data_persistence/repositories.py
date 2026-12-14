@@ -18,6 +18,7 @@ from typing import Any, Callable, Mapping, Protocol, TypeVar
 from data_persistence.migrations import REQUIRED_TABLES, apply_sqlite_migrations
 
 _T = TypeVar("_T")
+_repo_logger = logging.getLogger(__name__)
 _TRANSIENT_SQLITE_ERRORS = ("database is locked", "database table is locked", "database schema is locked", "busy")
 
 
@@ -65,10 +66,15 @@ class SQLiteRepository:
             return open_managed_connection(self.db_path, timeout=30.0, row_factory=sqlite3.Row)
         except Exception:
             conn = sqlite3.connect(self.db_path, timeout=30.0)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA busy_timeout=30000")
-            conn.execute("PRAGMA synchronous=NORMAL")
-            return conn
+            try:
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA foreign_keys=ON")
+                conn.execute("PRAGMA busy_timeout=30000")
+                conn.execute("PRAGMA synchronous=NORMAL")
+                return conn
+            except Exception:
+                conn.close()
+                raise
 
     def _run_write_tx(self, op_name: str, fn: Callable[[sqlite3.Connection], _T], *, max_retries: int = 3) -> _T:
         attempts = max(1, int(max_retries))
@@ -194,7 +200,15 @@ class SQLiteRepository:
         try:
             return self._run_write_tx("claim_daily_scheduler_run", _tx)
         finally:
-            self.release_advisory_lock("scheduler_daily", taipei_date, worker_id)
+            try:
+                self.release_advisory_lock("scheduler_daily", taipei_date, worker_id)
+            except Exception as rel_exc:
+                _repo_logger.warning(
+                    "claim_daily_scheduler_run release_advisory_lock failed (%s/%s): %s",
+                    taipei_date,
+                    worker_id,
+                    rel_exc,
+                )
 
     def record_audit_event(
         self,

@@ -114,7 +114,12 @@ class FeedbackCircuitBreaker:
                     ds = str(rec.get("dataset_id") or "").strip().lower()
                     if not reg or not ds:
                         continue
-                    codes_raw = rec.get("failure_codes") or rec.get("failed_checks") or []
+                    codes_raw = (
+                        rec.get("failed_codes")
+                        or rec.get("failure_codes")
+                        or rec.get("failed_checks")
+                        or []
+                    )
                     if isinstance(codes_raw, str):
                         codes_raw = [codes_raw]
                     raw_reason = str(rec.get("raw_reason") or "").upper()
@@ -155,7 +160,6 @@ class FeedbackCircuitBreaker:
             reason = self._blocked_reasons.get((reg_u, ds_l))
             if reason:
                 return True, reason
-            # Also block pairwise combinations if either parent dataset is blocked
             if "_x_" in ds_l:
                 for part in ds_l.split("_x_"):
                     part_reason = self._blocked_reasons.get((reg_u, part.strip()))
@@ -278,10 +282,33 @@ class DailySimBudgetPacer:
         self._session_start_mono: float = time.monotonic()
         self._session_base_sims: int = 0
 
+    @staticmethod
+    def _safe_mono(now_mono: float | None) -> float:
+        if now_mono is not None and not isinstance(now_mono, bool):
+            try:
+                val = float(now_mono)
+                if math.isfinite(val):
+                    return val
+            except (TypeError, ValueError):
+                pass
+        return time.monotonic()
+
+    @staticmethod
+    def _safe_sims_count(val: Any) -> int:
+        if val is None or isinstance(val, bool):
+            return 0
+        try:
+            f = float(val)
+            if math.isfinite(f):
+                return max(0, int(f))
+        except (TypeError, ValueError, OverflowError):
+            pass
+        return 0
+
     def reset_for_day(self, est_date: str, current_daily_sims: int = 0, *, now_mono: float | None = None) -> None:
         self._est_date = str(est_date)
-        self._session_start_mono = time.monotonic() if now_mono is None else float(now_mono)
-        self._session_base_sims = max(0, int(current_daily_sims))
+        self._session_start_mono = self._safe_mono(now_mono)
+        self._session_base_sims = self._safe_sims_count(current_daily_sims)
 
     def evaluate(
         self,
@@ -291,11 +318,10 @@ class DailySimBudgetPacer:
         is_high_priority: bool = False,
         now_mono: float | None = None,
     ) -> dict[str, Any]:
-        now_m = time.monotonic() if now_mono is None else float(now_mono)
+        now_m = self._safe_mono(now_mono)
+        done = self._safe_sims_count(daily_sims_done)
         if self._est_date != str(est_date):
-            self.reset_for_day(est_date, daily_sims_done, now_mono=now_m)
-
-        done = max(0, int(daily_sims_done))
+            self.reset_for_day(est_date, done, now_mono=now_m)
         if is_high_priority:
             return {
                 "allow_stage1": True,

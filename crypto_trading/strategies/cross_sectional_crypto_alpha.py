@@ -88,7 +88,6 @@ class CrossSectionalCryptoAlpha:
             lows[sym] = pd.to_numeric(df["Low"], errors="coerce").fillna(c) if "Low" in df.columns else c
             if "funding_rate" in df.columns:
                 fr_raw = pd.to_numeric(df["funding_rate"], errors="coerce")
-                # Crypto KB funding_basis_and_carry: suppress <=0.05% Binance funding clamp deadband jitter
                 fr = fr_raw.where(fr_raw.abs() > 0.0005, 0.0)
                 fr_z = (fr - fr.rolling(self.funding_z_window, min_periods=24).mean()) / (
                     fr.rolling(self.funding_z_window, min_periods=24).std(ddof=1) + 1e-8
@@ -117,9 +116,6 @@ class CrossSectionalCryptoAlpha:
 
         confidence_scale = 1.0
         if self.alpha_mode == "adaptive_ic_resid":
-            # Strictly causal 48h residual-return rank IC regime switch:
-            # flips dynamically between Cross-Sectional Momentum (IC >= +th) and Mean-Reversion (IC <= -th),
-            # standing down (0.0 weights) inside pure noise bands |IC| < ic_threshold.
             bench_series = (
                 ret_panel[self.benchmark_symbol]
                 if self.benchmark_symbol in ret_panel.columns
@@ -162,8 +158,6 @@ class CrossSectionalCryptoAlpha:
                 l_min = float(low_panel[sym].tail(self.fib_window).min())
                 last_c = float(c_s.iloc[-1])
                 retr = 1.0 - ((last_c - l_min) / max(h_max - l_min, 1e-9))
-                # P270_TREND_ALIGNED_FIB_ALPHA: Trend-confirmed Golden Pocket + risk-adjusted momentum
-                # Avoid catching falling knives (retr > 0.85) and avoid shorting breakout leaders (retr < 0.15).
                 mom_hint = float(r.tail(min(self.mom_window, len(r))).sum()) / max(
                     vol / np.sqrt(self.bars_per_year / max(1.0, float(min(self.mom_window, len(r))))),
                     1e-6,
@@ -174,7 +168,6 @@ class CrossSectionalCryptoAlpha:
                 elif retr < 0.15:
                     gp_quality = 0.60 * min(1.0, (0.15 - retr) / 0.15)
                 elif 0.50 <= retr <= 0.786:
-                    # Golden Pocket pullback long quality only when medium-term momentum is not collapsing
                     gp_quality = 0.50 * max(-0.5, min(1.0, mom_score + 0.25))
                 else:
                     gp_quality = (0.50 - retr) * 0.60
@@ -224,18 +217,32 @@ class CrossSectionalCryptoAlpha:
                 {s: float(v.iloc[-1]) for s, v in basis_map.items() if s in scores.index and np.isfinite(v.iloc[-1])}
             )
             if len(last_bz) >= 3:
-                # Contango/basis carry tilt: positive cash-and-carry yield on discounted spot / bounded basis
                 carry_tilt = -(last_bz.rank(pct=True) - 0.5)
                 scores = 0.85 * scores + 0.15 * carry_tilt.reindex(scores.index).fillna(0.0)
 
         q_hi = scores.quantile(1.0 - self.long_short_quantile)
         q_lo = scores.quantile(self.long_short_quantile)
+        tail_damp: dict[str, float] = {}
+        for sym in scores.index:
+            r_s = ret_panel[sym].dropna() if sym in ret_panel.columns else pd.Series(dtype=float)
+            damp = 1.0
+            if len(r_s) >= 60:
+                vs = float(r_s.tail(24).std(ddof=1))
+                vl = float(r_s.tail(180).std(ddof=1))
+                if np.isfinite(vs) and np.isfinite(vl) and vl > 1e-8 and (vs / vl) > 1.35:
+                    damp *= max(0.55, 1.35 / (vs / vl))
+                kurt_v = float(r_s.tail(120).kurt())
+                if np.isfinite(kurt_v) and kurt_v > 6.0:
+                    damp *= max(0.60, 1.0 - min(0.40, (kurt_v - 6.0) * 0.04))
+            tail_damp[sym] = damp
+
         raw_w: dict[str, float] = {}
         for sym, sc in scores.items():
+            d_scale = tail_damp.get(sym, 1.0)
             if sc >= q_hi and sc > 0:
-                raw_w[sym] = 1.0 / realized_vol[sym]
+                raw_w[sym] = d_scale / realized_vol[sym]
             elif sc <= q_lo and sc < 0:
-                raw_w[sym] = -1.0 / realized_vol[sym]
+                raw_w[sym] = -d_scale / realized_vol[sym]
             else:
                 raw_w[sym] = 0.0
 
@@ -251,8 +258,6 @@ class CrossSectionalCryptoAlpha:
         cov_mat = sub_ret.cov().to_numpy() * self.bars_per_year
         raw_var = float(w_ser.to_numpy() @ cov_mat @ w_ser.to_numpy())
         port_vol = float(np.sqrt(raw_var)) if (np.isfinite(raw_var) and raw_var > 1e-12) else 1e-6
-        # Crypto KB volatility_and_tail_risk ("Volatility Targeting Is Trendy"):
-        # Dampen vol-target expansion when short/long vol ratio spikes or leverage-effect corr(ret, |ret|) >= 0.
         eff_target_vol = self.target_ann_vol
         ew_port_ret = ret_panel[w_ser.index].fillna(0.0).mean(axis=1)
         if len(ew_port_ret) >= 60:
@@ -266,8 +271,7 @@ class CrossSectionalCryptoAlpha:
                 eff_target_vol *= max(0.75, 1.0 - min(0.25, lev_corr * 0.5))
         scale = min(1.5, eff_target_vol / port_vol) * confidence_scale
         w_final = (w_ser * scale).clip(-self.max_weight_per_asset, self.max_weight_per_asset)
-        # P151 / P229: Preserve dollar-neutrality after weight clipping (2-pass residual recenter)
-        for _ in range(2):
+        for _ in range(5):
             if abs(float(w_final.sum())) <= 1e-4 or not (w_final != 0.0).any():
                 break
             nz = w_final != 0.0
@@ -290,16 +294,20 @@ class CrossSectionalStatArbRunner:
         order_manager: Any | None = None,
         leg_stop_loss_pct: float | None = None,
         leg_take_profit_pct: float | None = None,
+        max_leg_loss_usdt: float | None = None,
         min_rebalance_edge_bps: float = 7.0,
         alpha_mode: str | None = None,
     ) -> None:
-        # P274_PROFIT_LOCK_AND_SAFETY + P277_ADAPTIVE_IC_RESID
         self.order_manager = order_manager
         self.min_rebalance_edge_bps = max(0.0, float(min_rebalance_edge_bps))
-        _env_sl = float(os.getenv("STATARB_LEG_STOP_LOSS_PCT", "0.05") or "0.05")
-        self.leg_stop_loss_pct = max(0.02, min(0.25, float(leg_stop_loss_pct if leg_stop_loss_pct is not None else _env_sl)))
+        _env_sl = float(os.getenv("STATARB_LEG_STOP_LOSS_PCT", "0.035") or "0.035")
+        self.leg_stop_loss_pct = max(0.015, min(0.25, float(leg_stop_loss_pct if leg_stop_loss_pct is not None else _env_sl)))
         _env_tp = float(os.getenv("STATARB_LEG_TAKE_PROFIT_PCT", "0.10") or "0.10")
         self.leg_take_profit_pct = max(0.04, min(0.50, float(leg_take_profit_pct if leg_take_profit_pct is not None else _env_tp)))
+        _env_max_loss = float(os.getenv("STATARB_MAX_LEG_LOSS_USDT", "12.0") or "12.0")
+        self.max_leg_loss_usdt = max(0.0, float(max_leg_loss_usdt if max_leg_loss_usdt is not None else _env_max_loss))
+        _env_leg_cap = float(os.getenv("STATARB_MAX_LEG_NOTIONAL_PCT", "0.10") or "0.10")
+        self.max_leg_notional_pct = max(0.03, min(0.25, float(_env_leg_cap)))
         excl = {self._norm_sym(s) for s in (excluded_symbols or ())}
         self.universe: tuple[str, ...] = tuple(
             self._norm_sym(s) for s in universe if self._norm_sym(s) not in excl
@@ -430,21 +438,63 @@ class CrossSectionalStatArbRunner:
         except ImportError:
             from crypto_trading.instrument_registry import get_instrument_spec
 
-        executed = 0
-        failed = 0
+        max_leg_usdt = (float(account_equity) * self.max_leg_notional_pct) if float(account_equity) > 0.0 else 0.0
+        target_notionals: dict[str, float] = {}
+        live_prices: dict[str, float] = {}
         for sym, w in weights.items():
             if sym not in panel:
                 continue
-            px = float(pd.to_numeric(panel[sym]["Close"], errors="coerce").iloc[-1])
+            panel_px = float(pd.to_numeric(panel[sym]["Close"], errors="coerce").iloc[-1])
+            px = panel_px
+            if callable(getattr(adapter, "fetch_ticker", None)):
+                try:
+                    _tk_live = adapter.fetch_ticker(sym) or {}
+                    for _pk in ("markPrice", "last", "close", "bid", "ask"):
+                        _cand = float(_tk_live.get(_pk) or 0.0)
+                        if _cand > 0.0 and np.isfinite(_cand):
+                            px = _cand
+                            break
+                except Exception:
+                    pass
             if px <= 0.0 or not np.isfinite(px):
                 continue
-            target_notional = ((w / sum_abs) * gross_budget) if sum_abs > 1e-6 else 0.0
+            live_prices[sym] = px
+            raw_tn = ((w / sum_abs) * gross_budget) if sum_abs > 1e-6 else 0.0
+            if max_leg_usdt > 0.0:
+                raw_tn = max(-max_leg_usdt, min(max_leg_usdt, raw_tn))
+            target_notionals[sym] = raw_tn
+
+        long_sum = sum(v for v in target_notionals.values() if v > 0.0)
+        short_sum = sum(-v for v in target_notionals.values() if v < 0.0)
+        max_net = gross_budget * 0.25
+        if long_sum > 0.0 and short_sum > 0.0 and abs(long_sum - short_sum) > max_net:
+            if long_sum > short_sum:
+                scale = (short_sum + max_net) / long_sum
+                for sym, v in list(target_notionals.items()):
+                    if v > 0.0:
+                        target_notionals[sym] = v * scale
+            else:
+                scale = (long_sum + max_net) / short_sum
+                for sym, v in list(target_notionals.items()):
+                    if v < 0.0:
+                        target_notionals[sym] = v * scale
+
+        executed = 0
+        failed = 0
+        for sym, w in weights.items():
+            if sym not in live_prices:
+                continue
+            px = live_prices[sym]
+            target_notional = target_notionals.get(sym, 0.0)
             cur_notional = remote_pos.get(sym, 0.0) * px
             delta_notional = target_notional - cur_notional
+            if max_leg_usdt > 0.0:
+                projected = cur_notional + delta_notional
+                if abs(projected) > max_leg_usdt * 1.05 and abs(projected) > abs(cur_notional):
+                    capped_proj = max(-max_leg_usdt, min(max_leg_usdt, projected))
+                    delta_notional = capped_proj - cur_notional
             if abs(delta_notional) < self.min_trade_notional_usdt:
                 continue
-            # P270_STATARB_DEADBAND_25PCT + P275_MAKER_FEE_PROTECTION:
-            # Skip minor same-sign drifts (<25%) and marginal low-score churn where round-trip maker cost > expected edge.
             if cur_notional != 0.0 and (cur_notional * target_notional) > 0.0:
                 if abs(delta_notional) < (0.25 * abs(cur_notional)):
                     continue
@@ -628,6 +678,7 @@ class CrossSectionalStatArbRunner:
         *,
         adapter: Any | None = None,
         recon_svc: Any | None = None,
+        account_equity: float = 0.0,
         mode_str: str = "LOCAL_PAPER",
         bot_logger: logging.Logger | None = None,
     ) -> list[dict[str, Any]]:
@@ -677,16 +728,40 @@ class CrossSectionalStatArbRunner:
                 is_long = amt_signed >= 0.0
                 sd = "LONG" if is_long else "SHORT"
             ret = ((mark_px - entry_px) / entry_px) if is_long else ((entry_px - mark_px) / entry_px)
-            if not np.isfinite(ret):
+            leg_pnl_usdt = qty * (mark_px - entry_px) * (1.0 if is_long else -1.0)
+            if not (np.isfinite(ret) and np.isfinite(leg_pnl_usdt)):
                 continue
-            if ret <= -float(self.leg_stop_loss_pct):
+            _hit_pct_sl = ret <= -float(self.leg_stop_loss_pct)
+            _hit_usdt_sl = (self.max_leg_loss_usdt > 0.0) and (leg_pnl_usdt <= -float(self.max_leg_loss_usdt))
+            _leg_notional = qty * mark_px
+            _max_leg_usdt = (float(account_equity) * float(self.max_leg_notional_pct)) if float(account_equity) > 0.0 else 0.0
+            _is_oversized = _max_leg_usdt > 0.0 and _leg_notional > (_max_leg_usdt * 1.25)
+            if _hit_pct_sl or _hit_usdt_sl:
                 trigger = "stop_loss"
-                close_reason = "statarb_leg_stop_loss"
+                close_reason = "statarb_leg_stop_loss" if _hit_pct_sl else "statarb_leg_usdt_stop_loss"
                 tag_prefix = "sa_sl"
             elif ret >= float(self.leg_take_profit_pct):
                 trigger = "take_profit"
                 close_reason = "statarb_leg_take_profit"
                 tag_prefix = "sa_tp"
+            elif _is_oversized:
+                _excess_usdt = _leg_notional - _max_leg_usdt
+                _trim_qty = _excess_usdt / mark_px
+                try:
+                    try:
+                        from crypto_trading.instruments import get_instrument_spec
+                    except ImportError:
+                        from crypto_trading.instrument_registry import get_instrument_spec
+                    _tspec = get_instrument_spec(ns)
+                    _trim_qty = float(_tspec.normalize_quantity(_trim_qty))
+                except Exception:
+                    _trim_qty = round(_trim_qty, 4)
+                if _trim_qty <= 0.0 or (_trim_qty * mark_px) < self.min_trade_notional_usdt:
+                    continue
+                qty = min(qty, _trim_qty)
+                trigger = "oversized_trim"
+                close_reason = "statarb_leg_notional_cap_trim"
+                tag_prefix = "sa_trim"
             else:
                 continue
             close_side = "SELL" if is_long else "BUY"

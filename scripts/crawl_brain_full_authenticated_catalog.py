@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import math
 import os
 import sys
 import time
@@ -31,7 +32,7 @@ except ImportError:
     def load_quant_dotenv(*_args: Any, **_kwargs: Any) -> dict[str, str]:
         return {}
 
-from worldquant_brain.brain_client import BrainClient  # noqa: E402
+from worldquant_brain.brain_client import BrainClient
 
 REGIONS_UNIVERSE: list[tuple[str, str, list[int]]] = [
     ("USA", "TOP3000", [1, 0]),
@@ -44,7 +45,6 @@ REGIONS_UNIVERSE: list[tuple[str, str, list[int]]] = [
     ("IND", "TOP500", [1]),
     ("GLB", "TOP3000", [1]),
     ("CHN", "TOP2000U", [1, 0]),
-    # Campaign unlock probes (2026/12/07 - 2027/01/03 KOR/HKG/TWN 2X-3X Theme)
     ("KOR", "TOP600", [1]),
     ("HKG", "TOP500", [1]),
     ("TWN", "TOP500", [1]),
@@ -53,7 +53,13 @@ REGIONS_UNIVERSE: list[tuple[str, str, list[int]]] = [
 
 def _get_json(client: BrainClient, url: str, params: dict[str, Any] | None = None, timeout: float = 25.0) -> Any:
     for attempt in range(4):
-        resp = client.session.get(url, params=params, timeout=timeout)
+        try:
+            resp = client.session.get(url, params=params, timeout=timeout)
+        except Exception:
+            if attempt < 3:
+                time.sleep(min(2.0 * (attempt + 1), 15.0))
+                continue
+            return None
         if resp.status_code == 200 and resp.content:
             try:
                 return resp.json()
@@ -62,6 +68,8 @@ def _get_json(client: BrainClient, url: str, params: dict[str, Any] | None = Non
         if resp.status_code == 429:
             try:
                 ra = float(resp.headers.get("Retry-After") or (2.0 * (attempt + 1)))
+                if not math.isfinite(ra):
+                    ra = 2.0 * (attempt + 1)
             except (TypeError, ValueError):
                 ra = 2.0 * (attempt + 1)
             time.sleep(min(15.0, max(1.0, ra)))
@@ -77,8 +85,12 @@ def main() -> int:
     if t_val:
         cookies = {"t": t_val} if "=" not in t_val else dict(pt.strip().split("=", 1) for pt in t_val.split(";") if "=" in pt)
         client.session.cookies.update(cookies)
-    chk = client.session.get(f"{client.BASE_URL.rstrip('/')}/users/self", timeout=15)
-    if chk.status_code != 200:
+    try:
+        chk = client.session.get(f"{client.BASE_URL.rstrip('/')}/users/self", timeout=15)
+        chk_ok = chk.status_code == 200
+    except Exception:
+        chk_ok = False
+    if not chk_ok:
         if not client.authenticate():
             print("AUTH_FAILED:", getattr(client, "last_auth_error", ""))
             return 1
@@ -94,26 +106,24 @@ def main() -> int:
         "unused_zero_alpha_fields_sample": {},
     }
 
-    # 1. Operators
     ops = _get_json(client, f"{base}/operators")
     if isinstance(ops, list):
         out["operators"] = ops
     elif isinstance(ops, dict) and isinstance(ops.get("results"), list):
         out["operators"] = ops["results"]
 
-    # 2. Live Pyramids
     out["pyramid_multipliers"] = _get_json(client, f"{base}/users/self/activities/pyramid-multipliers")
     out["pyramid_summary"] = _get_json(client, f"{base}/users/self/activities/pyramid-alphas")
 
-    # 3. All regions datasets (paginated) + Alphas=0 free-sim fields per region
     total_ds = 0
     total_zero_fields = 0
     for reg, univ, delays in REGIONS_UNIVERSE:
         reg_entry: dict[str, Any] = {"universe": univ, "delays": {}}
         for dly in delays:
             ds_list: list[dict[str, Any]] = []
+            seen_ds_ids: set[str] = set()
             offset = 0
-            while True:
+            for _page_idx in range(80):
                 page = _get_json(
                     client,
                     f"{base}/data-sets",
@@ -129,11 +139,21 @@ def main() -> int:
                 if not isinstance(page, dict):
                     break
                 results = page.get("results") or []
-                if not results:
+                if not isinstance(results, list) or not results:
                     break
-                ds_list.extend(results)
+                added_on_page = 0
+                for d in results:
+                    if not isinstance(d, dict):
+                        continue
+                    ds_id = str(d.get("id") or "")
+                    if ds_id and ds_id in seen_ds_ids:
+                        continue
+                    if ds_id:
+                        seen_ds_ids.add(ds_id)
+                    ds_list.append(d)
+                    added_on_page += 1
                 offset += len(results)
-                if offset >= int(page.get("count") or 0) or len(results) < 50:
+                if added_on_page == 0 or offset >= int(page.get("count") or 0) or len(results) < 50:
                     break
                 time.sleep(0.25)
             if ds_list:
@@ -144,7 +164,6 @@ def main() -> int:
                 total_ds += len(ds_list)
         if reg_entry["delays"]:
             out["regions"][reg] = reg_entry
-            # Fetch up to 200 unused (alphaCount=0) fields on D1 for unlimited free simulations
             zf = _get_json(
                 client,
                 f"{base}/data-fields",

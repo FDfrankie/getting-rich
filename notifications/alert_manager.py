@@ -202,7 +202,6 @@ def _is_safe_webhook_url(url: str) -> bool:
     except SSRFBlockedError:
         return False
     except OSError:
-        # P103: DNS Fail-Closed SSRF guard in production (allow offline test mocks only under PYTEST_CURRENT_TEST)
         return bool(os.getenv("PYTEST_CURRENT_TEST"))
     return True
 
@@ -220,6 +219,7 @@ class AlertManager:
         self.cooldown_seconds = _safe_nonneg_float(cooldown_seconds, 60.0)
         self._history: deque[AlertEvent] = deque(maxlen=max(10, int(max_history)))
         self._last_sent: dict[str, float] = {}
+        self._inflight: set[str] = set()
         self._sink = sink
         self._lock = threading.Lock()
 
@@ -245,6 +245,37 @@ class AlertManager:
             if not force and last is not None and (ts - last) < eff_cooldown:
                 return False
         return True
+
+    def try_begin_emit(
+        self,
+        category: str,
+        *,
+        severity: AlertSeverity = AlertSeverity.WARNING,
+        now: float | None = None,
+        cooldown_seconds: float | None = None,
+        force: bool = False,
+    ) -> bool:
+        now_fallback = time.time()
+        ts = now_fallback if now is None else _safe_nonneg_float(now, now_fallback)
+        eff_cooldown = (
+            self.cooldown_seconds
+            if cooldown_seconds is None
+            else _safe_nonneg_float(cooldown_seconds, self.cooldown_seconds)
+        )
+        key = f"{severity.value}:{category}"
+        with self._lock:
+            if key in self._inflight:
+                return False
+            last = self._last_sent.get(key)
+            if not force and last is not None and (ts - last) < eff_cooldown:
+                return False
+            self._inflight.add(key)
+        return True
+
+    def release_inflight(self, category: str, *, severity: AlertSeverity = AlertSeverity.WARNING) -> None:
+        key = f"{severity.value}:{category}"
+        with self._lock:
+            self._inflight.discard(key)
 
     def record_emission(
         self,
@@ -373,7 +404,7 @@ def notify_alert(
     if not url:
         return False
     now = time.time()
-    if not _DEFAULT_ALERT_MANAGER.can_emit(
+    if not _DEFAULT_ALERT_MANAGER.try_begin_emit(
         category,
         severity=severity,
         now=now,
@@ -382,19 +413,22 @@ def notify_alert(
     ):
         return False
     try:
-        sent = bool(send_webhook_notification(url, f"[{severity.value}] {category}", message))
-    except Exception:
-        return False
-    if not sent:
-        return False
-    _DEFAULT_ALERT_MANAGER.record_emission(
-        category,
-        message,
-        severity=severity,
-        details=details,
-        now=now,
-    )
-    return True
+        try:
+            sent = bool(send_webhook_notification(url, f"[{severity.value}] {category}", message))
+        except Exception:
+            return False
+        if not sent:
+            return False
+        _DEFAULT_ALERT_MANAGER.record_emission(
+            category,
+            message,
+            severity=severity,
+            details=details,
+            now=now,
+        )
+        return True
+    finally:
+        _DEFAULT_ALERT_MANAGER.release_inflight(category, severity=severity)
 
 
 def notify_line_biometrics(*, force: bool = False, dry_run: bool = False) -> dict[str, Any]:

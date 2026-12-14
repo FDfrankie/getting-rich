@@ -13,6 +13,8 @@ DEFAULT_DUST_NOTIONAL_USDT: float = 5.0
 
 
 def _safe_finite_float(val: Any, default: float) -> float:
+    if val is None or isinstance(val, bool):
+        return default
     try:
         out = float(val)
     except (TypeError, ValueError):
@@ -52,7 +54,6 @@ def compute_conformal_var_leverage_cap(
     losses = np.maximum(0.0, -(_side_s * arr))
     alpha = max(1e-4, min(0.25, _safe_finite_float(target_alpha, 0.025)))
     q_target = 1.0 - alpha
-    # Finite-sample conformal correction: ceil((n + 1) * (1 - alpha)) / n capped <= 1.0
     q_conformal = min(1.0, max(q_target, math.ceil((n + 1) * q_target) / max(1, n)))
 
     exponents = np.arange(n - 1, -1, -1, dtype=np.float64)
@@ -94,6 +95,8 @@ def _normalize_symbol(symbol: str) -> str:
 
 
 def _is_finite_number(val: Any) -> bool:
+    if isinstance(val, bool):
+        return False
     try:
         return math.isfinite(float(val))
     except (TypeError, ValueError):
@@ -118,6 +121,7 @@ def apply_correlation_discount(
             "error": "NON_FINITE_INPUT",
         }
     req = max(0.0, float(requested_notional))
+    corr_threshold = max(-1.0, min(1.0, float(corr_threshold)))
     if not corr_matrix or not active_positions:
         return {"adjusted_notional": req, "discount_factor": 1.0, "correlated_peers": []}
 
@@ -163,7 +167,6 @@ def apply_correlation_discount(
     for other_u, p_f in norm_positions.items():
         if other_u == sym_u or abs(p_f) < DEFAULT_DUST_NOTIONAL_USDT:
             continue
-        # Only discount same-direction directional stacking (positive signed positions default same side)
         other_sign = -1.0 if p_f < 0.0 else 1.0
         if other_sign != side_sign:
             continue
@@ -205,17 +208,21 @@ class PortfolioRiskAllocator:
         soft_drawdown_pct: float = 0.08,
         hard_drawdown_pct: float = 0.15,
     ) -> None:
-        eq = float(total_equity_usdt)
-        self.total_equity_usdt = max(0.0, eq) if math.isfinite(eq) else eq
-        self.max_open_positions = max(1, int(max_open_positions))
-        self.max_total_exposure_pct = max(0.1, float(max_total_exposure_pct))
-        self.max_single_symbol_pct = max(0.05, float(max_single_symbol_pct))
+        self.total_equity_usdt = max(0.0, _safe_finite_float(total_equity_usdt, 0.0))
+        self.max_open_positions = max(1, int(_safe_finite_float(max_open_positions, 3.0)))
+        self.max_total_exposure_pct = max(0.1, _safe_finite_float(max_total_exposure_pct, 1.50))
+        self.max_single_symbol_pct = max(0.05, _safe_finite_float(max_single_symbol_pct, 0.50))
         self.trading_state = str(trading_state or "ACTIVE").strip().upper()
-        self.soft_drawdown_pct = max(0.0, float(soft_drawdown_pct))
-        self.hard_drawdown_pct = max(self.soft_drawdown_pct, float(hard_drawdown_pct))
+        self.soft_drawdown_pct = max(0.0, _safe_finite_float(soft_drawdown_pct, 0.08))
+        self.hard_drawdown_pct = max(self.soft_drawdown_pct, _safe_finite_float(hard_drawdown_pct, 0.15))
 
     def update_equity(self, new_equity_usdt: float) -> None:
-        val = float(new_equity_usdt)
+        if isinstance(new_equity_usdt, bool):
+            return
+        try:
+            val = float(new_equity_usdt)
+        except (TypeError, ValueError):
+            return
         if not math.isfinite(val):
             return
         self.total_equity_usdt = max(0.0, val)
@@ -263,7 +270,6 @@ class PortfolioRiskAllocator:
         current_sym = abs(norm_positions.get(norm_sym, 0.0))
         req = max(0.0, float(requested_notional_usdt))
 
-        # Reduce-only closes MUST bypass HALTED / REDUCING / hard-drawdown halts
         if is_reduce_only:
             if current_sym <= 0.0:
                 return PortfolioAllocationDecision(False, symbol, 0.0, "REDUCE_ONLY_NO_POSITION")
@@ -325,8 +331,6 @@ class PortfolioRiskAllocator:
             return PortfolioAllocationDecision(False, symbol, 0.0, "ZERO_EQUITY")
 
         open_syms = {k for k, v in norm_positions.items() if abs(v) >= DEFAULT_DUST_NOTIONAL_USDT}
-        # P270_STATARB_SLOT_EXEMPT: Exclude market-neutral StatArb sleeve symbols from directional slot count
-        # while still counting their gross notional in current_total below.
         _slot_exempt = {_normalize_symbol(s) for s in (slot_exempt_symbols or ()) if str(s or '').strip()}
         counted_open_syms = {k for k in open_syms if k not in _slot_exempt}
         if norm_sym not in open_syms and norm_sym not in _slot_exempt and len(counted_open_syms) >= self.max_open_positions:
@@ -381,9 +385,6 @@ class PortfolioRiskAllocator:
         )
 
 
-# ---------------------------------------------------------------------------
-# P98 Portfolio Profit-Max: HAR Nonlinear Shrinkage, HRP/HERC & Wasserstein-CVaR
-# ---------------------------------------------------------------------------
 def compute_hrp_herc_weights(
     returns_matrix: dict[str, list[float]],
     *,
@@ -427,7 +428,6 @@ def compute_hrp_herc_weights(
         raw = {s: inv_v[s] / tot for s in symbols}
         n_sym = len(symbols)
         if min_w * n_sym <= 1.0 <= max_w * n_sym:
-            # Exact bounded-simplex projection so min_weight / max_weight are never violated after renormalization
             cur = dict(raw)
             for _ in range(n_sym + 2):
                 cur = {s: max(min_w, min(max_w, w)) for s, w in cur.items()}
@@ -490,7 +490,7 @@ def compute_wasserstein_cvar_cap(
     side_sign = -1.0 if str(proposed_side or "LONG").strip().upper() in ("SHORT", "SELL") else 1.0
     vals_list: list[float] = []
     for x in (returns_series if returns_series is not None else ()):
-        if x is None:
+        if x is None or isinstance(x, bool):
             continue
         try:
             fx = float(x)

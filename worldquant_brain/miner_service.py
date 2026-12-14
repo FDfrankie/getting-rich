@@ -66,7 +66,6 @@ from worldquant_brain.two_stage_funnel import TwoStageAlphaFunnel, classify_verd
 
 _logger = logging.getLogger("HeadlessBrainMiner")
 
-# Live-verified USA TOP3000 D1 unlocked datasets ordered by Value Score & low crowding (2026-11-28)
 DEFAULT_DATASETS: tuple[str, ...] = (
     "univ1",
     "model16",
@@ -195,7 +194,7 @@ def update_aimd_concurrency(
     """Real AIMD concurrency control: halve on 429, +1 after 3 clean batches up to max_cap (8x10)."""
     upper = max(1, min(8, int(max_cap)))
     cur = max(1, min(upper, int(current_cap)))
-    if hit_rate_limit:  # P246_FAST_AIMD
+    if hit_rate_limit:
         return max(2 if upper >= 4 else 1, cur - 2), 0
     streak = max(0, int(clean_streak)) + 1
     if streak >= 2:
@@ -232,7 +231,6 @@ def apply_stepwise_cauchy_fwer_gate(
         out[orig_i]["fwer_pvalue"] = round(pval, 8)
         out[orig_i]["fwer_passed"] = local_i in accepted_local
     return out
-
 
 
 def _load_blocked_region_skeletons(vault_db_path: str | Path) -> set[tuple[str, str]]:
@@ -371,7 +369,6 @@ def maybe_run_daily_super_alpha(
     max_daily_attempts: int = 3,
 ) -> dict[str, Any]:
     """Generate, validate, archive, and auto-submit up to 1 SuperAlpha per day in Consultant mode."""
-    # P110: SuperAlpha full generation + combo ladder + auto-submit
     if not is_consultant_mode():
         return {"ran": False, "reason": "NOT_CONSULTANT_MODE"}
     if not get_bool_env("BRAIN_SUPERALPHA_ENABLED", False):
@@ -494,7 +491,6 @@ def run_region_agnostic_probe(
     *,
     quick_mode: bool = True,
 ) -> dict[str, Any]:
-    # P112_LIVE_ERR_GUARDS: BRAIN API rejects region="ALL" for type="REGULAR" (HTTP 400)
     return {"ran": False, "reason": "REGION_ALL_UNSUPPORTED_FOR_REGULAR"}
 
     """Dispatch a single-object Region-Agnostic (region='ALL') Parent Alpha simulation."""
@@ -646,7 +642,6 @@ def authenticate_with_backoff(
                     return False
                 if hasattr(client, "_clear_auth_429_block"):
                     client._clear_auth_429_block()
-                # P113: preserve freshly injected cookies; authenticate() clears stale ones on HTTP 401
                 idx = 0
                 continue
         try:
@@ -674,7 +669,6 @@ def authenticate_with_backoff(
                 return False
             if hasattr(client, "_clear_auth_429_block"):
                 client._clear_auth_429_block()
-            # P113: preserve freshly injected cookies; authenticate() clears stale ones on HTTP 401
             idx = 0
             continue
         except Exception as exc:
@@ -695,7 +689,6 @@ def authenticate_with_backoff(
         sleep_fn(wait_sec)
         idx += 1
     return False
-
 
 
 def _parse_ts_utc(raw_ts: Any) -> datetime | None:
@@ -737,7 +730,6 @@ def sync_vault_snapshot_to_drive(
     target_dir = Path(mirror_dir) if mirror_dir is not None else (BASE_DIR / "worldquant_brain")
     target_db = target_dir / "alpha_vault.db"
     try:
-        # P98: Keep SQLite hot writes strictly out of Google Drive; only mirror binary DB if explicitly opted-in.
         _allow_db_mirror = get_bool_env("BRAIN_MIRROR_SQLITE_TO_DRIVE", default=False)
         if _allow_db_mirror and src.resolve() != target_db.resolve():
             from data_persistence.state_paths import backup_sqlite_to_drive
@@ -746,7 +738,6 @@ def sync_vault_snapshot_to_drive(
     except Exception as exc:
         print(f"[DRIVE_SYNC_WARN] SQLite mirror failed: {exc}")
 
-    # Build lightweight atomic JSON snapshot of candidate pool & pending alphas
     counts: dict[str, int] = {}
     pending_alphas: list[dict[str, Any]] = []
     historical_tried_total = 0
@@ -769,21 +760,131 @@ def sync_vault_snapshot_to_drive(
                 _cons_active = is_consultant_mode()
                 _default_order = "cluster_ladder" if _cons_active else "worst_first"
                 _order_mode = os.getenv("BRAIN_SUBMIT_ORDER", _default_order).strip().lower() or _default_order
-                _order_sql = "ORDER BY fitness ASC, sharpe ASC, score ASC" if _order_mode == "worst_first" else "ORDER BY score DESC, sharpe DESC"
+                _order_sql = "ORDER BY b.fitness ASC, b.sharpe ASC, b.score ASC" if _order_mode == "worst_first" else "ORDER BY b.score DESC, b.sharpe DESC"
+                _b_cols = {str(c[1]) for c in conn.execute("PRAGMA table_info(brain_candidate_pool)").fetchall()}
+                _sel_cols = [
+                    "b.alpha_id",
+                    "b.sharpe",
+                    "b.fitness",
+                    "b.turnover",
+                    "b.margin",
+                    "b.score",
+                    "b.candidate_date",
+                    "b.created_at",
+                ]
+                _col_keys = [
+                    "alpha_id",
+                    "sharpe",
+                    "fitness",
+                    "turnover",
+                    "margin",
+                    "score",
+                    "candidate_date",
+                    "created_at",
+                ]
+                for _bc in ("region", "delay", "dataset_id", "category", "settings_json"):
+                    if _bc in _b_cols:
+                        _sel_cols.append(f"b.{_bc}")
+                        _col_keys.append(f"b_{_bc}")
+                _joins: list[str] = []
+                if "qualified_alpha_archive" in tables:
+                    _q_cols = {str(c[1]) for c in conn.execute("PRAGMA table_info(qualified_alpha_archive)").fetchall()}
+                    if "alpha_id" in _q_cols:
+                        _joins.append("LEFT JOIN qualified_alpha_archive q ON q.alpha_id = b.alpha_id")
+                        for _qc in ("settings_json", "region", "delay", "dataset_id"):
+                            if _qc in _q_cols:
+                                _sel_cols.append(f"q.{_qc}")
+                                _col_keys.append(f"q_{_qc}")
+                if "funnel_reference_db" in tables:
+                    _f_cols = {str(c[1]) for c in conn.execute("PRAGMA table_info(funnel_reference_db)").fetchall()}
+                    if "alpha_id" in _f_cols:
+                        _joins.append("LEFT JOIN funnel_reference_db f ON f.alpha_id = b.alpha_id")
+                        for _fc in ("settings_json", "dataset_id"):
+                            if _fc in _f_cols:
+                                _sel_cols.append(f"f.{_fc}")
+                                _col_keys.append(f"f_{_fc}")
+                if "alphas" in tables:
+                    _a_cols = {str(c[1]) for c in conn.execute("PRAGMA table_info(alphas)").fetchall()}
+                    if "alpha_id" in _a_cols:
+                        _joins.append("LEFT JOIN alphas a ON a.alpha_id = b.alpha_id")
+                        for _ac in ("region", "delay", "dataset_id", "category"):
+                            if _ac in _a_cols:
+                                _sel_cols.append(f"a.{_ac}")
+                                _col_keys.append(f"a_{_ac}")
+                    elif "brain_alpha_id" in _a_cols:
+                        _joins.append("LEFT JOIN alphas a ON a.brain_alpha_id = b.alpha_id")
+                        for _ac in ("region", "delay", "dataset_id", "category"):
+                            if _ac in _a_cols:
+                                _sel_cols.append(f"a.{_ac}")
+                                _col_keys.append(f"a_{_ac}")
                 rows = conn.execute(
-                    "SELECT alpha_id, sharpe, fitness, turnover, margin, score, candidate_date, created_at "
-                    f"FROM brain_candidate_pool WHERE UPPER(status)='PENDING' {_order_sql}"
+                    f"SELECT {', '.join(_sel_cols)} "
+                    f"FROM brain_candidate_pool b {' '.join(_joins)} "
+                    f"WHERE UPPER(b.status)='PENDING' {_order_sql}"
                 ).fetchall()
+                try:
+                    from worldquant_brain.consultant_rules import _infer_pyramid_category
+                except Exception:
+                    _infer_pyramid_category = None
                 for r in rows:
+                    row_map = {k: r[idx] for idx, k in enumerate(_col_keys)}
+                    _sett_obj: dict[str, Any] = {}
+                    for _s_key in ("b_settings_json", "q_settings_json", "f_settings_json"):
+                        _raw_s = row_map.get(_s_key)
+                        if isinstance(_raw_s, str) and _raw_s.strip():
+                            try:
+                                _parsed_s = json.loads(_raw_s)
+                                if isinstance(_parsed_s, dict) and _parsed_s:
+                                    _sett_obj = _parsed_s
+                                    break
+                            except Exception:
+                                pass
+                    _reg_val = str(
+                        row_map.get("b_region")
+                        or row_map.get("q_region")
+                        or _sett_obj.get("region")
+                        or row_map.get("a_region")
+                        or "USA"
+                    ).strip().upper() or "USA"
+                    _raw_delay = (
+                        row_map.get("b_delay")
+                        if row_map.get("b_delay") is not None
+                        else (
+                            row_map.get("q_delay")
+                            if row_map.get("q_delay") is not None
+                            else (_sett_obj.get("delay") if _sett_obj.get("delay") is not None else row_map.get("a_delay"))
+                        )
+                    )
+                    try:
+                        _delay_val = int(_raw_delay) if _raw_delay is not None else 1
+                    except (TypeError, ValueError):
+                        _delay_val = 1
+                    _ds_val = str(
+                        row_map.get("b_dataset_id")
+                        or row_map.get("q_dataset_id")
+                        or row_map.get("f_dataset_id")
+                        or row_map.get("a_dataset_id")
+                        or _sett_obj.get("dataset_id")
+                        or ""
+                    ).strip()
+                    _cat_raw = str(row_map.get("b_category") or row_map.get("a_category") or _sett_obj.get("category") or "").strip()
+                    if _infer_pyramid_category is not None:
+                        _cat_val = _infer_pyramid_category({"category": _cat_raw, "dataset_id": _ds_val})
+                    else:
+                        _cat_val = _cat_raw.lower() or "other"
                     pending_alphas.append({
-                        "alpha_id": r[0],
-                        "sharpe": r[1],
-                        "fitness": r[2],
-                        "turnover": r[3],
-                        "margin": r[4],
-                        "score": r[5],
-                        "candidate_date": r[6],
-                        "created_at": r[7],
+                        "alpha_id": row_map["alpha_id"],
+                        "sharpe": row_map["sharpe"],
+                        "fitness": row_map["fitness"],
+                        "turnover": row_map["turnover"],
+                        "margin": row_map["margin"],
+                        "score": row_map["score"],
+                        "candidate_date": row_map["candidate_date"],
+                        "created_at": row_map["created_at"],
+                        "region": _reg_val,
+                        "delay": _delay_val,
+                        "pyramid_category": _cat_val,
+                        "pyramid": f"{_reg_val}|D{_delay_val}|{_cat_val}",
                     })
     except Exception as exc:
         print(f"[DRIVE_SYNC_WARN] Status query failed: {exc}")
@@ -803,7 +904,6 @@ def sync_vault_snapshot_to_drive(
                 if status_json_path is not None
                 else (BASE_DIR / "data_persistence" / "qualified_alpha_formulas_vault.json")
             )
-            # Ensure _quota_db() points to src during export
             _exp_client._quota_db = lambda: str(src)
             _vault_exp = _exp_client.export_qualified_formula_vault(output_path=vault_json_path)
             archived_formulas_total = int((_vault_exp.get("summary") or {}).get("total_archived", 0))
@@ -885,7 +985,6 @@ def sync_vault_snapshot_to_drive(
             _dynamic_slot_allocation = compute_dynamic_slot_allocation(_real_vault_alphas, unlocked_regions=_regions_unlocked, total_slots=8)
         except Exception as _exc:
             _logger.debug('Suppressed non-fatal exception: %s', _exc)
-    # P219_MINER_CUMULATIVE_LEDGER: Bank monotonic cumulative miner stats on every Drive sync
     _p219_cum_stats: dict[str, Any] = {}
     try:
         from notifications.line_bot_handler import _update_and_load_cumulative_miner_stats as _p219_upd_cum
@@ -931,7 +1030,6 @@ def sync_vault_snapshot_to_drive(
                     _logger.debug('Suppressed non-fatal exception: %s', _exc)
         out["status_written"] = True
         out["pending_count"] = len(pending_alphas)
-        # AI_TUNED_FAILED_CHECKS_TELEMETRY_HOOK
         try:
             from worldquant_brain.failed_checks_exporter import export_failed_checks_feedback
             fb_res = export_failed_checks_feedback(src, status_path.parent / "failed_checks_feedback.json")
@@ -1069,7 +1167,6 @@ def run_headless_miner(
         if datasets:
             ds_list = list(datasets)
         else:
-            # P119_REGIONAL_DATASET_DISCOVERY: Pass active region & universe instead of pinning to USA
             try:
                 discovered = fetch_available_datasets(client, region=_disc_reg, universe=_disc_univ)
             except TypeError:
@@ -1167,12 +1264,11 @@ def run_headless_miner(
                     datasets_fields[_ds_k] = _kept
         print(f"[FIELD_QUARANTINED] Removed '{tok_l}' for region={reg_u} ({reason_tag})", flush=True)
 
-    _afv2_holder: dict[str, Any] = {"engine": None, "catalog": {}, "catalog_loading": False, "tel_last_batch": -5}  # P169_AFV2_HOLDER_INIT
+    _afv2_holder: dict[str, Any] = {"engine": None, "catalog": {}, "catalog_loading": False, "tel_last_batch": -5}
     def _handle_batch_results(results: list[dict[str, Any]]) -> bool:
         hit_cooldown = False
         fwer_results = apply_stepwise_cauchy_fwer_gate(results)
         ing = funnel.ingest_results(fwer_results)
-        # P169_AFV2_INGEST: Feed completed results into AlphaFactoryV2 UCB1 bandit + Stage-2/Pairwise/FULL/Healer
         if "_alpha_factory_v2" in locals() or _afv2_holder.get("engine") is not None:
             _afv2_eng = _afv2_holder.get("engine")
             if _afv2_eng is not None:
@@ -1189,7 +1285,7 @@ def run_headless_miner(
                             f"pw={_tel['pairwise_enqueued']} ds_q={_tel.get('datasets_quarantined', 0)} r429={_tel.get('rate_limited_released', 0)}"
                         )
                         print(_tel_msg, flush=True)
-                        _logger.info(_tel_msg)  # P169_R3_LOGGER_AND_AIMD
+                        _logger.info(_tel_msg)
                 except Exception as _af_ing_exc:
                     _logger.debug("P169 AFV2 ingest warning: %s", _af_ing_exc)
         stats["seeds_promoted"] += ing["promoted"]
@@ -1215,7 +1311,7 @@ def run_headless_miner(
                     _rem_sim = _extract_daily_sim_remaining(_lim_txt)
                     if _rem_sim is not None:
                         _daily_sim_guard["remaining"] = _rem_sim
-                        if _rem_sim <= get_int_env("BRAIN_DAILY_SIM_CONSERVE_AT", 60) and not _daily_sim_guard["conserve_mode"]:  # P169_CONSERVE_60_FAIL
+                        if _rem_sim <= get_int_env("BRAIN_DAILY_SIM_CONSERVE_AT", 60) and not _daily_sim_guard["conserve_mode"]:
                             _daily_sim_guard["conserve_mode"] = True
                             print(f"[DAILY_SIM_CONSERVE] BRAIN remaining daily sims={_rem_sim} <= 300; pausing blind STAGE1 exploration for today EST", flush=True)
                 _r_reg = str((r.get("settings") or {}).get("region") or funnel.base_settings.get("region") or "USA").strip().upper()
@@ -1247,7 +1343,7 @@ def run_headless_miner(
             _rem_ok = _extract_daily_sim_remaining(_warn_ok)
             if _rem_ok is not None:
                 _daily_sim_guard["remaining"] = _rem_ok
-                if _rem_ok <= get_int_env("BRAIN_DAILY_SIM_CONSERVE_AT", 60) and not _daily_sim_guard["conserve_mode"]:  # P169_CONSERVE_60_OK
+                if _rem_ok <= get_int_env("BRAIN_DAILY_SIM_CONSERVE_AT", 60) and not _daily_sim_guard["conserve_mode"]:
                     _daily_sim_guard["conserve_mode"] = True
                     print(f"[DAILY_SIM_CONSERVE] BRAIN remaining daily sims={_rem_ok} <= 300; pausing blind STAGE1 exploration for today EST", flush=True)
             if r.get("stage") == "STAGE2":
@@ -1292,7 +1388,6 @@ def run_headless_miner(
                 and (norm_margin is None or norm_margin >= min_margin)
                 and vault.passes_qualification(float(sharpe), float(fitness), float(turnover))
             )
-            # P115_POWER_POOL_MINING_LANE: Dedicated Pure Power Pool lane (Sharpe>=1.0, <=8 ops, <=3 fields, TO 1%-70%)
             _is_pure_pp_lane = False
             if not qualified and is_consultant_mode():
                 try:
@@ -1302,7 +1397,6 @@ def run_headless_miner(
                     _pp_sett = r.get("settings") or {}
                     _pp_reg = str(_pp_sett.get("region") or "USA").strip().upper() or "USA"
                     _pp_dly = int(_pp_sett.get("delay", 1) if _pp_sett.get("delay") is not None else 1)
-                    # Webinar v233 rule: Pure PP focuses on ACTIVE_POWER_POOL_THEMES or strong Fitness >= 0.85 so USA FULL slots aren't flooded
                     if _pp_expr and float(sharpe) >= 1.0 and float(fitness) >= 0.50 and (0.01 <= _pp_to <= 0.70):
                         from worldquant_brain.consultant_rules import ACTIVE_POWER_POOL_THEMES, tag_special_alpha_programs
                         _pp_theme_ok = (_pp_reg, _pp_dly) in ACTIVE_POWER_POOL_THEMES
@@ -1317,7 +1411,6 @@ def run_headless_miner(
             if float(fitness) < 0.50:
                 continue
 
-            # Ignore self-correlation upfront: keep in AlphaVault (app list) and stage into daily Pending pool
             stats["accepted"] += 1
             _rec_settings = r.get("settings") if isinstance(r.get("settings"), dict) else {}
             vault.save_alpha(
@@ -1342,7 +1435,6 @@ def run_headless_miner(
                 str(r.get("stage") or "").upper() == "STAGE1" and is_consultant_mode()
             )
             if _is_quick_pass:
-                # P111: Deflated-Sharpe QUICK->FULL retention gate (Sharpe>=1.85, Fitness>=1.10, TO<=0.30)
                 _q_reg = str(_rec_settings.get("region") or "USA").strip().upper() or "USA"
                 _q_sh = float(sharpe or 0.0)
                 _q_fit = float(fitness or 0.0)
@@ -1352,7 +1444,6 @@ def run_headless_miner(
                     if _q_sh < 1.15 or _q_fit < 0.50 or not (0.01 <= _q_to <= 0.70):
                         print(f"[STAGE2_PP_QUICK_FILTERED] Skipped {alpha_id} (Sharpe={_q_sh:.2f}, Fit={_q_fit:.2f}, TO={_q_to:.4f})", flush=True)
                         continue
-                # P169_QUICK_FULL_GATE: Promote Consultant-grade QUICK winners (Sh>=1.50, Fit>=0.90, TO<=0.55)
                 elif _q_sh < float(os.getenv("BRAIN_QUICK_PROMOTE_SHARPE", "1.50") or "1.50") or _q_fit < float(os.getenv("BRAIN_QUICK_PROMOTE_FITNESS", "0.90") or "0.90") or not (0.01 <= _q_to <= (0.40 if str(_q_reg).upper() == "IND" else 0.55)):
                     if _q_sh >= 1.45 and _q_fit >= 0.88 and _q_to <= 0.45 and hasattr(funnel, "enqueue_stage2_variants"):
                         try:
@@ -1367,7 +1458,7 @@ def run_headless_miner(
                     continue
                 _full_sett = dict(_rec_settings)
                 _full_sett["simulationMode"] = "FULL"
-                if _afv2_holder.get("engine") is not None:  # P169_NO_DUP_FULL_PROMOTE
+                if _afv2_holder.get("engine") is not None:
                     continue
                 _persisted_promote = False
                 if reserve_retest_engine is not None and hasattr(reserve_retest_engine, "enqueue_job"):
@@ -1436,7 +1527,6 @@ def run_headless_miner(
                     except Exception as _exc:
                         _logger.debug('Suppressed non-fatal exception: %s', _exc)
                 if _skip_local_corr:
-                    # P37: Even if skipped due to local corr, permanently archive its formula!
                     if hasattr(client, "archive_qualified_alpha"):
                         client.archive_qualified_alpha(
                             str(alpha_id),
@@ -1488,7 +1578,6 @@ def run_headless_miner(
                         print(f"[QUALIFIED_ARCHIVED] Alpha {alpha_id} ({r.get('stage')}) Sharpe={sharpe:.2f} Fitness={fitness:.2f} tier={_arch_res} archived (auto_submit=false)")
 
         err_suffix = f" | sample_err={sample_error}" if (batch_failed > 0 and sample_error) else ""
-        # Release unsimulated AI_TUNED_RESCUE items aborted by 429/auth/offline so they can retry automatically
         _ait_release_hashes = [
             str(r.get("ai_tuned_hash") or "").strip()
             for r in results
@@ -1530,7 +1619,6 @@ def run_headless_miner(
         )
         if batch_completed == 0 and batch_failed > 0:
             if all_rate_limited:
-                # 429 rate-limit is handled via exponential cooldown_until + AIMD halving
                 _consec_429["count"] += 1
                 _aimd["cap"], _aimd["clean_streak"] = update_aimd_concurrency(
                     _aimd["cap"], _aimd["clean_streak"], hit_rate_limit=True, max_cap=eff_workers
@@ -1586,7 +1674,6 @@ def run_headless_miner(
                     f"(set BRAIN_SUBMIT_IMMEDIATELY=true or BRAIN_DAILY_FLUSH_HOUR=-1 to submit right away)"
                 )
             return
-        # P34: Harvest qualified UNSUBMITTED backlog from BRAIN at most once every 15 minutes
         if hasattr(client, "harvest_unsubmitted_candidates") and (time.monotonic() - _last_harvest_ts["ts"] >= 900.0):
             _last_harvest_ts["ts"] = time.monotonic()
             try:
@@ -1595,8 +1682,6 @@ def run_headless_miner(
                     print(f"[BACKLOG_HARVESTED] Staged {harvested} qualified UNSUBMITTED alpha(s) from BRAIN for auto-submit")
             except Exception as _hexc:
                 print(f"[BACKLOG_HARVEST_WARN] {_hexc}")
-        # P117_DEFER_FLUSH_UNTIL_FULL_SIM_DONE: Finish ALL pending FULL 10Y retests before spending daily submit quota
-        # P120_ONLY_WAIT_STAGE2_FULL_PROMOTE: Only hold daily submit for recovered STAGE2_FULL_PROMOTE jobs, not 2,600+ historical ports
         _pending_full_retests = 0
         if reserve_retest_engine is not None and getattr(reserve_retest_engine, "db_path", None):
             try:
@@ -1608,7 +1693,6 @@ def run_headless_miner(
                     _pending_full_retests = int(_p120_row[0]) if _p120_row else 0
             except Exception:
                 _pending_full_retests = 0
-        # P137_UNBLOCK_FLUSH_LIVELOCK: Never starve daily submit quota behind background STAGE2 retests
         _allow_flush_during_retest = os.getenv("BRAIN_ALLOW_FLUSH_DURING_RETEST", "true").strip().lower() in ("1", "true", "yes")
         if _pending_full_retests > 0 and not _allow_flush_during_retest:
             print(
@@ -1688,16 +1772,13 @@ def run_headless_miner(
                         _known_bad_exact.add((_kr, _ke_n))
     except Exception:
         pass
-    # P169_R3_BOOT: Boot AlphaFactoryV2 P169_r3 (homogeneous 10/10 + fast-start) with safe AIMD init=2 / ceiling=3
-    _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "8") or "8")))  # P246_CAP8
+    _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "8") or "8")))
     _init_cap = min(4, _max_ms_cap)
     if get_bool_env("BRAIN_ALPHA_FACTORY_V2", default=True) and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             from worldquant_brain.alpha_factory_v2 import AlphaFactoryV2, get_active_regions as _afv2_active_regs
             _afv2_holder["engine"] = AlphaFactoryV2(vault.db_path, batch_size=eff_batch, target_usable_per_day=100)
             _afv2_cat = load_region_fields_cache(ttl_seconds=86400 * 7) or {}
-            # P276: Synchronously hydrate ALL active regions from local live/authenticated catalogs
-            # so AFV2 rotates across EUR/ASI/GLB/IND/JPN/GBR/DEU immediately on batch #1 (never trapped in USA-only).
             for _rg0 in _afv2_active_regs():
                 _hyd = hydrate_region_datasets_from_catalog(_rg0)
                 if _hyd:
@@ -1740,7 +1821,6 @@ def run_headless_miner(
                         _univ = _AFV2_RCFG.get(_rg, _AFV2_RCFG["USA"])["universe"]
                         try:
                             _dss = fetch_available_datasets(client, region=_rg, universe=_univ, delay=1, limit=50) or []
-                            # Round-robin by Pyramid category prioritizing fundamental/analyst/model/risk over other/news
                             _by_cat: dict[str, list[dict[str, Any]]] = {}
                             for _d in _dss:
                                 _cat_v = str(_d.get("category") or "").strip().lower() or "other"
@@ -1779,7 +1859,6 @@ def run_headless_miner(
         except Exception as _af_boot_exc:
             print(f"[AFV2_BOOT_WARN] Falling back to legacy funnel: {_af_boot_exc}", flush=True)
     _aimd: dict[str, int] = {"cap": max(1, min(_init_cap, eff_workers, _max_ms_cap)), "clean_streak": 0}
-    # P246_DAILY_SIM_PACER_INIT
     _p246_pacer = None
     try:
         from worldquant_brain.throughput_and_prescreen import DailySimBudgetPacer as _P246Pacer
@@ -1827,7 +1906,6 @@ def run_headless_miner(
             pass
         print("[HOT_COOKIE_WAKEUP] Fresh t cookie detected on disk; cleared cooldown/locks and resuming simulations immediately!", flush=True)
         return True
-    # P38: Immediately sweep & archive any legacy PENDING Consultant-Reserve gems (>=1.50 Sharpe / >=1.20 Fitness) on startup
     if hasattr(client, "sweep_consultant_reserve"):
         try:
             _swept = int(client.sweep_consultant_reserve() or 0)
@@ -1836,7 +1914,6 @@ def run_headless_miner(
                 _maybe_sync_to_drive(force=True)
         except Exception as _sw_exc:
             print(f"[CONSULTANT_RESERVE_SWEEP_WARN] {_sw_exc}")
-    # P60: Immediately sweep nested ts_decay_linear clones & metadata-field junk from PENDING on startup
     if hasattr(client, "sweep_duplicate_pending_clones"):
         try:
             _dup_res = client.sweep_duplicate_pending_clones() or {}
@@ -1854,9 +1931,8 @@ def run_headless_miner(
                 print(f"[FUNNEL_PURGE] Released {_pf_res['deleted_tried']} unsimulated funnel_tried row(s)", flush=True)
         except Exception as _pf_exc:
             _logger.debug("Startup purge_false_failures skipped: %s", _pf_exc)
-    # P79-v2: Load Consultant Reserve Activation & Cross-Region Porting queue in Consultant mode
     consultant_port_queue: list[list[dict[str, Any]]] = []
-    stage2_full_promote_queue: list[dict[str, Any]] = []  # P98: Mandatory QUICK -> FULL promote queue
+    stage2_full_promote_queue: list[dict[str, Any]] = []
     reserve_retest_engine = None
     if is_consultant_mode():
         try:
@@ -1927,7 +2003,6 @@ def run_headless_miner(
             except Exception as _rp_exc:
                 print(f"[CONSULTANT_PLAN_LOAD_WARN] {_rp_exc}")
 
-    # P34: Run immediate auto-submit flush on startup in finite runs; in 24/7 infinite mode keep it async so simulation starts immediately
     _flush_state: dict[str, Any] = {"running": False, "last_ts": 0.0, "lock": threading.Lock()}
 
     def _trigger_async_flush_if_due() -> None:
@@ -2085,7 +2160,6 @@ def run_headless_miner(
                     else (_camp_rot[0] if _camp_rot is not None else "TOP1200")
                 )
                 _disc_rot = fetch_available_datasets(client, region=_next_reg, universe=_rot_univ, max_datasets=32)
-                # P151: Balance category diversity (fundamental, analyst, model, other, option, risk, news) so campaign datasets aren't starved
                 _by_cat: dict[str, list[dict[str, Any]]] = {}
                 for _dr in (_disc_rot or []):
                     _cat_k = str(_dr.get("category") or re.sub(r"\d+$", "", str(_dr.get("id") or ""))).lower()
@@ -2120,7 +2194,6 @@ def run_headless_miner(
                 for k, v in _raw_map.items()
                 if v
             }
-            # Prepend verified coverage>5% Alphas=0 free-sim fields from catalog so every region prioritizes zero-crowding fields
             try:
                 for _ck, _cflist in _hydrate_region_datasets_from_catalog(_next_reg).items():
                     if _ck == "pv1" or not _cflist:
@@ -2329,7 +2402,6 @@ def run_headless_miner(
                             cooldown_until = max(cooldown_until, time.monotonic() + 120.0)
 
                 exhausted = False
-                # P142: Continuous 24/7 background local PV prescreener (runs even when online / short cooldown)
                 if (
                     infinite
                     and is_consultant_mode()
@@ -2352,7 +2424,6 @@ def run_headless_miner(
                 if time.monotonic() >= cooldown_until:
                     dispatch_cap = max(1, min(eff_workers, _aimd["cap"], 3))
                     if is_consultant_mode():
-                        # P108-delta: non-blocking daemon threads for SuperAlpha & Region-Agnostic probes
                         if not _ra_probe_state.get("sa_running") and (time.monotonic() - float(_ra_probe_state.get("sa_last_ts", 0.0))) >= 3600.0:
                             _ra_probe_state["sa_running"] = True
                             _ra_probe_state["sa_last_ts"] = time.monotonic()
@@ -2420,7 +2491,7 @@ def run_headless_miner(
                         _now_est_d = _current_est_date()
                         if _daily_sim_guard["est_date"] != _now_est_d:
                             _daily_sim_guard.update({"est_date": _now_est_d, "remaining": None, "conserve_mode": False, "conc_429_streak": 0})
-                        elif (not _daily_sim_guard["conserve_mode"]) and (stats["completed"] + stats["failed"]) >= get_int_env("BRAIN_POST_QUOTA_STAGE1_SOFT_CAP", 25000):  # P169_SOFT_CAP_25000
+                        elif (not _daily_sim_guard["conserve_mode"]) and (stats["completed"] + stats["failed"]) >= get_int_env("BRAIN_POST_QUOTA_STAGE1_SOFT_CAP", 25000):
                             try:
                                 with managed_connection(str(vault.db_path), timeout=2.0, readonly=True) as _qchk:
                                     _q_cnt = int((_qchk.execute("SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date = ?", (_now_est_d,)).fetchone() or [0])[0])
@@ -2430,7 +2501,6 @@ def run_headless_miner(
                             except Exception:
                                 pass
                         batch: list[dict[str, Any]] = []
-                        # P246_DAILY_SIM_PACER_CHECK
                         if _p246_pacer is not None and (not _daily_sim_guard["conserve_mode"]):
                             _p246_dec = _p246_pacer.evaluate(
                                 est_date=_now_est_d,
@@ -2442,14 +2512,12 @@ def run_headless_miner(
                                 print(f"[P246_PACER] {_p246_dec.get('reason')}; pausing blind Stage-1 (rescues stay active)", flush=True)
                             elif float(_p246_dec.get("sleep_sec") or 0.0) > 0.0 and not in_flight:
                                 time.sleep(min(5.0, float(_p246_dec["sleep_sec"])))
-                        # Priority 0.5 (AI_TUNED_POOL_BRIDGE): Drop-in 15m Gemini-tuned FULL 10Y alphas from ai_tuned_alphas/
                         if not batch and not _daily_sim_guard["conserve_mode"]:
                             try:
                                 from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
                                 _ai_tuned_b = load_ai_tuned_pool_batch(vault.db_path, limit=eff_batch)
                                 if _ai_tuned_b:
                                     batch = _ai_tuned_b
-                                    # P249_PAD_AI_TUNED_FULL10: Fill partial 1-3 alpha AI-tuned buckets to 10/10
                                     if len(batch) < eff_batch and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
                                         try:
                                             _p249_cat = _afv2_holder.get("catalog") or {}
@@ -2469,7 +2537,6 @@ def run_headless_miner(
                                     )
                             except Exception as _ait_exc:
                                 _logger.debug("load_ai_tuned_pool_batch skipped: %s", _ait_exc)
-                        # P169_AFV2_DISPATCH: Primary 10/10 homogeneous AlphaFactoryV2 engine
                         if not batch and not _daily_sim_guard["conserve_mode"] and _afv2_holder.get("engine") is not None:
                             try:
                                 _af_cat = _afv2_holder.get("catalog") or {}
@@ -2481,7 +2548,6 @@ def run_headless_miner(
                                     batch = _af_b
                             except Exception as _af_disp_exc:
                                 _logger.debug("P169 AFV2 next_batch skipped: %s", _af_disp_exc)
-                        # Priority 1: Freshly promoted high-conviction QUICK winners -> FULL 10Y (in-memory + SQLite STAGE2_FULL_PROMOTE)
                         if not batch and stage2_full_promote_queue:
                             _promo_batch = [stage2_full_promote_queue.pop(0) for _ in range(min(eff_batch, len(stage2_full_promote_queue)))]
                             for _pi in _promo_batch:
@@ -2489,7 +2555,6 @@ def run_headless_miner(
                                 _ps["simulationMode"] = "FULL"
                                 _pi["settings"] = _ps
                             batch = _promo_batch
-                            # P249_PAD_STAGE2_FULL10: Fill partial STAGE2_FULL_PROMOTE buckets to 10/10
                             if len(batch) < eff_batch and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
                                 try:
                                     batch = _afv2_holder["engine"]._top_up_full_batch(batch, _afv2_holder.get("catalog") or {}, eff_batch)
@@ -2500,7 +2565,6 @@ def run_headless_miner(
                                 batch = reserve_retest_engine.pop_next_batch(batch_size=eff_batch, job_types=("STAGE2_FULL_PROMOTE",))
                             except Exception as _s2_exc:
                                 _logger.debug("DB STAGE2_FULL_PROMOTE pop skipped: %s", _s2_exc)
-                        # Priority 1.5 (Measured Optimization cadence after initial STAGE1): rescue FAILED_CHECKS/FAILED_CORR/NEAR_MISS
                         if not batch and not _daily_sim_guard["conserve_mode"] and stats["batches"] > 0 and (stats["batches"] % 4 == 3):
                             try:
                                 from worldquant_brain.near_miss_rescuer import load_near_miss_rescue_batch
@@ -2514,7 +2578,6 @@ def run_headless_miner(
                                     batch = _nm_cad
                             except Exception as _nmc_exc:
                                 _logger.debug("Cadence load_near_miss_rescue_batch skipped: %s", _nmc_exc)
-                        # Priority 2 (Balanced 1-in-4 PV vs 3-in-4 KB/Fundamental/Analyst exploration): avoid starving non-PV & STAGE2
                         if not batch and pv_panel_ready and ((stats["batches"] % 4 == 2) or _daily_sim_guard["conserve_mode"]):
                             try:
                                 from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
@@ -2531,10 +2594,8 @@ def run_headless_miner(
                                     batch = _pre_b
                             except Exception as _pre_exc:
                                 _logger.debug("pop_prescreened_batch skipped: %s", _pre_exc)
-                        # Priority 3 (New-Sim-First): Explore & filter NEW candidates from TwoStageAlphaFunnel BEFORE modifying existing alphas
                         _ran_local_prescreen = False
                         if not batch and not _daily_sim_guard["conserve_mode"]:
-                            # P132: Weighted campaign rotation across CAC 2026 (CHN) + GM (KOR/TWN/HKG) + Gold 10 regions (excl AMR)
                             if infinite and is_consultant_mode() and stats["batches"] > 0 and (stats["batches"] % 6 == 0):
                                 try:
                                     from worldquant_brain.consultant_rules import is_cac_2026_active
@@ -2612,8 +2673,6 @@ def run_headless_miner(
                                     batch = _pre_b_fb
                             except Exception:
                                 pass
-                        # Priority 4 (Fallback ONLY when NO qualifying new sims were ready or conserve_mode active): improve/port/retest existing alphas
-                        # P117_PRIORITY_DRAIN_FULL_SIM
                         if not batch and reserve_retest_engine is not None and reserve_retest_engine.pending_count() > 0:
                             batch = reserve_retest_engine.pop_next_batch(batch_size=eff_batch)
                             if batch:
@@ -2640,7 +2699,7 @@ def run_headless_miner(
                             exhausted = True
                             break
                         _has_protected_job = any(
-                            bool(x.get("job_id")) or str(x.get("stage") or "").upper() in ("STAGE2_FULL_PROMOTE", "AI_TUNED_RESCUE") or str(x.get("_afv2_queue_type") or "").upper() in ("FULL_PROMOTE", "HEALER")  # P208_REQUIRE_LOCAL_PRESCREEN_FOR_STAGE1
+                            bool(x.get("job_id")) or str(x.get("stage") or "").upper() in ("STAGE2_FULL_PROMOTE", "AI_TUNED_RESCUE") or str(x.get("_afv2_queue_type") or "").upper() in ("FULL_PROMOTE", "HEALER")
                             for x in batch
                             if isinstance(x, Mapping)
                         )
@@ -2677,8 +2736,7 @@ def run_headless_miner(
                             if hasattr(funnel, "release_unsimulated_items"):
                                 funnel.release_unsimulated_items(batch[eff_batch:])
                             batch = batch[:eff_batch]
-                        if is_consultant_mode() and batch and not all(bool(x.get("_afv2_managed")) for x in batch if isinstance(x, Mapping)):  # P169_SKIP_AFV2_MODE_OVERWRITE
-                            # Only rotate exploration region at whole-batch level when ALL items are uncalibrated pure-PV STAGE1
+                        if is_consultant_mode() and batch and not all(bool(x.get("_afv2_managed")) for x in batch if isinstance(x, Mapping)):
                             _all_pv_stage1 = bool(_explore_targets) and all(
                                 str(_bi.get("stage") or "STAGE1").strip().upper() == "STAGE1"
                                 and not str(_bi.get("dataset_id") or "").startswith(("port_", "reserve_"))
@@ -2708,7 +2766,6 @@ def run_headless_miner(
                                     _b_sett,
                                     quick_mode=(_b_stage == "STAGE1"),
                                 )
-                        # Pre-dispatch lint, quarantine filter, and homogeneous settings enforcement (prevents HTTP 400 batch splits)
                         if batch:
                             from worldquant_brain.fastexpr_linter import lint_fastexpr
                             from worldquant_brain.two_stage_funnel import contains_locked_above_gold_operator
@@ -2862,7 +2919,6 @@ def run_headless_miner(
                         in_flight.append(pool.submit(simulate_multi_alpha, client, batch))
 
                 else:
-                    # P99/P134: While cooling down, continuously mine local equity panels & wake immediately if fresh T arrives
                     if _check_and_apply_hot_cookie_wakeup():
                         continue
                     if pv_panel_ready and (time.monotonic() - float(_offline_search_cursor.get("last_ts", 0.0))) >= 15.0:
@@ -2886,7 +2942,7 @@ def run_headless_miner(
                     _rotate_infinite_exploration_space()
                     exhausted = False
                     time.sleep(0.4)
-                time.sleep(0.30)  # P169_FAST_SLEEP
+                time.sleep(0.30)
         finally:
             for fut in in_flight:
                 if auth_blocked:
@@ -2930,9 +2986,6 @@ def main() -> int:
     return 0
 
 
-# ---------------------------------------------------------------------------
-# P99 Per-Region Native Field Cache (24h TTL) & Local Prescreener Bridge
-# ---------------------------------------------------------------------------
 def resolve_region_fields_cache_path() -> Path:
     state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR", r"C:\quant_envs\state"))
     return state_dir / "region_fields_cache.json"
@@ -3008,7 +3061,6 @@ def prescreen_pure_pv_batch_if_ready(
 
     def _screen_one_reg(args: tuple[str, list[dict[str, Any]]]) -> tuple[list[dict[str, Any]], list[Any]]:
         reg_u, reg_items = args
-        # P209_NO_USA_PANEL_FALLBACK: Never screen CHN/ASI/JPN/EUR on USA stock prices!
         eff_panel = panel if reg_u == "USA" else load_panel_for_region(reg_u, allow_download=False)
         if reg_u == "USA" and eff_panel is None:
             eff_panel = load_panel_for_region("USA", allow_download=False)
@@ -3042,7 +3094,7 @@ def prescreen_pure_pv_batch_if_ready(
             cost_bps=1.5,
             region=reg_u,
             neutralization=_batch_neut,
-            auto_flip_strong_negative=True,  # P208_FLIP_NEGATIVE_BEFORE_BRAIN
+            auto_flip_strong_negative=True,
         )
         passed_map: dict[str, Any] = {r.expression: r for r in res_list if r.passed and not r.bypassed_non_pv}
         strong: list[Any] = []
@@ -3057,7 +3109,7 @@ def prescreen_pure_pv_batch_if_ready(
         reg_kept: list[dict[str, Any]] = []
         for b in reg_items:
             norm_e = " ".join(str(b.get("expression") or "").strip().split())
-            flipped_e = norm_e[2:-1].strip() if (norm_e.startswith("-(") and norm_e.endswith(")")) else (norm_e[1:].strip() if norm_e.startswith("-") else f"-({norm_e})")  # P209_FLIP_MATCH_FIX
+            flipped_e = norm_e[2:-1].strip() if (norm_e.startswith("-(") and norm_e.endswith(")")) else (norm_e[1:].strip() if norm_e.startswith("-") else f"-({norm_e})")
             if norm_e in passed_map:
                 reg_kept.append(b)
             elif flipped_e in passed_map:

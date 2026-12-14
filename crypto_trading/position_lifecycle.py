@@ -62,14 +62,25 @@ class PositionLifecycleMixin:
         if not (math.isfinite(atr) and atr >= 0.0):
             atr = 0.0
         pos_risk = self.risk_manager.calculate_position_size(price, atr)
-        # P172_MANDATORY_HARD_SL_GUARD: Cap max stop-loss distance at 1.5% across all strategies
-        _raw_sl_pct = float(getattr(self.strategy, "max_stop_loss_pct", 0.0) or self.max_stop_loss_pct or 0.015)
+
+        def _finite_pos(val: Any, default: float = 0.0) -> float:
+            try:
+                f = float(val)
+                return f if (math.isfinite(f) and f > 0.0) else default
+            except (TypeError, ValueError):
+                return default
+
+        _raw_sl_pct = (
+            _finite_pos(getattr(self.strategy, "max_stop_loss_pct", 0.0))
+            or _finite_pos(getattr(self, "max_stop_loss_pct", 0.0))
+            or 0.015
+        )
         _eff_max_sl_pct = min(_raw_sl_pct, 0.015) if _raw_sl_pct > 0.0 else 0.015
         max_dist = price * _eff_max_sl_pct
-        _strat_sl_mult = float(getattr(self.strategy, "sl_atr_mult", 0.0) or 0.0)
+        _strat_sl_mult = _finite_pos(getattr(self.strategy, "sl_atr_mult", 0.0))
         _has_explicit_tp_attr = hasattr(self.strategy, "tp_atr_mult")
-        _strat_tp_mult = float(getattr(self.strategy, "tp_atr_mult", 0.0) or 0.0)
-        _strat_trail_mult = float(getattr(self.strategy, "trail_atr_mult", 0.0) or 0.0)
+        _strat_tp_mult = _finite_pos(getattr(self.strategy, "tp_atr_mult", 0.0))
+        _strat_trail_mult = _finite_pos(getattr(self.strategy, "trail_atr_mult", 0.0))
         if side == "LONG":
             raw_sl = (price - _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else float(pos_risk["stop_loss_long"])
             if _has_explicit_tp_attr and _strat_tp_mult <= 0.0:
@@ -89,7 +100,6 @@ class PositionLifecycleMixin:
                 self._peak_favorable_px = max(float(getattr(self, "_peak_favorable_px", 0.0) or self.entry_price or price), price)
                 self.active_stop_loss = max(self.active_stop_loss, self._peak_favorable_px - _strat_trail_mult * atr)
             else:
-                # P103: Always track _peak_favorable_px; Stage 1 BE >=1.6*ATR, Stage 2 Peak Chandelier Profit Ratchet >=2.2*ATR (2.5*ATR on >6*ATR wave)
                 self._peak_favorable_px = max(float(getattr(self, "_peak_favorable_px", 0.0) or self.entry_price or price), price)
                 if self.entry_price > 0 and atr > 0:
                     gain = self._peak_favorable_px - self.entry_price
@@ -102,8 +112,11 @@ class PositionLifecycleMixin:
             if bool(getattr(self, "pyramid_managed_stop", False)):
                 _prev_pk = float(getattr(self, "_peak_favorable_px", 0.0) or 0.0)
                 self._peak_favorable_px = min(_prev_pk, price) if _prev_pk > 0.0 else min(self.entry_price or price, price)
-                if self.active_stop_loss <= 0.0:
+                _cur_sl = float(getattr(self, "active_stop_loss", 0.0) or 0.0)
+                if not math.isfinite(_cur_sl) or _cur_sl <= 0.0:
                     raw_sl = (price + _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else float(pos_risk["stop_loss_short"])
+                    if not math.isfinite(raw_sl) or raw_sl <= 0.0 or raw_sl <= price:
+                        raw_sl = price + max_dist
                     self.active_stop_loss = min(raw_sl, price + max_dist)
                 return
             raw_sl = (price + _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else float(pos_risk["stop_loss_short"])
@@ -125,7 +138,6 @@ class PositionLifecycleMixin:
                 self._peak_favorable_px = min(_prev_pk, price) if _prev_pk > 0.0 else min(self.entry_price or price, price)
                 self.active_stop_loss = min(self.active_stop_loss, self._peak_favorable_px + _strat_trail_mult * atr)
             else:
-                # P103: Always track _peak_favorable_px; Stage 1 BE >=1.6*ATR, Stage 2 Peak Chandelier >=2.2*ATR (2.5*ATR on >6*ATR crash wave)
                 _prev_pk = float(getattr(self, "_peak_favorable_px", 0.0) or 0.0)
                 self._peak_favorable_px = min(_prev_pk, price) if _prev_pk > 0.0 else min(self.entry_price or price, price)
                 if self.entry_price > 0 and atr > 0:
@@ -179,13 +191,10 @@ class PositionLifecycleMixin:
         if self.active_stop_loss <= 0.0:
             self._init_or_ratchet_stops(side, self.entry_price, atr)
         if self.active_stop_loss <= 0.0 and self.entry_price > 0.0:
-            # P172_FAILSAFE_SL: Guarantee no naked position can ever survive without hard SL/TP
             self.active_stop_loss = self.entry_price * (0.985 if is_long else 1.015)
             if self.active_take_profit <= 0.0:
                 self.active_take_profit = self.entry_price * (1.030 if is_long else 0.970)
 
-        # P97 Fix: When stop-loss has already been ratcheted to break-even/profit, NEVER use stale
-        # intrabar bar_low/bar_high from earlier in the same bar (prevents false stop-outs on 2s polls).
         _sl_is_ratcheted = (
             (is_long and self.entry_price > 0 and self.active_stop_loss >= self.entry_price)
             or ((not is_long) and self.entry_price > 0 and self.active_stop_loss <= self.entry_price)
@@ -233,12 +242,11 @@ class PositionLifecycleMixin:
             and not getattr(self, "pyramid_managed_stop", False)
             and atr > 0
             and self.position >= min_qty * 2
-            and (self.position * 0.5 * fav_px) >= 12.0  # P170_DUST_PARTIAL_TP_GUARD: prevent sub-min_notional dust remnants
+            and (self.position * 0.5 * fav_px) >= 12.0
         ):
             partial_tp_px = (self.entry_price + partial_tp_mult * atr) if is_long else (self.entry_price - partial_tp_mult * atr)
             partial_hit = (fav_px >= partial_tp_px) if is_long else (fav_px <= partial_tp_px)
             if partial_hit:
-                # Lock partial_tp_taken BEFORE execute_order so resting ACKNOWLEDGED GTX orders NEVER re-halve on subsequent 15s cycles
                 self.partial_tp_taken = True
                 side_label = "多頭" if is_long else "空頭"
                 executed = self.execute_order(
@@ -250,7 +258,6 @@ class PositionLifecycleMixin:
                     prefer_maker=True,
                 )
                 if executed is not False:
-                    # P103: Uncap remaining 50% runner so crash/trend waves ride Chandelier without fixed TP ceiling
                     self.active_take_profit = 0.0
                     self.active_stop_loss = (
                         max(self.active_stop_loss, self.entry_price * 1.0016)
@@ -262,8 +269,6 @@ class PositionLifecycleMixin:
                     self.partial_tp_taken = False
                 return False
 
-        # KB Markov Occupation-Time Stop (Drawdowns, drawups, and occupation times under general Markov models):
-        # Exit chronically underwater non-pyramided positions stuck > 1.5*ATR against entry past 55% of max_hold_bars.
         if (
             not getattr(self, "pyramid_managed_stop", False)
             and not getattr(self.strategy, "enable_crash_short_pyramider", False)
@@ -305,13 +310,17 @@ class PositionLifecycleMixin:
                 return True
             return False
 
-        # P97 Fix: Ratchet stops using live current_price instead of intrabar wick spike fav_px
         self._init_or_ratchet_stops(side, current_price, atr)
         return False
 
     def apply_structural_chart_brackets(self, side: str, entry_px: float, atr: float, row: Any) -> None:
         """Anchor initial SL behind swing S/R or trendline support & extend TP toward Fib 1.272/1.618 when R:R >= 1.8."""
-        if row is None or entry_px <= 0.0 or atr <= 0.0:
+        try:
+            entry_px = float(entry_px)
+            atr = float(atr)
+        except (TypeError, ValueError):
+            return
+        if row is None or not (math.isfinite(entry_px) and entry_px > 0.0 and math.isfinite(atr) and atr > 0.0):
             return
         _getter = row.get if hasattr(row, "get") else (lambda k, d=None: getattr(row, k, d))
         _raw_sl_pct = float(getattr(self.strategy, "max_stop_loss_pct", 0.0) or self.max_stop_loss_pct or 0.015)
@@ -360,7 +369,20 @@ class PositionLifecycleMixin:
 
     def ratchet_trendline_stop(self, side: str, current_price: float, atr: float, row: Any) -> None:
         """Snap trailing stop along confirmed causal ascending/descending trendline once in >= 1.0*ATR profit."""
-        if row is None or current_price <= 0.0 or atr <= 0.0 or self.entry_price <= 0.0:
+        try:
+            current_price = float(current_price)
+            atr = float(atr)
+            _entry_px = float(getattr(self, "entry_price", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            return
+        if row is None or not (
+            math.isfinite(current_price)
+            and current_price > 0.0
+            and math.isfinite(atr)
+            and atr > 0.0
+            and math.isfinite(_entry_px)
+            and _entry_px > 0.0
+        ):
             return
         if bool(getattr(self, "pyramid_managed_stop", False)):
             return

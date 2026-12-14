@@ -4,14 +4,26 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 import sys
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from crypto_trading.ml_trainer import crypto_lgbm_is_stale, retrain_crypto_lgbm_shadow
+
+
+def _sanitize_json(obj: Any) -> Any:
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {str(k): _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json(v) for v in obj]
+    return obj
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -21,23 +33,37 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--refresh", action="store_true", help="Attempt live exchange fetch before cache fallback")
     args = parser.parse_args(argv)
 
-    mf = ROOT / "data_persistence" / "models" / "crypto_lgbm_manifest.json"
-    if args.if_stale and not crypto_lgbm_is_stale(mf, max_age_days=args.max_age_days):
-        print(json.dumps({"ok": True, "skipped": True, "reason": "model_fresh"}))
-        return 0
+    if not math.isfinite(args.max_age_days) or args.max_age_days <= 0:
+        print(json.dumps({"ok": False, "error": "invalid_max_age_days"}, ensure_ascii=False), file=sys.stderr)
+        return 2
 
-    res = retrain_crypto_lgbm_shadow(root=ROOT, refresh_from_exchange=bool(args.refresh))
-    if not res.get("ok"):
-        print(json.dumps(res, ensure_ascii=False))
+    mf = ROOT / "data_persistence" / "models" / "crypto_lgbm_manifest.json"
+    try:
+        if args.if_stale and not crypto_lgbm_is_stale(mf, max_age_days=args.max_age_days):
+            print(json.dumps({"ok": True, "skipped": True, "reason": "model_fresh"}, allow_nan=False))
+            return 0
+        res = retrain_crypto_lgbm_shadow(root=ROOT, refresh_from_exchange=bool(args.refresh))
+    except Exception as exc:
+        print(
+            json.dumps(
+                {"ok": False, "error": f"{type(exc).__name__}: {exc}"},
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+        )
         return 1
+    if not isinstance(res, dict) or not res.get("ok"):
+        print(json.dumps(_sanitize_json(res if isinstance(res, dict) else {"ok": False, "raw": res}), ensure_ascii=False, allow_nan=False))
+        return 1
+    manifest = res.get("manifest") if isinstance(res.get("manifest"), dict) else {}
     out = {
         "ok": True,
-        "trained_at": res["manifest"].get("trained_at"),
-        "deployment_stage": res["manifest"].get("deployment_stage"),
-        "approved_for_order_entry": res["manifest"].get("approved_for_order_entry"),
-        "oos_metrics": res["manifest"].get("oos_metrics"),
+        "trained_at": manifest.get("trained_at"),
+        "deployment_stage": manifest.get("deployment_stage"),
+        "approved_for_order_entry": manifest.get("approved_for_order_entry"),
+        "oos_metrics": manifest.get("oos_metrics"),
     }
-    print(json.dumps(out, ensure_ascii=False))
+    print(json.dumps(_sanitize_json(out), ensure_ascii=False, allow_nan=False))
     return 0
 
 

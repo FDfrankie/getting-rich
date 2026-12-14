@@ -1,10 +1,10 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-13T20:00:45.614616+00:00",
-  "head_applied_patch": "P274",
-  "next_patch_id": 275,
+  "updated_at_utc": "2026-12-14T19:09:12.102460+00:00",
+  "head_applied_patch": "P288",
+  "next_patch_id": 289,
   "active_kb": {
-    "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v609_clean_quant.json.gz",
+    "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v687_clean_quant.json.gz",
     "crypto": "BRAIN_官方知識庫與研究紀錄/crypto_quant_kb_v67.json.gz",
     "ai_hot_index": "docs/AI_QUANT_HOT_INDEX.md",
     "runtime_seeds": "data_persistence/kb_runtime_seeds.json",
@@ -201,10 +201,22 @@
     "P271",
     "P272",
     "P273",
-    "P274"
+    "P274",
+    "P275",
+    "P276",
+    "P277",
+    "P278",
+    "P279",
+    "P280",
+    "P281",
+    "P282",
+    "P283",
+    "P284",
+    "P285",
+    "P286",
+    "P287",
+    "P288"
   ],
   "pending_upgrade": null,
-  "latest_patch": "P244",
-  "updated_utc": "2026-12-12T11:50:25Z",
-  "notes": "Consolidated P245-P274 + SSOT scripts/kb_pipeline.py & scripts/line_ops_cli.py + v454/v596/v609 KB union."
+  "notes": "Consolidated P245-P287 + child-cancel split retry + gaussian/2X variants + pending pyramid tags + Crypto 20x leg USD SL & tail-vol guard + v230/v454/v675/v687 + Crypto v67 KB."
 }

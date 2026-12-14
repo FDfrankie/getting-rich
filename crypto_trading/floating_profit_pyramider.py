@@ -8,6 +8,7 @@ Mathematically proven on 50 randomized 60k->40k crash paths (3x 4.5%-6.8% dead-c
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,7 +31,7 @@ class PyramiderConfig:
     tight_bounce_floor_pct: float = 0.068
     tight_trail_atr_mult: float = 2.2
     principal_be_mult: float = 1.02
-    oi_exhaustion_drop_pct: float = 0.25  # Survey: halt new short adds if OI flush >= 25%
+    oi_exhaustion_drop_pct: float = 0.25
     skew_25d_boost_z: float = 2.0
 
 
@@ -78,9 +79,7 @@ def compute_crash_short_trailing_stop(
         dist = max(peak_low_px * cfg.bounce_floor_pct, cfg.trail_atr_mult * max(atr, 0.0))
     chandelier_sl = peak_low_px + dist
 
-    # Principal Break-Even lock (>= 1.02 * E0) once ROI >= 25%
     if roi >= 0.25 and qty > 0.0:
-        # Price where current_equity - qty * (sl - mark_px) = principal_be_mult * initial_equity
         max_loss_from_mark = max(0.0, current_equity - cfg.principal_be_mult * initial_equity)
         principal_be_sl = mark_px + (max_loss_from_mark / qty)
         return min(chandelier_sl, principal_be_sl)
@@ -105,13 +104,21 @@ class FloatingProfitPyramider:
         skew_25d_zscore: float = 0.0,
         committed_margin_usdt: float = 0.0,
     ) -> dict[str, Any]:
+        try:
+            if not all(
+                (not isinstance(v, bool)) and math.isfinite(float(v))
+                for v in (mark_px, avg_entry_px, qty, realized_balance, oi_flush_pct, skew_25d_zscore, committed_margin_usdt)
+            ):
+                return {"action": "HOLD", "delta_qty": 0.0, "reason": "NON_FINITE_INPUT"}
+        except (TypeError, ValueError):
+            return {"action": "HOLD", "delta_qty": 0.0, "reason": "NON_FINITE_INPUT"}
         if mark_px <= 0.0 or qty <= 0.0 or avg_entry_px <= 0.0:
             return {"action": "HOLD", "delta_qty": 0.0, "reason": "NO_POSITION"}
 
         eff_balance = max(0.0, float(realized_balance) - max(0.0, float(committed_margin_usdt or 0.0)))
         upnl = qty * (avg_entry_px - mark_px)
         equity = eff_balance + upnl
-        if equity <= 0.0:
+        if not math.isfinite(equity) or equity <= 0.0:
             return {"action": "HOLD", "delta_qty": 0.0, "reason": "ZERO_EQUITY"}
 
         if state.peak_favorable_px <= 0.0 or mark_px < state.peak_favorable_px:
@@ -119,7 +126,6 @@ class FloatingProfitPyramider:
 
         liq_buf = compute_short_liq_buffer_pct(mark_px, avg_entry_px, eff_balance, qty, mmr=self.cfg.mmr)
 
-        # 1. Emergency Deleveraging if liquidation buffer breaches 10%
         if liq_buf < self.cfg.emergency_delev_liq_pct:
             target_notional = equity / (self.cfg.delev_restore_liq_pct + self.cfg.mmr)
             target_qty = max(0.0, target_notional / mark_px)
@@ -132,11 +138,9 @@ class FloatingProfitPyramider:
                     "reason": f"EMERGENCY_DELEV (buf={liq_buf:.3f} < {self.cfg.emergency_delev_liq_pct:.3f})",
                 }
 
-        # 2. Survey Hawkes/OI Exhaustion Guard: stop adding if >= 25% OI flushed
         if oi_flush_pct >= self.cfg.oi_exhaustion_drop_pct:
             return {"action": "HOLD", "delta_qty": 0.0, "liq_buffer_pct": liq_buf, "reason": "OI_EXHAUSTION_GUARD"}
 
-        # 3. Check floating-profit & step-drop trigger
         ref_px = state.last_trigger_px if state.last_trigger_px > 0.0 else avg_entry_px
         drop_from_ref = (ref_px - mark_px) / max(ref_px, 1e-9)
         base_eq = state.initial_equity if state.initial_equity > 0.0 else eff_balance
@@ -146,12 +150,10 @@ class FloatingProfitPyramider:
         if drop_from_ref < self.cfg.step_pct or floating_roi < self.cfg.min_floating_profit_pct:
             return {"action": "HOLD", "delta_qty": 0.0, "liq_buffer_pct": liq_buf, "reason": "STEP_NOT_REACHED"}
 
-        # 4. Target ramped leverage (optionally boosted slightly on extreme Deribit 25D Put Skew)
         desired_lev = min(self.cfg.target_leverage, self.cfg.base_leverage + (state.level + 1) * self.cfg.leverage_ramp_step)
         if skew_25d_zscore >= self.cfg.skew_25d_boost_z:
             desired_lev = min(self.cfg.max_leverage, desired_lev + 0.2)
 
-        # Pre-check liquidation buffer constraint >= min_liq_buffer_pct
         max_lev_for_buf = 1.0 / (self.cfg.min_liq_buffer_pct + self.cfg.mmr)
         eff_target_lev = min(desired_lev, self.cfg.max_leverage, max_lev_for_buf)
         target_qty = (equity * eff_target_lev) / mark_px
@@ -184,6 +186,14 @@ def evaluate_tiered_stops(
     - Early bounce hits latched_addon_sl -> STOP_ADDON_ONLY (unloads only addon_qty, preserves base_qty).
     - Wide Anti-Bounce Chandelier (8.8%/4.2 ATR; tightens to 4.5%/2.2 ATR at ROI >= 450%) -> STOP_ALL.
     """
+    try:
+        if not all(
+            (not isinstance(v, bool)) and math.isfinite(float(v))
+            for v in (mark_px, avg_entry_px, total_qty, realized_balance, atr, committed_margin_usdt)
+        ):
+            return {"action": "HOLD", "delta_qty": 0.0, "addon_sl": state.latched_addon_sl, "base_sl": state.latched_base_sl}
+    except (TypeError, ValueError):
+        return {"action": "HOLD", "delta_qty": 0.0, "addon_sl": state.latched_addon_sl, "base_sl": state.latched_base_sl}
     if mark_px <= 0.0 or total_qty <= 0.0 or avg_entry_px <= 0.0:
         return {"action": "HOLD", "delta_qty": 0.0, "addon_sl": 0.0, "base_sl": 0.0}
 
@@ -196,7 +206,6 @@ def evaluate_tiered_stops(
     init_eq = max(raw_init_eq, 1e-9)
     roi = ((cur_eq / raw_init_eq) - 1.0) if raw_init_eq > 0.0 else 0.0
 
-    # Wide Chandelier for base_qty (tightens only after ROI >= 450%)
     if roi >= cfg.tight_trail_trigger_roi:
         base_dist = max(state.peak_favorable_px * cfg.tight_bounce_floor_pct, cfg.tight_trail_atr_mult * max(atr, 0.0))
     else:
@@ -205,7 +214,6 @@ def evaluate_tiered_stops(
     if state.latched_base_sl <= 0.0 or cand_base_sl < state.latched_base_sl:
         state.latched_base_sl = cand_base_sl
 
-    # Tighter Principal-BE stop applies ONLY to addon_qty once ROI >= 25%
     if roi >= 0.25 and state.addon_qty > 0.0:
         cand_addon_sl = compute_crash_short_trailing_stop(
             mark_px=mark_px,
@@ -252,17 +260,32 @@ def commit_tiered_stop_fill(
 ) -> None:
     """Commit tiered-stop state mutation strictly AFTER exchange/paper fill confirmation (P108)."""
     act = str(action or "").upper()
-    fq = max(0.0, float(filled_qty or 0.0))
+    fq = 0.0
+    if filled_qty is not None and not isinstance(filled_qty, bool):
+        try:
+            fq_val = float(filled_qty)
+            if math.isfinite(fq_val):
+                fq = max(0.0, fq_val)
+        except (TypeError, ValueError):
+            pass
+    mpx = 0.0
+    if mark_px is not None and not isinstance(mark_px, bool):
+        try:
+            mpx_val = float(mark_px)
+            if math.isfinite(mpx_val):
+                mpx = mpx_val
+        except (TypeError, ValueError):
+            pass
     if act == "STOP_ADDON_ONLY":
         state.addon_qty = max(0.0, float(state.addon_qty or 0.0) - fq)
         if state.addon_qty <= 1e-9:
             state.addon_qty = 0.0
             state.latched_addon_sl = 0.0
             state.level = 0
-        state.last_trigger_px = float(state.peak_favorable_px or mark_px or state.last_trigger_px)
+        state.last_trigger_px = float(state.peak_favorable_px or mpx or state.last_trigger_px)
     elif act == "STOP_ALL":
         state.addon_qty = 0.0
         state.latched_addon_sl = 0.0
         state.latched_base_sl = 0.0
         state.level = 0
-        state.last_trigger_px = float(mark_px or state.last_trigger_px)
+        state.last_trigger_px = float(mpx or state.last_trigger_px)

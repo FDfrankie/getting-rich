@@ -21,9 +21,6 @@ from enum import StrEnum
 from typing import Any
 
 
-# ---------------------------------------------------------------------------
-# 1. Unified Cost Model & No-Trade Barrier
-# ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class CostEstimate:
     gross_edge: float
@@ -116,14 +113,14 @@ def evaluate_cost_barrier(
     mult = parsed["minimum_edge_multiple"]
     assert mult is not None
     est = CostEstimate(
-        gross_edge=parsed["expected_return"],  # type: ignore[arg-type]
-        explicit_fee=parsed["explicit_fee"],  # type: ignore[arg-type]
-        spread_cost=parsed["spread_cost"],  # type: ignore[arg-type]
-        slippage=parsed["slippage"],  # type: ignore[arg-type]
-        market_impact=parsed["market_impact"],  # type: ignore[arg-type]
-        funding=parsed["funding"],  # type: ignore[arg-type]
-        borrow=parsed["borrow"],  # type: ignore[arg-type]
-        uncertainty_buffer=parsed["uncertainty_buffer"],  # type: ignore[arg-type]
+        gross_edge=parsed["expected_return"],
+        explicit_fee=parsed["explicit_fee"],
+        spread_cost=parsed["spread_cost"],
+        slippage=parsed["slippage"],
+        market_impact=parsed["market_impact"],
+        funding=parsed["funding"],
+        borrow=parsed["borrow"],
+        uncertainty_buffer=parsed["uncertainty_buffer"],
     )
     if mult < 0.0:
         return TradeGateDecision(
@@ -145,9 +142,6 @@ def evaluate_cost_barrier(
     )
 
 
-# ---------------------------------------------------------------------------
-# 2. Timeout-Safe Order State Machine (UNKNOWN / RECONCILING)
-# ---------------------------------------------------------------------------
 class OrderState(StrEnum):
     CREATED = "CREATED"
     SENT = "SENT"
@@ -206,9 +200,6 @@ class OrderRecord:
         return self.state in (OrderState.REJECTED, OrderState.CANCELLED, OrderState.EXPIRED)
 
 
-# ---------------------------------------------------------------------------
-# 3. Central Rate-Limit Budget (Shared Across Workers)
-# ---------------------------------------------------------------------------
 class CentralRateLimitBudget:
     """Thread-safe shared API weight & 429/418 backoff budget per exchange."""
 
@@ -229,8 +220,22 @@ class CentralRateLimitBudget:
             self._window_start = t
 
     def can_spend(self, weight: int = 1, *, now: float | None = None, reserve: bool = True) -> tuple[bool, float]:
-        t = time.monotonic() if now is None else float(now)
-        w = max(0, int(weight))
+        t = time.monotonic()
+        if now is not None and not isinstance(now, bool):
+            try:
+                cand_t = float(now)
+                if math.isfinite(cand_t):
+                    t = cand_t
+            except (TypeError, ValueError):
+                pass
+        w = 0
+        if not isinstance(weight, bool):
+            try:
+                wf = float(weight)
+                if math.isfinite(wf):
+                    w = max(0, int(wf))
+            except (TypeError, ValueError, OverflowError):
+                pass
         with self._lock:
             self._rollover_window_locked(t)
             if t < self.banned_until:
@@ -253,16 +258,26 @@ class CentralRateLimitBudget:
         self,
         *,
         status_code: int,
-        used_weight_header: int | None = None,
+        used_weight_header: int | str | None = None,
         retry_after_seconds: float | None = None,
         now: float | None = None,
     ) -> None:
         t = time.monotonic() if now is None else float(now)
+        if not math.isfinite(t):
+            t = time.monotonic()
         ra = _safe_finite_float(retry_after_seconds)
+        parsed_weight: int | None = None
+        if used_weight_header is not None and not isinstance(used_weight_header, bool):
+            try:
+                fw = float(used_weight_header)
+                if math.isfinite(fw):
+                    parsed_weight = max(0, int(fw))
+            except (TypeError, ValueError):
+                parsed_weight = None
         with self._lock:
             self._rollover_window_locked(t)
-            if used_weight_header is not None:
-                self.used_weight = max(self.used_weight, max(0, int(used_weight_header)))
+            if parsed_weight is not None:
+                self.used_weight = max(self.used_weight, parsed_weight)
             if status_code == 429:
                 wait = max(1.0, ra if (ra is not None and ra > 0.0) else 30.0)
                 self.retry_after_until = max(self.retry_after_until, t + wait)
@@ -286,15 +301,12 @@ def map_bitunix_order_status(raw_status: str) -> OrderState:
     return BITUNIX_STATUS_MAP.get(str(raw_status or "").upper().strip(), OrderState.UNKNOWN)
 
 
-# ---------------------------------------------------------------------------
-# 4. Binance & Bitunix USDT-M Futures Fee-Aware Barrier Helpers (P50/P107)
-# ---------------------------------------------------------------------------
-USDT_M_MAKER_FEE_ONE_WAY = 0.0002       # 2 bps (Binance VIP 0 Maker)
-USDT_M_TAKER_FEE_ONE_WAY = 0.0005       # 5 bps (Binance VIP 0 Taker)
-USDT_M_BNB_DISCOUNT_MULT = 0.90         # 10% fee discount when paying in BNB
+USDT_M_MAKER_FEE_ONE_WAY = 0.0002
+USDT_M_TAKER_FEE_ONE_WAY = 0.0005
+USDT_M_BNB_DISCOUNT_MULT = 0.90
 
-BITUNIX_MAKER_FEE_ONE_WAY = 0.0002      # 2 bps (Bitunix VIP 0 Maker)
-BITUNIX_TAKER_FEE_ONE_WAY = 0.0006      # 6 bps (Bitunix VIP 0 Taker)
+BITUNIX_MAKER_FEE_ONE_WAY = 0.0002
+BITUNIX_TAKER_FEE_ONE_WAY = 0.0006
 EXCHANGE_FEE_TABLE: dict[str, dict[str, float]] = {
     "binance": {"maker": USDT_M_MAKER_FEE_ONE_WAY, "taker": USDT_M_TAKER_FEE_ONE_WAY},
     "bitunix": {"maker": BITUNIX_MAKER_FEE_ONE_WAY, "taker": BITUNIX_TAKER_FEE_ONE_WAY},
@@ -342,8 +354,8 @@ def evaluate_usdt_cost_barrier(
     is_maker_entry = str(entry_mode or "").strip().lower() == "maker"
     is_maker_exit = str(exit_mode or "").strip().lower() == "maker"
     is_both_maker = is_maker_entry and is_maker_exit
-    eff_spread = 0.00005 if (spread_cost is None and is_both_maker) else (0.00015 if spread_cost is None else float(spread_cost))
-    eff_slip = 0.00005 if (slippage is None and is_both_maker) else (0.00030 if slippage is None else float(slippage))
+    eff_spread = 0.00005 if (spread_cost is None and is_both_maker) else (0.00015 if spread_cost is None else spread_cost)
+    eff_slip = 0.00005 if (slippage is None and is_both_maker) else (0.00030 if slippage is None else slippage)
     return evaluate_cost_barrier(
         expected_return=expected_return,
         explicit_fee=rt_fee,

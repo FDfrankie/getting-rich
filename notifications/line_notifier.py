@@ -8,9 +8,10 @@ Required .env keys (user-configured locally; never committed):
 
 Optional .env tuning:
     LINE_QUIET_HOURS=01:00-08:00            # Taipei time (UTC+8); set OFF to disable
-    LINE_PROACTIVE_4H_REMINDER=true         # Also remind at 3h50m before 4h TTL expires
-    LINE_REMINDER_INTERVAL_MINUTES=230      # 3h50m default
-    LINE_BIOMETRICS_COOLDOWN_MINUTES=120    # Re-remind interval while biometrics_required=true
+    LINE_PROACTIVE_4H_REMINDER=true         # Also remind once at 4h (240m) TTL
+    LINE_REMINDER_INTERVAL_MINUTES=240      # 4h (240m) default
+    LINE_BIOMETRICS_COOLDOWN_MINUTES=240    # Cooldown if LINE_REMIND_ONCE_PER_EXPIRY=false
+    LINE_REMIND_ONCE_PER_EXPIRY=true        # Remind ONCE per expiry; stop repeating until re-login (P277)
     LINE_MONTHLY_QUOTA_CAP=190              # Hard cap below 200/month free Messaging API tier
 """
 from __future__ import annotations
@@ -263,50 +264,86 @@ def check_and_remind_brain_biometrics(
         }
 
     auth = _load_json_safe(auth_path)
-    bio_req = bool(auth.get("biometrics_required", False))
-    login_url = str(
+    _raw_bio = auth.get("biometrics_required", False)
+    bio_req = _raw_bio if isinstance(_raw_bio, bool) else str(_raw_bio or "").strip().lower() in ("1", "true", "yes")
+    _raw_url = str(
         auth.get("persona_url")
         or auth.get("biometrics_url")
         or auth.get("inquiry_url")
-        or DEFAULT_BRAIN_LOGIN_URL
+        or ""
     ).strip()
+    login_url = _raw_url if _raw_url.startswith("https://") else DEFAULT_BRAIN_LOGIN_URL
 
     last_sent = _parse_iso_utc(rem_state.get("last_sent_utc"))
-    bio_cooldown_min = _safe_int_env("LINE_BIOMETRICS_COOLDOWN_MINUTES", 120, minimum=15)
+    bio_cooldown_min = _safe_int_env("LINE_BIOMETRICS_COOLDOWN_MINUTES", 240, minimum=15)
     proactive_enabled = os.getenv("LINE_PROACTIVE_4H_REMINDER", "true").strip().lower() in ("1", "true", "yes")
-    interval_min = _safe_int_env("LINE_REMINDER_INTERVAL_MINUTES", 230, minimum=60)
+    interval_min = _safe_int_env("LINE_REMINDER_INTERVAL_MINUTES", 240, minimum=60)
+    remind_once = os.getenv("LINE_REMIND_ONCE_PER_EXPIRY", "true").strip().lower() in ("1", "true", "yes")
+
+    _epoch_anchor = None
+    try:
+        _ep = float(auth.get("last_signin_epoch") or 0.0)
+        if math.isfinite(_ep) and _ep > 0.0:
+            _epoch_anchor = datetime.fromtimestamp(_ep, tz=timezone.utc)
+    except (TypeError, ValueError, OSError, OverflowError):
+        _epoch_anchor = None
+    signin_anchor = (
+        _parse_iso_utc(auth.get("last_signin_utc"))
+        or _epoch_anchor
+        or _parse_iso_utc(auth.get("last_auth_utc"))
+    )
+
+    already_reminded = bool(rem_state.get("reminded_for_current_expiry", False))
+    if (
+        not already_reminded
+        and "reminded_for_current_expiry" not in rem_state
+        and last_sent is not None
+        and rem_state.get("last_trigger_reason") in ("BIOMETRICS_REQUIRED", "PROACTIVE_4H_TTL_PRE_EXPIRY")
+    ):
+        already_reminded = True
+
+    if already_reminded:
+        relogged_in = bool(signin_anchor is not None and last_sent is not None and signin_anchor > last_sent)
+        cleared_to_healthy = (
+            (not bio_req)
+            and rem_state.get("last_trigger_reason") == "BIOMETRICS_REQUIRED"
+            and (signin_anchor is None or (now - signin_anchor) < timedelta(minutes=interval_min))
+        )
+        if relogged_in or cleared_to_healthy:
+            already_reminded = False
+            rem_state["reminded_for_current_expiry"] = False
+            if not dry_run:
+                rem_state["monthly_push_counts"] = monthly_counts
+                _write_json_atomic(rem_path, rem_state)
+
+    if (not force) and remind_once and already_reminded:
+        return {
+            "sent": False,
+            "reason": "ALREADY_REMINDED_ONCE",
+            "biometrics_required": bio_req,
+            "used_this_month": used_this_month,
+        }
 
     trigger_reason = ""
     if force:
         trigger_reason = "FORCED_REMINDER"
     elif bio_req:
-        if last_sent is None or (now - last_sent) >= timedelta(minutes=bio_cooldown_min):
+        if remind_once:
+            trigger_reason = "BIOMETRICS_REQUIRED"
+        elif last_sent is None or (now - last_sent) >= timedelta(minutes=bio_cooldown_min):
             trigger_reason = "BIOMETRICS_REQUIRED"
     elif proactive_enabled:
-        _epoch_anchor = None
-        try:
-            _ep = float(auth.get("last_signin_epoch") or 0.0)
-            if math.isfinite(_ep) and _ep > 0.0:
-                _epoch_anchor = datetime.fromtimestamp(_ep, tz=timezone.utc)
-        except (TypeError, ValueError, OSError, OverflowError):
-            _epoch_anchor = None
-        anchor_dt = (
-            _parse_iso_utc(auth.get("last_signin_utc"))
-            or _epoch_anchor
-            or _parse_iso_utc(auth.get("last_auth_utc"))
-            or _parse_iso_utc(auth.get("updated_at_utc"))
-            or last_sent
-        )
+        anchor_dt = signin_anchor or _parse_iso_utc(auth.get("updated_at_utc")) or last_sent
         if anchor_dt is None:
-            # First run: record anchor without spamming immediately
             if not dry_run:
                 rem_state["last_sent_utc"] = now.isoformat()
+                rem_state["reminded_for_current_expiry"] = False
                 rem_state["monthly_push_counts"] = monthly_counts
                 _write_json_atomic(rem_path, rem_state)
             return {"sent": False, "reason": "INITIALIZED_TIMER_ANCHOR"}
         elapsed = now - anchor_dt
         if elapsed >= timedelta(minutes=interval_min):
-            if last_sent is None or (now - last_sent) >= timedelta(minutes=interval_min):
+            if remind_once or last_sent is None or (now - last_sent) >= timedelta(minutes=interval_min):
                 trigger_reason = "PROACTIVE_4H_TTL_PRE_EXPIRY"
 
     if not trigger_reason:
@@ -345,6 +382,9 @@ def check_and_remind_brain_biometrics(
         rem_state["last_sent_utc"] = now.isoformat()
         rem_state["last_trigger_reason"] = trigger_reason
         rem_state["monthly_push_counts"] = monthly_counts
+        if trigger_reason in ("BIOMETRICS_REQUIRED", "PROACTIVE_4H_TTL_PRE_EXPIRY"):
+            rem_state["reminded_for_current_expiry"] = True
+            rem_state["reminded_anchor_utc"] = signin_anchor.isoformat() if signin_anchor else None
         _write_json_atomic(rem_path, rem_state)
         return {
             "sent": True,

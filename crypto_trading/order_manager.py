@@ -37,15 +37,23 @@ def generate_idempotency_key(
     post_only: bool = False,
     time_in_force: str | None = None,
 ) -> str:
-    norm_amt = Decimal(str(amount)).normalize()
-    norm_prc = Decimal(str(price if price is not None else 0)).normalize()
+    try:
+        d_amt = Decimal(str(amount))
+        norm_amt_s = f"{d_amt.normalize():f}" if d_amt.is_finite() else str(amount)
+    except Exception:
+        norm_amt_s = str(amount)
+    try:
+        d_prc = Decimal(str(price if price is not None else 0))
+        norm_prc_s = f"{d_prc.normalize():f}" if d_prc.is_finite() else str(price)
+    except Exception:
+        norm_prc_s = str(price)
     bucket = client_tag or f"bucket_{int(time.time() // 5)}"
     ro_flag = "RO1" if reduce_only else "RO0"
     po_flag = "PO1" if post_only else "PO0"
     tif_flag = str(time_in_force or "").strip().upper() or "DEFAULT"
     raw = (
-        f"{symbol}_{side.upper()}_{order_type.upper()}_{norm_amt:f}_"
-        f"{norm_prc:f}_{ro_flag}_{po_flag}_{tif_flag}_{bucket}"
+        f"{symbol}_{side.upper()}_{order_type.upper()}_{norm_amt_s}_"
+        f"{norm_prc_s}_{ro_flag}_{po_flag}_{tif_flag}_{bucket}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -171,7 +179,6 @@ class OrderManager:
                     "state": OrderState.SUBMITTING.value,
                 }
             except sqlite3.IntegrityError:
-                # 衝突：已存在相同的 client_order_id 或 idempotency_key
                 cur.execute(
                     "SELECT client_order_id, state, exchange_order_id FROM idempotent_orders WHERE client_order_id = ? OR idempotency_key = ?",
                     (cid, ikey),
@@ -290,7 +297,11 @@ class OrderManager:
         if str(time_in_force or "").strip().upper() == "IOC":
             post_only = False
         import math
-        if not math.isfinite(float(amount)) or float(amount) <= 0.0:
+        try:
+            amt_f = float(amount)
+        except (TypeError, ValueError):
+            amt_f = float("nan")
+        if not math.isfinite(amt_f) or amt_f <= 0.0:
             err_msg = f"INVALID_ORDER_QUANTITY: amount={amount} must be strictly positive (prevents -4003)"
             return {
                 "success": False,
@@ -299,6 +310,20 @@ class OrderManager:
                 "error": err_msg,
                 "message": err_msg,
             }
+        if price is not None:
+            try:
+                prc_f = float(price)
+            except (TypeError, ValueError):
+                prc_f = float("nan")
+            if not math.isfinite(prc_f) or prc_f < 0.0:
+                err_msg = f"INVALID_ORDER_PRICE: price={price} must be finite and non-negative"
+                return {
+                    "success": False,
+                    "client_order_id": None,
+                    "state": OrderState.REJECTED.value,
+                    "error": err_msg,
+                    "message": err_msg,
+                }
         claim_res = self.claim_order(
             symbol,
             side,
@@ -315,7 +340,6 @@ class OrderManager:
 
         cid = claim_res["client_order_id"]
         try:
-            # 呼叫交易所或客戶端下單
             import inspect
             if hasattr(client, "create_order"):
                 fn = client.create_order
@@ -433,7 +457,6 @@ class OrderManager:
                     "error": err_s,
                     "message": "交易所確定性拒絕下單 (未進簿)，已標記 REJECTED",
                 }
-            # 發生連線逾時或其他不確定例外，進入 UNKNOWN 狀態
             self.update_order_state(cid, OrderState.UNKNOWN, error_message=err_s)
             return {
                 "success": False,
@@ -579,10 +602,15 @@ class OrderManager:
 
             new_state = OrderState.CANCELLED
             note = f"RECONCILED_NOT_IN_OPEN_ORDERS (was={st})"
+            resolved_eid: str | None = None
             if callable(fetch_order_fn) and (eid_s or cid_s):
                 try:
                     remote_info = fetch_order_fn(eid_s or cid_s, sym)
-                    rst = str((remote_info or {}).get("status") or "").strip().lower()
+                    if isinstance(remote_info, dict) and not eid_s:
+                        _reid = str(remote_info.get("id") or remote_info.get("orderId") or "").strip()
+                        if _reid:
+                            resolved_eid = _reid
+                    rst = str(remote_info.get("status") or "").strip().lower() if isinstance(remote_info, dict) else ""
                     if rst in ("open", "partially_filled", "part_filled", "new"):
                         summary["still_open"] += 1
                         continue
@@ -595,9 +623,10 @@ class OrderManager:
                     elif rst in ("canceled", "cancelled", "expired"):
                         new_state = OrderState.CANCELLED
                         note = f"RECONCILED_REMOTE_{rst.upper()}"
+                    elif st == OrderState.UNKNOWN.value and age_sec < min(60.0, stale_sec):
+                        continue
                 except Exception as _fe_exc:
                     if st == OrderState.UNKNOWN.value and age_sec < min(60.0, stale_sec):
-                        # Fresh UNKNOWN order without remote order confirmation yet -> keep safe if fetch errored ambiguously
                         _fe_low = str(_fe_exc).lower()
                         if "-2013" not in _fe_low and "order does not exist" not in _fe_low:
                             continue
@@ -605,7 +634,7 @@ class OrderManager:
             elif st == OrderState.UNKNOWN.value and age_sec < min(60.0, stale_sec):
                 continue
 
-            self.update_order_state(cid_s, new_state, error_message=note)
+            self.update_order_state(cid_s, new_state, exchange_order_id=resolved_eid, error_message=note)
             if new_state == OrderState.FILLED:
                 summary["resolved_filled"] += 1
             elif new_state == OrderState.REJECTED:

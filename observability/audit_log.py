@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
@@ -40,6 +41,8 @@ def scrub(value: Any) -> Any:
         return {str(k): ("***" if _SECRET.search(str(k)) else scrub(v)) for k, v in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
         return [scrub(v) for v in value]
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
     if isinstance(value, str):
         return _scrub_str(value)
     return value
@@ -82,7 +85,7 @@ class AuditLog:
               entity_type: str | None = None, entity_id: str | None = None) -> str:
         event_id = uuid.uuid4().hex
         now_iso = datetime.now(timezone.utc).isoformat()
-        details_str = json.dumps(scrub(details or {}), sort_keys=True, ensure_ascii=False, default=str)
+        details_str = json.dumps(scrub(details or {}), sort_keys=True, ensure_ascii=False, default=str, allow_nan=False)
         from worldquant_brain.sqlite_resilience import managed_connection
         with managed_connection(self.db_path, timeout=30.0) as conn:
             conn.execute(
