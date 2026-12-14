@@ -84,6 +84,72 @@ DEFAULT_DATASETS: tuple[str, ...] = (
 )
 
 
+def hydrate_region_datasets_from_catalog(region_code: str) -> dict[str, list[str]]:
+    """Build offline region datasets->fields mapping from live/authenticated catalogs + core PV fields."""
+    hydrated: dict[str, list[str]] = {
+        "pv1": ["close", "open", "high", "low", "volume", "vwap", "returns", "cap", "adv20", "sharesout"],
+    }
+    reg_u = str(region_code or "USA").strip().upper() or "USA"
+    import gzip as _gz
+    import json as _js
+
+    live_cat_path = resolve_region_fields_cache_path().parent / "brain_live_catalog_full.json.gz"
+    if live_cat_path.exists():
+        try:
+            with _gz.open(live_cat_path, "rt", encoding="utf-8") as _lfh:
+                _lcat = _js.load(_lfh)
+            _fbd = _lcat.get("fields_by_dataset") or {}
+            if isinstance(_fbd, dict):
+                for _ds_k, _items in _fbd.items():
+                    for _it in (_items if isinstance(_items, list) else []):
+                        if not isinstance(_it, dict):
+                            continue
+                        if str(_it.get("region") or "").strip().upper() != reg_u:
+                            continue
+                        _fid = str(_it.get("id") or "").strip()
+                        if not _fid or is_non_numeric_metadata_field(_fid):
+                            continue
+                        if str(_it.get("type") or "").upper() == "VECTOR":
+                            _fid = f"VEC:{_fid}"
+                        hydrated.setdefault(str(_ds_k), [])
+                        if _fid not in hydrated[str(_ds_k)]:
+                            hydrated[str(_ds_k)].append(_fid)
+        except Exception as _lcat_exc:
+            _logger.debug("Live catalog hydration skipped for %s: %s", reg_u, _lcat_exc)
+    cat_path = BASE_DIR / "data" / "brain_full_authenticated_catalog.json.gz"
+    if cat_path.exists():
+        try:
+            with _gz.open(cat_path, "rt", encoding="utf-8") as _fh:
+                cat = _js.load(_fh)
+            uz = (cat.get("unused_zero_alpha_fields_sample") or {}).get(reg_u) or {}
+            sample = uz.get("sample", uz) if isinstance(uz, dict) else uz
+            if isinstance(sample, list):
+                for item in sample:
+                    if not isinstance(item, dict):
+                        continue
+                    ds_k = str(item.get("dataset") or "").strip()
+                    fid = str(item.get("id") or "").strip()
+                    if not ds_k or not fid or is_non_numeric_metadata_field(fid):
+                        continue
+                    if str(item.get("type") or "").upper() not in ("", "MATRIX", "VECTOR"):
+                        continue
+                    _cov_raw = item.get("coverage")
+                    if _cov_raw is not None:
+                        try:
+                            if float(_cov_raw) <= 0.05:
+                                continue
+                        except (TypeError, ValueError):
+                            pass
+                    if str(item.get("type") or "").upper() == "VECTOR":
+                        fid = f"VEC:{fid}"
+                    hydrated.setdefault(ds_k, [])
+                    if fid not in hydrated[ds_k]:
+                        hydrated[ds_k].insert(0, fid)
+        except Exception as _cat_exc:
+            _logger.debug("Catalog region hydration skipped for %s: %s", reg_u, _cat_exc)
+    return hydrated
+
+
 def _is_rate_or_auth_cooldown(text: str) -> bool:
     low = (text or "").lower()
     return "429" in low or "rate" in low or "rate_limited" in low or "too many requests" in low or "captcha" in low or "authentication" in low
@@ -1626,9 +1692,21 @@ def run_headless_miner(
             from worldquant_brain.alpha_factory_v2 import AlphaFactoryV2, get_active_regions as _afv2_active_regs
             _afv2_holder["engine"] = AlphaFactoryV2(vault.db_path, batch_size=eff_batch, target_usable_per_day=100)
             _afv2_cat = load_region_fields_cache(ttl_seconds=86400 * 7) or {}
+            # P276: Synchronously hydrate ALL active regions from local live/authenticated catalogs
+            # so AFV2 rotates across EUR/ASI/GLB/IND/JPN/GBR/DEU immediately on batch #1 (never trapped in USA-only).
+            for _rg0 in _afv2_active_regs():
+                _hyd = hydrate_region_datasets_from_catalog(_rg0)
+                if _hyd:
+                    _rmap0 = _afv2_cat.setdefault(_rg0, {})
+                    for _hds, _hflds in _hyd.items():
+                        _cur_fl0 = _rmap0.setdefault(_hds, [])
+                        for _hf in _hflds:
+                            if _hf not in _cur_fl0:
+                                _cur_fl0.append(_hf)
             _cur_reg0 = str(funnel.base_settings.get("region") or "USA").strip().upper() or "USA"
             if datasets_fields:
                 _afv2_cat.setdefault(_cur_reg0, {}).update(dict(datasets_fields))
+            save_region_fields_cache(_afv2_cat)
             _afv2_holder["catalog"] = _afv2_cat
             _seeded_n = _afv2_holder["engine"].seed_daily_fast_start()
             _boot_msg = f"[AFV2_BOOT] AlphaFactoryV2 P169_r3 active (batch={eff_batch}, cached_regions={len(_afv2_cat)}, fast_start_seeded={_seeded_n}, target>=100/day)"
@@ -1642,20 +1720,33 @@ def run_headless_miner(
                 try:
                     from worldquant_brain.multi_sim_client import fetch_available_datasets, fetch_dataset_fields
                     from worldquant_brain.alpha_factory_v2 import REGION_CONFIGS as _AFV2_RCFG
-                    for _rg in _afv2_active_regs():
-                        if len(_afv2_holder["catalog"].get(_rg) or {}) >= 12:
+                    _priority_order = ["EUR", "ASI", "GLB", "IND", "JPN", "GBR", "DEU", "CHN", "USA", "AMR"]
+                    _ordered_regs = [r for r in _priority_order if r in _afv2_active_regs()] + [
+                        r for r in _afv2_active_regs() if r not in _priority_order
+                    ]
+                    for _rg in _ordered_regs:
+                        if len(_afv2_holder["catalog"].get(_rg) or {}) >= 15:
                             continue
                         _univ = _AFV2_RCFG.get(_rg, _AFV2_RCFG["USA"])["universe"]
                         try:
-                            _dss = fetch_available_datasets(client, region=_rg, universe=_univ, delay=1, limit=25) or []
+                            _dss = fetch_available_datasets(client, region=_rg, universe=_univ, delay=1, limit=30) or []
+                            _dss_sorted = sorted(
+                                _dss,
+                                key=lambda d: (
+                                    -float(d.get("pyramidMultiplier") or 1.0),
+                                    -float(d.get("valueScore") or 0.0),
+                                    int(d.get("alphaCount") or 0),
+                                ),
+                            )
                             _rmap = _afv2_holder["catalog"].setdefault(_rg, {})
-                            for _d in _dss[:18]:
+                            for _d in _dss_sorted[:18]:
                                 _did = str(_d.get("id") or "").strip()
-                                if not _did or _did in _rmap:
+                                if not _did or len(_rmap.get(_did) or []) >= 10:
                                     continue
                                 _flds = fetch_dataset_fields(client, _did, region=_rg, universe=_univ, delay=1, limit=30) or []
                                 if _flds:
                                     _rmap[_did] = list(_flds)
+                            save_region_fields_cache(_afv2_holder["catalog"])
                         except Exception:
                             continue
                 finally:
@@ -1917,69 +2008,7 @@ def run_headless_miner(
     _infinite_region_cursor: dict[str, int] = {"idx": 0}
     _initial_datasets_fields: dict[str, list[str]] = {str(k): list(v) for k, v in datasets_fields.items()}
 
-    def _hydrate_region_datasets_from_catalog(region_code: str) -> dict[str, list[str]]:
-        """Build offline region datasets->fields mapping from live/authenticated catalogs + core PV fields."""
-        hydrated: dict[str, list[str]] = {
-            "pv1": ["close", "open", "high", "low", "volume", "vwap", "returns", "cap", "adv20", "sharesout"],
-        }
-        reg_u = str(region_code or "USA").strip().upper() or "USA"
-        import gzip as _gz
-        import json as _js
-        live_cat_path = resolve_region_fields_cache_path().parent / "brain_live_catalog_full.json.gz"
-        if live_cat_path.exists():
-            try:
-                with _gz.open(live_cat_path, "rt", encoding="utf-8") as _lfh:
-                    _lcat = _js.load(_lfh)
-                _fbd = _lcat.get("fields_by_dataset") or {}
-                if isinstance(_fbd, dict):
-                    for _ds_k, _items in _fbd.items():
-                        for _it in (_items if isinstance(_items, list) else []):
-                            if not isinstance(_it, dict):
-                                continue
-                            if str(_it.get("region") or "").strip().upper() != reg_u:
-                                continue
-                            _fid = str(_it.get("id") or "").strip()
-                            if not _fid or is_non_numeric_metadata_field(_fid):
-                                continue
-                            if str(_it.get("type") or "").upper() == "VECTOR":
-                                _fid = f"VEC:{_fid}"
-                            hydrated.setdefault(str(_ds_k), [])
-                            if _fid not in hydrated[str(_ds_k)]:
-                                hydrated[str(_ds_k)].append(_fid)
-            except Exception as _lcat_exc:
-                _logger.debug("Live catalog hydration skipped for %s: %s", reg_u, _lcat_exc)
-        cat_path = BASE_DIR / "data" / "brain_full_authenticated_catalog.json.gz"
-        if cat_path.exists():
-            try:
-                with _gz.open(cat_path, "rt", encoding="utf-8") as _fh:
-                    cat = _js.load(_fh)
-                uz = (cat.get("unused_zero_alpha_fields_sample") or {}).get(reg_u) or {}
-                sample = uz.get("sample", uz) if isinstance(uz, dict) else uz
-                if isinstance(sample, list):
-                    for item in sample:
-                        if not isinstance(item, dict):
-                            continue
-                        ds_k = str(item.get("dataset") or "").strip()
-                        fid = str(item.get("id") or "").strip()
-                        if not ds_k or not fid or is_non_numeric_metadata_field(fid):
-                            continue
-                        if str(item.get("type") or "").upper() not in ("", "MATRIX", "VECTOR"):
-                            continue
-                        _cov_raw = item.get("coverage")
-                        if _cov_raw is not None:
-                            try:
-                                if float(_cov_raw) <= 0.05:
-                                    continue
-                            except (TypeError, ValueError):
-                                pass
-                        if str(item.get("type") or "").upper() == "VECTOR":
-                            fid = f"VEC:{fid}"
-                        hydrated.setdefault(ds_k, [])
-                        if fid not in hydrated[ds_k]:
-                            hydrated[ds_k].insert(0, fid)
-            except Exception as _cat_exc:
-                _logger.debug("Catalog region hydration skipped for %s: %s", reg_u, _cat_exc)
-        return hydrated
+    _hydrate_region_datasets_from_catalog = hydrate_region_datasets_from_catalog
 
     def _rotate_infinite_exploration_space(*, force_region: str | None = None) -> None:
         """Rotate region/datasets and reset exhausted funnel cursors so infinite daemon never terminates."""

@@ -220,3 +220,38 @@ def test_ml_trainer_staleness_helper(tmp_path: Path) -> None:
     mf = tmp_path / "manifest.json"
     mf.write_text(json.dumps({"trained_at": "2020-01-01T00:00:00+00:00"}), encoding="utf-8")
     assert crypto_lgbm_is_stale(mf, max_age_days=7.0) is True
+
+
+def test_p276_buffer_gated_1_per_day_and_multi_region_hydration(tmp_path: Path, monkeypatch) -> None:
+    from datetime import datetime, timezone
+    from worldquant_brain.brain_client import BrainClient
+    from worldquant_brain.miner_service import hydrate_region_datasets_from_catalog
+
+    # 1. Verify multi-region offline catalog hydration produces EUR & GLB beyond USA
+    eur_map = hydrate_region_datasets_from_catalog("EUR")
+    assert "pv1" in eur_map and len(eur_map["pv1"]) >= 5
+
+    # 2. Verify BRAIN_SLOT2_MIN_BUFFER=5 locks Slot #2 when elite buffer < 5, unlocks when >= 5
+    dbp = tmp_path / "vault.db"
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    with sqlite3.connect(str(dbp)) as conn:
+        conn.execute(
+            "CREATE TABLE brain_candidate_pool (alpha_id TEXT PRIMARY KEY, expression TEXT NOT NULL, sharpe REAL NOT NULL, fitness REAL NOT NULL, turnover REAL NOT NULL, margin REAL NOT NULL, score REAL NOT NULL, candidate_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', created_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)"
+        )
+        # 1 already submitted today, 2 elites in pool (< 5 buffer)
+        conn.execute("INSERT INTO brain_daily_submissions VALUES ('SUB0', ?, ?)", (today, today))
+        for i in (1, 2):
+            conn.execute(
+                "INSERT INTO brain_candidate_pool VALUES (?, ?, 2.10, 1.35, 0.12, 0.002, 4.0, ?, 'PENDING', ?)",
+                (f"EL{i}", f"rank(close + {i})", today, today),
+            )
+
+    monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "true")
+    monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
+    monkeypatch.setenv("BRAIN_SLOT2_MIN_BUFFER", "5")
+    client = BrainClient(email="u@example.com", password="pw", db_path=str(dbp))
+    # Buffer = 2 < 5 and 1 already submitted today -> locked at 1/day (returns [] immediately)
+    assert client.flush_daily_candidates(day_str=today, max_daily_submissions=4) == []

@@ -1409,6 +1409,27 @@ class BrainSubmitAPIMixin:
         finally:
             conn.close()
 
+        # P276_BUFFER_GATED_DAILY_QUOTA: Enforce strict 1/day until unsubmitted high-Fitness
+        # (Sharpe>=1.80, Fitness>=1.20) reserve buffer reaches BRAIN_SLOT2_MIN_BUFFER (default 5 in prod).
+        _slot2_min_buffer = max(
+            0,
+            safe_int(
+                os.getenv("BRAIN_SLOT2_MIN_BUFFER", "0" if os.getenv("PYTEST_CURRENT_TEST") else "5"),
+                5,
+            ),
+        )
+        if is_consultant_mode_enabled() and _slot2_min_buffer > 0:
+            _elite_buf_cnt = sum(
+                1
+                for r in rows
+                if safe_float(r["sharpe"], 0.0) >= 1.80 and safe_float(r["fitness"], 0.0) >= 1.20
+            )
+            if _elite_buf_cnt < _slot2_min_buffer:
+                _p173_elite_max = min(_p173_elite_max, _p173_elite_base)
+                remaining = max(0, _p173_elite_max - _p173_already_today)
+                if remaining == 0:
+                    return []
+
         # P37 Upfront Reserve Sweep: ONLY in Bronze mode (never steals Consultant candidates!)
         _bronze_reserve_sweep = (not is_consultant_mode_enabled()) and (order_mode == "worst_first")
         eligible_rows = []

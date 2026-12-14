@@ -1237,13 +1237,13 @@ class AlphaFactoryV2:
         self.seed_daily_fast_start()
 
         # 1. Coalesced homogeneous FULL batch
-        # P207_FULL_UNBLOCK: Never starve FULL_PROMOTE across 320 setting buckets
-        if flush_partial_full or self._full_flush_counter >= 10:
+        # P207_FULL_UNBLOCK + P276_FAST_FULL_PROMOTE: Promote qualified winners rapidly instead of stranding across buckets
+        if flush_partial_full or self._full_flush_counter >= 4:
             full_min = 1
-        elif self._full_flush_counter >= 5:
+        elif self._full_flush_counter >= 2:
             full_min = 2
         else:
-            full_min = min(4, self.min_full_coalesce)
+            full_min = min(3, self.min_full_coalesce)
         full_b = self._pop_homogeneous_queue_batch(("FULL_PROMOTE", "HEALER"), batch_size=lim, min_bucket_size=full_min)
         if full_b:
             full_b = self._top_up_full_batch(full_b, region_datasets_fields, lim)  # P246_FULL10_CALL
