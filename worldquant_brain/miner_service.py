@@ -85,15 +85,9 @@ DEFAULT_DATASETS: tuple[str, ...] = (
 
 
 def hydrate_region_datasets_from_catalog(region_code: str) -> dict[str, list[str]]:
-    """Build offline region datasets->fields mapping from live/authenticated catalogs + core fundamental/PV fields."""
+    """Build offline region datasets->fields mapping strictly from region-verified catalogs + universal PV."""
     hydrated: dict[str, list[str]] = {
         "pv1": ["close", "open", "high", "low", "volume", "vwap", "returns", "cap", "adv20", "sharesout"],
-        # Universal non-PV fundamental MATRIX fields valid across Gold Consultant equity regions
-        "fundamental_core": [
-            "assets", "assets_curr", "liabilities", "debt", "debt_lt", "equity",
-            "sales", "ebitda", "operating_income", "cashflow_op", "capex",
-            "revenue", "net_income", "eps",
-        ],
     }
     reg_u = str(region_code or "USA").strip().upper() or "USA"
     import gzip as _gz
@@ -1152,23 +1146,26 @@ def run_headless_miner(
             if a.get("brain_alpha_id") == alpha_id or a.get("name") == f"BRAIN_{alpha_id}":
                 vault.delete_alpha(int(a["id"]))
 
-    _quarantined_fields: set[str] = set()
+    _quarantined_fields: set[tuple[str, str]] = set()
     _field_missing_counts: dict[str, int] = {}
 
-    def _quarantine_bad_field(tok: str, reason_tag: str) -> None:
+    def _quarantine_bad_field(tok: str, reason_tag: str, region: str = "ALL") -> None:
         tok_l = str(tok or "").strip().lower()
-        if not tok_l or tok_l in _quarantined_fields:
+        reg_u = str(region or "ALL").strip().upper() or "ALL"
+        if not tok_l or (reg_u, tok_l) in _quarantined_fields:
             return
-        _quarantined_fields.add(tok_l)
-        for _ds_k in list(datasets_fields.keys()):
-            _flist = datasets_fields.get(_ds_k) or []
-            _kept = [
-                f for f in _flist
-                if str(f).removeprefix("VEC:").strip().lower() != tok_l
-            ]
-            if len(_kept) != len(_flist):
-                datasets_fields[_ds_k] = _kept
-        print(f"[FIELD_QUARANTINED] Removed '{tok_l}' from active discovery ({reason_tag})", flush=True)
+        _quarantined_fields.add((reg_u, tok_l))
+        _cur_reg = str(funnel.base_settings.get("region") or "USA").strip().upper()
+        if reg_u in ("ALL", _cur_reg):
+            for _ds_k in list(datasets_fields.keys()):
+                _flist = datasets_fields.get(_ds_k) or []
+                _kept = [
+                    f for f in _flist
+                    if str(f).removeprefix("VEC:").strip().lower() != tok_l
+                ]
+                if len(_kept) != len(_flist):
+                    datasets_fields[_ds_k] = _kept
+        print(f"[FIELD_QUARANTINED] Removed '{tok_l}' for region={reg_u} ({reason_tag})", flush=True)
 
     _afv2_holder: dict[str, Any] = {"engine": None, "catalog": {}, "catalog_loading": False, "tel_last_batch": -5}  # P169_AFV2_HOLDER_INIT
     def _handle_batch_results(results: list[dict[str, Any]]) -> bool:
@@ -1221,22 +1218,23 @@ def run_headless_miner(
                         if _rem_sim <= get_int_env("BRAIN_DAILY_SIM_CONSERVE_AT", 60) and not _daily_sim_guard["conserve_mode"]:  # P169_CONSERVE_60_FAIL
                             _daily_sim_guard["conserve_mode"] = True
                             print(f"[DAILY_SIM_CONSERVE] BRAIN remaining daily sims={_rem_sim} <= 300; pausing blind STAGE1 exploration for today EST", flush=True)
+                _r_reg = str((r.get("settings") or {}).get("region") or funnel.base_settings.get("region") or "USA").strip().upper()
                 _m_unk = re.search(r'unknown variable\s+"([A-Za-z_][A-Za-z0-9_]*)"', err_s, re.IGNORECASE)
                 if _m_unk:
-                    _quarantine_bad_field(_m_unk.group(1), "unknown_variable")
+                    _quarantine_bad_field(_m_unk.group(1), "unknown_variable", region=_r_reg)
                 elif "does not support event inputs" in err_s.lower():
                     _ex_txt = str(r.get("expression") or "")
                     _bf_m = re.search(r"ts_backfill\(\s*(?:vec_[a-z]+\(\s*)?([A-Za-z_][A-Za-z0-9_]*)", _ex_txt, re.IGNORECASE)
                     if _bf_m:
-                        _quarantine_bad_field(_bf_m.group(1), "event_input_field")
+                        _quarantine_bad_field(_bf_m.group(1), "event_input_field", region=_r_reg)
                 elif "missing_metrics" in err_s.lower() or "missing sharpe or fitness" in err_s.lower():
                     _ex_txt = str(r.get("expression") or "")
                     _bf_m = re.search(r"ts_backfill\(\s*(?:vec_[a-z]+\(\s*)?([A-Za-z_][A-Za-z0-9_]*)", _ex_txt, re.IGNORECASE)
                     if _bf_m:
                         _fk = _bf_m.group(1).lower()
-                        _field_missing_counts[_fk] = _field_missing_counts.get(_fk, 0) + 1
-                        if _field_missing_counts[_fk] >= 2:
-                            _quarantine_bad_field(_fk, "repeated_missing_metrics")
+                        _field_missing_counts[f"{_r_reg}:{_fk}"] = _field_missing_counts.get(f"{_r_reg}:{_fk}", 0) + 1
+                        if _field_missing_counts[f"{_r_reg}:{_fk}"] >= 2:
+                            _quarantine_bad_field(_fk, "repeated_missing_metrics", region=_r_reg)
                 if err_s and not sample_error:
                     sample_error = err_s[:140]
                 if _is_rate_or_auth_cooldown(err_s):
@@ -2722,8 +2720,9 @@ def run_headless_miner(
                                 _bs = dict(_bi.get("settings") or {})
                                 _bjid = _bi.get("job_id")
                                 if _quarantined_fields:
+                                    _breg = str(_bs.get("region") or "USA").strip().upper()
                                     _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", _bexpr)}
-                                    if _toks & _quarantined_fields:
+                                    if any((_breg, t) in _quarantined_fields or ("ALL", t) in _quarantined_fields for t in _toks):
                                         if reserve_retest_engine is not None and _bjid:
                                             reserve_retest_engine.mark_job_done(str(_bjid), status="FAILED")
                                         continue

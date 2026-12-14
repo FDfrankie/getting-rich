@@ -144,7 +144,7 @@ def test_p277_brain_non_pv_tier_pyramid_osmosis_and_hydration(tmp_path: Path) ->
     assert ring.count("EUR") >= 4 and ring.count("GBR") >= 4 and ring.count("IND") >= 4
 
     hyd = hydrate_region_datasets_from_catalog("EUR")
-    assert "fundamental_core" in hyd and "capex" in hyd["fundamental_core"]
+    assert "pv1" in hyd and "fundamental_core" not in hyd
 
     db_p = tmp_path / "vault.db"
     af = AlphaFactoryV2(db_p, batch_size=10)
@@ -165,7 +165,7 @@ def test_p277_brain_non_pv_tier_pyramid_osmosis_and_hydration(tmp_path: Path) ->
         json.dumps(
             {
                 "consultant_reserve": [
-                    {"alpha_id": "R1", "sharpe": 2.2, "expression": "group_rank(capex / cap, subindustry)"}
+                    {"alpha_id": "R1", "region": "USA", "sharpe": 2.2, "expression": "group_rank(capex / cap, subindustry)"}
                 ]
             }
         ),
@@ -174,10 +174,17 @@ def test_p277_brain_non_pv_tier_pyramid_osmosis_and_hydration(tmp_path: Path) ->
     added = af.seed_daily_fast_start(vault_json_path=vault_json)
     assert added >= 10
     with af._connect() as conn:
-        regs = {
+        res_regs = {
             r[0]
             for r in conn.execute(
-                "SELECT DISTINCT region FROM afv2_queue WHERE dataset_id IN ('fundamental_core', 'reserve_rescue')"
+                "SELECT DISTINCT region FROM afv2_queue WHERE dataset_id = 'reserve_rescue'"
             ).fetchall()
         }
-    assert "EUR" in regs and "GBR" in regs
+    assert res_regs == {"USA"}
+
+    # Verify unknown_variable quarantine is strictly region-scoped (EUR ban never bans USA field)
+    af.ingest_results([
+        {"expression": "rank(capex)", "settings": {"region": "EUR", "simulationMode": "QUICK"}, "success": False, "error": 'unknown variable "capex"'},
+    ])
+    assert ("EUR", "capex") in af._quarantined_fields
+    assert ("USA", "capex") not in af._quarantined_fields

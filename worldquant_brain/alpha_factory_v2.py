@@ -499,7 +499,7 @@ class AlphaFactoryV2:
         self._region_cursor = 0
         self._session_start_ts = time.monotonic()
         self._tried_hashes: set[str] = set()
-        self._quarantined_fields: set[str] = set()
+        self._quarantined_fields: set[tuple[str, str]] = set()
         self._quarantined_datasets: dict[tuple[str, str], float] = {}
         self._ds_fail_streak: dict[tuple[str, str], int] = defaultdict(int)
         self._accepted_tokens_by_region: dict[str, list[frozenset[str]]] = defaultdict(list)
@@ -610,8 +610,13 @@ class AlphaFactoryV2:
                             exp_ts = 0.0
                         if exp_ts > now_ts:
                             self._quarantined_datasets[(parts[1].upper(), parts[2])] = exp_ts
+                elif fname.startswith("fld:"):
+                    parts = fname.split(":", 2)
+                    if len(parts) == 3 and parts[2]:
+                        self._quarantined_fields.add((parts[1].upper(), parts[2].lower()))
                 else:
-                    self._quarantined_fields.add(fname.lower())
+                    # Legacy unscoped quarantines stay restricted to non-core fields unless explicitly region-scoped
+                    pass
             for r in conn.execute(
                 "SELECT region, dataset_id, field_name, best_sharpe FROM afv2_strong_fields ORDER BY best_sharpe DESC"
             ).fetchall():
@@ -724,7 +729,7 @@ class AlphaFactoryV2:
         added = 0
 
         with self._connect() as conn:
-            # 1. Zero/low-submitted Osmosis & Blue-Ocean 10/10 Homogeneous FULL batches (0.0 self-corr!)
+            # 1. Verified Osmosis & Blue-Ocean 10/10 Homogeneous FULL PV baseline batches (0.0 self-corr!)
             blue_ocean_targets = [
                 ("EUR", "COUNTRY", 4, 134.0),
                 ("GBR", "SUBINDUSTRY", 4, 133.0),
@@ -736,17 +741,6 @@ class AlphaFactoryV2:
                 ("AMR", "COUNTRY", 4, 122.0),
                 *( [("CHN", "SECTOR", 4, 120.0)] if os.getenv("BRAIN_ALLOW_CHN_EXPLORE", "0").strip() in ("1", "true", "TRUE") else [] ),  # P209_GUARD_CHN_FAST_START
             ]
-            # Universal non-PV fundamental/quality FULL seeds so Pyramid categories light immediately outside USA
-            _non_pv_pyr_seeds = (
-                ("FUND_CAPEX_CAP", "group_rank(ts_zscore(ts_delta(ts_backfill(capex, 60) / (cap + 1.0), 2), 20), subindustry)"),
-                ("FUND_EBITDA_EV", "winsorize(group_rank(ts_backfill(ebitda, 60) / (abs(ts_backfill(enterprise_value, 60)) + 1.0), subindustry), std=3)"),
-                ("FUND_CFO_ASSETS", "group_neutralize(ts_zscore(ts_backfill(cashflow_op, 60) / (abs(ts_backfill(assets, 60)) + 1.0), 63), industry)"),
-                ("FUND_OPINC_EQ", "group_rank(ts_rank(ts_backfill(operating_income, 60) / (abs(ts_backfill(equity, 60)) + 1.0), 126), subindustry)"),
-                ("FUND_DEBT_EQ", "winsorize(group_rank(-(ts_backfill(debt, 60) / (abs(ts_backfill(equity, 60)) + 1.0)), industry), std=3)"),
-                ("FUND_ACCRUAL", "group_neutralize(ts_zscore((ts_backfill(cashflow_op, 60) - ts_backfill(operating_income, 60)) / (abs(ts_backfill(assets, 60)) + 1.0), 63), subindustry)"),
-                ("FUND_CURR_CAP", "group_rank(ts_zscore(ts_delta(ts_backfill(assets_curr, 60) / (cap + 1.0), 2), 20), subindustry)"),
-                ("FUND_MARGIN_TR", "hump(group_rank(ts_zscore(ts_backfill(operating_income, 60) / (abs(ts_backfill(sales, 60)) + 1.0), 63), industry), hump=0.002)"),
-            )
             for reg, neut, dec, base_prio in blue_ocean_targets:
                 sett = _sanitize_settings(
                     reg,
@@ -770,30 +764,8 @@ class AlphaFactoryV2:
                         skip_diversity=True,
                     ):
                         added += 1
-                if reg in ("EUR", "GBR", "IND", "ASI", "GLB", "JPN"):
-                    fund_sett = _sanitize_settings(
-                        reg,
-                        neut=neut,
-                        decay=6,
-                        quick_mode=False,
-                        delay=1,
-                        dataset_id="fundamental_core",
-                        nan_handling="ON",
-                    )
-                    for idx, (ftag, fexpr) in enumerate(_non_pv_pyr_seeds):
-                        if self._enqueue_item(
-                            conn,
-                            queue_type="FULL_PROMOTE",
-                            expr=fexpr,
-                            settings=fund_sett,
-                            priority=base_prio + 2.0 - idx * 0.05,
-                            dataset_id="fundamental_core",
-                            archetype=ftag,
-                            skip_diversity=True,
-                        ):
-                            added += 1
 
-            # 2. Top CONSULTANT_RESERVE decay/turnover rescue batch (USA + Osmosis cross-region 2X rescue)
+            # 2. Top CONSULTANT_RESERVE decay/turnover rescue in each alpha's OWN verified region (no cross-region unknown_variable!)
             cand_paths: list[Path] = []
             if vault_json_path:
                 cand_paths.append(Path(vault_json_path))
@@ -805,21 +777,15 @@ class AlphaFactoryV2:
                         vdata = json.loads(vp.read_text(encoding="utf-8"))
                         reserves = vdata.get("consultant_reserve") or []
                         reserves = sorted(reserves, key=lambda x: float(x.get("sharpe") or 0.0), reverse=True)
-                        # Port top reserves into USA AND top Osmosis sprint regions (EUR, GBR, IND, ASI, GLB)
-                        _rescue_targets = [
-                            ("EUR", "CROWDING"),
-                            ("GBR", "CROWDING"),
-                            ("IND", "SUBINDUSTRY"),
-                            ("ASI", "CROWDING"),
-                            ("GLB", "FAST"),
-                            ("USA", "SUBINDUSTRY"),
-                        ]
                         rescued = 0
-                        for item in reserves[:24]:
-                            if rescued >= 24:
+                        for item in reserves[:40]:
+                            if rescued >= 15:
                                 break
                             r_expr = str(item.get("expression") or "").strip()
-                            r_reg = str(item.get("region") or "").strip().upper()
+                            r_sett = item.get("settings") if isinstance(item.get("settings"), dict) else {}
+                            r_reg = str(item.get("region") or r_sett.get("region") or "USA").strip().upper() or "USA"
+                            if r_reg not in REGION_CONFIGS or (r_reg == "CHN" and os.getenv("BRAIN_ALLOW_CHN_EXPLORE", "0").strip() not in ("1", "true", "TRUE")):
+                                continue
                             r_id = str(item.get("alpha_id") or "")
                             r_sh = float(item.get("sharpe") or 0.0)
                             if not r_expr or r_sh < 1.50:
@@ -831,11 +797,10 @@ class AlphaFactoryV2:
                                     healed_expr = f"ts_decay_linear({r_expr}, 6)"
                             else:
                                 healed_expr = f"hump(ts_decay_linear({r_expr}, 6), hump=0.001)"
-                            _t_reg, _t_neut = _rescue_targets[rescued % len(_rescue_targets)]
-                            if r_reg in REGION_CONFIGS and r_reg != "USA":
-                                _t_reg, _t_neut = r_reg, REGION_CONFIGS[r_reg]["neuts"][0]
+                            _neuts = REGION_CONFIGS[r_reg]["neuts"]
+                            _t_neut = _neuts[rescued % min(3, len(_neuts))]
                             _r_sett = _sanitize_settings(
-                                _t_reg,
+                                r_reg,
                                 neut=_t_neut,
                                 decay=8,
                                 quick_mode=False,
@@ -1095,7 +1060,10 @@ class AlphaFactoryV2:
         reg_u = str(region or "USA").upper()
         cfg = REGION_CONFIGS.get(reg_u, REGION_CONFIGS["USA"])
         valid_ds = {
-            ds: [f for f in fields if is_usable_numeric_field(f) and f.lower().replace("vec:", "") not in self._quarantined_fields]
+            ds: [
+                f for f in fields
+                if is_usable_numeric_field(f) and (reg_u, f.lower().replace("vec:", "")) not in self._quarantined_fields
+            ]
             for ds, fields in (datasets_fields or {}).items()
             if not self._is_dataset_quarantined(reg_u, ds)
         }
@@ -1150,6 +1118,8 @@ class AlphaFactoryV2:
             }
             if reg_u in ("ASI", "EUR", "GLB", "IND", "JPN", "GBR", "DEU", "USA", "KOR", "TWN", "HKG") and (self._dispatch_counter % 3 != 0):  # P246_PP_67PCT_BIAS
                 archs.sort(key=lambda item: (0 if str(item[0]) in _compact_ids else 1))
+            arch_batch_counts: dict[str, int] = defaultdict(int)
+            max_per_arch = max(2, min(3, lim // 3))
             for ds_id in chosen_datasets:
                 if len(batch) >= lim:
                     break
@@ -1166,6 +1136,8 @@ class AlphaFactoryV2:
                     for arch_id, arch_fn in archs:
                         if len(batch) >= lim:
                             break
+                        if arch_batch_counts[arch_id] >= max_per_arch:
+                            continue
                         if (raw_f, arch_id) in used_pairs:
                             continue
                         grp = "country" if (reg_u in ("EUR", "ASI", "GLB") and (f_idx % 3 == 0)) else ("subindustry" if (f_idx % 2 == 0) else "industry")
@@ -1194,6 +1166,7 @@ class AlphaFactoryV2:
                             continue
                         self._tried_hashes.add(sh)
                         used_pairs.add((raw_f, arch_id))
+                        arch_batch_counts[arch_id] += 1
                         tried_insert.append((sh, reg_u, ds_id, arch_id, "STAGE1", expr, now_iso))
                         batch.append(
                             {
@@ -1418,8 +1391,11 @@ class AlphaFactoryV2:
                     m_unk = re.search(r'unknown variable\s+"([A-Za-z_][A-Za-z0-9_]*)"', err_s, re.I)
                     if m_unk:
                         bad_f = m_unk.group(1).lower()
-                        self._quarantined_fields.add(bad_f)
-                        conn.execute("INSERT OR IGNORE INTO afv2_quarantine VALUES (?, 'unknown_variable', ?)", (bad_f, now_iso))
+                        self._quarantined_fields.add((reg, bad_f))
+                        conn.execute(
+                            "INSERT OR IGNORE INTO afv2_quarantine VALUES (?, 'unknown_variable', ?)",
+                            (f"fld:{reg}:{bad_f}", now_iso),
+                        )
                     continue
 
                 ds_batch_counts[(reg, ds_id)][0] += 1
@@ -1634,23 +1610,34 @@ class AlphaFactoryV2:
                         dataset_id=ds_id,
                         nan_handling=sett.get("nanHandling"),
                     )
-                    heal_list: list[tuple[str, str]] = []
-                    if not corr_ok:
+                    heal_list: list[tuple[str, str, dict[str, Any] | None]] = []
+                    _chk_u = " ".join(str(c).upper() for c in failed_chks)
+                    if not corr_ok or "CORR" in _chk_u:
+                        _alt_neuts = [n for n in ("CROWDING", "FAST", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM") if n in cfg["neuts"] and n != heal_sett.get("neutralization")]
+                        if _alt_neuts:
+                            _s_2x = _sanitize_settings(reg, neut=_alt_neuts[0], decay=4, quick_mode=False, dataset_id=ds_id, nan_handling=sett.get("nanHandling"))
+                            heal_list.append((expr, f"HEAL_2X_{_alt_neuts[0]}", _s_2x))
                         heal_list.extend([
-                            (f"group_neutralize(vector_neut(winsorize(rank({expr}), std=3.5), rank(returns)), industry)", "HEAL_CORR_VNEUT"),
-                            (f"group_neutralize(ts_regression(winsorize(rank({expr}), std=3.5), log(cap + 1.0), 60, lag=0, rettype=0), sector)", "HEAL_CORR_CAPREG"),
+                            (f"group_neutralize(vector_neut(winsorize(rank({expr}), std=3.5), rank(returns)), industry)", "HEAL_CORR_VNEUT", None),
+                            (f"group_neutralize(ts_regression(winsorize(rank({expr}), std=3.5), log(cap + 1.0), 60, lag=0, rettype=0), sector)", "HEAL_CORR_CAPREG", None),
                         ])
-                    if (to > cfg["max_to"] or fit < 1.00) and not contains_turnover_wrapper(expr):
+                    if "CONCENTRATED_WEIGHT" in _chk_u:
+                        _s_cw = dict(heal_sett)
+                        _s_cw["truncation"] = 0.03
+                        heal_list.append((f"winsorize(group_rank({expr}, subindustry), std=2.5)", "HEAL_CONC_WT", _s_cw))
+                    if "SUB_UNIVERSE" in _chk_u or "ROBUST_UNIVERSE" in _chk_u:
+                        heal_list.append((f"group_rank({expr}, subindustry)", "HEAL_SUB_UNIV", None))
+                    if (to > cfg["max_to"] or fit < 1.00 or "TURNOVER" in _chk_u) and not contains_turnover_wrapper(expr):
                         heal_list.extend([
-                            (f"ts_target_tvr_decay({expr}, lambda_min=0, lambda_max=1, target_tvr=0.22)", "HEAL_TO_TARGET"),
-                            (f"hump(ts_decay_linear({expr}, 8), hump=0.001)", "HEAL_TO_HUMP8"),
+                            (f"ts_target_tvr_decay({expr}, lambda_min=0, lambda_max=1, target_tvr=0.22)", "HEAL_TO_TARGET", None),
+                            (f"hump(ts_decay_linear({expr}, 8), hump=0.001)", "HEAL_TO_HUMP8", None),
                         ])
-                    for h_expr, h_tag in heal_list:
+                    for h_expr, h_tag, h_custom_sett in heal_list:
                         if self._enqueue_item(
                             conn,
                             queue_type="HEALER",
                             expr=h_expr,
-                            settings=heal_sett,
+                            settings=(h_custom_sett or heal_sett),
                             priority=50.0 + sh,
                             dataset_id=ds_id,
                             archetype=h_tag,
@@ -1662,7 +1649,7 @@ class AlphaFactoryV2:
             for (reg_k, ds_k), (ok_c, fail_c) in ds_batch_counts.items():
                 if ok_c == 0 and fail_c >= 3:
                     self._ds_fail_streak[(reg_k, ds_k)] += 1
-                    _is_sparse = _dataset_priority_tier(ds_k) >= 3
+                    _is_sparse = _dataset_priority_tier(ds_k) >= 2
                     _thresh = 1 if _is_sparse else 2
                     _q_hrs = 4.0 if _is_sparse else 6.0
                     if self._ds_fail_streak[(reg_k, ds_k)] >= _thresh:
