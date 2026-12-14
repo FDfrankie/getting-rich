@@ -35,6 +35,9 @@ class CrossSectionalCryptoAlpha:
         beta_window: int = 72,
         mom_window: int = 168,
         fib_window: int = 120,
+        resid_window: int = 12,
+        ic_lookback: int = 24,
+        ic_threshold: float = 0.02,
         alpha_mode: str = "fib_trend_invvol",
         funding_z_window: int = 168,
         target_ann_vol: float = 0.35,
@@ -46,6 +49,9 @@ class CrossSectionalCryptoAlpha:
         self.beta_window = int(beta_window)
         self.mom_window = int(mom_window)
         self.fib_window = max(20, int(fib_window))
+        self.resid_window = max(4, int(resid_window))
+        self.ic_lookback = max(12, int(ic_lookback))
+        self.ic_threshold = max(0.0, float(ic_threshold))
         self.alpha_mode = str(alpha_mode or "fib_trend_invvol").strip().lower()
         self.funding_z_window = int(funding_z_window)
         self.target_ann_vol = float(target_ann_vol)
@@ -63,11 +69,12 @@ class CrossSectionalCryptoAlpha:
         fundings: dict[str, pd.Series] = {}
         basis_map: dict[str, pd.Series] = {}
         oi_chg: dict[str, pd.Series] = {}
-        min_bars = (
-            max(self.fib_window, 60) + 5
-            if self.alpha_mode == "fib_trend_invvol"
-            else max(self.beta_window, self.mom_window) + 5
-        )
+        if self.alpha_mode == "adaptive_ic_resid":
+            min_bars = max(self.resid_window + self.ic_lookback + 10, 60)
+        elif self.alpha_mode == "fib_trend_invvol":
+            min_bars = max(self.fib_window, 60) + 5
+        else:
+            min_bars = max(self.beta_window, self.mom_window) + 5
 
         for sym, raw_df in ohlcv_map.items():
             if raw_df is None or len(raw_df) < min_bars:
@@ -108,7 +115,43 @@ class CrossSectionalCryptoAlpha:
         factor_vals: dict[str, float] = {}
         realized_vol: dict[str, float] = {}
 
-        if self.alpha_mode == "fib_trend_invvol":
+        confidence_scale = 1.0
+        if self.alpha_mode == "adaptive_ic_resid":
+            # Strictly causal 48h residual-return rank IC regime switch:
+            # flips dynamically between Cross-Sectional Momentum (IC >= +th) and Mean-Reversion (IC <= -th),
+            # standing down (0.0 weights) inside pure noise bands |IC| < ic_threshold.
+            bench_series = (
+                ret_panel[self.benchmark_symbol]
+                if self.benchmark_symbol in ret_panel.columns
+                else ret_panel.mean(axis=1)
+            )
+            resid_panel = ret_panel.sub(bench_series, axis=0)
+            raw_fac = resid_panel.rolling(self.resid_window, min_periods=max(4, self.resid_window // 2)).sum()
+            shifted_fac = raw_fac.shift(1)
+            ic_vals: list[float] = []
+            tail_start = max(0, len(ret_panel) - self.ic_lookback)
+            for idx_i in range(tail_start, len(ret_panel)):
+                f_row = shifted_fac.iloc[idx_i]
+                r_row = ret_panel.iloc[idx_i]
+                valid = f_row.notna() & r_row.notna()
+                if int(valid.sum()) >= 3 and float(f_row[valid].std()) > 1e-12 and float(r_row[valid].std()) > 1e-12:
+                    corr_v = float(f_row[valid].corr(r_row[valid], method="spearman"))
+                    if np.isfinite(corr_v):
+                        ic_vals.append(corr_v)
+            mean_ic = float(np.mean(ic_vals)) if len(ic_vals) >= 8 else 0.0
+            if self.ic_threshold > 0.0 and abs(mean_ic) < self.ic_threshold:
+                return {sym: 0.0 for sym in ohlcv_map}
+            sign_dir = 1.0 if mean_ic >= 0.0 else -1.0
+            confidence_scale = max(0.35, min(1.0, abs(mean_ic) / 0.04)) if self.ic_threshold > 0.0 else 1.0
+            last_row = raw_fac.iloc[-1]
+            for sym in price_panel.columns:
+                r = ret_panel[sym].dropna()
+                vol = float(r.tail(60).std(ddof=1) * np.sqrt(self.bars_per_year))
+                val = float(last_row.get(sym, np.nan))
+                if np.isfinite(vol) and vol > 1e-6 and np.isfinite(val):
+                    factor_vals[sym] = sign_dir * val
+                    realized_vol[sym] = vol
+        elif self.alpha_mode == "fib_trend_invvol":
             for sym in price_panel.columns:
                 r = ret_panel[sym].dropna()
                 vol = float(r.tail(60).std(ddof=1) * np.sqrt(self.bars_per_year))
@@ -221,7 +264,7 @@ class CrossSectionalCryptoAlpha:
             lev_corr = float(tail_r.corr(tail_r.abs()))
             if np.isfinite(lev_corr) and lev_corr > 0.05:
                 eff_target_vol *= max(0.75, 1.0 - min(0.25, lev_corr * 0.5))
-        scale = min(1.5, eff_target_vol / port_vol)
+        scale = min(1.5, eff_target_vol / port_vol) * confidence_scale
         w_final = (w_ser * scale).clip(-self.max_weight_per_asset, self.max_weight_per_asset)
         # P151 / P229: Preserve dollar-neutrality after weight clipping (2-pass residual recenter)
         for _ in range(2):
@@ -240,16 +283,17 @@ class CrossSectionalStatArbRunner:
         *,
         universe: Sequence[str] = STATARB_ALT_UNIVERSE,
         excluded_symbols: Sequence[str] = (),
-        rebalance_interval_sec: float = 24.0 * 3600.0,
-        gross_sleeve_pct: float = 0.25,
+        rebalance_interval_sec: float = 12.0 * 3600.0,
+        gross_sleeve_pct: float = 0.35,
         min_trade_notional_usdt: float = 25.0,
         state_path: str | Path | None = None,
         order_manager: Any | None = None,
         leg_stop_loss_pct: float | None = None,
         leg_take_profit_pct: float | None = None,
         min_rebalance_edge_bps: float = 7.0,
+        alpha_mode: str | None = None,
     ) -> None:
-        # P274_PROFIT_LOCK_AND_SAFETY
+        # P274_PROFIT_LOCK_AND_SAFETY + P277_ADAPTIVE_IC_RESID
         self.order_manager = order_manager
         self.min_rebalance_edge_bps = max(0.0, float(min_rebalance_edge_bps))
         _env_sl = float(os.getenv("STATARB_LEG_STOP_LOSS_PCT", "0.05") or "0.05")
@@ -265,9 +309,13 @@ class CrossSectionalStatArbRunner:
         self.min_trade_notional_usdt = max(10.0, float(min_trade_notional_usdt))
         state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR", "") or "data_persistence")
         self.state_path = Path(state_path) if state_path else (state_dir / "statarb_rebalance_state.json")
+        resolved_mode = str(alpha_mode or os.getenv("STATARB_ALPHA_MODE", "adaptive_ic_resid") or "adaptive_ic_resid").strip().lower()
         self.engine = CrossSectionalCryptoAlpha(
             fib_window=120,
-            alpha_mode="fib_trend_invvol",
+            resid_window=12,
+            ic_lookback=24,
+            ic_threshold=0.02,
+            alpha_mode=resolved_mode,
             bars_per_year=2190.0,
             long_short_quantile=0.30,
             max_weight_per_asset=0.25,
@@ -342,7 +390,12 @@ class CrossSectionalStatArbRunner:
         now_ts = time.time()
         gross_budget = max(0.0, float(account_equity)) * self.gross_sleeve_pct
         sum_abs = sum(abs(v) for v in weights.values())
-        if sum_abs <= 1e-6 or gross_budget <= 0.0:
+        if gross_budget <= 0.0:
+            self._save_state(weights, now_ts)
+            return weights
+        if sum_abs <= 1e-6 and (adapter is None or "LOCAL_PAPER" in str(mode_str).upper()):
+            if bot_logger:
+                bot_logger.info(f"[STATARB_FIB_PAPER] budget={gross_budget:.2f} USDT weights={weights}")
             self._save_state(weights, now_ts)
             return weights
 
@@ -385,7 +438,7 @@ class CrossSectionalStatArbRunner:
             px = float(pd.to_numeric(panel[sym]["Close"], errors="coerce").iloc[-1])
             if px <= 0.0 or not np.isfinite(px):
                 continue
-            target_notional = (w / sum_abs) * gross_budget
+            target_notional = ((w / sum_abs) * gross_budget) if sum_abs > 1e-6 else 0.0
             cur_notional = remote_pos.get(sym, 0.0) * px
             delta_notional = target_notional - cur_notional
             if abs(delta_notional) < self.min_trade_notional_usdt:

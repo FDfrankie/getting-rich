@@ -1628,11 +1628,39 @@ class BrainSubmitAPIMixin:
                         d for d in _enriched_dicts
                         if safe_float(d.get("fitness"), 0.0) >= 0.50 or safe_float(d.get("sharpe"), 0.0) >= 1.25
                     ]
+                _pyr_counts: dict[tuple[str, int, str], int] = {}
+                _reg_counts: dict[tuple[str, int], int] = {}
+                try:
+                    _cs = open_managed_connection(db_p, timeout=3.0)
+                    try:
+                        for _pr, _pd, _pc in _cs.execute(
+                            "SELECT UPPER(COALESCE(region,'USA')), COALESCE(delay,1), LOWER(COALESCE(pyramid_category,'')) FROM brain_daily_submissions"
+                        ).fetchall():
+                            _k_rd = (str(_pr), int(_pd))
+                            _reg_counts[_k_rd] = _reg_counts.get(_k_rd, 0) + 1
+                            if _pc:
+                                _pyr_counts[(str(_pr), int(_pd), str(_pc))] = _pyr_counts.get((str(_pr), int(_pd), str(_pc)), 0) + 1
+                    finally:
+                        _cs.close()
+                except Exception:
+                    pass
+
                 def _pre_shortlist_key(x: dict[str, Any]) -> tuple[int, int, float]:
-                    _xr = str(x.get("region") or (x.get("settings") or {}).get("region") or "").strip().upper()
+                    _xsett = x.get("settings") if isinstance(x.get("settings"), dict) else {}
+                    _xr = str(x.get("region") or _xsett.get("region") or "").strip().upper()
+                    _xd = safe_int(x.get("delay") if x.get("delay") is not None else _xsett.get("delay"), 1)
+                    _xcat = str(x.get("category") or x.get("pyramid_category") or "").strip().lower()
                     _xmg_raw = safe_float(x.get("margin"), 0.0)
                     _xmg_bps = (_xmg_raw * 10000.0) if abs(_xmg_raw) < 0.5 else _xmg_raw
                     _xbase = safe_float(x.get("fitness"), 0.0) * 1.5 + safe_float(x.get("sharpe"), 0.0)
+                    # P277 Genius Pyramid & Osmosis (>=3 scopes x >=10 alphas) utility bonus
+                    _pyr_have = _pyr_counts.get((_xr, _xd, _xcat), 0) if _xcat else 0
+                    if _pyr_have == 2:
+                        _xbase += 0.60  # Completes a 3-alpha Genius Pyramid!
+                    elif _pyr_have == 1:
+                        _xbase += 0.30
+                    if _xr in ("EUR", "GBR", "IND", "ASI", "GLB", "USA") and _reg_counts.get((_xr, _xd), 0) < 10:
+                        _xbase += 0.25  # Advances an Osmosis target scope toward 10+ alphas
                     _tier_prio = 1 if int(x.get("_p221_tier", 0) or 0) == 0 else 0
                     if _xr == "CHN":
                         return (3 if _xmg_bps >= 20.0 else 2, _tier_prio, _xbase)

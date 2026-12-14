@@ -117,14 +117,15 @@ def _default_nan_handling(dataset_id: str) -> str:
 
 
 def _dataset_priority_tier(dataset_id: str) -> int:
+    """Rank high-reliability non-PV datasets (Tier 0) ahead of pure PV (Tier 1) and sparse events (Tier 2)."""
     ds = str(dataset_id or "").strip().lower()
-    if ds in ("pv1", "pv"):
-        return 0
-    if any(ds.startswith(p) for p in _HIGH_RELIABILITY_DS_PREFIXES):
+    if ds in ("pv1", "pv", "price_volume", "afv2_blue_ocean_pv"):
         return 1
+    if any(ds.startswith(p) for p in _HIGH_RELIABILITY_DS_PREFIXES):
+        return 0
     if any(ds.startswith(p) for p in _SPARSE_EVENT_DS_PREFIXES):
-        return 3
-    return 2
+        return 2
+    return 1
 
 
 def get_active_regions() -> list[str]:
@@ -171,10 +172,11 @@ def get_weighted_region_ring() -> list[str]:
     """P218_OSMOSIS_PYRAMID_SCHEDULER: Boost blank-pyramid Sprint regions (ASI/EUR/GLB/USA/IND/JPN)."""
     allow_chn = os.getenv("BRAIN_ALLOW_CHN_EXPLORE", "0").strip() in ("1", "true", "TRUE")
     base = [r for r in get_active_regions() if allow_chn or r != "CHN"]
-    sprint_raw = os.getenv("BRAIN_OSMOSIS_SPRINT_REGIONS", "ASI,EUR,GLB,USA").strip()
-    sprint_regs = {x.strip().upper() for x in sprint_raw.split(",") if x.strip()} or {"ASI", "EUR"}
-    secondary_blue = {"IND", "JPN", "DEU", "GBR"}
-    # Boost regions with blank pyramids in live brain_pending_status.json
+    # P277_GENIUS_OSMOSIS_RING: Concentrate 3+ Osmosis scopes (>=10 alphas/scope) & blank Pyramids
+    # across EUR, GBR, IND, ASI, GLB, USA before sparsely yielding to DEU/JPN/AMR.
+    sprint_raw = os.getenv("BRAIN_OSMOSIS_SPRINT_REGIONS", "EUR,GBR,IND,ASI,GLB").strip()
+    sprint_regs = {x.strip().upper() for x in sprint_raw.split(",") if x.strip()} or {"EUR", "GBR", "IND", "ASI"}
+    secondary_blue = {"USA", "JPN", "DEU"}
     deficit_regs: set[str] = set()
     try:
         bps_p = Path(__file__).resolve().parents[1] / "data_persistence" / "brain_pending_status.json"
@@ -189,9 +191,9 @@ def get_weighted_region_ring() -> list[str]:
         pass
     ring: list[str] = []
     for r in base:
-        copies = 3 if (r in sprint_regs or r in deficit_regs & {"EUR", "GLB", "ASI", "USA"}) else (2 if r in secondary_blue else 1)
+        copies = 4 if r in sprint_regs else (2 if (r in secondary_blue or r in deficit_regs) else 1)
         ring.extend([r] * copies)
-    return ring or ["ASI", "EUR", "GLB", "USA", "IND", "JPN"]
+    return ring or ["EUR", "GBR", "IND", "ASI", "GLB", "USA", "JPN"]
 
 
 def is_usable_numeric_field(raw_field: str) -> bool:
@@ -722,15 +724,29 @@ class AlphaFactoryV2:
         added = 0
 
         with self._connect() as conn:
-            # 1. Zero-submitted Blue-Ocean 10/10 Homogeneous FULL batches (0.0 self-corr!)
+            # 1. Zero/low-submitted Osmosis & Blue-Ocean 10/10 Homogeneous FULL batches (0.0 self-corr!)
             blue_ocean_targets = [
-                ("JPN", "SUBINDUSTRY", 4, 130.0),
-                ("ASI", "COUNTRY", 4, 128.0),
-                ("GLB", "COUNTRY", 4, 126.0),
+                ("EUR", "COUNTRY", 4, 134.0),
+                ("GBR", "SUBINDUSTRY", 4, 133.0),
+                ("IND", "SUBINDUSTRY", 4, 132.0),
+                ("ASI", "COUNTRY", 4, 131.0),
+                ("GLB", "COUNTRY", 4, 130.0),
+                ("JPN", "SUBINDUSTRY", 4, 128.0),
                 ("DEU", "INDUSTRY", 4, 124.0),
                 ("AMR", "COUNTRY", 4, 122.0),
                 *( [("CHN", "SECTOR", 4, 120.0)] if os.getenv("BRAIN_ALLOW_CHN_EXPLORE", "0").strip() in ("1", "true", "TRUE") else [] ),  # P209_GUARD_CHN_FAST_START
             ]
+            # Universal non-PV fundamental/quality FULL seeds so Pyramid categories light immediately outside USA
+            _non_pv_pyr_seeds = (
+                ("FUND_CAPEX_CAP", "group_rank(ts_zscore(ts_delta(ts_backfill(capex, 60) / (cap + 1.0), 2), 20), subindustry)"),
+                ("FUND_EBITDA_EV", "winsorize(group_rank(ts_backfill(ebitda, 60) / (abs(ts_backfill(enterprise_value, 60)) + 1.0), subindustry), std=3)"),
+                ("FUND_CFO_ASSETS", "group_neutralize(ts_zscore(ts_backfill(cashflow_op, 60) / (abs(ts_backfill(assets, 60)) + 1.0), 63), industry)"),
+                ("FUND_OPINC_EQ", "group_rank(ts_rank(ts_backfill(operating_income, 60) / (abs(ts_backfill(equity, 60)) + 1.0), 126), subindustry)"),
+                ("FUND_DEBT_EQ", "winsorize(group_rank(-(ts_backfill(debt, 60) / (abs(ts_backfill(equity, 60)) + 1.0)), industry), std=3)"),
+                ("FUND_ACCRUAL", "group_neutralize(ts_zscore((ts_backfill(cashflow_op, 60) - ts_backfill(operating_income, 60)) / (abs(ts_backfill(assets, 60)) + 1.0), 63), subindustry)"),
+                ("FUND_CURR_CAP", "group_rank(ts_zscore(ts_delta(ts_backfill(assets_curr, 60) / (cap + 1.0), 2), 20), subindustry)"),
+                ("FUND_MARGIN_TR", "hump(group_rank(ts_zscore(ts_backfill(operating_income, 60) / (abs(ts_backfill(sales, 60)) + 1.0), 63), industry), hump=0.002)"),
+            )
             for reg, neut, dec, base_prio in blue_ocean_targets:
                 sett = _sanitize_settings(
                     reg,
@@ -754,42 +770,85 @@ class AlphaFactoryV2:
                         skip_diversity=True,
                     ):
                         added += 1
+                if reg in ("EUR", "GBR", "IND", "ASI", "GLB", "JPN"):
+                    fund_sett = _sanitize_settings(
+                        reg,
+                        neut=neut,
+                        decay=6,
+                        quick_mode=False,
+                        delay=1,
+                        dataset_id="fundamental_core",
+                        nan_handling="ON",
+                    )
+                    for idx, (ftag, fexpr) in enumerate(_non_pv_pyr_seeds):
+                        if self._enqueue_item(
+                            conn,
+                            queue_type="FULL_PROMOTE",
+                            expr=fexpr,
+                            settings=fund_sett,
+                            priority=base_prio + 2.0 - idx * 0.05,
+                            dataset_id="fundamental_core",
+                            archetype=ftag,
+                            skip_diversity=True,
+                        ):
+                            added += 1
 
-            # 2. Top CONSULTANT_RESERVE decay/turnover rescue batch (homogeneous USA/EUR FULL)
+            # 2. Top CONSULTANT_RESERVE decay/turnover rescue batch (USA + Osmosis cross-region 2X rescue)
             cand_paths: list[Path] = []
             if vault_json_path:
                 cand_paths.append(Path(vault_json_path))
             cand_paths.append(self.db_path.parent / "qualified_alpha_formulas_vault.json")
+            cand_paths.append(Path(__file__).resolve().parents[1] / "data_persistence" / "qualified_alpha_formulas_vault.json")
             for vp in cand_paths:
                 if vp.exists():
                     try:
                         vdata = json.loads(vp.read_text(encoding="utf-8"))
                         reserves = vdata.get("consultant_reserve") or []
                         reserves = sorted(reserves, key=lambda x: float(x.get("sharpe") or 0.0), reverse=True)
-                        # Group top reserves by region and emit clean homogeneous decay-rescued FULL variants
-                        usa_sett = _sanitize_settings("USA", neut="SUBINDUSTRY", decay=8, quick_mode=False, delay=1, dataset_id="reserve_rescue", nan_handling="ON")
+                        # Port top reserves into USA AND top Osmosis sprint regions (EUR, GBR, IND, ASI, GLB)
+                        _rescue_targets = [
+                            ("EUR", "CROWDING"),
+                            ("GBR", "CROWDING"),
+                            ("IND", "SUBINDUSTRY"),
+                            ("ASI", "CROWDING"),
+                            ("GLB", "FAST"),
+                            ("USA", "SUBINDUSTRY"),
+                        ]
                         rescued = 0
-                        for item in reserves[:25]:
-                            if rescued >= 10:
+                        for item in reserves[:24]:
+                            if rescued >= 24:
                                 break
                             r_expr = str(item.get("expression") or "").strip()
-                            r_reg = str(item.get("region") or "USA").upper()
+                            r_reg = str(item.get("region") or "").strip().upper()
                             r_id = str(item.get("alpha_id") or "")
                             r_sh = float(item.get("sharpe") or 0.0)
-                            if not r_expr or r_reg != "USA" or r_sh < 1.50:
+                            if not r_expr or r_sh < 1.50:
                                 continue
                             if contains_turnover_wrapper(r_expr):
                                 if "ts_decay_linear(" in r_expr.lower():
-                                    continue
-                                healed_expr = f"ts_decay_linear({r_expr}, 6)"
+                                    healed_expr = r_expr
+                                else:
+                                    healed_expr = f"ts_decay_linear({r_expr}, 6)"
                             else:
                                 healed_expr = f"hump(ts_decay_linear({r_expr}, 6), hump=0.001)"
+                            _t_reg, _t_neut = _rescue_targets[rescued % len(_rescue_targets)]
+                            if r_reg in REGION_CONFIGS and r_reg != "USA":
+                                _t_reg, _t_neut = r_reg, REGION_CONFIGS[r_reg]["neuts"][0]
+                            _r_sett = _sanitize_settings(
+                                _t_reg,
+                                neut=_t_neut,
+                                decay=8,
+                                quick_mode=False,
+                                delay=1,
+                                dataset_id="reserve_rescue",
+                                nan_handling="ON",
+                            )
                             if self._enqueue_item(
                                 conn,
                                 queue_type="FULL_PROMOTE",
                                 expr=healed_expr,
-                                settings=usa_sett,
-                                priority=135.0 + min(5.0, r_sh),
+                                settings=_r_sett,
+                                priority=136.0 + min(5.0, r_sh),
                                 dataset_id="reserve_rescue",
                                 archetype="RES_HUMP_DECAY6",
                                 source_alpha_id=r_id,
@@ -967,6 +1026,7 @@ class AlphaFactoryV2:
             except Exception:
                 pass
         cat_submitted: dict[str, int] = defaultdict(int)
+        reg_submitted_total = 0
         try:
             tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             if "brain_candidate_pool" in tbls:
@@ -977,9 +1037,19 @@ class AlphaFactoryV2:
                         (reg_u_target,),
                     ).fetchall():
                         cat_submitted[_infer_dataset_category(str(row[0] or ""))] += 1
+                        reg_submitted_total += 1
+            if "brain_daily_submissions" in tbls:
+                for row in conn.execute(
+                    "SELECT pyramid_category FROM brain_daily_submissions WHERE UPPER(COALESCE(region,'USA')) = ?",
+                    (reg_u_target,),
+                ).fetchall():
+                    _pcat = str(row[0] or "").strip().lower() or "other"
+                    cat_submitted[_pcat] = max(cat_submitted[_pcat], 1)
+                    reg_submitted_total += 1
         except Exception:
             pass
 
+        osmosis_target_reg = reg_u_target in ("EUR", "GBR", "IND", "ASI", "GLB", "USA")
         scored: list[tuple[int, float, str]] = []
         for ds in dataset_ids:
             if self._is_dataset_quarantined(region, ds):
@@ -987,17 +1057,21 @@ class AlphaFactoryV2:
             tier = _dataset_priority_tier(ds)
             p, rs, _h = stats_map.get(ds, (0, 0.0, 0))
             if p == 0:
-                score = 2.2 + random.random() * 0.25
+                score = 2.4 + random.random() * 0.25
             else:
                 score = (rs / float(p)) + 1.35 * math.sqrt(math.log(float(total_pulls + 1)) / float(p))
             cat = _infer_dataset_category(ds)
             sub_cnt = cat_submitted.get(cat, 0)
-            if 1 <= sub_cnt < 3:
-                score += 1.50
+            if sub_cnt == 2:
+                score += 3.50  # 1 alpha away from lighting a 3-alpha Genius Pyramid!
+            elif sub_cnt == 1:
+                score += 2.50  # 2 away from lighting a Genius Pyramid
             elif sub_cnt == 0:
-                score += 0.60
+                score += 0.85
             if cat in missing_pyramid_cats:
-                score += 1.25 + (0.60 if reg_u_target in ("EUR", "GLB", "ASI", "USA") else 0.0)
+                score += 1.50 + (0.75 if osmosis_target_reg else 0.0)
+            if osmosis_target_reg and 0 < reg_submitted_total < 10 and cat != "pv":
+                score += 1.25  # Push Osmosis Scope toward >=10 Alphas
             scored.append((tier, -score, ds))
         scored.sort()
         return [ds for _, _, ds in scored]
@@ -1080,7 +1154,12 @@ class AlphaFactoryV2:
                 if len(batch) >= lim:
                     break
                 fields = list(valid_ds.get(ds_id) or [])
-                random.shuffle(fields)
+                # Prefer native MATRIX fields ahead of VEC: fields to reduce event-operator failures
+                matrix_f = [f for f in fields if not str(f).lower().startswith("vec:")]
+                vec_f = [f for f in fields if str(f).lower().startswith("vec:")]
+                random.shuffle(matrix_f)
+                random.shuffle(vec_f)
+                fields = matrix_f + vec_f
                 for f_idx, raw_f in enumerate(fields):
                     if len(batch) >= lim:
                         break

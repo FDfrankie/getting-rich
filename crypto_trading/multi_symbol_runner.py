@@ -197,6 +197,7 @@ class MultiSymbolBotManager:
         if not callable(getter):
             return dict(getattr(self, "external_positions_notional", None) or {})
         managed = {_normalize_usdt_symbol(str(getattr(b, "symbol", s)).split(":")[0]) for s, b in self.bots.items()}
+        managed |= set(getattr(self, "statarb_symbols", None) or set())
         ext: dict[str, float] = {}
         try:
             for pos in (getter() or []):

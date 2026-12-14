@@ -85,9 +85,15 @@ DEFAULT_DATASETS: tuple[str, ...] = (
 
 
 def hydrate_region_datasets_from_catalog(region_code: str) -> dict[str, list[str]]:
-    """Build offline region datasets->fields mapping from live/authenticated catalogs + core PV fields."""
+    """Build offline region datasets->fields mapping from live/authenticated catalogs + core fundamental/PV fields."""
     hydrated: dict[str, list[str]] = {
         "pv1": ["close", "open", "high", "low", "volume", "vwap", "returns", "cap", "adv20", "sharesout"],
+        # Universal non-PV fundamental MATRIX fields valid across Gold Consultant equity regions
+        "fundamental_core": [
+            "assets", "assets_curr", "liabilities", "debt", "debt_lt", "equity",
+            "sales", "ebitda", "operating_income", "cashflow_op", "capex",
+            "revenue", "net_income", "eps",
+        ],
     }
     reg_u = str(region_code or "USA").strip().upper() or "USA"
     import gzip as _gz
@@ -1720,26 +1726,45 @@ def run_headless_miner(
                 try:
                     from worldquant_brain.multi_sim_client import fetch_available_datasets, fetch_dataset_fields
                     from worldquant_brain.alpha_factory_v2 import REGION_CONFIGS as _AFV2_RCFG
-                    _priority_order = ["EUR", "ASI", "GLB", "IND", "JPN", "GBR", "DEU", "CHN", "USA", "AMR"]
+                    _priority_order = ["EUR", "GBR", "IND", "ASI", "GLB", "JPN", "DEU", "CHN", "USA", "AMR"]
                     _ordered_regs = [r for r in _priority_order if r in _afv2_active_regs()] + [
                         r for r in _afv2_active_regs() if r not in _priority_order
                     ]
+                    _preferred_cats = ("fundamental", "analyst", "model", "risk", "earnings", "option", "pv")
                     for _rg in _ordered_regs:
-                        if len(_afv2_holder["catalog"].get(_rg) or {}) >= 15:
+                        _cur_rmap = _afv2_holder["catalog"].get(_rg) or {}
+                        _non_pv_ds = sum(
+                            1 for _dk, _dv in _cur_rmap.items()
+                            if _dk not in ("pv1", "fundamental_core") and len(_dv or []) >= 5
+                        )
+                        if _non_pv_ds >= 15:
                             continue
                         _univ = _AFV2_RCFG.get(_rg, _AFV2_RCFG["USA"])["universe"]
                         try:
-                            _dss = fetch_available_datasets(client, region=_rg, universe=_univ, delay=1, limit=30) or []
-                            _dss_sorted = sorted(
-                                _dss,
-                                key=lambda d: (
-                                    -float(d.get("pyramidMultiplier") or 1.0),
-                                    -float(d.get("valueScore") or 0.0),
-                                    int(d.get("alphaCount") or 0),
-                                ),
-                            )
+                            _dss = fetch_available_datasets(client, region=_rg, universe=_univ, delay=1, limit=50) or []
+                            # Round-robin by Pyramid category prioritizing fundamental/analyst/model/risk over other/news
+                            _by_cat: dict[str, list[dict[str, Any]]] = {}
+                            for _d in _dss:
+                                _cat_v = str(_d.get("category") or "").strip().lower() or "other"
+                                _by_cat.setdefault(_cat_v, []).append(_d)
+                            for _ck_l in _by_cat.values():
+                                _ck_l.sort(
+                                    key=lambda d: (
+                                        -float(d.get("pyramidMultiplier") or 1.0),
+                                        -float(d.get("valueScore") or 0.0),
+                                        int(d.get("alphaCount") or 0),
+                                    )
+                                )
+                            _dss_balanced: list[dict[str, Any]] = []
+                            _cat_keys = [c for c in _preferred_cats if c in _by_cat] + [
+                                c for c in _by_cat.keys() if c not in _preferred_cats
+                            ]
+                            while len(_dss_balanced) < 24 and any(_by_cat.values()):
+                                for _ck in _cat_keys:
+                                    if _by_cat.get(_ck) and len(_dss_balanced) < 24:
+                                        _dss_balanced.append(_by_cat[_ck].pop(0))
                             _rmap = _afv2_holder["catalog"].setdefault(_rg, {})
-                            for _d in _dss_sorted[:18]:
+                            for _d in _dss_balanced:
                                 _did = str(_d.get("id") or "").strip()
                                 if not _did or len(_rmap.get(_did) or []) >= 10:
                                     continue
