@@ -1254,19 +1254,27 @@ class AlphaFactoryV2:
         lim = int(batch_size or self.batch_size)
         if not queue_types:
             return []
+        active_regs = tuple(get_active_regions())
+        if not active_regs:
+            return []
         placeholders = ",".join("?" for _ in queue_types)
+        reg_placeholders = ",".join("?" for _ in active_regs)
         with self._connect() as conn:
+            conn.execute(
+                f"UPDATE afv2_queue SET status = 'SKIPPED_LOCKED' WHERE status = 'PENDING' AND UPPER(region) NOT IN ({reg_placeholders})",
+                active_regs,
+            )
             rows = conn.execute(
                 f"""
                 SELECT id, sim_hash, queue_type, region, universe, delay, sim_mode, priority,
                        dataset_id, archetype, expression, settings_json, source_alpha_id
                 FROM afv2_queue
-                WHERE status = 'PENDING' AND queue_type IN ({placeholders})
+                WHERE status = 'PENDING' AND queue_type IN ({placeholders}) AND UPPER(region) IN ({reg_placeholders})
                 ORDER BY (CASE queue_type WHEN 'FULL_PROMOTE' THEN 0 WHEN 'PAIRWISE' THEN 1 WHEN 'STAGE2_EXPLOIT' THEN 2 ELSE 3 END) ASC,
                          priority DESC, id ASC
                 LIMIT 400
                 """,
-                (*queue_types,),
+                (*queue_types, *active_regs),
             ).fetchall()
             if not rows:
                 return []

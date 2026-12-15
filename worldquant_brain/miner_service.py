@@ -1311,17 +1311,34 @@ def run_headless_miner(
     _sync_interval = max(30.0, get_float_env("BRAIN_DRIVE_SYNC_INTERVAL_SEC", 180.0))
     _sync_enabled = os.getenv("BRAIN_DRIVE_SYNC_ENABLED", "true").lower() == "true" and vault_db_path is None
     _last_drive_sync: dict[str, float] = {"ts": 0.0}
+    _drive_sync_state: dict[str, bool] = {"running": False}
 
     def _maybe_sync_to_drive(force: bool = False) -> None:
         if not _sync_enabled:
             return
         now_ts = time.monotonic()
-        if not force and (now_ts - _last_drive_sync["ts"]) < _sync_interval:
+        if not force and ((now_ts - _last_drive_sync["ts"]) < _sync_interval or _drive_sync_state["running"]):
             return
         _last_drive_sync["ts"] = now_ts
-        res = sync_vault_snapshot_to_drive(vault.db_path, miner_stats=stats)
-        if res.get("status_written"):
-            print(f"[DRIVE_SYNC] Mirrored vault={res.get('db_mirrored')} pending={res.get('pending_count')}")
+        if force:
+            res = sync_vault_snapshot_to_drive(vault.db_path, miner_stats=stats)
+            if res.get("status_written"):
+                print(f"[DRIVE_SYNC] Mirrored vault={res.get('db_mirrored')} pending={res.get('pending_count')}")
+            return
+        _drive_sync_state["running"] = True
+        _stats_snap = dict(stats)
+
+        def _bg_drive_sync() -> None:
+            try:
+                res = sync_vault_snapshot_to_drive(vault.db_path, miner_stats=_stats_snap)
+                if res.get("status_written"):
+                    print(f"[DRIVE_SYNC] Mirrored vault={res.get('db_mirrored')} pending={res.get('pending_count')}", flush=True)
+            except Exception as _ds_exc:
+                _logger.debug("Background drive sync skipped: %s", _ds_exc)
+            finally:
+                _drive_sync_state["running"] = False
+
+        threading.Thread(target=_bg_drive_sync, name="brain-drive-sync-bg", daemon=True).start()
 
     _maybe_sync_to_drive(force=True)
 
@@ -1938,7 +1955,7 @@ def run_headless_miner(
     except Exception:
         pass
     _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "8") or "8")))
-    _init_cap = min(4, _max_ms_cap)
+    _init_cap = min(6, _max_ms_cap)
     if get_bool_env("BRAIN_ALPHA_FACTORY_V2", default=True) and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             from worldquant_brain.alpha_factory_v2 import AlphaFactoryV2, get_active_regions as _afv2_active_regs
@@ -2033,6 +2050,7 @@ def run_headless_miner(
     _ra_probe_state: dict[str, float] = {"last_ts": 0.0, "idx": 0}
     _bg_prescreen_state: dict[str, Any] = {"running": False, "last_ts": 0.0}
     in_flight: list[Future[list[dict[str, Any]]]] = []
+    in_flight_modes: dict[Future[list[dict[str, Any]]], str] = {}
     cooldown_until = 0.0
     auth_blocked = False
     _cookie_watch_path = (
@@ -2273,7 +2291,7 @@ def run_headless_miner(
     _dispatch_blocked_skels = _load_blocked_region_skeletons(vault.db_path)
     from worldquant_brain.corr_immune import CorrImmuneTracker as _MinerCorrImmune
     _dispatch_corr_immune = _MinerCorrImmune(vault.db_path)
-    _producer_rr: dict[str, int] = {"ai_streak": 0}
+    _producer_rr: dict[str, int] = {"ai_streak": 0, "dispatched_batches": 0}
     if not getattr(client, "offline_mode", True) and hasattr(client, "sync_corr_pnl_caches"):
         def _bg_sync_corr_caches() -> None:
             try:
@@ -2437,6 +2455,7 @@ def run_headless_miner(
                 still_running: list[Future[list[dict[str, Any]]]] = []
                 for fut in in_flight:
                     if fut.done():
+                        in_flight_modes.pop(fut, None)
                         try:
                             batch_res = fut.result()
                             if any(
@@ -2600,7 +2619,7 @@ def run_headless_miner(
                     and not os.getenv("PYTEST_CURRENT_TEST")
                     and get_bool_env("BRAIN_CONTINUOUS_LOCAL_PRESCREEN", default=True)
                     and not _bg_prescreen_state.get("running")
-                    and (time.monotonic() - float(_bg_prescreen_state.get("last_ts", 0.0))) >= 15.0
+                    and (time.monotonic() - float(_bg_prescreen_state.get("last_ts", 0.0))) >= max(15.0, float(os.getenv("BRAIN_LOCAL_PRESCREEN_INTERVAL_SEC", "60.0") or "60.0"))
                 ):
                     _bg_prescreen_state["running"] = True
                     _bg_prescreen_state["last_ts"] = time.monotonic()
@@ -2613,7 +2632,7 @@ def run_headless_miner(
                             _bg_prescreen_state["running"] = False
                     threading.Thread(target=_bg_local_prescreen, name="brain-local-prescreen-bg", daemon=True).start()
                 if time.monotonic() >= cooldown_until:
-                    dispatch_cap = max(1, min(eff_workers, _aimd["cap"], 3))
+                    dispatch_cap = max(1, min(eff_workers, _aimd["cap"], _max_ms_cap))
                     if is_consultant_mode():
                         if not _ra_probe_state.get("sa_running") and (time.monotonic() - float(_ra_probe_state.get("sa_last_ts", 0.0))) >= 3600.0:
                             _ra_probe_state["sa_running"] = True
@@ -2707,9 +2726,14 @@ def run_headless_miner(
                                 print(f"[P246_PACER] {_p246_dec.get('reason')}; pausing blind Stage-1 (rescues stay active)", flush=True)
                             elif float(_p246_dec.get("sleep_sec") or 0.0) > 0.0 and not in_flight:
                                 time.sleep(min(5.0, float(_p246_dec["sleep_sec"])))
+                        _dispatched_turn = int(_producer_rr.get("dispatched_batches", 0))
+                        _active_full_count = sum(1 for _mf in in_flight if in_flight_modes.get(_mf) == "FULL")
+                        _max_full_inflight = max(2, dispatch_cap // 2)
                         _allow_ai_tuned_turn = (
-                            (_producer_rr["ai_streak"] < 2)
-                            and ((stats["batches"] % 3 != 1) or _daily_sim_guard["conserve_mode"])
+                            (datasets is None)
+                            and (_producer_rr["ai_streak"] < 1)
+                            and ((_dispatched_turn % 3 == 0) or _daily_sim_guard["conserve_mode"])
+                            and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"])
                         )
                         if not batch and _allow_ai_tuned_turn:
                             try:
@@ -2737,7 +2761,7 @@ def run_headless_miner(
                                     )
                             except Exception as _ait_exc:
                                 _logger.debug("load_ai_tuned_pool_batch skipped: %s", _ait_exc)
-                        if not batch and pv_panel_ready and not _daily_sim_guard["conserve_mode"] and (stats["batches"] % 4 == 1):
+                        if not batch and pv_panel_ready and not _daily_sim_guard["conserve_mode"] and (_dispatched_turn % 3 == 2):
                             try:
                                 from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
                                 _excl_locked_pre = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG", "AMR")
@@ -2750,7 +2774,6 @@ def run_headless_miner(
                                 )
                                 if _pre_b_cad:
                                     batch = _pre_b_cad
-                                    _producer_rr["ai_streak"] = 0
                             except Exception as _pre_c_exc:
                                 _logger.debug("Cadence pop_prescreened_batch skipped: %s", _pre_c_exc)
                         if not batch and not _daily_sim_guard["conserve_mode"] and _afv2_holder.get("engine") is not None:
@@ -2765,7 +2788,7 @@ def run_headless_miner(
                                     _producer_rr["ai_streak"] = 0
                             except Exception as _af_disp_exc:
                                 _logger.debug("P169 AFV2 next_batch skipped: %s", _af_disp_exc)
-                        if not batch and stage2_full_promote_queue:
+                        if not batch and stage2_full_promote_queue and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"]):
                             _promo_batch = [stage2_full_promote_queue.pop(0) for _ in range(min(eff_batch, len(stage2_full_promote_queue)))]
                             for _pi in _promo_batch:
                                 _ps = dict(_pi.get("settings") or {})
@@ -3146,13 +3169,17 @@ def run_headless_miner(
                         _empty_dispatch_streak = 0
                         stats["mined"] += len(batch)
                         stats["batches"] += 1
+                        _producer_rr["dispatched_batches"] = int(_producer_rr.get("dispatched_batches", 0)) + 1
                         stage_tag = batch[0].get("stage", "STAGE1")
                         ds_tag = batch[0].get("dataset_id", "")
                         _b_reg = str((batch[0].get("settings") or {}).get("region") or "USA")
+                        _b_sim_mode = str((batch[0].get("settings") or {}).get("simulationMode") or ("FULL" if "FULL" in str(stage_tag).upper() or "RESCUE" in str(stage_tag).upper() else "QUICK")).upper()
                         _disp_msg = f"[MULTI_SIM] Dispatching {stage_tag} batch #{stats['batches']} ({len(batch)} alphas, region={_b_reg}, ds={ds_tag})"
                         print(_disp_msg, flush=True)
                         _logger.info(_disp_msg)
-                        in_flight.append(pool.submit(simulate_multi_alpha, client, batch))
+                        _submitted_fut = pool.submit(simulate_multi_alpha, client, batch)
+                        in_flight.append(_submitted_fut)
+                        in_flight_modes[_submitted_fut] = _b_sim_mode
 
                 else:
                     if _check_and_apply_hot_cookie_wakeup():
@@ -3178,7 +3205,7 @@ def run_headless_miner(
                     _rotate_infinite_exploration_space()
                     exhausted = False
                     time.sleep(0.15)
-                _eff_cap = max(1, min(eff_workers, int(_aimd.get("cap", eff_workers)), 3))
+                _eff_cap = max(1, min(eff_workers, int(_aimd.get("cap", eff_workers)), _max_ms_cap))
                 _fast_loop = (len(in_flight) < _eff_cap) and (not exhausted) and (time.monotonic() >= cooldown_until)
                 time.sleep(0.05 if _fast_loop else 0.25)
         finally:

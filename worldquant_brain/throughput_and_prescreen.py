@@ -291,12 +291,12 @@ class DailySimBudgetPacer:
         self.target_rate_24h = (
             max(1000, int(target_rate_24h))
             if target_rate_24h is not None
-            else self._safe_int_env("BRAIN_TARGET_DAILY_SIM_RATE_24H", 14400, 1000)
+            else self._safe_int_env("BRAIN_TARGET_DAILY_SIM_RATE_24H", 28800, 1000)
         )
         self.active_daily_cap = (
             max(500, int(active_daily_cap))
             if active_daily_cap is not None
-            else self._safe_int_env("BRAIN_ACTIVE_DAILY_SIM_CAP", 9000, 500)
+            else self._safe_int_env("BRAIN_ACTIVE_DAILY_SIM_CAP", 18000, 500)
         )
         self.burst_allowance = max(50, int(burst_allowance))
         self.target_sims_per_hour: float = self.target_rate_24h / 24.0

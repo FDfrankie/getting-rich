@@ -953,7 +953,7 @@ def simulate_multi_alpha(
             for it in (items or [])
             if isinstance(it, Mapping)
         )
-        _default_timeout = "900.0" if _has_full_item else os.getenv("BRAIN_QUICK_SIM_TIMEOUT_SEC", "480.0")
+        _default_timeout = "420.0" if _has_full_item else os.getenv("BRAIN_QUICK_SIM_TIMEOUT_SEC", "240.0")
         max_wait_seconds = float(os.getenv("BRAIN_SIM_TIMEOUT_SEC", _default_timeout) or _default_timeout)
     if not items:
         return []
@@ -1171,17 +1171,24 @@ def simulate_multi_alpha(
                 _prog_f = None
         _is_slow_timeout = ("MULTI_SIM_TIMEOUT" in err_msg) and (_prog_f is None or _prog_f < 0.65)
         if _split_depth == 0 and len(items) >= 4 and ("429" not in err_msg) and ("AUTH" not in err_msg.upper()) and (("MULTI_SIM_TIMEOUT" not in err_msg) or _is_slow_timeout):
+            from concurrent.futures import ThreadPoolExecutor
+
             _mid = len(items) // 2
-            _split_wait = max(360.0, float(max_wait_seconds or 480.0)) if _is_slow_timeout else max_wait_seconds
-            logger.warning("[P169_R3_SPLIT_RESCUE] Binary-splitting failed %d-alpha batch into %d + %d", len(items), _mid, len(items) - _mid)
-            _left = simulate_multi_alpha(
-                client, items[:_mid], max_wait_seconds=_split_wait,
-                poll_interval=poll_interval, fallback_item_delay=fallback_item_delay, _split_depth=1,
-            )
-            _right = simulate_multi_alpha(
-                client, items[_mid:], max_wait_seconds=_split_wait,
-                poll_interval=poll_interval, fallback_item_delay=fallback_item_delay, _split_depth=1,
-            )
+            _split_wait = min(240.0, max(120.0, float(max_wait_seconds or 240.0)))
+            logger.warning("[P169_R3_SPLIT_RESCUE] Concurrent binary-splitting failed %d-alpha batch into %d + %d (wait=%.0fs)", len(items), _mid, len(items) - _mid, _split_wait)
+            with ThreadPoolExecutor(max_workers=2) as _split_pool:
+                _fut_left = _split_pool.submit(
+                    simulate_multi_alpha,
+                    client, items[:_mid], max_wait_seconds=_split_wait,
+                    poll_interval=poll_interval, fallback_item_delay=fallback_item_delay, _split_depth=1,
+                )
+                _fut_right = _split_pool.submit(
+                    simulate_multi_alpha,
+                    client, items[_mid:], max_wait_seconds=_split_wait,
+                    poll_interval=poll_interval, fallback_item_delay=fallback_item_delay, _split_depth=1,
+                )
+                _left = _fut_left.result()
+                _right = _fut_right.result()
             return list(_left) + list(_right)
         return [
             _carry_afv2_metadata(
@@ -1280,8 +1287,10 @@ def simulate_multi_alpha(
             and "429" not in str(r.get("error") or "")
             and "AUTH" not in str(r.get("status") or "").upper()
         ]
-        if cancelled_indices:
-            _backoff_sec = min(1.5, max(0.0, float(poll_interval or 0.0) * 0.5))
+        if cancelled_indices and len(cancelled_indices) <= max(4, len(items) - 2):
+            from concurrent.futures import ThreadPoolExecutor
+
+            _backoff_sec = min(1.0, max(0.0, float(poll_interval or 0.0) * 0.25))
             if _backoff_sec > 0.0:
                 time.sleep(_backoff_sec)
             cancelled_items = [items[i] for i in cancelled_indices]
@@ -1291,24 +1300,31 @@ def simulate_multi_alpha(
                 if len(cancelled_items) >= 4
                 else len(cancelled_items)
             )
+            _retry_wait = min(float(max_wait_seconds or 240.0), 240.0)
             logger.warning(
-                "[CHILD_CANCEL_SPLIT_RETRY] Retrying %d/%d cancelled child sim(s) in chunk_size=%d",
+                "[CHILD_CANCEL_SPLIT_RETRY] Concurrently retrying %d/%d cancelled child sim(s) in chunk_size=%d (wait=%.0fs)",
                 len(cancelled_items),
                 len(items),
                 chunk_size,
+                _retry_wait,
             )
+            _chunks = [cancelled_items[start : start + chunk_size] for start in range(0, len(cancelled_items), chunk_size)]
             retried_results: list[dict[str, Any]] = []
-            for start in range(0, len(cancelled_items), chunk_size):
-                sub_items = cancelled_items[start : start + chunk_size]
-                sub_res = simulate_multi_alpha(
-                    client,
-                    sub_items,
-                    max_wait_seconds=max_wait_seconds,
-                    poll_interval=poll_interval,
-                    fallback_item_delay=fallback_item_delay,
-                    _split_depth=1,
-                )
-                retried_results.extend(sub_res)
+            with ThreadPoolExecutor(max_workers=min(2, len(_chunks))) as _retry_pool:
+                _chunk_futs = [
+                    _retry_pool.submit(
+                        simulate_multi_alpha,
+                        client,
+                        sub_items,
+                        max_wait_seconds=_retry_wait,
+                        poll_interval=poll_interval,
+                        fallback_item_delay=fallback_item_delay,
+                        _split_depth=1,
+                    )
+                    for sub_items in _chunks
+                ]
+                for _cfut in _chunk_futs:
+                    retried_results.extend(_cfut.result())
             for pos, orig_idx in enumerate(cancelled_indices):
                 if pos < len(retried_results):
                     results[orig_idx] = retried_results[pos]

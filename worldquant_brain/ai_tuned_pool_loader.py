@@ -248,8 +248,18 @@ def load_ai_tuned_pool_batch(
 
         field_index = load_region_field_index(db_path=db_p)
         corr_tracker = CorrImmuneTracker(db_p)
+        quarantined_fields: set[tuple[str, str]] = set()
+        try:
+            _qtbls = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() if r and r[0]}
+            if "afv2_quarantine" in _qtbls:
+                for (_qk,) in conn.execute("SELECT quarantine_key FROM afv2_quarantine WHERE quarantine_key LIKE 'fld:%'").fetchall():
+                    _parts = str(_qk or "").split(":", 2)
+                    if len(_parts) == 3 and _parts[1] and _parts[2]:
+                        quarantined_fields.add((_parts[1].strip().upper(), _parts[2].strip().lower()))
+        except Exception as _q_exc:
+            _logger.debug("afv2_quarantine load skipped: %s", _q_exc)
 
-        pending: list[tuple[int, int, str, str, str, dict[str, Any]]] = []
+        pending: list[tuple[tuple[str, int], int, int, str, str, str, dict[str, Any]]] = []
         local_seen: set[str] = set()
 
         for bf_idx, bf in enumerate(batch_files):
@@ -266,15 +276,20 @@ def load_ai_tuned_pool_batch(
                     continue
                 if has_nested_turnover_wrapper(expr):
                     continue
-                if len(_OP_CALL_RE.findall(expr)) > 36 or expr.lower().count("ts_regression(") > 1:
+                _op_cnt = len(_OP_CALL_RE.findall(expr))
+                if _op_cnt > 28 or expr.lower().count("ts_regression(") > 1:
                     continue
-                if ("ts_regression(" in expr.lower() and ("group_backfill(" in expr.lower() or len(_OP_CALL_RE.findall(expr)) > 24)):
+                if "ts_regression(" in expr.lower() and ("group_backfill(" in expr.lower() or _op_cnt > 18):
                     continue
                 if re.search(r"ts_regression\([^;]+,\s*(?:4\d\d|[5-9]\d\d|\d{4,})\b", expr, re.I):
                     continue
                 sett = _sanitize_settings(item.get("settings") if isinstance(item.get("settings"), Mapping) else {})
                 if _is_region_locked(sett["region"]):
                     continue
+                if quarantined_fields:
+                    _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
+                    if any((sett["region"], t) in quarantined_fields or ("ALL", t) in quarantined_fields for t in _toks):
+                        continue
                 compat_ok, _ = is_expression_region_compatible(sett["region"], expr, field_index)
                 if not compat_ok:
                     continue
