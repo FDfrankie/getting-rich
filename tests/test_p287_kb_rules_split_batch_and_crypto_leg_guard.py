@@ -366,3 +366,18 @@ def test_afv2_ring_interleaving_heavy_cap_and_db_corr_rescue(tmp_path: Path, mon
     assert any(a.startswith("DB_CORR_2X_") for a in arches)
     assert "DB_CORR_GAUSS_HUMP" in arches
     assert "DB_NEARMISS_FIT" in arches
+
+
+def test_offline_prescreen_prescreens_unseen_expressions_and_synthesizes_cleanly() -> None:
+    from worldquant_brain.fastexpr_linter import lint_fastexpr
+    from worldquant_brain.near_miss_rescuer import _build_offline_pv_candidates, _synthesize_parametric_pv_candidates
+
+    synths = _synthesize_parametric_pv_candidates("EUR", count=40, seed_offset=12345)
+    assert len(synths) == 40
+    assert len(set(synths)) >= 25
+    for expr in synths:
+        assert lint_fastexpr(expr, {"region": "EUR"}, consultant_mode=True)["ok"] is True
+        assert "/ (adv20 + 1.0)" not in expr
+        assert "/ (ts_mean(volume," not in expr
+    cands = _build_offline_pv_candidates("USA", max_candidates=48, seed_offset=999)
+    assert len(cands) == 48

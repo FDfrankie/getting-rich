@@ -1128,8 +1128,8 @@ def run_headless_miner(
         print("[ERROR] BRAIN_EMAIL / BRAIN_PASSWORD not configured (offline_mode=True). Exiting.")
         return stats
 
-    _offline_search_cursor = {"idx": 0, "last_ts": 0.0}
-    _CALIBRATED_PRESCREEN_REGIONS = ("CHN", "USA", "EUR", "JPN", "IND", "DEU", "GLB")
+    _offline_search_cursor = {"idx": int(time.time()) % 100000, "last_ts": 0.0}
+    _CALIBRATED_PRESCREEN_REGIONS = ("EUR", "USA", "IND", "DEU", "GLB", "JPN", "CHN")
 
     def _count_pending_calibrated_prescreened() -> int:
         try:
@@ -1159,7 +1159,7 @@ def run_headless_miner(
                 vault.db_path,
                 regions=slice_regs,
                 seed_offset=cur_i * 37,
-                max_candidates=48,
+                max_candidates=96,
             )
             enq = int(res.get("enqueued", 0) or 0)
             acc = int(res.get("accepted", 0) or 0)
@@ -2503,7 +2503,7 @@ def run_headless_miner(
                     and not os.getenv("PYTEST_CURRENT_TEST")
                     and get_bool_env("BRAIN_CONTINUOUS_LOCAL_PRESCREEN", default=True)
                     and not _bg_prescreen_state.get("running")
-                    and (time.monotonic() - float(_bg_prescreen_state.get("last_ts", 0.0))) >= 25.0
+                    and (time.monotonic() - float(_bg_prescreen_state.get("last_ts", 0.0))) >= 15.0
                 ):
                     _bg_prescreen_state["running"] = True
                     _bg_prescreen_state["last_ts"] = time.monotonic()
@@ -2635,6 +2635,21 @@ def run_headless_miner(
                                     )
                             except Exception as _ait_exc:
                                 _logger.debug("load_ai_tuned_pool_batch skipped: %s", _ait_exc)
+                        if not batch and pv_panel_ready and not _daily_sim_guard["conserve_mode"] and (stats["batches"] % 5 == 2):
+                            try:
+                                from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
+                                _excl_locked_pre = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG", "AMR")
+                                _pre_b_cad = pop_prescreened_batch(
+                                    vault.db_path,
+                                    batch_size=eff_batch,
+                                    min_sharpe=1.40,
+                                    min_fitness=1.05,
+                                    exclude_regions=_excl_locked_pre,
+                                )
+                                if _pre_b_cad:
+                                    batch = _pre_b_cad
+                            except Exception as _pre_c_exc:
+                                _logger.debug("Cadence pop_prescreened_batch skipped: %s", _pre_c_exc)
                         if not batch and not _daily_sim_guard["conserve_mode"] and _afv2_holder.get("engine") is not None:
                             try:
                                 _af_cat = _afv2_holder.get("catalog") or {}
@@ -2681,12 +2696,13 @@ def run_headless_miner(
                                 from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
                                 _pre_min_sh = 1.40 if _daily_sim_guard["conserve_mode"] else 1.35
                                 _pre_min_fit = 1.05 if _daily_sim_guard["conserve_mode"] else 1.00
+                                _excl_locked_fb = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG", "AMR")
                                 _pre_b = pop_prescreened_batch(
                                     vault.db_path,
                                     batch_size=eff_batch,
                                     min_sharpe=_pre_min_sh,
                                     min_fitness=_pre_min_fit,
-                                    exclude_regions=(),
+                                    exclude_regions=_excl_locked_fb,
                                 )
                                 if _pre_b:
                                     batch = _pre_b
@@ -2768,12 +2784,13 @@ def run_headless_miner(
                         if not batch and pv_panel_ready:
                             try:
                                 from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
+                                _excl_locked_fb2 = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG", "AMR")
                                 _pre_b_fb = pop_prescreened_batch(
                                     vault.db_path,
                                     batch_size=eff_batch,
                                     min_sharpe=1.35,
                                     min_fitness=1.00,
-                                    exclude_regions=(),
+                                    exclude_regions=_excl_locked_fb2,
                                 )
                                 if _pre_b_fb:
                                     batch = _pre_b_fb
@@ -3048,7 +3065,8 @@ def run_headless_miner(
                     _rotate_infinite_exploration_space()
                     exhausted = False
                     time.sleep(0.15)
-                _fast_loop = (len(in_flight) < max_concurrent_sims) and (not exhausted) and (time.monotonic() >= cooldown_until)
+                _eff_cap = max(1, min(eff_workers, int(_aimd.get("cap", eff_workers)), 3))
+                _fast_loop = (len(in_flight) < _eff_cap) and (not exhausted) and (time.monotonic() >= cooldown_until)
                 time.sleep(0.05 if _fast_loop else 0.25)
         finally:
             for fut in in_flight:

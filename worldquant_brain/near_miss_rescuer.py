@@ -11,7 +11,6 @@ from typing import Any, Mapping, Sequence
 
 _logger = logging.getLogger(__name__)
 
-# 12 Previously Idle Gold-Exclusive Operators now activated in P109
 P109_GOLD_IDLE_OPERATORS: tuple[str, ...] = (
     "vec_count",
     "vec_max",
@@ -27,7 +26,6 @@ P109_GOLD_IDLE_OPERATORS: tuple[str, ...] = (
     "less_equal",
 )
 
-# 20 Previously Idle High-Value Cross-Region Datasets from Consultant Blueprint
 P109_CROSS_REGION_DATASETS: tuple[str, ...] = (
     "analyst14",
     "analyst37",
@@ -52,14 +50,11 @@ P109_CROSS_REGION_DATASETS: tuple[str, ...] = (
 )
 
 P109_GOLD_OPERATOR_TEMPLATES: tuple[str, ...] = (
-    # Vector dispersion / range / count templates (Gold-exclusive)
     "group_rank(ts_zscore(vec_stddev({vec_f}), 60), subindustry)",
     "group_rank(ts_rank(vec_max({vec_f}) - vec_min({vec_f}), 120), subindustry)",
     "rank(vec_range({vec_f}) / (abs(vec_avg({vec_f})) + 0.001))",
     "ts_decay_linear(rank(vec_count({vec_f}) * ts_delta(close, 5)), 6)",
-    # Inst PnL adaptive feedback gating (Gold-exclusive)
     "trade_when(greater(ts_mean(inst_pnl({sig}), 20), 0), {sig}, -1)",
-    # Low-turnover conditional gate using Gold comparison operators
     "trade_when(greater_equal(ts_rank(ts_std_dev(returns, 20), 63), 0.5), ts_decay_linear({sig}, 6), -1)",
     "trade_when(less(abs(ts_zscore(volume, 20)), 2.5), hump({sig}, hump=0.01), -1)",
 )
@@ -113,14 +108,13 @@ def build_near_miss_rescue_mutations(
         return []
     out: list[dict[str, Any]] = []
     if sh_val < 0.0:
-        # Strong negative edge (-1.35 or stronger; >=1.65 magnitude required in asymmetric KOR/TWN)
         min_neg_mag = 1.65 if reg_u in {"KOR", "TWN"} else 1.35
         if abs(sh_val) < min_neg_mag or fit_val > -0.75:
             return []
         neg_expr = _strip_outer_neg_parens(expr)
         out.append({"strategy": "neg_sign_flip", "expression": neg_expr})
         if reg_u == "CHN":
-            out.append({"strategy": "chn_robust_sign_flip", "expression": f"trade_when(and(less(abs(returns), 0.095), greater(volume, 0)), {neg_expr}, -1)"})  # P209_NO_INVALID_NAN
+            out.append({"strategy": "chn_robust_sign_flip", "expression": f"trade_when(and(less(abs(returns), 0.095), greater(volume, 0)), {neg_expr}, -1)"})
         if "ts_decay_linear(" not in neg_expr:
             out.append({"strategy": "neg_flip_decay6", "expression": f"ts_decay_linear(({neg_expr}), 6)"})
         return out
@@ -129,7 +123,6 @@ def build_near_miss_rescue_mutations(
     is_corr_fail = "CORR" in reason_u
     is_high_to_pending = "HIGH_TO" in reason_u or (sh_val >= 1.60 and tvr_val > 0.30)
 
-    # 1. High-turnover ladder (turnover > 0.22 -> decay -> hump -> target_tvr -> aggressive decay)
     from worldquant_brain.fastexpr_linter import contains_turnover_wrapper as _contains_tvr_wrap
     _has_tvr_wrap = _contains_tvr_wrap(expr)
     if tvr_val > 0.22 or "TURNOVER" in reason_u or "FITNESS" in reason_u or is_high_to_pending:
@@ -144,7 +137,6 @@ def build_near_miss_rescue_mutations(
             out.append({"strategy": "tvr_hump01", "expression": f"hump(({expr}), hump=0.01)"})
             out.append({"strategy": "tvr_target15", "expression": f"ts_target_tvr_decay(({expr}), lambda_min=0, lambda_max=1, target_tvr=0.15)"})
 
-    # 2. Failed-Checks surgical repair (concentrated weight / ladder / sub-universe -> tighter truncation + winsorize + SECTOR/CROWDING shift)
     if is_check_fail:
         alt_neut = "STATISTICAL" if reg_u in {"USA", "GBR"} else ("CROWDING" if reg_u in {"ASI", "GLB"} else "SECTOR")
         out.append({"strategy": "check_neut_sector_trunc04", "expression": expr, "neutralization": "SECTOR", "truncation": 0.04})
@@ -153,7 +145,6 @@ def build_near_miss_rescue_mutations(
         else:
             out.append({"strategy": "check_trunc03_altneut", "expression": expr, "neutralization": alt_neut, "truncation": 0.03})
 
-    # 3. Volatility regime gate (Fitness in [0.85, 0.99] with strong Sharpe)
     if "trade_when(" not in expr and not is_high_to_pending:
         out.append(
             {
@@ -162,7 +153,6 @@ def build_near_miss_rescue_mutations(
             }
         )
 
-    # 4. Correlation breaker (FAILED_CORR >= 0.70 or strong Sharpe >= 1.45) — never wrap vector_neut() in outer rank()
     if is_corr_fail:
         corr_neut = "STATISTICAL" if reg_u in {"USA", "GBR", "EUR", "JPN"} else "CROWDING"
         out.append({"strategy": "corr_neut_ortho", "expression": expr, "neutralization": corr_neut})
@@ -171,7 +161,6 @@ def build_near_miss_rescue_mutations(
         elif reg_u == "GLB":
             out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": "FAST"})
         elif reg_u == "ASI":
-            out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": "CROWDING"})
             out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": "REVERSION_AND_MOMENTUM"})
         if "ts_regression(" not in expr:
             out.append({"strategy": "corr_tsreg_returns", "expression": f"ts_regression(({expr}), returns, 120, rettype=0)"})
@@ -233,11 +222,9 @@ def load_near_miss_rescue_batch(
             }
         except Exception:
             tried_history = set()
-        # Tuple: (expression, sharpe, fitness, turnover, region, fail_reason, base_settings_dict)
         src_rows: list[tuple[str, float, float, float, str, str, dict[str, Any]]] = []
         row_cap = max(10, int(limit) * 3)
 
-        # Priority 1 (P135): Live measured failures & high-TO blocked gems in brain_candidate_pool (e.g. FAILED_CHECKS sh=4.54, FAILED_CORR sh=2.31)
         if "brain_candidate_pool" in tables:
             pool_cols = {r[1] for r in conn.execute("PRAGMA table_info(brain_candidate_pool)").fetchall()}
             if {"expression", "sharpe", "fitness", "turnover", "status"}.issubset(pool_cols):
@@ -280,7 +267,6 @@ def load_near_miss_rescue_batch(
                         reason_tag = "PENDING_HIGH_TO" if p_st == "PENDING" else p_st
                         src_rows.append((str(p_expr or ""), float(p_sh or 0.0), float(p_fit or 0.0), float(p_tv or 0.20), p_reg, reason_tag, p_sett))
 
-        # Priority 2: Funnel recent measured NEAR_MISS / strong-negative results (last 14d first)
         if "funnel_reference_db" in tables:
             f_cols = {r[1] for r in conn.execute("PRAGMA table_info(funnel_reference_db)").fetchall()}
             _ts_col = "updated_at" if "updated_at" in f_cols else ("created_at" if "created_at" in f_cols else "")
@@ -303,12 +289,10 @@ def load_near_miss_rescue_batch(
                 if r_reg != "AMR":
                     src_rows.append((str(rexpr or ""), float(rsh or 0.0), float(rfit or 0.0), float(rtv or 0.20), r_reg, str(routc or ""), r_sett))
 
-        # Priority 3: General alphas table
         if "alphas" in tables:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(alphas)").fetchall()}
             if {"expression", "sharpe", "fitness"}.issubset(cols):
                 reg_col = "COALESCE(UPPER(region), 'USA')" if "region" in cols else "'USA'"
-                # P111: prioritize recent 14-day near-misses over stale legacy rows
                 recency_sql = "(CASE WHEN COALESCE(created_at, '') >= datetime('now', '-14 days') THEN 0 ELSE 1 END) ASC, " if "created_at" in cols else ""
                 tv_col = "COALESCE(turnover, 0.20)" if "turnover" in cols else "0.20"
                 st_col = "COALESCE(UPPER(status), '')" if "status" in cols else "''"
@@ -329,7 +313,7 @@ def load_near_miss_rescue_batch(
         try:
             from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
         except Exception:
-            sanitize_regional_sim_settings = None  # type: ignore[assignment]
+            sanitize_regional_sim_settings = None
         now_iso = datetime.now(timezone.utc).isoformat()
         new_hist: list[tuple[str, str, str, str]] = []
         anchor_reg: str | None = None
@@ -363,7 +347,6 @@ def load_near_miss_rescue_batch(
                         continue
                 except Exception as _lint_exc:
                     _logger.debug("Near-miss lint check skipped for %s: %s", m_expr, _lint_exc)
-                # Preserve exact base hash for expression-only mutations; disambiguate settings-override mutations
                 _ov_sig = ""
                 if any(k in mut for k in ("neutralization", "truncation", "decay")):
                     _ov_sig = f"|N={sett.get('neutralization','')}|T={sett.get('truncation','')}|D={sett.get('decay','')}"
@@ -426,13 +409,14 @@ def _synthesize_parametric_pv_candidates(
 
     rng = _rnd.Random(f"{region}:{seed_offset}:{_rnd.getrandbits(32)}")
     reg_u = str(region or "USA").strip().upper() or "USA"
-    wins_s = (3, 5, 7, 10, 14)
-    wins_m = (15, 20, 21, 30, 42)
-    wins_l = (60, 63, 90, 120)
+    wins_s = (2, 3, 5, 7, 10, 14)
+    wins_m = (15, 20, 21, 30, 40, 42)
+    wins_l = (60, 63, 90, 120, 252)
     grps = ("sector", "industry", "subindustry") if reg_u == "CHN" else ("subindustry", "industry", "sector", "market")
-    decays = (3, 5, 6, 8, 10, 12)
+    decays = (2, 3, 4, 5, 6, 8, 10, 12)
+    humps = ("0.002", "0.005", "0.01", "0.02")
     out: list[str] = []
-    for _ in range(max(4, count * 2)):
+    for _ in range(max(8, count * 3)):
         w1 = rng.choice(wins_s)
         w2 = rng.choice(wins_m)
         w3 = rng.choice(wins_l)
@@ -453,22 +437,32 @@ def _synthesize_parametric_pv_candidates(
             f"{sign}ts_regression((close - vwap) / (vwap + 0.0001), returns, {w2}, rettype=0)",
             f"{sign}ts_delta(ts_rank(close, {w2}), {w1})",
             f"rank(signed_power(-ts_delta(close, {w1}), {rng.choice(('0.75', '1.0', '1.25'))})) * rank(divide(volume, ts_mean(volume, {w2})))",
+            f"{sign}ts_skewness(returns, {w2})",
+            f"{sign}(ts_arg_max(close, {w2}) - ts_arg_min(close, {w2})) / {w2}.0",
+            f"{sign}ts_rank((high - close) / (high - low + 0.0001), {w1})",
+            f"{sign}ts_rank((open - ts_delay(close, 1)) / (ts_delay(close, 1) + 0.0001), {w1})",
+            f"{sign}ts_zscore(divide(abs(returns), volume + 1.0), {w2})",
+            f"vector_neut(rank(ts_zscore(close / (vwap + 0.0001), {w2})), rank(returns))",
         )
         core = rng.choice(core_pool)
-        mode = rng.randint(0, 4)
+        mode = rng.randint(0, 6)
         if mode == 0:
             expr = f"ts_decay_linear(group_rank({core}, {grp}), {d_len})"
         elif mode == 1:
             expr = f"group_neutralize(ts_decay_linear(rank({core}), {d_len}), {grp})"
         elif mode == 2:
-            expr = f"hump(group_rank({core}, {grp}), hump={rng.choice(('0.01', '0.02'))})"
+            expr = f"hump(group_rank({core}, {grp}), hump={rng.choice(humps)})"
         elif mode == 3:
             cond = "abs(returns) < 0.095" if reg_u == "CHN" else f"volume > adv20 * {rng.choice(('0.5', '0.75', '1.0'))}"
             expr = f"trade_when({cond}, ts_decay_linear(group_rank({core}, {grp}), {d_len}), -1)"
+        elif mode == 4:
+            expr = f"hump(quantile(group_rank({core}, {grp}), driver=gaussian, sigma=1.0), hump={rng.choice(('0.002', '0.005'))})"
+        elif mode == 5:
+            expr = f"winsorize(group_rank(ts_decay_linear({core}, {d_len}), {grp}), std=3.5)"
         else:
             expr = f"group_rank(ts_decay_linear({core}, {d_len}), {grp})"
         if reg_u == "CHN" and "0.095" not in expr:
-            expr = f"trade_when(and(less(abs(returns), 0.095), greater(volume, 0)), {expr}, -1)"  # P209_NO_INVALID_NAN
+            expr = f"trade_when(and(less(abs(returns), 0.095), greater(volume, 0)), {expr}, -1)"
         out.append(expr)
         if len(out) >= count:
             break
@@ -492,21 +486,6 @@ def _build_offline_pv_candidates(
             seen.add(s)
             out.append(s)
 
-    # 1. Pure-PV domain templates (skipping non-PV domains so zero attempts are wasted)
-    try:
-        from worldquant_brain.alpha_template_expander import generate_diverse_domain_candidate
-        from worldquant_brain.local_alpha_prescreener import is_pure_pv_fastexpr
-        _grps = ("sector", "industry", "subindustry") if reg_u == "CHN" else ("subindustry", "industry", "sector")
-        for idx in range(max(12, max_candidates // 2)):
-            dom = _PURE_PV_DOMAINS[(seed_offset + idx) % len(_PURE_PV_DOMAINS)]
-            cand = generate_diverse_domain_candidate(domain=dom, neutralization=_grps[idx % len(_grps)])
-            e = str((cand or {}).get("expression") or "").strip()
-            if e and is_pure_pv_fastexpr(e):
-                _add(e)
-    except Exception:
-        pass
-
-    # 2. Fresh parametric pure-PV synthesis (ensures continuous uncapped mining keeps finding novel formulas)
     try:
         from worldquant_brain.local_alpha_prescreener import is_pure_pv_fastexpr
         for synth_e in _synthesize_parametric_pv_candidates(reg_u, count=max_candidates, seed_offset=seed_offset):
@@ -517,7 +496,21 @@ def _build_offline_pv_candidates(
     except Exception:
         pass
 
-    # 3. Pure-PV KB runtime seeds
+    try:
+        from worldquant_brain.alpha_template_expander import generate_diverse_domain_candidate
+        from worldquant_brain.local_alpha_prescreener import is_pure_pv_fastexpr
+        _grps = ("sector", "industry", "subindustry") if reg_u == "CHN" else ("subindustry", "industry", "sector")
+        for idx in range(max(8, max_candidates // 3)):
+            if len(out) >= max_candidates:
+                break
+            dom = _PURE_PV_DOMAINS[(seed_offset + idx) % len(_PURE_PV_DOMAINS)]
+            cand = generate_diverse_domain_candidate(domain=dom, neutralization=_grps[idx % len(_grps)])
+            e = str((cand or {}).get("expression") or "").strip()
+            if e and is_pure_pv_fastexpr(e):
+                _add(e)
+    except Exception:
+        pass
+
     try:
         from worldquant_brain.local_alpha_prescreener import is_pure_pv_fastexpr
         from worldquant_brain.two_stage_funnel import load_compiled_kb_runtime_seeds
@@ -529,7 +522,6 @@ def _build_offline_pv_candidates(
     except Exception:
         pass
 
-    # 4. Region-aware baseline PV library
     baselines = (
         "ts_decay_linear(group_rank(-ts_zscore(close / vwap, 20), subindustry), 6)",
         "group_neutralize(rank(-ts_delta(close, 5)) * rank(volume / ts_mean(volume, 20)), industry)",
@@ -571,6 +563,17 @@ def run_offline_cooldown_prescreen_cycle(
     )
     from worldquant_brain.local_cs_screener import attach_panel_groups, load_panel_for_region
 
+    safe_min_local_sharpe = _safe_float(min_local_sharpe, 1.15)
+    if safe_min_local_sharpe <= 0.0:
+        safe_min_local_sharpe = 1.15
+    safe_workers = 4
+    if not isinstance(max_workers, bool):
+        try:
+            _fw = float(max_workers)
+            if math.isfinite(_fw):
+                safe_workers = max(1, int(_fw))
+        except (TypeError, ValueError):
+            safe_workers = 4
     summary: dict[str, Any] = {
         "regions_checked": 0,
         "panels_ready": 0,
@@ -584,25 +587,61 @@ def run_offline_cooldown_prescreen_cycle(
     if not target_regs:
         return summary
 
+    seen_by_reg: dict[str, set[str]] = {}
+    if db_path and Path(db_path).exists():
+        try:
+            with managed_connection(str(db_path), timeout=2.0, readonly=True) as _sc:
+                if _sc.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_prescreened_alphas'").fetchone():
+                    for _h, _hr in _sc.execute("SELECT expr_hash, UPPER(COALESCE(region, 'USA')) FROM local_prescreened_alphas").fetchall():
+                        if _h:
+                            seen_by_reg.setdefault(str(_hr), set()).add(str(_h))
+        except Exception:
+            seen_by_reg = {}
+
     def _screen_one_region(args: tuple[int, str]) -> tuple[str, dict[str, Any], list[Any], int]:
         r_idx, reg_u = args
         panel = load_panel_for_region(reg_u, allow_download=False)
         if not panel:
             return reg_u, {"status": "NO_LOCAL_PANEL", "accepted": 0, "enqueued": 0}, [], 0
         panel = attach_panel_groups(panel)
-        exprs = (
-            list(candidate_expressions)
-            if candidate_expressions is not None
-            else _build_offline_pv_candidates(reg_u, max_candidates=max(8, int(max_candidates or 48)), seed_offset=seed_offset + r_idx * 17)
-        )
+        if candidate_expressions is not None:
+            exprs = list(candidate_expressions)
+        else:
+            _known = seen_by_reg.get(reg_u, set())
+            _target_n = max(8, int(max_candidates or 48))
+            from worldquant_brain.local_alpha_prescreener import _region_expr_hash, is_pure_pv_fastexpr
+            _novel_exprs: list[str] = []
+            _novel_seen: set[str] = set()
+            _cand_raw = _build_offline_pv_candidates(reg_u, max_candidates=_target_n * 2, seed_offset=seed_offset + r_idx * 17)
+            for _ce in _cand_raw:
+                _cn = " ".join(str(_ce or "").strip().split())
+                if not _cn or _cn in _novel_seen:
+                    continue
+                _ch = _region_expr_hash(reg_u, _cn)
+                if _ch not in _known:
+                    _novel_seen.add(_cn)
+                    _novel_exprs.append(_cn)
+                    if len(_novel_exprs) >= _target_n:
+                        break
+            if len(_novel_exprs) < _target_n:
+                for _sx in _synthesize_parametric_pv_candidates(reg_u, count=_target_n * 2, seed_offset=seed_offset + r_idx * 97 + 1):
+                    _cn = " ".join(str(_sx or "").strip().split())
+                    if not _cn or _cn in _novel_seen or not is_pure_pv_fastexpr(_cn):
+                        continue
+                    if _region_expr_hash(reg_u, _cn) not in _known:
+                        _novel_seen.add(_cn)
+                        _novel_exprs.append(_cn)
+                        if len(_novel_exprs) >= _target_n:
+                            break
+            exprs = _novel_exprs or _build_offline_pv_candidates(reg_u, max_candidates=_target_n, seed_offset=seed_offset + r_idx * 17)
         prof = get_region_profile(reg_u)
         neut = str(prof.preferred_neutralizations[0] if prof.preferred_neutralizations else "SUBINDUSTRY")
         _is_uncal = reg_u in LOW_CALIBRATION_PV_REGIONS
         if candidate_expressions is None and reg_u in ("GLB", "IND"):
-            eff_sh = max(float(min_local_sharpe) * 1.35, 1.80)
-            eff_fit = max(1.25, round(eff_sh * 0.68, 2))
+            eff_sh = max(safe_min_local_sharpe * 1.25, 1.55)
+            eff_fit = max(0.95, round(eff_sh * 0.65, 2))
         else:
-            eff_sh = float(min_local_sharpe) * 1.25 if reg_u == "CHN" else (float(min_local_sharpe) * 1.60 if _is_uncal else float(min_local_sharpe))
+            eff_sh = safe_min_local_sharpe * 1.25 if reg_u == "CHN" else (safe_min_local_sharpe * 1.45 if _is_uncal else safe_min_local_sharpe)
             eff_fit = max(0.45, round(eff_sh * 0.62, 2))
         res_list = prescreen_candidates(
             exprs,
@@ -619,11 +658,10 @@ def run_offline_cooldown_prescreen_cycle(
             neutralization=neut,
             auto_flip_strong_negative=(not _is_uncal),
         )
-        # P118_NESTED_LOCAL_SHARPE_GUARD: Enforce strictly positive local_sharpe > 0.0 fail-closed
         pos_res = [r for r in res_list if r.passed and not r.bypassed_non_pv and r.local_sharpe > 0.0]
         return reg_u, {"status": "SCREENED", "accepted": len(pos_res), "enqueued": 0}, pos_res, max(0, len(exprs) - len(pos_res))
 
-    eff_w = max(1, min(int(max_workers or 4), len(target_regs)))
+    eff_w = max(1, min(safe_workers, len(target_regs)))
     if eff_w > 1:
         with ThreadPoolExecutor(max_workers=eff_w, thread_name_prefix="offline-reg") as _pool:
             region_outputs = list(_pool.map(_screen_one_region, target_regs))
