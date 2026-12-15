@@ -1673,12 +1673,24 @@ class AlphaFactoryV2:
             if batch_delay == 1 and len(batch) < lim:
                 kb_seeds = load_kb_runtime_seeds(limit=80)
                 if kb_seeds:
+                    _reg_all_fields = {
+                        str(f).lower().replace("vec:", "").strip()
+                        for fl in valid_ds.values()
+                        for f in (fl or ())
+                    } | {
+                        "close", "open", "high", "low", "volume", "vwap", "returns",
+                        "cap", "adv20", "sharesout", "sector", "industry",
+                        "subindustry", "market", "country", "exchange", "currency",
+                    }
                     kb_pick = list(kb_seeds)
                     random.shuffle(kb_pick)
                     kb_added = 0
-                    for kb_item in kb_pick[:16]:
+                    for kb_item in kb_pick[:24]:
                         if len(batch) >= lim or kb_added >= 2:
                             break
+                        _kb_reg = str(kb_item.get("region") or "").strip().upper()
+                        if _kb_reg and _kb_reg != reg_u:
+                            continue
                         raw_kbe = str(kb_item.get("expression") or "").strip()
                         if not raw_kbe:
                             continue
@@ -1691,7 +1703,9 @@ class AlphaFactoryV2:
                             kbe = _wrap_chn_limit_guard(kbe, reg_u)
                         from worldquant_brain.corr_immune import extract_data_fields as _af_extract_fields
                         _kbe_fields = {f.lower() for f in _af_extract_fields(kbe)}
-                        if any((reg_u, kf) in self._quarantined_fields for kf in _kbe_fields):
+                        if not _kbe_fields or any((reg_u, kf) in self._quarantined_fields or ("ALL", kf) in self._quarantined_fields for kf in _kbe_fields):
+                            continue
+                        if any(kf not in _reg_all_fields for kf in _kbe_fields):
                             continue
                         kbe_sh = _canonical_hash(
                             reg_u,

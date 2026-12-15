@@ -55,6 +55,8 @@ def test_stage1_cross_ds_enabled_for_asi_and_d0_ingest_no_unbound_local(tmp_path
     summary = af.ingest_results(res)
     assert summary["completed"] == 1
     assert summary["promoted_full"] == 1
+    b_eur = af._build_stage1_discovery_batch("EUR", {"model32": ["mdl32_score", "mdl32_rank", "mdl32_mom"]}, batch_size=10)
+    assert all("mdl10_inst_ownership" not in str(it.get("expression") or "") for it in b_eur)
 
 
 def test_pop_skips_quarantined_fields_and_submit_api_source_has_low_vf_recovery(tmp_path: Path) -> None:

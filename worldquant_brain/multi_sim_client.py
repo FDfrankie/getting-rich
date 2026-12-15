@@ -938,7 +938,7 @@ def simulate_multi_alpha(
     items: Sequence[Mapping[str, Any]],
     *,
     max_wait_seconds: float | None = None,
-    poll_interval: float = float(os.getenv("BRAIN_SIM_POLL_INTERVAL_SEC", "2.0") or "2.0"),
+    poll_interval: float = float(os.getenv("BRAIN_SIM_POLL_INTERVAL_SEC", "1.5") or "1.5"),
     fallback_item_delay: float = 1.5,
     _split_depth: int = 0,
 ) -> list[dict[str, Any]]:
@@ -953,7 +953,7 @@ def simulate_multi_alpha(
             for it in (items or [])
             if isinstance(it, Mapping)
         )
-        _default_timeout = "420.0" if _has_full_item else os.getenv("BRAIN_QUICK_SIM_TIMEOUT_SEC", "240.0")
+        _default_timeout = "270.0" if _has_full_item else os.getenv("BRAIN_QUICK_SIM_TIMEOUT_SEC", "150.0")
         max_wait_seconds = float(os.getenv("BRAIN_SIM_TIMEOUT_SEC", _default_timeout) or _default_timeout)
     if not items:
         return []
@@ -1287,7 +1287,7 @@ def simulate_multi_alpha(
             and "429" not in str(r.get("error") or "")
             and "AUTH" not in str(r.get("status") or "").upper()
         ]
-        if cancelled_indices and len(cancelled_indices) <= max(4, len(items) - 2):
+        if cancelled_indices and len(cancelled_indices) <= (len(items) // 2):
             from concurrent.futures import ThreadPoolExecutor
 
             _backoff_sec = min(1.0, max(0.0, float(poll_interval or 0.0) * 0.25))
@@ -1371,3 +1371,5 @@ def apply_consultant_quick_mode(
 P112_NON_ALPHA_FIELD_SUBSTRINGS: tuple[str, ...] = (
     "_is_active", "_filer", "_status", "_flag", "company_is_active",
 )
+
+# P339_MULTI_SIM_TIMEOUT_POLL_SPEEDUP
