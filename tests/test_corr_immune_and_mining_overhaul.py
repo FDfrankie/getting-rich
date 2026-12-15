@@ -206,3 +206,62 @@ def test_ai_tuned_pool_loader_caps_core_clones_and_prefers_vector_neut(tmp_path:
     popped = load_ai_tuned_pool_batch(db_p, limit=10, pool_dir=pool_dir)
     assert len(popped) == 3
     assert popped[0]["parent_alpha_id"] == "VN"
+
+
+def test_fetch_alpha_pnl_retries_empty_warming_200_and_skips_none_rows() -> None:
+    from unittest.mock import MagicMock
+    from worldquant_brain.brain_client import BrainClient
+
+    c = BrainClient(email="u@example.com", password="secret")
+    c.authenticated = True
+    r_warm = MagicMock(status_code=200, content=b"", headers={"Retry-After": "0"})
+    r_ready = MagicMock(
+        status_code=200,
+        content=b'{"records": [["2024-01-01", 0.0], ["2024-01-02", null], ["2024-01-03", 125.5]]}',
+        headers={},
+    )
+    r_ready.json.return_value = {"records": [["2024-01-01", 0.0], ["2024-01-02", None], ["2024-01-03", 125.5]]}
+    c._get_with_reauth = MagicMock(side_effect=[r_warm, r_ready])
+    pnl = c.fetch_alpha_pnl("TEST123")
+    assert pnl == [0.0, 125.5]
+
+
+def test_afv2_stage1_emits_hybrid_065_035_and_sparse_region_blocks_prefixed_field(tmp_path: Path) -> None:
+    from worldquant_brain.corr_immune import load_region_field_index
+
+    fc = tmp_path / "region_fields_cache.json"
+    fc.write_text(
+        json.dumps(
+            {
+                "regions": {
+                    "IND": {
+                        "pv1": ["close", "vwap", "returns"],
+                        "analyst_consensus": ["est_eps"],
+                        "analyst45": ["anl45_rev"],
+                        "fundamental_core": ["assets", "sales"],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    db_p = tmp_path / "vault.db"
+    fac = AlphaFactoryV2(db_p)
+    with fac._connect() as conn:
+        conn.execute("INSERT INTO afv2_quarantine VALUES ('fld:DEU:operating_income', 'unknown_variable', '2026-12-15')")
+        conn.commit()
+
+    fidx = load_region_field_index(cache_path=fc, db_path=db_p)
+    ok_fnd111, rsn_fnd = is_expression_region_compatible("IND", "rank(ts_backfill(vec_avg(fnd111_trade_price), 20))", fidx)
+    ok_deu_op, rsn_deu = is_expression_region_compatible("DEU", "rank(operating_income / assets)", fidx)
+    assert ok_fnd111 is False and "SPARSE_REGION_FIELD_MISSING" in rsn_fnd
+    assert ok_deu_op is False and "QUARANTINED_FIELD" in rsn_deu
+
+    batch = fac._build_stage1_discovery_batch(
+        "EUR",
+        {"analyst8": ["anl8_value", "anl8_ebit", "anl8_eps"], "pv1": ["close", "vwap"]},
+        batch_size=10,
+    )
+    hybs = [it for it in batch if it.get("archetype") == "S1_HYBRID_065_035"]
+    assert len(hybs) >= 2
+    assert all("ts_target_tvr_decay(" in it["expression"] for it in hybs)

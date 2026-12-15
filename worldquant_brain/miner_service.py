@@ -2717,8 +2717,8 @@ def run_headless_miner(
                                 _pre_b_cad = pop_prescreened_batch(
                                     vault.db_path,
                                     batch_size=eff_batch,
-                                    min_sharpe=1.40,
-                                    min_fitness=1.05,
+                                    min_sharpe=1.35,
+                                    min_fitness=0.95,
                                     exclude_regions=_excl_locked_pre,
                                 )
                                 if _pre_b_cad:

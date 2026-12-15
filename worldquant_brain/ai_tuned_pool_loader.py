@@ -252,7 +252,8 @@ def load_ai_tuned_pool_batch(
         pending: list[tuple[int, int, str, str, str, dict[str, Any]]] = []
         local_seen: set[str] = set()
 
-        for bf in batch_files:
+        for bf_idx, bf in enumerate(batch_files):
+            fresh_tier = (bf.name[15:23] if len(bf.name) >= 23 and bf.name[15:23].isdigit() else "00000000", max(0, 1000 - (bf_idx // 10)))
             parsed_batch = _read_batch_json_safe(bf)
             if parsed_batch is None:
                 continue
@@ -265,7 +266,11 @@ def load_ai_tuned_pool_batch(
                     continue
                 if has_nested_turnover_wrapper(expr):
                     continue
-                if len(_OP_CALL_RE.findall(expr)) > 42 or expr.lower().count("ts_regression(") > 1:
+                if len(_OP_CALL_RE.findall(expr)) > 36 or expr.lower().count("ts_regression(") > 1:
+                    continue
+                if ("ts_regression(" in expr.lower() and ("group_backfill(" in expr.lower() or len(_OP_CALL_RE.findall(expr)) > 24)):
+                    continue
+                if re.search(r"ts_regression\([^;]+,\s*(?:4\d\d|[5-9]\d\d|\d{4,})\b", expr, re.I):
                     continue
                 sett = _sanitize_settings(item.get("settings") if isinstance(item.get("settings"), Mapping) else {})
                 if _is_region_locked(sett["region"]):
@@ -306,13 +311,13 @@ def load_ai_tuned_pool_batch(
                     "ai_tuned_hash": chash,
                     "ai_tuned_batch_id": batch_id,
                 }
-                pending.append((prio, orth_score, batch_id, parent_id, chash, job))
+                pending.append((fresh_tier, prio, orth_score, batch_id, parent_id, chash, job))
 
         if not pending:
             return []
 
-        pending.sort(key=lambda t: (t[0], t[2], t[1]), reverse=True)
-        top_sett = pending[0][5]["settings"]
+        pending.sort(key=lambda t: (t[0], t[1], t[3], t[2]), reverse=True)
+        top_sett = pending[0][6]["settings"]
         anchor_sig = (
             top_sett["region"],
             top_sett["universe"],
@@ -322,7 +327,7 @@ def load_ai_tuned_pool_batch(
 
         selected: list[tuple[str, str, str, dict[str, Any]]] = []
         core_counts: dict[str, int] = {}
-        for _prio, _orth, batch_id, parent_id, chash, job in pending:
+        for _fresh, _prio, _orth, batch_id, parent_id, chash, job in pending:
             s = job["settings"]
             sig = (s["region"], s["universe"], s["delay"], s["simulationMode"])
             if sig == anchor_sig:
@@ -485,3 +490,5 @@ def release_unsimulated_ai_tuned(db_path: str | Path, hashes: list[str] | tuple[
     except Exception as exc:
         _logger.debug("release_unsimulated_ai_tuned skipped: %s", exc)
         return 0
+
+_P334_UNBLOCK_RESERVE_AND_AI_POOL_PRIORITY = True

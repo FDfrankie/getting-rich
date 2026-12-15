@@ -364,7 +364,39 @@ BLUE_OCEAN_UNIVERSAL_SEEDS: tuple[tuple[str, str], ...] = (
     ("BO08_open_close_gap", "hump(group_neutralize(ts_decay_linear(-rank((open - ts_delay(close, 1)) / (ts_delay(close, 1) + 0.0001)), 8), industry), hump=0.001)"),
     ("BO09_ret_vol_ratio", "winsorize(group_rank(ts_decay_linear(ts_mean(returns, 60) / (ts_std_dev(returns, 60) + 0.0001), 6), subindustry), std=3)"),
     ("BO10_turnover_orth", "group_neutralize(ts_regression(winsorize(rank(-ts_delta(close, 10) / (close + 0.0001)), std=3.5), rank(volume * close), 60, lag=0, rettype=0), industry)"),
+    ("BO11_high_cap_tvr18", "ts_target_tvr_decay(signed_power(group_zscore(ts_scale(high / (cap + 1.0), 120), industry), 0.5), lambda_min=0, lambda_max=1, target_tvr=0.18)"),
+    ("BO12_vwap_cap_hyb", "ts_target_tvr_decay(group_neutralize(0.65 * rank(group_mean(ts_sum((close - vwap) / (vwap + 0.001), 3), 1, subindustry) - ts_sum((close - vwap) / (vwap + 0.001), 3)) + 0.35 * rank(ts_scale(high / (cap + 1.0), 120)), sector), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
 )
+
+
+HYBRID_PV_ANCHORS: tuple[tuple[str, str], ...] = (
+    ("vwap_mr", "group_mean(ts_sum((close - vwap) / (vwap + 0.001), 3), 1, subindustry) - ts_sum((close - vwap) / (vwap + 0.001), 3)"),
+    ("high_cap", "signed_power(group_zscore(ts_scale(high / (cap + 1.0), 120), industry), 0.5)"),
+    ("ohlc_mr", "-ts_decay_linear((close - open) / (high - low + 0.001), 5)"),
+    ("vol_rev", "-ts_decay_linear(rank(returns) * rank(volume / (adv20 + 1.0)), 6)"),
+    ("gap_amihud", "-ts_mean(abs(returns) / (volume * close + 1.0), 20)"),
+)
+
+
+def build_hybrid_pv_nonpv_expr(
+    raw_nonpv: str,
+    *,
+    pv_idx: int = 0,
+    grp: str = "sector",
+    win: int = 126,
+    target_tvr: float = 0.14,
+) -> tuple[str, int]:
+    """Build 0.65 PV-anchor + 0.35 non-PV hybrid expression wrapped with ts_target_tvr_decay."""
+    _, pv_anchor = HYBRID_PV_ANCHORS[int(pv_idx) % len(HYBRID_PV_ANCHORS)]
+    f_nonpv = wrap_field_safe(raw_nonpv, vec_op="vec_avg", backfill=10)
+    w_pv = 0.65 if int(pv_idx) % 2 == 0 else 0.60
+    w_npv = round(1.0 - w_pv, 2)
+    npv_sig = f"ts_zscore({f_nonpv}, {int(win)})" if (int(win) >= 100) else f"ts_rank({f_nonpv}, {int(win)})"
+    expr = (
+        f"ts_target_tvr_decay(group_neutralize({w_pv} * rank({pv_anchor}) + "
+        f"{w_npv} * rank({npv_sig}), {grp}), lambda_min=0, lambda_max=1, target_tvr={target_tvr:.2f})"
+    )
+    return expr, 0
 
 
 def build_pairwise_synergy_expr(raw_x: str, raw_y: str, *, grp: str = "industry", variant: int = 0) -> tuple[str, int]:
@@ -1353,6 +1385,67 @@ class AlphaFactoryV2:
                             "_afv2_managed": True,
                         }
                     )
+            if batch_delay == 1 and forced_neut is None and len(batch) < lim:
+                nonpv_cands: list[tuple[str, str]] = []
+                for ds_npv in chosen_datasets:
+                    if _infer_dataset_category(ds_npv) != "pv":
+                        for rf in (valid_ds.get(ds_npv) or []):
+                            nonpv_cands.append((ds_npv, rf))
+                if not nonpv_cands:
+                    for ds_npv in ranked_ds:
+                        if _infer_dataset_category(ds_npv) != "pv":
+                            for rf in (valid_ds.get(ds_npv) or [])[:8]:
+                                nonpv_cands.append((ds_npv, rf))
+                            if len(nonpv_cands) >= 12:
+                                break
+                if nonpv_cands:
+                    random.shuffle(nonpv_cands)
+                    hyb_cap = max(2, lim // 3)
+                    hyb_added = 0
+                    for h_idx, (h_ds, h_field) in enumerate(nonpv_cands):
+                        if len(batch) >= lim or hyb_added >= hyb_cap:
+                            break
+                        h_grp = "country" if (reg_u in ("EUR", "GLB") and h_idx % 2 == 1) else "sector"
+                        h_win = (63, 126, 252)[(h_idx + self._dispatch_counter) % 3]
+                        h_expr, _ = build_hybrid_pv_nonpv_expr(
+                            h_field,
+                            pv_idx=h_idx + self._dispatch_counter,
+                            grp=h_grp,
+                            win=h_win,
+                            target_tvr=0.14,
+                        )
+                        if reg_u == "CHN":
+                            h_expr = _wrap_chn_limit_guard(h_expr, reg_u)
+                        h_sh = _canonical_hash(
+                            reg_u,
+                            batch_sett["universe"],
+                            int(batch_sett.get("delay", batch_delay)),
+                            batch_sett["neutralization"],
+                            batch_sett["decay"],
+                            h_expr,
+                            "QUICK",
+                            batch_sett["nanHandling"],
+                        )
+                        if h_sh in self._tried_hashes or not _lint_ok(h_expr, batch_sett) or not self._passes_diversity_guard(reg_u, h_expr):
+                            continue
+                        if hasattr(self, "_corr_immune") and self._corr_immune.should_block_candidate(reg_u, h_expr, is_rescue=False)[0]:
+                            continue
+                        self._tried_hashes.add(h_sh)
+                        tried_insert.append((h_sh, reg_u, h_ds, "S1_HYBRID_065_035", "STAGE1", h_expr, now_iso))
+                        batch.append(
+                            {
+                                "expression": h_expr,
+                                "settings": dict(batch_sett),
+                                "stage": "STAGE1",
+                                "dataset_id": h_ds,
+                                "archetype": "S1_HYBRID_065_035",
+                                "_primary_field": h_field,
+                                "_afv2_queue_type": "STAGE1_DISCOVERY",
+                                "_afv2_sim_hash": h_sh,
+                                "_afv2_managed": True,
+                            }
+                        )
+                        hyb_added += 1
             arch_batch_counts: dict[str, int] = defaultdict(int)
             max_per_arch = max(2, min(3, lim // 3))
             for ds_id in chosen_datasets:

@@ -90,12 +90,12 @@ class BrainSimAPIMixin:
         if not self.authenticated:
             self.authenticate()
 
-        # Submit simulation with retry/exponential backoff for 429/5xx
         submit_url = f"{self.BASE_URL}/simulations"
         response = None
         max_retries = 3
         for attempt in range(max_retries + 1):
             t0 = time.monotonic()
+            _sim_req_gen = int(getattr(self, "_auth_generation", 0) or 0)
             try:
                 response = self.session.post(submit_url, json=body, timeout=self.timeout)
                 elapsed = time.monotonic() - t0
@@ -116,10 +116,14 @@ class BrainSimAPIMixin:
                 continue
 
             if response.status_code in (204, 401) and attempt < max_retries:
-                logger.warning("POST /simulations returned HTTP %d (session expired); clearing cookies and re-authenticating...", response.status_code)
-                self._clear_session_cookies()
-                self.authenticated = False
-                if self.authenticate():
+                logger.warning("POST /simulations returned HTTP %d (session expired); coordinating thread-safe re-auth...", response.status_code)
+                if hasattr(self, "reauthenticate_if_stale"):
+                    _reauth_ok = self.reauthenticate_if_stale(_sim_req_gen)
+                else:
+                    self._clear_session_cookies()
+                    self.authenticated = False
+                    _reauth_ok = bool(self.authenticate())
+                if _reauth_ok:
                     continue
                 if response.status_code == 204:
                     raise RuntimeError(f"WorldQuant POST /simulations returned HTTP 204 (session expired) and re-authentication failed for url: {submit_url}")
@@ -162,7 +166,6 @@ class BrainSimAPIMixin:
 
         location = response.headers.get("Location") or response.headers.get("location")
         if not location:
-            # Check if simulation_id or location in response body
             body_dict = {}
             try:
                 body_dict = response.json() if response.content else {}
@@ -187,13 +190,13 @@ class BrainSimAPIMixin:
         poll_srv_errors = 0
         poll_reauth_used = False
 
-        # Poll simulation
         while True:
             if time.monotonic() > deadline:
                 logger.error("WorldQuant simulation polling TIMEOUT; Location=%s", location)
                 raise TimeoutError(f"BRAIN simulation polling 超過 {max_wait_seconds} 秒；Location={location}")
 
             t0 = time.monotonic()
+            _poll_req_gen = int(getattr(self, "_auth_generation", 0) or 0)
             try:
                 poll = self.session.get(location, timeout=self.timeout)
                 poll_net_errors = 0
@@ -215,10 +218,14 @@ class BrainSimAPIMixin:
             if poll.status_code in (204, 401):
                 if not poll_reauth_used:
                     poll_reauth_used = True
-                    logger.warning("Polling hit HTTP %d (session expired); clearing cookies and re-authenticating...", poll.status_code)
-                    self._clear_session_cookies()
-                    self.authenticated = False
-                    if self.authenticate():
+                    logger.warning("Polling hit HTTP %d (session expired); coordinating thread-safe re-auth...", poll.status_code)
+                    if hasattr(self, "reauthenticate_if_stale"):
+                        _poll_reauth_ok = self.reauthenticate_if_stale(_poll_req_gen)
+                    else:
+                        self._clear_session_cookies()
+                        self.authenticated = False
+                        _poll_reauth_ok = bool(self.authenticate())
+                    if _poll_reauth_ok:
                         time.sleep(1.0)
                         continue
                 if poll.status_code == 204:
@@ -266,22 +273,26 @@ class BrainSimAPIMixin:
                 sim_id = last.get("id") or location.rstrip("/").split("/")[-1]
                 alpha_id = last.get("alpha") or last.get("alpha_id") or sim_id
                 
-                # If metrics are not in the simulation object, fetch the alpha object (with transient retry)
                 alpha_data = {}
                 if last.get("alpha"):
                     alpha_url = f"{self.BASE_URL}/alphas/{last['alpha']}"
                     alpha_reauth_used = False
                     for _a_try in range(3):
                         try:
+                            _alpha_req_gen = int(getattr(self, "_auth_generation", 0) or 0)
                             alpha_resp = self.session.get(alpha_url, timeout=self.timeout)
                             if alpha_resp.status_code == 200 and getattr(alpha_resp, "content", None):
                                 alpha_data = alpha_resp.json() or {}
                                 break
                             if alpha_resp.status_code in (204, 401) and not alpha_reauth_used and _a_try < 2:
                                 alpha_reauth_used = True
-                                self._clear_session_cookies()
-                                self.authenticated = False
-                                if self.authenticate():
+                                if hasattr(self, "reauthenticate_if_stale"):
+                                    _alpha_reauth_ok = self.reauthenticate_if_stale(_alpha_req_gen)
+                                else:
+                                    self._clear_session_cookies()
+                                    self.authenticated = False
+                                    _alpha_reauth_ok = bool(self.authenticate())
+                                if _alpha_reauth_ok:
                                     time.sleep(1.0)
                                     continue
                                 break
@@ -307,7 +318,6 @@ class BrainSimAPIMixin:
                 returns_val = self._number(metrics_source, "returns")
                 drawdown_val = self._number(metrics_source, "drawdown")
 
-                # P21 vertical fix: extract official IS-checks so single-sim fallback populates checks_passed/failed_checks
                 checks_raw = metrics_source.get("checks")
                 failed_checks: list[str] = []
                 if isinstance(checks_raw, list):
@@ -373,12 +383,17 @@ class BrainSimAPIMixin:
         reauth_done = False
         resp = None
         for attempt in range(3):
+            _get_req_gen = int(getattr(self, "_auth_generation", 0) or 0)
             resp = self.session.get(url, params=params, timeout=req_timeout)
             if resp.status_code in (204, 401) and not reauth_done:
                 reauth_done = True
-                self._clear_session_cookies()
-                self.authenticated = False
-                if self.authenticate():
+                if hasattr(self, "reauthenticate_if_stale"):
+                    _get_reauth_ok = self.reauthenticate_if_stale(_get_req_gen)
+                else:
+                    self._clear_session_cookies()
+                    self.authenticated = False
+                    _get_reauth_ok = bool(self.authenticate())
+                if _get_reauth_ok:
                     continue
             if resp.status_code == 429 and attempt < 2:
                 retry_s = _parse_retry_after(resp.headers.get("Retry-After"), default=float(2 ** (attempt + 1)), cap=30.0)
@@ -427,7 +442,6 @@ class BrainSimAPIMixin:
         **kwargs: Any,
     ) -> dict[str, Any]:
         """Simulate a SuperAlpha (type='SUPER') with complete official BRAIN settings."""
-        # P110: complete official SUPER payload + dynamic region defaults
         from worldquant_brain.multi_sim_client import DEFAULT_SIM_SETTINGS, strip_universe_flag_backfill
 
         sel_clean = strip_universe_flag_backfill(str(selection or "").strip())
@@ -497,12 +511,17 @@ class BrainSimAPIMixin:
 
         for url in candidate_endpoints:
             try:
+                _score_req_gen = int(getattr(self, "_auth_generation", 0) or 0)
                 resp = self.session.get(url, timeout=self.timeout)
                 last_status = resp.status_code
-                if resp.status_code in (204, 401, 403):
-                    self._clear_session_cookies()
-                    self.authenticated = False
-                    if self.authenticate():
+                if resp.status_code in (204, 401):
+                    if hasattr(self, "reauthenticate_if_stale"):
+                        _score_reauth_ok = self.reauthenticate_if_stale(_score_req_gen)
+                    else:
+                        self._clear_session_cookies()
+                        self.authenticated = False
+                        _score_reauth_ok = bool(self.authenticate())
+                    if _score_reauth_ok:
                         resp = self.session.get(url, timeout=self.timeout)
                         last_status = resp.status_code
                 if resp.status_code == 200 and resp.content:
@@ -511,7 +530,6 @@ class BrainSimAPIMixin:
                         merged_payload.update(data)
                         if hit_endpoint is None:
                             hit_endpoint = url
-                        # Stop early if we found explicit score fields
                         if any(k in data for k in ("totalScore", "total_score", "score", "dailyScore", "daily_score")):
                             break
             except Exception:
@@ -682,21 +700,42 @@ class BrainSimAPIMixin:
         if not self.is_authenticated and not self.authenticate():
             return []
         try:
-            resp = self._get_with_reauth(
-                f"{self.BASE_URL}/alphas/{alpha_id}/recordsets/pnl",
-                timeout=min(self.timeout, 20.0),
-            )
-            if resp is None or resp.status_code != 200:
-                return []
-            data = resp.json() or {}
+            data: dict[str, Any] = {}
+            url = f"{self.BASE_URL}/alphas/{alpha_id}/recordsets/pnl"
+            for attempt in range(4):
+                resp = self._get_with_reauth(url, timeout=min(self.timeout, 20.0))
+                if resp is None or resp.status_code != 200:
+                    return []
+                retry_hdr = resp.headers.get("Retry-After") if hasattr(resp, "headers") and resp.headers else None
+                content = getattr(resp, "content", None)
+                if (not content or retry_hdr) and attempt < 3:
+                    wait_s = _parse_retry_after(retry_hdr, default=1.5, cap=5.0) if retry_hdr else min(1.5 * (attempt + 1), 4.0)
+                    time.sleep(wait_s)
+                    if content:
+                        try:
+                            parsed = resp.json()
+                            if isinstance(parsed, dict) and parsed.get("records"):
+                                data = parsed
+                                break
+                        except Exception:
+                            pass
+                    continue
+                if content:
+                    parsed = resp.json() or {}
+                    data = parsed if isinstance(parsed, dict) else {}
+                break
             records = data.get("records") if isinstance(data, dict) else []
             out: list[float] = []
             for row in (records or []):
                 if isinstance(row, (list, tuple)) and len(row) >= 2:
+                    if row[1] is None:
+                        continue
                     try:
-                        out.append(float(row[1]))
-                    except (TypeError, ValueError) as _pnl_exc:
-                        logger.debug("Non-numeric PnL row ignored for %s: %s", alpha_id, _pnl_exc)
+                        val = float(row[1])
+                        if math.isfinite(val):
+                            out.append(val)
+                    except (TypeError, ValueError):
+                        continue
             return out
         except Exception:
             return []

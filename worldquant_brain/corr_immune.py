@@ -221,7 +221,10 @@ def load_region_field_index(
     db_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Load known fields per region and quarantined (region, field) pairs without network calls."""
-    fp = Path(cache_path) if cache_path is not None else (resolve_state_dir() / "region_fields_cache.json")
+    import gzip
+
+    state_dir = resolve_state_dir()
+    fp = Path(cache_path) if cache_path is not None else (state_dir / "region_fields_cache.json")
     fields_by_region: dict[str, set[str]] = {}
     dataset_count_by_region: dict[str, int] = {}
     global_field_regions: dict[str, set[str]] = {}
@@ -234,8 +237,8 @@ def load_region_field_index(
                     if not isinstance(ds_map, Mapping):
                         continue
                     ru = str(reg).strip().upper()
-                    rset: set[str] = set()
-                    dataset_count_by_region[ru] = len(ds_map)
+                    rset = fields_by_region.setdefault(ru, set())
+                    dataset_count_by_region[ru] = max(dataset_count_by_region.get(ru, 0), len(ds_map))
                     for flist in ds_map.values():
                         if not isinstance(flist, list):
                             continue
@@ -247,10 +250,29 @@ def load_region_field_index(
                             if fl_low:
                                 rset.add(fl_low)
                                 global_field_regions.setdefault(fl_low, set()).add(ru)
-                    if rset:
-                        fields_by_region[ru] = rset
         except Exception:
             pass
+
+    if cache_path is None:
+        live_cat = state_dir / "brain_live_catalog_full.json.gz"
+        if live_cat.exists():
+            try:
+                with gzip.open(live_cat, "rt", encoding="utf-8") as gz_f:
+                    cat = json.load(gz_f)
+                fb = cat.get("fields_by_dataset") if isinstance(cat, Mapping) else {}
+                if isinstance(fb, Mapping):
+                    for flist in fb.values():
+                        if not isinstance(flist, list):
+                            continue
+                        for item in flist:
+                            if not isinstance(item, Mapping):
+                                continue
+                            fid = str(item.get("id") or "").strip().lower()
+                            freg = str(item.get("region") or "").strip().upper()
+                            if fid and freg:
+                                global_field_regions.setdefault(fid, set()).add(freg)
+            except Exception:
+                pass
 
     quarantined: set[tuple[str, str]] = set()
     if db_path and str(db_path) != ":memory:" and Path(db_path).exists():
@@ -259,7 +281,7 @@ def load_region_field_index(
                 tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
                 if "afv2_quarantine" in tbls:
                     for (qkey,) in conn.execute(
-                        "SELECT q_key FROM afv2_quarantine WHERE q_key LIKE 'fld:%'"
+                        "SELECT field_name FROM afv2_quarantine WHERE field_name LIKE 'fld:%'"
                     ).fetchall():
                         parts = str(qkey or "").split(":", 2)
                         if len(parts) == 3:
@@ -275,12 +297,15 @@ def load_region_field_index(
     }
 
 
+_DATASET_PREFIX_RE = re.compile(r"^(?:fnd|anl|mdl|nws|scl|snt|pv\d+|other|oth|risk|rsk|mac|ins|opt|est|actual|credit)\d*_")
+
+
 def is_expression_region_compatible(
     region: str,
     expr: str,
     field_index: Mapping[str, Any] | None,
 ) -> tuple[bool, str]:
-    """Reject expressions referencing quarantined fields or fields known only in other regions."""
+    """Reject expressions referencing quarantined fields or fields unavailable in the target region."""
     if not field_index:
         return True, "NO_INDEX"
     reg_u = str(region or "USA").strip().upper() or "USA"
@@ -304,9 +329,10 @@ def is_expression_region_compatible(
         if f in UNIVERSAL_BASE_FIELDS or f in reg_fields:
             continue
         known_elsewhere = global_regs.get(f) or set()
-        if known_elsewhere and reg_u not in known_elsewhere:
-            if reg_ds_cnt >= 4:
-                return False, f"CROSS_REGION_FIELD_MISMATCH:{f}->{sorted(known_elsewhere)[:3]}"
+        if known_elsewhere and reg_u not in known_elsewhere and reg_ds_cnt >= 4:
+            return False, f"CROSS_REGION_FIELD_MISMATCH:{f}->{sorted(known_elsewhere)[:3]}"
+        if reg_u in {"IND", "DEU", "EUR", "ASI", "GLB"} and reg_ds_cnt >= 4 and _DATASET_PREFIX_RE.match(f):
+            return False, f"SPARSE_REGION_FIELD_MISSING:{reg_u}:{f}"
     return True, "OK"
 
 
