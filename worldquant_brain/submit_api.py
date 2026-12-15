@@ -79,6 +79,7 @@ class BrainSubmitAPIMixin:
         alpha_id: str,
         *,
         region: str = "USA",
+        delay: int | None = None,
         threshold: float = 0.70,
         candidate_pnl: list[float] | None = None,
     ) -> dict[str, Any]:
@@ -88,7 +89,7 @@ class BrainSubmitAPIMixin:
             pnl = list(candidate_pnl) if candidate_pnl is not None else self.fetch_alpha_pnl(alpha_id)
             if len(pnl) < 30:
                 return {"checked": False, "blocked": False, "max_corr": 0.0, "matched_alpha_id": None}
-            max_corr, worst_id = cache.max_local_self_correlation(pnl, region=region)
+            max_corr, worst_id = cache.max_local_self_correlation(pnl, region=region, delay=delay)
             blocked = bool(worst_id is not None and max_corr >= float(threshold))
             return {
                 "checked": True,
@@ -100,11 +101,63 @@ class BrainSubmitAPIMixin:
             logger.debug("check_local_active_self_correlation failed: %s", exc)
             return {"checked": False, "blocked": False, "max_corr": 0.0, "matched_alpha_id": None}
 
+    def check_local_corr_firewall(
+        self,
+        alpha_id: str,
+        *,
+        region: str = "USA",
+        delay: int = 1,
+        self_threshold: float = 0.70,
+        prod_cluster_threshold: float = 0.78,
+        candidate_pnl: list[float] | None = None,
+    ) -> dict[str, Any]:
+        """Screen candidate alpha PnL against BOTH ACTIVE alphas and cached FAILED_CORR PnL clusters."""
+        try:
+            cache = self.get_active_pnl_cache()
+            pnl = list(candidate_pnl) if candidate_pnl is not None else self.fetch_alpha_pnl(alpha_id)
+            if len(pnl) < 30:
+                return {
+                    "checked": False,
+                    "blocked": False,
+                    "block_reason": "",
+                    "active_max_corr": 0.0,
+                    "active_alpha_id": None,
+                    "prod_cluster_max_corr": 0.0,
+                    "prod_cluster_alpha_id": None,
+                }
+            risk = cache.max_local_corr_risk(pnl, region=region, delay=delay)
+            act_c = float(risk.get("active_max_corr") or 0.0)
+            prd_c = float(risk.get("prod_cluster_max_corr") or 0.0)
+            block_reason = ""
+            if risk.get("active_alpha_id") and act_c >= float(self_threshold):
+                block_reason = f"LOCAL_ACTIVE_SELF_CORR={act_c:.4f}>={float(self_threshold):.2f} (vs {risk['active_alpha_id']})"
+            elif risk.get("prod_cluster_alpha_id") and prd_c >= float(prod_cluster_threshold):
+                block_reason = f"LOCAL_PROD_CLUSTER_CORR={prd_c:.4f}>={float(prod_cluster_threshold):.2f} (vs {risk['prod_cluster_alpha_id']})"
+            return {
+                "checked": True,
+                "blocked": bool(block_reason),
+                "block_reason": block_reason,
+                **risk,
+            }
+        except Exception as exc:
+            logger.debug("check_local_corr_firewall failed: %s", exc)
+            return {
+                "checked": False,
+                "blocked": False,
+                "block_reason": "",
+                "active_max_corr": 0.0,
+                "active_alpha_id": None,
+                "prod_cluster_max_corr": 0.0,
+                "prod_cluster_alpha_id": None,
+            }
+
     def cache_submitted_alpha_pnl(
         self,
         alpha_id: str,
         *,
         region: str = "USA",
+        delay: int = 1,
+        is_power_pool: bool = False,
         cum_pnl: list[float] | None = None,
     ) -> bool:
         """Persist a newly submitted ACTIVE alpha's cumulative PnL into ActivePnlCache."""
@@ -112,11 +165,109 @@ class BrainSubmitAPIMixin:
             pnl = list(cum_pnl) if cum_pnl is not None else self.fetch_alpha_pnl(alpha_id)
             if len(pnl) < 30:
                 return False
-            self.get_active_pnl_cache().upsert_cumulative_pnl(str(alpha_id), str(region).upper(), pnl)
+            self.get_active_pnl_cache().upsert_cumulative_pnl(
+                str(alpha_id),
+                str(region).upper(),
+                pnl,
+                delay=int(delay),
+                is_power_pool=bool(is_power_pool),
+            )
             return True
         except Exception as exc:
             logger.debug("cache_submitted_alpha_pnl failed: %s", exc)
             return False
+
+    def cache_failed_corr_alpha_pnl(
+        self,
+        alpha_id: str,
+        *,
+        region: str = "USA",
+        delay: int = 1,
+        fail_kind: str = "PROD_CORRELATION",
+        max_corr_seen: float = 0.70,
+        expression: str = "",
+        cum_pnl: list[float] | None = None,
+    ) -> bool:
+        """Persist a FAILED_CORR alpha's cumulative PnL into failed_corr_pnl_cache."""
+        try:
+            pnl = list(cum_pnl) if cum_pnl is not None else self.fetch_alpha_pnl(alpha_id)
+            if len(pnl) < 30:
+                return False
+            self.get_active_pnl_cache().upsert_failed_corr_pnl(
+                str(alpha_id),
+                str(region or "USA").upper(),
+                pnl,
+                delay=int(delay),
+                fail_kind=fail_kind,
+                max_corr_seen=float(max_corr_seen or 0.70),
+                expression=str(expression or ""),
+            )
+            return True
+        except Exception as exc:
+            logger.debug("cache_failed_corr_alpha_pnl failed: %s", exc)
+            return False
+
+    def sync_corr_pnl_caches(self, *, max_active_fetch: int = 20, max_failed_fetch: int = 25) -> dict[str, int]:
+        """Repair drifted active regions and backfill uncached SUBMITTED and FAILED_CORR alpha PnLs."""
+        cache = self.get_active_pnl_cache()
+        repaired = cache.repair_regions_from_submissions()
+        out = {"repaired": repaired, "active_cached": 0, "failed_cached": 0}
+        if getattr(self, "offline_mode", True) or not hasattr(self, "fetch_alpha_pnl"):
+            return out
+        db_p = self._quota_db()
+        if not db_p or not os.path.exists(db_p):
+            return out
+        active_targets: list[tuple[str, str, int, bool]] = []
+        failed_targets: list[tuple[str, str, int, str]] = []
+        conn = open_managed_connection(db_p, timeout=5.0, readonly=True)
+        try:
+            tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "brain_daily_submissions" in tbls:
+                for aid, reg, dly, stype in conn.execute(
+                    """
+                    SELECT s.alpha_id, UPPER(COALESCE(s.region,'USA')), COALESCE(s.delay,1), COALESCE(s.submission_type,'REGULAR')
+                    FROM brain_daily_submissions s
+                    WHERE NOT EXISTS (SELECT 1 FROM active_alpha_pnl_cache c WHERE c.alpha_id = s.alpha_id)
+                    ORDER BY s.created_at DESC
+                    LIMIT ?
+                    """,
+                    (int(max_active_fetch),),
+                ).fetchall():
+                    active_targets.append((str(aid), str(reg or "USA"), int(dly or 1), str(stype or "").upper().startswith("POWER_POOL")))
+            if "brain_candidate_pool" in tbls and "failed_corr_pnl_cache" in tbls:
+                has_q = "qualified_alpha_archive" in tbls
+                has_a = "alphas" in tbls
+                reg_sel = "COALESCE(" + (
+                    "NULLIF(UPPER(json_extract(q.settings_json,'$.region')), ''), " if has_q else ""
+                ) + ("NULLIF(UPPER(a.region), ''), " if has_a else "") + "'USA')"
+                dly_sel = ("COALESCE(json_extract(q.settings_json,'$.delay'), 1)" if has_q else "1")
+                joins = ""
+                if has_q:
+                    joins += " LEFT JOIN qualified_alpha_archive q ON q.alpha_id = p.alpha_id"
+                if has_a:
+                    joins += " LEFT JOIN alphas a ON COALESCE(a.brain_alpha_id, a.alpha_id) = p.alpha_id"
+                for aid, reg, dly, expr in conn.execute(
+                    f"""
+                    SELECT p.alpha_id, {reg_sel}, {dly_sel}, p.expression
+                    FROM brain_candidate_pool p {joins}
+                    WHERE UPPER(p.status) = 'FAILED_CORR'
+                      AND NOT EXISTS (SELECT 1 FROM failed_corr_pnl_cache fc WHERE fc.alpha_id = p.alpha_id)
+                    ORDER BY p.created_at DESC
+                    LIMIT ?
+                    """,
+                    (int(max_failed_fetch),),
+                ).fetchall():
+                    failed_targets.append((str(aid), str(reg or "USA"), int(dly or 1), str(expr or "")))
+        finally:
+            conn.close()
+
+        for aid, reg, dly, is_pp in active_targets:
+            if self.cache_submitted_alpha_pnl(aid, region=reg, delay=dly, is_power_pool=is_pp):
+                out["active_cached"] += 1
+        for aid, reg, dly, expr in failed_targets:
+            if self.cache_failed_corr_alpha_pnl(aid, region=reg, delay=dly, expression=expr):
+                out["failed_cached"] += 1
+        return out
 
     def _today_brain_quota_day(self) -> str:
         from datetime import datetime, timedelta, timezone
@@ -549,9 +700,20 @@ class BrainSubmitAPIMixin:
         import json as _json
         from datetime import datetime, timezone
 
+        import math
         if not alpha_id or not str(expression or "").strip():
             return "SKIPPED"
-        tier = "CONSULTANT_RESERVE" if self._is_consultant_reserve(float(sharpe), float(fitness)) else "BRONZE_SUBMITTABLE"
+        if isinstance(sharpe, bool) or isinstance(fitness, bool) or isinstance(turnover, bool):
+            return "SKIPPED"
+        try:
+            _sh_f = float(sharpe)
+            _fit_f = float(fitness)
+            _to_f = float(turnover)
+        except (TypeError, ValueError):
+            return "SKIPPED"
+        if not (math.isfinite(_sh_f) and math.isfinite(_fit_f) and math.isfinite(_to_f)):
+            return "SKIPPED"
+        tier = "CONSULTANT_RESERVE" if self._is_consultant_reserve(_sh_f, _fit_f) else "BRONZE_SUBMITTABLE"
         st_val = str(submit_status or ("CONSULTANT_RESERVE" if tier == "CONSULTANT_RESERVE" else "ARCHIVED"))
         now_iso = datetime.now(timezone.utc).isoformat()
         sett_json = _json.dumps(settings or {}, ensure_ascii=False, sort_keys=True)
@@ -771,7 +933,7 @@ class BrainSubmitAPIMixin:
                     dd = self._number(is_blk, "drawdown") or 0.0
                     if sh is None or fit is None or to is None:
                         continue
-                    norm_to = to / 100.0 if 2.0 < to <= 100.0 else to
+                    norm_to = to / 100.0 if 1.0 <= to <= 100.0 else to
                     checks = is_blk.get("checks") if isinstance(is_blk.get("checks"), list) else []
                     sub_u_sh = None
                     has_fail = False
@@ -1024,7 +1186,7 @@ class BrainSubmitAPIMixin:
                     a_fit = self._number(a_is, "fitness")
                     a_to = self._number(a_is, "turnover")
                     if a_id and a_expr and a_sh is not None and a_fit is not None and a_to is not None:
-                        a_norm_to = a_to / 100.0 if 2.0 < a_to <= 100.0 else a_to
+                        a_norm_to = a_to / 100.0 if 1.0 <= a_to <= 100.0 else a_to
                         self.archive_qualified_alpha(
                             a_id, a_expr, float(a_sh), float(a_fit), float(a_norm_to),
                             float(self._number(a_is, "margin") or 0.0),
@@ -1097,7 +1259,7 @@ class BrainSubmitAPIMixin:
                         max_to = float(get_region_profile(alpha_reg).max_turnover)
                     except Exception:
                         max_to = 0.40 if alpha_reg == "IND" else 0.30
-                norm_to = to / 100.0 if 2.0 < to <= 70.0 else to
+                norm_to = to / 100.0 if 1.0 <= to <= 70.0 else to
                 if sh < min_sh or fit < min_fit or not (0.01 <= norm_to <= max_to):
                     continue
                 if mg is not None:
@@ -1307,9 +1469,11 @@ class BrainSubmitAPIMixin:
             return []
         from datetime import datetime, timezone
         day = day_str or self._today_taipei()
+        self._last_flush_debug = {"day": day, "stage": "INIT"}
         from worldquant_brain.pre_submission_gate import resolve_effective_daily_submission_cap
         limit = resolve_effective_daily_submission_cap(max_daily_submissions)
         if self._is_server_quota_exhausted(day):
+            self._last_flush_debug = {"day": day, "stage": "SERVER_QUOTA_EXHAUSTED", "limit": limit}
             return []
         _p173_already_today = self.get_daily_submission_count(day)
         if is_consultant_mode_enabled():
@@ -1321,9 +1485,17 @@ class BrainSubmitAPIMixin:
             _p173_elite_max = limit
             remaining = max(0, limit - _p173_already_today)
         if remaining == 0:
+            self._last_flush_debug = {
+                "day": day,
+                "stage": "REMAINING_ZERO",
+                "already_today": _p173_already_today,
+                "limit": limit,
+                "elite_max": _p173_elite_max,
+            }
             return []
         db_p = self._quota_db()
         if not os.path.exists(db_p):
+            self._last_flush_debug = {"day": day, "stage": "NO_QUOTA_DB"}
             return []
         order_mode = self._submit_order_mode()
         order_sql = "ORDER BY p.fitness ASC, p.sharpe ASC, p.score ASC" if order_mode == "worst_first" else "ORDER BY p.score DESC, p.sharpe DESC"
@@ -1409,6 +1581,13 @@ class BrainSubmitAPIMixin:
                 _p173_elite_max = min(_p173_elite_max, _p173_elite_base)
                 remaining = max(0, _p173_elite_max - _p173_already_today)
                 if remaining == 0:
+                    self._last_flush_debug = {
+                        "day": day,
+                        "stage": "SLOT2_BUFFER_REMAINING_ZERO",
+                        "already_today": _p173_already_today,
+                        "elite_buf_cnt": _elite_buf_cnt,
+                        "slot2_min_buffer": _slot2_min_buffer,
+                    }
                     return []
 
         _bronze_reserve_sweep = (not is_consultant_mode_enabled()) and (order_mode == "worst_first")
@@ -1478,18 +1657,40 @@ class BrainSubmitAPIMixin:
                         logger.debug("P114 live pyramid fetch skipped: %s", _pyr_exc)
                 _corr_cache = self._load_alpha_corr_cache_map(Path(db_p), [str(x.get("alpha_id") or "") for x in _as_dicts]) if hasattr(self, "_load_alpha_corr_cache_map") else {}
                 _enriched_dicts: list[dict[str, Any]] = []
+                _p329_pre_ge70: list[str] = []
                 for _d in _as_dicts:
                     _aid_d = str(_d.get("alpha_id") or "")
                     _cc = _corr_cache.get(_aid_d) or {}
                     if _cc.get("prod_corr") is not None:
                         _d["prod_correlation"] = _cc["prod_corr"]
-                        if float(_cc["prod_corr"]) >= 0.70:
+                        if abs(float(_cc["prod_corr"])) >= 0.70:
+                            if _aid_d:
+                                _p329_pre_ge70.append(_aid_d)
                             continue
                     if _cc.get("power_pool_corr") is not None:
                         _d["power_pool_correlation"] = _cc["power_pool_corr"]
                     if _cc.get("local_self_corr") is not None:
                         _d["local_self_correlation"] = _cc["local_self_corr"]
+                        if abs(float(_cc["local_self_corr"])) >= 0.70:
+                            if _aid_d:
+                                _p329_pre_ge70.append(_aid_d)
+                            continue
                     _enriched_dicts.append(_d)
+                if _p329_pre_ge70:
+                    try:
+                        _c_p329_pre = open_managed_connection(db_p, timeout=10.0)
+                        try:
+                            for _aid_pre in _p329_pre_ge70:
+                                _c_p329_pre.execute(
+                                    "UPDATE brain_candidate_pool SET status = 'FAILED_CORR' WHERE alpha_id = ? AND status = 'PENDING'",
+                                    (_aid_pre,),
+                                )
+                            _c_p329_pre.commit()
+                            logger.info("[P329_PRE_CORR_PARK] Parked %d cached >=0.70 corr alphas -> FAILED_CORR", len(_p329_pre_ge70))
+                        finally:
+                            _c_p329_pre.close()
+                    except Exception as _p329_exc:
+                        logger.debug("[P329_PRE_CORR_PARK] skipped: %s", _p329_exc)
                 if is_consultant_mode_enabled():
                     from worldquant_brain.consultant_rules import ACTIVE_POWER_POOL_THEMES as _P210_PP_THEMES
                     from worldquant_brain.consultant_rules import classify_alpha_submission_track as _p210_classify_track
@@ -1510,6 +1711,12 @@ class BrainSubmitAPIMixin:
                     _viable_dicts = []
                     _p221_park_corr: list[str] = []
                     _p221_park_reserve: list[str] = []
+                    _p320_drop_counts: dict[str, int] = {
+                        "corr_ge_70": 0,
+                        "corr_68_70": 0,
+                        "low_sharpe": 0,
+                        "low_fitness": 0,
+                    }
                     for _d in _enriched_dicts:
                         _aid_p = str(_d.get("alpha_id") or "")
                         _sh_d = safe_float(_d.get("sharpe"), 0.0)
@@ -1521,6 +1728,7 @@ class BrainSubmitAPIMixin:
                         _pc_abs = abs(safe_float(_pc_d, 0.0)) if _pc_d is not None else None
                         _sc_abs = abs(safe_float(_sc_d, 0.0)) if _sc_d is not None else None
                         if (_pc_abs is not None and _pc_abs >= 0.70) or (_sc_abs is not None and _sc_abs >= 0.70):
+                            _p320_drop_counts["corr_ge_70"] += 1
                             if _aid_p:
                                 _p221_park_corr.append(_aid_p)
                             continue
@@ -1542,7 +1750,14 @@ class BrainSubmitAPIMixin:
                                 _d["_p221_tier"] = 1
                                 _viable_dicts.append(_d)
                                 continue
+                            _p320_drop_counts["corr_68_70"] += 1
+                            if _aid_p:
+                                _p221_park_corr.append(_aid_p)
                             continue
+                        if _sh_d < 1.58:
+                            _p320_drop_counts["low_sharpe"] += 1
+                        elif _fit_d < _p221_fallback_fit:
+                            _p320_drop_counts["low_fitness"] += 1
                         _sett_d = _d.get("settings") if isinstance(_d.get("settings"), dict) else {}
                         _reg_d = str(_d.get("region") or _sett_d.get("region") or "USA").strip().upper()
                         _dly_d = safe_int(_d.get("delay") if _d.get("delay") is not None else _sett_d.get("delay"), 1)
@@ -1571,7 +1786,7 @@ class BrainSubmitAPIMixin:
                                 _d["_p221_tier"] = 0
                                 _viable_dicts.append(_d)
                                 _admitted_pp = True
-                        if (not _admitted_pp) and _aid_p and _fit_d < _p221_fallback_fit:
+                        if (not _admitted_pp) and _aid_p and (_fit_d < _p221_fallback_fit or (_sh_d < 1.48 and (_reg_d, _dly_d) not in _p210_themes)):
                             _p221_park_reserve.append(_aid_p)
                     if _p221_park_corr or _p221_park_reserve:
                         try:
@@ -1604,20 +1819,43 @@ class BrainSubmitAPIMixin:
                     ]
                 _pyr_counts: dict[tuple[str, int, str], int] = {}
                 _reg_counts: dict[tuple[str, int], int] = {}
+                _reg_total_counts: dict[str, int] = {}
+                _today_submitted_regions: set[str] = set()
                 try:
                     _cs = open_managed_connection(db_p, timeout=3.0)
                     try:
-                        for _pr, _pd, _pc in _cs.execute(
-                            "SELECT UPPER(COALESCE(region,'USA')), COALESCE(delay,1), LOWER(COALESCE(pyramid_category,'')) FROM brain_daily_submissions"
+                        for _pr, _pd, _pc, _pday in _cs.execute(
+                            "SELECT UPPER(COALESCE(region,'USA')), COALESCE(delay,1), LOWER(COALESCE(pyramid_category,'')), COALESCE(submitted_date,'') FROM brain_daily_submissions"
                         ).fetchall():
-                            _k_rd = (str(_pr), int(_pd))
+                            _pr_u = str(_pr)
+                            _k_rd = (_pr_u, int(_pd))
                             _reg_counts[_k_rd] = _reg_counts.get(_k_rd, 0) + 1
+                            _reg_total_counts[_pr_u] = _reg_total_counts.get(_pr_u, 0) + 1
+                            if str(_pday) == str(day):
+                                _today_submitted_regions.add(_pr_u)
                             if _pc:
-                                _pyr_counts[(str(_pr), int(_pd), str(_pc))] = _pyr_counts.get((str(_pr), int(_pd), str(_pc)), 0) + 1
+                                _pyr_counts[(_pr_u, int(_pd), str(_pc))] = _pyr_counts.get((_pr_u, int(_pd), str(_pc)), 0) + 1
                     finally:
                         _cs.close()
                 except Exception as _pyr_exc:
                     logger.debug("Pyramid counts preload skipped: %s", _pyr_exc)
+                _p296_tel_snap: dict[str, Any] = {}
+                _p296_tel_bonus_fn = None
+                _p310_eff_fn = None
+                _p310_interleave_fn = None
+                try:
+                    from worldquant_brain.account_telemetry import (
+                        compute_marginal_efficacy_priority as _p310_eff_fn,
+                        compute_telemetry_submission_bonus as _p296_tel_bonus_fn,
+                        interleave_candidates_by_region as _p310_interleave_fn,
+                        load_cached_brain_account_telemetry,
+                    )
+                    _p296_tel_snap = load_cached_brain_account_telemetry()
+                except Exception:
+                    _p296_tel_snap = {}
+                    _p296_tel_bonus_fn = None
+                    _p310_eff_fn = None
+                    _p310_interleave_fn = None
 
                 def _pre_shortlist_key(x: dict[str, Any]) -> tuple[int, int, float]:
                     _xsett = x.get("settings") if isinstance(x.get("settings"), dict) else {}
@@ -1634,6 +1872,32 @@ class BrainSubmitAPIMixin:
                         _xbase += 0.30
                     if _xr in ("EUR", "GBR", "IND", "ASI", "GLB", "USA") and _reg_counts.get((_xr, _xd), 0) < 10:
                         _xbase += 0.25
+                    if callable(_p296_tel_bonus_fn):
+                        _p296_sb = _p296_tel_bonus_fn(
+                            region=_xr,
+                            delay=_xd,
+                            category=_xcat,
+                            telemetry=_p296_tel_snap,
+                            live_pyr_map=_live_pyr_map,
+                            reg_submitted_count=_reg_counts.get((_xr, _xd), 0),
+                            bw5_active=("2026-12-08" <= day <= "2026-12-22"),
+                        )
+                        _xbase += float(_p296_sb.get("shortlist_bonus", 0.0) or 0.0)
+                    if callable(_p310_eff_fn):
+                        _p310_sb = _p310_eff_fn(
+                            region=_xr,
+                            delay=_xd,
+                            category=_xcat,
+                            sharpe=safe_float(x.get("sharpe"), 0.0),
+                            fitness=safe_float(x.get("fitness"), 0.0),
+                            turnover=safe_float(x.get("turnover"), 0.25),
+                            margin=_xmg_raw,
+                            pyr_submitted_count=_pyr_have,
+                            reg_submitted_count=_reg_total_counts.get(_xr, 0),
+                            today_regions=_today_submitted_regions,
+                            live_pyr_mult=safe_float(_live_pyr_map.get((_xr, _xd, _xcat)), 1.0),
+                        )
+                        _xbase += float(_p310_sb.get("shortlist_bonus", 0.0) or 0.0)
                     _tier_prio = 1 if int(x.get("_p221_tier", 0) or 0) == 0 else 0
                     if _xr == "CHN":
                         return (3 if _xmg_bps >= 20.0 else 2, _tier_prio, _xbase)
@@ -1754,22 +2018,95 @@ class BrainSubmitAPIMixin:
                             if _bw5_active and _asi_bw_submitted < 8 and _reg == "ASI" and _mg_bps > 16.0:
                                 _asi_non_pure = 5.0 if _tname != "POWER_POOL_PURE" else 0.0
                                 return (0, -(30.0 + _mg_bps + _asi_non_pure))
+                            _p296_tb = (
+                                _p296_tel_bonus_fn(
+                                    region=_reg,
+                                    delay=_dly,
+                                    category=str(item.get("category") or item.get("pyramid_category") or ""),
+                                    telemetry=_p296_tel_snap,
+                                    live_pyr_map=_live_pyr_map,
+                                    reg_submitted_count=_reg_counts.get((_reg, _dly), 0),
+                                    bw5_active=_bw5_active,
+                                )
+                                if callable(_p296_tel_bonus_fn)
+                                else {}
+                            )
+                            if (not _bw5_active) and _p296_tb.get("promote_tier0") and _tname != "POWER_POOL_PURE":
+                                return (0, -(20.0 + float(_p296_tb.get("track_bonus", 0.0) or 0.0)))
                             if _tname in ("POWER_POOL_COMBINED", "REGULAR_ATOM", "REGULAR"):
-                                return (1, -1.0 if _reg in ("KOR", "TWN", "HKG") else 0.0)
+                                _p310_cat = str(item.get("category") or item.get("pyramid_category") or "").strip().lower()
+                                _p310_tb = (
+                                    _p310_eff_fn(
+                                        region=_reg,
+                                        delay=_dly,
+                                        category=_p310_cat,
+                                        sharpe=safe_float(item.get("sharpe"), 0.0),
+                                        fitness=safe_float(item.get("fitness"), 0.0),
+                                        turnover=safe_float(item.get("turnover"), 0.25),
+                                        margin=_mg_raw,
+                                        pyr_submitted_count=_pyr_counts.get((_reg, _dly, _p310_cat), 0) if _p310_cat else 0,
+                                        reg_submitted_count=_reg_total_counts.get(_reg, 0),
+                                        today_regions=_today_submitted_regions,
+                                        live_pyr_mult=safe_float(_live_pyr_map.get((_reg, _dly, _p310_cat)), 1.0),
+                                    )
+                                    if callable(_p310_eff_fn)
+                                    else {}
+                                )
+                                if _p310_tb.get("slot2_efficacy_ok"):
+                                    item["_p310_efficacy_slot2_ok"] = True
+                                _p296_t1_adj = (
+                                    float(_p296_tb.get("track_bonus", 0.0) or 0.0)
+                                    + float(_p310_tb.get("track_bonus", 0.0) or 0.0)
+                                    + (1.0 if _reg in ("KOR", "TWN", "HKG") else 0.0)
+                                )
+                                return (1, -_p296_t1_adj)
                             if _tname == "POWER_POOL_PURE":
                                 _pp_ret_sc = abs(safe_float(item.get("returns"), 0.0)) * 2.0 + safe_float(item.get("sharpe"), 0.0)
                                 return (2 if _trk.get("pp_theme_match") else 3, -_pp_ret_sc)
                             return (4, 0.0)
 
                         _ordered = sorted(_ordered, key=_track_tier_rank)
+                        if callable(_p310_interleave_fn) and len(_ordered) > 1:
+                            _tier_groups: dict[int, list[dict[str, Any]]] = {}
+                            for _it in _ordered:
+                                _tg = _track_tier_rank(_it)[0]
+                                _tier_groups.setdefault(_tg, []).append(_it)
+                            _rebuilt: list[dict[str, Any]] = []
+                            for _tg_key in sorted(_tier_groups.keys()):
+                                _rebuilt.extend(
+                                    _p310_interleave_fn(
+                                        _tier_groups[_tg_key],
+                                        today_regions=_today_submitted_regions,
+                                    )
+                                )
+                            _ordered = _rebuilt
                     except Exception as _trk_sort_exc:
                         logger.debug("Track/CAC prioritization skipped: %s", _trk_sort_exc)
-                if False and hasattr(self, "prefetch_top_candidates_prod_corr_async") and _ordered:
-                    self.prefetch_top_candidates_prod_corr_async(_ordered, max_items=8)
+                _p315_deferred_prefetch_rows = list(_ordered)
                 eligible_rows = list(_ordered)
+                if not _viable_dicts:
+                    self._last_flush_debug = {
+                        "day": day,
+                        "stage": "VIABLE_EMPTY",
+                        "sql_rows": len(rows),
+                        "eligible_rows_pre": len(eligible_rows),
+                        "enriched_rows": len(_enriched_dicts),
+                        "drop_reasons": locals().get("_p320_drop_counts", {}),
+                    }
             except Exception as _cl_exc:
-                logger.warning("cluster_ladder ordering failed (fail-closed): %s", _cl_exc)
-                eligible_rows = []
+                logger.warning("cluster_ladder ordering fallback triggered: %s", _cl_exc)
+                _p318_fb = list(locals().get("_viable_dicts") or locals().get("_enriched_dicts") or [])
+                eligible_rows = sorted(
+                    _p318_fb,
+                    key=lambda x: (safe_float(x.get("score"), 0.0), safe_float(x.get("sharpe"), 0.0)),
+                    reverse=True,
+                )
+                self._last_flush_debug = {
+                    "day": day,
+                    "stage": "CLUSTER_LADDER_FALLBACK",
+                    "error": f"{type(_cl_exc).__name__}:{str(_cl_exc)[:120]}",
+                    "fallback_count": len(eligible_rows),
+                }
 
         if order_mode == "worst_first" and len(eligible_rows) > 1:
             from worldquant_brain.alpha_novelty import fingerprint as _fp_fn, near_duplicate_score as _sim_fn
@@ -1826,10 +2163,26 @@ class BrainSubmitAPIMixin:
             _blocked_pure_pp = False
         _p171_attempts = 0
         _p171_max_attempts = max(12, int(os.getenv("BRAIN_MAX_SUBMIT_ATTEMPTS_PER_FLUSH", "15") or "15"))
+        _p315_consec_transient = 0
+        _p315_max_consec_transient = max(1, int(os.getenv("BRAIN_MAX_CONSEC_SUBMIT_TRANSIENT", "3") or "3"))
+        _p315_blocked_reserve_4gate = False
+        _p315_blocked_pyramids: set[tuple[str, int, str]] = set()
+        _p315_hard_stop_status = ""
         mutated = False
         for row in eligible_rows:
             if submitted_count >= remaining or _p171_attempts >= _p171_max_attempts:
                 break
+            _p315_r_status = str(row["status"] if hasattr(row, "keys") and "status" in row.keys() else (row.get("status") if isinstance(row, dict) else "")).strip().upper()
+            _p315_r_source = str(row["source"] if hasattr(row, "keys") and "source" in row.keys() else (row.get("source") if isinstance(row, dict) else "")).strip().upper()
+            _p315_r_is_res = (_p315_r_status == "CONSULTANT_RESERVE") or (_p315_r_source == "CONSULTANT_RESERVE_LADDER")
+            if _p315_blocked_reserve_4gate and _p315_r_is_res:
+                continue
+            _p315_r_sett = row.get("settings") if isinstance(row, dict) and isinstance(row.get("settings"), dict) else {}
+            _p315_r_reg = str((row.get("region") if isinstance(row, dict) else "") or _p315_r_sett.get("region") or "USA").strip().upper() or "USA"
+            _p315_r_dly = safe_int((row.get("delay") if isinstance(row, dict) and row.get("delay") is not None else _p315_r_sett.get("delay")), 1)
+            _p315_r_cat = str((row.get("pyramid_category") if isinstance(row, dict) else "") or (row.get("category") if isinstance(row, dict) else "") or "").strip().lower()
+            if _p315_r_cat and (_p315_r_reg, _p315_r_dly, _p315_r_cat) in _p315_blocked_pyramids:
+                continue
             if _p171_attempts > 0:
                 time.sleep(1.0)
             _p171_attempts += 1
@@ -1848,7 +2201,8 @@ class BrainSubmitAPIMixin:
                 _p173_comp_gem = (_p173_reg == "CHN" and _p173_mg_bps >= 20.0) or (_p173_reg == "ASI" and _p173_mg_bps >= 16.0)
                 _p173_blue_ocean = _p173_reg in ("CHN", "ASI", "JPN", "GLB", "EUR", "IND", "AMR", "GBR", "DEU")
                 _p210_pp_slot2_ok = bool(isinstance(row, dict) and row.get("_p210_active_pp_pure")) and (sh_val >= 1.35) and (fit_val >= 0.85) and (0.01 <= to_val <= 0.35)
-                if not ((_p173_quality_ok and (_p173_comp_gem or _p173_blue_ocean)) or _p210_pp_slot2_ok):
+                _p310_efficacy_slot2_ok = bool(isinstance(row, dict) and row.get("_p310_efficacy_slot2_ok"))
+                if not ((_p173_quality_ok and (_p173_comp_gem or _p173_blue_ocean)) or _p210_pp_slot2_ok or _p310_efficacy_slot2_ok):
                     continue
 
             if _bronze_reserve_sweep and self._is_consultant_reserve(sh_val, fit_val):
@@ -1931,6 +2285,7 @@ class BrainSubmitAPIMixin:
             status_val = str(res.get("status") or "")
             now_iso = datetime.now(timezone.utc).isoformat()
             if res.get("success"):
+                _p315_consec_transient = 0
                 submitted_count += 1
                 submitted_skels.add(skel)
                 mutated = True
@@ -1945,10 +2300,27 @@ class BrainSubmitAPIMixin:
                     c_ok.close()
                 except Exception as _ok_exc:
                     logger.debug("Could not mark candidate SUBMITTED for %s: %s", aid, _ok_exc)
-            elif status_val in ("DAILY_QUOTA_REACHED", "AUTH_FAILED", "OFFLINE", "SUBMIT_TRANSIENT_ERROR"):
+            elif status_val in ("DAILY_QUOTA_REACHED", "AUTH_FAILED", "OFFLINE"):
+                _p315_hard_stop_status = status_val
                 break
-            elif status_val == "CONSULTANT_POOL_QUOTA_BLOCKED" and "POWER_POOL_PURE" in str(res.get("error") or "").upper():
-                _blocked_pure_pp = True
+            elif status_val == "SUBMIT_TRANSIENT_ERROR":
+                _p315_consec_transient += 1
+                if _p315_consec_transient >= _p315_max_consec_transient:
+                    _p315_hard_stop_status = status_val
+                    break
+                if not os.getenv("PYTEST_CURRENT_TEST"):
+                    time.sleep(min(3.0 * _p315_consec_transient, 9.0))
+                continue
+            elif status_val == "CONSULTANT_POOL_QUOTA_BLOCKED":
+                _p315_consec_transient = 0
+                _p171_attempts = max(0, _p171_attempts - 1)
+                _p315_qerr = str(res.get("error") or "").upper()
+                if "POWER_POOL_PURE" in _p315_qerr:
+                    _blocked_pure_pp = True
+                if "RESERVE_4GATE_NOT_PASSED" in _p315_qerr:
+                    _p315_blocked_reserve_4gate = True
+                if "PYRAMID_CONCENTRATION_CAP_EXCEEDED" in _p315_qerr and _p315_r_cat:
+                    _p315_blocked_pyramids.add((_p315_r_reg, _p315_r_dly, _p315_r_cat))
             elif status_val in ("NEEDS_FULL_SIMULATE", "OLD_SIMULATION") or "OLD_SIMULATION" in str(res.get("error") or "") or "BLOCKED_QUICK_SIM_ONLY" in str(res.get("error") or ""):
                 mutated = True
                 try:
@@ -1978,6 +2350,17 @@ class BrainSubmitAPIMixin:
                 is_corr = bool(res.get("corr_rejected")) or ("CORRELATION" in err_txt) or ("CORR" in err_txt)
                 if is_corr and skel:
                     failed_corr_skels[skel] = max(safe_float(failed_corr_skels.get(skel), 0.0), sh_val)
+                if is_corr and not getattr(self, "offline_mode", True) and hasattr(self, "cache_failed_corr_alpha_pnl"):
+                    try:
+                        self.cache_failed_corr_alpha_pnl(
+                            aid,
+                            region=_p315_r_reg,
+                            delay=_p315_r_dly,
+                            fail_kind="SELF_CORRELATION" if "SELF" in err_txt else "PROD_CORRELATION",
+                            expression=expr,
+                        )
+                    except Exception:
+                        pass
                 new_status = "FAILED_CORR" if is_corr else "FAILED_CHECKS"
                 _err_low = str(res.get("error") or status_val or "").lower()
                 _err_no_metric_limit = re.sub(r"\([^)]*\b(?:value|limit)\s*=[^)]*\)", "", _err_low)
@@ -2022,8 +2405,45 @@ class BrainSubmitAPIMixin:
                         except Exception as _q_exc:
                             logger.debug("Failed persisting server quota state: %s", _q_exc)
                     break
+        _p318_dbg = getattr(self, "_last_flush_debug", None)
+        if not isinstance(_p318_dbg, dict) or _p318_dbg.get("stage") == "INIT":
+            self._last_flush_debug = {
+                "day": day,
+                "stage": "DONE" if results else ("SQL_PENDING_EMPTY" if not rows else "NO_SUBMISSION_ATTEMPTED"),
+                "sql_rows": len(rows),
+                "eligible_count": len(eligible_rows),
+                "attempted": _p171_attempts,
+                "submitted": submitted_count,
+                "remaining": remaining,
+                "already_today": _p173_already_today,
+            }
+        else:
+            _p318_dbg.update(
+                {
+                    "sql_rows": len(rows),
+                    "eligible_count": len(eligible_rows),
+                    "attempted": _p171_attempts,
+                    "submitted": submitted_count,
+                    "remaining": remaining,
+                    "already_today": _p173_already_today,
+                }
+            )
         if mutated:
             self._sync_vault_exports()
+        _p315_deferred_rows = locals().get("_p315_deferred_prefetch_rows") or []
+        _p296_prefetch_on = (
+            os.getenv("BRAIN_PREFETCH_PROD_CORR_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+            and not os.getenv("PYTEST_CURRENT_TEST")
+        )
+        if (
+            _p296_prefetch_on
+            and _p315_deferred_rows
+            and submitted_count < remaining
+            and _p315_hard_stop_status not in ("AUTH_FAILED", "OFFLINE", "DAILY_QUOTA_REACHED")
+            and hasattr(self, "prefetch_top_candidates_prod_corr_async")
+        ):
+            _p296_prefetch_cap = max(2, min(10, int(os.getenv("BRAIN_PREFETCH_PROD_CORR_TOP_N", "6") or "6")))
+            self.prefetch_top_candidates_prod_corr_async(_p315_deferred_rows, max_items=_p296_prefetch_cap)
         return results
 
     def fetch_self_correlation(self, alpha_id: str, max_polls: int = 5, _skip_verify: bool = False) -> dict[str, Any]:
@@ -2183,7 +2603,9 @@ class BrainSubmitAPIMixin:
         """Verify official /alphas/{alpha_id} and /alphas/{alpha_id}/check IS-checks (0 FAILs) before calling /submit."""
         resp = None
         _p211_backoffs = (1.5, 3.0, 5.0, 8.0)
+        _p315_reauth_tried = False
         for _p211_try in range(len(_p211_backoffs) + 1):
+            _p315_auth_gen = int(getattr(self, "_auth_generation", 0) or 0)
             try:
                 resp = self.session.get(f"{self.BASE_URL}/alphas/{alpha_id}", timeout=self.timeout)
             except Exception as e:
@@ -2192,6 +2614,15 @@ class BrainSubmitAPIMixin:
                     continue
                 return {"passed": False, "status": "CHECK_FETCH_ERROR", "reasons": [mask_sensitive_data(str(e))]}
             _p211_sc = getattr(resp, "status_code", None)
+            if _p211_sc == 401 and not _p315_reauth_tried:
+                _p315_reauth_tried = True
+                _reauth_ok = (
+                    self.reauthenticate_if_stale(_p315_auth_gen)
+                    if hasattr(self, "reauthenticate_if_stale")
+                    else bool(self.authenticate())
+                )
+                if _reauth_ok:
+                    continue
             _p211_retryable = (_p211_sc == 429) or (isinstance(_p211_sc, int) and _p211_sc >= 500)
             if _p211_retryable and _p211_try < len(_p211_backoffs):
                 _ra_raw = resp.headers.get("Retry-After") if hasattr(resp, "headers") and resp.headers else None
@@ -2455,6 +2886,19 @@ class BrainSubmitAPIMixin:
                     "alpha_id": alpha_id,
                     "error": _pp_reason,
                 }
+        if is_consultant_mode_enabled() and is_consultant_reserve and not _bypass_regular_daily_cap:
+            _p315_res_ok, _p315_res_reason = self._check_consultant_pool_quotas(
+                is_consultant_reserve=True,
+                record={"is_consultant_reserve": True, "overfit_probes": overfit_probes},
+                day_str=day_str,
+            )
+            if not _p315_res_ok and "RESERVE_4GATE_NOT_PASSED" in str(_p315_res_reason):
+                return {
+                    "success": False,
+                    "status": "CONSULTANT_POOL_QUOTA_BLOCKED",
+                    "alpha_id": alpha_id,
+                    "error": _p315_res_reason,
+                }
         chk: dict[str, Any] = {}
         if enforce_checks:
             chk = self.verify_alpha_for_submission(str(alpha_id).strip(), is_power_pool=_is_pure_pp_verify)
@@ -2463,8 +2907,9 @@ class BrainSubmitAPIMixin:
                 _chk_status = str(chk.get("status") or "").upper()
                 _chk_blob = " ".join(str(x) for x in _chk_reasons).lower()
                 _is_transient_chk = (
-                    _chk_status == "CHECK_FETCH_ERROR"
-                    or any(tok in _chk_blob for tok in ("http_429", "http_5", "verify_", "timeout", "unavailable_http_429", "unavailable_http_5"))
+                    _chk_status in ("CHECK_FETCH_ERROR", "SUBMIT_TRANSIENT_ERROR")
+                    or bool(chk.get("retryable"))
+                    or any(tok in _chk_blob for tok in ("http_429", "http_5", "http_401", "http_403", "verify_", "timeout", "unavailable_http_429", "unavailable_http_5", "unavailable_http_401", "unavailable_http_403"))
                 )
                 if _is_transient_chk:
                     return {
@@ -2583,17 +3028,24 @@ class BrainSubmitAPIMixin:
 
         url = f"{self.BASE_URL}/alphas/{alpha_id}/submit"
         deadline = time.monotonic() + float(max(max_wait_seconds, 90.0))
+        _p315_post_gen = int(getattr(self, "_auth_generation", 0) or 0)
         resp = self.session.post(url, timeout=self.timeout)
 
         if resp.status_code == 401 or (
             resp.status_code == 403
             and any(tok in (resp.text or "").lower() for tok in ("authentication", "credentials", "unauthorized"))
         ):
-            self.authenticated = False
-            if self.authenticate():
+            _p315_post_reauth = (
+                self.reauthenticate_if_stale(_p315_post_gen)
+                if hasattr(self, "reauthenticate_if_stale")
+                else (setattr(self, "authenticated", False) or bool(self.authenticate()))
+            )
+            if _p315_post_reauth:
                 resp = self.session.post(url, timeout=self.timeout)
 
-        if resp.status_code == 429:
+        for _p315_429_try in range(2):
+            if resp.status_code != 429:
+                break
             time.sleep(_parse_retry_after(resp.headers.get("Retry-After"), default=self.poll_interval, cap=15.0))
             resp = self.session.post(url, timeout=self.timeout)
 
@@ -2785,7 +3237,16 @@ class BrainSubmitAPIMixin:
                             delay=_eff_delay,
                             pyramid_category=_eff_cat,
                         )
-                        return {"success": True, "status": "SUBMITTED", "alpha_id": alpha_id, "raw": data}
+                        return {
+                            "success": True,
+                            "status": "SUBMITTED",
+                            "alpha_id": alpha_id,
+                            "region": _eff_region,
+                            "delay": _eff_delay,
+                            "submission_type": _eff_sub_type,
+                            "pyramid_category": _eff_cat,
+                            "raw": data,
+                        }
                 elif poll.status_code >= 500:
                     poll_5xx_retries += 1
                     if poll_5xx_retries <= 2 and time.monotonic() < deadline:
@@ -2880,7 +3341,16 @@ class BrainSubmitAPIMixin:
                 delay=_eff_delay,
                 pyramid_category=_eff_cat,
             )
-            return {"success": True, "status": "SUBMITTED", "alpha_id": alpha_id, "raw": data}
+            return {
+                "success": True,
+                "status": "SUBMITTED",
+                "alpha_id": alpha_id,
+                "region": _eff_region,
+                "delay": _eff_delay,
+                "submission_type": _eff_sub_type,
+                "pyramid_category": _eff_cat,
+                "raw": data,
+            }
         return {
             "success": False,
             "status": "SUBMIT_TRANSIENT_ERROR" if (resp.status_code >= 500 or resp.status_code == 429) else "SUBMIT_ERROR",

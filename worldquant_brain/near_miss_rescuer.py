@@ -162,13 +162,20 @@ def build_near_miss_rescue_mutations(
             out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": "FAST"})
         elif reg_u == "ASI":
             out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": "REVERSION_AND_MOMENTUM"})
+        if "vector_neut(" not in expr:
+            out.append(
+                {
+                    "strategy": "corr_vneut_cap",
+                    "expression": f"group_neutralize(vector_neut(winsorize(rank({expr}), std=3.5), rank(log(cap + 1.0))), subindustry)",
+                }
+            )
         if "ts_regression(" not in expr:
             out.append({"strategy": "corr_tsreg_returns", "expression": f"ts_regression(({expr}), returns, 120, rettype=0)"})
     if (is_corr_fail or sh_val >= 1.45) and "vector_neut(" not in expr:
         out.append(
             {
                 "strategy": "corr_breaker_vneut",
-                "expression": f"vector_neut(({expr}), ts_rank(ts_std_dev(returns, 20), 60))",
+                "expression": f"vector_neut(({expr}), rank(returns))",
             }
         )
 
@@ -314,6 +321,15 @@ def load_near_miss_rescue_batch(
             from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
         except Exception:
             sanitize_regional_sim_settings = None
+        from worldquant_brain.corr_immune import (
+            CorrImmuneTracker,
+            core_signal_signature,
+            is_expression_region_compatible,
+            load_region_field_index,
+        )
+        _corr_tracker = CorrImmuneTracker(db_p)
+        _field_idx = load_region_field_index(db_path=db_p)
+        _core_counts: dict[tuple[str, str], int] = {}
         now_iso = datetime.now(timezone.utc).isoformat()
         new_hist: list[tuple[str, str, str, str]] = []
         anchor_reg: str | None = None
@@ -340,6 +356,20 @@ def load_near_miss_rescue_batch(
                         sett["simulationMode"] = "FULL"
                     except Exception:
                         pass
+                _compat_ok, _ = is_expression_region_compatible(reg_u, m_expr, _field_idx)
+                if not _compat_ok:
+                    continue
+                _blocked_c, _ = _corr_tracker.should_block_candidate(
+                    reg_u,
+                    m_expr,
+                    is_rescue=True,
+                    neutralization=str(sett.get("neutralization") or ""),
+                )
+                if _blocked_c:
+                    continue
+                _csig = core_signal_signature(m_expr)
+                if _csig and _core_counts.get((reg_u, _csig), 0) >= 2:
+                    continue
                 try:
                     from worldquant_brain.fastexpr_linter import lint_fastexpr
                     from worldquant_brain.two_stage_funnel import contains_locked_above_gold_operator
@@ -347,6 +377,8 @@ def load_near_miss_rescue_batch(
                         continue
                 except Exception as _lint_exc:
                     _logger.debug("Near-miss lint check skipped for %s: %s", m_expr, _lint_exc)
+                if _csig:
+                    _core_counts[(reg_u, _csig)] = _core_counts.get((reg_u, _csig), 0) + 1
                 _ov_sig = ""
                 if any(k in mut for k in ("neutralization", "truncation", "decay")):
                     _ov_sig = f"|N={sett.get('neutralization','')}|T={sett.get('truncation','')}|D={sett.get('decay','')}"

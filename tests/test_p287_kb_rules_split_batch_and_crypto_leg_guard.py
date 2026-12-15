@@ -157,10 +157,11 @@ def test_afv2_gaussian_archetypes_statistical_neut_and_healer(tmp_path: Path) ->
     )
     with sqlite3.connect(fac.db_path) as conn:
         queued_arches = {r[0] for r in conn.execute("SELECT archetype FROM afv2_queue").fetchall()}
-    assert "S2_GAUSS_HUMP" in queued_arches
+    assert "S2_ORTHO_VNEUT" in queued_arches
     assert any(a.startswith("S2_2X_") for a in queued_arches)
-    assert "HEAL_GAUSS_HUMP" in queued_arches
-    assert sum(1 for a in queued_arches if a.startswith("HEAL_2X_")) >= 2
+    assert "HEAL_CORR_VNEUT" in queued_arches
+    assert "HEAL_CORR_CAPREG" in queued_arches
+    assert any(a.startswith("HEAL_2X_") for a in queued_arches)
 
 
 def test_export_brain_status_includes_pending_region_and_pyramid(tmp_path: Path, monkeypatch) -> None:
@@ -364,7 +365,7 @@ def test_afv2_ring_interleaving_heavy_cap_and_db_corr_rescue(tmp_path: Path, mon
     with sqlite3.connect(db_p) as conn:
         arches = {r[0] for r in conn.execute("SELECT archetype FROM afv2_queue WHERE queue_type='HEALER'").fetchall()}
     assert any(a.startswith("DB_CORR_2X_") for a in arches)
-    assert "DB_CORR_GAUSS_HUMP" in arches
+    assert "DB_CORR_VNEUT_ORTHOG" in arches
     assert "DB_NEARMISS_FIT" in arches
 
 

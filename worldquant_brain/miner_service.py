@@ -264,30 +264,36 @@ def _load_blocked_region_skeletons(vault_db_path: str | Path) -> set[tuple[str, 
                     if sk:
                         blocked.add((reg, sk))
             if "brain_candidate_pool" in tbls:
-                if "qualified_alpha_archive" in tbls:
-                    pool_rows = conn.execute(
-                        "SELECT p.expression, a.settings_json "
-                        "FROM brain_candidate_pool p "
-                        "LEFT JOIN qualified_alpha_archive a ON p.alpha_id = a.alpha_id "
-                        "WHERE UPPER(p.status) IN ('SUBMITTED', 'FAILED_CORR')"
-                    ).fetchall()
-                else:
-                    pool_rows = [
-                        (r[0], None)
-                        for r in conn.execute(
-                            "SELECT expression FROM brain_candidate_pool WHERE UPPER(status) IN ('SUBMITTED', 'FAILED_CORR')"
-                        ).fetchall()
-                    ]
-                for expr, sjson in pool_rows:
+                has_q = "qualified_alpha_archive" in tbls
+                has_a = "alphas" in tbls
+                joins = []
+                reg_parts = []
+                sett_parts = []
+                if has_q:
+                    joins.append("LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id")
+                    sett_parts.append("q.settings_json")
+                if has_a:
+                    joins.append("LEFT JOIN alphas a ON COALESCE(a.brain_alpha_id, a.alpha_id) = p.alpha_id")
+                    reg_parts.append("a.region")
+                reg_sql = f"COALESCE({', '.join(reg_parts)}, '')" if reg_parts else "''"
+                sett_sql = f"COALESCE({', '.join(sett_parts)}, '')" if sett_parts else "''"
+                pool_rows = conn.execute(
+                    f"SELECT p.expression, {reg_sql}, {sett_sql} FROM brain_candidate_pool p {' '.join(joins)} "
+                    "WHERE UPPER(p.status) IN ('SUBMITTED', 'FAILED_CORR')"
+                ).fetchall()
+                for expr, a_reg, sjson in pool_rows:
                     if expr:
-                        reg = "USA"
-                        if sjson:
+                        reg = str(a_reg or "").strip().upper()
+                        if not reg and sjson:
                             try:
-                                reg = str((_j.loads(sjson) or {}).get("region") or "USA").strip().upper() or "USA"
+                                reg = str((_j.loads(sjson) or {}).get("region") or "").strip().upper()
                             except Exception:
-                                reg = "USA"
+                                reg = ""
+                        if not reg:
+                            reg = "ANY"
                         try:
-                            blocked.add((reg, parse_fastexpr(str(expr)).structural_expression))
+                            sk_parsed = parse_fastexpr(str(expr)).structural_expression
+                            blocked.add((reg, sk_parsed))
                         except Exception as _sk_exc:
                             _logger.debug("Failed parsing skeleton for blocked pool row: %s", _sk_exc)
     except Exception as _blk_exc:
@@ -302,9 +308,11 @@ def dedup_and_filter_dispatch_batch(
     blocked_region_skeletons: set[tuple[str, str]],
     recent_canon_window: dict[tuple[str, str, str], float] | None = None,
     canon_cooldown_sec: float = 1800.0,
+    corr_immune: Any = None,
 ) -> tuple[list[dict[str, Any]], int]:
     '''P110+P245 Unified Pre-Dispatch Gate: drop nested turnover wrappers, short-window canon repeats, exact duplicates, and same-region CORR clones.'''
     from worldquant_brain.canonical_ast import parse_fastexpr
+    from worldquant_brain.corr_immune import core_signal_signature
     from worldquant_brain.fastexpr_linter import has_nested_turnover_wrapper
     from worldquant_brain.throughput_and_prescreen import PreFlightAlphaScreener, get_feedback_circuit_breaker
 
@@ -313,6 +321,7 @@ def dedup_and_filter_dispatch_batch(
     dropped = 0
     now_wall = time.time()
     seen_region_mode_skeletons: set[tuple[str, str, str]] = set()
+    seen_region_core_counts: dict[tuple[str, str, str], int] = {}
     for item in batch:
         if not isinstance(item, Mapping):
             continue
@@ -361,11 +370,28 @@ def dedup_and_filter_dispatch_batch(
                 if _cb_blocked:
                     dropped += 1
                     continue
+        if corr_immune is not None:
+            _ci_blocked, _ = corr_immune.should_block_candidate(
+                reg,
+                expr,
+                is_rescue=is_rescue,
+                neutralization=neut,
+            )
+            if _ci_blocked:
+                dropped += 1
+                continue
         if (not is_rescue) and skel:
-            if (reg, skel) in blocked_region_skeletons or (reg, skel, mode) in seen_region_mode_skeletons:
+            if (reg, skel) in blocked_region_skeletons or ("ANY", skel) in blocked_region_skeletons or (reg, skel, mode) in seen_region_mode_skeletons:
                 dropped += 1
                 continue
             seen_region_mode_skeletons.add((reg, skel, mode))
+        csig = core_signal_signature(expr)
+        if csig:
+            _core_k = (reg, csig, mode)
+            if seen_region_core_counts.get(_core_k, 0) >= 2:
+                dropped += 1
+                continue
+            seen_region_core_counts[_core_k] = seen_region_core_counts.get(_core_k, 0) + 1
 
         seen_exact_keys.add(exact_key)
         if recent_canon_window is not None:
@@ -1305,6 +1331,17 @@ def run_headless_miner(
                 ]
                 if len(_kept) != len(_flist):
                     datasets_fields[_ds_k] = _kept
+        try:
+            with managed_connection(str(vault.db_path), timeout=3.0, immediate_write=True) as _qconn:
+                _qtbls = {r[0] for r in _qconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "afv2_quarantine" in _qtbls:
+                    _qconn.execute(
+                        "INSERT OR IGNORE INTO afv2_quarantine VALUES (?, ?, ?)",
+                        (f"fld:{reg_u}:{tok_l}", str(reason_tag or "quarantined"), datetime.now(timezone.utc).isoformat()),
+                    )
+                    _qconn.commit()
+        except Exception:
+            pass
         print(f"[FIELD_QUARANTINED] Removed '{tok_l}' for region={reg_u} ({reason_tag})", flush=True)
 
     _afv2_holder: dict[str, Any] = {"engine": None, "catalog": {}, "catalog_loading": False, "tel_last_batch": -5}
@@ -1536,9 +1573,11 @@ def run_headless_miner(
                 continue
             if auto_submit:
                 _skip_local_corr = False
-                if not getattr(client, "offline_mode", True) and hasattr(client, "check_local_active_self_correlation"):
+                _skip_local_reason = ""
+                if not getattr(client, "offline_mode", True) and (hasattr(client, "check_local_corr_firewall") or hasattr(client, "check_local_active_self_correlation")):
                     try:
                         _reg = str((r.get("settings") or {}).get("region") or "USA").upper()
+                        _dly_chk = int((r.get("settings") or {}).get("delay", 1) if (r.get("settings") or {}).get("delay") is not None else 1)
                         _sc_thresh = 0.70
                         if is_consultant_mode():
                             try:
@@ -1552,12 +1591,26 @@ def run_headless_miner(
                                     _sc_thresh = 0.50
                             except Exception as _exc:
                                 _logger.debug('Suppressed non-fatal exception: %s', _exc)
-                        _lsc = client.check_local_active_self_correlation(str(alpha_id), region=_reg, threshold=_sc_thresh)
-                        if isinstance(_lsc, dict) and _lsc.get("blocked"):
-                            _skip_local_corr = True
+                        if hasattr(client, "check_local_corr_firewall"):
+                            _lcf = client.check_local_corr_firewall(
+                                str(alpha_id),
+                                region=_reg,
+                                delay=_dly_chk,
+                                self_threshold=_sc_thresh,
+                                prod_cluster_threshold=0.78,
+                            )
+                            if isinstance(_lcf, dict) and _lcf.get("blocked"):
+                                _skip_local_corr = True
+                                _skip_local_reason = str(_lcf.get("block_reason") or "LOCAL_CORR_FIREWALL")
+                        else:
+                            _lsc = client.check_local_active_self_correlation(str(alpha_id), region=_reg, threshold=_sc_thresh)
+                            if isinstance(_lsc, dict) and _lsc.get("blocked"):
+                                _skip_local_corr = True
+                                _skip_local_reason = f"local_corr={_lsc.get('max_corr')} vs {_lsc.get('matched_alpha_id')}"
+                        if _skip_local_corr:
                             print(
-                                f"[LOCAL_SELF_CORR_SKIP] Alpha {alpha_id} skipped staging: "
-                                f"local_corr={_lsc.get('max_corr')} vs {_lsc.get('matched_alpha_id')}"
+                                f"[LOCAL_CORR_FIREWALL_SKIP] Alpha {alpha_id} skipped staging: {_skip_local_reason}",
+                                flush=True,
                             )
                             if hasattr(funnel, "enqueue_decorrelation_rescue"):
                                 _dc_n = funnel.enqueue_decorrelation_rescue(
@@ -1795,7 +1848,12 @@ def run_headless_miner(
                 _remove_from_app_list(aid)
                 if hasattr(client, "cache_submitted_alpha_pnl"):
                     try:
-                        client.cache_submitted_alpha_pnl(aid, region=str(sr.get("region") or "USA"))
+                        client.cache_submitted_alpha_pnl(
+                            aid,
+                            region=str(sr.get("region") or "USA"),
+                            delay=int(sr.get("delay") if sr.get("delay") is not None else 1),
+                            is_power_pool=str(sr.get("submission_type") or "").upper().startswith("POWER_POOL"),
+                        )
                     except Exception as _exc:
                         _logger.debug('Suppressed non-fatal exception: %s', _exc)
                 print(f"[FLUSH_SUBMITTED] Alpha {aid} submitted & removed from pending list")
@@ -2186,6 +2244,18 @@ def run_headless_miner(
     except Exception:
         pass
     _dispatch_blocked_skels = _load_blocked_region_skeletons(vault.db_path)
+    from worldquant_brain.corr_immune import CorrImmuneTracker as _MinerCorrImmune
+    _dispatch_corr_immune = _MinerCorrImmune(vault.db_path)
+    _producer_rr: dict[str, int] = {"ai_streak": 0}
+    if not getattr(client, "offline_mode", True) and hasattr(client, "sync_corr_pnl_caches"):
+        def _bg_sync_corr_caches() -> None:
+            try:
+                _sync_res = client.sync_corr_pnl_caches(max_active_fetch=20, max_failed_fetch=25)
+                _logger.info("[CORR_PNL_SYNC] %s", _sync_res)
+            except Exception as _sync_exc:
+                _logger.debug("[CORR_PNL_SYNC] skipped: %s", _sync_exc)
+        import threading as _corr_sync_thr
+        _corr_sync_thr.Thread(target=_bg_sync_corr_caches, name="brain-corr-pnl-sync", daemon=True).start()
     _infinite_region_cursor: dict[str, int] = {"idx": 0}
     _initial_datasets_fields: dict[str, list[str]] = {str(k): list(v) for k, v in datasets_fields.items()}
 
@@ -2610,12 +2680,17 @@ def run_headless_miner(
                                 print(f"[P246_PACER] {_p246_dec.get('reason')}; pausing blind Stage-1 (rescues stay active)", flush=True)
                             elif float(_p246_dec.get("sleep_sec") or 0.0) > 0.0 and not in_flight:
                                 time.sleep(min(5.0, float(_p246_dec["sleep_sec"])))
-                        if not batch:
+                        _allow_ai_tuned_turn = (
+                            (_producer_rr["ai_streak"] < 2)
+                            and ((stats["batches"] % 3 != 1) or _daily_sim_guard["conserve_mode"])
+                        )
+                        if not batch and _allow_ai_tuned_turn:
                             try:
                                 from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
                                 _ai_tuned_b = load_ai_tuned_pool_batch(vault.db_path, limit=eff_batch)
                                 if _ai_tuned_b:
                                     batch = _ai_tuned_b
+                                    _producer_rr["ai_streak"] += 1
                                     if len(batch) < eff_batch and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
                                         try:
                                             _p249_cat = _afv2_holder.get("catalog") or {}
@@ -2635,7 +2710,7 @@ def run_headless_miner(
                                     )
                             except Exception as _ait_exc:
                                 _logger.debug("load_ai_tuned_pool_batch skipped: %s", _ait_exc)
-                        if not batch and pv_panel_ready and not _daily_sim_guard["conserve_mode"] and (stats["batches"] % 5 == 2):
+                        if not batch and pv_panel_ready and not _daily_sim_guard["conserve_mode"] and (stats["batches"] % 4 == 1):
                             try:
                                 from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
                                 _excl_locked_pre = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG", "AMR")
@@ -2648,6 +2723,7 @@ def run_headless_miner(
                                 )
                                 if _pre_b_cad:
                                     batch = _pre_b_cad
+                                    _producer_rr["ai_streak"] = 0
                             except Exception as _pre_c_exc:
                                 _logger.debug("Cadence pop_prescreened_batch skipped: %s", _pre_c_exc)
                         if not batch and not _daily_sim_guard["conserve_mode"] and _afv2_holder.get("engine") is not None:
@@ -2659,6 +2735,7 @@ def run_headless_miner(
                                 _af_b = _afv2_holder["engine"].next_batch(_af_cat, batch_size=eff_batch)
                                 if _af_b:
                                     batch = _af_b
+                                    _producer_rr["ai_streak"] = 0
                             except Exception as _af_disp_exc:
                                 _logger.debug("P169 AFV2 next_batch skipped: %s", _af_disp_exc)
                         if not batch and stage2_full_promote_queue:
@@ -2818,6 +2895,14 @@ def run_headless_miner(
                                     batch = _nm_b
                             except Exception as _nm_exc:
                                 _logger.debug("load_near_miss_rescue_batch skipped: %s", _nm_exc)
+                        if not batch and not _allow_ai_tuned_turn:
+                            try:
+                                from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
+                                _ai_fb_b = load_ai_tuned_pool_batch(vault.db_path, limit=eff_batch)
+                                if _ai_fb_b:
+                                    batch = _ai_fb_b
+                            except Exception:
+                                pass
                         if not batch:
                             exhausted = True
                             break
@@ -2935,6 +3020,7 @@ def run_headless_miner(
                             seen_exact_keys=_dispatch_seen_exact,
                             blocked_region_skeletons=_dispatch_blocked_skels,
                             recent_canon_window=_dispatch_recent_canon,
+                            corr_immune=_dispatch_corr_immune,
                         )
                         if _all_pre_popped and _dedup_dropped > 0 and len(batch) < eff_batch:
                             try:

@@ -1,0 +1,530 @@
+"""Core-signal skeleton normalization, cross-region field validation, and correlation immunity tracker."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+from collections import Counter
+from contextlib import closing
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from quant_core.db import managed_connection
+from worldquant_brain.fastexpr_linter import _split_top_args
+
+COSMETIC_WRAPPER_OPS: frozenset[str] = frozenset({
+    "rank",
+    "winsorize",
+    "quantile",
+    "zscore",
+    "scale",
+    "signed_power",
+    "ts_decay_linear",
+    "ts_target_tvr_decay",
+    "ts_target_tvr_hump",
+    "hump",
+    "ts_mean",
+    "group_rank",
+    "group_neutralize",
+    "group_scale",
+    "group_zscore",
+    "group_backfill",
+    "normalize",
+    "truncate",
+    "reverse",
+})
+
+ORTHOG_OPS: frozenset[str] = frozenset({
+    "vector_neut",
+    "ts_regression",
+    "group_mean",
+    "regression_neut",
+})
+
+UNIVERSAL_BASE_FIELDS: frozenset[str] = frozenset({
+    "open",
+    "high",
+    "low",
+    "close",
+    "vwap",
+    "volume",
+    "adv20",
+    "returns",
+    "cap",
+    "sharesout",
+    "split",
+    "dividend",
+    "assets",
+    "assets_curr",
+    "debt",
+    "debt_lt",
+    "equity",
+    "liabilities",
+    "sales",
+    "revenue",
+    "operating_income",
+    "ebitda",
+    "cashflow_op",
+    "capex",
+    "eps",
+    "sector",
+    "industry",
+    "subindustry",
+    "market",
+    "country",
+    "exchange",
+    "currency",
+    "true",
+    "false",
+    "nan",
+    "inf",
+})
+
+_NON_FIELD_PARAM_WORDS: frozenset[str] = frozenset({
+    "std",
+    "lag",
+    "rettype",
+    "hump",
+    "lambda_min",
+    "lambda_max",
+    "target_tvr",
+    "driver",
+    "gaussian",
+    "uniform",
+    "cauchy",
+    "filter",
+    "scale",
+    "longscale",
+    "shortscale",
+    "days",
+    "range",
+    "buckets",
+    "skip",
+    "constant",
+    "pct",
+    "threshold",
+    "sigma",
+    "mode",
+})
+
+_OP_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_IDENT_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
+_NUM_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
+
+
+def _strip_outer_parens(expr: str) -> str:
+    s = str(expr or "").strip()
+    while len(s) >= 2 and s[0] == "(" and s[-1] == ")":
+        depth = 0
+        matched = True
+        for i, ch in enumerate(s):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i < len(s) - 1:
+                    matched = False
+                    break
+        if not matched or depth != 0:
+            break
+        s = s[1:-1].strip()
+    return s
+
+
+def strip_cosmetic_wrappers(expr: str) -> str:
+    """Recursively unwrap outer monotonic/cosmetic transforms to expose the underlying signal."""
+    cur = _strip_outer_parens(expr)
+    for _ in range(16):
+        cur = _strip_outer_parens(cur)
+        if not cur:
+            break
+        if cur.startswith("-"):
+            nxt = _strip_outer_parens(cur[1:].strip())
+            if nxt != cur:
+                cur = nxt
+                continue
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(", cur)
+        if not m or not cur.endswith(")"):
+            break
+        op_name = m.group(1).lower()
+        open_idx = cur.find("(")
+        depth = 0
+        closes_at_end = False
+        for i in range(open_idx, len(cur)):
+            ch = cur[i]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    closes_at_end = (i == len(cur) - 1)
+                    break
+        if not closes_at_end or op_name not in COSMETIC_WRAPPER_OPS:
+            break
+        inner = cur[open_idx + 1 : -1].strip()
+        args = _split_top_args(inner)
+        if not args:
+            break
+        cur = args[0].strip()
+    return cur
+
+
+def core_signal_signature(expr: str) -> str:
+    """Return a whitespace/number-normalized core signal signature invariant to cosmetic wrappers."""
+    core = strip_cosmetic_wrappers(expr)
+    compact = re.sub(r"\s+", "", core).lower()
+    return _NUM_RE.sub("N", compact)
+
+
+def extract_data_fields(expr: str) -> list[str]:
+    """Return ordered unique non-operator identifiers used as data fields in expr."""
+    s = str(expr or "")
+    ops = {o.lower() for o in _OP_RE.findall(s)}
+    out: list[str] = []
+    seen: set[str] = set()
+    for tok in _IDENT_RE.findall(s):
+        low = tok.lower()
+        if low in ops or low in _NON_FIELD_PARAM_WORDS or low.isdigit():
+            continue
+        if low not in seen:
+            seen.add(low)
+            out.append(low)
+    return out
+
+
+def has_orthogonalization_op(expr: str) -> bool:
+    """True when expr introduces a structural orthogonalizer or combines >=2 non-universal fields."""
+    s = str(expr or "")
+    ops = {o.lower() for o in _OP_RE.findall(s)}
+    if ops & ORTHOG_OPS:
+        return True
+    fields = [f for f in extract_data_fields(s) if f not in UNIVERSAL_BASE_FIELDS]
+    if len(fields) >= 2:
+        return True
+    all_non_group = [f for f in extract_data_fields(s) if f not in {"sector", "industry", "subindustry", "market", "country", "exchange", "currency", "true", "false", "nan", "inf"}]
+    return len(fields) >= 1 and len(all_non_group) >= 3
+
+
+def resolve_state_dir() -> Path:
+    env_dir = (os.getenv("QUANT_LOCAL_STATE_DIR") or "").strip()
+    if env_dir:
+        return Path(env_dir)
+    default_win = Path(r"C:\quant_envs\state")
+    if default_win.exists():
+        return default_win
+    return Path(__file__).resolve().parents[1] / "data_persistence"
+
+
+def load_region_field_index(
+    cache_path: str | Path | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Load known fields per region and quarantined (region, field) pairs without network calls."""
+    fp = Path(cache_path) if cache_path is not None else (resolve_state_dir() / "region_fields_cache.json")
+    fields_by_region: dict[str, set[str]] = {}
+    dataset_count_by_region: dict[str, int] = {}
+    global_field_regions: dict[str, set[str]] = {}
+    if fp.exists():
+        try:
+            raw = json.loads(fp.read_text(encoding="utf-8"))
+            regs = raw.get("regions") if isinstance(raw, Mapping) else {}
+            if isinstance(regs, Mapping):
+                for reg, ds_map in regs.items():
+                    if not isinstance(ds_map, Mapping):
+                        continue
+                    ru = str(reg).strip().upper()
+                    rset: set[str] = set()
+                    dataset_count_by_region[ru] = len(ds_map)
+                    for flist in ds_map.values():
+                        if not isinstance(flist, list):
+                            continue
+                        for f in flist:
+                            fl = str(f or "").strip()
+                            if fl.lower().startswith("vec:"):
+                                fl = fl[4:].strip()
+                            fl_low = fl.lower()
+                            if fl_low:
+                                rset.add(fl_low)
+                                global_field_regions.setdefault(fl_low, set()).add(ru)
+                    if rset:
+                        fields_by_region[ru] = rset
+        except Exception:
+            pass
+
+    quarantined: set[tuple[str, str]] = set()
+    if db_path and str(db_path) != ":memory:" and Path(db_path).exists():
+        try:
+            with managed_connection(str(db_path), timeout=4.0, readonly=True) as conn:
+                tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "afv2_quarantine" in tbls:
+                    for (qkey,) in conn.execute(
+                        "SELECT q_key FROM afv2_quarantine WHERE q_key LIKE 'fld:%'"
+                    ).fetchall():
+                        parts = str(qkey or "").split(":", 2)
+                        if len(parts) == 3:
+                            quarantined.add((parts[1].strip().upper(), parts[2].strip().lower()))
+        except Exception:
+            pass
+
+    return {
+        "fields_by_region": fields_by_region,
+        "dataset_count_by_region": dataset_count_by_region,
+        "global_field_regions": global_field_regions,
+        "quarantined": quarantined,
+    }
+
+
+def is_expression_region_compatible(
+    region: str,
+    expr: str,
+    field_index: Mapping[str, Any] | None,
+) -> tuple[bool, str]:
+    """Reject expressions referencing quarantined fields or fields known only in other regions."""
+    if not field_index:
+        return True, "NO_INDEX"
+    reg_u = str(region or "USA").strip().upper() or "USA"
+    fields = extract_data_fields(expr)
+    if not fields:
+        return True, "OK"
+    quarantined = field_index.get("quarantined") or set()
+    for f in fields:
+        if (reg_u, f) in quarantined or ("ALL", f) in quarantined:
+            return False, f"QUARANTINED_FIELD:{reg_u}:{f}"
+
+    fields_by_reg = field_index.get("fields_by_region") or {}
+    ds_counts = field_index.get("dataset_count_by_region") or {}
+    global_regs = field_index.get("global_field_regions") or {}
+    reg_fields = fields_by_reg.get(reg_u) or set()
+    if not reg_fields:
+        return True, "REGION_NOT_CACHED"
+
+    reg_ds_cnt = int(ds_counts.get(reg_u, 0) or 0)
+    for f in fields:
+        if f in UNIVERSAL_BASE_FIELDS or f in reg_fields:
+            continue
+        known_elsewhere = global_regs.get(f) or set()
+        if known_elsewhere and reg_u not in known_elsewhere:
+            if reg_ds_cnt >= 4:
+                return False, f"CROSS_REGION_FIELD_MISMATCH:{f}->{sorted(known_elsewhere)[:3]}"
+    return True, "OK"
+
+
+class CorrImmuneTracker:
+    """Track historical PROD/SELF correlation failures by (region, core_signal) and primary field."""
+
+    def __init__(self, db_path: str | Path | None = None) -> None:
+        self.db_path = str(db_path) if db_path else ""
+        self.corr_fail_counts: Counter[tuple[str, str]] = Counter()
+        self.submitted_counts: Counter[tuple[str, str]] = Counter()
+        self.tried_corr_neuts: dict[tuple[str, str], set[str]] = {}
+        self.field_corr_fails: Counter[tuple[str, str]] = Counter()
+        self.field_submitted: Counter[tuple[str, str]] = Counter()
+        if self.db_path and self.db_path != ":memory:" and Path(self.db_path).exists():
+            self.reload()
+
+    @staticmethod
+    def _parse_region(raw_reg: Any, settings_json: Any, fallback: str = "") -> str:
+        r = str(raw_reg or "").strip().upper()
+        if r and r not in ("UNK", "UNKNOWN", "NONE"):
+            return r
+        if settings_json:
+            try:
+                parsed = json.loads(str(settings_json))
+                if isinstance(parsed, dict):
+                    sr = str(parsed.get("region") or "").strip().upper()
+                    if sr and sr not in ("UNK", "UNKNOWN", "NONE"):
+                        return sr
+            except Exception:
+                pass
+        fb = str(fallback or "").strip().upper()
+        return fb if fb else "ANY"
+
+    def reload(self) -> None:
+        self.corr_fail_counts.clear()
+        self.submitted_counts.clear()
+        self.tried_corr_neuts.clear()
+        self.field_corr_fails.clear()
+        self.field_submitted.clear()
+        if not self.db_path or self.db_path == ":memory:" or not Path(self.db_path).exists():
+            return
+        try:
+            with managed_connection(self.db_path, timeout=5.0, readonly=True) as conn:
+                self._load_from_conn(conn)
+        except Exception:
+            pass
+
+    def _load_from_conn(self, conn: sqlite3.Connection) -> None:
+        tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        seen_alpha_ids: set[str] = set()
+
+        def _ingest(aid: str, expr: str, status_u: str, reg_u: str, neut_u: str) -> None:
+            if aid and (aid, status_u) in seen_alpha_ids:
+                return
+            if aid:
+                seen_alpha_ids.add((aid, status_u))
+            csig = core_signal_signature(expr)
+            if not csig:
+                return
+            regs = (reg_u,) if reg_u != "ANY" else ("ANY",)
+            non_base_fields = [f for f in extract_data_fields(expr) if f not in UNIVERSAL_BASE_FIELDS]
+            if status_u == "SUBMITTED":
+                for rk in regs:
+                    self.submitted_counts[(rk, csig)] += 1
+                    for f in non_base_fields[:3]:
+                        self.field_submitted[(rk, f)] += 1
+            elif status_u == "FAILED_CORR":
+                for rk in regs:
+                    self.corr_fail_counts[(rk, csig)] += 1
+                    if neut_u:
+                        self.tried_corr_neuts.setdefault((rk, csig), set()).add(neut_u)
+                    for f in non_base_fields[:3]:
+                        self.field_corr_fails[(rk, f)] += 1
+
+        if "brain_candidate_pool" in tbls:
+            has_q = "qualified_alpha_archive" in tbls
+            has_a = "alphas" in tbls
+            has_f = "funnel_reference_db" in tbls
+            joins: list[str] = []
+            sels = ["p.alpha_id", "p.expression", "UPPER(COALESCE(p.status,''))"]
+            reg_exprs: list[str] = []
+            sett_exprs: list[str] = []
+            if has_q:
+                joins.append("LEFT JOIN qualified_alpha_archive q ON q.alpha_id = p.alpha_id")
+                sett_exprs.append("q.settings_json")
+            if has_f:
+                joins.append("LEFT JOIN funnel_reference_db f ON f.alpha_id = p.alpha_id")
+                sett_exprs.append("f.settings_json")
+            if has_a:
+                joins.append("LEFT JOIN alphas a ON COALESCE(a.brain_alpha_id, a.alpha_id) = p.alpha_id")
+                reg_exprs.append("a.region")
+            sels.append(f"COALESCE({', '.join(reg_exprs)}, '')" if reg_exprs else "''")
+            sels.append(f"COALESCE({', '.join(sett_exprs)}, '')" if sett_exprs else "''")
+            sql = (
+                f"SELECT {', '.join(sels)} FROM brain_candidate_pool p {' '.join(joins)} "
+                "WHERE UPPER(COALESCE(p.status,'')) IN ('SUBMITTED', 'FAILED_CORR')"
+            )
+            for aid, expr, st_u, raw_r, sjson in conn.execute(sql).fetchall():
+                reg_u = self._parse_region(raw_r, sjson, "")
+                neut_u = ""
+                if sjson:
+                    try:
+                        neut_u = str((json.loads(sjson) or {}).get("neutralization") or "").strip().upper()
+                    except Exception:
+                        neut_u = ""
+                _ingest(str(aid or ""), str(expr or ""), str(st_u or ""), reg_u, neut_u)
+
+        if "funnel_reference_db" in tbls:
+            for aid, expr, outc, sjson in conn.execute(
+                "SELECT alpha_id, expression, UPPER(COALESCE(outcome,'')), settings_json "
+                "FROM funnel_reference_db WHERE UPPER(COALESCE(outcome,'')) IN ('SUBMITTED', 'FAILED_CORR')"
+            ).fetchall():
+                reg_u = self._parse_region("", sjson, "")
+                neut_u = ""
+                if sjson:
+                    try:
+                        neut_u = str((json.loads(sjson) or {}).get("neutralization") or "").strip().upper()
+                    except Exception:
+                        neut_u = ""
+                _ingest(str(aid or ""), str(expr or ""), str(outc or ""), reg_u, neut_u)
+
+    def corr_counts_for(self, region: str, expr: str) -> tuple[int, int, set[str]]:
+        reg_u = str(region or "USA").strip().upper() or "USA"
+        csig = core_signal_signature(expr)
+        if not csig:
+            return 0, 0, set()
+        fails = self.corr_fail_counts.get((reg_u, csig), 0) + self.corr_fail_counts.get(("ANY", csig), 0)
+        subs = self.submitted_counts.get((reg_u, csig), 0) + self.submitted_counts.get(("ANY", csig), 0)
+        neuts = set(self.tried_corr_neuts.get((reg_u, csig), ())) | set(self.tried_corr_neuts.get(("ANY", csig), ()))
+        return fails, subs, neuts
+
+    def should_block_candidate(
+        self,
+        region: str,
+        expr: str,
+        *,
+        is_rescue: bool = False,
+        neutralization: str = "",
+    ) -> tuple[bool, str]:
+        """Block cosmetic clones of SUBMITTED/FAILED_CORR signals while sparing genuinely new orthogonal rescue."""
+        fails, subs, tried_neuts = self.corr_counts_for(region, expr)
+        if subs >= 1:
+            if not is_rescue or "vector_neut(" not in str(expr or "").lower():
+                return True, f"CORE_ALREADY_SUBMITTED({subs})"
+        if fails == 0:
+            return False, "OK"
+        has_orthog = has_orthogonalization_op(expr)
+        neut_u = str(neutralization or "").strip().upper()
+        novel_neut = bool(neut_u and neut_u not in tried_neuts and neut_u in {"CROWDING", "STATISTICAL", "FAST", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM"})
+        if not is_rescue:
+            if fails >= 1 and not ("vector_neut(" in str(expr or "").lower()):
+                return True, f"CORE_FAILED_CORR({fails})"
+        if fails >= 2:
+            if "vector_neut(" not in str(expr or "").lower() and not novel_neut:
+                return True, f"COSMETIC_CORR_CLONE({fails})"
+        if fails >= 4 and not ("vector_neut(" in str(expr or "").lower() and has_orthog):
+            return True, f"EXHAUSTED_CORR_CLUSTER({fails})"
+        return False, "OK"
+
+    def dataset_corr_penalty(self, region: str, fields: Sequence[str]) -> float:
+        """Return a penalty score (>= 0) reflecting repeated FAILED_CORR hits on a dataset's fields."""
+        reg_u = str(region or "USA").strip().upper() or "USA"
+        total_fails = 0
+        total_subs = 0
+        for f in fields:
+            fl = str(f or "").strip()
+            if fl.lower().startswith("vec:"):
+                fl = fl[4:].strip()
+            fl = fl.lower()
+            if not fl or fl in UNIVERSAL_BASE_FIELDS:
+                continue
+            total_fails += self.field_corr_fails.get((reg_u, fl), 0) + self.field_corr_fails.get(("ANY", fl), 0)
+            total_subs += self.field_submitted.get((reg_u, fl), 0) + self.field_submitted.get(("ANY", fl), 0)
+        if total_fails <= total_subs * 2:
+            return 0.0
+        excess = total_fails - total_subs * 2
+        return min(3.5, 0.25 * excess)
+
+
+def purge_stale_corr_clones(db_path: str | Path) -> int:
+    """Mark already-queued cosmetic FAILED_CORR clones in afv2_queue as SKIPPED_CORR_CLONE."""
+    db_p = Path(db_path)
+    if str(db_path) == ":memory:" or not db_p.exists():
+        return 0
+    tracker = CorrImmuneTracker(db_p)
+    skipped_ids: list[int] = []
+    try:
+        with managed_connection(str(db_p), immediate_write=True) as conn:
+            tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "afv2_queue" not in tbls:
+                return 0
+            rows = conn.execute(
+                "SELECT id, region, queue_type, archetype, expression, settings_json "
+                "FROM afv2_queue WHERE status = 'PENDING'"
+            ).fetchall()
+            for row_id, reg, qtype, arch, expr, sjson in rows:
+                neut = ""
+                if sjson:
+                    try:
+                        neut = str((json.loads(str(sjson)) or {}).get("neutralization") or "").upper()
+                    except Exception:
+                        neut = ""
+                arch_u = str(arch or "").upper()
+                is_cosmetic_heal = arch_u in ("DB_CORR_GAUSS_HUMP", "HEAL_GAUSS_HUMP", "HEAL_TO_HUMP8", "HEAL_TO_TARGET", "S2_GAUSS_HUMP", "S2_WINSOR_SUB", "S2_FIT_CONC135")
+                blocked, _ = tracker.should_block_candidate(
+                    str(reg or "USA"),
+                    str(expr or ""),
+                    is_rescue=True,
+                    neutralization=neut,
+                )
+                if blocked or (is_cosmetic_heal and "CORR" in arch_u):
+                    skipped_ids.append(int(row_id))
+            if skipped_ids:
+                conn.execute(
+                    f"UPDATE afv2_queue SET status = 'SKIPPED_CORR_CLONE' WHERE id IN ({','.join('?' for _ in skipped_ids)})",
+                    skipped_ids,
+                )
+            conn.commit()
+    except Exception:
+        return 0
+    return len(skipped_ids)

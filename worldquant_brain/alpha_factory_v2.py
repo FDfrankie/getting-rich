@@ -535,6 +535,9 @@ class AlphaFactoryV2:
         }
         self._init_db()
         self._load_state_from_db()
+        from worldquant_brain.corr_immune import CorrImmuneTracker, purge_stale_corr_clones
+        self._corr_immune = CorrImmuneTracker(self.db_path)
+        purge_stale_corr_clones(self.db_path)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)
@@ -919,10 +922,13 @@ class AlphaFactoryV2:
         rows = conn.execute(
             f"SELECT {', '.join(sels)} FROM brain_candidate_pool b {' '.join(joins)} "
             "WHERE (UPPER(b.status) = 'FAILED_CORR' AND b.sharpe >= 1.80 AND b.fitness >= 1.15) "
+            "   OR (UPPER(b.status) IN ('CONSULTANT_RESERVE', 'PENDING') AND b.sharpe >= 1.48 AND b.sharpe < 1.58 AND b.fitness >= 1.05) "
             "   OR (UPPER(b.status) IN ('CONSULTANT_RESERVE', 'PENDING') AND b.sharpe >= 1.65 AND b.fitness >= 0.85 AND b.fitness < 1.00) "
-            "ORDER BY b.sharpe DESC LIMIT 30"
+            "ORDER BY b.sharpe DESC LIMIT 36"
         ).fetchall()
         seeded = 0
+        core_retry_counts: dict[tuple[str, str], int] = {}
+        from worldquant_brain.corr_immune import core_signal_signature, extract_data_fields
         for r in rows:
             if seeded >= max_seed:
                 break
@@ -944,7 +950,10 @@ class AlphaFactoryV2:
                         pass
             reg = str(r[5] or sett_obj.get("region") or "USA").strip().upper() or "USA"
             if reg not in REGION_CONFIGS or reg in ("KOR", "TWN", "HKG", "AMR"):
-                reg = "EUR"
+                continue
+            csig = core_signal_signature(expr)
+            if csig and core_retry_counts.get((reg, csig), 0) >= 2:
+                continue
             ds_val = str(r[7] or sett_obj.get("dataset_id") or "corr_rescue")
             cfg = REGION_CONFIGS[reg]
             cur_neut = str(sett_obj.get("neutralization") or "SUBINDUSTRY").upper()
@@ -955,11 +964,25 @@ class AlphaFactoryV2:
                 if alt_neuts:
                     s_2x = _sanitize_settings(reg, neut=alt_neuts[0], decay=6, quick_mode=False, dataset_id=ds_val, nan_handling="ON")
                     s_2x["truncation"] = 0.05
-                    cands.append((expr, f"DB_CORR_2X_{alt_neuts[0]}", s_2x))
-                if not contains_turnover_wrapper(expr):
-                    s_gh = _sanitize_settings(reg, neut=alt_neuts[0] if alt_neuts else cfg["neuts"][0], decay=6, quick_mode=False, dataset_id=ds_val, nan_handling="ON")
-                    s_gh["truncation"] = 0.05
-                    cands.append((f"hump(quantile(group_rank({expr}, industry), driver=gaussian, sigma=1.0), hump=0.002)", "DB_CORR_GAUSS_HUMP", s_gh))
+                    blocked_2x, _ = self._corr_immune.should_block_candidate(reg, expr, is_rescue=True, neutralization=alt_neuts[0])
+                    if not blocked_2x:
+                        cands.append((expr, f"DB_CORR_2X_{alt_neuts[0]}", s_2x))
+                if "vector_neut(" not in expr.lower():
+                    expr_fields = set(extract_data_fields(expr))
+                    peers = [
+                        (pf, pds) for pf, pds, _ in self._strong_fields_by_region.get(reg, [])
+                        if pds != ds_val and pf.lower().replace("vec:", "") not in expr_fields
+                    ]
+                    if peers:
+                        peer_expr = wrap_field_safe(peers[0][0], vec_op="vec_avg", backfill=60)
+                    else:
+                        peer_expr = "rank(log(cap + 1.0))"
+                    v_expr = f"group_neutralize(vector_neut(winsorize(rank({expr}), std=3.5), {peer_expr}), industry)"
+                    if not contains_turnover_wrapper(v_expr):
+                        v_expr = f"ts_target_tvr_decay({v_expr}, lambda_min=0, lambda_max=1, target_tvr=0.16)"
+                    s_vn = _sanitize_settings(reg, neut=alt_neuts[0] if alt_neuts else cfg["neuts"][0], decay=4, quick_mode=False, dataset_id=ds_val, nan_handling="ON")
+                    s_vn["truncation"] = 0.05
+                    cands.append((v_expr, "DB_CORR_VNEUT_ORTHOG", s_vn))
                 for c_expr, c_arch, c_sett in cands:
                     if len(_FUNC_RE.findall(c_expr)) > 58:
                         continue
@@ -975,8 +998,13 @@ class AlphaFactoryV2:
                         skip_diversity=True,
                     ):
                         seeded += 1
+                        if csig:
+                            core_retry_counts[(reg, csig)] = core_retry_counts.get((reg, csig), 0) + 1
                         self.metrics["healer_enqueued"] += 1
             else:
+                blocked_nm, _ = self._corr_immune.should_block_candidate(reg, expr, is_rescue=True, neutralization=cfg["neuts"][0])
+                if blocked_nm:
+                    continue
                 s_fit = _sanitize_settings(reg, neut=cfg["neuts"][0], decay=8, quick_mode=False, dataset_id=ds_val, nan_handling="ON")
                 s_fit["truncation"] = 0.04
                 f_expr = expr if contains_turnover_wrapper(expr) else f"ts_decay_linear(hump(signed_power(rank({expr}), 1.25), hump=0.002), 8)"
@@ -992,6 +1020,8 @@ class AlphaFactoryV2:
                     skip_diversity=True,
                 ):
                     seeded += 1
+                    if csig:
+                        core_retry_counts[(reg, csig)] = core_retry_counts.get((reg, csig), 0) + 1
                     self.metrics["healer_enqueued"] += 1
         return seeded
 
@@ -1082,7 +1112,14 @@ class AlphaFactoryV2:
             )
         return out
 
-    def _ucb_rank_datasets(self, conn: sqlite3.Connection, region: str, dataset_ids: Sequence[str]) -> list[str]:
+    def _ucb_rank_datasets(
+        self,
+        conn: sqlite3.Connection,
+        region: str,
+        dataset_ids: Sequence[str],
+        *,
+        valid_ds_fields: Mapping[str, Sequence[str]] | None = None,
+    ) -> list[str]:
         """Rank non-quarantined datasets for `region` combining reliability tier + UCB1 bandit score."""
         now_ts = time.time()
         stats_map: dict[str, tuple[int, float, int, float]] = defaultdict(lambda: (0, 0.0, 0, 0.0))
@@ -1174,6 +1211,8 @@ class AlphaFactoryV2:
                 score += 1.50 + (0.75 if osmosis_target_reg else 0.0)
             if osmosis_target_reg and 0 < reg_submitted_total < 10 and cat != "pv":
                 score += 1.25
+            if valid_ds_fields and ds in valid_ds_fields and hasattr(self, "_corr_immune"):
+                score -= self._corr_immune.dataset_corr_penalty(reg_u_target, valid_ds_fields[ds])
             scored.append((tier, -score, ds))
         scored.sort()
         return [ds for _, _, ds in scored]
@@ -1220,20 +1259,26 @@ class AlphaFactoryV2:
         used_pairs: set[tuple[str, str]] = set()
 
         with self._connect() as conn:
-            ranked_ds = self._ucb_rank_datasets(conn, reg_u, list(valid_ds.keys()))
+            ranked_ds = self._ucb_rank_datasets(conn, reg_u, list(valid_ds.keys()), valid_ds_fields=valid_ds)
             if not ranked_ds:
                 return []
 
             primary_ds = ranked_ds[0]
             batch_nan = forced_nan or _default_nan_handling(primary_ds)
+            _primary_cat = _infer_dataset_category(primary_ds)
             chosen_datasets = [primary_ds]
             for ds_cand in ranked_ds[1:]:
                 if len(chosen_datasets) >= 2:
                     break
-                if _default_nan_handling(ds_cand) == batch_nan and _dataset_priority_tier(ds_cand) <= 2:
+                if _default_nan_handling(ds_cand) == batch_nan and _dataset_priority_tier(ds_cand) <= 2 and _infer_dataset_category(ds_cand) != _primary_cat:
                     chosen_datasets.append(ds_cand)
+            if len(chosen_datasets) < 2:
+                for ds_cand in ranked_ds[1:]:
+                    if len(chosen_datasets) >= 2:
+                        break
+                    if _default_nan_handling(ds_cand) == batch_nan and _dataset_priority_tier(ds_cand) <= 2:
+                        chosen_datasets.append(ds_cand)
 
-            _primary_cat = _infer_dataset_category(primary_ds)
             batch_delay = 0 if (reg_u == "USA" and _primary_cat in ("pv", "fundamental") and (self._dispatch_counter % 4 == 0)) else 1
             if batch_delay == 0:
                 chosen_datasets = [
@@ -1264,13 +1309,13 @@ class AlphaFactoryV2:
             }
             if reg_u == "ASI" and (self._dispatch_counter % 3 != 0):
                 archs.sort(key=lambda item: (0 if str(item[0]) in _compact_ids else 1))
-            if reg_u != "ASI" and len(chosen_datasets) >= 2 and (self._dispatch_counter % 2 == 0):
+            if reg_u != "ASI" and len(chosen_datasets) >= 2:
                 ds_a, ds_b = chosen_datasets[0], chosen_datasets[1]
                 f_a_list = [f for f in (valid_ds.get(ds_a) or []) if not str(f).lower().startswith("vec:")] or list(valid_ds.get(ds_a) or [])
                 f_b_list = [f for f in (valid_ds.get(ds_b) or []) if not str(f).lower().startswith("vec:")] or list(valid_ds.get(ds_b) or [])
                 random.shuffle(f_a_list)
                 random.shuffle(f_b_list)
-                pw_cap = min(max(2, lim // 2), len(f_a_list), len(f_b_list))
+                pw_cap = min(max(3, lim // 2), len(f_a_list), len(f_b_list))
                 for p_idx in range(pw_cap):
                     fa = f_a_list[p_idx]
                     fb = f_b_list[p_idx]
@@ -1289,6 +1334,8 @@ class AlphaFactoryV2:
                         batch_sett["nanHandling"],
                     )
                     if p_sh in self._tried_hashes or not _lint_ok(p_expr, batch_sett) or not self._passes_diversity_guard(reg_u, p_expr):
+                        continue
+                    if hasattr(self, "_corr_immune") and self._corr_immune.should_block_candidate(reg_u, p_expr, is_rescue=False)[0]:
                         continue
                     self._tried_hashes.add(p_sh)
                     ds_pair_tag = f"{ds_a}_x_{ds_b}"
@@ -1707,6 +1754,7 @@ class AlphaFactoryV2:
                         if cfg["no_sign_flip"]:
                             continue
                         eff_expr = expr[2:-1].strip() if (expr.startswith("-(") and expr.endswith(")")) else (expr[1:].strip() if expr.startswith("-") else f"-({expr})")
+                    _s2_blocked, _ = self._corr_immune.should_block_candidate(reg, eff_expr, is_rescue=True, neutralization=str(sett.get("neutralization") or cfg["neuts"][0]))
                     base_dec = int(sett.get("decay", 4) or 4)
                     base_dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
                     s2_sett = _sanitize_settings(
@@ -1725,28 +1773,29 @@ class AlphaFactoryV2:
                         ]
                     else:
                         _has_tvr_wrap = contains_turnover_wrapper(eff_expr)
-                        variants = [
-                            (f"ts_decay_linear({eff_expr}, 8)", "S2_SMOOTH8"),
-                            (f"winsorize(group_rank({eff_expr}, subindustry), std=3)", "S2_WINSOR_SUB"),
-                            (f"group_neutralize(signed_power(rank({eff_expr}), 1.35), subindustry)", "S2_FIT_CONC135"),
-                        ]
-                        if not _has_tvr_wrap:
-                            variants.insert(0, (f"ts_target_tvr_decay({eff_expr}, lambda_min=0, lambda_max=1, target_tvr=0.14)", "S2_FIT_TVR14"))
-                            variants.insert(1, (f"ts_decay_linear(hump({eff_expr}, hump=0.002), 12)", "S2_FIT_HUMP12"))
-                            variants.append((f"hump(quantile({eff_expr}, driver=gaussian, sigma=1.0), hump=0.002)", "S2_GAUSS_HUMP"))
-                            variants.append((f"hump({eff_expr}, hump=0.001)", "S2_HUMP"))
+                        variants = []
+                        if not _s2_blocked:
+                            if not _has_tvr_wrap:
+                                variants.append((f"ts_target_tvr_decay({eff_expr}, lambda_min=0, lambda_max=1, target_tvr=0.14)", "S2_FIT_TVR14"))
+                            else:
+                                variants.append((f"ts_decay_linear({eff_expr}, 8)", "S2_SMOOTH8"))
+                        if "vector_neut(" not in eff_expr.lower():
+                            _s2_peers = [p for p in self._strong_fields_by_region.get(reg, []) if p[1] != ds_id]
+                            _s2_basis = wrap_field_safe(_s2_peers[0][0], vec_op="vec_avg", backfill=60) if _s2_peers else "rank(returns)"
+                            _vn_core = f"group_neutralize(vector_neut(winsorize(rank({eff_expr}), std=3.5), {_s2_basis}), industry)"
+                            variants.append((f"ts_target_tvr_decay({_vn_core}, lambda_min=0, lambda_max=1, target_tvr=0.16)" if not _has_tvr_wrap else _vn_core, "S2_ORTHO_VNEUT"))
+                            if abs(sh) >= 1.45:
+                                variants.append((f"group_neutralize(vector_neut(rank({eff_expr}), rank(log(cap + 1.0))), subindustry)", "S2_ORTHO_CAP"))
                     _need_margin_heal = (
                         (reg == "CHN" and mg < 0.0020)
                         or (reg == "ASI" and mg < 0.0016)
                         or to > 0.30
                     )
-                    if _need_margin_heal:
-                        variants.append((f"ts_mean({eff_expr}, 20)", "S2_MARGIN_MEAN20"))
+                    if _need_margin_heal and not _s2_blocked:
                         if not contains_turnover_wrapper(eff_expr):
-                            variants.extend([
-                                (f"ts_decay_linear(hump({eff_expr}, hump=0.003), 12)", "S2_MARGIN_HUMP12"),
-                                (f"ts_decay_linear(hump({eff_expr}, hump=0.004), 16)", "S2_MARGIN_HUMP16"),
-                            ])
+                            variants.append((f"ts_decay_linear(hump({eff_expr}, hump=0.003), 12)", "S2_MARGIN_HUMP12"))
+                        else:
+                            variants.append((f"ts_mean({eff_expr}, 20)", "S2_MARGIN_MEAN20"))
                         s2_sett = _sanitize_settings(
                             reg,
                             neut=str(sett.get("neutralization") or cfg["neuts"][0]),
@@ -1774,7 +1823,7 @@ class AlphaFactoryV2:
                             n for n in ("CROWDING", "STATISTICAL", "REVERSION_AND_MOMENTUM", "SLOW_AND_FAST", "FAST")
                             if n in cfg["neuts"] and n != s2_sett.get("neutralization")
                         ]
-                        if _orth_neuts:
+                        if _orth_neuts and not self._corr_immune.should_block_candidate(reg, eff_expr, is_rescue=True, neutralization=_orth_neuts[0])[0]:
                             _s2_orth_sett = _sanitize_settings(
                                 reg,
                                 neut=_orth_neuts[0],
@@ -1818,24 +1867,24 @@ class AlphaFactoryV2:
                             n for n in ("CROWDING", "STATISTICAL", "FAST", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM")
                             if n in cfg["neuts"] and n != heal_sett.get("neutralization")
                         ]
-                        for _alt_n in _alt_neuts[:2]:
-                            _s_2x = _sanitize_settings(reg, neut=_alt_n, decay=4, quick_mode=False, dataset_id=ds_id, nan_handling=sett.get("nanHandling"))
-                            heal_list.append((expr, f"HEAL_2X_{_alt_n}", _s_2x))
-                        heal_list.extend([
-                            (f"group_neutralize(vector_neut(winsorize(rank({expr}), std=3.5), rank(returns)), industry)", "HEAL_CORR_VNEUT", None),
-                            (f"group_neutralize(ts_regression(winsorize(rank({expr}), std=3.5), log(cap + 1.0), 60, lag=0, rettype=0), sector)", "HEAL_CORR_CAPREG", None),
-                        ])
+                        if _alt_neuts and not self._corr_immune.should_block_candidate(reg, expr, is_rescue=True, neutralization=_alt_neuts[0])[0]:
+                            _s_2x = _sanitize_settings(reg, neut=_alt_neuts[0], decay=4, quick_mode=False, dataset_id=ds_id, nan_handling=sett.get("nanHandling"))
+                            heal_list.append((expr, f"HEAL_2X_{_alt_neuts[0]}", _s_2x))
+                        if "vector_neut(" not in expr.lower():
+                            _h_peers = [p for p in self._strong_fields_by_region.get(reg, []) if p[1] != ds_id]
+                            _h_basis = wrap_field_safe(_h_peers[0][0], vec_op="vec_avg", backfill=60) if _h_peers else "rank(returns)"
+                            heal_list.append((f"group_neutralize(vector_neut(winsorize(rank({expr}), std=3.5), {_h_basis}), industry)", "HEAL_CORR_VNEUT", None))
+                            heal_list.append((f"group_neutralize(ts_regression(winsorize(rank({expr}), std=3.5), log(cap + 1.0), 60, lag=0, rettype=0), sector)", "HEAL_CORR_CAPREG", None))
                     if "CONCENTRATED_WEIGHT" in _chk_u:
                         _s_cw = dict(heal_sett)
                         _s_cw["truncation"] = 0.03
                         heal_list.append((f"winsorize(group_rank({expr}, subindustry), std=2.5)", "HEAL_CONC_WT", _s_cw))
                     if "SUB_UNIVERSE" in _chk_u or "ROBUST_UNIVERSE" in _chk_u:
                         heal_list.append((f"group_rank({expr}, subindustry)", "HEAL_SUB_UNIV", None))
-                    if (to > cfg["max_to"] or fit < 1.00 or "TURNOVER" in _chk_u or not corr_ok) and not contains_turnover_wrapper(expr):
+                    if corr_ok and (to > cfg["max_to"] or fit < 1.00 or "TURNOVER" in _chk_u) and not contains_turnover_wrapper(expr):
                         heal_list.extend([
                             (f"ts_target_tvr_decay({expr}, lambda_min=0, lambda_max=1, target_tvr=0.22)", "HEAL_TO_TARGET", None),
                             (f"hump(ts_decay_linear({expr}, 8), hump=0.001)", "HEAL_TO_HUMP8", None),
-                            (f"hump(quantile({expr}, driver=gaussian, sigma=1.0), hump=0.002)", "HEAL_GAUSS_HUMP", None),
                         ])
                     for h_expr, h_tag, h_custom_sett in heal_list:
                         if self._enqueue_item(

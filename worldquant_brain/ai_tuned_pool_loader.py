@@ -237,7 +237,19 @@ def load_ai_tuned_pool_batch(
             if row and row[0]
         }
 
-        pending: list[tuple[int, str, str, str, dict[str, Any]]] = []
+        from worldquant_brain.corr_immune import (
+            CorrImmuneTracker,
+            core_signal_signature,
+            has_orthogonalization_op,
+            is_expression_region_compatible,
+            load_region_field_index,
+        )
+        from worldquant_brain.fastexpr_linter import has_nested_turnover_wrapper
+
+        field_index = load_region_field_index(db_path=db_p)
+        corr_tracker = CorrImmuneTracker(db_p)
+
+        pending: list[tuple[int, int, str, str, str, dict[str, Any]]] = []
         local_seen: set[str] = set()
 
         for bf in batch_files:
@@ -251,8 +263,23 @@ def load_ai_tuned_pool_batch(
                 expr = str(item.get("expression") or "").strip()
                 if not _is_gold_safe_expression(expr):
                     continue
+                if has_nested_turnover_wrapper(expr):
+                    continue
+                if len(_OP_CALL_RE.findall(expr)) > 42 or expr.lower().count("ts_regression(") > 1:
+                    continue
                 sett = _sanitize_settings(item.get("settings") if isinstance(item.get("settings"), Mapping) else {})
                 if _is_region_locked(sett["region"]):
+                    continue
+                compat_ok, _ = is_expression_region_compatible(sett["region"], expr, field_index)
+                if not compat_ok:
+                    continue
+                blocked_corr, _ = corr_tracker.should_block_candidate(
+                    sett["region"],
+                    expr,
+                    is_rescue=True,
+                    neutralization=sett["neutralization"],
+                )
+                if blocked_corr:
                     continue
                 chash = _candidate_hash(
                     sett["region"],
@@ -265,6 +292,7 @@ def load_ai_tuned_pool_batch(
                     continue
                 local_seen.add(chash)
                 prio = _safe_int(item.get("priority"), 90, lo=0, hi=1000)
+                orth_score = 2 if "vector_neut(" in expr.lower() else (1 if has_orthogonalization_op(expr) else 0)
                 parent_id = str(item.get("parent_alpha_id") or "")
                 job = {
                     "expression": expr,
@@ -278,14 +306,13 @@ def load_ai_tuned_pool_batch(
                     "ai_tuned_hash": chash,
                     "ai_tuned_batch_id": batch_id,
                 }
-                pending.append((prio, batch_id, parent_id, chash, job))
+                pending.append((prio, orth_score, batch_id, parent_id, chash, job))
 
         if not pending:
             return []
 
-        pending.sort(key=lambda t: t[1], reverse=True)
-        pending.sort(key=lambda t: t[0], reverse=True)
-        top_sett = pending[0][4]["settings"]
+        pending.sort(key=lambda t: (t[0], t[2], t[1]), reverse=True)
+        top_sett = pending[0][5]["settings"]
         anchor_sig = (
             top_sett["region"],
             top_sett["universe"],
@@ -294,10 +321,16 @@ def load_ai_tuned_pool_batch(
         )
 
         selected: list[tuple[str, str, str, dict[str, Any]]] = []
-        for _prio, batch_id, parent_id, chash, job in pending:
+        core_counts: dict[str, int] = {}
+        for _prio, _orth, batch_id, parent_id, chash, job in pending:
             s = job["settings"]
             sig = (s["region"], s["universe"], s["delay"], s["simulationMode"])
             if sig == anchor_sig:
+                csig = core_signal_signature(job["expression"])
+                if csig and core_counts.get(csig, 0) >= 2:
+                    continue
+                if csig:
+                    core_counts[csig] = core_counts.get(csig, 0) + 1
                 selected.append((batch_id, parent_id, chash, job))
                 if len(selected) >= eff_limit:
                     break
