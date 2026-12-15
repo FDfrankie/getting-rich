@@ -325,6 +325,10 @@ def _arch_trade_when_liq_gauss(x: str, grp: str, win: int, reg: str) -> tuple[st
     return f"trade_when(greater(volume, ts_mean(volume, 60)), ts_decay_linear(quantile({x}, driver=gaussian, sigma=1.0), 8), -1)", 4
 
 
+def _arch_target_tvr_orthog(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(rank({x}), std=3.5), rank(returns)), {grp}), lambda_min=0, lambda_max=1, target_tvr=0.14)", 0
+
+
 SINGLE_FIELD_ARCHETYPES: tuple[tuple[str, Callable[[str, str, int, str], tuple[str, int]]], ...] = (
     ("A01_grp_rank_lvl", _arch_group_rank_level),
     ("A02_ind_zscore", _arch_industry_zscore_mom),
@@ -346,6 +350,7 @@ SINGLE_FIELD_ARCHETYPES: tuple[tuple[str, Callable[[str, str, int, str], tuple[s
     ("A18_sector_country_rank", _arch_sector_country_rank),
     ("A19_quantile_gauss_hump", _arch_quantile_gauss_hump),
     ("A20_trade_when_liq_gauss", _arch_trade_when_liq_gauss),
+    ("A21_target_tvr_orthog", _arch_target_tvr_orthog),
 )
 
 BLUE_OCEAN_UNIVERSAL_SEEDS: tuple[tuple[str, str], ...] = (
@@ -366,7 +371,7 @@ def build_pairwise_synergy_expr(raw_x: str, raw_y: str, *, grp: str = "industry"
     """Build orthogonal 2-field synergy formulas."""
     fx = wrap_field_safe(raw_x, backfill=20)
     fy = wrap_field_safe(raw_y, backfill=20)
-    v = int(variant) % 5
+    v = int(variant) % 6
     if v == 0:
         return f"group_scale(zscore(ts_delta({fx}, 252)) - zscore(ts_delta({fy}, 252)), {grp})", 4
     if v == 1:
@@ -375,6 +380,8 @@ def build_pairwise_synergy_expr(raw_x: str, raw_y: str, *, grp: str = "industry"
         return f"group_neutralize(vector_neut(winsorize(rank({fx}), std=3.5), winsorize(rank({fy}), std=3.5)), {grp})", 4
     if v == 3:
         return f"group_rank(ts_regression(winsorize(rank({fx}), std=3.5), winsorize(rank({fy}), std=3.5), 60, lag=0, rettype=0), {grp})", 4
+    if v == 4:
+        return f"ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(rank({fx}), std=3.5), winsorize(rank({fy}), std=3.5)), {grp}), lambda_min=0, lambda_max=1, target_tvr=0.14)", 0
     return f"hump(group_neutralize(ts_zscore({fx}, 60) - ts_zscore({fy}, 60), {grp}), hump=0.001)", 4
 
 
@@ -1078,10 +1085,10 @@ class AlphaFactoryV2:
     def _ucb_rank_datasets(self, conn: sqlite3.Connection, region: str, dataset_ids: Sequence[str]) -> list[str]:
         """Rank non-quarantined datasets for `region` combining reliability tier + UCB1 bandit score."""
         now_ts = time.time()
-        stats_map: dict[str, tuple[int, float, int]] = defaultdict(lambda: (0, 0.0, 0))
+        stats_map: dict[str, tuple[int, float, int, float]] = defaultdict(lambda: (0, 0.0, 0, 0.0))
         total_pulls = 1
         for r in conn.execute(
-            "SELECT dataset_id, SUM(pulls) AS p, SUM(reward_sum) AS rs, SUM(hits) AS h, MAX(pruned_until) AS pu "
+            "SELECT dataset_id, SUM(pulls) AS p, SUM(reward_sum) AS rs, SUM(hits) AS h, MIN(pruned_until) AS pu "
             "FROM afv2_bandit_arms WHERE region = ? GROUP BY dataset_id",
             (region.upper(),),
         ).fetchall():
@@ -1089,8 +1096,9 @@ class AlphaFactoryV2:
             p = int(r["p"] or 0)
             rs = float(r["rs"] or 0.0)
             h = int(r["h"] or 0)
+            pu = float(r["pu"] or 0.0)
             total_pulls += p
-            stats_map[ds] = (p, rs, h)
+            stats_map[ds] = (p, rs, h, pu)
 
         missing_pyramid_cats: set[str] = set()
         dp_dir = Path(__file__).resolve().parents[1] / "data_persistence"
@@ -1145,11 +1153,15 @@ class AlphaFactoryV2:
             if self._is_dataset_quarantined(region, ds):
                 continue
             tier = _dataset_priority_tier(ds)
-            p, rs, _h = stats_map.get(ds, (0, 0.0, 0))
+            p, rs, h, pu = stats_map.get(ds, (0, 0.0, 0, 0.0))
             if p == 0:
-                score = 2.4 + random.random() * 0.25
+                score = 2.6 + random.random() * 0.25
             else:
-                score = (rs / float(p)) + 1.35 * math.sqrt(math.log(float(total_pulls + 1)) / float(p))
+                hit_rate = h / float(max(1, p))
+                score = (rs / float(p)) + (2.0 * hit_rate) + 1.15 * math.sqrt(math.log(float(total_pulls + 1)) / float(p))
+            if (p >= 24 and h == 0) or (pu > now_ts and h == 0):
+                tier = max(tier, 4)
+                score -= 6.0
             cat = _infer_dataset_category(ds)
             sub_cnt = cat_submitted.get(cat, 0)
             if sub_cnt == 2:
@@ -1250,8 +1262,50 @@ class AlphaFactoryV2:
                 "A15_quantile_gauss_decay",
                 "A19_quantile_gauss_hump",
             }
-            if reg_u in ("ASI", "EUR", "GLB", "IND", "JPN", "GBR", "DEU", "USA", "KOR", "TWN", "HKG") and (self._dispatch_counter % 3 != 0):
+            if reg_u == "ASI" and (self._dispatch_counter % 3 != 0):
                 archs.sort(key=lambda item: (0 if str(item[0]) in _compact_ids else 1))
+            if reg_u != "ASI" and len(chosen_datasets) >= 2 and (self._dispatch_counter % 2 == 0):
+                ds_a, ds_b = chosen_datasets[0], chosen_datasets[1]
+                f_a_list = [f for f in (valid_ds.get(ds_a) or []) if not str(f).lower().startswith("vec:")] or list(valid_ds.get(ds_a) or [])
+                f_b_list = [f for f in (valid_ds.get(ds_b) or []) if not str(f).lower().startswith("vec:")] or list(valid_ds.get(ds_b) or [])
+                random.shuffle(f_a_list)
+                random.shuffle(f_b_list)
+                pw_cap = min(max(2, lim // 2), len(f_a_list), len(f_b_list))
+                for p_idx in range(pw_cap):
+                    fa = f_a_list[p_idx]
+                    fb = f_b_list[p_idx]
+                    p_grp = "country" if (reg_u in ("EUR", "ASI", "GLB") and p_idx % 2 == 0) else "subindustry"
+                    p_expr, _ = build_pairwise_synergy_expr(fa, fb, grp=p_grp, variant=p_idx + self._dispatch_counter)
+                    if reg_u == "CHN":
+                        p_expr = _wrap_chn_limit_guard(p_expr, reg_u)
+                    p_sh = _canonical_hash(
+                        reg_u,
+                        batch_sett["universe"],
+                        int(batch_sett.get("delay", batch_delay)),
+                        batch_sett["neutralization"],
+                        batch_sett["decay"],
+                        p_expr,
+                        "QUICK",
+                        batch_sett["nanHandling"],
+                    )
+                    if p_sh in self._tried_hashes or not _lint_ok(p_expr, batch_sett) or not self._passes_diversity_guard(reg_u, p_expr):
+                        continue
+                    self._tried_hashes.add(p_sh)
+                    ds_pair_tag = f"{ds_a}_x_{ds_b}"
+                    tried_insert.append((p_sh, reg_u, ds_pair_tag, "S1_CROSS_DS", "STAGE1", p_expr, now_iso))
+                    batch.append(
+                        {
+                            "expression": p_expr,
+                            "settings": dict(batch_sett),
+                            "stage": "STAGE1",
+                            "dataset_id": ds_pair_tag,
+                            "archetype": "S1_CROSS_DS",
+                            "_primary_field": fa,
+                            "_afv2_queue_type": "STAGE1_DISCOVERY",
+                            "_afv2_sim_hash": p_sh,
+                            "_afv2_managed": True,
+                        }
+                    )
             arch_batch_counts: dict[str, int] = defaultdict(int)
             max_per_arch = max(2, min(3, lim // 3))
             for ds_id in chosen_datasets:

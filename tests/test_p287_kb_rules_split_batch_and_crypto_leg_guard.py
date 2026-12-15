@@ -381,3 +381,31 @@ def test_offline_prescreen_prescreens_unseen_expressions_and_synthesizes_cleanly
         assert "/ (ts_mean(volume," not in expr
     cands = _build_offline_pv_candidates("USA", max_candidates=48, seed_offset=999)
     assert len(cands) == 48
+
+
+def test_afv2_demotes_zero_hit_datasets_and_injects_cross_dataset_stage1(tmp_path: Path) -> None:
+    arch_map = dict(SINGLE_FIELD_ARCHETYPES)
+    assert "A21_target_tvr_orthog" in arch_map
+    expr_21, _ = arch_map["A21_target_tvr_orthog"]("close", "subindustry", 20, "EUR")
+    assert "ts_target_tvr_decay(" in expr_21 and "vector_neut(" in expr_21
+
+    db_p = tmp_path / "vault.db"
+    fac = AlphaFactoryV2(db_p)
+    with fac._connect() as conn:
+        conn.execute(
+            "INSERT INTO afv2_bandit_arms VALUES ('EUR|dead_ds|A01', 'EUR', 'dead_ds', 'A01', 45, 0, 0, 0.0, 0.0, '2026-12-15')"
+        )
+        conn.execute(
+            "INSERT INTO afv2_bandit_arms VALUES ('EUR|good_ds|A01', 'EUR', 'good_ds', 'A01', 10, 4, 2, 12.0, 0.0, '2026-12-15')"
+        )
+        conn.commit()
+        ranked = fac._ucb_rank_datasets(conn, "EUR", ["dead_ds", "good_ds", "fresh_ds"])
+    assert ranked[-1] == "dead_ds"
+
+    fac._dispatch_counter = 2
+    b_eur = fac._build_stage1_discovery_batch(
+        "EUR",
+        {"good_ds": ["assets", "cap", "ebitda", "sales"], "fresh_ds": ["eps", "revenue", "debt", "equity"]},
+        batch_size=10,
+    )
+    assert any(it.get("archetype") == "S1_CROSS_DS" for it in b_eur)
