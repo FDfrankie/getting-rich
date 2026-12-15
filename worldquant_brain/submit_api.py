@@ -1510,6 +1510,31 @@ class BrainSubmitAPIMixin:
                 "CREATE TABLE IF NOT EXISTS brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)"
             )
             self._ensure_qualified_archive_table(conn)
+            _has_cc_tbl = bool(
+                conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='brain_alpha_corr_cache'").fetchone()
+            )
+            _cc_guard_sql = (
+                "AND alpha_id NOT IN ("
+                "SELECT alpha_id FROM brain_alpha_corr_cache "
+                "WHERE ABS(COALESCE(prod_corr, 0.0)) >= 0.70 OR ABS(COALESCE(local_self_corr, 0.0)) >= 0.70"
+                ")"
+                if _has_cc_tbl
+                else ""
+            )
+            conn.execute(
+                f"""
+                UPDATE brain_candidate_pool
+                SET status = 'PENDING', candidate_date = ?
+                WHERE status = 'LOW_VF_STANDBY'
+                  AND sharpe >= 1.58
+                  AND fitness >= 1.00
+                  AND turnover BETWEEN 0.01 AND 0.70
+                  AND created_at >= datetime('now', '-25 days')
+                  AND alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
+                  {_cc_guard_sql}
+                """,
+                (day,),
+            )
             conn.execute(
                 """
                 INSERT OR IGNORE INTO brain_candidate_pool

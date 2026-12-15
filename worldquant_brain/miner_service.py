@@ -1517,7 +1517,7 @@ def run_headless_miner(
                     if _pp_expr and float(sharpe) >= 1.0 and float(fitness) >= 0.50 and (0.01 <= _pp_to <= 0.70):
                         from worldquant_brain.consultant_rules import ACTIVE_POWER_POOL_THEMES, tag_special_alpha_programs
                         _pp_theme_ok = (_pp_reg, _pp_dly) in ACTIVE_POWER_POOL_THEMES
-                        if _pp_theme_ok or float(fitness) >= 0.85:
+                        if _pp_theme_ok:
                             _pp_lane_tag = tag_special_alpha_programs(_pp_expr, sharpe=float(sharpe), region=_pp_reg)
                             if _pp_lane_tag.get("power_pool_eligible"):
                                 _is_pure_pp_lane = True
@@ -1954,8 +1954,8 @@ def run_headless_miner(
                         _known_bad_exact.add((_kr, _ke_n))
     except Exception:
         pass
-    _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "8") or "8")))
-    _init_cap = min(6, _max_ms_cap)
+    _max_ms_cap = max(2, min(5, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "5") or "5")))
+    _init_cap = min(4, _max_ms_cap)
     if get_bool_env("BRAIN_ALPHA_FACTORY_V2", default=True) and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             from worldquant_brain.alpha_factory_v2 import AlphaFactoryV2, get_active_regions as _afv2_active_regs
@@ -1991,18 +1991,18 @@ def run_headless_miner(
                     _ordered_regs = [r for r in _priority_order if r in _afv2_active_regs()] + [
                         r for r in _afv2_active_regs() if r not in _priority_order
                     ]
-                    _preferred_cats = ("fundamental", "analyst", "model", "risk", "earnings", "option", "pv")
+                    _preferred_cats = ("fundamental", "analyst", "model", "risk", "earnings", "option", "other", "news", "pv")
                     for _rg in _ordered_regs:
                         _cur_rmap = _afv2_holder["catalog"].get(_rg) or {}
                         _non_pv_ds = sum(
                             1 for _dk, _dv in _cur_rmap.items()
-                            if _dk not in ("pv1", "fundamental_core") and len(_dv or []) >= 5
+                            if _dk not in ("pv1", "fundamental_core", "analyst_consensus") and len(_dv or []) >= 5
                         )
-                        if _non_pv_ds >= 15:
+                        if _non_pv_ds >= 22:
                             continue
                         _univ = _AFV2_RCFG.get(_rg, _AFV2_RCFG["USA"])["universe"]
                         try:
-                            _dss = fetch_available_datasets(client, region=_rg, universe=_univ, delay=1, limit=50) or []
+                            _dss = fetch_available_datasets(client, region=_rg, universe=_univ, delay=1, min_coverage=0.45, max_datasets=60) or []
                             _by_cat: dict[str, list[dict[str, Any]]] = {}
                             for _d in _dss:
                                 _cat_v = str(_d.get("category") or "").strip().lower() or "other"
@@ -2011,19 +2011,20 @@ def run_headless_miner(
                                 _ck_l.sort(
                                     key=lambda d: (
                                         -float(d.get("pyramidMultiplier") or 1.0),
-                                        -float(d.get("valueScore") or 0.0),
-                                        int(d.get("alphaCount") or 0),
+                                        int(d.get("alpha_count") or d.get("alphaCount") or 0),
+                                        -float(d.get("value_score") or d.get("valueScore") or 0.0),
                                     )
                                 )
                             _dss_balanced: list[dict[str, Any]] = []
                             _cat_keys = [c for c in _preferred_cats if c in _by_cat] + [
                                 c for c in _by_cat.keys() if c not in _preferred_cats
                             ]
-                            while len(_dss_balanced) < 24 and any(_by_cat.values()):
+                            while len(_dss_balanced) < 28 and any(_by_cat.values()):
                                 for _ck in _cat_keys:
-                                    if _by_cat.get(_ck) and len(_dss_balanced) < 24:
+                                    if _by_cat.get(_ck) and len(_dss_balanced) < 28:
                                         _dss_balanced.append(_by_cat[_ck].pop(0))
                             _rmap = _afv2_holder["catalog"].setdefault(_rg, {})
+                            _newly_hydrated = 0
                             for _d in _dss_balanced:
                                 _did = str(_d.get("id") or "").strip()
                                 if not _did or len(_rmap.get(_did) or []) >= 10:
@@ -2031,8 +2032,14 @@ def run_headless_miner(
                                 _flds = fetch_dataset_fields(client, _did, region=_rg, universe=_univ, delay=1, limit=30) or []
                                 if _flds:
                                     _rmap[_did] = list(_flds)
+                                    _newly_hydrated += 1
                             save_region_fields_cache(_afv2_holder["catalog"])
-                        except Exception:
+                            if _newly_hydrated > 0:
+                                _warm_msg = f"[AFV2_CATALOG_WARMED] region={_rg} +{int(_newly_hydrated)} datasets (total={len(_rmap)})"
+                                print(_warm_msg, flush=True)
+                                _logger.info(_warm_msg)
+                        except Exception as _warm_exc:
+                            _logger.debug("_afv2_bg_warm_regions(%s) skipped: %s", _rg, _warm_exc)
                             continue
                 finally:
                     _afv2_holder["catalog_loading"] = False

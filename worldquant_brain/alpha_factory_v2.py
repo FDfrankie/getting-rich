@@ -537,6 +537,9 @@ HYBRID_PV_ANCHORS: tuple[tuple[str, str], ...] = (
     ("ohlc_mr", "-ts_decay_linear((close - open) / (high - low + 0.001), 5)"),
     ("vol_rev", "-ts_decay_linear(rank(returns) * rank(volume / (adv20 + 1.0)), 6)"),
     ("gap_amihud", "-ts_mean(abs(returns) / (volume * close + 1.0), 20)"),
+    ("idio_skew", "-ts_skewness(returns, 60)"),
+    ("dvol_shock", "-ts_corr(rank(close), rank(volume), 20)"),
+    ("range_eff", "(close - ts_delay(close, 5)) / (ts_sum(abs(close - ts_delay(close, 1)), 5) + 0.0001)"),
 )
 
 
@@ -548,35 +551,55 @@ def build_hybrid_pv_nonpv_expr(
     win: int = 126,
     target_tvr: float = 0.14,
 ) -> tuple[str, int]:
-    """Build 0.65 PV-anchor + 0.35 non-PV hybrid expression wrapped with ts_target_tvr_decay."""
+    """Build orthogonal non-PV dominant hybrid or vector-neutralized PV/non-PV expression."""
     _, pv_anchor = HYBRID_PV_ANCHORS[int(pv_idx) % len(HYBRID_PV_ANCHORS)]
-    f_nonpv = wrap_field_safe(raw_nonpv, vec_op="vec_avg", backfill=10)
-    w_pv = 0.65 if int(pv_idx) % 2 == 0 else 0.60
-    w_npv = round(1.0 - w_pv, 2)
+    f_nonpv = wrap_field_safe(raw_nonpv, vec_op="vec_avg", backfill=20)
     npv_sig = f"ts_zscore({f_nonpv}, {int(win)})" if (int(win) >= 100) else f"ts_rank({f_nonpv}, {int(win)})"
+    mode_sel = int(pv_idx) % 3
+    if mode_sel == 0:
+        core = f"vector_neut(winsorize(rank({npv_sig}), std=3.5), rank({pv_anchor}))"
+    elif mode_sel == 1:
+        core = f"0.65 * rank({npv_sig}) + 0.35 * rank({pv_anchor})"
+    else:
+        core = f"rank({npv_sig}) - 0.35 * rank({pv_anchor})"
     expr = (
-        f"ts_target_tvr_decay(group_neutralize({w_pv} * rank({pv_anchor}) + "
-        f"{w_npv} * rank({npv_sig}), {grp}), lambda_min=0, lambda_max=1, target_tvr={target_tvr:.2f})"
+        f"ts_target_tvr_decay(group_neutralize({core}, {grp}), lambda_min=0, lambda_max=1, target_tvr={target_tvr:.2f})"
     )
     return expr, 0
 
 
 def build_pairwise_synergy_expr(raw_x: str, raw_y: str, *, grp: str = "industry", variant: int = 0) -> tuple[str, int]:
-    """Build orthogonal 2-field synergy formulas."""
-    fx = wrap_field_safe(raw_x, backfill=20)
-    fy = wrap_field_safe(raw_y, backfill=20)
-    v = int(variant) % 6
+    """Build 14 diverse orthogonal 2-field economic & statistical synergy formulas."""
+    fx = wrap_field_safe(raw_x, vec_op="vec_avg", backfill=20)
+    fy = wrap_field_safe(raw_y, vec_op="vec_avg", backfill=20)
+    v = int(variant) % 14
     if v == 0:
-        return f"group_scale(zscore(ts_delta({fx}, 252)) - zscore(ts_delta({fy}, 252)), {grp})", 4
+        return f"hump(vector_neut(group_rank(ts_zscore({fx}, 63), {grp}), rank({fy})), hump=0.002)", 4
     if v == 1:
-        return f"group_neutralize(0.5 * winsorize(rank({fx}), std=3.5) + 0.5 * winsorize(rank({fy}), std=3.5), {grp})", 4
+        return f"group_rank(ts_rank({fx} / (abs({fy}) + 0.0001), 63), {grp})", 4
     if v == 2:
-        return f"group_neutralize(vector_neut(winsorize(rank({fx}), std=3.5), winsorize(rank({fy}), std=3.5)), {grp})", 4
+        return f"group_neutralize(rank(ts_zscore({fx}, 20)) - rank(ts_zscore({fy}, 63)), {grp})", 4
     if v == 3:
-        return f"group_rank(ts_regression(winsorize(rank({fx}), std=3.5), winsorize(rank({fy}), std=3.5), 60, lag=0, rettype=0), {grp})", 4
+        return f"winsorize(group_rank(ts_delta({fx}, 20) / (ts_std_dev({fx}, 63) + 0.0001) - ts_rank({fy}, 63), {grp}), std=3.5)", 4
     if v == 4:
-        return f"ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(rank({fx}), std=3.5), winsorize(rank({fy}), std=3.5)), {grp}), lambda_min=0, lambda_max=1, target_tvr=0.14)", 0
-    return f"hump(group_neutralize(ts_zscore({fx}, 60) - ts_zscore({fy}, 60), {grp}), hump=0.001)", 4
+        return f"ts_decay_linear(-group_neutralize(ts_corr(rank({fx}), rank({fy}), 20), {grp}), 6)", 4
+    if v == 5:
+        return f"trade_when(greater(ts_rank({fy}, 63), 0.45), group_rank(ts_zscore({fx}, 40), {grp}), -1)", 4
+    if v == 6:
+        return f"group_neutralize(signed_power(rank({fx}) - 0.5, 2) * sign(ts_delta({fy}, 20)), {grp})", 4
+    if v == 7:
+        return f"group_rank(ts_regression(winsorize(rank({fx}), std=3.5), rank({fy}), 60, lag=0, rettype=0), {grp})", 4
+    if v == 8:
+        return f"ts_decay_linear(group_rank((ts_av_diff({fx}, 40) / (ts_std_dev({fx}, 40) + 0.0001)) - ts_zscore({fy}, 40), {grp}), 6)", 4
+    if v == 9:
+        return f"ts_target_tvr_decay(group_neutralize(rank(ts_zscore({fx}, 40)) - 0.6 * rank(ts_delta({fy}, 20)), {grp}), lambda_min=0, lambda_max=1, target_tvr=0.16)", 0
+    if v == 10:
+        return f"quantile(group_rank(ts_rank({fx}, 63) + ts_rank({fy}, 20), {grp}), driver=gaussian, sigma=1.0)", 4
+    if v == 11:
+        return f"group_neutralize(if_else(greater(ts_rank(ts_std_dev(returns, 20), 63), 0.5), rank({fx}), rank({fy})), {grp})", 4
+    if v == 12:
+        return f"group_rank(vector_neut(ts_rank({fx}, 126), ts_rank(close / (ts_delay(close, 20) + 0.0001), 63)), {grp})", 4
+    return f"ts_decay_linear(group_neutralize(vector_neut(rank({fx}) - rank({fy}), rank(returns)), {grp}), 6)", 4
 
 
 def _expr_tokens(expr: str) -> frozenset[str]:
@@ -737,9 +760,14 @@ class AlphaFactoryV2:
 
     @contextmanager
     def _connect(self) -> Any:
-        conn = sqlite3.connect(str(self.db_path), timeout=15.0)
+        conn = sqlite3.connect(str(self.db_path), timeout=20.0)
         conn.row_factory = sqlite3.Row
         try:
+            conn.execute("PRAGMA busy_timeout=15000")
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+            except Exception:
+                pass
             yield conn
             conn.commit()
         finally:
@@ -1160,6 +1188,7 @@ class AlphaFactoryV2:
             cfg = REGION_CONFIGS[reg]
             cur_neut = str(sett_obj.get("neutralization") or "SUBINDUSTRY").upper()
 
+            _resc_field_index = load_region_field_index(db_path=self.db_path)
             if st in ("FAILED_CORR", "FAILED_CHECKS", "STALE_PENDING_REVIEW"):
                 alt_neuts = [n for n in ("CROWDING", "STATISTICAL", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM", "FAST") if n in cfg["neuts"] and n != cur_neut]
                 cands: list[tuple[str, str, dict[str, Any]]] = []
@@ -1199,7 +1228,9 @@ class AlphaFactoryV2:
                         continue
                     _c_reg = str(c_sett.get("region") or reg).upper()
                     _c_expr_fields = {f.lower() for f in extract_data_fields(c_expr)}
-                    if any((_c_reg, cf) in self._quarantined_fields for cf in _c_expr_fields):
+                    if any((_c_reg, cf) in self._quarantined_fields or ("ALL", cf) in self._quarantined_fields for cf in _c_expr_fields):
+                        continue
+                    if not is_expression_region_compatible(_c_reg, c_expr, _resc_field_index)[0]:
                         continue
                     if self._enqueue_item(
                         conn,
@@ -1279,14 +1310,29 @@ class AlphaFactoryV2:
             if not rows:
                 return []
 
+            from worldquant_brain.corr_immune import extract_data_fields as _pop_extract_fields
+            for _qr in conn.execute("SELECT field_name FROM afv2_quarantine WHERE field_name LIKE 'fld:%'").fetchall():
+                _qp = str(_qr[0] or "").split(":", 2)
+                if len(_qp) == 3 and _qp[2]:
+                    self._quarantined_fields.add((_qp[1].upper(), _qp[2].lower()))
             buckets: dict[tuple[str, str, int, str, int, str, str], list[sqlite3.Row]] = defaultdict(list)
+            _bad_q_ids: list[int] = []
             for r in rows:
+                _r_reg = str(r["region"] or "USA").strip().upper()
+                _r_expr = str(r["expression"] or "")
+                _r_flds = {f.lower() for f in _pop_extract_fields(_r_expr)}
+                if any((_r_reg, rf) in self._quarantined_fields or ("ALL", rf) in self._quarantined_fields for rf in _r_flds):
+                    _bad_q_ids.append(int(r["id"]))
+                    continue
                 try:
                     sett = json.loads(r["settings_json"])
                 except Exception:
                     sett = _sanitize_settings(r["region"], quick_mode=(r["queue_type"] not in ("FULL_PROMOTE", "HEALER")), dataset_id=str(r["dataset_id"] or ""))
                 sig = _settings_homogeneity_sig(sett)
                 buckets[sig].append(r)
+            if _bad_q_ids:
+                conn.execute(f"UPDATE afv2_queue SET status = 'SKIPPED_QUARANTINED' WHERE id IN ({','.join('?' for _ in _bad_q_ids)})", _bad_q_ids)
+                conn.commit()
 
             eligible = [(sig, rlist) for sig, rlist in buckets.items() if len(rlist) >= int(min_bucket_size)]
             if not eligible:
@@ -1422,7 +1468,11 @@ class AlphaFactoryV2:
                 hit_rate = h / float(max(1, p))
                 usable_bonus = min(3.0, float(u) * 0.5)
                 score = (rs / float(p)) + (3.0 * hit_rate) + usable_bonus + 1.15 * math.sqrt(math.log(float(total_pulls + 1)) / float(p))
-            is_dead_ds = ((p >= 20 and h == 0) or (pu > now_ts and h == 0)) and ds not in ("fundamental6", "model240", "model176", "model237", "fundamental110")
+            is_dead_ds = (
+                (p >= 12 and h == 0)
+                or (p >= 45 and u == 0 and ds not in ("fundamental6", "fundamental110"))
+                or (pu > now_ts and h == 0)
+            )
             if is_dead_ds:
                 tier = max(tier, 5)
                 score -= 10.0
@@ -1673,16 +1723,20 @@ class AlphaFactoryV2:
                             }
                         )
                         kb_added += 1
-            if reg_u != "ASI" and len(chosen_datasets) >= 2:
-                ds_a, ds_b = chosen_datasets[0], chosen_datasets[1]
+            if len(chosen_datasets) >= 2 or valid_ds:
+                ds_a = chosen_datasets[0]
+                ds_b = chosen_datasets[1] if len(chosen_datasets) >= 2 else "pv1"
                 f_a_list = [f for f in (valid_ds.get(ds_a) or []) if not str(f).lower().startswith("vec:")] or list(valid_ds.get(ds_a) or [])
-                f_b_list = [f for f in (valid_ds.get(ds_b) or []) if not str(f).lower().startswith("vec:")] or list(valid_ds.get(ds_b) or [])
+                f_b_raw = valid_ds.get(ds_b) or (["close", "vwap", "volume", "returns", "cap"] if ds_b == "pv1" else [])
+                f_b_list = [f for f in f_b_raw if not str(f).lower().startswith("vec:")] or list(f_b_raw)
                 random.shuffle(f_a_list)
                 random.shuffle(f_b_list)
-                pw_cap = min(max(3, lim // 2), len(f_a_list), len(f_b_list))
+                pw_cap = min(max(4, lim // 2), len(f_a_list), len(f_b_list))
                 for p_idx in range(pw_cap):
                     fa = f_a_list[p_idx]
                     fb = f_b_list[p_idx]
+                    if fa == fb:
+                        continue
                     p_grp = "country" if (reg_u in ("EUR", "ASI", "GLB") and p_idx % 2 == 0) else "subindustry"
                     p_expr, _ = build_pairwise_synergy_expr(fa, fb, grp=p_grp, variant=p_idx + self._dispatch_counter)
                     if reg_u == "CHN":
@@ -1732,7 +1786,7 @@ class AlphaFactoryV2:
                                 break
                 if nonpv_cands:
                     random.shuffle(nonpv_cands)
-                    hyb_cap = max(2, lim // 3)
+                    hyb_cap = max(2, lim // 4)
                     hyb_added = 0
                     for h_idx, (h_ds, h_field) in enumerate(nonpv_cands):
                         if len(batch) >= lim or hyb_added >= hyb_cap:
@@ -1954,7 +2008,12 @@ class AlphaFactoryV2:
             full_min = 2
         else:
             full_min = min(3, self.min_full_coalesce)
-        full_b = self._pop_homogeneous_queue_batch(("FULL_PROMOTE", "HEALER"), batch_size=lim, min_bucket_size=full_min)
+        _force_stage1_turn = (not flush_partial_full) and (self._dispatch_counter % 3 == 0)
+        full_b = (
+            []
+            if _force_stage1_turn
+            else self._pop_homogeneous_queue_batch(("FULL_PROMOTE", "HEALER"), batch_size=lim, min_bucket_size=full_min)
+        )
         if full_b:
             full_b = self._top_up_full_batch(full_b, region_datasets_fields, lim)
             self._full_flush_counter = 0
@@ -2132,33 +2191,37 @@ class AlphaFactoryV2:
                     self._accepted_tokens_by_region[reg].append(_expr_tokens(expr))
                     continue
 
-                _dly_cur = int(sett.get("delay", 1) if sett.get("delay") is not None else 1)
+                _dly_cur = int(sett.get("delay") if sett.get("delay") is not None else 1)
+                _p210_pp_theme_promote = False
+                if mode == "QUICK" and sh >= 1.25 and fit >= 0.75 and (0.01 <= to <= min(0.55, cfg["max_to"])):
+                    try:
+                        from worldquant_brain.consultant_rules import ACTIVE_POWER_POOL_THEMES as _AFV2_PP_THEMES
+                        if (reg, _dly_cur) in _AFV2_PP_THEMES:
+                            _p210_pp_theme_promote = True
+                    except Exception:
+                        _p210_pp_theme_promote = False
                 quick_sh_min = (
                     2.35 if (_dly_cur == 0 and not _p210_pp_theme_promote)
-                    else (1.58 if reg == "CHN" else float(os.getenv("BRAIN_QUICK_PROMOTE_SHARPE", "1.50") or "1.50"))
+                    else (1.75 if reg == "CHN" else float(os.getenv("BRAIN_QUICK_PROMOTE_SHARPE", "1.50") or "1.50"))
                 )
                 quick_fit_min = (
                     1.30 if (_dly_cur == 0 and not _p210_pp_theme_promote)
                     else float(os.getenv("BRAIN_QUICK_PROMOTE_FITNESS", "0.90") or "0.90")
                 )
-                _p210_pp_theme_promote = False
-                if mode == "QUICK" and sh >= 1.25 and fit >= 0.75 and (0.01 <= to <= min(0.55, cfg["max_to"])):
-                    try:
-                        from worldquant_brain.consultant_rules import ACTIVE_POWER_POOL_THEMES as _AFV2_PP_THEMES
-                        _dly_q = int(sett.get("delay", 1) if sett.get("delay") is not None else 1)
-                        if (reg, _dly_q) in _AFV2_PP_THEMES:
-                            _p210_pp_theme_promote = True
-                    except Exception:
-                        _p210_pp_theme_promote = False
                 if mode == "QUICK" and (not _P246Screener.has_fatal_quick_check(failed_chks)) and ((sh >= quick_sh_min and fit >= quick_fit_min and (0.01 <= to <= cfg["max_to"])) or _p210_pp_theme_promote):
                     self.metrics["quick_passed"] += 1
+                    _promo_expr = expr
+                    _promo_decay = int(sett.get("decay", 4) or 4)
+                    if reg == "IND" and to > 0.36 and not contains_turnover_wrapper(_promo_expr):
+                        _promo_expr = f"ts_decay_linear({_promo_expr}, 8)"
+                        _promo_decay = max(_promo_decay, 8)
                     full_sett = _sanitize_settings(
                         reg,
                         universe=sett.get("universe"),
                         neut=sett.get("neutralization"),
-                        decay=int(sett.get("decay", 4) or 4),
+                        decay=_promo_decay,
                         quick_mode=False,
-                        delay=int(sett.get("delay", 1) or 1),
+                        delay=_dly_cur,
                         dataset_id=ds_id,
                         nan_handling=sett.get("nanHandling"),
                     )
@@ -2170,7 +2233,7 @@ class AlphaFactoryV2:
                     if self._enqueue_item(
                         conn,
                         queue_type="FULL_PROMOTE",
-                        expr=expr,
+                        expr=_promo_expr,
                         settings=full_sett,
                         priority=100.0 + sh + _comp_boost,
                         dataset_id=ds_id,
@@ -2306,13 +2369,21 @@ class AlphaFactoryV2:
                             heal_list.append((expr, f"HEAL_2X_{_alt_neuts[0]}", _s_2x))
                         if "vector_neut(" not in expr.lower():
                             _h_peers = [p for p in self._strong_fields_by_region.get(reg, []) if p[1] != ds_id]
-                            _h_basis = wrap_field_safe(_h_peers[0][0], vec_op="vec_avg", backfill=60) if _h_peers else "rank(returns)"
-                            heal_list.append((f"group_neutralize(vector_neut(winsorize(rank({expr}), std=3.5), {_h_basis}), industry)", "HEAL_CORR_VNEUT", None))
-                            heal_list.append((f"group_neutralize(ts_regression(winsorize(rank({expr}), std=3.5), log(cap + 1.0), 60, lag=0, rettype=0), sector)", "HEAL_CORR_CAPREG", None))
+                            _h_basis = wrap_field_safe(_h_peers[0][0], vec_op="vec_avg", backfill=60) if _h_peers else "rank(ts_delta(close, 20) / (close + 0.0001))"
+                            _vn_orth = f"group_neutralize(vector_neut(winsorize(rank({expr}), std=3.5), {_h_basis}), industry)"
+                            _cap_orth = f"group_neutralize(ts_regression(winsorize(rank({expr}), std=3.5), log(cap + 1.0), 60, lag=0, rettype=0), sector)"
+                            if reg == "CHN":
+                                _vn_orth = _wrap_chn_limit_guard(_vn_orth, reg)
+                                _cap_orth = _wrap_chn_limit_guard(_cap_orth, reg)
+                            heal_list.append((_vn_orth, "HEAL_CORR_VNEUT", None))
+                            heal_list.append((_cap_orth, "HEAL_CORR_CAPREG", None))
                     if "CONCENTRATED_WEIGHT" in _chk_u:
                         _s_cw = dict(heal_sett)
                         _s_cw["truncation"] = 0.03
-                        heal_list.append((f"winsorize(group_rank({expr}, subindustry), std=2.5)", "HEAL_CONC_WT", _s_cw))
+                        _cw_expr = f"winsorize(group_rank({expr}, subindustry), std=2.5)"
+                        if reg == "CHN":
+                            _cw_expr = _wrap_chn_limit_guard(_cw_expr, reg)
+                        heal_list.append((_cw_expr, "HEAL_CONC_WT", _s_cw))
                     if "SUB_UNIVERSE" in _chk_u or "ROBUST_UNIVERSE" in _chk_u:
                         heal_list.append((f"group_rank({expr}, subindustry)", "HEAL_SUB_UNIV", None))
                     if corr_ok and (to > cfg["max_to"] or fit < 1.00 or "TURNOVER" in _chk_u) and not contains_turnover_wrapper(expr):
