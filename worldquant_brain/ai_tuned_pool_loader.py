@@ -12,8 +12,10 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
 import sqlite3
+import time
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,6 +26,37 @@ _logger = logging.getLogger(__name__)
 _DEFAULT_POOL_DIR = Path(__file__).resolve().parents[1] / "ai_tuned_alphas"
 
 _MAX_TRADE_REQUIRED_REGIONS = frozenset({"ASI", "CHN", "JPN", "HKG", "KOR", "TWN"})
+_LOCKED_POOL_REGIONS = frozenset({"KOR", "TWN", "HKG", "AMR"})
+
+
+def _is_region_locked(region: str) -> bool:
+    if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes"):
+        return False
+    return str(region or "").strip().upper() in _LOCKED_POOL_REGIONS
+
+
+def _read_batch_json_safe(bf: Path) -> tuple[str, list[Any]] | None:
+    raw: Any = None
+    for attempt in range(2):
+        try:
+            raw = json.loads(bf.read_text(encoding="utf-8-sig"))
+            break
+        except (FileNotFoundError, PermissionError) as exc:
+            if attempt == 0:
+                time.sleep(0.15)
+                continue
+            _logger.debug("Skipping transient Drive-syncing AI-tuned batch %s: %s", bf.name, exc)
+            return None
+        except Exception as exc:
+            _logger.warning("Skipping unreadable AI-tuned batch %s: %s", bf.name, exc)
+            return None
+    if isinstance(raw, list):
+        return bf.stem, raw
+    if isinstance(raw, Mapping):
+        items = raw.get("candidates")
+        if isinstance(items, list):
+            return str(raw.get("batch_id") or bf.stem), items
+    return None
 
 _LOCKED_ABOVE_GOLD_OPS = frozenset({
     "regression_neut",
@@ -142,7 +175,6 @@ def _sanitize_settings(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     s["pasteurization"] = str(s.get("pasteurization") or "ON").strip().upper()
     s["unitHandling"] = str(s.get("unitHandling") or "VERIFY").strip().upper()
     s["visualization"] = False
-    # AI-tuned alphas must always run FULL 10Y simulations so winners are immediately submittable.
     s["simulationMode"] = "FULL"
     return s
 
@@ -209,17 +241,10 @@ def load_ai_tuned_pool_batch(
         local_seen: set[str] = set()
 
         for bf in batch_files:
-            try:
-                raw = json.loads(bf.read_text(encoding="utf-8-sig"))
-            except Exception as exc:
-                _logger.warning("Skipping unreadable AI-tuned batch %s: %s", bf.name, exc)
+            parsed_batch = _read_batch_json_safe(bf)
+            if parsed_batch is None:
                 continue
-            if not isinstance(raw, Mapping):
-                continue
-            batch_id = str(raw.get("batch_id") or bf.stem)
-            items = raw.get("candidates")
-            if not isinstance(items, list):
-                continue
+            batch_id, items = parsed_batch
             for item in items:
                 if not isinstance(item, Mapping):
                     continue
@@ -227,6 +252,8 @@ def load_ai_tuned_pool_batch(
                 if not _is_gold_safe_expression(expr):
                     continue
                 sett = _sanitize_settings(item.get("settings") if isinstance(item.get("settings"), Mapping) else {})
+                if _is_region_locked(sett["region"]):
+                    continue
                 chash = _candidate_hash(
                     sett["region"],
                     expr,
@@ -256,10 +283,8 @@ def load_ai_tuned_pool_batch(
         if not pending:
             return []
 
-        # Sort highest priority first, then newest batch_id first (descending)
         pending.sort(key=lambda t: t[1], reverse=True)
         pending.sort(key=lambda t: t[0], reverse=True)
-        # Pick homogeneous group anchored by the top-priority candidate
         top_sett = pending[0][4]["settings"]
         anchor_sig = (
             top_sett["region"],
@@ -319,17 +344,19 @@ def get_ai_tuned_pool_stats(
     pending_count = 0
     local_seen: set[str] = set()
     for bf in batch_files:
-        try:
-            raw = json.loads(bf.read_text(encoding="utf-8-sig"))
-        except Exception:
+        parsed_batch = _read_batch_json_safe(bf)
+        if parsed_batch is None:
             continue
-        for item in (raw.get("candidates") or []) if isinstance(raw, Mapping) else []:
+        _bid, items = parsed_batch
+        for item in items:
             if not isinstance(item, Mapping):
                 continue
             expr = str(item.get("expression") or "").strip()
             if not _is_gold_safe_expression(expr):
                 continue
             sett = _sanitize_settings(item.get("settings") if isinstance(item.get("settings"), Mapping) else {})
+            if _is_region_locked(sett["region"]):
+                continue
             chash = _candidate_hash(sett["region"], expr, sett["decay"], sett["neutralization"], sett["truncation"])
             if chash in local_seen:
                 continue
@@ -382,7 +409,8 @@ def prune_dispatched_ai_tuned_batches(
             raw = json.loads(bf.read_text(encoding="utf-8-sig"))
         except Exception:
             continue
-        items = (raw.get("candidates") or []) if isinstance(raw, Mapping) else []
+        parsed_batch = _read_batch_json_safe(bf)
+        items = parsed_batch[1] if parsed_batch is not None else []
         valid_hashes: list[str] = []
         for item in items:
             if not isinstance(item, Mapping):

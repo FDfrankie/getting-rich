@@ -249,3 +249,120 @@ def test_crypto_max_leg_loss_usdt_and_tail_vol_damp(tmp_path: Path, monkeypatch)
     assert abs(sum(w_shock.values())) < 0.005
     assert abs(w_shock["UNI/USDT"]) < abs(w_calm["UNI/USDT"])
     assert all(np.isfinite(v) for v in w_shock.values())
+
+
+class _TimeoutSplitSession:
+    def __init__(self, progress_val: float) -> None:
+        self.post_lengths: list[int] = []
+        self._parent_counter = 0
+        self._progress_val = progress_val
+
+    def request(self, method: str, url: str, json: Any = None, params: Any = None, timeout: Any = None) -> _Resp:
+        if str(method).upper() == "POST":
+            batch = list(json or [])
+            self.post_lengths.append(len(batch))
+            self._parent_counter += 1
+            pid = f"TP{self._parent_counter}"
+            return _Resp(201, {"id": pid}, headers={"Location": f"https://api.worldquantbrain.com/simulations/{pid}"})
+        if url.endswith("/simulations/TP1"):
+            import time as _t
+            _t.sleep(0.06)
+            return _Resp(200, {"progress": self._progress_val})
+        if url.endswith("/simulations/TP2"):
+            return _Resp(200, {"status": "COMPLETE", "children": ["TC2_0", "TC2_1"]})
+        if url.endswith("/simulations/TP3"):
+            return _Resp(200, {"status": "COMPLETE", "children": ["TC3_0", "TC3_1"]})
+        if "/simulations/TC" in url:
+            cid = url.rsplit("/", 1)[-1]
+            return _Resp(200, {"status": "COMPLETE", "alpha": f"A_{cid}"})
+        if "/alphas/A_" in url:
+            return _Resp(
+                200,
+                {
+                    "id": url.rsplit("/", 1)[-1],
+                    "is": {"sharpe": 1.9, "fitness": 1.3, "turnover": 0.16, "margin": 0.002, "checks": [{"name": "LOW_SHARPE", "result": "PASS"}]},
+                },
+            )
+        return _Resp(404, {})
+
+
+def test_multi_sim_slow_timeout_splits_only_below_65_pct(monkeypatch) -> None:
+    monkeypatch.setenv("BRAIN_FORCE_MULTI_SIM", "true")
+    monkeypatch.setenv("BRAIN_MULTI_SIM_DISABLE", "false")
+    items = [
+        {"expression": f"rank(ts_delta(close, {i + 5}))", "settings": {"region": "JPN", "universe": "TOP1600"}}
+        for i in range(4)
+    ]
+
+    c_slow = _StubBrainClient()
+    c_slow.session = _TimeoutSplitSession(progress_val=0.35)
+    out_slow = simulate_multi_alpha(c_slow, items, max_wait_seconds=0.04, poll_interval=0.0, fallback_item_delay=0.0)
+    assert c_slow.session.post_lengths == [4, 2, 2]
+    assert len(out_slow) == 4 and all(r["success"] for r in out_slow)
+
+    c_near = _StubBrainClient()
+    c_near.session = _TimeoutSplitSession(progress_val=0.90)
+    out_near = simulate_multi_alpha(c_near, items, max_wait_seconds=0.04, poll_interval=0.0, fallback_item_delay=0.0)
+    assert c_near.session.post_lengths == [4]
+    assert all(not r["success"] for r in out_near)
+
+
+def test_ai_tuned_loader_supports_list_json_and_filters_locked_regions(tmp_path: Path, monkeypatch) -> None:
+    from worldquant_brain.ai_tuned_pool_loader import get_ai_tuned_pool_stats, load_ai_tuned_pool_batch
+
+    monkeypatch.delenv("BRAIN_UNLOCK_GRANDMASTER", raising=False)
+    pool_dir = tmp_path / "ai_tuned_alphas"
+    pool_dir.mkdir()
+    db_p = tmp_path / "vault.db"
+    (pool_dir / "ai_tuned_batch_20261215_2127.json").write_text(
+        json.dumps(
+            [
+                {"priority": "P1", "expression": "rank(close / vwap)", "settings": {"region": "KOR", "universe": "TOP600"}},
+                {"priority": "P2", "expression": "rank(returns)", "settings": {"region": "TWN", "universe": "TOP500"}},
+                {"priority": "P3", "expression": "hump(group_rank(close / vwap, industry), hump=0.002)", "settings": {"region": "EUR", "universe": "TOP1200"}},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    st = get_ai_tuned_pool_stats(db_p, pool_dir=pool_dir)
+    assert st["total_valid"] == 1
+    assert st["pending"] == 1
+    batch = load_ai_tuned_pool_batch(db_p, limit=10, pool_dir=pool_dir)
+    assert len(batch) == 1
+    assert batch[0]["settings"]["region"] == "EUR"
+
+
+def test_afv2_ring_interleaving_heavy_cap_and_db_corr_rescue(tmp_path: Path, monkeypatch) -> None:
+    from worldquant_brain.alpha_factory_v2 import get_weighted_region_ring
+
+    monkeypatch.delenv("BRAIN_AFV2_REGIONS", raising=False)
+    ring = get_weighted_region_ring()
+    assert ring[0] != ring[1]
+    assert "KOR" not in ring and "TWN" not in ring and "HKG" not in ring and "AMR" not in ring
+
+    db_p = tmp_path / "vault.db"
+    with sqlite3.connect(db_p) as conn:
+        conn.execute(
+            "CREATE TABLE brain_candidate_pool (alpha_id TEXT PRIMARY KEY, expression TEXT, sharpe REAL, fitness REAL, status TEXT, region TEXT, settings_json TEXT, dataset_id TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO brain_candidate_pool VALUES ('FC1', 'group_rank(close / vwap, subindustry)', 2.45, 1.80, 'FAILED_CORR', 'USA', ?, 'pv1')",
+            (json.dumps({"region": "USA", "neutralization": "SUBINDUSTRY"}),),
+        )
+        conn.execute(
+            "INSERT INTO brain_candidate_pool VALUES ('NM1', 'winsorize(rank(close / cap), std=3)', 1.82, 0.96, 'CONSULTANT_RESERVE', 'EUR', ?, 'pv1')",
+            (json.dumps({"region": "EUR", "neutralization": "COUNTRY"}),),
+        )
+        conn.commit()
+
+    fac = AlphaFactoryV2(db_p)
+    b_jpn = fac._build_stage1_discovery_batch("JPN", {"model16": [f"f{i}" for i in range(15)]}, batch_size=10)
+    assert 1 <= len(b_jpn) <= 6
+
+    seeded = fac.seed_daily_fast_start()
+    assert seeded > 0
+    with sqlite3.connect(db_p) as conn:
+        arches = {r[0] for r in conn.execute("SELECT archetype FROM afv2_queue WHERE queue_type='HEALER'").fetchall()}
+    assert any(a.startswith("DB_CORR_2X_") for a in arches)
+    assert "DB_CORR_GAUSS_HUMP" in arches
+    assert "DB_NEARMISS_FIT" in arches

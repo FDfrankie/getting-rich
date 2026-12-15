@@ -306,7 +306,9 @@ def dedup_and_filter_dispatch_batch(
     '''P110+P245 Unified Pre-Dispatch Gate: drop nested turnover wrappers, short-window canon repeats, exact duplicates, and same-region CORR clones.'''
     from worldquant_brain.canonical_ast import parse_fastexpr
     from worldquant_brain.fastexpr_linter import has_nested_turnover_wrapper
+    from worldquant_brain.throughput_and_prescreen import PreFlightAlphaScreener, get_feedback_circuit_breaker
 
+    _p312_cb = get_feedback_circuit_breaker()
     kept: list[dict[str, Any]] = []
     dropped = 0
     now_wall = time.time()
@@ -316,6 +318,10 @@ def dedup_and_filter_dispatch_batch(
             continue
         expr = str(item.get("expression") or "").strip()
         if not expr or has_nested_turnover_wrapper(expr):
+            dropped += 1
+            continue
+        _pf_ok, _, _ = PreFlightAlphaScreener.check_expression(expr, require_power_pool=False)
+        if not _pf_ok:
             dropped += 1
             continue
         sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
@@ -348,6 +354,13 @@ def dedup_and_filter_dispatch_batch(
                 continue
 
         is_rescue = stage_u in ("STAGE2_FULL_PROMOTE", "NEAR_MISS_RESCUE", "AI_TUNED_RESCUE") or bool(item.get("job_id"))
+        if not is_rescue:
+            _item_ds = str(item.get("dataset_id") or "").strip()
+            if _item_ds:
+                _cb_blocked, _ = _p312_cb.is_blocked(reg, _item_ds)
+                if _cb_blocked:
+                    dropped += 1
+                    continue
         if (not is_rescue) and skel:
             if (reg, skel) in blocked_region_skeletons or (reg, skel, mode) in seen_region_mode_skeletons:
                 dropped += 1
@@ -872,6 +885,23 @@ def sync_vault_snapshot_to_drive(
                         _cat_val = _infer_pyramid_category({"category": _cat_raw, "dataset_id": _ds_val})
                     else:
                         _cat_val = _cat_raw.lower() or "other"
+                    _pc_val = None
+                    _lsc_val = None
+                    if "brain_alpha_corr_cache" in tables:
+                        try:
+                            _cc_row = conn.execute(
+                                "SELECT prod_corr, local_self_corr FROM brain_alpha_corr_cache WHERE alpha_id = ?",
+                                (str(row_map["alpha_id"]),),
+                            ).fetchone()
+                            if _cc_row:
+                                _pc_val = _cc_row[0]
+                                _lsc_val = _cc_row[1]
+                        except Exception:
+                            pass
+                    _corr_blk = (
+                        (_pc_val is not None and abs(float(_pc_val)) >= 0.68)
+                        or (_lsc_val is not None and abs(float(_lsc_val)) >= 0.68)
+                    )
                     pending_alphas.append({
                         "alpha_id": row_map["alpha_id"],
                         "sharpe": row_map["sharpe"],
@@ -885,6 +915,9 @@ def sync_vault_snapshot_to_drive(
                         "delay": _delay_val,
                         "pyramid_category": _cat_val,
                         "pyramid": f"{_reg_val}|D{_delay_val}|{_cat_val}",
+                        "prod_correlation": _pc_val,
+                        "local_self_correlation": _lsc_val,
+                        "corr_blocked": _corr_blk,
                     })
     except Exception as exc:
         print(f"[DRIVE_SYNC_WARN] Status query failed: {exc}")
@@ -1034,7 +1067,16 @@ def sync_vault_snapshot_to_drive(
             from worldquant_brain.failed_checks_exporter import export_failed_checks_feedback
             fb_res = export_failed_checks_feedback(src, status_path.parent / "failed_checks_feedback.json")
             out["failed_checks_feedback_written"] = True
-            out["stale_pending_count"] = len(fb_res.get("stale_pending_alphas") or [])
+            stale_ids = [str(_s.get("alpha_id") or "").strip() for _s in (fb_res.get("stale_pending_alphas") or []) if isinstance(_s, dict) and str(_s.get("alpha_id") or "").strip()]
+            if stale_ids:
+                with open_managed_connection(src) as _st_conn:
+                    _ph = ",".join("?" for _ in stale_ids)
+                    _st_conn.execute(
+                        f"UPDATE qualified_alphas SET submit_status = 'STALE_PENDING_REVIEW' WHERE alpha_id IN ({_ph}) AND UPPER(COALESCE(submit_status, 'PENDING')) = 'PENDING'",
+                        stale_ids,
+                    )
+                    _st_conn.commit()
+            out["stale_pending_count"] = len(stale_ids)
             out["recent_failed_count"] = len(fb_res.get("recent_failures") or [])
         except Exception as _fc_exc:
             out["failed_checks_feedback_written"] = False
@@ -1077,6 +1119,7 @@ def run_headless_miner(
         "submit_failed_deleted": 0,
         "refined": 0,
         "failed": 0,
+        "rate_limited_failed": 0,
         "consec_zero_batches": 0,
         "last_batch_error": "",
     }
@@ -1333,7 +1376,9 @@ def run_headless_miner(
                             _quarantine_bad_field(_fk, "repeated_missing_metrics", region=_r_reg)
                 if err_s and not sample_error:
                     sample_error = err_s[:140]
-                if _is_rate_or_auth_cooldown(err_s):
+                _st_u = str(r.get("status") or "").strip().upper()
+                if _is_rate_or_auth_cooldown(err_s) or _st_u in ("RATE_LIMITED", "AUTH_FAILED", "OFFLINE", "AUTH_REQUIRED", "UNAUTHENTICATED"):
+                    stats["rate_limited_failed"] = int(stats.get("rate_limited_failed", 0)) + 1
                     hit_cooldown = True
                 continue
             stats["completed"] += 1
@@ -1661,11 +1706,15 @@ def run_headless_miner(
 
     def _flush_pending_if_due() -> None:
         if not auto_submit:
+            stats["last_flush_summary"] = {"at_utc": datetime.now(timezone.utc).isoformat(), "note": "AUTO_SUBMIT_OFF", "submitted": 0}
             return
         taipei_now = datetime.now(timezone(timedelta(hours=8)))
-        if client.get_daily_submission_count() >= max_daily:
+        _p315_today_cnt = client.get_daily_submission_count()
+        if _p315_today_cnt >= max_daily:
+            stats["last_flush_summary"] = {"at_utc": datetime.now(timezone.utc).isoformat(), "note": "DAILY_QUOTA_FULL", "submitted_today": _p315_today_cnt, "max_daily": max_daily}
             return
         if not submit_immediately and flush_hour >= 0 and taipei_now.hour < flush_hour:
+            stats["last_flush_summary"] = {"at_utc": datetime.now(timezone.utc).isoformat(), "note": f"FLUSH_WAITING_HOUR<{flush_hour}", "submitted_today": _p315_today_cnt, "max_daily": max_daily}
             if _last_flush_wait_hour["hour"] != taipei_now.hour:
                 _last_flush_wait_hour["hour"] = taipei_now.hour
                 print(
@@ -1707,6 +1756,37 @@ def run_headless_miner(
                     flush=True,
                 )
             flushed = client.flush_daily_candidates(max_daily_submissions=max_daily)
+        _p315_f_sub = 0
+        _p315_f_tr = 0
+        _p315_f_qb = 0
+        _p315_f_rej = 0
+        _p315_f_reasons: list[str] = []
+        for sr in (flushed or []):
+            if sr.get("success"):
+                _p315_f_sub += 1
+            else:
+                _p315_st = str(sr.get("status") or "SUBMIT_ERROR")
+                if _p315_st == "CONSULTANT_POOL_QUOTA_BLOCKED":
+                    _p315_f_qb += 1
+                elif _p315_st in ("SUBMIT_TRANSIENT_ERROR", "AUTH_FAILED", "OFFLINE", "DAILY_QUOTA_REACHED"):
+                    _p315_f_tr += 1
+                else:
+                    _p315_f_rej += 1
+                _p315_rsn = f"{_p315_st}:{str(sr.get('error') or '')[:90]}"
+                if _p315_rsn not in _p315_f_reasons and len(_p315_f_reasons) < 3:
+                    _p315_f_reasons.append(_p315_rsn)
+        _p318_flush_dbg = getattr(client, "_last_flush_debug", None)
+        stats["last_flush_summary"] = {
+            "at_utc": datetime.now(timezone.utc).isoformat(),
+            "attempted": len(flushed or []),
+            "submitted": _p315_f_sub,
+            "rejected": _p315_f_rej,
+            "transient": _p315_f_tr,
+            "quota_blocked": _p315_f_qb,
+            "top_reasons": _p315_f_reasons,
+            "debug": _p318_flush_dbg if isinstance(_p318_flush_dbg, dict) else {},
+            "note": "OK" if _p315_f_sub > 0 else ("EMPTY_ELIGIBLE" if not flushed else "ZERO_SUBMITTED"),
+        }
         for sr in (flushed or []):
             aid = str(sr.get("alpha_id") or "")
             if sr.get("success"):
@@ -2008,8 +2088,11 @@ def run_headless_miner(
     def _trigger_async_flush_if_due() -> None:
         if not auto_submit:
             return
+        _p315_last_sum = stats.get("last_flush_summary") if isinstance(stats.get("last_flush_summary"), dict) else {}
+        _p315_fast_retry = _p315_last_sum.get("note") == "ZERO_SUBMITTED"
+        _p315_cooldown = float(os.getenv("BRAIN_FLUSH_RETRY_SEC", "120.0") or "120.0") if _p315_fast_retry else 300.0
         with _flush_state["lock"]:
-            if _flush_state["running"] or (time.monotonic() - float(_flush_state["last_ts"])) < 300.0:
+            if _flush_state["running"] or (time.monotonic() - float(_flush_state["last_ts"])) < _p315_cooldown:
                 return
             _flush_state["running"] = True
             _flush_state["last_ts"] = time.monotonic()
@@ -2124,6 +2207,11 @@ def run_headless_miner(
                         _regs_avail.append(_u_up)
             except Exception:
                 pass
+        _P328_LOW_CORR_REGS = ("KOR", "TWN", "HKG", "EUR", "GLB", "IND")
+        if _regs_avail:
+            _pri_head = [r for r in _P328_LOW_CORR_REGS if r in _regs_avail]
+            _pri_tail = [r for r in _regs_avail if r not in _pri_head]
+            _regs_avail = _pri_head + _pri_tail
         try:
             from worldquant_brain.consultant_rules import is_cac_2026_active
             if is_cac_2026_active() and "CHN" in _regs_avail:
@@ -2207,6 +2295,11 @@ def run_headless_miner(
         else:
             _new_df = _hydrate_region_datasets_from_catalog(_next_reg)
         _new_df = {k: v for k, v in _new_df.items() if v}
+        _P328_CROWDED_DS = frozenset({"model240", "model176", "model53"})
+        if _next_reg == "USA" and len(_new_df) > 3:
+            _uncrowded_df = {k: v for k, v in _new_df.items() if str(k).lower() not in _P328_CROWDED_DS}
+            if len(_uncrowded_df) >= 3:
+                _new_df = _uncrowded_df
         if _new_df:
             datasets_fields.clear()
             datasets_fields.update(_new_df)
@@ -2281,6 +2374,7 @@ def run_headless_miner(
                             if "captcha" in str(exc).lower():
                                 auth_blocked = True
                             elif _is_rate_or_auth_cooldown(str(exc)):
+                                stats["rate_limited_failed"] = int(stats.get("rate_limited_failed", 0)) + 1
                                 _consec_429["count"] += 1
                                 _aimd["cap"], _aimd["clean_streak"] = update_aimd_concurrency(
                                     _aimd["cap"], _aimd["clean_streak"], hit_rate_limit=True, max_cap=eff_workers
@@ -2502,9 +2596,13 @@ def run_headless_miner(
                                 pass
                         batch: list[dict[str, Any]] = []
                         if _p246_pacer is not None and (not _daily_sim_guard["conserve_mode"]):
+                            _effective_sims_done = max(
+                                0,
+                                int(stats["completed"]) + int(stats["failed"]) - int(stats.get("rate_limited_failed", 0)),
+                            )
                             _p246_dec = _p246_pacer.evaluate(
                                 est_date=_now_est_d,
-                                daily_sims_done=int(stats["completed"] + stats["failed"]),
+                                daily_sims_done=_effective_sims_done,
                                 is_high_priority=False,
                             )
                             if not _p246_dec.get("allow_stage1", True):
@@ -2512,7 +2610,7 @@ def run_headless_miner(
                                 print(f"[P246_PACER] {_p246_dec.get('reason')}; pausing blind Stage-1 (rescues stay active)", flush=True)
                             elif float(_p246_dec.get("sleep_sec") or 0.0) > 0.0 and not in_flight:
                                 time.sleep(min(5.0, float(_p246_dec["sleep_sec"])))
-                        if not batch and not _daily_sim_guard["conserve_mode"]:
+                        if not batch:
                             try:
                                 from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
                                 _ai_tuned_b = load_ai_tuned_pool_batch(vault.db_path, limit=eff_batch)
@@ -2600,11 +2698,19 @@ def run_headless_miner(
                                 try:
                                     from worldquant_brain.consultant_rules import is_cac_2026_active
                                     if not ((vault_db_path is not None) or (datasets is not None)):
-                                        _campaign_cycle = (
-                                            ("CHN", "ASI", "KOR", "TWN", "HKG", "USA", "EUR", "JPN", "CHN", "IND", "GBR", "DEU", "GLB")
-                                            if is_cac_2026_active()
-                                            else ("KOR", "TWN", "HKG", "ASI", "USA", "EUR", "CHN", "JPN", "IND", "GBR", "DEU", "GLB")
-                                        )
+                                        _unlock_gm = str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes")
+                                        if _unlock_gm:
+                                            _campaign_cycle = (
+                                                ("CHN", "ASI", "KOR", "TWN", "HKG", "USA", "EUR", "JPN", "IND", "GBR", "DEU", "GLB")
+                                                if is_cac_2026_active()
+                                                else ("KOR", "TWN", "HKG", "EUR", "GBR", "GLB", "IND", "USA", "DEU", "ASI", "JPN", "CHN")
+                                            )
+                                        else:
+                                            _campaign_cycle = (
+                                                ("EUR", "GBR", "GLB", "IND", "USA", "CHN", "ASI", "JPN", "DEU")
+                                                if is_cac_2026_active()
+                                                else ("EUR", "GBR", "GLB", "IND", "USA", "DEU", "ASI", "JPN", "CHN")
+                                            )
                                         _target_reg = _campaign_cycle[(stats["batches"] // 6) % len(_campaign_cycle)]
                                         _cur_funnel_reg = str(funnel.base_settings.get("region") or "USA").strip().upper()
                                         if _cur_funnel_reg != _target_reg:
@@ -2941,8 +3047,9 @@ def run_headless_miner(
                         break
                     _rotate_infinite_exploration_space()
                     exhausted = False
-                    time.sleep(0.4)
-                time.sleep(0.30)
+                    time.sleep(0.15)
+                _fast_loop = (len(in_flight) < max_concurrent_sims) and (not exhausted) and (time.monotonic() >= cooldown_until)
+                time.sleep(0.05 if _fast_loop else 0.25)
         finally:
             for fut in in_flight:
                 if auth_blocked:

@@ -778,10 +778,11 @@ def _pace_global_sim_post(min_spacing: float | None = None) -> None:
         return
     with _GLOBAL_POST_PACE_LOCK:
         now = time.monotonic()
-        wait = (_GLOBAL_LAST_POST_TS + spacing) - now
-        if wait > 0.0:
-            time.sleep(wait)
-        _GLOBAL_LAST_POST_TS = time.monotonic()
+        reserved_ts = max(now, _GLOBAL_LAST_POST_TS + spacing)
+        wait = reserved_ts - now
+        _GLOBAL_LAST_POST_TS = reserved_ts
+    if wait > 0.0:
+        time.sleep(wait)
 
 
 def _simulate_single_fallback(
@@ -937,7 +938,7 @@ def simulate_multi_alpha(
     items: Sequence[Mapping[str, Any]],
     *,
     max_wait_seconds: float | None = None,
-    poll_interval: float = float(os.getenv("BRAIN_SIM_POLL_INTERVAL_SEC", "3.0") or "3.0"),
+    poll_interval: float = float(os.getenv("BRAIN_SIM_POLL_INTERVAL_SEC", "2.0") or "2.0"),
     fallback_item_delay: float = 1.5,
     _split_depth: int = 0,
 ) -> list[dict[str, Any]]:
@@ -947,7 +948,13 @@ def simulate_multi_alpha(
     Returns a list of result dicts aligned 1-to-1 with `items` (preserving input metadata).
     """
     if max_wait_seconds is None:
-        max_wait_seconds = float(os.getenv("BRAIN_SIM_TIMEOUT_SEC", "900.0") or "900.0")
+        _has_full_item = any(
+            str((it.get("settings") or {}).get("simulationMode") or "").upper() == "FULL"
+            for it in (items or [])
+            if isinstance(it, Mapping)
+        )
+        _default_timeout = "900.0" if _has_full_item else os.getenv("BRAIN_QUICK_SIM_TIMEOUT_SEC", "480.0")
+        max_wait_seconds = float(os.getenv("BRAIN_SIM_TIMEOUT_SEC", _default_timeout) or _default_timeout)
     if not items:
         return []
 
@@ -1156,15 +1163,23 @@ def simulate_multi_alpha(
             "[P169_R3_PARENT_FAIL] len=%d depth=%d region=%s ds=%s status=%s progress=%s msg=%s",
             len(items), _split_depth, _b_reg, _b_ds, _p_status or "NONE", _p_prog, err_msg[:180],
         )
-        if _split_depth == 0 and len(items) >= 4 and ("429" not in err_msg) and ("AUTH" not in err_msg.upper()) and ("MULTI_SIM_TIMEOUT" not in err_msg):
+        _prog_f: float | None = None
+        if _p_prog is not None:
+            try:
+                _prog_f = float(_p_prog)
+            except (TypeError, ValueError):
+                _prog_f = None
+        _is_slow_timeout = ("MULTI_SIM_TIMEOUT" in err_msg) and (_prog_f is None or _prog_f < 0.65)
+        if _split_depth == 0 and len(items) >= 4 and ("429" not in err_msg) and ("AUTH" not in err_msg.upper()) and (("MULTI_SIM_TIMEOUT" not in err_msg) or _is_slow_timeout):
             _mid = len(items) // 2
+            _split_wait = max(360.0, float(max_wait_seconds or 480.0)) if _is_slow_timeout else max_wait_seconds
             logger.warning("[P169_R3_SPLIT_RESCUE] Binary-splitting failed %d-alpha batch into %d + %d", len(items), _mid, len(items) - _mid)
             _left = simulate_multi_alpha(
-                client, items[:_mid], max_wait_seconds=max_wait_seconds,
+                client, items[:_mid], max_wait_seconds=_split_wait,
                 poll_interval=poll_interval, fallback_item_delay=fallback_item_delay, _split_depth=1,
             )
             _right = simulate_multi_alpha(
-                client, items[_mid:], max_wait_seconds=max_wait_seconds,
+                client, items[_mid:], max_wait_seconds=_split_wait,
                 poll_interval=poll_interval, fallback_item_delay=fallback_item_delay, _split_depth=1,
             )
             return list(_left) + list(_right)

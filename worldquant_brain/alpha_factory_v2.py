@@ -61,7 +61,7 @@ REGION_CONFIGS: dict[str, dict[str, Any]] = {
 }
 
 UNLOCKED_CONSULTANT_REGIONS: tuple[str, ...] = (
-    "JPN", "ASI", "CHN", "GLB", "EUR", "DEU", "AMR", "GBR", "IND", "USA",
+    "EUR", "GBR", "GLB", "IND", "USA", "DEU", "ASI", "JPN", "CHN",
 )
 
 GOLD_OPERATORS: frozenset[str] = frozenset({
@@ -183,11 +183,17 @@ def get_weighted_region_ring() -> list[str]:
                         deficit_regs.add(r_u)
     except Exception:
         pass
-    ring: list[str] = []
+    weighted: list[tuple[str, int]] = []
     for r in base:
         copies = 4 if r in sprint_regs else (2 if (r in secondary_blue or r in deficit_regs) else 1)
-        ring.extend([r] * copies)
-    return ring or ["EUR", "GBR", "IND", "ASI", "GLB", "USA", "JPN"]
+        weighted.append((r, copies))
+    ring: list[str] = []
+    max_c = max((c for _, c in weighted), default=0)
+    for round_i in range(max_c):
+        for r, c in weighted:
+            if round_i < c:
+                ring.append(r)
+    return ring or ["EUR", "GBR", "GLB", "IND", "USA", "DEU", "ASI", "JPN"]
 
 
 def is_usable_numeric_field(raw_field: str) -> bool:
@@ -718,6 +724,16 @@ class AlphaFactoryV2:
         """
         est_today = (datetime.now(timezone.utc) - timedelta(hours=5)).strftime("%Y-%m-%d")
         if self._last_seed_est_date == est_today:
+            try:
+                with self._connect() as _qconn:
+                    _pending_resc = int((_qconn.execute("SELECT COUNT(*) FROM afv2_queue WHERE status = 'PENDING' AND queue_type IN ('FULL_PROMOTE', 'HEALER')").fetchone() or [0])[0])
+                    if _pending_resc == 0:
+                        _extra = self._seed_corr_and_near_miss_rescues(_qconn, max_seed=16)
+                        if _extra > 0:
+                            _qconn.commit()
+                            return _extra
+            except Exception as _q_exc:
+                _logger.debug("AFV2 periodic rescue seed check skipped: %s", _q_exc)
             return 0
         self._last_seed_est_date = est_today
         added = 0
@@ -850,7 +866,127 @@ class AlphaFactoryV2:
                 _sconn.commit()
         except Exception:
             pass
+        try:
+            with self._connect() as _sconn:
+                self._seed_corr_and_near_miss_rescues(_sconn, max_seed=16)
+                _sconn.commit()
+        except Exception as _resc_exc:
+            _logger.debug("AFV2 corr/near-miss rescue seed skipped: %s", _resc_exc)
         return added
+
+    def _seed_corr_and_near_miss_rescues(self, conn: sqlite3.Connection, *, max_seed: int = 16) -> int:
+        """Convert high-Sharpe FAILED_CORR and near-miss Fitness candidates in SQLite into orthogonal FULL HEALER jobs."""
+        now_ts = time.time()
+        last_ts = float(getattr(self, "_last_corr_rescue_ts", 0.0) or 0.0)
+        if last_ts > 0.0 and (now_ts - last_ts) < 900.0:
+            return 0
+        self._last_corr_rescue_ts = now_ts
+        tbls = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "brain_candidate_pool" not in tbls:
+            return 0
+        b_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(brain_candidate_pool)").fetchall()}
+        has_q = "qualified_alpha_archive" in tbls
+        has_f = "funnel_reference_db" in tbls
+        joins: list[str] = []
+        sels = [
+            "b.alpha_id",
+            "b.expression",
+            "b.sharpe",
+            "b.fitness",
+            "b.status",
+            "b.region" if "region" in b_cols else "'' AS region",
+            "b.settings_json" if "settings_json" in b_cols else "'' AS b_sett",
+            "b.dataset_id" if "dataset_id" in b_cols else "'' AS dataset_id",
+        ]
+        if has_q:
+            joins.append("LEFT JOIN qualified_alpha_archive q ON q.alpha_id = b.alpha_id")
+            sels.append("COALESCE(q.settings_json, '') AS q_sett")
+        else:
+            sels.append("'' AS q_sett")
+        if has_f:
+            joins.append("LEFT JOIN funnel_reference_db f ON f.alpha_id = b.alpha_id")
+            sels.append("COALESCE(f.settings_json, '') AS f_sett")
+        else:
+            sels.append("'' AS f_sett")
+
+        rows = conn.execute(
+            f"SELECT {', '.join(sels)} FROM brain_candidate_pool b {' '.join(joins)} "
+            "WHERE (UPPER(b.status) = 'FAILED_CORR' AND b.sharpe >= 1.80 AND b.fitness >= 1.15) "
+            "   OR (UPPER(b.status) IN ('CONSULTANT_RESERVE', 'PENDING') AND b.sharpe >= 1.65 AND b.fitness >= 0.85 AND b.fitness < 1.00) "
+            "ORDER BY b.sharpe DESC LIMIT 30"
+        ).fetchall()
+        seeded = 0
+        for r in rows:
+            if seeded >= max_seed:
+                break
+            aid = str(r[0] or "")
+            expr = str(r[1] or "").strip()
+            sh = float(r[2] or 0.0)
+            st = str(r[4] or "").upper()
+            if not expr or len(expr) > 260 or len(_FUNC_RE.findall(expr)) >= 28:
+                continue
+            sett_obj: dict[str, Any] = {}
+            for raw_sj in (r[6], r[8], r[9]):
+                if isinstance(raw_sj, str) and raw_sj.strip():
+                    try:
+                        p = json.loads(raw_sj)
+                        if isinstance(p, dict) and p:
+                            sett_obj = p
+                            break
+                    except Exception:
+                        pass
+            reg = str(r[5] or sett_obj.get("region") or "USA").strip().upper() or "USA"
+            if reg not in REGION_CONFIGS or reg in ("KOR", "TWN", "HKG", "AMR"):
+                reg = "EUR"
+            ds_val = str(r[7] or sett_obj.get("dataset_id") or "corr_rescue")
+            cfg = REGION_CONFIGS[reg]
+            cur_neut = str(sett_obj.get("neutralization") or "SUBINDUSTRY").upper()
+
+            if st == "FAILED_CORR":
+                alt_neuts = [n for n in ("CROWDING", "STATISTICAL", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM", "FAST") if n in cfg["neuts"] and n != cur_neut]
+                cands: list[tuple[str, str, dict[str, Any]]] = []
+                if alt_neuts:
+                    s_2x = _sanitize_settings(reg, neut=alt_neuts[0], decay=6, quick_mode=False, dataset_id=ds_val, nan_handling="ON")
+                    s_2x["truncation"] = 0.05
+                    cands.append((expr, f"DB_CORR_2X_{alt_neuts[0]}", s_2x))
+                if not contains_turnover_wrapper(expr):
+                    s_gh = _sanitize_settings(reg, neut=alt_neuts[0] if alt_neuts else cfg["neuts"][0], decay=6, quick_mode=False, dataset_id=ds_val, nan_handling="ON")
+                    s_gh["truncation"] = 0.05
+                    cands.append((f"hump(quantile(group_rank({expr}, industry), driver=gaussian, sigma=1.0), hump=0.002)", "DB_CORR_GAUSS_HUMP", s_gh))
+                for c_expr, c_arch, c_sett in cands:
+                    if len(_FUNC_RE.findall(c_expr)) > 58:
+                        continue
+                    if self._enqueue_item(
+                        conn,
+                        queue_type="HEALER",
+                        expr=c_expr,
+                        settings=c_sett,
+                        priority=140.0 + min(5.0, sh),
+                        dataset_id=ds_val,
+                        archetype=c_arch,
+                        source_alpha_id=aid,
+                        skip_diversity=True,
+                    ):
+                        seeded += 1
+                        self.metrics["healer_enqueued"] += 1
+            else:
+                s_fit = _sanitize_settings(reg, neut=cfg["neuts"][0], decay=8, quick_mode=False, dataset_id=ds_val, nan_handling="ON")
+                s_fit["truncation"] = 0.04
+                f_expr = expr if contains_turnover_wrapper(expr) else f"ts_decay_linear(hump(signed_power(rank({expr}), 1.25), hump=0.002), 8)"
+                if len(_FUNC_RE.findall(f_expr)) <= 58 and self._enqueue_item(
+                    conn,
+                    queue_type="HEALER",
+                    expr=f_expr,
+                    settings=s_fit,
+                    priority=138.0 + min(5.0, sh),
+                    dataset_id=ds_val,
+                    archetype="DB_NEARMISS_FIT",
+                    source_alpha_id=aid,
+                    skip_diversity=True,
+                ):
+                    seeded += 1
+                    self.metrics["healer_enqueued"] += 1
+        return seeded
 
     def _pop_homogeneous_queue_batch(
         self,
@@ -1047,6 +1183,9 @@ class AlphaFactoryV2:
         """
         lim = int(batch_size or self.batch_size)
         reg_u = str(region or "USA").upper()
+        if reg_u in ("JPN", "ASI"):
+            _heavy_cap = max(2, min(10, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "6") or "6")))
+            lim = min(lim, _heavy_cap)
         cfg = REGION_CONFIGS.get(reg_u, REGION_CONFIGS["USA"])
         valid_ds = {
             ds: [
@@ -1082,12 +1221,19 @@ class AlphaFactoryV2:
                 if _default_nan_handling(ds_cand) == batch_nan and _dataset_priority_tier(ds_cand) <= 2:
                     chosen_datasets.append(ds_cand)
 
+            _primary_cat = _infer_dataset_category(primary_ds)
+            batch_delay = 0 if (reg_u == "USA" and _primary_cat in ("pv", "fundamental") and (self._dispatch_counter % 4 == 0)) else 1
+            if batch_delay == 0:
+                chosen_datasets = [
+                    ds_c for ds_c in chosen_datasets
+                    if _infer_dataset_category(ds_c) in ("pv", "fundamental")
+                ] or [primary_ds]
             batch_sett = _sanitize_settings(
                 reg_u,
                 neut=batch_neut,
                 decay=batch_decay,
                 quick_mode=True,
-                delay=1,
+                delay=batch_delay,
                 dataset_id=primary_ds,
                 nan_handling=batch_nan,
             )
@@ -1137,7 +1283,7 @@ class AlphaFactoryV2:
                         sh = _canonical_hash(
                             reg_u,
                             batch_sett["universe"],
-                            1,
+                            int(batch_sett.get("delay", batch_delay)),
                             batch_sett["neutralization"],
                             batch_sett["decay"],
                             expr,
@@ -1508,11 +1654,13 @@ class AlphaFactoryV2:
                             continue
                         eff_expr = expr[2:-1].strip() if (expr.startswith("-(") and expr.endswith(")")) else (expr[1:].strip() if expr.startswith("-") else f"-({expr})")
                     base_dec = int(sett.get("decay", 4) or 4)
+                    base_dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
                     s2_sett = _sanitize_settings(
                         reg,
                         neut=str(sett.get("neutralization") or cfg["neuts"][0]),
                         decay=base_dec,
                         quick_mode=True,
+                        delay=base_dly,
                         dataset_id=ds_id,
                         nan_handling=sett.get("nanHandling"),
                     )
@@ -1599,11 +1747,13 @@ class AlphaFactoryV2:
                     or len(_FUNC_RE.findall(expr)) >= 30
                 )
                 if mode == "FULL" and not is_usable_full and sh >= 1.40 and not _already_healed_full:
+                    _heal_dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
                     heal_sett = _sanitize_settings(
                         reg,
                         neut=str(sett.get("neutralization") or cfg["neuts"][0]),
                         decay=4,
                         quick_mode=False,
+                        delay=_heal_dly,
                         dataset_id=ds_id,
                         nan_handling=sett.get("nanHandling"),
                     )
