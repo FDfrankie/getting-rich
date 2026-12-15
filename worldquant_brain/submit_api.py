@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from quant_core.db import open_managed_connection
+from quant_core.db import managed_connection, open_managed_connection
 from quant_core.settings import (
     get_env,
     get_float_env,
@@ -1499,9 +1499,7 @@ class BrainSubmitAPIMixin:
             return []
         order_mode = self._submit_order_mode()
         order_sql = "ORDER BY p.fitness ASC, p.sharpe ASC, p.score ASC" if order_mode == "worst_first" else "ORDER BY p.score DESC, p.sharpe DESC"
-        conn = open_managed_connection(db_p, timeout=10.0)
-        conn.row_factory = sqlite3.Row
-        try:
+        with managed_connection(db_p, timeout=20.0, immediate_write=True, max_retries=6, row_factory=sqlite3.Row) as conn:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS brain_candidate_pool (alpha_id TEXT PRIMARY KEY, expression TEXT NOT NULL, sharpe REAL NOT NULL, fitness REAL NOT NULL, turnover REAL NOT NULL, margin REAL NOT NULL, score REAL NOT NULL, candidate_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', created_at TEXT NOT NULL)"
             )
@@ -1585,9 +1583,6 @@ class BrainSubmitAPIMixin:
                     _seen_ref_ids.add(_a_id)
             from worldquant_brain.alpha_miner import extract_expression_skeleton
             rows = list(all_pending)
-            conn.commit()
-        finally:
-            conn.close()
 
         _slot2_min_buffer = max(
             0,

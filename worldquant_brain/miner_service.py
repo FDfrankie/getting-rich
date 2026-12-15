@@ -896,6 +896,18 @@ def sync_vault_snapshot_to_drive(
                                     break
                             except Exception:
                                 pass
+                            if len(batch) < min(4, eff_batch) and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
+                                try:
+                                    _af_cat_fb = _afv2_holder.get("catalog") or {}
+                                    _af_fb_b = _afv2_holder["engine"].next_batch(
+                                        _af_cat_fb,
+                                        batch_size=eff_batch,
+                                        allow_full=(_active_full_count < _max_full_inflight),
+                                    )
+                                    if _af_fb_b and len(_af_fb_b) >= len(batch):
+                                        batch = _af_fb_b
+                                except Exception:
+                                    pass
                     _reg_val = str(
                         row_map.get("b_region")
                         or row_map.get("q_region")
@@ -2699,6 +2711,18 @@ def run_headless_miner(
                                     _explore_targets = _chn_slots + _other_slots
                             except Exception:
                                 pass
+                            if len(batch) < min(4, eff_batch) and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
+                                try:
+                                    _af_cat_fb = _afv2_holder.get("catalog") or {}
+                                    _af_fb_b = _afv2_holder["engine"].next_batch(
+                                        _af_cat_fb,
+                                        batch_size=eff_batch,
+                                        allow_full=(_active_full_count < _max_full_inflight),
+                                    )
+                                    if _af_fb_b and len(_af_fb_b) >= len(batch):
+                                        batch = _af_fb_b
+                                except Exception:
+                                    pass
                             _port_budget = max(1, int(_dyn_alloc.get("refinement_and_port_slot_count", 1) or 1))
                         except Exception as _exc:
                             _logger.debug('Suppressed non-fatal exception: %s', _exc)
@@ -2717,6 +2741,18 @@ def run_headless_miner(
                                         print(f"[DAILY_SIM_CONSERVE] Daily submission quota ({_q_cnt}/{max_daily}) filled for {_now_est_d}; conserving Stage-1 sims", flush=True)
                             except Exception:
                                 pass
+                            if len(batch) < min(4, eff_batch) and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
+                                try:
+                                    _af_cat_fb = _afv2_holder.get("catalog") or {}
+                                    _af_fb_b = _afv2_holder["engine"].next_batch(
+                                        _af_cat_fb,
+                                        batch_size=eff_batch,
+                                        allow_full=(_active_full_count < _max_full_inflight),
+                                    )
+                                    if _af_fb_b and len(_af_fb_b) >= len(batch):
+                                        batch = _af_fb_b
+                                except Exception:
+                                    pass
                         batch: list[dict[str, Any]] = []
                         if _p246_pacer is not None and (not _daily_sim_guard["conserve_mode"]):
                             _effective_sims_done = max(
@@ -2789,7 +2825,11 @@ def run_headless_miner(
                                 _cur_freg = str(funnel.base_settings.get("region") or "USA").strip().upper() or "USA"
                                 if datasets_fields and not _af_cat.get(_cur_freg):
                                     _af_cat[_cur_freg] = dict(datasets_fields)
-                                _af_b = _afv2_holder["engine"].next_batch(_af_cat, batch_size=eff_batch)
+                                _af_b = _afv2_holder["engine"].next_batch(
+                                    _af_cat,
+                                    batch_size=eff_batch,
+                                    allow_full=((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"]),
+                                )
                                 if _af_b:
                                     batch = _af_b
                                     _producer_rr["ai_streak"] = 0
@@ -2930,6 +2970,18 @@ def run_headless_miner(
                                     batch = _pre_b_fb
                             except Exception:
                                 pass
+                            if len(batch) < min(4, eff_batch) and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
+                                try:
+                                    _af_cat_fb = _afv2_holder.get("catalog") or {}
+                                    _af_fb_b = _afv2_holder["engine"].next_batch(
+                                        _af_cat_fb,
+                                        batch_size=eff_batch,
+                                        allow_full=(_active_full_count < _max_full_inflight),
+                                    )
+                                    if _af_fb_b and len(_af_fb_b) >= len(batch):
+                                        batch = _af_fb_b
+                                except Exception:
+                                    pass
                         if not batch and reserve_retest_engine is not None and reserve_retest_engine.pending_count() > 0:
                             batch = reserve_retest_engine.pop_next_batch(batch_size=eff_batch)
                             if batch:
@@ -2960,6 +3012,18 @@ def run_headless_miner(
                                     batch = _ai_fb_b
                             except Exception:
                                 pass
+                            if len(batch) < min(4, eff_batch) and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
+                                try:
+                                    _af_cat_fb = _afv2_holder.get("catalog") or {}
+                                    _af_fb_b = _afv2_holder["engine"].next_batch(
+                                        _af_cat_fb,
+                                        batch_size=eff_batch,
+                                        allow_full=(_active_full_count < _max_full_inflight),
+                                    )
+                                    if _af_fb_b and len(_af_fb_b) >= len(batch):
+                                        batch = _af_fb_b
+                                except Exception:
+                                    pass
                         if not batch:
                             exhausted = True
                             break
@@ -3114,6 +3178,18 @@ def run_headless_miner(
                                             batch.append(_ti)
                             except Exception:
                                 pass
+                            if len(batch) < min(4, eff_batch) and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
+                                try:
+                                    _af_cat_fb = _afv2_holder.get("catalog") or {}
+                                    _af_fb_b = _afv2_holder["engine"].next_batch(
+                                        _af_cat_fb,
+                                        batch_size=eff_batch,
+                                        allow_full=(_active_full_count < _max_full_inflight),
+                                    )
+                                    if _af_fb_b and len(_af_fb_b) >= len(batch):
+                                        batch = _af_fb_b
+                                except Exception:
+                                    pass
                         elif not _all_pre_popped and not _has_protected_job and len(batch) < eff_batch and not _daily_sim_guard["conserve_mode"]:
                             for _top_round in range(2):
                                 if len(batch) >= eff_batch:

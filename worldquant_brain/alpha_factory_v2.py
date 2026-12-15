@@ -1988,6 +1988,7 @@ class AlphaFactoryV2:
         *,
         batch_size: int | None = None,
         flush_partial_full: bool = False,
+        allow_full: bool = True,
     ) -> list[dict[str, Any]]:
         """
         Emit a 100% homogeneous Multi-Sim batch:
@@ -2008,7 +2009,7 @@ class AlphaFactoryV2:
             full_min = 2
         else:
             full_min = min(3, self.min_full_coalesce)
-        _force_stage1_turn = (not flush_partial_full) and (self._dispatch_counter % 3 == 0)
+        _force_stage1_turn = (not allow_full) or ((not flush_partial_full) and (self._dispatch_counter % 3 != 1))
         full_b = (
             []
             if _force_stage1_turn
