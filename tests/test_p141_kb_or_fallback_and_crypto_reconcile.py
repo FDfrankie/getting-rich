@@ -4,7 +4,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from scripts.query_kb_index import list_kb_sections, search_kb
+from scripts.kb_pipeline import list_kb_sections, search_kb
 
 
 def test_query_kb_index_or_fallback_and_list_sections(tmp_path: Path) -> None:

@@ -1,19 +1,19 @@
 MANDATORY FIRST READ: docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md
 
-# Antigravity Quant — Unified AI Hot Index (`worldquant_brain_official_kb_v687_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz`)
+# Antigravity Quant — Unified AI Hot Index (`worldquant_brain_official_kb_v755_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz`)
 
-> **STOP! Never open raw `.json.gz` KBs (`~29,171,859` combined tokens).**
+> **STOP! Never open raw `.json.gz` KBs (`~31,009,984` combined tokens).**
 > 1. Read this single file (~2.5K tokens, **99.97% token reduction**) + `PATCH_REGISTRY.json` + `docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md`.
 >    Hourly auto-audit patch format & KB retention rules: [`docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md`](docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md).
-> 2. To search **100%** of all `94,891` indexed BRAIN + Crypto records in `< 50 ms`, run:
->    `python scripts/query_kb_index.py --q "<keywords>" --kb all --top 8`
+> 2. To search **100%** of all `83,953` indexed BRAIN + Crypto records in `< 50 ms`, run:
+>    `python scripts/kb_pipeline.py query --q "<keywords>" --kb all --top 8`
 > 3. Runtime artifacts auto-loaded by code:
->    - BRAIN clean seeds: `data_persistence/kb_runtime_seeds.json` (`3,897` Gold-safe; `3,785` Power-Pool)
+>    - BRAIN clean seeds: `data_persistence/kb_runtime_seeds.json` (`3,893` Gold-safe; `3,781` Power-Pool)
 >    - Crypto rules: `data_persistence/crypto_kb_runtime_rules.json` (`2,105` actionable rules from `10,589` papers)
 >    - Full catalog map: `data_persistence/kb_catalog_summary.json`
 
 ## 1. Unified Knowledge Hygiene & Index Coverage
-- **BRAIN KB (`worldquant_brain_official_kb_v687_clean_quant.json.gz`)**: `76.14 MB` (`655` keys) -> `84,302` searchable docs + **`3,897`** verified placeholder-free FastExpr seeds (`3,785` Power Pool `<= 8` ops). Auto-dropped `7,121` `See Mechanism` stubs, scrubbed `2,379` `1e-6` traps, and filtered `5,331` doc-template/invalid snippets.
+- **BRAIN KB (`worldquant_brain_official_kb_v755_clean_quant.json.gz`)**: `81.39 MB` (`658` keys) -> `73,364` searchable docs + **`3,893`** verified placeholder-free FastExpr seeds (`3,781` Power Pool `<= 8` ops). Auto-dropped `7,121` `See Mechanism` stubs, scrubbed `2,381` `1e-6` traps, and filtered `5,300` doc-template/invalid snippets.
 - **Crypto KB (`crypto_quant_kb_v67.json.gz`)**: `7.33 MB` (`10,589` papers across 8 pillars) -> `10,589` searchable docs + **`2,105`** explicit implementation rules.
 - **Local FTS5 Index**: `C:\quant_envs\state\kb_search_index.sqlite` (strictly local disk per `AGENTS.md` Rule 2).
 
@@ -37,7 +37,7 @@ MANDATORY FIRST READ: docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md
 - `ml_fdr_and_validation`: **225** papers
 - `volatility_and_tail_risk`: **164** papers
 
-### Sample Actionable Implementation Rules (Query more via `query_kb_index.py --kb crypto`)
+### Sample Actionable Implementation Rules (Query more via `scripts/kb_pipeline.py query --kb crypto`)
 - **[order_flow_and_microstructure]** Never deploy unvalidated technical rules; require out-of-sample post-cost selection and combine orthogonal rules rather than single indicator triggers.
 - **[order_flow_and_microstructure]** Focus 1m/3m execution on highest-liquidity USDT-M pairs (BTCUSDT, ETHUSDT, SOLUSDT) and enforce explicit per-pair fee gates.
 - **[crash_regime_and_trend]** Condition candlestick patterns (wick sweep / pin bar / engulfing) on higher-timeframe trend state rather than trading isolated candles.
@@ -51,7 +51,7 @@ MANDATORY FIRST READ: docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md
 - **[order_flow_and_microstructure]** Test contrarian polarity inversion alongside standard Engulfing rules and apply multi-bar holding windows.
 - **[cross_sectional_and_alt_alpha]** Subject candidate crypto technical factors to SPA and Lucky Factors screening, prioritizing short-horizon log-MA ratios.
 
-## 4. Top Verified Placeholder-Free Power-Pool Runtime Seeds (Sample 20 of 3,785)
+## 4. Top Verified Placeholder-Free Power-Pool Runtime Seeds (Sample 20 of 3,781)
 - `group_neutralize(returns,subindustry)`
 - `group_rank((intangibles / (amortization + 0.001)) / (enterprise_value / ebitda), subindustry)`
 - `group_rank((rd_expense / sales) * (cash / assets), subindustry)`

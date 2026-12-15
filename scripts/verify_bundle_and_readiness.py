@@ -33,9 +33,8 @@ def verify_readiness(root: Path | None = None) -> dict[str, object]:
         "data_persistence/kb_catalog_summary.json",
         "data_persistence/kb_runtime_seeds.json",
         "data_persistence/crypto_kb_runtime_rules.json",
-        "scripts/compile_kb_for_ai_and_runtime.py",
-        "scripts/index_all_project_data.py",
-        "scripts/query_kb_index.py",
+        "scripts/kb_pipeline.py",
+        "scripts/line_ops_cli.py",
     ]
     for rel in required:
         ok = (base / rel).exists()
@@ -43,7 +42,6 @@ def verify_readiness(root: Path | None = None) -> dict[str, object]:
         if not ok:
             errors.append(f"MISSING:{rel}")
 
-    # Validate BOM-free UTF-8 JSONs
     for jrel in ("PATCH_REGISTRY.json", "PROJECT_MANIFEST.json", "data_persistence/kb_catalog_summary.json"):
         p = base / jrel
         if p.exists():
@@ -55,7 +53,6 @@ def verify_readiness(root: Path | None = None) -> dict[str, object]:
             except Exception as exc:
                 errors.append(f"INVALID_JSON:{jrel}:{exc}")
 
-    # Ensure no leftover one-off apply_p*.py in scripts/
     scripts_dir = base / "scripts"
     if scripts_dir.exists():
         stray = sorted(p.name for p in scripts_dir.glob("apply_p*.py"))

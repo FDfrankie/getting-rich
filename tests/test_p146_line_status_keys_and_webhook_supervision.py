@@ -111,7 +111,7 @@ def test_webhook_server_binds_exclusively_to_prevent_duplicate_listeners() -> No
 
 
 def test_tunnel_runner_extracts_url_and_syncs_line_endpoint() -> None:
-    from scripts.line_tunnel_runner import extract_trycloudflare_url, sync_line_webhook_endpoint
+    from scripts.line_ops_cli import extract_trycloudflare_url, sync_line_webhook_endpoint
 
     sample = "2026-12-10T15:40:00Z INF |  https://quant-ops-demo.trycloudflare.com  |"
     origin = extract_trycloudflare_url(sample)
@@ -136,9 +136,9 @@ def test_tunnel_runner_extracts_url_and_syncs_line_endpoint() -> None:
 
 def test_watchdog_supervises_line_tunnel_runner_single_instance() -> None:
     wd = (ROOT / "scripts" / "watchdog_check.ps1").read_text(encoding="utf-8")
-    assert "line_tunnel_runner.py" in wd
-    assert "STARTED line_tunnel_runner.py" in wd
-    assert "DEDUP line_tunnel_runner.py" in wd
+    assert "line_ops_cli.py" in wd
+    assert "STARTED line_ops_cli.py tunnel" in wd
+    assert "DEDUP line_ops_cli.py tunnel" in wd
 
 
 def test_status_formats_epoch_and_profit_reads_real_exchange_fields(tmp_path: Path, monkeypatch) -> None:
@@ -273,7 +273,6 @@ def test_testnet_client_limit_order_and_statarb_error_handling(tmp_path: Path) -
     fetched = client.fetch_order("509208193", "APT/USDT")
     assert fetched["status"] == "closed" and fetched["filled"] == 10.0
 
-    # Ensure StatArb normalizes quantities and logs explicit error when place_order returns success=False
     idx = pd.date_range("2026-01-01", periods=140, freq="4h", tz="UTC")
     rng = np.random.default_rng(7)
     panel = {
@@ -314,7 +313,6 @@ def test_testnet_client_limit_order_and_statarb_error_handling(tmp_path: Path) -
     assert fake_adapter.place_order.called
     assert fake_logger.warning.called
 
-    # Partial failure must schedule a 300s retry instead of a 72h lockout
     saved = json.loads((tmp_path / "sa.json").read_text(encoding="utf-8"))
     assert saved["failed_orders"] > 0
     assert runner._is_rebalance_due(now_ts=saved["last_rebalance_ts"] + 30.0) is False

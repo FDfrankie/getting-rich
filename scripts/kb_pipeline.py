@@ -496,35 +496,37 @@ def compile_kb(
     inc_text = inc_bytes.decode("utf-8", errors="ignore")
     inc_kb = json.loads(inc_text)
 
-    # Layer 1 (optional base_volume_1_file, e.g. v230) -> Layer 2 (optional v454 full bridge) -> Layer 3 (b_path)
     merged_kb: dict[str, Any] = {}
     raw_bytes_parts: list[bytes] = []
     raw_text_parts: list[str] = []
 
     if isinstance(inc_kb, dict):
-        if inc_kb.get("base_volume_1_file"):
-            v1_path = _resolve_kb_layer_path(b_path.parent, str(inc_kb["base_volume_1_file"]).strip())
-            if v1_path is not None and v1_path.resolve() != b_path.resolve():
-                with gzip.open(v1_path, "rb") as gz:
-                    v1_b = gz.read()
-                v1_t = v1_b.decode("utf-8", errors="ignore")
-                v1_d = json.loads(v1_t)
-                if isinstance(v1_d, dict):
-                    merged_kb.update(v1_d)
-                    raw_bytes_parts.append(v1_b)
-                    raw_text_parts.append(v1_t)
+        loaded_paths: set[Path] = {b_path.resolve()}
+        layer_candidates: list[Path] = []
+        for lk in ("base_volume_1_file", "base_volume_2_file", "base_volume_3_file", "base_snapshot_file"):
+            if inc_kb.get(lk):
+                lp = _resolve_kb_layer_path(b_path.parent, str(inc_kb[lk]).strip())
+                if lp is not None and lp.exists() and lp.resolve() not in loaded_paths:
+                    layer_candidates.append(lp)
+                    loaded_paths.add(lp.resolve())
+        for fallback_name in (
+            "worldquant_brain_official_kb_v454_clean_quant.json.gz",
+            "worldquant_brain_official_kb_v715_clean_quant.json.gz",
+        ):
+            fp = b_path.parent / fallback_name
+            if fp.exists() and fp.resolve() not in loaded_paths:
+                layer_candidates.append(fp)
+                loaded_paths.add(fp.resolve())
 
-        # Bridge v231..v454 ONLY when v454 resides alongside b_path (never leak global KB_DIR into isolated tmp_path tests).
-        v454_local = b_path.parent / "worldquant_brain_official_kb_v454_clean_quant.json.gz"
-        if v454_local.exists() and v454_local.resolve() != b_path.resolve():
-            with gzip.open(v454_local, "rb") as gz:
-                v454_b = gz.read()
-            v454_t = v454_b.decode("utf-8", errors="ignore")
-            v454_d = json.loads(v454_t)
-            if isinstance(v454_d, dict):
-                merged_kb.update(v454_d)
-                raw_bytes_parts.append(v454_b)
-                raw_text_parts.append(v454_t)
+        for lp in layer_candidates:
+            with gzip.open(lp, "rb") as gz:
+                lb = gz.read()
+            lt = lb.decode("utf-8", errors="ignore")
+            ld = json.loads(lt)
+            if isinstance(ld, dict):
+                merged_kb.update(ld)
+                raw_bytes_parts.append(lb)
+                raw_text_parts.append(lt)
 
         merged_kb.update(inc_kb)
         raw_bytes_parts.append(inc_bytes)
@@ -535,7 +537,6 @@ def compile_kb(
         raw_bytes_parts.append(inc_bytes)
         raw_text_parts.append(inc_text)
 
-    # Normalize drifted internal kb_version (e.g. v596 internally stamped v572_clean_quant)
     effective_ver = _extract_version_tag(b_path.name) or str(inc_kb.get("version") or inc_kb.get("kb_version") or "") if isinstance(inc_kb, dict) else _extract_version_tag(b_path.name)
     if isinstance(kb, dict) and effective_ver:
         kb["kb_version"] = effective_ver
@@ -675,7 +676,7 @@ def compile_kb(
         "fts5_stats": fts_stats,
         "brain_audit": runtime_payload["completeness_audit"],
         "crypto_audit": crypto_audit,
-        "query_cli": 'python scripts/query_kb_index.py --q "<keywords>" --kb all --top 8',
+        "query_cli": 'python scripts/kb_pipeline.py query --q "<keywords>" --kb all --top 8',
         "top_brain_sections": sorted(brain_section_counts.items(), key=lambda kv: kv[1], reverse=True)[:40],
         "crypto_pillars": crypto_audit.get("pillars", {}),
     }
@@ -702,7 +703,7 @@ def compile_kb(
 > 1. Read this single file (~2.5K tokens, **99.97% token reduction**) + `PATCH_REGISTRY.json` + `docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md`.
 >    Hourly auto-audit patch format & KB retention rules: [`docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md`](docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md).
 > 2. To search **100%** of all `{fts_stats['total_indexed_docs']:,}` indexed BRAIN + Crypto records in `< 50 ms`, run:
->    `python scripts/query_kb_index.py --q "<keywords>" --kb all --top 8`
+>    `python scripts/kb_pipeline.py query --q "<keywords>" --kb all --top 8`
 > 3. Runtime artifacts auto-loaded by code:
 >    - BRAIN clean seeds: `data_persistence/kb_runtime_seeds.json` (`{len(seeds):,}` Gold-safe; `{pp_count:,}` Power-Pool)
 >    - Crypto rules: `data_persistence/crypto_kb_runtime_rules.json` (`{crypto_audit.get('actionable_rules_count', 0):,}` actionable rules from `{crypto_audit.get('total_papers', 0):,}` papers)
@@ -726,7 +727,7 @@ def compile_kb(
 ## 3. Crypto Quant KB (`{c_path.name if c_path else 'N/A'}`) Pillar Map & Top Actionable Rules
 {pillar_lines}
 
-### Sample Actionable Implementation Rules (Query more via `query_kb_index.py --kb crypto`)
+### Sample Actionable Implementation Rules (Query more via `scripts/kb_pipeline.py query --kb crypto`)
 {crypto_rule_lines}
 
 ## 4. Top Verified Placeholder-Free Power-Pool Runtime Seeds (Sample 20 of {pp_count:,})
@@ -1001,7 +1002,7 @@ def index_all_project_data(
     summary["zero_orphan_indexed_at_utc"] = datetime.now(timezone.utc).isoformat()
     summary["project_data_namespaces"] = counts
     summary["total_searchable_docs"] = sum(counts.values())
-    summary["query_cli"] = 'python scripts/query_kb_index.py --q "<keywords>" --kb all --top 8'
+    summary["query_cli"] = 'python scripts/kb_pipeline.py query --q "<keywords>" --kb all --top 8'
     if latest_brain:
         summary["brain_kb"] = latest_brain
         summary["brain_kb_version"] = _extract_version_tag(latest_brain)

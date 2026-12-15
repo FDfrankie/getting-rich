@@ -717,8 +717,8 @@ class BrainSimAPIMixin:
                             if isinstance(parsed, dict) and parsed.get("records"):
                                 data = parsed
                                 break
-                        except Exception:
-                            pass
+                        except Exception as _json_exc:
+                            logger.debug("Empty/unparseable JSON body during PnL retry: %s", _json_exc)
                     continue
                 if content:
                     parsed = resp.json() or {}

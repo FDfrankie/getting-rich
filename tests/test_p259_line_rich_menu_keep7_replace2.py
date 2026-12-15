@@ -9,7 +9,7 @@ from notifications.line_bot_handler import (
     _build_status_report,
     handle_line_text_command,
 )
-import scripts.setup_line_rich_menu as rm_mod
+import scripts.line_ops_cli as rm_mod
 
 
 def test_rich_menu_keeps_7_original_replaces_only_2(tmp_path: Path) -> None:

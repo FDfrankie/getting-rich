@@ -1,23 +1,23 @@
 {
-  "compiled_at_utc": "2026-12-14T18:40:17.180010+00:00",
-  "brain_kb": "worldquant_brain_official_kb_v687_clean_quant.json.gz",
-  "brain_kb_version": "v687",
+  "compiled_at_utc": "2026-12-15T16:08:36.575444+00:00",
+  "brain_kb": "worldquant_brain_official_kb_v755_clean_quant.json.gz",
+  "brain_kb_version": "v755",
   "crypto_kb": "crypto_quant_kb_v67.json.gz",
   "local_fts5_index_path": "C:\\quant_envs\\state\\kb_search_index.sqlite",
   "fts5_stats": {
-    "total_indexed_docs": 94891,
-    "brain_indexed_docs": 84302,
+    "total_indexed_docs": 83953,
+    "brain_indexed_docs": 73364,
     "crypto_indexed_docs": 10589
   },
   "brain_audit": {
-    "uncompressed_mb": 76.14,
-    "estimated_raw_tokens": 26611263,
-    "top_level_keys": 655,
+    "uncompressed_mb": 81.39,
+    "estimated_raw_tokens": 28449388,
+    "top_level_keys": 658,
     "see_mechanism_placeholders": 7121,
-    "sci_1e6_remnants_in_raw": 2379,
-    "executable_gold_safe_seeds": 3897,
-    "power_pool_eligible_seeds": 3785,
-    "rejected_placeholders_and_invalid": 5331
+    "sci_1e6_remnants_in_raw": 2381,
+    "executable_gold_safe_seeds": 3893,
+    "power_pool_eligible_seeds": 3781,
+    "rejected_placeholders_and_invalid": 5300
   },
   "crypto_audit": {
     "source_kb": "crypto_quant_kb_v67.json.gz",
@@ -37,12 +37,8 @@
     },
     "actionable_rules_count": 2105
   },
-  "query_cli": "python scripts/query_kb_index.py --q \"<keywords>\" --kb all --top 8",
+  "query_cli": "python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",
   "top_brain_sections": [
-    [
-      "waves",
-      12610
-    ],
     [
       "v84_to_v97_mega_literature_integration",
       3936
@@ -58,6 +54,10 @@
     [
       "v76_v77_mega_literature_integration",
       1096
+    ],
+    [
+      "waves",
+      1057
     ],
     [
       "v90_v91_uploaded_8vol_integration",
@@ -211,13 +211,13 @@
     "volatility_and_tail_risk": 164,
     "cross_sectional_and_alt_alpha": 91
   },
-  "zero_orphan_indexed_at_utc": "2026-12-14T18:40:27.517970+00:00",
+  "zero_orphan_indexed_at_utc": "2026-12-15T16:09:48.771224+00:00",
   "project_data_namespaces": {
-    "brain": 84302,
+    "brain": 73364,
     "catalog": 2837,
     "crypto": 10589,
     "reports": 28,
     "vault": 1630
   },
-  "total_searchable_docs": 99386
+  "total_searchable_docs": 88448
 }

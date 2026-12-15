@@ -1,8 +1,56 @@
+import json
+import os
 import sqlite3
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
+from pathlib import Path
 from typing import Any
+
+
+_CRYPTO_KB_CACHE: dict[str, Any] = {"ts": 0.0, "mtime": -1.0, "rules": {}}
+
+
+def load_crypto_kb_runtime_rules(root: Path | None = None) -> dict[str, Any]:
+    now = time.monotonic()
+    if now - float(_CRYPTO_KB_CACHE.get("ts") or 0.0) < 300.0 and _CRYPTO_KB_CACHE.get("rules"):
+        return dict(_CRYPTO_KB_CACHE["rules"])
+    base = Path(root) if root else Path(__file__).resolve().parents[1]
+    rules_path = base / "data_persistence" / "crypto_kb_runtime_rules.json"
+    default_cfg: dict[str, Any] = {
+        "max_crowding_funding_rate": 0.0005,
+        "soft_crowding_funding_rate": 0.00025,
+        "hmm_high_vol_min_scale": 0.25,
+        "maker_fee_bps": 2.0,
+        "taker_fee_bps": 5.0,
+        "default_slippage_bps": 1.5,
+        "taker_slippage_bps": 5.0,
+        "min_edge_cost_mult": 1.5,
+        "maker_first_default": True,
+        "actionable_rules_count": 0,
+        "pillars": {},
+    }
+    if not rules_path.exists():
+        return default_cfg
+    try:
+        mt = rules_path.stat().st_mtime
+        if mt == _CRYPTO_KB_CACHE.get("mtime") and _CRYPTO_KB_CACHE.get("rules"):
+            _CRYPTO_KB_CACHE["ts"] = now
+            return dict(_CRYPTO_KB_CACHE["rules"])
+        raw = json.loads(rules_path.read_text(encoding="utf-8", errors="ignore"))
+        pillars = raw.get("pillar_counts") or (raw.get("audit") or {}).get("pillars") or {}
+        actionable = raw.get("actionable_rules") or []
+        cfg = dict(default_cfg)
+        cfg["actionable_rules_count"] = len(actionable)
+        cfg["pillars"] = dict(pillars) if isinstance(pillars, dict) else {}
+        if any("2 bps vs 5 bps" in str((r or {}).get("implementation_rule") or "") for r in actionable[:60] if isinstance(r, dict)):
+            cfg["maker_fee_bps"] = 2.0
+            cfg["taker_fee_bps"] = 5.0
+        _CRYPTO_KB_CACHE.update({"ts": now, "mtime": mt, "rules": cfg})
+        return dict(cfg)
+    except Exception:
+        return default_cfg
 
 try:
     from crypto_trading.config import RISK_PARAMS
@@ -67,12 +115,11 @@ class RiskManager:
         self.current_capital = initial_capital
         self.peak_capital = initial_capital
         self.max_drawdown_limit = RISK_PARAMS.get("max_drawdown_stop_pct", 0.08)
-        # P171_TIGHT_RISK_CAPS: Cap per-trade risk at 1.25% & daily loss at 3.0% (prevents -303/-119 USDT tail losses)
         self.risk_per_trade = min(float(RISK_PARAMS.get("max_risk_per_trade_pct", 0.0125)), 0.0125)
         self.daily_loss_limit = min(float(RISK_PARAMS.get("max_daily_loss_pct", 0.03)), 0.03)
         self.max_open_positions = RISK_PARAMS.get("max_open_positions", 3)
         self.max_leverage = RISK_PARAMS.get("max_leverage", 5)
-        self.max_exposure_pct = RISK_PARAMS.get("max_exposure_pct", 1.5)  # 總持倉名義價值上限
+        self.max_exposure_pct = RISK_PARAMS.get("max_exposure_pct", 1.5)
         self.min_notional = 5.0
         self.drawdown_reduce_limit = float(RISK_PARAMS.get("drawdown_reduce_pct", 0.05))
         self.cooldown_hours = float(RISK_PARAMS.get("circuit_breaker_cooldown_hours", 24.0))
@@ -84,6 +131,19 @@ class RiskManager:
         self.daily_pnl = 0.0
         self.daily_pnl_utc_date: str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         self.db_path = db_path
+
+    _P333_RISK_REGIME_FAIL_CLOSED = True
+
+    @staticmethod
+    def _safe_finite(val: Any) -> float | None:
+        import math
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return None
+        return f if math.isfinite(f) else None
 
     def _maybe_reset_daily_pnl(self, *, now: datetime | None = None) -> None:
         curr_dt = now or datetime.now(timezone.utc)
@@ -98,8 +158,15 @@ class RiskManager:
 
     def record_realized_pnl(self, pnl_usdt: float, *, now: datetime | None = None) -> float:
         """Accumulate realized PnL and reset automatically across UTC midnight rollover."""
+        import math
         self._maybe_reset_daily_pnl(now=now)
-        self.daily_pnl += float(pnl_usdt)
+        if not isinstance(pnl_usdt, bool):
+            try:
+                val = float(pnl_usdt)
+                if math.isfinite(val):
+                    self.daily_pnl += val
+            except (TypeError, ValueError):
+                pass
         return self.daily_pnl
 
     def record_daily_pnl(self, pnl_usdt: float, *, now: datetime | None = None) -> float:
@@ -157,7 +224,6 @@ class RiskManager:
 
         self._capital_anchored = True
 
-        # Auto-recovery after circuit-breaker cooldown window expires
         if self.is_halted and self.halted_at is not None and self.cooldown_hours > 0:
             halted_utc = self._to_utc(self.halted_at)
             elapsed_h = (curr_time - halted_utc).total_seconds() / 3600.0
@@ -182,9 +248,6 @@ class RiskManager:
             init_cap = cap_val
             self.initial_capital = cap_val
 
-        # P107: Separate principal drawdown from floating-profit pullback.
-        # When above_principal (current_capital >= initial_capital), floating profit pullback
-        # NEVER triggers circuit breaker or defensive_mode.
         above_principal = cap_val >= init_cap
         if above_principal:
             self.defensive_mode = False
@@ -278,38 +341,51 @@ class RiskManager:
         """
         from decimal import Decimal, ROUND_DOWN
 
-        base = self.calculate_position_size(current_price, atr)
-        if self.is_halted or current_price <= 0 or self.current_capital <= 0:
+        px_val = self._safe_finite(current_price)
+        cap_val = self._safe_finite(self.current_capital)
+        base = self.calculate_position_size(px_val if px_val is not None else 0.0, atr)
+        if self.is_halted or px_val is None or px_val <= 0.0 or cap_val is None or cap_val <= 0.0:
             return {**base, "size": 0.0, "notional": 0.0, "effective_leverage": 0.0, "margin_used": 0.0, "skip_reason": "HALTED_OR_INVALID_EQUITY"}
 
-        conviction = max(0.0, min(1.0, abs(float(signal_strength))))
+        sig_val = self._safe_finite(signal_strength)
+        if sig_val is None:
+            return {**base, "size": 0.0, "notional": 0.0, "effective_leverage": 0.0, "margin_used": 0.0, "skip_reason": "ZERO_SIGNAL"}
+        conviction = max(0.0, min(1.0, abs(sig_val)))
         if conviction <= 0.0:
             return {**base, "size": 0.0, "notional": 0.0, "effective_leverage": 0.0, "margin_used": 0.0, "skip_reason": "ZERO_SIGNAL"}
 
-        # Compute liquidation-safe leverage cap from ATR stop distance (Binance/Bitunix isolated margin model)
+        tgt_lev_val = self._safe_finite(target_leverage)
+        mmr_val = self._safe_finite(maintenance_margin_rate)
+        liq_sf_val = self._safe_finite(liquidation_safety_factor)
+        min_not_val = self._safe_finite(min_notional)
+        step_val = self._safe_finite(step_size)
+        util_val = self._safe_finite(max_capital_utilization)
+        sym_cnt_val = self._safe_finite(active_symbols_count)
+        if any(v is None for v in (tgt_lev_val, mmr_val, liq_sf_val, min_not_val, step_val, util_val, sym_cnt_val)):
+            return {**base, "size": 0.0, "notional": 0.0, "effective_leverage": 0.0, "margin_used": 0.0, "skip_reason": "INVALID_SIZER_PARAMS"}
+
+        current_price = px_val
         stop_dist = float(base["stop_loss_distance"])
         stop_pct = max(stop_dist / current_price, 0.01)
-        mmr = max(0.004, float(maintenance_margin_rate))
-        # Ensure (1 / lev) - mmr >= stop_pct * liquidation_safety_factor
-        max_safe_lev_by_stop = 1.0 / max(stop_pct * float(liquidation_safety_factor) + mmr, 0.05)
+        mmr = max(0.004, mmr_val)
+        max_safe_lev_by_stop = 1.0 / max(stop_pct * max(0.1, liq_sf_val) + mmr, 0.05)
         defensive_lev_cap = 1.5 if self.defensive_mode else float(self.max_leverage)
-        eff_leverage = max(1.0, min(float(target_leverage), defensive_lev_cap, max_safe_lev_by_stop))
+        eff_leverage = max(1.0, min(max(1.0, tgt_lev_val), defensive_lev_cap, max_safe_lev_by_stop))
 
-        # Per-symbol isolated margin budget -> leveraged notional
-        n_syms = max(1, int(active_symbols_count))
+        n_syms = max(1, int(sym_cnt_val))
         defensive_scale = 0.5 if self.defensive_mode else 1.0
-        margin_budget = (self.current_capital / n_syms) * float(max_capital_utilization) * conviction * defensive_scale
+        margin_budget = (cap_val / n_syms) * max(0.0, min(1.0, util_val)) * conviction * defensive_scale
         target_notional = margin_budget * eff_leverage
         raw_qty = target_notional / current_price
 
-        if step_size > 0:
-            d_step = Decimal(str(step_size))
+        if step_val > 0.0:
+            d_step = Decimal(str(step_val))
             qty = float((Decimal(str(raw_qty)) / d_step).to_integral_value(rounding=ROUND_DOWN) * d_step)
         else:
             qty = round(raw_qty, 6)
 
         realized_notional = qty * current_price
-        if qty <= 0 or realized_notional < float(min_notional):
+        if qty <= 0 or realized_notional < max(0.0, min_not_val):
             return {
                 **base,
                 "size": 0.0,
@@ -357,13 +433,11 @@ class RiskManager:
         reasons = []
         ctx = context or {}
 
-        # 1. TradingMode 檢查
         settings = get_settings()
         mode = ctx.get("trading_mode", settings.trading_mode)
         if mode == TradingMode.BITUNIX_LIVE and not getattr(settings, "live_trading_unlocked", settings.is_live):
             reasons.append("BITUNIX_LIVE is locked without user confirmation token")
 
-        # 2. 回撤與每日虧損熔斷 (分離本金回撤與浮盈回吐)
         import math as _rm_math
         self._maybe_reset_daily_pnl(now=now)
         _init_c = float(self.initial_capital) if _rm_math.isfinite(float(self.initial_capital)) and float(self.initial_capital) > 0 else float(self.peak_capital)
@@ -380,7 +454,6 @@ class RiskManager:
                 f"Daily loss limit reached ({self.daily_pnl:.2f} < {-self.current_capital * self.daily_loss_limit:.2f})"
             )
 
-        # 3. 數據品質與 Stale Data 檢查
         data_source = ctx.get("data_source")
         if not data_source:
             reasons.append("DataSource metadata is missing")
@@ -402,7 +475,10 @@ class RiskManager:
                         dt = dt.replace(tzinfo=timezone.utc)
                 ref_now = self._to_utc(now)
                 staleness = (ref_now - dt.astimezone(timezone.utc)).total_seconds()
-                max_stale = ctx.get("max_stale_seconds", 300)
+                raw_stale = ctx.get("max_stale_seconds", 300)
+                max_stale = self._safe_finite(raw_stale)
+                if max_stale is None or max_stale < 0.0:
+                    max_stale = 300.0
                 if staleness > max_stale:
                     reasons.append(f"Stale market data: age {staleness:.1f}s > {max_stale}s")
             except Exception:
@@ -411,14 +487,12 @@ class RiskManager:
         if ctx.get("data_quality_passed") is False:
             reasons.append("DataQuality check failed (missing/inf/nan candles detected)")
 
-        # 4. 對帳新鮮度與未確認訂單
         if ctx.get("reconciliation_fresh") is False:
             reasons.append("Reconciliation is not fresh or has pending discrepancies")
 
         if ctx.get("has_unknown_orders", False):
             reasons.append("There are UNKNOWN / in-flight orders waiting for remote resolution")
 
-        # 5. DB 可寫性檢查 (P103: reduce_only 救命平倉一律跳過 DB 探針，且開倉改單列 REPLACE INTO 不膨脹)
         db_path = self.db_path or ctx.get("db_path")
         if db_path and not is_reduce_only:
             try:
@@ -434,20 +508,14 @@ class RiskManager:
             except Exception as e:
                 reasons.append(f"Database write probe failed: {e}")
 
-        # 6. 交易所連通性檢查
         if ctx.get("exchange_connected") is False:
             reasons.append("Exchange connectivity is offline")
 
-        # 7. 名義金額、Tick、Step 與持倉限額
         import math
-        try:
-            amt_f = float(amount)
-        except (TypeError, ValueError):
-            amt_f = float("nan")
-        try:
-            prc_f = float(price)
-        except (TypeError, ValueError):
-            prc_f = float("nan")
+        amt_safe = self._safe_finite(amount)
+        prc_safe = self._safe_finite(price)
+        amt_f = amt_safe if amt_safe is not None else float("nan")
+        prc_f = prc_safe if prc_safe is not None else float("nan")
 
         amt_valid = math.isfinite(amt_f) and amt_f > 0.0
         prc_valid = math.isfinite(prc_f) and prc_f > 0.0
@@ -488,7 +556,12 @@ class RiskManager:
                     reasons.append(f"INVALID_QUANTITY: Amount {amount} < min_quantity {min_qty}")
 
         notional = (quantized_amt * prc_f) if prc_valid else 0.0
-        min_not = float(ctx.get("min_notional", self.min_notional) or 0.0)
+        raw_min_not = ctx.get("min_notional", self.min_notional)
+        parsed_min_not = self._safe_finite(self.min_notional if raw_min_not is None else raw_min_not)
+        if parsed_min_not is None:
+            min_not = float(self.min_notional)
+        else:
+            min_not = max(0.0, parsed_min_not)
         if notional < min_not:
             reasons.append(f"Notional value {notional:.2f} < minimum required {min_not:.2f}")
 
@@ -512,18 +585,19 @@ class RiskManager:
                 if round(remainder_p, 6) != 0 and round(abs(remainder_p - tick_size), 6) != 0:
                     reasons.append(f"Price {price} violates tick_size {tick_size}")
 
-        # 部位與槓桿限額
-        try:
-            open_positions = int(ctx.get("open_positions_count") or 0)
-        except (TypeError, ValueError):
-            open_positions = 0
+        raw_open_pos = ctx.get("open_positions_count")
+        parsed_open_pos = self._safe_finite(0 if raw_open_pos is None else raw_open_pos)
+        open_positions = max(0, int(parsed_open_pos)) if parsed_open_pos is not None else 0
         if not is_reduce_only and open_positions >= self.max_open_positions:
             reasons.append(f"Max open positions count reached ({open_positions} >= {self.max_open_positions})")
 
-        base_exposure = float(ctx.get("total_exposure_notional", 0.0) or 0.0)
-        if not math.isfinite(base_exposure):
+        raw_base_exp = ctx.get("total_exposure_notional", 0.0)
+        parsed_base_exp = self._safe_finite(0.0 if raw_base_exp is None else raw_base_exp)
+        if parsed_base_exp is None or parsed_base_exp < 0.0:
             reasons.append("INVALID_EXPOSURE: total_exposure_notional must be finite")
             base_exposure = 0.0
+        else:
+            base_exposure = parsed_base_exp
         _pyr_allowed = bool(ctx.get("allow_pyramid_leverage", False))
         try:
             _eff_equity = float(ctx.get("effective_equity_usdt", 0.0) or 0.0)
@@ -563,7 +637,6 @@ class RiskManager:
                 if implied_leverage > eff_max_leverage + 1e-9:
                     reasons.append(f"Implied leverage {implied_leverage:.2f}x exceeds max_leverage {eff_max_leverage}x")
 
-        # Live Settings notional / exposure / daily loss caps
         if is_live_mode and not is_reduce_only:
             s_max_order = float(getattr(settings, "max_order_notional_usdt", 0.0) or 0.0)
             if s_max_order > 0 and notional > s_max_order:
@@ -576,22 +649,57 @@ class RiskManager:
             if s_max_daily > 0 and self.daily_pnl < -s_max_daily:
                 reasons.append(f"Daily loss {self.daily_pnl:.2f} exceeds live MAX_DAILY_LOSS_USDT (-{s_max_daily:.2f})")
 
-        # 8. 決策輸出 (Fail-Closed)
+        kb_rules = load_crypto_kb_runtime_rules()
+        hmm_scale = 1.0
+        crowd_scale = 1.0
+        if not is_reduce_only:
+            raw_hmm = ctx.get("hmm_p_high_vol")
+            if raw_hmm is not None:
+                hmm_scale = compute_hmm_posterior_throttle(
+                    float(raw_hmm),
+                    min_scale=float(kb_rules.get("hmm_high_vol_min_scale", 0.25) or 0.25),
+                )
+            raw_fr = ctx.get("funding_rate_8h")
+            if raw_fr is not None:
+                fr_parsed = self._safe_finite(raw_fr)
+                if fr_parsed is not None:
+                    s_dir = 1 if s_up in ("BUY", "LONG") else (-1 if s_up in ("SELL", "SHORT") else 0)
+                    c_ok, crowd_scale, c_reason = self.evaluate_kb_crowding_filter(s_dir, fr_parsed, kb_rules=kb_rules)
+                    if not c_ok:
+                        reasons.append(c_reason)
+            raw_edge = ctx.get("expected_edge")
+            if raw_edge is not None:
+                edge_parsed = self._safe_finite(raw_edge)
+                if edge_parsed is None:
+                    reasons.append("INVALID_EXPECTED_EDGE")
+                else:
+                    cost_res = self.evaluate_kb_execution_cost(
+                        edge_parsed,
+                        entry_mode=str(ctx.get("entry_mode") or ("maker" if order_type.upper() == "LIMIT" else "taker")),
+                        exit_mode=str(ctx.get("exit_mode") or "maker"),
+                        funding_rate_8h=float(self._safe_finite(ctx.get("funding_rate_8h")) or 0.0),
+                        slippage_bps=ctx.get("slippage_bps"),
+                        kb_rules=kb_rules,
+                    )
+                    if not cost_res["allowed"]:
+                        reasons.append(cost_res["reason"])
+
         if not reasons:
             return RiskDecision(
                 action=DecisionAction.APPROVE,
                 allowed=True,
                 reasons=["All centralized risk checks passed"],
-                max_allowed_amount=amount,
+                max_allowed_amount=amount * min(hmm_scale, crowd_scale),
                 details={
                     "notional": notional,
                     "drawdown_pct": round(drawdown * 100, 2),
+                    "hmm_scale": hmm_scale,
+                    "funding_crowd_scale": crowd_scale,
+                    "kb_rules_count": int(kb_rules.get("actionable_rules_count", 0) or 0),
                 },
             )
 
-        # 若有違規理由，檢查是否為減倉 / 平倉
         if is_reduce_only:
-            # DB 寫入失敗、連線全斷、或無效數量/價格（防 -4003）永不放行
             critical_blockers = [
                 r
                 for r in reasons
@@ -618,7 +726,6 @@ class RiskManager:
                 details={"fallback_to_reduce_only": True},
             )
 
-        # 開倉請求有違規，一律 Fail-Closed 拒絕！
         return RiskDecision(
             action=DecisionAction.REJECT,
             allowed=False,
@@ -633,6 +740,69 @@ class RiskManager:
     @property
     def is_trading_halted(self) -> bool:
         return bool(self.is_halted)
+
+    @classmethod
+    def evaluate_kb_crowding_filter(
+        cls,
+        signal_dir: int,
+        funding_rate_8h: float,
+        *,
+        kb_rules: dict[str, Any] | None = None,
+    ) -> tuple[bool, float, str]:
+        cfg = kb_rules or load_crypto_kb_runtime_rules()
+        fr = cls._safe_finite(funding_rate_8h)
+        if fr is None or signal_dir == 0:
+            return True, 1.0, "OK"
+        hard_thr = float(os.getenv("CRYPTO_KB_MAX_CROWD_FUNDING", str(cfg.get("max_crowding_funding_rate", 0.0005))) or 0.0005)
+        soft_thr = float(os.getenv("CRYPTO_KB_SOFT_CROWD_FUNDING", str(cfg.get("soft_crowding_funding_rate", 0.00025))) or 0.00025)
+        adverse_carry = fr if signal_dir > 0 else -fr
+        if adverse_carry >= hard_thr:
+            return False, 0.0, f"KB_FUNDING_CROWDING_BLOCK(rate={fr:+.5f},dir={signal_dir},thr={hard_thr:.5f})"
+        if adverse_carry >= soft_thr:
+            return True, 0.60, f"KB_FUNDING_CROWDING_SCALE(rate={fr:+.5f},scale=0.60)"
+        return True, 1.0, "OK"
+
+    @classmethod
+    def evaluate_kb_execution_cost(
+        cls,
+        expected_edge: float,
+        *,
+        entry_mode: str = "maker",
+        exit_mode: str = "maker",
+        funding_rate_8h: float = 0.0,
+        slippage_bps: float | None = None,
+        kb_rules: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        cfg = kb_rules or load_crypto_kb_runtime_rules()
+        edge = cls._safe_finite(expected_edge)
+        if edge is None or edge < 0.0:
+            return {"allowed": False, "reason": f"KB_COST_BARRIER_INVALID_EDGE({expected_edge})"}
+        maker_bps = float(cfg.get("maker_fee_bps", 2.0) or 2.0)
+        taker_bps = float(cfg.get("taker_fee_bps", 5.0) or 5.0)
+        in_fee = (maker_bps if str(entry_mode).lower() == "maker" else taker_bps) / 10000.0
+        out_fee = (maker_bps if str(exit_mode).lower() == "maker" else taker_bps) / 10000.0
+        if slippage_bps is None:
+            slip_raw = float(cfg.get("default_slippage_bps", 1.5) if str(entry_mode).lower() == "maker" else cfg.get("taker_slippage_bps", 5.0))
+        else:
+            slip_raw = float(cls._safe_finite(slippage_bps) or 0.0)
+        slip_pct = max(0.0, slip_raw) / 10000.0
+        fr_cost = max(0.0, float(cls._safe_finite(funding_rate_8h) or 0.0))
+        mult = max(1.0, float(cfg.get("min_edge_cost_mult", 1.5) or 1.5))
+        total_cost = in_fee + out_fee + slip_pct + fr_cost
+        req_edge = total_cost * mult
+        if edge < req_edge:
+            return {
+                "allowed": False,
+                "reason": f"KB_COST_BARRIER_REJECT(edge={edge*10000:.1f}bps<req={req_edge*10000:.1f}bps)",
+                "total_cost": round(total_cost, 6),
+                "required_edge": round(req_edge, 6),
+            }
+        return {
+            "allowed": True,
+            "reason": "OK",
+            "total_cost": round(total_cost, 6),
+            "required_edge": round(req_edge, 6),
+        }
 
     @staticmethod
     def compute_kl_shrunk_kelly_fraction(
@@ -777,9 +947,6 @@ class RiskManager:
         }
 
 
-# ---------------------------------------------------------------------------
-# P98 Crypto Profit-Max: KL-Shrunk Fractional Kelly, HMM Posterior Throttle & CVaR Cap
-# ---------------------------------------------------------------------------
 def compute_kl_shrunk_kelly_fraction(
     win_prob: float,
     payoff_ratio: float,
@@ -791,21 +958,46 @@ def compute_kl_shrunk_kelly_fraction(
     max_fraction: float = 0.25,
 ) -> float:
     """Empirical-Bayes KL-shrunk fractional Kelly sizing to prevent small-sample over-betting."""
-    n = max(0, int(n_samples))
-    b = max(1e-6, float(payoff_ratio))
-    p_hat = max(0.01, min(0.99, float(win_prob)))
-    p_shrunk = (n * p_hat + float(kl_alpha) * float(prior_prob)) / (n + float(kl_alpha))
+    import math
+    for _arg in (win_prob, payoff_ratio, n_samples, prior_prob, kl_alpha, kelly_mult, max_fraction):
+        if isinstance(_arg, bool):
+            return 0.0
+    try:
+        wf = float(win_prob)
+        pf = float(payoff_ratio)
+        nf = float(n_samples)
+        prf = float(prior_prob)
+        kaf = float(kl_alpha)
+        kmf = float(kelly_mult)
+        mxf = float(max_fraction)
+    except (TypeError, ValueError):
+        return 0.0
+    if not all(math.isfinite(v) for v in (wf, pf, nf, prf, kaf, kmf, mxf)):
+        return 0.0
+    n = max(0, int(nf))
+    b = max(1e-6, pf)
+    p_hat = max(0.01, min(0.99, wf))
+    denom = n + max(0.0, kaf)
+    if denom <= 0.0:
+        return 0.0
+    p_shrunk = (n * p_hat + max(0.0, kaf) * max(0.01, min(0.99, prf))) / denom
     q = 1.0 - p_shrunk
     raw_kelly = (p_shrunk * b - q) / b
-    if raw_kelly <= 0.0:
+    if raw_kelly <= 0.0 or kmf <= 0.0 or mxf <= 0.0:
         return 0.0
-    return round(min(float(max_fraction), raw_kelly * float(kelly_mult)), 6)
+    return round(min(mxf, raw_kelly * kmf), 6)
 
 
 def compute_hmm_posterior_throttle(p_high_vol: float, *, min_scale: float = 0.25) -> float:
     """Continuous regime throttle from HMM high-volatility posterior p_high in [0, 1]."""
-    p = max(0.0, min(1.0, float(p_high_vol)))
-    return round(max(float(min_scale), 1.0 - (1.0 - float(min_scale)) * p), 6)
+    import math
+    ms_raw = RiskManager._safe_finite(min_scale)
+    ms = max(0.0, min(1.0, ms_raw)) if ms_raw is not None else 0.25
+    p_raw = RiskManager._safe_finite(p_high_vol)
+    if p_raw is None:
+        return round(ms, 6)
+    p = max(0.0, min(1.0, p_raw))
+    return round(max(ms, 1.0 - (1.0 - ms) * p), 6)
 
 
 def compute_cvar_position_cap(
@@ -819,7 +1011,17 @@ def compute_cvar_position_cap(
     """P103: Direction-aware, NaN-safe CVaR cap (SHORT flips return sign so crashes are profit, not tail loss)."""
     import math
     side_sign = -1.0 if str(proposed_side or "LONG").strip().upper() in ("SHORT", "SELL") else 1.0
-    vals = sorted(side_sign * float(r) for r in returns_window if r is not None and math.isfinite(float(r)))
+    clean_vals: list[float] = []
+    for r in returns_window:
+        if r is None or isinstance(r, bool):
+            continue
+        try:
+            rf = float(r)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(rf):
+            clean_vals.append(side_sign * rf)
+    vals = sorted(clean_vals)
     if len(vals) < 10:
         return 1.0
     k = max(1, int(len(vals) * float(alpha)))

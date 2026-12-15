@@ -1492,6 +1492,15 @@ def run_headless_miner(
                 continue
             if float(fitness) < 0.50:
                 continue
+            _rec_failed_checks = r.get("failed_checks") or []
+            from worldquant_brain.throughput_and_prescreen import PreFlightAlphaScreener as _MinerP246Screener
+            _has_fatal_is = _MinerP246Screener.has_fatal_quick_check(_rec_failed_checks)
+            if _has_fatal_is:
+                print(
+                    f"[PRE_SCREEN_FATAL_CHECK] Filtered {alpha_id} (failed_checks={_rec_failed_checks})",
+                    flush=True,
+                )
+                continue
 
             stats["accepted"] += 1
             _rec_settings = r.get("settings") if isinstance(r.get("settings"), dict) else {}
@@ -1942,8 +1951,8 @@ def run_headless_miner(
                 _afv2_holder["catalog_loading"] = True
                 try:
                     from worldquant_brain.multi_sim_client import fetch_available_datasets, fetch_dataset_fields
-                    from worldquant_brain.alpha_factory_v2 import REGION_CONFIGS as _AFV2_RCFG
-                    _priority_order = ["EUR", "GBR", "IND", "ASI", "GLB", "JPN", "DEU", "CHN", "USA", "AMR"]
+                    from worldquant_brain.alpha_factory_v2 import REGION_CONFIGS as _AFV2_RCFG, is_usa_d0_priority_window as _afv2_d0_win
+                    _priority_order = ["USA", "EUR", "GBR", "IND", "ASI", "GLB", "JPN", "DEU", "CHN", "AMR"] if _afv2_d0_win() else ["EUR", "GBR", "IND", "ASI", "GLB", "JPN", "DEU", "CHN", "USA", "AMR"]
                     _ordered_regs = [r for r in _priority_order if r in _afv2_active_regs()] + [
                         r for r in _afv2_active_regs() if r not in _priority_order
                     ]

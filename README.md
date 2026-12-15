@@ -6,13 +6,13 @@ Dual-track 24/7 quantitative research & trading engine governed by [`AGENTS.md`]
 
 1. **WorldQuant BRAIN (`worldquant_brain/`)**: Research Consultant (`headless_brain_miner.py`, `alpha_factory_v2.py`, `submit_api.py`) across active Consultant regions with Two-Stage Funnel + Near-Miss Rescuer and 15-minute `ai_tuned_alphas/` Priority-0.5 rescue bridge (`ai_tuned_pool_loader.py`).
 2. **Crypto USDT-M (`crypto_trading/`, `portfolio/`)**: Multi-engine USDT-M perpetual runner (`scripts/headless_crypto_bot.py`) supporting `LOCAL_PAPER`, `BINANCE_TESTNET`, and `BITUNIX_LIVE` (`DonchianTrend4hStrategy`, `FibCondProbKLineStrategy`, `ConditionalProbRLStrategy`, `CrossSectionalCryptoAlpha`, `FloatingProfitPyramider`).
-3. **LINE Automation & Observability (`notifications/`, `web_ui/`)**: 24/7 LINE Bot webhook (`scripts/line_webhook_server.py`) + Cloudflare tunnel monitor (`scripts/line_tunnel_runner.py`), Rich Menu (`scripts/setup_line_rich_menu.py`), 4h Biometrics reminder, and WebUI (`web_ui/`).
+3. **LINE Automation & Observability (`notifications/`, `web_ui/`)**: 24/7 LINE Bot webhook (`scripts/line_webhook_server.py`) + unified LINE ops CLI (`scripts/line_ops_cli.py`: `tunnel`, `rich-menu`, `biometrics`), and WebUI (`web_ui/`).
 
 ## AI Quickstart
 1. Start from [`AGENTS.md`](AGENTS.md) for the complete AI Resource Map and safety red lines.
 2. Read [`PATCH_REGISTRY.json`](PATCH_REGISTRY.json), [`docs/AI_QUANT_HOT_INDEX.md`](docs/AI_QUANT_HOT_INDEX.md), and [`docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md`](docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md).
 3. Query full KBs (`v454` base + latest incremental `v###` + `crypto_quant_kb_v67.json.gz`) in `< 50 ms` without opening raw `.json.gz`:
-   `python scripts/query_kb_index.py --q "<keywords>" --kb all --top 8`
+   `python scripts/kb_pipeline.py query --q "<keywords>" --kb all --top 8`
 
 ## Verification Gate
 ```powershell

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from scripts.setup_line_rich_menu import RICH_MENU_SPEC, render_rich_menu_png
+from scripts.line_ops_cli import RICH_MENU_SPEC, render_rich_menu_png
 
 
 def test_rich_menu_spec_has_9_non_overlapping_buttons() -> None:

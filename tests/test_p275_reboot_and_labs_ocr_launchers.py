@@ -19,12 +19,10 @@ def test_p275_reboot_launcher_covers_all_5_core_services() -> None:
         "headless_crypto_bot.py",
         "line_webhook_server.py",
         "line_ops_cli.py",
-        "line_tunnel_runner.py",
         "-WindowStyle Hidden",
         "BRAIN_DISABLE_WEB_UI_MINER=true",
     ):
         assert token in txt, f"Missing expected token in reboot bat: {token}"
-    # Safety red lines: never touch .env or force auto-submit off
     assert "BRAIN_AUTO_SUBMIT_ENABLED=false" not in txt
     assert "live_order_entry_approved" not in txt
 

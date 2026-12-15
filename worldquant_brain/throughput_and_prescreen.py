@@ -32,9 +32,27 @@ FATAL_CHECK_CODES: frozenset[str] = frozenset({
     "LOW_ROBUST_UNIVERSE_SHARPE",
     "LOW_ROBUST_UNIVERSE_RETURNS",
     "PROD_CORRELATION",
+    "SELF_CORRELATION",
     "CONCENTRATED_WEIGHT",
     "IS_LADDER_SHARPE",
 })
+
+_SYNTHETIC_DATASET_LABELS: frozenset[str] = frozenset({
+    "ai_tuned_pool",
+    "unknown",
+    "manual",
+    "rescue",
+    "stage2",
+})
+
+
+def _canonical_dataset_id(dataset_id: str) -> str:
+    ds_l = str(dataset_id or "").strip().lower()
+    if "_x_" in ds_l:
+        parts = sorted(p.strip() for p in ds_l.split("_x_") if p.strip())
+        if len(parts) >= 2:
+            return "_x_".join(parts)
+    return ds_l
 
 INSTANT_BLOCK_CODES: frozenset[str] = frozenset({
     "LOW_ASI_JPN_SHARPE",
@@ -111,8 +129,8 @@ class FeedbackCircuitBreaker:
                         or (rec.get("settings") or {}).get("region")
                         or ""
                     ).strip().upper()
-                    ds = str(rec.get("dataset_id") or "").strip().lower()
-                    if not reg or not ds:
+                    ds = _canonical_dataset_id(str(rec.get("dataset_id") or ""))
+                    if not reg or not ds or ds in _SYNTHETIC_DATASET_LABELS:
                         continue
                     codes_raw = (
                         rec.get("failed_codes")
@@ -154,8 +172,8 @@ class FeedbackCircuitBreaker:
         with self._lock:
             self.refresh()
             reg_u = str(region or "").strip().upper()
-            ds_l = str(dataset_id or "").strip().lower()
-            if not reg_u or not ds_l:
+            ds_l = _canonical_dataset_id(dataset_id)
+            if not reg_u or not ds_l or ds_l in _SYNTHETIC_DATASET_LABELS:
                 return False, ""
             reason = self._blocked_reasons.get((reg_u, ds_l))
             if reason:
@@ -171,7 +189,9 @@ class FeedbackCircuitBreaker:
         with self._lock:
             self.refresh()
             reg_u = str(region or "").strip().upper()
-            ds_l = str(dataset_id or "").strip().lower()
+            ds_l = _canonical_dataset_id(dataset_id)
+            if ds_l in _SYNTHETIC_DATASET_LABELS:
+                return 1.0
             ctr = self._ds_code_counts.get((reg_u, ds_l))
             if not ctr:
                 return 1.0
@@ -237,6 +257,8 @@ class PreFlightAlphaScreener:
                 "LOW_DURATION",
                 "LOW_ROBUST_UNIVERSE_SHARPE",
                 "LOW_ROBUST_UNIVERSE_RETURNS",
+                "IS_LADDER_SHARPE",
+                "CONCENTRATED_WEIGHT",
             }:
                 return True
         return False
@@ -264,17 +286,17 @@ class DailySimBudgetPacer:
         *,
         target_rate_24h: int | None = None,
         active_daily_cap: int | None = None,
-        burst_allowance: int = 250,
+        burst_allowance: int = 500,
     ) -> None:
         self.target_rate_24h = (
             max(1000, int(target_rate_24h))
             if target_rate_24h is not None
-            else self._safe_int_env("BRAIN_TARGET_DAILY_SIM_RATE_24H", 8000, 1000)
+            else self._safe_int_env("BRAIN_TARGET_DAILY_SIM_RATE_24H", 14400, 1000)
         )
         self.active_daily_cap = (
             max(500, int(active_daily_cap))
             if active_daily_cap is not None
-            else self._safe_int_env("BRAIN_ACTIVE_DAILY_SIM_CAP", 5000, 500)
+            else self._safe_int_env("BRAIN_ACTIVE_DAILY_SIM_CAP", 9000, 500)
         )
         self.burst_allowance = max(50, int(burst_allowance))
         self.target_sims_per_hour: float = self.target_rate_24h / 24.0

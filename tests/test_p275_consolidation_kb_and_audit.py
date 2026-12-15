@@ -60,9 +60,11 @@ def test_kb_pipeline_version_drift_and_wave_extraction(tmp_path: Path) -> None:
 
 def test_line_ops_and_registry_ssot_sync(tmp_path: Path) -> None:
     from notifications.line_remote_ops import _collect_safe_stage_paths, _sync_patch_registries
-    from scripts.line_biometrics_reminder import main as bio_shim_main
-    from scripts.line_tunnel_runner import extract_trycloudflare_url
-    from scripts.setup_line_rich_menu import RICH_MENU_SPEC
+    from scripts.line_ops_cli import (
+        RICH_MENU_SPEC,
+        extract_trycloudflare_url,
+        main as bio_shim_main,
+    )
 
     assert callable(bio_shim_main)
     assert len(RICH_MENU_SPEC["areas"]) == 9
@@ -111,7 +113,6 @@ def test_crypto_alpha_kb_basis_carry_vol_scaling_and_unfilled_gtx(monkeypatch, t
     panel = {}
     for sym, drift in (("BNB/USDT", 0.002), ("AVAX/USDT", 0.001), ("ADA/USDT", 0.0), ("LTC/USDT", -0.001), ("DOT/USDT", -0.002)):
         rets = rng.normal(drift, 0.015, len(idx))
-        # Make trailing bars choppy high-vol to exercise vol-spike dampener
         rets[-24:] = rng.normal(drift, 0.04, 24)
         px = 100.0 * np.exp(np.cumsum(rets))
         panel[sym] = pd.DataFrame({
@@ -130,7 +131,6 @@ def test_crypto_alpha_kb_basis_carry_vol_scaling_and_unfilled_gtx(monkeypatch, t
     assert all(math.isfinite(val) for val in w.values())
     assert abs(sum(w.values())) < 0.05
 
-    # Unfilled GTX maker order must NOT trigger _record_statarb_fill
     runner = CrossSectionalStatArbRunner(
         universe=("BNB/USDT", "AVAX/USDT", "ADA/USDT", "LTC/USDT", "DOT/USDT"),
         state_path=tmp_path / "statarb.json",
@@ -162,12 +162,10 @@ def test_p268_to_p272_safety_guards(tmp_path: Path) -> None:
     from worldquant_brain.failed_checks_exporter import export_failed_checks_feedback, triage_stale_pending
     from worldquant_brain.fastexpr_linter import contains_turnover_wrapper, lint_fastexpr
 
-    # 1. fastexpr_linter Inf decay & NaN truncation & spaced wrapper
     r = lint_fastexpr("rank(close)", settings={"decay": float("inf"), "truncation": float("nan")}, consultant_mode=True)
     assert not r["ok"]
     assert contains_turnover_wrapper("ts_target_tvr_decay (rank(close), target_tvr=0.2)")
 
-    # 2. prejudge_gate non-finite guard
     assert compute_crypto_fitness(WalkForwardMetrics(
         label="test",
         symbol="BTC/USDT",
@@ -189,7 +187,6 @@ def test_p268_to_p272_safety_guards(tmp_path: Path) -> None:
         gate_reasons=[],
     )) == 0.0
 
-    # 3. reconciliation_service malformed dicts & None bal_diff
     rec = ReconciliationService()
     rep = rec.reconcile(
         local_positions={"BTC_USDT": 1.0},
@@ -202,7 +199,6 @@ def test_p268_to_p272_safety_guards(tmp_path: Path) -> None:
     assert rep["balance_discrepancy"] is None
     assert not rep["is_reconciled"]
 
-    # 4. failed_checks_exporter dual-key ON (a. join + NaN max_age_hours triage
     dbp = tmp_path / "vault.db"
     with sqlite3.connect(str(dbp)) as conn:
         conn.execute("CREATE TABLE brain_candidate_pool (alpha_id TEXT PRIMARY KEY, status TEXT, region TEXT, sharpe REAL, fitness REAL, created_at TEXT, updated_at TEXT)")
@@ -227,11 +223,9 @@ def test_p276_buffer_gated_1_per_day_and_multi_region_hydration(tmp_path: Path, 
     from worldquant_brain.brain_client import BrainClient
     from worldquant_brain.miner_service import hydrate_region_datasets_from_catalog
 
-    # 1. Verify multi-region offline catalog hydration produces EUR & GLB beyond USA
     eur_map = hydrate_region_datasets_from_catalog("EUR")
     assert "pv1" in eur_map and len(eur_map["pv1"]) >= 5
 
-    # 2. Verify BRAIN_SLOT2_MIN_BUFFER=5 locks Slot #2 when elite buffer < 5, unlocks when >= 5
     dbp = tmp_path / "vault.db"
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     with sqlite3.connect(str(dbp)) as conn:
@@ -241,7 +235,6 @@ def test_p276_buffer_gated_1_per_day_and_multi_region_hydration(tmp_path: Path, 
         conn.execute(
             "CREATE TABLE brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)"
         )
-        # 1 already submitted today, 2 elites in pool (< 5 buffer)
         conn.execute("INSERT INTO brain_daily_submissions VALUES ('SUB0', ?, ?)", (today, today))
         for i in (1, 2):
             conn.execute(
@@ -253,5 +246,4 @@ def test_p276_buffer_gated_1_per_day_and_multi_region_hydration(tmp_path: Path, 
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
     monkeypatch.setenv("BRAIN_SLOT2_MIN_BUFFER", "5")
     client = BrainClient(email="u@example.com", password="pw", db_path=str(dbp))
-    # Buffer = 2 < 5 and 1 already submitted today -> locked at 1/day (returns [] immediately)
     assert client.flush_daily_candidates(day_str=today, max_daily_submissions=4) == []

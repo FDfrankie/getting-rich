@@ -6,12 +6,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import index_all_project_data as idxer
-import query_kb_index as qkb
+from scripts import kb_pipeline as idxer
+from scripts import kb_pipeline as qkb
 
 
 def test_p126_zero_orphan_indexing_and_5_namespace_search(tmp_path: Path):
-    # Create synthetic catalog, vault, and reports
     (tmp_path / "data").mkdir(parents=True, exist_ok=True)
     (tmp_path / "BRAIN_官方知識庫與研究紀錄").mkdir(parents=True, exist_ok=True)
     (tmp_path / "data_persistence").mkdir(parents=True, exist_ok=True)

@@ -6,8 +6,8 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import compile_kb_for_ai_and_runtime as comp
-import query_kb_index as qkb
+from scripts import kb_pipeline as comp
+from scripts import kb_pipeline as qkb
 
 
 def test_p125_strict_placeholder_and_slash_param_rejection():
@@ -102,7 +102,7 @@ def test_p125_ai_entrypoints_point_to_hot_index_and_query_tool():
             assert b"\r\n" not in raw, f"{fname} must use LF line endings"
             text = raw.decode("utf-8")
             assert "AI_QUANT_HOT_INDEX.md" in text, f"{fname} missing AI_QUANT_HOT_INDEX.md pointer"
-            assert "query_kb_index.py" in text, f"{fname} missing query_kb_index.py pointer"
+            assert "kb_pipeline.py" in text, f"{fname} missing kb_pipeline.py pointer"
 
 
 def test_p125_kb_runtime_seeds_and_gold_safe_ols_clean():

@@ -18,4 +18,4 @@ Automated 24/7 WorldQuant BRAIN **Research Consultant (Gold)** discovery, local 
 - Operators Cheatsheet: [`operators_cheatsheet.md`](operators_cheatsheet.md)
 - Data Fields Guide: [`data_fields_guide.md`](data_fields_guide.md)
 - Seed Templates: [`alpha_templates/`](alpha_templates/)
-- Query Full Compiled KB (`v348` + `60,679` FTS5 docs): `python scripts/query_kb_index.py --q "<keywords>" --kb brain --top 8`
+- Query Full Compiled KB (FTS5 docs): `python scripts/kb_pipeline.py query --q "<keywords>" --kb brain --top 8`

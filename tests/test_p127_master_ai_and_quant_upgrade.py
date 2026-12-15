@@ -27,7 +27,6 @@ def test_p127_quant_core_cross_market_primitives():
     assert hw.iloc[1] == 0.0 and hw.iloc[2] == 0.0
     assert hw.iloc[3] == 0.12 and hw.iloc[4] == 0.12 and hw.iloc[5] == 0.0
 
-    # 2D BRAIN panel compatibility
     df = pd.DataFrame({"A": w, "B": -w}, index=idx)
     hdf = hump_deadband(df, hump=0.05)
     assert hdf.shape == df.shape and hdf.iloc[3]["B"] == -0.12
@@ -59,22 +58,20 @@ def test_p127_quant_core_cross_market_primitives():
 
 
 def test_p127_unified_local_state_dir_and_readiness_gate(tmp_path: Path):
-    import index_all_project_data as idxer
-    import query_kb_index as qkb
+    from scripts import kb_pipeline as idxer
+    from scripts import kb_pipeline as qkb
 
-    # Verify both modules share identical local state directory logic
     p1 = idxer.get_local_state_dir()
     p2 = qkb.get_local_index_path().parent
     assert p1 == p2, f"Split-brain state dir: {p1} != {p2}"
 
-    # Verify readiness gate passes on valid structure
     for rel in (
         "AGENTS.md", "CLAUDE.md", "GEMINI.md", "docs/AI_QUANT_HOT_INDEX.md",
         "docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md",
         "docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md",
         "docs/AI_SURVEY_AND_LIFECYCLE_REGISTRY.md",
         "data_persistence/kb_runtime_seeds.json", "data_persistence/crypto_kb_runtime_rules.json",
-        "scripts/compile_kb_for_ai_and_runtime.py", "scripts/index_all_project_data.py", "scripts/query_kb_index.py",
+        "scripts/kb_pipeline.py", "scripts/line_ops_cli.py",
     ):
         p = tmp_path / rel
         p.parent.mkdir(parents=True, exist_ok=True)

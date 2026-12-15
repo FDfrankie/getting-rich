@@ -177,7 +177,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         self.manual_controller = ManualPositionController()
         self.regime_filter = HierarchicalRegimeFilter(high_tf="1h", low_tf="1m")
         self.sync = LocalPersistenceService()
-        self.exchange_adapter = exchange_adapter  # BinanceTestnetClient or BitunixClient
+        self.exchange_adapter = exchange_adapter
         _adp_name = type(exchange_adapter).__name__.lower() if exchange_adapter is not None else ""
         _adp_ex = str(getattr(exchange_adapter, "exchange", "") or "").strip().lower() if exchange_adapter is not None else ""
         if "bitunix" in _adp_name or _adp_ex == "bitunix" or get_settings().trading_mode == TradingMode.BITUNIX_LIVE:
@@ -185,10 +185,9 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         else:
             self.exchange_name = "binance"
 
-        # 帳戶狀態
         self.balance_usdt = INITIAL_BALANCE_USDT
-        self.position = 0.0  # 持倉標的數量
-        self.position_side = "FLAT"  # FLAT, LONG, SHORT
+        self.position = 0.0
+        self.position_side = "FLAT"
         self.entry_price = 0.0
         self.entry_fee_usdt = 0.0
         self.active_stop_loss = 0.0
@@ -196,7 +195,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         self.partial_tp_taken = False
         self.pyramided = False
         self.max_stop_loss_pct = float(RISK_PARAMS.get("max_stop_loss_pct", 0.035))
-        # P129_BITUNIX_EXACT_FEE_TABLE
         if getattr(self, "exchange_name", "") == "bitunix":
             self.maker_fee_pct = float(os.getenv("BITUNIX_MAKER_FEE_PCT", "0.0002") or 0.0002)
             self.taker_fee_pct = float(os.getenv("BITUNIX_TAKER_FEE_PCT", "0.0006") or 0.0006)
@@ -205,7 +203,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             self.taker_fee_pct = float(RISK_PARAMS.get("taker_fee_pct", USDT_M_TAKER_FEE_PCT))
         self.trade_logs = []
         self.last_order_info = {}
-        # P72: Live-vs-Backtest parity state (cooldown, direction-lock, bar deduplication, hold timer)
         self._last_bar_ts: Any = None
         self._entry_bar_ts: Any = None
         self._last_entry_bar_ts: Any = None
@@ -259,7 +256,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             return False
 
         order_side = side.upper()
-        # 集中式 RiskManager 檢驗
         import math
         try:
             from crypto_trading.instruments import get_instrument_spec
@@ -309,6 +305,41 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 f"⏸️ [No-Trade Band] {self.symbol} 同向加碼幅度 < 20% ({self.position:.6f} -> {self.position + amount:.6f})，略過換手"
             )
             return False
+        if not reduce_only and current_price > 0.0:
+            from decimal import Decimal as _P290Dec, ROUND_DOWN as _P290RD
+            _p290_max_net_pct = max(0.25, float(os.getenv("CRYPTO_MAX_PORTFOLIO_NET_EXPOSURE_PCT", "1.00") or "1.00"))
+            _p290_eq = float(
+                self.get_equity(current_price)
+                if (hasattr(self, "get_equity") and hasattr(self, "balance_usdt"))
+                else getattr(self, "balance_usdt", 0.0)
+            )
+            if _p290_eq > 0.0:
+                _p290_self_signed = float(self.position) * current_price * (
+                    1.0 if self.position_side == "LONG" else (-1.0 if self.position_side == "SHORT" else 0.0)
+                )
+                _p290_other_net = float(getattr(self, "_portfolio_other_net_notional_usdt", 0.0) or 0.0)
+                _p290_cur_net = _p290_other_net + _p290_self_signed
+                _p290_order_sign = 1.0 if order_side == "BUY" else -1.0
+                _p290_proj_net = _p290_cur_net + (_p290_order_sign * float(amount) * current_price)
+                _p290_net_cap = _p290_eq * _p290_max_net_pct
+                if abs(_p290_proj_net) > _p290_net_cap and abs(_p290_proj_net) > abs(_p290_cur_net):
+                    _p290_headroom = max(0.0, _p290_net_cap - (_p290_order_sign * _p290_cur_net))
+                    _p290_capped_amt = _p290_headroom / current_price
+                    _p290_step = float(getattr(_spec, "quantity_step", 0.0) or 0.0)
+                    if _p290_step > 0.0:
+                        _p290_capped_amt = float(_P290Dec(str(_p290_capped_amt)).quantize(_P290Dec(str(_p290_step)), rounding=_P290RD))
+                    _p290_min_notional = float(getattr(_spec, "min_notional", 5.0) or 5.0)
+                    if _p290_capped_amt < min_qty or (_p290_capped_amt * current_price) < _p290_min_notional:
+                        self.log(
+                            f"⛔ [P290 組合淨敞口攔截] {order_side} {amount:.4f} {self.symbol}: "
+                            f"cur_net={_p290_cur_net:.2f}, proj_net={_p290_proj_net:.2f}, cap=±{_p290_net_cap:.2f}"
+                        )
+                        return False
+                    self.log(
+                        f"⚖️ [P290 組合淨敞口縮倉] {order_side} {self.symbol} {amount:.4f} -> {_p290_capped_amt:.4f} "
+                        f"(cur_net={_p290_cur_net:.2f}, cap=±{_p290_net_cap:.2f})"
+                    )
+                    amount = _p290_capped_amt
         _ex_connected = True if (self.exchange_adapter is None or getattr(self.exchange_adapter, "mock_mode", False)) else bool(getattr(self.exchange_adapter, "is_connected", True))
         risk_decision = self.risk_manager.evaluate_order(
             symbol=self.symbol,
@@ -342,7 +373,14 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     if (hasattr(self, "get_equity") and hasattr(self, "balance_usdt"))
                     else getattr(self, "balance_usdt", 0.0)
                 ),
-                "total_exposure_notional": (float(self.position) * current_price if (not reduce_only and float(self.position) > 0) else 0.0),
+                "total_exposure_notional": (
+                    (
+                        (float(self.position) * current_price if float(self.position) > 0 else 0.0)
+                        + max(0.0, float(getattr(self, "_portfolio_other_gross_notional_usdt", 0.0) or 0.0))
+                    )
+                    if not reduce_only
+                    else 0.0
+                ),
             },
         )
         if not risk_decision.allowed:
@@ -351,7 +389,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             )
             return False
 
-        # 1. 若有對接真實 Testnet 或 Bitunix Adapter，且處於活動狀態
         if self.exchange_adapter:
             try:
                 _tick_sz = max(float(getattr(_spec, "price_tick", 0.0) or 0.0), 0.0)
@@ -375,14 +412,11 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     post_only=bool(prefer_maker),
                     time_in_force=_tif,
                 )
-                # P150: Recover from deterministic -5022 Post-Only BBO crossing without poisoning OrderManager:
-                # - Exits (reduce_only=True) fall back immediately to IOC market close so risk is never trapped.
-                # - Entries step 2 ticks deeper passive and retry once cleanly.
                 if (not res.get("success", False)) and prefer_maker:
                     _err_lo = str(res.get("error") or res.get("message") or "").lower()
                     if "-5022" in _err_lo or "post only" in _err_lo:
-                        _r_tag = f"p150_{int(time.time() * 1000)}_{hash(self.symbol) & 0xFFFF}"
                         if reduce_only:
+                            _r_tag = f"p150_{int(time.time() * 1000)}_{hash(self.symbol) & 0xFFFF}"
                             _exec_order_type = "market"
                             _tif = "IOC"
                             res = self.order_manager.execute_with_idempotency(
@@ -398,23 +432,30 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                 client_tag=_r_tag,
                             )
                         else:
-                            _step = max(_tick_sz * 2.0, float(_exec_price) * 0.0002)
-                            _retry_px = (_exec_price - _step) if order_side.upper() == "BUY" else (_exec_price + _step)
-                            if _tick_sz > 0.0:
-                                _retry_px = round(round(_retry_px / _tick_sz) * _tick_sz, 8)
-                            _exec_price = float(max(_retry_px, _tick_sz or 1e-8))
-                            res = self.order_manager.execute_with_idempotency(
-                                client=self.exchange_adapter,
-                                symbol=self.symbol,
-                                side=order_side,
-                                order_type="limit",
-                                amount=amount,
-                                price=_exec_price,
-                                reduce_only=False,
-                                post_only=True,
-                                time_in_force="GTX",
-                                client_tag=_r_tag,
-                            )
+                            for _bps_step in (0.0002, 0.0005):
+                                _r_tag = f"p150_{int(time.time() * 1000)}_{int(_bps_step * 10000)}_{hash(self.symbol) & 0xFFFF}"
+                                _step = max(_tick_sz * 2.0, float(_exec_price) * _bps_step)
+                                _retry_px = (_exec_price - _step) if order_side.upper() == "BUY" else (_exec_price + _step)
+                                if _tick_sz > 0.0:
+                                    _retry_px = round(round(_retry_px / _tick_sz) * _tick_sz, 8)
+                                _exec_price = float(max(_retry_px, _tick_sz or 1e-8))
+                                res = self.order_manager.execute_with_idempotency(
+                                    client=self.exchange_adapter,
+                                    symbol=self.symbol,
+                                    side=order_side,
+                                    order_type="limit",
+                                    amount=amount,
+                                    price=_exec_price,
+                                    reduce_only=False,
+                                    post_only=True,
+                                    time_in_force="GTX",
+                                    client_tag=_r_tag,
+                                )
+                                if res.get("success", False):
+                                    break
+                                _err_retry = str(res.get("error") or res.get("message") or "").lower()
+                                if "-5022" not in _err_retry and "post only" not in _err_retry:
+                                    break
                 if res.get("success", False):
                     _raw = res.get("raw") if isinstance(res.get("raw"), dict) else {}
                     _nested_order = (
@@ -485,13 +526,11 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         reason=reason,
                     )
 
-                    # 雙向持倉會計
                     if (
                         reduce_only
                         or (self.position_side == "LONG" and order_side == "SELL")
                         or (self.position_side == "SHORT" and order_side == "BUY")
                     ):
-                        # 平倉
                         close_amount = min(self.position, amount) if self.position > 0 else amount
                         close_ratio = min(1.0, float(close_amount) / max(float(self.position), float(close_amount), 1e-12))
                         closed_entry_fee = float(getattr(self, "entry_fee_usdt", 0.0)) * close_ratio
@@ -528,6 +567,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             pnl=pnl,
                             pnl_pct=pnl_pct,
                             reason=reason,
+                            exchange_order_id=str(order_id or ""),
                         )
                         if pnl < 0:
                             self.sync.record_post_mortem(
@@ -549,7 +589,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             entry_price=self.entry_price,
                         )
                     else:
-                        # 開倉或同向加碼
                         self.balance_usdt -= _order_fee
                         new_side = "LONG" if order_side == "BUY" else "SHORT"
                         if self.position > 0 and self.position_side == new_side and self.entry_price > 0:
@@ -564,6 +603,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             self.entry_fee_usdt = _order_fee
                             self.partial_tp_taken = False
                             self.pyramided = False
+                            if getattr(self, "_entry_bar_ts", None) is None:
+                                self._entry_bar_ts = getattr(self, "_last_bar_ts", None) or datetime.now(timezone.utc).isoformat()
                         self.sync.update_position(
                             symbol=self.symbol,
                             side=self.position_side,
@@ -577,13 +618,13 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             price=fill_price,
                             amount=amount,
                             reason=reason,
+                            exchange_order_id=str(order_id or ""),
                         )
                     return True
                 else:
                     err_reason = res.get("error") or res.get("message") or "未知錯誤"
                     err_low = str(err_reason).lower()
                     if reduce_only and ("-2022" in err_low or "reduceonly order is rejected" in err_low):
-                        # Reconcile phantom local position when exchange confirms flat (-2022 ReduceOnly rejected)
                         self.log(
                             f"⚠️ [交易所平倉同步] {self.symbol} 收到 -2022 ReduceOnly 拒絕 ({err_reason})，核對交易所實際持倉..."
                         )
@@ -628,7 +669,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 self.log(f"⚠️ [交易所下單異常] {e}。保持原狀，嚴禁污染本地沙盒！")
                 return False
 
-        # 2. 僅在純沙盒模式 (exchange_adapter is None) 呼叫內部沙盒 Paper Order 記帳
         paper_res = self.execute_paper_order(side, amount, current_price, reason, reduce_only=reduce_only, prefer_maker=prefer_maker)
         return True if paper_res is None else bool(paper_res)
 
@@ -702,35 +742,104 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 (self.position_side == "LONG" and fill_side == "SELL")
                 or (self.position_side == "SHORT" and fill_side == "BUY")
             )
+            _resolved_oid = str(ex_oid or (remote or {}).get("id") or (remote or {}).get("orderId") or cid or "")
             if _is_red and self.position_side in ("LONG", "SHORT") and fill_qty > 0.0 and fill_px > 0.0:
-                close_amt = min(float(self.position), fill_qty)
+                _prev_pos = float(self.position)
+                _prev_entry = float(self.entry_price)
+                _prev_side = str(self.position_side)
+                close_amt = min(_prev_pos, fill_qty)
+                _close_ratio = min(1.0, float(close_amt) / max(_prev_pos, float(close_amt), 1e-12))
+                _closed_entry_fee = float(getattr(self, "entry_fee_usdt", 0.0)) * _close_ratio
                 _fee_r = self._compute_order_fee(fill_px * close_amt, order_type="limit", post_only=True)
-                _gross = ((fill_px - self.entry_price) * close_amt) if self.position_side == "LONG" else ((self.entry_price - fill_px) * close_amt)
+                _gross = ((fill_px - _prev_entry) * close_amt) if _prev_side == "LONG" else ((_prev_entry - fill_px) * close_amt)
+                _net_pnl = _gross - _fee_r - _closed_entry_fee
+                _pnl_pct = (
+                    ((fill_px - _prev_entry) / _prev_entry * 100.0)
+                    if (_prev_entry > 0.0 and _prev_side == "LONG")
+                    else (((_prev_entry - fill_px) / _prev_entry * 100.0) if _prev_entry > 0.0 else 0.0)
+                )
                 self.balance_usdt += _gross - _fee_r
-                self.position = max(0.0, float(self.position) - close_amt)
+                self.position = max(0.0, _prev_pos - close_amt)
+                self.entry_fee_usdt = max(0.0, float(getattr(self, "entry_fee_usdt", 0.0)) - _closed_entry_fee)
+                if hasattr(self, "risk_manager") and hasattr(self.risk_manager, "record_realized_pnl"):
+                    self.risk_manager.record_realized_pnl(_net_pnl)
                 _rsn = str(pend.get("reason") or "Resting Maker Limit Exit")
                 if "分批止盈" in _rsn:
                     self.partial_tp_taken = True
                     self.active_take_profit = 0.0
-                    if self.entry_price > 0.0:
+                    if _prev_entry > 0.0:
                         self.active_stop_loss = (
-                            max(self.active_stop_loss, self.entry_price * 1.0016)
-                            if self.position_side == "LONG"
-                            else (min(self.active_stop_loss, self.entry_price * 0.9984) if self.active_stop_loss > 0 else self.entry_price * 0.9984)
+                            max(self.active_stop_loss, _prev_entry * 1.0016)
+                            if _prev_side == "LONG"
+                            else (min(self.active_stop_loss, _prev_entry * 0.9984) if self.active_stop_loss > 0 else _prev_entry * 0.9984)
                         )
                 if self.position <= 1e-12:
                     _closed_s = self.position_side
                     self._reset_flat_state()
                     self._record_close_state(_closed_s)
                 if hasattr(self, "sync"):
+                    if hasattr(self.sync, "record_order"):
+                        self.sync.record_order(
+                            symbol=self.symbol,
+                            side=fill_side,
+                            order_type="LIMIT",
+                            price=fill_px,
+                            amount=close_amt,
+                            status="FILLED",
+                            exchange_order_id=_resolved_oid or None,
+                            cost=fill_px * close_amt,
+                            fee=_fee_r,
+                            reason=_rsn,
+                        )
+                    if hasattr(self.sync, "record_trade_log"):
+                        self.sync.record_trade_log(
+                            symbol=self.symbol,
+                            action="CLOSE",
+                            side=fill_side,
+                            price=fill_px,
+                            amount=close_amt,
+                            pnl=_net_pnl,
+                            pnl_pct=_pnl_pct,
+                            reason=_rsn,
+                            exchange_order_id=_resolved_oid or None,
+                        )
                     self.sync.update_position(symbol=self.symbol, side=self.position_side, contracts=self.position, entry_price=self.entry_price)
             elif not pend.get("reduce_only") and self.position_side == "FLAT" and fill_qty > 0.0 and fill_px > 0.0 and fill_side in ("BUY", "SELL"):
+                _fee_o = self._compute_order_fee(fill_px * fill_qty, order_type="limit", post_only=True)
+                self.balance_usdt -= _fee_o
                 self.position = fill_qty
                 self.entry_price = fill_px
+                self.entry_fee_usdt = _fee_o
                 self.position_side = "LONG" if fill_side == "BUY" else "SHORT"
                 self._bars_held = 0
+                if getattr(self, "_entry_bar_ts", None) is None:
+                    self._entry_bar_ts = getattr(self, "_last_bar_ts", None) or pend.get("created_at") or datetime.now(timezone.utc).isoformat()
                 self._peak_favorable_px = fill_px
+                _rsn_o = str(pend.get("reason") or "Resting Maker Limit Entry")
                 if hasattr(self, "sync"):
+                    if hasattr(self.sync, "record_order"):
+                        self.sync.record_order(
+                            symbol=self.symbol,
+                            side=fill_side,
+                            order_type="LIMIT",
+                            price=fill_px,
+                            amount=fill_qty,
+                            status="FILLED",
+                            exchange_order_id=_resolved_oid or None,
+                            cost=fill_px * fill_qty,
+                            fee=_fee_o,
+                            reason=_rsn_o,
+                        )
+                    if hasattr(self.sync, "record_trade_log"):
+                        self.sync.record_trade_log(
+                            symbol=self.symbol,
+                            action="OPEN",
+                            side=fill_side,
+                            price=fill_px,
+                            amount=fill_qty,
+                            reason=_rsn_o,
+                            exchange_order_id=_resolved_oid or None,
+                        )
                     self.sync.update_position(symbol=self.symbol, side=self.position_side, contracts=self.position, entry_price=self.entry_price)
             self.pending_limit_order = None
             return True, False
@@ -763,7 +872,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         return skip_bar
                 except Exception as exc:
                     self.log(f"⚠️ [待成交委託查詢異常] {self.symbol}: {exc}")
-            # P151: Respect strategy limit_timeout_minutes TTL while resting on exchange book instead of cancelling on next 15s cycle
             _created_raw = str(pend.get("created_at") or "").strip()
             _ttl_min = float(pend.get("limit_timeout_minutes") or getattr(self.strategy, "limit_timeout_minutes", 15.0) or 15.0)
             if _created_raw and _ttl_min > 0.0:
@@ -801,7 +909,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
 
                 if isinstance(cancel_res, dict) and cancel_res.get("success") is False:
                     err_s = str(cancel_res.get("error") or cancel_res.get("message") or cancel_exc_msg or "").lower()
-                    # Cancel failed (e.g. -2011 Unknown order sent because it filled or expired concurrently) -> re-query remote status
                     if hasattr(adapter, "fetch_order") and (ex_oid or cid):
                         try:
                             remote2 = adapter.fetch_order(ex_oid or cid, self.symbol)
@@ -841,7 +948,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         """單次決策迴圈步進 (整合高階趨勢濾網 Hierarchical Regime Filter 與成本門檻)"""
         if self._reconcile_pending_limit_order():
             return
-        # 1. 分離高低時框資料：實盤與模擬盤皆強制使用即時交易所行情，嚴禁回退至過期 CSV 快取或合成價 (如 67272.3)
         import os as _os
         import pandas as _pd
         _allow_syn = _os.getenv("CRYPTO_ALLOW_SYNTHETIC_IN_BOT", "false").strip().lower() == "true"
@@ -1031,7 +1137,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         )
         if _prev_px > 0 and abs(current_price - _prev_px) / _prev_px > _jump_cap:
             if _in_pos_sl_breached:
-                self._jump_guard_streak = 2  # P102: 持倉觸損 0 輪延遲立即放行
+                self._jump_guard_streak = 2
             else:
                 _last_jg_px = float(getattr(self, "_jump_guard_last_px", 0.0) or 0.0)
                 _same_dir_cascade = _last_jg_px > 0 and ((current_price - _prev_px) * (_last_jg_px - _prev_px) > 0)
@@ -1070,13 +1176,36 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             self._bcave_prev_close = current_price
         self.last_price = current_price
         self._accrue_paper_funding_if_due(curr_bar_ts, current_price, curr)
+        try:
+            _fdt = None
+            if hasattr(curr_bar_ts, "to_pydatetime"):
+                _fdt = curr_bar_ts.to_pydatetime()
+            elif isinstance(curr_bar_ts, datetime):
+                _fdt = curr_bar_ts
+            elif isinstance(curr_bar_ts, (int, float)) and not isinstance(curr_bar_ts, bool):
+                _ts_num = float(curr_bar_ts)
+                if _ts_num > 1e12:
+                    _ts_num /= 1000.0
+                _fdt = datetime.fromtimestamp(_ts_num, tz=timezone.utc)
+            elif isinstance(curr_bar_ts, str) and curr_bar_ts.strip():
+                _fts = curr_bar_ts.strip()
+                if _fts.endswith("Z"):
+                    _fts = _fts[:-1] + "+00:00"
+                _fdt = datetime.fromisoformat(_fts)
+            if _fdt is not None:
+                if _fdt.tzinfo is None:
+                    _fdt = _fdt.replace(tzinfo=timezone.utc)
+                else:
+                    _fdt = _fdt.astimezone(timezone.utc)
+                self._last_funding_slot = int(_fdt.timestamp() // (8 * 3600))
+        except Exception as _fdt_exc:
+            _logger.debug("Funding slot update skipped (%r): %s", curr_bar_ts, _fdt_exc)
         _raw_sig_f = float(curr["signal"])
         if self._locked_dir_until_reset != 0:
             if abs(_raw_sig_f) < 0.15 or (_raw_sig_f * self._locked_dir_until_reset < 0):
                 self._locked_dir_until_reset = 0
         _sig_thr = float(getattr(self.strategy, "min_signal_threshold", 0.15) or 0.15)
         raw_signal = 1 if _raw_sig_f >= _sig_thr else (-1 if _raw_sig_f <= -_sig_thr else 0)
-        # P65: Read ATR_PCT * Close when strategy emits ATR_PCT (fixes 10x fake 2% ATR fallback on 3m bars)
         _atr_raw = curr.get("ATR", 0.0) if "ATR" in curr.index else 0.0
         _atr_pct_raw = curr.get("ATR_PCT", 0.0) if "ATR_PCT" in curr.index else 0.0
         if _atr_raw and float(_atr_raw) > 0:
@@ -1086,7 +1215,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         else:
             atr = current_price * 0.004
 
-        # 1.1 高階時框 (1h) 市場狀態檢驗與信號濾波 (若策略自帶高時框濾網則略過外部濾網)
         if _bypass_regime or df_high is None:
             regime_info = {"regime": "STRATEGY_MANAGED", "sizing_multiplier": 1.0, "allow_long": True, "allow_short": True}
             signal = raw_signal
@@ -1094,7 +1222,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             regime_info = self.regime_filter.detect_regime(df_high)
             signal = self.regime_filter.filter_micro_signal(raw_signal, regime_info)
 
-        # 1.2 自癒空倉狀態：若 position 歸零或低於最小下單量，立即重置為 FLAT（防 -4003 迴圈）
         try:
             from crypto_trading.instruments import get_instrument_spec
             _spec = getattr(self, "instrument_spec", None) or get_instrument_spec(self.symbol)
@@ -1104,14 +1231,12 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         if self.position_side != "FLAT" and abs(float(self.position)) < _min_qty:
             self._reset_flat_state()
 
-        # 計算當前總資產淨值 (合約保證金會計)
         total_equity = self.get_equity(current_price)
         self.risk_manager.update_capital(total_equity)
         try:
             self.sync.record_equity(total_equity, self.balance_usdt, total_equity - self.balance_usdt)
         except Exception as _exc:
             _logger.debug('Suppressed non-fatal exception: %s', _exc)
-        # 2.0 P107: For pyramided SHORT positions, MUST run evaluate_tiered_stops() BEFORE _manage_open_position()
         _pstate = None
         _pyramider = None
         if (
@@ -1190,10 +1315,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             except Exception as _tier_exc:
                 self.log(f"[P107_TIERED_STOP_WARN] {_tier_exc}")
 
-        # 2. 判斷是否有停損或平倉信號 (棘輪式移動停損：先檢查硬停損再檢查掛單 Maker 分批/全額停利；同根進場 K 棒不觸發盤中高低點掃損)
         _partial_tp_mult = float(getattr(self.strategy, "partial_tp_atr_mult", 0.0) or 0.0)
         _use_intrabar = (self._entry_bar_ts is None) or (curr_bar_ts != self._entry_bar_ts)
-        # P129_SINGLE_STOP_AUTHORITY: skip intrabar wick stop when pyramid tiered stop manages short
         if self.position_side in ("LONG", "SHORT") and self.position >= _min_qty and self.entry_price > 0 and not (self.position_side == "SHORT" and getattr(self, "pyramid_managed_stop", False)):
             if self._manage_open_position(
                 side=self.position_side,
@@ -1210,7 +1333,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             if hasattr(self, "ratchet_trendline_stop"):
                 self.ratchet_trendline_stop(self.position_side, current_price, atr, curr)
 
-        # 2.05 P104/P107: Multi-Layer FloatingProfitPyramider (60k->40k >= +400% crash engine + emergency deleveraging)
         if (
             self.position_side == "SHORT"
             and self.position >= _min_qty
@@ -1266,14 +1388,11 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 elif _pdec["action"] == "ADD_SHORT" and self._entry_bar_ts != curr_bar_ts:
                     _add_qty = float(_pdec["delta_qty"])
                     _pyr_max_lev = float(getattr(_pyramider.cfg, "max_leverage", 6.2) or 6.2)
-                    # P108: max_notional_usdt from PortfolioRiskAllocator is ALREADY remaining incremental allowance.
-                    # Do NOT subtract self.position a second time!
                     if current_price > 0:
                         if max_notional_usdt is not None:
                             _add_qty = min(_add_qty, max(0.0, float(max_notional_usdt) / current_price))
                         if free_balance_usdt is not None and float(free_balance_usdt) >= 0:
                             _add_qty = min(_add_qty, max(0.0, (float(free_balance_usdt) * _pyr_max_lev * 0.90) / current_price))
-                        # P137_LIVE_LIQ_SYNC: Refresh exchange_liq_price from live client before fail-closed check
                         if self.execution_mode in ("BITUNIX_LIVE", "BINANCE_TESTNET") and hasattr(self.risk_manager, "verify_exchange_liquidation_price"):
                             _ex_liq = getattr(self, "exchange_liq_price", None)
                             _live_cli = getattr(self, "bitunix_client", None) or getattr(self, "exchange_adapter", None)
@@ -1320,7 +1439,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             self.pyramided = True
                             self.pyramid_managed_stop = True
                             self.active_take_profit = 0.0
-                            # Refresh tiered stops so latched_base_sl/latched_addon_sl stay updated; NEVER bind global stop to narrow Principal-BE!
                             evaluate_tiered_stops(
                                 mark_px=current_price,
                                 avg_entry_px=self.entry_price,
@@ -1345,7 +1463,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             and self._entry_bar_ts != curr_bar_ts
             and signal == 1
         ):
-            # Break-Even Lock: +50% Maker add-on only after Break-Even Lock is active
             if self.active_stop_loss >= self.entry_price * 1.0005:
                 add_frac = float(getattr(self.strategy, "pyramid_add_fraction", 0.50) or 0.50)
                 add_qty = self.position * add_frac
@@ -1355,7 +1472,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 if free_balance_usdt is not None and float(free_balance_usdt) >= 0:
                     pyr_caps.append(float(free_balance_usdt) * 0.90)
                 if pyr_caps and current_price > 0:
-                    # P137: max_notional_usdt is already remaining incremental allowance; do NOT double-subtract self.position
                     max_add_qty = max(0.0, min(pyr_caps) / current_price)
                     add_qty = min(add_qty, max_add_qty)
                 if add_qty >= _min_qty:
@@ -1372,14 +1488,12 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             self.active_stop_loss = max(self.active_stop_loss, self.entry_price * 1.0012)
                         return
 
-        # 2.1 持倉超時平倉 (max_hold_bars parity with Walk-Forward simulator)
         if (
             self.position_side in ("LONG", "SHORT")
             and self.position >= _min_qty
             and getattr(self.strategy, "hold_until_sl_tp", False)
         ):
             _max_hold = int(getattr(self.strategy, "max_hold_bars", 0) or 0)
-            # P137: Never force-close an active pyramided crash short on max_hold_bars
             if _max_hold > 0 and self._bars_held >= _max_hold and not getattr(self, "pyramid_managed_stop", False):
                 _closed_side = self.position_side
                 _close_side = "SELL" if _closed_side == "LONG" else "BUY"
@@ -1394,7 +1508,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     self._record_close_state(_closed_side)
                     return
 
-        # 3. 處理策略開平倉信號 (支援 Donchian 通道離場、signal == 1 多, signal == -1 空, 反向確認平倉)
         _exit_sig = int(curr.get("exit_signal", 0) or 0) if "exit_signal" in curr.index else 0
         if self.position_side == "LONG" and self.position >= _min_qty and _exit_sig == 1:
             if self.execute_order(
@@ -1407,7 +1520,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             ) is not False:
                 self._record_close_state("LONG")
                 return
-        # P118_GUARD_DONCHIAN_EXIT_DURING_PYRAMID: Let tiered Chandelier govern pyramided crash shorts
         if self.position_side == "SHORT" and self.position >= _min_qty and _exit_sig == -1 and not getattr(self, "pyramid_managed_stop", False):
             if self.execute_order(
                 "BUY",
@@ -1432,7 +1544,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 self._post_exit_cooldown = 0
                 self._locked_dir_until_reset = 0
                 self._last_entry_bar_ts = None
-        # P137: Let tiered Chandelier govern pyramided crash shorts instead of premature 1-bar signal flip
         if self.position_side == "SHORT" and self.position >= _min_qty and signal == 1 and not getattr(self, "pyramid_managed_stop", False):
             if self.execute_order(
                 "BUY",
@@ -1447,7 +1558,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 self._locked_dir_until_reset = 0
                 self._last_entry_bar_ts = None
 
-        # P65/P72: Check causal resting Fibonacci limit ambush armed on previous closed bar (require 2bps penetration + cooldown/bar dedup)
         _ambush_triggered = False
         _ambush_px = 0.0
         _ambush_scale = 1.0
@@ -1474,7 +1584,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 _ambush_triggered = True
                 _ambush_px = _a_px
                 _ambush_scale = max(0.5, min(2.0, _a_sz))
-        # P151: In live adapter mode, place true resting GTX Post-Only Maker ambush orders ahead of touch (instead of chasing after touch)
         if (
             signal == 0
             and self.exchange_adapter is not None
@@ -1505,16 +1614,17 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         if signal in (1, -1) and self.position_side == "FLAT" and _can_open_fresh:
             _row_style = str(curr.get("entry_style", "") or "").strip().lower() if hasattr(curr, "get") else ""
             _entry_style = _row_style or str(getattr(self.strategy, "entry_style", "") or "").strip().lower()
+            _allow_taker_always = os.getenv("CRYPTO_ALLOW_CRASH_TAKER_ALWAYS", "false").strip().lower() in ("1", "true", "yes", "on")
+            _has_extreme_crash_bar = (signal == -1 and atr > 0 and (bar_open - current_price) >= 1.5 * atr)
             _is_crash_taker = (
                 not (_ambush_triggered and _ambush_px > 0)
                 and (
-                    _entry_style == "taker_ioc_crash"
-                    or (signal == -1 and atr > 0 and (bar_open - current_price) >= 1.5 * atr)
+                    _has_extreme_crash_bar
+                    or (_allow_taker_always and _entry_style == "taker_ioc_crash")
                 )
             )
             _prefer_maker = not _is_crash_taker
 
-            # 3.1 進場成本門檻檢驗 (無條件強制執行，禁止策略 cost_gated 繞過)
             import math as _cost_math
             _has_edge = ("expected_edge" in curr.index) and _pd.notna(curr["expected_edge"])
             _edge_val = float("nan")
@@ -1543,20 +1653,52 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             break
                     except (TypeError, ValueError):
                         continue
-            # Directional funding carry cost: LONGS pay positive funding; SHORTS pay negative funding
             _dir_funding = max(0.0, _raw_fr8 if signal > 0 else -_raw_fr8)
             _cost_dec = evaluate_usdt_cost_barrier(
                 expected_return=_edge_val,
                 entry_mode="maker" if _prefer_maker else "taker",
-                exit_mode="taker",
+                exit_mode="maker" if _prefer_maker else "taker",
                 funding=_dir_funding,
                 exchange=getattr(self, "exchange_name", "binance"),
             )
             if not _cost_dec.trade_allowed:
                 self.log(f"⛔ [成本門檻攔截] {self.symbol}: {_cost_dec.reason}")
                 return
+            from crypto_trading.risk_manager import (
+                RiskManager as _KBRiskManager,
+                compute_hmm_posterior_throttle as _kb_hmm_throttle,
+                load_crypto_kb_runtime_rules as _load_ckb_rules,
+            )
+            _crowd_fn = getattr(self.risk_manager, "evaluate_kb_crowding_filter", _KBRiskManager.evaluate_kb_crowding_filter)
+            _kb_crowd_ok, _kb_crowd_scale, _kb_crowd_reason = _crowd_fn(signal, _raw_fr8)
+            if not _kb_crowd_ok:
+                self.log(f"⛔ [KB 資金費率擁擠攔截] {self.symbol}: {_kb_crowd_reason}")
+                return
+            _kb_slip_bps = 1.5 if _prefer_maker else 5.0
+            _cost_fn = getattr(self.risk_manager, "evaluate_kb_execution_cost", _KBRiskManager.evaluate_kb_execution_cost)
+            _kb_cost = _cost_fn(
+                _edge_val,
+                entry_mode="maker" if _prefer_maker else "taker",
+                exit_mode="maker" if _prefer_maker else "taker",
+                funding_rate_8h=_dir_funding,
+                slippage_bps=_kb_slip_bps,
+            )
+            if not _kb_cost["allowed"]:
+                self.log(f"⛔ [KB 滑點成本攔截] {self.symbol}: {_kb_cost['reason']}")
+                return
+            _hmm_p_raw = 0.0
+            if hasattr(curr, "get"):
+                for _hk in ("hmm_p_high_vol", "HMM_P_HIGH_VOL", "p_high_vol"):
+                    try:
+                        _hv = float(curr.get(_hk))
+                        if _cost_math.isfinite(_hv):
+                            _hmm_p_raw = max(0.0, min(1.0, _hv))
+                            break
+                    except (TypeError, ValueError):
+                        continue
+            _ckb_cfg = _load_ckb_rules()
+            _hmm_scale = _kb_hmm_throttle(_hmm_p_raw, min_scale=float(_ckb_cfg.get("hmm_high_vol_min_scale", 0.25) or 0.25)) if _hmm_p_raw > 0.0 else 1.0
 
-            # 3.15 KL-Shrunk Kelly & B-CAVE online change-point throttle
             _meta_p = float(curr.get("meta_prob", 0.58) or 0.58) if hasattr(curr, "get") else 0.58
             if not _cost_math.isfinite(_meta_p):
                 _meta_p = 0.58
@@ -1575,7 +1717,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 (_bcave.get("direction", 0) == -1 and signal == 1)
                 or (_bcave.get("direction", 0) == 1 and signal == -1)
             )
-            _bcave_mult = 0.5 if _bcave_counter_alarm else 1.0
+            _bcave_mult = (0.5 if _bcave_counter_alarm else 1.0) * float(_hmm_scale) * float(_kb_crowd_scale)
 
             _lev_cap = float(getattr(self.strategy, "max_leverage_scale", 1.0) or 1.0)
             _eff_lev = float(abs(_raw_sig_f)) if getattr(self.strategy, "direct_vol_sizing", False) else 1.0
@@ -1602,7 +1744,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 _regime_mult = max(0.35, min(1.25, float((regime_info or {}).get("sizing_multiplier", 1.0) or 1.0)))
                 _kelly_scale = max(0.80, min(1.20, _kelly_f / 0.04)) if _kelly_f > 0 else 0.75
                 size = float(pos_plan["size"]) * _regime_mult * _kelly_scale * _bcave_mult
-                # 3.2 強制套用 PortfolioRiskAllocator 上限與可用保證金上限 (防 -2019 Margin insufficient)
                 if notional_caps and current_price > 0:
                     cap_qty = min(notional_caps) / current_price
                     size = min(size, cap_qty)
@@ -1614,9 +1755,20 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     size = size * max(0.35, min(2.0, abs(_raw_sig_f)))
                     if notional_caps and current_price > 0:
                         size = min(size, min(notional_caps) / current_price)
+            if size > 0.0 and current_price > 0.0 and total_equity > 0.0:
+                _p290_single_notional_pct = max(0.10, float(os.getenv("CRYPTO_MAX_SINGLE_SYMBOL_NOTIONAL_PCT", "1.00") or "1.00"))
+                size = min(size, (total_equity * _p290_single_notional_pct) / current_price)
+                _p290_max_trade_risk_pct = max(0.005, float(os.getenv("CRYPTO_MAX_SINGLE_TRADE_RISK_PCT", "0.025") or "0.025"))
+                _p290_sl_mult = max(1.0, float(getattr(self.strategy, "sl_atr_mult", 3.0) or 3.0))
+                _p290_max_sl_pct = max(0.01, float(getattr(self.strategy, "max_stop_loss_pct", 0.045) or 0.045))
+                _p290_stop_dist = min(
+                    (atr * _p290_sl_mult) if atr > 0.0 else (current_price * _p290_max_sl_pct),
+                    current_price * _p290_max_sl_pct,
+                )
+                if _p290_stop_dist > 1e-9:
+                    size = min(size, (total_equity * _p290_max_trade_risk_pct) / _p290_stop_dist)
             if size >= _min_qty:
                 side = "BUY" if signal == 1 else "SELL"
-                # P88/P92/P107: Preserve _prefer_maker computed prior to cost gate
                 if _ambush_triggered and _ambush_px > 0:
                     _exec_px = _ambush_px
                     reason = f"Fib 0.618 限價埋伏做多 ({_exec_px:.2f})" if signal == 1 else f"Fib 0.382 限價埋伏做空 ({_exec_px:.2f})"
@@ -1637,7 +1789,6 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     ):
                         _exec_px = min(float(current_price), _pb_cand) if signal == 1 else max(float(current_price), _pb_cand)
                     else:
-                        # P88: No phantom paper price-improvement; execute at realistic current_price
                         _exec_px = current_price
                     reason = f"4h CTA Post-Only Maker 突破回踩 ({_exec_px:.2f})"
                 else:
@@ -1709,6 +1860,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 current_price,
                 reason="策略離場信號",
                 reduce_only=True,
+                prefer_maker=True,
             ) is not False:
                 self._record_close_state(_closed_side)
 

@@ -188,7 +188,6 @@ def release_single_instance_lock(lock_fh: Any) -> None:
             logging.getLogger("HeadlessCryptoBot").debug("Lock close warning: %s", exc)
 
 
-
 def evaluate_microstructure_entry_guard(
     *,
     expected_edge_bps: float,
@@ -267,13 +266,12 @@ def build_pnl_snapshot(
                 "latched_addon_sl": round(float(getattr(pstate, "latched_addon_sl", 0.0) or 0.0), 4),
                 "latched_base_sl": round(float(getattr(pstate, "latched_base_sl", 0.0) or 0.0), 4),
                 "bars_held": int(getattr(bot, "_bars_held", 0) or 0),
-                "entry_bar_ts": (lambda _v: _v if (_v is None or isinstance(_v, (int, float, str, bool))) else None)(getattr(bot, "_entry_bar_ts", None)),
-                "last_funding_slot": (lambda _v: _v if (_v is None or isinstance(_v, (int, float, str, bool))) else None)(getattr(bot, "_last_funding_slot", None)),
+                "entry_bar_ts": (lambda _v: None if _v is None else (_v.isoformat() if (isinstance(_v, datetime) or hasattr(_v, "to_pydatetime")) and isinstance(_v.isoformat(), str) else (_v if (not isinstance(_v, bool) and isinstance(_v, (int, float, str))) else (True if isinstance(_v, bool) and _v is True else (False if _v is False else None)))))(getattr(bot, "_entry_bar_ts", None)),
+                "last_funding_slot": (lambda _v: None if (_v is None or isinstance(_v, bool)) else (int(_v) if isinstance(_v, (int, float)) else (_v if isinstance(_v, str) else None)))(getattr(bot, "_last_funding_slot", None)),
                 "post_exit_cooldown": int(getattr(bot, "_post_exit_cooldown", 0) or 0),
                 "locked_dir_until_reset": int(getattr(bot, "_locked_dir_until_reset", 0) or 0),
             }
         )
-    # P59+: Avoid multiplying shared equity by N; in LOCAL_PAPER sum per-symbol PnLs cleanly without dividing real losses by N
     n_syms = max(1, len(per_symbol))
     if n_syms > 1 and initial_total_equity > 0:
         if "LOCAL_PAPER" in str(trading_mode).upper():
@@ -426,7 +424,6 @@ def run_headless_crypto(
     log_path: str | Path | None = None,
     lock_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    # P81-Final: Default to verified 4h CTA profile (cta_trend_4h) & 60s interval; configure 5MB RotatingFileHandler
     os.environ.setdefault("CRYPTO_STRATEGY_PROFILE", "cta_trend_4h")
     effective_interval = (
         max(1.0, float(interval_sec))
@@ -535,8 +532,8 @@ def _sync_headless_reconciliation(
                     try:
                         rem_orders.extend(oo_fn(bsym) or [])
                         _oo_ok_syms.add(bsym)
-                    except Exception:
-                        pass
+                    except Exception as _oo_exc:
+                        _emit_log(bot_logger, "warning", f"[CRYPTO_RECON_WARN] fetch_open_orders failed for {bsym}: {_oo_exc}")
         raw_eq = (bal or {}).get("total_equity")
         if raw_eq is None:
             _emit_log(bot_logger, "warning", f"[CRYPTO_RECON_WARN] Unavailable remote total_equity: {(bal or {}).get('error')}")
@@ -580,7 +577,7 @@ def _sync_headless_reconciliation(
                 if hasattr(b, "_pyramid_state"):
                     b._pyramid_state = None
                 if hasattr(b, "entry_fee_usdt"):
-                    b.entry_fee_usdt = 0.0  # P170_CRYPTO_FEE_AND_DRIFT_GUARD
+                    b.entry_fee_usdt = 0.0
                 if hasattr(b, "_entry_fee_usdt"):
                     b._entry_fee_usdt = 0.0
                 if hasattr(b, "_entry_bar_ts"):
@@ -588,6 +585,14 @@ def _sync_headless_reconciliation(
             elif bsym in remote_entry_map:
                 b.entry_price = remote_entry_map[bsym]
             if abs(target_pos) > 0.0:
+                if hasattr(b, "_entry_bar_ts") and getattr(b, "_entry_bar_ts", None) is None:
+                    b._entry_bar_ts = getattr(b, "_last_bar_ts", None) or datetime.now(timezone.utc).isoformat()
+                if hasattr(b, "_last_funding_slot") and getattr(b, "_last_funding_slot", None) is None:
+                    b._last_funding_slot = int(datetime.now(timezone.utc).timestamp() // (8 * 3600))
+                if hasattr(b, "base_qty"):
+                    b.base_qty = min(float(getattr(b, "base_qty", 0.0) or 0.0), abs(target_pos))
+                if hasattr(b, "addon_qty"):
+                    b.addon_qty = max(0.0, abs(target_pos) - float(getattr(b, "base_qty", 0.0) or 0.0))
                 loc_pos[bsym] = target_pos
         bot_syms = {_normalize_recon_symbol(getattr(b, "symbol", "")) for b in bots_list}
         for rsym, ramt in remote_map.items():
@@ -611,8 +616,6 @@ def _sync_headless_reconciliation(
             local_balance=rem_eq,
             remote_balance=rem_eq,
         )
-        # P150: Reconcile SQLite idempotent_orders (UNKNOWN / stale ACKNOWLEDGED / stale SUBMITTING)
-        # per symbol whenever remote open orders were fetched cleanly.
         if _oo_ok_syms:
             _fetch_order_fn = getattr(adapter, "fetch_order", None)
             _reconciled_oms: set[int] = set()
@@ -639,6 +642,150 @@ def _sync_headless_reconciliation(
     except Exception as _recon_exc:
         _emit_log(bot_logger, "warning", f"[CRYPTO_RECON_ERROR] {_recon_exc}")
         return False
+
+
+def _enforce_exchange_leverage(
+    adapter: Any,
+    symbols: list[str] | set[str] | tuple[str, ...],
+    bot_logger: logging.Logger,
+    *,
+    settings: Any | None = None,
+    target_leverage: int | None = None,
+) -> dict[str, Any]:
+    if adapter is None or not callable(getattr(adapter, "set_leverage", None)):
+        return {"applied": [], "failed": []}
+    if getattr(adapter, "mock_mode", False) or not getattr(adapter, "is_connected", True):
+        return {"applied": [], "failed": []}
+    raw_env = os.getenv("CRYPTO_EXCHANGE_LEVERAGE", "3").strip() or "3"
+    try:
+        lev = int(target_leverage if target_leverage is not None else float(raw_env))
+    except (TypeError, ValueError):
+        lev = 3
+    lev = max(1, min(5, lev))
+    if settings is not None:
+        try:
+            s_max = float(getattr(settings, "max_leverage", 0.0) or 0.0)
+            if math.isfinite(s_max) and s_max >= 1.0:
+                lev = min(lev, max(1, int(s_max)))
+        except (TypeError, ValueError):
+            pass
+    applied: list[str] = []
+    failed: list[str] = []
+    seen: set[str] = set()
+    for sym in symbols:
+        s = str(sym or "").strip().upper().split(":")[0]
+        if not s or s in seen:
+            continue
+        seen.add(s)
+        try:
+            res = adapter.set_leverage(s, lev)
+            if isinstance(res, dict) and res.get("success") is False:
+                failed.append(f"{s}:{res.get('error') or res.get('message') or 'ERR'}")
+            else:
+                applied.append(s)
+        except Exception as exc:
+            failed.append(f"{s}:{exc}")
+    if applied or failed:
+        _emit_log(
+            bot_logger,
+            "info" if not failed else "warning",
+            f"[CRYPTO_LEVERAGE_SYNC] target={lev}x applied={len(applied)} failed={len(failed)} {failed[:4] if failed else ''}".strip(),
+        )
+    return {"target_leverage": lev, "applied": applied, "failed": failed}
+
+
+def _reap_unmanaged_orphan_positions(
+    adapter: Any,
+    managed_symbols: set[str],
+    mode_str: str,
+    bot_logger: logging.Logger,
+    *,
+    order_manager: Any | None = None,
+) -> list[dict[str, Any]]:
+    if adapter is None or "LOCAL_PAPER" in str(mode_str or "").upper():
+        return []
+    if getattr(adapter, "mock_mode", True) or not getattr(adapter, "is_connected", False):
+        return []
+    from crypto_trading.reconciliation_service import _normalize_recon_symbol
+    allowed = {_normalize_recon_symbol(s) for s in (managed_symbols or set()) if s}
+    mode_u = str(mode_str or "").upper()
+    env_flag = os.getenv("CRYPTO_AUTO_CLOSE_ORPHAN_POSITIONS", "").strip().lower()
+    if env_flag in ("1", "true", "yes", "on"):
+        auto_close = True
+    elif env_flag in ("0", "false", "no", "off"):
+        auto_close = False
+    else:
+        auto_close = "TESTNET" in mode_u
+    try:
+        positions = adapter.fetch_positions() or []
+    except Exception as exc:
+        _emit_log(bot_logger, "warning", f"[CRYPTO_ORPHAN_SCAN_WARN] {exc}")
+        return []
+    actions: list[dict[str, Any]] = []
+    for rp in positions:
+        if not isinstance(rp, dict):
+            continue
+        ns = _normalize_recon_symbol(str(rp.get("symbol") or ""))
+        if not ns or ns in allowed:
+            continue
+        raw_amt = rp.get("contracts")
+        if raw_amt is None:
+            raw_amt = rp.get("amount")
+        if raw_amt is None:
+            raw_amt = rp.get("positionAmt")
+        try:
+            amt_signed = float(raw_amt or 0.0)
+            qty = abs(amt_signed)
+            mark_px = float(rp.get("markPrice") or rp.get("mark_price") or rp.get("entryPrice") or rp.get("entry_price") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(qty) and qty > 0.0):
+            continue
+        raw_sd = str(rp.get("side") or "").strip().upper()
+        is_short = (raw_sd in ("SHORT", "SELL")) or (raw_sd not in ("LONG", "BUY") and amt_signed < 0.0)
+        close_side = "BUY" if is_short else "SELL"
+        notional = qty * mark_px if (math.isfinite(mark_px) and mark_px > 0.0) else 0.0
+        if not auto_close:
+            _emit_log(
+                bot_logger,
+                "warning",
+                f"[CRYPTO_ORPHAN_ALERT] unmanaged position {ns} {'SHORT' if is_short else 'LONG'} qty={qty} notional={notional:.2f} USDT (auto_close=False)",
+            )
+            actions.append({"symbol": ns, "action": "ALERT_ONLY", "qty": qty, "notional": round(notional, 2)})
+            continue
+        try:
+            if order_manager is not None and hasattr(order_manager, "execute_with_idempotency"):
+                res = order_manager.execute_with_idempotency(
+                    client=adapter,
+                    symbol=ns,
+                    side=close_side,
+                    order_type="market",
+                    amount=qty,
+                    price=mark_px if mark_px > 0.0 else None,
+                    reduce_only=True,
+                    post_only=False,
+                    time_in_force="IOC",
+                    client_tag=f"orphan_reap_{int(time.time() // 60)}_{ns}",
+                )
+            else:
+                res = adapter.place_order(
+                    symbol=ns,
+                    side=close_side,
+                    order_type="market",
+                    amount=qty,
+                    reduce_only=True,
+                )
+            ok = not (isinstance(res, dict) and res.get("success") is False)
+            _emit_log(
+                bot_logger,
+                "warning" if ok else "error",
+                f"[CRYPTO_ORPHAN_REAPED] {ns} {close_side} qty={qty} notional={notional:.2f} USDT ok={ok}",
+            )
+            actions.append({"symbol": ns, "action": "CLOSED" if ok else "CLOSE_FAILED", "qty": qty, "notional": round(notional, 2), "ok": ok})
+        except Exception as exc:
+            _emit_log(bot_logger, "error", f"[CRYPTO_ORPHAN_REAP_ERR] {ns}: {exc}")
+            actions.append({"symbol": ns, "action": "CLOSE_ERROR", "qty": qty, "error": str(exc)})
+    return actions
 
 
 def _run_headless_crypto_loop(
@@ -679,12 +826,14 @@ def _run_headless_crypto_loop(
     if _adapter is not None and _recon_svc is not None:
         _recon_ok = _sync_headless_reconciliation(mgr, _adapter, _recon_svc, mode_str, bot_logger)
         _emit_log(bot_logger, "info", f"[CRYPTO_EXCHANGE_ATTACHED] mode={mode_str} adapter={type(_adapter).__name__} reconciled={_recon_ok}")
-    if "BITUNIX_LIVE" in str(mode_str or "").upper():
+    _live_entry_blocked = False
+    if "LIVE" in str(mode_str or "").upper():
         try:
             _ap_p = BASE_DIR / "data_persistence" / "approved_crypto_profiles.json"
             if _ap_p.exists():
                 _ap_cfg = json.loads(_ap_p.read_text(encoding="utf-8"))
                 if _ap_cfg.get("live_order_entry_approved") is False:
+                    _live_entry_blocked = True
                     from datetime import datetime as _dt, timezone as _tz
                     _halt_ts = _dt.now(_tz.utc)
                     for _bt in getattr(mgr, "bots", {}).values():
@@ -693,7 +842,7 @@ def _run_headless_crypto_loop(
                             _rm.is_halted = True
                             _rm.halted_at = _halt_ts
                             _rm.kill_switch_triggered = True
-                    _emit_log(bot_logger, "warning", "[LIVE_ENTRY_GUARD] approved_crypto_profiles.json live_order_entry_approved=false -> BITUNIX_LIVE new entries blocked")
+                    _emit_log(bot_logger, "warning", "[LIVE_ENTRY_GUARD] approved_crypto_profiles.json live_order_entry_approved=false -> LIVE new entries blocked (including StatArb)")
         except Exception as _lg_exc:
             _emit_log(bot_logger, "warning", f"[LIVE_ENTRY_GUARD_WARN] {_lg_exc}")
     restored_init = restore_paper_state_from_heartbeat(mgr, out_path, mode_str) if manager is None else None
@@ -727,6 +876,13 @@ def _run_headless_crypto_loop(
             _statarb_runner = CrossSectionalStatArbRunner(excluded_symbols=syms, order_manager=_sa_om)
         except Exception as _sa_exc:
             _emit_log(bot_logger, "warning", f"[STATARB_INIT_WARN] {_sa_exc}")
+    _all_managed_syms: set[str] = set(syms)
+    if _statarb_runner is not None:
+        _all_managed_syms.update(getattr(_statarb_runner, "universe", ()) or ())
+    if _adapter is not None:
+        _enforce_exchange_leverage(_adapter, sorted(_all_managed_syms), bot_logger, settings=settings)
+        _reap_om = getattr(next(iter(getattr(mgr, "bots", {}).values()), None), "order_manager", None)
+        _reap_unmanaged_orphan_positions(_adapter, _all_managed_syms, mode_str, bot_logger, order_manager=_reap_om)
     _p170_prof_path = BASE_DIR / "data_persistence" / "approved_crypto_profiles.json"
     _p170_prof_mtime = _p170_prof_path.stat().st_mtime if _p170_prof_path.exists() else 0.0
     cycle = 0
@@ -759,22 +915,23 @@ def _run_headless_crypto_loop(
             _emit_log(bot_logger, "error", err_msg)
         if _statarb_runner is not None:
             try:
-                # P270_HEADLESS_STATARB_SL_AND_GATE_LOG: Per-cycle StatArb leg stop-loss guard
+                _cur_eq = float((last_snap or {}).get("total_equity_usdt") or initial_eq or 0.0)
                 if hasattr(_statarb_runner, "check_and_cut_losers"):
                     _statarb_runner.check_and_cut_losers(
                         adapter=_adapter,
                         recon_svc=_recon_svc,
+                        account_equity=_cur_eq,
                         mode_str=mode_str,
                         bot_logger=bot_logger,
                     )
-                _cur_eq = float((last_snap or {}).get("total_equity_usdt") or initial_eq or 0.0)
-                _statarb_runner.maybe_rebalance(
-                    adapter=_adapter,
-                    recon_svc=_recon_svc,
-                    account_equity=_cur_eq,
-                    mode_str=mode_str,
-                    bot_logger=bot_logger,
-                )
+                if not _live_entry_blocked:
+                    _statarb_runner.maybe_rebalance(
+                        adapter=_adapter,
+                        recon_svc=_recon_svc,
+                        account_equity=_cur_eq,
+                        mode_str=mode_str,
+                        bot_logger=bot_logger,
+                    )
             except Exception as _sa_run_exc:
                 _emit_log(bot_logger, "warning", f"[STATARB_RUN_WARN] {_sa_run_exc}")
         snap_ok = False

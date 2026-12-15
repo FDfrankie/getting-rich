@@ -320,17 +320,17 @@ try {
     Write-Audit "WARN P139 LINE webhook supervisor failed: $($_.Exception.Message)"
 }
 
-# 4.4b LINE Public Tunnel: keep scripts\line_tunnel_runner.py alive as a single background instance (auto-updates LINE Webhook URL)
+# 4.4b LINE Public Tunnel: keep scripts\line_ops_cli.py tunnel alive as a single background instance (auto-updates LINE Webhook URL)
 # P215 4.4b Active Health Probe & Auto-Heal
 try {
-    $lineTunnelScript = Join-Path $dir "scripts\line_tunnel_runner.py"
-    if ((-not $isDryRun) -and (Test-Path $lineTunnelScript)) {
-        $tunnelProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/](?:line_tunnel_runner\.py|line_ops_cli\.py\s+tunnel)(?:\s|["'']|$)' } | Sort-Object CreationDate)
+    $lineOpsCli = Join-Path $dir "scripts\line_ops_cli.py"
+    if ((-not $isDryRun) -and (Test-Path $lineOpsCli)) {
+        $tunnelProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]line_ops_cli\.py\s+tunnel(?:\s|["'']|$)' } | Sort-Object CreationDate)
         $needTunnelRestart = $false
         $tunnelHealReason = ""
         if ($tunnelProcs.Count -gt 1) {
             $tunnelProcs | Select-Object -Skip 1 | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-            Write-Audit "DEDUP line_tunnel_runner.py (kept oldest PID=$($tunnelProcs[0].ProcessId))"
+            Write-Audit "DEDUP line_ops_cli.py tunnel (kept oldest PID=$($tunnelProcs[0].ProcessId))"
             $tunnelProcs = @($tunnelProcs[0])
         }
         if ($tunnelProcs.Count -eq 1) {
@@ -368,11 +368,11 @@ try {
             $env:PYTHONUTF8 = "1"
             $tunOut = Join-Path $localLogsDir "line_tunnel_stdout.log"
             $tunErr = Join-Path $localLogsDir "line_tunnel_err.log"
-            $tp = Start-Process -FilePath $pyExe -ArgumentList "-B -u `"$lineTunnelScript`"" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $tunOut -RedirectStandardError $tunErr -PassThru
+            $tp = Start-Process -FilePath $pyExe -ArgumentList "-B -u `"$lineOpsCli`" tunnel" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $tunOut -RedirectStandardError $tunErr -PassThru
             if ($needTunnelRestart) {
-                Write-Audit "AUTO-HEAL line_tunnel_runner.py ($tunnelHealReason) -> PID=$($tp.Id)"
+                Write-Audit "AUTO-HEAL line_ops_cli.py tunnel ($tunnelHealReason) -> PID=$($tp.Id)"
             } else {
-                Write-Audit "STARTED line_tunnel_runner.py PID=$($tp.Id)"
+                Write-Audit "STARTED line_ops_cli.py tunnel PID=$($tp.Id)"
             }
         }
     }
@@ -383,16 +383,9 @@ try {
 # 4.5 LINE Messaging API 4h BRAIN Biometrics Mobile Login Reminder (P138)
 if (-not $isDryRun) {
     $lineOpsCli = Join-Path $dir "scripts\line_ops_cli.py"
-    $lineReminderScript = Join-Path $dir "scripts\line_biometrics_reminder.py"
     if (Test-Path $lineOpsCli) {
         try {
             & $pyExe -B $lineOpsCli biometrics --check | Out-Null
-        } catch {
-            Write-Audit "WARN P138 LINE reminder check failed: $($_.Exception.Message)"
-        }
-    } elseif (Test-Path $lineReminderScript) {
-        try {
-            & $pyExe -B $lineReminderScript --check | Out-Null
         } catch {
             Write-Audit "WARN P138 LINE reminder check failed: $($_.Exception.Message)"
         }

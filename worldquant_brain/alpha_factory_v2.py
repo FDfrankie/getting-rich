@@ -32,6 +32,7 @@ import re
 import sqlite3
 import time
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from worldquant_brain.fastexpr_linter import contains_turnover_wrapper, has_nested_turnover_wrapper
@@ -171,6 +172,8 @@ def get_weighted_region_ring() -> list[str]:
     sprint_raw = os.getenv("BRAIN_OSMOSIS_SPRINT_REGIONS", "EUR,GBR,IND,ASI,GLB").strip()
     sprint_regs = {x.strip().upper() for x in sprint_raw.split(",") if x.strip()} or {"EUR", "GBR", "IND", "ASI"}
     secondary_blue = {"USA", "JPN", "DEU"}
+    if is_usa_d0_priority_window():
+        sprint_regs.add("USA")
     deficit_regs: set[str] = set()
     try:
         bps_p = Path(__file__).resolve().parents[1] / "data_persistence" / "brain_pending_status.json"
@@ -329,6 +332,135 @@ def _arch_target_tvr_orthog(x: str, grp: str, win: int, reg: str) -> tuple[str, 
     return f"ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(rank({x}), std=3.5), rank(returns)), {grp}), lambda_min=0, lambda_max=1, target_tvr=0.14)", 0
 
 
+def _arch_vneut_trunc_hump(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    use_expert = os.getenv("BRAIN_UNLOCK_EXPERT", "false").strip().lower() in ("1", "true", "yes")
+    orth = (
+        f"regression_neut(winsorize(rank({x}), std=3.5), rank(returns))"
+        if use_expert
+        else f"vector_neut(winsorize(rank({x}), std=3.5), rank(returns))"
+    )
+    return f"hump(group_neutralize({orth}, {grp}), hump=0.002)", 4
+
+
+_KB_SEED_CACHE: dict[str, Any] = {"ts": 0.0, "mtime": -1.0, "seeds": []}
+_FB_WEIGHTS_CACHE: dict[str, Any] = {"ts": 0.0, "mtime": -1.0, "data": {}}
+_USA_D0_PRIORITY_AFTER_UTC = "2026-12-16T00:05:00+00:00"
+
+
+def load_kb_runtime_seeds(root: Path | None = None, *, limit: int = 120) -> list[dict[str, Any]]:
+    now = time.monotonic()
+    if now - float(_KB_SEED_CACHE.get("ts") or 0.0) < 300.0 and _KB_SEED_CACHE.get("seeds"):
+        return list(_KB_SEED_CACHE["seeds"])[:limit]
+    base = Path(root) if root else Path(__file__).resolve().parents[1]
+    seeds_path = base / "data_persistence" / "kb_runtime_seeds.json"
+    if not seeds_path.exists():
+        return []
+    try:
+        mt = seeds_path.stat().st_mtime
+        if mt == _KB_SEED_CACHE.get("mtime") and _KB_SEED_CACHE.get("seeds"):
+            _KB_SEED_CACHE["ts"] = now
+            return list(_KB_SEED_CACHE["seeds"])[:limit]
+        raw = json.loads(seeds_path.read_text(encoding="utf-8", errors="ignore"))
+        cleaned: list[dict[str, Any]] = []
+        for item in raw.get("seeds") or []:
+            if not isinstance(item, Mapping):
+                continue
+            expr = str(item.get("expression") or "").strip()
+            ops = int(item.get("op_count") or 0)
+            if not expr or ops <= 0 or ops > 14 or "1e-" in expr.lower():
+                continue
+            cleaned.append(dict(item))
+        cleaned.sort(key=lambda x: (0 if x.get("power_pool_op_ok") else 1, int(x.get("op_count") or 99)))
+        _KB_SEED_CACHE.update({"ts": now, "mtime": mt, "seeds": cleaned[:400]})
+        return list(_KB_SEED_CACHE["seeds"])[:limit]
+    except Exception:
+        return []
+
+
+def load_feedback_failure_weights(root: Path | None = None) -> dict[str, Any]:
+    now = time.monotonic()
+    if now - float(_FB_WEIGHTS_CACHE.get("ts") or 0.0) < 120.0 and _FB_WEIGHTS_CACHE.get("data"):
+        return dict(_FB_WEIGHTS_CACHE["data"])
+    base = Path(root) if root else Path(__file__).resolve().parents[1]
+    fb_path = Path(os.getenv("BRAIN_FAILED_CHECKS_FEEDBACK_PATH") or (base / "data_persistence" / "failed_checks_feedback.json"))
+    default_out = {"corr_pressure": 0.0, "robust_pressure": 0.0, "tvr_weight_pressure": 0.0, "counts": {}, "total": 0}
+    if not fb_path.exists():
+        return default_out
+    try:
+        mt = fb_path.stat().st_mtime
+        if mt == _FB_WEIGHTS_CACHE.get("mtime") and _FB_WEIGHTS_CACHE.get("data"):
+            _FB_WEIGHTS_CACHE["ts"] = now
+            return dict(_FB_WEIGHTS_CACHE["data"])
+        raw = json.loads(fb_path.read_text(encoding="utf-8", errors="ignore"))
+        counts_raw = raw.get("failure_code_counts") or {}
+        counts = {str(k).upper(): int(v or 0) for k, v in counts_raw.items() if int(v or 0) > 0}
+        total = max(1, sum(counts.values()))
+        corr_n = counts.get("PROD_CORRELATION", 0) + counts.get("SELF_CORRELATION", 0)
+        robust_n = (
+            counts.get("LOW_ROBUST_UNIVERSE_SHARPE", 0)
+            + counts.get("LOW_2Y_SHARPE", 0)
+            + counts.get("IS_LADDER_SHARPE", 0)
+            + counts.get("LOW_SUB_UNIVERSE_SHARPE", 0)
+            + counts.get("LOW_ASI_JPN_SHARPE", 0)
+        )
+        tvr_w_n = counts.get("HIGH_TURNOVER", 0) + counts.get("CONCENTRATED_WEIGHT", 0)
+        out = {
+            "corr_pressure": round(corr_n / float(total), 4),
+            "robust_pressure": round(robust_n / float(total), 4),
+            "tvr_weight_pressure": round(tvr_w_n / float(total), 4),
+            "counts": counts,
+            "total": sum(counts.values()),
+        }
+        _FB_WEIGHTS_CACHE.update({"ts": now, "mtime": mt, "data": out})
+        return dict(out)
+    except Exception:
+        return default_out
+
+
+def is_usa_d0_priority_window(*, now_utc: datetime | None = None, auth_state_path: str | Path | None = None) -> bool:
+    if os.getenv("BRAIN_FORCE_USA_D0", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    ref_now = now_utc or datetime.now(timezone.utc)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    try:
+        cutoff = datetime.fromisoformat(_USA_D0_PRIORITY_AFTER_UTC)
+        if ref_now < cutoff:
+            return False
+    except Exception:
+        pass
+    try:
+        state_p = Path(auth_state_path or os.getenv("QUANT_AUTH_STATE_PATH") or (Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state") / "brain_auth_state.json"))
+        if state_p.exists():
+            st = json.loads(state_p.read_text(encoding="utf-8", errors="ignore"))
+            blocked_until = str(st.get("auth_429_blocked_until_utc") or "").strip()
+            if blocked_until:
+                bu_norm = blocked_until[:-1] + "+00:00" if blocked_until.endswith("Z") else blocked_until
+                bu_dt = datetime.fromisoformat(bu_norm)
+                if bu_dt.tzinfo is None:
+                    bu_dt = bu_dt.replace(tzinfo=timezone.utc)
+                if ref_now < bu_dt:
+                    return False
+    except Exception:
+        pass
+    return True
+
+
+USA_D0_PV_TEMPLATES: tuple[tuple[str, str], ...] = (
+    ("D0_PV_VWAP_VNEUT", "hump(group_neutralize(vector_neut(winsorize(rank((vwap - close) / (vwap + 0.0001)), std=3.5), rank(returns)), subindustry), hump=0.002)"),
+    ("D0_PV_GAP_TRADE", "trade_when(greater(volume, adv20), hump(group_neutralize(vector_neut(-rank((open - ts_delay(close, 1)) / (ts_delay(close, 1) + 0.0001)), rank(volume * close)), industry), hump=0.002), -1)"),
+    ("D0_PV_RANGE_REV", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(rank((close - open) / (high - low + 0.0001)), std=3.0), rank(cap)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.16)"),
+    ("D0_PV_AMIHUD_TW", "trade_when(greater(volume, ts_mean(volume, 20)), group_neutralize(ts_decay_linear(-ts_zscore(abs(returns) / (volume * close + 1.0), 20), 4), industry), -1)"),
+)
+
+USA_D0_FUND_TEMPLATES: tuple[tuple[str, str], ...] = (
+    ("D0_FND_CHE_CEQ", "hump(group_neutralize(vector_neut(group_rank(ts_rank((ts_backfill(fnd6_che, 60) - ts_backfill(fnd6_dlc, 60)) / (abs(ts_backfill(fnd6_ceq, 60)) + 0.0001), 63), subindustry), rank(returns)), subindustry), hump=0.002)"),
+    ("D0_FND_CAPX_COGS", "trade_when(greater(volume, adv20), group_neutralize(vector_neut(winsorize(rank(ts_delta(ts_backfill(fnd6_capxv, 60) / (abs(ts_backfill(fnd6_cogs, 60)) + 1.0), 20)), std=3.5), rank(cap)), industry), -1)"),
+    ("D0_FND_GENERIC_VNEUT", "hump(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore({x}, 40), subindustry), std=3.5), rank(returns)), industry), hump=0.002)"),
+    ("D0_FND_GENERIC_TW", "trade_when(greater(volume, ts_mean(volume, 20)), ts_target_tvr_decay(group_neutralize(vector_neut(rank({x}), rank(cap)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.14), -1)"),
+)
+
+
 SINGLE_FIELD_ARCHETYPES: tuple[tuple[str, Callable[[str, str, int, str], tuple[str, int]]], ...] = (
     ("A01_grp_rank_lvl", _arch_group_rank_level),
     ("A02_ind_zscore", _arch_industry_zscore_mom),
@@ -351,6 +483,7 @@ SINGLE_FIELD_ARCHETYPES: tuple[tuple[str, Callable[[str, str, int, str], tuple[s
     ("A19_quantile_gauss_hump", _arch_quantile_gauss_hump),
     ("A20_trade_when_liq_gauss", _arch_trade_when_liq_gauss),
     ("A21_target_tvr_orthog", _arch_target_tvr_orthog),
+    ("A22_vneut_trunc_hump", _arch_vneut_trunc_hump),
 )
 
 BLUE_OCEAN_UNIVERSAL_SEEDS: tuple[tuple[str, str], ...] = (
@@ -481,6 +614,8 @@ def _sanitize_settings(
     eff_nan = str(nan_handling or _default_nan_handling(dataset_id)).strip().upper()
     if eff_nan not in ("ON", "OFF"):
         eff_nan = "ON"
+    fb_w = load_feedback_failure_weights()
+    default_trunc = 0.05 if (int(delay) == 0 or float(fb_w.get("corr_pressure", 0.0)) >= 0.25 or int((fb_w.get("counts") or {}).get("CONCENTRATED_WEIGHT", 0)) > 0) else 0.08
     sett: dict[str, Any] = {
         "instrumentType": "EQUITY",
         "region": reg_u,
@@ -488,7 +623,7 @@ def _sanitize_settings(
         "delay": int(delay),
         "decay": max(0, min(20, int(decay))),
         "neutralization": eff_neut,
-        "truncation": 0.08,
+        "truncation": default_trunc,
         "pasteurization": "ON",
         "unitHandling": "VERIFY",
         "nanHandling": eff_nan,
@@ -571,10 +706,15 @@ class AlphaFactoryV2:
         self._corr_immune = CorrImmuneTracker(self.db_path)
         purge_stale_corr_clones(self.db_path)
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Any:
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -1249,6 +1389,14 @@ class AlphaFactoryV2:
         scored.sort()
         return [ds for _, _, ds in scored]
 
+    def _rotate_weighted_neuts(self, reg_u: str, neuts: Sequence[str], fb_w: Mapping[str, Any]) -> str:
+        pool = list(neuts)
+        if float(fb_w.get("corr_pressure", 0.0)) >= 0.25:
+            pref_2x = [n for n in ("CROWDING", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM", "FAST", "STATISTICAL", "COUNTRY", "SUBINDUSTRY", "INDUSTRY") if n in pool]
+            if pref_2x:
+                pool = pref_2x + [n for n in pool if n not in pref_2x]
+        return pool[self._dispatch_counter % len(pool)]
+
     def _build_stage1_discovery_batch(
         self,
         region: str,
@@ -1258,6 +1406,7 @@ class AlphaFactoryV2:
         forced_neut: str | None = None,
         forced_decay: int | None = None,
         forced_nan: str | None = None,
+        forced_delay: int | None = None,
     ) -> list[dict[str, Any]]:
         """
         Build a 100% HOMOGENEOUS, dataset-isolated (<=2 datasets), lint-clean Stage-1 QUICK batch.
@@ -1266,10 +1415,11 @@ class AlphaFactoryV2:
         """
         lim = int(batch_size or self.batch_size)
         reg_u = str(region or "USA").upper()
-        if reg_u in ("JPN", "ASI"):
+        if reg_u in ("JPN", "ASI") and forced_neut is None:
             _heavy_cap = max(2, min(10, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "6") or "6")))
             lim = min(lim, _heavy_cap)
         cfg = REGION_CONFIGS.get(reg_u, REGION_CONFIGS["USA"])
+        fb_w = load_feedback_failure_weights()
         valid_ds = {
             ds: [
                 f for f in fields
@@ -1282,8 +1432,8 @@ class AlphaFactoryV2:
         if not valid_ds:
             return []
 
-        batch_neut = forced_neut or cfg["neuts"][self._dispatch_counter % len(cfg["neuts"])]
-        batch_decay = int(forced_decay) if forced_decay is not None else (4, 2, 0, 6)[self._dispatch_counter % 4]
+        batch_neut = forced_neut or self._rotate_weighted_neuts(reg_u, cfg["neuts"], fb_w)
+        batch_decay = int(forced_decay) if forced_decay is not None else (6, 4, 8, 2)[self._dispatch_counter % 4]
 
         batch: list[dict[str, Any]] = []
         tried_insert: list[tuple[str, str, str, str, str, str, str]] = []
@@ -1311,12 +1461,19 @@ class AlphaFactoryV2:
                     if _default_nan_handling(ds_cand) == batch_nan and _dataset_priority_tier(ds_cand) <= 2:
                         chosen_datasets.append(ds_cand)
 
-            batch_delay = 0 if (reg_u == "USA" and _primary_cat in ("pv", "fundamental") and (self._dispatch_counter % 4 == 0)) else 1
+            _d0_ready = is_usa_d0_priority_window()
+            if forced_delay is not None:
+                batch_delay = int(forced_delay)
+            elif reg_u == "USA" and (_primary_cat in ("pv", "fundamental") or _d0_ready):
+                d0_mod = 2 if _d0_ready else 4
+                batch_delay = 0 if (self._dispatch_counter % d0_mod == 0 and any(_infer_dataset_category(d) in ("pv", "fundamental") for d in ranked_ds)) else 1
+            else:
+                batch_delay = 1
             if batch_delay == 0:
                 chosen_datasets = [
                     ds_c for ds_c in chosen_datasets
                     if _infer_dataset_category(ds_c) in ("pv", "fundamental")
-                ] or [primary_ds]
+                ] or [ds_c for ds_c in ranked_ds if _infer_dataset_category(ds_c) in ("pv", "fundamental")][:2] or [primary_ds]
             batch_sett = _sanitize_settings(
                 reg_u,
                 neut=batch_neut,
@@ -1329,6 +1486,16 @@ class AlphaFactoryV2:
 
             archs = list(SINGLE_FIELD_ARCHETYPES)
             random.shuffle(archs)
+            if float(fb_w.get("corr_pressure", 0.0)) >= 0.25:
+                _ortho_ids = {
+                    "A22_vneut_trunc_hump",
+                    "A21_target_tvr_orthog",
+                    "A11_ret_orthog_reg",
+                    "A17_hump_double_neut",
+                    "A19_quantile_gauss_hump",
+                    "A16_trade_when_vol_gate",
+                }
+                archs.sort(key=lambda item: (0 if str(item[0]) in _ortho_ids else 1))
             _compact_ids = {
                 "A01_grp_rank_lvl",
                 "A02_ind_zscore",
@@ -1338,9 +1505,107 @@ class AlphaFactoryV2:
                 "A13_liq_bucket_neut",
                 "A15_quantile_gauss_decay",
                 "A19_quantile_gauss_hump",
+                "A22_vneut_trunc_hump",
             }
             if reg_u == "ASI" and (self._dispatch_counter % 3 != 0):
                 archs.sort(key=lambda item: (0 if str(item[0]) in _compact_ids else 1))
+            if reg_u == "USA" and batch_delay == 0 and len(batch) < lim:
+                d0_cands: list[tuple[str, str, str]] = []
+                d0_fields = [
+                    wrap_field_safe(rf, vec_op="vec_avg", backfill=60)
+                    for ds_d0 in chosen_datasets
+                    if _infer_dataset_category(ds_d0) == "fundamental"
+                    for rf in (valid_ds.get(ds_d0) or [])[:6]
+                ]
+                for tid, tmpl in USA_D0_PV_TEMPLATES:
+                    d0_cands.append((tid, tmpl, chosen_datasets[0]))
+                for tid, tmpl in USA_D0_FUND_TEMPLATES:
+                    if "{x}" in tmpl:
+                        for fx in d0_fields[:4]:
+                            d0_cands.append((tid, tmpl.format(x=fx), chosen_datasets[0]))
+                    else:
+                        d0_cands.append((tid, tmpl, "fundamental6"))
+                for d0_arch, d0_expr, d0_ds in d0_cands:
+                    if len(batch) >= min(lim, max(3, lim // 2)):
+                        break
+                    d0_sh = _canonical_hash(
+                        reg_u,
+                        batch_sett["universe"],
+                        0,
+                        batch_sett["neutralization"],
+                        batch_sett["decay"],
+                        d0_expr,
+                        "QUICK",
+                        batch_sett["nanHandling"],
+                    )
+                    if d0_sh in self._tried_hashes or not _lint_ok(d0_expr, batch_sett) or not self._passes_diversity_guard(reg_u, d0_expr):
+                        continue
+                    if hasattr(self, "_corr_immune") and self._corr_immune.should_block_candidate(reg_u, d0_expr, is_rescue=False, neutralization=batch_sett["neutralization"])[0]:
+                        continue
+                    self._tried_hashes.add(d0_sh)
+                    tried_insert.append((d0_sh, reg_u, d0_ds, d0_arch, "STAGE1", d0_expr, now_iso))
+                    batch.append(
+                        {
+                            "expression": d0_expr,
+                            "settings": dict(batch_sett),
+                            "stage": "STAGE1",
+                            "dataset_id": d0_ds,
+                            "archetype": d0_arch,
+                            "_primary_field": d0_arch,
+                            "_afv2_queue_type": "STAGE1_DISCOVERY",
+                            "_afv2_sim_hash": d0_sh,
+                            "_afv2_managed": True,
+                        }
+                    )
+            if batch_delay == 1 and len(batch) < lim:
+                kb_seeds = load_kb_runtime_seeds(limit=80)
+                if kb_seeds:
+                    kb_pick = list(kb_seeds)
+                    random.shuffle(kb_pick)
+                    kb_added = 0
+                    for kb_item in kb_pick[:16]:
+                        if len(batch) >= lim or kb_added >= 2:
+                            break
+                        raw_kbe = str(kb_item.get("expression") or "").strip()
+                        if not raw_kbe:
+                            continue
+                        kbe = (
+                            raw_kbe
+                            if ("vector_neut(" in raw_kbe.lower() or "ts_regression(" in raw_kbe.lower() or len(_FUNC_RE.findall(raw_kbe)) > 10)
+                            else f"hump(group_neutralize(vector_neut(winsorize(rank({raw_kbe}), std=3.5), rank(returns)), subindustry), hump=0.002)"
+                        )
+                        if reg_u == "CHN":
+                            kbe = _wrap_chn_limit_guard(kbe, reg_u)
+                        kbe_sh = _canonical_hash(
+                            reg_u,
+                            batch_sett["universe"],
+                            int(batch_sett.get("delay", batch_delay)),
+                            batch_sett["neutralization"],
+                            batch_sett["decay"],
+                            kbe,
+                            "QUICK",
+                            batch_sett["nanHandling"],
+                        )
+                        if kbe_sh in self._tried_hashes or not _lint_ok(kbe, batch_sett) or not self._passes_diversity_guard(reg_u, kbe):
+                            continue
+                        if hasattr(self, "_corr_immune") and self._corr_immune.should_block_candidate(reg_u, kbe, is_rescue=False, neutralization=batch_sett["neutralization"])[0]:
+                            continue
+                        self._tried_hashes.add(kbe_sh)
+                        tried_insert.append((kbe_sh, reg_u, primary_ds, "KB_RUNTIME_SEED", "STAGE1", kbe, now_iso))
+                        batch.append(
+                            {
+                                "expression": kbe,
+                                "settings": dict(batch_sett),
+                                "stage": "STAGE1",
+                                "dataset_id": primary_ds,
+                                "archetype": "KB_RUNTIME_SEED",
+                                "_primary_field": str(kb_item.get("source_key") or "kb_seed"),
+                                "_afv2_queue_type": "STAGE1_DISCOVERY",
+                                "_afv2_sim_hash": kbe_sh,
+                                "_afv2_managed": True,
+                            }
+                        )
+                        kb_added += 1
             if reg_u != "ASI" and len(chosen_datasets) >= 2:
                 ds_a, ds_b = chosen_datasets[0], chosen_datasets[1]
                 f_a_list = [f for f in (valid_ds.get(ds_a) or []) if not str(f).lower().startswith("vec:")] or list(valid_ds.get(ds_a) or [])
@@ -1468,7 +1733,7 @@ class AlphaFactoryV2:
                         if (raw_f, arch_id) in used_pairs:
                             continue
                         grp = "country" if (reg_u in ("EUR", "ASI", "GLB") and (f_idx % 3 == 0)) else ("subindustry" if (f_idx % 2 == 0) else "industry")
-                        win = random.choice((20, 60, 63, 120))
+                        win = random.choice((20, 40, 63) if float(fb_w.get("robust_pressure", 0.0)) >= 0.20 else (20, 40, 63, 120))
                         vec_op = random.choice(("vec_avg", "vec_sum", "vec_stddev", "vec_count"))
                         wrapped_f = wrap_field_safe(raw_f, vec_op=vec_op, backfill=60)
                         expr, _sugg_dec = arch_fn(wrapped_f, grp, win, reg_u)
@@ -1543,6 +1808,7 @@ class AlphaFactoryV2:
             forced_neut=anchor_sig[3],
             forced_decay=anchor_sig[4],
             forced_nan=anchor_sig[5],
+            forced_delay=anchor_sig[2],
         )
         for it in extra:
             if len(batch) >= lim:
@@ -1573,6 +1839,7 @@ class AlphaFactoryV2:
             forced_neut=str(ref_sett.get("neutralization") or "SUBINDUSTRY"),
             forced_decay=int(ref_sett.get("decay", 4) or 4),
             forced_nan=str(ref_sett.get("nanHandling") or "ON"),
+            forced_delay=int(ref_sett.get("delay", 1) if ref_sett.get("delay") is not None else 1),
         )
         existing_exprs = {str(x.get("expression") or "").strip() for x in full_b}
         padded = list(full_b)
@@ -1798,8 +2065,15 @@ class AlphaFactoryV2:
                     self._accepted_tokens_by_region[reg].append(_expr_tokens(expr))
                     continue
 
-                quick_sh_min = 1.58 if reg == "CHN" else float(os.getenv("BRAIN_QUICK_PROMOTE_SHARPE", "1.50") or "1.50")
-                quick_fit_min = float(os.getenv("BRAIN_QUICK_PROMOTE_FITNESS", "0.90") or "0.90")
+                _dly_cur = int(sett.get("delay", 1) if sett.get("delay") is not None else 1)
+                quick_sh_min = (
+                    2.35 if (_dly_cur == 0 and not _p210_pp_theme_promote)
+                    else (1.58 if reg == "CHN" else float(os.getenv("BRAIN_QUICK_PROMOTE_SHARPE", "1.50") or "1.50"))
+                )
+                quick_fit_min = (
+                    1.30 if (_dly_cur == 0 and not _p210_pp_theme_promote)
+                    else float(os.getenv("BRAIN_QUICK_PROMOTE_FITNESS", "0.90") or "0.90")
+                )
                 _p210_pp_theme_promote = False
                 if mode == "QUICK" and sh >= 1.25 and fit >= 0.75 and (0.01 <= to <= min(0.55, cfg["max_to"])):
                     try:

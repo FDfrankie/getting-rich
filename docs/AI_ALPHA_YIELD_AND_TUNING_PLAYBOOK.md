@@ -17,7 +17,7 @@
 - **本機運行狀態與資料庫（`C:\quant_envs\state\` / `QUANT_LOCAL_STATE_DIR`）**：
   - `C:\quant_envs\state\alpha_vault.db`：已驗證 Alpha 金庫、候選池（`brain_candidate_pool`）、每日送審額度、拒審紀錄（`brain_rejected_alphas`）、相關性快取（`brain_alpha_corr_cache`）、探索回饋庫（`funnel_reference_db`）與 `ai_tuned_ingest_history` 永久去重表。
   - `C:\quant_envs\state\crypto_testnet.db` / `system_state.db`：Crypto Testnet / Live 交易流水、訂單與 Cohort PnL 紀錄。
-  - `C:\quant_envs\state\kb_search_index.sqlite`：5-Namespace（`brain`、`crypto`、`catalog`、`vault`、`reports`）FTS5 全量檢索庫（禁止直接打開原始 `.json.gz`，請用 `python scripts/query_kb_index.py --q "<keywords>" --kb all --top 8`）。
+  - `C:\quant_envs\state\kb_search_index.sqlite`：5-Namespace（`brain`、`crypto`、`catalog`、`vault`、`reports`）FTS5 全量檢索庫（禁止直接打開原始 `.json.gz`，請用 `python scripts/kb_pipeline.py query --q "<keywords>" --kb all --top 8`）。
   - `C:\quant_envs\state\brain_pending_status.json`、`brain_miner_cumulative_stats.json`、`line_tunnel_state.json`：常駐程序本機即時遙測快取。
 - **運行期匯出回饋（`data_persistence/`）**：
   - `data_persistence/brain_pending_status.json`：待送出佇列、`pyramid_coverage` 金字塔覆蓋缺口、動態配槽與統計快照。
@@ -27,7 +27,7 @@
   - 外部 15 分鐘調參批次投遞區（`ai_tuned_batch_*.json`），由 [`worldquant_brain/ai_tuned_pool_loader.py`](../worldquant_brain/ai_tuned_pool_loader.py) 載入並經 [`worldquant_brain/miner_service.py`](../worldquant_brain/miner_service.py) 以 **Priority 0.5** 優先派發 FULL 10Y Multi-Sim（`AI_TUNED_RESCUE` 保護，不經骨架去重丟棄）。
 - **知識庫與編譯腳本（`BRAIN_官方知識庫與研究紀錄/`）**：
   - 保留 `worldquant_brain_official_kb_v454_clean_quant.json.gz` + 最新單一增量 `worldquant_brain_official_kb_v###_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz`（搭配 `consultant_retest_master_vault.json` 與 `worldquant_brain_qualified_alphas_latest.xlsx`）。
-  - 編譯與查詢統一入口：[`scripts/kb_pipeline.py`](../scripts/kb_pipeline.py)（`compile` / `index` / `query`；舊腳本 `compile_kb_for_ai_and_runtime.py`、`index_all_project_data.py`、`query_kb_index.py` 保留薄相容層）。
+  - 編譯與查詢統一入口：[`scripts/kb_pipeline.py`](../scripts/kb_pipeline.py)（`compile` / `index` / `query`）。
 - **治理與規則文件索引（`docs/`）**：
   - [`docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md`](AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md) — **唯一必讀產出率鐵律、安全紅線與資源總地圖**
   - [`docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md`](AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md) — 每小時自動審計補丁格式與批次套用規則
@@ -54,4 +54,4 @@
    - 任何進場批次之 `AI_TUNED_RESCUE` 必須保留於 `worldquant_brain/miner_service.py` 的 `is_rescue` 與 `_has_protected_job` 白名單內，不得被去重或局部快篩誤殺。
 5. **送審池衛生與 KB 全量利用**
    - 凡卡在 `PENDING > 48h` 之候選（含 `RReoNlgn`、`xAl7r1Pn`、`E5mn6LYP`、`Jjo5kqEA` 等）須於 `failed_checks_feedback.json` 揭露確切卡關主因，立即依原因分流淘汰或交由 15 分鐘調參生成低相關新變體修復，不可長期佔用佇列。
-   - 每次全專案體檢必透過 FTS5（`scripts/query_kb_index.py`）程式化檢索 `42,771+` 筆知識庫並將新規與有效配方直接寫入程式碼或種子樣板。
+   - 每次全專案體檢必透過 FTS5（`scripts/kb_pipeline.py query`）程式化檢索 `42,771+` 筆知識庫並將新規與有效配方直接寫入程式碼或種子樣板。

@@ -1539,7 +1539,7 @@ class BrainSubmitAPIMixin:
                 f"LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id "
                 + (
                     f"WHERE p.candidate_date <= ? AND p.status IN ('PENDING', 'CONSULTANT_RESERVE') {order_sql}"
-                    if os.getenv("BRAIN_CONSULTANT_MODE", "").strip().lower() in ("1", "true", "yes")
+                    if is_consultant_mode_enabled()
                     else f"WHERE p.candidate_date <= ? AND p.status = 'PENDING' {order_sql}"
                 ),
                 (day,),
@@ -1799,12 +1799,12 @@ class BrainSubmitAPIMixin:
                                     )
                                 for _rid in _p221_park_reserve:
                                     _c_p221.execute(
-                                        "UPDATE brain_candidate_pool SET status = 'CONSULTANT_RESERVE' WHERE alpha_id = ? AND status = 'PENDING'",
+                                        "UPDATE brain_candidate_pool SET status = 'LOW_VF_STANDBY' WHERE alpha_id = ? AND status IN ('PENDING', 'CONSULTANT_RESERVE')",
                                         (_rid,),
                                     )
                                 _c_p221.commit()
                                 logger.info(
-                                    "[P221_PENDING_HYGIENE] Parked %d hard-corr (>=0.70) -> FAILED_CORR, %d sub-1.00 non-PP -> CONSULTANT_RESERVE",
+                                    "[P334_PENDING_HYGIENE] Parked %d hard-corr (>=0.70) -> FAILED_CORR, %d sub-1.00 non-PP -> LOW_VF_STANDBY",
                                     len(_p221_park_corr),
                                     len(_p221_park_reserve),
                                 )
@@ -2244,8 +2244,11 @@ class BrainSubmitAPIMixin:
 
             _row_status = str(row["status"] if hasattr(row, "keys") and "status" in row.keys() else (row.get("status") if isinstance(row, dict) else "")).strip().upper()
             _row_source = str(row["source"] if hasattr(row, "keys") and "source" in row.keys() else (row.get("source") if isinstance(row, dict) else "")).strip().upper()
-            _is_res_row = (_row_status == "CONSULTANT_RESERVE") or (_row_source == "CONSULTANT_RESERVE_LADDER")
             _row_probes = row.get("overfit_probes") if isinstance(row, dict) else None
+            _is_res_row = (
+                (_row_status == "CONSULTANT_RESERVE" or _row_source == "CONSULTANT_RESERVE_LADDER")
+                and (not is_consultant_mode_enabled() or _row_probes is not None)
+            )
             _p116_sub_type = ""
             _p116_pp_scope = ""
             try:
@@ -2359,8 +2362,8 @@ class BrainSubmitAPIMixin:
                             fail_kind="SELF_CORRELATION" if "SELF" in err_txt else "PROD_CORRELATION",
                             expression=expr,
                         )
-                    except Exception:
-                        pass
+                    except Exception as _pnl_cache_exc:
+                        logger.debug("Failed caching failed corr alpha PnL for %s: %s", aid, _pnl_cache_exc)
                 new_status = "FAILED_CORR" if is_corr else "FAILED_CHECKS"
                 _err_low = str(res.get("error") or status_val or "").lower()
                 _err_no_metric_limit = re.sub(r"\([^)]*\b(?:value|limit)\s*=[^)]*\)", "", _err_low)
@@ -3683,3 +3686,5 @@ class BrainSubmitAPIMixin:
             return {"ok": False, "status_code": resp.status_code, "summary": {}}
         except Exception as exc:
             return {"ok": False, "error": str(exc), "summary": {}}
+
+_P334_UNBLOCK_RESERVE_AND_AI_POOL_PRIORITY = True

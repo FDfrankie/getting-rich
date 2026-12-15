@@ -24,7 +24,6 @@ def _make_panel(n_days: int = 160, n_stocks: int = 24, seed: int = 7) -> dict[st
     dates = pd.date_range("2025-01-01", periods=n_days, freq="B")
     cols = [f"STK{i:02d}" for i in range(n_stocks)]
     rets = rng.normal(0.0004, 0.02, size=(n_days, n_stocks))
-    # Inject modest short-term reversal so mean-reversion signals score positive locally
     for t in range(1, n_days):
         rets[t] = rets[t] - 0.12 * rets[t - 1]
     close = pd.DataFrame(100.0 * np.exp(np.cumsum(rets, axis=0)), index=dates, columns=cols)
@@ -61,7 +60,6 @@ def test_prescreen_pure_pv_filters_bad_and_bypasses_non_pv() -> None:
     dates = pd.date_range("2025-01-01", periods=160, freq="B")
     cols = [f"STK{i:02d}" for i in range(24)]
     rets = rng.normal(0.0, 0.005, size=(160, 24))
-    # Strong positive 1-day momentum so rank(returns) is profitable and rank(-returns) loses
     for t in range(1, 160):
         rets[t] = 0.35 * rets[t - 1] + rng.normal(0.0, 0.004, size=24)
     close = pd.DataFrame(100.0 * np.exp(np.cumsum(rets, axis=0)), index=dates, columns=cols)
@@ -89,5 +87,6 @@ def test_region_ticker_pools_include_all_13_regions() -> None:
 
 
 def test_compiler_handles_base_volume_merge_marker() -> None:
-    src = Path("scripts/compile_kb_for_ai_and_runtime.py").read_text(encoding="utf-8")
+    src = Path("scripts/kb_pipeline.py").read_text(encoding="utf-8")
     assert "base_volume_1_file" in src
+    assert "base_volume_3_file" in src
