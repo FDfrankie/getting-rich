@@ -189,13 +189,13 @@ def update_aimd_concurrency(
     clean_streak: int,
     *,
     hit_rate_limit: bool,
-    max_cap: int = 8,
+    max_cap: int = 10,
 ) -> tuple[int, int]:
-    """Real AIMD concurrency control: halve on 429, +1 after 3 clean batches up to max_cap (8x10)."""
-    upper = max(1, min(8, int(max_cap)))
+    """Real AIMD concurrency control: -1 on 429, +1 after 2 clean batches up to max_cap (10x10)."""
+    upper = max(1, min(10, int(max_cap)))
     cur = max(1, min(upper, int(current_cap)))
     if hit_rate_limit:
-        return max(2 if upper >= 4 else 1, cur - 2), 0
+        return max(2 if upper >= 4 else 1, cur - 1), 0
     streak = max(0, int(clean_streak)) + 1
     if streak >= 2:
         return min(upper, cur + 1), 0
@@ -1966,8 +1966,8 @@ def run_headless_miner(
                         _known_bad_exact.add((_kr, _ke_n))
     except Exception:
         pass
-    _max_ms_cap = max(2, min(5, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "5") or "5")))
-    _init_cap = min(4, _max_ms_cap)
+    _max_ms_cap = max(2, min(4, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "4") or "4")))
+    _init_cap = min(3, _max_ms_cap)
     if get_bool_env("BRAIN_ALPHA_FACTORY_V2", default=True) and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             from worldquant_brain.alpha_factory_v2 import AlphaFactoryV2, get_active_regions as _afv2_active_regs
@@ -2771,11 +2771,11 @@ def run_headless_miner(
                                 time.sleep(min(5.0, float(_p246_dec["sleep_sec"])))
                         _dispatched_turn = int(_producer_rr.get("dispatched_batches", 0))
                         _active_full_count = sum(1 for _mf in in_flight if in_flight_modes.get(_mf) == "FULL")
-                        _max_full_inflight = max(2, dispatch_cap // 2)
+                        _max_full_inflight = max(1, min(2, dispatch_cap // 3)) if dispatch_cap >= 3 else 1
                         _allow_ai_tuned_turn = (
                             (datasets is None)
-                            and (_producer_rr["ai_streak"] < 1)
-                            and ((_dispatched_turn % 3 == 0) or _daily_sim_guard["conserve_mode"])
+                            and (_producer_rr["ai_streak"] < 2)
+                            and ((_dispatched_turn % 2 == 0) or _daily_sim_guard["conserve_mode"])
                             and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"])
                         )
                         if not batch and _allow_ai_tuned_turn:
@@ -2847,7 +2847,7 @@ def run_headless_miner(
                                     batch = _afv2_holder["engine"]._top_up_full_batch(batch, _afv2_holder.get("catalog") or {}, eff_batch)
                                 except Exception:
                                     pass
-                        if not batch and reserve_retest_engine is not None:
+                        if not batch and reserve_retest_engine is not None and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"]):
                             try:
                                 batch = reserve_retest_engine.pop_next_batch(batch_size=eff_batch, job_types=("STAGE2_FULL_PROMOTE",))
                             except Exception as _s2_exc:
@@ -2982,7 +2982,7 @@ def run_headless_miner(
                                         batch = _af_fb_b
                                 except Exception:
                                     pass
-                        if not batch and reserve_retest_engine is not None and reserve_retest_engine.pending_count() > 0:
+                        if not batch and reserve_retest_engine is not None and reserve_retest_engine.pending_count() > 0 and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"]):
                             batch = reserve_retest_engine.pop_next_batch(batch_size=eff_batch)
                             if batch:
                                 _port_dispatched_cycle += 1
@@ -3545,3 +3545,5 @@ def run_p109_cooldown_and_rescue_hook(vault_db_path: str | Path, *, in_auth_cool
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+# P339_MINER_THROUGHPUT_SPEEDUP

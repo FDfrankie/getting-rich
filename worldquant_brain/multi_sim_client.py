@@ -1110,8 +1110,12 @@ def simulate_multi_alpha(
             if location.startswith("/"):
                 location = f"{base_url}{location}"
 
-            deadline = time.monotonic() + float(max_wait_seconds)
-            while time.monotonic() < deadline:
+            _poll_started = time.monotonic()
+            deadline = _poll_started + float(max_wait_seconds)
+            _hard_cap = _poll_started + float(max_wait_seconds) * 2.2
+            _grace_extended = False
+            _last_progress = -1.0
+            while True:
                 poll = _request_with_retry(client, "GET", location, max_retries=2)
                 p_code = int(getattr(poll, "status_code", 0) or 0)
                 if p_code == 200 and getattr(poll, "content", None):
@@ -1121,6 +1125,26 @@ def simulate_multi_alpha(
                         status = str(parent_data.get("status") or "").upper()
                         if status in ("COMPLETE", "COMPLETED", "WARNING", "ERROR", "FAIL", "FAILED"):
                             break
+                _now_m = time.monotonic()
+                if _now_m >= deadline:
+                    _cur_p_raw = parent_data.get("progress") if isinstance(parent_data, Mapping) else None
+                    try:
+                        _cur_p = float(_cur_p_raw) if _cur_p_raw is not None else 0.0
+                    except (TypeError, ValueError):
+                        _cur_p = 0.0
+                    if (
+                        _now_m < _hard_cap
+                        and float(max_wait_seconds) >= 30.0
+                        and float(poll_interval) >= 0.25
+                        and _cur_p > 0.0
+                        and _cur_p < 1.0
+                        and ((not _grace_extended) or (_cur_p > _last_progress + 0.01))
+                    ):
+                        _grace_extended = True
+                        _last_progress = _cur_p
+                        deadline = min(_hard_cap, _now_m + min(120.0, float(max_wait_seconds)))
+                    else:
+                        break
                 retry_after = poll.headers.get("Retry-After") if poll is not None else None
                 try:
                     sleep_s = float(retry_after) if retry_after else float(poll_interval)
@@ -1169,12 +1193,12 @@ def simulate_multi_alpha(
                 _prog_f = float(_p_prog)
             except (TypeError, ValueError):
                 _prog_f = None
-        _is_slow_timeout = ("MULTI_SIM_TIMEOUT" in err_msg) and (_prog_f is None or _prog_f < 0.65)
+        _is_slow_timeout = ("MULTI_SIM_TIMEOUT" in err_msg) and (_prog_f is None or _prog_f < 0.15)
         if _split_depth == 0 and len(items) >= 4 and ("429" not in err_msg) and ("AUTH" not in err_msg.upper()) and (("MULTI_SIM_TIMEOUT" not in err_msg) or _is_slow_timeout):
             from concurrent.futures import ThreadPoolExecutor
 
             _mid = len(items) // 2
-            _split_wait = min(240.0, max(120.0, float(max_wait_seconds or 240.0)))
+            _split_wait = min(300.0, max(180.0, float(max_wait_seconds or 240.0)))
             logger.warning("[P169_R3_SPLIT_RESCUE] Concurrent binary-splitting failed %d-alpha batch into %d + %d (wait=%.0fs)", len(items), _mid, len(items) - _mid, _split_wait)
             with ThreadPoolExecutor(max_workers=2) as _split_pool:
                 _fut_left = _split_pool.submit(
