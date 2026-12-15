@@ -295,12 +295,13 @@ class CrossSectionalStatArbRunner:
         leg_stop_loss_pct: float | None = None,
         leg_take_profit_pct: float | None = None,
         max_leg_loss_usdt: float | None = None,
-        min_rebalance_edge_bps: float = 7.0,
+        min_rebalance_edge_bps: float | None = None,
         alpha_mode: str | None = None,
     ) -> None:
         self.order_manager = order_manager
-        self.min_rebalance_edge_bps = max(0.0, float(min_rebalance_edge_bps))
-        _env_sl = float(os.getenv("STATARB_LEG_STOP_LOSS_PCT", "0.035") or "0.035")
+        _env_edge = float(os.getenv("CRYPTO_STATARB_MIN_EDGE_BPS", "12.0") or "12.0")
+        self.min_rebalance_edge_bps = max(0.0, float(min_rebalance_edge_bps if min_rebalance_edge_bps is not None else _env_edge))
+        _env_sl = float(os.getenv("STATARB_LEG_STOP_LOSS_PCT", "0.025") or "0.025")
         self.leg_stop_loss_pct = max(0.015, min(0.25, float(leg_stop_loss_pct if leg_stop_loss_pct is not None else _env_sl)))
         _env_tp = float(os.getenv("STATARB_LEG_TAKE_PROFIT_PCT", "0.10") or "0.10")
         self.leg_take_profit_pct = max(0.04, min(0.50, float(leg_take_profit_pct if leg_take_profit_pct is not None else _env_tp)))
@@ -496,10 +497,10 @@ class CrossSectionalStatArbRunner:
             if abs(delta_notional) < self.min_trade_notional_usdt:
                 continue
             if cur_notional != 0.0 and (cur_notional * target_notional) > 0.0:
-                if abs(delta_notional) < (0.25 * abs(cur_notional)):
+                if abs(delta_notional) < (0.35 * abs(cur_notional)):
                     continue
                 if self.min_rebalance_edge_bps > 0.0 and abs(float(w)) * 100.0 < (self.min_rebalance_edge_bps * 0.10):
-                    if abs(delta_notional) < (0.40 * abs(cur_notional)):
+                    if abs(delta_notional) < (0.50 * abs(cur_notional)):
                         continue
             spec = get_instrument_spec(sym)
             try:
@@ -515,6 +516,7 @@ class CrossSectionalStatArbRunner:
             )
             try:
                 _placed_maker = False
+                _maker_rejected_post_only = False
                 _om = getattr(self, "order_manager", None)
                 if callable(getattr(adapter, "fetch_ticker", None)):
                     try:
@@ -522,23 +524,38 @@ class CrossSectionalStatArbRunner:
                         _b = float(_tkr.get("bid") or 0.0)
                         _a = float(_tkr.get("ask") or 0.0)
                         _tk = max(float(getattr(spec, "price_tick", 0.0) or getattr(spec, "tick_size", 0.0) or 0.0), 1e-8)
-                        _lim_px = (min(_b, _a - _tk) if _b > 0 and _a > 0 else (px - _tk)) if side == "BUY" else (max(_a, _b + _tk) if _b > 0 and _a > 0 else (px + _tk))
-                        if hasattr(spec, "normalize_price") and _lim_px > 0.0:
-                            _lim_px = float(spec.normalize_price(_lim_px))
-                        if _lim_px > 0.0:
+                        for _gtx_try in (1, 3):
+                            _step_tk = _tk * float(_gtx_try)
+                            _lim_px = (min(_b, _a - _step_tk) if _b > 0 and _a > 0 else (px - _step_tk)) if side == "BUY" else (max(_a, _b + _step_tk) if _b > 0 and _a > 0 else (px + _step_tk))
+                            if hasattr(spec, "normalize_price") and _lim_px > 0.0:
+                                _lim_px = float(spec.normalize_price(_lim_px))
+                            if _lim_px <= 0.0:
+                                break
                             if _om is not None and hasattr(_om, "execute_with_idempotency"):
                                 _m_res = _om.execute_with_idempotency(
                                     client=adapter, symbol=sym, side=side, order_type="limit", amount=qty,
                                     price=_lim_px, reduce_only=reduce_only, post_only=True, time_in_force="GTX",
-                                    client_tag=f"sa_gtx_{int(now_ts // 60)}_{sym}",
+                                    client_tag=f"sa_gtx_{_gtx_try}_{int(now_ts // 60)}_{sym}",
                                 )
                             else:
                                 _m_res = adapter.place_order(symbol=sym, side=side, order_type="limit", amount=qty, price=_lim_px, reduce_only=reduce_only, post_only=True, time_in_force="GTX")
                             if isinstance(_m_res, dict) and _m_res.get("success") is not False:
                                 ord_res = _m_res
                                 _placed_maker = True
+                                break
+                            _m_err = str((_m_res or {}).get("error") or (_m_res or {}).get("message") or "").lower() if isinstance(_m_res, dict) else ""
+                            if "-5022" in _m_err or "post only" in _m_err:
+                                _maker_rejected_post_only = True
+                                continue
+                            ord_res = _m_res if isinstance(_m_res, dict) else {"success": False, "error": "maker_failed"}
+                            _placed_maker = True
+                            break
                     except Exception:
                         _placed_maker = False
+                if not _placed_maker and _maker_rejected_post_only:
+                    if bot_logger:
+                        bot_logger.info(f"[STATARB_MAKER_SKIP] {sym} {side} skipped market fallback after GTX post-only reject to protect fees")
+                    continue
                 if not _placed_maker:
                     if _om is not None and hasattr(_om, "execute_with_idempotency"):
                         ord_res = _om.execute_with_idempotency(
@@ -556,9 +573,28 @@ class CrossSectionalStatArbRunner:
                         )
                 else:
                     executed += 1
-                    _ord_status = str(ord_res.get("status") or "").strip().lower() if isinstance(ord_res, dict) else ""
-                    _ord_filled = float(ord_res.get("filled") or 0.0) if isinstance(ord_res, dict) else 0.0
-                    if _placed_maker and _ord_status in {"open", "new", "accepted", "pending"} and _ord_filled <= 0.0:
+                    _raw_nested = ord_res.get("raw") if (isinstance(ord_res, dict) and isinstance(ord_res.get("raw"), Mapping)) else {}
+                    _nested_ord = (
+                        ord_res.get("order")
+                        if (isinstance(ord_res, dict) and isinstance(ord_res.get("order"), Mapping))
+                        else (_raw_nested.get("order") if isinstance(_raw_nested.get("order"), Mapping) else {})
+                    )
+                    _ord_state = str(ord_res.get("state") or "").strip().lower() if isinstance(ord_res, dict) else ""
+                    _ord_status = (
+                        str(ord_res.get("status") or _nested_ord.get("status") or _ord_state or "").strip().lower()
+                        if isinstance(ord_res, dict)
+                        else ""
+                    )
+                    try:
+                        _ord_filled = float(
+                            (ord_res.get("filled") if isinstance(ord_res, dict) else None)
+                            or _nested_ord.get("executedQty")
+                            or _nested_ord.get("filled")
+                            or 0.0
+                        )
+                    except (TypeError, ValueError):
+                        _ord_filled = 0.0
+                    if _placed_maker and (_ord_state == "acknowledged" or _ord_status in {"open", "new", "accepted", "pending", "acknowledged"}) and _ord_filled <= 0.0:
                         if bot_logger:
                             bot_logger.info(f"[STATARB_MAKER_OPEN] {sym} {side} qty={qty} status={_ord_status}; awaiting fill")
                     else:
@@ -596,10 +632,19 @@ class CrossSectionalStatArbRunner:
         reason: str = "statarb_rebalance",
     ) -> dict[str, Any]:
         """P270: Record StatArb order (with fee) and closing trade_log (net PnL) into SQLite."""
+        raw_wrap = ord_res.get("raw") if isinstance(ord_res.get("raw"), Mapping) else {}
+        nested_ord = (
+            ord_res.get("order")
+            if isinstance(ord_res.get("order"), Mapping)
+            else (raw_wrap.get("order") if isinstance(raw_wrap.get("order"), Mapping) else {})
+        )
         raw_fill_px = (
-            ord_res.get("average")
+            nested_ord.get("avgPrice")
+            or nested_ord.get("average")
+            or ord_res.get("average")
             or ord_res.get("fill_price")
             or ord_res.get("price")
+            or nested_ord.get("price")
             or ref_px
         )
         try:
@@ -610,7 +655,7 @@ class CrossSectionalStatArbRunner:
         if not np.isfinite(fill_px) or fill_px <= 0.0:
             return {"order_recorded": False, "close_recorded": False, "fee_usdt": 0.0, "net_pnl_usdt": 0.0}
         notional = abs(float(qty) * fill_px)
-        fee_obj = ord_res.get("fee")
+        fee_obj = ord_res.get("fee") or nested_ord.get("fee")
         fee_usdt = 0.0
         if isinstance(fee_obj, Mapping) and fee_obj.get("cost") is not None:
             try:
@@ -618,16 +663,24 @@ class CrossSectionalStatArbRunner:
                 fee_usdt = _fc if np.isfinite(_fc) else 0.0
             except (TypeError, ValueError):
                 fee_usdt = 0.0
-        elif ord_res.get("fee_usdt") is not None:
+        elif ord_res.get("fee_usdt") is not None or nested_ord.get("fee_paid") is not None:
             try:
-                _fc = abs(float(ord_res.get("fee_usdt") or 0.0))
+                _fc = abs(float(ord_res.get("fee_usdt") if ord_res.get("fee_usdt") is not None else nested_ord.get("fee_paid") or 0.0))
                 fee_usdt = _fc if np.isfinite(_fc) else 0.0
             except (TypeError, ValueError):
                 fee_usdt = 0.0
         if fee_usdt <= 0.0 and notional > 0.0:
             fee_rate = 0.0002 if is_maker else 0.0005
             fee_usdt = notional * fee_rate
-        exch_oid = str(ord_res.get("order_id") or ord_res.get("id") or "")
+        exch_oid = str(
+            ord_res.get("exchange_order_id")
+            or raw_wrap.get("exchange_order_id")
+            or nested_ord.get("orderId")
+            or nested_ord.get("id")
+            or ord_res.get("order_id")
+            or ord_res.get("id")
+            or ""
+        ).strip()
         order_type = "limit" if is_maker else "market"
 
         persisted = {"order_recorded": False, "close_recorded": False, "fee_usdt": round(fee_usdt, 6), "net_pnl_usdt": 0.0}
@@ -657,16 +710,29 @@ class CrossSectionalStatArbRunner:
                     net_pnl = gross_pnl - close_fee
                     pnl_pct = ((fill_px - entry_px) / entry_px) * 100.0 * direction
                     action_lbl = "CLOSE_LONG" if cur_qty > 0.0 else "CLOSE_SHORT"
-                    svc.record_trade_log(
-                        symbol=sym,
-                        action=action_lbl,
-                        side=side,
-                        price=round(fill_px, 6),
-                        amount=round(closed_qty, 6),
-                        pnl=round(net_pnl, 4),
-                        pnl_pct=round(pnl_pct, 4),
-                        reason=reason,
-                    )
+                    try:
+                        svc.record_trade_log(
+                            symbol=sym,
+                            action=action_lbl,
+                            side=side,
+                            price=round(fill_px, 6),
+                            amount=round(closed_qty, 6),
+                            pnl=round(net_pnl, 4),
+                            pnl_pct=round(pnl_pct, 4),
+                            reason=reason,
+                            exchange_order_id=exch_oid or None,
+                        )
+                    except TypeError:
+                        svc.record_trade_log(
+                            symbol=sym,
+                            action=action_lbl,
+                            side=side,
+                            price=round(fill_px, 6),
+                            amount=round(closed_qty, 6),
+                            pnl=round(net_pnl, 4),
+                            pnl_pct=round(pnl_pct, 4),
+                            reason=reason,
+                        )
                     persisted["close_recorded"] = True
                     persisted["net_pnl_usdt"] = round(net_pnl, 4)
         except Exception as _rec_exc:

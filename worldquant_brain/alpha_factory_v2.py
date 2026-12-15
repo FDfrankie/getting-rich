@@ -342,6 +342,35 @@ def _arch_vneut_trunc_hump(x: str, grp: str, win: int, reg: str) -> tuple[str, i
     return f"hump(group_neutralize({orth}, {grp}), hump=0.002)", 4
 
 
+def _pp_grp_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"group_rank(vector_neut(ts_zscore({x}, {min(63, max(20, win))}), returns), {grp})", 4
+
+
+def _pp_hump_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"hump(vector_neut(group_rank({x}, {grp}), rank(returns)), hump=0.002)", 4
+
+
+def _pp_decay_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"ts_decay_linear(vector_neut(ts_rank({x}, {min(63, max(20, win))}), returns), 6)", 4
+
+
+def _pp_trade_when_grp(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"trade_when(greater(volume, adv20), group_rank({x}, {grp}), -1)", 4
+
+
+def _pp_target_tvr_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"ts_target_tvr_decay(vector_neut(group_neutralize(rank({x}), {grp}), rank(returns)), lambda_min=0, lambda_max=1, target_tvr=0.14)", 0
+
+
+POWER_POOL_ORTHO_ARCHETYPES: tuple[tuple[str, Callable[[str, str, int, str], tuple[str, int]]], ...] = (
+    ("PP01_pp_grp_vneut", _pp_grp_vneut),
+    ("PP02_pp_hump_vneut", _pp_hump_vneut),
+    ("PP03_pp_decay_vneut", _pp_decay_vneut),
+    ("PP04_pp_tw_grp", _pp_trade_when_grp),
+    ("PP05_pp_tvr_vneut", _pp_target_tvr_vneut),
+)
+
+
 _KB_SEED_CACHE: dict[str, Any] = {"ts": 0.0, "mtime": -1.0, "seeds": []}
 _FB_WEIGHTS_CACHE: dict[str, Any] = {"ts": 0.0, "mtime": -1.0, "data": {}}
 _USA_D0_PRIORITY_AFTER_UTC = "2026-12-16T00:05:00+00:00"
@@ -1094,12 +1123,13 @@ class AlphaFactoryV2:
         rows = conn.execute(
             f"SELECT {', '.join(sels)} FROM brain_candidate_pool b {' '.join(joins)} "
             "WHERE (UPPER(b.status) = 'FAILED_CORR' AND b.sharpe >= 1.80 AND b.fitness >= 1.15) "
-            "   OR (UPPER(b.status) IN ('CONSULTANT_RESERVE', 'PENDING') AND b.sharpe >= 1.48 AND b.sharpe < 1.58 AND b.fitness >= 1.05) "
-            "   OR (UPPER(b.status) IN ('CONSULTANT_RESERVE', 'PENDING') AND b.sharpe >= 1.65 AND b.fitness >= 0.85 AND b.fitness < 1.00) "
-            "ORDER BY b.sharpe DESC LIMIT 36"
+            "   OR (UPPER(b.status) = 'FAILED_CHECKS' AND b.sharpe >= 1.75 AND b.fitness >= 1.15 AND LENGTH(b.expression) <= 250) "
+            "   OR (UPPER(b.status) IN ('CONSULTANT_RESERVE', 'PENDING', 'STALE_PENDING_REVIEW') AND b.sharpe >= 1.48 AND b.fitness >= 0.85) "
+            "ORDER BY b.sharpe DESC LIMIT 48"
         ).fetchall()
         seeded = 0
         core_retry_counts: dict[tuple[str, str], int] = {}
+        _blue_transplant_regs = ("GBR", "EUR", "IND", "ASI", "GLB")
         from worldquant_brain.corr_immune import core_signal_signature, extract_data_fields
         for r in rows:
             if seeded >= max_seed:
@@ -1130,7 +1160,7 @@ class AlphaFactoryV2:
             cfg = REGION_CONFIGS[reg]
             cur_neut = str(sett_obj.get("neutralization") or "SUBINDUSTRY").upper()
 
-            if st == "FAILED_CORR":
+            if st in ("FAILED_CORR", "FAILED_CHECKS", "STALE_PENDING_REVIEW"):
                 alt_neuts = [n for n in ("CROWDING", "STATISTICAL", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM", "FAST") if n in cfg["neuts"] and n != cur_neut]
                 cands: list[tuple[str, str, dict[str, Any]]] = []
                 if alt_neuts:
@@ -1149,14 +1179,27 @@ class AlphaFactoryV2:
                         peer_expr = wrap_field_safe(peers[0][0], vec_op="vec_avg", backfill=60)
                     else:
                         peer_expr = "rank(log(cap + 1.0))"
-                    v_expr = f"group_neutralize(vector_neut(winsorize(rank({expr}), std=3.5), {peer_expr}), industry)"
-                    if not contains_turnover_wrapper(v_expr):
-                        v_expr = f"ts_target_tvr_decay({v_expr}, lambda_min=0, lambda_max=1, target_tvr=0.16)"
+                    _vn_op_cnt = len(_FUNC_RE.findall(expr))
+                    if _vn_op_cnt <= 5 and len(expr_fields) <= 2:
+                        v_expr = f"hump(vector_neut({expr}, {peer_expr}), hump=0.002)"
+                    else:
+                        v_core = f"group_neutralize(vector_neut(winsorize(rank({expr}), std=3.5), {peer_expr}), industry)"
+                        v_expr = v_core if contains_turnover_wrapper(v_core) else f"ts_target_tvr_decay({v_core}, lambda_min=0, lambda_max=1, target_tvr=0.16)"
                     s_vn = _sanitize_settings(reg, neut=alt_neuts[0] if alt_neuts else cfg["neuts"][0], decay=4, quick_mode=False, dataset_id=ds_val, nan_handling="ON")
                     s_vn["truncation"] = 0.05
                     cands.append((v_expr, "DB_CORR_VNEUT_ORTHOG", s_vn))
+                if reg == "USA" and len(_FUNC_RE.findall(expr)) <= 8 and ds_val in ("pv1", "fundamental6", "model240", "model176", "corr_rescue"):
+                    _t_reg = _blue_transplant_regs[seeded % len(_blue_transplant_regs)]
+                    _t_cfg = REGION_CONFIGS[_t_reg]
+                    _t_sett = _sanitize_settings(_t_reg, neut=_t_cfg["neuts"][0], decay=6, quick_mode=False, dataset_id=ds_val, nan_handling="ON")
+                    _t_sett["truncation"] = 0.05
+                    cands.append((expr, f"BLUE_TRANSPLANT_{_t_reg}", _t_sett))
                 for c_expr, c_arch, c_sett in cands:
                     if len(_FUNC_RE.findall(c_expr)) > 58:
+                        continue
+                    _c_reg = str(c_sett.get("region") or reg).upper()
+                    _c_expr_fields = {f.lower() for f in extract_data_fields(c_expr)}
+                    if any((_c_reg, cf) in self._quarantined_fields for cf in _c_expr_fields):
                         continue
                     if self._enqueue_item(
                         conn,
@@ -1294,10 +1337,10 @@ class AlphaFactoryV2:
     ) -> list[str]:
         """Rank non-quarantined datasets for `region` combining reliability tier + UCB1 bandit score."""
         now_ts = time.time()
-        stats_map: dict[str, tuple[int, float, int, float]] = defaultdict(lambda: (0, 0.0, 0, 0.0))
+        stats_map: dict[str, tuple[int, float, int, int, float]] = defaultdict(lambda: (0, 0.0, 0, 0, 0.0))
         total_pulls = 1
         for r in conn.execute(
-            "SELECT dataset_id, SUM(pulls) AS p, SUM(reward_sum) AS rs, SUM(hits) AS h, MIN(pruned_until) AS pu "
+            "SELECT dataset_id, SUM(pulls) AS p, SUM(reward_sum) AS rs, SUM(hits) AS h, SUM(usable) AS u, MAX(pruned_until) AS pu "
             "FROM afv2_bandit_arms WHERE region = ? GROUP BY dataset_id",
             (region.upper(),),
         ).fetchall():
@@ -1305,9 +1348,10 @@ class AlphaFactoryV2:
             p = int(r["p"] or 0)
             rs = float(r["rs"] or 0.0)
             h = int(r["h"] or 0)
+            u = int(r["u"] or 0)
             pu = float(r["pu"] or 0.0)
             total_pulls += p
-            stats_map[ds] = (p, rs, h, pu)
+            stats_map[ds] = (p, rs, h, u, pu)
 
         missing_pyramid_cats: set[str] = set()
         dp_dir = Path(__file__).resolve().parents[1] / "data_persistence"
@@ -1357,20 +1401,23 @@ class AlphaFactoryV2:
             pass
 
         osmosis_target_reg = reg_u_target in ("EUR", "GBR", "IND", "ASI", "GLB", "USA")
-        scored: list[tuple[int, float, str]] = []
+        active_scored: list[tuple[int, float, str]] = []
+        pruned_scored: list[tuple[int, float, str]] = []
         for ds in dataset_ids:
             if self._is_dataset_quarantined(region, ds):
                 continue
             tier = _dataset_priority_tier(ds)
-            p, rs, h, pu = stats_map.get(ds, (0, 0.0, 0, 0.0))
+            p, rs, h, u, pu = stats_map.get(ds, (0, 0.0, 0, 0, 0.0))
             if p == 0:
                 score = 2.6 + random.random() * 0.25
             else:
                 hit_rate = h / float(max(1, p))
-                score = (rs / float(p)) + (2.0 * hit_rate) + 1.15 * math.sqrt(math.log(float(total_pulls + 1)) / float(p))
-            if (p >= 24 and h == 0) or (pu > now_ts and h == 0):
-                tier = max(tier, 4)
-                score -= 6.0
+                usable_bonus = min(3.0, float(u) * 0.5)
+                score = (rs / float(p)) + (3.0 * hit_rate) + usable_bonus + 1.15 * math.sqrt(math.log(float(total_pulls + 1)) / float(p))
+            is_dead_ds = ((p >= 20 and h == 0) or (pu > now_ts and h == 0)) and ds not in ("fundamental6", "model240", "model176", "model237", "fundamental110")
+            if is_dead_ds:
+                tier = max(tier, 5)
+                score -= 10.0
             cat = _infer_dataset_category(ds)
             sub_cnt = cat_submitted.get(cat, 0)
             if sub_cnt == 2:
@@ -1385,9 +1432,14 @@ class AlphaFactoryV2:
                 score += 1.25
             if valid_ds_fields and ds in valid_ds_fields and hasattr(self, "_corr_immune"):
                 score -= self._corr_immune.dataset_corr_penalty(reg_u_target, valid_ds_fields[ds])
-            scored.append((tier, -score, ds))
-        scored.sort()
-        return [ds for _, _, ds in scored]
+            if is_dead_ds:
+                pruned_scored.append((tier, -score, ds))
+            else:
+                active_scored.append((tier, -score, ds))
+        active_scored.sort()
+        pruned_scored.sort()
+        chosen_scored = active_scored if active_scored else pruned_scored
+        return [ds for _, _, ds in chosen_scored]
 
     def _rotate_weighted_neuts(self, reg_u: str, neuts: Sequence[str], fb_w: Mapping[str, Any]) -> str:
         pool = list(neuts)
@@ -1484,9 +1536,12 @@ class AlphaFactoryV2:
                 nan_handling=batch_nan,
             )
 
-            archs = list(SINGLE_FIELD_ARCHETYPES)
+            archs = list(POWER_POOL_ORTHO_ARCHETYPES) + list(SINGLE_FIELD_ARCHETYPES)
             random.shuffle(archs)
-            if float(fb_w.get("corr_pressure", 0.0)) >= 0.25:
+            if reg_u in ("GBR", "EUR", "IND", "ASI", "GLB", "USA") and (self._dispatch_counter % 2 == 0):
+                _pp_ids = {p_id for p_id, _ in POWER_POOL_ORTHO_ARCHETYPES}
+                archs.sort(key=lambda item: (0 if str(item[0]) in _pp_ids else 1))
+            elif float(fb_w.get("corr_pressure", 0.0)) >= 0.25:
                 _ortho_ids = {
                     "A22_vneut_trunc_hump",
                     "A21_target_tvr_orthog",
@@ -1576,6 +1631,10 @@ class AlphaFactoryV2:
                         )
                         if reg_u == "CHN":
                             kbe = _wrap_chn_limit_guard(kbe, reg_u)
+                        from worldquant_brain.corr_immune import extract_data_fields as _af_extract_fields
+                        _kbe_fields = {f.lower() for f in _af_extract_fields(kbe)}
+                        if any((reg_u, kf) in self._quarantined_fields for kf in _kbe_fields):
+                            continue
                         kbe_sh = _canonical_hash(
                             reg_u,
                             batch_sett["universe"],

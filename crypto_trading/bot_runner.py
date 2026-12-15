@@ -325,11 +325,16 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 if abs(_p290_proj_net) > _p290_net_cap and abs(_p290_proj_net) > abs(_p290_cur_net):
                     _p290_headroom = max(0.0, _p290_net_cap - (_p290_order_sign * _p290_cur_net))
                     _p290_capped_amt = _p290_headroom / current_price
-                    _p290_step = float(getattr(_spec, "quantity_step", 0.0) or 0.0)
-                    if _p290_step > 0.0:
-                        _p290_capped_amt = float(_P290Dec(str(_p290_capped_amt)).quantize(_P290Dec(str(_p290_step)), rounding=_P290RD))
                     _p290_min_notional = float(getattr(_spec, "min_notional", 5.0) or 5.0)
-                    if _p290_capped_amt < min_qty or (_p290_capped_amt * current_price) < _p290_min_notional:
+                    _p290_practical_floor = max(_p290_min_notional * 2.0, 15.0)
+                    try:
+                        _p290_capped_amt = float(_spec.normalize_quantity(_p290_capped_amt)) if _p290_capped_amt > 0.0 else 0.0
+                    except Exception:
+                        _p290_step_dec = getattr(_spec, "quantity_step", None)
+                        if _p290_step_dec is not None and float(_p290_step_dec) > 0.0:
+                            _d_step = _p290_step_dec if isinstance(_p290_step_dec, _P290Dec) else _P290Dec(str(_p290_step_dec))
+                            _p290_capped_amt = float((_P290Dec(str(max(0.0, _p290_capped_amt))) / _d_step).to_integral_value(rounding=_P290RD) * _d_step)
+                    if _p290_capped_amt < min_qty or (_p290_capped_amt * current_price) < _p290_practical_floor:
                         self.log(
                             f"⛔ [P290 組合淨敞口攔截] {order_side} {amount:.4f} {self.symbol}: "
                             f"cur_net={_p290_cur_net:.2f}, proj_net={_p290_proj_net:.2f}, cap=±{_p290_net_cap:.2f}"
@@ -629,24 +634,66 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             f"⚠️ [交易所平倉同步] {self.symbol} 收到 -2022 ReduceOnly 拒絕 ({err_reason})，核對交易所實際持倉..."
                         )
                         try:
-                            rem_qty = 0.0
+                            def _norm_pos_sym(s_val: Any) -> str:
+                                s_up = str(s_val or "").strip().upper().split(":")[0]
+                                return s_up.replace("/", "").replace("_", "")
+
+                            _self_key = _norm_pos_sym(self.symbol)
+                            rem_signed = 0.0
+                            _found_pos = False
                             if hasattr(self.exchange_adapter, "get_position"):
                                 pos_info = self.exchange_adapter.get_position(self.symbol)
-                                rem_qty = abs(float((pos_info or {}).get("contracts") or (pos_info or {}).get("amount") or 0.0))
-                            elif hasattr(self.exchange_adapter, "get_positions"):
+                                if isinstance(pos_info, dict) and pos_info:
+                                    _raw_q = float(pos_info.get("contracts") or pos_info.get("amount") or pos_info.get("positionAmt") or 0.0)
+                                    _p_side = str(pos_info.get("side") or "").strip().lower()
+                                    if _p_side == "short" and _raw_q > 0:
+                                        _raw_q = -_raw_q
+                                    rem_signed = _raw_q
+                                    _found_pos = True
+                            if not _found_pos and hasattr(self.exchange_adapter, "fetch_positions"):
+                                for _p in (self.exchange_adapter.fetch_positions() or []):
+                                    if not isinstance(_p, dict):
+                                        continue
+                                    if _norm_pos_sym(_p.get("symbol")) == _self_key:
+                                        _raw_q = float(_p.get("contracts") or _p.get("amount") or _p.get("positionAmt") or 0.0)
+                                        _p_side = str(_p.get("side") or "").strip().lower()
+                                        if _p_side == "short" and _raw_q > 0:
+                                            _raw_q = -_raw_q
+                                        rem_signed += _raw_q
+                                        _found_pos = True
+                            if not _found_pos and hasattr(self.exchange_adapter, "get_positions"):
                                 for _p in (self.exchange_adapter.get_positions() or []):
-                                    if str(_p.get("symbol") or "") == self.symbol:
-                                        rem_qty += abs(float(_p.get("contracts") or _p.get("amount") or 0.0))
-                            if rem_qty <= 1e-8:
-                                self.position = 0.0
-                                self.position_side = "FLAT"
-                                self.entry_price = 0.0
-                                self.entry_fee_usdt = 0.0
-                                self.partial_tp_taken = False
-                                self.pyramided = False
+                                    if not isinstance(_p, dict):
+                                        continue
+                                    if _norm_pos_sym(_p.get("symbol")) == _self_key:
+                                        _raw_q = float(_p.get("contracts") or _p.get("amount") or _p.get("positionAmt") or 0.0)
+                                        _p_side = str(_p.get("side") or "").strip().lower()
+                                        if _p_side == "short" and _raw_q > 0:
+                                            _raw_q = -_raw_q
+                                        rem_signed += _raw_q
+                                        _found_pos = True
+                            rem_qty = abs(rem_signed)
+                            _remote_side = "LONG" if rem_signed > 1e-8 else ("SHORT" if rem_signed < -1e-8 else "FLAT")
+                            _wrong_direction = (order_side == "BUY" and _remote_side == "LONG") or (order_side == "SELL" and _remote_side == "SHORT")
+                            if rem_qty <= 1e-8 or _wrong_direction:
+                                self._reset_flat_state()
                                 self.sync.update_position(symbol=self.symbol, side="FLAT", contracts=0.0, entry_price=0.0)
-                                self.log(f"✅ [持倉已對齊歸零] {self.symbol} 交易所已無持倉，解除重複 ReduceOnly 重試。")
+                                self.log(f"✅ [持倉已對齊歸零] {self.symbol} 交易所無可平對向倉位 (remote={_remote_side}:{rem_qty:.4f})，解除 ReduceOnly 重試。")
                                 return False
+                            if hasattr(self.exchange_adapter, "fetch_open_orders") and hasattr(self.exchange_adapter, "cancel_order"):
+                                try:
+                                    for _oo in (self.exchange_adapter.fetch_open_orders(self.symbol) or []):
+                                        if isinstance(_oo, dict) and (_oo.get("reduceOnly") or (_oo.get("info") or {}).get("reduceOnly")):
+                                            _ooid = _oo.get("id") or _oo.get("orderId")
+                                            if _ooid:
+                                                self.exchange_adapter.cancel_order(_ooid, self.symbol)
+                                except Exception as _oo_exc:
+                                    _logger.debug("Cancel blocking reduceOnly orders failed: %s", _oo_exc)
+                            if rem_qty < float(self.position or 0.0):
+                                self.position = rem_qty
+                                self.position_side = _remote_side
+                                self.sync.update_position(symbol=self.symbol, side=self.position_side, contracts=self.position, entry_price=self.entry_price)
+                                self.log(f"🔄 [持倉數量對齊] {self.symbol} 縮減待平倉量為交易所實際持倉 {rem_qty:.4f}")
                         except Exception as _reconcile_exc:
                             self.log(f"⚠️ [持倉核對失敗] {_reconcile_exc}")
                     self.log(

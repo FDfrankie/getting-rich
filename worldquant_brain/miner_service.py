@@ -309,14 +309,27 @@ def dedup_and_filter_dispatch_batch(
     recent_canon_window: dict[tuple[str, str, str], float] | None = None,
     canon_cooldown_sec: float = 1800.0,
     corr_immune: Any = None,
+    quarantined_fields: set[tuple[str, str]] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    '''P110+P245 Unified Pre-Dispatch Gate: drop nested turnover wrappers, short-window canon repeats, exact duplicates, and same-region CORR clones.'''
+    '''P110+P245 Unified Pre-Dispatch Gate: drop nested turnover wrappers, quarantined fields, short-window canon repeats, exact duplicates, and same-region CORR clones.'''
     from worldquant_brain.canonical_ast import parse_fastexpr
-    from worldquant_brain.corr_immune import core_signal_signature
+    from worldquant_brain.corr_immune import core_signal_signature, extract_data_fields
     from worldquant_brain.fastexpr_linter import has_nested_turnover_wrapper
     from worldquant_brain.throughput_and_prescreen import PreFlightAlphaScreener, get_feedback_circuit_breaker
 
     _p312_cb = get_feedback_circuit_breaker()
+    _q_fields = set(quarantined_fields or ())
+    if not _q_fields and corr_immune is not None and getattr(corr_immune, "db_path", None):
+        try:
+            with managed_connection(str(corr_immune.db_path), timeout=2.0) as _qconn:
+                _qt = {r[0] for r in _qconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "afv2_quarantine" in _qt:
+                    for _qr in _qconn.execute("SELECT field_name FROM afv2_quarantine WHERE field_name LIKE 'fld:%'").fetchall():
+                        _parts = str(_qr[0] or "").split(":", 2)
+                        if len(_parts) == 3 and _parts[2]:
+                            _q_fields.add((_parts[1].upper(), _parts[2].lower()))
+        except Exception as _q_load_exc:
+            _logger.debug("Quarantined fields load skipped: %s", _q_load_exc)
     kept: list[dict[str, Any]] = []
     dropped = 0
     now_wall = time.time()
@@ -335,6 +348,11 @@ def dedup_and_filter_dispatch_batch(
             continue
         sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
         reg = str(sett.get("region") or "USA").strip().upper() or "USA"
+        if _q_fields:
+            _expr_flds = {f.lower() for f in extract_data_fields(expr)}
+            if any((reg, ef) in _q_fields for ef in _expr_flds):
+                dropped += 1
+                continue
         univ = str(sett.get("universe") or "TOP3000").strip().upper() or "TOP3000"
         dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
         neut = str(sett.get("neutralization") or "SUBINDUSTRY").strip().upper() or "SUBINDUSTRY"

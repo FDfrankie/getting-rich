@@ -1572,11 +1572,27 @@ class BrainSubmitAPIMixin:
             ),
         )
         if is_consultant_mode_enabled() and _slot2_min_buffer > 0:
-            _elite_buf_cnt = sum(
-                1
+            _row_elite_ids = {
+                str(r["alpha_id"])
                 for r in rows
                 if safe_float(r["sharpe"], 0.0) >= 1.80 and safe_float(r["fitness"], 0.0) >= 1.20
-            )
+            }
+            _archive_elite_ids: set[str] = set()
+            try:
+                _cb = open_managed_connection(db_p, timeout=5.0)
+                try:
+                    for _ar_row in _cb.execute(
+                        "SELECT alpha_id FROM qualified_alpha_archive "
+                        "WHERE UPPER(COALESCE(submit_status,'')) = 'CONSULTANT_RESERVE' "
+                        "AND COALESCE(sharpe, 0.0) >= 1.80 AND COALESCE(fitness, 0.0) >= 1.20 "
+                        "AND alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)"
+                    ).fetchall():
+                        _archive_elite_ids.add(str(_ar_row[0]))
+                finally:
+                    _cb.close()
+            except Exception as _ab_exc:
+                logger.debug("Slot2 reserve buffer query skipped: %s", _ab_exc)
+            _elite_buf_cnt = len(_row_elite_ids | _archive_elite_ids)
             if _elite_buf_cnt < _slot2_min_buffer:
                 _p173_elite_max = min(_p173_elite_max, _p173_elite_base)
                 remaining = max(0, _p173_elite_max - _p173_already_today)
