@@ -280,3 +280,74 @@ def test_p378_elite_yield_boost_guards(tmp_path: Path, monkeypatch) -> None:
         poll_interval=0.25,
     )
     assert all(r["success"] is True and r["sharpe"] == 1.72 for r in res)
+
+
+def test_corr_immune_blocks_uncached_volatility_and_universe_unit_field(tmp_path: Path) -> None:
+    from worldquant_brain.corr_immune import is_expression_region_compatible, load_region_field_index
+    from worldquant_brain.fastexpr_linter import lint_fastexpr
+
+    fc = tmp_path / "region_fields_cache.json"
+    fc.write_text(
+        json.dumps(
+            {
+                "regions": {
+                    "GBR": {
+                        "pv1": ["close", "vwap", "returns"],
+                        "analyst1": ["anl_est"],
+                        "model1": ["m1_sig"],
+                        "fundamental1": ["eps"],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    fidx = load_region_field_index(cache_path=fc)
+    ok_hv, rsn_hv = is_expression_region_compatible("GBR", "rank(historical_volatility_180 / close)", fidx)
+    assert ok_hv is False and "SPARSE_REGION_FIELD_MISSING:GBR:historical_volatility_180" in rsn_hv
+
+    l_bad = lint_fastexpr("rank(top200)", {"region": "USA", "universe": "TOP3000", "delay": 1, "neutralization": "SUBINDUSTRY"}, consultant_mode=True)
+    assert l_bad["ok"] is False and "FE21" in l_bad["rules_triggered"]
+
+    l_tw = lint_fastexpr("trade_when(top500 > 0, rank(close), -1)", {"region": "USA", "universe": "TOP3000", "delay": 1, "neutralization": "SUBINDUSTRY"}, consultant_mode=True)
+    assert "FE21" not in l_tw["rules_triggered"]
+
+
+def test_reserve_retest_infers_chn_and_skips_cross_region_usa_leaks(tmp_path: Path, monkeypatch) -> None:
+    from worldquant_brain.reserve_retest_engine import ReserveRetestEngine
+
+    fc = tmp_path / "empty_fc.json"
+    fc.write_text(json.dumps({"regions": {}}), encoding="utf-8")
+    monkeypatch.setenv("QUANT_LOCAL_STATE_DIR", str(tmp_path))
+
+    db_p = tmp_path / "vault.db"
+    eng = ReserveRetestEngine(db_p)
+    eng.enqueue_job(
+        expression="if_else(abs(returns) < 0.095, rank(close / vwap), 0)",
+        settings={"region": "USA", "universe": "TOP3000", "delay": 1, "simulationMode": "FULL"},
+        job_type="RESERVE_FULL_RETEST",
+        priority=99.0,
+        source_alpha_id="CHN_LEAK",
+    )
+    eng.enqueue_job(
+        expression="rank(close / vwap)",
+        settings={"region": "USA", "universe": "TOP3000", "delay": 1, "simulationMode": "FULL"},
+        job_type="RESERVE_FULL_RETEST",
+        priority=50.0,
+        source_alpha_id="CLEAN_USA",
+    )
+    popped = eng.pop_next_batch(batch_size=5, job_types=("RESERVE_FULL_RETEST",))
+    assert len(popped) == 1
+    assert popped[0]["source_alpha_id"] == "CLEAN_USA"
+
+    inserted = eng.seed_jobs(
+        [
+            {"alpha_id": "CHN_NOLBL", "expression": "if_else(abs(returns) < 0.095, rank(close), 0)", "sharpe": 2.0, "fitness": 1.5, "turnover": 0.1},
+        ],
+        unlocked_regions=("USA", "CHN"),
+        max_port_sources=0,
+        max_ortho_pairs=0,
+    )
+    assert inserted >= 1
+    popped_chn = eng.pop_next_batch(batch_size=5, job_types=("RESERVE_FULL_RETEST",))
+    assert any(p["settings"]["region"] == "CHN" and p["source_alpha_id"] == "CHN_NOLBL" for p in popped_chn)

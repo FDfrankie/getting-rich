@@ -323,6 +323,13 @@ def lint_fastexpr(
         errors.append("FE20: nested ts_target_tvr_decay()/hump() turnover wrapper prohibited")
         rules.append("FE20")
 
+    _uni_unit_m = _UNIVERSE_UNIT_ARG_RE.search(expr)
+    if _uni_unit_m:
+        errors.append(
+            f"FE21: universe membership field '{_uni_unit_m.group(1)}' has Unit[Universe] and cannot be cross-sectionally ranked/scaled"
+        )
+        rules.append("FE21")
+
     return {
         "ok": len(errors) == 0,
         "errors": errors,
@@ -338,6 +345,12 @@ def contains_turnover_wrapper(expr: str) -> bool:
     """Return True if expr already calls ts_target_tvr_decay(...) or hump(...)."""
     low = str(expr or "").lower()
     return bool(re.search(r"\b(?:ts_target_tvr_decay|hump)\s*\(", low))
+
+
+_UNIVERSE_UNIT_ARG_RE = re.compile(
+    r"\b(?:rank|ts_rank|zscore|ts_zscore|scale|group_rank|group_zscore|group_neutralize|quantile|winsorize|signed_power|ts_delta|ts_mean)\s*\(\s*[+-]?\s*(top200|top500|top1000|top2000|top3000|topsp500|minvol1m|illiquid_minvol1m|in_universe)\s*(?:,|\))",
+    re.IGNORECASE,
+)
 
 
 def has_nested_turnover_wrapper(expr: str) -> bool:

@@ -76,6 +76,10 @@ _LOCKED_ABOVE_GOLD_OPS = frozenset({
 })
 
 _SCI_NOTATION_RE = re.compile(r"(?<![A-Za-z0-9_.])\d+(?:\.\d+)?[eE][+-]?\d+(?![A-Za-z0-9_])")
+_UNIVERSE_UNIT_ARG_RE = re.compile(
+    r"\b(?:rank|ts_rank|zscore|ts_zscore|scale|group_rank|group_zscore|group_neutralize|quantile|winsorize|signed_power|ts_delta|ts_mean)\s*\(\s*[+-]?\s*(?:top200|top500|top1000|top2000|top3000|topsp500|minvol1m|illiquid_minvol1m|in_universe)\s*(?:,|\))",
+    re.IGNORECASE,
+)
 _OP_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 _INFIX_OP_RE = re.compile(r"<=|>=|==|!=|&&|\|\||[+\-*/<>?]")
 _BATCH_DATE_RE = re.compile(r"(\d{8})")
@@ -128,6 +132,8 @@ def _is_gold_safe_expression(expression: str) -> bool:
     if not expr or len(expr) < 4:
         return False
     if _SCI_NOTATION_RE.search(expr):
+        return False
+    if _UNIVERSE_UNIT_ARG_RE.search(expr):
         return False
     raw_ops = _OP_CALL_RE.findall(expr)
     if len(raw_ops) + len(_INFIX_OP_RE.findall(expr)) > 64:

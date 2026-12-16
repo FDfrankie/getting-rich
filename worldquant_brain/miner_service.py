@@ -699,11 +699,13 @@ def wait_in_auth_standby(
     now_fn: Any = None,
     max_sleep_cycles: int | None = None,
     standby_prescreen_fn: Callable[[], Any] | None = None,
+    reason: str | None = None,
 ) -> bool:
     """Sleep in Watchdog-safe standby until blocked_until_utc without spawning new /authentication storms."""
     get_now = now_fn or (lambda: datetime.now(timezone.utc))
     target_dt = _parse_utc_iso(blocked_until_utc) or _parse_utc_iso(next_utc_midnight_plus_5m(get_now()))
     cycles = 0
+    _reason_lbl = str(reason or "Auth 429 circuit breaker").strip() or "Auth 429 circuit breaker"
     _ck_path = Path(os.getenv("BRAIN_SESSION_COOKIES_PATH", r"C:\quant_envs\state\brain_session_cookies.json"))
     _ck_mtime = float(_ck_path.stat().st_mtime) if _ck_path.exists() else 0.0
     while True:
@@ -712,14 +714,18 @@ def wait_in_auth_standby(
             cur = cur.replace(tzinfo=timezone.utc)
         remaining = (target_dt - cur).total_seconds()
         if remaining <= 0:
-            print(f"[AUTH_429_STANDBY_RESUME] Reset window {target_dt.strftime('%Y-%m-%dT%H:%M:%SZ')} reached; resuming auth.", flush=True)
+            _res_msg = f"[AUTH_429_STANDBY_RESUME] Reset window {target_dt.strftime('%Y-%m-%dT%H:%M:%SZ')} reached; resuming auth."
+            print(_res_msg, flush=True)
+            _logger.info(_res_msg)
             return True
         if max_sleep_cycles is not None and cycles >= max_sleep_cycles:
             return False
         if callable(standby_prescreen_fn):
             _woke_pre, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
             if _woke_pre:
-                print("[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!", flush=True)
+                _hot_msg = "[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!"
+                print(_hot_msg, flush=True)
+                _logger.info(_hot_msg)
                 return True
             try:
                 standby_prescreen_fn()
@@ -727,14 +733,18 @@ def wait_in_auth_standby(
                 _logger.debug("standby_prescreen_fn skipped: %s", _ps_exc)
             _woke_post, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
             if _woke_post:
-                print("[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!", flush=True)
+                _hot_msg = "[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!"
+                print(_hot_msg, flush=True)
+                _logger.info(_hot_msg)
                 return True
         step = min(max(1.0, float(heartbeat_sec)), remaining)
-        print(
-            f"[AUTH_429_STANDBY] Auth 429 circuit breaker active until {target_dt.strftime('%Y-%m-%dT%H:%M:%SZ')} "
-            f"(remaining={int(remaining)}s); heartbeat sleep {int(step)}s (0 /authentication calls).",
-            flush=True,
+        _sb_msg = (
+            f"[AUTH_429_STANDBY] {_reason_lbl} active until {target_dt.strftime('%Y-%m-%dT%H:%M:%SZ')} "
+            f"(remaining={int(remaining)}s); heartbeat sleep {int(step)}s (0 /authentication calls)."
         )
+        print(_sb_msg, flush=True)
+        if cycles == 0:
+            _logger.warning(_sb_msg)
         if sleep_fn is time.sleep and step > 2.0:
             _slept = 0.0
             while _slept < step:
@@ -743,13 +753,17 @@ def wait_in_auth_standby(
                 _slept += _chunk
                 _woke, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
                 if _woke:
-                    print("[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!", flush=True)
+                    _hot_msg = "[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!"
+                    print(_hot_msg, flush=True)
+                    _logger.info(_hot_msg)
                     return True
         else:
             sleep_fn(step)
             _woke, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
             if _woke:
-                print("[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!", flush=True)
+                _hot_msg = "[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!"
+                print(_hot_msg, flush=True)
+                _logger.info(_hot_msg)
                 return True
         cycles += 1
 
@@ -842,7 +856,9 @@ def authenticate_with_backoff(
             err_text = last_err or "auth_throttled"
         except AuthDailyLimitError as dle:
             if not standby_on_daily_limit:
-                print(f"[AUTH_429_BLOCKED] {dle}", flush=True)
+                _blk_msg = f"[AUTH_429_BLOCKED] {dle}"
+                print(_blk_msg, flush=True)
+                _logger.warning(_blk_msg)
                 return False
             ok = wait_in_auth_standby(
                 dle.blocked_until_utc,
@@ -851,6 +867,7 @@ def authenticate_with_backoff(
                 now_fn=now_fn,
                 max_sleep_cycles=standby_cycles_left,
                 standby_prescreen_fn=standby_prescreen_fn,
+                reason=getattr(dle, "reason", None),
             )
             if not ok:
                 return False
@@ -2778,7 +2795,9 @@ def run_headless_miner(
                                 _logger.debug("Re-auth recovery error: %s", _re_exc)
                                 re_ok = False
                         if not re_ok or _consec_zero["reauth_attempts"] >= 3:
-                            print("[CIRCUIT_BREAKER] Re-authentication failed or repeated consecutive zero-success batches; stopping safely without burning search space.")
+                            _cb_msg = "[CIRCUIT_BREAKER] Re-authentication failed or repeated consecutive zero-success batches; stopping safely without burning search space."
+                            print(_cb_msg, flush=True)
+                            _logger.warning(_cb_msg)
                             if not infinite:
                                 auth_blocked = True
                                 break
@@ -2787,6 +2806,7 @@ def run_headless_miner(
                                 next_utc_midnight_plus_5m(),
                                 heartbeat_sec=45.0,
                                 standby_prescreen_fn=_standby_prescreen,
+                                reason="REAUTH_EXHAUSTED_OR_DAILY_CAP",
                             )
                         if not _check_and_apply_hot_cookie_wakeup():
                             cooldown_until = max(cooldown_until, time.monotonic() + 120.0)

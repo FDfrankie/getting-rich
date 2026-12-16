@@ -297,7 +297,9 @@ def load_region_field_index(
     }
 
 
-_DATASET_PREFIX_RE = re.compile(r"^(?:fnd|anl|mdl|nws|scl|snt|pv\d+|other|oth|risk|rsk|mac|ins|opt|est|actual|credit)\d*_")
+_DATASET_PREFIX_RE = re.compile(
+    r"^(?:(?:fnd|anl|mdl|nws|scl|snt|pv\d+|other|oth|risk|rsk|mac|ins|opt|est|actual|credit)\d*_|(?:historical_volatility|parkinson_volatility|implied_volatility|call_breakeven|put_breakeven|option_breakeven|beginning_cash_balance)(?:_|\b))"
+)
 
 
 def is_expression_region_compatible(
@@ -331,7 +333,7 @@ def is_expression_region_compatible(
         known_elsewhere = global_regs.get(f) or set()
         if known_elsewhere and reg_u not in known_elsewhere and reg_ds_cnt >= 4:
             return False, f"CROSS_REGION_FIELD_MISMATCH:{f}->{sorted(known_elsewhere)[:3]}"
-        if reg_u in {"IND", "DEU", "EUR", "ASI", "GLB"} and reg_ds_cnt >= 4 and _DATASET_PREFIX_RE.match(f):
+        if reg_u in {"IND", "DEU", "EUR", "ASI", "GLB", "GBR", "JPN", "CHN"} and reg_ds_cnt >= 4 and _DATASET_PREFIX_RE.match(f):
             return False, f"SPARSE_REGION_FIELD_MISSING:{reg_u}:{f}"
     return True, "OK"
 

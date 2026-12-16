@@ -52,6 +52,53 @@ UNIVERSAL_CROSS_REGION_FIELDS: frozenset[str] = frozenset({
 })
 
 
+def _infer_region_from_expression(expr: str, explicit_region: str | None) -> str:
+    reg = str(explicit_region or "").strip().upper()
+    if reg:
+        return reg
+    raw = str(expr or "")
+    ns = re.sub(r"\s+", "", raw.lower())
+    if (
+        "abs(returns)<0.095" in ns
+        or "abs(returns)<0.098" in ns
+        or "oth370_" in ns
+        or "datayes_china" in ns
+        or "beginning_cash_balance" in ns
+    ):
+        return "CHN"
+    if re.search(r"\b[a-z0-9_]+_jp\b", raw.lower()):
+        return "JPN"
+    return "USA"
+
+
+def _is_reserve_expr_region_valid(
+    region: str,
+    expr: str,
+    field_index: Mapping[str, Any] | None = None,
+) -> bool:
+    reg_u = str(region or "USA").strip().upper() or "USA"
+    raw = str(expr or "")
+    low = raw.lower()
+    if reg_u == "AMR" or "adj_net_income_median" in low:
+        return False
+    ns = re.sub(r"\s+", "", low)
+    if reg_u != "CHN" and (
+        "abs(returns)<0.095" in ns
+        or "abs(returns)<0.098" in ns
+        or "oth370_" in ns
+        or "datayes_china" in ns
+    ):
+        return False
+    if reg_u != "JPN" and re.search(r"\bmdl\d*_[a-z0-9_]*_jp\b", low):
+        return False
+    if field_index:
+        from worldquant_brain.corr_immune import is_expression_region_compatible
+        ok, _ = is_expression_region_compatible(reg_u, raw, field_index)
+        if not ok:
+            return False
+    return True
+
+
 def _strip_ts_backfill_balanced(expr: str) -> str:
     """P102: Balanced-parenthesis stripper for ts_backfill(x, N) -> x."""
     s = str(expr or "")
@@ -154,7 +201,7 @@ class ReserveRetestEngine:
                                 "sharpe": float(sh or 0.0),
                                 "fitness": float(fit or 0.0),
                                 "turnover": float(tv or 0.0),
-                                "region": str((sett or {}).get("region") or reg_c or "USA").upper(),
+                                "region": _infer_region_from_expression(str(expr), str((sett or {}).get("region") or reg_c or "")),
                                 "settings": sett if isinstance(sett, dict) else {},
                             }
                         )
@@ -188,7 +235,7 @@ class ReserveRetestEngine:
                                     "sharpe": float(sh or 0.0),
                                     "fitness": float(fit or 0.0),
                                     "turnover": float(tv or 0.0),
-                                    "region": str((sett or {}).get("region") or "USA").upper(),
+                                    "region": _infer_region_from_expression(str(expr), str((sett or {}).get("region") or "")),
                                     "settings": sett if isinstance(sett, dict) else {},
                                 }
                             )
@@ -215,7 +262,7 @@ class ReserveRetestEngine:
                                 "sharpe": sh,
                                 "fitness": fit,
                                 "turnover": float(it.get("turnover") or 0.0),
-                                "region": str(it.get("region") or sett.get("region") or "USA").upper(),
+                                "region": _infer_region_from_expression(expr, str(it.get("region") or sett.get("region") or "")),
                                 "settings": sett,
                             }
                         )
@@ -264,13 +311,13 @@ class ReserveRetestEngine:
             expr = str(r.get("expression") or "").strip()
             if not expr:
                 continue
-            orig_reg = str(r.get("region") or (r.get("settings") or {}).get("region") or "USA").upper()
+            orig_reg = _infer_region_from_expression(expr, str(r.get("region") or (r.get("settings") or {}).get("region") or ""))
             if orig_reg in GRAND_MASTER_LOCKED_REGIONS or orig_reg in _unavail_regs:
                 orig_reg = "USA"
             clean_expr = _strip_ts_backfill_balanced(expr)
-            if "adj_net_income_median" in clean_expr.lower():
+            if not _is_reserve_expr_region_valid(orig_reg, clean_expr):
                 continue
-            if float(r.get("turnover") or 0.0) > 0.30 and "ts_target_tvr_decay" not in clean_expr:
+            if float(r.get("turnover") or 0.0) > 0.30 and "ts_target_tvr_decay" not in clean_expr and "hump(" not in clean_expr.lower():
                 clean_expr = f"ts_target_tvr_decay({clean_expr}, lambda_min=0, lambda_max=1, target_tvr=0.18)"
             sett = sanitize_regional_sim_settings(
                 {**dict(r.get("settings") or {}), "region": orig_reg, "simulationMode": "FULL"},
@@ -425,7 +472,7 @@ class ReserveRetestEngine:
                     ORDER BY priority DESC, created_at ASC
                     LIMIT ?
                     """,
-                    (*type_filter, want * 8),
+                    (*type_filter, max(want * 24, 96)),
                 ).fetchall()
             else:
                 rows = conn.execute(
@@ -436,13 +483,19 @@ class ReserveRetestEngine:
                     ORDER BY priority DESC, created_at ASC
                     LIMIT ?
                     """,
-                    (want * 8,),
+                    (max(want * 24, 96),),
                 ).fetchall()
+            _field_idx = None
+            try:
+                from worldquant_brain.corr_immune import load_region_field_index
+                _field_idx = load_region_field_index(db_path=self.db_path)
+            except Exception:
+                _field_idx = None
             anchor_sig: tuple[str, str, int, str] | None = None
             for jid, jtype, src_id, reg, smode, expr, sjson in rows:
                 sett = json.loads(sjson) if sjson else {"region": reg, "simulationMode": smode}
                 _reg_u = str(sett.get("region") or reg or "USA").upper()
-                if _reg_u == "AMR" or "adj_net_income_median" in str(expr or "").lower():
+                if not _is_reserve_expr_region_valid(_reg_u, str(expr or ""), _field_idx):
                     conn.execute(
                         "UPDATE reserve_retest_queue SET status = 'FAILED', updated_at = ? WHERE job_id = ?",
                         (now, jid),
