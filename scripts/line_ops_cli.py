@@ -35,9 +35,6 @@ from data_persistence.env_loader import load_quant_dotenv
 from quant_core.io_utils import atomic_write_json
 from scripts.line_webhook_server import ExclusiveThreadingHTTPServer, _parse_port
 
-# ---------------------------------------------------------------------------
-# 1. LINE 3x3 Dark-Theme Rich Menu (P250 / P259)
-# ---------------------------------------------------------------------------
 _COL_W = (833, 834, 833)
 _COL_X = (0, 833, 1667)
 _ROW_H = (562, 562, 562)
@@ -47,18 +44,19 @@ BUTTON_CELLS: list[tuple[int, int, tuple[int, int, int], str, str, str]] = [
     (0, 0, (46, 204, 113), "Persona 驗證", "Auto Poll / Reauth", "Persona 驗證"),
     (1, 0, (52, 152, 219), "即時狀態", "Live Status / Queue", "即時狀態"),
     (2, 0, (243, 156, 18), "收益報表", "BRAIN / Crypto PnL", "收益報表"),
-    (0, 1, (26, 188, 156), "套用最新補包", "Zero-agy One-Tap", "套用最新補包"),
+    (0, 1, (26, 188, 156), "套用全部補包並重啟", "Apply All + Restart", "套用全部補包並重啟"),
     (1, 1, (99, 102, 241), "補包清單", "Staging Installers", "補包清單"),
     (2, 1, (155, 89, 182), "平滑重啟", "Safe Miner Restart", "平滑重啟"),
     (0, 2, (16, 185, 129), "任務清單", "OWNER_INBOX Queue", "任務清單"),
-    (1, 2, (245, 158, 11), "今日已提交", "Today Submissions", "今日已提交"),
-    (2, 2, (56, 189, 248), "Labs 橋接", "Labs Bridge / Top 5", "Labs 橋接"),
+    (1, 2, (245, 158, 11), "帳號進度", "Consultant / Gap", "帳號進度"),
+    (2, 2, (56, 189, 248), "菁英列表", "Elite Alphas Top 5", "菁英列表"),
 ]
 
+_P369_MENU_MARKER = "P369_APPLY_ALL_AND_RESTART_MENU"
 RICH_MENU_SPEC = {
     "size": {"width": 2500, "height": 1686},
     "selected": True,
-    "name": "QuantOps_P259",
+    "name": "QuantOps_P369",
     "chatBarText": "量化控制台",
     "areas": [
         {
@@ -179,9 +177,6 @@ def run_rich_menu() -> int:
     return 0
 
 
-# ---------------------------------------------------------------------------
-# 2. LINE 4h Biometrics Reminder (P138)
-# ---------------------------------------------------------------------------
 def run_biometrics(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="LINE 4h BRAIN Biometrics Mobile Login Reminder")
     parser.add_argument("--check", action="store_true", help="Check BRAIN auth state and send reminder if due")
@@ -212,10 +207,8 @@ def run_biometrics(argv: list[str] | None = None) -> int:
     return 0
 
 
-# ---------------------------------------------------------------------------
-# 3. LINE Cloudflare Quick Tunnel Runner (P217)
-# ---------------------------------------------------------------------------
 _TRYCLOUDFLARE_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+_PINGGY_URL_RE = re.compile(r"https://[a-zA-Z0-9.-]+\.(?:free\.pinggy\.net|pinggy-free\.link|pinggy\.link|pinggy\.net)")
 _DEFAULT_CLOUDFLARED_PATHS = (
     r"C:\Program Files (x86)\cloudflared\cloudflared.exe",
     r"C:\Program Files\cloudflared\cloudflared.exe",
@@ -252,6 +245,62 @@ def extract_trycloudflare_url(text: str) -> str | None:
     return match.group(0) if match else None
 
 
+def extract_tunnel_url(text: str, provider: str = "cloudflared") -> str | None:
+    if provider == "pinggy":
+        match = _PINGGY_URL_RE.search(str(text or ""))
+        if match:
+            return match.group(0)
+        return None
+    return extract_trycloudflare_url(text)
+
+
+def _ensure_tunnel_ssh_key(state_dir: Path) -> Path | None:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    key_path = state_dir / "line_tunnel_ed25519"
+    if key_path.is_file():
+        return key_path
+    ssh_keygen = shutil.which("ssh-keygen") or r"C:\Windows\System32\OpenSSH\ssh-keygen.exe"
+    if not Path(ssh_keygen).is_file() and not shutil.which(str(ssh_keygen)):
+        return None
+    try:
+        subprocess.run(
+            [str(ssh_keygen), "-t", "ed25519", "-N", "", "-f", str(key_path), "-q"],
+            check=True,
+            capture_output=True,
+            timeout=10,
+        )
+        return key_path if key_path.is_file() else None
+    except Exception:
+        return None
+
+
+def _resolve_ssh_bin() -> str | None:
+    found = shutil.which("ssh")
+    if found:
+        return found
+    win_ssh = r"C:\Windows\System32\OpenSSH\ssh.exe"
+    return win_ssh if Path(win_ssh).is_file() else None
+
+
+def _check_public_dns_ready(tunnel_url: str, timeout_s: float = 5.0) -> bool:
+    host = str(tunnel_url or "").strip().replace("https://", "").replace("http://", "").split("/", 1)[0]
+    if not host:
+        return False
+    if not host.endswith(".trycloudflare.com"):
+        return True
+    req = urllib.request.Request(
+        f"https://cloudflare-dns.com/dns-query?name={host}&type=A",
+        headers={"Accept": "application/dns-json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            return int(data.get("Status", 3)) == 0 and bool(data.get("Answer"))
+    except Exception:
+        return False
+
+
 def _line_api(url: str, token: str, *, method: str = "GET", payload: dict | None = None) -> dict:
     body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = {"Authorization": f"Bearer {token}"}
@@ -263,15 +312,27 @@ def _line_api(url: str, token: str, *, method: str = "GET", payload: dict | None
         return json.loads(raw) if raw else {"ok": True}
 
 
-def _wait_local_webhook(host: str, port: int, timeout_s: float = 15.0) -> bool:
+def _wait_local_webhook(
+    host: str,
+    port: int,
+    timeout_s: float = 15.0,
+    stop_event: threading.Event | None = None,
+) -> bool:
+    probe_host = "127.0.0.1" if str(host or "").strip() in ("", "0.0.0.0", "::") else str(host).strip()
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
+        if stop_event is not None and stop_event.is_set():
+            return False
         try:
-            with urllib.request.urlopen(f"http://{host}:{port}/health", timeout=2.0) as resp:
+            with urllib.request.urlopen(f"http://{probe_host}:{port}/health", timeout=2.0) as resp:
                 if 200 <= int(getattr(resp, "status", 200)) < 300:
                     return True
         except Exception:
-            time.sleep(1.0)
+            if stop_event is not None:
+                if stop_event.wait(1.0):
+                    return False
+            else:
+                time.sleep(1.0)
     return False
 
 
@@ -282,13 +343,18 @@ def sync_line_webhook_endpoint(
     retries: int = 12,
     retry_delay: float = 5.0,
     api_fn=_line_api,
+    stop_event: threading.Event | None = None,
 ) -> dict:
     if not token:
         return {"ok": False, "endpoint": webhook_url, "verified": False, "error": "missing LINE_CHANNEL_ACCESS_TOKEN"}
     last_err = ""
     for attempt in range(max(1, retries)):
         if attempt > 0:
-            time.sleep(retry_delay)
+            if stop_event is not None:
+                if stop_event.wait(retry_delay):
+                    return {"ok": False, "endpoint": webhook_url, "verified": False, "error": "stopped"}
+            else:
+                time.sleep(retry_delay)
         try:
             api_fn(
                 "https://api.line.me/v2/bot/channel/webhook/endpoint",
@@ -360,8 +426,14 @@ def _probe_public_health(tunnel_url: str, timeout_s: float = 10.0) -> tuple[bool
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
             status = int(getattr(resp, "status", 0))
             body = resp.read().decode("utf-8", errors="replace")
-            if 200 <= status < 300 and '"ok": true' in body.lower():
-                return True, ""
+            if 200 <= status < 300:
+                try:
+                    parsed = json.loads(body) if body.strip() else {}
+                    if isinstance(parsed, dict) and bool(parsed.get("ok")):
+                        return True, ""
+                except ValueError:
+                    if '"ok":true' in body.lower().replace(" ", ""):
+                        return True, ""
             return False, f"http_{status}"
     except Exception as exc:
         return False, str(exc)[:180]
@@ -383,8 +455,9 @@ def _terminate_child(proc: subprocess.Popen | None) -> None:
 def run_tunnel() -> int:
     load_quant_dotenv(BASE_DIR, override=False)
     cf_bin = resolve_cloudflared_bin()
-    if not cf_bin:
-        print("[LINE_TUNNEL] ERROR: cloudflared.exe not found", file=sys.stderr, flush=True)
+    ssh_bin = _resolve_ssh_bin()
+    if not cf_bin and not ssh_bin:
+        print("[LINE_TUNNEL] ERROR: neither cloudflared.exe nor ssh.exe found", file=sys.stderr, flush=True)
         return 1
 
     host = os.getenv("LINE_WEBHOOK_HOST", "127.0.0.1").strip() or "127.0.0.1"
@@ -392,6 +465,7 @@ def run_tunnel() -> int:
     status_port = _parse_port(os.getenv("LINE_TUNNEL_STATUS_PORT"), default=8789)
     default_state_dir = r"C:\quant_envs\state" if os.name == "nt" else str(Path.home() / ".quant_envs" / "state")
     state_dir = Path((os.getenv("QUANT_LOCAL_STATE_DIR") or "").strip() or default_state_dir)
+    pref_provider = (os.getenv("LINE_TUNNEL_PROVIDER") or "auto").strip().lower()
 
     try:
         srv = ExclusiveThreadingHTTPServer(("127.0.0.1", status_port), _TunnelHealthHandler)
@@ -409,10 +483,11 @@ def run_tunnel() -> int:
         _terminate_child(current_child[0])
 
     atexit.register(_cleanup)
-    for sig_name in ("SIGINT", "SIGTERM"):
-        sig = getattr(signal, sig_name, None)
-        if sig is not None:
-            signal.signal(sig, lambda *_a: _cleanup())
+    if threading.current_thread() is threading.main_thread():
+        for sig_name in ("SIGINT", "SIGTERM"):
+            sig = getattr(signal, sig_name, None)
+            if sig is not None:
+                signal.signal(sig, lambda *_a: _cleanup())
 
     try:
         probe_interval = max(30.0, float(os.getenv("LINE_TUNNEL_PROBE_INTERVAL_SEC", "120") or "120"))
@@ -422,6 +497,14 @@ def run_tunnel() -> int:
         max_probe_fails = max(2, int(os.getenv("LINE_TUNNEL_PROBE_MAX_FAILS", "3") or "3"))
     except ValueError:
         max_probe_fails = 3
+
+    provider_state = {
+        "provider": "pinggy" if (pref_provider == "pinggy" or not cf_bin) else "cloudflared",
+        "cf_dns_fail_streak": 0,
+        "cf_exit_fail_streak": 0,
+        "pinggy_runs_since_cf_retry": 0,
+        "force_switch": False,
+    }
 
     def _public_liveness_loop() -> None:
         consec_fails = 0
@@ -436,8 +519,8 @@ def run_tunnel() -> int:
                 updated_ep = float(_TUNNEL_STATE.get("updated_at_epoch") or 0.0)
             age_s = time.time() - updated_ep if updated_ep > 0 else 0.0
             if not cur_ok:
-                if updated_ep > 0 and age_s >= 90.0:
-                    print("[LINE_TUNNEL] P217: tunnel unverified >90s; recycling cloudflared...", flush=True)
+                if updated_ep > 0 and age_s >= 180.0:
+                    print("[LINE_TUNNEL] Tunnel unverified >180s; recycling tunnel process...", flush=True)
                     _terminate_child(child)
                     consec_fails = 0
                 continue
@@ -446,7 +529,7 @@ def run_tunnel() -> int:
                 consec_fails = 0
                 continue
             consec_fails += 1
-            print(f"[LINE_TUNNEL] P217 public probe failed ({consec_fails}/{max_probe_fails}): {err_pub}", flush=True)
+            print(f"[LINE_TUNNEL] Public probe failed ({consec_fails}/{max_probe_fails}): {err_pub}", flush=True)
             if consec_fails >= max_probe_fails:
                 with _STATE_LOCK:
                     _TUNNEL_STATE["ok"] = False
@@ -455,7 +538,7 @@ def run_tunnel() -> int:
                     _TUNNEL_STATE["updated_at_epoch"] = time.time()
                     snap = dict(_TUNNEL_STATE)
                 _persist_state(state_dir, snap)
-                print("[LINE_TUNNEL] P217: recycling dead Cloudflare Quick Tunnel...", flush=True)
+                print("[LINE_TUNNEL] Recycling unresponsive tunnel...", flush=True)
                 _terminate_child(child)
                 consec_fails = 0
 
@@ -463,40 +546,124 @@ def run_tunnel() -> int:
 
     backoff = 5.0
     while not stop_event.is_set():
-        token = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "").strip()
-        cmd = [cf_bin, "tunnel", "--no-autoupdate", "--url", f"http://{host}:{webhook_port}"]
-        print(f"[LINE_TUNNEL] Starting: {' '.join(cmd)}", flush=True)
+        cur_provider = provider_state["provider"]
+        if cur_provider == "pinggy":
+            key_path = _ensure_tunnel_ssh_key(state_dir)
+            if not ssh_bin or not key_path:
+                if cf_bin:
+                    cur_provider = "cloudflared"
+                    provider_state["provider"] = "cloudflared"
+                else:
+                    print("[LINE_TUNNEL] ERROR: Pinggy fallback requires ssh + ssh-keygen.", file=sys.stderr, flush=True)
+                    break
+        if cur_provider == "pinggy":
+            cmd = [
+                str(ssh_bin),
+                "-T",
+                "-i",
+                str(key_path),
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "StrictHostKeyChecking=no",
+                "-o",
+                "ServerAliveInterval=30",
+                "-o",
+                "ServerAliveCountMax=3",
+                "-p",
+                "443",
+                f"-R0:{host}:{webhook_port}",
+                "a.pinggy.io",
+            ]
+        else:
+            cmd = [str(cf_bin), "tunnel", "--no-autoupdate", "--url", f"http://{host}:{webhook_port}"]
+
+        print(f"[LINE_TUNNEL] Starting ({cur_provider}): {' '.join(cmd)}", flush=True)
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
             text=True,
             encoding="utf-8",
             errors="replace",
             creationflags=creationflags,
         )
         current_child[0] = proc
+        proc_stop = threading.Event()
+        provider_state["force_switch"] = False
         synced_url = ""
-        assert proc.stdout is not None
-        for raw_line in proc.stdout:
-            line = raw_line.rstrip("\r\n")
-            if line:
-                print(f"[cloudflared] {line}", flush=True)
-            url = extract_trycloudflare_url(line)
-            if url and url != synced_url:
-                synced_url = url
-                webhook_url = f"{url}/line/webhook"
+        saw_cf_429 = False
+
+        def _sync_worker(target_url: str, active_prov: str, proc_ref: subprocess.Popen, p_stop: threading.Event) -> None:
+            webhook_url = f"{target_url}/line/webhook"
+            with _STATE_LOCK:
+                _TUNNEL_STATE.update(
+                    {
+                        "ok": False,
+                        "provider": active_prov,
+                        "tunnel_url": target_url,
+                        "webhook_endpoint": webhook_url,
+                        "verified": False,
+                        "last_error": "waiting_for_dns_and_sync",
+                        "updated_at_epoch": time.time(),
+                    }
+                )
+                init_snap = dict(_TUNNEL_STATE)
+            _persist_state(state_dir, init_snap)
+
+            _wait_local_webhook(host, webhook_port, timeout_s=15.0, stop_event=p_stop)
+            if p_stop.is_set() or stop_event.is_set():
+                return
+
+            if active_prov == "cloudflared":
+                dns_ready = False
+                dns_wait_deadline = time.monotonic() + 28.0
+                if p_stop.wait(6.0):
+                    return
+                while time.monotonic() < dns_wait_deadline and not p_stop.is_set() and not stop_event.is_set():
+                    if _check_public_dns_ready(target_url, timeout_s=5.0):
+                        dns_ready = True
+                        break
+                    if p_stop.wait(5.0):
+                        return
+                if not dns_ready and pref_provider == "auto" and ssh_bin and not p_stop.is_set() and not stop_event.is_set():
+                    print(
+                        f"[LINE_TUNNEL] cloudflared DNS remained NXDOMAIN after 28s ({target_url}); switching to Pinggy HTTPS fallback...",
+                        flush=True,
+                    )
+                    provider_state["cf_dns_fail_streak"] += 1
+                    provider_state["provider"] = "pinggy"
+                    provider_state["pinggy_runs_since_cf_retry"] = 0
+                    provider_state["force_switch"] = True
+                    with _STATE_LOCK:
+                        _TUNNEL_STATE.update(
+                            {
+                                "ok": False,
+                                "provider": active_prov,
+                                "last_error": "trycloudflare_dns_nxdomain_switching_to_pinggy",
+                                "updated_at_epoch": time.time(),
+                            }
+                        )
+                        fail_snap = dict(_TUNNEL_STATE)
+                    _persist_state(state_dir, fail_snap)
+                    _terminate_child(proc_ref)
+                    return
+            else:
+                if p_stop.wait(2.5):
+                    return
+
+            while not p_stop.is_set() and not stop_event.is_set() and proc_ref.poll() is None:
                 load_quant_dotenv(BASE_DIR, override=False)
-                token = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "").strip()
-                _wait_local_webhook(host, webhook_port, timeout_s=15.0)
-                time.sleep(8.0)
-                res = sync_line_webhook_endpoint(webhook_url, token)
+                tok = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "").strip()
+                res = sync_line_webhook_endpoint(webhook_url, tok, retries=6, retry_delay=4.0, stop_event=p_stop)
                 with _STATE_LOCK:
                     _TUNNEL_STATE.update(
                         {
                             "ok": bool(res.get("ok")),
-                            "tunnel_url": url,
+                            "provider": active_prov,
+                            "tunnel_url": target_url,
                             "webhook_endpoint": webhook_url,
                             "webhook_active": res.get("webhook_active"),
                             "verified": bool(res.get("verified")),
@@ -508,22 +675,63 @@ def run_tunnel() -> int:
                 _persist_state(state_dir, snapshot)
                 print(f"[LINE_TUNNEL] Sync result: {json.dumps(snapshot, ensure_ascii=False)}", flush=True)
                 if res.get("ok"):
-                    backoff = 5.0
+                    if active_prov == "cloudflared":
+                        provider_state["cf_dns_fail_streak"] = 0
+                    break
+                if p_stop.wait(20.0):
+                    break
+
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            line = raw_line.rstrip("\r\n")
+            if line:
+                print(f"[{cur_provider}] {line}", flush=True)
+            if cur_provider == "cloudflared" and ("status 429" in line.lower() or "429 too many requests" in line.lower()):
+                saw_cf_429 = True
+            url = extract_tunnel_url(line, cur_provider)
+            if url and url != synced_url:
+                synced_url = url
+                threading.Thread(
+                    target=_sync_worker,
+                    args=(url, cur_provider, proc, proc_stop),
+                    daemon=True,
+                    name="line-tunnel-sync",
+                ).start()
             if stop_event.is_set():
                 break
+
+        proc_stop.set()
         proc.wait()
         current_child[0] = None
         if stop_event.is_set():
             break
-        with _STATE_LOCK:
-            _TUNNEL_STATE["ok"] = False
-            _TUNNEL_STATE["last_error"] = f"cloudflared exited with code {proc.returncode}"
-            _TUNNEL_STATE["updated_at_epoch"] = time.time()
-            exit_snap = dict(_TUNNEL_STATE)
-        _persist_state(state_dir, exit_snap)
-        print(f"[LINE_TUNNEL] cloudflared exited ({proc.returncode}); restarting in {backoff:.0f}s", flush=True)
-        stop_event.wait(backoff)
-        backoff = min(60.0, backoff * 2.0)
+
+        if not provider_state["force_switch"]:
+            with _STATE_LOCK:
+                _TUNNEL_STATE["ok"] = False
+                _TUNNEL_STATE["verified"] = False
+                _TUNNEL_STATE["last_error"] = f"{cur_provider} exited with code {proc.returncode}"
+                _TUNNEL_STATE["updated_at_epoch"] = time.time()
+                exit_snap = dict(_TUNNEL_STATE)
+            _persist_state(state_dir, exit_snap)
+            print(f"[LINE_TUNNEL] {cur_provider} exited ({proc.returncode}); restarting in {backoff:.0f}s", flush=True)
+            if cur_provider == "cloudflared" and pref_provider == "auto" and ssh_bin:
+                provider_state["cf_exit_fail_streak"] += 1
+                if saw_cf_429 or provider_state["cf_exit_fail_streak"] >= 2:
+                    print("[LINE_TUNNEL] cloudflared provisioning blocked/429; switching immediately to Pinggy HTTPS fallback...", flush=True)
+                    provider_state["provider"] = "pinggy"
+                    provider_state["pinggy_runs_since_cf_retry"] = 0
+                    backoff = 2.0
+            elif cur_provider == "pinggy" and pref_provider == "auto" and cf_bin:
+                provider_state["pinggy_runs_since_cf_retry"] += 1
+                if provider_state["pinggy_runs_since_cf_retry"] >= 3:
+                    provider_state["provider"] = "cloudflared"
+                    provider_state["cf_exit_fail_streak"] = 0
+                    provider_state["pinggy_runs_since_cf_retry"] = 0
+            stop_event.wait(backoff)
+            backoff = min(15.0, backoff * 2.0)
+        else:
+            backoff = 5.0
 
     srv.shutdown()
     return 0

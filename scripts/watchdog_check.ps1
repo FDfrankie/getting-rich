@@ -325,7 +325,7 @@ try {
 try {
     $lineOpsCli = Join-Path $dir "scripts\line_ops_cli.py"
     if ((-not $isDryRun) -and (Test-Path $lineOpsCli)) {
-        $tunnelProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]line_ops_cli\.py\s+tunnel(?:\s|["'']|$)' } | Sort-Object CreationDate)
+        $tunnelProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]line_ops_cli\.py["'']?\s+tunnel(?:\s|["'']|$)' } | Sort-Object CreationDate)
         $needTunnelRestart = $false
         $tunnelHealReason = ""
         if ($tunnelProcs.Count -gt 1) {
@@ -341,7 +341,7 @@ try {
                 $procAgeSec = 999
             }
             if ($procAgeSec -ge 45) {
-                $cfAlive = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "cloudflared*" -and $_.CommandLine -match '127\.0\.0\.1:8788' })
+                $cfAlive = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -like "cloudflared*" -or $_.Name -like "ssh*") -and $_.CommandLine -match '127\.0\.0\.1:8788' })
                 $healthRaw = ""
                 try {
                     $healthRaw = (& curl.exe -s --noproxy "*" --max-time 4 "http://127.0.0.1:8789/health" 2>$null) -join ""
@@ -351,9 +351,12 @@ try {
                 if ($cfAlive.Count -eq 0) {
                     $needTunnelRestart = $true
                     $tunnelHealReason = "cloudflared_missing"
-                } elseif ([string]::IsNullOrWhiteSpace($healthRaw) -or ($healthRaw -notmatch '"ok"\s*:\s*true')) {
+                } elseif ([string]::IsNullOrWhiteSpace($healthRaw)) {
                     $needTunnelRestart = $true
                     $tunnelHealReason = "health_8789_unresponsive"
+                } elseif (($procAgeSec -ge 240) -and ($healthRaw -notmatch '"ok"\s*:\s*true')) {
+                    $needTunnelRestart = $true
+                    $tunnelHealReason = "tunnel_unverified_240s"
                 }
             }
         }
@@ -362,7 +365,7 @@ try {
                 $tunnelProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
                 Start-Sleep -Milliseconds 600
             }
-            $orphanCf = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "cloudflared*" -and $_.CommandLine -match '127\.0\.0\.1:8788' })
+            $orphanCf = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -like "cloudflared*" -or $_.Name -like "ssh*") -and $_.CommandLine -match '127\.0\.0\.1:8788' })
             $orphanCf | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
             $env:PYTHONIOENCODING = "utf-8"
             $env:PYTHONUTF8 = "1"

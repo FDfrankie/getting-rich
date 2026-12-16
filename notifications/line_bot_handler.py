@@ -163,12 +163,20 @@ def request_brain_persona_challenge(
         loc = f"{BRAIN_BASE_URL}{loc}"
 
     if r.status_code == 401 and "persona" in loc.lower():
+        now_iso = datetime.now(timezone.utc).isoformat()
         auth_p = _auth_state_path(sdir)
         st = _load_json_safe(auth_p)
         st["biometrics_required"] = True
         st["persona_url"] = loc
-        st["updated_at_utc"] = datetime.now(timezone.utc).isoformat()
+        st["persona_requested_at_utc"] = now_iso
+        st["updated_at_utc"] = now_iso
         _write_json_atomic(auth_p, st)
+        rem_p = sdir / "line_biometrics_reminder_state.json"
+        rem_st = _load_json_safe(rem_p)
+        rem_st["reminded_for_current_expiry"] = True
+        rem_st["last_trigger_reason"] = "USER_REQUESTED_PERSONA"
+        rem_st["last_sent_utc"] = now_iso
+        _write_json_atomic(rem_p, rem_st)
         return {"status": "PERSONA_REQUIRED", "persona_url": loc, "session": sess}
 
     return {
@@ -207,7 +215,7 @@ def _is_process_running(pattern: str) -> bool:
         out = subprocess.run(
             [
                 "powershell", "-NoProfile", "-Command",
-                "(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+                "(Get-CimInstance Win32_Process -Filter \"Name='python.exe' OR Name='pythonw.exe'\" | "
                 f"Where-Object {{ $_.CommandLine -match '{pattern}' }} | Measure-Object).Count",
             ],
             capture_output=True,
@@ -235,7 +243,7 @@ def restart_brain_miner_runner(*, force_restart: bool = False) -> bool:
                 subprocess.run(
                     [
                         "powershell", "-NoProfile", "-Command",
-                        "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+                        "Get-CimInstance Win32_Process -Filter \"Name='python.exe' OR Name='pythonw.exe'\" | "
                         "Where-Object { $_.CommandLine -match 'headless_brain_miner' } | "
                         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
                     ],
@@ -254,17 +262,118 @@ def restart_brain_miner_runner(*, force_restart: bool = False) -> bool:
     return False
 
 
+def push_restart_complete_notice(
+    root: Path,
+    *,
+    include_crypto: bool = False,
+    pusher=send_line_push_message,
+    health_url: str | None = None,
+    max_checks: int = 3,
+    sleep_fn=time.sleep,
+) -> dict[str, Any]:
+    """Verify local webhook health after smooth restart and push a LINE completion report."""
+    try:
+        from data_persistence.env_loader import load_quant_dotenv
+        load_quant_dotenv(root, override=False)
+    except Exception:
+        pass
+
+    port = (os.getenv("LINE_WEBHOOK_PORT") or "8788").strip() or "8788"
+    url = health_url or f"http://127.0.0.1:{port}/health"
+    webhook_ok = False
+    for idx in range(max(1, int(max_checks))):
+        try:
+            req = urllib.request.Request(url, method="GET")
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                if 200 <= int(getattr(resp, "status", 0)) < 300:
+                    webhook_ok = True
+                    break
+        except Exception:
+            pass
+        if idx + 1 < max_checks:
+            sleep_fn(2.0)
+
+    head_patch = ""
+    try:
+        reg_p = Path(root) / "PATCH_REGISTRY.json"
+        if reg_p.is_file():
+            reg = json.loads(reg_p.read_text(encoding="utf-8"))
+            head_patch = str(reg.get("head_applied_patch") or "").strip()
+    except Exception:
+        pass
+
+    target_label = (
+        "Quant_BrainMiner + LINE Webhook + CryptoBot"
+        if include_crypto
+        else "Quant_BrainMiner + LINE Webhook"
+    )
+    ver_part = f"｜版本 {head_patch}" if head_patch else ""
+    if webhook_ok:
+        msg = f"✅ 平滑重啟完成（{target_label}{ver_part}｜Webhook 正常），新補包已全部載入。"
+    else:
+        msg = f"⚠️ 平滑重啟已執行完畢（{target_label}{ver_part}｜Webhook 啟動中），請稍候幾秒。"
+    res = pusher(msg) if pusher is not None else {"ok": False, "skipped": True}
+    return {"ok": True, "webhook_ok": webhook_ok, "head_patch": head_patch, "message": msg, "push": res}
+
+
+def schedule_detached_full_restart(root: Path, *, include_crypto: bool = False, _os_name: str | None = None) -> bool:
+    """Detached Windows smooth restart for Quant_BrainMiner + line_webhook_server (+ optional CryptoBot) with LINE completion report."""
+    if (_os_name or os.name) != "nt":
+        return False
+    try:
+        import sys
+        root_abs = os.path.abspath(str(root))
+        wd_ps1 = os.path.join(root_abs, "scripts", "watchdog_check.ps1").replace("'", "''")
+        py_exe = os.path.abspath(sys.executable).replace("'", "''")
+        inc_py = "True" if include_crypto else "False"
+        pat = (
+            r"headless_brain_miner\.py|line_webhook_server\.py|headless_crypto_bot\.py"
+            if include_crypto
+            else r"headless_brain_miner\.py|line_webhook_server\.py"
+        )
+        notify_py = (
+            "import os, sys; from pathlib import Path; "
+            "r = Path(os.getcwd()); sys.path.insert(0, str(r)); "
+            "from notifications.line_bot_handler import push_restart_complete_notice; "
+            f"push_restart_complete_notice(r, include_crypto={inc_py})"
+        )
+        self_pid = os.getpid()
+        _p364_h = "P364_UNREAD_NOTICE_AND_PID_RESTART"
+        _ = _p364_h
+        ps_cmd = (
+            "Start-Sleep -Seconds 2; "
+            "Get-CimInstance Win32_Process | "
+            f"Where-Object {{ $_.Name -like 'python*' -and $_.CommandLine -match '{pat}' }} | "
+            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; "
+            f"Stop-Process -Id {self_pid} -Force -ErrorAction SilentlyContinue; "
+            "Start-Sleep -Seconds 2; "
+            f"powershell -NoProfile -ExecutionPolicy Bypass -File '{wd_ps1}'; "
+            "Start-Sleep -Seconds 2; "
+            f"& '{py_exe}' -B -c \"{notify_py}\""
+        )
+        subprocess.Popen(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+            cwd=root_abs,
+            creationflags=0x00000008 | 0x00000200,
+            close_fds=True,
+        )
+        return True
+    except Exception:
+        return False
+
+
 def poll_and_complete_persona(
     *,
     persona_url: str,
     session: requests.Session,
     state_dir: Path | None = None,
     max_wait_seconds: int = 210,
-    poll_interval_seconds: int = 15,
-    initial_delay_seconds: int = 30,
+    poll_interval_seconds: int = 8,
+    initial_delay_seconds: int = 12,
     pusher=send_line_push_message,
     restarter=restart_brain_miner_runner,
     sleep_fn=time.sleep,
+    notify_push: bool = True,
 ) -> dict[str, Any]:
     """Poll POST <persona_url> until user finishes phone verification, then save cookies & restart runner."""
     sdir = state_dir or resolve_local_state_dir()
@@ -279,7 +388,8 @@ def poll_and_complete_persona(
                 _persist_session_and_clear_biometrics(session, sdir)
                 restarted = bool(restarter())
                 tail = "Quant_BrainMiner 已自動繼續執行。" if restarted else "新 Session 已存檔，看門狗將自動拉起 Miner。"
-                pusher(f"✅ Persona 驗證成功！新 Session 已生效，{tail}")
+                if notify_push and pusher is not None:
+                    pusher(f"✅ Persona 驗證成功！新 Session 已生效，{tail}")
                 return {"ok": True, "restarted": restarted}
         except Exception:
             pass
@@ -288,7 +398,8 @@ def poll_and_complete_persona(
         sleep_fn(poll_interval_seconds)
         elapsed += poll_interval_seconds
 
-    pusher("⏱️ Persona 驗證逾時（超過 3.5 分鐘尚未完成），請點選「Persona 驗證」重新取得連結。")
+    if notify_push and pusher is not None:
+        pusher("⏱️ Persona 驗證逾時（超過 3.5 分鐘尚未完成），請點選「Persona 驗證」重新取得連結。")
     return {"ok": False, "reason": "TIMEOUT"}
 
 
@@ -313,9 +424,6 @@ def _format_last_signin(auth: dict[str, Any]) -> str:
     return attempt[:19] if attempt else "未知"
 
 
-
-# P170_LINE_BRAIN_EARNINGS | P171_BRAIN_EARNINGS_DIAGNOSTIC: Fetch WorldQuant BRAIN Base + Other Payment totals using persisted cookies (15m TTL cache)
-# P206_LINE_REPORT_AND_EARNINGS_V2
 BRAIN_PAYMENT_CACHE_TTL_SEC = 900.0
 BRAIN_PAYMENT_EMPTY_CACHE_TTL_SEC = 60.0
 
@@ -356,7 +464,6 @@ def _parse_brain_activity_payment(payload: Any) -> dict[str, Any]:
     if payload is None:
         return out
 
-    # Support top-level list of records directly
     if isinstance(payload, list):
         payload = {"records": payload}
     if not isinstance(payload, dict):
@@ -366,7 +473,6 @@ def _parse_brain_activity_payment(payload: Any) -> dict[str, Any]:
     cur = str(payload.get("currency") or "USD").strip().upper() or "USD"
     out["currency"] = cur
 
-    # Collect candidate container dicts (top-level + nested current/previous/summary/data)
     containers: list[dict[str, Any]] = [payload]
     for nk in ("current", "previous", "summary", "data", "payment", "payments", "basePayment", "otherPayment"):
         sub = payload.get(nk)
@@ -392,7 +498,6 @@ def _parse_brain_activity_payment(payload: Any) -> dict[str, Any]:
                         nested_totals.append(fv)
                     break
 
-    # Extract records from top-level or nested containers
     all_records: list[tuple[dict[str, Any], Any]] = []
     for cdict in containers:
         schema = cdict.get("schema") if isinstance(cdict.get("schema"), dict) else payload.get("schema")
@@ -429,7 +534,6 @@ def _parse_brain_activity_payment(payload: Any) -> dict[str, Any]:
             if 0 <= amt_idx < len(rec):
                 fv = _coerce_money_float(rec[amt_idx])
             if fv is None:
-                # Fallback: scan right-to-left for first valid numeric column (excluding date_idx)
                 for j in range(len(rec) - 1, -1, -1):
                     if j == date_idx:
                         continue
@@ -455,7 +559,6 @@ def _parse_brain_activity_payment(payload: Any) -> dict[str, Any]:
                     if fv is not None:
                         break
             if fv is None:
-                # Deep scan any numeric leaf value in dict
                 for k_rec, v_rec in rec.items():
                     if str(k_rec).lower() in ("id", "count", "rank", "level", "year", "month", "day"):
                         continue
@@ -571,7 +674,6 @@ def fetch_brain_earnings_summary(
         base_tot = float(p_base["total"]) if p_base["total"] is not None else 0.0
         other_tot = float(p_other["total"]) if p_other["total"] is not None else 0.0
 
-        # Fallback: query /users/self/consultant/summary if activity totals are both 0
         summary_keys: list[str] = []
         if base_tot == 0.0 and other_tot == 0.0:
             try:
@@ -678,9 +780,6 @@ def _load_status_snapshot(root: Path, state_dir: Path | None, filename: str) -> 
     return {}
 
 
-
-# P258_LABS_BRIDGE_AND_COMBINED_OPS_REPORT
-# P273_MERGED_RECIPES_AND_NO_RESERVE
 def _load_labs_bridge_summary(root: Path) -> dict[str, Any]:
     ledger_path = root / "data_persistence" / "labs_ingested_recipes.json"
     data = _load_json_safe(ledger_path)
@@ -788,10 +887,51 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
     eq = exch.get("total_equity_usdt", crypto_st.get("equity_usdt", "?"))
     cooldown_tpe = _is_auth_cooldown_active(state_dir)
     cooldown_label = cooldown_tpe or ("無（僅需 Persona 驗證）" if bio else "無")
-    miner_up = "🟢 運行中" if _is_brain_miner_running() else "🔴 未運行"
+    _miner_alive = _is_brain_miner_running()
+    if not _miner_alive:
+        _bp_ts = str(brain_pending.get("updated_at_utc") or "").strip()
+        if _bp_ts:
+            try:
+                _bp_dt = datetime.fromisoformat(_bp_ts.replace("Z", "+00:00"))
+                if (datetime.now(timezone.utc) - _bp_dt).total_seconds() <= 180.0:
+                    _miner_alive = True
+            except Exception:
+                pass
+    miner_up = "🟢 運行中" if _miner_alive else "🔴 未運行"
     bot_up = "🟢 運行中" if crypto_st.get("crypto_bot_running") else "🔴 未運行"
     tunnel_ok = "🟢 已同步" if tunnel_st.get("verified") else "🟡 未驗證"
     _st_today = _load_today_brain_submissions(root, state_dir)
+    from worldquant_brain.account_telemetry import (
+        format_account_progress_line,
+        format_elite_list_block,
+        refresh_brain_account_telemetry,
+    )
+    _acct_sess = _load_brain_cookies_into_session(state_dir) if state_dir is not None else None
+    _acct_tel = refresh_brain_account_telemetry(
+        root=root,
+        state_dir=state_dir,
+        session=_acct_sess,
+        allow_network=False,
+    )
+    if state_dir is not None and _acct_sess is not None and not _acct_tel.get("live_fetched"):
+        def _bg_refresh_tel() -> None:
+            try:
+                refresh_brain_account_telemetry(
+                    root=root,
+                    state_dir=state_dir,
+                    session=_acct_sess,
+                    allow_network=True,
+                )
+            except Exception:
+                pass
+        threading.Thread(target=_bg_refresh_tel, daemon=True, name="line-status-tel-refresh").start()
+    _acct_line = format_account_progress_line(
+        _acct_tel,
+        submitted_count=sub_cnt,
+        today_count=_st_today["count"],
+        daily_cap=_st_today["daily_cap"],
+    )
+    _elite_block = format_elite_list_block(brain_pending, limit=3)
     return (
         f"📊 即時系統狀態 ({now_tpe} UTC+8)\n"
         f"• BRAIN 生物辨識：{'🔴 需要驗證' if bio else '🟢 正常'}\n"
@@ -800,15 +940,24 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
         f"• Quant_BrainMiner：{miner_up}\n"
         f"• CryptoBot ({crypto_st.get('trading_mode', '?')})：{bot_up}\n"
         f"• LINE Tunnel：{tunnel_ok}\n"
-        f"• BRAIN Pending / 已提交：{pending_cnt} / {sub_cnt}（今日 {_st_today['count']}/{_st_today['daily_cap']}）\n"
+        f"• BRAIN Pending：{pending_cnt} 支\n"
+        f"{_acct_line}\n"
         f"• 本輪 Sim：completed={stats.get('completed', '?')} accepted={stats.get('accepted', '?')}\n"
         f"• Crypto 權益：{eq} USDT\n"
-        f"{_format_labs_bridge_oneliner(root)}"
+        f"{_elite_block}"
     )
 
 
-# P219_CUMULATIVE_STATS_AND_MENU
 _P219_STAT_KEYS = ("batches", "mined", "completed", "seeds_promoted", "accepted", "failed")
+
+
+def _resolve_brain_report_reset_hour() -> int:
+    """P356_REPORT_RESET_HOUR_1AM: Resolve Taipei daily rollover hour (default 01:00 UTC+8)."""
+    try:
+        raw_h = int(str(os.getenv("BRAIN_REPORT_RESET_HOUR", "1") or "1").strip())
+    except (TypeError, ValueError):
+        raw_h = 1
+    return max(0, min(23, raw_h))
 
 
 def _update_and_load_cumulative_miner_stats(
@@ -817,19 +966,24 @@ def _update_and_load_cumulative_miner_stats(
     updated_at_taipei: str = "",
     *,
     now_taipei_dt: datetime | None = None,
+    reset_hour_taipei: int | None = None,
 ) -> dict[str, Any]:
-    """P223_DAILY_RESET_MINER_STATS: Accumulate within each Taipei day (restart-safe), auto-reset at 00:00 Taipei."""
+    """P223_DAILY_RESET_MINER_STATS + P356_REPORT_RESET_HOUR_1AM: Accumulate within each logical Taipei day, auto-reset at BRAIN_REPORT_RESET_HOUR (default 01:00 UTC+8)."""
     raw = mstats if isinstance(mstats, dict) else {}
     has_numeric = any(isinstance(raw.get(k), (int, float)) for k in _P219_STAT_KEYS)
     cur_vals = {k: max(0, int(raw.get(k) or 0)) for k in _P219_STAT_KEYS} if has_numeric else None
     now_dt = now_taipei_dt.astimezone(TAIPEI_TZ) if now_taipei_dt is not None else datetime.now(TAIPEI_TZ)
+    reset_h = max(0, min(23, int(reset_hour_taipei))) if reset_hour_taipei is not None else _resolve_brain_report_reset_hour()
+    reset_hhmm = f"{reset_h:02d}:00"
     now_tpe = now_dt.strftime("%Y-%m-%d %H:%M")
-    today_tpe = now_dt.strftime("%Y-%m-%d")
+    logical_dt = now_dt - timedelta(hours=reset_h)
+    today_tpe = logical_dt.strftime("%Y-%m-%d")
 
     if state_dir is None:
         return {
             "active_day": today_tpe,
-            "started_at_taipei": (updated_at_taipei[:16] if len(updated_at_taipei) >= 16 else now_tpe),
+            "reset_hour_taipei": reset_h,
+            "started_at_taipei": f"{today_tpe} {reset_hhmm}",
             "totals": cur_vals if cur_vals is not None else {k: raw.get(k, "?") for k in _P219_STAT_KEYS},
             "last_session": cur_vals or {},
         }
@@ -837,10 +991,11 @@ def _update_and_load_cumulative_miner_stats(
     ledger_path = state_dir / "brain_miner_cumulative_stats.json"
     rec = _load_json_safe(ledger_path)
     if not isinstance(rec, dict) or not isinstance(rec.get("totals"), dict):
-        started = (updated_at_taipei[:16] if len(updated_at_taipei) >= 16 else now_tpe)
+        started = f"{today_tpe} {reset_hhmm}"
         init_vals = cur_vals or {k: 0 for k in _P219_STAT_KEYS}
         rec = {
             "active_day": today_tpe,
+            "reset_hour_taipei": reset_h,
             "started_at_taipei": started,
             "started_at_utc": now_dt.astimezone(timezone.utc).isoformat(),
             "totals": dict(init_vals),
@@ -867,7 +1022,8 @@ def _update_and_load_cumulative_miner_stats(
                 hist.pop(old_k, None)
         rec["daily_history"] = hist
         rec["active_day"] = today_tpe
-        rec["started_at_taipei"] = f"{today_tpe} 00:00"
+        rec["reset_hour_taipei"] = reset_h
+        rec["started_at_taipei"] = f"{today_tpe} {reset_hhmm}"
         rec["started_at_utc"] = now_dt.astimezone(timezone.utc).isoformat()
         if cur_vals is not None:
             new_totals = {}
@@ -890,6 +1046,12 @@ def _update_and_load_cumulative_miner_stats(
                 last_sess[k] = cur_v
                 changed = True
 
+    if rec.get("reset_hour_taipei") != reset_h:
+        rec["reset_hour_taipei"] = reset_h
+        if str(rec.get("started_at_taipei") or "").startswith(f"{today_tpe} "):
+            rec["started_at_taipei"] = f"{today_tpe} {reset_hhmm}"
+        changed = True
+
     if changed or rec.get("active_day") != today_tpe:
         rec["active_day"] = today_tpe
         rec["totals"] = totals
@@ -902,7 +1064,6 @@ def _update_and_load_cumulative_miner_stats(
     return rec
 
 
-# P220_TODAY_SUBMISSIONS_TRACKER
 def _today_brain_quota_day_str() -> str:
     try:
         from zoneinfo import ZoneInfo
@@ -1063,10 +1224,11 @@ def _build_today_submissions_report(root: Path, state_dir: Path | None = None) -
 
 
 def _build_report_glossary() -> str:
+    _rh = _resolve_brain_report_reset_hour()
     return (
         "📖 收益報表詳細說明\n"
         "• BRAIN 累計收益：WorldQuant 顧問分潤總額（Base＝每日基礎分潤；Other＝競賽與額外獎金）。\n"
-        "• BRAIN 今日挖礦：當日（台北 00:00 自動重計）跨重啟累計的進度——批次（送出批數）、挖（模擬總數）、完（成功回傳數）、晉級（通過初篩進二階）、錄取（達標入庫）、敗（語法或系統失敗）；Pending 待送出池不歸零。\n"
+        f"• BRAIN 今日挖礦：當日（台北 {_rh:02d}:00 自動重計）跨重啟累計的進度——批次（送出批數）、挖（模擬總數）、完（成功回傳數）、晉級（通過初篩進二階）、錄取（達標入庫）、敗（語法或系統失敗）；Pending 待送出池不歸零。\n"
         "• BRAIN Pending：待送審池總數（可送菁英＝Sharpe≥1.58 且 Fitness≥1.00；舊庫存＝較舊低階候選）。\n"
         "• BRAIN 已提交｜今日送出數量：正式通過並計酬的總 Alpha 數，以及今天（台北 13:00 美東日切重置）已送出數量與每日上限。\n"
         "• Crypto 權益：加密貨幣帳戶總淨值（Cycle＝巡檢輪數；本輪＝本次啟動後的淨值浮動）。\n"
@@ -1085,9 +1247,12 @@ def _build_positions_and_elites_report(root: Path, state_dir: Path | None = None
     open_pos = exch.get("open_positions") if isinstance(exch.get("open_positions"), list) else []
     pos_lines: list[str] = []
     if open_pos:
-        for op in open_pos[:10]:
-            if not isinstance(op, dict):
-                continue
+        _active_open_pos = [
+            op for op in open_pos
+            if isinstance(op, dict)
+            and abs(float(op.get("size") or op.get("contracts") or 0.0)) * float(op.get("mark_price") or op.get("entry_price") or 0.0) >= 1.0
+        ]
+        for op in _active_open_pos[:10]:
             sym = str(op.get("symbol") or "?").replace(":USDT", "")
             side = "多" if str(op.get("side") or "").upper() == "LONG" else "空"
             upnl = float(op.get("unrealized_pnl") or 0.0)
@@ -1147,7 +1312,6 @@ def _build_official_links_message() -> str:
 
 
 def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
-    # P206_COMPLETE_LINE_PROFIT_REPORT
     now_tpe = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M")
     brain_pending = _load_status_snapshot(root, state_dir, "brain_pending_status.json")
     crypto_st = _load_status_snapshot(root, state_dir, "crypto_pnl_status.json")
@@ -1159,13 +1323,29 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     exch = crypto_st.get("exchange") or {}
     sq = crypto_st.get("sqlite") or {}
 
-    # Split Pending into Consultant-ready (Sh>=1.58 & Fit>=1.00) vs Legacy Bronze
     p_list = brain_pending.get("pending_alphas")
     p_total = brain_pending.get("pending_count", len(p_list) if isinstance(p_list, list) else "?")
+    _lfs = mstats.get("last_flush_summary") if isinstance(mstats.get("last_flush_summary"), dict) else {}
+    _lfs_dbg = _lfs.get("debug") if isinstance(_lfs.get("debug"), dict) else {}
+    _viable_empty = str(_lfs_dbg.get("stage") or "") == "VIABLE_EMPTY" and int(_lfs.get("attempted") or 0) == 0
     p_consult = 0
-    if isinstance(p_list, list):
+    if isinstance(p_list, list) and not _viable_empty:
         for _it in p_list:
             if not isinstance(_it, dict):
+                continue
+            if bool(_it.get("corr_blocked")):
+                continue
+            _c_blocked = False
+            for _ck in ("prod_correlation", "self_correlation", "local_self_correlation"):
+                _cv = _it.get(_ck)
+                if _cv is not None:
+                    try:
+                        if abs(float(_cv)) >= 0.68:
+                            _c_blocked = True
+                            break
+                    except (TypeError, ValueError):
+                        pass
+            if _c_blocked:
                 continue
             try:
                 if float(_it.get("sharpe") or 0.0) >= 1.58 and float(_it.get("fitness") or 0.0) >= 1.0:
@@ -1174,7 +1354,6 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
                 continue
     pending_str = f"{p_total}（可送菁英 {p_consult} / 舊庫存 {max(0, int(p_total) - p_consult)}）" if isinstance(p_total, int) and isinstance(p_list, list) else str(p_total)
 
-    # Miner cumulative telemetry (P219: persists across restarts & LINE updates with start timestamp)
     _upd_full = str(brain_pending.get("updated_at_taipei") or "")
     _cum_rec = _update_and_load_cumulative_miner_stats(state_dir, mstats, updated_at_taipei=_upd_full)
     _cum_tot = _cum_rec.get("totals") if isinstance(_cum_rec.get("totals"), dict) else {}
@@ -1194,14 +1373,13 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     if m_err:
         miner_line += f"｜⚠️ {m_err[:220]}"
 
-    # Pyramid coverage
     pyr_filled = pyr.get("filled_pyramids", "?")
     pyr_total = pyr.get("total_blueprint_pyramids", "?")
     _pf_today = _load_today_brain_submissions(root, state_dir)
 
-    # Crypto telemetry (P213_LINE_COHORT_AND_NOTIONAL)
     open_pos = exch.get("open_positions")
-    pos_cnt = len(open_pos) if isinstance(open_pos, list) else 0
+    pos_cnt = 0
+    dust_cnt = 0
     gross_notional = 0.0
     if isinstance(open_pos, list):
         for _op in open_pos:
@@ -1209,7 +1387,12 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
                 try:
                     _sz = abs(float(_op.get("size") or _op.get("contracts") or 0.0))
                     _px = float(_op.get("mark_price") or _op.get("entry_price") or 0.0)
-                    gross_notional += _sz * _px
+                    _notional = _sz * _px
+                    gross_notional += _notional
+                    if _notional >= 1.0:
+                        pos_cnt += 1
+                    elif _sz > 0.0:
+                        dust_cnt += 1
                 except Exception:
                     pass
     try:
@@ -1217,38 +1400,84 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     except Exception:
         _eq_val = 0.0
     exp_ratio = (gross_notional / _eq_val) if _eq_val > 0.0 else 0.0
+    _dust_tag = f"(+{dust_cnt}碎倉)" if dust_cnt > 0 else ""
     pos_detail = (
-        f"持倉 {pos_cnt} 筆｜名義 {gross_notional:.0f} USDT ({exp_ratio:.2f}x)"
+        f"持倉 {pos_cnt} 筆{_dust_tag}｜名義 {gross_notional:.0f} USDT ({exp_ratio:.2f}x)"
         if pos_cnt > 0 and gross_notional > 0.0
-        else f"持倉 {pos_cnt} 筆"
+        else f"持倉 {pos_cnt} 筆{_dust_tag}"
     )
     free_bal = exch.get("free_balance_usdt", exch.get("session_pnl_usdt", "?"))
     hb_cyc = crypto_hb.get("cycle", "?")
-    hb_pnl = crypto_hb.get("pnl_usdt")
+    _init_eq = crypto_hb.get("initial_equity_usdt")
+    _ex_eq = exch.get("total_equity_usdt")
+    if isinstance(_ex_eq, (int, float)) and isinstance(_init_eq, (int, float)) and float(_init_eq) > 0:
+        hb_pnl = float(_ex_eq) - float(_init_eq)
+    else:
+        hb_pnl = crypto_hb.get("pnl_usdt")
     hb_str = f"Cycle {hb_cyc}" + (f"｜本輪 {float(hb_pnl):+.2f} USDT" if isinstance(hb_pnl, (int, float)) else "")
 
-    # P256_CLEAN_SINGLE_CRYPTO_PNL: single clean realized PnL line (no legacy pre-P170 split)
-    crypto_pnl_block = (
-        f"• Crypto 已實現損益：{float(sq.get('realized_pnl_usdt') or 0.0):+.2f} USDT"
-        f"（勝率 {sq.get('win_rate_pct', 0.0)}% / {sq.get('total_closes', 0)} 筆｜手續費 {float(sq.get('total_fees_usdt') or 0.0):.2f}）"
-    )
+    _ex_inc = exch.get("exchange_income") if isinstance(exch.get("exchange_income"), dict) else {}
+    if int(_ex_inc.get("records_count") or 0) > 0 and _ex_inc.get("net_income_usdt") is not None:
+        _net_inc = float(_ex_inc.get("net_income_usdt") or 0.0)
+        _comm = abs(float(_ex_inc.get("commission_usdt") or 0.0))
+        _fund = float(_ex_inc.get("funding_fee_usdt") or 0.0)
+        crypto_pnl_block = (
+            f"• Crypto 已實現淨損益：{_net_inc:+.2f} USDT"
+            f"（交易所近 {int(_ex_inc.get('records_count') or 0)} 筆｜手續費 {_comm:.2f}｜資費 {_fund:+.2f}；"
+            f"本地記帳 {sq.get('total_closes', 0)} 筆/勝率 {sq.get('win_rate_pct', 0.0)}%）"
+        )
+    else:
+        crypto_pnl_block = (
+            f"• Crypto 已實現損益：{float(sq.get('realized_pnl_usdt') or 0.0):+.2f} USDT"
+            f"（勝率 {sq.get('win_rate_pct', 0.0)}% / {sq.get('total_closes', 0)} 筆｜手續費 {float(sq.get('total_fees_usdt') or 0.0):.2f}）"
+        )
 
     brain_earn = fetch_brain_earnings_summary(state_dir=state_dir, allow_network=(state_dir is not None))
     earn_block = "\n".join(_format_brain_earnings_lines(brain_earn))
+    from worldquant_brain.account_telemetry import (
+        format_account_progress_line,
+        format_elite_list_block,
+        refresh_brain_account_telemetry,
+    )
+    _acct_sess = _load_brain_cookies_into_session(state_dir) if state_dir is not None else None
+    _acct_tel = refresh_brain_account_telemetry(
+        root=root,
+        state_dir=state_dir,
+        session=_acct_sess,
+        allow_network=False,
+    )
+    if state_dir is not None and _acct_sess is not None and not _acct_tel.get("live_fetched"):
+        def _bg_refresh_tel() -> None:
+            try:
+                refresh_brain_account_telemetry(
+                    root=root,
+                    state_dir=state_dir,
+                    session=_acct_sess,
+                    allow_network=True,
+                )
+            except Exception:
+                pass
+        threading.Thread(target=_bg_refresh_tel, daemon=True, name="line-status-tel-refresh").start()
+    _acct_line = format_account_progress_line(
+        _acct_tel,
+        submitted_count=pool.get("SUBMITTED", "?"),
+        today_count=_pf_today["count"],
+        daily_cap=_pf_today["daily_cap"],
+    )
+    _elite_block = format_elite_list_block(brain_pending, limit=5)
 
     return (
         f"💰 收益與研究報表 ({now_tpe} UTC+8)\n"
         f"{earn_block}\n"
         f"{miner_line}\n"
         f"• BRAIN Pending：{pending_str}\n"
-        f"• BRAIN 已提交：{pool.get('SUBMITTED', '?')}｜今日送出數量：{_pf_today['count']}/{_pf_today['daily_cap']}\n"  # P222_REPLACE_PYRAMID_WITH_TODAY_COUNT
+        f"{_acct_line}\n"
         f"• Crypto 權益：{exch.get('total_equity_usdt', '?')} USDT（{hb_str}）\n"
         f"• Crypto 可用餘額：{free_bal} USDT（{pos_detail}）\n"
         f"• Crypto 未實現損益：{exch.get('unrealized_pnl_usdt', '?')} USDT\n"
         f"{crypto_pnl_block}\n"
-        f"{_format_labs_bridge_oneliner(root)}"
+        f"{_elite_block}"
     )
-
 
 
 def handle_line_text_command(
@@ -1279,18 +1508,20 @@ def handle_line_text_command(
             if reply_token:
                 replier(reply_token, [msg])
             return {"ok": False, "action": "PERSONA_COOLDOWN", "cooldown_until": cooldown_until}
-        if reply_token:
-            replier(reply_token, ["請稍等，正在向 WorldQuant BRAIN 申請 Persona 驗證連結..."])
         chal = request_brain_persona_challenge(state_dir=sdir)
         if chal.get("status") == "ALREADY_AUTHENTICATED":
-            pusher("✅ 目前 BRAIN Session 仍有效（已續期），無需重新刷臉驗證。")
-            return {"ok": True, "action": "ALREADY_AUTHENTICATED"}
+            msg = "✅ 目前 BRAIN Session 仍有效（已續期），無需重新刷臉驗證。"
+            if reply_token:
+                replier(reply_token, [msg])
+            return {"ok": True, "action": "ALREADY_AUTHENTICATED", "message": msg}
         if chal.get("status") == "PERSONA_REQUIRED":
             purl = str(chal["persona_url"])
-            pusher(
+            msg = (
                 f"🔐 請於 3 分鐘內完成 Persona 驗證：\n{purl}\n\n"
-                "系統將於背景自動輪詢換取新 Session 並重啟 Quant_BrainMiner。"
+                "系統將於背景自動輪詢換取新 Session，完成後會推播通知並重啟 Quant_BrainMiner。"
             )
+            if reply_token:
+                replier(reply_token, [msg])
             if async_persona:
                 global _PERSONA_POLL_ACTIVE
                 with _PERSONA_POLL_LOCK:
@@ -1306,6 +1537,7 @@ def handle_line_text_command(
                                 session=chal["session"],
                                 state_dir=sdir,
                                 pusher=pusher,
+                                notify_push=True,
                             )
                         finally:
                             with _PERSONA_POLL_LOCK:
@@ -1313,18 +1545,64 @@ def handle_line_text_command(
 
                     t = threading.Thread(target=_run_persona_poller, daemon=True)
                     t.start()
-            return {"ok": True, "action": "PERSONA_DISPATCHED", "persona_url": purl}
-        pusher(f"⚠️ 無法取得 Persona 連結：{chal.get('error', '未知錯誤')} (HTTP {chal.get('http_status', '?')})")
-        return {"ok": False, "action": "PERSONA_FAILED", "detail": chal}
+            return {"ok": True, "action": "PERSONA_DISPATCHED", "persona_url": purl, "message": msg}
+        msg = f"⚠️ 無法取得 Persona 連結：{chal.get('error', '未知錯誤')} (HTTP {chal.get('http_status', '?')})"
+        if reply_token:
+            replier(reply_token, [msg])
+        return {"ok": False, "action": "PERSONA_FAILED", "detail": chal, "message": msg}
+
+    if cmd in ("查結果", "驗證結果", "待讀通知", "剛才結果") or low in ("result", "results", "notices"):
+        from notifications.line_notifier import get_line_push_health_banner, pop_pending_line_notices
+        notices = pop_pending_line_notices(sdir)
+        banner = get_line_push_health_banner(sdir)
+        parts: list[str] = []
+        if notices:
+            parts.append("🔔 近期背景執行結果：")
+            for it in notices:
+                parts.append(f"[{it.get('at', '')}] {it.get('text', '')}")
+        else:
+            parts.append("📭 目前沒有待領取的背景完成通知。")
+        if banner:
+            parts.append(banner)
+        msg = "\n".join(parts)
+        if reply_token:
+            replier(reply_token, [msg])
+        return {"ok": True, "action": "CHECK_RESULTS", "notice_count": len(notices), "message": msg}
 
     if cmd in ("即時狀態", "狀態") or low == "status":
         msg = _build_status_report(proj_root, sdir)
+        try:
+            from notifications.line_notifier import get_line_push_health_banner, pop_pending_line_notices
+            notices = pop_pending_line_notices(sdir)
+            banner = get_line_push_health_banner(sdir)
+            extra: list[str] = []
+            if banner:
+                extra.append(banner)
+            for it in notices:
+                extra.append(f"🔔 [{it.get('at', '')}] {it.get('text', '')}")
+            if extra:
+                msg = msg + "\n\n" + "\n".join(extra)
+        except Exception:
+            pass
         if reply_token:
             replier(reply_token, [msg])
         return {"ok": True, "action": "STATUS", "message": msg}
 
     if cmd in ("收益報表", "報表") or low in ("pnl", "report"):
         msg = _build_profit_report(proj_root, sdir)
+        try:
+            from notifications.line_notifier import get_line_push_health_banner, pop_pending_line_notices
+            notices = pop_pending_line_notices(sdir)
+            banner = get_line_push_health_banner(sdir)
+            extra: list[str] = []
+            if banner:
+                extra.append(banner)
+            for it in notices:
+                extra.append(f"🔔 [{it.get('at', '')}] {it.get('text', '')}")
+            if extra:
+                msg = msg + "\n\n" + "\n".join(extra)
+        except Exception:
+            pass
         if reply_token:
             replier(reply_token, [msg])
         return {"ok": True, "action": "REPORT", "message": msg}
@@ -1343,9 +1621,15 @@ def handle_line_text_command(
             replier(reply_token, [msg])
         return {"ok": True, "action": "ACK"}
 
-    if cmd in ("平滑重啟", "重啟") or low == "restart":
-        ok = restart_brain_miner_runner(force_restart=True)
-        msg = "🔄 已停止舊進程並觸發 Quant_BrainMiner 單實例平滑重啟。" if ok else "⚠️ 重啟指令僅支援 Windows 排程主機。"
+    if cmd in ("平滑重啟", "重啟", "全套重啟") or low in ("restart", "restart_all"):
+        include_crypto = cmd == "全套重啟" or low == "restart_all"
+        ok = schedule_detached_full_restart(proj_root, include_crypto=include_crypto)
+        target_label = "Quant_BrainMiner + LINE Webhook + CryptoBot" if include_crypto else "Quant_BrainMiner + LINE Webhook"
+        msg = (
+            f"🔄 已排程背景平滑重啟（{target_label}），約 5 秒內自動重啟並載入最新補包。"
+            if ok
+            else "⚠️ 重啟指令僅支援 Windows 排程主機。"
+        )
         if reply_token:
             replier(reply_token, [msg])
         return {"ok": ok, "action": "RESTART"}
@@ -1368,7 +1652,47 @@ def handle_line_text_command(
             replier(reply_token, [msg])
         return {"ok": True, "action": "LABS_BRIDGE", "message": msg}
 
-    if cmd in ("持倉與菁英", "持倉明細", "持倉", "菁英") or low in ("positions", "elites", "top"):
+    if cmd in ("更新選單", "刷新選單", "更新面板") or low in ("refresh_menu", "rich_menu"):
+        try:
+            from scripts.line_ops_cli import run_rich_menu
+            rc = int(run_rich_menu())
+            ok_menu = (rc == 0)
+        except Exception:
+            ok_menu = False
+        msg = "✅ 已更新 LINE 3x3 圖文選單（帳號進度／菁英列表），請重開聊天室確認。" if ok_menu else "⚠️ 更新 LINE 圖文選單失敗，請檢查 LINE_CHANNEL_ACCESS_TOKEN。"
+        if reply_token:
+            replier(reply_token, [msg])
+        return {"ok": ok_menu, "action": "REFRESH_MENU", "message": msg}
+
+    if cmd in ("帳號進度", "顧問進度", "帳號狀態") or low in ("account", "progress"):
+        from worldquant_brain.account_telemetry import (
+            format_account_progress_line,
+            refresh_brain_account_telemetry,
+        )
+        _acct_sess = _load_brain_cookies_into_session(sdir)
+        _acct_tel = refresh_brain_account_telemetry(
+            root=proj_root,
+            state_dir=sdir,
+            session=_acct_sess,
+            allow_network=(_acct_sess is not None),
+        )
+        _bp = _load_status_snapshot(proj_root, sdir, "brain_pending_status.json")
+        _pool = _bp.get("candidate_pool_counts") or {}
+        _td = _load_today_brain_submissions(proj_root, sdir)
+        _line = format_account_progress_line(
+            _acct_tel,
+            submitted_count=_pool.get("SUBMITTED", "?"),
+            today_count=_td["count"],
+            daily_cap=_td["daily_cap"],
+        )
+        _miss = _acct_tel.get("pyramid_missing_themes") or []
+        _miss_str = "、".join(str(x) for x in _miss[:5]) if _miss else "無"
+        msg = f"{_line}\n• Pyramid 缺口主題：{_miss_str}"
+        if reply_token:
+            replier(reply_token, [msg])
+        return {"ok": True, "action": "ACCOUNT_PROGRESS", "message": msg}
+
+    if cmd in ("持倉與菁英", "持倉明細", "持倉", "菁英", "菁英列表") or low in ("positions", "elites", "top"):
         msg = _build_positions_and_elites_report(proj_root, sdir)
         if reply_token:
             replier(reply_token, [msg])
@@ -1380,7 +1704,6 @@ def handle_line_text_command(
             replier(reply_token, [msg])
         return {"ok": True, "action": "OFFICIAL_LINKS", "message": msg}
 
-    # P247_LINE_REMOTE_OPS_HOOK
     try:
         from notifications.line_remote_ops import handle_remote_ops_command as _p247_remote_ops
         _ro_out = _p247_remote_ops(
@@ -1399,7 +1722,6 @@ def handle_line_text_command(
             replier(reply_token, [f"⚠️ 遠端運維模組錯誤：{_ro_exc}"])
         return {"ok": False, "action": "REMOTE_OPS_ERROR", "error": str(_ro_exc)}
 
-    # P248_NATURAL_LANGUAGE_INBOX_HOOK
     try:
         from notifications.line_remote_ops import capture_natural_language_inbox as _p248_inbox
         _inb_out = _p248_inbox(
@@ -1417,7 +1739,7 @@ def handle_line_text_command(
     if cmd and reply_token:
         replier(
             reply_token,
-            ["❓ 無法識別的指令。可用：Persona 驗證｜即時狀態｜收益報表｜持倉與菁英｜補包清單｜套用最新補包｜交辦 <內容>｜任務清單｜跑測試｜平滑重啟"],
+            ["❓ 無法識別的指令。可用：Persona 驗證｜即時狀態｜收益報表｜持倉與菁英｜補包清單｜套用所有補包｜交辦 <內容>｜任務清單｜跑測試｜平滑重啟"],
         )
     return {"ok": True, "action": "NOOP", "text": cmd}
 
@@ -1464,3 +1786,7 @@ def process_line_webhook_payload(
                     )
                 )
     return 200, {"ok": True, "processed": len(outcomes), "outcomes": outcomes}
+
+_P335_CRYPTO_REPORT_ACCURACY = True
+
+# P341_LINE_FULL_SMOOTH_RESTART
