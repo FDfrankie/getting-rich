@@ -1966,8 +1966,8 @@ def run_headless_miner(
                         _known_bad_exact.add((_kr, _ke_n))
     except Exception:
         pass
-    _max_ms_cap = max(2, min(4, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "4") or "4")))
-    _init_cap = min(3, _max_ms_cap)
+    _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "8") or "8")))
+    _init_cap = min(6, _max_ms_cap)
     if get_bool_env("BRAIN_ALPHA_FACTORY_V2", default=True) and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             from worldquant_brain.alpha_factory_v2 import AlphaFactoryV2, get_active_regions as _afv2_active_regs
@@ -2819,27 +2819,26 @@ def run_headless_miner(
                                     try:
                                         with managed_connection(str(vault.db_path), timeout=2.0, readonly=True) as _aic_conn:
                                             _g_ai = _aic_conn.execute(
-                                                "SELECT COUNT(*), SUM(CASE WHEN sharpe >= 1.20 AND fitness >= 0.70 THEN 1 ELSE 0 END), AVG(COALESCE(sharpe, 0.0)) "
-                                                "FROM funnel_reference_db WHERE stage = 'AI_TUNED_RESCUE' AND updated_at >= datetime('now', '-24 hours')"
+                                                "SELECT COUNT(*), SUM(CASE WHEN sharpe >= 1.40 AND fitness >= 0.85 THEN 1 ELSE 0 END), AVG(ABS(COALESCE(sharpe, 0.0))) "
+                                                "FROM funnel_reference_db WHERE stage = 'AI_TUNED_RESCUE' AND updated_at >= datetime('now', '-6 hours')"
                                             ).fetchone()
-                                            if _g_ai and int(_g_ai[0] or 0) >= 25 and int(_g_ai[1] or 0) == 0 and float(_g_ai[2] or 0.0) < 0.45:
+                                            if _g_ai and int(_g_ai[0] or 0) >= 12 and int(_g_ai[1] or 0) == 0 and float(_g_ai[2] or 0.0) < 0.70:
                                                 _ai_glob_cold = True
-                                            if _dispatched_turn % 15 != 0:
-                                                for _cr_row in _aic_conn.execute(
-                                                    "SELECT COALESCE(UPPER(json_extract(settings_json, '$.region')), 'USA') AS reg, COUNT(*) AS cnt, "
-                                                    "SUM(CASE WHEN sharpe >= 1.20 AND fitness >= 0.70 THEN 1 ELSE 0 END) AS hits, AVG(COALESCE(sharpe, 0.0)) AS avg_sh "
-                                                    "FROM funnel_reference_db WHERE stage = 'AI_TUNED_RESCUE' AND updated_at >= datetime('now', '-24 hours') "
-                                                    "GROUP BY reg"
-                                                ).fetchall():
-                                                    if int(_cr_row[1] or 0) >= 15 and int(_cr_row[2] or 0) == 0 and float(_cr_row[3] or 0.0) < 0.45:
-                                                        _cold_ai_regs.append(str(_cr_row[0] or "").strip().upper())
+                                            for _cr_row in _aic_conn.execute(
+                                                "SELECT COALESCE(UPPER(json_extract(settings_json, '$.region')), 'USA') AS reg, COUNT(*) AS cnt, "
+                                                "SUM(CASE WHEN sharpe >= 1.40 AND fitness >= 0.85 THEN 1 ELSE 0 END) AS hits, AVG(ABS(COALESCE(sharpe, 0.0))) AS avg_sh "
+                                                "FROM funnel_reference_db WHERE stage = 'AI_TUNED_RESCUE' AND updated_at >= datetime('now', '-6 hours') "
+                                                "GROUP BY reg"
+                                            ).fetchall():
+                                                if int(_cr_row[1] or 0) >= 8 and int(_cr_row[2] or 0) == 0 and float(_cr_row[3] or 0.0) < 0.70:
+                                                    _cold_ai_regs.append(str(_cr_row[0] or "").strip().upper())
                                     except Exception:
                                         _cold_ai_regs = []
-                                if (not _ai_glob_cold) or (_dispatched_turn % 16 == 15):
+                                if (not _ai_glob_cold) or (_dispatched_turn % 20 == 19):
                                     _ai_tuned_b = load_ai_tuned_pool_batch(
                                         vault.db_path,
                                         limit=min(eff_batch, 6),
-                                        exclude_regions=_cold_ai_regs,
+                                        exclude_regions=([] if (_dispatched_turn % 20 == 19) else _cold_ai_regs),
                                     )
                                 else:
                                     _ai_tuned_b = []
@@ -2866,21 +2865,6 @@ def run_headless_miner(
                                     )
                             except Exception as _ait_exc:
                                 _logger.debug("load_ai_tuned_pool_batch skipped: %s", _ait_exc)
-                        if not batch and pv_panel_ready and not _daily_sim_guard["conserve_mode"] and (_dispatched_turn % 8 == 6):
-                            try:
-                                from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
-                                _excl_locked_pre = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG", "AMR")
-                                _pre_b_cad = pop_prescreened_batch(
-                                    vault.db_path,
-                                    batch_size=eff_batch,
-                                    min_sharpe=1.35,
-                                    min_fitness=0.95,
-                                    exclude_regions=_excl_locked_pre,
-                                )
-                                if _pre_b_cad:
-                                    batch = _pre_b_cad
-                            except Exception as _pre_c_exc:
-                                _logger.debug("Cadence pop_prescreened_batch skipped: %s", _pre_c_exc)
                         if not batch and not _daily_sim_guard["conserve_mode"] and _afv2_holder.get("engine") is not None:
                             try:
                                 _af_cat = _afv2_holder.get("catalog") or {}
@@ -2927,17 +2911,15 @@ def run_headless_miner(
                                     batch = _nm_cad
                             except Exception as _nmc_exc:
                                 _logger.debug("Cadence load_near_miss_rescue_batch skipped: %s", _nmc_exc)
-                        if not batch and pv_panel_ready and ((stats["batches"] % 8 == 6) or _daily_sim_guard["conserve_mode"]):
+                        if not batch and pv_panel_ready and _daily_sim_guard["conserve_mode"]:
                             try:
                                 from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
-                                _pre_min_sh = 1.40 if _daily_sim_guard["conserve_mode"] else 1.35
-                                _pre_min_fit = 1.05 if _daily_sim_guard["conserve_mode"] else 1.00
                                 _excl_locked_fb = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG", "AMR")
                                 _pre_b = pop_prescreened_batch(
                                     vault.db_path,
-                                    batch_size=eff_batch,
-                                    min_sharpe=_pre_min_sh,
-                                    min_fitness=_pre_min_fit,
+                                    batch_size=min(eff_batch, 6),
+                                    min_sharpe=1.40,
+                                    min_fitness=1.05,
                                     exclude_regions=_excl_locked_fb,
                                 )
                                 if _pre_b:
@@ -3023,7 +3005,7 @@ def run_headless_miner(
                                 _excl_locked_fb2 = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG", "AMR")
                                 _pre_b_fb = pop_prescreened_batch(
                                     vault.db_path,
-                                    batch_size=eff_batch,
+                                    batch_size=min(eff_batch, 6),
                                     min_sharpe=1.35,
                                     min_fitness=1.00,
                                     exclude_regions=_excl_locked_fb2,
@@ -3066,10 +3048,10 @@ def run_headless_miner(
                                     batch = _nm_b
                             except Exception as _nm_exc:
                                 _logger.debug("load_near_miss_rescue_batch skipped: %s", _nm_exc)
-                        if not batch and not _allow_ai_tuned_turn:
+                        if not batch and not _allow_ai_tuned_turn and (_dispatched_turn % 20 == 19):
                             try:
                                 from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
-                                _ai_fb_b = load_ai_tuned_pool_batch(vault.db_path, limit=eff_batch)
+                                _ai_fb_b = load_ai_tuned_pool_batch(vault.db_path, limit=min(eff_batch, 6))
                                 if _ai_fb_b:
                                     batch = _ai_fb_b
                             except Exception:
@@ -3095,7 +3077,7 @@ def run_headless_miner(
                             if isinstance(x, Mapping)
                         )
                         _all_pre_popped = bool(batch) and all(
-                            str(x.get("dataset_id") or "").startswith("local_prescreened_pv_")
+                            str(x.get("dataset_id") or "").startswith("local_prescreened_pv_") or bool(x.get("_afv2_managed"))
                             for x in batch
                             if isinstance(x, Mapping)
                         )

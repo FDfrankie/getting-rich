@@ -206,3 +206,37 @@ def test_ingest_results_enqueues_conc_weight_stage2_cure(tmp_path: Path) -> None
     assert conc_rows["S2_CONC_GAUSS"]["truncation"] == 0.03
 
 
+def test_ucb_does_not_ban_high_hit_quick_datasets_and_blocks_meta_strong_field(tmp_path: Path) -> None:
+    db_path = tmp_path / "vault.db"
+    afv2 = AlphaFactoryV2(db_path, batch_size=6)
+    with afv2._connect() as conn:
+        conn.execute(
+            "INSERT INTO afv2_bandit_arms VALUES ('USA|model240|A01', 'USA', 'model240', 'A01', 80, 50, 0, 75.0, 0.0, '2026-12-16')"
+        )
+        conn.commit()
+        ranked = afv2._ucb_rank_datasets(conn, "USA", ["analyst45", "model240"])
+    assert ranked[0] == "model240"
+
+    afv2.ingest_results(
+        [
+            {
+                "success": True,
+                "alpha_id": "META1",
+                "expression": "rank(cashflow_op / cap)",
+                "settings": {"region": "EUR", "universe": "TOP2500", "delay": 1, "decay": 4, "neutralization": "SECTOR", "simulationMode": "QUICK"},
+                "dataset_id": "model313",
+                "archetype": "KB_RUNTIME_SEED",
+                "_primary_field": "v78_v79_mega_literature_integration",
+                "stage": "STAGE1",
+                "sharpe": 2.17,
+                "fitness": 1.52,
+                "turnover": 0.02,
+                "margin": 0.002,
+            }
+        ]
+    )
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        bad = conn.execute("SELECT field_name FROM afv2_strong_fields").fetchall()
+    assert bad == []
+
+

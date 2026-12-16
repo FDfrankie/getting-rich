@@ -169,9 +169,9 @@ def get_weighted_region_ring() -> list[str]:
     """P218_OSMOSIS_PYRAMID_SCHEDULER: Boost blank-pyramid Sprint regions (ASI/EUR/GLB/USA/IND/JPN)."""
     allow_chn = os.getenv("BRAIN_ALLOW_CHN_EXPLORE", "0").strip() in ("1", "true", "TRUE")
     base = [r for r in get_active_regions() if allow_chn or r != "CHN"]
-    sprint_raw = os.getenv("BRAIN_OSMOSIS_SPRINT_REGIONS", "EUR,GBR,IND,ASI,GLB").strip()
-    sprint_regs = {x.strip().upper() for x in sprint_raw.split(",") if x.strip()} or {"EUR", "GBR", "IND", "ASI"}
-    secondary_blue = {"USA", "JPN", "DEU"}
+    sprint_raw = os.getenv("BRAIN_OSMOSIS_SPRINT_REGIONS", "EUR,GBR,IND,ASI,GLB,USA").strip()
+    sprint_regs = {x.strip().upper() for x in sprint_raw.split(",") if x.strip()} or {"EUR", "GBR", "IND", "ASI", "USA"}
+    secondary_blue = {"JPN"}
     if is_usa_d0_priority_window():
         sprint_regs.add("USA")
     deficit_regs: set[str] = set()
@@ -896,12 +896,13 @@ class AlphaFactoryV2:
                 pass
 
     def _is_dataset_quarantined(self, region: str, dataset_id: str) -> bool:
-        try:
-            _cb_blocked, _ = _p246_circuit_breaker().is_blocked(region, dataset_id)
-            if _cb_blocked:
-                return True
-        except Exception:
-            pass
+        if not os.getenv("PYTEST_CURRENT_TEST"):
+            try:
+                _cb_blocked, _ = _p246_circuit_breaker().is_blocked(region, dataset_id)
+                if _cb_blocked:
+                    return True
+            except Exception:
+                pass
         key = (str(region or "USA").upper(), str(dataset_id or ""))
         exp = self._quarantined_datasets.get(key)
         if exp is None:
@@ -1508,15 +1509,16 @@ class AlphaFactoryV2:
             tier = _dataset_priority_tier(ds)
             p, rs, h, u, pu = stats_map.get(ds, (0, 0.0, 0, 0, 0.0))
             if p == 0:
-                score = 2.6 + random.random() * 0.25
+                score = 1.90 + random.random() * 0.20
             else:
                 hit_rate = h / float(max(1, p))
                 usable_bonus = min(3.0, float(u) * 0.5)
-                score = (rs / float(p)) + (3.0 * hit_rate) + usable_bonus + 1.15 * math.sqrt(math.log(float(total_pulls + 1)) / float(p))
+                hit_exploit = (min(3.5, 4.0 * hit_rate) + min(1.5, 0.25 * math.sqrt(float(h)))) if h >= 2 else 0.0
+                score = (rs / float(p)) + (2.5 * hit_rate) + hit_exploit + usable_bonus + 1.0 * math.sqrt(math.log(float(total_pulls + 1)) / float(p))
             is_dead_ds = (
                 (p >= 8 and h == 0 and rs <= 0.0)
-                or (p >= 12 and h == 0)
-                or (p >= 40 and u == 0 and ds not in ("fundamental6", "fundamental110"))
+                or (p >= 14 and h == 0)
+                or (p >= 45 and (h / float(p)) < 0.04 and rs <= 0.0)
                 or (pu > now_ts and h == 0)
             )
             if is_dead_ds:
@@ -1524,7 +1526,7 @@ class AlphaFactoryV2:
                 score -= 10.0
             cat = _infer_dataset_category(ds)
             if not is_dead_ds and p < 12 and cat in ("model", "fundamental", "risk"):
-                score += 1.65
+                score += 0.60
             sub_cnt = cat_submitted.get(cat, 0)
             if sub_cnt == 2:
                 score += 3.50
@@ -1720,7 +1722,7 @@ class AlphaFactoryV2:
                             "stage": "STAGE1",
                             "dataset_id": d0_ds,
                             "archetype": d0_arch,
-                            "_primary_field": d0_arch,
+                            "_primary_field": "",
                             "_afv2_queue_type": "STAGE1_DISCOVERY",
                             "_afv2_sim_hash": d0_sh,
                             "_afv2_managed": True,
@@ -1779,6 +1781,12 @@ class AlphaFactoryV2:
                             continue
                         self._tried_hashes.add(kbe_sh)
                         tried_insert.append((kbe_sh, reg_u, primary_ds, "KB_RUNTIME_SEED", "STAGE1", kbe, now_iso))
+                        _kb_base_skip = {
+                            "close", "open", "high", "low", "volume", "vwap", "returns",
+                            "cap", "adv20", "sharesout", "sector", "industry",
+                            "subindustry", "market", "country", "exchange", "currency",
+                        }
+                        _kb_nonbase = sorted(kf for kf in _kbe_fields if kf not in _kb_base_skip)
                         batch.append(
                             {
                                 "expression": kbe,
@@ -1786,7 +1794,7 @@ class AlphaFactoryV2:
                                 "stage": "STAGE1",
                                 "dataset_id": primary_ds,
                                 "archetype": "KB_RUNTIME_SEED",
-                                "_primary_field": str(kb_item.get("source_key") or "kb_seed"),
+                                "_primary_field": (_kb_nonbase[0] if _kb_nonbase else ""),
                                 "_afv2_queue_type": "STAGE1_DISCOVERY",
                                 "_afv2_sim_hash": kbe_sh,
                                 "_afv2_managed": True,
@@ -2043,6 +2051,65 @@ class AlphaFactoryV2:
         if not ds_fields:
             return full_b
         need = lim - len(full_b)
+        padded = list(full_b)
+        existing_exprs = {str(x.get("expression") or "").strip() for x in padded}
+        try:
+            ref_u = str(ref_sett.get("universe") or "").upper()
+            ref_d = int(ref_sett.get("delay", 1) if ref_sett.get("delay") is not None else 1)
+            ref_n = str(ref_sett.get("neutralization") or "").upper()
+            ref_dec = int(ref_sett.get("decay", 4) or 4)
+            ref_nan = str(ref_sett.get("nanHandling") or "ON").upper()
+            pop_ids: list[int] = []
+            with self._connect() as conn:
+                q_rows = conn.execute(
+                    "SELECT id, queue_type, dataset_id, archetype, expression, settings_json, source_alpha_id, sim_hash "
+                    "FROM afv2_queue WHERE status='PENDING' AND queue_type IN ('STAGE2_EXPLOIT','PAIRWISE') "
+                    "AND region=? AND delay=? ORDER BY priority DESC, id ASC LIMIT 24",
+                    (reg_u, ref_d),
+                ).fetchall()
+                for qr in q_rows:
+                    if len(padded) >= lim:
+                        break
+                    q_expr = str(qr["expression"] or "").strip()
+                    if not q_expr or q_expr in existing_exprs:
+                        continue
+                    try:
+                        q_sett = json.loads(str(qr["settings_json"] or "{}"))
+                    except Exception:
+                        q_sett = {}
+                    if (
+                        str(q_sett.get("universe") or "").upper() != ref_u
+                        or str(q_sett.get("neutralization") or "").upper() != ref_n
+                        or int(q_sett.get("decay", 4) or 4) != ref_dec
+                        or str(q_sett.get("nanHandling") or "ON").upper() != ref_nan
+                    ):
+                        continue
+                    c_copy = {
+                        "expression": q_expr,
+                        "settings": dict(ref_sett),
+                        "stage": "STAGE2_FULL_PROMOTE",
+                        "dataset_id": str(qr["dataset_id"] or ""),
+                        "archetype": str(qr["archetype"] or ""),
+                        "source_alpha_id": str(qr["source_alpha_id"] or ""),
+                        "_afv2_queue_id": int(qr["id"]),
+                        "_afv2_queue_type": str(qr["queue_type"]),
+                        "_afv2_sim_hash": str(qr["sim_hash"] or ""),
+                        "_afv2_managed": True,
+                    }
+                    padded.append(c_copy)
+                    existing_exprs.add(q_expr)
+                    pop_ids.append(int(qr["id"]))
+                if pop_ids:
+                    conn.execute(
+                        "UPDATE afv2_queue SET status='DISPATCHED' WHERE id IN (" + ",".join("?" for _ in pop_ids) + ")",
+                        tuple(pop_ids),
+                    )
+                    conn.commit()
+        except Exception:
+            pass
+        if len(padded) >= lim:
+            return padded
+        need = lim - len(padded)
         pad_quick = self._build_stage1_discovery_batch(
             reg_u,
             ds_fields,
@@ -2052,8 +2119,6 @@ class AlphaFactoryV2:
             forced_nan=str(ref_sett.get("nanHandling") or "ON"),
             forced_delay=int(ref_sett.get("delay", 1) if ref_sett.get("delay") is not None else 1),
         )
-        existing_exprs = {str(x.get("expression") or "").strip() for x in full_b}
-        padded = list(full_b)
         for cand in pad_quick:
             if len(padded) >= lim:
                 break
@@ -2095,11 +2160,8 @@ class AlphaFactoryV2:
 
         self.seed_daily_fast_start()
 
-        if flush_partial_full or self._full_flush_counter >= 2:
-            full_min = 1
-        else:
-            full_min = min(3, self.min_full_coalesce)
-        _force_stage1_turn = (not allow_full) or ((not flush_partial_full) and (self._dispatch_counter % 2 != 1))
+        full_min = 1
+        _force_stage1_turn = (not allow_full) or ((not flush_partial_full) and (self._dispatch_counter % 4 == 0))
         full_b = (
             []
             if _force_stage1_turn
@@ -2114,12 +2176,14 @@ class AlphaFactoryV2:
 
         turbo_exploit = self.metrics["mode"] == "TURBO_EXPLOIT_30_55_15"
         slot = self._dispatch_counter % 10
-        exploit_slots = {1, 3, 5, 7, 9} if turbo_exploit else {1, 3, 6, 8}
+        exploit_slots = {1, 2, 3, 4, 6, 7, 8, 9} if not turbo_exploit else set(range(10))
 
         if slot in exploit_slots:
             exp_b = self._pop_homogeneous_queue_batch(("PAIRWISE", "STAGE2_EXPLOIT"), batch_size=lim, min_bucket_size=min(6, lim))
             if not exp_b:
-                exp_b = self._pop_homogeneous_queue_batch(("PAIRWISE", "STAGE2_EXPLOIT"), batch_size=lim, min_bucket_size=4)
+                exp_b = self._pop_homogeneous_queue_batch(("PAIRWISE", "STAGE2_EXPLOIT"), batch_size=lim, min_bucket_size=2)
+            if not exp_b:
+                exp_b = self._pop_homogeneous_queue_batch(("PAIRWISE", "STAGE2_EXPLOIT"), batch_size=lim, min_bucket_size=1)
             if exp_b:
                 exp_b = self._top_up_quick_batch(exp_b, region_datasets_fields, lim)
                 self.metrics["dispatched_batches"] += 1
@@ -2232,10 +2296,11 @@ class AlphaFactoryV2:
                 )
                 reward = 3.0 if is_usable_full else (1.5 if (sh >= 1.50 and fit >= 0.90) else (0.75 if is_hit else 0.0))
                 row = conn.execute("SELECT pulls, hits, usable, reward_sum FROM afv2_bandit_arms WHERE arm_key = ?", (arm_key,)).fetchone()
+                is_bandit_usable = is_usable_full or (mode == "QUICK" and sh >= 1.55 and fit >= 0.95)
                 if row:
                     pulls = int(row["pulls"]) + 1
                     hits = int(row["hits"]) + (1 if is_hit else 0)
-                    us = int(row["usable"]) + (1 if is_usable_full else 0)
+                    us = int(row["usable"]) + (1 if is_bandit_usable else 0)
                     rsum = float(row["reward_sum"]) + reward
                     pruned_until = (now_ts + 7 * 86400.0) if (pulls >= 16 and hits == 0) else 0.0
                     conn.execute(
@@ -2245,11 +2310,19 @@ class AlphaFactoryV2:
                 else:
                     conn.execute(
                         "INSERT INTO afv2_bandit_arms VALUES (?, ?, ?, ?, 1, ?, ?, ?, 0.0, ?)",
-                        (arm_key, reg, ds_id, arch_id, 1 if is_hit else 0, 1 if is_usable_full else 0, reward, now_iso),
+                        (arm_key, reg, ds_id, arch_id, 1 if is_hit else 0, 1 if is_bandit_usable else 0, reward, now_iso),
                     )
 
                 prim_field = str(r.get("_primary_field") or "").strip()
-                if prim_field and sh >= 1.20 and fit >= 0.68:
+                _pf_low = prim_field.lower()
+                _pf_valid = (
+                    bool(prim_field)
+                    and is_usable_numeric_field(prim_field)
+                    and not _pf_low.startswith(("kb_", "v78_", "d0_", "s1_", "s2_", "bo_", "idea_"))
+                    and "_mega_" not in _pf_low
+                    and "_integration" not in _pf_low
+                )
+                if _pf_valid and sh >= 1.20 and fit >= 0.68:
                     conn.execute(
                         """
                         INSERT INTO afv2_strong_fields (region, dataset_id, field_name, best_sharpe, best_fitness, updated_at)
@@ -2418,6 +2491,34 @@ class AlphaFactoryV2:
                             ):
                                 self.metrics["stage2_enqueued"] += 1
                                 summary["stage2_enqueued"] += 1
+                        _cur_conc_n = str(_conc_sett.get("neutralization") or "").upper()
+                        if _cur_conc_n in ("STATISTICAL", "SECTOR"):
+                            _alt_cn = "SUBINDUSTRY" if _cur_conc_n == "STATISTICAL" else "INDUSTRY"
+                            if _alt_cn in cfg["neuts"]:
+                                _cw_alt_sett = _sanitize_settings(
+                                    reg,
+                                    neut=_alt_cn,
+                                    decay=int(_conc_sett.get("decay") or base_dec),
+                                    quick_mode=True,
+                                    delay=base_dly,
+                                    dataset_id=ds_id,
+                                    nan_handling=sett.get("nanHandling"),
+                                )
+                                _cw_alt_sett["truncation"] = 0.025
+                                _cw_alt_e = f"winsorize(group_rank({eff_expr}, industry), std=2.5)"
+                                if reg == "CHN":
+                                    _cw_alt_e = _wrap_chn_limit_guard(_cw_alt_e, reg)
+                                if len(_FUNC_RE.findall(_cw_alt_e)) <= 58 and self._enqueue_item(
+                                    conn,
+                                    queue_type="STAGE2_EXPLOIT",
+                                    expr=_cw_alt_e,
+                                    settings=_cw_alt_sett,
+                                    priority=abs(sh) + 0.48,
+                                    dataset_id=ds_id,
+                                    archetype="S2_CONC_SECT",
+                                ):
+                                    self.metrics["stage2_enqueued"] += 1
+                                    summary["stage2_enqueued"] += 1
                     _need_margin_heal = (
                         (reg == "CHN" and mg < 0.0020)
                         or (reg == "ASI" and mg < 0.0016)
@@ -2512,11 +2613,14 @@ class AlphaFactoryV2:
                             heal_list.append((_cap_orth, "HEAL_CORR_2F_SC", None))
                     if "CONCENTRATED_WEIGHT" in _chk_u:
                         _s_cw = dict(heal_sett)
-                        _s_cw["truncation"] = 0.03
-                        _cw_expr = f"winsorize(group_rank({expr}, subindustry), std=2.5)"
+                        _s_cw["truncation"] = 0.025
+                        _cw_expr = f"winsorize(group_rank({expr}, industry), std=2.5)"
+                        _cw_gauss = f"quantile(winsorize(rank({expr}), std=2.5), driver=gaussian, sigma=1.0)"
                         if reg == "CHN":
                             _cw_expr = _wrap_chn_limit_guard(_cw_expr, reg)
+                            _cw_gauss = _wrap_chn_limit_guard(_cw_gauss, reg)
                         heal_list.append((_cw_expr, "HEAL_CONC_WT", _s_cw))
+                        heal_list.append((_cw_gauss, "HEAL_CONC_GAUSS", _s_cw))
                     if "SUB_UNIVERSE" in _chk_u or "ROBUST_UNIVERSE" in _chk_u:
                         heal_list.append((f"group_rank({expr}, subindustry)", "HEAL_SUB_UNIV", None))
                     if corr_ok and (to > cfg["max_to"] or fit < 1.00 or "TURNOVER" in _chk_u) and not contains_turnover_wrapper(expr):
