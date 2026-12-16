@@ -19,14 +19,14 @@ class TestPostV5Delta(unittest.TestCase):
         self.assertEqual(k1, k2)
 
         svc = OrderExecutionService()
-        with self.assertRaises(ValueError):
-            svc.submit(OrderIntent("BTC/USDT", "BUY", "MARKET", "0.001"), client=None, mark_price=100.0)
+        res_invalid = svc.submit(OrderIntent("BTC/USDT", "BUY", "MARKET", "0.001"), client=None, mark_price=100.0)
+        self.assertFalse(res_invalid["success"])
+        self.assertEqual(res_invalid["status"], "INVALID_ORDER")
 
     def test_risk_manager_decimal_step_no_float_modulo_error(self):
         from crypto_trading.risk_manager import RiskManager
 
         rm = RiskManager(initial_capital=10000.0)
-        # 0.03 % 0.001 fails in naive Python float arithmetic; Decimal modulo must approve
         dec = rm.evaluate_order(
             symbol="BTC/USDT",
             side="BUY",
@@ -116,13 +116,12 @@ class TestPostV5Delta(unittest.TestCase):
             self.assertEqual(t["error"], "TICKER_UNAVAILABLE")
 
 
-
     def test_bitunix_standby_balance_none_and_unverified_model_quarantine(self):
         import json
         import sys
         from pathlib import Path
         try:
-            import joblib  # noqa: F401
+            import joblib
         except ImportError:
             sys.modules.setdefault("joblib", MagicMock())
         from crypto_trading.bitunix_client import BitunixClient
@@ -153,7 +152,6 @@ class TestPostV5Delta(unittest.TestCase):
             self.assertIn(out_rl["model_status"].iloc[0], ("UNVERIFIED_MODEL_QUARANTINED", "MODEL_UNAVAILABLE", "SYNTHETIC_MODEL_QUARANTINED"))
 
 
-
     def test_web_ui_fail_closed_no_hardcoded_15000_20000_or_null_crash(self):
         from pathlib import Path
         srv = Path("web_ui/server.py").read_text(encoding="utf-8")
@@ -163,7 +161,6 @@ class TestPostV5Delta(unittest.TestCase):
         crypto_js = Path("web_ui/static/js/crypto_panel.js").read_text(encoding="utf-8")
         self.assertIn("d.total_equity !== undefined && d.total_equity !== null", crypto_js)
         self.assertIn("d.current_price !== undefined && d.current_price !== null", crypto_js)
-
 
 
     def test_phase0_inventory_and_phase2_instrument_endpoint(self):

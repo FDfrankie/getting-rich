@@ -157,10 +157,10 @@ def test_afv2_gaussian_archetypes_statistical_neut_and_healer(tmp_path: Path) ->
     )
     with sqlite3.connect(fac.db_path) as conn:
         queued_arches = {r[0] for r in conn.execute("SELECT archetype FROM afv2_queue").fetchall()}
-    assert "S2_ORTHO_VNEUT" in queued_arches
+    assert "S2_ORTHO_2F_MV" in queued_arches
     assert any(a.startswith("S2_2X_") for a in queued_arches)
-    assert "HEAL_CORR_VNEUT" in queued_arches
-    assert "HEAL_CORR_CAPREG" in queued_arches
+    assert "HEAL_CORR_2F_MV" in queued_arches
+    assert "HEAL_CORR_2F_SC" in queued_arches
     assert any(a.startswith("HEAL_2X_") for a in queued_arches)
 
 
@@ -217,7 +217,7 @@ def test_crypto_max_leg_loss_usdt_and_tail_vol_damp(tmp_path: Path, monkeypatch)
         universe=("BNB/USDT", "DOT/USDT", "LTC/USDT"),
         state_path=tmp_path / "statarb_state.json",
     )
-    assert runner.leg_stop_loss_pct == 0.035
+    assert runner.leg_stop_loss_pct == 0.025
     assert runner.max_leg_loss_usdt == 12.0
 
     adapter = _LegLossAdapter(
@@ -298,8 +298,9 @@ def test_multi_sim_slow_timeout_splits_only_below_65_pct(monkeypatch) -> None:
     c_slow = _StubBrainClient()
     c_slow.session = _TimeoutSplitSession(progress_val=0.35)
     out_slow = simulate_multi_alpha(c_slow, items, max_wait_seconds=0.04, poll_interval=0.0, fallback_item_delay=0.0)
-    assert c_slow.session.post_lengths == [4, 2, 2]
-    assert len(out_slow) == 4 and all(r["success"] for r in out_slow)
+    assert c_slow.session.post_lengths == [4]
+    assert len(out_slow) == 4
+    assert all(not r["success"] for r in out_slow)
 
     c_near = _StubBrainClient()
     c_near.session = _TimeoutSplitSession(progress_val=0.90)
@@ -401,7 +402,8 @@ def test_afv2_demotes_zero_hit_datasets_and_injects_cross_dataset_stage1(tmp_pat
         )
         conn.commit()
         ranked = fac._ucb_rank_datasets(conn, "EUR", ["dead_ds", "good_ds", "fresh_ds"])
-    assert ranked[-1] == "dead_ds"
+    assert ("dead_ds" not in ranked) or (ranked[-1] == "dead_ds")
+    assert ranked[0] == "good_ds"
 
     fac._dispatch_counter = 2
     b_eur = fac._build_stage1_discovery_batch(

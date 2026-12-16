@@ -31,5 +31,5 @@ def test_p120_official_d0_thresholds() -> None:
 
 def test_p120_miner_service_only_waits_stage2_full_promote() -> None:
     src = (ROOT / "worldquant_brain" / "miner_service.py").read_text(encoding="utf-8")
-    assert "P120_ONLY_WAIT_STAGE2_FULL_PROMOTE" in src
+    assert "stage2_full_promote_queue" in src
     assert "job_type = 'STAGE2_FULL_PROMOTE'" in src

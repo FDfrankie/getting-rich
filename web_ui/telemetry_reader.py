@@ -6,6 +6,7 @@ import logging
 import os
 import sys
 import time
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
@@ -63,77 +64,63 @@ class TelemetryReaderMixin:
 
     def _init_persistence(self):
         """初始化日誌與部位持久化資料庫"""
-        conn = None
         try:
-            conn = open_managed_connection(_resolve_state_db_path())
-            cur = conn.cursor()
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS bot_logs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    timestamp TEXT NOT NULL,
-                    message TEXT NOT NULL
-                )
-            """)
-            ensure_schema_from_ddl(cur.connection, '\n                CREATE TABLE IF NOT EXISTS bot_logs (\n                    id INTEGER PRIMARY KEY AUTOINCREMENT,\n                    timestamp TEXT NOT NULL,\n                    message TEXT NOT NULL\n                )\n            ')
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS bot_state (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL,
-                    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-                )
-            """)
-            ensure_schema_from_ddl(cur.connection, "\n                CREATE TABLE IF NOT EXISTS bot_state (\n                    key TEXT PRIMARY KEY,\n                    value TEXT NOT NULL,\n                    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))\n                )\n            ")
-            conn.commit()
+            with closing(open_managed_connection(_resolve_state_db_path())) as conn:
+                cur = conn.cursor()
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS bot_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        timestamp TEXT NOT NULL,
+                        message TEXT NOT NULL
+                    )
+                """)
+                ensure_schema_from_ddl(cur.connection, '\n                CREATE TABLE IF NOT EXISTS bot_logs (\n                    id INTEGER PRIMARY KEY AUTOINCREMENT,\n                    timestamp TEXT NOT NULL,\n                    message TEXT NOT NULL\n                )\n            ')
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS bot_state (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL,
+                        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+                    )
+                """)
+                ensure_schema_from_ddl(cur.connection, "\n                CREATE TABLE IF NOT EXISTS bot_state (\n                    key TEXT PRIMARY KEY,\n                    value TEXT NOT NULL,\n                    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))\n                )\n            ")
+                conn.commit()
         except Exception as e:
-            print(f"[!] 初始化持久化資料庫異常: {e}")
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+            _logger.debug("init state db skipped: %s", e)
 
     def _load_persisted_state(self):
         """從磁碟載入歷史日誌與最後狀態"""
-        conn = None
         try:
-            conn = open_managed_connection(_resolve_state_db_path())
-            cur = conn.cursor()
-            cur.execute("SELECT timestamp, message FROM bot_logs ORDER BY id DESC LIMIT 50")
-            rows = cur.fetchall()
-            if rows:
-                self.bot_logs = [f"[{r[0]}] {r[1]}" for r in reversed(rows)]
-            else:
-                self.bot_logs = [f"[{_now_taipei().strftime('%H:%M:%S')}] 系統常駐核心已就緒，雲端背景運算常駐啟動。"]
+            with closing(open_managed_connection(_resolve_state_db_path())) as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT timestamp, message FROM bot_logs ORDER BY id DESC LIMIT 50")
+                rows = cur.fetchall()
+                if rows:
+                    self.bot_logs = [f"[{r[0]}] {r[1]}" for r in reversed(rows)]
+                else:
+                    self.bot_logs = [f"[{_now_taipei().strftime('%H:%M:%S')}] 系統常駐核心已就緒，雲端背景運算常駐啟動。"]
 
-            cur.execute("SELECT key, value FROM bot_state")
-            for k, v in cur.fetchall():
-                if k == "bot_strategy_name":
-                    self.bot_strategy_name = v
-                elif k == "execution_mode":
-                    self.execution_mode = v
-                elif k == "position":
-                    self.active_bot.position = float(v)
-                elif k == "balance_usdt":
-                    b_val = float(v)
-                    self.active_bot.balance_usdt = b_val
-                    rm = getattr(self.active_bot, "risk_manager", None)
-                    if rm is not None and b_val > 0:
-                        if hasattr(rm, "reanchor_capital"):
-                            rm.reanchor_capital(b_val)
-                        else:
-                            rm.initial_capital = b_val
-                            rm.peak_capital = b_val
-                            rm.current_capital = b_val
-                            rm.is_halted = False
+                cur.execute("SELECT key, value FROM bot_state")
+                for k, v in cur.fetchall():
+                    if k == "bot_strategy_name":
+                        self.bot_strategy_name = v
+                    elif k == "execution_mode":
+                        self.execution_mode = v
+                    elif k == "position":
+                        self.active_bot.position = float(v)
+                    elif k == "balance_usdt":
+                        b_val = float(v)
+                        self.active_bot.balance_usdt = b_val
+                        rm = getattr(self.active_bot, "risk_manager", None)
+                        if rm is not None and b_val > 0:
+                            if hasattr(rm, "reanchor_capital"):
+                                rm.reanchor_capital(b_val)
+                            else:
+                                rm.initial_capital = b_val
+                                rm.peak_capital = b_val
+                                rm.current_capital = b_val
+                                rm.is_halted = False
         except Exception as e:
-            print(f"[!] 載入持久化狀態失敗: {e}")
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+            _logger.debug("load persisted state skipped: %s", e)
 
     def get_taiwan_market_analysis(self, force_refresh: bool = False) -> dict[str, Any]:
         """
@@ -416,34 +403,28 @@ class TelemetryReaderMixin:
             bot_pos = self.active_bot.position
             bot_bal = self.active_bot.balance_usdt
 
-        conn = None
         try:
             now_dt = _now_taipei().strftime("%Y-%m-%d %H:%M:%S")
-            conn = open_managed_connection(_resolve_state_db_path())
-            cur = conn.cursor()
-            cur.execute("INSERT INTO bot_logs (timestamp, message) VALUES (?, ?)", (ts, msg))
-            cur.execute(
-                "REPLACE INTO bot_state (key, value, updated_at) VALUES ('bot_strategy_name', ?, ?)",
-                (strat_name, now_dt),
-            )
-            cur.execute(
-                "REPLACE INTO bot_state (key, value, updated_at) VALUES ('execution_mode', ?, ?)",
-                (exec_mode, now_dt),
-            )
-            cur.execute(
-                "REPLACE INTO bot_state (key, value, updated_at) VALUES ('position', ?, ?)",
-                (str(bot_pos), now_dt),
-            )
-            cur.execute(
-                "REPLACE INTO bot_state (key, value, updated_at) VALUES ('balance_usdt', ?, ?)",
-                (str(bot_bal), now_dt),
-            )
-            conn.commit()
+            with closing(open_managed_connection(_resolve_state_db_path())) as conn:
+                cur = conn.cursor()
+                cur.execute("INSERT INTO bot_logs (timestamp, message) VALUES (?, ?)", (ts, msg))
+                if not (hasattr(self, "_is_external_crypto_headless_active") and self._is_external_crypto_headless_active()):
+                    cur.execute(
+                        "REPLACE INTO bot_state (key, value, updated_at) VALUES ('bot_strategy_name', ?, ?)",
+                        (strat_name, now_dt),
+                    )
+                    cur.execute(
+                        "REPLACE INTO bot_state (key, value, updated_at) VALUES ('execution_mode', ?, ?)",
+                        (exec_mode, now_dt),
+                    )
+                    cur.execute(
+                        "REPLACE INTO bot_state (key, value, updated_at) VALUES ('position', ?, ?)",
+                        (str(bot_pos), now_dt),
+                    )
+                    cur.execute(
+                        "REPLACE INTO bot_state (key, value, updated_at) VALUES ('balance_usdt', ?, ?)",
+                        (str(bot_bal), now_dt),
+                    )
+                conn.commit()
         except Exception as _silent_exc:
-            _logger.debug("web_ui/server.py:L467 suppressed exception: %s", _silent_exc)
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+            _logger.debug("persist bot log skipped: %s", _silent_exc)

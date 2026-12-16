@@ -48,10 +48,10 @@ def test_status_and_profit_reports_read_real_schema_keys(tmp_path: Path, monkeyp
     )
     monkeypatch.setenv("QUANT_AUTH_STATE_PATH", str(sdir / "brain_auth_state.json"))
     status = lbh._build_status_report(tmp_path, sdir)
-    assert "4877.47" in status and "2369 / 17" in status and "BINANCE_TESTNET" in status and "需要驗證" in status
+    assert "4877.47" in status and "2369" in status and "已交 17" in status and "BINANCE_TESTNET" in status and "需要驗證" in status
     assert "?" not in status.split("Crypto 權益：")[1]
     profit = lbh._build_profit_report(tmp_path)
-    assert "402" in profit and "4877.47" in profit and "-982.5" in profit
+    assert "BRAIN Pending" in profit and "4877.47" in profit and "-982.5" in profit
 
 
 def test_ack_clears_real_watchdog_state_file(tmp_path: Path, monkeypatch) -> None:
@@ -179,7 +179,10 @@ def test_status_formats_epoch_and_profit_reads_real_exchange_fields(tmp_path: Pa
                     "total_equity_usdt": 4874.91,
                     "free_balance_usdt": 4756.63,
                     "unrealized_pnl_usdt": -2.4,
-                    "open_positions": [{"symbol": "BNB/USDT"}, {"symbol": "ARB/USDT"}],
+                    "open_positions": [
+                        {"symbol": "BNB/USDT", "size": 1.0, "mark_price": 500.0},
+                        {"symbol": "ARB/USDT", "size": 100.0, "mark_price": 1.0},
+                    ],
                 },
                 "sqlite": {"realized_pnl_usdt": -1102.19, "win_rate_pct": 29.89, "total_closes": 87},
             }
@@ -292,6 +295,7 @@ def test_testnet_client_limit_order_and_statarb_error_handling(tmp_path: Path) -
     runner = CrossSectionalStatArbRunner(
         universe=("BNB/USDT", "ADA/USDT", "UNI/USDT", "ARB/USDT"),
         state_path=tmp_path / "sa.json",
+        alpha_mode="fib_trend_invvol",
     )
     fake_adapter = MagicMock()
     fake_adapter.mock_mode = False

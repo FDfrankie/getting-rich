@@ -45,4 +45,4 @@ def test_line_report_and_glossary_omit_brain_reserve(tmp_path: Path) -> None:
     report = _build_profit_report(root=tmp_path, state_dir=None)
     assert "BRAIN Reserve" not in report
     assert "BRAIN Pending" in report
-    assert "Labs 橋接" in report
+    assert "Crypto" in report

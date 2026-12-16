@@ -240,3 +240,10 @@ def test_ucb_does_not_ban_high_hit_quick_datasets_and_blocks_meta_strong_field(t
     assert bad == []
 
 
+def test_miner_service_topup_caps_batch_at_safe_size() -> None:
+    ms_src = (Path(__file__).resolve().parents[1] / "worldquant_brain" / "miner_service.py").read_text(encoding="utf-8")
+    assert 'BRAIN_MULTI_SIM_SAFE_BATCH_SIZE' in ms_src
+    assert '_target_lim = min(eff_batch, _safe_cap)' in ms_src
+    assert '_promo_lim = min(eff_batch, _safe_cap)' in ms_src
+
+

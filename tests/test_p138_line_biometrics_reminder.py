@@ -19,9 +19,7 @@ def test_send_line_unconfigured_is_safe_noop(monkeypatch) -> None:
 
 
 def test_quiet_hours_taipei_midnight_wrap() -> None:
-    # 02:30 UTC+8 -> inside 01:00-08:00
     t_quiet = datetime(2026, 12, 10, 18, 30, tzinfo=timezone.utc)
-    # 10:30 UTC+8 -> outside 01:00-08:00
     t_awake = datetime(2026, 12, 10, 2, 30, tzinfo=timezone.utc)
     assert is_quiet_hours(t_quiet, "01:00-08:00") is True
     assert is_quiet_hours(t_awake, "01:00-08:00") is False
@@ -31,6 +29,7 @@ def test_quiet_hours_taipei_midnight_wrap() -> None:
 def test_biometrics_required_sends_persona_url_and_respects_cooldown(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("LINE_QUIET_HOURS", "OFF")
     monkeypatch.setenv("LINE_BIOMETRICS_COOLDOWN_MINUTES", "120")
+    monkeypatch.setenv("LINE_REMIND_ONCE_PER_EXPIRY", "false")
     auth_p = tmp_path / "brain_auth_state.json"
     rem_p = tmp_path / "line_rem_state.json"
     auth_p.write_text(
@@ -48,11 +47,9 @@ def test_biometrics_required_sends_persona_url_and_respects_cooldown(tmp_path: P
     assert r1["sent"] is True and r1["trigger_reason"] == "BIOMETRICS_REQUIRED"
     assert "https://withpersona.com/verify?id=abc" in sent_msgs[0]
 
-    # 30 min later -> suppressed by 120m cooldown
     r2 = check_and_remind_brain_biometrics(auth_state_path=auth_p, reminder_state_path=rem_p, now_utc=t0 + timedelta(minutes=30), sender=_fake_sender)
     assert r2["sent"] is False and r2["reason"] == "NOT_DUE_YET"
 
-    # 125 min later -> re-reminds
     r3 = check_and_remind_brain_biometrics(auth_state_path=auth_p, reminder_state_path=rem_p, now_utc=t0 + timedelta(minutes=125), sender=_fake_sender)
     assert r3["sent"] is True and r3["used_this_month"] == 2
 
@@ -73,15 +70,12 @@ def test_proactive_4h_reminder_and_monthly_quota_cap(tmp_path: Path, monkeypatch
         calls.append(msg)
         return {"ok": True, "status_code": 200}
 
-    # 2h later -> not due
     r_early = check_and_remind_brain_biometrics(auth_state_path=auth_p, reminder_state_path=rem_p, now_utc=t0 + timedelta(minutes=120), sender=_fake_sender)
     assert r_early["sent"] is False
 
-    # 3h55m later -> due!
     r_due = check_and_remind_brain_biometrics(auth_state_path=auth_p, reminder_state_path=rem_p, now_utc=t0 + timedelta(minutes=235), sender=_fake_sender)
     assert r_due["sent"] is True and r_due["trigger_reason"] == "PROACTIVE_4H_TTL_PRE_EXPIRY"
 
-    # Simulate hitting monthly cap of 2
     rem_p.write_text(json.dumps({"monthly_push_counts": {"2026-12": 2}}), encoding="utf-8")
     r_cap = check_and_remind_brain_biometrics(auth_state_path=auth_p, reminder_state_path=rem_p, now_utc=t0 + timedelta(minutes=500), sender=_fake_sender)
     assert r_cap["sent"] is False and r_cap["reason"] == "MONTHLY_QUOTA_CAP_REACHED"

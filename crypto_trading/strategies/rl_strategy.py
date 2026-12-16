@@ -19,14 +19,14 @@ from crypto_trading.strategies.momentum_breakout import BaseStrategy
 
 try:
     from crypto_trading.rl_agent import PPOAgent
-except ImportError:
+except (ImportError, OSError):
     PPOAgent = None
 
 
 class RLAlphaStrategy(BaseStrategy):
     ARCHIVED = True
     RESEARCH_ONLY = True
-    DO_NOT_DEPLOY = True  # P91 quarantine: crypto_ppo ARCHIVED
+    DO_NOT_DEPLOY = True
     """
     深度強化學習 (PPO) 自適應部位交易策略
     - 觀察當前多因子狀態、微觀結構以及自身帳戶部位損益狀態
@@ -55,7 +55,6 @@ class RLAlphaStrategy(BaseStrategy):
         if self.agent is None:
             if not self.is_ready:
                 return False
-            # 檢查是否有對應 manifest 動態對齊特徵長度
             manifest_path = self.weights_path.replace(".pt", "_manifest.json")
             meta = {}
             if os.path.exists(manifest_path):
@@ -97,7 +96,6 @@ class RLAlphaStrategy(BaseStrategy):
         processed = self.fe.compute_features(df)
         feature_cols = self.fe.feature_columns
 
-        # State dim = feature_cols + [position, unrealized_pnl]
         state_dim = len(feature_cols) + 2
         if not self._ensure_agent(state_dim):
             df["signal"] = 0.0
@@ -109,7 +107,6 @@ class RLAlphaStrategy(BaseStrategy):
         current_pos = 0.0
         entry_price = df["Close"].iloc[0]
 
-        # 逐筆模擬決策
         for i in range(len(df)):
             curr_row = processed.iloc[i]
             if curr_row[feature_cols].isna().any():
@@ -125,10 +122,8 @@ class RLAlphaStrategy(BaseStrategy):
             feat_vec = np.nan_to_num(feat_vec, nan=0.0)
             obs = np.concatenate([feat_vec, [current_pos, unrealized_pnl]])
 
-            # PPO 評估模式生成動作
             action, _, _ = self.agent.select_action(obs, evaluate=True)
 
-            # 將連續動作轉換為持倉 (-1, 0, 1) 或依門檻濾波
             if action > 0.3:
                 pos_signal = 1.0
             elif action < -0.3:

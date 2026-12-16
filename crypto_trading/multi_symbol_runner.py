@@ -14,9 +14,7 @@ from portfolio.risk_allocator import PortfolioAllocationDecision, PortfolioRiskA
 _logger = logging.getLogger(__name__)
 
 
-# P65: Default to Walk-Forward PASS symbols (BTC/USDT, SOL/USDT); ETH 3m paused until individually calibrated
 DEFAULT_CRYPTO_SYMBOLS: tuple[str, ...] = ("BTC/USDT", "SOL/USDT")
-# Walk-Forward 2bps-penetration PASS timeframes per symbol (BTC 5m +3.56%/Sharpe 5.93; SOL 3m +3.62%/Sharpe 5.20)
 DEFAULT_SYMBOL_TIMEFRAMES: dict[str, str] = {
     "BTC/USDT": "5m",
     "SOL/USDT": "3m",
@@ -135,7 +133,6 @@ class MultiSymbolBotManager:
             attach_bot_safety_context(bot, reconciliation_service)
             self.bots[sym] = bot
 
-        # P103: Mount secondary strategy families (e.g., cta_trend_4h on BTC/USDT:4h, ETH/USDT:4h)
         for prof in (secondary_profiles or []):
             if not isinstance(prof, dict):
                 continue
@@ -152,7 +149,8 @@ class MultiSymbolBotManager:
                 try:
                     from crypto_trading.strategies.donchian_trend_4h_strategy import DonchianTrend4hStrategy
                     p_strat = DonchianTrend4hStrategy(timeframe=p_tf)
-                except Exception:
+                except Exception as _strat_exc:
+                    _logger.warning("DonchianTrend4hStrategy init failed for %s: %s", p_sym, _strat_exc)
                     p_strat = None
             elif callable(strategy_factory):
                 p_strat = strategy_factory(p_sym)
@@ -164,7 +162,6 @@ class MultiSymbolBotManager:
             )
             attach_bot_safety_context(sec_bot, reconciliation_service)
             self.bots[slot_key] = sec_bot
-        # P270_STATARB_SLOT_DECOUPLE: Track market-neutral StatArb sleeve symbols so they do not starve directional slots
         self.statarb_symbols: set[str] = set()
         if os.getenv("CROSS_SECTIONAL_STATARB_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on"):
             try:
@@ -197,7 +194,6 @@ class MultiSymbolBotManager:
         if not callable(getter):
             return dict(getattr(self, "external_positions_notional", None) or {})
         managed = {_normalize_usdt_symbol(str(getattr(b, "symbol", s)).split(":")[0]) for s, b in self.bots.items()}
-        managed |= set(getattr(self, "statarb_symbols", None) or set())
         ext: dict[str, float] = {}
         try:
             for pos in (getter() or []):
@@ -253,7 +249,6 @@ class MultiSymbolBotManager:
                 elif (prev >= 0.0 and sign >= 0.0) or (prev < 0.0 and sign < 0.0):
                     out[real_sym] = prev + sign * notional
                 else:
-                    # Preserve gross exposure magnitude when opposing strategies share a symbol
                     dom_sign = 1.0 if abs(prev) >= notional else sign
                     out[real_sym] = dom_sign * (abs(prev) + notional)
         for ext_sym, ext_notional in (getattr(self, "external_positions_notional", None) or {}).items():
@@ -287,7 +282,6 @@ class MultiSymbolBotManager:
         allow_pyramid_leverage: bool = False,
         slot_key: str | None = None,
     ) -> PortfolioAllocationDecision:
-        # P118_NO_4BOT_EQUITY_DILUTION: Preserve pyramiding bot mark equity & LOCAL_PAPER PnL aggregation parity
         _bots_vals = list(self.bots.values())
         _n_bots = max(1, len(_bots_vals))
         if self.exchange_adapter is None and _n_bots > 1:
@@ -353,11 +347,10 @@ class MultiSymbolBotManager:
                     _rm = getattr(bot, "risk_manager", None)
                     _init_cap = float(getattr(_rm, "initial_capital", 0.0) or 0.0) if _rm is not None else 0.0
                     _above_prin = bool(_init_cap > 0.0 and _bot_bal >= _init_cap)
-                    # P137: Do not force LONG crash-VaR penalty on flat pyramiding bots before signal direction is evaluated
                     _last_sig_dir = getattr(bot, "_last_signal_dir", 0)
                     _prop_side = pos_side if pos_side in ("LONG", "SHORT") else ("SHORT" if _last_sig_dir == -1 else "NEUTRAL")
                     est_notional = (
-                        max(10.0, _bot_bal * (3.0 if is_flat else 6.5))
+                        max(10.0, _bot_bal * (1.0 if is_flat else 3.5))
                         if is_pyr
                         else max(10.0, _bot_bal * 0.50)
                     )
@@ -421,14 +414,14 @@ class MultiSymbolBotManager:
                                         self._btc_df_ttl_cache[bot_tf] = (now_mono, btc_df)
                                 except Exception:
                                     btc_df = cached_entry[1] if cached_entry is not None else None
-                        btc_df_cache[bot_tf] = btc_df
+                        btc_df_cache[bot_tf] = btc_df.copy(deep=False) if btc_df is not None else None
 
                 try:
                     _sa_exempt_set = getattr(self, "statarb_symbols", None) or set()
                     _ext_non_sa_cnt = sum(
                         1
-                        for _esym in (getattr(self, "external_positions_notional", None) or {})
-                        if _normalize_usdt_symbol(str(_esym).split(":")[0]) not in _sa_exempt_set
+                        for _esym, _ev in (getattr(self, "external_positions_notional", None) or {}).items()
+                        if abs(float(_ev or 0.0)) > 1e-8 and _normalize_usdt_symbol(str(_esym).split(":")[0]) not in _sa_exempt_set
                     )
                     _open_cnt = sum(
                         1
@@ -443,8 +436,15 @@ class MultiSymbolBotManager:
                         for _ns, _nv in _active_map.items()
                         if str(_ns).upper() != real_sym.upper()
                     )
-                    bot._external_committed_margin_usdt = float(_other_notional)
-                    # P118_PYRAMID_MARK_EQUITY_FREE_BAL: Use mark equity when pyramiding unrealized profit
+                    _other_net_notional = sum(
+                        float(_nv or 0.0)
+                        for _ns, _nv in _active_map.items()
+                        if str(_ns).upper() != real_sym.upper()
+                    )
+                    _ext_margin_lev = max(1.0, float(os.getenv("CRYPTO_EXTERNAL_MARGIN_LEVERAGE", "5.0") or "5.0"))
+                    bot._portfolio_other_gross_notional_usdt = float(_other_notional)
+                    bot._portfolio_other_net_notional_usdt = float(_other_net_notional)
+                    bot._external_committed_margin_usdt = float(_other_notional) / _ext_margin_lev
                     _fb_usdt = self._bot_mark_equity(bot, mark_prices) if float(getattr(bot, "position", 0.0) or 0.0) > 0.0 else float(getattr(bot, "balance_usdt", 0.0) or 0.0)
                     bot.step(max_notional_usdt=approved_notional, btc_df=btc_df, free_balance_usdt=_fb_usdt)
                 except TypeError:

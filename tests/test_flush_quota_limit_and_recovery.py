@@ -15,8 +15,8 @@ from worldquant_brain.brain_client import BrainClient
 
 def _make_offline_client(db_path: Path) -> BrainClient:
     c = BrainClient(email="", password="")
-    c._quota_db = lambda: str(db_path)  # type: ignore[method-assign]
-    c._sync_vault_exports = lambda: None  # type: ignore[method-assign]
+    c._quota_db = lambda: str(db_path)
+    c._sync_vault_exports = lambda: None
     return c
 
 
@@ -87,7 +87,7 @@ class FlushQuotaLimitAndRecoveryTests(unittest.TestCase):
                     }
                 return {"success": True, "status": "SUBMITTED", "alpha_id": aid, "region": "USA"}
 
-            c.submit_alpha = fake_submit  # type: ignore[method-assign]
+            c.submit_alpha = fake_submit
             res = c.flush_daily_candidates(day_str="2026-12-08", max_daily_submissions=2)
 
             self.assertEqual(calls, ["BAD_IS", "GOOD_OK"])
@@ -126,7 +126,7 @@ class FlushQuotaLimitAndRecoveryTests(unittest.TestCase):
                     "error": "未通過 WorldQuant BRAIN 提交前檢核: Official IS-Check failed: REGULAR_SUBMISSION=FAIL (value=4, limit=4)",
                 }
 
-            c.submit_alpha = fake_submit  # type: ignore[method-assign]
+            c.submit_alpha = fake_submit
             res = c.flush_daily_candidates(day_str="2026-12-08", max_daily_submissions=4)
 
             self.assertEqual(calls, ["FIRST"])
@@ -166,7 +166,7 @@ class FlushQuotaLimitAndRecoveryTests(unittest.TestCase):
                     }
                 return {"success": True, "status": "SUBMITTED", "alpha_id": aid, "region": "USA"}
 
-            c.submit_alpha = fake_submit  # type: ignore[method-assign]
+            c.submit_alpha = fake_submit
             c.flush_daily_candidates(day_str="2026-12-08", max_daily_submissions=2)
 
             self.assertEqual(calls, ["ALREADY1", "NEXT1"])
@@ -184,7 +184,7 @@ class FlushQuotaLimitAndRecoveryTests(unittest.TestCase):
         src = Path("worldquant_brain/miner_service.py").read_text(encoding="utf-8")
         self.assertIn("non_auth_recoveries", src)
         self.assertIn("/users/self", src)
-        self.assertIn("keeping persisted cookies", src)
+        self.assertIn("_check_and_apply_hot_cookie_wakeup", src)
 
 
 if __name__ == "__main__":

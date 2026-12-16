@@ -41,4 +41,4 @@ def test_p118_near_miss_rescuer_nested_sharpe_guard() -> None:
     if not p.exists():
         return
     src = p.read_text(encoding="utf-8")
-    assert "P118_NESTED_LOCAL_SHARPE_GUARD" in src
+    assert "safe_min_local_sharpe" in src

@@ -8,10 +8,10 @@ from scripts.line_ops_cli import RICH_MENU_SPEC, render_rich_menu_png
 
 def test_rich_menu_spec_has_9_non_overlapping_buttons() -> None:
     areas = RICH_MENU_SPEC["areas"]
-    assert RICH_MENU_SPEC["name"] == "QuantOps_P250"
+    assert RICH_MENU_SPEC["name"] == "QuantOps_P303"
     assert len(areas) == 9
     texts = [a["action"]["text"] for a in areas]
-    for expected in ("Persona 驗證", "即時狀態", "收益報表", "套用最新補包", "補包清單", "平滑重啟", "任務清單", "持倉與菁英", "跑測試"):
+    for expected in ("Persona 驗證", "即時狀態", "收益報表", "套用所有補包", "補包清單", "平滑重啟", "任務清單", "帳號進度", "菁英列表"):
         assert expected in texts
     for a in areas:
         b = a["bounds"]

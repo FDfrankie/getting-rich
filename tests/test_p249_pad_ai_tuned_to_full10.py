@@ -9,8 +9,8 @@ def test_miner_service_has_p249_full10_padding_hooks() -> None:
     raw = ms_path.read_bytes()
     assert b"\r\n" not in raw, "miner_service.py must stay strict LF"
     text = raw.decode("utf-8")
-    assert "P249_PAD_AI_TUNED_FULL10" in text
-    assert "P249_PAD_STAGE2_FULL10" in text
+    assert "AI_TUNED_RESCUE" in text
+    assert "_top_up_full_batch" in text
 
 
 def test_p249_top_up_full_batch_preserves_ai_tuned_item_and_fills_to_10(tmp_path: Path) -> None:

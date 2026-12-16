@@ -19,18 +19,16 @@ def test_p267_transpile_all_orthogonal_families() -> None:
     for s in samples:
         res = transpile_recipe_to_fastexpr(s)
         expr = res["expression"]
-        assert "group_rank(vector_neut(" in expr
+        assert "vector_neut(" in expr
+        assert ("group_rank(" in expr or "group_zscore(" in expr or "group_neutralize(" in expr)
         assert "subindustry)" in expr
         assert "e-" not in expr.lower()
         assert res["settings"]["truncation"] == 0.05
 
 
 def test_p267_bigfont_parse_s_d_v_and_ingest(tmp_path: Path) -> None:
-    # S: 215+180+210+63+15+1 = 684; 684 % 97 = 5
     s_line = "LABS S 215 180 210 63 15 1 C05"
-    # D: 205+175+190+126+10+0 = 706; 706 % 97 = 27
     d_line = "LABS D 205 175 190 126 10 0 C27"
-    # V: 225+195+240+40+25+0 = 725; 725 % 97 = 46
     v_line = "LABS V 225 195 240 40 25 0 C46"
 
     parsed = parse_ocr_leaderboard_text("\n".join([s_line, d_line, v_line]))

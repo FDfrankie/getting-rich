@@ -56,7 +56,6 @@ from crypto_trading.config import (
 from crypto_trading.data_loader import CryptoDataLoader
 from crypto_trading.testnet_client import BinanceTestnetClient
 
-# 載入專案各子模組
 from taiwan_stock.market_analyzer import MarketAnalyzer
 from taiwan_stock.ml_ranker import TaiwanStockMLRanker
 from taiwan_stock.report_generator import ReportGenerator
@@ -118,7 +117,6 @@ else:
         os.path.join(DATA_DIR, "system_state.db"),
     )
 
-# 全域狀態管理者 (背景常駐 Background Worker)
 class QuantAppContext(TelemetryReaderMixin):
     def __init__(self):
         self._state_lock = threading.RLock()
@@ -181,7 +179,6 @@ class QuantAppContext(TelemetryReaderMixin):
                 self.active_bot = CryptoTradingBot(symbol=DEFAULT_SYMBOL, exchange_adapter=self.testnet_client)
                 self.active_bot.reconciliation_service = self.reconciliation_service
         else:
-            # Fallback placeholder when heavy ML/RL bot is unavailable
             class _DummySync:
                 def get_recent_orders(self, limit: int = 20):
                     return []
@@ -206,13 +203,12 @@ class QuantAppContext(TelemetryReaderMixin):
                     pass
 
             self.active_bot = _DummyBot(symbol=DEFAULT_SYMBOL)
-        self.bot_running = True  # 雲端 OnRender 背景預設常駐開啟
+        self.bot_running = True
         self.bot_thread = None
         self.miner_thread = None
         self.bot_strategy_name = "momentum"
-        self.execution_mode = "BINANCE_TESTNET"  # 預設連線幣安測試網 (USDC 0費率)
+        self.execution_mode = "BINANCE_TESTNET"
 
-        # 系統健康狀態與 Watchdog 心跳追蹤
         self.heartbeats = {
             "trading_bot": time.time(),
             "alpha_miner": time.time(),
@@ -220,7 +216,6 @@ class QuantAppContext(TelemetryReaderMixin):
             "gdrive_sync": time.time(),
         }
 
-        # 緩存最新大盤與晨報 (共用同一份後端計算結果快取，防止打架)
         self.last_taiwan_report = ""
         self.last_taiwan_html = ""
         self.last_taiwan_market = {}
@@ -228,13 +223,57 @@ class QuantAppContext(TelemetryReaderMixin):
         self.last_taiwan_calc_time = 0.0
         self.bot_logs = []
 
-        # 初始化持久化資料庫與加載歷史狀態
         self._init_persistence()
         self._load_persisted_state()
 
-        # 啟動初始對帳與常駐背景工作線程 (無論瀏覽器是否開啟均 24hr 運作)
         self._run_reconciliation_sync()
         self._start_background_worker()
+
+    def _is_external_crypto_headless_active(self) -> bool:
+        if os.getenv("PYTEST_CURRENT_TEST"):
+            return False
+        if os.getenv("WEBUI_EMBEDDED_BOT", "false").strip().lower() in ("1", "true", "yes"):
+            return False
+        hb_path = os.path.join(DATA_DIR, "crypto_bot_heartbeat.json")
+        if not os.path.exists(hb_path):
+            return False
+        try:
+            with open(hb_path, "r", encoding="utf-8") as fh:
+                payload = json.load(fh)
+            raw_ts = payload.get("updated_at_utc")
+            if raw_ts:
+                dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return (datetime.now(timezone.utc) - dt).total_seconds() <= 180.0
+        except Exception as _silent_exc:
+            _logger.debug("crypto_bot_heartbeat parse failed: %s", _silent_exc)
+        try:
+            return (time.time() - os.path.getmtime(hb_path)) <= 180.0
+        except OSError:
+            return False
+
+    def _sync_from_external_crypto_heartbeat(self) -> float | None:
+        hb_path = os.path.join(DATA_DIR, "crypto_bot_heartbeat.json")
+        try:
+            with open(hb_path, "r", encoding="utf-8") as fh:
+                payload = json.load(fh)
+            eq = float(payload.get("total_equity_usdt") or 0.0)
+            syms = payload.get("symbols") if isinstance(payload.get("symbols"), list) else []
+            with self._state_lock:
+                if eq > 0:
+                    self.active_bot.balance_usdt = eq
+                cur_sym = str(getattr(self.active_bot, "symbol", "") or "").upper()
+                for s_row in syms:
+                    if str((s_row or {}).get("symbol") or "").upper() == cur_sym:
+                        self.active_bot.position = abs(float(s_row.get("position") or 0.0))
+                        self.active_bot.position_side = str(s_row.get("position_side") or "FLAT").upper()
+                        self.active_bot.entry_price = float(s_row.get("entry_price") or 0.0)
+                        break
+            return eq if eq > 0 else None
+        except Exception as _silent_exc:
+            _logger.debug("sync external heartbeat failed: %s", _silent_exc)
+            return None
 
     def switch_bot_strategy(self, strat_name: str):
         with self._state_lock:
@@ -514,7 +553,6 @@ class QuantAppContext(TelemetryReaderMixin):
                     )
                 except Exception as _silent_exc:
                     _logger.debug("web_ui/server.py:L735 suppressed exception: %s", _silent_exc)
-            # Only direct manual auto_submit jobs submit immediately; background mined alphas enter the daily pool so only the highest-profitability top 2 are submitted per day.
             should_try_submit = bool(getattr(job, "auto_submit", False)) and not bool(getattr(job, "simulation_only", True))
 
             submitted_ok = False
@@ -538,7 +576,6 @@ class QuantAppContext(TelemetryReaderMixin):
                         return
                     self.add_log(f"ℹ️ [BRAIN 模擬成功但未送出] Alpha {alpha_id}: {sub_res.get('status')} ({sub_res.get('error')})")
 
-            # 模擬成功但尚未送出 -> 先檢核自相關並保存證據，過門檻才存入清單與每日候選池；超標則立即啟動去相關 Near-Miss 微調
             if not submitted_ok:
                 corr_info = self.brain_client.fetch_self_correlation(str(alpha_id))
                 self_corr_val = corr_info.get("self_correlation")
@@ -787,8 +824,9 @@ class QuantAppContext(TelemetryReaderMixin):
                     exec_mode = self.execution_mode
                     bot = self.active_bot
 
-                if is_running:
-                    # 依當前執行模式同步 Adapter
+                if self._is_external_crypto_headless_active():
+                    self._sync_from_external_crypto_heartbeat()
+                elif is_running:
                     if exec_mode == "BINANCE_TESTNET":
                         bot.exchange_adapter = self.testnet_client
                     elif exec_mode == "BITUNIX_LIVE":
@@ -796,7 +834,6 @@ class QuantAppContext(TelemetryReaderMixin):
                     else:
                         bot.exchange_adapter = None
 
-                    # 執行一次策略掃描與真實下單判定 (含多幣種副節點)
                     bot.step()
                     mgr = getattr(self, "bot_manager", None)
                     if mgr is not None:
@@ -808,7 +845,6 @@ class QuantAppContext(TelemetryReaderMixin):
                                 except Exception as _silent_exc:
                                     _logger.debug("web_ui/server.py:L1021 suppressed exception: %s", _silent_exc)
 
-                    # 取得目前報價
                     if self.execution_mode == "BITUNIX_LIVE":
                         ticker = self.bitunix_client.fetch_ticker(self.active_bot.symbol)
                     else:
@@ -820,7 +856,6 @@ class QuantAppContext(TelemetryReaderMixin):
                         else float(self.active_bot.balance_usdt)
                     )
 
-                    # 每 60 秒執行一次持倉同調對齊 (reconcile_with_exchange)
                     now_ts = time.time()
                     if now_ts - last_reconcile_time > 20:
                         last_reconcile_time = now_ts
@@ -871,7 +906,6 @@ class QuantAppContext(TelemetryReaderMixin):
                         else:
                             self._run_reconciliation_sync()
 
-                    # 每 30 秒記錄一次常駐心跳
                     if int(time.time()) % 30 < 5:
                         px_str = f"{float(curr_price):.1f}" if curr_price is not None else "N/A"
                         self.add_log(
@@ -884,6 +918,9 @@ class QuantAppContext(TelemetryReaderMixin):
     def _run_reconciliation_sync(self):
         """執行即時交易所對帳並更新 ReconciliationService 狀態（支援多幣種與幣對格式正規化）"""
         try:
+            if self._is_external_crypto_headless_active():
+                self._sync_from_external_crypto_heartbeat()
+                return
             from crypto_trading.reconciliation_service import _normalize_recon_symbol
             mgr = getattr(self, "bot_manager", None)
             all_bots = list(mgr.bots.values()) if mgr is not None and getattr(mgr, "bots", None) else []
@@ -897,7 +934,6 @@ class QuantAppContext(TelemetryReaderMixin):
                 rem_orders = (oo_fn(self.active_bot.symbol) or []) if callable(oo_fn) else []
                 rem_eq = float(bal.get("total_equity") or 0.0) if bal.get("total_equity") is not None else float(self.active_bot.balance_usdt)
 
-                # 將遠端持倉轉為正規化 map (例如 BTCUSDT -> BTC/USDT)，同步保存 entry_price
                 remote_map: dict[str, float] = {}
                 remote_entry_map: dict[str, float] = {}
                 for rp in rem_pos:
@@ -937,7 +973,6 @@ class QuantAppContext(TelemetryReaderMixin):
                     if abs(target_pos) > 0:
                         loc_pos[bsym] = target_pos
 
-                # 若遠端有非目前 bot_manager 管理的幣種殘餘倉位，記錄警示但不阻斷已管理幣種對帳
                 for rsym, ramt in remote_map.items():
                     if rsym not in loc_pos and abs(ramt) > 1e-4:
                         loc_pos[rsym] = ramt
@@ -1217,7 +1252,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 APP_STATE.sse_hub.unsubscribe(q)
             return
 
-        # 靜態文件映射：講義摘要頁面
         if path == "/handbook":
             body = _build_handbook_html(BASE_DIR)
             self.send_response(200)
@@ -1228,7 +1262,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
             self.wfile.write(body)
             return
 
-        # API: IQC 2026 候選 Alpha 評分列表 (GET /api/brain/iqc/candidates — Strictly Read-Only)
         if path == "/api/brain/iqc/candidates":
             from worldquant_brain.iqc_scoring import (
                 IQC_POLICY_VERSION,
@@ -1249,7 +1282,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 "candidates": reports,
             })
 
-        # API: IQC 2026 每日提交規劃 (GET /api/brain/iqc/daily-plan)
         if path == "/api/brain/iqc/daily-plan":
             from worldquant_brain.iqc_scoring import (
                 IQC_POLICY_VERSION,
@@ -1268,7 +1300,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 "selected": [r.to_dict() for r in selected],
             })
 
-        # API: 查詢單一 Alpha 的 IQC 2026 評分 (GET /api/brain/iqc/candidates/{alpha_id} — Strictly Read-Only)
         if path.startswith("/api/brain/iqc/candidates/"):
             aid = path[len("/api/brain/iqc/candidates/"):].strip("/")
             if not aid:
@@ -1287,7 +1318,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
             rep = evaluate_iqc_candidate(build_iqc_input_from_trusted_record(target))
             return self._send_json_response({"ok": True, **rep.to_dict()})
 
-        # API: 查詢單一 Alpha 相關性證據 (GET /api/brain/alphas/{id}/correlations 與 /top-correlated)
         if path.startswith("/api/brain/alphas/") and (path.endswith("/correlations") or path.endswith("/top-correlated")):
             is_top = path.endswith("/top-correlated")
             suffix = "/top-correlated" if is_top else "/correlations"
@@ -1308,7 +1338,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 "items": rows,
             })
 
-        # API: 查詢 D0/D1 配對 PnL 相關性決策 (GET /api/brain/alphas/{id}/delay-pair)
         if path.startswith("/api/brain/alphas/") and path.endswith("/delay-pair"):
             aid = path[len("/api/brain/alphas/"):-len("/delay-pair")].strip("/")
             if not aid:
@@ -1322,7 +1351,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 "items": rows,
             })
 
-        # API: 查詢單一 Alpha 中性化層級與診斷 (GET /api/brain/alphas/{id}/neutralization-ablation)
         if path.startswith("/api/brain/alphas/") and path.endswith("/neutralization-ablation"):
             aid = path[len("/api/brain/alphas/"):-len("/neutralization-ablation")].strip("/")
             if not aid:
@@ -1370,7 +1398,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 "double_neutralization": gn_count > 0 and sim_mode != NeutralizationMode.NONE,
             })
 
-        # API: 查詢單一 Alpha PnL 跳變診斷 (GET /api/brain/alphas/{id}/pnl-diagnosis)
         if path.startswith("/api/brain/alphas/") and path.endswith("/pnl-diagnosis"):
             aid = path[len("/api/brain/alphas/"):-len("/pnl-diagnosis")].strip("/")
             if not aid:
@@ -1389,7 +1416,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
             rep = evaluate_pnl_jump(build_pnl_jump_input_from_trusted_record(target))
             return self._send_json_response({"ok": True, **rep.to_dict()})
 
-        # API: 查詢單一 Alpha 改進檢查清單 (GET /api/brain/alphas/{id}/improvement-checklist)
         if path.startswith("/api/brain/alphas/") and path.endswith("/improvement-checklist"):
             aid = path[len("/api/brain/alphas/"):-len("/improvement-checklist")].strip("/")
             if not aid:
@@ -1417,7 +1443,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 "warnings": list(rep.warnings),
             })
 
-        # API: 查詢單一 Alpha 改進優先級計畫 (GET /api/brain/alphas/{id}/improvement-plan)
         if path.startswith("/api/brain/alphas/") and path.endswith("/improvement-plan"):
             aid = path[len("/api/brain/alphas/"):-len("/improvement-plan")].strip("/")
             if not aid:
@@ -1435,7 +1460,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
             plan = evaluate_improvement_priority(target)
             return self._send_json_response({"ok": True, **plan.to_dict()})
 
-        # API: 查詢 Brain 模擬 Job 狀態 (GET /api/brain/jobs/{job_id})
         if path.startswith("/api/brain/jobs/"):
             job_id = path[len("/api/brain/jobs/") :]
             if not job_id:
@@ -1461,7 +1485,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 status=http_status,
             )
 
-        # API: 系統總覽與健康度 (含 Watchdog 四大核心心跳)
         if path == "/api/trading/instrument":
             sym = getattr(APP_STATE.active_bot, "symbol", "BTC/USDT")
             try:
@@ -1530,7 +1553,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 }
             )
 
-        # API: 全域可觀測性與 7 領域診斷 (brain, models, trading, taiwan, risk, execution, notifications)
         if path == "/api/observability":
             try:
                 obs = build_seven_domain_observability(
@@ -1543,7 +1565,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 _logger.exception("GET /api/observability failed")
                 return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
-                # API: Antigravity Taiwan Market Map (UI1-UI8: 完整覆蓋統計、多維產業聚合、共享 Snapshot ID)
         if path == "/api/taiwan/heatmap":
             try:
                 qs = parse_qs(parsed.query)
@@ -1614,7 +1635,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 _logger.exception("GET /api/taiwan/heatmap failed")
                 return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
-        # API: 台股全市場上市櫃標的搜尋與產業分類清單 (Strictly Read-Only; 官方同步改走 POST /api/taiwan/universe/sync)
         if path == "/api/taiwan/universe":
             qs = parse_qs(parsed.query)
             q = qs.get("q", [""])[0]
@@ -1656,7 +1676,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 }
             )
 
-        # API: 元大投資先生風格個股五檔、分價量表、基本面 (本益比/EPS) 與適買度綜合診斷
         if path == "/api/taiwan/quote":
             try:
                 raw_sym = parse_qs(parsed.query).get("symbol", ["2330.TW"])[0].strip()
@@ -1682,7 +1701,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 _logger.exception("GET /api/taiwan/quote failed")
                 return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
-        # API: 台股大盤診斷
         if path == "/api/taiwan/market":
             try:
                 res = APP_STATE.get_taiwan_market_analysis()
@@ -1691,7 +1709,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 _logger.exception("GET /api/taiwan/market failed")
                 return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
-        # API: 台股精選選股池與 ML 排序 (含選股透明度統計)
         if path == "/api/taiwan/screener":
             try:
                 detailed = APP_STATE.get_taiwan_screener_detailed()
@@ -1709,7 +1726,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 _logger.exception("GET /api/taiwan/screener failed")
                 return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
-        # API: 台股晨報獲取 (Strictly Read-Only; 生成請使用 POST /api/taiwan/generate_report)
         if path == "/api/taiwan/report":
             with APP_STATE._state_lock:
                 cur_rep = APP_STATE.last_taiwan_report
@@ -1724,7 +1740,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 }
             )
 
-        # API: 加密貨幣即時行情與帳戶狀態 (支援 本地沙盒, 幣安合約測試網, Bitunix 實盤)
         if path == "/api/crypto/account":
             try:
                 with APP_STATE._state_lock:
@@ -1779,7 +1794,7 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                             "logs": logs_snap,
                         }
                     )
-                else:  # PAPER_SANDBOX
+                else:
                     ticker = APP_STATE.testnet_client.fetch_ticker(bot.symbol)
                     curr_price = ticker.get("last")
                     equity = bot.get_equity(curr_price if curr_price is not None else (bot.entry_price or 0.0))
@@ -1814,13 +1829,11 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 _logger.exception("GET /api/crypto/account failed")
                 return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
-        # API: 加密貨幣歷史 K 線數據 (專供 TradingView Lightweight Charts 繪製)
         if path == "/api/crypto/klines":
             try:
                 symbol = parse_qs(parsed.query).get("symbol", [APP_STATE.active_bot.symbol])[0]
                 interval = parse_qs(parsed.query).get("interval", ["1m"])[0]
 
-                # 支援台股代碼、大盤/國際指數 (^TWII/^TWOII/^SOX/^IXIC/^GSPC/^N225) 與加密貨幣
                 if not symbol.startswith("^") and (symbol.isdigit() or (len(symbol) <= 6 and "/" not in symbol and not symbol.endswith("USDT") and not symbol.endswith("USDC"))):
                     symbol = APP_STATE.tw_universe.resolve_symbol(symbol)
                 is_taiwan = symbol.startswith("^") or symbol.endswith(".TW") or symbol.endswith(".TWO")
@@ -1841,7 +1854,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                         interval=interval if interval in ["1m", "5m", "15m", "1h", "1d"] else "1d",
                     )
                     if df.empty:
-                        # 備援以日線重試
                         df = ticker.history(period="3mo", interval="1d")
                 else:
                     loader = CryptoDataLoader()
@@ -1849,7 +1861,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
 
                 candles = []
                 for idx, row in df.iterrows():
-                    # Lightweight charts 接受 unix timestamp (秒)
                     ts = int(idx.timestamp()) if hasattr(idx, "timestamp") else int(time.time())
                     candles.append(
                         {
@@ -1862,7 +1873,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                         }
                     )
 
-                # 同時計算 MA5, MA20, MA60 與布林帶提供圖表覆蓋
                 if len(candles) > 0:
                     close_series = df["Close"]
                     ma5_series = close_series.rolling(5).mean().fillna(close_series)
@@ -1888,7 +1898,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                         "bb_lower": [],
                     }
 
-                # 買賣標記 (Markers) 與 持倉 SL/TP 線 (從持久化訂單與交易歷史真實獲取，杜絕寫死假點位)
                 markers = []
                 with APP_STATE._state_lock:
                     bot = APP_STATE.active_bot
@@ -1903,7 +1912,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                     )
                     for ord_item in recent_orders:
                         try:
-                            # 轉換 ISO/標準時間為 unix timestamp
                             ord_ts = int(
                                 time.mktime(datetime.strptime(ord_item["timestamp"], "%Y-%m-%d %H:%M:%S").timetuple())
                             )
@@ -1945,7 +1953,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 _logger.exception("GET /api/crypto/klines failed")
                 return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
-        # API: Alpha Blueprint 研究契約清單與單筆查詢 (Stage 10)
         if path == "/api/brain/blueprints":
             bps = APP_STATE.research_factory.list_blueprints()
             return self._send_json_response({"success": True, "count": len(bps), "blueprints": bps})
@@ -1957,7 +1964,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 return self._send_json_response({"success": False, "error": "BLUEPRINT_NOT_FOUND"}, status=404)
             return self._send_json_response({"success": True, "blueprint": bp})
 
-        # API: 單顆 Alpha 6 維度穩健性評估報告 (GET /api/brain/alphas/{id}/robustness)
         if path.startswith("/api/brain/alphas/") and path.endswith("/robustness"):
             aid = path[len("/api/brain/alphas/") : -len("/robustness")].strip("/")
             rep = APP_STATE.research_factory.get_robustness_report(aid)
@@ -1965,7 +1971,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 return self._send_json_response({"success": False, "alpha_id": aid, "status": "NOT_EVALUATED"}, status=404)
             return self._send_json_response({"success": True, "alpha_id": aid, "robustness": rep})
 
-        # API: 失敗經驗與修正記憶庫 (GET /api/brain/research/lessons)
         if path == "/api/brain/research/lessons":
             lessons = APP_STATE.research_factory.list_research_lessons()
             return self._send_json_response({"success": True, "count": len(lessons), "lessons": lessons})
@@ -1973,7 +1978,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
         if path == "/api/brain/schedule":
             return self._send_json_response(APP_STATE.brain_scheduler.status())
 
-        # API: WorldQuant BRAIN /competition/challenge 實時分數 (Strictly Read-Only; 刷新改走 POST /api/brain/challenge_score)
         if path == "/api/brain/challenge_score":
             latest = APP_STATE.brain_score_tracker.latest()
             hist = APP_STATE.brain_score_tracker.history(limit=30)
@@ -1996,7 +2000,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 "refresh_result": None,
             })
 
-        # API: 已找到的官方 BRAIN Alpha 清單（不受每日提交配額或後續 Gate 隱藏）
         if path == "/api/brain/alphas/discovered":
             discovered = APP_STATE.alpha_vault.list_discovered_alphas()
             stats = APP_STATE.alpha_vault.get_stats()
@@ -2009,7 +2012,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 }
             )
 
-        # API: WorldQuant BRAIN Alpha 倉庫列表與變現教學 (支援 ?quality=ROBUST_GOOD 嚴格過濾)
         if path == "/api/brain/alphas":
             qs = parse_qs(parsed.query)
             qual_filter = qs.get("quality", [""])[0].strip().upper()
@@ -2037,7 +2039,6 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
 
         return super().do_GET()
 
-# 向後相容測試導入別名
 QuantRequestHandler = AppAPIHandler
 
 def run_server(port: int | None = None, host: str | None = None):

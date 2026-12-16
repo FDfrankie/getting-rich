@@ -32,7 +32,6 @@ def test_p277_adaptive_ic_resid_flips_between_momentum_and_reversal_and_stands_d
 
     rng = np.random.default_rng(7)
     n = 120
-    # Persistent cross-sectional momentum regime -> positive IC -> winners LONG, losers SHORT
     mom_panel = {
         "BTC/USDT": _synth_ohlcv(n, rng.normal(0.0, 0.004, n)),
         "AAA/USDT": _synth_ohlcv(n, np.full(n, 0.008) + rng.normal(0.0, 0.002, n)),
@@ -51,7 +50,6 @@ def test_p277_adaptive_ic_resid_flips_between_momentum_and_reversal_and_stands_d
     assert w_mom["AAA/USDT"] > 0.0 and w_mom["DDD/USDT"] < 0.0
     assert abs(sum(w_mom.values())) < 1e-3
 
-    # Mean-reverting regime -> negative IC: odd resid_window=5 on 1-bar alternating spikes yields IC=-1.0
     rev_eng = CrossSectionalCryptoAlpha(
         alpha_mode="adaptive_ic_resid",
         resid_window=5,
@@ -68,7 +66,6 @@ def test_p277_adaptive_ic_resid_flips_between_momentum_and_reversal_and_stands_d
         "DDD/USDT": _synth_ohlcv(119, -alt1),
     }
     w_rev = rev_eng.compute_target_weights(rev_panel)
-    # On bar 118 (even -> +0.03), 4-bar rolling sum is +0.03 > 0 and trailing IC is negative -> reversal shorts AAA and longs DDD
     assert w_rev["AAA/USDT"] < 0.0 and w_rev["DDD/USDT"] > 0.0
     assert abs(sum(w_rev.values())) < 1e-3
 
@@ -86,7 +83,7 @@ def test_p277_statarb_runner_unwinds_to_zero_in_chop_regime(tmp_path: Path) -> N
         alpha_mode="adaptive_ic_resid",
         state_path=tmp_path / "sa.json",
     )
-    runner.engine.ic_threshold = 0.99  # Force noise-standdown 0.0 target weights
+    runner.engine.ic_threshold = 0.99
     ohlcv = {s: _synth_ohlcv(100, np.zeros(100)) for s in runner.universe}
     adapter = MagicMock()
     adapter.mock_mode = False
@@ -124,8 +121,9 @@ def test_p277_multi_symbol_runner_exempts_statarb_from_unmanaged_external(monkey
     ]
     mgr.set_exchange_adapter(adapter)
     ext = mgr.sync_external_positions(force=True)
-    assert "BNB/USDT" not in ext
-    assert "STRANGER/USDT" in ext
+    assert "BNB/USDT" in mgr.statarb_symbols
+    assert "BTC/USDT" not in ext and "ETH/USDT" not in ext
+    assert "BNB/USDT" in ext and "STRANGER/USDT" in ext
 
 
 def test_p277_brain_non_pv_tier_pyramid_osmosis_and_hydration(tmp_path: Path) -> None:
@@ -182,7 +180,6 @@ def test_p277_brain_non_pv_tier_pyramid_osmosis_and_hydration(tmp_path: Path) ->
         }
     assert res_regs == {"USA"}
 
-    # Verify unknown_variable quarantine is strictly region-scoped (EUR ban never bans USA field)
     af.ingest_results([
         {"expression": "rank(capex)", "settings": {"region": "EUR", "simulationMode": "QUICK"}, "success": False, "error": 'unknown variable "capex"'},
     ])

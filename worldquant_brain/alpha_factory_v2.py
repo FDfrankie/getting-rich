@@ -170,6 +170,18 @@ def _infer_dataset_category(dataset_id: str) -> str:
     return "other"
 
 
+def _combine_dataset_pair(ds_a: str, ds_b: str) -> str:
+    parts: list[str] = []
+    for raw in (ds_a, ds_b):
+        for seg in str(raw or "").split("_x_"):
+            tok = seg.strip()
+            if tok and tok not in parts:
+                parts.append(tok)
+    if not parts:
+        return "mixed"
+    return "_x_".join(parts[:2])
+
+
 def get_weighted_region_ring() -> list[str]:
     """P218_OSMOSIS_PYRAMID_SCHEDULER: Boost blank-pyramid Sprint regions (ASI/EUR/GLB/USA/IND/JPN)."""
     allow_chn = os.getenv("BRAIN_ALLOW_CHN_EXPLORE", "0").strip() in ("1", "true", "TRUE")
@@ -1197,7 +1209,12 @@ class AlphaFactoryV2:
         seeded = 0
         core_retry_counts: dict[tuple[str, str], int] = {}
         _blue_transplant_regs = ("GBR", "EUR", "IND", "ASI", "GLB")
-        from worldquant_brain.corr_immune import core_signal_signature, extract_data_fields
+        from worldquant_brain.corr_immune import (
+            core_signal_signature,
+            extract_data_fields,
+            is_expression_region_compatible,
+            load_region_field_index,
+        )
         for r in rows:
             if seeded >= max_seed:
                 break
@@ -1584,7 +1601,7 @@ class AlphaFactoryV2:
             _stage1_cap = max(3, min(10, int(os.getenv("BRAIN_STAGE1_BATCH_SIZE", "10") or "10")))
             lim = min(lim, _stage1_cap)
         if reg_u in ("JPN", "ASI") and forced_neut is None:
-            _heavy_cap = max(2, min(10, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "8") or "8")))
+            _heavy_cap = max(2, min(10, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "6") or "6")))
             lim = min(lim, _heavy_cap)
         cfg = REGION_CONFIGS.get(reg_u, REGION_CONFIGS["USA"])
         fb_w = load_feedback_failure_weights()
@@ -1863,7 +1880,7 @@ class AlphaFactoryV2:
                         if hasattr(self, "_corr_immune") and self._corr_immune.should_block_candidate(reg_u, p_expr, is_rescue=False)[0]:
                             continue
                         self._tried_hashes.add(p_sh)
-                        ds_pair_tag = f"{ds_a}_x_{ds_b}"
+                        ds_pair_tag = _combine_dataset_pair(ds_a, ds_b)
                         tried_insert.append((p_sh, reg_u, ds_pair_tag, "S1_CROSS_DS", "STAGE1", p_expr, now_iso))
                         batch.append(
                             {
@@ -2528,7 +2545,7 @@ class AlphaFactoryV2:
                             expr=p_expr,
                             settings=p_sett,
                             priority=max(abs(sh), peer_sh) + 0.8,
-                            dataset_id=f"{ds_id}_x_{peer_ds}",
+                            dataset_id=_combine_dataset_pair(ds_id, peer_ds),
                             archetype=_p_arch,
                         ):
                             self.metrics["pairwise_enqueued"] += 1
@@ -2620,17 +2637,21 @@ class AlphaFactoryV2:
                                 active_regions=get_active_regions(),
                                 max_ports=3,
                             )
+                            from worldquant_brain.gp_alpha_synthesizer import (
+                                apply_survey_regional_guardrails as _p353_guardrails,
+                            )
                             for _pt in _ports:
                                 _pt_reg = _pt["region"]
                                 _pt_sett = _sanitize_settings(
                                     _pt_reg,
                                     neut=_pt["neutralization"],
-                                    decay=_promo_decay,
+                                    decay=max(_promo_decay, int(_pt.get("decay", 4))),
                                     quick_mode=True,
                                     delay=1,
                                     dataset_id=ds_id,
                                     nan_handling=sett.get("nanHandling"),
                                 )
+                                _pt_sett = _p353_guardrails(_pt_reg, _pt_sett)
                                 self._enqueue_item(
                                     conn,
                                     queue_type="STAGE2_EXPLOIT",

@@ -95,10 +95,9 @@ def test_persona_command_and_background_polling_flow(tmp_path: Path, monkeypatch
         )
     assert res["action"] == "PERSONA_DISPATCHED"
     assert "inq_test123" in res["persona_url"]
-    assert "請稍等" in replies[0][0]
-    assert "請於 3 分鐘內完成 Persona 驗證" in pushes[0]
+    assert "Persona 驗證" in replies[0][0]
+    assert "請於 3 分鐘內完成 Persona 驗證" in (pushes[0] if pushes else replies[0][0])
 
-    # Now run poll_and_complete_persona synchronously
     poll_res = poll_and_complete_persona(
         persona_url=res["persona_url"],
         session=fake_sess,

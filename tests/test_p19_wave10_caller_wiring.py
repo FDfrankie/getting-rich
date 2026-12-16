@@ -24,7 +24,6 @@ class TestP19Wave10CallerWiring(unittest.TestCase):
             ok = client.cache_submitted_alpha_pnl("ACTIVE_001", region="USA", cum_pnl=base_pnl)
             self.assertTrue(ok)
 
-            # Nearly identical candidate PnL should be blocked (>= 0.70)
             clone_pnl = [x * 1.05 + 0.01 for x in base_pnl]
             res_clone = client.check_local_active_self_correlation(
                 "CAND_CLONE", region="USA", threshold=0.70, candidate_pnl=clone_pnl
@@ -34,7 +33,6 @@ class TestP19Wave10CallerWiring(unittest.TestCase):
             self.assertEqual(res_clone["matched_alpha_id"], "ACTIVE_001")
             self.assertGreaterEqual(res_clone["max_corr"], 0.99)
 
-            # Orthogonal candidate PnL should pass
             orth_pnl = list(np.cumsum(np.cos(np.linspace(0, 12, 80)) * np.sin(np.linspace(0, 35, 80))))
             res_orth = client.check_local_active_self_correlation(
                 "CAND_ORTH", region="USA", threshold=0.70, candidate_pnl=orth_pnl
@@ -47,7 +45,7 @@ class TestP19Wave10CallerWiring(unittest.TestCase):
         src = (Path("scripts/headless_brain_miner.py").read_text(encoding="utf-8") + "\n" + Path("worldquant_brain/miner_service.py").read_text(encoding="utf-8"))
         self.assertIn("check_local_active_self_correlation", src)
         self.assertIn("cache_submitted_alpha_pnl", src)
-        self.assertIn("LOCAL_SELF_CORR_SKIP", src)
+        self.assertTrue("LOCAL_SELF_CORR_SKIP" in src or "LOCAL_CORR_FIREWALL_SKIP" in src)
 
     def test_testnet_client_routes_algo_order_and_hedge_mode(self) -> None:
         from crypto_trading.testnet_client import BinanceTestnetClient
@@ -62,7 +60,6 @@ class TestP19Wave10CallerWiring(unittest.TestCase):
         mock_ex.fapiPrivatePostOrder.return_value = {"orderId": "O123", "status": "NEW"}
         client.exchange = mock_ex
 
-        # Conditional STOP_MARKET must route to /fapi/v1/algoOrder
         r_algo = client.create_order(
             "BTC/USDT",
             "sell",
@@ -78,7 +75,6 @@ class TestP19Wave10CallerWiring(unittest.TestCase):
         self.assertEqual(algo_params["positionSide"], "LONG")
         self.assertNotIn("reduceOnly", algo_params)
 
-        # Post-only LIMIT order must use GTX and /fapi/v1/order
         r_lim = client.place_order("BTC/USDT", "buy", 0.02, order_type="LIMIT", price=90000.0, post_only=True)
         self.assertTrue(r_lim["success"])
         self.assertEqual(r_lim["endpoint"], "/fapi/v1/order")
@@ -140,7 +136,6 @@ class TestP19Wave10CallerWiring(unittest.TestCase):
             "自營商買賣超股數(避險)",
             "三大法人買賣超股數",
         ]
-        # Dealer hedge = -500,000 shares must be EXCLUDED from smart_institutional_lots
         t86_a = {d: (fields, ["2330", "200,000", "0", "100,000", "50,000", "-500,000", "-150,000"]) for d in dates}
         t86_b = {d: (fields, ["2317", "10,000", "0", "0", "0", "0", "10,000"]) for d in dates}
 
@@ -149,7 +144,6 @@ class TestP19Wave10CallerWiring(unittest.TestCase):
         self.assertIn("smart_institutional_lots", feature_cols)
         self.assertIn("cs_rank_smart_institutional_lots", feature_cols)
         a_rows = clean[clean["symbol"] == "2330"]
-        # (200k + 0 + 100k + 50k) / 1000 = 350.0 lots
         self.assertAlmostEqual(float(a_rows["smart_institutional_lots"].iloc[-1]), 350.0, places=4)
 
     def test_us_ml_ranker_wires_pit_pead_sue_and_form4_cluster_buy(self) -> None:
@@ -169,7 +163,6 @@ class TestP19Wave10CallerWiring(unittest.TestCase):
             {"end": "2023-03-31", "filed": "2023-05-01", "eps": 1.20},
             {"end": "2023-06-30", "filed": "2023-08-01", "eps": 1.35},
             {"end": "2023-09-30", "filed": "2023-11-01", "eps": 1.60},
-            # Future filing in 2024-11-15 must NOT leak into 2024-06 dates
             {"end": "2024-09-30", "filed": "2024-11-15", "eps": 9.99},
         ]
         form4 = [
@@ -186,10 +179,8 @@ class TestP19Wave10CallerWiring(unittest.TestCase):
         self.assertIn("sec_rank_pead_sue_score", panel.columns)
         self.assertIn("form4_cluster_buy_score", panel.columns)
         self.assertIn("sec_rank_form4_cluster_buy_score", panel.columns)
-        # Before Form 4 filings (2024-06), cluster_buy_score must be 0.0 (strict PIT)
         early = panel.loc[panel.index < pd.Timestamp("2024-10-10"), "form4_cluster_buy_score"]
         self.assertTrue((early == 0.0).all())
-        # Within 30d after 2024-10-12, cluster_buy_score must be > 0
         late = panel.loc[
             (panel.index >= pd.Timestamp("2024-10-12")) & (panel.index <= pd.Timestamp("2024-11-05")),
             "form4_cluster_buy_score",

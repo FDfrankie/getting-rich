@@ -109,9 +109,14 @@ class PositionLifecycleMixin:
                         _ch_mult = 2.5 if gain >= 6.0 * atr else 1.5
                         self.active_stop_loss = max(self.active_stop_loss, self._peak_favorable_px - _ch_mult * atr)
         elif side == "SHORT":
-            if bool(getattr(self, "pyramid_managed_stop", False)):
-                _prev_pk = float(getattr(self, "_peak_favorable_px", 0.0) or 0.0)
-                self._peak_favorable_px = min(_prev_pk, price) if _prev_pk > 0.0 else min(self.entry_price or price, price)
+            _pyr_lvl = int(getattr(self, "pyramid_level", 0) or 0)
+            _prev_pk_init = float(getattr(self, "_peak_favorable_px", 0.0) or 0.0)
+            _short_cap_pk = min(self.entry_price, price) if self.entry_price > 0.0 else price
+            if _prev_pk_init <= 0.0 or (self.entry_price > 0.0 and _prev_pk_init > self.entry_price):
+                self._peak_favorable_px = _short_cap_pk
+            else:
+                self._peak_favorable_px = min(_prev_pk_init, price)
+            if bool(getattr(self, "pyramid_managed_stop", False)) and _pyr_lvl > 0:
                 _cur_sl = float(getattr(self, "active_stop_loss", 0.0) or 0.0)
                 if not math.isfinite(_cur_sl) or _cur_sl <= 0.0:
                     raw_sl = (price + _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else float(pos_risk["stop_loss_short"])
@@ -161,7 +166,7 @@ class PositionLifecycleMixin:
         use_intrabar: bool,
         bar_open: float | None = None,
     ) -> bool:
-        """Manage hard SL, 50% Maker partial TP, full Maker TP, Break-Even & Chandelier ratchets."""
+        """Manage hard SL, 50% Maker partial TP, full Maker TP, Break-Even Lock & Chandelier Profit Ratchet."""
         try:
             current_price = float(current_price)
         except (TypeError, ValueError):
@@ -186,10 +191,20 @@ class PositionLifecycleMixin:
                     safe_open = _bo
             except (TypeError, ValueError):
                 safe_open = None
-        is_long = side == "LONG"
+        norm_side = str(side or "").strip().upper()
+        if norm_side not in ("LONG", "SHORT"):
+            return False
+        try:
+            _pos_qty = float(getattr(self, "position", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            return False
+        if not (math.isfinite(_pos_qty) and _pos_qty > 0.0):
+            return False
+        is_long = norm_side == "LONG"
         close_side = "SELL" if is_long else "BUY"
+        _p340_marker = "P340_NORM_SIDE_LIFECYCLE"
         if self.active_stop_loss <= 0.0:
-            self._init_or_ratchet_stops(side, self.entry_price, atr)
+            self._init_or_ratchet_stops(norm_side, self.entry_price, atr)
         if self.active_stop_loss <= 0.0 and self.entry_price > 0.0:
             self.active_stop_loss = self.entry_price * (0.985 if is_long else 1.015)
             if self.active_take_profit <= 0.0:
@@ -231,7 +246,7 @@ class PositionLifecycleMixin:
                 prefer_maker=False,
             )
             if executed is not False:
-                self._record_close_state(side)
+                self._record_close_state(norm_side)
                 return True
             return False
 
@@ -258,6 +273,8 @@ class PositionLifecycleMixin:
                     prefer_maker=True,
                 )
                 if executed is not False:
+                    if hasattr(self, "base_qty"):
+                        self.base_qty = min(float(getattr(self, "base_qty", 0.0) or 0.0), max(0.0, float(getattr(self, "position", 0.0) or 0.0)))
                     self.active_take_profit = 0.0
                     self.active_stop_loss = (
                         max(self.active_stop_loss, self.entry_price * 1.0016)
@@ -290,7 +307,7 @@ class PositionLifecycleMixin:
                     prefer_maker=False,
                 )
                 if executed is not False:
-                    self._record_close_state(side)
+                    self._record_close_state(norm_side)
                     return True
                 return False
 
@@ -306,11 +323,11 @@ class PositionLifecycleMixin:
                 prefer_maker=True,
             )
             if executed is not False:
-                self._record_close_state(side)
+                self._record_close_state(norm_side)
                 return True
             return False
 
-        self._init_or_ratchet_stops(side, current_price, atr)
+        self._init_or_ratchet_stops(norm_side, current_price, atr)
         return False
 
     def apply_structural_chart_brackets(self, side: str, entry_px: float, atr: float, row: Any) -> None:
@@ -323,9 +340,17 @@ class PositionLifecycleMixin:
         if row is None or not (math.isfinite(entry_px) and entry_px > 0.0 and math.isfinite(atr) and atr > 0.0):
             return
         _getter = row.get if hasattr(row, "get") else (lambda k, d=None: getattr(row, k, d))
-        _raw_sl_pct = float(getattr(self.strategy, "max_stop_loss_pct", 0.0) or self.max_stop_loss_pct or 0.015)
+        def _safe_pos(val: Any, default: float = 0.0) -> float:
+            if val is None or isinstance(val, bool):
+                return default
+            try:
+                fv = float(val)
+                return fv if (math.isfinite(fv) and fv > 0.0) else default
+            except (TypeError, ValueError):
+                return default
+        _raw_sl_pct = _safe_pos(getattr(self.strategy, "max_stop_loss_pct", 0.0)) or _safe_pos(getattr(self, "max_stop_loss_pct", 0.0)) or 0.015
         _eff_max_sl_pct = min(_raw_sl_pct, 0.015) if _raw_sl_pct > 0.0 else 0.015
-        _sl_mult = float(getattr(self.strategy, "sl_atr_mult", 0.0) or 2.0)
+        _sl_mult = _safe_pos(getattr(self.strategy, "sl_atr_mult", 0.0), 2.0)
 
         def _num(key: str) -> float:
             try:
@@ -334,7 +359,8 @@ class PositionLifecycleMixin:
             except (TypeError, ValueError):
                 return float("nan")
 
-        if side == "LONG":
+        norm_side = str(side or "").strip().upper()
+        if norm_side == "LONG":
             sup_cands = [x for x in (_num("sr_support"), _num("tl_up_support"), _num("psych_round_support")) if math.isfinite(x)]
             valid_sups = [s for s in sup_cands if (entry_px - _sl_mult * atr) <= s <= (entry_px - 0.70 * atr)]
             if valid_sups:
@@ -350,7 +376,7 @@ class PositionLifecycleMixin:
                     if math.isfinite(p_res) and abs(best_tp - p_res) <= 0.18 * atr and p_res > entry_px + 1.5 * risk:
                         best_tp = p_res - 0.06 * atr
                     self.active_take_profit = float(best_tp)
-        elif side == "SHORT" and not bool(getattr(self, "pyramid_managed_stop", False)):
+        elif norm_side == "SHORT" and not bool(getattr(self, "pyramid_managed_stop", False)):
             res_cands = [x for x in (_num("sr_resistance"), _num("tl_dn_resist"), _num("psych_round_resist")) if math.isfinite(x)]
             valid_res = [r for r in res_cands if (entry_px + 0.70 * atr) <= r <= (entry_px + _sl_mult * atr)]
             if valid_res:
@@ -387,12 +413,13 @@ class PositionLifecycleMixin:
         if bool(getattr(self, "pyramid_managed_stop", False)):
             return
         _getter = row.get if hasattr(row, "get") else (lambda k, d=None: getattr(row, k, d))
+        norm_side = str(side or "").strip().upper()
         try:
-            if side == "LONG" and (current_price - self.entry_price) >= 1.0 * atr:
+            if norm_side == "LONG" and (current_price - self.entry_price) >= 1.0 * atr:
                 tl = float(_getter("tl_up_support", float("nan")))
                 if math.isfinite(tl) and self.entry_price < tl < current_price - 0.35 * atr:
                     self.active_stop_loss = max(self.active_stop_loss, tl - 0.25 * atr)
-            elif side == "SHORT" and (self.entry_price - current_price) >= 1.0 * atr:
+            elif norm_side == "SHORT" and (self.entry_price - current_price) >= 1.0 * atr:
                 tl = float(_getter("tl_dn_resist", float("nan")))
                 if math.isfinite(tl) and (current_price + 0.35 * atr) < tl < self.entry_price:
                     cand_sl = tl + 0.25 * atr

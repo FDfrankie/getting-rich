@@ -6,7 +6,6 @@ import time
 import unittest
 from urllib.request import Request, urlopen
 
-# 確保路徑
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from crypto_trading.bitunix_client import BitunixClient
@@ -20,7 +19,6 @@ from worldquant_brain.alpha_vault import AlphaVault
 class TestWebUIAndServices(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # 啟動測試用後端 Server 於 8999 端口
         cls.test_port = 8999
         cls.server_thread = threading.Thread(
             target=run_server,
@@ -28,12 +26,11 @@ class TestWebUIAndServices(unittest.TestCase):
             daemon=True,
         )
         cls.server_thread.start()
-        time.sleep(1.5)  # 等候服務啟動
+        time.sleep(1.5)
 
     def test_01_alpha_vault_qualification(self):
         """測試 Alpha Vault 門檻驗證與存取功能"""
         vault = AlphaVault(db_path=":memory:")
-        # 測試不符合門檻
         res_fail = vault.save_alpha(
             name="Low_Sharpe_Alpha",
             expression="close / open",
@@ -43,7 +40,6 @@ class TestWebUIAndServices(unittest.TestCase):
         )
         self.assertFalse(res_fail["success"])
 
-        # 測試符合門檻
         res_ok = vault.save_alpha(
             name="Super_Alpha",
             expression="rank(ts_argmax(high, 20))",
@@ -56,7 +52,6 @@ class TestWebUIAndServices(unittest.TestCase):
         self.assertEqual(len(alphas), 1)
         self.assertEqual(alphas[0]["name"], "Super_Alpha")
 
-        # 測試分潤公式
         payout = vault.calculate_payout_projection(50000.0, 1.85, 32.0, is_consultant=True)
         self.assertEqual(payout["final_estimated_payout_usd"], 4800.0)
 
@@ -79,11 +74,9 @@ class TestWebUIAndServices(unittest.TestCase):
             ticker_usdt = usdt_client.fetch_ticker("BTC/USDT")
             self.assertFalse(ticker_usdt.get("zero_fee_usdc"))
 
-            # 下單 (Mock)
             order_res = client.create_order("BTC/USDT", "buy", "market", 0.01)
             self.assertTrue(order_res["success"])
 
-            # 持倉
             pos = client.fetch_positions()
             self.assertIsInstance(pos, list)
 
@@ -141,37 +134,31 @@ class TestWebUIAndServices(unittest.TestCase):
         """測試 Web Server 核心 API 路由響應"""
         base_url = f"http://127.0.0.1:{self.test_port}"
 
-        # 1. 首頁 index.html
         with urlopen(f"{base_url}/") as resp:
             self.assertEqual(resp.status, 200)
             html = resp.read().decode("utf-8")
             self.assertIn("Antigravity Quant", html)
 
-        # 2. 系統狀態
         with urlopen(f"{base_url}/api/status") as resp:
             data = json.loads(resp.read().decode("utf-8"))
             self.assertEqual(data["status"], "online")
 
-        # 3. 加密帳戶與行情
         with urlopen(f"{base_url}/api/crypto/account") as resp:
             data = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(data["success"])
             self.assertIn("total_equity", data)
 
-        # 4. Alpha Vault 列表與變現教學
         with urlopen(f"{base_url}/api/brain/alphas") as resp:
             data = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(data["success"])
             self.assertIn("roadmap", data)
             self.assertIn("payout_sample", data)
 
-        # 5. 台股晨報 HTML 路由
         with urlopen(f"{base_url}/api/taiwan/report") as resp:
             data = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(data["success"])
             self.assertIn("html_content", data)
 
-        # 6. TradingView Lightweight Charts K 線即時行情 API (支援加密與台股)
         with urlopen(f"{base_url}/api/crypto/klines?symbol=BTC/USDT&interval=1m") as resp:
             data = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(data["success"])
@@ -216,7 +203,6 @@ class TestWebUIAndServices(unittest.TestCase):
                     "fetch_ticker",
                     return_value={"symbol": "BTC/USDT", "last": 60000.0},
                 ):
-                    # 下單
                     req = Request(
                         f"{base_url}/api/crypto/order",
                         data=json.dumps({"side": "BUY", "amount": 0.01, "symbol": "BTC/USDT"}).encode("utf-8"),
@@ -226,7 +212,6 @@ class TestWebUIAndServices(unittest.TestCase):
                         data = json.loads(resp.read().decode("utf-8"))
                         self.assertTrue(data["success"])
 
-                    # 一鍵平倉
                     req_close = Request(
                         f"{base_url}/api/crypto/close_all",
                         data=b"{}",
@@ -239,6 +224,26 @@ class TestWebUIAndServices(unittest.TestCase):
                 APP_STATE.execution_mode = prev_mode
                 if prev_sync is not None:
                     APP_STATE.active_bot.sync = prev_sync
+
+    def test_external_crypto_headless_guard_respects_fresh_heartbeat(self):
+        import tempfile
+        from unittest.mock import patch
+        from web_ui import server as srv_mod
+        from web_ui.server import APP_STATE
+
+        with tempfile.TemporaryDirectory() as td:
+            hb_path = os.path.join(td, "crypto_bot_heartbeat.json")
+            with open(hb_path, "w", encoding="utf-8") as fh:
+                json.dump({"updated_at_utc": "2099-01-01T00:00:00+00:00", "total_equity_usdt": 5321.5}, fh)
+            with patch.object(srv_mod, "DATA_DIR", td), patch.dict(
+                os.environ, {"WEBUI_EMBEDDED_BOT": "false"}, clear=False
+            ):
+                prev_pyt = os.environ.pop("PYTEST_CURRENT_TEST", None)
+                try:
+                    self.assertTrue(APP_STATE._is_external_crypto_headless_active())
+                finally:
+                    if prev_pyt is not None:
+                        os.environ["PYTEST_CURRENT_TEST"] = prev_pyt
 
 
 if __name__ == "__main__":

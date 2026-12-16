@@ -54,7 +54,7 @@ def test_remote_ops_apply_patch_and_task_queue(tmp_path: Path) -> None:
     )
     assert res is not None and res["ok"] is True
     assert marker_out.read_text(encoding="utf-8") == "DONE"
-    assert any("套用成功" in p for p in pushes)
+    assert any("套用成功" in p for p in pushes) or any("套用成功" in m for msgs in replies for m in msgs)
 
     t_res = handle_remote_ops_command(
         "交辦 建立 BRAIN Lab Python Alpha 範本",

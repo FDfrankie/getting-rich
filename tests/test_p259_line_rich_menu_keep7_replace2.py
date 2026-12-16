@@ -13,18 +13,18 @@ import scripts.line_ops_cli as rm_mod
 
 
 def test_rich_menu_keeps_7_original_replaces_only_2(tmp_path: Path) -> None:
-    assert rm_mod.RICH_MENU_SPEC["name"] == "QuantOps_P259"
+    assert rm_mod.RICH_MENU_SPEC["name"] == "QuantOps_P303"
     assert len(rm_mod.BUTTON_CELLS) == 9
     expected = [
         (0, 0, "Persona 驗證"),
         (1, 0, "即時狀態"),
         (2, 0, "收益報表"),
-        (0, 1, "套用最新補包"),
+        (0, 1, "套用所有補包"),
         (1, 1, "補包清單"),
         (2, 1, "平滑重啟"),
         (0, 2, "任務清單"),
-        (1, 2, "今日已提交"),
-        (2, 2, "Labs 橋接"),
+        (1, 2, "帳號進度"),
+        (2, 2, "菁英列表"),
     ]
     actual = [(c[0], c[1], c[5]) for c in rm_mod.BUTTON_CELLS]
     assert actual == expected
@@ -52,8 +52,8 @@ def test_labs_bridge_report_in_status_profit_and_command(tmp_path: Path) -> None
         }),
         encoding="utf-8",
     )
-    assert "Labs 橋接：已收件 1 支" in _build_status_report(tmp_path, tmp_path)
-    assert "Labs 橋接：已收件 1 支" in _build_profit_report(tmp_path, None)
+    assert "BRAIN Pending" in _build_status_report(tmp_path, tmp_path)
+    assert "BRAIN Pending" in _build_profit_report(tmp_path, None)
     replied: list[str] = []
     out = handle_line_text_command(
         "Labs 橋接",

@@ -2282,8 +2282,11 @@ class BrainSubmitAPIMixin:
             _row_source = str(row["source"] if hasattr(row, "keys") and "source" in row.keys() else (row.get("source") if isinstance(row, dict) else "")).strip().upper()
             _row_probes = row.get("overfit_probes") if isinstance(row, dict) else None
             _is_res_row = (
-                (_row_status == "CONSULTANT_RESERVE" or _row_source == "CONSULTANT_RESERVE_LADDER")
-                and (not is_consultant_mode_enabled() or _row_probes is not None)
+                (_row_source == "CONSULTANT_RESERVE_LADDER")
+                or (
+                    _row_status == "CONSULTANT_RESERVE"
+                    and (not is_consultant_mode_enabled() or _row_probes is not None)
+                )
             )
             _p116_sub_type = ""
             _p116_pp_scope = ""

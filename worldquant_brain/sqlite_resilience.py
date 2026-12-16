@@ -118,19 +118,52 @@ def managed_connection(
     timeout: float = 15.0,
     journal_mode: str | None = None,
     immediate_write: bool = False,
+    max_retries: int = 5,
+    base_delay: float = 0.08,
 ) -> Iterator[sqlite3.Connection]:
-    """Safe SQLite connection with guaranteed close(), performance PRAGMAs, and optional BEGIN IMMEDIATE."""
+    """Safe SQLite connection with guaranteed close(), retry on lock, and optional BEGIN IMMEDIATE."""
+    _p345_tag = "P345_SQLITE_LOCK_RETRY_HARDENING"
     if db_path and db_path != ":memory:":
         parent = os.path.dirname(os.path.abspath(db_path))
         if parent:
             os.makedirs(parent, exist_ok=True)
-    conn = sqlite3.connect(db_path, timeout=timeout, isolation_level=None)
+    attempts = max(1, int(max_retries))
+    conn: sqlite3.Connection | None = None
+    for attempt in range(attempts):
+        cand: sqlite3.Connection | None = None
+        try:
+            cand = sqlite3.connect(db_path, timeout=timeout, isolation_level=None)
+            _configure_connection(cand, db_path, timeout, journal_mode=journal_mode)
+            cand.execute("BEGIN IMMEDIATE" if immediate_write else "BEGIN")
+            conn = cand
+            break
+        except sqlite3.OperationalError as exc:
+            if cand is not None:
+                try:
+                    if cand.in_transaction:
+                        cand.execute("ROLLBACK")
+                except Exception as _rb_exc:
+                    _logger.debug("sqlite rollback ignored: %s", _rb_exc)
+                try:
+                    cand.close()
+                except Exception as _close_exc:
+                    _logger.debug("sqlite close ignored: %s", _close_exc)
+            if not is_transient_sqlite_error(exc) or attempt >= attempts - 1:
+                raise
+            time.sleep(base_delay * (2 ** attempt) + random.uniform(0.0, 0.03))
+    if conn is None:
+        raise RuntimeError("managed_connection failed to open SQLite connection")
     try:
-        _configure_connection(conn, db_path, timeout, journal_mode=journal_mode)
-        conn.execute("BEGIN IMMEDIATE" if immediate_write else "BEGIN")
         yield conn
         if conn.in_transaction:
-            conn.execute("COMMIT")
+            for c_attempt in range(attempts):
+                try:
+                    conn.execute("COMMIT")
+                    break
+                except sqlite3.OperationalError as exc:
+                    if not is_transient_sqlite_error(exc) or c_attempt >= attempts - 1:
+                        raise
+                    time.sleep(base_delay * (2 ** c_attempt) + random.uniform(0.0, 0.03))
     except Exception:
         if conn.in_transaction:
             try:
@@ -191,7 +224,6 @@ def _sanitize_add_column_def(col_def: str) -> str:
     cleaned = re.sub(r"\bPRIMARY\s+KEY\b", "", col_def, flags=re.IGNORECASE)
     cleaned = re.sub(r"\bAUTOINCREMENT\b", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\bUNIQUE\b", "", cleaned, flags=re.IGNORECASE)
-    # Strip SQLite-illegal non-constant defaults (CURRENT_TIMESTAMP or DEFAULT (...))
     cleaned = re.sub(
         r"\bDEFAULT\s+(?:CURRENT_TIMESTAMP|CURRENT_DATE|CURRENT_TIME)\b",
         "",
@@ -214,7 +246,6 @@ def _sanitize_add_column_def(col_def: str) -> str:
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     if not cleaned:
         return "TEXT"
-    # SQLite requires a DEFAULT when adding a NOT NULL column to a non-empty table
     if re.search(r"\bNOT\s+NULL\b", cleaned, flags=re.IGNORECASE) and not re.search(
         r"\bDEFAULT\b", cleaned, flags=re.IGNORECASE
     ):
@@ -251,7 +282,6 @@ def _extract_tables_from_ddl(ddl_sql: str) -> dict[str, dict[str, str]]:
         if depth != 0:
             continue
         body = ddl_sql[start : end - 1]
-        # Strip SQL -- line comments
         body_no_comments = re.sub(r"--[^\n]*", "", body)
         cols: dict[str, str] = {}
         for item in _split_top_level_commas(body_no_comments):
@@ -326,14 +356,34 @@ def ensure_schema_from_ddl(
     return migrated
 
 
-def open_sqlite_wal(db_path: str | Path, *, timeout: float = 30.0) -> sqlite3.Connection:
+def open_sqlite_wal(
+    db_path: str | Path,
+    *,
+    timeout: float = 30.0,
+    max_retries: int = 5,
+    base_delay: float = 0.08,
+) -> sqlite3.Connection:
     """Open a SQLite connection configured with WAL mode, NORMAL sync, and busy_timeout."""
     db_str = str(db_path)
     if db_str and db_str != ":memory:":
         parent = os.path.dirname(os.path.abspath(db_str))
         if parent:
             os.makedirs(parent, exist_ok=True)
-    conn = sqlite3.connect(db_str, timeout=timeout)
-    conn.row_factory = sqlite3.Row
-    _configure_connection(conn, db_str, timeout=timeout)
-    return conn
+    attempts = max(1, int(max_retries))
+    for attempt in range(attempts):
+        conn: sqlite3.Connection | None = None
+        try:
+            conn = sqlite3.connect(db_str, timeout=timeout)
+            conn.row_factory = sqlite3.Row
+            _configure_connection(conn, db_str, timeout=timeout)
+            return conn
+        except sqlite3.OperationalError as exc:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception as _close_exc:
+                    _logger.debug("sqlite close ignored: %s", _close_exc)
+            if not is_transient_sqlite_error(exc) or attempt >= attempts - 1:
+                raise
+            time.sleep(base_delay * (2 ** attempt) + random.uniform(0.0, 0.03))
+    raise RuntimeError("open_sqlite_wal exhausted retries")

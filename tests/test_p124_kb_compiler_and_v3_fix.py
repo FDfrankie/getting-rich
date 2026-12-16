@@ -11,7 +11,7 @@ def test_p124_v3_sweeper_uses_raw_query_string() -> None:
     if not p.exists():
         return
     src = p.read_text(encoding="utf-8")
-    assert "P124_RAW_QUERY_STRING_FIX" in src
+    assert '"order=-is.sharpe"' in src
     assert 'f"is.sharpe>={lo}"' in src
 
 

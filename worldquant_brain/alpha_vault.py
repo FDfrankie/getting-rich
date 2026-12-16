@@ -70,15 +70,49 @@ class AlphaVault:
                 raise
             return
 
-        from worldquant_brain.sqlite_resilience import open_sqlite_wal
+        import random
+        import time
+        from worldquant_brain.sqlite_resilience import is_transient_sqlite_error, open_sqlite_wal
 
-        conn = open_sqlite_wal(self.db_path, timeout=30.0)
+        _p345_tag = "P345_SQLITE_LOCK_RETRY_HARDENING"
+        max_retries = 5
+        base_delay = 0.08
+        conn: sqlite3.Connection | None = None
+        for attempt in range(max_retries):
+            cand: sqlite3.Connection | None = None
+            try:
+                cand = open_sqlite_wal(self.db_path, timeout=30.0, max_retries=max_retries, base_delay=base_delay)
+                if immediate_write:
+                    cand.execute("BEGIN IMMEDIATE")
+                conn = cand
+                break
+            except sqlite3.OperationalError as exc:
+                if cand is not None:
+                    try:
+                        if cand.in_transaction:
+                            cand.rollback()
+                    except Exception:
+                        pass
+                    try:
+                        cand.close()
+                    except Exception:
+                        pass
+                if not is_transient_sqlite_error(exc) or attempt >= max_retries - 1:
+                    raise
+                time.sleep(base_delay * (2 ** attempt) + random.uniform(0.0, 0.03))
+        if conn is None:
+            raise RuntimeError("AlphaVault failed to open SQLite connection")
         try:
-            if immediate_write:
-                conn.execute("BEGIN IMMEDIATE")
             yield conn
             if conn.in_transaction:
-                conn.commit()
+                for c_attempt in range(max_retries):
+                    try:
+                        conn.commit()
+                        break
+                    except sqlite3.OperationalError as exc:
+                        if not is_transient_sqlite_error(exc) or c_attempt >= max_retries - 1:
+                            raise
+                        time.sleep(base_delay * (2 ** c_attempt) + random.uniform(0.0, 0.03))
         except Exception:
             if conn.in_transaction:
                 conn.rollback()
@@ -132,7 +166,6 @@ class AlphaVault:
             cursor.execute("CREATE INDEX IF NOT EXISTS ix_alphas_simulation_id ON alphas(brain_simulation_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS ix_alphas_expression_hash ON alphas(expression_hash)")
 
-            # Backfill expression_hash idempotently for existing rows
             rows_no_hash = cursor.execute("SELECT id, expression FROM alphas WHERE expression_hash IS NULL OR expression_hash = ''").fetchall()
             for r in rows_no_hash:
                 h = self._canonical_expression_hash(str(r["expression"]))
@@ -157,6 +190,8 @@ class AlphaVault:
         - Fitness >= 1.0
         - Turnover 在 1% ~ 70% 之間 (0.01 ~ 0.70)
         """
+        if isinstance(sharpe, bool) or isinstance(fitness, bool) or isinstance(turnover, bool):
+            return False
         try:
             s_val = float(sharpe)
             f_val = float(fitness)
@@ -229,7 +264,7 @@ class AlphaVault:
                 "qualified": False,
             }
 
-        if 2.0 < turnover_f <= 100.0:
+        if 1.0 <= turnover_f <= 100.0:
             norm_turnover = turnover_f / 100.0
         else:
             norm_turnover = turnover_f
@@ -249,6 +284,27 @@ class AlphaVault:
                 _logger.debug("AlphaVault skeleton extraction skipped: %s", _skel_exc)
                 new_skel = None
 
+            exact_row = cursor.execute(
+                """
+                SELECT id, expression, expression_hash, sharpe, status, brain_alpha_id
+                FROM alphas
+                WHERE expression_hash = ?
+                  AND COALESCE(UPPER(region), 'USA') = ?
+                  AND COALESCE(UPPER(universe), 'TOP3000') = ?
+                  AND COALESCE(delay, 1) = ?
+                LIMIT 1
+                """,
+                (expr_hash, reg_norm, univ_norm, delay_norm),
+            ).fetchone()
+            if exact_row is not None and float(exact_row["sharpe"] or 0.0) >= sharpe_f and (not brain_alpha_id or exact_row["brain_alpha_id"]):
+                return {
+                    "success": False,
+                    "duplicate": True,
+                    "reason": "DUPLICATE_OR_INFERIOR_SKELETON",
+                    "existing_id": int(exact_row["id"]),
+                    "existing_sharpe": float(exact_row["sharpe"] or 0.0),
+                    "qualified": bool(self.passes_qualification(sharpe_f, fitness_f, norm_turnover)),
+                }
             existing_rows = cursor.execute(
                 """
                 SELECT id, expression, expression_hash, sharpe, status, brain_alpha_id
@@ -330,7 +386,6 @@ class AlphaVault:
             alpha_id = cursor.lastrowid
             conn.commit()
 
-        # 同步儲存至 JSON 備份
         if self.db_path == self.DEFAULT_DB_PATH:
             self.export_to_json(self.DEFAULT_EXPORT_JSON)
 
@@ -514,7 +569,7 @@ class AlphaVault:
     def seed_initial_verified_alphas(self):
         """預先注入經過驗證的高品質標準模版 Alphas，開箱即具備策略儲備"""
         if self.list_alphas():
-            return  # 已有資料不重複注入
+            return
         if self.db_path == self.DEFAULT_DB_PATH and os.getenv("BRAIN_SIMULATION_ENABLED", "").lower() == "true":
             return
 
@@ -614,11 +669,9 @@ class AlphaVault:
                 "status": "QUALIFIED" if (math.isfinite(s_val) and s_val >= 1.25) else "UNQUALIFIED",
             }
 
-        # 基礎提成率 8%
         base_rate = 0.08
         base_payout = q_pnl * base_rate
 
-        # 夏普乘數
         if s_val >= 2.0:
             sharpe_mult = 1.5
         elif s_val >= 1.5:
@@ -626,7 +679,6 @@ class AlphaVault:
         else:
             sharpe_mult = 1.0
 
-        # 換手率衰減
         to_penalty = 1.0
         if to_pct > 50.0:
             excess = to_pct - 50.0

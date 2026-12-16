@@ -76,9 +76,7 @@ GOLD_CONSULTANT_REGIONS: tuple[str, ...] = (
 )
 GRAND_MASTER_ONLY_REGIONS: tuple[str, ...] = ("KOR", "TWN", "HKG")
 
-# Exact 85 live FJ10089 Gold Consultant operators = 66 Base + 19 Genius
 GOLD_UNLOCKED_OPERATORS: frozenset[str] = frozenset({
-    # 66 Base operators
     "abs", "add", "and", "bucket", "days_from_last_change", "densify", "divide",
     "equal", "greater", "greater_equal", "group_backfill", "group_mean",
     "group_neutralize", "group_rank", "group_scale", "group_zscore", "hump",
@@ -91,7 +89,6 @@ GOLD_UNLOCKED_OPERATORS: frozenset[str] = frozenset({
     "ts_product", "ts_quantile", "ts_rank", "ts_regression", "ts_scale",
     "ts_std_dev", "ts_step", "ts_sum", "ts_zscore", "vec_avg", "vec_sum",
     "winsorize", "zscore",
-    # 19 Genius operators
     "sigmoid", "tanh", "ts_entropy", "ts_min_diff", "ts_min_max_cps",
     "ts_min_max_diff", "ts_skewness", "ts_target_tvr_decay", "regression_proj",
     "vector_neut", "vector_proj", "vec_count", "vec_max", "vec_min",
@@ -253,7 +250,7 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
         default_universe="TOP2000U",
         delays=(1, 0),
         preferred_neutralizations=("SECTOR", "MARKET", "SUBINDUSTRY", "INDUSTRY"),
-        require_max_trade_on=True,  # P209_CHN_MAXTRADE_ON
+        require_max_trade_on=True,
         max_turnover=0.35,
         min_sharpe_d1=1.58,
         min_sharpe_d0=3.49,
@@ -616,7 +613,6 @@ def order_candidates_cluster_ladder(
     live_pyramid_multipliers: Mapping[tuple[str, int, str], float] | None = None,
     prioritize_value_factor: bool = True,
 ) -> list[dict[str, Any]]:
-    # P114_PROFIT_MAX_LADDER
     """P79 Optimal Consultant Submission Order:
     1. Filter candidates through Consultant Value Factor floor (Sharpe>=1.58, Fitness>=1.00, TO<=30%/40% IND, Margin>=5bps).
     2. Group surviving candidates by AST structural family (skeleton_fn).
@@ -648,7 +644,6 @@ def order_candidates_cluster_ladder(
             fam = str(row.get("ast_family_hash") or row.get("alpha_id") or expr[:64])
         families.setdefault(fam, []).append(row)
 
-    # Build longest +10% ascending Sharpe subsequence DP inside each family with P81 DSR tie-breaking
     from worldquant_brain.pre_submission_gate import compute_deflated_sharpe_ratio
     family_ladders: list[tuple[tuple[Any, ...], list[dict[str, Any]]]] = []
     step = max(1.01, safe_float(sharpe_step_ratio, 1.10))
@@ -700,7 +695,6 @@ def order_candidates_cluster_ladder(
         peak_sharpe = max(sh_vals)
         peak_dsr = max(safe_float(r.get("dsr_prob"), 0.0) for r in asc)
         peak_fitness = max(safe_float(r.get("fitness"), 0.0) for r in asc)
-        # P114: Profit-max family scoring (D0 + Value Factor Tier + Live Pyramid EV + Genius field tie-breaker)
         _use_ev_rank = (live_pyramid_multipliers is not None) or any(
             r.get("prod_correlation") is not None or r.get("pyramid_multiplier") is not None
             for r in ladder
@@ -761,7 +755,6 @@ def order_candidates_cluster_ladder(
         )
         family_ladders.append((_sort_key, ladder))
 
-    # Rank families by P114 profit-max key (D0, VF tier, Live Pyramid EV, Sharpe, DSR, Fitness, -fields)
     family_ladders.sort(key=lambda t: t[0], reverse=True)
 
     if not interleave_families:
@@ -770,7 +763,6 @@ def order_candidates_cluster_ladder(
             out.extend(lad)
         return out
 
-    # Round-robin across top families so daily 4-alpha quota diversifies across orthogonal families first
     out = []
     queues = [list(lad) for _, lad in family_ladders]
     while any(queues):
@@ -779,15 +771,6 @@ def order_candidates_cluster_ladder(
                 out.append(q.pop(0))
     return out
 
-
-# ------------------------------------------------------------------
-# P79-v2 High-Leverage Consultant Engines:
-#   1. Power Pool & Atom Auto-Tagger (with mandatory 3-part rationale generator)
-#   2. SuperAlpha Selection & Combo Plan Builder
-#   3. Master 30-Pyramid Coverage Tracker & Empty-Pyramid Booster
-#   4. 4-Gate Overfitting Probe Generator (80/20 Test, Rank/Sign, Decay +/-1)
-#   5. Backed-Up Consultant Reserve Activator & Cross-Region Porting Planner
-# ------------------------------------------------------------------
 
 _ATOM_EXCLUDED_GROUPS: frozenset[str] = frozenset({
     "currency", "country", "exchange", "sector", "industry", "subindustry",
@@ -854,7 +837,6 @@ def tag_special_alpha_programs(
             if t.lower() not in op_set and t.lower() not in grouping_excl and t.lower() not in kwargs
         })
 
-    # Atom check: strictly 1 dataset, no hidden pv1 trap, and 2Y Sharpe (2.38 D1 / 3.96 D0 * 0.85 when TO < 30%)
     ds_norm = sorted({str(d).strip().lower() for d in datasets_used if str(d).strip()})
     has_pv1_trap = bool(op_set & _ATOM_PV1_TRAP_OPS)
     is_non_pv1 = bool(ds_norm) and any(d != "pv1" for d in ds_norm)
@@ -868,7 +850,6 @@ def tag_special_alpha_programs(
     atom_2y_ok = True if last_2y_sharpe is None else (safe_float(last_2y_sharpe, 0.0) >= req_2y)
     atom_eligible = (len(ds_norm) == 1) and not (is_non_pv1 and has_pv1_trap) and atom_2y_ok
 
-    # Power Pool check: Sharpe >= 1.0, ops <= 8 (excl. backfill), unique_fields <= 3, corr < 0.50
     corr = power_pool_correlation if power_pool_correlation is not None else self_correlation
     corr_ok = (corr is None) or (abs(safe_float(corr, 0.0)) < POWER_POOL_LIMITS["max_corr"])
     pp_eligible = (
@@ -962,7 +943,6 @@ def build_superalpha_selection_plan(
                 row["_vf_op_count"] = q["operator_count"]
                 qualified.append(row)
 
-    # Pick single strongest representative per AST family to guarantee low pairwise correlation
     by_fam: dict[str, dict[str, Any]] = {}
     for r in qualified:
         expr = str(r.get("expression") or "")
@@ -979,7 +959,6 @@ def build_superalpha_selection_plan(
         reverse=True,
     )[: max(1, safe_int(max_components, 12))]
 
-    # P110: continuous weighted selection + AUTO region + complete SUPER settings
     combo_map = {
         "equal_weight": "1",
         "low_turnover_fitness": "1 / turnover",
@@ -1140,7 +1119,7 @@ def cluster_orthogonal_reserve_alphas(
         return round((max(0.0, fit) * 1.5 + max(0.0, sh)) * vf_bonus * dsr_mult, 6)
 
     ranked = sorted(records, key=_score, reverse=True)
-    clusters: list[dict[str, Any]] = []  # {id, sig, tokens, members}
+    clusters: list[dict[str, Any]] = []
     for row in ranked:
         expr = str(row.get("expression") or "").strip()
         if not expr:
@@ -1211,7 +1190,6 @@ def build_reserve_activation_and_port_plan(
         require_value_factor=True,
         interleave_families=True,
     )
-    # Pick top orthogonal families for cross-region porting
     seen_fams: set[str] = set()
     port_jobs: list[dict[str, Any]] = []
     for row in sorted(ladder, key=lambda r: (safe_float(r.get("sharpe"), 0.0), safe_float(r.get("fitness"), 0.0)), reverse=True):
@@ -1304,14 +1282,14 @@ def compute_dynamic_slot_allocation(
     refine_cnt = max(1, int(round(tot * 0.375)))
     explore_cnt = max(1, tot - refine_cnt)
 
-    # Low-crowding multiplier keeps saturated USA behind EUR/ASI/IND/TWN/KOR/GLB/HKG/JPN
     ranked_targets: list[dict[str, Any]] = []
     for t in cov.get("missing_targets", []):
         reg = str(t.get("region") or "USA").strip().upper()
         if reg not in allowed or reg not in CONSULTANT_REGION_PROFILES:
             continue
         prof = CONSULTANT_REGION_PROFILES[reg]
-        crowding_mult = 0.45 if reg == "USA" else 1.0
+        _delay_i = safe_int(t.get("delay"), 1)
+        crowding_mult = 0.90 if (reg == "USA" and _delay_i == 0) else (0.45 if reg == "USA" else 1.0)
         cat = str(t.get("category") or "fundamental").lower()
         matching_ds = [d for d in prof.priority_datasets if cat in d.lower()]
         if not matching_ds:
@@ -1355,11 +1333,55 @@ def compute_dynamic_slot_allocation(
             })
 
     ranked_targets.sort(key=lambda x: (float(x["pyramid_multiplier"]), int(x["deficit"])), reverse=True)
+    _diversified: list[dict[str, Any]] = []
+    _used_indices: set[int] = set()
+    _seen_regions: set[str] = set()
+    for _ri, _rt in enumerate(ranked_targets):
+        _rreg = str(_rt.get("region") or "").upper()
+        if _rreg not in _seen_regions:
+            _diversified.append(_rt)
+            _used_indices.add(_ri)
+            _seen_regions.add(_rreg)
+    for _ri, _rt in enumerate(ranked_targets):
+        if _ri not in _used_indices:
+            _diversified.append(_rt)
     exploration_slots: list[dict[str, Any]] = []
-    for idx in range(explore_cnt):
-        base_t = dict(ranked_targets[idx % len(ranked_targets)])
-        base_t["slot_index"] = idx + 1
+    usa_d0_gap = [
+        t for t in ranked_targets
+        if str(t.get("region") or "").upper() == "USA"
+        and int(t.get("delay", 1) if t.get("delay") is not None else 1) == 0
+        and str(t.get("category") or "").lower() in ("pv", "fundamental")
+    ]
+    non_usa_div = [t for t in _diversified if str(t.get("region") or "").upper() != "USA"]
+    selected_regions: set[str] = set()
+    for cand in non_usa_div:
+        if len(exploration_slots) >= explore_cnt:
+            break
+        reg_c = str(cand.get("region") or "").upper()
+        if reg_c in selected_regions:
+            continue
+        selected_regions.add(reg_c)
+        base_t = dict(cand)
+        base_t["slot_index"] = len(exploration_slots) + 1
         exploration_slots.append(base_t)
+    if explore_cnt >= 4 and usa_d0_gap and "USA" not in selected_regions:
+        d0_pick = dict(usa_d0_gap[0])
+        if len(exploration_slots) >= explore_cnt:
+            d0_pick["slot_index"] = explore_cnt
+            exploration_slots[-1] = d0_pick
+        else:
+            d0_pick["slot_index"] = len(exploration_slots) + 1
+            exploration_slots.append(d0_pick)
+        selected_regions.add("USA")
+    fill_i = 0
+    while len(exploration_slots) < explore_cnt and _diversified:
+        cand = _diversified[fill_i % len(_diversified)]
+        fill_i += 1
+        base_t = dict(cand)
+        base_t["slot_index"] = len(exploration_slots) + 1
+        exploration_slots.append(base_t)
+    for idx_e, slot_e in enumerate(exploration_slots, start=1):
+        slot_e["slot_index"] = idx_e
 
     refinement_slots: list[dict[str, Any]] = []
     for idx in range(refine_cnt):
@@ -1428,7 +1450,6 @@ def assemble_superalpha_candidate_basket(
         row["_vf_score"] = round(safe_float(row.get("fitness"), 0.0) * 1.5 + safe_float(row.get("sharpe"), 0.0), 4)
         qualified.append(row)
 
-    # Sort best candidates first as pool
     qualified.sort(key=lambda r: (safe_float(r.get("fitness"), 0.0), safe_float(r.get("sharpe"), 0.0)), reverse=True)
 
     selected: list[dict[str, Any]] = []
@@ -1468,7 +1489,6 @@ def assemble_superalpha_candidate_basket(
                 if abs(corr_val) >= corr_limit:
                     return False
             else:
-                # Fail-closed when pairwise correlation is missing: reject if strict mode OR same family/dataset/(region, category)
                 if require_pairwise_corr:
                     return False
                 if c_fam and c_fam == str(p.get("_family_key") or ""):
@@ -1563,9 +1583,6 @@ def assemble_superalpha_candidate_basket(
     return result
 
 
-# ---------------------------------------------------------------------------
-# P99 SSOT Loader: 10 Unlocked Gold Regions & 85 Live Verified Operators
-# ---------------------------------------------------------------------------
 GOLD_UNLOCKED_REGIONS_10: tuple[str, ...] = (
     "USA", "JPN", "AMR", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN",
 )
@@ -1615,7 +1632,7 @@ def load_live_gold_catalog(data_dir: str | Path | None = None) -> dict[str, Any]
 
     unavailable_set = set(regions_unavailable)
     regions_accessible = [r for r in regions_unlocked if r not in unavailable_set]
-    if is_kor_hkg_twn_campaign_active():  # P169_SYNC_13_REGIONS
+    if is_kor_hkg_twn_campaign_active():
         for _gm_r in ("KOR", "TWN", "HKG"):
             if _gm_r not in regions_unlocked:
                 regions_unlocked.append(_gm_r)
@@ -1696,13 +1713,11 @@ def compute_consultant_edv_score(
     return round(m_region * max(0.5, float(pyramid_multiplier or 1.0)) * corr_factor * max(0.0, float(fitness or 0.0)) * b_program, 6)
 
 
-# --- P115: Live Authenticated 2026-Q4 Pyramid Multipliers & Dec'26 Power Pool Theme ---
 ACTIVE_POWER_POOL_THEMES: frozenset[tuple[str, int]] = frozenset({
-    ("ASI", 1),  # ASI/D1 Power Pool Dec'26 (verified 2026-12-07 on BRAIN Support)
+    ("ASI", 1),
 })
 
 LIVE_Q4_2026_PYRAMID_MULTIPLIERS: dict[tuple[str, int, str], float] = {
-    # Delay 1
     ("USA", 1, "analyst"): 1.2, ("GLB", 1, "analyst"): 1.4, ("EUR", 1, "analyst"): 1.3, ("ASI", 1, "analyst"): 1.5,
     ("CHN", 1, "analyst"): 1.8, ("JPN", 1, "analyst"): 1.7, ("IND", 1, "analyst"): 1.4, ("DEU", 1, "analyst"): 1.8, ("GBR", 1, "analyst"): 1.6,
     ("ASI", 1, "broker"): 1.1, ("JPN", 1, "broker"): 1.2,
@@ -1735,7 +1750,6 @@ LIVE_Q4_2026_PYRAMID_MULTIPLIERS: dict[tuple[str, int, str], float] = {
     ("IND", 1, "shortinterest"): 1.0, ("DEU", 1, "shortinterest"): 1.3, ("GBR", 1, "shortinterest"): 1.2,
     ("USA", 1, "socialmedia"): 1.1, ("GLB", 1, "socialmedia"): 1.1, ("EUR", 1, "socialmedia"): 1.2, ("ASI", 1, "socialmedia"): 1.2,
     ("CHN", 1, "socialmedia"): 1.1, ("JPN", 1, "socialmedia"): 1.2, ("DEU", 1, "socialmedia"): 1.5, ("GBR", 1, "socialmedia"): 1.3,
-    # Delay 0
     ("USA", 0, "analyst"): 1.8, ("EUR", 0, "analyst"): 1.6, ("CHN", 0, "analyst"): 1.9, ("JPN", 0, "analyst"): 1.9, ("DEU", 0, "analyst"): 1.9, ("GBR", 0, "analyst"): 1.9,
     ("USA", 0, "earnings"): 1.4, ("EUR", 0, "earnings"): 1.4, ("DEU", 0, "earnings"): 1.8, ("GBR", 0, "earnings"): 1.7,
     ("USA", 0, "fundamental"): 1.5, ("EUR", 0, "fundamental"): 1.3, ("CHN", 0, "fundamental"): 1.9, ("JPN", 0, "fundamental"): 1.9, ("DEU", 0, "fundamental"): 1.9, ("GBR", 0, "fundamental"): 1.9,
@@ -1752,9 +1766,6 @@ LIVE_Q4_2026_PYRAMID_MULTIPLIERS: dict[tuple[str, int, str], float] = {
     ("USA", 0, "shortinterest"): 1.5, ("CHN", 0, "shortinterest"): 1.2, ("JPN", 0, "shortinterest"): 1.8, ("DEU", 0, "shortinterest"): 1.8, ("GBR", 0, "shortinterest"): 1.1,
     ("USA", 0, "socialmedia"): 1.5, ("EUR", 0, "socialmedia"): 1.1, ("JPN", 0, "socialmedia"): 1.7, ("DEU", 0, "socialmedia"): 1.8, ("GBR", 0, "socialmedia"): 1.8,
 }
-# =============================================================================
-# P116_UNIVERSAL_ALPHA_SUBMISSION_ENGINE
-# =============================================================================
 _P116_FIELD_SEMANTICS: tuple[tuple[str, str], ...] = (
     ("anl", "analyst forecast and consensus estimate data capturing forward earnings expectations"),
     ("fnd", "fundamental financial statement metrics reflecting balance-sheet and cash-flow quality"),
@@ -1824,11 +1835,9 @@ def build_formula_aware_description(
     fields = list(tag.get("unique_fields") or [])
     expr_low = expr.lower()
 
-    # Detect grouping fields present in expression
     group_candidates = ("subindustry", "industry", "sector", "country", "market", "exchange", "currency")
     used_groups = [g for g in group_candidates if re.search(rf"\b{g}\b", expr_low)]
 
-    # Detect operators present in expression (preserving order of appearance)
     raw_ops = re.findall(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(", expr)
     seen_ops: list[str] = []
     for op in raw_ops:
@@ -1836,7 +1845,6 @@ def build_formula_aware_description(
         if op_l not in seen_ops:
             seen_ops.append(op_l)
 
-    # Infer idea phrasing from fields + operators
     has_rev_ops = any(o in seen_ops for o in ("ts_delta", "ts_zscore"))
     has_mom_ops = any(o in seen_ops for o in ("ts_rank", "ts_mean", "ts_sum"))
     peer_phrase = f" within each {used_groups[0]}" if used_groups else " cross-sectionally"
@@ -1859,7 +1867,6 @@ def build_formula_aware_description(
         f"while controlling turnover and peer exposure."
     )
 
-    # Build data rationale from actual fields
     field_notes: list[str] = []
     for f in fields[:4]:
         fl = f.lower()
@@ -1876,7 +1883,6 @@ def build_formula_aware_description(
     if used_groups:
         data_txt += f" Peer grouping field(s) ({', '.join(used_groups)}) benchmark firms against economically comparable peers."
 
-    # Build operator rationale from actual operators
     op_notes: list[str] = []
     for op in seen_ops[:6]:
         if op in _P116_OP_SEMANTICS:
@@ -1963,7 +1969,6 @@ def classify_alpha_submission_track(
     pp_corr_val = power_pool_correlation if power_pool_correlation is not None else self_correlation
     pp_corr_ok = (pp_corr_val is None) or (abs(safe_float(pp_corr_val, 0.0)) < 0.50)
     pp_ac_safe = (pp_corr_val is None) or (abs(safe_float(pp_corr_val, 0.0)) < ac_safe_pp_cap)
-    # Webinar v233: Power Pool alphas must maintain Fitness >= 0.50 to lift Combined Alpha Performance
     pp_ok = (
         bool(tag.get("power_pool_eligible"))
         and sh >= 1.0
@@ -2033,9 +2038,6 @@ def classify_alpha_submission_track(
         "eligible": False,
         "reason": f"Below Regular (Sharpe>={min_sh}, Fitness>={min_fit}) and Power Pool criteria",
     }
-# =============================================================================
-# P119_GEMINI_HYBRID_DESCRIPTION_ENGINE
-# =============================================================================
 def _is_valid_three_part_description(text: str) -> bool:
     t = str(text or "").strip()
     if len(t) < 120:
@@ -2168,17 +2170,13 @@ def generate_alpha_description_with_gemini_fallback(
         category=category,
         track=track,
     )
-    # P129_NO_FALLBACK_CACHE_POISON: return deterministic fallback transiently without poisoning cache
     pass
     return fallback
-# =============================================================================
-# P120_V183_SURVEY_RULES (2026-12-07..2027-01-03 KOR/HKG/TWN 3X + Official D0)
-# =============================================================================
 P120_MAX_TRADE_MANDATORY_REGIONS: frozenset[str] = frozenset({"ASI", "JPN", "HKG", "KOR", "TWN"})
 P120_NO_NAIVE_SIGN_FLIP_REGIONS: frozenset[str] = frozenset({"KOR", "TWN"})
 P120_OFFICIAL_D0_MIN_SHARPE: float = 2.69
 P120_OFFICIAL_D0_MIN_FITNESS: float = 1.50
-P120_TWN_MIN_MARGIN: float = 0.0010  # 10 bps per v182 official HKG/KOR/TWN guide
+P120_TWN_MIN_MARGIN: float = 0.0010
 P120_CAMPAIGN_DATASETS_BY_REGION: dict[str, tuple[str, ...]] = {
     "ASI": ("model109", "mdl109", "analyst14", "anl14", "model25", "mdl25", "other466", "oth466"),
     "TWN": ("other423", "oth423", "model25", "mdl25", "fundamental94"),
@@ -2214,9 +2212,6 @@ def sanitize_v183_regional_settings(settings: dict[str, Any]) -> dict[str, Any]:
     if reg in ("GLB", "EUR") and not out.get("neutralization"):
         out["neutralization"] = "COUNTRY"
     return out
-# =============================================================================
-# P121_V184_V186_TAIWAN_FORUM_RULES (Value Factor 0.99, ProdCorr Rescue, SuperAlpha max())
-# =============================================================================
 P121_VALUE_FACTOR_REGION_WEIGHTS: dict[str, float] = {
     "ASI": 1.35,
     "USA": 1.25,
@@ -2312,9 +2307,6 @@ def build_compact_superalpha_selection(alpha_names: Sequence[str], *, max_names:
         return f"name == '{clean[0]}'"
     clauses = ", ".join(f"name == '{n}'" for n in clean)
     return f"max({clauses})"
-# =============================================================================
-# P123_V187_V189_RISK_HANDLED_2X_AND_MULTI_SIGMOID
-# =============================================================================
 P123_RISK_HANDLED_2X_NEUTRALIZATIONS: dict[str, tuple[str, ...]] = {
     "USA": ("CROWDING", "SLOW_AND_FAST"),
     "EUR": ("CROWDING", "SLOW_AND_FAST"),
@@ -2323,10 +2315,10 @@ P123_RISK_HANDLED_2X_NEUTRALIZATIONS: dict[str, tuple[str, ...]] = {
 }
 
 P123_DECORR_NEUTRALIZATION_ORDER: tuple[str, ...] = (
-    "SLOW_AND_FAST",   # r=0.67 vs MARKET (strongest self-corr breaker)
-    "STATISTICAL",     # r=0.75 vs MARKET
-    "SLOW",            # r=0.70 vs MARKET
-    "CROWDING",        # r=0.94 vs MARKET (preserves PnL, boosts thin Margin)
+    "SLOW_AND_FAST",
+    "STATISTICAL",
+    "SLOW",
+    "CROWDING",
 )
 
 P123_PARSIMONY_IDEAL_OPS: int = 3
@@ -2369,7 +2361,6 @@ def score_multi_sigmoid_alpha(
         z = max(-30.0, min(30.0, -k * (x - c)))
         return 1.0 / (1.0 + math.exp(z))
 
-    # Sharpe multi-sigmoid across inflection points (0.8, 1.3, 2.0, 2.2)
     sh_score = 0.20 * _sig(sh, 0.8) + 0.30 * _sig(sh, 1.3) + 0.30 * _sig(sh, 2.0) + 0.20 * _sig(sh, 2.2)
     fit_score = 0.50 * _sig(fit, 1.0, k=3.0) + 0.50 * _sig(fit, 2.0, k=2.5)
     to_score = 1.0 - _sig(to, 0.25, k=10.0)
@@ -2377,7 +2368,6 @@ def score_multi_sigmoid_alpha(
     raw = (0.50 * sh_score + 0.35 * fit_score + 0.15 * to_score) * parsimony
     return round(max(0.0, min(1.0, raw)), 4)
 
-# P128_CAC_2026_CAMPAIGN: China Alpha Competition (2026-12-07 08:00 EST -> 2027-01-03 23:59 EST)
 CAC_2026_CONFIG = {
     "name": "China Alpha Competition (CAC 2026)",
     "region": "CHN",
@@ -2433,13 +2423,11 @@ def score_cac_2026_ac_priority(rec: dict[str, Any]) -> float:
     if delay == 1 and (sharpe < 1.58 or fitness < 1.00):
         return 0.0
 
-    # Reward low turnover & high margin to protect Out-of-Sample After-Cost Sharpe
     to_mult = 1.25 if turnover <= 0.15 else (1.10 if turnover <= 0.25 else (0.85 if turnover <= 0.35 else 0.55))
     margin_mult = 1.20 if margin_bps >= 15.0 else (1.08 if margin_bps >= 10.0 else (0.90 if margin_bps >= 5.0 else 0.60))
     simplicity_mult = 1.12 if op_count <= 5 else (1.0 if op_count <= 8 else 0.85)
     return round(sharpe * max(0.5, fitness) * to_mult * margin_mult * simplicity_mult, 4)
 
-# P127_V205_V213_RULES: Net-new Gold-safe thresholds & low-crowding GLB datasets (v205-v213)
 P127_V205_V213_RULES = {
     'CHN_D0_MIN_SHARPE': 3.49,
     'CHN_D0_MIN_FITNESS': 1.50,
@@ -2451,7 +2439,6 @@ P127_V205_V213_RULES = {
     'OTHER_CATEGORY_SIGNAL_FIELDS': ('oth384_presentation_posnum', 'oth384_presentation_negnum', 'oth17_fmdscore1', 'oth17_fmdscore2', 'oth17_fmdscore3'),
 }
 
-# P129_V214_V228_RULES: Dec 2026 Pool Orthogonal Test (v228#1) & Power Pool Vol Scaling (v215#9)
 P129_V214_V228_RULES = {
     'POOL_ORTHOGONAL_MIN_SHARPE': 1.58,
     'POWER_POOL_VOL_RETURN_EXPONENT': 0.80,
@@ -2460,7 +2447,6 @@ P129_V214_V228_RULES = {
 }
 
 
-# P147: KB v264-v338 D0 IS-Ladder & Power Pool Scopes
 D0_IS_LADDER_MIN_SHARPE: dict[int, float] = {5: 3.96, 6: 3.64, 7: 3.33, 8: 3.17, 9: 2.85, 10: 2.69}
 D0_VS_D1_SHARPE_MULTIPLIER: float = 1.10
 POWER_POOL_MIN_TAGGED_PER_THEME: int = 5
@@ -2471,3 +2457,5 @@ POWER_POOL_REGIONAL_SCOPES: dict[str, tuple[str, ...]] = {
     "GLB": ("GLB",),
     "OTHER": ("JPN", "CHN", "HKG", "TWN", "KOR", "AMR", "IND"),
 }
+
+# P343_DYNAMIC_SLOT_REGION_DIVERSITY

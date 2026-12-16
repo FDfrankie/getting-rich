@@ -896,18 +896,6 @@ def sync_vault_snapshot_to_drive(
                                     break
                             except Exception:
                                 pass
-                            if len(batch) < min(4, eff_batch) and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
-                                try:
-                                    _af_cat_fb = _afv2_holder.get("catalog") or {}
-                                    _af_fb_b = _afv2_holder["engine"].next_batch(
-                                        _af_cat_fb,
-                                        batch_size=eff_batch,
-                                        allow_full=(_active_full_count < _max_full_inflight),
-                                    )
-                                    if _af_fb_b and len(_af_fb_b) >= len(batch):
-                                        batch = _af_fb_b
-                                except Exception:
-                                    pass
                     _reg_val = str(
                         row_map.get("b_region")
                         or row_map.get("q_region")
@@ -2882,15 +2870,17 @@ def run_headless_miner(
                             except Exception as _af_disp_exc:
                                 _logger.debug("P169 AFV2 next_batch skipped: %s", _af_disp_exc)
                         if not batch and stage2_full_promote_queue and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"]):
-                            _promo_batch = [stage2_full_promote_queue.pop(0) for _ in range(min(eff_batch, len(stage2_full_promote_queue)))]
+                            _safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "6") or "6")))
+                            _promo_lim = min(eff_batch, _safe_cap)
+                            _promo_batch = [stage2_full_promote_queue.pop(0) for _ in range(min(_promo_lim, len(stage2_full_promote_queue)))]
                             for _pi in _promo_batch:
                                 _ps = dict(_pi.get("settings") or {})
                                 _ps["simulationMode"] = "FULL"
                                 _pi["settings"] = _ps
                             batch = _promo_batch
-                            if len(batch) < eff_batch and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
+                            if len(batch) < _promo_lim and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
                                 try:
-                                    batch = _afv2_holder["engine"]._top_up_full_batch(batch, _afv2_holder.get("catalog") or {}, eff_batch)
+                                    batch = _afv2_holder["engine"]._top_up_full_batch(batch, _afv2_holder.get("catalog") or {}, _promo_lim)
                                 except Exception:
                                     pass
                         if not batch and reserve_retest_engine is not None and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"]):
@@ -3239,6 +3229,39 @@ def run_headless_miner(
                                         batch = _af_fb_b
                                 except Exception:
                                     pass
+                        elif _is_afv2_managed and batch and len(batch) < eff_batch and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
+                            try:
+                                _b0_s = batch[0].get("settings") or {}
+                                _b0_reg = str(_b0_s.get("region") or "USA").strip().upper()
+                                _b0_mode = str(_b0_s.get("simulationMode") or "QUICK").strip().upper()
+                                _safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "6") or "6")))
+                                _target_lim = min(eff_batch, _safe_cap)
+                                if _b0_reg in ("JPN", "ASI") and _b0_mode == "QUICK":
+                                    _target_lim = min(_target_lim, max(2, min(10, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "6") or "6"))))
+                                if len(batch) < _target_lim:
+                                    _af_eng_tu = _afv2_holder["engine"]
+                                    _af_cat_tu = _afv2_holder.get("catalog") or {}
+                                    _before_n = len(batch)
+                                    if _b0_mode == "FULL" and hasattr(_af_eng_tu, "_top_up_full_batch"):
+                                        _padded = _af_eng_tu._top_up_full_batch(list(batch), _af_cat_tu, _target_lim)
+                                    elif hasattr(_af_eng_tu, "_top_up_quick_batch"):
+                                        _padded = _af_eng_tu._top_up_quick_batch(list(batch), _af_cat_tu, _target_lim)
+                                    else:
+                                        _padded = list(batch)
+                                    if len(_padded) > _before_n:
+                                        _extra_tu, _ = dedup_and_filter_dispatch_batch(
+                                            _padded[_before_n:],
+                                            seen_exact_keys=_dispatch_seen_exact,
+                                            blocked_region_skeletons=_dispatch_blocked_skels,
+                                            recent_canon_window=_dispatch_recent_canon,
+                                            corr_immune=_dispatch_corr_immune,
+                                        )
+                                        for _ei in _extra_tu:
+                                            if len(batch) >= _target_lim:
+                                                break
+                                            batch.append(_ei)
+                            except Exception:
+                                pass
                         elif not _all_pre_popped and not _is_afv2_managed and not _has_protected_job and len(batch) < eff_batch and not _daily_sim_guard["conserve_mode"]:
                             for _top_round in range(2):
                                 if len(batch) >= eff_batch:
@@ -3594,7 +3617,3 @@ def run_p109_cooldown_and_rescue_hook(vault_db_path: str | Path, *, in_auth_cool
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-# P339_MINER_THROUGHPUT_SPEEDUP
-
-# P343_AUTH_QUOTA_SAFE_RECOVERY
