@@ -105,6 +105,10 @@ def is_quiet_hours(
     return cur_min >= st_min or cur_min < en_min
 
 
+def is_no_token_reply_only() -> bool:
+    return (os.getenv("LINE_NO_TOKEN_REPLY_ONLY") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def send_line_push_message(
     text: str,
     *,
@@ -127,6 +131,9 @@ def send_line_push_message(
         return {"ok": False, "skipped": True, "reason": "EMPTY_MESSAGE"}
     if len(clean_text) > 4900:
         clean_text = clean_text[:4897] + "..."
+    if is_no_token_reply_only():
+        record_pending_line_notice(None, clean_text, category="no_token_reply")
+        return {"ok": False, "skipped": True, "reason": "NO_TOKEN_REPLY_ONLY"}
 
     payload = {
         "to": uid,
@@ -150,21 +157,110 @@ def send_line_push_message(
     try:
         with urllib.request.urlopen(req, timeout=safe_timeout) as resp:
             status = int(getattr(resp, "status", 200))
-            return {"ok": 200 <= status < 300, "status_code": status, "skipped": False}
+            ok_flag = 200 <= status < 300
+            _record_line_push_health(ok=ok_flag, status_code=status, error="")
+            return {"ok": ok_flag, "status_code": status, "skipped": False}
     except urllib.error.HTTPError as exc:
         err_body = ""
         try:
             err_body = exc.read().decode("utf-8", errors="replace")[:300]
         except Exception:
             pass
+        code = int(getattr(exc, "code", 0))
+        err_str = f"HTTP {code}: {err_body}"
+        _record_line_push_health(ok=False, status_code=code, error=err_str)
+        record_pending_line_notice(None, clean_text, category=f"push_http_{code}")
         return {
             "ok": False,
             "skipped": False,
-            "status_code": int(getattr(exc, "code", 0)),
-            "error": f"HTTP {exc.code}: {err_body}",
+            "status_code": code,
+            "error": err_str,
         }
     except Exception as exc:
-        return {"ok": False, "skipped": False, "error": str(exc)}
+        err_str = str(exc)
+        _record_line_push_health(ok=False, status_code=0, error=err_str)
+        record_pending_line_notice(None, clean_text, category="push_error")
+        return {"ok": False, "skipped": False, "error": err_str}
+
+
+def _record_line_push_health(
+    *,
+    ok: bool,
+    status_code: int,
+    error: str,
+    state_dir: Path | None = None,
+) -> None:
+    """P364_LINE_PUSH_HEALTH_AND_INBOX: Persist LINE push API health including HTTP 429 monthly quota exhaustion."""
+    try:
+        sdir = state_dir or resolve_local_state_dir()
+        hp = sdir / "line_push_health.json"
+        now_tpe = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")
+        rec = {
+            "ok": bool(ok),
+            "status_code": int(status_code),
+            "quota_exhausted": (int(status_code) == 429),
+            "error": str(error or "")[:240],
+            "updated_at_taipei": now_tpe,
+        }
+        _write_json_atomic(hp, rec)
+    except Exception:
+        pass
+
+
+def record_pending_line_notice(
+    state_dir: Path | None,
+    text: str,
+    *,
+    category: str = "async",
+) -> None:
+    """Store undelivered async LINE completion notice so the next free replyToken command delivers it."""
+    clean = str(text or "").strip()
+    if not clean:
+        return
+    try:
+        sdir = state_dir or resolve_local_state_dir()
+        np = sdir / "line_pending_notices.json"
+        cur = _load_json_safe(np)
+        items = cur.get("notices") if isinstance(cur.get("notices"), list) else []
+        now_tpe = datetime.now(TAIPEI_TZ).strftime("%H:%M")
+        if items and isinstance(items[-1], dict) and str(items[-1].get("text") or "") == clean:
+            return
+        items.append({"at": now_tpe, "category": str(category or "async"), "text": clean[:1200]})
+        _write_json_atomic(np, {"notices": items[-10:], "updated_at_taipei": datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")})
+    except Exception:
+        pass
+
+
+def pop_pending_line_notices(state_dir: Path | None) -> list[dict[str, Any]]:
+    """Read and clear undelivered async LINE notices for delivery via free replyToken."""
+    try:
+        sdir = state_dir or resolve_local_state_dir()
+        np = sdir / "line_pending_notices.json"
+        cur = _load_json_safe(np)
+        items = cur.get("notices") if isinstance(cur.get("notices"), list) else []
+        valid = [x for x in items if isinstance(x, dict) and str(x.get("text") or "").strip()]
+        if valid:
+            _write_json_atomic(np, {"notices": [], "cleared_at_taipei": datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")})
+        return valid
+    except Exception:
+        return []
+
+
+def get_line_push_health_banner(state_dir: Path | None) -> str:
+    """Return a concise 1-line warning if LINE Push API recently failed (e.g. HTTP 429 monthly limit)."""
+    try:
+        sdir = state_dir or resolve_local_state_dir()
+        rec = _load_json_safe(sdir / "line_push_health.json")
+        if not isinstance(rec, dict) or rec.get("ok", True):
+            return ""
+        if rec.get("quota_exhausted") or int(rec.get("status_code") or 0) == 429:
+            return "⚠️ LINE 主動推播額度已達本月上限 (HTTP 429)，背景結果將改由免費回覆自動帶出（可傳「查結果」即時領取）。"
+        code = int(rec.get("status_code") or 0)
+        if code:
+            return f"⚠️ LINE 主動推播近期失敗 (HTTP {code})，背景結果已暫存，將由免費回覆自動帶出。"
+    except Exception:
+        pass
+    return ""
 
 
 def _load_json_safe(path: Path) -> dict[str, Any]:
@@ -242,10 +338,16 @@ def check_and_remind_brain_biometrics(
     monthly_counts = rem_state.get("monthly_push_counts")
     if not isinstance(monthly_counts, dict):
         monthly_counts = {}
-    try:
-        used_this_month = max(0, int(monthly_counts.get(month_key, 0) or 0))
-    except (TypeError, ValueError):
-        used_this_month = 0
+    _P322_NOTIFICATIONS_RESILIENCE_HARDENING = True
+    _raw_used = monthly_counts.get(month_key, 0)
+    used_this_month = 0
+    if not isinstance(_raw_used, bool):
+        try:
+            _uf = float(_raw_used or 0)
+            if math.isfinite(_uf):
+                used_this_month = max(0, int(_uf))
+        except (TypeError, ValueError, OverflowError):
+            used_this_month = 0
     quota_cap = _safe_int_env("LINE_MONTHLY_QUOTA_CAP", 190, minimum=1)
 
     if (not force) and used_this_month >= quota_cap:
@@ -281,12 +383,14 @@ def check_and_remind_brain_biometrics(
     remind_once = os.getenv("LINE_REMIND_ONCE_PER_EXPIRY", "true").strip().lower() in ("1", "true", "yes")
 
     _epoch_anchor = None
-    try:
-        _ep = float(auth.get("last_signin_epoch") or 0.0)
-        if math.isfinite(_ep) and _ep > 0.0:
-            _epoch_anchor = datetime.fromtimestamp(_ep, tz=timezone.utc)
-    except (TypeError, ValueError, OSError, OverflowError):
-        _epoch_anchor = None
+    _raw_ep = auth.get("last_signin_epoch")
+    if not isinstance(_raw_ep, bool):
+        try:
+            _ep = float(_raw_ep or 0.0)
+            if math.isfinite(_ep) and _ep > 0.0:
+                _epoch_anchor = datetime.fromtimestamp(_ep, tz=timezone.utc)
+        except (TypeError, ValueError, OSError, OverflowError):
+            _epoch_anchor = None
     signin_anchor = (
         _parse_iso_utc(auth.get("last_signin_utc"))
         or _epoch_anchor
@@ -306,7 +410,7 @@ def check_and_remind_brain_biometrics(
         relogged_in = bool(signin_anchor is not None and last_sent is not None and signin_anchor > last_sent)
         cleared_to_healthy = (
             (not bio_req)
-            and rem_state.get("last_trigger_reason") == "BIOMETRICS_REQUIRED"
+            and rem_state.get("last_trigger_reason") in ("BIOMETRICS_REQUIRED", "USER_REQUESTED_PERSONA")
             and (signin_anchor is None or (now - signin_anchor) < timedelta(minutes=interval_min))
         )
         if relogged_in or cleared_to_healthy:
@@ -320,6 +424,21 @@ def check_and_remind_brain_biometrics(
         return {
             "sent": False,
             "reason": "ALREADY_REMINDED_ONCE",
+            "biometrics_required": bio_req,
+            "used_this_month": used_this_month,
+        }
+
+    persona_req_at = _parse_iso_utc(auth.get("persona_requested_at_utc"))
+    if (
+        (not force)
+        and bio_req
+        and persona_req_at is not None
+        and (signin_anchor is None or persona_req_at > signin_anchor)
+        and (now - persona_req_at) < timedelta(minutes=bio_cooldown_min)
+    ):
+        return {
+            "sent": False,
+            "reason": "PERSONA_ALREADY_REQUESTED_BY_USER",
             "biometrics_required": bio_req,
             "used_this_month": used_this_month,
         }
@@ -376,7 +495,12 @@ def check_and_remind_brain_biometrics(
             "message": msg,
         }
 
-    res = sender(msg)
+    try:
+        res = sender(msg)
+    except Exception as _send_exc:
+        res = {"ok": False, "error": f"{type(_send_exc).__name__}: {_send_exc}"}
+    if not isinstance(res, dict):
+        res = {"ok": bool(res)}
     if res.get("ok"):
         monthly_counts[month_key] = used_this_month + 1
         rem_state["last_sent_utc"] = now.isoformat()

@@ -33,6 +33,10 @@ from notifications.line_notifier import (
     TAIPEI_TZ,
     _load_json_safe,
     _write_json_atomic,
+    get_line_push_health_banner,
+    is_no_token_reply_only,
+    pop_pending_line_notices,
+    record_pending_line_notice,
     resolve_local_state_dir,
     send_line_push_message,
 )
@@ -313,6 +317,8 @@ def push_restart_complete_notice(
     else:
         msg = f"⚠️ 平滑重啟已執行完畢（{target_label}{ver_part}｜Webhook 啟動中），請稍候幾秒。"
     res = pusher(msg) if pusher is not None else {"ok": False, "skipped": True}
+    if not isinstance(res, dict) or not res.get("ok"):
+        record_pending_line_notice(resolve_local_state_dir(), msg, category="restart")
     return {"ok": True, "webhook_ok": webhook_ok, "head_patch": head_patch, "message": msg, "push": res}
 
 
@@ -388,9 +394,17 @@ def poll_and_complete_persona(
                 _persist_session_and_clear_biometrics(session, sdir)
                 restarted = bool(restarter())
                 tail = "Quant_BrainMiner 已自動繼續執行。" if restarted else "新 Session 已存檔，看門狗將自動拉起 Miner。"
-                if notify_push and pusher is not None:
-                    pusher(f"✅ Persona 驗證成功！新 Session 已生效，{tail}")
+                ok_msg = f"✅ Persona 驗證成功！新 Session 已生效，{tail}"
+                res_p = pusher(ok_msg) if (notify_push and pusher is not None) else {"ok": False, "skipped": True}
+                if notify_push and (not isinstance(res_p, dict) or not res_p.get("ok")):
+                    record_pending_line_notice(sdir, ok_msg, category="persona_ok")
                 return {"ok": True, "restarted": restarted}
+            if r.status_code in (400, 403, 404, 410):
+                fail_msg = f"❌ Persona 驗證失敗或連結已失效 (HTTP {r.status_code})，請點選「Persona 驗證」重新取得連結。"
+                res_p = pusher(fail_msg) if (notify_push and pusher is not None) else {"ok": False, "skipped": True}
+                if notify_push and (not isinstance(res_p, dict) or not res_p.get("ok")):
+                    record_pending_line_notice(sdir, fail_msg, category="persona_fail")
+                return {"ok": False, "reason": f"HTTP_{r.status_code}"}
         except Exception:
             pass
         if elapsed + poll_interval_seconds > max_wait_seconds:
@@ -398,8 +412,10 @@ def poll_and_complete_persona(
         sleep_fn(poll_interval_seconds)
         elapsed += poll_interval_seconds
 
-    if notify_push and pusher is not None:
-        pusher("⏱️ Persona 驗證逾時（超過 3.5 分鐘尚未完成），請點選「Persona 驗證」重新取得連結。")
+    to_msg = "⏱️ Persona 驗證逾時（超過 3.5 分鐘尚未完成），請點選「Persona 驗證」重新取得連結。"
+    res_p = pusher(to_msg) if (notify_push and pusher is not None) else {"ok": False, "skipped": True}
+    if notify_push and (not isinstance(res_p, dict) or not res_p.get("ok")):
+        record_pending_line_notice(sdir, to_msg, category="persona_timeout")
     return {"ok": False, "reason": "TIMEOUT"}
 
 
@@ -1501,27 +1517,44 @@ def handle_line_text_command(
     proj_root = root or Path(__file__).resolve().parent.parent
     sdir = state_dir or resolve_local_state_dir()
 
+    def _replier_with_notices(rt: str, msgs: list[str], *, include_pending: bool = True) -> Any:
+        out_msgs = [str(m) for m in (msgs or []) if str(m).strip()]
+        if include_pending and out_msgs and len(out_msgs) < 5:
+            try:
+                pending = pop_pending_line_notices(sdir)
+                if pending:
+                    summary_lines = ["🔔 背景任務執行結果（免額度回覆）："]
+                    for it in pending:
+                        summary_lines.append(f"[{it.get('at', '')}] {it.get('text', '')}")
+                    out_msgs.append("\n".join(summary_lines))
+            except Exception:
+                pass
+        return replier(rt, out_msgs[:5])
+
     if cmd in ("Persona 驗證", "驗證", "重登") or low in ("persona", "reauth", "login"):
         cooldown_until = _is_auth_cooldown_active(sdir)
         if cooldown_until:
             msg = f"⏳ BRAIN 登入目前在 429 冷卻中（至 {cooldown_until}），請待冷卻結束後再試，以免延長限流。"
             if reply_token:
-                replier(reply_token, [msg])
+                _replier_with_notices(reply_token, [msg])
             return {"ok": False, "action": "PERSONA_COOLDOWN", "cooldown_until": cooldown_until}
         chal = request_brain_persona_challenge(state_dir=sdir)
         if chal.get("status") == "ALREADY_AUTHENTICATED":
             msg = "✅ 目前 BRAIN Session 仍有效（已續期），無需重新刷臉驗證。"
             if reply_token:
-                replier(reply_token, [msg])
+                _replier_with_notices(reply_token, [msg])
             return {"ok": True, "action": "ALREADY_AUTHENTICATED", "message": msg}
         if chal.get("status") == "PERSONA_REQUIRED":
             purl = str(chal["persona_url"])
+            no_push_hint = ""
+            if is_no_token_reply_only() or get_line_push_health_banner(sdir):
+                no_push_hint = "\n\n💡 目前使用免推播額度回覆（no-token reply），完成驗證後請點「查結果」或傳「ok」，系統會立刻回覆成功／失敗！"
             msg = (
                 f"🔐 請於 3 分鐘內完成 Persona 驗證：\n{purl}\n\n"
-                "系統將於背景自動輪詢換取新 Session，完成後會推播通知並重啟 Quant_BrainMiner。"
+                f"系統將於背景自動輪詢換取新 Session，完成後會回報結果並重啟 Quant_BrainMiner。{no_push_hint}"
             )
             if reply_token:
-                replier(reply_token, [msg])
+                _replier_with_notices(reply_token, [msg], include_pending=False)
             if async_persona:
                 global _PERSONA_POLL_ACTIVE
                 with _PERSONA_POLL_LOCK:
@@ -1548,11 +1581,10 @@ def handle_line_text_command(
             return {"ok": True, "action": "PERSONA_DISPATCHED", "persona_url": purl, "message": msg}
         msg = f"⚠️ 無法取得 Persona 連結：{chal.get('error', '未知錯誤')} (HTTP {chal.get('http_status', '?')})"
         if reply_token:
-            replier(reply_token, [msg])
+            _replier_with_notices(reply_token, [msg])
         return {"ok": False, "action": "PERSONA_FAILED", "detail": chal, "message": msg}
 
-    if cmd in ("查結果", "驗證結果", "待讀通知", "剛才結果") or low in ("result", "results", "notices"):
-        from notifications.line_notifier import get_line_push_health_banner, pop_pending_line_notices
+    if cmd in ("查結果", "驗證結果", "待讀通知", "剛才結果", "完成", "完成了", "結果", "檢查", "成功了嗎", "失敗了嗎") or low in ("result", "results", "notices", "ok", "check"):
         notices = pop_pending_line_notices(sdir)
         banner = get_line_push_health_banner(sdir)
         parts: list[str] = []
@@ -1560,6 +1592,8 @@ def handle_line_text_command(
             parts.append("🔔 近期背景執行結果：")
             for it in notices:
                 parts.append(f"[{it.get('at', '')}] {it.get('text', '')}")
+        elif _PERSONA_POLL_ACTIVE:
+            parts.append("⏳ Persona 驗證仍在背景輪詢中，完成或失敗時會立即寫入通知；請幾秒後再傳「ok」或點「查結果」。")
         else:
             parts.append("📭 目前沒有待領取的背景完成通知。")
         if banner:
@@ -1572,7 +1606,6 @@ def handle_line_text_command(
     if cmd in ("即時狀態", "狀態") or low == "status":
         msg = _build_status_report(proj_root, sdir)
         try:
-            from notifications.line_notifier import get_line_push_health_banner, pop_pending_line_notices
             notices = pop_pending_line_notices(sdir)
             banner = get_line_push_health_banner(sdir)
             extra: list[str] = []
@@ -1591,7 +1624,6 @@ def handle_line_text_command(
     if cmd in ("收益報表", "報表") or low in ("pnl", "report"):
         msg = _build_profit_report(proj_root, sdir)
         try:
-            from notifications.line_notifier import get_line_push_health_banner, pop_pending_line_notices
             notices = pop_pending_line_notices(sdir)
             banner = get_line_push_health_banner(sdir)
             extra: list[str] = []
@@ -1618,7 +1650,7 @@ def handle_line_text_command(
                 _write_json_atomic(wd_p, wd)
         msg = "✅ 已清除看門狗告警與退避狀態。"
         if reply_token:
-            replier(reply_token, [msg])
+            _replier_with_notices(reply_token, [msg])
         return {"ok": True, "action": "ACK"}
 
     if cmd in ("平滑重啟", "重啟", "全套重啟") or low in ("restart", "restart_all"):
@@ -1626,30 +1658,30 @@ def handle_line_text_command(
         ok = schedule_detached_full_restart(proj_root, include_crypto=include_crypto)
         target_label = "Quant_BrainMiner + LINE Webhook + CryptoBot" if include_crypto else "Quant_BrainMiner + LINE Webhook"
         msg = (
-            f"🔄 已排程背景平滑重啟（{target_label}），約 5 秒內自動重啟並載入最新補包。"
+            f"🔄 已排程背景平滑重啟（{target_label}），約 5 秒內自動重啟並載入最新補包；完成後可點「查結果」或傳「ok」免額度確認。"
             if ok
             else "⚠️ 重啟指令僅支援 Windows 排程主機。"
         )
         if reply_token:
-            replier(reply_token, [msg])
+            _replier_with_notices(reply_token, [msg])
         return {"ok": ok, "action": "RESTART"}
 
     if cmd in ("詳細說明", "報表說明", "指標說明") or low in ("glossary", "explain"):
         msg = _build_report_glossary()
         if reply_token:
-            replier(reply_token, [msg])
+            _replier_with_notices(reply_token, [msg])
         return {"ok": True, "action": "GLOSSARY", "message": msg}
 
     if cmd in ("今日已提交", "今日提交", "今天已提交", "已提交") or low in ("today", "submitted"):
         msg = _build_today_submissions_report(proj_root, sdir)
         if reply_token:
-            replier(reply_token, [msg])
+            _replier_with_notices(reply_token, [msg])
         return {"ok": True, "action": "TODAY_SUBMISSIONS", "message": msg}
 
     if cmd in ("Labs 橋接", "Labs橋接", "Labs狀態", "Labs") or low in ("labs", "labs_bridge"):
         msg = _build_labs_bridge_report(proj_root)
         if reply_token:
-            replier(reply_token, [msg])
+            _replier_with_notices(reply_token, [msg])
         return {"ok": True, "action": "LABS_BRIDGE", "message": msg}
 
     if cmd in ("更新選單", "刷新選單", "更新面板") or low in ("refresh_menu", "rich_menu"):
@@ -1661,7 +1693,7 @@ def handle_line_text_command(
             ok_menu = False
         msg = "✅ 已更新 LINE 3x3 圖文選單（帳號進度／菁英列表），請重開聊天室確認。" if ok_menu else "⚠️ 更新 LINE 圖文選單失敗，請檢查 LINE_CHANNEL_ACCESS_TOKEN。"
         if reply_token:
-            replier(reply_token, [msg])
+            _replier_with_notices(reply_token, [msg])
         return {"ok": ok_menu, "action": "REFRESH_MENU", "message": msg}
 
     if cmd in ("帳號進度", "顧問進度", "帳號狀態") or low in ("account", "progress"):
@@ -1674,8 +1706,15 @@ def handle_line_text_command(
             root=proj_root,
             state_dir=sdir,
             session=_acct_sess,
-            allow_network=(_acct_sess is not None),
+            allow_network=False,
         )
+        if _acct_sess is not None and not _acct_tel.get("live_fetched"):
+            def _bg_acct_ref() -> None:
+                try:
+                    refresh_brain_account_telemetry(root=proj_root, state_dir=sdir, session=_acct_sess, allow_network=True)
+                except Exception:
+                    pass
+            threading.Thread(target=_bg_acct_ref, daemon=True, name="line-acct-tel-refresh").start()
         _bp = _load_status_snapshot(proj_root, sdir, "brain_pending_status.json")
         _pool = _bp.get("candidate_pool_counts") or {}
         _td = _load_today_brain_submissions(proj_root, sdir)
@@ -1689,19 +1728,19 @@ def handle_line_text_command(
         _miss_str = "、".join(str(x) for x in _miss[:5]) if _miss else "無"
         msg = f"{_line}\n• Pyramid 缺口主題：{_miss_str}"
         if reply_token:
-            replier(reply_token, [msg])
+            _replier_with_notices(reply_token, [msg])
         return {"ok": True, "action": "ACCOUNT_PROGRESS", "message": msg}
 
     if cmd in ("持倉與菁英", "持倉明細", "持倉", "菁英", "菁英列表") or low in ("positions", "elites", "top"):
         msg = _build_positions_and_elites_report(proj_root, sdir)
         if reply_token:
-            replier(reply_token, [msg])
+            _replier_with_notices(reply_token, [msg])
         return {"ok": True, "action": "POSITIONS_ELITES", "message": msg}
 
     if cmd in ("官網連結", "官網", "連結", "說明", "選單") or low in ("wq_brain", "links", "help", "menu"):
         msg = _build_official_links_message()
         if reply_token:
-            replier(reply_token, [msg])
+            _replier_with_notices(reply_token, [msg])
         return {"ok": True, "action": "OFFICIAL_LINKS", "message": msg}
 
     try:
@@ -1711,7 +1750,7 @@ def handle_line_text_command(
             proj_root=proj_root,
             reply_token=reply_token,
             user_id=user_id,
-            replier=replier,
+            replier=_replier_with_notices,
             pusher=pusher,
             async_exec=async_persona,
         )
@@ -1719,7 +1758,7 @@ def handle_line_text_command(
             return _ro_out
     except Exception as _ro_exc:
         if reply_token:
-            replier(reply_token, [f"⚠️ 遠端運維模組錯誤：{_ro_exc}"])
+            _replier_with_notices(reply_token, [f"⚠️ 遠端運維模組錯誤：{_ro_exc}"])
         return {"ok": False, "action": "REMOTE_OPS_ERROR", "error": str(_ro_exc)}
 
     try:
@@ -1729,7 +1768,7 @@ def handle_line_text_command(
             proj_root=proj_root,
             reply_token=reply_token,
             user_id=user_id,
-            replier=replier,
+            replier=_replier_with_notices,
         )
         if _inb_out is not None:
             return _inb_out
@@ -1737,9 +1776,9 @@ def handle_line_text_command(
         pass
 
     if cmd and reply_token:
-        replier(
+        _replier_with_notices(
             reply_token,
-            ["❓ 無法識別的指令。可用：Persona 驗證｜即時狀態｜收益報表｜持倉與菁英｜補包清單｜套用所有補包｜交辦 <內容>｜任務清單｜跑測試｜平滑重啟"],
+            ["❓ 無法識別的指令。可用：Persona 驗證｜即時狀態｜收益報表｜查結果｜持倉與菁英｜補包清單｜套用所有補包｜交辦 <內容>｜任務清單｜跑測試｜平滑重啟"],
         )
     return {"ok": True, "action": "NOOP", "text": cmd}
 

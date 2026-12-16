@@ -64,8 +64,15 @@ def list_staging_installers(proj_root: Path, *, limit: int = 10) -> list[dict[st
                 "applied_at": (applied_map.get(p.name) or {}).get("applied_at"),
             }
         )
-    items.sort(key=lambda x: x["mtime"], reverse=True)
-    return items[: max(1, int(limit))]
+    _P322_NOTIFICATIONS_RESILIENCE_HARDENING = True
+    items.sort(key=lambda x: (x["mtime"], x["name"]), reverse=True)
+    safe_lim = 10
+    if not isinstance(limit, bool):
+        try:
+            safe_lim = max(1, int(limit))
+        except (TypeError, ValueError, OverflowError):
+            safe_lim = 10
+    return items[:safe_lim]
 
 
 def resolve_whitelisted_installer(proj_root: Path, filename: str | None = None) -> tuple[Path | None, str]:
@@ -86,6 +93,81 @@ def resolve_whitelisted_installer(proj_root: Path, filename: str | None = None) 
     return target, ""
 
 
+def _patch_apply_order_key(item: dict[str, Any]) -> tuple[int, float, str]:
+    name = str(item.get("name") or "")
+    m = re.search(r"install_p(\d+)_", name, flags=re.IGNORECASE)
+    pnum = int(m.group(1)) if m else 999999
+    return (pnum, float(item.get("mtime") or 0.0), name)
+
+
+def resolve_all_whitelisted_installers(proj_root: Path) -> list[Path]:
+    staging_dir = (proj_root / "_staging").resolve()
+    if not staging_dir.exists() or not staging_dir.is_dir():
+        return []
+    items = list_staging_installers(proj_root, limit=100)
+    items.sort(key=_patch_apply_order_key)
+    targets: list[Path] = []
+    for it in items:
+        clean_name = Path(str(it.get("name") or "").strip()).name
+        if not _VALID_PATCH_NAME_RE.match(clean_name):
+            continue
+        p = (staging_dir / clean_name).resolve()
+        if p.parent == staging_dir and p.is_file():
+            targets.append(p)
+    return targets
+
+
+def _trigger_auto_smooth_restart(proj_root: Path, *, include_crypto: bool = True) -> bool:
+    try:
+        from notifications.line_bot_handler import schedule_detached_full_restart
+        return bool(schedule_detached_full_restart(proj_root, include_crypto=include_crypto))
+    except Exception:
+        return False
+
+
+def _deliver_reply_first(
+    out_msg: str,
+    *,
+    reply_token: str,
+    replier: Callable[..., Any],
+    pusher: Callable[..., Any],
+    reply_state: dict[str, Any] | None = None,
+) -> str:
+    """Deliver message via free replyToken first; fall back to pusher only if unavailable or failed."""
+    can_reply = bool(reply_token)
+    if reply_state is not None:
+        lock = reply_state.get("lock")
+        if lock is not None:
+            with lock:
+                if reply_state.get("used"):
+                    can_reply = False
+                elif can_reply:
+                    reply_state["used"] = True
+        else:
+            if reply_state.get("used"):
+                can_reply = False
+            elif can_reply:
+                reply_state["used"] = True
+    if can_reply:
+        try:
+            rep = replier(reply_token, [out_msg])
+            if not (isinstance(rep, dict) and rep.get("ok") is False):
+                return "reply"
+        except Exception:
+            pass
+    try:
+        res_p = pusher(out_msg)
+    except Exception:
+        res_p = {"ok": False}
+    if not isinstance(res_p, dict) or not res_p.get("ok"):
+        try:
+            from notifications.line_notifier import record_pending_line_notice
+            record_pending_line_notice(None, out_msg, category="remote_ops")
+        except Exception:
+            pass
+    return "push"
+
+
 def format_patch_list_message(proj_root: Path) -> str:
     items = list_staging_installers(proj_root, limit=10)
     if not items:
@@ -94,7 +176,7 @@ def format_patch_list_message(proj_root: Path) -> str:
     for idx, it in enumerate(items, 1):
         tag = f" ✅({it['applied_at'][5:16]})" if it.get("applied_at") else " 🆕"
         lines.append(f"{idx}. {it['name']} ({it['mtime_str']}, {it['size_kb']}KB){tag}")
-    lines.append("\n回覆「套用最新補包」或「套用補包 <檔名>」即可零 agy 額度遠端套用。")
+    lines.append("\n回覆「套用全部補包並重啟」即可一鍵全部套用並自動平滑重啟。")
     return "\n".join(lines)
 
 
@@ -230,6 +312,7 @@ def run_whitelisted_installer(
     candidate_cmds = [
         [sys.executable, str(target_path), primary_flag, str(proj_root)],
         [sys.executable, str(target_path), alt_flag, str(proj_root)],
+        [sys.executable, str(target_path), str(proj_root)],
         [sys.executable, str(target_path)],
     ]
     proc = None
@@ -274,7 +357,10 @@ def run_whitelisted_installer(
                     text=True,
                     timeout=90,
                 )
-                test_summary = (tproc.stdout or tproc.stderr or "").strip().splitlines()[-1] if (tproc.stdout or tproc.stderr) else f"rc={tproc.returncode}"
+                _t_lines = [ln.strip() for ln in (tproc.stdout or tproc.stderr or "").strip().splitlines() if ln.strip()]
+                _err_lines = [ln for ln in _t_lines if ln.startswith(("E ", "FAILED "))][-2:]
+                _tail = _t_lines[-1] if _t_lines else f"rc={tproc.returncode}"
+                test_summary = (" | ".join(_err_lines + [_tail]))[-400:] if (tproc.returncode != 0 and _err_lines) else _tail
                 if tproc.returncode != 0:
                     ok = False
             except Exception as texc:
@@ -337,7 +423,7 @@ def decompose_task(raw_text: str) -> dict[str, Any]:
         steps = [
             "記錄需求並同步至雲端 data_persistence/line_task_queue.json",
             "由 Gemini 拆解實作並產出沙盒測過的 _staging/ 補包",
-            "透過 LINE 回覆「套用最新補包」零 agy 額度落地",
+            "透過 LINE 回覆「套用全部補包並重啟」零 agy 額度落地",
         ]
     return {
         "category": category,
@@ -401,7 +487,7 @@ def complete_line_task(proj_root: Path, task_id: str) -> tuple[bool, str]:
 _OWNER_INBOX_HEADER = (
     "# OWNER_INBOX — LINE 自然語言交辦收件匣\n\n"
     "> 由 LINE Bot 自動寫入並同步至 Google Drive。雲端 Gemini / 每日排程會讀取 `PENDING` 項目，"
-    "拆解並產出沙盒驗證過的 `_staging/install_*.py` 補包，再透過 LINE `套用最新補包` 零 agy 額度落地。\n\n"
+    "拆解並產出沙盒驗證過的 `_staging/install_*.py` 補包，再透過 LINE `套用全部補包並重啟` 零 agy 額度落地。\n\n"
 )
 
 
@@ -479,9 +565,17 @@ def handle_remote_ops_command(
         return {"ok": True, "action": "LIST_PATCHES", "message": msg}
 
     if (
-        cmd in ("套用最新補包", "套用補包")
+        cmd in (
+            "套用全部補包並重啟",
+            "套用所有補包並重啟",
+            "套用最新補包並重啟",
+            "套用所有補包",
+            "套用全部補包",
+            "套用最新補包",
+            "套用補包",
+        )
         or cmd.startswith("套用補包 ")
-        or low == "apply_latest"
+        or low in ("apply_all", "apply_latest", "apply_all_restart")
         or low.startswith("apply ")
     ):
         arg = ""
@@ -489,12 +583,29 @@ def handle_remote_ops_command(
             arg = cmd[len("套用補包 "):].strip()
         elif low.startswith("apply "):
             arg = cmd[len("apply "):].strip()
-        target, err = resolve_whitelisted_installer(proj_root, arg or None)
-        if err or target is None:
-            msg = f"⚠️ {err}"
-            if reply_token:
-                replier(reply_token, [msg])
-            return {"ok": False, "action": "APPLY_PATCH_REJECTED", "error": err}
+
+        if arg:
+            single_target, err = resolve_whitelisted_installer(proj_root, arg)
+            if err or single_target is None:
+                msg = f"⚠️ {err}"
+                if reply_token:
+                    replier(reply_token, [msg])
+                return {"ok": False, "action": "APPLY_PATCH_REJECTED", "error": err}
+            targets = [single_target]
+        else:
+            _p369_tag = "P369_APPLY_ALL_AND_RESTART_CMD"
+            _ = _p369_tag
+            targets = resolve_all_whitelisted_installers(proj_root)
+            if not targets:
+                restarted = _trigger_auto_smooth_restart(proj_root, include_crypto=True)
+                msg = (
+                    "🔄 _staging 目前沒有待套用的新補包，已直接排程全套平滑重啟（BRAIN + LINE + Crypto），約 5 秒內完成載入。"
+                    if restarted
+                    else "📭 _staging 目前沒有待套用的新補包。"
+                )
+                if reply_token:
+                    replier(reply_token, [msg])
+                return {"ok": True, "action": "APPLY_PATCH_EMPTY_RESTART", "restart_scheduled": restarted, "message": msg}
 
         global _PATCH_RUN_ACTIVE
         with _PATCH_RUN_LOCK:
@@ -505,38 +616,129 @@ def handle_remote_ops_command(
                 return {"ok": False, "action": "APPLY_PATCH_BUSY"}
             _PATCH_RUN_ACTIVE = True
 
+        reply_state: dict[str, Any] = {"used": False, "lock": threading.Lock()}
+        progress_timer: threading.Timer | None = None
+        if async_exec and reply_token:
+            if len(targets) == 1:
+                slow_msg = f"⏳ 正在套用 _staging/{targets[0].name}（較耗時），完成後將自動平滑重啟..."
+            else:
+                preview = " → ".join(t.name for t in targets[:5])
+                more = f" 等共 {len(targets)} 支" if len(targets) > 5 else f"（共 {len(targets)} 支）"
+                slow_msg = f"⏳ 正在依序套用所有補包：{preview}{more}，完成後將自動全套平滑重啟..."
+
+            def _send_slow_progress() -> None:
+                with reply_state["lock"]:
+                    if reply_state["used"]:
+                        return
+                    reply_state["used"] = True
+                try:
+                    replier(reply_token, [slow_msg])
+                except Exception:
+                    pass
+
+            _p364_hold = max(10.0, min(52.0, float(os.getenv("LINE_REPLY_HOLD_SECONDS", "24") or "24")))
+            _p364_r = "P364_REPLY_HOLD_45S"
+            _ = _p364_r
+            progress_timer = threading.Timer(_p364_hold, _send_slow_progress)
+            progress_timer.daemon = True
+
         def _exec_and_push() -> dict[str, Any]:
             global _PATCH_RUN_ACTIVE
             try:
-                res = run_whitelisted_installer(proj_root, target)
-                if res.get("ok"):
-                    t_line = f"\n🧪 測試：{res['test_summary']}" if res.get("test_summary") else ""
-                    d_line = f"\n🗑️ 已自動刪除 _staging/{res['name']}" if res.get("deleted_after_apply") else ""
-                    gp = res.get("git_push") if isinstance(res.get("git_push"), dict) else {}
-                    g_line = f"\n🚀 Git：{gp.get('summary')}" if gp.get("summary") else ""
-                    out_msg = (
-                        f"✅ 補包套用成功：{res['name']}{t_line}{d_line}{g_line}\n"
-                        "如需讓挖礦排程載入新程式，請回覆「平滑重啟」。"
-                    )
+                results: list[dict[str, Any]] = []
+                succeeded: list[dict[str, Any]] = []
+                failed: list[dict[str, Any]] = []
+                for t_path in targets:
+                    res = run_whitelisted_installer(proj_root, t_path)
+                    results.append(res)
+                    if res.get("ok"):
+                        succeeded.append(res)
+                    else:
+                        failed.append(res)
+
+                lines: list[str] = []
+                if len(results) == 1:
+                    r0 = results[0]
+                    if r0.get("ok"):
+                        t_line = f"\n🧪 測試：{r0['test_summary']}" if r0.get("test_summary") else ""
+                        d_line = f"\n🗑️ 已自動刪除 _staging/{r0['name']}" if r0.get("deleted_after_apply") else ""
+                        gp = r0.get("git_push") if isinstance(r0.get("git_push"), dict) else {}
+                        g_line = f"\n🚀 Git：{gp.get('summary')}" if gp.get("summary") else ""
+                        lines.append(f"✅ 補包套用成功：{r0['name']}{t_line}{d_line}{g_line}")
+                    else:
+                        t_err = f"測試失敗：{r0['test_summary']}\n" if r0.get("test_summary") else ""
+                        detail = r0.get("error") or r0.get("stderr") or r0.get("stdout") or "未知錯誤"
+                        lines.append(f"❌ 補包套用失敗：{r0['name']}\n{t_err}{str(detail)[:400]}")
                 else:
-                    t_err = f"測試失敗：{res['test_summary']}\n" if res.get("test_summary") else ""
-                    detail = res.get("error") or res.get("stderr") or res.get("stdout") or "未知錯誤"
-                    out_msg = f"❌ 補包套用失敗：{res['name']}\n{t_err}{str(detail)[:400]}"
-                pusher(out_msg)
-                return res
+                    hdr = "✅" if not failed else ("⚠️" if succeeded else "❌")
+                    lines.append(f"{hdr} 批次套用補包完成：成功 {len(succeeded)} / {len(results)} 支")
+                    for r in results:
+                        if r.get("ok"):
+                            t_str = f" ({r['test_summary']})" if r.get("test_summary") else ""
+                            lines.append(f"• ✅ {r['name']}{t_str}")
+                        else:
+                            detail = r.get("error") or r.get("stderr") or r.get("stdout") or "未知錯誤"
+                            lines.append(f"• ❌ {r['name']}：{str(detail)[:160]}")
+
+                restart_scheduled = False
+                if succeeded:
+                    lines.append("\n🔄 正在自動排程全套平滑重啟（BRAIN + LINE + Crypto），約 5 秒內完成載入...")
+                out_msg = "\n".join(lines)
+                if progress_timer is not None:
+                    progress_timer.cancel()
+                delivery_mode = _deliver_reply_first(
+                    out_msg,
+                    reply_token=reply_token,
+                    replier=replier,
+                    pusher=pusher,
+                    reply_state=reply_state,
+                )
+                if succeeded:
+                    restart_scheduled = _trigger_auto_smooth_restart(proj_root, include_crypto=True)
+                return {
+                    "ok": len(failed) == 0 and len(succeeded) > 0,
+                    "applied_count": len(succeeded),
+                    "failed_count": len(failed),
+                    "restart_scheduled": restart_scheduled,
+                    "delivery_mode": delivery_mode,
+                    "results": results,
+                }
             finally:
+                if progress_timer is not None:
+                    progress_timer.cancel()
                 with _PATCH_RUN_LOCK:
                     _PATCH_RUN_ACTIVE = False
 
-        if reply_token:
-            replier(reply_token, [f"⏳ 開始套用 _staging/{target.name}（零 agy 額度），完成後立即推播結果..."])
         if async_exec:
+            if progress_timer is not None:
+                progress_timer.start()
             threading.Thread(target=_exec_and_push, daemon=True).start()
-            return {"ok": True, "action": "APPLY_PATCH_DISPATCHED", "patch": target.name}
+            return {
+                "ok": True,
+                "action": "APPLY_PATCH_DISPATCHED",
+                "patches": [t.name for t in targets],
+                "patch": targets[0].name,
+            }
         res = _exec_and_push()
         return {"ok": bool(res.get("ok")), "action": "APPLY_PATCH_DONE", "result": res}
 
     if cmd in ("跑測試", "系統健檢") or low in ("pytest", "health", "run_tests"):
+        test_reply_state: dict[str, Any] = {"used": False, "lock": threading.Lock()}
+        test_timer: threading.Timer | None = None
+        if async_exec and reply_token:
+            def _send_test_progress() -> None:
+                with test_reply_state["lock"]:
+                    if test_reply_state["used"]:
+                        return
+                    test_reply_state["used"] = True
+                try:
+                    replier(reply_token, ["🧪 單元測試執行中（較耗時），完成後將回報結果；若無推播額度可點「查結果」或傳「ok」免額度查看成功／失敗！"])
+                except Exception:
+                    pass
+
+            test_timer = threading.Timer(20.0, _send_test_progress)
+            test_timer.daemon = True
+
         def _run_tests_and_push() -> dict[str, Any]:
             tests_dir = proj_root / "tests"
             tfiles = sorted(tests_dir.glob("test_p2*.py")) if tests_dir.exists() else []
@@ -545,15 +747,35 @@ def handle_remote_ops_command(
                 proc = subprocess.run(args, cwd=str(proj_root), capture_output=True, text=True, timeout=120)
                 tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[-600:]
                 ok = proc.returncode == 0
-                pusher(f"{'✅' if ok else '❌'} 系統健檢測試結束 (rc={proc.returncode})：\n{tail}")
-                return {"ok": ok, "returncode": proc.returncode}
+                msg = f"{'✅' if ok else '❌'} 系統健檢測試結束 (rc={proc.returncode})：\n{tail}"
+                if test_timer is not None:
+                    test_timer.cancel()
+                mode = _deliver_reply_first(
+                    msg,
+                    reply_token=reply_token,
+                    replier=replier,
+                    pusher=pusher,
+                    reply_state=test_reply_state,
+                )
+                return {"ok": ok, "returncode": proc.returncode, "delivery_mode": mode}
             except Exception as exc:
-                pusher(f"❌ 系統健檢執行失敗：{exc}")
+                if test_timer is not None:
+                    test_timer.cancel()
+                _deliver_reply_first(
+                    f"❌ 系統健檢執行失敗：{exc}",
+                    reply_token=reply_token,
+                    replier=replier,
+                    pusher=pusher,
+                    reply_state=test_reply_state,
+                )
                 return {"ok": False, "error": str(exc)}
+            finally:
+                if test_timer is not None:
+                    test_timer.cancel()
 
-        if reply_token:
-            replier(reply_token, ["🧪 正在背景執行單元測試，完成後推播結果..."])
         if async_exec:
+            if test_timer is not None:
+                test_timer.start()
             threading.Thread(target=_run_tests_and_push, daemon=True).start()
             return {"ok": True, "action": "RUN_TESTS_DISPATCHED"}
         res = _run_tests_and_push()
@@ -572,7 +794,7 @@ def handle_remote_ops_command(
             f"📌 已收單並拆解任務 [{task['id']}]（{task['category']}）\n"
             f"內容：{task['title']}\n"
             f"拆解步驟：\n{steps_txt}\n\n"
-            "已寫入雲端同步佇列 data_persistence/line_task_queue.json，後續補包就緒後可直接回覆「套用最新補包」執行。"
+            "已寫入雲端同步佇列 data_persistence/line_task_queue.json，後續補包就緒後可直接回覆「套用全部補包並重啟」執行。"
         )
         if reply_token:
             replier(reply_token, [msg])
@@ -630,7 +852,7 @@ def append_to_owner_inbox(proj_root: Path, task: dict[str, Any], raw_text: str) 
     header = (
         "# OWNER_INBOX — LINE 自然語言交辦收件匣\n\n"
         "> 由 LINE Bot 自動寫入並同步至 Google Drive。雲端 Gemini / 每日排程會讀取 `PENDING` 項目，"
-        "拆解並產出沙盒驗證過的 `_staging/install_*.py` 補包，再透過 LINE `套用最新補包` 零 agy 額度落地。\n\n"
+        "拆解並產出沙盒驗證過的 `_staging/install_*.py` 補包，再透過 LINE `套用全部補包並重啟` 零 agy 額度落地。\n\n"
     )
     existing = inbox_path.read_text(encoding="utf-8") if inbox_path.exists() else header
     if not existing.endswith("\n"):
@@ -664,7 +886,7 @@ def capture_natural_language_inbox(
     task["roles"] = roles
     append_to_owner_inbox(proj_root, task, body)
     role_str = "→".join(roles)
-    hint = "（需要你補官網文件時會用 LINE 通知你）" if needs_doc else "（完成補包後會通知你直接回覆「套用最新補包」落地）"
+    hint = "（需要你補官網文件時會用 LINE 通知你）" if needs_doc else "（完成補包後會通知你直接回覆「套用全部補包並重啟」落地）"
     msg = f"📥 已收到！已記入 OWNER_INBOX.md（{task['id']}｜{role_str}），團隊會自動拆解處理{hint}。"
     if reply_token:
         replier(reply_token, [msg])
