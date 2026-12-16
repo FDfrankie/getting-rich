@@ -36,6 +36,11 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from worldquant_brain.fastexpr_linter import contains_turnover_wrapper, has_nested_turnover_wrapper
+from worldquant_brain.grammar_synthesizer import (
+    synthesize_power_pool_pairwise,
+    synthesize_power_pool_single,
+    synthesize_regular_grammar,
+)
 from worldquant_brain.throughput_and_prescreen import (
     PreFlightAlphaScreener as _P246Screener,
     get_feedback_circuit_breaker as _p246_circuit_breaker,
@@ -1831,8 +1836,16 @@ class AlphaFactoryV2:
                         fb = f_b_list[p_idx]
                         if fa == fb:
                             continue
-                        p_grp = "country" if (reg_u in ("EUR", "ASI", "GLB") and (p_idx + combo_idx) % 2 == 0) else "subindustry"
-                        p_expr, _ = build_pairwise_synergy_expr(fa, fb, grp=p_grp, variant=p_idx + combo_idx * 3 + self._dispatch_counter)
+                        p_grp = "country" if (reg_u in ("EUR", "ASI", "GLB") and (p_idx + combo_idx) % 2 == 0) else "industry"
+                        _g_slot = (p_idx + combo_idx + self._dispatch_counter) % 4
+                        _g_var = p_idx + combo_idx * 7 + self._dispatch_counter * 11
+                        if _g_slot in (0, 2):
+                            p_expr, _, p_arch = synthesize_power_pool_pairwise(fa, fb, region=reg_u, grp=p_grp, variant=_g_var)
+                        elif _g_slot == 1:
+                            p_expr, _, p_arch = synthesize_regular_grammar(fa, fb, region=reg_u, variant=_g_var)
+                        else:
+                            p_expr, _ = build_pairwise_synergy_expr(fa, fb, grp=p_grp, variant=p_idx + combo_idx * 3 + self._dispatch_counter)
+                            p_arch = "S1_CROSS_DS"
                         if reg_u == "CHN":
                             p_expr = _wrap_chn_limit_guard(p_expr, reg_u)
                         p_sh = _canonical_hash(
@@ -1859,6 +1872,7 @@ class AlphaFactoryV2:
                                 "stage": "STAGE1",
                                 "dataset_id": ds_pair_tag,
                                 "archetype": "S1_CROSS_DS",
+                                "probe": p_arch,
                                 "_primary_field": fa,
                                 "_afv2_queue_type": "STAGE1_DISCOVERY",
                                 "_afv2_sim_hash": p_sh,
@@ -1866,6 +1880,55 @@ class AlphaFactoryV2:
                             }
                         )
                         pw_added += 1
+            if batch_delay == 1 and len(batch) < lim:
+                try:
+                    from worldquant_brain.gp_alpha_synthesizer import synthesize_gp_candidates as _p352_synth_gp
+                    _gp_target = max(1, min(3, lim - len(batch)))
+                    _gp_cands = _p352_synth_gp(
+                        conn,
+                        region=reg_u,
+                        datasets_fields=valid_ds,
+                        count=_gp_target * 2,
+                        max_ops=8,
+                    )
+                    _gp_added = 0
+                    for _gp_expr, _gp_ds, _gp_tag in _gp_cands:
+                        if len(batch) >= lim or _gp_added >= _gp_target:
+                            break
+                        if reg_u == "CHN":
+                            _gp_expr = _wrap_chn_limit_guard(_gp_expr, reg_u)
+                        _gp_sh = _canonical_hash(
+                            reg_u,
+                            batch_sett["universe"],
+                            int(batch_sett.get("delay", batch_delay)),
+                            batch_sett["neutralization"],
+                            batch_sett["decay"],
+                            _gp_expr,
+                            "QUICK",
+                            batch_sett["nanHandling"],
+                        )
+                        if _gp_sh in self._tried_hashes or not _lint_ok(_gp_expr, batch_sett) or not self._passes_diversity_guard(reg_u, _gp_expr):
+                            continue
+                        if hasattr(self, "_corr_immune") and self._corr_immune.should_block_candidate(reg_u, _gp_expr, is_rescue=False, neutralization=batch_sett["neutralization"])[0]:
+                            continue
+                        self._tried_hashes.add(_gp_sh)
+                        tried_insert.append((_gp_sh, reg_u, _gp_ds, _gp_tag, "STAGE1", _gp_expr, now_iso))
+                        batch.append(
+                            {
+                                "expression": _gp_expr,
+                                "settings": dict(batch_sett),
+                                "stage": "STAGE1",
+                                "dataset_id": _gp_ds,
+                                "archetype": _gp_tag,
+                                "_primary_field": "",
+                                "_afv2_queue_type": "STAGE1_DISCOVERY",
+                                "_afv2_sim_hash": _gp_sh,
+                                "_afv2_managed": True,
+                            }
+                        )
+                        _gp_added += 1
+                except Exception:
+                    pass
             if batch_delay == 1 and forced_neut is None and len(batch) < lim:
                 nonpv_cands: list[tuple[str, str]] = []
                 for ds_npv in chosen_datasets:
@@ -1942,6 +2005,49 @@ class AlphaFactoryV2:
                 for f_idx, raw_f in enumerate(fields):
                     if len(batch) >= lim:
                         break
+                    _sf_grp = "country" if (reg_u in ("EUR", "ASI", "GLB") and (f_idx % 3 == 0)) else "industry"
+                    _gram_cands = [
+                        synthesize_power_pool_single(raw_f, region=reg_u, grp=_sf_grp, variant=f_idx + self._dispatch_counter * 5),
+                        synthesize_regular_grammar(raw_f, region=reg_u, variant=f_idx * 13 + self._dispatch_counter * 7),
+                    ]
+                    for g_expr, _, g_arch in _gram_cands:
+                        if len(batch) >= lim:
+                            break
+                        if arch_batch_counts[g_arch] >= max_per_arch or (raw_f, g_arch) in used_pairs:
+                            continue
+                        if reg_u == "CHN":
+                            g_expr = _wrap_chn_limit_guard(g_expr, reg_u)
+                        g_sh = _canonical_hash(
+                            reg_u,
+                            batch_sett["universe"],
+                            int(batch_sett.get("delay", batch_delay)),
+                            batch_sett["neutralization"],
+                            batch_sett["decay"],
+                            g_expr,
+                            "QUICK",
+                            batch_sett["nanHandling"],
+                        )
+                        if g_sh in self._tried_hashes or not _lint_ok(g_expr, batch_sett) or not self._passes_diversity_guard(reg_u, g_expr):
+                            continue
+                        if hasattr(self, "_corr_immune") and self._corr_immune.should_block_candidate(reg_u, g_expr, is_rescue=False, neutralization=batch_sett["neutralization"])[0]:
+                            continue
+                        self._tried_hashes.add(g_sh)
+                        used_pairs.add((raw_f, g_arch))
+                        arch_batch_counts[g_arch] += 1
+                        tried_insert.append((g_sh, reg_u, ds_id, g_arch, "STAGE1", g_expr, now_iso))
+                        batch.append(
+                            {
+                                "expression": g_expr,
+                                "settings": dict(batch_sett),
+                                "stage": "STAGE1",
+                                "dataset_id": ds_id,
+                                "archetype": g_arch,
+                                "_primary_field": raw_f,
+                                "_afv2_queue_type": "STAGE1_DISCOVERY",
+                                "_afv2_sim_hash": g_sh,
+                                "_afv2_managed": True,
+                            }
+                        )
                     for arch_id, arch_fn in archs:
                         if len(batch) >= lim:
                             break
@@ -1993,6 +2099,74 @@ class AlphaFactoryV2:
                             }
                         )
                         break
+
+            if len(batch) < lim:
+                _overflow_ds = [
+                    ds_c for ds_c in ranked_ds
+                    if ds_c not in chosen_datasets
+                    and _default_nan_handling(ds_c) == batch_nan
+                    and (batch_delay != 0 or _infer_dataset_category(ds_c) in ("pv", "fundamental"))
+                ]
+                _ov_max_arch = max(3, lim // 2)
+                for ds_id in _overflow_ds:
+                    if len(batch) >= lim:
+                        break
+                    fields = list(valid_ds.get(ds_id) or [])
+                    random.shuffle(fields)
+                    for f_idx, raw_f in enumerate(fields):
+                        if len(batch) >= lim:
+                            break
+                        for arch_id, arch_fn in archs:
+                            if len(batch) >= lim:
+                                break
+                            if arch_batch_counts[arch_id] >= _ov_max_arch:
+                                continue
+                            if (raw_f, arch_id) in used_pairs:
+                                continue
+                            grp = "country" if (reg_u in ("EUR", "ASI", "GLB") and (f_idx % 3 == 0)) else ("subindustry" if (f_idx % 2 == 0) else "industry")
+                            win = random.choice((20, 40, 63) if float(fb_w.get("robust_pressure", 0.0)) >= 0.20 else (20, 40, 63, 120))
+                            vec_op = random.choice(("vec_avg", "vec_sum", "vec_avg", "vec_stddev"))
+                            wrapped_f = wrap_field_safe(raw_f, vec_op=vec_op, backfill=60)
+                            expr, _sugg_dec = arch_fn(wrapped_f, grp, win, reg_u)
+                            if reg_u == "CHN":
+                                expr = _wrap_chn_limit_guard(expr, reg_u)
+                            sh = _canonical_hash(
+                                reg_u,
+                                batch_sett["universe"],
+                                int(batch_sett.get("delay", batch_delay)),
+                                batch_sett["neutralization"],
+                                batch_sett["decay"],
+                                expr,
+                                "QUICK",
+                                batch_sett["nanHandling"],
+                            )
+                            if sh in self._tried_hashes:
+                                continue
+                            if not _lint_ok(expr, batch_sett):
+                                self.metrics["lint_rejected"] += 1
+                                continue
+                            if not self._passes_diversity_guard(reg_u, expr):
+                                continue
+                            if hasattr(self, "_corr_immune") and self._corr_immune.should_block_candidate(reg_u, expr, is_rescue=False, neutralization=batch_sett["neutralization"])[0]:
+                                continue
+                            self._tried_hashes.add(sh)
+                            used_pairs.add((raw_f, arch_id))
+                            arch_batch_counts[arch_id] += 1
+                            tried_insert.append((sh, reg_u, ds_id, arch_id, "STAGE1", expr, now_iso))
+                            batch.append(
+                                {
+                                    "expression": expr,
+                                    "settings": dict(batch_sett),
+                                    "stage": "STAGE1",
+                                    "dataset_id": ds_id,
+                                    "archetype": arch_id,
+                                    "_primary_field": raw_f,
+                                    "_afv2_queue_type": "STAGE1_DISCOVERY",
+                                    "_afv2_sim_hash": sh,
+                                    "_afv2_managed": True,
+                                }
+                            )
+                            break
 
             if tried_insert:
                 conn.executemany(
@@ -2340,7 +2514,14 @@ class AlphaFactoryV2:
                         self._strong_fields_by_region[reg].append((prim_field, ds_id, abs(sh)))
                     p_sett = _sanitize_settings(reg, neut=cfg["neuts"][0], decay=4, quick_mode=True, dataset_id=ds_id, nan_handling="ON")
                     for peer_idx, (peer_f, peer_ds, peer_sh) in enumerate(peers[:8]):
-                        p_expr, _p_dec = build_pairwise_synergy_expr(prim_field, peer_f, grp="industry", variant=peer_idx)
+                        _pw_mode = peer_idx % 3
+                        if _pw_mode == 0:
+                            p_expr, _p_dec, _p_arch = synthesize_power_pool_pairwise(prim_field, peer_f, region=reg, grp="industry", variant=peer_idx + len(peers))
+                        elif _pw_mode == 1:
+                            p_expr, _p_dec, _p_arch = synthesize_regular_grammar(prim_field, peer_f, region=reg, variant=peer_idx * 19 + int(abs(sh) * 10))
+                        else:
+                            p_expr, _p_dec = build_pairwise_synergy_expr(prim_field, peer_f, grp="industry", variant=peer_idx)
+                            _p_arch = "PAIRWISE_SYN"
                         if self._enqueue_item(
                             conn,
                             queue_type="PAIRWISE",
@@ -2348,7 +2529,7 @@ class AlphaFactoryV2:
                             settings=p_sett,
                             priority=max(abs(sh), peer_sh) + 0.8,
                             dataset_id=f"{ds_id}_x_{peer_ds}",
-                            archetype="PAIRWISE_SYN",
+                            archetype=_p_arch,
                         ):
                             self.metrics["pairwise_enqueued"] += 1
                             summary["pairwise_enqueued"] += 1
@@ -2416,6 +2597,53 @@ class AlphaFactoryV2:
                     ):
                         self.metrics["full_promoted"] += 1
                         summary["promoted_full"] += 1
+                    try:
+                        from worldquant_brain.gp_alpha_synthesizer import (
+                            build_cross_region_port_specs as _p352_port_specs,
+                            record_gp_elite as _p352_rec_elite,
+                        )
+                        _p352_rec_elite(
+                            conn,
+                            region=reg,
+                            dataset_id=ds_id,
+                            expression=_promo_expr,
+                            sharpe=sh,
+                            fitness=fit,
+                            prod_corr=None,
+                        )
+                        if sh >= 1.65 and fit >= 1.00 and not str(arch_id).startswith("XPORT_"):
+                            _ports = _p352_port_specs(
+                                source_region=reg,
+                                expression=_promo_expr,
+                                dataset_id=ds_id,
+                                region_catalog=None,
+                                active_regions=get_active_regions(),
+                                max_ports=3,
+                            )
+                            for _pt in _ports:
+                                _pt_reg = _pt["region"]
+                                _pt_sett = _sanitize_settings(
+                                    _pt_reg,
+                                    neut=_pt["neutralization"],
+                                    decay=_promo_decay,
+                                    quick_mode=True,
+                                    delay=1,
+                                    dataset_id=ds_id,
+                                    nan_handling=sett.get("nanHandling"),
+                                )
+                                self._enqueue_item(
+                                    conn,
+                                    queue_type="STAGE2_EXPLOIT",
+                                    expr=_pt["expression"],
+                                    settings=_pt_sett,
+                                    priority=92.0 + sh,
+                                    dataset_id=ds_id,
+                                    archetype=_pt["archetype"],
+                                    source_alpha_id=alpha_id,
+                                    skip_diversity=True,
+                                )
+                    except Exception:
+                        pass
 
                 _is_already_s2 = str(arch_id).startswith(("S2_", "HEAL_")) or expr.count("group_") >= 3 or len(expr) > 220 or len(_FUNC_RE.findall(expr)) >= 24
                 if abs(sh) >= 1.38 and abs(fit) >= 0.70 and mode == "QUICK" and not _is_already_s2:
