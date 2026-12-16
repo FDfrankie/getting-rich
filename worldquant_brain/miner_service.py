@@ -1288,7 +1288,8 @@ def run_headless_miner(
         return stats
 
     eff_workers = max(1, int(num_workers))
-    eff_batch = max(2, min(10, int(batch_size)))
+    _safe_sim_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "6") or "6")))
+    eff_batch = max(2, min(_safe_sim_cap, int(batch_size)))
     infinite = float(duration_minutes) <= 0.0
     deadline = float("inf") if infinite else (time.monotonic() + max(0.05, float(duration_minutes)) * 60.0)
     auto_submit = is_auto_submit_enabled()
@@ -1954,8 +1955,8 @@ def run_headless_miner(
                         _known_bad_exact.add((_kr, _ke_n))
     except Exception:
         pass
-    _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "8") or "8")))
-    _init_cap = min(6, _max_ms_cap)
+    _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "4") or "4")))
+    _init_cap = min(3, _max_ms_cap)
     if get_bool_env("BRAIN_ALPHA_FACTORY_V2", default=True) and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             from worldquant_brain.alpha_factory_v2 import AlphaFactoryV2, get_active_regions as _afv2_active_regs
@@ -2791,9 +2792,16 @@ def run_headless_miner(
                                 time.sleep(min(5.0, float(_p246_dec["sleep_sec"])))
                         _dispatched_turn = int(_producer_rr.get("dispatched_batches", 0))
                         _active_full_count = sum(1 for _mf in in_flight if in_flight_modes.get(_mf) == "FULL")
-                        _max_full_inflight = max(1, min(2, dispatch_cap // 3)) if dispatch_cap >= 3 else 1
+                        _max_full_inflight = max(2, (dispatch_cap + 1) // 2) if dispatch_cap >= 3 else 1
+                        _afv2_eng_ref = _afv2_holder.get("engine")
+                        _has_pending_full_promo = bool(
+                            _afv2_eng_ref is not None
+                            and hasattr(_afv2_eng_ref, "has_pending_full_promote")
+                            and _afv2_eng_ref.has_pending_full_promote()
+                        )
                         _allow_ai_tuned_turn = (
                             (datasets is None)
+                            and (not _has_pending_full_promo)
                             and (_producer_rr["ai_streak"] < 2)
                             and ((_dispatched_turn % 2 == 0) or _daily_sim_guard["conserve_mode"])
                             and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"])
@@ -2862,6 +2870,7 @@ def run_headless_miner(
                                 _af_b = _afv2_holder["engine"].next_batch(
                                     _af_cat,
                                     batch_size=eff_batch,
+                                    flush_partial_full=bool(_has_pending_full_promo),
                                     allow_full=((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"]),
                                 )
                                 if _af_b:

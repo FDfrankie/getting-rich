@@ -1199,13 +1199,29 @@ class AlphaFactoryV2:
         else:
             sels.append("'' AS f_sett")
 
-        rows = conn.execute(
+        _p358_nm_tag = "P358_NEARMISS_SHARPE_BOOST_RESCUE"
+        _ = _p358_nm_tag
+        nm_rows = conn.execute(
+            f"SELECT {', '.join(sels)} FROM brain_candidate_pool b {' '.join(joins)} "
+            "WHERE UPPER(b.status) IN ('PENDING', 'CONSULTANT_RESERVE', 'STALE_PENDING_REVIEW') "
+            "  AND b.sharpe >= 1.48 AND b.fitness >= 0.85 "
+            "ORDER BY CASE WHEN b.sharpe < 1.62 THEN 0 ELSE 1 END, b.sharpe DESC LIMIT 24"
+        ).fetchall()
+        fc_rows = conn.execute(
             f"SELECT {', '.join(sels)} FROM brain_candidate_pool b {' '.join(joins)} "
             "WHERE (UPPER(b.status) = 'FAILED_CORR' AND b.sharpe >= 1.80 AND b.fitness >= 1.15) "
             "   OR (UPPER(b.status) = 'FAILED_CHECKS' AND b.sharpe >= 1.75 AND b.fitness >= 1.15 AND LENGTH(b.expression) <= 250) "
-            "   OR (UPPER(b.status) IN ('CONSULTANT_RESERVE', 'PENDING', 'STALE_PENDING_REVIEW') AND b.sharpe >= 1.48 AND b.fitness >= 0.85) "
-            "ORDER BY b.sharpe DESC LIMIT 48"
+            "ORDER BY b.sharpe DESC LIMIT 32"
         ).fetchall()
+        _seen_ids: set[str] = set()
+        rows = []
+        for _row in list(nm_rows) + list(fc_rows):
+            _rid = str(_row[0] or "")
+            if _rid and _rid in _seen_ids:
+                continue
+            if _rid:
+                _seen_ids.add(_rid)
+            rows.append(_row)
         seeded = 0
         core_retry_counts: dict[tuple[str, str], int] = {}
         _blue_transplant_regs = ("GBR", "EUR", "IND", "ASI", "GLB")
@@ -1304,27 +1320,38 @@ class AlphaFactoryV2:
                             core_retry_counts[(reg, csig)] = core_retry_counts.get((reg, csig), 0) + 1
                         self.metrics["healer_enqueued"] += 1
             else:
-                blocked_nm, _ = self._corr_immune.should_block_candidate(reg, expr, is_rescue=True, neutralization=cfg["neuts"][0])
+                alt_nm = [n for n in ("CROWDING", "FAST", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM", "STATISTICAL") if n in cfg["neuts"] and n != cur_neut]
+                nm_neut = alt_nm[0] if alt_nm else cfg["neuts"][0]
+                blocked_nm, _ = self._corr_immune.should_block_candidate(reg, expr, is_rescue=True, neutralization=nm_neut)
                 if blocked_nm:
                     continue
-                s_fit = _sanitize_settings(reg, neut=cfg["neuts"][0], decay=8, quick_mode=False, dataset_id=ds_val, nan_handling="ON")
-                s_fit["truncation"] = 0.04
-                f_expr = expr if contains_turnover_wrapper(expr) else f"ts_decay_linear(hump(signed_power(rank({expr}), 1.25), hump=0.002), 8)"
-                if len(_FUNC_RE.findall(f_expr)) <= 58 and self._enqueue_item(
-                    conn,
-                    queue_type="HEALER",
-                    expr=f_expr,
-                    settings=s_fit,
-                    priority=138.0 + min(5.0, sh),
-                    dataset_id=ds_val,
-                    archetype="DB_NEARMISS_FIT",
-                    source_alpha_id=aid,
-                    skip_diversity=True,
-                ):
-                    seeded += 1
-                    if csig:
-                        core_retry_counts[(reg, csig)] = core_retry_counts.get((reg, csig), 0) + 1
-                    self.metrics["healer_enqueued"] += 1
+                nm_variants: list[tuple[str, str, dict[str, Any], float]] = []
+                s_sh = _sanitize_settings(reg, neut=nm_neut, decay=2, quick_mode=False, dataset_id=ds_val, nan_handling="ON")
+                s_sh["truncation"] = 0.08
+                sh_expr = expr if contains_turnover_wrapper(expr) else f"signed_power(rank({expr}), 1.30)"
+                nm_variants.append((sh_expr, "DB_NEARMISS_SHARPE_BOOST", s_sh, 148.0 + min(5.0, sh)))
+                s_fit = _sanitize_settings(reg, neut=cfg["neuts"][0], decay=6, quick_mode=False, dataset_id=ds_val, nan_handling="ON")
+                s_fit["truncation"] = 0.05
+                f_expr = expr if contains_turnover_wrapper(expr) else f"ts_decay_linear(hump(signed_power(rank({expr}), 1.25), hump=0.002), 6)"
+                nm_variants.append((f_expr, "DB_NEARMISS_FIT", s_fit, 144.0 + min(5.0, sh)))
+                for nm_expr, nm_arch, nm_sett, nm_prio in nm_variants:
+                    if seeded >= max_seed:
+                        break
+                    if len(_FUNC_RE.findall(nm_expr)) <= 58 and self._enqueue_item(
+                        conn,
+                        queue_type="HEALER",
+                        expr=nm_expr,
+                        settings=nm_sett,
+                        priority=nm_prio,
+                        dataset_id=ds_val,
+                        archetype=nm_arch,
+                        source_alpha_id=aid,
+                        skip_diversity=True,
+                    ):
+                        seeded += 1
+                        if csig:
+                            core_retry_counts[(reg, csig)] = core_retry_counts.get((reg, csig), 0) + 1
+                        self.metrics["healer_enqueued"] += 1
         return seeded
 
     def _pop_homogeneous_queue_batch(
@@ -1410,6 +1437,7 @@ class AlphaFactoryV2:
             best_sig, best_rows = min(
                 eligible,
                 key=lambda item: (
+                    0 if max(float(x["priority"]) for x in item[1]) >= 200.0 else 1,
                     0 if len(item[1]) >= lim else 1,
                     self._region_pop_counts.get(item[0][0], 0) + (-3 if item[0][0] in blue_ocean else 0),
                     -max(float(x["priority"]) for x in item[1]),
@@ -2328,6 +2356,21 @@ class AlphaFactoryV2:
             existing_exprs.add(c_expr)
         return padded
 
+    def has_pending_full_promote(self) -> bool:
+        active_regs = tuple(get_active_regions())
+        if not active_regs:
+            return False
+        placeholders = ",".join("?" for _ in active_regs)
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    f"SELECT 1 FROM afv2_queue WHERE status = 'PENDING' AND queue_type = 'FULL_PROMOTE' AND UPPER(region) IN ({placeholders}) LIMIT 1",
+                    active_regs,
+                ).fetchone()
+                return row is not None
+        except Exception:
+            return False
+
     def next_batch(
         self,
         region_datasets_fields: Mapping[str, Mapping[str, Sequence[str]]],
@@ -2352,11 +2395,13 @@ class AlphaFactoryV2:
         self.seed_daily_fast_start()
 
         full_min = 1
-        _force_stage1_turn = (not allow_full) or ((not flush_partial_full) and (self._dispatch_counter % 4 == 0))
+        _has_stage1_winner = bool(allow_full) and self.has_pending_full_promote()
+        _force_stage1_turn = (not allow_full) or ((not flush_partial_full) and (not _has_stage1_winner) and (self._dispatch_counter % 4 == 0))
+        _full_q_types = ("FULL_PROMOTE",) if ((not flush_partial_full) and (self._dispatch_counter % 4 == 0) and _has_stage1_winner) else ("FULL_PROMOTE", "HEALER")
         full_b = (
             []
             if _force_stage1_turn
-            else self._pop_homogeneous_queue_batch(("FULL_PROMOTE", "HEALER"), batch_size=lim, min_bucket_size=full_min)
+            else self._pop_homogeneous_queue_batch(_full_q_types, batch_size=lim, min_bucket_size=full_min)
         )
         if full_b:
             full_b = self._top_up_full_batch(full_b, region_datasets_fields, lim)
@@ -2606,7 +2651,7 @@ class AlphaFactoryV2:
                         queue_type="FULL_PROMOTE",
                         expr=_promo_expr,
                         settings=full_sett,
-                        priority=100.0 + sh + _comp_boost,
+                        priority=200.0 + sh + _comp_boost,
                         dataset_id=ds_id,
                         archetype=arch_id,
                         source_alpha_id=alpha_id,

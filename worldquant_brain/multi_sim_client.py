@@ -953,7 +953,7 @@ def simulate_multi_alpha(
             for it in (items or [])
             if isinstance(it, Mapping)
         )
-        _default_timeout = "270.0" if _has_full_item else os.getenv("BRAIN_QUICK_SIM_TIMEOUT_SEC", "150.0")
+        _default_timeout = "360.0" if _has_full_item else os.getenv("BRAIN_QUICK_SIM_TIMEOUT_SEC", "180.0")
         max_wait_seconds = float(os.getenv("BRAIN_SIM_TIMEOUT_SEC", _default_timeout) or _default_timeout)
     if not items:
         return []
