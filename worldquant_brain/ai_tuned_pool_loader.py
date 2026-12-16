@@ -77,6 +77,9 @@ _LOCKED_ABOVE_GOLD_OPS = frozenset({
 _SCI_NOTATION_RE = re.compile(r"(?<![A-Za-z0-9_.])\d+(?:\.\d+)?[eE][+-]?\d+(?![A-Za-z0-9_])")
 _OP_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 _INFIX_OP_RE = re.compile(r"<=|>=|==|!=|&&|\|\||[+\-*/<>?]")
+_BATCH_DATE_RE = re.compile(r"(\d{8})")
+_EXHAUSTED_FILE_CACHE: dict[tuple[str, str], tuple[int, int]] = {}
+_FILE_REGIONS_CACHE: dict[tuple[str, str], tuple[tuple[int, int], frozenset[str]]] = {}
 
 
 def _safe_int(val: Any, default: int, *, lo: int | None = None, hi: int | None = None) -> int:
@@ -195,10 +198,19 @@ def _ensure_history_table(conn: sqlite3.Connection) -> None:
     )
 
 
+def _extract_batch_date(name: str) -> str:
+    m = _BATCH_DATE_RE.search(str(name or ""))
+    return m.group(1) if m else "00000000"
+
+
 def _iter_batch_files(pool_dir: Path) -> list[Path]:
     if not pool_dir.exists() or not pool_dir.is_dir():
         return []
-    return sorted(pool_dir.glob("ai_tuned_batch_*.json"), key=lambda p: p.name, reverse=True)
+    return sorted(
+        pool_dir.glob("ai_tuned_batch_*.json"),
+        key=lambda p: (_extract_batch_date(p.name), p.name),
+        reverse=True,
+    )
 
 
 def load_ai_tuned_pool_batch(
@@ -262,13 +274,33 @@ def load_ai_tuned_pool_batch(
 
         pending: list[tuple[tuple[str, int], int, int, str, str, str, dict[str, Any]]] = []
         local_seen: set[str] = set()
+        _excl_set = {str(r or "").strip().upper() for r in (exclude_regions or ())}
+        _db_cache_k = str(db_p.resolve())
 
         for bf_idx, bf in enumerate(batch_files):
-            fresh_tier = (bf.name[15:23] if len(bf.name) >= 23 and bf.name[15:23].isdigit() else "00000000", max(0, 1000 - (bf_idx // 10)))
+            _bf_date = _extract_batch_date(bf.name)
+            if pending and _bf_date < pending[0][0][0] and len(pending) >= max(eff_limit * 3, 24):
+                break
+            _bf_stat_sig: tuple[int, int] | None = None
+            _bf_cache_k = (_db_cache_k, str(bf.resolve()))
+            try:
+                _st = bf.stat()
+                _bf_stat_sig = (int(_st.st_size), int(_st.st_mtime_ns))
+                if _EXHAUSTED_FILE_CACHE.get(_bf_cache_k) == _bf_stat_sig:
+                    continue
+                if _excl_set:
+                    _rc_hit = _FILE_REGIONS_CACHE.get(_bf_cache_k)
+                    if _rc_hit is not None and _rc_hit[0] == _bf_stat_sig and _rc_hit[1].issubset(_excl_set):
+                        continue
+            except OSError:
+                pass
+            fresh_tier = (_bf_date, max(0, 1000 - (bf_idx // 10)))
             parsed_batch = _read_batch_json_safe(bf)
             if parsed_batch is None:
                 continue
             batch_id, items = parsed_batch
+            _file_has_unseen_hash = False
+            _file_unseen_regions: set[str] = set()
             for item in items:
                 if not isinstance(item, Mapping):
                     continue
@@ -287,7 +319,18 @@ def load_ai_tuned_pool_batch(
                 sett = _sanitize_settings(item.get("settings") if isinstance(item.get("settings"), Mapping) else {})
                 if _is_region_locked(sett["region"]):
                     continue
-                if exclude_regions and sett["region"] in {str(r or "").strip().upper() for r in exclude_regions}:
+                chash = _candidate_hash(
+                    sett["region"],
+                    expr,
+                    sett["decay"],
+                    sett["neutralization"],
+                    sett["truncation"],
+                )
+                if chash in seen_hashes or chash in local_seen:
+                    continue
+                _file_has_unseen_hash = True
+                _file_unseen_regions.add(sett["region"])
+                if _excl_set and sett["region"] in _excl_set:
                     continue
                 if quarantined_fields:
                     _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
@@ -303,15 +346,6 @@ def load_ai_tuned_pool_batch(
                     neutralization=sett["neutralization"],
                 )
                 if blocked_corr:
-                    continue
-                chash = _candidate_hash(
-                    sett["region"],
-                    expr,
-                    sett["decay"],
-                    sett["neutralization"],
-                    sett["truncation"],
-                )
-                if chash in seen_hashes or chash in local_seen:
                     continue
                 local_seen.add(chash)
                 prio = _safe_int(item.get("priority"), 90, lo=0, hi=1000)
@@ -330,6 +364,10 @@ def load_ai_tuned_pool_batch(
                     "ai_tuned_batch_id": batch_id,
                 }
                 pending.append((fresh_tier, prio, orth_score, batch_id, parent_id, chash, job))
+            if (not _file_has_unseen_hash) and _bf_stat_sig is not None:
+                _EXHAUSTED_FILE_CACHE[_bf_cache_k] = _bf_stat_sig
+            elif _bf_stat_sig is not None:
+                _FILE_REGIONS_CACHE[_bf_cache_k] = (_bf_stat_sig, frozenset(_file_unseen_regions))
 
         if not pending:
             return []
@@ -489,6 +527,8 @@ def prune_dispatched_ai_tuned_batches(
 
 def release_unsimulated_ai_tuned(db_path: str | Path, hashes: list[str] | tuple[str, ...] | set[str]) -> int:
     """Release transient 429/AUTH_FAILED ai_tuned_ingest_history entries so unsimulated alphas retry later."""
+    _EXHAUSTED_FILE_CACHE.clear()
+    _FILE_REGIONS_CACHE.clear()
     clean = [str(h or "").strip() for h in hashes if str(h or "").strip()]
     if not clean:
         return 0

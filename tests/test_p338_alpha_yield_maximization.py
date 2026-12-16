@@ -111,3 +111,21 @@ def test_ai_tuned_loader_exclude_regions_skips_cold_region(tmp_path: Path) -> No
     picked = load_ai_tuned_pool_batch(db_path, limit=10, pool_dir=pool_dir, exclude_regions=["USA"])
     assert len(picked) == 1
     assert picked[0]["settings"]["region"] == "IND"
+
+
+def test_ai_tuned_loader_date_ordering_prefers_20261216_over_labs_20261213(tmp_path: Path) -> None:
+    db_path = tmp_path / "vault.db"
+    pool_dir = tmp_path / "pool"
+    pool_dir.mkdir(parents=True, exist_ok=True)
+    (pool_dir / "ai_tuned_batch_labs_20261213_0100.json").write_text(
+        json.dumps([{"expression": "group_rank(ts_zscore(close / open, 5), industry)", "settings": {"region": "GBR", "universe": "TOP700", "delay": 1, "neutralization": "INDUSTRY"}, "priority": 900}]),
+        encoding="utf-8",
+    )
+    (pool_dir / "ai_tuned_batch_20261216_0100.json").write_text(
+        json.dumps([{"expression": "group_rank(ts_zscore(close / open, 20), industry)", "settings": {"region": "IND", "universe": "TOP500", "delay": 1, "neutralization": "SECTOR"}, "priority": 50}]),
+        encoding="utf-8",
+    )
+    picked = load_ai_tuned_pool_batch(db_path, limit=10, pool_dir=pool_dir)
+    assert len(picked) == 1
+    assert picked[0]["settings"]["region"] == "IND"
+
