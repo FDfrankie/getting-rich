@@ -1,4 +1,3 @@
-# py_alpha_02_stateful_online_beta_residual.py
 from brain.alphas import alpha
 import numpy as np
 import numpy.typing as npt
@@ -52,7 +51,6 @@ def stateful_online_beta_residual(data, store) -> npt.NDArray[np.float32]:
 
     mkt_r = np.float32(np.mean(r[u], dtype=np.float64)) if np.any(u) else np.float32(0.0)
 
-    # Online recursive beta estimation (60-day EWMA decay ~0.97)
     lam_beta = np.float32(0.97)
     ewma_cov = (lam_beta * store.ewma_cov + (np.float32(1.0) - lam_beta) * (r * mkt_r)).astype(np.float32)
     ewma_mkt_var = (
@@ -63,14 +61,12 @@ def stateful_online_beta_residual(data, store) -> npt.NDArray[np.float32]:
     beta = np.clip(ewma_cov / ewma_mkt_var, np.float32(0.2), np.float32(2.5)).astype(np.float32)
     resid = (r - beta * mkt_r).astype(np.float32)
 
-    # Split-invariant volume surprise weighting: low-volume drift fades faster than high-volume shocks
     vol_ratio = np.clip(vol / adv, np.float32(0.1), np.float32(6.0)).astype(np.float32)
     vol_surprise = np.log1p(vol_ratio).astype(np.float32)
 
     lam_res = np.float32(0.88)
     ewma_resid = (lam_res * store.ewma_resid + (np.float32(1.0) - lam_res) * resid).astype(np.float32)
 
-    # Mean-revert high-volume idiosyncratic overreactions
     raw_sig = (-ewma_resid * vol_surprise).astype(np.float32)
     blend = np.float32(0.20)
     smoothed = ((np.float32(1.0) - blend) * store.prev_alpha + blend * raw_sig).astype(np.float32)

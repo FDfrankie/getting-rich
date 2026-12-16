@@ -6,7 +6,6 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
-# 確保路徑
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from taiwan_stock.market_analyzer import MarketAnalyzer
@@ -20,7 +19,6 @@ class TestTaiwanStockScoringAndScreener(unittest.TestCase):
     """
 
     def setUp(self):
-        # 構造模擬大盤 100 天數據
         dates = pd.date_range("2026-01-01", periods=100, freq="1D")
         close = 20000.0 + np.cumsum(np.random.normal(10, 50, 100))
         volume = np.random.uniform(200000000, 350000000, 100)
@@ -44,7 +42,6 @@ class TestTaiwanStockScoringAndScreener(unittest.TestCase):
             self.assertGreaterEqual(res["score"], 0)
             self.assertLessEqual(res["score"], 100)
 
-            # 驗證子項評分存在且總和等於 score
             sub = res["sub_scores"]
             self.assertIn("trend", sub)
             self.assertIn("momentum", sub)
@@ -55,7 +52,6 @@ class TestTaiwanStockScoringAndScreener(unittest.TestCase):
                 sub["trend"] + sub["momentum"] + sub["volatility"] + sub["breadth"],
             )
 
-            # 驗證文案判定與均線型態標記
             self.assertIn("ma_pattern", res)
             self.assertIn("volume_status", res)
             self.assertIn("regime", res)
@@ -63,8 +59,6 @@ class TestTaiwanStockScoringAndScreener(unittest.TestCase):
     def test_bearish_rebound_text(self):
         """測試站上 MA5 但受制於 MA20 時標記為空頭反彈格局"""
         analyzer = MarketAnalyzer()
-        # 構造特定收盤價數列：MA5 > Close > MA20 等
-        # 讓 MA20 較高 (21000)，MA5 較低 (19000)，但最新收盤站上 MA5 卻壓在 MA20 之下
         prices = [21000] * 40 + [19000] * 15 + [19500] * 5
         dates = pd.date_range("2026-01-01", periods=len(prices), freq="1D")
         custom_df = pd.DataFrame(
@@ -88,7 +82,6 @@ class TestTaiwanStockScoringAndScreener(unittest.TestCase):
         """測試選股透明度：已掃描 N 檔，符合門檻 M 檔，若 0 檔列出前 3 檔最接近門檻標的"""
         screener = StockScreener(watchlist=["2330.TW", "2454.TW", "2317.TW"])
 
-        # 模擬返回 evaluation 結果
         def mock_eval(symbol):
             if symbol == "00632R.TW":
                 return {
@@ -140,9 +133,7 @@ class TestTaiwanStockScoringAndScreener(unittest.TestCase):
             detailed = screener.run_screener_detailed()
             self.assertEqual(detailed["qualified_count"], 0)
             self.assertGreater(detailed["scanned_count"], 0)
-            # 0 檔符合時，near_picks 必須有前 3 檔
             self.assertGreaterEqual(len(detailed["near_picks"]), 1)
-            # 必須包含反向 ETF 或破線防禦標的
             self.assertGreaterEqual(len(detailed["defense_hedges"]), 1)
             self.assertTrue(any("00632R" in h["symbol"] for h in detailed["defense_hedges"]))
 
@@ -165,7 +156,6 @@ class TestTaiwanStockScoringAndScreener(unittest.TestCase):
             "suggestion": "順勢作多",
         }
 
-        # 構造 screener detailed mock
         mock_screener_res = {
             "scanned_count": 16,
             "qualified_count": 1,
@@ -189,7 +179,6 @@ class TestTaiwanStockScoringAndScreener(unittest.TestCase):
             rep = gen.generate(cached_market_info=fixed_market)
             html_rep = gen.generate_html_report(cached_market_info=fixed_market)
 
-            # 驗證分數 75 完全同步於兩份報告中
             self.assertIn("75 / 100", rep)
             self.assertIn('75 <span class="text-xs text-slate-400">/ 100</span>', html_rep)
             self.assertIn("多頭排列格局", rep)

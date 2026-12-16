@@ -40,7 +40,6 @@ def test_p64_crypto_post_cascade_throttle_and_quarter_hour_ofi():
     idx = pd.date_range("2026-11-28 00:00:00", periods=n, freq="3min")
     rng = np.random.default_rng(42)
     close = 100.0 + np.cumsum(rng.normal(0.05, 0.12, n))
-    # Inject a synthetic liquidation shock bar at index 100 (-6% crash + 8x volume)
     close[100:] -= 6.0
     open_ = np.roll(close, 1)
     open_[0] = close[0]
@@ -59,7 +58,6 @@ def test_p64_crypto_post_cascade_throttle_and_quarter_hour_ofi():
     out = strat.generate_signals(df)
     assert "post_cascade_regime" in out.columns
     assert "qh_ofi_bias" in out.columns
-    # Shock bar at 100 must trigger post-cascade regime for cooldown window
     assert int(out["post_cascade_regime"].iloc[100]) == 1
     assert int(out["post_cascade_regime"].iloc[110]) == 1
     assert int(out["post_cascade_regime"].iloc[130]) == 0

@@ -73,9 +73,9 @@ def test_fib_condprob_strictly_causal_zero_lookahead():
 def test_relative_strength_rotation_multiplier():
     from crypto_trading.strategies.fib_condprob_kline_strategy import compute_relative_strength_multiplier
 
-    btc = np.linspace(100.0, 102.0, 80)  # +2%
-    leader = np.linspace(100.0, 108.0, 80)  # +8%
-    laggard = np.linspace(100.0, 96.0, 80)  # -4%
+    btc = np.linspace(100.0, 102.0, 80)
+    leader = np.linspace(100.0, 108.0, 80)
+    laggard = np.linspace(100.0, 96.0, 80)
 
     assert compute_relative_strength_multiplier(leader, btc, 1, 79, lookback=48) == 1.25
     assert compute_relative_strength_multiplier(laggard, btc, 1, 79, lookback=48) == 0.70

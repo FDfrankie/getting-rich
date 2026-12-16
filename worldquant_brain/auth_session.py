@@ -262,6 +262,15 @@ class BrainAuthSessionMixin:
             except Exception as exc:
                 logger.debug("Session cookie jar clear skipped: %s", exc)
 
+    def reauthenticate_if_stale(self, failed_generation: int) -> bool:
+        with self._auth_lock:
+            cur_gen = int(getattr(self, "_auth_generation", 0) or 0)
+            if self._fixed_session is None and self.authenticated and cur_gen != int(failed_generation):
+                return True
+            self._clear_session_cookies()
+            self.authenticated = False
+            return bool(self.authenticate())
+
     def _load_persisted_cookies(self) -> bool:
         clean_cookies: dict[str, str] = {}
         cpath = self._effective_cookie_file()

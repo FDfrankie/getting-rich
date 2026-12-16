@@ -104,7 +104,7 @@ def _run_partial_tp_case(side: str, tmp_path: pathlib.Path, monkeypatch):
             out = df.copy()
             out["signal"] = 0.0
             out["ATR_PCT"] = 0.01
-            out["ATR"] = 100.0 * 0.01  # atr = 1.0
+            out["ATR"] = 100.0 * 0.01
             return out
 
     bot = CryptoTradingBot(symbol="BTC/USDT", strategy=_DummyStrat(102.5), exec_timeframe="5m")
@@ -121,7 +121,7 @@ def _run_partial_tp_case(side: str, tmp_path: pathlib.Path, monkeypatch):
         {"side": s, "amount": amt, "price": px, "reason": reason, "reduce_only": reduce_only, "prefer_maker": prefer_maker}
     )
 
-    trigger_px = 102.2 if side == "LONG" else 97.8  # 2.2 * ATR (>= 2.0 * ATR)
+    trigger_px = 102.2 if side == "LONG" else 97.8
     df_exec = _make_stub_ohlcv(trigger_px, atr_pct=0.01)
     df_high = _make_stub_ohlcv(trigger_px, atr_pct=0.01)
 

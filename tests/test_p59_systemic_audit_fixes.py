@@ -58,7 +58,6 @@ def test_alpha_vault_atomic_json_export(tmp_path):
     loaded = json.loads(json_p.read_text(encoding="utf-8"))
     assert len(loaded) == 1
     assert loaded[0]["name"] == "TEST_ALPHA_1"
-    # Ensure no leftover .tmp files
     assert not list(tmp_path.glob("*.tmp"))
 
 

@@ -30,7 +30,7 @@ class BrainJobStatus(str, Enum):
     AUTH_FAILED = "AUTH_FAILED"
     TIMEOUT = "TIMEOUT"
     OFFLINE = "OFFLINE"
-    COMPLETE = "COMPLETED"  # Backwards compatibility alias
+    COMPLETE = "COMPLETED"
 
 
 _BRONZE_DEFAULT_SIM_SETTINGS: dict[str, Any] = {
@@ -201,11 +201,9 @@ def compute_simulation_key(expression: str, settings: Mapping[str, Any] | None =
 
 def sanitize_error(exc: Exception) -> str:
     msg = str(exc)
-    # Mask any common token/secret patterns
     for sensitive in ["password", "secret", "token", "authorization", "key"]:
         if sensitive in msg.lower():
             return "Simulation request failed due to authentication/security error."
-    # Truncate to reasonable length
     if len(msg) > 200:
         msg = msg[:197] + "..."
     return msg or "Internal simulation error"
@@ -713,7 +711,6 @@ class BrainJobQueue:
             job.status = BrainJobStatus.RUNNING
             job.last_polled_at = datetime.now(timezone.utc).isoformat()
 
-        # Handle offline mode immediately
         if getattr(self.brain_client, "offline_mode", True):
             try:
                 simulate_fn = getattr(self.brain_client, "simulate_alpha", None)
@@ -752,7 +749,6 @@ class BrainJobQueue:
                         logger.debug("worldquant_brain/brain_job_queue.py offline on_fail_callback suppressed: %s", _silent_exc)
             return
 
-        # Online mode: submit simulation
         try:
             if not getattr(self.brain_client, "authenticated", False):
                 try:
@@ -769,7 +765,6 @@ class BrainJobQueue:
                 "settings": job.settings,
                 "regular": job.expression,
             }
-            # Post simulation to get Location (with 429 concurrent-limit linear backoff)
             resp = None
             for _attempt in range(3):
                 resp = self.brain_client.session.post(
@@ -818,7 +813,6 @@ class BrainJobQueue:
                 job.alpha_id = location.rstrip("/").split("/")[-1]
                 job.status = BrainJobStatus.RUNNING
 
-            # Poll simulation in background without blocking HTTP requests
             deadline = time.monotonic() + 1800.0
             poll_interval = self.default_poll_interval
 

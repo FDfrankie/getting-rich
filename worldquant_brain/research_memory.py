@@ -192,7 +192,6 @@ class AlphaResearchFactoryService:
                     now,
                 ),
             )
-            # Only set quality_class='ROBUST_GOOD' when official evaluator proves promotion_ready
             if report.promotion_ready:
                 conn.execute(
                     """

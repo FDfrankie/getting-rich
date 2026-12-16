@@ -26,7 +26,7 @@ def _run_breakeven_stopout_case(side: str, tmp_path: pathlib.Path, monkeypatch) 
 
         def generate_signals(self, df: pd.DataFrame, btc_df=None) -> pd.DataFrame:
             out = df.copy()
-            out["ATR_PCT"] = 0.01  # ATR = 1.0 around 100
+            out["ATR_PCT"] = 0.01
             out["signal"] = 0.0
             return out
 
@@ -56,14 +56,12 @@ def _run_breakeven_stopout_case(side: str, tmp_path: pathlib.Path, monkeypatch) 
     )
     _df_holder = {"df": df.iloc[:40]}
 
-    # Enter cleanly via Maker order (0.02% entry fee)
     start_balance = float(bot.balance_usdt)
     entry_side = "BUY" if side == "LONG" else "SELL"
     bot.execute_paper_order(entry_side, 30.0, 100.0, reason="Test Maker Entry", prefer_maker=True)
     bot._entry_bar_ts = idx[38]
     bot._init_or_ratchet_stops(side, 100.0, 1.0)
 
-    # Bar 40 reaches 1.65x ATR live Close (< 2.5x partial TP) -> Stage 1 Break-Even Lock activates at +-16bps
     if side == "LONG":
         df.loc[idx[40], ["Open", "High", "Low", "Close"]] = [100.5, 101.7, 100.4, 101.65]
     else:
@@ -75,7 +73,6 @@ def _run_breakeven_stopout_case(side: str, tmp_path: pathlib.Path, monkeypatch) 
     assert bot.position_side == side
     assert abs(bot.active_stop_loss - expected_be) < 1e-6
 
-    # Bar 41 reverses through the Break-Even stop -> fills via Paper STOP_MARKET (3bps slip + 5bps Taker fee)
     if side == "LONG":
         df.loc[idx[41], ["Open", "High", "Low", "Close"]] = [100.5, 100.6, 99.5, 99.7]
     else:

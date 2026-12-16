@@ -1,0 +1,403 @@
+#!/usr/bin/env python3
+"""Antigravity Quant Unified Project Operations CLI (manifest, verify, package, inspect-sims, survey-sync)."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import gzip
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sys
+import zipfile
+from typing import Any
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+from quant_core.io_utils import atomic_write_bytes
+
+MANIFEST_PATH = BASE_DIR / "PROJECT_MANIFEST.json"
+CORE_PACKAGES = [
+    "worldquant_brain",
+    "crypto_trading",
+    "portfolio",
+    "quant_core",
+    "taiwan_stock",
+    "us_stock",
+    "model_governance",
+    "data_persistence",
+    "web_ui",
+    "observability",
+    "notifications",
+    "scripts",
+]
+
+FORBIDDEN_EXTENSIONS: set[str] = {
+    ".db",
+    ".sqlite",
+    ".sqlite3",
+    ".joblib",
+    ".pt",
+    ".key",
+    ".pem",
+}
+
+FORBIDDEN_NAMES: set[str] = {
+    ".env",
+    "cloud_state_snapshot.json",
+    "id_rsa",
+    "id_ed25519",
+}
+
+FORBIDDEN_DIR_NAMES: set[str] = {
+    ".git",
+    "__pycache__",
+    ".pytest_cache",
+    ".hypothesis",
+    "backups",
+    "venv",
+    ".venv",
+}
+
+SUSPICIOUS_PATTERNS: list[re.Pattern] = [
+    re.compile(r"""(?i)(secret_key|api_secret|password|private_key)\s*=\s*['\"][A-Za-z0-9+/=_-]{16,}['\"]"""),
+    re.compile(r"""-----BEGIN (?:EC|RSA|DSA|OPENSSH)?\s*PRIVATE KEY-----"""),
+]
+
+
+def _resolve_regions() -> tuple[list[str], list[str]]:
+    default_unlocked = ["USA", "JPN", "AMR", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN"]
+    default_locked = ["HKG", "KOR", "TWN"]
+    try:
+        from worldquant_brain.consultant_rules import GRAND_MASTER_LOCKED_REGIONS
+        locked = sorted(str(r) for r in GRAND_MASTER_LOCKED_REGIONS) or default_locked
+    except Exception:
+        locked = default_locked
+    try:
+        from worldquant_brain.consultant_rules import GOLD_UNLOCKED_REGIONS_10
+        unlocked = [str(r) for r in GOLD_UNLOCKED_REGIONS_10] or default_unlocked
+    except Exception:
+        unlocked = default_unlocked
+    return unlocked, locked
+
+
+def _count_py_files(pkg_dir: Path) -> int:
+    if not pkg_dir.exists():
+        return 0
+    return sum(1 for p in pkg_dir.rglob("*.py") if "__pycache__" not in p.parts)
+
+
+def build_manifest(base_dir: Path = BASE_DIR) -> dict[str, Any]:
+    unlocked, locked = _resolve_regions()
+    pkg_counts = {pkg: _count_py_files(base_dir / pkg) for pkg in CORE_PACKAGES}
+    return {
+        "schema_version": 2,
+        "project": "antigravity-quant",
+        "brain_tier": "CONSULTANT_GOLD",
+        "unlocked_regions": unlocked,
+        "campaign_unlocked_regions": locked,
+        "live_unlocked_regions": sorted(set(unlocked) | set(locked)),
+        "locked_regions": [],
+        "runtime_switches": {
+            "brain_max_concurrent_sims": 8,
+            "brain_multi_sim_batch_size": 10,
+            "brain_max_daily_signins": 4,
+            "brain_min_signin_gap_sec": 900,
+            "brain_auto_submit_default": "respect_env",
+            "crypto_settlement_currency": "USDT",
+            "crypto_pyramider_enabled": True,
+        },
+        "package_py_counts": pkg_counts,
+    }
+
+
+def render_manifest_bytes(base_dir: Path = BASE_DIR) -> bytes:
+    return (json.dumps(build_manifest(base_dir), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def run_manifest(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Generate or strictly verify PROJECT_MANIFEST.json v2")
+    parser.add_argument("--check", action="store_true", help="Strict byte-for-byte LF & BOM-free verification")
+    args = parser.parse_args(argv)
+    expected_bytes = render_manifest_bytes(BASE_DIR)
+
+    if args.check:
+        if not MANIFEST_PATH.exists():
+            print("PROJECT_MANIFEST.json missing", file=sys.stderr)
+            return 1
+        actual_bytes = MANIFEST_PATH.read_bytes()
+        if actual_bytes.startswith(b"\xef\xbb\xbf"):
+            print("PROJECT_MANIFEST.json contains UTF-8 BOM", file=sys.stderr)
+            return 1
+        if b"\r" in actual_bytes:
+            print("PROJECT_MANIFEST.json contains CR/CRLF; LF-only is required", file=sys.stderr)
+            return 1
+        if actual_bytes != expected_bytes:
+            print("PROJECT_MANIFEST.json is out of date; run: python -B scripts/quant_ops_cli.py manifest", file=sys.stderr)
+            return 1
+        print("PROJECT_MANIFEST.json OK (strict LF, BOM-free, byte-exact)")
+        return 0
+
+    atomic_write_bytes(MANIFEST_PATH, expected_bytes)
+    print(f"Wrote {MANIFEST_PATH} ({len(expected_bytes)} bytes, LF)")
+    return 0
+
+
+def verify_readiness(root: Path | None = None) -> dict[str, object]:
+    base = root or BASE_DIR
+    checks: dict[str, bool] = {}
+    errors: list[str] = []
+
+    required = [
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+        "PATCH_REGISTRY.json",
+        "PROJECT_MANIFEST.json",
+        "docs/QUANT_OPS_RUNBOOK.md",
+        "data_persistence/kb_catalog_summary.json",
+        "data_persistence/kb_runtime_seeds.json",
+        "data_persistence/crypto_kb_runtime_rules.json",
+        "scripts/kb_pipeline.py",
+        "scripts/line_ops_cli.py",
+        "scripts/quant_ops_cli.py",
+    ]
+    for rel in required:
+        ok = (base / rel).exists()
+        checks[rel] = ok
+        if not ok:
+            errors.append(f"MISSING:{rel}")
+
+    for jrel in ("PATCH_REGISTRY.json", "PROJECT_MANIFEST.json", "data_persistence/kb_catalog_summary.json"):
+        p = base / jrel
+        if p.exists():
+            raw = p.read_bytes()
+            if raw.startswith(b"\xef\xbb\xbf"):
+                errors.append(f"BOM_DETECTED:{jrel}")
+            try:
+                json.loads(raw.decode("utf-8"))
+            except Exception as exc:
+                errors.append(f"INVALID_JSON:{jrel}:{exc}")
+
+    scripts_dir = base / "scripts"
+    if scripts_dir.exists():
+        stray = sorted(p.name for p in scripts_dir.glob("apply_p*.py"))
+        if stray:
+            errors.append(f"STRAY_APPLIERS_IN_SCRIPTS:{','.join(stray)}")
+
+    status = "READY" if not errors else "BLOCKED"
+    return {"status": status, "checks_passed": sum(checks.values()), "checks_total": len(checks), "errors": errors}
+
+
+def run_verify(_argv: list[str] | None = None) -> int:
+    res = verify_readiness()
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res["status"] == "READY" else 1
+
+
+def sha256_of_file(file_path: Path) -> str:
+    hasher = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def check_forbidden_rules(path: Path) -> None:
+    for part in path.parts:
+        if part in FORBIDDEN_DIR_NAMES:
+            raise ValueError(f"Packaging rejected: forbidden directory component '{part}' in {path}")
+    name = path.name
+    if name in FORBIDDEN_NAMES:
+        raise ValueError(f"Packaging rejected: forbidden file '{name}' in {path}")
+    if any(name.endswith(ext) for ext in FORBIDDEN_EXTENSIONS):
+        raise ValueError(f"Packaging rejected: forbidden file extension for '{name}' in {path}")
+
+
+def scan_for_secrets(file_path: Path) -> None:
+    try:
+        content = file_path.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return
+    for pattern in SUSPICIOUS_PATTERNS:
+        match = pattern.search(content)
+        if match:
+            raise ValueError(f"Packaging rejected: potential secret found in {file_path}: {match.group(0)[:20]}...")
+
+
+def build_package(root_dir: Path, output_zip: Path, allowed_patterns: list[str] | None = None) -> dict[str, str]:
+    manifest: dict[str, str] = {}
+    root_dir = root_dir.resolve()
+    allowed_extensions = (
+        {".py", ".md", ".json", ".toml", ".txt", ".yaml", ".yml", ".example"}
+        if allowed_patterns is None
+        else set(allowed_patterns)
+    )
+    files_to_pack: list[Path] = []
+    for curr_root, dirs, files in os.walk(root_dir):
+        dirs[:] = [d for d in dirs if d not in FORBIDDEN_DIR_NAMES and not d.startswith(".")]
+        curr_p = Path(curr_root)
+        for fname in files:
+            file_p = curr_p / fname
+            rel_p = file_p.relative_to(root_dir)
+            try:
+                check_forbidden_rules(rel_p)
+            except ValueError:
+                continue
+            if file_p.suffix in allowed_extensions or file_p.name == ".env.example":
+                check_forbidden_rules(rel_p)
+                scan_for_secrets(file_p)
+                files_to_pack.append(rel_p)
+
+    output_zip.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(output_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        for rel_p in sorted(files_to_pack):
+            abs_p = root_dir / rel_p
+            file_hash = sha256_of_file(abs_p)
+            manifest[rel_p.as_posix()] = file_hash
+            zf.write(abs_p, arcname=rel_p.as_posix())
+        zf.writestr("MANIFEST.json", json.dumps(manifest, indent=2, sort_keys=True))
+    return manifest
+
+
+def run_package(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Package clean repository artifact bundle")
+    parser.add_argument("--out", default="", help="Output zip path (defaults to dist/review_package.zip)")
+    args = parser.parse_args(argv)
+    dist = Path(args.out) if args.out else (BASE_DIR / "dist" / "review_package.zip")
+    try:
+        manifest = build_package(BASE_DIR, dist)
+        print(f"Packaged {len(manifest)} files to {dist}")
+        return 0
+    except Exception as exc:
+        print(f"Error packaging: {exc}", file=sys.stderr)
+        return 1
+
+
+def inspect_recent_sims(limit: int = 100) -> int:
+    from worldquant_brain.brain_client import BrainClient
+
+    lim = max(1, min(int(limit), 500))
+    client = BrainClient()
+    if not client._load_persisted_cookies() and not client.is_authenticated:
+        print("[ERROR] Not authenticated to WorldQuant BRAIN. Please refresh brain_session_cookies.json.")
+        return 1
+
+    url = f"{client.BASE_URL}/users/self/alphas?limit={lim}&offset=0&order=-dateCreated"
+    try:
+        resp = client.session.get(url, timeout=30)
+    except Exception as exc:
+        print(f"[ERROR] BRAIN API request failed: {exc}", file=sys.stderr)
+        return 1
+    if resp.status_code != 200:
+        print(f"[ERROR] HTTP {resp.status_code}: {resp.text[:300]}", file=sys.stderr)
+        return 1
+
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        print(f"[ERROR] Non-JSON response from BRAIN API: {exc}", file=sys.stderr)
+        return 1
+    if not isinstance(payload, dict):
+        print("[ERROR] Unexpected JSON payload shape from BRAIN API.", file=sys.stderr)
+        return 1
+    raw_results = payload.get("results")
+    results = raw_results if isinstance(raw_results, list) else []
+    print(f"=== WorldQuant BRAIN Recent {len(results)} Alphas ===")
+    by_region: Counter[str] = Counter()
+    neg_by_region: Counter[str] = Counter()
+    severe_neg_by_region: Counter[str] = Counter()
+    pos_by_region: Counter[str] = Counter()
+
+    for idx, item in enumerate(results, 1):
+        if not isinstance(item, dict):
+            continue
+        aid = item.get("id")
+        sett = item.get("settings") if isinstance(item.get("settings"), dict) else {}
+        reg = str(sett.get("region") or "?")
+        mode = str(sett.get("simulationMode") or "?")
+        is_m = item.get("is") if isinstance(item.get("is"), dict) else {}
+        sh = is_m.get("sharpe")
+        fit = is_m.get("fitness")
+        to = is_m.get("turnover")
+        reg_blk = item.get("regular") if isinstance(item.get("regular"), dict) else {}
+        code = str(reg_blk.get("code") or "").replace("\n", " ")[:75]
+        by_region[reg] += 1
+        if isinstance(sh, (int, float)) and not isinstance(sh, bool) and math.isfinite(sh):
+            if sh > 0:
+                pos_by_region[reg] += 1
+            if sh < 0:
+                neg_by_region[reg] += 1
+            if sh <= -2.0:
+                severe_neg_by_region[reg] += 1
+        if idx <= 25:
+            print(f"{idx:2d}. {aid} | {reg:3s} | {mode:5s} | Sh={sh} | Fit={fit} | TO={to} | {code}")
+
+    print("\n=== Summary by Region ===")
+    for reg, cnt in by_region.most_common():
+        print(
+            f"  {reg:3s}: total={cnt:3d} | pos(Sh>0)={pos_by_region[reg]:3d} | "
+            f"neg(Sh<0)={neg_by_region[reg]:3d} | severe(Sh<=-2)={severe_neg_by_region[reg]:3d}"
+        )
+    return 0
+
+
+def run_inspect_sims(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Inspect recent WorldQuant BRAIN simulations")
+    parser.add_argument("limit", nargs="?", type=int, default=100)
+    args = parser.parse_args(argv)
+    return inspect_recent_sims(args.limit)
+
+
+def run_survey_sync(argv: list[str] | None = None) -> int:
+    from worldquant_brain.survey_sync import cleanup_obsolete_snapshots, sync_survey_summary
+
+    parser = argparse.ArgumentParser(description="Sync consolidated survey summary and optional snapshot cleanup")
+    parser.add_argument("--cleanup", action="store_true", help="Also prune obsolete intermediate KB snapshots")
+    args = parser.parse_args(argv)
+
+    sv_path = BASE_DIR / "BRAIN_官方知識庫與研究紀錄" / "survey_consolidated_latest.json.gz"
+    summary: dict[str, Any] = {"ok": sv_path.exists(), "survey_file": sv_path.name, "entries_total": 0}
+    if sv_path.exists():
+        with gzip.open(sv_path, "rt", encoding="utf-8", errors="ignore") as gz:
+            sv = json.load(gz)
+        entries = sv.get("entries", []) if isinstance(sv, dict) else (sv if isinstance(sv, list) else [])
+        summary["entries_total"] = len(entries)
+        if isinstance(sv, dict) and isinstance(sv.get("theme_counts"), dict):
+            summary["theme_counts"] = sv["theme_counts"]
+
+    meta_path, changed = sync_survey_summary(BASE_DIR, summary)
+    out: dict[str, Any] = {"meta_path": str(meta_path), "changed": changed, **summary}
+    if args.cleanup:
+        out["cleanup"] = cleanup_obsolete_snapshots(BASE_DIR)
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    commands = ("manifest", "verify", "package", "inspect-sims", "survey-sync")
+    if not raw or raw[0] not in commands:
+        parser = argparse.ArgumentParser(description="Antigravity Quant Unified Ops CLI")
+        parser.add_argument("command", choices=commands)
+        parser.parse_args(raw)
+        return 1
+    sub, rest = raw[0], raw[1:]
+    if sub == "manifest":
+        return run_manifest(rest)
+    if sub == "verify":
+        return run_verify(rest)
+    if sub == "package":
+        return run_package(rest)
+    if sub == "inspect-sims":
+        return run_inspect_sims(rest)
+    return run_survey_sync(rest)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

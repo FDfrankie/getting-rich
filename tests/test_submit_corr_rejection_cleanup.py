@@ -104,7 +104,6 @@ class TestSubmitCorrRejectionCleanup(unittest.TestCase):
                 self.assertEqual(res["status"], "SUBMITTED")
                 mock_rec.assert_called_once()
 
-            # Verify AlphaVault deletion works for rejected high-corr item
             vault = AlphaVault(db_path=str(Path(td) / "vault.db"))
             save_res = vault.save_alpha(
                 name="BRAIN_A1",

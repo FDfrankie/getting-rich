@@ -1,6 +1,7 @@
 """Alpha Improvement Priority Matrix (P0-P6), Yield-per-Minute Scoring, and Per-Parent Repair Budgets."""
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import Any, Mapping
@@ -17,13 +18,13 @@ from worldquant_brain.optimization_policy import (
 
 
 class PriorityTier(StrEnum):
-    P0 = "P0"  # Submission Blocker
-    P1 = "P1"  # High-Value Near Miss
-    P2 = "P2"  # Correlation / Diversity Repair
-    P3 = "P3"  # Return / Sharpe Research
-    P4 = "P4"  # Execution Shaping
-    P5 = "P5"  # Robustness
-    P6 = "P6"  # Low-Value / Archive
+    P0 = "P0"
+    P1 = "P1"
+    P2 = "P2"
+    P3 = "P3"
+    P4 = "P4"
+    P5 = "P5"
+    P6 = "P6"
 
 
 class AlphaDisposition(StrEnum):
@@ -34,6 +35,29 @@ class AlphaDisposition(StrEnum):
     CORRELATION_REPAIR = "CORRELATION_REPAIR"
     ARCHIVE = "ARCHIVE"
     REJECT = "REJECT"
+
+
+P314_MARKER = "P314_FINITE_METRIC_GUARD"
+
+
+def _safe_finite_float(val: Any, default: float) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return default
+    return f if math.isfinite(f) else default
+
+
+def _optional_finite_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
 
 DEFAULT_REPAIR_BUDGETS: dict[PriorityTier, int] = {
@@ -109,8 +133,11 @@ def compute_improvement_priority_score(inp: PriorityScoreInputs) -> tuple[float,
         - 0.06 * inp.complexity_penalty
         - 0.06 * inp.data_quality_risk
     )
-    yield_per_min = score / max(float(inp.expected_minutes), 0.1)
-    return round(score, 4), round(yield_per_min, 4)
+    _p341_marker = "P341_PRIORITY_FINITE_AND_BUDGET_GUARD"
+    safe_score = score if math.isfinite(score) else 0.0
+    mins = _safe_finite_float(inp.expected_minutes, 3.0)
+    yield_per_min = safe_score / max(mins, 0.1)
+    return round(safe_score, 4), round(yield_per_min, 4)
 
 
 def evaluate_improvement_priority(
@@ -123,26 +150,25 @@ def evaluate_improvement_priority(
 ) -> AlphaImprovementPlan:
     """Evaluate official BRAIN result in strict 11-step diagnostic order."""
     alpha_id = str(record.get("brain_alpha_id") or record.get("alpha_id") or "UNKNOWN")
-    sharpe = float(record.get("sharpe") or 0.0)
-    fitness = float(record.get("fitness") or 0.0)
-    turnover = float(record.get("turnover") or 0.0)
-    returns = float(record.get("returns") or 0.0)
-    net_returns = float(record.get("net_returns") if record.get("net_returns") is not None else returns)
-    margin = float(record.get("margin") or 0.0)
-    drawdown = float(record.get("drawdown") or 0.08)
-    self_corr = record.get("self_correlation")
-    novelty = float(record.get("novelty") if record.get("novelty") is not None else 0.7)
-    metrics_source = str(record.get("metrics_source") or "UNKNOWN")
+    sharpe = _safe_finite_float(record.get("sharpe"), 0.0)
+    fitness = _safe_finite_float(record.get("fitness"), 0.0)
+    turnover = _safe_finite_float(record.get("turnover"), 0.0)
+    returns = _safe_finite_float(record.get("returns"), 0.0)
+    net_returns = _safe_finite_float(record.get("net_returns"), returns)
+    margin = _safe_finite_float(record.get("margin"), 0.0)
+    drawdown = _safe_finite_float(record.get("drawdown"), 0.08)
+    self_corr = _optional_finite_float(record.get("self_correlation"))
+    novelty = _safe_finite_float(record.get("novelty"), 0.7)
+    metrics_source = str(record.get("metrics_source") or "UNKNOWN").strip().upper()
     sim_id = record.get("official_simulation_id") or record.get("simulation_id")
 
     s_inp = score_inputs or PriorityScoreInputs(
-        expected_minutes=float(record.get("expected_minutes") or 3.0),
+        expected_minutes=_safe_finite_float(record.get("expected_minutes"), 3.0),
         domain_novelty=novelty,
-        correlation_risk=float(self_corr) if self_corr is not None else 0.5,
+        correlation_risk=self_corr if self_corr is not None else 0.5,
     )
     _, ypm = compute_improvement_priority_score(s_inp)
 
-    # Step 1: Official provenance
     if metrics_source != "WORLDQUANT_BRAIN" or not sim_id:
         return AlphaImprovementPlan(
             alpha_id, PriorityTier.P0, AlphaDisposition.REJECT, objective,
@@ -151,7 +177,6 @@ def evaluate_improvement_priority(
             forbidden_actions=("PARAMETER_TUNING", "SUBMIT"),
         )
 
-    # Step 2: Bias / Data chronology (Terminal P0)
     if record.get("bias_test_passed") is False:
         return AlphaImprovementPlan(
             alpha_id, PriorityTier.P0, AlphaDisposition.ARCHIVE, objective,
@@ -161,7 +186,6 @@ def evaluate_improvement_priority(
             archive_reason="BIAS_TERMINAL_P0",
         )
 
-    # Step 3: Duplicate / Public formula
     if record.get("duplicate_expression") or record.get("duplicate"):
         return AlphaImprovementPlan(
             alpha_id, PriorityTier.P0, AlphaDisposition.REJECT, objective,
@@ -169,7 +193,6 @@ def evaluate_improvement_priority(
             0, ypm, ("NOVELTY_CHECK",), False, False, False,
         )
 
-    # Step 4: Self-correlation (0.7000 BLOCK, 0.6999 PASS)
     if self_corr is None:
         return AlphaImprovementPlan(
             alpha_id, PriorityTier.P0, AlphaDisposition.CORRELATION_REPAIR, objective,
@@ -185,7 +208,6 @@ def evaluate_improvement_priority(
             forbidden_actions=("WINDOW_ONLY_TWEAK", "DECAY_ONLY_TWEAK", "TRUNCATION_ONLY_TWEAK"),
         )
 
-    # Step 5: Weight & Sub-universe (before Sharpe/Fitness)
     if record.get("weight_test_passed") is False:
         return AlphaImprovementPlan(
             alpha_id, PriorityTier.P0, AlphaDisposition.TARGETED_REPAIR, objective,
@@ -199,7 +221,6 @@ def evaluate_improvement_priority(
             max(0, 2 - repairs_used), ypm, ("SUB_UNIVERSE_TEST",), True, False, False,
         )
 
-    # Step 6: Stop if 2 consecutive repairs yielded no meaningful gain -> P6 Archive
     if consecutive_no_gain >= 2:
         return AlphaImprovementPlan(
             alpha_id, PriorityTier.P6, AlphaDisposition.ARCHIVE, objective,
@@ -207,7 +228,6 @@ def evaluate_improvement_priority(
             0, ypm, (), False, False, False, archive_reason="NO_IMPROVEMENT_AFTER_2_REPAIRS",
         )
 
-    # Step 7: P6 Low-value cutoff
     if sharpe < 0.80 and fitness < 0.60:
         return AlphaImprovementPlan(
             alpha_id, PriorityTier.P6, AlphaDisposition.ARCHIVE, objective,
@@ -215,7 +235,6 @@ def evaluate_improvement_priority(
             0, ypm, (), False, False, False, archive_reason="SHARPE_AND_FITNESS_BELOW_FLOOR",
         )
 
-    # Step 8: Turnover Efficiency & Objective-aware diagnosis
     perf = AlphaPerformance(
         returns=returns,
         net_returns=net_returns,
@@ -224,10 +243,10 @@ def evaluate_improvement_priority(
         turnover=turnover,
         margin=margin,
         drawdown=drawdown,
-        volatility=record.get("volatility"),
-        coverage=record.get("coverage"),
-        previous_net_returns=record.get("previous_net_returns"),
-        previous_turnover=record.get("previous_turnover"),
+        volatility=_optional_finite_float(record.get("volatility")),
+        coverage=_optional_finite_float(record.get("coverage")),
+        previous_net_returns=_optional_finite_float(record.get("previous_net_returns")),
+        previous_turnover=_optional_finite_float(record.get("previous_turnover")),
     )
     pol = ObjectivePolicy(objective)
     diags = diagnose_alpha(perf, pol)
@@ -250,7 +269,6 @@ def evaluate_improvement_priority(
             rem, ypm, ("COST_STRESS", "FITNESS", "MARGIN"), rem > 0, False, False,
         )
 
-    # Step 9: Sharpe / Fitness Near-Miss (P1)
     if (1.05 <= sharpe < 1.25) or (0.80 <= fitness < 1.00):
         rem = max(0, DEFAULT_REPAIR_BUDGETS[PriorityTier.P1] - repairs_used)
         rec = actions[0].action if actions else "TEST_NEUTRALIZATION"
@@ -261,11 +279,10 @@ def evaluate_improvement_priority(
             rem, ypm, ("SHARPE", "FITNESS", "SELF_CORRELATION"), rem > 0, False, False,
         )
 
-    # Step 10: Return/Vol decomposition (P3) when Sharpe < 1.25 or Fitness < 1.0
     if sharpe < 1.25 or fitness < 1.00:
         rem = max(0, DEFAULT_REPAIR_BUDGETS[PriorityTier.P3] - repairs_used)
-        vol = record.get("volatility")
-        if vol is not None and float(vol) > 0.18 and net_returns >= 0.08:
+        vol = _optional_finite_float(record.get("volatility"))
+        if vol is not None and vol > 0.18 and net_returns >= 0.08:
             rec = "TEST_NEUTRALIZATION"
             alts = ("APPLY_VOLATILITY_SCALING",)
             fg = "HIGH_VOLATILITY"
@@ -278,12 +295,12 @@ def evaluate_improvement_priority(
             fg, rec, alts, rem, ypm, ("RETURN", "SHARPE", "SUB_UNIVERSE"), rem > 0, False, False,
         )
 
-    # Step 11: BRAIN_GOOD -> check novelty (Low novelty -> Portfolio Utility first; High novelty -> Robustness P5)
     if float(self_corr) >= 0.50 or novelty < 0.40:
+        rem_p2 = max(0, DEFAULT_REPAIR_BUDGETS[PriorityTier.P2] - repairs_used)
         return AlphaImprovementPlan(
             alpha_id, PriorityTier.P2, AlphaDisposition.CORRELATION_REPAIR, objective,
             "GOOD_METRICS_LOW_NOVELTY", "EVALUATE_PORTFOLIO_MARGINAL_UTILITY", ("STRUCTURAL_ORTHOGONALIZATION",),
-            DEFAULT_REPAIR_BUDGETS[PriorityTier.P2], ypm, ("PORTFOLIO_UTILITY", "SELF_CORRELATION"), True, False, False,
+            rem_p2, ypm, ("PORTFOLIO_UTILITY", "SELF_CORRELATION"), rem_p2 > 0, False, False,
         )
 
     return AlphaImprovementPlan(

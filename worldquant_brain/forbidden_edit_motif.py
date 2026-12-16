@@ -657,10 +657,6 @@ def motif_repair_succeeded(
     return False
 
 
-
-# ---------------------------------------------------------------------------
-# Canonical AST Bridge & Shadow-mode SQLite Store (010_forbidden_edit_motifs.sql)
-# ---------------------------------------------------------------------------
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path

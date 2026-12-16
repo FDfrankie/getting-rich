@@ -9,6 +9,7 @@ most directly responsible for the single failing check, tagging outputs as
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from typing import Any, Mapping
@@ -52,14 +53,44 @@ def _replace_hump(expr: str, new_hump: float) -> str:
     return f"hump({expr}, hump={num_str})"
 
 
+def _find_primary_window_span(expr: str) -> tuple[int, int, int] | None:
+    for m in re.finditer(r"ts_[a-z_]+\(", expr):
+        depth = 1
+        idx = m.end()
+        last_comma = -1
+        while idx < len(expr) and depth > 0:
+            ch = expr[idx]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            elif ch == "," and depth == 1:
+                arg_tail = expr[idx + 1:]
+                wm = re.match(r"\s*(\d+)\s*(?:,|\))", arg_tail)
+                if wm:
+                    return int(wm.group(1)), idx + 1 + wm.start(1), idx + 1 + wm.end(1)
+                last_comma = idx
+            idx += 1
+        if last_comma != -1:
+            wm = re.match(r"\s*(\d+)\s*\)", expr[last_comma + 1:])
+            if wm:
+                return int(wm.group(1)), last_comma + 1 + wm.start(1), last_comma + 1 + wm.end(1)
+    return None
+
+
 def _replace_first_window(expr: str, old_w: int, new_w: int) -> str:
+    found = _find_primary_window_span(expr)
+    if found is not None and found[0] == old_w:
+        return f"{expr[:found[1]]}{new_w}{expr[found[2]:]}"
     return re.sub(rf"(,\s*){old_w}(\s*[,)])", rf"\g<1>{new_w}\g<2>", expr, count=1)
 
 
 def _extract_primary_window(expr: str) -> int | None:
-    m = re.search(r"ts_[a-z_]+\([^()]+,\s*(\d+)\s*(?:,|\))", expr)
-    if m:
-        return int(m.group(1))
+    found = _find_primary_window_span(expr)
+    if found is not None:
+        return found[0]
     return None
 
 
@@ -74,7 +105,13 @@ def generate_single_failure_binary_search(
 ) -> list[dict[str, Any]]:
     """Generate bounded binary-search midpoint variants when exactly ONE check failed."""
     failed = [str(c).upper() for c in failed_checks if c]
-    if len(failed) != 1 or abs(float(sharpe)) < 1.10:
+    if len(failed) != 1 or isinstance(sharpe, bool):
+        return []
+    try:
+        sharpe_f = float(sharpe)
+    except (TypeError, ValueError):
+        return []
+    if not math.isfinite(sharpe_f) or abs(sharpe_f) < 1.10:
         return []
 
     check = failed[0]
@@ -83,15 +120,28 @@ def generate_single_failure_binary_search(
         return []
 
     raw_decay = base_settings.get("decay")
-    base_decay = 4 if raw_decay is None else int(raw_decay)
+    base_decay = 4
+    if raw_decay is not None and not isinstance(raw_decay, bool):
+        try:
+            df = float(raw_decay)
+            if math.isfinite(df):
+                base_decay = int(df)
+        except (TypeError, ValueError):
+            pass
     raw_trunc = base_settings.get("truncation")
-    base_trunc = 0.05 if raw_trunc is None else float(raw_trunc)
+    base_trunc = 0.05
+    if raw_trunc is not None and not isinstance(raw_trunc, bool):
+        try:
+            tf = float(raw_trunc)
+            if math.isfinite(tf) and tf > 0.0:
+                base_trunc = tf
+        except (TypeError, ValueError):
+            pass
     out: list[dict[str, Any]] = []
 
     if "TURNOVER" in check or "FITNESS" in check:
         to = float(turnover) if turnover is not None else 0.35
         if to >= 0.30 or "HIGH_TURNOVER" in check:
-            # Binary search decay upward in [base_decay, 16] and hump in [0.008, 0.024]
             decay_br = BinarySearchBracket("decay", low=float(base_decay), high=16.0, current=float(base_decay), is_int=True)
             for mid_d in decay_br.next_midpoints("UPPER"):
                 s = dict(base_settings)
@@ -117,7 +167,6 @@ def generate_single_failure_binary_search(
                     "structural_novelty": False,
                 })
         else:
-            # LOW_TURNOVER: binary search decay downward in [0, base_decay]
             decay_br = BinarySearchBracket("decay", low=0.0, high=float(max(2, base_decay)), current=float(base_decay), is_int=True)
             for mid_d in decay_br.next_midpoints("LOWER"):
                 s = dict(base_settings)

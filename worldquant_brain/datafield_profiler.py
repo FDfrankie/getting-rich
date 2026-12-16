@@ -17,7 +17,7 @@ class DatafieldProfile:
     region: str = "USA"
     universe: str = "TOP3000"
     delay: int = 1
-    field_type: str = "MATRIX"  # MATRIX | VECTOR
+    field_type: str = "MATRIX"
     coverage: float = 0.80
     zero_rate: float = 0.05
     nan_rate: float = 0.15
@@ -37,7 +37,7 @@ class FieldQualificationResult:
     requires_vector_reducer: bool
     recommended_windows: tuple[int, ...]
     allow_short_backfill: bool
-    sub_universe_risk: str  # LOW | MEDIUM | HIGH
+    sub_universe_risk: str
     reasons: tuple[str, ...]
 
 
@@ -62,17 +62,13 @@ def qualify_datafield(profile: DatafieldProfile) -> FieldQualificationResult:
     ftype = profile.field_type.upper()
     requires_reducer = ftype == "VECTOR"
 
-    # Match lookback windows to update frequency
     if profile.update_interval_median_days >= 30.0:
-        # Slow fundamental / quarterly data -> long windows only
         rec_windows = (63, 126, 252)
         allow_short_bf = False
     elif profile.update_interval_median_days >= 5.0:
-        # Weekly / analyst revision data -> medium windows
         rec_windows = (20, 40, 60)
         allow_short_bf = profile.coverage >= 0.50
     else:
-        # Daily PV / News / Buzz -> short/medium windows
         rec_windows = (5, 10, 20)
         allow_short_bf = True
 

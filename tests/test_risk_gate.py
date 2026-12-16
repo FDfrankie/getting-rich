@@ -46,7 +46,6 @@ def test_risk_gate_fail_closed_on_stale_data():
         "reconciliation_fresh": True,
     }
 
-    # 開倉被拒絕
     decision = rm.evaluate_order(
         "BTC/USDT",
         "BUY",
@@ -60,7 +59,6 @@ def test_risk_gate_fail_closed_on_stale_data():
     assert decision.action == DecisionAction.REJECT
     assert any("Stale market data" in r for r in decision.reasons)
 
-    # 減倉/平倉則轉為 REDUCE_ONLY 放行
     reduce_dec = rm.evaluate_order(
         "BTC/USDT",
         "SELL",
@@ -76,7 +74,6 @@ def test_risk_gate_fail_closed_on_stale_data():
 
 def test_risk_gate_drawdown_circuit_breaker():
     rm = RiskManager(initial_capital=10000.0)
-    # 權益從 10000 跌至 9000 (10% 回撤 > 8% 限制)
     rm.update_capital(9000.0)
 
     ctx = {"data_source": "test", "data_timestamp": datetime.now(timezone.utc).replace(tzinfo=None).isoformat()}
@@ -105,7 +102,6 @@ def test_risk_gate_min_notional_and_tick_step_rules():
         "tick_size": 0.1,
     }
 
-    # 1. 名義價值過低 (0.001 * 5000 = 5.0 < 10.0)
     d1 = rm.evaluate_order(
         "BTC/USDT",
         "BUY",
@@ -118,7 +114,6 @@ def test_risk_gate_min_notional_and_tick_step_rules():
     assert d1.allowed is False
     assert any("Notional value" in r for r in d1.reasons)
 
-    # 2. 違背 step_size
     d2 = rm.evaluate_order(
         "BTC/USDT",
         "BUY",

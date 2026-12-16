@@ -34,8 +34,6 @@ def _make_ohlcv(close: np.ndarray, *, spread: float = 0.001, seed: int = 11) -> 
 
 
 def test_p73_price_duration_strictly_causal_and_scales_active_vs_chop():
-    # First 90 bars move actively (+0.45% steps -> price_dur <= 4 -> 1.15x),
-    # next 40 bars sit dead flat (< 0.1% oscillation -> price_dur >= 20 -> 0.65x)
     active = 100.0 * np.exp(np.cumsum(np.full(90, 0.0045)))
     chop = np.full(40, active[-1]) + np.tile([0.02, -0.02], 20)
     close = np.concatenate([active, chop])
@@ -72,7 +70,7 @@ def _make_paper_bot(tmp_path: pathlib.Path, monkeypatch, strat: object, *, timef
         orders.append({"side": side, "amount": float(amount), "price": float(current_price), "reason": reason, "reduce_only": reduce_only, "prefer_maker": prefer_maker})
         return orig_exec(side, amount, current_price, reason=reason, reduce_only=reduce_only, prefer_maker=prefer_maker)
 
-    bot.execute_order = _rec  # type: ignore[assignment]
+    bot.execute_order = _rec
     return bot, orders
 
 
@@ -114,8 +112,6 @@ def test_p73_paper_stop_market_fills_near_stop_level_and_handles_gap_open(tmp_pa
         },
         index=idx,
     )
-    # Case 1: SHORT entered at 71.78 with hard SL=72.07; bar opens below SL (71.90) and closes well above (72.22).
-    # Realistic STOP_MARKET fill must be near 72.07 * 1.0003 (~72.09), NOT 72.22!
     bot.position_side = "SHORT"
     bot.position = 48.51
     bot.entry_price = 71.78
@@ -136,7 +132,6 @@ def test_p73_paper_stop_market_fills_near_stop_level_and_handles_gap_open(tmp_pa
     assert orders[0]["price"] < 72.12
     assert bot.position_side == "FLAT"
 
-    # Case 2: True gap open PAST SL on LONG (Open=97.50 <= SL=98.40) -> fills at bar Open 97.50
     bot2, orders2 = _make_paper_bot(tmp_path / "gap", monkeypatch, _DummyStrat())
     bot2.regime_filter = SimpleNamespace(detect_regime=lambda d: {"regime": "LONG", "sizing_multiplier": 1.0}, filter_micro_signal=lambda s, r: s)
     bot2.position_side = "LONG"
@@ -175,7 +170,7 @@ def test_p73_profit_locked_pyramiding_requires_breakeven_and_averages_entry(tmp_
 
         def generate_signals(self, df: pd.DataFrame, btc_df=None) -> pd.DataFrame:
             out = df.copy()
-            out["ATR_PCT"] = 0.01  # ATR = 1.0 around price 100
+            out["ATR_PCT"] = 0.01
             out["signal"] = self.sig_val
             return out
 
@@ -194,7 +189,6 @@ def test_p73_profit_locked_pyramiding_requires_breakeven_and_averages_entry(tmp_
         index=idx,
     )
 
-    # Hold LONG @ 100.0, initial SL = 98.4 (not Break-Even locked yet) -> confirming signal=1.0 must NOT pyramid
     bot.position_side = "LONG"
     bot.position = 20.0
     bot.entry_price = 100.0
@@ -208,7 +202,6 @@ def test_p73_profit_locked_pyramiding_requires_breakeven_and_averages_entry(tmp_
     assert len(orders) == 0
     assert bot.pyramided is False
 
-    # Next bar rallies to Close=101.65 (>= 1.6*ATR) -> Break-Even SL locks >= 100.16, signal=1.0 triggers +50% pyramid (qty=10)
     df.loc[idx[40], "Open"] = 101.0
     df.loc[idx[40], "High"] = 101.7
     df.loc[idx[40], "Close"] = 101.65
@@ -220,11 +213,9 @@ def test_p73_profit_locked_pyramiding_requires_breakeven_and_averages_entry(tmp_
     assert abs(orders[0]["amount"] - 10.0) < 1e-6
     assert bot.pyramided is True
     assert abs(bot.position - 30.0) < 1e-6
-    # Weighted avg entry = (20*100.0 + 10*101.65) / 30 = 100.55; SL re-locked >= 100.55 * 1.0004
     assert abs(bot.entry_price - 100.55) < 1e-4
     assert bot.active_stop_loss >= bot.entry_price * 1.0004 - 1e-6
 
-    # Subsequent bar holding above Break-Even SL (below 2.5x ATR partial TP) with confirming signal must NOT pyramid a second time
     df.loc[idx[41], "Open"] = 101.5
     df.loc[idx[41], "High"] = 102.0
     df.loc[idx[41], "Low"] = 101.2

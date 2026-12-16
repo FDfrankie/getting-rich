@@ -76,25 +76,7 @@ GOLD_CONSULTANT_REGIONS: tuple[str, ...] = (
 )
 GRAND_MASTER_ONLY_REGIONS: tuple[str, ...] = ("KOR", "TWN", "HKG")
 
-GOLD_UNLOCKED_OPERATORS: frozenset[str] = frozenset({
-    "abs", "add", "and", "bucket", "days_from_last_change", "densify", "divide",
-    "equal", "greater", "greater_equal", "group_backfill", "group_mean",
-    "group_neutralize", "group_rank", "group_scale", "group_zscore", "hump",
-    "if_else", "inverse", "is_nan", "kth_element", "last_diff_value", "less",
-    "less_equal", "log", "max", "min", "multiply", "normalize", "not",
-    "not_equal", "or", "power", "quantile", "rank", "reverse", "scale", "sign",
-    "signed_power", "sqrt", "subtract", "trade_when", "ts_arg_max",
-    "ts_arg_min", "ts_av_diff", "ts_backfill", "ts_corr", "ts_count_nans",
-    "ts_covariance", "ts_decay_linear", "ts_delay", "ts_delta", "ts_mean",
-    "ts_product", "ts_quantile", "ts_rank", "ts_regression", "ts_scale",
-    "ts_std_dev", "ts_step", "ts_sum", "ts_zscore", "vec_avg", "vec_sum",
-    "winsorize", "zscore",
-    "sigmoid", "tanh", "ts_entropy", "ts_min_diff", "ts_min_max_cps",
-    "ts_min_max_diff", "ts_skewness", "ts_target_tvr_decay", "regression_proj",
-    "vector_neut", "vector_proj", "vec_count", "vec_max", "vec_min",
-    "vec_range", "vec_stddev", "group_cartesian_product", "group_extra",
-    "inst_pnl",
-})
+from worldquant_brain.shared_constants import GOLD_UNLOCKED_OPERATORS
 
 CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
     "USA": RegionProfile(
@@ -787,7 +769,7 @@ MASTER_30_PYRAMID_BLUEPRINT: dict[tuple[str, int, str], int] = {
     ("ASI", 1, "fundamental"): 3, ("ASI", 1, "analyst"): 3, ("ASI", 1, "other"): 3,
     ("ASI", 1, "model"): 3, ("ASI", 1, "pv"): 3,
     ("JPN", 1, "fundamental"): 3, ("JPN", 1, "analyst"): 3, ("JPN", 1, "other"): 3, ("JPN", 1, "pv"): 3,
-    ("USA", 0, "option"): 3, ("USA", 0, "pv"): 3,
+    ("USA", 0, "option"): 3, ("USA", 0, "pv"): 3, ("USA", 0, "fundamental"): 3,
     ("EUR", 1, "fundamental"): 3, ("EUR", 1, "analyst"): 3,
     ("CHN", 1, "pv"): 3, ("IND", 1, "fundamental"): 3,
     ("AMR", 1, "model"): 3, ("GBR", 1, "other"): 3,
@@ -992,7 +974,7 @@ def build_superalpha_selection_plan(
             reg_u = "USA"
     else:
         reg_u = reg_raw
-    eff_neut = str(neutralization or ("COUNTRY" if reg_u == "GLB" else get_region_profile(reg_u).preferred_neutralizations[0])).strip().upper()
+    eff_neut = str(neutralization or get_region_profile(reg_u).preferred_neutralizations[0]).strip().upper()
     sel_limit = max(10, min(1000, max(50, len(selected))))
     return {
         "selected_count": len(selected),
@@ -1364,7 +1346,7 @@ def compute_dynamic_slot_allocation(
         base_t = dict(cand)
         base_t["slot_index"] = len(exploration_slots) + 1
         exploration_slots.append(base_t)
-    if explore_cnt >= 4 and usa_d0_gap and "USA" not in selected_regions:
+    if explore_cnt >= 3 and usa_d0_gap and "USA" not in selected_regions:
         d0_pick = dict(usa_d0_gap[0])
         if len(exploration_slots) >= explore_cnt:
             d0_pick["slot_index"] = explore_cnt
@@ -2204,13 +2186,16 @@ def get_effective_unlocked_regions() -> tuple[str, ...]:
 
 
 def sanitize_v183_regional_settings(settings: dict[str, Any]) -> dict[str, Any]:
-    """Enforce v182/v183 official regional constraints (maxTrade=ON for ASI/JPN/HKG/KOR/TWN)."""
+    """P356_USA_D0_FUNDAMENTAL_AND_RISK_NEUT: Enforce regional constraints and Survey risk-handled default neutralizations."""
     out = dict(settings or {})
     reg = str(out.get("region") or "USA").strip().upper()
     if reg in P120_MAX_TRADE_MANDATORY_REGIONS:
         out["maxTrade"] = "ON"
-    if reg in ("GLB", "EUR") and not out.get("neutralization"):
-        out["neutralization"] = "COUNTRY"
+    if not out.get("neutralization"):
+        if reg == "GLB":
+            out["neutralization"] = "FAST"
+        elif reg in ("EUR", "ASI"):
+            out["neutralization"] = "CROWDING"
     return out
 P121_VALUE_FACTOR_REGION_WEIGHTS: dict[str, float] = {
     "ASI": 1.35,

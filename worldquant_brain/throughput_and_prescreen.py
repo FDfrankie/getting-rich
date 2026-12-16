@@ -24,6 +24,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from worldquant_brain.shared_constants import NON_FIELD_TOKENS
+
 FATAL_CHECK_CODES: frozenset[str] = frozenset({
     "LOW_SUB_UNIVERSE_SHARPE",
     "LOW_ASI_JPN_SHARPE",
@@ -51,6 +53,14 @@ def _canonical_dataset_id(dataset_id: str) -> str:
             return "_x_".join(parts)
     return ds_l
 
+CORR_CONGESTION_CODES: frozenset[str] = frozenset({
+    "PROD_CORRELATION",
+    "SELF_CORRELATION",
+    "CLUSTER_TEST",
+})
+
+_p374_marker = "P374_PRESCREEN_CORR_CONGESTION_BREAKER"
+
 INSTANT_BLOCK_CODES: frozenset[str] = frozenset({
     "LOW_ASI_JPN_SHARPE",
     "LOW_DURATION",
@@ -58,11 +68,8 @@ INSTANT_BLOCK_CODES: frozenset[str] = frozenset({
 
 _OP_CALL_RE = re.compile(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(")
 _IDENT_RE = re.compile(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\b")
-_RESERVED_WORDS: frozenset[str] = frozenset({
-    "true", "false", "nan", "inf", "sector", "industry", "subindustry", "market",
-    "country", "exchange", "currency", "std", "lag", "rettype", "hump", "lambda_min",
-    "lambda_max", "target_tvr", "driver", "filter", "scale", "longscale", "shortscale",
-    "days", "range", "buckets", "skip", "constant", "pct", "threshold", "sigma",
+_RESERVED_WORDS: frozenset[str] = NON_FIELD_TOKENS | frozenset({
+    "days", "pct", "rate", "usestd", "longscale", "shortscale",
 })
 
 
@@ -70,6 +77,8 @@ def _resolve_default_feedback_path() -> Path:
     env_p = (os.getenv("BRAIN_FAILED_CHECKS_FEEDBACK_PATH") or "").strip()
     if env_p:
         return Path(env_p)
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return Path("__pytest_isolated_no_feedback__.json")
     return Path(__file__).resolve().parent.parent / "data_persistence" / "failed_checks_feedback.json"
 
 
@@ -83,15 +92,18 @@ class FeedbackCircuitBreaker:
         ttl_seconds: float = 180.0,
         block_threshold: int = 3,
         instant_block_threshold: int = 2,
+        corr_block_threshold: int = 8,
     ) -> None:
         self.feedback_path = Path(feedback_path) if feedback_path else _resolve_default_feedback_path()
         self.ttl_seconds = max(10.0, float(ttl_seconds))
         self.block_threshold = max(1, int(block_threshold))
         self.instant_block_threshold = max(1, int(instant_block_threshold))
+        self.corr_block_threshold = max(1, int(corr_block_threshold))
         self._lock = threading.RLock()
         self._last_load_ts: float = 0.0
         self._last_mtime: float = -1.0
         self._ds_code_counts: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
+        self._ds_corr_counts: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
         self._blocked_reasons: dict[tuple[str, str], str] = {}
 
     def refresh(self, *, force: bool = False) -> bool:
@@ -101,9 +113,10 @@ class FeedbackCircuitBreaker:
                 return False
             self._last_load_ts = now
             if not self.feedback_path.exists():
-                had_state = bool(self._ds_code_counts or self._blocked_reasons)
+                had_state = bool(self._ds_code_counts or self._ds_corr_counts or self._blocked_reasons)
                 self._last_mtime = -1.0
                 self._ds_code_counts = defaultdict(Counter)
+                self._ds_corr_counts = defaultdict(Counter)
                 self._blocked_reasons = {}
                 return had_state
             try:
@@ -116,6 +129,7 @@ class FeedbackCircuitBreaker:
 
             self._last_mtime = mtime
             counts: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
+            corr_counts: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
             items = data.get("recent_failures") or data.get("failures") or data.get("items") or []
             if isinstance(items, list):
                 for rec in items:
@@ -139,16 +153,24 @@ class FeedbackCircuitBreaker:
                         codes_raw = [codes_raw]
                     raw_reason = str(rec.get("raw_reason") or "").upper()
                     matched_codes: set[str] = set()
+                    matched_corr: set[str] = set()
                     for c in codes_raw:
                         cu = str(c or "").strip().upper()
                         if cu in FATAL_CHECK_CODES:
                             matched_codes.add(cu)
-                    if not matched_codes and raw_reason:
+                        if cu in CORR_CONGESTION_CODES:
+                            matched_corr.add(cu)
+                    if not matched_codes and not matched_corr and raw_reason:
                         for fc in FATAL_CHECK_CODES:
                             if fc in raw_reason:
                                 matched_codes.add(fc)
+                        for cc in CORR_CONGESTION_CODES:
+                            if cc in raw_reason:
+                                matched_corr.add(cc)
                     for mc in matched_codes:
                         counts[(reg, ds)][mc] += 1
+                    for cc in matched_corr:
+                        corr_counts[(reg, ds)][cc] += 1
 
             blocked: dict[tuple[str, str], str] = {}
             for key, ctr in counts.items():
@@ -161,7 +183,16 @@ class FeedbackCircuitBreaker:
                     top_code, top_n = ctr.most_common(1)[0]
                     blocked[key] = f"{top_code}x{top_n} (total={total_fatal})"
 
+            for key, c_ctr in corr_counts.items():
+                if key in blocked:
+                    continue
+                total_corr = sum(c_ctr.values())
+                if total_corr >= self.corr_block_threshold:
+                    top_code, top_n = c_ctr.most_common(1)[0]
+                    blocked[key] = f"{top_code}x{top_n} (corr_congestion={total_corr})"
+
             self._ds_code_counts = counts
+            self._ds_corr_counts = corr_counts
             self._blocked_reasons = blocked
             return True
 
@@ -189,13 +220,15 @@ class FeedbackCircuitBreaker:
             ds_l = _canonical_dataset_id(dataset_id)
             if ds_l in _SYNTHETIC_DATASET_LABELS:
                 return 1.0
-            ctr = self._ds_code_counts.get((reg_u, ds_l))
-            if not ctr:
-                return 1.0
-            total = sum(ctr.values())
             if (reg_u, ds_l) in self._blocked_reasons:
                 return 0.05
-            return max(0.25, 1.0 / (1.0 + 0.35 * total))
+            ctr = self._ds_code_counts.get((reg_u, ds_l))
+            c_ctr = self._ds_corr_counts.get((reg_u, ds_l))
+            total_fatal = sum(ctr.values()) if ctr else 0
+            total_corr = sum(c_ctr.values()) if c_ctr else 0
+            if total_fatal == 0 and total_corr == 0:
+                return 1.0
+            return max(0.25, 1.0 / (1.0 + 0.35 * total_fatal + 0.15 * total_corr))
 
     def blocked_summary(self) -> dict[str, str]:
         with self._lock:
@@ -229,6 +262,8 @@ class PreFlightAlphaScreener:
         low = s.lower()
         if re.search(r"\bnan\b", low):
             return False, "LITERAL_NAN_FORBIDDEN", {"ops": 0, "fields": 0, "power_pool_ready": False}
+        if re.search(r"\binf\b", low):
+            return False, "LITERAL_INF_FORBIDDEN", {"ops": 0, "fields": 0, "power_pool_ready": False}
         if low.count("ts_target_tvr_decay(") > 1:
             return False, "NESTED_TS_TARGET_TVR_DECAY", {"ops": 0, "fields": 0, "power_pool_ready": False}
         if s.count("(") != s.count(")"):
@@ -278,6 +313,18 @@ class DailySimBudgetPacer:
         except (TypeError, ValueError):
             return max(minimum, default)
 
+    @staticmethod
+    def _safe_int_arg(val: Any, default: int, minimum: int) -> int:
+        if val is None or isinstance(val, bool):
+            return max(minimum, default)
+        try:
+            f = float(val)
+            if math.isfinite(f):
+                return max(minimum, int(f))
+        except (TypeError, ValueError, OverflowError):
+            pass
+        return max(minimum, default)
+
     def __init__(
         self,
         *,
@@ -286,16 +333,16 @@ class DailySimBudgetPacer:
         burst_allowance: int = 500,
     ) -> None:
         self.target_rate_24h = (
-            max(1000, int(target_rate_24h))
+            self._safe_int_arg(target_rate_24h, 28800, 1000)
             if target_rate_24h is not None
             else self._safe_int_env("BRAIN_TARGET_DAILY_SIM_RATE_24H", 28800, 1000)
         )
         self.active_daily_cap = (
-            max(500, int(active_daily_cap))
+            self._safe_int_arg(active_daily_cap, 18000, 500)
             if active_daily_cap is not None
             else self._safe_int_env("BRAIN_ACTIVE_DAILY_SIM_CAP", 18000, 500)
         )
-        self.burst_allowance = max(50, int(burst_allowance))
+        self.burst_allowance = self._safe_int_arg(burst_allowance, 500, 50)
         self.target_sims_per_hour: float = self.target_rate_24h / 24.0
         self._est_date: str = ""
         self._session_start_mono: float = time.monotonic()

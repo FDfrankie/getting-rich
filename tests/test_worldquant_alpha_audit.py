@@ -56,7 +56,6 @@ class TestWorldQuantAlphaAudit(unittest.TestCase):
         self.assertIsNone(res["fitness"])
         self.assertIn("未完成", res["message"])
 
-        # Also check Job.to_dict() in OFFLINE mode
         job = BrainSimulationJob("job_offline", "key123", "rank(close)")
         job.status = BrainJobStatus.OFFLINE
         d = job.to_dict()
@@ -73,7 +72,6 @@ class TestWorldQuantAlphaAudit(unittest.TestCase):
         mock_resp.headers = {"Location": "https://api.worldquantbrain.com/simulations/sim_empty"}
         self.mock_session.post.return_value = mock_resp
 
-        # Poll returns empty body first then error
         poll_empty = MagicMock()
         poll_empty.status_code = 200
         poll_empty.content = b""
@@ -233,7 +231,6 @@ class TestWorldQuantAlphaAudit(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             self.client.submit_and_poll_simulation({"regular": "slow_expr"}, poll_interval=0.01, max_wait_seconds=0.02)
 
-        # Verify Job Queue handles TIMEOUT
         queue_client = MagicMock()
         queue_client.offline_mode = False
         queue_client.authenticated = True

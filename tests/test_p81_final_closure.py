@@ -146,12 +146,12 @@ def test_p81_final_bot_runner_passes_btc_4h_benchmark_to_altcoins():
         captured["btc_df"] = btc_df
         return orig_gen(df_in, btc_df=btc_df)
 
-    bot.strategy.generate_signals = _spy_generate_signals  # type: ignore[method-assign]
+    bot.strategy.generate_signals = _spy_generate_signals
     bot.step()
 
     assert btc_calls == ["4h"]
     assert captured["btc_df"] is not None
-    assert len(captured["btc_df"]) == len(btc_df)  # type: ignore[arg-type]
+    assert len(captured["btc_df"]) == len(btc_df)
 
 
 def test_p81_final_watchdog_threshold_alerts_and_single_vault():

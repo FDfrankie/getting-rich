@@ -54,7 +54,6 @@ def test_p75_ls_crowding_scaler_causal_and_behaves_correctly():
         np.testing.assert_allclose(pref_out["signal"].to_numpy(), full_out["signal"].iloc[:cut].to_numpy(), atol=1e-12)
         np.testing.assert_array_equal(pref_out["ambush_dir"].to_numpy(), full_out["ambush_dir"].iloc[:cut].to_numpy())
 
-    # Without TOP_LS_ZSCORE column, ls_crowd_mult cleanly defaults to 1.0
     df_no_ls = _make_ohlcv_with_ls(120, ls_z=None)
     out_no_ls = strat.generate_signals(df_no_ls)
     assert np.allclose(out_no_ls["ls_crowd_mult"].to_numpy(), 1.0)

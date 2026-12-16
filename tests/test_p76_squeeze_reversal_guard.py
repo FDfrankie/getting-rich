@@ -51,7 +51,6 @@ def test_p76_short_squeeze_blocks_shorts_and_waterfall_blocks_longs():
     assert strat.squeeze_ret_bars == 6
     assert strat.squeeze_atr_mult == 3.0
 
-    # 1. Downtrend followed by violent >= 3.5x ATR V-shaped Short Squeeze (+0.85% per bar over last 7 bars while slow EMA24<EMA96 lags)
     down = 100.0 * np.exp(np.cumsum(np.full(130, -0.0018)))
     squeeze = down[-1] * np.exp(np.cumsum(np.full(7, 0.0085)))
     close_sq = np.concatenate([down, squeeze])
@@ -61,7 +60,6 @@ def test_p76_short_squeeze_blocks_shorts_and_waterfall_blocks_longs():
     assert (tail_sq["signal"] >= 0.0).all()
     assert (tail_sq["ambush_dir"] >= 0).all()
 
-    # 2. Symmetrical Uptrend followed by violent >= 3.5x ATR Waterfall Dump (-0.85% per bar over last 7 bars while slow EMA24>EMA96 lags)
     up = 100.0 * np.exp(np.cumsum(np.full(130, 0.0018)))
     waterfall = up[-1] * np.exp(np.cumsum(np.full(7, -0.0085)))
     close_wf = np.concatenate([up, waterfall])

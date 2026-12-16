@@ -21,11 +21,9 @@ def test_p85_wave3_sqlite_wal_identifier_guard_migrations_and_backup(tmp_path: P
     from worldquant_brain.alpha_vault import AlphaVault
     from worldquant_brain.sqlite_resilience import _is_cloud_synced_path, ensure_table_columns
 
-    # 1. Bare "google" no longer triggers _is_cloud_synced_path false-positive
     assert _is_cloud_synced_path(r"C:\projects\google_antigravity\state.db") is False
     assert _is_cloud_synced_path(r"G:\我的雲端硬碟\炒幣\data.db") is True
 
-    # 2. ensure_table_columns validates both table_name and col_name
     dbp = tmp_path / "wal_check.db"
     conn = sqlite3.connect(str(dbp))
     conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
@@ -36,7 +34,6 @@ def test_p85_wave3_sqlite_wal_identifier_guard_migrations_and_backup(tmp_path: P
         ensure_table_columns(conn, "items", {"bad col;": "TEXT"})
     conn.close()
 
-    # 3. DatabaseMigrationManager TEXT schema_migrations & post_mortems/trade_logs in v1
     mig_db = tmp_path / "mig.db"
     mgr = DatabaseMigrationManager(str(mig_db))
     mgr.run_migrations()
@@ -45,7 +42,6 @@ def test_p85_wave3_sqlite_wal_identifier_guard_migrations_and_backup(tmp_path: P
     assert {"schema_migrations", "post_mortems", "trade_logs"}.issubset(tables)
     c2.close()
 
-    # 4. AlphaVault atomic export & repository advisory lock released on error
     vault = AlphaVault(str(tmp_path / "vault.db"))
     exp_json = tmp_path / "vault_export.json"
     vault.export_to_json(str(exp_json))
@@ -59,7 +55,6 @@ def test_p85_wave3_sqlite_wal_identifier_guard_migrations_and_backup(tmp_path: P
     store = SQLiteRepository(store_db)
     ok, _ = store.claim_daily_scheduler_run("2026-12-04", "w1", "2026-12-04T00:00:00Z")
     assert ok is True
-    # Advisory lock is released cleanly in finally even on subsequent claim
     assert store.acquire_advisory_lock("scheduler_daily", "2026-12-04", "other_owner") is True
 
 
@@ -69,15 +64,13 @@ def test_p85_wave3_webui_security_ssrf_scrubbing_and_telemetry(tmp_path: Path):
     from observability.telemetry import build_platform_observability_report
     from web_ui.auth import AuthManager
 
-    # 1. AuthManager fail-closed on unknown role & empty/None CSRF
     auth = AuthManager()
     sid = auth.create_session("u1", role="admin")
     assert auth.check_permission(sid, "NONEXISTENT_ROLE") is False
     assert auth.validate_csrf("", "tok") is False
     assert auth.validate_csrf(sid, "") is False
-    assert auth.validate_csrf(sid, None) is False  # type: ignore[arg-type]
+    assert auth.validate_csrf(sid, None) is False
 
-    # 2. SSRF blocks loopback/private/http URLs & failed send doesn't poison retry cooldown
     assert _is_safe_webhook_url("http://hooks.example.com/a") is False
     assert _is_safe_webhook_url("https://127.0.0.1/hook") is False
     assert _is_safe_webhook_url("https://169.254.169.254/latest/meta-data") is False
@@ -90,7 +83,6 @@ def test_p85_wave3_webui_security_ssrf_scrubbing_and_telemetry(tmp_path: Path):
         with patch("notifications.alert_manager.send_webhook_notification", return_value=True):
             assert notify_alert("RETRY_CAT", "retry succeeds", severity=AlertSeverity.WARNING, cooldown_seconds=60.0) is True
 
-    # 3. AuditLog scrubs URL/Bearer/JWT/Cookie secrets & telemetry removes fake hardcoded defaults
     scrubbed = AuditLog.scrub({
         "url": "https://user:secretpass@api.example.com/v1",
         "auth": "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig",
@@ -104,7 +96,6 @@ def test_p85_wave3_webui_security_ssrf_scrubbing_and_telemetry(tmp_path: Path):
     assert tel["domains"]["models"]["rolling_sharpe"] is None
     assert tel["domains"]["taiwan"]["universe_size"] == 0
 
-    # 4. index.html uses strict CSP ES modules & taiwan_panel.js sandboxes report HTML
     html_src = (ROOT / "web_ui" / "static" / "index.html").read_text(encoding="utf-8")
     assert 'src="/js/app.js"' in html_src
     tw_js_src = (ROOT / "web_ui" / "static" / "js" / "taiwan_panel.js").read_text(encoding="utf-8")
@@ -119,7 +110,6 @@ def test_p85_wave3_stocks_pit_holidays_governance_and_ci(tmp_path: Path):
     from us_stock.ml_ranker import USStockMLRanker
     from us_stock.sec_edgar_client import compute_pead_sue_score
 
-    # 1. All 12 statutory TWSE holidays 2025-2027 closed
     for d in (
         date(2025, 9, 29), date(2025, 10, 24), date(2025, 12, 25),
         date(2026, 9, 28), date(2026, 10, 26), date(2026, 12, 25),
@@ -128,7 +118,6 @@ def test_p85_wave3_stocks_pit_holidays_governance_and_ci(tmp_path: Path):
     ):
         assert is_twse_trading_day(d) is False, f"{d} must be closed"
 
-    # 2. SEC EDGAR empty filed rejected & US PIT strictly excludes f_dt >= as_of_dt
     assert compute_pead_sue_score([{"filed": "", "eps": 1.0, "est": 0.5}], as_of_date="2026-06-01") is None
     pit_df = pd.DataFrame(
         {"gross_profitability": [0.2, 0.9]},
@@ -139,9 +128,8 @@ def test_p85_wave3_stocks_pit_holidays_governance_and_ci(tmp_path: Path):
         index=pd.to_datetime(["2026-01-09", "2026-01-10"], utc=True),
     )
     feat = USStockMLRanker().extract_price_features(px_df, pit_fundamentals=pit_df)
-    assert float(feat["gross_profitability"].iloc[-1]) == 0.2  # Cannot peek at same-day 2026-01-10 filing!
+    assert float(feat["gross_profitability"].iloc[-1]) == 0.2
 
-    # 3. Model governance rejects non-dict JSON & negative/NaN PPO distributions
     bad_manifest = tmp_path / "bad_manifest.json"
     bad_manifest.write_text("[1, 2, 3]", encoding="utf-8")
     dec = validate_model_manifest(bad_manifest)
@@ -149,7 +137,6 @@ def test_p85_wave3_stocks_pit_holidays_governance_and_ci(tmp_path: Path):
     assert validate_ppo_action_distribution([-0.1, 1.1])[0] is False
     assert validate_ppo_action_distribution([float("nan"), 1.0])[0] is False
 
-    # 4. pyproject.toml has all 5 markers & no F811 ignore; render & workflows updated cleanly
     pp = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     for m in ("live", "brain_live", "binance_testnet_live", "bitunix_live", "e2e"):
         assert m in pp

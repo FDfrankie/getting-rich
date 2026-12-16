@@ -11,7 +11,6 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 def test_p91_superalpha_fail_closed_corr_skeleton_dedup_fn_category_and_op_cap() -> None:
     from worldquant_brain.consultant_rules import _infer_pyramid_category, assemble_superalpha_candidate_basket
 
-    # fn_* fundamental fields classify as "fundamental", NOT "pv"
     assert (
         _infer_pyramid_category({
             "expression": "rank(fn_allowance_for_doubtful_accounts_receivable_a / close)",
@@ -31,7 +30,6 @@ def test_p91_superalpha_fail_closed_corr_skeleton_dedup_fn_category_and_op_cap()
             "margin": 0.0012,
             "expression": "rank(adj_net_income_median / close)",
         },
-        # Near-clone (_median -> _avg) with verified low corr still blocked by skeleton family dedup
         {
             "alpha_id": "A_NEAR_CLONE",
             "region": "EUR",
@@ -44,7 +42,6 @@ def test_p91_superalpha_fail_closed_corr_skeleton_dedup_fn_category_and_op_cap()
             "expression": "rank(adj_net_income_avg / close)",
             "pairwise_corr": {"A_BASE": 0.12},
         },
-        # Missing pairwise_corr MUST fail closed when require_pairwise_corr=True
         {
             "alpha_id": "A_NO_CORR",
             "region": "ASI",
@@ -56,7 +53,6 @@ def test_p91_superalpha_fail_closed_corr_skeleton_dedup_fn_category_and_op_cap()
             "margin": 0.0012,
             "expression": "group_rank(cashflow_op / cap, industry)",
         },
-        # Too many operators (> 5 ops) must be rejected
         {
             "alpha_id": "A_COMPLEX",
             "region": "JPN",
@@ -69,7 +65,6 @@ def test_p91_superalpha_fail_closed_corr_skeleton_dedup_fn_category_and_op_cap()
             "expression": "group_rank(ts_rank(ts_delta(ts_mean(abs(returns), 5), 3), 10), industry) + rank(close)",
             "pairwise_corr": {"A_BASE": 0.10},
         },
-        # Valid orthogonal <= 5-op candidate with verified corr passes
         {
             "alpha_id": "A_VALID_ORTHO",
             "region": "GLB",
@@ -105,7 +100,6 @@ def test_p91_dsr_real_n_trials_and_atom_dataset_id_backfill() -> None:
     assert infer_dataset_id_from_expression("group_rank(fn_tax_payable_a / cap, sector)") == "fundamental6"
     assert infer_dataset_id_from_expression("group_neutralize(rank(close / adv20), subindustry)") == "pv1"
 
-    # Real historical n_trials=19972 produces non-trivial deflation vs n_trials=1
     dsr_1 = compute_deflated_sharpe_ratio(sharpe=1.80, n_trials=1)
     dsr_real = compute_deflated_sharpe_ratio(sharpe=1.80, n_trials=19972)
     assert dsr_real["expected_max_sr"] > 0.0
@@ -124,10 +118,8 @@ def test_p91_no_trade_band_unit_and_bot_runner(tmp_path: pathlib.Path, monkeypat
     from crypto_trading.bot_runner import CryptoTradingBot, should_skip_rebalance_no_trade_band
     from data_persistence.gdrive_sync import LocalPersistenceService
 
-    # Pure helper assertions
     assert should_skip_rebalance_no_trade_band(1.0, 1.15, band_pct=0.20) is True
     assert should_skip_rebalance_no_trade_band(1.0, 1.25, band_pct=0.20) is False
-    # Never block hard SL, reduce-only, full exit, or fresh open
     assert should_skip_rebalance_no_trade_band(1.0, 0.90, band_pct=0.20, is_reduce_only=True) is False
     assert should_skip_rebalance_no_trade_band(1.0, 0.0, band_pct=0.20, is_exit=True) is False
     assert should_skip_rebalance_no_trade_band(0.0, 0.10, band_pct=0.20) is False
@@ -139,10 +131,8 @@ def test_p91_no_trade_band_unit_and_bot_runner(tmp_path: pathlib.Path, monkeypat
     bot.position = 1.0
     bot.position_side = "LONG"
     bot.entry_price = 2000.0
-    # 10% same-side add is blocked by 20% No-Trade Band
     assert bot.execute_order("BUY", 0.10, 2050.0, reason="small rebalance", reduce_only=False) is False
     assert abs(bot.position - 1.0) < 1e-9
-    # Reduce-only exit is NEVER blocked even if delta < 20%
     assert bot.execute_order("SELL", 0.10, 2050.0, reason="partial stop/exit", reduce_only=True) is True
     assert abs(bot.position - 0.90) < 1e-6
 
@@ -158,13 +148,11 @@ def test_p91_env_loader_and_config_hygiene(tmp_path: pathlib.Path, monkeypatch) 
     sec_env = sec_dir / ".env"
     sec_env.write_text("SAMPLE=secrets\n", encoding="utf-8")
 
-    # Prefers QUANT_SECRETS_ENV_PATH when present, falls back to repo .env when absent
     monkeypatch.setenv("QUANT_SECRETS_ENV_PATH", str(sec_env))
     assert resolve_quant_env_path(repo_root=repo) == sec_env
     sec_env.unlink()
     assert resolve_quant_env_path(repo_root=repo) == (repo / ".env")
 
-    # Validate .env.example template defaults & isolated tmp .env parsing (never coupled to live workspace .env)
     from data_persistence.env_loader import load_quant_dotenv
 
     monkeypatch.delenv("BRAIN_AUTO_SUBMIT_ENABLED", raising=False)

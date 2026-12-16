@@ -39,7 +39,7 @@ class CryptoAndBrainEfficiencyP124Tests(unittest.TestCase):
             bot.entry_price = 100.0
             bot.last_price = 101.0
             bot.balance_usdt = 10000.0
-            bot.step = MagicMock(return_value=None)  # type: ignore[method-assign]
+            bot.step = MagicMock(return_value=None)
         res = mgr.step_all(mark_prices={"SOL/USDT": 102.0, "ETH/USDT": 1500.0})
         self.assertTrue(res["SOL/USDT"]["ok"], res["SOL/USDT"])
         self.assertTrue(res["ETH/USDT@4h:cta_trend_4h"]["ok"], res["ETH/USDT@4h:cta_trend_4h"])

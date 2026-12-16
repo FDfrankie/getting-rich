@@ -24,6 +24,7 @@ from quant_core.settings import (
 )
 from worldquant_brain.auth_session import BrainBiometricRequired, _parse_retry_after, mask_sensitive_data
 from worldquant_brain.consultant_rules import safe_float, safe_int
+from worldquant_brain.shared_constants import meets_regular_metric_floor, parse_settings_json
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
 
 logger = logging.getLogger("BrainClient")
@@ -1663,14 +1664,7 @@ class BrainSubmitAPIMixin:
                 for r in eligible_rows:
                     d = dict(r)
                     if "settings" not in d:
-                        raw_sj = d.get("settings_json")
-                        if isinstance(raw_sj, str) and raw_sj.strip():
-                            try:
-                                d["settings"] = json.loads(raw_sj)
-                            except Exception:
-                                d["settings"] = {}
-                        else:
-                            d["settings"] = {}
+                        d["settings"] = parse_settings_json(d.get("settings_json"))
                     _as_dicts.append(d)
                 from worldquant_brain.consultant_rules import LIVE_Q4_2026_PYRAMID_MULTIPLIERS
                 _live_pyr_map: dict[tuple[str, int, str], float] = dict(LIVE_Q4_2026_PYRAMID_MULTIPLIERS)
@@ -1755,6 +1749,9 @@ class BrainSubmitAPIMixin:
                     }
                     for _d in _enriched_dicts:
                         _aid_p = str(_d.get("alpha_id") or "")
+                        _sett_d = _d.get("settings") if isinstance(_d.get("settings"), dict) else {}
+                        _reg_d = str(_d.get("region") or _sett_d.get("region") or "USA").strip().upper()
+                        _dly_d = safe_int(_d.get("delay") if _d.get("delay") is not None else _sett_d.get("delay"), 1)
                         _sh_d = safe_float(_d.get("sharpe"), 0.0)
                         _fit_d = safe_float(_d.get("fitness"), 0.0)
                         _to_d = safe_float(_d.get("turnover"), 0.0)
@@ -1768,7 +1765,15 @@ class BrainSubmitAPIMixin:
                             if _aid_p:
                                 _p221_park_corr.append(_aid_p)
                             continue
-                        if _sh_d >= 1.58 and _fit_d >= _p221_fallback_fit:
+                        if meets_regular_metric_floor(
+                            _sh_d,
+                            _fit_d,
+                            max(0.01, _to_d),
+                            region=_reg_d,
+                            delay=_dly_d,
+                            consultant_mode=True,
+                            min_fitness=_p221_fallback_fit,
+                        ) or (_reg_d != "CHN" and _sh_d >= 1.58 and _fit_d >= _p221_fallback_fit):
                             _tier_a_ok = (
                                 _fit_d >= _p214_min_fit
                                 and (_pc_abs is None or _pc_abs < _p214_max_pc)
@@ -1794,9 +1799,6 @@ class BrainSubmitAPIMixin:
                             _p320_drop_counts["low_sharpe"] += 1
                         elif _fit_d < _p221_fallback_fit:
                             _p320_drop_counts["low_fitness"] += 1
-                        _sett_d = _d.get("settings") if isinstance(_d.get("settings"), dict) else {}
-                        _reg_d = str(_d.get("region") or _sett_d.get("region") or "USA").strip().upper()
-                        _dly_d = safe_int(_d.get("delay") if _d.get("delay") is not None else _sett_d.get("delay"), 1)
                         _admitted_pp = False
                         if (
                             (_reg_d, _dly_d) in _p210_themes

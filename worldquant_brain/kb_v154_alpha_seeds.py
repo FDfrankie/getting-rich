@@ -8,7 +8,6 @@ from __future__ import annotations
 from typing import Any
 
 V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
-    # --- 1. Option Implied Volatility Surface, Skew, Kurtosis & Vol-of-Vol (RFS 2026 / JOD 2026 / JFE 2026) ---
     {
         "name": "v154_opt_iv_skew_term_structure_60_180",
         "domain": "option8",
@@ -64,7 +63,6 @@ V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
         "expression": "-1 * group_rank(ts_backfill(pcr_oi_30, 5) - ts_backfill(pcr_oi_180, 5), sector)",
         "paper_theme": "Option open-interest term structure predicting cross-sectional returns (Mgmt Sci 2026)",
     },
-    # --- 2. Credit, Leverage Deviation (VDOL) & Solvency Risk Premia (JFR 2025 / JF 2026 / RFS 2026) ---
     {
         "name": "v154_fund_leverage_deviation_vdol",
         "domain": "fundamental6",
@@ -120,7 +118,6 @@ V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
         "expression": "group_rank(ts_backfill((equity + 0.3 * sga) / cap, 60), industry)",
         "paper_theme": "Intangible & organizational capital value factor revival (FAJ/JFE 2025-2026)",
     },
-    # --- 3. Analyst Revision & Sticky Expectations (JBFA 2025 / JFE 2026) ---
     {
         "name": "v154_anl4_eps_cap_scale_clean",
         "domain": "analyst4",
@@ -143,7 +140,6 @@ V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
         "expression": "group_rank(ts_delta(ts_backfill(est_eps, 20), 20) / close, industry) - 0.5 * group_rank(ts_sum(returns, 20), industry)",
         "paper_theme": "Sticky analyst expectations vs price reaction lag (JBFA 2025)",
     },
-    # --- 4. Demand Elasticity, Crowding-Aware Volatility Timing & Tail Risk (JFE 2026 / JPM 2026 / IJF 2026) ---
     {
         "name": "v154_pv_crowding_dampened_momentum",
         "domain": "pv1",
@@ -210,7 +206,6 @@ V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
         "expression": "-1 * group_rank(ts_skewness(returns, 60), industry)",
         "paper_theme": "Idiosyncratic return skewness & lottery-demand reversal (Consultant unlocked ts_skewness)",
     },
-    # --- 5. Risk Model / Beta Term Structure & Systemic Risk (model51 / model16) ---
     {
         "name": "v154_mdl51_beta_term_structure",
         "domain": "model51",
@@ -244,7 +239,6 @@ V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
         "expression": "group_rank(ts_backfill(fscore_bfl_quality, 21), subindustry) + group_rank(ts_backfill(analyst_revision_rank_derivative, 21), subindustry)",
         "paper_theme": "Factor-zoo SDF synthesis: quality + revision composite (JFE 2026)",
     },
-    # --- 6. Event-Gated News & Social Media Attention Shocks (news12 / socialmedia12) ---
     {
         "name": "v154_scl12_buzz_stability_gated",
         "domain": "socialmedia12",
@@ -256,7 +250,6 @@ V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
         "expression": "trade_when(ts_rank(ts_backfill(scl12_buzz, 5), 60) > 0.66, -1 * group_rank(ts_std_dev(ts_backfill(scl12_buzz, 5), 10), subindustry), -1)",
         "paper_theme": "Distributional attention-spike gate (<33% duty cycle) + buzz stability (Official KB + JFE)",
     },
-    # --- 7. Multi-Region Cross-Border & Double-Neutralization Consultant Templates (GLB / EUR / ASI / KOR / TWN / CHN) ---
     {
         "name": "v154_glb_eur_country_industry_quality_consultant",
         "domain": "fundamental6",
@@ -291,7 +284,6 @@ V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
         "expression": "-1 * group_rank(ts_decay_linear(ts_delta(close, 5) / (close * (ts_std_dev(returns, 10) + 0.001)), 6), subindustry)",
         "paper_theme": "Volatility-scaled conditional reversal for CHN/ASI D0-D1 (Official KB #309)",
     },
-    # --- P81 KB v154 <5-op Peer Lead-Lag, Non-USA Intraday/Overnight, Options IV Skew/VRP/PEAD ---
     {
         "name": "v154_peer_supply_chain_leadlag_residual",
         "domain": "pv1",
@@ -326,7 +318,6 @@ V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
         "expression": "group_rank(ts_mean(historical_volatility_60 - implied_volatility_mean_60, 10), sector)",
         "paper_theme": "Options variance risk premium (VRP) net of realized volatility (KB v154)",
     },
-    # --- P83 Global 11-Region <4-op Full-Corpus Weapons (MAX, IVOL, Amihud, Skewness, Accruals x Revision, Vector Coverage) ---
     {
         "name": "v154_p83_lottery_max_effect",
         "domain": "pv1",
@@ -399,7 +390,6 @@ V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
         "expression": "-group_rank(group_backfill(vec_stddev(anl4_afv4_eps_mean), subindustry, 20), subindustry)",
         "paper_theme": "Vector Data Fields vec_stddev + group_backfill dispersion premium",
     },
-    # --- P91 Crypto -> BRAIN <4-op Pure-PV1 Non-US Pyramid Seeds ---
     {
         "name": "p91_pv1_gk_range_vol_stability",
         "domain": "pv1",

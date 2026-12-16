@@ -17,7 +17,6 @@ if str(ROOT) not in sys.path:
 def _make_trend_ohlcv(n: int = 320, *, breakout_at: int | None = 180) -> pd.DataFrame:
     idx = pd.date_range("2026-01-01 00:00:00+00:00", periods=n, freq="4h")
     close = np.full(n, 100.0, dtype=np.float64)
-    # Create clean sustained uptrend starting at bar 140, with breakout spike at breakout_at
     for i in range(140, n):
         close[i] = 100.0 + (i - 140) * 0.6
     if breakout_at is not None and breakout_at < n:
@@ -45,7 +44,6 @@ def test_donchian_trend_4h_strict_causality_er_filter_and_exit_signal():
     df_a = _make_trend_ohlcv(300)
     df_b = df_a.copy()
     cut = 220
-    # Perturb future bars strictly after `cut`
     df_b.iloc[cut + 1 :, df_b.columns.get_loc("Close")] *= 0.65
     df_b.iloc[cut + 1 :, df_b.columns.get_loc("High")] *= 0.65
     df_b.iloc[cut + 1 :, df_b.columns.get_loc("Low")] *= 0.65
@@ -55,7 +53,6 @@ def test_donchian_trend_4h_strict_causality_er_filter_and_exit_signal():
     for col in ("signal", "exit_signal", "efficiency_ratio", "vol_leverage", "ATR_PCT"):
         np.testing.assert_allclose(sig_a[col].iloc[: cut + 1].to_numpy(), sig_b[col].iloc[: cut + 1].to_numpy(), rtol=0, atol=1e-12)
 
-    # Choppy alternating series must yield low ER (< 0.20) and zero signals
     idx_chop = pd.date_range("2026-01-01 00:00:00+00:00", periods=160, freq="4h")
     alt = np.array([100.0 + (1.0 if i % 2 == 0 else -1.0) for i in range(160)], dtype=np.float64)
     df_chop = pd.DataFrame(
@@ -65,7 +62,6 @@ def test_donchian_trend_4h_strict_causality_er_filter_and_exit_signal():
     sig_chop = strat.generate_signals(df_chop)
     assert (sig_chop["signal"] == 0.0).all()
 
-    # Channel exit triggers when close breaks below 15-bar low
     df_exit = _make_trend_ohlcv(240)
     df_exit.iloc[235:, df_exit.columns.get_loc("Close")] = 110.0
     df_exit.iloc[235:, df_exit.columns.get_loc("Low")] = 109.0
@@ -107,12 +103,8 @@ def test_walkforward_partial_tp_counts_one_roundtrip_and_no_same_bar_ambush_tp()
             "Volume": np.full(n, 100.0),
         }
     )
-    # Bar 106 (fill bar) penetrates 100*(1-2bps)=99.98 AND shoots high=105 (above TP=102!).
-    # Same-bar TP MUST NOT trigger on fill bar 106.
     df.loc[106, ["Open", "High", "Low", "Close"]] = [100.0, 105.0, 99.90, 100.4]
-    # Bar 110 hits partial TP (101.0)
     df.loc[110, ["Open", "High", "Low", "Close"]] = [100.4, 101.1, 100.3, 100.9]
-    # Bar 115 hits full TP (102.0) -> entire lifecycle must still count as 1 round-trip trade!
     df.loc[115, ["Open", "High", "Low", "Close"]] = [100.9, 102.1, 100.8, 102.0]
 
     m = simulate_walkforward_oos(
@@ -143,7 +135,7 @@ def test_walkforward_be_stop_charges_taker_and_runs_cta_4h():
 
         def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
             out = df.copy()
-            out["ATR_PCT"] = 0.01  # 1% ATR
+            out["ATR_PCT"] = 0.01
             out["signal"] = 0.0
             out.loc[out.index[105], "signal"] = 1.0
             return out
@@ -158,9 +150,7 @@ def test_walkforward_be_stop_charges_taker_and_runs_cta_4h():
             "Volume": np.full(n, 100.0),
         }
     )
-    # Bar 106 reaches 1.7x ATR (101.7) -> arms BE lock at 100.12
     df.loc[106, ["Open", "High", "Low", "Close"]] = [100.2, 101.7, 100.1, 101.0]
-    # Bar 108 stops out at 100.12 -> raw +12 bps minus Maker+slip entry (2.3bps) minus Taker+slip stop (8bps) = ~+1.7bps (< +7.7bps if Maker were falsely used!)
     df.loc[108, ["Open", "High", "Low", "Close"]] = [100.5, 100.5, 99.8, 100.0]
 
     m = simulate_walkforward_oos(
@@ -177,7 +167,6 @@ def test_walkforward_be_stop_charges_taker_and_runs_cta_4h():
     assert m.trades == 1
     assert 0.05 <= m.total_fees_pct <= 0.15, f"Expected ~10.3bps round-trip fees (entry 2.3 + taker stop 8.0), got {m.total_fees_pct}%"
 
-    # Also verify DonchianTrend4hStrategy runs cleanly through simulate_walkforward_oos on 4h
     df_cta = _make_trend_ohlcv(420, breakout_at=180)
     m_cta = simulate_walkforward_oos(
         df_cta,
@@ -208,16 +197,13 @@ def test_bot_runner_cta_4h_profile_chandelier_exit_and_paper_order_type(tmp_path
     assert isinstance(bot.strategy, DonchianTrend4hStrategy)
     assert getattr(bot.strategy, "bypass_external_regime_filter", False) is True
 
-    # Chandelier stop ratchets using trail_atr_mult=3.5 and keeps TP=0.0 (uncapped upside)
-    # Also verify DonchianTrend4hStrategy's max_stop_loss_pct=0.12 allows a 6% initial stop (94.0) without 3.5% clamping
     bot.entry_price = 100.0
     bot._init_or_ratchet_stops("LONG", 100.0, 2.0)
     assert bot.active_take_profit == 0.0
-    assert abs(bot.active_stop_loss - 98.5) < 1e-6  # P172_MANDATORY_HARD_SL_GUARD: 1.5% hard SL cap
+    assert abs(bot.active_stop_loss - 98.5) < 1e-6
     bot._init_or_ratchet_stops("LONG", 110.0, 2.0)
-    assert abs(bot.active_stop_loss - (110.0 - 3.5 * 2.0)) < 1e-6  # 103.0
+    assert abs(bot.active_stop_loss - (110.0 - 3.5 * 2.0)) < 1e-6
 
-    # Paper Maker order must record order_type="LIMIT" in SQLite
     bot.execute_paper_order("BUY", 1.0, 100.0, reason="Test CTA Entry", prefer_maker=True)
     conn = sqlite3.connect(str(tmp_path / "p78_bot.db"))
     row = conn.execute("SELECT order_type, fee FROM orders ORDER BY id DESC LIMIT 1").fetchone()
@@ -226,7 +212,6 @@ def test_bot_runner_cta_4h_profile_chandelier_exit_and_paper_order_type(tmp_path
     assert row[0] == "LIMIT"
     assert abs(float(row[1]) - 0.02) < 1e-6
 
-    # Channel exit_signal=1 closes LONG position inside step() and bypasses 1h regime filter
     idx = pd.date_range("2026-01-01 00:00:00+00:00", periods=40, freq="4h")
     df = pd.DataFrame(
         {

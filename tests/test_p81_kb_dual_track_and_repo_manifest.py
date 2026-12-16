@@ -49,18 +49,15 @@ def test_derivative_column_alias_normalization_and_strategy_usage():
     assert "open_interest" in norm_u.columns and "OPEN_INTEREST" in norm_u.columns
     assert np.allclose(norm_u["funding_rate"], norm_u["FUNDING_RATE_8H"])
 
-    # PerpCarryBasisStrategy must recognize FUNDING_RATE_8H without proxy fallback
     est = PerpCarryBasisStrategy.estimate_funding_and_basis(raw_upper)
     assert bool(est["funding_is_proxy"].iloc[-1]) is False
 
-    # Reverse alias check: lowercase -> uppercase
     raw_lower = _sample_ohlcv(200, with_derivs=False)
     raw_lower["funding_rate"] = 0.0002
     raw_lower["open_interest"] = 2_500_000.0
     norm_l = normalize_derivative_columns(raw_lower)
     assert "FUNDING_RATE_8H" in norm_l.columns and "OPEN_INTEREST" in norm_l.columns
 
-    # CrossSectionalCryptoAlpha handles uppercase-only inputs cleanly via normalization
     panel = {
         "BTC/USDT": _sample_ohlcv(200, base_px=60000.0, trend=0.001, with_derivs=True),
         "ETH/USDT": _sample_ohlcv(200, base_px=3000.0, trend=0.002, with_derivs=True),
@@ -80,7 +77,6 @@ def test_donchian_4h_cta_oi_funding_btc_filter_and_maker_metadata():
     assert strat.limit_timeout_minutes in (25, 45)
 
     df_alt = _sample_ohlcv(140, base_px=100.0, trend=0.004, with_derivs=True)
-    # Force an upside breakout on last bar under SHORT_COVER + high funding vs FRESH_LONG + neutral funding
     df_alt.loc[df_alt.index[-1], "Close"] = df_alt["High"].iloc[-31:-1].max() * 1.05
     df_alt.loc[df_alt.index[-1], "High"] = df_alt["Close"].iloc[-1] * 1.005
 
@@ -115,7 +111,6 @@ def test_bailey_lopez_de_prado_dsr_gate_and_cluster_tiebreak():
     assert 0.0 < dsr_many["dsr_prob"] < dsr_single["dsr_prob"] <= 1.0
     assert dsr_many["expected_max_sr"] > dsr_single["expected_max_sr"]
 
-    # When two families tie on peak Sharpe, lower-n_trials (higher DSR) ranks first
     cands = [
         {"alpha_id": "OVER_TRIAL", "expression": "rank(a / b)", "sharpe": 2.00, "fitness": 1.60, "turnover": 0.15, "margin": 0.001, "n_trials": 500},
         {"alpha_id": "CLEAN_TRIAL", "expression": "group_rank(c / d, industry)", "sharpe": 2.00, "fitness": 1.50, "turnover": 0.15, "margin": 0.001, "n_trials": 2},

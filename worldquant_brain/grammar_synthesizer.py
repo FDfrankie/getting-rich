@@ -5,24 +5,16 @@ import os
 import re
 from typing import Sequence
 
+from worldquant_brain.shared_constants import (
+    VECTOR_PREFIX_RE as _VECTOR_PREFIX_RE,
+    get_orthogonal_operator,
+    wrap_chn_limit_guard as _wrap_chn,
+    wrap_field_with_vec_and_backfill as _wrap_field,
+)
 from worldquant_brain.throughput_and_prescreen import PreFlightAlphaScreener
 
-_VECTOR_PREFIX_RE = re.compile(r"^vec:\s*(.+)$", re.IGNORECASE)
 _SPACE_RE = re.compile(r"\s+")
 _NUM_LIT_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
-
-
-def _wrap_field(raw_field: str, *, backfill: int = 60, vec_op: str = "vec_avg") -> str:
-    f = str(raw_field or "").strip()
-    m = _VECTOR_PREFIX_RE.match(f)
-    inner = f"{vec_op}({m.group(1).strip()})" if m else f
-    return f"ts_backfill({inner}, {int(backfill)})" if backfill > 0 else inner
-
-
-def _wrap_chn(expr: str, region: str) -> str:
-    if str(region or "").upper() == "CHN" and "0.095" not in expr:
-        return f"trade_when(and(less(abs(returns), 0.095), greater(volume, 0)), {expr}, -1)"
-    return expr
 
 
 def _pp_ok(expr: str) -> bool:
@@ -239,7 +231,7 @@ def synthesize_regular_grammar(
     o2 = orth_targets[((variant // 10) + 2) % len(orth_targets)]
     orth_mode = (variant // 3) % 3
     if orth_mode == 0:
-        orth_op = "regression_neut" if use_expert else "vector_neut"
+        orth_op = get_orthogonal_operator() if use_expert else "vector_neut"
         orth_expr = f"{orth_op}(winsorize(rank({core}), std=3.0), {o1})"
     elif orth_mode == 1:
         orth_expr = f"vector_neut(vector_neut(winsorize(rank({core}), std=3.0), {o1}), {o2})"

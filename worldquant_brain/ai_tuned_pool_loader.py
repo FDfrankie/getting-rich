@@ -27,6 +27,7 @@ _DEFAULT_POOL_DIR = Path(__file__).resolve().parents[1] / "ai_tuned_alphas"
 
 _MAX_TRADE_REQUIRED_REGIONS = frozenset({"ASI", "CHN", "JPN", "HKG", "KOR", "TWN"})
 _LOCKED_POOL_REGIONS = frozenset({"KOR", "TWN", "HKG", "AMR"})
+_USA_ONLY_UNIVERSE_FLAGS = frozenset({"top200", "top500", "top1000", "top2000", "top3000", "topsp500", "minvol1m"})
 
 
 def _is_region_locked(region: str) -> bool:
@@ -332,8 +333,10 @@ def load_ai_tuned_pool_batch(
                 _file_unseen_regions.add(sett["region"])
                 if _excl_set and sett["region"] in _excl_set:
                     continue
+                _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
+                if sett["region"] != "USA" and (_toks & _USA_ONLY_UNIVERSE_FLAGS):
+                    continue
                 if quarantined_fields:
-                    _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
                     if any((sett["region"], t) in quarantined_fields or ("ALL", t) in quarantined_fields for t in _toks):
                         continue
                 compat_ok, _ = is_expression_region_compatible(sett["region"], expr, field_index)

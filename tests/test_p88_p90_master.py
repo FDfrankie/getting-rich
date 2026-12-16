@@ -32,7 +32,7 @@ def _make_ohlcv(n: int = 200, crash_at: int | None = None) -> pd.DataFrame:
         "Low": prices * 0.992,
         "Close": prices,
         "Volume": np.full(n, 1000.0),
-        "TakerBuyBaseVol": np.full(n, 300.0),  # strong selling pressure
+        "TakerBuyBaseVol": np.full(n, 300.0),
         "OI_QUADRANT": "LIQ_FLUSH",
         "FUNDING_RATE_8H": -0.0005,
         "DVOL_ZSCORE": 2.8,
@@ -61,22 +61,18 @@ def test_p89_local_fastexpr_strict_delay1_causality_and_self_corr(tmp_path):
 
     expr = "-rank(ts_delta(close, 5))"
     a1 = evaluate_fastexpr(expr, panel)
-    # Perturb future bar t+1..end and verify bar 0..100 is bit-for-bit identical
     close_pert = close.copy()
     close_pert.iloc[101:] *= 1.5
     a2 = evaluate_fastexpr(expr, {"close": close_pert, "volume": vol})
     pd.testing.assert_frame_equal(a1.iloc[:101], a2.iloc[:101])
 
-    # Unsafe AST rejection
     with pytest.raises(ValueError):
         validate_fastexpr_ast("__import__('os').system('echo hi')")
 
-    # Self-correlation filter rejects identical clone
     net_ret, _ = backtest_local_alpha(a1, close)
     res = prescreen_candidates([expr], panel, vault_returns={"v1": net_ret}, min_sharpe=-10.0, min_fitness=-10.0, min_turnover=0.0, max_turnover=2.0, max_self_corr=0.50)
     assert len(res) == 1 and (not res[0].passed) and "self_corr" in res[0].reason
 
-    # SQLite queue isolated to tmp_path
     db = tmp_path / "queue.db"
     passed_res = prescreen_candidates([expr], panel, min_sharpe=-10.0, min_fitness=-10.0, min_turnover=0.0, max_turnover=2.0)
     assert enqueue_prescreened_candidates(db, passed_res) == 1

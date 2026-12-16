@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.package_for_review import (
+from scripts.quant_ops_cli import (
     build_package,
     check_forbidden_rules,
     scan_for_secrets,
@@ -28,17 +28,15 @@ def test_check_forbidden_rules():
     with pytest.raises(ValueError, match="forbidden directory component"):
         check_forbidden_rules(Path("crypto_trading/__pycache__/module.cpython-310.pyc"))
 
-    # Valid file should not raise
     check_forbidden_rules(Path("crypto_trading/models.py"))
 
 
 def test_scan_for_secrets(tmp_path: Path):
     clean_file = tmp_path / "clean.py"
     clean_file.write_text("a = 1\nb = 'hello'", encoding="utf-8")
-    scan_for_secrets(clean_file)  # Should pass
+    scan_for_secrets(clean_file)
 
     leaky_file = tmp_path / "leak.py"
-    # 拆開關鍵字以避免 package_for_review 掃描自身測試檔時誤報
     k_name = "secret" + "_key"
     leaky_file.write_text(f"{k_name} = 'abcdef1234567890abcdef1234567890'", encoding="utf-8")
     with pytest.raises(ValueError, match="potential secret"):
@@ -46,14 +44,12 @@ def test_scan_for_secrets(tmp_path: Path):
 
 
 def test_build_package_generates_manifest(tmp_path: Path):
-    # Setup dummy project dir
     proj_dir = tmp_path / "proj"
     proj_dir.mkdir()
     (proj_dir / "main.py").write_text("print('hello world')", encoding="utf-8")
     (proj_dir / "README.md").write_text("# Test Readme", encoding="utf-8")
     (proj_dir / ".env.example").write_text("KEY=", encoding="utf-8")
 
-    # Add forbidden items that should be excluded
     forbidden_db = proj_dir / "test.db"
     forbidden_db.write_bytes(b"sqlite sqlite")
     git_dir = proj_dir / ".git"

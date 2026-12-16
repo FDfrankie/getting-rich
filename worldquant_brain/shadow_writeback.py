@@ -112,7 +112,6 @@ def record_simulation_shadow(
         checks_passed = bool(met.get("checks_passed", False))
         failed_checks = [str(c).upper() for c in (met.get("failed_checks") or []) if c]
 
-        # Build ParetoObjectiveVector (shadow-only; missing or non-finite metrics remain UNKNOWN)
         if (
             sharpe is not None
             and fitness is not None

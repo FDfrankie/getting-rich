@@ -17,7 +17,6 @@ class TestP8SmartAlphaSearch(unittest.TestCase):
         expr = "ts_zscore(ts_backfill(model16_alpha, 20), 60)"
         variants = _log_window_variants(expr, prefer_larger=True)
         self.assertTrue(variants)
-        # Note: _TS_WIN_RE matches ts_zscore(..., 60) -> should jump to 120, 252
         self.assertTrue(any("120" in v or "252" in v for v in variants))
         for v in variants:
             self.assertNotIn(".", v.split(",")[-1])
@@ -60,7 +59,6 @@ class TestP8SmartAlphaSearch(unittest.TestCase):
         self.assertEqual(_field_family_prefix("news18_sent_7d"), "news18_sent")
         with tempfile.TemporaryDirectory() as td:
             funnel = TwoStageAlphaFunnel(str(Path(td) / "vault.db"))
-            # 3 weak results in news18_sent family -> should trigger early-stop
             funnel.ingest_results(
                 [
                     {
@@ -81,7 +79,6 @@ class TestP8SmartAlphaSearch(unittest.TestCase):
                 {"news18": ["news18_sent_30d", "news18_sent_90d", "news18_vol_20d"]},
                 batch_size=3,
             )
-            # Only news18_vol_20d should be scheduled; dead news18_sent_* family must be skipped
             self.assertTrue(all("news18_sent_" not in item["expression"] for item in batch))
             self.assertTrue(any("news18_vol_20d" in item["expression"] for item in batch))
 

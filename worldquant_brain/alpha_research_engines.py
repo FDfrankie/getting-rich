@@ -61,7 +61,6 @@ def compute_dico_similarity_penalty(
             sim = inter / float(union)
             if sim > max_sim:
                 max_sim = sim
-    # Only penalize strongly once similarity exceeds 0.60
     if max_sim <= 0.60:
         return round(max_sim * 10.0, 2)
     excess = (max_sim - 0.60) / 0.40
@@ -155,7 +154,6 @@ def warm_start_structural_mutate(
         mutated = re.sub(rf"\b{re.escape(src)}\b", random.choice(field_swaps[src]), mutated, count=1)
         swapped = True
         break
-    # Perturb window constants safely across extended & prime horizons to break crowd correlation
     nums = re.findall(r"\b(3|5|7|8|10|11|13|15|17|19|20|23|29|30|31|37|40|43|53|60|63|73|89|90|107|120|127|157|180|240)\b", mutated)
     if nums:
         old_w = random.choice(nums)
@@ -166,7 +164,6 @@ def warm_start_structural_mutate(
         if choices:
             mutated = re.sub(rf"\b{old_w}\b", random.choice(choices), mutated, count=1)
             swapped = True
-    # Perturb hump parameter when present
     hm = re.search(r"hump=(0\.005|0\.008|0\.01|0\.012|0\.015|0\.02)\b", mutated)
     if hm:
         old_h = hm.group(1)
@@ -262,7 +259,6 @@ class DomainBanditAllocator:
             if dom in counts:
                 counts[dom] += 1
                 sums[dom] += float(rew)
-        # Ensure every domain is explored at least once in the sliding window
         unexplored = [d for d in self.domains if counts[d] == 0]
         if unexplored:
             return unexplored[0]
@@ -306,7 +302,6 @@ class FormulaMCTSSearch:
         avg_r = self.subtree_rewards.get(key, 0.0) / max(1, cnt)
         if avg_r >= 0.65:
             return 0.0
-        # Frequent low-reward subtree avoidance (preserves small exploration floor)
         return min(0.45, 0.08 * (cnt - self.subtree_avoidance_threshold + 1))
 
     def select_branch(self, domain: str) -> tuple[str, str, str]:

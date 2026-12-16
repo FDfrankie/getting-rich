@@ -65,11 +65,9 @@ class TestScoreTrackerAndReserveSelector(unittest.TestCase):
                 "status": "BRAIN_COMPLETE",
             },
         ]
-        # Default mode picks HIGH_GEM first
         batch_default = select_daily_candidates(cands, top_k=1, formal_submission_count=0, reserve_high_value=False)
         self.assertEqual(batch_default.selected[0].alpha_id, "HIGH_GEM")
 
-        # Reserve mode skips POOL_DEGRADING_HIGH_CORR (corr >= 0.50), picks LOW_PASS, and saves HIGH_GEM
         batch_reserve = select_daily_candidates(cands, top_k=1, formal_submission_count=0, reserve_high_value=True)
         self.assertEqual(batch_reserve.selected[0].alpha_id, "LOW_PASS")
         self.assertEqual(batch_reserve.selected[0].selection_type, "CHALLENGE_LOWEST_QUALIFYING")

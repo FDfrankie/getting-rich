@@ -47,7 +47,6 @@ def test_p86_donchian_gk_vol_squeeze_taker_hurst_cusum_weekend_and_deribit_guard
     assert strat.entry_style == "post_only_maker_pullback"
     assert strat.pullback_atr_mult == 0.20
 
-    # Friday 08:00 UTC (±2h) triggers Deribit expiry gamma throttle offline
     fri_08 = "2026-12-04T08:00:00Z"
     tue_12 = "2026-12-01T12:00:00Z"
     assert is_deribit_expiry_gamma_window(fri_08) is True
@@ -57,7 +56,6 @@ def test_p86_donchian_gk_vol_squeeze_taker_hurst_cusum_weekend_and_deribit_guard
     assert snap["throttle_multiplier"] == 0.5
 
     df = _make_ohlcv(260, trend=0.004, vol=0.004, start="2026-01-05")
-    # Force an upside breakout on last bar under opposing vs aligned taker flow and squeeze spike
     prev_hi = float(df["High"].iloc[-31:-1].max())
     df.loc[df.index[-1], "Close"] = prev_hi * 1.04
     df.loc[df.index[-1], "High"] = prev_hi * 1.05
@@ -66,11 +64,9 @@ def test_p86_donchian_gk_vol_squeeze_taker_hurst_cusum_weekend_and_deribit_guard
     for col in ("gk_ann_vol", "vol_squeeze_ratio", "taker_imbalance", "hurst_exp", "cusum_score", "is_utc_weekend", "dvol_zscore"):
         assert col in out_ok.columns
 
-    # Extreme DVOL z-score (> 2.0) throttles signal magnitude by 50%
     out_dvol = strat.generate_signals(df, dvol_zscore=2.5)
     assert abs(float(out_ok["signal"].iloc[-1])) > abs(float(out_dvol["signal"].iloc[-1]))
 
-    # Parabolic volatility-squeeze spike (> 2.2) throttles signal magnitude
     df_sq = df.copy()
     for k in range(-5, 0):
         c_k = float(df_sq.iloc[k]["Close"])
@@ -91,7 +87,6 @@ def test_p86_regime_adaptive_router_causality_routing_and_neutral_sleeve() -> No
     assert "router_regime" in out_t.columns
     assert str(out_t["router_regime"].iloc[-1]) == "TREND"
 
-    # Strict causality: mutating future bars t+1..N cannot change outputs on bars 0..t
     cutoff = 200
     df_perturbed = df_trend.copy()
     df_perturbed.iloc[cutoff + 1 :, df_perturbed.columns.get_loc("Close")] *= 2.5
@@ -106,7 +101,6 @@ def test_p86_regime_adaptive_router_causality_routing_and_neutral_sleeve() -> No
     )
     assert list(out_t["router_regime"].iloc[: cutoff + 1]) == list(out_p["router_regime"].iloc[: cutoff + 1])
 
-    # Choppy alternating series routes to CHOP
     rng = np.random.default_rng(7)
     idx_c = pd.date_range("2026-01-01", periods=260, freq="4h", tz="UTC")
     osc = 100.0 + np.sin(np.arange(260) * 1.4) * 3.0 + rng.normal(0.0, 0.2, 260)
@@ -123,7 +117,6 @@ def test_p86_regime_adaptive_router_causality_routing_and_neutral_sleeve() -> No
     out_c = router.generate_signals(df_chop)
     assert str(out_c["router_regime"].iloc[-1]) == "CHOP"
 
-    # Neutral sleeve weights combine CrossSectionalCryptoAlpha + PerpCarryBasis across multi-coin universe
     uni = {
         sym: _make_ohlcv(220, trend=0.001 * (idx_i - 2), vol=0.008)
         for idx_i, sym in enumerate(DEFAULT_LIQUID_UNIVERSE[:6])
@@ -178,7 +171,6 @@ def test_p86_gdrive_sync_dynamic_db_path_and_prejudge_whitelist(tmp_path: pathli
     assert "ETHUSDT" in syms
     assert "SOLUSDT" not in syms
 
-    # Even if corrupted manually with a REJECT row, loader strips REJECT
     data["profiles"].append({"strategy_name": "cta_trend_4h", "symbol": "SOLUSDT", "timeframe": "4h", "verdict": "REJECT"})
     whitelist_path.write_text(json.dumps(data), encoding="utf-8")
     loaded = load_approved_crypto_profiles(whitelist_path)

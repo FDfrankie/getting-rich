@@ -54,14 +54,14 @@ class TunableParam:
     """Represents a single tunable numeric parameter inside an expression or settings."""
 
     name: str
-    location: str  # "EXPRESSION" or "SETTING"
+    location: str
     current: float
     low: float
     high: float
     is_int: bool
     span_start: int = -1
     span_end: int = -1
-    role: str = "WINDOW"  # WINDOW | HUMP | STD | EXPONENT | WEIGHT | DECAY | TRUNCATION
+    role: str = "WINDOW"
 
     def format_value(self, value: float) -> str:
         if self.is_int:
@@ -105,7 +105,6 @@ def extract_tunable_parameters(
     expr = str(expression or "")
     params: list[TunableParam] = []
 
-    # 1. Named keyword parameters: hump=..., std=...
     for m in re.finditer(r"\b(hump|std)\s*=\s*(\d+(?:\.\d+)?)", expr):
         kw = m.group(1).lower()
         val = float(m.group(2))
@@ -115,7 +114,6 @@ def extract_tunable_parameters(
         else:
             params.append(TunableParam(f"expr_std_{s_idx}", "EXPRESSION", val, 2.0, 5.0, False, s_idx, e_idx, "STD"))
 
-    # Balanced-parenthesis helper to locate top-level arguments inside nested calls
     def _top_level_arg_spans(text: str, open_paren_idx: int) -> list[tuple[int, int]]:
         depth = 0
         arg_start = open_paren_idx + 1
@@ -136,7 +134,6 @@ def extract_tunable_parameters(
 
     used_spans = {(p.span_start, p.span_end) for p in params}
 
-    # 2. Time-series integer windows (works even with nested sub-expressions)
     for m in re.finditer(r"\b(ts_[a-z_]+)\s*\(", expr):
         op = m.group(1).lower()
         open_idx = m.end() - 1
@@ -155,7 +152,6 @@ def extract_tunable_parameters(
             hi = float(min(252, max(60, val * 3)))
             params.append(TunableParam(f"expr_{op}_w_{s_idx}", "EXPRESSION", float(val), lo, hi, True, s_idx, e_idx, "WINDOW"))
 
-    # 3. signed_power exponent (works even with nested sub-expressions)
     for m in re.finditer(r"\bsigned_power\s*\(", expr):
         open_idx = m.end() - 1
         args = _top_level_arg_spans(expr, open_idx)
@@ -171,7 +167,6 @@ def extract_tunable_parameters(
                     val = float(nm.group(1))
                     params.append(TunableParam(f"expr_power_{s_idx}", "EXPRESSION", val, 0.25, 2.5, False, s_idx, e_idx, "EXPONENT"))
 
-    # 4. Simulation settings: decay & truncation
     sett = dict(settings or {})
     if "decay" in sett and sett["decay"] is not None:
         d_val = float(int(sett["decay"]))
@@ -208,7 +203,6 @@ def compute_alpha_composite_score(metrics: Mapping[str, Any]) -> float:
     margin = metrics.get("margin")
     m_bps = (float(margin) * 10000.0) if (margin is not None and abs(float(margin)) < 0.5) else float(margin or 0.0)
 
-    # Penalize extreme turnover (>0.45 or <0.01) softly while rewarding Sharpe/Fitness/Margin
     to_pen = 0.0
     if to > 0.45:
         to_pen = (to - 0.45) * 2.5
@@ -314,7 +308,6 @@ def propose_multi_param_tuning_candidates(
             break
         prior = obs_by_param.get(p.name)
 
-        # 1. If we already observed a delta for this parameter -> Directional Coordinate Ascent
         if prior is not None:
             direction = prior.recommended_direction
             if direction == "UPPER" and p.current < p.high:
@@ -325,7 +318,6 @@ def propose_multi_param_tuning_candidates(
                 _emit(p, step_val, SearchMethod.COORDINATE_ASCENT, f"COORD_ASCENT_DOWN:{p.name}")
             continue
 
-        # 2. Monotonic failure constraints -> Binary Search
         if any("TURNOVER" in c for c in failed) and p.role in ("DECAY", "HUMP"):
             to = float(base_metrics.get("turnover") or 0.35)
             target = (p.current + p.high) / 2.0 if to >= 0.30 else (p.low + p.current) / 2.0
@@ -337,7 +329,6 @@ def propose_multi_param_tuning_candidates(
             _emit(p, target, SearchMethod.BINARY, f"BINARY_WEIGHT:{p.name}")
             continue
 
-        # 3. Unimodal exploration (or polishing an already-passing alpha) -> Ternary Search (m1, m2)
         m1, m2 = ternary_search_points(p.low, p.high, is_int=p.is_int)
         _emit(p, m1, SearchMethod.TERNARY, f"TERNARY_M1:{p.name}")
         if len(candidates) < max_candidates:
@@ -399,14 +390,12 @@ class WinnerOnlyFamilyPool:
             self.records[alpha_id] = rec
             return rec
 
-        # Find current family champion (if any)
         current_champ = next(
             (r for r in self.records.values() if r.structural_hash == sh and r.disposition == PoolDisposition.SUBMITTABLE_BEST),
             None,
         )
         if current_champ is None or score > current_champ.composite_score:
             if current_champ is not None:
-                # Demote previous champion into PASSED_DO_NOT_SUBMIT so only 1 per family is submittable
                 current_champ.disposition = PoolDisposition.PASSED_DO_NOT_SUBMIT
             disposition = PoolDisposition.SUBMITTABLE_BEST
         else:

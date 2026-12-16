@@ -73,8 +73,6 @@ def is_price_volume_only(expression: str) -> bool:
     low = expr.lower()
     if any(tok in low for tok in NON_PV_MARKERS):
         return False
-    # Whitelist non-call identifiers so unknown/newly-discovered dataset fields (analyst_count_*, opt3_*, adj_net_*)
-    # are never misclassified as pure PV and routed across regions.
     ident_tokens = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", low)
     if not ident_tokens:
         return False
@@ -118,7 +116,6 @@ def evaluate_fastexpr_panel(expression: str, panel: Mapping[str, pd.DataFrame]) 
     return evaluate_fastexpr(expression, enriched, groups=enriched.get("_groups"))
 
 
-# P108: 10 Gold Regions Ticker Pools for Local Cross-Sectional Pre-Screening
 REGION_TICKER_POOLS: dict[str, tuple[str, ...]] = {
     "USA": DEFAULT_US_TICKERS,
     "JPN": (
@@ -193,7 +190,6 @@ _STATIC_SECTOR_HINTS: tuple[str, ...] = (
     "ConsumerStaples", "Healthcare", "Energy", "Utilities",
 )
 _BUILTIN_GICS_SECTOR_MAP: dict[str, tuple[str, str]] = {
-    # USA / Global mega-caps & cross-region benchmark anchors for offline/test determinism
     "AAPL": ("Technology", "Consumer Electronics"),
     "MSFT": ("Technology", "Software - Infrastructure"),
     "NVDA": ("Technology", "Semiconductors"),
@@ -440,7 +436,6 @@ class LocalCrossSectionalScreener:
         try:
             enriched_panel = enrich_panel_with_shared_factors(panel)
             alpha = evaluate_fastexpr_panel(expression, enriched_panel)
-            # Market-neutral water-filling cross-sectional weights (L1=1.000000, net=0.0, |w|<=0.10, delay=1)
             weights = _neutralize_and_truncate(alpha, truncation=0.10)
             w_prev = weights.shift(1)
 
@@ -463,7 +458,6 @@ class LocalCrossSectionalScreener:
             sd = float(daily_pnl.std(ddof=1))
             sharpe = (mu / sd) * np.sqrt(252.0) if sd > 1e-12 else 0.0
             turnover = float(weights.loc[daily_pnl.index].diff().abs().sum(axis=1).iloc[1:].mean()) if len(daily_pnl) > 1 else 0.0
-            # P137: BRAIN Fitness uses Returns = PnL / (Booksize / 2) => 2.0x multiplier on unit-L1 booksize
             ann_ret = mu * 252.0 * 2.0
             fitness = sharpe * np.sqrt(abs(ann_ret) / max(turnover, 0.125))
 
@@ -475,7 +469,6 @@ class LocalCrossSectionalScreener:
                     if np.isfinite(c):
                         max_corr = max(max_corr, abs(c))
 
-            # Local Sub-Universe Sharpe check (top 33% most liquid stocks by dollar volume)
             sub_ok = True
             sub_reason = ""
             try:
@@ -544,7 +537,6 @@ class LocalCrossSectionalScreener:
         """Screen a batch of candidates in parallel; non-PV pass through, PV are ranked by local Sharpe/fitness."""
         panel = self.load_or_fetch_panel(allow_download=allow_download)
         if panel is None:
-            # No local panel cached yet -> pass through without blocking mining
             return [dict(c) for c in candidates[:top_k]]
 
         exprs = [str(c.get("expression") or "") for c in candidates]

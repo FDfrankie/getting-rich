@@ -22,7 +22,6 @@ def _w_long() -> int:
 
 
 def _hump() -> float:
-    # P36: TOP3000 safe hump range (avg single-stock weight ~0.00033; hump>=0.005 freezes turnover <1%)
     return random.choice([0.0005, 0.0008, 0.001])
 
 
@@ -50,13 +49,10 @@ def _wrap_hygiene(
     elif transform == "NONLINEAR_SIGNED_POWER" and "signed_power" not in inner:
         inner = f"signed_power(ts_zscore({inner}, {_w_short()}), 0.75)"
     elif transform == "WINSORIZE_BEFORE_RANK" and "winsorize" not in inner and not inner.lstrip().lower().startswith("rank("):
-        # P38 Official KB (60-like tip): ALWAYS winsorize() BEFORE rank(), never winsorize(rank(x))
         inner = f"winsorize({inner}, std=4)"
     elif transform == "LIQUIDITY_TIERED_DECAY" and "ts_decay_linear" not in inner:
-        # P38 Official KB (281-like Sub-universe Sharpe fix): shorter decay for liquid names, longer for illiquid
         _b = f"group_neutralize(rank({inner}), {g})"
         return f"ts_decay_linear({_b}, 5) * rank(volume * close) + ts_decay_linear({_b}, 10) * (1 - rank(volume * close))"
-    # P36/P38: Never emit no-op winsorize(rank(...)) and avoid TOP3000 turnover-freezing hump>=0.005
     base = f"group_neutralize(rank({inner}), {g})"
     if h is not None and 0.0 < float(h) <= 0.0015:
         return f"hump({base}, hump={float(h)})"
@@ -290,9 +286,7 @@ _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {
             ),
         ),
     ],
-    # P38: Official WorldQuant BRAIN KB (116 articles) verified low-correlation Bronze-safe templates
     "OFFICIAL_KB_LOW_CORR": [
-        # Paper 09: The Invisible Burden (-goodwill / sales) with winsorize-before-rank
         lambda grp=None, transform=None: (
             "KB_Paper09_InvisibleBurden",
             _wrap_hygiene(
@@ -301,7 +295,6 @@ _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {
                 transform=transform or "WINSORIZE_BEFORE_RANK",
             ),
         ),
-        # Paper 08: Good vs Bad Volatility semi-variance spread
         lambda grp=None, transform=None: (
             "KB_Paper08_GoodBadVol",
             _wrap_hygiene(
@@ -310,22 +303,18 @@ _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {
                 transform=transform,
             ),
         ),
-        # Taiwan Forum Exercise 3: Option Put/Call IV ratio with market/industry zscore & decay
         lambda grp=None, transform=None: (
             "KB_TW_OptionIVRatio",
             f"-1 * ts_decay_linear(group_zscore(ts_backfill(implied_volatility_put_120, 10) / (ts_backfill(implied_volatility_call_120, 10) + 0.001), {grp or 'industry'}), 21)",
         ),
-        # Taiwan Forum Exercise 2: Operating CF minus Analyst Net Debt 21d delta
         lambda grp=None, transform=None: (
             "KB_TW_OpCF_NetDebtDelta",
             f"ts_decay_linear(group_zscore(ts_delta(ts_backfill(fnd6_fopo, 10) - ts_backfill(anl4_netdebt_mean, 10), 21), {grp or 'sector'}), 21)",
         ),
-        # Intermediate Pack [3/3]: Volume-breakout conditional reversion (trade_when)
         lambda grp=None, transform=None: (
             "KB_IntPack3_VolBreakoutRev",
             f"group_neutralize(rank(trade_when(volume > adv20, -1 * ts_delta(close, {_w_short()}), -1)), {grp or _grp()})",
         ),
-        # Chapter 25 Sentiment/Price Rank Divergence
         lambda grp=None, transform=None: (
             "KB_SentPrice_RankDiv",
             _wrap_hygiene(
@@ -334,7 +323,6 @@ _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {
                 transform=transform,
             ),
         ),
-        # Chapter 25 Options Volatility Spread (Call IV - Put IV & HV - IV)
         lambda grp=None, transform=None: (
             "KB_Opt_CallPut_HV_Spread",
             _wrap_hygiene(
@@ -344,7 +332,6 @@ _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {
             ),
         ),
     ],
-    # P81 KB v154 <5-op Consultant Templates (Peer Lead-Lag, Intraday/Overnight, Options VRP/PEAD)
     "PEER_SUPPLY_CHAIN_LEADLAG": [
         lambda grp=None, transform=None: (
             "V154_PeerLeadLag_RetSpillover",
@@ -379,7 +366,6 @@ _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {
             f"group_rank(ts_decay_linear(ts_delta(est_eps, 10) / (close + 0.001), 6), {grp or 'subindustry'})",
         ),
     ],
-    # P83 Global 11-Region <4-op Consultant Full-Corpus Weapons
     "LOTTERY_MAX_EFFECT": [
         lambda grp=None, transform=None: (
             "P83_Lottery_Max_Reversal",
@@ -428,7 +414,6 @@ _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {
             f"-group_rank(group_backfill(vec_stddev(anl4_afv4_eps_mean), {grp or 'subindustry'}, 20), {grp or 'subindustry'})",
         ),
     ],
-    # P91 Crypto -> BRAIN <4-op Pure-PV1 Non-US Pyramid Templates
     "CRYPTO_PV1_NON_US_PYRAMID": [
         lambda grp=None, transform=None: (
             "P91_GK_Range_Vol_Stability_PV1",
@@ -485,9 +470,6 @@ def list_template_family_count() -> int:
     return sum(len(v) for v in _TEMPLATE_FAMILIES.values())
 
 
-# ---------------------------------------------------------------------------
-# P99 Template Families: Power-Pool-Clean (Zero Backfill) & Unused Gold Operators
-# ---------------------------------------------------------------------------
 _TEMPLATE_FAMILIES["POWER_POOL_CLEAN_P99"] = [
     lambda grp=None, transform=None: ("p99_pp_clean_vwap_z60", "group_rank(ts_zscore(vwap / close, 60), subindustry)"),
     lambda grp=None, transform=None: ("p99_pp_clean_tvr_decay15", "ts_target_tvr_decay(group_neutralize(rank(-returns), industry), lambda_min=0, lambda_max=1, target_tvr=0.15)"),
@@ -502,7 +484,6 @@ _TEMPLATE_FAMILIES["GOLD_UNUSED_OPS_P99"] = [
     lambda grp=None, transform=None: ("p99_gold_ts_cov", "group_rank(ts_covariance(returns, log(volume + 1), 60), subindustry)"),
 ]
 
-# P102: Region-Agnostic (region="ALL") universal PV/Liquidity families (zero scientific notation)
 _REGION_AGNOSTIC_FAMILIES: tuple[str, ...] = (
     "-ts_rank(ts_delta(close, 5) / (ts_std_dev(returns, 20) + 0.000001), 20)",
     "group_neutralize(-rank(ts_sum(returns, 5)) * rank(adv20 / (cap + 0.000001)), subindustry)",

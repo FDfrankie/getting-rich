@@ -41,6 +41,17 @@ from worldquant_brain.grammar_synthesizer import (
     synthesize_power_pool_single,
     synthesize_regular_grammar,
 )
+from worldquant_brain.shared_constants import (
+    FUNC_CALL_RE as _FUNC_RE,
+    IDENT_TOKEN_RE as _TOKEN_RE,
+    REGION_CONFIGS,
+    UNLOCKED_CONSULTANT_REGIONS,
+    VECTOR_PREFIX_RE as _VECTOR_PREFIX_RE,
+    get_effective_gold_operators,
+    get_orthogonal_operator,
+    wrap_chn_limit_guard as _wrap_chn_limit_guard,
+    wrap_field_with_vec_and_backfill as wrap_field_safe,
+)
 from worldquant_brain.throughput_and_prescreen import (
     PreFlightAlphaScreener as _P246Screener,
     get_feedback_circuit_breaker as _p246_circuit_breaker,
@@ -49,43 +60,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 _logger = logging.getLogger(__name__)
-
-REGION_CONFIGS: dict[str, dict[str, Any]] = {
-    "KOR": {"universe": "TOP600", "maxTrade": "ON", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": True},
-    "TWN": {"universe": "TOP500", "maxTrade": "ON", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": True},
-    "HKG": {"universe": "TOP500", "maxTrade": "ON", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": False},
-    "CHN": {"universe": "TOP2000U", "maxTrade": "ON", "max_to": 0.50, "neuts": ("SECTOR", "INDUSTRY", "SUBINDUSTRY", "MARKET"), "no_sign_flip": True},
-    "ASI": {"universe": "MINVOL1M", "maxTrade": "ON", "max_to": 0.55, "neuts": ("COUNTRY", "CROWDING", "STATISTICAL", "REVERSION_AND_MOMENTUM", "SUBINDUSTRY", "INDUSTRY", "SECTOR"), "no_sign_flip": False},
-    "EUR": {"universe": "TOP2500", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("COUNTRY", "CROWDING", "STATISTICAL", "SLOW_AND_FAST", "SUBINDUSTRY", "INDUSTRY", "SECTOR"), "no_sign_flip": False},
-    "JPN": {"universe": "TOP1600", "maxTrade": "ON", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "CROWDING", "STATISTICAL", "REVERSION_AND_MOMENTUM", "SECTOR", "MARKET"), "no_sign_flip": False},
-    "IND": {"universe": "TOP500", "maxTrade": "OFF", "max_to": 0.40, "neuts": ("SUBINDUSTRY", "INDUSTRY", "CROWDING", "STATISTICAL", "SLOW_AND_FAST", "SECTOR", "MARKET"), "no_sign_flip": False},
-    "GBR": {"universe": "TOP700", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "CROWDING", "STATISTICAL", "FAST", "SECTOR", "MARKET"), "no_sign_flip": False},
-    "DEU": {"universe": "TOP500", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "CROWDING", "STATISTICAL", "SLOW_AND_FAST", "SECTOR", "MARKET"), "no_sign_flip": False},
-    "GLB": {"universe": "TOP3000", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("COUNTRY", "FAST", "CROWDING", "STATISTICAL", "SLOW_AND_FAST", "SUBINDUSTRY", "INDUSTRY", "SECTOR"), "no_sign_flip": False},
-    "USA": {"universe": "TOP3000", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "CROWDING", "STATISTICAL", "SLOW_AND_FAST", "FAST", "SLOW"), "no_sign_flip": False},
-    "AMR": {"universe": "TOP600", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("COUNTRY", "CROWDING", "STATISTICAL", "SUBINDUSTRY", "INDUSTRY", "SECTOR"), "no_sign_flip": False},
-}
-
-UNLOCKED_CONSULTANT_REGIONS: tuple[str, ...] = (
-    "EUR", "GBR", "GLB", "IND", "USA", "DEU", "ASI", "JPN", "CHN",
-)
-
-GOLD_OPERATORS: frozenset[str] = frozenset({
-    "abs", "add", "and", "bucket", "days_from_last_change", "densify", "divide",
-    "equal", "greater", "greater_equal", "group_backfill", "group_cartesian_product",
-    "group_count", "group_max", "group_mean", "group_median", "group_min",
-    "group_neutralize", "group_rank", "group_scale", "group_std_dev", "group_sum",
-    "group_zscore", "hump", "if_else", "inverse", "is_nan", "last_diff_value", "less",
-    "less_equal", "log", "max", "min", "multiply", "not", "not_equal", "or", "pasteurize",
-    "power", "quantile", "rank", "reverse", "scale", "sign", "signed_power", "sqrt",
-    "subtract", "tail", "tanh", "trade_when", "ts_arg_max", "ts_arg_min", "ts_av_diff",
-    "ts_backfill", "ts_corr", "ts_count_nans", "ts_covariance", "ts_decay_exp_window",
-    "ts_decay_linear", "ts_delay", "ts_delta", "ts_entropy", "ts_mean", "ts_min_diff",
-    "ts_product", "ts_quantile", "ts_rank", "ts_regression", "ts_scale", "ts_skewness",
-    "ts_std_dev", "ts_step", "ts_sum", "ts_target_tvr_decay", "ts_zscore",
-    "vec_avg", "vec_count", "vec_max", "vec_min", "vec_stddev", "vec_sum",
-    "vector_neut", "winsorize", "zscore",
-})
+GOLD_OPERATORS: frozenset[str] = get_effective_gold_operators() | {"ts_decay_exp_window"}
 
 _BAD_FIELD_SUBSTRS: tuple[str, ...] = (
     "_is_active", "_filer", "_status", "_flag", "company_is_active", "_id", "_code",
@@ -99,10 +74,6 @@ _HIGH_RELIABILITY_DS_PREFIXES: tuple[str, ...] = (
 _SPARSE_EVENT_DS_PREFIXES: tuple[str, ...] = (
     "news", "social", "sentiment", "other", "insiders",
 )
-
-_VECTOR_PREFIX_RE = re.compile(r"^vec:\s*(.+)$", re.IGNORECASE)
-_FUNC_RE = re.compile(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(")
-_TOKEN_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
 
 
 def _is_pure_pv_dataset(dataset_id: str) -> bool:
@@ -230,28 +201,6 @@ def is_usable_numeric_field(raw_field: str) -> bool:
     return True
 
 
-def wrap_field_safe(raw_field: str, *, vec_op: str = "vec_avg", backfill: int = 60) -> str:
-    """Safely wrap MATRIX or VEC:VECTOR fields so BRAIN never throws event-input errors."""
-    f = str(raw_field or "").strip()
-    m = _VECTOR_PREFIX_RE.match(f)
-    if m:
-        base = m.group(1).strip()
-        op = vec_op if vec_op in ("vec_avg", "vec_sum", "vec_stddev", "vec_count", "vec_max", "vec_min") else "vec_avg"
-        inner = f"{op}({base})"
-    else:
-        inner = f
-    if backfill > 0:
-        return f"ts_backfill({inner}, {int(backfill)})"
-    return inner
-
-
-def _wrap_chn_limit_guard(expr: str, region: str) -> str:
-    """P209: Mandatory CHN limit-up/down + zero-volume halt guard on all CHN expressions."""
-    if region.upper() == "CHN" and "0.095" not in expr:
-        return f"trade_when(and(less(abs(returns), 0.095), greater(volume, 0)), {expr}, -1)"
-    return expr
-
-
 def _arch_group_rank_level(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
     return f"winsorize(group_rank({x}, {grp}), std=3)", 4
 
@@ -350,25 +299,37 @@ def _arch_target_tvr_orthog(x: str, grp: str, win: int, reg: str) -> tuple[str, 
 
 
 def _arch_vneut_trunc_hump(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
-    use_expert = os.getenv("BRAIN_UNLOCK_EXPERT", "false").strip().lower() in ("1", "true", "yes")
-    orth = (
-        f"regression_neut(winsorize(rank({x}), std=3.5), rank(returns))"
-        if use_expert
-        else f"vector_neut(winsorize(rank({x}), std=3.5), rank(returns))"
-    )
+    orth_op = get_orthogonal_operator()
+    orth = f"{orth_op}(winsorize(rank({x}), std=3.5), rank(returns))"
     return f"hump(group_neutralize({orth}, {grp}), hump=0.002)", 4
 
 
+def _arch_tail_gauss_neut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"group_neutralize(tail(quantile(group_rank({x}, {grp}), driver=gaussian, sigma=1.0), lower=-0.35, upper=0.35, newval=0), {grp})", 4
+
+
+def _arch_tail_orthog_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    orth_op = get_orthogonal_operator()
+    return f"hump(group_neutralize({orth_op}(tail(rank({x}), lower=0.35, upper=0.65, newval=0), rank(returns)), {grp}), hump=0.002)", 4
+
+
+def _arch_vec_tail_dispersion(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    return f"winsorize(group_neutralize(tail(group_rank(ts_zscore({x}, {win}), {grp}), lower=0.30, upper=0.70, newval=0), {grp}), std=3.0)", 6
+
+
 def _pp_grp_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
-    return f"group_rank(vector_neut(ts_zscore({x}, {min(63, max(20, win))}), returns), {grp})", 4
+    orth_op = get_orthogonal_operator()
+    return f"group_rank({orth_op}(ts_zscore({x}, {min(63, max(20, win))}), returns), {grp})", 4
 
 
 def _pp_hump_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
-    return f"hump(vector_neut(group_rank({x}, {grp}), rank(returns)), hump=0.002)", 4
+    orth_op = get_orthogonal_operator()
+    return f"hump({orth_op}(group_rank({x}, {grp}), rank(returns)), hump=0.002)", 4
 
 
 def _pp_decay_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
-    return f"ts_decay_linear(vector_neut(ts_rank({x}, {min(63, max(20, win))}), returns), 6)", 4
+    orth_op = get_orthogonal_operator()
+    return f"ts_decay_linear({orth_op}(ts_rank({x}, {min(63, max(20, win))}), returns), 6)", 4
 
 
 def _pp_trade_when_grp(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
@@ -376,7 +337,13 @@ def _pp_trade_when_grp(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
 
 
 def _pp_target_tvr_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
-    return f"ts_target_tvr_decay(vector_neut(group_neutralize(rank({x}), {grp}), rank(returns)), lambda_min=0, lambda_max=1, target_tvr=0.14)", 0
+    orth_op = get_orthogonal_operator()
+    return f"ts_target_tvr_decay({orth_op}(group_neutralize(rank({x}), {grp}), rank(returns)), lambda_min=0, lambda_max=1, target_tvr=0.14)", 0
+
+
+def _pp_tail_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    orth_op = get_orthogonal_operator()
+    return f"group_rank({orth_op}(tail(rank({x}), lower=0.35, upper=0.65, newval=0), returns), {grp})", 4
 
 
 POWER_POOL_ORTHO_ARCHETYPES: tuple[tuple[str, Callable[[str, str, int, str], tuple[str, int]]], ...] = (
@@ -385,6 +352,7 @@ POWER_POOL_ORTHO_ARCHETYPES: tuple[tuple[str, Callable[[str, str, int, str], tup
     ("PP03_pp_decay_vneut", _pp_decay_vneut),
     ("PP04_pp_tw_grp", _pp_trade_when_grp),
     ("PP05_pp_tvr_vneut", _pp_target_tvr_vneut),
+    ("PP06_pp_tail_vneut", _pp_tail_vneut),
 )
 
 
@@ -522,14 +490,69 @@ USA_D0_PV_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("D0_PV_GAP_TRADE", "trade_when(greater(volume, adv20), hump(group_neutralize(vector_neut(-rank((open - ts_delay(close, 1)) / (ts_delay(close, 1) + 0.0001)), rank(volume * close)), industry), hump=0.002), -1)"),
     ("D0_PV_RANGE_REV", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(rank((close - open) / (high - low + 0.0001)), std=3.0), rank(cap)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.16)"),
     ("D0_PV_AMIHUD_TW", "trade_when(greater(volume, ts_mean(volume, 20)), group_neutralize(ts_decay_linear(-ts_zscore(abs(returns) / (volume * close + 1.0), 20), 4), industry), -1)"),
+    ("D0_PV_TAIL_GAP", "hump(group_neutralize(vector_neut(tail(rank((close - vwap) / (high - low + 0.0001)), lower=0.30, upper=0.70, newval=0), rank(returns)), subindustry), hump=0.002)"),
 )
 
 USA_D0_FUND_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("D0_FND_CHE_CEQ", "hump(group_neutralize(vector_neut(group_rank(ts_rank((ts_backfill(fnd6_che, 60) - ts_backfill(fnd6_dlc, 60)) / (abs(ts_backfill(fnd6_ceq, 60)) + 0.0001), 63), subindustry), rank(returns)), subindustry), hump=0.002)"),
     ("D0_FND_CAPX_COGS", "trade_when(greater(volume, adv20), group_neutralize(vector_neut(winsorize(rank(ts_delta(ts_backfill(fnd6_capxv, 60) / (abs(ts_backfill(fnd6_cogs, 60)) + 1.0), 20)), std=3.5), rank(cap)), industry), -1)"),
+    ("D0_FND_CI_CEQT_TAIL", "hump(group_neutralize(vector_neut(tail(group_rank(ts_zscore(ts_backfill(fnd6_ci, 60) / (abs(ts_backfill(fnd6_ceqt, 60)) + 0.0001), 63), subindustry), lower=0.35, upper=0.65, newval=0), rank(cap)), industry), hump=0.002)"),
+    ("D0_FND_CSHO_COGS", "ts_target_tvr_decay(group_neutralize(vector_neut(group_rank(ts_rank(ts_backfill(fnd6_cogs, 60) / (abs(ts_backfill(fnd6_csho, 60) * close) + 1.0), 63), subindustry), rank(returns)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
     ("D0_FND_GENERIC_VNEUT", "hump(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore({x}, 40), subindustry), std=3.5), rank(returns)), industry), hump=0.002)"),
     ("D0_FND_GENERIC_TW", "trade_when(greater(volume, ts_mean(volume, 20)), ts_target_tvr_decay(group_neutralize(vector_neut(rank({x}), rank(cap)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.14), -1)"),
 )
+
+_SCARCE_PRIORITY_DATASETS: frozenset[str] = frozenset({
+    "option8", "option9", "news12", "news18", "socialmedia12",
+    "shortinterest2", "shortinterest3", "model51", "model77", "model110", "other455",
+})
+
+SCARCE_DATASET_TEMPLATES: dict[str, tuple[tuple[str, str], ...]] = {
+    "option8": (
+        ("SC_OPT8_IV_HV", "hump(group_neutralize(vector_neut(tail(group_rank(ts_backfill(implied_volatility_call_120, 60) - ts_backfill(historical_volatility_120, 60), subindustry), lower=0.35, upper=0.65, newval=0), rank(returns)), industry), hump=0.002)"),
+        ("SC_OPT8_TERM", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_backfill(implied_volatility_call_20, 60) - ts_backfill(implied_volatility_call_180, 60), industry), std=3.0), rank(cap)), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
+    ),
+    "option9": (
+        ("SC_OPT9_PCR_SKEW", "hump(group_neutralize(vector_neut(tail(group_rank(ts_backfill(pcr_oi_30, 60) - ts_backfill(pcr_oi_180, 60), subindustry), lower=0.35, upper=0.65, newval=0), rank(returns)), industry), hump=0.002)"),
+        ("SC_OPT9_BE_RATIO", "ts_target_tvr_decay(group_neutralize(winsorize(group_rank(ts_zscore(ts_backfill(call_breakeven_30, 60) - ts_backfill(put_breakeven_10, 60), 63), industry), std=3.0), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
+    ),
+    "news12": (
+        ("SC_NWS12_VEC_SENT", "hump(group_neutralize(vector_neut(tail(group_rank(ts_backfill(vec_avg(nws12_prez_4l), 60), subindustry), lower=0.35, upper=0.65, newval=0), rank(returns)), industry), hump=0.002)"),
+        ("SC_NWS12_TICKS_VOL", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(news_tot_ticks, 60), 40), industry), std=3.0), rank(volume)), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
+    ),
+    "news18": (
+        ("SC_NWS18_VEC_ESS", "hump(group_neutralize(vector_neut(tail(group_rank(ts_backfill(vec_avg(composite_sentiment_score_2), 60), subindustry), lower=0.35, upper=0.65, newval=0), rank(returns)), industry), hump=0.002)"),
+        ("SC_NWS18_RP_CSS", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(rp_css_earnings, 60), 40), subindustry), std=3.0), rank(cap)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
+    ),
+    "socialmedia12": (
+        ("SC_SCL12_VEC_SENT", "hump(group_neutralize(vector_neut(tail(group_rank(ts_backfill(vec_avg(scl12_sentvec), 60), subindustry), lower=0.35, upper=0.65, newval=0), rank(returns)), industry), hump=0.002)"),
+        ("SC_SCL12_BUZZ_DISP", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(scl12_sentiment, 60) / (abs(ts_backfill(scl12_buzz, 60)) + 1.0), 40), industry), std=3.0), rank(returns)), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
+    ),
+    "shortinterest2": (
+        ("SC_SI2_DTC_ORTH", "hump(group_neutralize(vector_neut(tail(group_rank(-ts_zscore(ts_backfill(days_to_cover, 60), 63), subindustry), lower=0.35, upper=0.65, newval=0), rank(cap)), subindustry), hump=0.002)"),
+        ("SC_SI2_FEE_RATE", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(-ts_backfill(short_fee_rate, 60), industry), std=3.0), rank(returns)), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
+    ),
+    "shortinterest3": (
+        ("SC_SI3_UTIL_ORTH", "hump(group_neutralize(vector_neut(tail(group_rank(-ts_zscore(ts_backfill(loan_utilization_ratio, 60), 63), subindustry), lower=0.35, upper=0.65, newval=0), rank(cap)), subindustry), hump=0.002)"),
+        ("SC_SI3_BORROW_SCORE", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(-ts_zscore(ts_backfill(borrow_activity_score, 60), 63), industry), std=3.0), rank(returns)), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
+    ),
+    "model51": (
+        ("SC_MDL51_IDIO_BETA", "hump(group_neutralize(vector_neut(tail(group_rank(ts_backfill(unsystematic_risk_last_90_days, 60) / (ts_backfill(systematic_risk_last_90_days, 60) + 0.0001), subindustry), lower=0.35, upper=0.65, newval=0), rank(returns)), subindustry), hump=0.002)"),
+        ("SC_MDL51_CORR_TERM", "ts_target_tvr_decay(group_neutralize(winsorize(group_rank(ts_backfill(beta_last_30_days_spy, 60) - ts_backfill(beta_last_360_days_spy, 60), industry), std=3.0), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
+    ),
+    "model77": (
+        ("SC_MDL77_TWCF_SUE", "hump(group_neutralize(vector_neut(tail(group_rank(ts_backfill(time_weighted_cash_flow_to_price, 60), subindustry), lower=0.35, upper=0.65, newval=0), rank(cap)), subindustry), hump=0.002)"),
+        ("SC_MDL77_GOV_SUE", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(standardized_unexpected_earnings_2, 60), 63), industry), std=3.0), rank(returns)), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
+    ),
+    "model110": (
+        ("SC_MDL110_QUAL_VAL", "hump(group_neutralize(vector_neut(tail(group_rank(ts_backfill(mdl110_quality, 60) + ts_backfill(mdl110_value, 60), subindustry), lower=0.35, upper=0.65, newval=0), rank(returns)), subindustry), hump=0.002)"),
+        ("SC_MDL110_ANL_TREE", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(mdl110_analyst_sentiment, 60), 40), industry), std=3.0), rank(cap)), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
+    ),
+    "other455": (
+        ("SC_OTH455_N2V_CLUSTER", "group_neutralize(ts_decay_linear(vector_neut(winsorize(rank(returns), std=3.0), rank(cap)), 6), densify(ts_backfill(oth455_relation_n2v_p10_q200_w1_kmeans_cluster_10, 60)))"),
+        ("SC_OTH455_PCA_FACT1", "hump(group_neutralize(vector_neut(tail(group_rank(ts_zscore(ts_backfill(oth455_relation_n2v_p10_q200_w1_pca_fact1_value, 60), 63), subindustry), lower=0.35, upper=0.65, newval=0), rank(returns)), industry), hump=0.002)"),
+    ),
+}
 
 
 SINGLE_FIELD_ARCHETYPES: tuple[tuple[str, Callable[[str, str, int, str], tuple[str, int]]], ...] = (
@@ -555,6 +578,9 @@ SINGLE_FIELD_ARCHETYPES: tuple[tuple[str, Callable[[str, str, int, str], tuple[s
     ("A20_trade_when_liq_gauss", _arch_trade_when_liq_gauss),
     ("A21_target_tvr_orthog", _arch_target_tvr_orthog),
     ("A22_vneut_trunc_hump", _arch_vneut_trunc_hump),
+    ("A23_tail_gauss_neut", _arch_tail_gauss_neut),
+    ("A24_tail_orthog_vneut", _arch_tail_orthog_vneut),
+    ("A25_vec_tail_dispersion", _arch_vec_tail_dispersion),
 )
 
 BLUE_OCEAN_UNIVERSAL_SEEDS: tuple[tuple[str, str], ...] = (
@@ -913,6 +939,9 @@ class AlphaFactoryV2:
                 pass
 
     def _is_dataset_quarantined(self, region: str, dataset_id: str) -> bool:
+        ds_l = str(dataset_id or "").strip().lower()
+        if ds_l in {"", "unknown", "ai_tuned_pool", "corr_rescue", "near_miss", "afv2_blue_ocean_pv", "manual", "stage2"}:
+            return False
         if not os.getenv("PYTEST_CURRENT_TEST"):
             try:
                 _cb_blocked, _ = _p246_circuit_breaker().is_blocked(region, dataset_id)
@@ -932,7 +961,11 @@ class AlphaFactoryV2:
     def _quarantine_dataset(self, conn: sqlite3.Connection, region: str, dataset_id: str, hours: float = 6.0) -> None:
         reg_u = str(region or "USA").upper()
         ds = str(dataset_id or "").strip()
-        if not ds or ds == "unknown" or _is_pure_pv_dataset(ds):
+        if (
+            not ds
+            or ds.lower() in {"unknown", "ai_tuned_pool", "corr_rescue", "near_miss", "afv2_blue_ocean_pv", "manual", "stage2"}
+            or _is_pure_pv_dataset(ds)
+        ):
             return
         exp_ts = time.time() + float(hours) * 3600.0
         self._quarantined_datasets[(reg_u, ds)] = exp_ts
@@ -1577,6 +1610,8 @@ class AlphaFactoryV2:
             cat = _infer_dataset_category(ds)
             if not is_dead_ds and p < 12 and cat in ("model", "fundamental", "risk"):
                 score += 0.60
+            if not is_dead_ds and p < 8 and str(ds or "").strip().lower() in _SCARCE_PRIORITY_DATASETS:
+                score += 1.15
             sub_cnt = cat_submitted.get(cat, 0)
             if sub_cnt == 2:
                 score += 3.50
@@ -1601,8 +1636,8 @@ class AlphaFactoryV2:
 
     def _rotate_weighted_neuts(self, reg_u: str, neuts: Sequence[str], fb_w: Mapping[str, Any]) -> str:
         pool = list(neuts)
-        if float(fb_w.get("corr_pressure", 0.0)) >= 0.25:
-            pref_2x = [n for n in ("CROWDING", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM", "FAST", "STATISTICAL", "COUNTRY", "SUBINDUSTRY", "INDUSTRY") if n in pool]
+        if float(fb_w.get("corr_pressure", 0.0)) >= 0.20:
+            pref_2x = [n for n in ("REVERSION_AND_MOMENTUM", "SLOW_AND_FAST", "CROWDING", "FAST", "STATISTICAL", "COUNTRY", "SUBINDUSTRY", "INDUSTRY") if n in pool]
             if pref_2x:
                 pool = pref_2x + [n for n in pool if n not in pref_2x]
         return pool[self._dispatch_counter % len(pool)]
@@ -1628,9 +1663,15 @@ class AlphaFactoryV2:
         if not os.getenv("PYTEST_CURRENT_TEST") and forced_neut is None:
             _stage1_cap = max(3, min(10, int(os.getenv("BRAIN_STAGE1_BATCH_SIZE", "10") or "10")))
             lim = min(lim, _stage1_cap)
-        if reg_u in ("JPN", "ASI") and forced_neut is None:
+        if reg_u in ("GLB", "JPN", "ASI", "EUR") and forced_neut is None:
+            _p356_tag = "P356_GLB_HEAVY_CAP_AND_RISK_NEUT"
             _heavy_cap = max(2, min(10, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "6") or "6")))
-            lim = min(lim, _heavy_cap)
+            if reg_u == "GLB":
+                _glb_cap = max(2, min(_heavy_cap, int(os.getenv("BRAIN_GLB_BATCH_SIZE", "4") or "4")))
+                lim = min(lim, _glb_cap)
+            else:
+                lim = min(lim, _heavy_cap)
+            _ = _p356_tag
         cfg = REGION_CONFIGS.get(reg_u, REGION_CONFIGS["USA"])
         fb_w = load_feedback_failure_weights()
         _hot_corr_fields = {str(x).lower() for x in (fb_w.get("hot_corr_fields") or [])}
@@ -1664,6 +1705,12 @@ class AlphaFactoryV2:
                 return []
 
             primary_ds = ranked_ds[0]
+            if (
+                primary_ds in {"fundamental90", "fundamental110", "fundamental109", "analyst10", "model28", "model313"}
+                and not os.getenv("PYTEST_CURRENT_TEST")
+                and forced_neut is None
+            ):
+                lim = min(lim, 4)
             batch_nan = forced_nan or _default_nan_handling(primary_ds)
             _primary_cat = _infer_dataset_category(primary_ds)
             chosen_datasets = [primary_ds]
@@ -1747,7 +1794,7 @@ class AlphaFactoryV2:
                     else:
                         d0_cands.append((tid, tmpl, "fundamental6"))
                 for d0_arch, d0_expr, d0_ds in d0_cands:
-                    if len(batch) >= min(lim, max(3, lim // 2)):
+                    if len(batch) >= lim:
                         break
                     d0_sh = _canonical_hash(
                         reg_u,
@@ -1868,9 +1915,9 @@ class AlphaFactoryV2:
                 for combo_idx, (ds_a, ds_b) in enumerate(_pair_combos):
                     if pw_added >= pw_target or len(batch) >= lim:
                         break
-                    f_a_list = [f for f in (valid_ds.get(ds_a) or []) if not str(f).lower().startswith("vec:")] or list(valid_ds.get(ds_a) or [])
+                    f_a_list = list(valid_ds.get(ds_a) or [])
                     f_b_raw = valid_ds.get(ds_b) or (["close", "vwap", "volume", "returns", "cap"] if ds_b == "pv1" else [])
-                    f_b_list = [f for f in f_b_raw if not str(f).lower().startswith("vec:")] or list(f_b_raw)
+                    f_b_list = list(f_b_raw)
                     random.shuffle(f_a_list)
                     random.shuffle(f_b_list)
                     per_combo_cap = min(max(2, (pw_target - pw_added)), len(f_a_list), len(f_b_list))
@@ -1925,6 +1972,68 @@ class AlphaFactoryV2:
                             }
                         )
                         pw_added += 1
+            if batch_delay == 1 and forced_neut is None and len(batch) < lim:
+                nonpv_cands: list[tuple[str, str]] = []
+                for ds_npv in chosen_datasets:
+                    if _infer_dataset_category(ds_npv) != "pv":
+                        for rf in (valid_ds.get(ds_npv) or []):
+                            nonpv_cands.append((ds_npv, rf))
+                if not nonpv_cands:
+                    for ds_npv in ranked_ds:
+                        if _infer_dataset_category(ds_npv) != "pv":
+                            for rf in (valid_ds.get(ds_npv) or [])[:8]:
+                                nonpv_cands.append((ds_npv, rf))
+                            if len(nonpv_cands) >= 12:
+                                break
+                if nonpv_cands:
+                    random.shuffle(nonpv_cands)
+                    hyb_cap = 1 if pw_added >= 7 else min(2, max(1, lim // 3))
+                    hyb_added = 0
+                    for h_idx, (h_ds, h_field) in enumerate(nonpv_cands):
+                        if len(batch) >= lim or hyb_added >= hyb_cap:
+                            break
+                        h_grp = "country" if (reg_u in ("EUR", "GLB") and h_idx % 2 == 1) else "sector"
+                        h_win = (63, 126, 252)[(h_idx + self._dispatch_counter) % 3]
+                        _safe_pv_idx = 1 + ((h_idx + self._dispatch_counter) % max(1, len(HYBRID_PV_ANCHORS) - 1))
+                        h_expr, _ = build_hybrid_pv_nonpv_expr(
+                            h_field,
+                            pv_idx=_safe_pv_idx,
+                            grp=h_grp,
+                            win=h_win,
+                            target_tvr=0.14,
+                        )
+                        if reg_u == "CHN":
+                            h_expr = _wrap_chn_limit_guard(h_expr, reg_u)
+                        h_sh = _canonical_hash(
+                            reg_u,
+                            batch_sett["universe"],
+                            int(batch_sett.get("delay", batch_delay)),
+                            batch_sett["neutralization"],
+                            batch_sett["decay"],
+                            h_expr,
+                            "QUICK",
+                            batch_sett["nanHandling"],
+                        )
+                        if h_sh in self._tried_hashes or not _lint_ok(h_expr, batch_sett) or not self._passes_diversity_guard(reg_u, h_expr):
+                            continue
+                        if hasattr(self, "_corr_immune") and self._corr_immune.should_block_candidate(reg_u, h_expr, is_rescue=False)[0]:
+                            continue
+                        self._tried_hashes.add(h_sh)
+                        tried_insert.append((h_sh, reg_u, h_ds, "S1_HYBRID_065_035", "STAGE1", h_expr, now_iso))
+                        batch.append(
+                            {
+                                "expression": h_expr,
+                                "settings": dict(batch_sett),
+                                "stage": "STAGE1",
+                                "dataset_id": h_ds,
+                                "archetype": "S1_HYBRID_065_035",
+                                "_primary_field": h_field,
+                                "_afv2_queue_type": "STAGE1_DISCOVERY",
+                                "_afv2_sim_hash": h_sh,
+                                "_afv2_managed": True,
+                            }
+                        )
+                        hyb_added += 1
             if batch_delay == 1 and len(batch) < lim:
                 try:
                     from worldquant_brain.gp_alpha_synthesizer import synthesize_gp_candidates as _p352_synth_gp
@@ -1974,70 +2083,55 @@ class AlphaFactoryV2:
                         _gp_added += 1
                 except Exception:
                     pass
-            if batch_delay == 1 and forced_neut is None and len(batch) < lim:
-                nonpv_cands: list[tuple[str, str]] = []
-                for ds_npv in chosen_datasets:
-                    if _infer_dataset_category(ds_npv) != "pv":
-                        for rf in (valid_ds.get(ds_npv) or []):
-                            nonpv_cands.append((ds_npv, rf))
-                if not nonpv_cands:
-                    for ds_npv in ranked_ds:
-                        if _infer_dataset_category(ds_npv) != "pv":
-                            for rf in (valid_ds.get(ds_npv) or [])[:8]:
-                                nonpv_cands.append((ds_npv, rf))
-                            if len(nonpv_cands) >= 12:
-                                break
-                if nonpv_cands:
-                    random.shuffle(nonpv_cands)
-                    hyb_cap = 1 if pw_added >= 7 else min(2, max(1, lim // 5))
-                    hyb_added = 0
-                    for h_idx, (h_ds, h_field) in enumerate(nonpv_cands):
-                        if len(batch) >= lim or hyb_added >= hyb_cap:
+            arch_batch_counts: dict[str, int] = defaultdict(int)
+            max_per_arch = max(2, min(3, lim // 3))
+            if batch_delay == 1 and len(batch) < lim:
+                for ds_sc in chosen_datasets:
+                    if len(batch) >= lim:
+                        break
+                    sc_key = str(ds_sc or "").strip().lower()
+                    sc_list = SCARCE_DATASET_TEMPLATES.get(sc_key) or ()
+                    sc_valid_set = {str(f).lower().replace("vec:", "").strip() for f in (valid_ds.get(ds_sc) or ())}
+                    sc_added = 0
+                    for sc_arch, sc_expr_raw in sc_list:
+                        if len(batch) >= lim or sc_added >= 2:
                             break
-                        h_grp = "country" if (reg_u in ("EUR", "GLB") and h_idx % 2 == 1) else "sector"
-                        h_win = (63, 126, 252)[(h_idx + self._dispatch_counter) % 3]
-                        _safe_pv_idx = 1 + ((h_idx + self._dispatch_counter) % max(1, len(HYBRID_PV_ANCHORS) - 1))
-                        h_expr, _ = build_hybrid_pv_nonpv_expr(
-                            h_field,
-                            pv_idx=_safe_pv_idx,
-                            grp=h_grp,
-                            win=h_win,
-                            target_tvr=0.14,
-                        )
-                        if reg_u == "CHN":
-                            h_expr = _wrap_chn_limit_guard(h_expr, reg_u)
-                        h_sh = _canonical_hash(
+                        sc_expr = _wrap_chn_limit_guard(sc_expr_raw, reg_u) if reg_u == "CHN" else sc_expr_raw
+                        from worldquant_brain.corr_immune import extract_data_fields as _sc_ext
+                        sc_flds = {f.lower() for f in _sc_ext(sc_expr)}
+                        sc_nonbase = sc_flds - {"close", "open", "high", "low", "volume", "vwap", "returns", "cap", "adv20", "sharesout", "sector", "industry", "subindustry", "market", "country", "exchange", "currency"}
+                        if sc_valid_set and sc_nonbase and any(sf not in sc_valid_set for sf in sc_nonbase):
+                            continue
+                        sc_sh = _canonical_hash(
                             reg_u,
                             batch_sett["universe"],
                             int(batch_sett.get("delay", batch_delay)),
                             batch_sett["neutralization"],
                             batch_sett["decay"],
-                            h_expr,
+                            sc_expr,
                             "QUICK",
                             batch_sett["nanHandling"],
                         )
-                        if h_sh in self._tried_hashes or not _lint_ok(h_expr, batch_sett) or not self._passes_diversity_guard(reg_u, h_expr):
+                        if sc_sh in self._tried_hashes or not _lint_ok(sc_expr, batch_sett) or not self._passes_diversity_guard(reg_u, sc_expr):
                             continue
-                        if hasattr(self, "_corr_immune") and self._corr_immune.should_block_candidate(reg_u, h_expr, is_rescue=False)[0]:
+                        if hasattr(self, "_corr_immune") and self._corr_immune.should_block_candidate(reg_u, sc_expr, is_rescue=False, neutralization=batch_sett["neutralization"])[0]:
                             continue
-                        self._tried_hashes.add(h_sh)
-                        tried_insert.append((h_sh, reg_u, h_ds, "S1_HYBRID_065_035", "STAGE1", h_expr, now_iso))
+                        self._tried_hashes.add(sc_sh)
+                        tried_insert.append((sc_sh, reg_u, ds_sc, sc_arch, "STAGE1", sc_expr, now_iso))
                         batch.append(
                             {
-                                "expression": h_expr,
+                                "expression": sc_expr,
                                 "settings": dict(batch_sett),
                                 "stage": "STAGE1",
-                                "dataset_id": h_ds,
-                                "archetype": "S1_HYBRID_065_035",
-                                "_primary_field": h_field,
+                                "dataset_id": ds_sc,
+                                "archetype": sc_arch,
+                                "_primary_field": (sorted(sc_nonbase)[0] if sc_nonbase else ""),
                                 "_afv2_queue_type": "STAGE1_DISCOVERY",
-                                "_afv2_sim_hash": h_sh,
+                                "_afv2_sim_hash": sc_sh,
                                 "_afv2_managed": True,
                             }
                         )
-                        hyb_added += 1
-            arch_batch_counts: dict[str, int] = defaultdict(int)
-            max_per_arch = max(2, min(3, lim // 3))
+                        sc_added += 1
             for ds_id in chosen_datasets:
                 if len(batch) >= lim:
                     break
@@ -2429,6 +2523,17 @@ class AlphaFactoryV2:
         ring = [r for r in get_weighted_region_ring() if r in region_datasets_fields and region_datasets_fields[r]]
         if not ring:
             ring = [r for r, dm in region_datasets_fields.items() if dm]
+        if (
+            "USA" in region_datasets_fields
+            and region_datasets_fields["USA"]
+            and is_usa_d0_priority_window()
+            and (self._dispatch_counter % 5 == 0)
+        ):
+            d0_b = self.build_usa_d0_batch(region_datasets_fields["USA"], batch_size=lim)
+            if d0_b:
+                self.metrics["dispatched_batches"] += 1
+                self.metrics["dispatched_sims"] += len(d0_b)
+                return d0_b
         for offset in range(len(ring)):
             reg = ring[(self._region_cursor + offset) % len(ring)]
             b = self._build_stage1_discovery_batch(reg, region_datasets_fields[reg], batch_size=lim)
@@ -2444,6 +2549,28 @@ class AlphaFactoryV2:
             self.metrics["dispatched_batches"] += 1
             self.metrics["dispatched_sims"] += len(fb)
         return fb
+
+    def build_usa_d0_batch(
+        self,
+        datasets_fields: Mapping[str, Sequence[str]],
+        *,
+        batch_size: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Build a dedicated homogeneous USA TOP3000 delay=0 (pv + fundamental) Stage-1 batch."""
+        lim = int(batch_size or self.batch_size)
+        d0_map: dict[str, Sequence[str]] = {
+            str(ds): list(flds)
+            for ds, flds in (datasets_fields or {}).items()
+            if _infer_dataset_category(ds) in ("pv", "fundamental") and flds
+        }
+        if not d0_map:
+            d0_map = {"pv1": ["close", "open", "high", "low", "volume", "vwap", "returns", "cap", "adv20"]}
+        return self._build_stage1_discovery_batch(
+            "USA",
+            d0_map,
+            batch_size=lim,
+            forced_delay=0,
+        )
 
     def ingest_results(self, results: Iterable[Mapping[str, Any]]) -> dict[str, int]:
         """Process completed simulation results, quarantine broken datasets, release 429 hashes, and promote winners."""
@@ -2613,16 +2740,16 @@ class AlphaFactoryV2:
                         _p210_pp_theme_promote = False
                 quick_sh_min = (
                     2.35 if (_dly_cur == 0 and not _p210_pp_theme_promote)
-                    else (1.75 if reg == "CHN" else float(os.getenv("BRAIN_QUICK_PROMOTE_SHARPE", "1.50") or "1.50"))
+                    else (1.70 if reg == "CHN" else float(os.getenv("BRAIN_QUICK_PROMOTE_SHARPE", "1.42") or "1.42"))
                 )
                 quick_fit_min = (
-                    1.30 if (_dly_cur == 0 and not _p210_pp_theme_promote)
-                    else float(os.getenv("BRAIN_QUICK_PROMOTE_FITNESS", "0.90") or "0.90")
+                    1.25 if (_dly_cur == 0 and not _p210_pp_theme_promote)
+                    else float(os.getenv("BRAIN_QUICK_PROMOTE_FITNESS", "0.82") or "0.82")
                 )
                 _chk_quick_u = " ".join(str(c).upper() for c in failed_chks)
                 _ladder_weak_quick = (
                     any(tok in _chk_quick_u for tok in ("IS_LADDER_SHARPE", "LOW_2Y_SHARPE", "LOW_ROBUST_UNIVERSE_SHARPE", "LOW_SUB_UNIVERSE_SHARPE"))
-                    and (sh < 1.85 or fit < 1.10)
+                    and (sh < 1.80 or fit < 1.05)
                 )
                 if mode == "QUICK" and (not _P246Screener.has_fatal_quick_check(failed_chks)) and (not _ladder_weak_quick) and ((sh >= quick_sh_min and fit >= quick_fit_min and (0.01 <= to <= cfg["max_to"])) or _p210_pp_theme_promote):
                     self.metrics["quick_passed"] += 1
@@ -2659,6 +2786,34 @@ class AlphaFactoryV2:
                     ):
                         self.metrics["full_promoted"] += 1
                         summary["promoted_full"] += 1
+                    if _dly_cur >= 1 and sh >= 1.55 and fit >= 0.95 and ("vector_neut(" not in _promo_expr.lower()) and not contains_turnover_wrapper(_promo_expr):
+                        _alt_n_cands = [n for n in ("REVERSION_AND_MOMENTUM", "SLOW_AND_FAST", "CROWDING", "FAST") if n in cfg["neuts"] and n != full_sett["neutralization"]]
+                        _comp_neut = _alt_n_cands[0] if _alt_n_cands else full_sett["neutralization"]
+                        _comp_sett = _sanitize_settings(
+                            reg,
+                            universe=sett.get("universe"),
+                            neut=_comp_neut,
+                            decay=max(_promo_decay, 6),
+                            quick_mode=False,
+                            delay=_dly_cur,
+                            dataset_id=ds_id,
+                            nan_handling=sett.get("nanHandling"),
+                        )
+                        _comp_sett["truncation"] = 0.05
+                        _comp_expr = f"hump(ts_decay_linear({_promo_expr}, 6), hump=0.002)"
+                        if self._enqueue_item(
+                            conn,
+                            queue_type="FULL_PROMOTE",
+                            expr=_comp_expr,
+                            settings=_comp_sett,
+                            priority=198.0 + sh + _comp_boost,
+                            dataset_id=ds_id,
+                            archetype=f"{arch_id}_ORTHO_COMP",
+                            source_alpha_id=alpha_id,
+                            skip_diversity=True,
+                        ):
+                            self.metrics["full_promoted"] += 1
+                            summary["promoted_full"] += 1
                     try:
                         from worldquant_brain.gp_alpha_synthesizer import (
                             build_cross_region_port_specs as _p352_port_specs,

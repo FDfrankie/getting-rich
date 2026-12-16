@@ -387,7 +387,6 @@ class ControlRoutesMixin:
         if not ok_body:
             return
 
-        # 1. 台股官方代碼同步 (從原 GET ?sync=1 遷移至此 POST 端點)
         if path == "/api/taiwan/universe/sync":
             try:
                 sync_info = APP_STATE.tw_universe.sync_from_official_apis()
@@ -404,7 +403,6 @@ class ControlRoutesMixin:
                 self._write_audit("taiwan_universe", "sync_official", "ERROR", actor=actor)
                 return self._send_error_json("UNIVERSE_SYNC_FAILED", "Failed to sync Taiwan universe", status=500)
 
-        # 2. 觸發台股報告生成 (強制同步更新大盤與報告，杜絕分數打架)
         if path in ("/api/taiwan/generate_report", "/api/taiwan/report/generate"):
             try:
                 session_type = post_data.get("session_type", "盤前晨報")
@@ -430,7 +428,6 @@ class ControlRoutesMixin:
                 self._write_audit("taiwan_report", "generate_report", "ERROR", actor=actor)
                 return self._send_json_response({"success": False, "error": "INTERNAL_SERVER_ERROR"}, status=500)
 
-        # 3. 切換執行模式 (本地沙盒 vs 幣安合約 Testnet vs Bitunix 實盤)
         if path == "/api/crypto/switch_mode":
             mode = str(post_data.get("mode", "BINANCE_TESTNET")).strip().upper()
             allowed_modes = {"LOCAL_PAPER", "PAPER_SANDBOX", "BINANCE_TESTNET", "BITUNIX_LIVE"}
@@ -444,7 +441,6 @@ class ControlRoutesMixin:
             self._publish_sse("crypto.mode", {"mode": mode})
             return self._send_json_response({"success": True, "mode": mode})
 
-        # 4. 啟動 / 暫停機器人
         if path == "/api/crypto/bot_control":
             action = post_data.get("action")
             strat = post_data.get("strategy")
@@ -482,7 +478,6 @@ class ControlRoutesMixin:
                 }
             )
 
-        # 5. 加密貨幣手動下單 / 平倉
         if path == "/api/crypto/order":
             action = post_data.get("action")
             with APP_STATE._state_lock:
@@ -499,6 +494,19 @@ class ControlRoutesMixin:
                 symbol = str(raw_sym if (raw_sym is not None and str(raw_sym).strip()) else (getattr(bot, "symbol", "") or "")).strip()
                 if not symbol:
                     return self._send_error_json("INVALID_ORDER_PARAMS", "symbol is required", status=400)
+                def _parse_signed_position_amount(pos_row: dict[str, Any]) -> float:
+                    for _k in ("qty", "contracts", "positionAmt"):
+                        _raw = pos_row.get(_k)
+                        if _raw is None or isinstance(_raw, bool):
+                            continue
+                        try:
+                            _fv = float(_raw)
+                            if math.isfinite(_fv) and abs(_fv) > 0.0:
+                                return _fv
+                        except (TypeError, ValueError):
+                            continue
+                    return 0.0
+
                 if exec_mode == "BITUNIX_LIVE":
                     try:
                         positions = APP_STATE.bitunix_client.fetch_positions() or []
@@ -507,12 +515,14 @@ class ControlRoutesMixin:
                             _pos_sym = _norm_perp_symbol(pos.get("symbol"))
                             if _target_sym and _pos_sym and _pos_sym != _target_sym:
                                 continue
-                            contracts = abs(float(pos.get("qty") or pos.get("contracts") or pos.get("positionAmt") or 0.0))
+                            signed_amt = _parse_signed_position_amount(pos)
+                            contracts = abs(signed_amt)
                             if contracts > 0:
                                 close_qty = round(contracts * pct, 4)
                                 if close_qty <= 0:
                                     continue
-                                pos_side = str(pos.get("side") or "LONG").upper()
+                                raw_side = str(pos.get("side") or "").strip().upper()
+                                pos_side = raw_side if raw_side in {"LONG", "SHORT"} else ("SHORT" if signed_amt < 0 else "LONG")
                                 close_side = "SELL" if pos_side == "LONG" else "BUY"
                                 res = APP_STATE.bitunix_client.create_order(
                                     symbol=symbol, side=close_side, order_type="market", amount=close_qty, reduce_only=True
@@ -534,12 +544,14 @@ class ControlRoutesMixin:
                             _pos_sym = _norm_perp_symbol(pos.get("symbol"))
                             if _target_sym and _pos_sym and _pos_sym != _target_sym:
                                 continue
-                            contracts = abs(float(pos.get("qty") or pos.get("contracts") or pos.get("positionAmt") or 0.0))
+                            signed_amt = _parse_signed_position_amount(pos)
+                            contracts = abs(signed_amt)
                             if contracts > 0:
                                 close_qty = round(contracts * pct, 4)
                                 if close_qty <= 0:
                                     continue
-                                pos_side = str(pos.get("side") or "LONG").upper()
+                                raw_side = str(pos.get("side") or "").strip().upper()
+                                pos_side = raw_side if raw_side in {"LONG", "SHORT"} else ("SHORT" if signed_amt < 0 else "LONG")
                                 close_side = "SELL" if pos_side == "LONG" else "BUY"
                                 res = APP_STATE.testnet_client.create_order(
                                     symbol=symbol, side=close_side, order_type="market", amount=close_qty, reduce_only=True
@@ -679,7 +691,7 @@ class ControlRoutesMixin:
                     _logger.exception("Bitunix place_order failed for %s", symbol)
                     self._write_audit("crypto_order", "place_order", "ERROR", actor=actor, entity_type="symbol", entity_id=str(symbol), details={"mode": exec_mode, "error": type(exc).__name__})
                     return self._send_error_json("EXCHANGE_ERROR", f"Exchange request failed: {type(exc).__name__}", status=502, retryable=True)
-                if res.get("success"):
+                if res.get("success") and bot is not None:
                     if stop_loss is not None:
                         bot.active_stop_loss = stop_loss
                     if take_profit is not None:
@@ -709,7 +721,7 @@ class ControlRoutesMixin:
                     _logger.exception("Binance Testnet place_order failed for %s", symbol)
                     self._write_audit("crypto_order", "place_order", "ERROR", actor=actor, entity_type="symbol", entity_id=str(symbol), details={"mode": exec_mode, "error": type(exc).__name__})
                     return self._send_error_json("EXCHANGE_ERROR", f"Exchange request failed: {type(exc).__name__}", status=502, retryable=True)
-                if res.get("success"):
+                if res.get("success") and bot is not None:
                     if stop_loss is not None:
                         bot.active_stop_loss = stop_loss
                     if take_profit is not None:
@@ -732,7 +744,7 @@ class ControlRoutesMixin:
                     },
                 )
                 return self._send_json_response(res)
-            else:  # PAPER_SANDBOX
+            else:
                 if order_type == "limit" and limit_price:
                     price = float(limit_price)
                 else:
@@ -755,10 +767,11 @@ class ControlRoutesMixin:
                     stop_loss=stop_loss,
                     take_profit=take_profit,
                 )
-                if stop_loss is not None:
-                    bot.active_stop_loss = stop_loss
-                if take_profit is not None:
-                    bot.active_take_profit = take_profit
+                if bot is not None:
+                    if stop_loss is not None:
+                        bot.active_stop_loss = stop_loss
+                    if take_profit is not None:
+                        bot.active_take_profit = take_profit
                 APP_STATE.add_log(f"沙盒訂單成交: {side} {amount} {symbol} @ {price:.2f}")
                 self._write_audit(
                     "crypto_order",
@@ -786,7 +799,6 @@ class ControlRoutesMixin:
                     }
                 )
 
-        # 6. 加密貨幣一鍵平倉
         if path == "/api/crypto/close_all":
             with APP_STATE._state_lock:
                 exec_mode = APP_STATE.execution_mode
@@ -815,7 +827,7 @@ class ControlRoutesMixin:
                     "crypto_order", "close_all", "OK" if res.get("success") else "FAILED", actor=actor, details={"mode": exec_mode}
                 )
                 return self._send_json_response(res)
-            else:  # PAPER_SANDBOX
+            else:
                 raw_pos = float(getattr(bot, "position", 0.0) or 0.0)
                 close_side = None
                 close_qty = 0.0
@@ -861,7 +873,6 @@ class ControlRoutesMixin:
                     }
                 )
 
-        # 7. POST /api/brain/challenge_score (及 /refresh 別名)
         if path in ("/api/brain/challenge_score", "/api/brain/challenge_score/refresh"):
             payload_in = post_data.get("payload")
             if isinstance(payload_in, dict) and payload_in:
@@ -899,7 +910,6 @@ class ControlRoutesMixin:
                 status=200,
             )
 
-        # 8. POST /api/brain/iqc/recalculate
         if path == "/api/brain/iqc/recalculate":
             from worldquant_brain.iqc_scoring import (
                 IQC_POLICY_VERSION,
@@ -967,7 +977,6 @@ class ControlRoutesMixin:
                 }
             )
 
-        # 9. POST /api/brain/submit_alpha (Fail-closed 409 Conflict when frozen)
         if path == "/api/brain/submit_alpha":
             if not is_auto_submit_enabled():
                 self._write_audit(
@@ -1058,7 +1067,6 @@ class ControlRoutesMixin:
             )
             return self._send_json_response(res)
 
-        # 10. POST /api/brain/submit_direct (Fail-closed 409 Conflict when frozen)
         if path == "/api/brain/submit_direct":
             if not is_auto_submit_enabled():
                 self._write_audit(
@@ -1149,7 +1157,6 @@ class ControlRoutesMixin:
                 self._write_audit("brain_submit", "submit_direct", "ERROR", actor=actor)
                 return self._send_error_json("SUBMIT_DIRECT_FAILED", "Direct submission failed", status=500)
 
-        # 11. POST /api/brain/simulations/manual
         if path == "/api/brain/simulations/manual":
             try:
                 expr = str(post_data.get("expression") or "").strip()
@@ -1202,7 +1209,6 @@ class ControlRoutesMixin:
                 self._write_audit("brain_sim", "manual_simulation", "ERROR", actor=actor)
                 return self._send_error_json("MANUAL_QUEUE_FAILED", type(exc).__name__, status=500)
 
-        # 12. POST /api/brain/simulations
         if path == "/api/brain/simulations":
             try:
                 expr = post_data.get("expression") or post_data.get("regular") or ""
@@ -1248,7 +1254,6 @@ class ControlRoutesMixin:
                 self._write_audit("brain_sim", "create_simulation", "ERROR", actor=actor)
                 return self._send_error_json("INTERNAL_SERVER_ERROR", "建立送測作業失敗", status=500)
 
-        # 13. POST /api/brain/test_alpha
         if path == "/api/brain/test_alpha":
             try:
                 expr = post_data.get("expression", "")

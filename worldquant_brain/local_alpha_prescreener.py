@@ -29,7 +29,6 @@ import pandas as pd
 
 from quant_core.shared_factors import benchmark_beta_residual, rolling_skewness_and_vov, signed_amihud
 
-# P137: Synced strictly with Gold BRAIN authenticated operator catalog (removed 7 locked ops, added valid Gold ops)
 ALLOWED_FUNCS: frozenset[str] = frozenset({
     "rank", "zscore", "scale", "winsorize", "normalize", "reverse", "quantile", "bucket", "densify",
     "group_neutralize", "group_rank", "group_zscore", "group_mean", "group_scale", "group_backfill",
@@ -419,7 +418,7 @@ def evaluate_fastexpr(
     tree = validate_fastexpr_ast(expression)
     template = panel["close"]
     if groups is None and isinstance(panel.get("_groups"), (pd.Series, Mapping)):
-        groups = panel.get("_groups")  # type: ignore[assignment]
+        groups = panel.get("_groups")
     panel = dict(panel)
     if "adv20" not in panel and "volume" in panel and "close" in panel:
         panel["adv20"] = panel["volume"].astype(float).rolling(20, min_periods=5).mean()
@@ -722,16 +721,14 @@ def backtest_local_alpha(
             w = _op_group_neutralize(w, g_ser)
     w = _neutralize_and_truncate(w, truncation=truncation, iterations=3)
 
-    # STRICT delay=1: signal at T-1 earns return from T-1 to T
     w_lag = w.shift(1).fillna(0.0)
     rets = close_df.pct_change().replace([np.inf, -np.inf], np.nan).fillna(0.0)
-    # P208: Penalize extreme limit-up/down days (>=9.5% move) where positions cannot rebalance cleanly
     limit_mask = rets.abs() >= 0.095
     if bool(limit_mask.any().any()):
         can_rebalance = ~(limit_mask.shift(1, fill_value=False).astype(bool))
         w_lag = w_lag.where(can_rebalance, w_lag.shift(1).fillna(0.0))
     gross = (w_lag * rets).sum(axis=1)
-    turnover = w_lag.diff().abs().sum(axis=1).fillna(0.0)  # P104: Double-sided turnover matching BRAIN
+    turnover = w_lag.diff().abs().sum(axis=1).fillna(0.0)
     net = gross - turnover * (float(cost_bps) / 10000.0)
 
     valid_net = net.iloc[20:]
@@ -742,7 +739,6 @@ def backtest_local_alpha(
         }
 
     sharpe = float((valid_net.mean() / (valid_net.std() + 1e-12)) * math.sqrt(252.0))
-    # P111: official BRAIN half-booksize AnnualReturn = 2 * mean * 252 (fixes 1.414x Fitness underestimate)
     ann_ret = float(valid_net.mean() * 252.0 * 2.0)
     avg_tv = float(turnover.iloc[20:].mean())
     margin = float(valid_net.mean() / max(avg_tv, 1e-9))
@@ -811,7 +807,7 @@ def prescreen_candidates(
     seen_hashes: set[str] = set()
     reg_u = str(region or "USA").strip().upper() or "USA"
     if groups is None and isinstance(panel.get("_groups"), (pd.Series, Mapping)):
-        groups = panel.get("_groups")  # type: ignore[assignment]
+        groups = panel.get("_groups")
     enriched_panel = enrich_panel_with_shared_factors(panel)
     panel_fields = {str(k).lower() for k in enriched_panel.keys() if not str(k).startswith("_")}
     max_bypass_count = max(1, int(len(expressions) * max(0.0, min(1.0, float(max_bypass_ratio)))))
@@ -830,7 +826,6 @@ def prescreen_candidates(
             groups=groups,
         )
 
-    # P140: Parallel Local Multi-Sim evaluation (ThreadPoolExecutor shares read-only enriched_panel zero-copy)
     precomputed: dict[str, tuple[pd.Series | None, dict[str, float] | None, Exception | None]] = {}
     eval_queue: list[str] = []
     _pre_seen: set[str] = set()
@@ -928,7 +923,6 @@ def prescreen_candidates(
             ))
             continue
         try:
-            # Guard CHN short/med momentum trap: auto-test contrarian negation instead of false-positive megacap momentum
             if reg_u == "CHN" and has_unnegated_chn_momentum_trap(norm):
                 flipped_chn = f"-({norm})"
                 eh_chn = _region_expr_hash(reg_u, flipped_chn)
@@ -960,7 +954,6 @@ def prescreen_candidates(
             max_c, reasons = _check_gates(net_ret, stats)
             passed = len(reasons) == 0
 
-            # Auto-rescue strong negative local PV edge by multiplying by -1 (only on well-calibrated USA/EUR-style panels; skip uncalibrated ASI/CHN/GBR/KOR/TWN/HKG)
             if (
                 not passed
                 and auto_flip_strong_negative
@@ -1100,7 +1093,6 @@ def pop_prescreened_batch(
             """,
             (now_iso,),
         )
-        # P133: Use get_region_profile + sanitize_regional_sim_settings so KOR/TWN/HKG get exact universe & maxTrade=ON
         from worldquant_brain.consultant_rules import get_region_profile, sanitize_regional_sim_settings
 
         cols = {r[1] for r in conn.execute("PRAGMA table_info(local_prescreened_alphas)").fetchall()}
@@ -1132,9 +1124,6 @@ def pop_prescreened_batch(
             if r_reg_u in excl_set:
                 continue
             by_reg.setdefault(r_reg_u, []).append(r)
-        # P142: Return a homogeneous single-region batch (prioritizing calibrated EUR/USA/IND/JPN/DEU/GLB
-        # ahead of CHN, preferring regions with >= batch_size queued) so Multi-Sim packs up to 10 alphas/slot
-        # instead of fragmenting mixed regions into 1-alpha API calls.
         _calibrated_first = [r for r in ("EUR", "USA", "IND", "JPN", "DEU", "GLB") if r in by_reg]
         _remaining = [r for r in by_reg.keys() if r not in _calibrated_first]
         reg_order = _calibrated_first + _remaining

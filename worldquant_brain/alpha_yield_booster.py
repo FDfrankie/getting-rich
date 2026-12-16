@@ -59,7 +59,7 @@ def generate_smart_settings(domain: str = "") -> dict[str, Any]:
     """Rotate less-crowded universes (TOP3000/TOP1000/TOP500) and domain-matched decay/neutralization."""
     dom = (domain or "").upper()
     if "FUND" in dom or "ANALYST" in dom or "COMBO" in dom:
-        decays = [0, 0, 2, 4]  # Official v7 tip: prefer natural low turnover at decay=0
+        decays = [0, 0, 2, 4]
         universes = ["TOP3000", "TOP1000", "TOP500", "TOPSP500"]
         neuts = ["INDUSTRY", "SUBINDUSTRY", "SECTOR"]
     elif "OPT" in dom:
@@ -136,19 +136,15 @@ def generate_orthogonal_combo_candidate() -> dict[str, str]:
         core = f"{w_a} * winsorize(rank({atom_a}), std=4) + {w_b} * winsorize(rank({atom_b}), std=4)"
         expr = f"hump(group_neutralize({core}, {grp}), hump={h})"
     elif mode == "GATED":
-        # Official BRAIN liquidity-weighted dual decay (prevents Sub-Universe Sharpe NaN/cutoff failures)
         sig = f"group_neutralize(0.5 * winsorize(rank(ts_backfill({atom_a}, 5)), std=4) + 0.5 * winsorize(rank(ts_backfill({atom_b}, 5)), std=4), {grp})"
         expr = f"hump(ts_decay_linear({sig}, 5) * rank(volume * close) + ts_decay_linear({sig}, 10) * (1 - rank(volume * close)), hump={h})"
     elif mode == "VOL_SCALED":
-        # BRAIN Tip: avoid concentrating weight on volatile stocks; scale by inverse realized volatility
         sig = f"(0.5 * winsorize(rank(ts_backfill({atom_a}, 5)), std=4) + 0.5 * winsorize(rank(ts_backfill({atom_b}, 5)), std=4)) / (ts_std_dev(returns, 20) + 0.005)"
         expr = f"hump(group_neutralize({sig}, {grp}), hump={h})"
     elif mode == "VOL_SPIKE_EVENT":
-        # BRAIN Capacity Tip: trade when short-term vol spikes above long-term vol, hold otherwise
         sig = f"group_neutralize(0.5 * winsorize(rank(ts_backfill({atom_a}, 5)), std=4) + 0.5 * winsorize(rank(ts_backfill({atom_b}, 5)), std=4), {grp})"
         expr = f"hump(ts_backfill(trade_when(ts_std_dev(returns, 5) > ts_std_dev(returns, 60), {sig}, -1), 5), hump={h})"
     elif mode == "GRADUAL_EVENT_DECAY":
-        # BRAIN Event Tip: blend current signal with last volume-surge event value to decay smoothly without flatlining
         sig = f"group_neutralize(0.5 * winsorize(rank(ts_backfill({atom_a}, 5)), std=4) + 0.5 * winsorize(rank(ts_backfill({atom_b}, 5)), std=4), {grp})"
         evt_held = f"ts_backfill(trade_when(rank(volume / ts_mean(volume, 20)) > 0.5, {sig}, -1), 5)"
         expr = f"hump(0.5 * {sig} + 0.5 * {evt_held}, hump={h})"
@@ -303,7 +299,6 @@ def precision_repair_near_miss(
                 "reason": "LOW_FITNESS_REDUCE_TURNOVER_TO_SWEET_SPOT",
             })
         else:
-            # Turnover already near 0.125 floor -> boost Returns via convex tail concentration
             s_fit["decay"] = 2
             s_fit["truncation"] = 0.08
             repairs.append({
@@ -495,11 +490,9 @@ def generate_decorrelation_variants(
         seen_exprs.add(key)
         out.append({"name": name, "expression": new_expr.strip(), "settings": new_sett, "reason": reason})
 
-    # Pillar 1: Equivalent data field substitution
     if _re.search(r"\bclose\b", expr):
         _add("Decorr_FieldSub_Vwap", _re.sub(r"\bclose\b", "vwap", expr), dict(base), "CORR_FIELD_SUBSTITUTION_VWAP")
 
-    # Pillar 2: Similar operator substitution (Bronze-unlocked: ts_decay_linear vs ts_mean, zscore vs rank, ts_rank vs ts_zscore)
     if _re.search(r"\bts_mean\s*\(", expr):
         _add("Decorr_OpSub_TsDecay", _re.sub(r"\bts_mean\s*\(", "ts_decay_linear(", expr, count=1), dict(base), "CORR_OP_SUBSTITUTION_TS_DECAY")
     elif _re.search(r"\bts_zscore\s*\(", expr):
@@ -507,7 +500,6 @@ def generate_decorrelation_variants(
     elif _re.search(r"\brank\s*\(", expr):
         _add("Decorr_OpSub_Zscore", _replace_rank_with_winsorize_zscore(expr), dict(base), "CORR_OP_SUBSTITUTION_ZSCORE")
 
-    # Pillar 3: Meaningful Bronze-safe grouping & neutralization rotation (including verified pv13_h2_sector group)
     cur_neut = str(base.get("neutralization") or "SUBINDUSTRY").upper()
     for alt_neut in ("INDUSTRY", "SECTOR", "SUBINDUSTRY", "MARKET"):
         if alt_neut != cur_neut and alt_neut not in unavail:
@@ -516,7 +508,6 @@ def generate_decorrelation_variants(
             _add(f"Decorr_Neut_{alt_neut}", expr, s_neut, f"CORR_NEUTRALIZATION_{alt_neut}")
             break
 
-    # Pillar 4: Orthogonal conditioning / cross-domain blend (placed before secondary variants so max_variants>=4 covers all 4 pillars)
     _add(
         "Decorr_Orthog_RetResid",
         f"group_neutralize(ts_regression(winsorize(rank({expr}), std=4), returns, 60, lag=0, rettype=0), industry)",

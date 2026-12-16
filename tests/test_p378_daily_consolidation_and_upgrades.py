@@ -1,0 +1,282 @@
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from unittest.mock import MagicMock
+
+from crypto_trading.execution_cost_filter import (
+    evaluate_usdt_cost_barrier,
+    recommend_execution_mode,
+)
+from crypto_trading.order_execution_service import OrderExecutionService, OrderIntent
+from crypto_trading.risk_manager import (
+    RiskManager,
+    compute_ewma_garch_vol_scale,
+    compute_funding_oi_crowding_scale,
+)
+from scripts import quant_ops_cli
+from worldquant_brain.alpha_factory_v2 import (
+    SCARCE_DATASET_TEMPLATES,
+    AlphaFactoryV2,
+    REGION_CONFIGS,
+)
+from worldquant_brain.fastexpr_linter import lint_fastexpr
+from worldquant_brain.multi_sim_client import CURATED_DATASET_FIELDS
+from worldquant_brain.shared_constants import (
+    GOLD_UNLOCKED_OPERATORS,
+    get_effective_gold_operators,
+    get_orthogonal_operator,
+    meets_regular_metric_floor,
+    passes_archive_backfill_row,
+)
+from worldquant_brain.throughput_and_prescreen import PreFlightAlphaScreener
+
+
+def test_p378_quant_ops_cli_and_shared_constants(tmp_path: Path, monkeypatch) -> None:
+    root = Path(__file__).resolve().parents[1]
+    assert quant_ops_cli.verify_readiness(root)["status"] == "READY"
+    assert quant_ops_cli.run_manifest(["--check"]) == 0
+    assert quant_ops_cli.verify_readiness(tmp_path)["status"] == "BLOCKED"
+
+    monkeypatch.setenv("BRAIN_UNLOCK_EXPERT", "false")
+    assert get_orthogonal_operator() == "vector_neut"
+    monkeypatch.setenv("BRAIN_UNLOCK_EXPERT", "true")
+    assert get_orthogonal_operator() == "regression_neut"
+    assert len(GOLD_UNLOCKED_OPERATORS) == 85
+    assert "tail" in get_effective_gold_operators()
+
+    ok_d1, reg_d1, _ = passes_archive_backfill_row(1.65, 1.15, 0.25, '{"region": "EUR", "delay": 1, "simulationMode": "FULL"}')
+    assert ok_d1 is True and reg_d1 == "EUR"
+    ok_q, _, _ = passes_archive_backfill_row(2.50, 1.50, 0.20, '{"region": "USA", "delay": 1, "simulationMode": "QUICK"}')
+    assert ok_q is False
+    assert meets_regular_metric_floor(2.75, 1.60, 0.20, region="USA", delay=0) is True
+    assert meets_regular_metric_floor(2.00, 1.20, 0.20, region="USA", delay=0) is False
+
+    tail_expr = "group_rank(vector_neut(tail(rank(ts_backfill(anl4_eps, 60)), lower=0.35, upper=0.65, newval=0), returns), subindustry)"
+    assert lint_fastexpr(tail_expr, {"region": "USA", "neutralization": "CROWDING"}, consultant_mode=True)["ok"] is True
+    pp_ok, _, pp_meta = PreFlightAlphaScreener.check_expression(tail_expr, require_power_pool=True)
+    assert pp_ok is True, pp_meta
+    assert pp_meta["fields"] <= 3
+
+
+def test_p378_afv2_tail_scarce_datasets_and_usa_d0_lane(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("BRAIN_UNLOCK_EXPERT", "false")
+    monkeypatch.setenv("BRAIN_FORCE_USA_D0", "1")
+    factory = AlphaFactoryV2(tmp_path / "vault.db", batch_size=10)
+
+    d0_batch = factory.build_usa_d0_batch(
+        {
+            "pv1": ["close", "open", "high", "low", "volume", "vwap", "returns", "cap", "adv20"],
+            "fundamental6": ["fnd6_ci", "fnd6_ceqt", "fnd6_csho", "fnd6_che", "fnd6_dlc", "fnd6_ceq", "fnd6_cogs", "fnd6_capxv"],
+        },
+        batch_size=8,
+    )
+    assert len(d0_batch) >= 5
+    for item in d0_batch:
+        assert item["settings"]["region"] == "USA"
+        assert item["settings"]["universe"] == "TOP3000"
+        assert item["settings"]["delay"] == 0
+        assert lint_fastexpr(item["expression"], item["settings"], consultant_mode=True)["ok"] is True
+
+    scarce_ds = (
+        "option8", "option9", "news12", "news18", "socialmedia12",
+        "shortinterest2", "shortinterest3", "model51", "model77", "model110", "other455",
+    )
+    for ds_name in scarce_ds:
+        assert ds_name in SCARCE_DATASET_TEMPLATES
+        assert ds_name in CURATED_DATASET_FIELDS
+        single_map = {ds_name: list(CURATED_DATASET_FIELDS[ds_name])}
+        b = factory._build_stage1_discovery_batch("USA", single_map, batch_size=6, forced_delay=1, forced_nan="ON")
+        assert len(b) >= 2, f"Expected candidates for scarce dataset {ds_name}"
+        for it in b:
+            assert lint_fastexpr(it["expression"], it["settings"], consultant_mode=True)["ok"] is True
+
+    assert "REVERSION_AND_MOMENTUM" in REGION_CONFIGS["USA"]["neuts"]
+    assert "SLOW_AND_FAST" in REGION_CONFIGS["EUR"]["neuts"]
+
+
+def test_p378_crypto_maker_post_only_and_garch_oi_risk() -> None:
+    assert recommend_execution_mode(is_urgent_exit=False, is_stop_loss=False) == ("LIMIT", True, "GTX")
+    assert recommend_execution_mode(is_urgent_exit=False, is_stop_loss=True) == ("MARKET", False, "IOC")
+
+    taker_thin = evaluate_usdt_cost_barrier(
+        expected_return=0.0028,
+        entry_mode="taker",
+        exit_mode="taker",
+        spread_cost=0.00005,
+        slippage=0.00005,
+        funding=0.0,
+        uncertainty_buffer=0.0,
+        max_fee_to_gross_ratio=0.35,
+    )
+    assert taker_thin.trade_allowed is False
+    assert "FEE_TO_GROSS" in taker_thin.reason
+
+    maker_thin = evaluate_usdt_cost_barrier(
+        expected_return=0.0028,
+        entry_mode="maker",
+        exit_mode="maker",
+        spread_cost=0.00005,
+        slippage=0.00005,
+        funding=0.0,
+        uncertainty_buffer=0.0,
+        max_fee_to_gross_ratio=0.35,
+    )
+    assert maker_thin.trade_allowed is True
+
+    mock_rm = MagicMock()
+    mock_rm.evaluate_order.return_value = MagicMock(allowed=True)
+    mock_om = MagicMock()
+    mock_om.execute_with_idempotency.return_value = {"success": True, "exchange_order_id": "ex1"}
+    svc = OrderExecutionService(risk_manager=mock_rm, order_manager=mock_om)
+    res = svc.submit(
+        OrderIntent(symbol="BTC/USDT", side="BUY", order_type="LIMIT", quantity=0.01, price=50000.0, caller="API"),
+        client=MagicMock(),
+        mark_price=50000.0,
+    )
+    assert res["success"] is True
+    call_kw = mock_om.execute_with_idempotency.call_args.kwargs
+    assert call_kw["post_only"] is True
+    assert call_kw["time_in_force"] == "GTX"
+
+    calm = [0.002, -0.002] * 20
+    spike = [0.002, -0.002] * 15 + [0.06, -0.055, 0.05, -0.045, 0.05]
+    v_calm = compute_ewma_garch_vol_scale(calm, target_vol_annual=0.45)
+    v_spike = compute_ewma_garch_vol_scale(spike, target_vol_annual=0.45)
+    assert v_spike["forecast_vol_ann"] > v_calm["forecast_vol_ann"]
+    assert v_spike["vol_scale"] < v_calm["vol_scale"]
+    assert compute_ewma_garch_vol_scale([math.nan] * 20)["vol_scale"] == 1.0
+
+    ok_c, sc_c, rsn_c = compute_funding_oi_crowding_scale(1, 0.00015, oi_change_pct=0.15)
+    assert ok_c is True and sc_c == 0.50 and "DELEVERAGE" in rsn_c
+
+    rm = RiskManager(initial_capital=10000.0)
+    rm.max_exposure_pct = 2.0
+    rm.max_leverage = 5
+    dec = rm.evaluate_order(
+        symbol="BTC/USDT",
+        side="BUY",
+        order_type="LIMIT",
+        amount=0.05,
+        price=50000.0,
+        context={
+            "exchange_connected": True,
+            "data_source": "BINANCE_TESTNET",
+            "data_quality_passed": True,
+            "reconciliation_fresh": True,
+            "has_unknown_orders": False,
+            "step_size": 0.001,
+            "tick_size": 0.1,
+            "min_notional": 5.0,
+            "funding_rate_8h": 0.00015,
+            "oi_change_pct": 0.15,
+            "returns_window": spike,
+        },
+    )
+    assert dec.allowed is True
+    assert dec.details["funding_crowd_scale"] == 0.50
+    assert dec.details["vol_target_scale"] < 1.0
+    assert dec.max_allowed_amount < 0.05
+
+
+def test_p378_elite_yield_boost_guards(tmp_path: Path, monkeypatch) -> None:
+    import json
+    from unittest.mock import MagicMock
+    from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
+    from worldquant_brain.multi_sim_client import simulate_multi_alpha
+
+    pool_dir = tmp_path / "ai_pool"
+    pool_dir.mkdir(parents=True, exist_ok=True)
+    (pool_dir / "ai_tuned_batch_20261217_0100.json").write_text(
+        json.dumps([
+            {
+                "expression": "rank(close * top200)",
+                "settings": {"region": "IND", "universe": "TOP500", "delay": 1, "neutralization": "SUBINDUSTRY", "decay": 6, "truncation": 0.05},
+                "priority": 120,
+            },
+            {
+                "expression": "group_rank(ts_zscore(close / vwap, 20), industry)",
+                "settings": {"region": "IND", "universe": "TOP500", "delay": 1, "neutralization": "SUBINDUSTRY", "decay": 6, "truncation": 0.05},
+                "priority": 90,
+            },
+        ]),
+        encoding="utf-8",
+    )
+    db_p = tmp_path / "elite_test.db"
+    fac = AlphaFactoryV2(db_p)
+    with fac._connect() as conn:
+        fac._quarantine_dataset(conn, "IND", "ai_tuned_pool", hours=6.0)
+        conn.commit()
+    assert fac._is_dataset_quarantined("IND", "ai_tuned_pool") is False
+
+    ing = fac.ingest_results([
+        {
+            "success": True,
+            "expression": "group_rank(ts_rank(close / vwap, 63), industry)",
+            "settings": {"region": "IND", "universe": "TOP500", "delay": 1, "neutralization": "SUBINDUSTRY", "decay": 4, "simulationMode": "QUICK", "nanHandling": "ON"},
+            "stage": "STAGE1",
+            "dataset_id": "pv1",
+            "sharpe": 1.60,
+            "fitness": 0.98,
+            "turnover": 0.22,
+            "margin": 0.0020,
+            "checks_passed": True,
+            "failed_checks": [],
+            "_primary_field": "close",
+        }
+    ])
+    assert ing["promoted_full"] >= 2
+
+    loaded = load_ai_tuned_pool_batch(db_p, pool_dir=pool_dir, limit=6)
+    assert len(loaded) == 1
+    assert "top200" not in loaded[0]["expression"]
+
+    alpha_calls = {"n": 0}
+
+    class _FakeResp:
+        def __init__(self, code, payload=None, headers=None):
+            self.status_code = code
+            self._p = payload
+            self.content = b"{}" if payload is not None else b""
+            self.headers = headers or {}
+            self.text = json.dumps(payload or {})
+
+        def json(self):
+            return self._p
+
+    class _FakeSess:
+        def request(self, method, url, json=None, params=None, timeout=30.0):
+            if method == "POST" and url.endswith("/simulations"):
+                return _FakeResp(201, None, {"Location": "/simulations/p1"})
+            if url.endswith("/simulations/p1"):
+                return _FakeResp(200, {"status": "COMPLETE", "children": ["c1", "c2"]})
+            if "/simulations/c" in url:
+                cid = url.rsplit("/", 1)[-1]
+                return _FakeResp(200, {"status": "COMPLETE", "alpha": f"A_{cid}"})
+            if "/alphas/" in url:
+                alpha_calls["n"] += 1
+                if alpha_calls["n"] == 1:
+                    return _FakeResp(200, {"id": "A_c1", "is": {"sharpe": None, "fitness": None}})
+                return _FakeResp(200, {"id": "A_c1", "is": {"sharpe": 1.72, "fitness": 1.15, "turnover": 0.14, "checks": [{"name": "LOW_SHARPE", "result": "PASS"}]}})
+            return _FakeResp(404, {})
+
+    c = MagicMock()
+    c.BASE_URL = "https://api.worldquantbrain.com"
+    c.offline_mode = False
+    c.is_authenticated = True
+    c.authenticated = True
+    c.timeout = 30.0
+    c._multi_sim_forbidden = False
+    c.session = _FakeSess()
+    monkeypatch.setenv("BRAIN_FORCE_MULTI_SIM", "true")
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    res = simulate_multi_alpha(
+        c,
+        [
+            {"expression": "rank(close)", "settings": {"region": "USA", "universe": "TOP3000", "delay": 1, "simulationMode": "FULL"}},
+            {"expression": "rank(open)", "settings": {"region": "USA", "universe": "TOP3000", "delay": 1, "simulationMode": "FULL"}},
+        ],
+        poll_interval=0.25,
+    )
+    assert all(r["success"] is True and r["sharpe"] == 1.72 for r in res)

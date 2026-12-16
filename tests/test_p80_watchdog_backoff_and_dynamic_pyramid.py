@@ -89,7 +89,6 @@ def test_watchdog_skips_restart_when_auth_cooldown_or_biometrics_active(tmp_path
     assert "SKIPPED Quant_BrainMiner (AUTH_COOLDOWN_ACTIVE)" in log_txt
     assert "STARTED Quant_BrainMiner" not in log_txt
 
-    # Also test expired timestamp + biometrics_required == True
     audit_file.unlink(missing_ok=True)
     past_iso = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     auth_file.write_text(
@@ -139,7 +138,6 @@ def test_watchdog_crash_loop_exponential_backoff_30m_60m_120m(tmp_path: Path):
     dt1 = datetime.fromisoformat(st1["backoff_until_utc"].replace("Z", "+00:00"))
     assert 28 * 60 <= (dt1 - now_utc).total_seconds() <= 32 * 60
 
-    # Simulate expiry of 1st backoff while 3 rapid timestamps still in window -> 60m backoff
     st1["backoff_until_utc"] = (now_utc - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     wd_file.write_text(json.dumps(st1), encoding="utf-8")
     _run_watchdog_dry(
@@ -155,7 +153,6 @@ def test_watchdog_crash_loop_exponential_backoff_30m_60m_120m(tmp_path: Path):
     dt2 = datetime.fromisoformat(st2["backoff_until_utc"].replace("Z", "+00:00"))
     assert 58 * 60 <= (dt2 - now_utc).total_seconds() <= 62 * 60
 
-    # Simulate expiry of 2nd backoff -> 120m backoff
     st2["backoff_until_utc"] = (now_utc - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     wd_file.write_text(json.dumps(st2), encoding="utf-8")
     _run_watchdog_dry(
@@ -176,7 +173,6 @@ def test_brain_client_trips_circuit_breaker_on_persona_and_biometrics_throttled(
     from worldquant_brain.brain_client import AuthDailyLimitError, BrainClient
 
     monkeypatch.setenv("BRAIN_MIN_AUTH_COOLDOWN_SEC", "0")
-    # Case 1: 429 BIOMETRICS_THROTTLED
     auth1 = tmp_path / "auth1.json"
     c1 = BrainClient(
         "u@e.com",
@@ -190,7 +186,6 @@ def test_brain_client_trips_circuit_breaker_on_persona_and_biometrics_throttled(
     assert e1.value.biometrics_required is True
     assert json.loads(auth1.read_text(encoding="utf-8"))["biometrics_required"] is True
 
-    # Case 2: 401 WWW-Authenticate: persona
     auth2 = tmp_path / "auth2.json"
     sess2 = _MockSession(401, text="Unauthorized", headers={"WWW-Authenticate": "persona"})
     c2 = BrainClient(
@@ -211,7 +206,6 @@ def test_brain_client_trips_circuit_breaker_on_persona_and_biometrics_throttled(
 def test_dynamic_pyramid_5_3_slot_allocator_prefers_low_crowding_gaps():
     from worldquant_brain.consultant_rules import compute_dynamic_slot_allocation
 
-    # Pretend USA D1 fundamental already filled; other low-crowding regions empty
     submitted = [{"region": "USA", "delay": 1, "category": "fundamental"}]
     alloc = compute_dynamic_slot_allocation(
         submitted,
@@ -223,7 +217,6 @@ def test_dynamic_pyramid_5_3_slot_allocator_prefers_low_crowding_gaps():
     assert alloc["refinement_and_port_slot_count"] == 3
     assert len(alloc["exploration_slots"]) == 5
     assert len(alloc["refinement_and_port_slots"]) == 3
-    # Top slot must favor low-crowding non-USA region over saturated USA
     assert alloc["exploration_slots"][0]["region"] != "USA"
 
 
@@ -240,7 +233,7 @@ def test_assemble_superalpha_candidate_basket_orthogonality_and_diversity(tmp_pa
     basket = assemble_superalpha_candidate_basket(cands, max_alphas=10, max_pairwise_corr=0.45, output_path=out_file)
     ids = [b["alpha_id"] for b in basket["basket"]]
     assert "A1" in ids
-    assert "A2_CORR" not in ids  # Rejected because corr 0.62 >= 0.45 vs A1
+    assert "A2_CORR" not in ids
     assert "A3_ORTHO" in ids
     assert "A4_ASI" in ids
     assert len(basket["regions_represented"]) >= 3
@@ -266,7 +259,6 @@ def test_rollout_daily_cap_and_4gate_overfit_pre_flight(monkeypatch):
     monkeypatch.setenv("BRAIN_ROLLOUT_DAILY_CAP", "1")
     assert resolve_effective_daily_submission_cap() == 1
 
-    # Reserve candidate missing 4-gate overfit probes must be blocked
     base_rec = {
         "brain_alpha_id": "RES_1",
         "official_simulation_id": "SIM_1",
@@ -284,7 +276,6 @@ def test_rollout_daily_cap_and_4gate_overfit_pre_flight(monkeypatch):
     assert res_block.verdict == GateVerdict.BLOCK
     assert any("OVERFIT_4GATE_PROBE_NOT_PASSED" in r for r in res_block.reasons)
 
-    # Providing all 4 passing overfit probe gates clears the pre-flight gate
     passed_rec = dict(
         base_rec,
         overfit_probes={

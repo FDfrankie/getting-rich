@@ -29,15 +29,12 @@ def test_p85_wave1_brain_client_recursion_auth_lock_and_fail_closed(tmp_path: Pa
         auth_state_file=tmp_path / "auth_state.json",
     )
     bc.authenticated = True
-    # 1. fetch_self_correlation fail-closed when payload cannot be parsed
     corr_fail = bc.fetch_self_correlation("ALPHA_123")
     assert corr_fail["passed"] is False
     assert corr_fail["self_correlation"] is None
 
-    # 2. Mutual recursion guard (_skip_verify=True does not loop infinitely)
     bc.verify_alpha_for_submission("ALPHA_123", _skip_verify=True)
 
-    # 3. _record_auth_429_block resets auth_attempts_today across UTC rollover
     auth_file = tmp_path / "auth_state.json"
     auth_file.write_text(json.dumps({"utc_date": "1999-01-01", "auth_attempts_today": 99}), encoding="utf-8")
     bc._record_auth_429_block("BIOMETRICS_THROTTLED", biometrics_required=True)
@@ -45,7 +42,6 @@ def test_p85_wave1_brain_client_recursion_auth_lock_and_fail_closed(tmp_path: Pa
     assert saved["auth_attempts_today"] == 1
     assert saved["biometrics_required"] is True
 
-    # 4. submit_alpha must NOT prune on in-progress 200 or 5xx
     sess.post.return_value = SimpleNamespace(
         status_code=200,
         text='{"status":"PENDING","progress":0.5}',
@@ -61,19 +57,16 @@ def test_p85_wave1_job_queue_warning_and_submission_pipeline(tmp_path: Path):
     from worldquant_brain.brain_job_queue import BrainJobQueue, BrainJobStatus
     from worldquant_brain.submission_pipeline import BrainAutoSubmitGate, SubmitAllAvailablePolicy
 
-    # 1. SubmitAllAvailablePolicy.connect() closes connection cleanly
     pol = SubmitAllAvailablePolicy(db_path=str(tmp_path / "pol.db"), score_tracker=MagicMock(), enabled=False)
     with pol.connect() as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS t(x INT)")
 
-    # 2. BrainAutoSubmitGate only burns quota on SUBMITTED
     gate = BrainAutoSubmitGate(daily_quota=1)
     gate.record_submission("A1", "key_rej", status="SUBMIT_REJECTED")
     assert gate._submitted_today == 0
     gate.record_submission("A2", "key_ok", status="SUBMITTED")
     assert gate._submitted_today == 1
 
-    # 3. JobQueue WARNING with alpha metrics completes cleanly instead of failing
     mock_sess = MagicMock()
     mock_sess.post.return_value = SimpleNamespace(
         status_code=201,
@@ -131,19 +124,16 @@ def test_p85_wave1_rules_linter_booster_iqc_and_scripts():
     )
     from worldquant_brain.kb_v154_alpha_seeds import V154_KB_SURVEY_ALPHA_SEEDS
 
-    # 1. delay=0 requires D0 fitness >= 1.30
     q_d0_fail = evaluate_consultant_alpha_quality(
         {"sharpe": 2.2, "fitness": 1.15, "turnover": 0.2, "margin": 0.001, "delay": 0, "region": "USA"}
     )
     assert q_d0_fail["passed_value_factor"] is False
 
-    # 2. explicit consultant_mode=False respected & FE04 vec_*(...) allowed
     res_bronze = lint_fastexpr("ts_skewness(returns, 20)", consultant_mode=False)
     assert res_bronze["ok"] is False
     res_vec = lint_fastexpr("group_rank(vec_stddev(anl4_afv4_eps_mean), sector)", consultant_mode=True)
     assert res_vec["ok"] is True
 
-    # 3. Booster paren-safe replacement, sign flip, and negative Sharpe guard
     flipped = _flip_expression_sign("rank(a) + rank(b)")
     assert flipped.startswith("-1 * (") or flipped.startswith("-(")
     replaced = _replace_rank_with_winsorize_zscore("rank(ts_mean(a, 5)) + rank(b)")
@@ -151,7 +141,6 @@ def test_p85_wave1_rules_linter_booster_iqc_and_scripts():
     rob_neg = evaluate_overfitting_robustness(is_sharpe=-1.5, test_period_sharpe=-0.8)
     assert rob_neg["robust"] is False
 
-    # 4. IQC self_correlation=0.0 not treated as falsy & daily plan not capped at 3
     inp0 = IQCCandidateInput(
         alpha_id="A_ZERO",
         expression="rank(close)",
@@ -200,11 +189,9 @@ def test_p85_wave1_rules_linter_booster_iqc_and_scripts():
     plan = plan_daily_submissions(cands, max_daily=5)
     assert len(plan) >= 4
 
-    # 5. Seeds validity check
     for s in V154_KB_SURVEY_ALPHA_SEEDS:
         assert "book_value" not in s["expression"] and "sga_expense" not in s["expression"]
 
-    # 6. Watchdog & headless script invariants
     wd = (ROOT / "scripts" / "watchdog_check.ps1").read_text(encoding="utf-8")
     assert "scripts[\\\\/]headless_brain_miner\\.py" in wd
     assert "-ErrorAction Stop" in wd

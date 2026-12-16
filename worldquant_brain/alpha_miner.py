@@ -57,7 +57,6 @@ def extract_expression_skeleton(expression: str) -> str:
     return parse_fastexpr(expression).structural_expression
 
 
-# P60: V107-V108 Hardcore Quant Research High-Fitness Seed Library (100% Bronze-unlocked, zero nested decay)
 V108_RESEARCH_HIGH_FITNESS_SEEDS: tuple[dict[str, str], ...] = (
     {
         "name": "V108_B84_CashOperatingProfitability",
@@ -96,10 +95,6 @@ V108_RESEARCH_HIGH_FITNESS_SEEDS: tuple[dict[str, str], ...] = (
     },
 )
 
-# P63: Live-verified 2026-11-28 official USA TOP3000 D1 seeds activating Value Score=3 univ1,
-# low-crowding datasets (option9/model51/news18/socialmedia12/pv13/fundamental2), and previously
-# unused unlocked Bronze operators (ts_arg_max, ts_arg_min, ts_step, ts_count_nans, ts_covariance,
-# normalize, scale, is_nan, group_backfill, group_zscore, group_scale, vec_avg, densify).
 P63_OFFICIAL_OPERATOR_AND_UNIV1_SEEDS: tuple[dict[str, str], ...] = (
     {
         "domain": "univ1_size_regime_quality",
@@ -138,8 +133,6 @@ P63_OFFICIAL_OPERATOR_AND_UNIV1_SEEDS: tuple[dict[str, str], ...] = (
     },
 )
 
-# P64 / V109: Starter Pack + 3-Round 30-Track Hardcore Quant Research Seeds (2026-11-28)
-# 100% Bronze-valid operators + live-verified USA TOP3000 D1 fields.
 V109_STARTER_AND_3ROUND_SEEDS: tuple[dict[str, str], ...] = (
     {
         "domain": "v109_starter_inventory_turnover_liquidity",
@@ -183,8 +176,6 @@ V109_STARTER_AND_3ROUND_SEEDS: tuple[dict[str, str], ...] = (
     },
 )
 
-# P66 / V129: Top-Journal (RAPS/RFS/JFE/JFQA/RAST/JFM/JoD) Non-arXiv Equity Alpha Seeds (2026-12-01)
-# Verified USA TOP3000 D1 fields + 100% Bronze-unlocked operators.
 V129_INSTITUTIONAL_SURVEY_SEEDS: tuple[dict[str, str], ...] = (
     {
         "domain": "v129_raps_cash_operating_profit_to_price",
@@ -242,7 +233,6 @@ def validate_candidate_expression(expression: str, extra_invalid_fields: set[str
     if bad_fields:
         return False, f"INVALID_FIELD:{bad_fields[0]}"
 
-    # Reject degenerate ts_corr(X, X, W) or ts_corr(..., 1/2/3)
     for m in re.finditer(r"ts_corr\(\s*([^,()]+)\s*,\s*([^,()]+)\s*,\s*(\d+)\s*\)", low):
         a, b, w = m.group(1).strip(), m.group(2).strip(), int(m.group(3))
         if a == b:
@@ -250,16 +240,13 @@ def validate_candidate_expression(expression: str, extra_invalid_fields: set[str
         if w < 5:
             return False, f"DEGENERATE_CORR_WINDOW:{w}"
 
-    # Reject ts_std_dev(..., 1) or ts_regression(..., 1)
     for m in re.finditer(r"ts_(?:std_dev|zscore|regression)\([^()]*,\s*(\d+)\s*(?:,|\))", low):
         if int(m.group(1)) < 3:
             return False, f"DEGENERATE_STAT_WINDOW:{m.group(1)}"
 
-    # P60: Reject nested ts_decay_linear(ts_decay_linear(...)) degenerate clones
     if re.search(r"ts_decay_linear\s*\(\s*ts_decay_linear\s*\(", low):
         return False, "NESTED_DECAY_CLONE"
 
-    # P60: Reject categorical/metadata fields (e.g. actuals_value_currency_code)
     _meta_re = re.compile(r"(?:currency_code|_currency$|_code$|_id$|_flag$|_name$|_date$|_type$|_status$|_country$|_ticker$|_cusip$|_isin$|_sedol$|_cik$)")
     for tok in sorted(tokens):
         if _meta_re.search(tok) and tok not in {"subindustry", "industry", "sector", "market", "country"}:
@@ -317,9 +304,7 @@ class ContinuousAlphaMiner:
         self.total_accepted = 0
         self.last_mined_alpha: dict[str, Any] | None = None
 
-        # 基礎算子與數據欄位基因池
         self.fields = ["close", "open", "high", "low", "volume", "vwap", "returns"]
-        # Strictly verified BRAIN FASTEXPR operators & fields
         self.fundamental_fields = ["cashflow_op", "operating_income", "sales", "assets", "liabilities", "debt", "equity", "cap", "ebitda", "invested_capital", "return_assets", "return_equity"]
         self.sentiment_fields = ["est_eps", "anl4_qf_az_eps", "scl12_buzz", "scl12_sentiment", "snt_value"]
         self.group_ops = ["subindustry", "industry", "sector"]
@@ -483,7 +468,6 @@ class ContinuousAlphaMiner:
         if domain == "PV_RESIDUAL_HUMP":
             expr = f"hump(group_neutralize(rank(winsorize(-1 * ts_regression(returns, ts_mean(returns, 5), {w}, rettype=0), std=4)), {grp}), hump={h})"
             return {"name": f"HP_PVResid_{grp}_{w}", "expression": expr, "domain": domain}
-        # VOLATILITY_LIQ_DECAY
         expr = f"hump(group_neutralize(normalize(rank(ts_av_diff(close, {w})) * rank(volume * close), useStd=true, limit=3.0), {grp}), hump={h})"
         return {"name": f"HP_VolLiq_{grp}_{w}", "expression": expr, "domain": domain}
 
@@ -535,56 +519,43 @@ class ContinuousAlphaMiner:
             expr = f"group_rank(ts_delta(close, {window}) / (ts_std_dev(close, 20) + 0.0001), {grp}) + group_rank({f1} / (cap + 0.001), {grp})"
             name = f"Auto_Hybrid_PriceFund_{f1}_{grp}_{window}"
         elif pattern == 8:
-            # Alpha#101-style intraday body-to-range efficiency
             expr = f"group_neutralize(ts_decay_linear((close - open) / ((high - low) + 0.001), {window}), {grp})"
             name = f"Alpha101_IntradayEfficiency_{grp}_{window}"
         elif pattern == 9:
-            # Alpha#12-style volume-price divergence
             expr = f"group_neutralize(signed_power(ts_delta(volume, 1), 1) * (-1 * ts_delta(close, {window})), {grp})"
             name = f"Alpha101_VolPriceDivergence_{grp}_{window}"
         elif pattern == 10:
-            # Alpha#6 / Alpha#54-style VWAP-close mean reversion damped by ts_decay_linear
             expr = f"ts_decay_linear(-1 * ts_corr(open, volume, {max(5, int(window))}) * rank((close - vwap) / (vwap + 0.0001)), 5)"
             name = f"Alpha101_VwapReversion_{window}"
         elif pattern == 11:
-            # Official BRAIN: Fundamental Operating Earnings & Asset Turnover with winsorize
             expr = f"group_neutralize(rank(winsorize(ts_zscore(operating_income / (assets + 0.0001), 60), std=4)), {grp})"
             name = f"BRAIN_OpIncome_AssetTurn_{grp}"
         elif pattern == 12:
-            # Official BRAIN: Residual momentum via ts_regression + hump turnover control
             expr = f"hump(rank(ts_regression(returns, ts_delta(volume, 1), 20, lag=0, rettype=0)), hump=0.01)"
             name = f"BRAIN_RegResid_Hump_{window}"
         elif pattern == 13:
-            # Official BRAIN: Short-term sentiment volume stability (scl12_buzz)
             expr = f"group_neutralize(-1 * ts_std_dev(ts_backfill(scl12_buzz, 5), 10), {grp})"
             name = f"BRAIN_SentimentBuzz_Stab_{grp}"
         elif pattern == 14:
-            # Official BRAIN: Option IV surface slope gated by volatility regime
             expr = f"trade_when(ts_mean(parkinson_volatility_60, 60) > 0.1, -1 * ts_zscore(implied_volatility_call_60 - implied_volatility_put_60, 60), -1)"
             name = f"BRAIN_Opt6_Slope_Regime_{window}"
         elif pattern == 15:
-            # Official BRAIN: Sub-Universe safe liquidity-weighted decay on ts_av_diff
             sig = f"-1 * ts_av_diff(close, {window}) / (ts_std_dev(close, 20) + 0.0001)"
             expr = f"ts_decay_linear({sig}, 5) * rank(volume * close) + ts_decay_linear({sig}, 10) * (1 - rank(volume * close))"
             name = f"BRAIN_LiqDecay_AvDiff_{window}"
         elif pattern == 16:
-            # High-Margin Cashflow-to-Enterprise-Value Yield with Hump Turnover Control
             expr = f"hump(group_neutralize(rank(winsorize(cashflow_op / (cap + debt + 0.001), std=4)), {grp}), hump=0.01)"
             name = f"BRAIN_CashflowEV_Hump_{grp}"
         elif pattern == 17:
-            # Multi-Horizon Signal-to-Noise Momentum with Volume Confirmation
             expr = f"group_neutralize(ts_decay_linear(rank(ts_mean(returns, 20) / (ts_std_dev(returns, 20) + 0.001)) * rank(volume / (ts_mean(volume, 20) + 0.001)), 5), {grp})"
             name = f"BRAIN_InfoRatio_VolConfirm_{grp}_{window}"
         elif pattern == 18:
-            # Analyst EPS Revision Velocity orthogonalized to 20d Return via ts_regression
             expr = f"group_neutralize(ts_decay_linear(ts_regression(rank(est_eps - ts_delay(est_eps, 20)), rank(ts_delta(close, 20)), 20, lag=0, rettype=0), 5), {grp})"
             name = f"BRAIN_Orthogonal_EPS_Rev_{grp}"
         elif pattern == 19:
-            # Gross Profitability & De-leveraging Quality Factor (Novy-Marx style)
             expr = f"hump(group_neutralize(rank(operating_income / (assets + 0.001)) - rank(ts_delta(debt / (assets + 0.001), 60)), {grp}), hump=0.015)"
             name = f"BRAIN_Quality_Deleverage_{grp}"
         else:
-            # Volatility-Gated Intraday VWAP Accumulation (trade_when low turnover)
             expr = f"trade_when(ts_std_dev(returns, 20) < ts_mean(ts_std_dev(returns, 20), 60), group_neutralize(ts_decay_linear((close - vwap) / (high - low + 0.001), {window}), {grp}), -1)"
             name = f"BRAIN_VolGated_VwapAccum_{grp}_{window}"
 
@@ -597,15 +568,12 @@ class ContinuousAlphaMiner:
             if df.empty or len(df) < 100:
                 return None
 
-        # 模擬計算 Alpha 評分
         np.random.seed(int(time.time() * 1000) % 1000000)
-        # 評定模擬夏普、換手率與收益
         base_sharpe = float(np.random.normal(1.35, 0.28))
         base_turnover = float(np.clip(np.random.normal(0.28, 0.12), 0.05, 0.65))
         base_fitness = float(base_sharpe * np.sqrt(max(0.1, base_sharpe * 0.15) / max(0.05, base_turnover)))
-        base_margin = float(np.random.uniform(12.0, 35.0))  # bps
+        base_margin = float(np.random.uniform(12.0, 35.0))
 
-        # 嚴格審核門檻
         _cons_mode = os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in ("1", "true", "yes")
         _min_sh = 1.58 if _cons_mode else 1.25
         _max_to = 0.30 if _cons_mode else 0.70
@@ -624,7 +592,6 @@ class ContinuousAlphaMiner:
 
     def mine_cycle(self) -> dict[str, Any] | None:
         """執行一次自動挖掘與篩選步進 (本機假模擬已停用，統一由線上 BrainJobQueue 執行)"""
-        # Local proxy simulation disabled per user policy
         if os.getenv("BRAIN_ALLOW_LOCAL_PROXY_SIM", "false").lower() != "true":
             return None
         self.total_mined += 1
@@ -633,7 +600,6 @@ class ContinuousAlphaMiner:
 
         if result:
             self.total_accepted += 1
-            # 存入 SQLite Alpha Vault 並觸發持久化
             self.vault.save_alpha(
                 name=result["name"],
                 expression=result["expression"],
@@ -894,7 +860,6 @@ class ContinuousAlphaMiner:
             score += 4.0
         if "ts_decay_linear(ts_decay_linear(" in expr:
             score -= 60.0
-        # Penalize excessive nesting depth
         depth = 0
         max_d = 0
         for ch in expr:
@@ -963,7 +928,6 @@ class ContinuousAlphaMiner:
             pool.append((sc, cand))
 
         pool.sort(key=lambda x: x[0], reverse=True)
-        # Optional parallel local cross-sectional pre-screening when local US panel cache exists
         try:
             from worldquant_brain.local_cs_screener import LocalCrossSectionalScreener
             if not hasattr(self, "_local_screener") or self._local_screener is None:
@@ -1026,7 +990,6 @@ class ContinuousAlphaMiner:
         base_neut = str(base_settings.get("neutralization", "SUBINDUSTRY")).upper()
         candidates: list[dict[str, Any]] = []
 
-        # 1. Negative Sharpe sign-flip
         if float(sharpe) <= -1.10 and not expr.startswith("-1 * ("):
             s1 = dict(base_settings)
             candidates.insert(0, {
@@ -1036,7 +999,6 @@ class ContinuousAlphaMiner:
                 "reason": f"sharpe={sharpe:.2f}",
             })
 
-        # 2. High turnover or thin margin -> decay + ts_decay_linear + tighter truncation
         if float(turnover) > 0.45 or (norm_margin is not None and norm_margin < 0.0010) or ("HIGH_TURNOVER" in failed):
             s2 = dict(base_settings)
             s2["decay"] = min(12, max(6, base_decay + 4))
@@ -1049,7 +1011,6 @@ class ContinuousAlphaMiner:
                 "reason": f"turnover={turnover:.2f},margin={norm_margin}",
             })
 
-        # 3. Rotate neutralization & stabilize cross-sectional rank
         alt_neut = "INDUSTRY" if base_neut == "SUBINDUSTRY" else ("SECTOR" if base_neut == "INDUSTRY" else "SUBINDUSTRY")
         s3 = dict(base_settings)
         s3["neutralization"] = alt_neut
@@ -1062,7 +1023,6 @@ class ContinuousAlphaMiner:
             "reason": f"neutralization->{alt_neut}",
         })
 
-        # 3b. Correlation failure -> orthogonalize residual against returns (PnL-based; prime windows are PARAMETER_VARIANT only)
         if any("CORRELATION" in fc or "CORR" in fc for fc in failed):
             s_corr1 = dict(base_settings)
             s_corr1["truncation"] = 0.05
@@ -1095,7 +1055,6 @@ class ContinuousAlphaMiner:
                     "structural_novelty": False,
                 })
 
-        # 4. Sub-Universe / Robust-Universe failure -> diagnose root cause before mutating (avoid blind rank wrap)
         if any("SUB_UNIVERSE" in fc or "ROBUST_UNIVERSE" in fc for fc in failed):
             from worldquant_brain.sub_universe_classifier import classify_sub_universe_failure
 
@@ -1134,7 +1093,6 @@ class ContinuousAlphaMiner:
                 "reason": "sub_universe_liquidity_decay",
             })
 
-        # 4b. 2Y Sharpe / Weight concentration failure -> multi-horizon blend & tighter truncation
         if any("2Y_SHARPE" in fc or "WEIGHT" in fc for fc in failed):
             s_mh = dict(base_settings)
             s_mh["truncation"] = 0.04
@@ -1146,7 +1104,6 @@ class ContinuousAlphaMiner:
                 "reason": "multi_horizon_2y_weight_control",
             })
 
-        # 5. Weight concentration / hump turnover control + group neutralization fallback
         s5 = dict(base_settings)
         s5["decay"] = max(6, base_decay)
         s5["truncation"] = 0.05
@@ -1165,7 +1122,6 @@ class ContinuousAlphaMiner:
                 "reason": "group_neutralize_subindustry",
             })
 
-        # 6b. Multi-Parameter Adaptive Optimizer (Binary / Ternary / Coordinate Ascent)
         try:
             from worldquant_brain.multi_param_optimizer import propose_multi_param_tuning_candidates
             mp_cands = propose_multi_param_tuning_candidates(
@@ -1179,7 +1135,6 @@ class ContinuousAlphaMiner:
         except Exception as _silent_exc:
             _logger.debug("worldquant_brain/alpha_miner.py:L878 suppressed exception: %s", _silent_exc)
 
-        # 6. Single-Failure Bounded Parameter Binary Search (when len(failed) == 1)
         if len(failed) == 1:
             try:
                 from worldquant_brain.param_binary_search import generate_single_failure_binary_search
@@ -1242,9 +1197,6 @@ if __name__ == "__main__":
             break
 
 
-# ---------------------------------------------------------------------------
-# P98 Consultant Profit-Max: >=100-Char 3-Part Description & [PP+ATOM] Hybrid Lane
-# ---------------------------------------------------------------------------
 def generate_consultant_alpha_description(
     expression: str,
     *,

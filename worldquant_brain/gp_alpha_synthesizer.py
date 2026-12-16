@@ -9,27 +9,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-_COUNTED_OP_IGNORE = frozenset({
-    "ts_backfill",
-    "group_backfill",
-    "vec_avg",
-    "vec_sum",
-    "vec_max",
-    "vec_min",
-    "vec_stddev",
-    "vec_count",
-})
-
-_NON_FIELD_TOKENS = frozenset({
-    "true", "false", "nan", "inf", "subindustry", "industry", "sector", "market",
-    "country", "exchange", "currency", "std", "driver", "hump", "constant",
-    "filter", "scale", "range", "buckets", "skip", "dense", "gaussian", "uniform",
-    "cauchy", "limit", "mode", "power", "sigma", "threshold",
-})
-
-_UNIVERSAL_PV_FIELDS = frozenset({
-    "close", "open", "high", "low", "volume", "vwap", "returns", "adv20", "cap", "sharesout",
-})
+from worldquant_brain.shared_constants import (
+    APAC_MAX_TRADE_REGIONS as _APAC_MAX_TRADE_REGIONS,
+    LOW_TO_DECAY_REGIONS as _LOW_TO_DECAY_REGIONS,
+    NO_SIGN_FLIP_REGIONS as _NO_SIGN_FLIP_REGIONS,
+    NON_FIELD_TOKENS as _NON_FIELD_TOKENS,
+    POWER_POOL_COUNTED_OP_IGNORE as _COUNTED_OP_IGNORE,
+    SURVEY_REGION_NEUTRALIZATIONS,
+    UNIVERSAL_PV_FIELDS as _UNIVERSAL_PV_FIELDS,
+    count_power_pool_ops,
+    extract_non_keyword_fields,
+    get_orthogonal_operator as _ortho_op,
+)
 
 _SAFE_TS_UNARY = (
     ("ts_zscore", (10, 20, 40, 63, 120)),
@@ -53,54 +44,11 @@ _SAFE_BINARY_OPS = (
     "mul",
 )
 
-
-def _ortho_op() -> str:
-    if os.getenv("BRAIN_UNLOCK_EXPERT", "false").strip().lower() in ("1", "true", "yes"):
-        return "regression_neut"
-    return "vector_neut"
-
 _GROUPS = ("subindustry", "industry", "sector")
 
 _PORT_TARGET_ORDER = ("EUR", "GBR", "IND", "GLB", "ASI", "JPN", "DEU", "USA", "KOR", "TWN", "HKG")
 
-SURVEY_REGION_NEUTRALIZATIONS: dict[str, tuple[str, ...]] = {
-    "GLB": ("FAST", "CROWDING", "COUNTRY"),
-    "ASI": ("CROWDING", "REVERSION_AND_MOMENTUM", "SUBINDUSTRY"),
-    "USA": ("CROWDING", "SLOW_AND_FAST", "SUBINDUSTRY"),
-    "EUR": ("COUNTRY", "CROWDING", "SLOW_AND_FAST"),
-    "GBR": ("SUBINDUSTRY", "CROWDING", "SLOW_AND_FAST"),
-    "DEU": ("CROWDING", "SLOW_AND_FAST", "SUBINDUSTRY"),
-    "JPN": ("CROWDING", "REVERSION_AND_MOMENTUM", "SUBINDUSTRY"),
-    "IND": ("CROWDING", "SUBINDUSTRY", "INDUSTRY"),
-    "AMR": ("CROWDING", "SUBINDUSTRY", "INDUSTRY"),
-    "CHN": ("SUBINDUSTRY", "INDUSTRY", "SECTOR"),
-    "KOR": ("SUBINDUSTRY", "INDUSTRY", "CROWDING"),
-    "TWN": ("SUBINDUSTRY", "INDUSTRY", "CROWDING"),
-    "HKG": ("SUBINDUSTRY", "INDUSTRY", "CROWDING"),
-}
-
-_APAC_MAX_TRADE_REGIONS = frozenset({"ASI", "JPN", "HKG", "KOR", "TWN"})
-_NO_SIGN_FLIP_REGIONS = frozenset({"TWN", "KOR"})
-_LOW_TO_DECAY_REGIONS = frozenset({"TWN", "ASI", "JPN"})
-
 _KB_SEEDS_CACHE: list[tuple[str, set[str]]] | None = None
-
-
-def count_power_pool_ops(expr: str) -> int:
-    """Count BRAIN Power-Pool counted operators (excluding backfill/vec reducers)."""
-    ops = re.findall(r"([a-zA-Z_][a-zA-Z0-9_]*)\s*\(", expr or "")
-    return sum(1 for op in ops if op.lower() not in _COUNTED_OP_IGNORE)
-
-
-def extract_non_keyword_fields(expr: str) -> set[str]:
-    """Extract unique non-operator, non-keyword field identifiers from a FastExpr."""
-    op_names = {m.lower() for m in re.findall(r"([a-zA-Z_][a-zA-Z0-9_]*)\s*\(", expr or "")}
-    tokens = re.findall(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\b", expr or "")
-    return {
-        t.lower()
-        for t in tokens
-        if t.lower() not in op_names and t.lower() not in _NON_FIELD_TOKENS
-    }
 
 
 def pick_survey_neutralization(region: str, rng: random.Random | None = None) -> str:

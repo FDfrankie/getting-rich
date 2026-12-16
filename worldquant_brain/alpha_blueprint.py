@@ -173,7 +173,6 @@ def analyst_revision_blueprint() -> AlphaBlueprint:
     )
 
 
-# Default verified WorldQuant BRAIN field catalog (plus runtime dynamic additions)
 DEFAULT_BRAIN_FIELD_CATALOG: dict[str, DataFieldSpec] = {
     "close": DataFieldSpec("close", "PV1", "PRICE_VOLUME", "MATRIX", "PRIMARY", minimum_coverage=0.95),
     "open": DataFieldSpec("open", "PV1", "PRICE_VOLUME", "MATRIX", "PRIMARY", minimum_coverage=0.95),

@@ -14,6 +14,7 @@ from typing import Any, Mapping
 
 from worldquant_brain.consultant_rules import GOLD_UNLOCKED_OPERATORS, get_region_profile
 from worldquant_brain.multi_sim_client import BRONZE_UNLOCKED_OPERATORS, is_consultant_mode
+from worldquant_brain.shared_constants import get_effective_gold_operators
 
 _BARE_VEC_FIELD_RE = re.compile(
     r"(?<!vec_avg\()(?<!vec_sum\()(?<!vec_max\()(?<!vec_min\()"
@@ -118,16 +119,15 @@ def lint_fastexpr(
         errors.append("FE10: unbalanced parentheses")
         rules.append("FE10")
 
-    # FE15: Zero raw placeholder tokens
     ph = _PLACEHOLDER_RE.findall(expr)
     if ph:
         errors.append(f"FE15: unresolved placeholder token(s): {sorted(set(ph))}")
         rules.append("FE15")
 
-    # FE01: Single-input operators with optional kwargs MUST use named keyword arguments
     _FE01_NAMED_KWARGS: dict[str, tuple[str, ...]] = {
         "winsorize": ("std=",),
         "hump": ("hump=",),
+        "tail": ("lower=", "upper=", "newval="),
         "normalize": ("usestd=", "limit="),
         "quantile": ("driver=", "sigma="),
         "scale": ("scale=", "longscale=", "shortscale="),
@@ -142,14 +142,12 @@ def lint_fastexpr(
                 )
                 rules.append("FE01")
 
-    # FE02: group_mean(x, weight, group) MUST pass 3 arguments
     for arg_str in _extract_func_calls(expr, "group_mean"):
         args = _split_top_args(arg_str)
         if len(args) != 3:
             errors.append(f"FE02: group_mean() requires 3 arguments (x, weight, group), got {len(args)}")
             rules.append("FE02")
 
-    # FE03: pv13_* relation grouping fields MUST be wrapped with densify(...)
     for gop in _GROUP_OPS:
         for arg_str in _extract_func_calls(expr, gop):
             args = _split_top_args(arg_str)
@@ -160,13 +158,11 @@ def lint_fastexpr(
                 errors.append(f"FE03: relation grouping field '{grp_arg.strip()}' must be wrapped with densify({grp_arg.strip()})")
                 rules.append("FE03")
 
-    # FE04: Bare vec_* array fields must be reduced via vec_avg()/vec_sum()
     for m in _BARE_VEC_FIELD_RE.finditer(expr):
         tok = m.group(1)
         if tok.lower() not in {"vec_avg", "vec_sum", "vec_max", "vec_min", "vec_stddev", "vec_count", "vec_range"}:
             errors.append(f"FE04: vector field '{tok}' must be reduced via vec_avg()/vec_sum()")
             rules.append("FE04")
-    # FE04b: Reject bare operator names (e.g. vec_sum/vec_avg) passed as non-call variable tokens
     _bare_op_vars = {
         tok.lower()
         for tok in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)
@@ -175,19 +171,16 @@ def lint_fastexpr(
     if _bare_op_vars:
         errors.append(f"FE04: bare operator token(s) used as variables: {sorted(_bare_op_vars)}")
         rules.append("FE04")
-    # FE04c: Reject known non-alpha event/filer metadata identifiers
     _non_alpha_re = re.compile(r"(?:_is_active\b|_filer\b|_status\b|_flag\b|transtime|msgtype|checksum)", re.IGNORECASE)
     for _id_tok in set(re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)):
         if _non_alpha_re.search(_id_tok):
             errors.append(f"FE04: non-alpha event/metadata field '{_id_tok}' rejected")
             rules.append("FE04")
 
-    # FE05: Literal division by zero guard
     if re.search(r"/\s*0(?:\.0+)?(?![0-9.])", expr):
         errors.append("FE05: literal division by zero")
         rules.append("FE05")
 
-    # FE08 / FE09 / FE14: Bronze 66-op vs Live 85-op Gold Consultant whitelist & 64-op depth limit
     calls = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", expr)
     if len(calls) > 64:
         errors.append(f"FE14: expression uses {len(calls)} operators (> 64 limit)")
@@ -204,12 +197,12 @@ def lint_fastexpr(
                 errors.append(f"FE08: locked non-Bronze operator(s): {other_locked}")
                 rules.append("FE08")
     else:
-        locked_gold = sorted({c for c in calls if c.lower() not in GOLD_UNLOCKED_OPERATORS})
+        effective_gold_ops = get_effective_gold_operators() | GOLD_UNLOCKED_OPERATORS
+        locked_gold = sorted({c for c in calls if c.lower() not in effective_gold_ops})
         if locked_gold:
             errors.append(f"FE08: locked non-Gold Consultant operator(s): {locked_gold}")
             rules.append("FE08")
 
-    # FE10: Positive integer time-series windows across all 29 Gold window operators (incl. lookback=0.5 kwargs)
     _WINDOW_KWARG_KEYS = frozenset({"d", "lookback", "window", "periods"})
     for op_name in _TS_WINDOW_OPS:
         win_idx = 2 if op_name in {"ts_corr", "ts_covariance", "ts_regression", "group_backfill"} else 1
@@ -232,13 +225,11 @@ def lint_fastexpr(
                             errors.append(f"FE10: {op_name}() integer lookback parameter invalid ({a_st})")
                             rules.append("FE10")
 
-    # FE13: Scientific notation literals prohibited in FastExpr (use decimal, e.g. 0.000001)
     sci_hits = _SCI_NOTATION_RE.findall(expr)
     if sci_hits:
         errors.append(f"FE13: scientific notation literal(s) prohibited in FastExpr: {sorted(set(sci_hits))}")
         rules.append("FE13")
 
-    # FE11: Neutralization & truncation bounds
     if sett:
         neut = str(sett.get("neutralization") or "").strip().upper()
         reg = str(sett.get("region") or "").strip().upper()
@@ -266,7 +257,6 @@ def lint_fastexpr(
                     errors.append(f"FE11: non-numeric truncation '{trunc}'")
                     rules.append("FE11")
 
-    # FE12: Turnover control warning for un-decayed short-window ts_delta(..., 1..5)
     if _FAST_DELTA_RE.search(expr) and "ts_decay_linear" not in expr.lower() and "hump(" not in expr.lower():
         try:
             raw_decay = float(sett.get("decay", 0) or 0) if sett else 0.0
@@ -277,7 +267,6 @@ def lint_fastexpr(
             warnings.append(f"FE12: short-window ts_delta with decay={decay_val}<6 and no ts_decay_linear/hump risks >90% turnover")
             rules.append("FE12")
 
-    # P137/P138 FE17: maxTrade="ON" required for ASI/KOR/TWN/HKG when explicitly provided
     if sett and "maxTrade" in sett:
         _reg_u = str(sett.get("region") or "").strip().upper()
         _mt = str(sett.get("maxTrade") or "OFF").strip().upper()
@@ -293,12 +282,10 @@ def lint_fastexpr(
                 warnings.append(f"FE16: universe '{_uni}' not in official {_reg_u} universes {_rp_u.universes}")
                 rules.append("FE16")
 
-    # P137 FE18: rank(vector_neut(...)) anti-pattern warning (breaks orthogonality)
     if re.search(r"\brank\s*\(\s*vector_neut\s*\(", expr, flags=re.IGNORECASE):
         warnings.append("FE18: rank(vector_neut(...)) breaks linear orthogonality; wrap vector_neut outside rank or use zscore")
         rules.append("FE18")
 
-    # P215 FE19: Operator count & compute complexity gate (prevents 64-op & resource-timeout failures)
     _fe19_func_calls = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", expr)
     _fe19_sym_ops = re.findall(r"(?:==|!=|<=|>=|&&|\|\||[+\-*/^?:<>])", expr)
     _fe19_est_ops = len(_fe19_func_calls) + len(_fe19_sym_ops)
@@ -332,7 +319,6 @@ def lint_fastexpr(
         )
         rules.append("FE19")
 
-    # FE20: Reject double-nested ts_target_tvr_decay(...) / hump(...) turnover wrappers
     if has_nested_turnover_wrapper(expr):
         errors.append("FE20: nested ts_target_tvr_decay()/hump() turnover wrapper prohibited")
         rules.append("FE20")

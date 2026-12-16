@@ -1,4 +1,3 @@
-# py_alpha_01_stateful_ewma_vol_reversion.py
 from brain.alphas import alpha
 import numpy as np
 import numpy.typing as npt
@@ -45,7 +44,6 @@ def stateful_ewma_vol_reversion(data, store) -> npt.NDArray[np.float32]:
     r = np.nan_to_num(r_raw, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
     r = np.clip(r, np.float32(-0.25), np.float32(0.25))
 
-    # Cross-sectional market return and dispersion regime
     if np.any(u):
         mkt_r = np.float32(np.mean(r[u], dtype=np.float64))
         cs_disp = np.float32(np.std(r[u], dtype=np.float64))
@@ -55,7 +53,6 @@ def stateful_ewma_vol_reversion(data, store) -> npt.NDArray[np.float32]:
 
     idio = (r - mkt_r).astype(np.float32)
 
-    # Online EWMA mean and variance (half-life ~5d for ret, ~20d for variance)
     lam_ret = np.float32(0.84)
     lam_var = np.float32(0.95)
     ewma_ret = (lam_ret * store.ewma_ret + (np.float32(1.0) - lam_ret) * idio).astype(np.float32)
@@ -63,13 +60,11 @@ def stateful_ewma_vol_reversion(data, store) -> npt.NDArray[np.float32]:
     ewma_var = (lam_var * store.ewma_var + (np.float32(1.0) - lam_var) * (diff * diff)).astype(np.float32)
     ewma_var = np.maximum(ewma_var, np.float32(1e-6)).astype(np.float32)
 
-    # Volatility-normalized contrarian z-score gated by dispersion regime
     vol = np.sqrt(ewma_var).astype(np.float32)
     z = np.clip(-ewma_ret / (vol + np.float32(1e-4)), np.float32(-3.0), np.float32(3.0))
     regime_gate = np.float32(np.clip(float(cs_disp) / 0.015, 0.4, 1.5))
     raw_sig = (z * regime_gate / (np.float32(1.0) + np.float32(15.0) * vol)).astype(np.float32)
 
-    # Stateful turnover-damping blend
     blend = np.float32(0.25)
     smoothed = ((np.float32(1.0) - blend) * store.prev_alpha + blend * raw_sig).astype(np.float32)
 

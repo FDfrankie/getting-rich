@@ -1,6 +1,7 @@
 """P98 Consultant Profit-Max: SuperAlpha <=8,000 Ops Guard & Weekly 100,000-pt Osmosis Optimizer."""
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
@@ -12,6 +13,12 @@ SUPERALPHA_MIN_SELECTIONS = 10
 SUPERALPHA_MIN_TURNOVER = 0.02
 SUPERALPHA_MAX_TURNOVER = 0.40
 WEEKLY_OSMOSIS_POINT_BUDGET = 100_000
+P313_MARKER = "P313_OSMOSIS_FINITE_GUARD"
+
+
+def _finite_float(val: Any, default: float = 0.0) -> float:
+    f = safe_float(val, default)
+    return f if math.isfinite(f) else default
 
 
 @dataclass(frozen=True)
@@ -44,7 +51,6 @@ def build_superalpha_basket(
 ) -> SuperAlphaBasketResult:
     """P103: Strictly group by (region, universe, delay), enforce 10-20 alphas, <=8,000 ops, 2%-40% turnover & pairwise corr < 0.45."""
     reasons: list[str] = []
-    # Group by (region, universe, delay) and select best cohort
     cohorts: dict[tuple[str, str, int], list[Mapping[str, Any]]] = {}
     for c in candidates:
         sett = c.get("settings") if isinstance(c.get("settings"), Mapping) else {}
@@ -57,10 +63,18 @@ def build_superalpha_basket(
 
     best_selected: list[Mapping[str, Any]] = []
     best_ops = 0
-    for _key, cohort_items in sorted(cohorts.items(), key=lambda kv: len(kv[1]), reverse=True):
+    for _key, cohort_items in sorted(
+        cohorts.items(),
+        key=lambda kv: (
+            len(kv[1]),
+            sum(_finite_float(x.get("fitness"), 0.0) * 0.5 + _finite_float(x.get("sharpe"), 0.0) * 0.5 for x in kv[1])
+            / max(1, len(kv[1])),
+        ),
+        reverse=True,
+    ):
         ranked = sorted(
             cohort_items,
-            key=lambda c: (safe_float(c.get("fitness"), 0.0) * 0.5 + safe_float(c.get("sharpe"), 0.0) * 0.5),
+            key=lambda c: (_finite_float(c.get("fitness"), 0.0) * 0.5 + _finite_float(c.get("sharpe"), 0.0) * 0.5),
             reverse=True,
         )
         cur_sel: list[Mapping[str, Any]] = []
@@ -69,7 +83,7 @@ def build_superalpha_basket(
         for c in ranked:
             if len(cur_sel) >= min(20, safe_int(max_count, 20)):
                 break
-            tv = safe_float(c.get("turnover"), 0.0)
+            tv = _finite_float(c.get("turnover"), 0.0)
             if tv < SUPERALPHA_MIN_TURNOVER or tv > SUPERALPHA_MAX_TURNOVER:
                 continue
             aid = str(c.get("alpha_id") or "")
@@ -117,8 +131,8 @@ def build_superalpha_basket(
     if total_ops > max_ops:
         reasons.append(f"SUPERALPHA_OPS_EXCEEDED ({total_ops} > {max_ops})")
 
-    avg_tv = sum(safe_float(c.get("turnover"), 0.0) for c in selected) / max(1, len(selected))
-    avg_sh = sum(safe_float(c.get("sharpe"), 0.0) for c in selected) / max(1, len(selected))
+    avg_tv = sum(_finite_float(c.get("turnover"), 0.0) for c in selected) / max(1, len(selected))
+    avg_sh = sum(_finite_float(c.get("sharpe"), 0.0) for c in selected) / max(1, len(selected))
     return SuperAlphaBasketResult(
         ok=(len(reasons) == 0),
         selected_ids=[str(c.get("alpha_id") or "") for c in selected],
@@ -138,25 +152,33 @@ def optimize_weekly_osmosis_allocation(
     min_scopes: int = 3,
 ) -> dict[str, Any]:
     """Allocate weekly 100,000-pt Osmosis submission budget by marginal quality-per-point efficiency."""
-    eligible: list[tuple[float, int, str, Mapping[str, Any]]] = []
+    budget = max(0, safe_int(weekly_budget, WEEKLY_OSMOSIS_POINT_BUDGET))
+    eligible: list[tuple[float, int, str, str, Mapping[str, Any]]] = []
+    seen_osmosis_ids: set[str] = set()
     for c in candidates:
         sett = c.get("settings") if isinstance(c.get("settings"), Mapping) else {}
         if str(c.get("simulationMode") or sett.get("simulationMode") or "").upper() == "QUICK":
             continue
-        sc = safe_float(c.get("self_correlation"), 0.0)
+        aid = str(c.get("alpha_id") or "").strip()
+        if aid:
+            if aid in seen_osmosis_ids:
+                continue
+            seen_osmosis_ids.add(aid)
+        sc = _finite_float(c.get("self_correlation"), 0.0)
         if sc >= max_self_corr:
             continue
+        eff_sc = max(0.0, sc)
         cost = max(1, safe_int(c.get("osmosis_cost_points"), 5000))
-        sh = safe_float(c.get("sharpe"), 0.0)
-        fit = safe_float(c.get("fitness"), 0.0)
+        sh = _finite_float(c.get("sharpe"), 0.0)
+        fit = _finite_float(c.get("fitness"), 0.0)
         pp_mult = 1.25 if c.get("power_pool_eligible") else 1.0
         atom_mult = 1.15 if c.get("atom_eligible") else 1.0
-        marginal_score = max(0.0, (0.55 * sh + 0.45 * fit) * (1.0 - sc) * pp_mult * atom_mult)
+        marginal_score = max(0.0, (0.55 * sh + 0.45 * fit) * (1.0 - eff_sc) * pp_mult * atom_mult)
         efficiency = marginal_score / cost
         reg = str(c.get("region") or sett.get("region") or "USA").strip().upper() or "USA"
         dly = safe_int(c.get("delay") if c.get("delay") is not None else sett.get("delay"), 1)
         scope = str(c.get("scope") or f"{reg}_D{dly}").strip().upper()
-        eligible.append((efficiency, cost, scope, c))
+        eligible.append((efficiency, cost, scope, reg, c))
 
     eligible.sort(key=lambda x: x[0], reverse=True)
     chosen: list[dict[str, Any]] = []
@@ -165,11 +187,10 @@ def optimize_weekly_osmosis_allocation(
     spent = 0
     total_score = 0.0
 
-    # Pass 1: seed best candidate from distinct scopes first up to min_scopes
-    for idx, (eff, cost, scope, c) in enumerate(eligible):
+    for idx, (eff, cost, scope, reg, c) in enumerate(eligible):
         if len(scopes_seen) >= min_scopes:
             break
-        if scope in scopes_seen or spent + cost > weekly_budget:
+        if scope in scopes_seen or spent + cost > budget:
             continue
         scopes_seen.add(scope)
         chosen_indices.add(idx)
@@ -178,18 +199,17 @@ def optimize_weekly_osmosis_allocation(
         chosen.append(
             {
                 "alpha_id": str(c.get("alpha_id") or ""),
-                "region": str(c.get("region") or "USA"),
+                "region": reg,
                 "scope": scope,
                 "cost_points": cost,
                 "efficiency": round(eff * 10000.0, 4),
             }
         )
 
-    # Pass 2: fill remaining weekly budget greedily by marginal efficiency
-    for idx, (eff, cost, scope, c) in enumerate(eligible):
+    for idx, (eff, cost, scope, reg, c) in enumerate(eligible):
         if idx in chosen_indices:
             continue
-        if spent + cost > weekly_budget:
+        if spent + cost > budget:
             continue
         scopes_seen.add(scope)
         spent += cost
@@ -197,7 +217,7 @@ def optimize_weekly_osmosis_allocation(
         chosen.append(
             {
                 "alpha_id": str(c.get("alpha_id") or ""),
-                "region": str(c.get("region") or "USA"),
+                "region": reg,
                 "scope": scope,
                 "cost_points": cost,
                 "efficiency": round(eff * 10000.0, 4),
@@ -213,9 +233,9 @@ def optimize_weekly_osmosis_allocation(
     return {
         "ok": len(reasons) == 0,
         "reasons": reasons,
-        "weekly_budget": weekly_budget,
+        "weekly_budget": budget,
         "spent_points": spent,
-        "remaining_points": weekly_budget - spent,
+        "remaining_points": budget - spent,
         "selected_count": len(chosen),
         "scope_count": len(scopes_seen),
         "scopes": sorted(scopes_seen),

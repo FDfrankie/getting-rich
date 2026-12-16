@@ -35,18 +35,15 @@ class TestRiskManagerEquityAndCooldown(unittest.TestCase):
         rm = RiskManager(initial_capital=300.0)
         rm.reanchor_capital(300.0)
 
-        # $300 with 3x isolated leverage on BTC ($65,000, ATR=$1,300 -> 4% stop -> liq ~33% away > 3x stop!)
         btc_plan = rm.calculate_equity_aware_position_size(
             current_price=65000.0, atr=1300.0, signal_strength=1.0, target_leverage=3.0, min_notional=20.0, step_size=0.001, active_symbols_count=1
         )
         self.assertIsNone(btc_plan["skip_reason"])
         self.assertGreaterEqual(btc_plan["size"], 0.008)
         self.assertGreater(btc_plan["effective_leverage"], 1.5)
-        # Liquidation price MUST be strictly farther than stop-loss price
         self.assertLess(btc_plan["est_liquidation_price_long"], btc_plan["stop_loss_long"])
         self.assertGreater(btc_plan["est_liquidation_price_short"], btc_plan["stop_loss_short"])
 
-        # Extreme volatility (10% ATR -> 20% stop) automatically throttles leverage down so liquidation never overtakes stop!
         hi_vol = rm.calculate_equity_aware_position_size(
             current_price=100.0, atr=10.0, signal_strength=1.0, target_leverage=5.0, min_notional=5.0, step_size=0.1, active_symbols_count=1
         )

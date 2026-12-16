@@ -31,17 +31,14 @@ from worldquant_brain.brain_job_queue import BrainJobStatus, BrainSimulationJob
 class TestBrainOfficialMetrics(unittest.TestCase):
     def test_official_metrics_validation(self):
         gate = BrainAutoSubmitGate()
-        # Missing metric fails
         passed, reason = gate.evaluate_alpha({"sharpe": 1.5, "fitness": 1.2})
         self.assertFalse(passed)
         self.assertIn("Missing", reason)
 
-        # Valid metrics pass
         valid = {"sharpe": 1.60, "fitness": 1.30, "margin": 0.0020, "turnover": 0.25}
         passed, reason = gate.evaluate_alpha(valid, correlation=0.2)
         self.assertTrue(passed)
 
-        # Sub-par sharpe fails
         invalid = {"sharpe": 1.0, "fitness": 1.30, "margin": 0.0020, "turnover": 0.25}
         passed, reason = gate.evaluate_alpha(invalid)
         self.assertFalse(passed)
@@ -54,7 +51,6 @@ class TestBrainRestartRecovery(unittest.TestCase):
         job.alpha_id = "alpha_xyz"
         job.status = BrainJobStatus.RUNNING
 
-        # Simulate serialize and deserialize
         data = job.to_dict()
         recovered_job = BrainSimulationJob(data["job_id"], "key_hash_1", "close/open")
         recovered_job.simulation_location = data["simulation_location"]
@@ -68,20 +64,16 @@ class TestBrainRestartRecovery(unittest.TestCase):
 
 class TestAlphaStatusMigration(unittest.TestCase):
     def test_status_migration(self):
-        # Seed to DEMO_SAMPLE
         self.assertEqual(migrate_alpha_status({"status": "PASS", "is_seed": True}), AlphaStatus.DEMO_SAMPLE.value)
 
-        # BTC proxy to LOCAL_SCREENED
         self.assertEqual(
             migrate_alpha_status({"status": "VERIFIED", "is_local_proxy": True}), AlphaStatus.LOCAL_SCREENED.value
         )
 
-        # Missing alpha_id or location with VERIFIED to LEGACY_UNVERIFIED
         self.assertEqual(
             migrate_alpha_status({"status": "VERIFIED"}), AlphaStatus.LEGACY_UNVERIFIED.value
         )
 
-        # With alpha_id to BRAIN_COMPLETE
         self.assertEqual(
             migrate_alpha_status({"status": "VERIFIED", "alpha_id": "alpha_123"}), AlphaStatus.BRAIN_COMPLETE.value
         )
@@ -114,7 +106,6 @@ class TestBrainSubmissionIdempotency(unittest.TestCase):
 
         gate.record_submission("alpha_1", "key_idem_1")
 
-        # Second submission with same key is rejected
         can_submit2, reason2 = gate.can_submit("key_idem_1", valid)
         self.assertFalse(can_submit2)
         self.assertEqual(reason2, "ALREADY_SUBMITTED_IDEMPOTENT")
@@ -134,17 +125,14 @@ class TestBrainSubmissionQuota(unittest.TestCase):
         gate = BrainAutoSubmitGate(daily_quota=2, cooldown_seconds=0.0)
         valid = {"sharpe": 1.60, "fitness": 1.30, "margin": 0.0020, "turnover": 0.25}
 
-        # 1st
         c1, _ = gate.can_submit("k1", valid)
         self.assertTrue(c1)
         gate.record_submission("a1", "k1")
 
-        # 2nd
         c2, _ = gate.can_submit("k2", valid)
         self.assertTrue(c2)
         gate.record_submission("a2", "k2")
 
-        # 3rd should exceed
         c3, reason3 = gate.can_submit("k3", valid)
         self.assertFalse(c3)
         self.assertIn("QUOTA", reason3)

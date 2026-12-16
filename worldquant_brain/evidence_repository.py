@@ -405,9 +405,6 @@ class EvidenceRepository:
         )
         now = utc_now()
 
-        # BEGIN IMMEDIATE serializes competing consumers before either can read
-        # and update the aggregate. The consumption row and aggregate update are
-        # committed atomically.
         with self.connection() as con:
             con.execute("BEGIN IMMEDIATE")
             inserted = con.execute(

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -25,7 +26,7 @@ class FieldProfile:
     field_id: str
     dataset_id: str
     category: str
-    field_type: str = "MATRIX"  # MATRIX | VECTOR | GROUP
+    field_type: str = "MATRIX"
     coverage: float = 0.80
     alpha_count: int = 10
     user_count: int = 5
@@ -45,12 +46,12 @@ class FieldProfile:
                 "dataset_id": self.dataset_id,
                 "category": self.category,
                 "field_type": self.field_type,
-                "coverage": round(float(self.coverage), 4),
-                "alpha_count": int(self.alpha_count),
-                "user_count": int(self.user_count),
+                "coverage": round(_safe_finite_float(self.coverage, 0.0), 4),
+                "alpha_count": int(_safe_finite_float(self.alpha_count, 0.0)),
+                "user_count": int(_safe_finite_float(self.user_count, 0.0)),
                 "region": self.region,
                 "universe": self.universe,
-                "delay": int(self.delay),
+                "delay": int(_safe_finite_float(self.delay, 1.0)),
             },
             sort_keys=True,
         )
@@ -62,6 +63,16 @@ class SurveyScore:
     field: FieldProfile
     score: float
     unseen: bool
+
+
+def _safe_finite_float(val: object, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        out = float(val)
+        return out if math.isfinite(out) else default
+    except (TypeError, ValueError):
+        return default
 
 
 def validate_vector_field_reducer(f: FieldProfile) -> tuple[bool, str]:
@@ -83,9 +94,9 @@ def should_probe_field(f: FieldProfile, cached_metadata_hash: str | None) -> boo
 def score_field(f: FieldProfile, seen_fields: set[str], domain_gaps: set[str] | None = None) -> SurveyScore:
     unseen = f.field_id not in seen_fields
     unseen_score = 1.0 if unseen else 0.0
-    low_alpha = max(0.0, 1.0 - min(float(f.alpha_count), 500.0) / 500.0)
-    low_user = max(0.0, 1.0 - min(float(f.user_count), 300.0) / 300.0)
-    cov = max(0.0, min(1.0, float(f.coverage)))
+    low_alpha = max(0.0, 1.0 - min(_safe_finite_float(f.alpha_count, 0.0), 500.0) / 500.0)
+    low_user = max(0.0, 1.0 - min(_safe_finite_float(f.user_count, 0.0), 300.0) / 300.0)
+    cov = max(0.0, min(1.0, _safe_finite_float(f.coverage, 0.0)))
     cov_suit = cov if cov >= 0.30 else cov * 0.25
     gap_score = 1.0 if (domain_gaps and f.category.upper() in domain_gaps) or f.category.upper() != "PRICE_VOLUME" else 0.30
 
@@ -94,10 +105,10 @@ def score_field(f: FieldProfile, seen_fields: set[str], domain_gaps: set[str] | 
         + 0.15 * low_alpha
         + 0.10 * low_user
         + 0.15 * cov_suit
-        + 0.10 * float(f.freshness)
+        + 0.10 * _safe_finite_float(f.freshness, 0.0)
         + 0.10 * gap_score
-        + 0.10 * float(f.interpretability)
-        + 0.10 * float(f.pit_confidence)
+        + 0.10 * _safe_finite_float(f.interpretability, 0.0)
+        + 0.10 * _safe_finite_float(f.pit_confidence, 0.0)
     )
     return SurveyScore(field=f, score=round(total, 4), unseen=unseen)
 
@@ -109,6 +120,7 @@ def rank_fields(
     per_category: int | None = None,
     total: int = 500,
     quotas: dict[str, int] | None = None,
+    domain_gaps: set[str] | None = None,
 ) -> list[SurveyScore]:
     seen = set(seen_fields)
     q_map = quotas or CATEGORY_QUOTAS
@@ -120,7 +132,7 @@ def rank_fields(
         cat = f.category.upper()
         if cat not in q_map:
             cat = "OTHER"
-        sc = score_field(f, seen)
+        sc = score_field(f, seen, domain_gaps=domain_gaps)
         buckets.setdefault(cat, []).append(sc)
 
     selected: list[SurveyScore] = []

@@ -35,9 +35,14 @@ class AuthManager:
         except (TypeError, ValueError, OverflowError):
             return max(minimum, default)
 
+    _P323_AUTH_STATE_HARDENED = True
+
     @staticmethod
     def _is_expired(session: dict[str, Any], now_epoch: float, now_mono: float) -> bool:
-        if now_epoch > session.get("expires_at", 0):
+        exp_at = session.get("expires_at", 0)
+        if not isinstance(exp_at, (int, float)) or isinstance(exp_at, bool) or not math.isfinite(exp_at):
+            return True
+        if now_epoch > exp_at:
             return True
         mono_exp = session.get("_expires_mono")
         if isinstance(mono_exp, (int, float)) and not isinstance(mono_exp, bool):
@@ -45,12 +50,16 @@ class AuthManager:
         return False
 
     def __init__(self, secret_key: str | None = None, max_sessions: int = 1000):
-        self.secret_key = secret_key or secrets.token_hex(32)
+        clean_secret = secret_key.strip() if isinstance(secret_key, str) else ""
+        self.secret_key = clean_secret or secrets.token_hex(32)
         self._lock = threading.Lock()
         self._max_sessions = self._safe_int(max_sessions, default=1000, minimum=10)
         self.sessions: dict[str, dict[str, Any]] = {}
 
     def create_session(self, username: str, role: str = Role.VIEWER, ttl: int = 86400) -> str:
+        clean_user = username.strip() if isinstance(username, str) else ""
+        if not clean_user:
+            raise ValueError("username must be a non-empty string")
         role_u = str(role or "").strip().upper()
         if role_u not in self._VALID_ROLES:
             raise ValueError(f"Unsupported role: {role!r}")
@@ -66,7 +75,7 @@ class AuthManager:
                 oldest = next(iter(self.sessions))
                 self.sessions.pop(oldest, None)
             self.sessions[session_id] = {
-                "username": username,
+                "username": clean_user,
                 "role": role_u,
                 "expires_at": now_epoch + safe_ttl,
                 "_expires_mono": now_mono + safe_ttl,

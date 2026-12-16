@@ -43,13 +43,11 @@ class TestP7Stage2Budget(unittest.TestCase):
             )
             self.assertLessEqual(added_low, 5)
             self.assertLessEqual(added_high, 5)
-            # Highest-Sharpe seed (1.22) must be sorted to the front of the Stage 2 queue
             self.assertAlmostEqual(funnel._session_refinement_queue[0]["_priority_sharpe"], 1.22, places=4)
 
     def test_next_batch_interleaves_stage1_and_stage2(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             funnel = TwoStageAlphaFunnel(str(Path(td) / "vault.db"), stage1_to_stage2_ratio=2)
-            # Pre-seed Stage 2 queue
             funnel._enqueue_immediate_refinement(
                 {
                     "expression": "rank(close)",

@@ -21,7 +21,6 @@ def test_testnet_cli_no_order_by_default():
 
 
 def test_testnet_cli_order_requires_env_and_quantity():
-    # Calling with --create-order but without ALLOW_MANUAL_TESTNET_ORDER should exit 1
     env = os.environ.copy()
     env["ALLOW_MANUAL_TESTNET_ORDER"] = ""
     res = subprocess.run(
@@ -33,7 +32,6 @@ def test_testnet_cli_order_requires_env_and_quantity():
     assert res.returncode != 0
     assert "ALLOW_MANUAL_TESTNET_ORDER=YES" in res.stderr
 
-    # Calling with ALLOW_MANUAL_TESTNET_ORDER=YES but quantity=0 should exit 1
     env["ALLOW_MANUAL_TESTNET_ORDER"] = "YES"
     res2 = subprocess.run(
         [

@@ -22,7 +22,7 @@ class TestV5LedgerAndExchangeSafety(unittest.TestCase):
             db_path = Path(td) / "test.db"
             conn = sqlite3.connect(db_path)
             conn.executescript(m012)
-            conn.executescript(m012)  # idempotent 2nd apply
+            conn.executescript(m012)
             conn.close()
 
             ledger = UnifiedTrialLedger(db_path)
@@ -40,37 +40,31 @@ class TestV5LedgerAndExchangeSafety(unittest.TestCase):
             self.assertFalse(created2)
             self.assertEqual(tid1, tid2)
 
-            # Exactly-once event
             self.assertTrue(ledger.append_event(tid1, event_type="SIM_DONE", idempotency_key="k1", payload={"sharpe": 1.5}))
             self.assertFalse(ledger.append_event(tid1, event_type="SIM_DONE", idempotency_key="k1", payload={"sharpe": 1.5}))
 
-            # Test contamination guard
             self.assertFalse(ledger.is_promotion_blocked_by_contamination(tid1))
             ledger.record_test_access(tid1, consumer_name="optimizer", purpose="tuning", consumed_by_generator=True)
             self.assertTrue(ledger.is_promotion_blocked_by_contamination(tid1))
 
-            # Clean rollback & reapply
             conn = sqlite3.connect(db_path)
             conn.executescript(m012_rb)
             conn.executescript(m012)
             conn.close()
 
     def test_exchange_liquidation_verification_fails_closed(self) -> None:
-        # Unknown MMR tier -> BLOCK_ORDER
         r1 = RiskManager.verify_exchange_liquidation_price(
             entry_price=65000.0, stop_loss_price=63000.0, side="LONG", exchange_liq_price=45000.0, mmr_tier_known=False
         )
         self.assertFalse(r1["allowed"])
         self.assertEqual(r1["action"], "BLOCK_ORDER")
 
-        # Mismatch > 5% vs local precheck -> BLOCK_ORDER
         r2 = RiskManager.verify_exchange_liquidation_price(
             entry_price=65000.0, stop_loss_price=63000.0, side="LONG", exchange_liq_price=58000.0, local_precheck_liq_price=45000.0
         )
         self.assertFalse(r2["allowed"])
         self.assertIn("LIQUIDATION_MISMATCH", r2["reason"])
 
-        # Exchange-confirmed safe liquidation distance -> APPROVE
         r3 = RiskManager.verify_exchange_liquidation_price(
             entry_price=65000.0, stop_loss_price=63000.0, side="LONG", exchange_liq_price=45000.0, local_precheck_liq_price=44500.0
         )

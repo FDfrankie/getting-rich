@@ -43,10 +43,15 @@ class IQCScoringPolicy:
     merged_score_negative_blocks: bool = True
 
     @classmethod
-    def for_delay(cls, delay: int) -> "IQCScoringPolicy":
+    def for_delay(cls, delay: int | None) -> "IQCScoringPolicy":
         """Official BRAIN Sharpe floor: 2.0 for Delay 0, 1.25 for Delay 1."""
-        if int(delay) == 0:
-            return cls(minimum_sharpe=2.0)
+        _p341_marker = "P341_IQC_FINITE_GUARD"
+        if delay is not None and not isinstance(delay, bool):
+            try:
+                if int(delay) == 0:
+                    return cls(minimum_sharpe=2.0)
+            except (TypeError, ValueError):
+                pass
         return cls(minimum_sharpe=1.25)
 
 
@@ -81,7 +86,6 @@ def est_day_key(dt: datetime | None = None) -> str:
     return now.astimezone(EST_TZ).strftime("%Y-%m-%d")
 
 
-
 def count_conditional_ops(expression: str) -> int:
     """Count conditional operators (if_else, trade_when, ternary ?) in an Alpha expression."""
     expr = (expression or "").lower()
@@ -90,12 +94,30 @@ def count_conditional_ops(expression: str) -> int:
 
 def compute_official_fitness(sharpe: float, returns: float, turnover: float) -> float:
     """Official BRAIN Fitness formula: Sharpe * sqrt(abs(Returns) / max(Turnover, 0.125))."""
-    denom = max(float(turnover), TURNOVER_SCORE_FLOOR)
-    return float(sharpe) * math.sqrt(abs(float(returns)) / denom)
+    if any(isinstance(v, bool) or v is None for v in (sharpe, returns, turnover)):
+        return 0.0
+    try:
+        sh = float(sharpe)
+        ret = float(returns)
+        to = float(turnover)
+    except (TypeError, ValueError):
+        return 0.0
+    if not (math.isfinite(sh) and math.isfinite(ret) and math.isfinite(to)):
+        return 0.0
+    denom = max(to, TURNOVER_SCORE_FLOOR)
+    return sh * math.sqrt(abs(ret) / denom)
 
 
 def _clamp(val: float, lo: float = 0.0, hi: float = 1.0) -> float:
-    return max(lo, min(hi, float(val)))
+    if isinstance(val, bool):
+        return lo
+    try:
+        fv = float(val)
+    except (TypeError, ValueError):
+        return lo
+    if not math.isfinite(fv):
+        return lo
+    return max(lo, min(hi, fv))
 
 
 def _canonical_json(obj: Any) -> str:
@@ -243,12 +265,10 @@ class IQCCandidateInput:
     dataset_category: str = "PRICE_VOLUME"
     idea_family: str = "GENERAL"
 
-    # Trusted official provenance
     metrics_source: str = "UNKNOWN"
     official_simulation_id: str | None = None
     brain_alpha_id: str | None = None
 
-    # Official metrics
     sharpe: float | None = None
     fitness: float | None = None
     returns: float | None = None
@@ -259,7 +279,6 @@ class IQCCandidateInput:
     prod_correlation: float | None = None
     max_instrument_weight: float | None = None
 
-    # Official checks
     bias_test_passed: bool = False
     weight_test_passed: bool = False
     sub_universe_passed: bool = False
@@ -269,7 +288,6 @@ class IQCCandidateInput:
     already_submitted: bool = False
     submit_ready: bool = False
 
-    # Robustness (0..1)
     temporal_stability: float | None = 0.5
     parameter_stability: float | None = 0.5
     universe_stability: float | None = 0.5
@@ -279,7 +297,6 @@ class IQCCandidateInput:
     cpcv_positive_ratio: float | None = None
     max_single_year_pnl_share: float = 0.25
 
-    # Merged portfolio marginal impact
     delta_merged_sharpe: float = 0.0
     delta_merged_return: float = 0.0
     delta_merged_drawdown: float = 0.0
@@ -289,18 +306,16 @@ class IQCCandidateInput:
     merged_harm_exception_approved: bool = False
     merged_harm_exception_reason: str | None = None
 
-    # Diversity & strategic gap (0..1)
     structural_novelty: float = 0.5
     dataset_gap_value: float = 0.5
     delay_universe_gap_value: float = 0.5
-    dataset_value_score: float = 0.0  # Under-used dataset score (NOT Value Factor)
-    value_factor: float = 0.0         # Alpha portfolio uniqueness factor (NOT Dataset Value Score)
+    dataset_value_score: float = 0.0
+    value_factor: float = 0.0
     pyramid_gap_value: float = 0.0
     family_submission_count: int = 0
     condition_count: int = 0
     condition_complexity_exception: bool = False
 
-    # Operational / penalty flags
     cost_stress_completed: bool = False
     merged_analysis_completed: bool = False
     complexity_delay_detected: bool = False
@@ -308,21 +323,18 @@ class IQCCandidateInput:
     parameter_cliff_detected: bool = False
     field_crowding_level: float = 0.0
 
-    # Timing context (only real data; relative_competition_estimate MUST remain None if unknown)
     submitted_today_count: int = 0
     same_family_submitted_today: bool = False
     same_slice_submitted_today: bool = False
     relative_competition_estimate: float | None = None
     operational_ready: bool = True
 
-    # Percentile hints (0..1, optional from internal history)
     sharpe_percentile: float | None = None
     fitness_percentile: float | None = None
     returns_percentile: float | None = None
     margin_percentile: float | None = None
     return_drawdown_percentile: float | None = None
 
-    # Special consultant tags (isolated from standard gates)
     is_atom_alpha: bool = False
     is_power_pool_alpha: bool = False
 
@@ -527,14 +539,12 @@ def evaluate_iqc_candidate(inp: IQCCandidateInput, policy: IQCScoringPolicy | No
         submit_ready=bool(inp.submit_ready),
     )
 
-    # A. Official Quality (18)
     s_pct = inp.sharpe_percentile if inp.sharpe_percentile is not None else _clamp(((sharpe_val or 0.0) - 1.0) / 1.5)
     f_pct = inp.fitness_percentile if inp.fitness_percentile is not None else _clamp(((fitness_val or 0.0) - 0.8) / 1.5)
     r_pct = inp.returns_percentile if inp.returns_percentile is not None else _clamp((inp.returns or 0.0) / 0.25)
     m_pct = inp.margin_percentile if inp.margin_percentile is not None else _clamp((inp.margin or 0.0) / 0.002)
     official_quality = round(7.0 * _clamp(s_pct) + 5.0 * _clamp(f_pct) + 4.0 * _clamp(r_pct) + 2.0 * _clamp(m_pct), 2)
 
-    # B. OS Robustness (18)
     clean_test_pts = 0.0 if inp.test_period_contaminated else 5.0
     temp_pts = 4.0 * _clamp(inp.temporal_stability if inp.temporal_stability is not None else 0.0)
     param_pts = 3.0 * _clamp(inp.parameter_stability if inp.parameter_stability is not None else 0.0)
@@ -548,7 +558,6 @@ def evaluate_iqc_candidate(inp: IQCCandidateInput, policy: IQCScoringPolicy | No
     if inp.test_period_contaminated:
         os_robustness = min(os_robustness, 5.0)
 
-    # C. Expected Merged Performance Contribution (16)
     d_sharpe = _clamp((inp.delta_merged_sharpe + 0.02) / 0.12)
     d_r2d = _clamp((inp.delta_return_drawdown_ratio + 0.05) / 0.25)
     d_ret = _clamp((inp.delta_merged_return + 0.005) / 0.025)
@@ -556,7 +565,6 @@ def evaluate_iqc_candidate(inp: IQCCandidateInput, policy: IQCScoringPolicy | No
     d_to = _clamp((-inp.delta_merged_turnover + 0.01) / 0.03)
     merged_contribution = round(5.0 * d_sharpe + 5.0 * d_r2d + 2.0 * d_ret + 2.0 * d_dd + 2.0 * d_to, 2)
 
-    # D. Correlation & Uniqueness (12)
     sc = inp.self_correlation if inp.self_correlation is not None else 1.0
     if sc < 0.30:
         corr_pts = 8.0
@@ -575,7 +583,6 @@ def evaluate_iqc_candidate(inp: IQCCandidateInput, policy: IQCScoringPolicy | No
     nov_pts = 0.0 if inp.parameter_only_variant else 4.0 * _clamp(inp.structural_novelty)
     correlation_uniqueness = round(corr_pts + nov_pts, 2)
 
-    # E. Return-to-Drawdown (10)
     if inp.return_drawdown_percentile is not None:
         r2d_pct = _clamp(inp.return_drawdown_percentile)
     else:
@@ -584,11 +591,9 @@ def evaluate_iqc_candidate(inp: IQCCandidateInput, policy: IQCScoringPolicy | No
         r2d_pct = _clamp((ret_v / dd_v) / 3.0)
     return_drawdown = round(10.0 * r2d_pct, 2)
 
-    # F. Turnover Efficiency (8) — turnover <= 0.125 does NOT grant extra points automatically
     to_v = float(turnover_val if turnover_val is not None else 0.5)
     margin_v = float(inp.margin or 0.0)
     if to_v <= TURNOVER_SCORE_FLOOR:
-        # Below floor: scored by margin & merged turnover effect, not lower turnover itself
         to_eff = 5.0 * _clamp(margin_v / 0.0015) + 3.0 * _clamp((-inp.delta_merged_turnover + 0.005) / 0.015)
         turnover_efficiency = round(min(7.5, to_eff), 2)
     else:
@@ -599,7 +604,6 @@ def evaluate_iqc_candidate(inp: IQCCandidateInput, policy: IQCScoringPolicy | No
         )
         turnover_efficiency = round(to_eff, 2)
 
-    # G. Dataset / Idea Diversity (7)
     marginal_weight = 1.0 / math.sqrt(max(0, inp.family_submission_count) + 1)
     if inp.parameter_only_variant:
         dataset_idea_diversity = 0.0
@@ -609,17 +613,14 @@ def evaluate_iqc_candidate(inp: IQCCandidateInput, policy: IQCScoringPolicy | No
             2,
         )
 
-    # H. Delay / Universe Strategic Value (5)
     univ_bonus = 0.2 if str(inp.universe).upper() in {"TOP1000", "TOP500", "TOPSP500"} else 0.0
     delay_universe_value = round(5.0 * _clamp(0.8 * inp.delay_universe_gap_value + univ_bonus), 2)
 
-    # I. Dataset Value / Pyramid Value (4) — strictly keep dataset_value_score vs value_factor distinct
     dataset_pyramid_value = round(
         4.0 * _clamp(0.45 * inp.dataset_value_score + 0.35 * inp.pyramid_gap_value + 0.20 * inp.value_factor),
         2,
     )
 
-    # J. Simplicity (2)
     if inp.condition_count > MAX_DEFAULT_CONDITIONS and not inp.condition_complexity_exception:
         simplicity = 0.0
     elif inp.condition_count <= MAX_DEFAULT_CONDITIONS and not inp.parameter_only_variant:
@@ -658,7 +659,6 @@ def evaluate_iqc_candidate(inp: IQCCandidateInput, policy: IQCScoringPolicy | No
         data_quality_risk=10.0 if not inp.data_quality_verified else 0.0,
     )
 
-    # Timing Score (20)
     if inp.submitted_today_count <= 0:
         slot_val = 6.0
     elif inp.submitted_today_count == 1:
@@ -787,7 +787,6 @@ def plan_daily_submissions(
             continue
         sl_key = (r.dataset_category, r.universe, r.delay)
         if slice_counts.get(sl_key, 0) >= max_daily - 1 and max_daily >= 2:
-            # Prevent one dataset/universe/delay slice from occupying all slots
             continue
         selected.append(r)
         family_counts[r.idea_family] = fam_count + 1
@@ -810,10 +809,11 @@ def build_iqc_input_from_trusted_record(
 
     def _f(key: str, default: float | None = None) -> float | None:
         v = record.get(key)
-        if v is None:
+        if v is None or isinstance(v, bool):
             return default
         try:
-            return float(v)
+            fv = float(v)
+            return fv if math.isfinite(fv) else default
         except (TypeError, ValueError):
             return default
 
@@ -846,25 +846,25 @@ def build_iqc_input_from_trusted_record(
         test_period_contaminated=bool(record.get("test_period_contaminated", False)),
         already_submitted=bool(record.get("submitted_at") or status_val == "SUBMITTED"),
         submit_ready=bool(record.get("submit_ready", False)),
-        temporal_stability=float(_f("temporal_stability", 0.5) or 0.5),
-        parameter_stability=float(_f("parameter_stability", 0.5) or 0.5),
-        universe_stability=float(_f("universe_stability", 0.5) or 0.5),
-        regime_stability=float(_f("regime_stability", 0.5) or 0.5),
+        temporal_stability=_f("temporal_stability", 0.5),
+        parameter_stability=_f("parameter_stability", 0.5),
+        universe_stability=_f("universe_stability", 0.5),
+        regime_stability=_f("regime_stability", 0.5),
         dsr_probability=_f("dsr_probability"),
         pbo=_f("pbo"),
         cpcv_positive_ratio=_f("cpcv_positive_ratio"),
-        delta_merged_sharpe=float(_f("delta_merged_sharpe", 0.0) or 0.0),
-        delta_merged_return=float(_f("delta_merged_return", 0.0) or 0.0),
-        delta_merged_drawdown=float(_f("delta_merged_drawdown", 0.0) or 0.0),
-        delta_return_drawdown_ratio=float(_f("delta_return_drawdown_ratio", 0.0) or 0.0),
-        delta_merged_turnover=float(_f("delta_merged_turnover", 0.0) or 0.0),
+        delta_merged_sharpe=_f("delta_merged_sharpe", 0.0),
+        delta_merged_return=_f("delta_merged_return", 0.0),
+        delta_merged_drawdown=_f("delta_merged_drawdown", 0.0),
+        delta_return_drawdown_ratio=_f("delta_return_drawdown_ratio", 0.0),
+        delta_merged_turnover=_f("delta_merged_turnover", 0.0),
         official_before_after_improves=record.get("official_before_after_improves"),
-        structural_novelty=float(_f("structural_novelty", 0.5) or 0.5),
-        dataset_gap_value=float(_f("dataset_gap_value", 0.5) or 0.5),
-        delay_universe_gap_value=float(_f("delay_universe_gap_value", 0.5) or 0.5),
-        dataset_value_score=float(_f("dataset_value_score", 0.0) or 0.0),
-        value_factor=float(_f("value_factor", 0.0) or 0.0),
-        pyramid_gap_value=float(_f("pyramid_gap_value", 0.0) or 0.0),
+        structural_novelty=_f("structural_novelty", 0.5),
+        dataset_gap_value=_f("dataset_gap_value", 0.5),
+        delay_universe_gap_value=_f("delay_universe_gap_value", 0.5),
+        dataset_value_score=_f("dataset_value_score", 0.0),
+        value_factor=_f("value_factor", 0.0),
+        pyramid_gap_value=_f("pyramid_gap_value", 0.0),
         family_submission_count=int(record.get("family_submission_count") or 0),
         condition_count=int(record["condition_count"]) if record.get("condition_count") is not None else count_conditional_ops(str(record.get("expression") or "")),
         cost_stress_completed=bool(record.get("cost_stress_completed", False)),
@@ -872,7 +872,7 @@ def build_iqc_input_from_trusted_record(
         complexity_delay_detected=bool(record.get("complexity_delay_detected", False)),
         data_quality_verified=bool(record.get("data_quality_verified", True)),
         submitted_today_count=submitted_today_count,
-        relative_competition_estimate=None,  # Never fabricate unless real historical data exists
+        relative_competition_estimate=None,
     )
 
 

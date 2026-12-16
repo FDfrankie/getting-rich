@@ -13,15 +13,12 @@ from worldquant_brain.pre_submission_gate import consultant_submission_policy, e
 
 def test_cluster_ladder_builds_10pct_ascending_steps_and_best_family_first():
     candidates = [
-        # Family A (peak 2.50): 1.70 -> 1.95 (>=1.87) -> 2.50 (>=2.145) => all 3 rungs valid!
         {"alpha_id": "A_mid", "expression": "FAM_A", "sharpe": 1.95, "fitness": 1.30, "turnover": 0.15, "margin": 0.0010},
         {"alpha_id": "A_high", "expression": "FAM_A", "sharpe": 2.50, "fitness": 1.80, "turnover": 0.14, "margin": 0.0012},
         {"alpha_id": "A_low", "expression": "FAM_A", "sharpe": 1.70, "fitness": 1.10, "turnover": 0.16, "margin": 0.0009},
-        # Family B (peak 2.10): 1.80 and 1.90 (<1.98, skipped) -> 2.10 (>=1.98) => 2 rungs!
         {"alpha_id": "B_low", "expression": "FAM_B", "sharpe": 1.80, "fitness": 1.20, "turnover": 0.18, "margin": 0.0008},
         {"alpha_id": "B_close", "expression": "FAM_B", "sharpe": 1.90, "fitness": 1.25, "turnover": 0.18, "margin": 0.0008},
         {"alpha_id": "B_high", "expression": "FAM_B", "sharpe": 2.10, "fitness": 1.50, "turnover": 0.17, "margin": 0.0009},
-        # Rejected by Value Factor (low margin 2 bps < 5 bps & high turnover 0.45 > 0.30)
         {"alpha_id": "BAD_VF", "expression": "FAM_C", "sharpe": 2.90, "fitness": 1.40, "turnover": 0.45, "margin": 0.0002},
     ]
     ordered = order_candidates_cluster_ladder(
@@ -34,7 +31,6 @@ def test_cluster_ladder_builds_10pct_ascending_steps_and_best_family_first():
     ids = [r["alpha_id"] for r in ordered]
     assert "BAD_VF" not in ids
     assert "B_close" not in ids
-    # Interleaved: A_low, B_low, A_mid, B_high, A_high
     assert ids == ["A_low", "B_low", "A_mid", "B_high", "A_high"]
 
 
@@ -228,10 +224,9 @@ def test_p79_v2_brain_client_consultant_daily_cap_and_submit_order(monkeypatch):
     r4 = c2.submit_alpha("", max_daily_submissions=None)
     assert r4["status"] == "INVALID_ALPHA_ID"
 
-    # Verify default cap switches cleanly between Bronze (2) and Consultant (4) when get_daily_submission_count == 3
     monkeypatch.setattr(c2, "get_daily_submission_count", lambda day_str=None: 3)
     res_cons = c2.submit_alpha("A123", enforce_checks=True)
-    assert res_cons["status"] == "OFFLINE"  # Passed daily limit 4 check
+    assert res_cons["status"] == "OFFLINE"
 
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "false")
     assert WorldQuantBrainClient._submit_order_mode() == "worst_first"

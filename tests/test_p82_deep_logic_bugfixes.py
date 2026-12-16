@@ -27,7 +27,6 @@ def test_p82_risk_manager_daily_pnl_and_utc_midnight_reset():
     assert rm.record_realized_pnl(-300.0, now=t_day1) == -300.0
     assert rm.record_realized_pnl(-250.0, now=t_day1) == -550.0
 
-    # 5% daily loss limit (-500) breached below principal -> opening order must be rejected
     rm.update_capital(9400.0)
     dec = rm.evaluate_order(
         symbol="ETH/USDT",
@@ -48,11 +47,9 @@ def test_p82_risk_manager_daily_pnl_and_utc_midnight_reset():
     assert dec.allowed is False
     assert any("Daily loss limit reached" in r for r in dec.reasons)
 
-    # UTC midnight rollover resets daily_pnl cleanly
     assert rm.record_realized_pnl(10.0, now=t_day2) == 10.0
     assert rm.daily_pnl_utc_date == t_day2.strftime("%Y-%m-%d")
 
-    # Bot paper close wires realized PnL into RiskManager.daily_pnl
     bot = CryptoTradingBot(symbol="ETH/USDT", exec_timeframe="4h")
     bot.risk_manager.daily_pnl = 0.0
     bot.execute_paper_order("BUY", 1.0, 2000.0, "test_open", reduce_only=False, prefer_maker=True)
@@ -84,7 +81,6 @@ def test_p82_testnet_timeout_transitions_to_order_state_unknown(tmp_path: Path):
     stored = om.get_order(om_res["client_order_id"])
     assert stored is not None and stored["state"] == OrderState.UNKNOWN.value
 
-    # Explicit exchange rejection (-2019 margin insufficient) still enters REJECTED
     client.exchange.fapiPrivatePostOrder.side_effect = ValueError("binance -2019 Margin is insufficient")
     res_rej = client.create_order(symbol="ETH/USDT", side="BUY", order_type="MARKET", amount=0.1)
     assert res_rej["success"] is False
@@ -112,16 +108,13 @@ def test_p82_live_partial_close_prorates_entry_fee_without_double_counting(tmp_p
     bot.entry_fee_usdt = 10.0
     bot.risk_manager.daily_pnl = 0.0
 
-    # Close 50% (5.0 contracts): should deduct 5.0 of entry_fee_usdt, leaving 5.0
     bot.execute_order("SELL", 5.0, 110.0, "TP1_50%", reduce_only=True, prefer_maker=True)
     assert abs(bot.position - 5.0) < 1e-9
     assert abs(bot.entry_fee_usdt - 5.0) < 1e-9
 
-    # Close remaining 50%: total realized fee subtracted across both closes equals 10.0 + exit fees
     bot.execute_order("SELL", 5.0, 111.0, "TP2_FINAL", reduce_only=True, prefer_maker=True)
     assert bot.position == 0.0
     assert bot.entry_fee_usdt == 0.0
-    # Gross PnL = 5*(110-100) + 5*(111-100) = 105; total entry fees deducted = 10.0 (no double count!)
     exit_fee_1 = bot._compute_order_fee(5.0 * 110.0, order_type="LIMIT", post_only=True)
     exit_fee_2 = bot._compute_order_fee(5.0 * 111.0, order_type="LIMIT", post_only=True)
     expected_total_net = 105.0 - 10.0 - exit_fee_1 - exit_fee_2
@@ -139,18 +132,14 @@ def test_p82_local_paper_8h_funding_accrual():
     bot.entry_price = 2000.0
 
     row = pd.Series({"FUNDING_RATE_8H": 0.001, "Close": 2000.0})
-    # Initial bar at 03:59 UTC establishes slot -> 0 accrual
     f0 = bot._accrue_paper_funding_if_due(pd.Timestamp("2026-12-04T03:59:00Z"), 2000.0, row)
     assert f0 == 0.0
-    # Same 8h window at 07:30 UTC -> 0 accrual
     f1 = bot._accrue_paper_funding_if_due(pd.Timestamp("2026-12-04T07:30:00Z"), 2000.0, row)
     assert f1 == 0.0
-    # Crosses 08:00 UTC boundary -> 1 period deducted for LONG (notional 4000 * 0.001 = -4.0 USDT)
     f2 = bot._accrue_paper_funding_if_due(pd.Timestamp("2026-12-04T08:00:00Z"), 2000.0, row)
     assert abs(f2 - (-4.0)) < 1e-9
     assert abs(bot.balance_usdt - 9996.0) < 1e-9
 
-    # SHORT position receives positive funding on next boundary (16:00 UTC)
     bot.position_side = "SHORT"
     f3 = bot._accrue_paper_funding_if_due(pd.Timestamp("2026-12-04T16:00:00Z"), 2000.0, row)
     assert abs(f3 - 4.0) < 1e-9
@@ -177,7 +166,6 @@ def test_p82_brain_job_queue_wal_resilience_and_consultant_defaults(tmp_path: Pa
     jq_reloaded = BrainJobQueue(brain_client=SimpleNamespace(offline_mode=True), db_path=str(db_file), autostart=False)
     assert job.job_id in jq_reloaded._jobs
 
-    # Consultant mode resolves non-USA region & universe via consultant_rules instead of hardcoded USA/TOP3000
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
     monkeypatch.delenv("BRAIN_DEFAULT_REGION", raising=False)
     monkeypatch.setenv("BRAIN_REGIONS", "ASI,EUR,JPN")

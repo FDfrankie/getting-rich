@@ -21,7 +21,6 @@ def test_p85_wave2_execution_hedge_mode_flatten_rate_limit_and_instrument():
     from crypto_trading.order_execution_service import OrderExecutionService, build_binance_futures_order_params
     from crypto_trading.order_manager import OrderManager, generate_idempotency_key
 
-    # 1. Hedge mode opening orders map BUY->LONG, SELL->SHORT; reduce_only flips
     _, p_open_long = build_binance_futures_order_params(
         symbol="ETH/USDT", side="BUY", order_type="MARKET", quantity=0.5, hedge_mode=True, reduce_only=False
     )
@@ -35,7 +34,6 @@ def test_p85_wave2_execution_hedge_mode_flatten_rate_limit_and_instrument():
     assert p_open_short["positionSide"] == "SHORT"
     assert p_close_long["positionSide"] == "LONG"
 
-    # 2. emergency_flatten handles signed negative SHORTs & :USDT venue suffix
     om = MagicMock()
     om.execute_with_idempotency.return_value = {"success": True, "exchange_order_id": "FL1"}
     svc = OrderExecutionService(order_manager=om)
@@ -46,7 +44,6 @@ def test_p85_wave2_execution_hedge_mode_flatten_rate_limit_and_instrument():
     kw = om.execute_with_idempotency.call_args.kwargs
     assert kw["symbol"] == "ETH/USDT" and kw["side"] == "BUY" and kw["amount"] == 0.25
 
-    # 3. Rate limit atomic reserve & window rollover; FSM EXPIRED -> UNKNOWN
     budget = CentralRateLimitBudget("BINANCE", weight_limit_per_min=10)
     assert budget.can_spend(6, now=100.0)[0] is True
     assert budget.can_spend(6, now=110.0)[0] is False
@@ -57,7 +54,6 @@ def test_p85_wave2_execution_hedge_mode_flatten_rate_limit_and_instrument():
     assert rec.can_create_replacement_order is True
     rec.transition(OrderState.UNKNOWN)
 
-    # 4. InstrumentSpec rejects NaN/Inf/sub-tick zero truncation; idempotency key includes reduce_only
     spec = get_instrument_spec("BTC/USDT")
     with pytest.raises(ValueError):
         spec.normalize_price(float("nan"))
@@ -67,7 +63,6 @@ def test_p85_wave2_execution_hedge_mode_flatten_rate_limit_and_instrument():
         "BTC/USDT", "SELL", "MARKET", 0.1, 90000, "t", reduce_only=True
     )
 
-    # 5. :memory: OrderManager retains connection across multiple operations
     mem_om = OrderManager(db_path=":memory:")
     c1 = mem_om.claim_order("ETH/USDT", "BUY", "MARKET", 0.1, client_tag="m1")
     assert c1["claimed"] is True
@@ -80,12 +75,10 @@ def test_p85_wave2_portfolio_reduce_only_above_halted_and_risk_loader_guards():
     from crypto_trading.settings import Settings
     from portfolio.risk_allocator import PortfolioRiskAllocator
 
-    # 1. reduce_only allowed even when HALTED
     alloc = PortfolioRiskAllocator(total_equity_usdt=10000.0, trading_state="HALTED")
     dec = alloc.evaluate_allocation("ETH/USDT", 500.0, {"ETH/USDT": 1000.0}, is_reduce_only=True)
     assert dec.allowed is True and dec.approved_notional_usdt == 500.0
 
-    # 2. RiskManager reanchor_capital resets daily_pnl & enforces quantized min_notional + non-finite halt
     rm = RiskManager(initial_capital=10000.0)
     rm.record_daily_pnl(-400.0)
     assert rm.daily_pnl == -400.0
@@ -93,7 +86,6 @@ def test_p85_wave2_portfolio_reduce_only_above_halted_and_risk_loader_guards():
     assert rm.daily_pnl == 0.0
     assert rm.update_capital(float("nan")) is False and rm.is_halted is True
 
-    # 3. Derivatives loader ms vs ns DatetimeIndex alignment never looks ahead
     idx = pd.date_range("2026-12-01 00:00:00", periods=4, freq="4h", tz="UTC")
     df_px = pd.DataFrame({"Open": [100.0]*4, "High": [101.0]*4, "Low": [99.0]*4, "Close": [100.5]*4, "Volume": [500.0]*4}, index=idx)
     fr_df = pd.DataFrame({
@@ -101,9 +93,8 @@ def test_p85_wave2_portfolio_reduce_only_above_halted_and_risk_loader_guards():
         "fundingRate": [0.0001, 0.0009],
     })
     enriched = enrich_ohlcv_with_derivatives(df_px, funding_df=fr_df)
-    assert abs(float(enriched["FUNDING_RATE_8H"].iloc[1]) - 0.0001) < 1e-9  # Cannot peek at idx[2]+1h!
+    assert abs(float(enriched["FUNDING_RATE_8H"].iloc[1]) - 0.0001) < 1e-9
 
-    # 4. Settings rejects NaN numeric env
     with pytest.raises(ValueError):
         Settings(env={"TRADING_MODE": "LOCAL_PAPER", "MAX_LEVERAGE": "nan"})
 
@@ -113,7 +104,6 @@ def test_p85_wave2_strategy_math_double_counting_carry_and_walkforward():
     from crypto_trading.strategies.brain_alpha_strategy import evaluate_fastexpr_on_ohlcv
     from crypto_trading.strategies.perp_carry_basis_strategy import PerpCarryBasisStrategy
 
-    # 1. PerpCarryBasisStrategy fractional -> bps (not 10,000x NaN explosion)
     idx = pd.date_range("2026-01-01", periods=30, freq="1h", tz="UTC")
     df = pd.DataFrame({"Open": np.full(30, 100.0), "High": np.full(30, 101.0), "Low": np.full(30, 99.0), "Close": np.full(30, 100.0), "Volume": np.full(30, 100.0)}, index=idx)
     df["FUNDING_RATE_8H"] = [0.0002 if i % 2 == 0 else np.nan for i in range(30)]
@@ -121,8 +111,6 @@ def test_p85_wave2_strategy_math_double_counting_carry_and_walkforward():
     assert float(carry["funding_bps_8h"].iloc[0]) == pytest.approx(2.0, rel=1e-6)
     assert float(carry["funding_bps_8h"].iloc[1]) == pytest.approx(1.0, rel=1e-6)
 
-    # 2. BRAIN days-since semantics (older peak > fresh peak) & ts_regression (high slope/R^2 vs flat)
-    # Peak at index 4 (older than recent bars -> higher days-since value after warmup >=5)
     old_peak = np.array([1.0, 2.0, 3.0, 4.0, 100.0, 10.0, 9.0, 8.0, 7.0, 6.0, 5.0])
     fresh_peak = np.array([1.0, 2.0, 3.0, 4.0, 100.0, 10.0, 9.0, 8.0, 7.0, 6.0, 200.0])
     df_old = pd.DataFrame({"Open": old_peak, "High": old_peak + 1.0, "Low": old_peak - 0.5, "Close": old_peak, "Volume": np.full(11, 100.0)})
@@ -130,13 +118,11 @@ def test_p85_wave2_strategy_math_double_counting_carry_and_walkforward():
     assert float(evaluate_fastexpr_on_ohlcv("ts_argmax(close, 5)", df_old).iloc[-1]) > float(
         evaluate_fastexpr_on_ohlcv("ts_argmax(close, 5)", df_fresh).iloc[-1]
     )
-    # ts_regression beta (rettype=2) strictly positive when slope accelerates upward vs negative downturn
     px_reg = np.array([10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 30.0])
     vol_reg = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 20.0])
     reg_df = pd.DataFrame({"Open": px_reg, "High": px_reg + 1.0, "Low": px_reg - 0.5, "Close": px_reg, "Volume": vol_reg})
     assert float(evaluate_fastexpr_on_ohlcv("ts_regression(close, volume, 6, rettype=2)", reg_df).iloc[-1]) > 0.0
 
-    # 3. prejudge_strategy slices btc_full by fold_df OpenTime bounds (no future BTC bar leakage)
     n_bars = 120
     full_ot = np.arange(n_bars, dtype=np.int64) * 3600 * 1000
     full_df = pd.DataFrame(

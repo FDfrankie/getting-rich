@@ -220,10 +220,53 @@ CURATED_DATASET_FIELDS: dict[str, tuple[str, ...]] = {
         "VEC:event_sentiment_score",
         "VEC:nws18_ghc_lna",
         "VEC:nws18_nip",
+        "nws18_acb",
+        "nws18_bam",
+        "nws18_bee",
+        "nws18_ber",
         "rp_css_earnings",
         "rp_ess_earnings",
         "rp_css_ratings",
         "rp_ess_ratings",
+    ),
+    "model77": (
+        "time_weighted_cash_flow_to_price",
+        "standardized_unexpected_earnings_2",
+        "corporate_governance_score",
+        "board_structure_governance_score",
+        "board_functionality_score",
+        "customer_product_responsibility_score",
+    ),
+    "model110": (
+        "mdl110_alternative",
+        "mdl110_analyst_sentiment",
+        "mdl110_growth",
+        "mdl110_price_momentum_reversal",
+        "mdl110_quality",
+        "mdl110_score",
+        "mdl110_tree",
+        "mdl110_value",
+    ),
+    "shortinterest2": (
+        "short_interest",
+        "short_interest_ratio",
+        "days_to_cover",
+        "short_fee_rate",
+        "util_rate",
+    ),
+    "shortinterest3": (
+        "available_market_value_usd",
+        "available_share_count",
+        "average_loan_duration_days",
+        "borrow_activity_score",
+        "loan_rate_volatility",
+        "loan_utilization_ratio",
+    ),
+    "other455": (
+        "oth455_relation_n2v_p10_q200_w1_kmeans_cluster_10",
+        "oth455_relation_n2v_p10_q200_w1_kmeans_cluster_20",
+        "oth455_relation_n2v_p10_q200_w1_pca_fact1_cluster_10",
+        "oth455_relation_n2v_p10_q200_w1_pca_fact1_value",
     ),
     "analyst4": (
         "est_eps",
@@ -1113,7 +1156,7 @@ def simulate_multi_alpha(
             _poll_started = time.monotonic()
             deadline = _poll_started + float(max_wait_seconds)
             _hard_cap = _poll_started + float(max_wait_seconds) * 2.8
-            _grace_extended = False
+            _grace_count = 0
             _last_progress = -1.0
             while True:
                 poll = _request_with_retry(client, "GET", location, max_retries=2)
@@ -1138,11 +1181,11 @@ def simulate_multi_alpha(
                         and float(poll_interval) >= 0.25
                         and _cur_p > 0.0
                         and _cur_p < 1.0
-                        and ((not _grace_extended) or (_cur_p > _last_progress + 0.01))
+                        and (_grace_count < 2 or (_cur_p > _last_progress + 0.01))
                     ):
-                        _grace_extended = True
-                        _last_progress = _cur_p
-                        deadline = min(_hard_cap, _now_m + min(240.0, float(max_wait_seconds) * 1.6))
+                        _grace_count += 1
+                        _last_progress = max(_last_progress, _cur_p)
+                        deadline = min(_hard_cap, _now_m + min(180.0, float(max_wait_seconds) * 1.25))
                     else:
                         break
                 retry_after = poll.headers.get("Retry-After") if poll is not None else None
@@ -1267,15 +1310,24 @@ def simulate_multi_alpha(
             )
             continue
 
-        a_resp = _request_with_retry(client, "GET", f"{base_url}/alphas/{alpha_id}", max_retries=2)
-        a_code = int(getattr(a_resp, "status_code", 0) or 0)
-        try:
-            a_data = a_resp.json() if (a_code == 200 and getattr(a_resp, "content", None)) else {}
-        except Exception as _a_json_exc:
-            logger.debug("Alpha metrics JSON decode failed for %s: %s", alpha_id, _a_json_exc)
-            a_data = {}
-        metrics = _extract_alpha_metrics(a_data) if isinstance(a_data, Mapping) else {}
-        has_valid_metrics = metrics.get("sharpe") is not None and metrics.get("fitness") is not None
+        a_data: Mapping[str, Any] = {}
+        metrics: dict[str, Any] = {}
+        has_valid_metrics = False
+        _metric_waits = (0.0, 0.8, 1.5, 2.5) if float(poll_interval) >= 0.2 else (0.0,)
+        for _mw in _metric_waits:
+            if _mw > 0.0:
+                time.sleep(_mw)
+            a_resp = _request_with_retry(client, "GET", f"{base_url}/alphas/{alpha_id}", max_retries=2)
+            a_code = int(getattr(a_resp, "status_code", 0) or 0)
+            try:
+                a_data = a_resp.json() if (a_code == 200 and getattr(a_resp, "content", None)) else {}
+            except Exception as _a_json_exc:
+                logger.debug("Alpha metrics JSON decode failed for %s: %s", alpha_id, _a_json_exc)
+                a_data = {}
+            metrics = _extract_alpha_metrics(a_data) if isinstance(a_data, Mapping) else {}
+            has_valid_metrics = metrics.get("sharpe") is not None and metrics.get("fitness") is not None
+            if has_valid_metrics:
+                break
         results.append(
             _carry_afv2_metadata(
                 {

@@ -45,13 +45,11 @@ def test_p92_brain_reserve_lock_and_submission_frozen(tmp_path: Path, monkeypatc
     assert min_sh == 1.50
     assert min_fit == 1.20
 
-    # Explicit BRAIN_RESERVE_PROTECT_ENABLED=true still protects even if auto_submit=true
     monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "true")
     monkeypatch.setenv("BRAIN_RESERVE_PROTECT_ENABLED", "true")
     enabled2, _, _ = BrainClient._consultant_reserve_thresholds()
     assert enabled2 is True
 
-    # Fail-Closed SUBMISSION_FROZEN lock when BRAIN_AUTO_SUBMIT_ENABLED != true
     monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "false")
     bc = BrainClient(email="", password="")
     sub_res = bc.submit_alpha("ALPHA_TEST_1")
@@ -119,7 +117,6 @@ def test_p92_donchian_fast_crash_not_exclusive_and_bar_drop_atr_ioc() -> None:
 
     n = 120
     idx = pd.date_range("2026-01-01", periods=n, freq="4h", tz="UTC")
-    # Slow steady drift down so ema_fast < ema_slow, followed by a sharp waterfall drop (bar_drop_atr >= 1.2)
     closes = np.linspace(3000.0, 2900.0, n - 5).tolist() + [2880.0, 2850.0, 2810.0, 2750.0, 2600.0]
     closes_arr = np.asarray(closes, dtype=np.float64)
     df = pd.DataFrame(

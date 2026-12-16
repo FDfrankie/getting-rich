@@ -46,13 +46,11 @@ def test_p72_vpin_and_tfi_strictly_causal_prefix_invariant():
 
 def test_p72_vpin_toxic_counterflow_blocks_ambush_and_signal():
     df = _make_trend_ohlcv(220, with_tbv=True, seed=7)
-    # Build steady uptrend so cur_reg == 1 and fib_618 ambush would normally arm, then inject extreme sell VPIN shock
     idx = df.index
     close = np.linspace(100.0, 108.0, len(df))
     open_ = close - 0.10
     high = close + 0.15
     low = close - 0.35
-    # Create one sharp pullback bar into Fib 0.618 zone with heavy taker-sell volume (TakerBuyBaseVol = 10% of Vol)
     df_tox = pd.DataFrame(
         {
             "Open": open_,
@@ -69,11 +67,9 @@ def test_p72_vpin_toxic_counterflow_blocks_ambush_and_signal():
     tail = out.iloc[-5:]
     assert float(tail["vpin_20"].iloc[-1]) >= 0.28
     assert float(tail["tfi_16"].iloc[-1]) <= -0.15
-    # High VPIN + strong negative TFI must block Long ambush/signals when armed, or never permit Long entries
     assert (tail["signal"] <= 0.0).all()
     assert (tail["ambush_dir"] <= 0).all()
 
-    # Fallback without TakerBuyBaseVol must also run cleanly
     df_no_tbv = _make_trend_ohlcv(120, with_tbv=False)
     out_no_tbv = strat_block.generate_signals(df_no_tbv)
     assert np.isfinite(out_no_tbv["vpin_20"].to_numpy()).all()
@@ -95,7 +91,7 @@ def _make_mock_bot(tmp_path: pathlib.Path, monkeypatch, strat: object, *, timefr
         orders.append({"side": side, "amount": float(amount), "price": float(current_price), "reason": reason, "reduce_only": reduce_only, "prefer_maker": prefer_maker})
         return orig_exec(side, amount, current_price, reason=reason, reduce_only=reduce_only, prefer_maker=prefer_maker)
 
-    bot.execute_order = _rec  # type: ignore[assignment]
+    bot.execute_order = _rec
     return bot, orders
 
 
@@ -124,7 +120,7 @@ def test_p72_bot_runner_intrabar_partial_tp_and_entry_bar_guard(tmp_path: pathli
 
         def generate_signals(self, df: pd.DataFrame, btc_df=None) -> pd.DataFrame:
             out = df.copy()
-            out["ATR_PCT"] = 0.01  # 1.0% -> ATR = 1.0 at price=100
+            out["ATR_PCT"] = 0.01
             out["signal"] = [self.sigs.get(ts, 0.0) for ts in out.index]
             return out
 
@@ -141,9 +137,7 @@ def test_p72_bot_runner_intrabar_partial_tp_and_entry_bar_guard(tmp_path: pathli
         },
         index=idx,
     )
-    # Entry bar has a wild Low=95.0 wick BEFORE entry price=100.0 -> must NOT stop out on same entry bar;
-    # and repeat polling of the same entry bar must NOT open a second time
-    strat.sigs[idx[38]] = 1.4  # non-unit signal sizing
+    strat.sigs[idx[38]] = 1.4
     df.loc[idx[38], "Low"] = 95.0
     _set_loader(bot, df.iloc[:39])
     bot.step()
@@ -151,13 +145,10 @@ def test_p72_bot_runner_intrabar_partial_tp_and_entry_bar_guard(tmp_path: pathli
     assert bot.position_side == "LONG"
     entry_sz_1 = bot.position
 
-    # Poll again on the exact same candle while FLAT? Even if already FLAT, same entry bar blocked; while LONG, entry bar wick ignored:
     bot.step()
     assert len(orders) == 1
     assert bot.position_side == "LONG"
 
-    # Next candle spikes intrabar High=102.3 (>= 102.0 = entry + 2*ATR) then closes back at 100.8 (< 102.0):
-    # Live runner MUST trigger 50% Maker partial TP at 102.0 & lock Break-Even SL!
     df.loc[idx[39], "High"] = 102.3
     df.loc[idx[39], "Close"] = 100.8
     _set_loader(bot, df.iloc[:40])
@@ -213,7 +204,6 @@ def test_p72_bot_runner_cooldown_ambush_penetration_sizing_and_max_hold(tmp_path
         index=idx,
     )
 
-    # 1. Exact touch (Low == 100.0 == ambush_px) must NOT fill (2bps penetration required); Low=99.97 DOES fill
     strat.ambush = (1, 100.0, 1.2)
     _set_loader(bot, df.iloc[:20])
     bot.step()
@@ -226,22 +216,19 @@ def test_p72_bot_runner_cooldown_ambush_penetration_sizing_and_max_hold(tmp_path
     assert "Fib 0.618" in orders[0]["reason"]
     assert bot.position_side == "LONG"
 
-    # 2. Advance max_hold_bars=3 new candles -> timeout exit
     strat.ambush = (0, 0.0, 0.0)
     for k in (22, 23, 24):
         _set_loader(bot, df.iloc[:k])
         bot.step()
     assert bot.position_side == "FLAT"
     assert "持倉超時平倉" in orders[-1]["reason"]
-    assert bot._post_exit_cooldown == 15  # 3m cooldown = 15 bars
+    assert bot._post_exit_cooldown == 15
 
-    # 3. Immediate fresh opposite/same signal during cooldown must be blocked
     strat.sig_val = 1.5
     _set_loader(bot, df.iloc[:25])
     bot.step()
     assert bot.position_side == "FLAT"
 
-    # 4. After 15 new bars + signal reset to 0 then new signal 1.8 -> opens with 1.8x continuous scaling
     strat.sig_val = 0.0
     for k in range(26, 41):
         _set_loader(bot, df.iloc[:k])
@@ -250,7 +237,7 @@ def test_p72_bot_runner_cooldown_ambush_penetration_sizing_and_max_hold(tmp_path
     assert bot._locked_dir_until_reset == 0
 
     bot_unit, orders_unit = _make_mock_bot(tmp_path / "unit", monkeypatch, _Strat(), timeframe="3m")
-    bot_unit.strategy.sig_val = 1.0  # type: ignore[attr-defined]
+    bot_unit.strategy.sig_val = 1.0
     _set_loader(bot_unit, df.iloc[:41])
     bot_unit.step()
 

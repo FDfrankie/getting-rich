@@ -52,7 +52,6 @@ def test_p74_fee_hurdle_and_dead_chop_gate():
     assert strat.ambush_atr_fee_mult == 6.0
     assert strat.price_dur_block_bars == 24
 
-    # 1. Dead sideways chop tail (price_duration >= 24) must block both direct signals and Fib ambushes
     active = 100.0 * np.exp(np.cumsum(np.full(100, 0.003)))
     chop = np.full(40, active[-1]) + np.tile([0.02, -0.02], 20)
     close = np.concatenate([active, chop])
@@ -75,7 +74,6 @@ def test_p74_fee_hurdle_and_dead_chop_gate():
     assert (dead["signal"] == 0.0).all()
     assert (dead["ambush_dir"] == 0).all()
 
-    # 2. Ultra-low ATR series (< 24 bps = 6.0 * 4 bps roundtrip) must never arm Fib ambushes
     low_atr_df = _make_ohlcv_df(160, step_scale=0.0002, spread=0.0003, seed=5)
     out_low = strat.generate_signals(low_atr_df)
     low_bars = out_low.iloc[70:]

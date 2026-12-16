@@ -24,7 +24,6 @@ class _MockAmbushStrategy:
         out["ambush_dir"] = 0
         out["ambush_limit_price"] = 0.0
         out["ambush_size"] = 0.0
-        # Arm ambush limit on bar 105 that touches bar 106's low..high
         out.loc[105, "ambush_dir"] = 1
         out.loc[105, "ambush_limit_price"] = float(out.loc[106, "Close"])
         out.loc[105, "ambush_size"] = 1.0
@@ -35,7 +34,6 @@ def test_ambush_position_not_flash_closed_on_next_bar():
     from scripts.backtest_crypto_usdt_walkforward import simulate_walkforward_oos
 
     n = 260
-    # Smooth upward trend after bar 106 so a held Long hits Partial TP + Full TP cleanly
     px = np.full(n, 100.0, dtype=np.float64)
     for i in range(106, n):
         px[i] = 100.0 + (i - 106) * 0.15
@@ -57,8 +55,6 @@ def test_ambush_position_not_flash_closed_on_next_bar():
         slippage_one_way=0.00003,
         warmup_bars=100,
     )
-    # If 1-bar flash-exit bug existed, net_return would be ~0 or negative from fees!
-    # With P62 fix, it holds cleanly to Partial TP + Full TP and earns > +1.0% net!
     assert metrics.net_return_pct > 1.0, f"Expected profitable held ambush trade, got net={metrics.net_return_pct}%"
     assert metrics.trades >= 1
     assert metrics.trades <= 3

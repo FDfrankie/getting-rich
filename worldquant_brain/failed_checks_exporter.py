@@ -24,13 +24,14 @@ CHECK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("LOW_SUB_UNIVERSE_SHARPE", re.compile(r"LOW_SUB_UNIVERSE_SHARPE|SUB_UNIVERSE", re.I)),
     ("LOW_SHARPE", re.compile(r"LOW_SHARPE", re.I)),
     ("LOW_FITNESS", re.compile(r"LOW_FITNESS", re.I)),
-    ("HIGH_TURNOVER", re.compile(r"HIGH_TURNOVER|LOW_TURNOVER|TURNOVER", re.I)),
-    ("LOW_MARGIN", re.compile(r"LOW_MARGIN|MARGIN", re.I)),
+    ("LOW_TURNOVER", re.compile(r"LOW_TURNOVER", re.I)),
+    ("HIGH_TURNOVER", re.compile(r"(?<!LOW_)TURNOVER", re.I)),
+    ("LOW_MARGIN", re.compile(r"LOW_MARGIN|INSUFFICIENT_MARGIN", re.I)),
     ("LOW_COVERAGE", re.compile(r"LOW_COVERAGE", re.I)),
     ("CLUSTER_TEST", re.compile(r"CLUSTER_TEST", re.I)),
     ("OLD_SIMULATION", re.compile(r"OLD_SIMULATION", re.I)),
     ("SELF_CORRELATION", re.compile(r"SELF_CORR|PP_CORR|POWER_POOL_CORR", re.I)),
-    ("PROD_CORRELATION", re.compile(r"PROD_CORR|FAILED_CORR|CORRELATION", re.I)),
+    ("PROD_CORRELATION", re.compile(r"PROD_CORR|FAILED_CORR|(?<!SELF_)CORRELATION", re.I)),
 )
 
 REMEDIATION_HINTS: dict[str, str] = {
@@ -42,6 +43,7 @@ REMEDIATION_HINTS: dict[str, str] = {
     "LOW_ASI_JPN_SHARPE": "Ensure maxTrade='ON' for ASI/JPN and blend COUNTRY/CROWDING neutralization.",
     "LOW_DURATION": "Extend smoothing window via ts_decay_linear(..., 6..12) or fundamental ts_backfill.",
     "IS_LADDER_SHARPE": "Inspect time-period stability and tighten lookback windows to stabilize sub-period Sharpe.",
+    "LOW_TURNOVER": "Lower decay (0-3), shorten lookback window, or remove excessive hump/smoothing.",
     "HIGH_TURNOVER": "Raise decay (4-12), wrap hump(..., hump=0.002..0.005) or ts_decay_linear (no double wrapping).",
     "LOW_MARGIN": "Reduce turnover via decay/hump and tighten truncation.",
     "LOW_FITNESS": "Lower decay slightly, apply signed_power(..., 1.25..1.35) or tighten truncation.",
@@ -367,7 +369,7 @@ def export_failed_checks_feedback(
                 if aid in seen_pend_ids:
                     continue
                 seen_pend_ids.add(aid)
-                dt = _parse_iso(rec.get("b_created_at"))
+                dt = _parse_iso(rec.get("b_created_at")) or _parse_iso(rec.get("b_updated_at"))
                 age_h = round((now_utc - dt).total_seconds() / 3600.0, 1) if dt else None
                 if age_h is not None and age_h >= float(stale_hours):
                     _, settings_obj, reg_str, raw_reason, codes, prod_corr, self_corr = _enrich_row(rec)

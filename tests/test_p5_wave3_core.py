@@ -44,7 +44,6 @@ class TestP5Wave3Core(unittest.TestCase):
         self.assertNotIn(id(main_sess), worker_ids)
         self.assertEqual(worker_cookies, ["cookie_token_123", "cookie_token_123"])
 
-        # Explicit injected session must still be respected for tests/mocks
         mock_sess = MagicMock()
         client_fixed = BrainClient(email="u@example.com", password="pw", session=mock_sess)
         self.assertIs(client_fixed.session, mock_sess)
@@ -52,7 +51,6 @@ class TestP5Wave3Core(unittest.TestCase):
     def test_audit_events_interop_between_migrations_and_audit_log_idempotent(self) -> None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             db_path = Path(td) / "unified.db"
-            # Run migrations twice (idempotency check)
             mconn = sqlite3.connect(str(db_path))
             try:
                 apply_sqlite_migrations(mconn)
@@ -60,7 +58,6 @@ class TestP5Wave3Core(unittest.TestCase):
             finally:
                 mconn.close()
 
-            # AuditLog must write cleanly into the migrated audit_events table
             log = AuditLog(db_path)
             eid = log.write(
                 component="brain_miner",
@@ -96,7 +93,6 @@ class TestP5Wave3Core(unittest.TestCase):
             ) VALUES ('e1', 'A1', NULL, 'SELF', 'BRAIN_API', NULL, NULL, '2026-11-21T00:00:00Z')
             """
         )
-        # Second identical row with NULLs MUST raise IntegrityError thanks to COALESCE unique index
         with self.assertRaises(sqlite3.IntegrityError):
             conn.execute(
                 """

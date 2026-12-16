@@ -62,6 +62,11 @@ from worldquant_brain.multi_sim_client import (
     simulate_multi_alpha,
 )
 from worldquant_brain.local_cs_screener import LocalCrossSectionalScreener, is_price_volume_only
+from worldquant_brain.shared_constants import (
+    normalize_margin_ratio,
+    normalize_turnover_ratio,
+    passes_archive_backfill_row,
+)
 from worldquant_brain.two_stage_funnel import TwoStageAlphaFunnel, classify_verdict
 
 _logger = logging.getLogger("HeadlessBrainMiner")
@@ -147,6 +152,131 @@ def hydrate_region_datasets_from_catalog(region_code: str) -> dict[str, list[str
         except Exception as _cat_exc:
             _logger.debug("Catalog region hydration skipped for %s: %s", reg_u, _cat_exc)
     return hydrated
+
+
+
+def _backfill_archived_elites_into_pending(
+    vault_db_path: str | Path | None,
+    *,
+    max_promote: int = 12,
+    min_eligible_pending: int = 3,
+) -> int:
+    """P368_ARCHIVE_ELITE_BACKFILL: Promote qualified unsubmitted FULL archive elites into PENDING when eligible PENDING < min_eligible_pending."""
+    if not vault_db_path:
+        return 0
+    db_p = Path(vault_db_path)
+    if not db_p.is_file():
+        return 0
+    import json as _p370_json
+    import sqlite3 as _sq
+    _p370_m = "P370_FIX_JSON_IMPORT_BACKFILL"
+    _ = _p370_m
+    promoted = 0
+    conn = None
+    try:
+        conn = _sq.connect(str(db_p), timeout=8.0)
+        tbls = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "qualified_alpha_archive" not in tbls or "brain_candidate_pool" not in tbls:
+            return 0
+        q_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(qualified_alpha_archive)").fetchall()}
+        b_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(brain_candidate_pool)").fetchall()}
+        if "alpha_id" not in q_cols or "alpha_id" not in b_cols:
+            return 0
+        elig_row = conn.execute(
+            "SELECT COUNT(*) FROM brain_candidate_pool "
+            "WHERE UPPER(COALESCE(status, '')) = 'PENDING' AND COALESCE(sharpe, 0) >= 1.58 AND COALESCE(fitness, 0) >= 1.0"
+        ).fetchone()
+        if elig_row and int(elig_row[0] or 0) >= max(1, int(min_eligible_pending)):
+            return 0
+        blocked_ids = {
+            str(r[0])
+            for r in conn.execute(
+                "SELECT alpha_id FROM brain_candidate_pool "
+                "WHERE UPPER(COALESCE(status, '')) IN ('SUBMITTED', 'FAILED_CORR', 'FAILED_CHECKS', 'FAILED_SUBMIT', 'REJECTED', 'DELETED', 'PENDING')"
+            ).fetchall()
+            if r and r[0]
+        }
+        if "brain_daily_submissions" in tbls:
+            for r in conn.execute("SELECT alpha_id FROM brain_daily_submissions").fetchall():
+                if r and r[0]:
+                    blocked_ids.add(str(r[0]))
+        sel_cols = [
+            "alpha_id",
+            "expression" if "expression" in q_cols else "'' AS expression",
+            "sharpe" if "sharpe" in q_cols else "0.0 AS sharpe",
+            "fitness" if "fitness" in q_cols else "0.0 AS fitness",
+            "turnover" if "turnover" in q_cols else "0.0 AS turnover",
+            "margin" if "margin" in q_cols else "0.0 AS margin",
+            "settings_json" if "settings_json" in q_cols else "'' AS settings_json",
+            "submit_status" if "submit_status" in q_cols else "'' AS submit_status",
+            "archived_at" if "archived_at" in q_cols else "'' AS archived_at",
+        ]
+        where_st = "UPPER(COALESCE(submit_status, '')) IN ('ARCHIVED', 'CONSULTANT_RESERVE')" if "submit_status" in q_cols else "1=1"
+        order_expr = "CASE WHEN COALESCE(archived_at, '') >= date('now', '-14 days') THEN 0 ELSE 1 END, COALESCE(sharpe, 0) DESC, COALESCE(fitness, 0) DESC" if "archived_at" in q_cols else "COALESCE(sharpe, 0) DESC, COALESCE(fitness, 0) DESC"
+        q_rows = conn.execute(
+            f"SELECT {', '.join(sel_cols)} FROM qualified_alpha_archive "
+            f"WHERE {where_st} AND COALESCE(sharpe, 0) >= 1.58 AND COALESCE(fitness, 0) >= 1.0 "
+            f"  AND COALESCE(turnover, 0) >= 0.01 AND COALESCE(turnover, 0) <= 0.70 "
+            f"ORDER BY {order_expr} LIMIT 120"
+        ).fetchall()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        today_str = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+        blue_regs = {"EUR", "IND", "GBR", "ASI", "GLB", "JPN", "CHN", "DEU"}
+        cands = []
+        for row in q_rows:
+            aid = str(row[0] or "").strip()
+            if not aid or aid in blocked_ids:
+                continue
+            sett_raw = str(row[6] or "").strip()
+            sh = float(row[2] or 0.0)
+            fit = float(row[3] or 0.0)
+            ok_row, reg, _sett = passes_archive_backfill_row(sh, fit, row[4], sett_raw)
+            if not ok_row:
+                continue
+            is_recent = 1 if str(row[8] or "")[:10] >= (datetime.now(timezone.utc) - timedelta(days=14)).strftime("%Y-%m-%d") else 0
+            is_blue = 1 if reg in blue_regs else 0
+            cands.append((is_recent, is_blue, sh, fit, reg, aid, row, sett_raw))
+        cands.sort(key=lambda t: (t[0], t[1], t[2], t[3]), reverse=True)
+        for _, _, sh, fit, reg, aid, row, sett_raw in cands:
+            if promoted >= max(1, int(max_promote)):
+                break
+            val_map = {
+                "alpha_id": aid,
+                "expression": str(row[1] or ""),
+                "sharpe": sh,
+                "fitness": fit,
+                "turnover": float(row[4] or 0.0),
+                "margin": float(row[5] or 0.0),
+                "status": "PENDING",
+                "region": reg,
+                "settings_json": sett_raw,
+                "score": round(sh * 0.6 + fit * 0.4, 4),
+                "candidate_date": today_str,
+                "created_at": now_iso,
+                "updated_at": now_iso,
+            }
+            cols_ins = [k for k in val_map.keys() if k in b_cols]
+            placeholders = ", ".join("?" for _ in cols_ins)
+            upd_cols = [k for k in cols_ins if k != "alpha_id"]
+            upd_sql = ", ".join(f"{k} = excluded.{k}" for k in upd_cols)
+            conn.execute(
+                f"INSERT INTO brain_candidate_pool ({', '.join(cols_ins)}) VALUES ({placeholders}) "
+                f"ON CONFLICT(alpha_id) DO UPDATE SET {upd_sql}",
+                [val_map[k] for k in cols_ins],
+            )
+            blocked_ids.add(aid)
+            promoted += 1
+        if promoted > 0:
+            conn.commit()
+    except Exception as _exc:
+        _logger.debug("P368 archive backfill skipped: %s", _exc)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return promoted
 
 
 def _is_rate_or_auth_cooldown(text: str) -> bool:
@@ -1055,11 +1185,15 @@ def sync_vault_snapshot_to_drive(
                 _superalpha_basket_count = int(_b_obj.get("selected_count", 0) or 0)
         except Exception as _exc:
             _logger.debug('Suppressed non-fatal exception: %s', _exc)
-    if _cons_active and not _dynamic_slot_allocation:
+    if _cons_active:
         try:
+            _p361_tag = "P361_LIVE_DYNAMIC_SLOT_ALLOCATION"
+            _ = _p361_tag
             from worldquant_brain.consultant_rules import compute_dynamic_slot_allocation
             _real_vault_alphas = list(pending_alphas or [])
-            _dynamic_slot_allocation = compute_dynamic_slot_allocation(_real_vault_alphas, unlocked_regions=_regions_unlocked, total_slots=8)
+            _live_alloc = compute_dynamic_slot_allocation(_real_vault_alphas, unlocked_regions=_regions_unlocked, total_slots=8)
+            if isinstance(_live_alloc, dict) and _live_alloc.get("exploration_slots"):
+                _dynamic_slot_allocation = _live_alloc
         except Exception as _exc:
             _logger.debug('Suppressed non-fatal exception: %s', _exc)
     _p219_cum_stats: dict[str, Any] = {}
@@ -1493,11 +1627,7 @@ def run_headless_miner(
                 continue
 
             verdict, _reason = classify_verdict(r, near_miss_sharpe=seed_sharpe_threshold)
-            norm_margin = (
-                float(margin) / 10000.0
-                if (margin is not None and float(margin) > 0.5)
-                else (float(margin) if margin is not None else None)
-            )
+            norm_margin = normalize_margin_ratio(margin)
             min_margin = get_float_env("BRAIN_MIN_MARGIN", 0.0005)
             fwer_ok = bool(r.get("fwer_passed", True))
             qualified = (
@@ -1509,8 +1639,7 @@ def run_headless_miner(
             _is_pure_pp_lane = False
             if not qualified and is_consultant_mode():
                 try:
-                    _pp_to_raw = float(turnover or 0.0)
-                    _pp_to = _pp_to_raw / 100.0 if 2.0 < _pp_to_raw <= 100.0 else _pp_to_raw
+                    _pp_to = normalize_turnover_ratio(turnover)
                     _pp_expr = str(r.get("expression") or "").strip()
                     _pp_sett = r.get("settings") or {}
                     _pp_reg = str(_pp_sett.get("region") or "USA").strip().upper() or "USA"
@@ -1853,6 +1982,17 @@ def run_headless_miner(
                     f"[P137_FLUSH_UNBLOCKED] Proceeding with daily submit alongside {_pending_full_retests} pending STAGE2 retest(s).",
                     flush=True,
                 )
+            _p368_db = (
+                getattr(client, "vault_db_path", None)
+                or getattr(client, "db_path", None)
+                or (getattr(reserve_retest_engine, "db_path", None) if reserve_retest_engine is not None else None)
+            )
+            if not _p368_db:
+                _p368_sdir = (os.getenv("QUANT_LOCAL_STATE_DIR") or "").strip()
+                _p368_db = (Path(_p368_sdir) / "alpha_vault.db") if _p368_sdir else (BASE_DIR / "data_persistence" / "alpha_vault.db")
+            _p368_n = _backfill_archived_elites_into_pending(_p368_db, max_promote=12)
+            if _p368_n > 0:
+                print(f"[P368_ARCHIVE_BACKFILL] Promoted {_p368_n} qualified FULL archive elite(s) into PENDING", flush=True)
             flushed = client.flush_daily_candidates(max_daily_submissions=max_daily)
         _p315_f_sub = 0
         _p315_f_tr = 0
@@ -2861,6 +3001,53 @@ def run_headless_miner(
                                     )
                             except Exception as _ait_exc:
                                 _logger.debug("load_ai_tuned_pool_batch skipped: %s", _ait_exc)
+                        if (
+                            not batch
+                            and reserve_retest_engine is not None
+                            and not _has_pending_full_promo
+                            and (datasets is None or not os.getenv("PYTEST_CURRENT_TEST"))
+                            and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"])
+                            and (_dispatched_turn % 3 == 1)
+                        ):
+                            try:
+                                _rre_b = reserve_retest_engine.pop_next_batch(
+                                    batch_size=min(eff_batch, 6),
+                                    job_types=("RESERVE_FULL_RETEST", "RESERVE_ORTHO_EVOLVE"),
+                                )
+                                if _rre_b:
+                                    batch = _rre_b
+                                    print(
+                                        f"[RESERVE_RETEST_CADENCE] Dispatched {len(batch)} proven-reserve FULL elite job(s) "
+                                        f"({batch[0]['settings'].get('region')})",
+                                        flush=True,
+                                    )
+                            except Exception as _rre_cad_exc:
+                                _logger.debug("Reserve retest cadence pop skipped: %s", _rre_cad_exc)
+                        if (
+                            not batch
+                            and not _has_pending_full_promo
+                            and (datasets is None or not os.getenv("PYTEST_CURRENT_TEST"))
+                            and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"])
+                            and (_dispatched_turn % 5 == 2)
+                        ):
+                            try:
+                                from worldquant_brain.near_miss_rescuer import load_near_miss_rescue_batch
+                                _nm_pre = load_near_miss_rescue_batch(
+                                    vault.db_path,
+                                    limit=min(eff_batch, 6),
+                                    min_sharpe=1.40,
+                                    min_fitness=0.80,
+                                    homogeneous_region=True,
+                                )
+                                if _nm_pre:
+                                    batch = _nm_pre
+                                    print(
+                                        f"[NEAR_MISS_CADENCE] Dispatched {len(batch)} near-miss FULL rescue job(s) "
+                                        f"({batch[0]['settings'].get('region')})",
+                                        flush=True,
+                                    )
+                            except Exception as _nm_pre_exc:
+                                _logger.debug("Near-miss cadence pop skipped: %s", _nm_pre_exc)
                         if not batch and not _daily_sim_guard["conserve_mode"] and _afv2_holder.get("engine") is not None:
                             try:
                                 _af_cat = _afv2_holder.get("catalog") or {}
@@ -3245,8 +3432,13 @@ def run_headless_miner(
                                 _b0_mode = str(_b0_s.get("simulationMode") or "QUICK").strip().upper()
                                 _safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "6") or "6")))
                                 _target_lim = min(eff_batch, _safe_cap)
-                                if _b0_reg in ("JPN", "ASI") and _b0_mode == "QUICK":
-                                    _target_lim = min(_target_lim, max(2, min(10, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "6") or "6"))))
+                                if _b0_reg in ("GLB", "JPN", "ASI", "EUR") and _b0_mode == "QUICK":
+                                    _p356_tu = "P356_GLB_TOPUP_TIMEOUT_CAP"
+                                    _heavy_lim = max(2, min(10, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "6") or "6")))
+                                    if _b0_reg == "GLB":
+                                        _heavy_lim = min(_heavy_lim, max(2, min(10, int(os.getenv("BRAIN_GLB_BATCH_SIZE", "4") or "4"))))
+                                    _target_lim = min(_target_lim, _heavy_lim)
+                                    _ = _p356_tu
                                 if len(batch) < _target_lim:
                                     _af_eng_tu = _afv2_holder["engine"]
                                     _af_cat_tu = _afv2_holder.get("catalog") or {}

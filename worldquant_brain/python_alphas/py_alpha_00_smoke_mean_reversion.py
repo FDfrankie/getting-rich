@@ -1,4 +1,3 @@
-# py_alpha_00_smoke_mean_reversion.py
 from brain.alphas import alpha
 import numpy as np
 import numpy.typing as npt

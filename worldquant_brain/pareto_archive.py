@@ -153,7 +153,6 @@ OBJECTIVE_BY_NAME = {
     for definition in OBJECTIVE_DEFINITIONS
 }
 
-# 2. Objective Value
 @dataclass(frozen=True, slots=True)
 class ObjectiveValue:
     value: float | None
@@ -225,7 +224,6 @@ class ObjectiveValue:
             ),
         )
 
-# 3. Objective Vector
 @dataclass(frozen=True, slots=True)
 class ParetoObjectiveVector:
     official_quality: ObjectiveValue
@@ -346,7 +344,6 @@ class ParetoObjectiveVector:
             payload
         ).hexdigest()
 
-# 4. Context 與 Candidate
 @dataclass(frozen=True, slots=True)
 class ParetoContext:
     region: str
@@ -424,7 +421,6 @@ class ParetoCandidate:
 
         return tuple(errors)
 
-# 5. Archive Entry
 @dataclass(slots=True)
 class ParetoArchiveEntry:
     archive_entry_id: str
@@ -463,7 +459,6 @@ class ParetoArchiveEntry:
             .sha256()
         )
 
-# 1. Stable ID
 def stable_id(
     prefix: str,
     *parts: Any,
@@ -482,7 +477,6 @@ def stable_id(
 
     return f"{prefix}_{digest}"
 
-# 2. Epsilon Dominance
 def _known_pair(
     left: ObjectiveValue,
     right: ObjectiveValue,
@@ -578,7 +572,6 @@ def dominates(
         and strictly_better
     )
 
-# 3. Non-dominated Sorting
 def non_dominated_sort(
     entries: Sequence[
         ParetoArchiveEntry
@@ -707,7 +700,6 @@ def non_dominated_sort(
 
     return fronts
 
-# 4. Crowding Distance
 def assign_crowding_distance(
     front: Sequence[
         ParetoArchiveEntry
@@ -847,7 +839,6 @@ def assign_crowding_distance(
                 index
             ].crowding_distance += distance
 
-# 5. Archive Capacity
 @dataclass(frozen=True, slots=True)
 class ArchiveCapacityPolicy:
     global_capacity: int = 100
@@ -876,7 +867,6 @@ class ArchiveCapacityPolicy:
 
         return mapping[scope]
 
-# 6. Archive Eviction
 def trim_archive(
     entries: Sequence[
         ParetoArchiveEntry
@@ -1088,10 +1078,6 @@ class ParetoArchive:
         )
 
 
-
-# ---------------------------------------------------------------------------
-# Shadow-mode SQLite Persistence Layer (011_pareto_archive.sql)
-# ---------------------------------------------------------------------------
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path

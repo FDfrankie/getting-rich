@@ -68,7 +68,6 @@ def test_local_paper_snapshot_and_restore_round_trip(tmp_path: pathlib.Path):
     hb_path = tmp_path / "crypto_bot_heartbeat.json"
     hb_path.write_text(json.dumps(snap), encoding="utf-8")
 
-    # Simulate fresh process restart with clean 10000.0 / FLAT state
     fresh_bots = {
         "BTC/USDT": SimpleNamespace(
             balance_usdt=10000.0,

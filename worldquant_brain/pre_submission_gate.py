@@ -368,7 +368,6 @@ def _extract_ops_and_fields(expression: str) -> tuple[int, int]:
         return len(counted_calls), len(data_fields)
 
 
-
 def is_quick_simulation(record: Mapping[str, Any]) -> bool:
     """Return True if an alpha metadata record came from Quick Simulate (ineligible for BRAIN submission)."""
     if not isinstance(record, Mapping):
@@ -694,7 +693,6 @@ def evaluate_pre_submission(
         if not probe_ok:
             reasons.append("OVERFIT_4GATE_PROBE_NOT_PASSED:" + ",".join(missing_gates))
 
-    # P81: Bailey & Lopez de Prado DSR check (optional minimum_dsr_prob threshold)
     dsr_info = compute_deflated_sharpe_ratio(
         sharpe=safe_float(sharpe, 0.0),
         n_trials=max(1, safe_int(record.get("n_trials") if record.get("n_trials") is not None else record.get("family_trial_count"), 1)),

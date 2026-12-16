@@ -69,7 +69,6 @@ class TestRuntimeTruth(unittest.TestCase):
     def test_stale_account_or_position_or_unknown_orders_block_entries(self):
         now = datetime.now(timezone.utc)
         old_ts = now - timedelta(seconds=20)
-        # 1. Stale account (>15s)
         s1 = TradingSnapshot(
             context=RuntimeTradingContext.local_paper(),
             connection=ConnectionSnapshot("LOCAL", True, True, 0, now),
@@ -87,7 +86,6 @@ class TestRuntimeTruth(unittest.TestCase):
         self.assertIs(s1.status, SnapshotStatus.INCONSISTENT)
         self.assertIn("ACCOUNT_DATA_STALE_OR_MISSING_TIMESTAMP", s1.errors)
 
-        # 2. Unknown orders present
         s2 = TradingSnapshot(
             context=RuntimeTradingContext.local_paper(),
             connection=ConnectionSnapshot("LOCAL", True, True, 0, now),

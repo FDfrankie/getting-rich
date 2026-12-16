@@ -30,11 +30,9 @@ def test_taiwan_universe_registry_seeds_and_resolves_listed_and_otc(tmp_path: Pa
     all_items = reg.search(limit=300)
     assert len(all_items) >= 200
     assert all(x.get("market") != "INDEX" for x in all_items)
-    # Popularity rank ascending order when volume is 0
     ranks = [x["popularity_rank"] for x in all_items[:20]]
     assert ranks == sorted(ranks)
 
-    # Diverse ETF categories present
     etfs = reg.search(industry="ETF", limit=100)
     assert len(etfs) >= 30
     etf_cats = {x["industry"] for x in etfs}
@@ -182,11 +180,10 @@ def test_official_twse_tpex_cached_valuation_fallback_in_quote_panel() -> None:
         "pb_ratio": 2.4,
         "revenue_yoy": 18.5,
     }
-    # Even when yfinance .info is empty {}, official TWSE/TPEx cached valuation populates PE, EPS, Yield, PB, ROE, YoY!
     panel = build_yuanta_style_quote_panel(df, "2454.TW", meta=meta, fundamentals={})
     f = panel["fundamentals"]
     assert f["trailing_pe"] == 15.0
-    assert f["trailing_eps"] == 40.0  # 600.0 / 15.0
+    assert f["trailing_eps"] == 40.0
     assert f["dividend_yield_pct"] == 4.8
     assert f["price_to_book"] == 2.4
     assert f["roe_pct"] == 16.0
@@ -227,7 +224,6 @@ def test_popular_watchlist_is_not_full_universe_and_security_types_separated(tmp
     assert to_yahoo_symbol("6890", "TIB") == "6890.TW"
     assert to_yahoo_symbol("6488", "TPEX") == "6488.TWO"
 
-    # Parse TWSE HTML distinguishing COMMON_STOCK, TIB, ETF, WARRANT, TDR
     html = (
         "<table>"
         "<tr><td>2330　台積電</td><td>ISIN</td><td>1994/09/05</td><td>上市</td><td>半導體業</td><td>ESVUFR</td></tr>"
@@ -243,7 +239,6 @@ def test_popular_watchlist_is_not_full_universe_and_security_types_separated(tmp
     assert by_sym["0050"].security_type == "ETF"
     assert by_sym["030001"].security_type == "WARRANT"
 
-    # Point-in-time Day 1 vs Day 2 delisting / survivorship handling (Gate U6 & U7)
     reg = TaiwanUniverseRegistry(db_path=tmp_path / "pit.db")
     day1 = [
         Security("1101", "台泥", "TWSE", "COMMON_STOCK"),
@@ -266,13 +261,11 @@ def test_popular_watchlist_is_not_full_universe_and_security_types_separated(tmp
     assert "1101" in hist1 and "9999" not in hist1
     assert "1101" not in hist2 and "9999" in hist2
 
-    # Popular watchlist lineage explicitly reports is_full_universe=False
     lin = reg.get_universe_with_lineage(mode="POPULAR_WATCHLIST")
     assert lin["universe_mode"] == "POPULAR_WATCHLIST"
     assert lin["is_full_universe"] is False
     assert len(lin["universe_sha256"]) == 64
 
-    # Common equities filter excludes ETFs (like 00632R)
     eq_only = reg.current_equities(include_etf=False)
     assert all(x["security_type"] == "COMMON_STOCK" for x in eq_only)
     assert all(not str(x["code"]).startswith("00") for x in eq_only)

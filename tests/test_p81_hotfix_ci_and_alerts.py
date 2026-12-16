@@ -86,31 +86,26 @@ def test_alert_manager_webhook_noop_and_deduplication(tmp_path: Path, monkeypatc
     from portfolio.risk_allocator import PortfolioRiskAllocator
     from worldquant_brain.brain_client import AuthDailyLimitError, BrainClient
 
-    # Reset singleton history/cooldown state cleanly for deterministic test
     am._DEFAULT_ALERT_MANAGER._last_sent.clear()
     am._DEFAULT_ALERT_MANAGER._history.clear()
 
     posts: list[dict] = []
     monkeypatch.setattr(am, "send_webhook_notification", lambda url, title, body: posts.append({"url": url, "title": title, "body": body}) or True)
 
-    # 1. Safe no-op when ALERT_WEBHOOK_URL unset
     monkeypatch.delenv("ALERT_WEBHOOK_URL", raising=False)
     assert am.notify_alert("TEST_CAT", "should noop") is False
     assert len(posts) == 0
 
-    # 2. Fires once when set and deduplicates identical category within cooldown
     monkeypatch.setenv("ALERT_WEBHOOK_URL", "https://example.invalid/webhook")
     assert am.notify_alert("TEST_CAT", "first", severity=am.AlertSeverity.WARNING, cooldown_seconds=300.0) is True
     assert am.notify_alert("TEST_CAT", "second suppressed", severity=am.AlertSeverity.WARNING, cooldown_seconds=300.0) is False
     assert len(posts) == 1
 
-    # 3. PortfolioRiskAllocator HALTED triggers webhook alert
     alloc = PortfolioRiskAllocator(trading_state="HALTED")
     dec = alloc.evaluate_allocation("ETH/USDT", 500.0, {})
     assert dec.allowed is False
     assert any("CRYPTO_PORTFOLIO_HALTED" in p["title"] for p in posts)
 
-    # 4. BrainClient 429 block triggers webhook alert
     class _Sess429:
         cookies = {}
         headers = {}

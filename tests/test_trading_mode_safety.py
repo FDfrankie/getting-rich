@@ -22,11 +22,9 @@ def test_paper_trading_deprecation_warning():
 
 
 def test_bitunix_live_requires_all_safety_conditions():
-    # 1. Missing acknowledge string
     with pytest.raises(ValueError, match="ENABLE_LIVE_TRADING='I_UNDERSTAND_THE_RISK'"):
         Settings(env={"TRADING_MODE": "BITUNIX_LIVE"})
 
-    # 2. Missing Key / Secret
     with pytest.raises(ValueError, match="non-empty BITUNIX_API_KEY and BITUNIX_API_SECRET"):
         Settings(
             env={
@@ -35,7 +33,6 @@ def test_bitunix_live_requires_all_safety_conditions():
             }
         )
 
-    # 3. Missing Ack Version
     with pytest.raises(ValueError, match="LIVE_OPERATOR_ACK_VERSION"):
         Settings(
             env={
@@ -47,7 +44,6 @@ def test_bitunix_live_requires_all_safety_conditions():
             }
         )
 
-    # 4. Missing Risk limits
     with pytest.raises(ValueError, match="MAX_ORDER_NOTIONAL_USDT > 0"):
         Settings(
             env={
@@ -60,7 +56,6 @@ def test_bitunix_live_requires_all_safety_conditions():
             }
         )
 
-    # 5. Full valid live settings
     valid_live_env = {
         "TRADING_MODE": "BITUNIX_LIVE",
         "ENABLE_LIVE_TRADING": "I_UNDERSTAND_THE_RISK",
@@ -78,7 +73,6 @@ def test_bitunix_live_requires_all_safety_conditions():
 
 
 def test_bitunix_client_injected_settings():
-    # When trading mode is LOCAL_PAPER, client.is_live is False even if keys are provided
     paper_settings = Settings(
         env={
             "TRADING_MODE": "LOCAL_PAPER",

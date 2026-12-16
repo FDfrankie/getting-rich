@@ -82,7 +82,6 @@ def test_p98_turnover_kink_ips_and_osmosis_superalpha():
         }
         for i in range(12)
     ]
-    # Add a QUICK alpha that must be excluded
     cands.append({**cands[0], "alpha_id": "Q_BAD", "simulationMode": "QUICK", "sharpe": 9.9, "skeleton": "sk_q"})
     basket = build_superalpha_basket(cands)
     assert basket.ok is True
@@ -105,7 +104,6 @@ def test_p98_crypto_profit_max_math_and_no_fake_liq_flush():
     from crypto_trading.multi_symbol_runner import resolve_approved_multi_family_profiles
     from portfolio.risk_allocator import compute_hrp_herc_weights, compute_wasserstein_cvar_cap
 
-    # Missing/zero OI must NOT create fake LIQ_FLUSH
     base_ts = 1_700_000_000_000
     df = pd.DataFrame(
         {

@@ -41,9 +41,6 @@ def parse_company_facts_pit(payload: dict[str, Any]) -> pd.DataFrame:
             return None
 
     for canonical, tags in GAAP_TAGS.items():
-        # Key by (end_date, filed_date, form) with (tag_priority, duration_days)
-        # so fallback tags populate missing periods without overwriting primary tags
-        # and comparative prior-year rows in newer filings never overwrite PIT truth.
         best_records: dict[tuple[str, str, str], tuple[tuple[int, int], float]] = {}
         for tag_idx, tag in enumerate(tags):
             units = (us_gaap.get(tag) or {}).get("units") or {}
@@ -85,7 +82,6 @@ def parse_company_facts_pit(payload: dict[str, Any]) -> pd.DataFrame:
             if filed_s not in latest_end_for_filed or end_s > latest_end_for_filed[filed_s]:
                 latest_end_for_filed[filed_s] = end_s
 
-        # Emit strictly PIT period rows (sorted so deterministic if multiple forms share a date)
         for (end_s, filed_s, _form), (_rank, f_val) in sorted(best_records.items()):
             if end_s:
                 if end_s != latest_end_for_filed.get(filed_s):
@@ -189,7 +185,6 @@ def compute_pead_sue_score(
             continue
         eligible.append(r)
 
-    # Deduplicate by period end date keeping the latest filed restatement available as of as_of_date
     by_end: dict[str, dict[str, object]] = {}
     for r in eligible:
         end_key = str(r.get("end") or r.get("filed") or "").strip()[:10]
@@ -202,7 +197,6 @@ def compute_pead_sue_score(
     if len(ordered) < 5:
         return None
     eps_vals = [float(r["eps"]) for r in ordered]
-    # Seasonal YoY EPS changes (q - q_lag4) over trailing up to 8 quarters
     yoy_diffs = [eps_vals[i] - eps_vals[i - 4] for i in range(4, len(eps_vals))]
     recent = yoy_diffs[-8:]
     if len(recent) < 2:

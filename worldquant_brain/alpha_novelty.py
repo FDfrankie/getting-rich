@@ -29,13 +29,12 @@ class DuplicateDecision:
 
 @dataclass(frozen=True, slots=True)
 class CorrelationPrecheckDecision:
-    decision: str  # PRIORITY | ACCEPT_LOW_PRIORITY | QUARANTINE | REJECT_BEFORE_BRAIN
+    decision: str
     allowed_for_brain: bool
     local_corr: float
     effective_threshold_note: str
 
 
-# Seeded well-known public Alpha101 / textbook expressions (only for denylist & family learning, never re-emitted)
 DEFAULT_PUBLIC_FORMULAS: tuple[dict[str, str], ...] = (
     {
         "source_title": "101 Formulaic Alphas #101",

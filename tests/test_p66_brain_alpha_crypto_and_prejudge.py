@@ -86,7 +86,6 @@ def test_prejudge_gate_runs_multifold_and_exports_reports(tmp_path: pathlib.Path
     assert len(rep_good.folds) == 3
     assert rep_good.verdict in ("PROMOTE", "PAPER_ONLY", "REJECT")
     assert isinstance(rep_good.crypto_fitness, float)
-    # Taker in choppy regime should be rejected
     assert rep_bad.verdict == "REJECT"
 
     json_p, md_p = write_prejudge_report([rep_good, rep_bad], tmp_path)

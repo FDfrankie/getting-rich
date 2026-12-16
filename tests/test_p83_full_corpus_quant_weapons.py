@@ -18,32 +18,29 @@ if str(ROOT) not in sys.path:
 def _make_breakout_4h_df(
     n: int = 90,
     *,
-    start_ts: str = "2026-11-16 00:00:00",  # Monday UTC -> final bar ~Monday/Tuesday
+    start_ts: str = "2026-11-16 00:00:00",
     weekend_last: bool = False,
     choppy_tail: bool = False,
 ) -> pd.DataFrame:
     if weekend_last:
-        # Make final index Saturday 12:00 UTC
         end_dt = pd.Timestamp("2026-12-05 12:00:00", tz="UTC")
     else:
-        # Make final index Wednesday 12:00 UTC (outside Friday expiry & weekend)
         end_dt = pd.Timestamp("2026-12-02 12:00:00", tz="UTC")
     idx = pd.date_range(end=end_dt, periods=n, freq="4h")
     base = np.linspace(100.0, 125.0, n)
     if choppy_tail:
-        # Alternating sharp reversals in last 60 bars while still breaking slightly higher on final bar
         wobble = np.array([((-1) ** i) * 3.5 for i in range(n)])
         wobble[-1] = 8.0
         close = base + wobble
     else:
         close = base.copy()
-        close[-1] = base[-2] + 6.0  # Strong breakout above shifted Donchian(30)
+        close[-1] = base[-2] + 6.0
     open_px = np.roll(close, 1)
     open_px[0] = close[0]
     high = np.maximum(open_px, close) * 1.006
     low = np.minimum(open_px, close) * 0.994
     vol = np.full(n, 1000.0)
-    tbv = np.full(n, 750.0)  # Default positive taker imbalance (+0.5)
+    tbv = np.full(n, 750.0)
     return pd.DataFrame(
         {
             "Open": open_px,
@@ -64,7 +61,6 @@ def test_p83_donchian_4h_gk_vol_taker_imbalance_hurst_cusum_and_weekend_throttle
 
     strat = DonchianTrend4hStrategy()
 
-    # 1. Baseline weekday positive taker imbalance breakout
     df_base = _make_breakout_4h_df(weekend_last=False)
     out_base = strat.generate_signals(df_base, dvol_zscore=0.0)
     for col in ("gk_ann_vol", "taker_imbalance", "hurst_exp", "cusum_score", "is_utc_weekend"):
@@ -75,29 +71,25 @@ def test_p83_donchian_4h_gk_vol_taker_imbalance_hurst_cusum_and_weekend_throttle
     sig_base = float(out_base["signal"].iloc[-1])
     assert sig_base > 0.0
 
-    # 2. Opposing taker flow (net seller imbalance on LONG breakout) halves signal
     df_opp = df_base.copy()
-    df_opp["taker_buy_base_volume"] = 200.0  # 2*(0.2) - 1 = -0.6
+    df_opp["taker_buy_base_volume"] = 200.0
     out_opp = strat.generate_signals(df_opp, dvol_zscore=0.0)
     sig_opp = float(out_opp["signal"].iloc[-1])
-    assert 0.0 < sig_opp <= sig_base * 0.85  # Scaled down under P103 sqrt(raw_pen * meta_probs) attenuation
+    assert 0.0 < sig_opp <= sig_base * 0.85
 
-    # 3. Extreme Deribit DVOL spike (dvol_zscore=2.5 > 2.0) halves breakout signal
     out_dvol = strat.generate_signals(df_base, dvol_zscore=2.5)
     assert abs(float(out_dvol["signal"].iloc[-1]) - sig_base * (0.5 ** 0.5)) < 1e-6
 
-    # 4. UTC Weekend without taker+FRESH confirmation throttles size; confirmed (FRESH_LONG + taker_imbalance > 0) keeps full size
     df_wknd_conf = _make_breakout_4h_df(weekend_last=True)
     out_wknd_conf = strat.generate_signals(df_wknd_conf, dvol_zscore=0.0)
     assert bool(out_wknd_conf["is_utc_weekend"].iloc[-1]) is True
     assert abs(float(out_wknd_conf["signal"].iloc[-1]) - sig_base) < 1e-6
 
     df_wknd_unconf = df_wknd_conf.copy()
-    df_wknd_unconf["OI_QUADRANT"] = "NEUTRAL"  # Lacks FRESH_LONG confirmation
+    df_wknd_unconf["OI_QUADRANT"] = "NEUTRAL"
     out_wknd = strat.generate_signals(df_wknd_unconf, dvol_zscore=0.0)
     assert 0.0 < float(out_wknd["signal"].iloc[-1]) <= sig_base * 0.80
 
-    # 5. Choppy mean-reverting Hurst < 0.46 detection
     df_chop = _make_breakout_4h_df(choppy_tail=True)
     out_chop = strat.generate_signals(df_chop, dvol_zscore=0.0)
     assert float(out_chop["hurst_exp"].iloc[-1]) < 0.46
@@ -111,11 +103,9 @@ def test_p83_deribit_dvol_loader_expiry_window_and_offline_fallback():
         is_friday_expiry_gamma_window,
     )
 
-    # Friday 08:00 UTC ±2h -> True (2026-12-04 is Friday!)
     assert is_friday_expiry_gamma_window(datetime(2026, 12, 4, 7, 30, tzinfo=timezone.utc)) is True
     assert is_friday_expiry_gamma_window(datetime(2026, 12, 4, 9, 30, tzinfo=timezone.utc)) is True
     assert is_friday_expiry_gamma_window(datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)) is False
-    # Wednesday 08:00 UTC -> False
     assert is_friday_expiry_gamma_window(datetime(2026, 12, 2, 8, 0, tzinfo=timezone.utc)) is False
 
     _DVOL_CACHE.clear()
@@ -174,7 +164,6 @@ def test_p83_portfolio_conformal_var_hrp_and_nested_oos_gate():
     assert dec.allowed is True
     assert dec.approved_notional_usdt < 1200.0
 
-    # Double-OOS Nested Walk-Forward Gate: PROMOTE stable vs REJECT_OVERFIT degraded
     inner_ok = WalkForwardMetrics("test", "ETHUSDT", "4h", "MAKER", 2.0, 500, 30, 55.0, 12.0, 14.0, 2.0, 0.0, 1.8, 2.5, 6.0, 3.0, True, [])
     outer_ok = WalkForwardMetrics("test", "ETHUSDT", "4h", "MAKER", 2.0, 500, 25, 52.0, 9.0, 11.0, 2.0, 0.0, 1.6, 2.0, 7.0, 2.0, True, [])
     outer_overfit = WalkForwardMetrics("test", "ETHUSDT", "4h", "MAKER", 2.0, 500, 20, 40.0, 1.0, 3.0, 2.0, 0.0, 1.1, 0.8, 12.0, 2.0, False, ["sharpe<1.0"])

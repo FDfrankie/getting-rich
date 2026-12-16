@@ -59,7 +59,7 @@ class Token:
 
 @dataclass(frozen=True)
 class ASTNode:
-    kind: str  # "call", "binop", "unary", "ternary", "kwarg", "assign", "seq", "ident", "number", "string"
+    kind: str
     value: str
     children: tuple["ASTNode", ...] = ()
 
@@ -535,7 +535,6 @@ def diff_ast_edit(
     structural_change = (p_ast.normalized_hash != c_ast.normalized_hash)
     parameter_only = (not structural_change) and (bool(changed_literals) or bool(setting_changes))
 
-    # Infer motif_type
     motif_type = "CUSTOM_STRUCTURAL_EDIT"
     if not p_ast.parse_ok or not c_ast.parse_ok:
         motif_type = "PARSE_FAILURE"
@@ -586,9 +585,6 @@ def diff_ast_edit(
         "parent_ast": p_ast,
         "child_ast": c_ast,
     }
-# =============================================================================
-# P122_CANONICAL_EQUIVALENCE_DEDUP
-# =============================================================================
 _P122_MONOTONE_INNER_OPS: frozenset[str] = frozenset({"rank", "quantile", "zscore"})
 
 
@@ -603,7 +599,7 @@ def _p122_strip_balanced_call(expr: str, outer_name: str) -> str:
         m = pattern.search(s)
         if not m:
             break
-        inner_start = m.end() - 1  # '(' of inner op
+        inner_start = m.end() - 1
         depth = 0
         inner_end = -1
         for idx in range(inner_start, len(s)):
@@ -616,7 +612,6 @@ def _p122_strip_balanced_call(expr: str, outer_name: str) -> str:
                     break
         if inner_end > inner_start:
             inner_arg = s[inner_start + 1 : inner_end]
-            # Only unwrap single-argument calls (no top-level comma inside inner op)
             c_depth = 0
             has_comma = False
             for ch in inner_arg:
@@ -641,11 +636,8 @@ def canonical_equivalence_key(expression: str) -> str:
     s = re.sub(r"\s+", "", str(expression or "")).lower()
     if not s:
         return ""
-    # Normalize mean_<field> -> vec_avg(<field>)
     s = re.sub(r"\bmean_([a-z0-9_]+)\b", r"vec_avg(\1)", s)
-    # Normalize vec_sum on daily indicator/flag fields -> vec_avg
     s = re.sub(r"\bvec_sum\(([a-z0-9_]*(?:is_active_filer|flag|indicator)[a-z0-9_]*)\)", r"vec_avg(\1)", s)
-    # Collapse redundant monotone inner ops inside rank(...) and group_rank(...)
     s = _p122_strip_balanced_call(s, "rank")
     s = _p122_strip_balanced_call(s, "group_rank")
     return hashlib.sha256(s.encode("utf-8")).hexdigest()[:24]

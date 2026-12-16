@@ -62,42 +62,35 @@ def test_p79_jump_guard_allows_4h_11pct_bar_and_recovers_from_30pct_shock(tmp_pa
     bot.step()
     assert bot.last_price == 100.0
 
-    # 11.5% single 4h move (< 25% 4h jump cap) must update immediately without freezing
     df_holder["df"].iloc[-1, df_holder["df"].columns.get_loc("Close")] = 111.5
     bot.step()
     assert abs(bot.last_price - 111.5) < 1e-9
 
-    # 35% shock (> 25% cap): first poll pauses once to guard against feed spike,
-    # second consecutive poll at ~same price confirms real market move and re-anchors (no deadlock!)
     df_holder["df"].iloc[-1, df_holder["df"].columns.get_loc("Close")] = 150.5
     bot.step()
-    assert abs(bot.last_price - 111.5) < 1e-9  # 1st poll guarded
+    assert abs(bot.last_price - 111.5) < 1e-9
     bot.step()
-    assert abs(bot.last_price - 150.5) < 1e-9  # 2nd consecutive poll confirmed & recovered
+    assert abs(bot.last_price - 150.5) < 1e-9
 
 
 def test_p79_signal_020_not_dropped_and_direct_vol_sizing_matches_backtest(tmp_path: pathlib.Path, monkeypatch):
-    # 1. Verify 0.20 signal (< 0.25) opens position on DonchianTrend4hStrategy (threshold 0.15)
     bot_low, _, _ = _make_stub_bot(tmp_path / "low", monkeypatch, sig_val=0.20, close_px=100.0)
     bot_low.step()
     assert bot_low.position_side == "LONG"
     notional_low = bot_low.position * bot_low.entry_price
-    assert 1950.0 <= notional_low <= 2050.0  # ~0.20 * 10000 = 2000 USDT
+    assert 1950.0 <= notional_low <= 2050.0
 
-    # 2. Verify 0.44 signal sizes to ~$4,400 (NOT double-shrunk to ~$1,950) and obeys max_notional_usdt & is_halted
     bot_mid, _, _ = _make_stub_bot(tmp_path / "mid", monkeypatch, sig_val=0.44, close_px=100.0)
     bot_mid.step()
     assert bot_mid.position_side == "LONG"
     notional_mid = bot_mid.position * bot_mid.entry_price
     assert 4350.0 <= notional_mid <= 4450.0, f"Expected ~$4,400 direct vol-target notional, got {notional_mid}"
 
-    # Respects portfolio cap (e.g., max_notional_usdt=3000)
     bot_cap, _, _ = _make_stub_bot(tmp_path / "cap", monkeypatch, sig_val=0.44, close_px=100.0)
     bot_cap.step(max_notional_usdt=3000.0)
     assert bot_cap.position_side == "LONG"
     assert abs(bot_cap.position * bot_cap.entry_price - 3000.0) <= 50.0
 
-    # Respects RiskManager halt circuit breaker
     bot_halt, _, _ = _make_stub_bot(tmp_path / "halt", monkeypatch, sig_val=0.44, close_px=100.0)
     bot_halt.risk_manager.is_halted = True
     bot_halt.step()

@@ -130,7 +130,6 @@ def test_http_429_persists_utc_midnight_block_and_blocks_subsequent_calls(tmp_pa
     st = json.loads(auth_file.read_text(encoding="utf-8"))
     assert st["auth_429_blocked_until_utc"] == exc_info.value.blocked_until_utc
 
-    # Second process/client using same auth_state_file makes 0 POST calls
     sess2 = _MockSession(post_status=201)
     client2 = BrainClient(
         email="user@example.com",
@@ -150,7 +149,6 @@ def test_daily_auth_cap_and_cooldown_block_retry_storms(tmp_path: Path, monkeypa
     cookie_file = tmp_path / "brain_session_cookies.json"
     auth_file = tmp_path / "brain_auth_state.json"
 
-    # Cooldown block after 1st failed attempt (e.g. 500 or 401 -> next call within 120s blocked locally)
     monkeypatch.setenv("BRAIN_MAX_DAILY_AUTH_ATTEMPTS", "8")
     monkeypatch.setenv("BRAIN_MIN_AUTH_COOLDOWN_SEC", "120")
     sess = _MockSession(post_status=500, post_text="Temporary error")
@@ -168,9 +166,8 @@ def test_daily_auth_cap_and_cooldown_block_retry_storms(tmp_path: Path, monkeypa
     with pytest.raises(AuthDailyLimitError) as cd_exc:
         client.authenticate()
     assert cd_exc.value.reason == "AUTH_COOLDOWN"
-    assert len(sess.post_calls) == 1  # No 2nd POST sent
+    assert len(sess.post_calls) == 1
 
-    # Daily cap block: pre-populate today's attempts == cap (2)
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     monkeypatch.setenv("BRAIN_MAX_DAILY_AUTH_ATTEMPTS", "2")
     monkeypatch.setenv("BRAIN_MIN_AUTH_COOLDOWN_SEC", "0")
@@ -194,7 +191,6 @@ def test_headless_miner_standby_and_zero_extra_auth_capability_sync(tmp_path: Pa
     from scripts.sync_consultant_platform_metadata import harvest_platform_capabilities
     from worldquant_brain.brain_client import AuthDailyLimitError, BrainClient
 
-    # Simulate pre-blocked until T+3600s, advancing fake clock cleanly through standby cycles
     t_now = [datetime(2026, 12, 4, 23, 0, 0, tzinfo=timezone.utc)]
     sleeps: list[float] = []
 
@@ -229,10 +225,9 @@ def test_headless_miner_standby_and_zero_extra_auth_capability_sync(tmp_path: Pa
         now_fn=lambda: t_now[0],
     )
     assert ok is True
-    assert sleeps == [1800.0, 1800.0, 300.0]  # 3900s cleanly in 30m heartbeats
-    assert sc.auth_calls == 1  # Authenticated once after UTC midnight reset!
+    assert sleeps == [1800.0, 1800.0, 300.0]
+    assert sc.auth_calls == 1
 
-    # Now verify harvest_platform_capabilities reuses already-authenticated client with 0 POST /authentication
     cookie_file = tmp_path / "c.json"
     auth_file = tmp_path / "a.json"
     sess = _MockSession(users_self_status=200)

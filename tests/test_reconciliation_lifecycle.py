@@ -23,7 +23,6 @@ def test_reconciliation_perfect_match():
 def test_reconciliation_position_mismatch_locks_reduce_only():
     svc = ReconciliationService()
     local_pos = {"BTC/USDT": 0.5}
-    # 遠端倉位已變成 0.0 (可能已被強制平倉或手動干預)
     remote_pos = []
     local_orders = []
     remote_orders = []
@@ -48,7 +47,6 @@ def test_reconciliation_inflight_order_resolution():
             "state": OrderState.SUBMITTING.value,
         }
     ]
-    # 遠端交易所回報該訂單已經 FILLED
     remote_orders = [{"orderId": "ex_1", "status": "FILLED"}]
     local_bal = 5000.0
     remote_bal = 5000.0

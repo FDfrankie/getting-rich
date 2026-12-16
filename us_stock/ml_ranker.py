@@ -81,7 +81,6 @@ class USStockMLRanker:
         if quarterly_eps_records:
             from us_stock.sec_edgar_client import compute_pead_sue_score
 
-            # Strictly PIT: evaluate SUE only as of each date (filed < as_of_date)
             sue_vals: list[float] = []
             for dt in out.index:
                 s = compute_pead_sue_score(quarterly_eps_records, as_of_date=pd.Timestamp(dt).strftime("%Y-%m-%d"))

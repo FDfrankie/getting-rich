@@ -48,10 +48,7 @@ _USA_ONLY_SEED_DATASETS: frozenset[str] = frozenset({
     "news12", "news18", "pv13", "fundamental2",
 })
 
-# Curated v8 multi-field economic hypothesis seeds grounded in official BRAIN Data Explorer & Research Papers 01-14.
-# Every expression uses strictly verified Bronze-unlocked operators (66-op whitelist) and live USA TOP3000 D1 fields.
 V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
-    # --- P36 GOLD-MEDAL & AGONALPHA SPECTACULAR SEEDS (USA TOP3000 D1, 100% Bronze 66-op compliant) ---
     {
         "name": "p36_gold_roe_trend_126",
         "dataset_id": "fundamental6",
@@ -113,8 +110,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
         "nanHandling": "ON",
     },
 
-    # --- P33 EMPIRICAL TOP-20 WINNER FAMILIES (from 2,134-Alpha forensic sort + official BRAIN KB fixes) ---
-    # Family B (58JQGZ7n Sharpe=1.78, Fit=1.45, ONLY failed Sub-Univ 0.59<0.77) -> Official KB Liquidity-Weighted Dual Decay + TOP1000/TOP500 + outer rank()
     {
         "name": "p33_58JQGZ7n_subuniv_top1000",
         "dataset_id": "socialmedia12",
@@ -139,7 +134,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
         "universe": "TOP500",
         "decay": 2,
     },
-    # Family A (P05o9gqw Sharpe=1.67, Fit=1.02, TO=22.18%, Margin=7.52bps — ALREADY passes Fit & TO!)
     {
         "name": "p33_P05o9gqw_unsystematic90_reg60",
         "dataset_id": "model51",
@@ -164,7 +158,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
         "universe": "TOP3000",
         "decay": 4,
     },
-    # Family C (wpoRn25p Sharpe=1.85, Fit=0.99, TO=57.12% & rK7dNQRa Sharpe=1.94, TO=92.32%) -> Official KB trade_when(volume>adv20, ..., -1) + Decay 6/8
     {
         "name": "p33_wpoRn25p_trade_when_vol",
         "dataset_id": "pv1",
@@ -197,7 +190,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
         "universe": "TOP3000",
         "decay": 6,
     },
-    # P41 (KB-430 Playbook v3.0): Curated Bronze-unlocked USA TOP3000 D1 high-yield & low-corr families
     {
         "name": "p41_goodwill_accruals_low_to",
         "dataset_id": "fundamental6",
@@ -254,7 +246,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
         "universe": "TOP3000",
         "decay": 4,
     },
-    # P32 LIVE-EVIDENCE PRIORITY SEEDS (un-frozen from 9ql2kwdx Sharpe=0.98@0.47%TO, P05M7vpq Sharpe=2.06@101%TO, blaKrN1p Sharpe=-0.91@11.9%TO)
     {
         "name": "p32_rescue_9ql2kwdx_pcr_slope_d0",
         "dataset_id": "option9",
@@ -303,7 +294,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
         "universe": "TOP1000",
         "decay": 2,
     },
-    # model51 (Systematic Risk Metrics, 96% coverage — P05M7vpq family)
     {
         "name": "v8_model51_beta_term_slope",
         "dataset_id": "model51",
@@ -339,7 +329,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
         "neutralization": "SECTOR",
         "decay": 2,
     },
-    # option9 (Options Analytics, 98% coverage)
     {
         "name": "v8_option9_pcr_term_slope",
         "dataset_id": "option9",
@@ -361,7 +350,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
         "neutralization": "SECTOR",
         "decay": 4,
     },
-    # socialmedia8 (100% coverage, only 17k alphas)
     {
         "name": "v8_social8_sent_vol_divergence",
         "dataset_id": "socialmedia8",
@@ -376,7 +364,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
         "neutralization": "SUBINDUSTRY",
         "decay": 2,
     },
-    # socialmedia12 (99% coverage, Matrix + Vector)
     {
         "name": "v8_social12_slow_news_paper02",
         "dataset_id": "socialmedia12",
@@ -398,7 +385,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
         "neutralization": "INDUSTRY",
         "decay": 0,
     },
-    # news18 (RavenPack 90% coverage Vectors)
     {
         "name": "v8_news18_vec_analyst_rec_chg",
         "dataset_id": "news18",
@@ -413,7 +399,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
         "neutralization": "SUBINDUSTRY",
         "decay": 4,
     },
-    # Research Papers 04, 08, 09, 12 & Bronze Official Examples
     {
         "name": "v8_paper09_goodwill_burden",
         "dataset_id": "fundamental6",
@@ -449,7 +434,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
         "neutralization": "INDUSTRY",
         "decay": 0,
     },
-    # v9 model16 100%-coverage derivative fields
     {
         "name": "v9_model16_analyst_rev_deriv",
         "dataset_id": "model16",
@@ -478,7 +462,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
         "neutralization": "INDUSTRY",
         "decay": 2,
     },
-    # v9 pv13 supply-chain & competitor network centrality + pv13 extra grouping
     {
         "name": "v9_pv13_customer_return_sig",
         "dataset_id": "pv13",
@@ -500,7 +483,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
         "neutralization": "SECTOR",
         "decay": 4,
     },
-    # v9 option8 97-98% IV/HV volatility risk premium & term structure
     {
         "name": "v9_option8_iv_hv_risk_premium",
         "dataset_id": "option8",
@@ -515,7 +497,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
         "neutralization": "SECTOR",
         "decay": 4,
     },
-    # v9 news12 85-97% event signals
     {
         "name": "v9_news12_max_up_ret_smooth",
         "dataset_id": "news12",
@@ -530,7 +511,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
         "neutralization": "SUBINDUSTRY",
         "decay": 4,
     },
-    # v9 fundamental2 65% XBRL footnote hidden compensation signal
     {
         "name": "v9_fnd2_unrec_sbc_ratio",
         "dataset_id": "fundamental2",
@@ -538,7 +518,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
         "neutralization": "INDUSTRY",
         "decay": 0,
     },
-    # --- P42 (KB v78 Ch.70-71 Wave 1-3 Orthogonal Bronze-Safe Seeds + Live Page 1-2 Rescue) ---
     {
         "name": "p42_wave1_pv1_signed_return_asymmetry",
         "dataset_id": "pv1",
@@ -597,10 +576,6 @@ V8_ECONOMIC_HYPOTHESIS_SEEDS: tuple[dict[str, Any], ...] = (
     },
 )
 
-# P41 (Live P40 2026-11-23 20:30 A/B audit):
-# - Unblocked live-confirmed 7-PASS winners: accumulated_amortization_finite_intangibles (3q0Kzd5X: 1.50/1.13),
-#   allocated_sbp_expense_total (3q0KzL7Q: 1.41/1.04), accumulated_depreciation_depletion_amortization_ppne (O0WLoamY: 1.33/0.96).
-# - Block live-confirmed 0/9 dead-weight footnote noise (Sharpe 0.64-0.80, Fitness 0.35-0.47, DD 12-15%).
 OBSCURE_FOOTNOTE_SUBSTRINGS: tuple[str, ...] = (
     "statutory_tax_rate",
     "useful_life",
@@ -619,17 +594,6 @@ def is_obscure_footnote_field(field_name: str) -> bool:
     return any(tok in low for tok in OBSCURE_FOOTNOTE_SUBSTRINGS)
 
 
-# P40 (KB-304 + P39 live audit):
-# - Purged live-confirmed negative-Sharpe / ultra-low-TO legacy probes: last_revision, ts_av_diff60, cap_norm_gauss.
-# - Promoted cap_ts126_grp_rank champion family (live P39 Pages 3-6: 16/16 positive, Sharpe 1.40-2.10, Fitness 0.91-1.57)
-#   plus KB-304 verified Bronze-safe templates (quantile_ts_rank, ts_scale, group_zscore, small_and_stable, delta4_sector,
-#   ts_zscore_252, double_excess_ts_resid, group_backfill_ts252, group_scale_delta_diff).
-# - Every probe strictly passes find_locked_bronze_operators() == [].
-# P41 (KB-430 Playbook v3.0 + Live P40 2026-11-23 20:30 A/B proof):
-# - Promoted cap_ts120_scale_ind to #1 (2/6 7-PASS: 3q0Kzd5X 1.50/1.13, 3q0KzL7Q 1.41/1.04) + cap_ts120_scale_sub.
-# - Purged un-neutralized cap_ts252_quantile (0/9 PASS, TO 20-26%, DD up to 14.84%).
-# - Removed '+ 0.001' from cap/close denominators to eliminate 15/15 unit compatibility warnings.
-# - Added KB-430 empirical SC-breaker probes: cap_av_diff60_grp_rank, cap_multi_win_prod, cap_delta2_zscore20_sub, cap_spow05_scale120.
 STAGE1_PROBES: tuple[tuple[str, str], ...] = (
     ("cap_ts120_scale_ind", "group_rank(ts_scale(ts_backfill({f}, 20) / cap, 120), industry)"),
     ("cap_ts126_grp_rank", "group_rank(ts_rank(ts_backfill({f}, 20) / cap, 126), subindustry)"),
@@ -730,7 +694,6 @@ def _log_window_variants(expression: str, *, prefer_larger: bool = False) -> lis
     m = _TS_OP_HEAD_RE.search(expr)
     if not m:
         return []
-    # Find matching closing paren for this ts_* call
     depth = 1
     idx = m.end()
     last_comma = -1
@@ -747,7 +710,6 @@ def _log_window_variants(expression: str, *, prefer_larger: bool = False) -> lis
         idx += 1
     if depth != 0 or last_comma < 0:
         return []
-    # Scan top-level comma-separated arguments after first comma for an integer literal window
     args_span = expr[m.end() : idx]
     win_start = win_end = cur_w = -1
     cur_depth = 0
@@ -846,22 +808,18 @@ def generate_kb304_corr_breaker_variants(
             c_sett.update(dict(overrides))
         out.append({"expression": c, "settings": c_sett, "reason": reason})
 
-    # 1. Time-series operator family swap: ts_rank -> ts_scale / ts_zscore / ts_quantile
     if "ts_rank(" in expr:
         _add(expr.replace("ts_rank(", "ts_scale(", 1), "p40_corr_swap_ts_scale")
         _add(expr.replace("ts_rank(", "ts_zscore(", 1), "p40_corr_swap_ts_zscore")
         _add(expr.replace("ts_rank(", "ts_quantile(", 1), "p40_corr_swap_ts_quantile")
 
-    # 2. Cross-sectional operator family swap: rank -> quantile / zscore
     if re.search(r"(?<![A-Za-z0-9_])rank\(", expr):
         _add(re.sub(r"(?<![A-Za-z0-9_])rank\(", "quantile(", expr, count=1), "p40_corr_swap_quantile")
         _add(re.sub(r"(?<![A-Za-z0-9_])rank\(", "zscore(", expr, count=1), "p40_corr_swap_zscore")
 
-    # 3. Vector aggregation swap (Bronze-safe): vec_avg -> vec_sum
     if "vec_avg(" in expr:
         _add(expr.replace("vec_avg(", "vec_sum(", 1), "p40_corr_swap_vec_sum")
 
-    # 4. Grouping swap: subindustry -> cap decile bucket
     if "subindustry" in expr:
         _add(
             expr.replace("subindustry", "densify(bucket(rank(cap), range=\"0, 1, 0.1\"))", 1),
@@ -869,7 +827,6 @@ def generate_kb304_corr_breaker_variants(
             {"neutralization": "INDUSTRY"},
         )
 
-    # 5. P41 (KB #371): Empirical SC breakers (ts_av_diff60 cuts SC 0.7+ -> <0.60; signed_power 0.45; multi-window product SC=0.523)
     if "ts_delta(" in expr:
         _add(expr.replace("ts_delta(", "ts_av_diff(", 1), "p41_corr_swap_ts_av_diff")
     elif "ts_rank(" in expr:
@@ -883,7 +840,6 @@ def generate_kb304_corr_breaker_variants(
         "p41_corr_multi_window_prod",
         {"decay": 15},
     )
-    # 6. Bronze-safe residualization against returns (ts_regression rettype=0)
     _add(
         f"group_rank(ts_regression({expr}, returns, 120, lag=0, rettype=0), industry)",
         "p40_corr_ts_reg_resid120",
@@ -964,7 +920,7 @@ def classify_verdict(
         cons_min_sharpe = max(cons_min_sharpe, 1.58)
 
     eff_min_sharpe = (3.49 if reg == "CHN" else 2.69) if delay == 0 else cons_min_sharpe
-    eff_min_fitness = 1.50 if delay == 0 else float(min_fitness)  # Official BRAIN KB 14220836385687
+    eff_min_fitness = 1.50 if delay == 0 else float(min_fitness)
     eff_nm_sharpe = max(float(near_miss_sharpe), 1.80) if delay == 0 else float(near_miss_sharpe)
 
     sh = float(sharpe)
@@ -1001,7 +957,6 @@ def classify_verdict(
     if not reasons:
         return "PASSED", "QUALIFIED"
 
-    # Multi-factor NEAR_MISS eligibility (P14 tight gate: only genuinely rescuable seeds enter Stage 2)
     max_fc = int(
         os.getenv("BRAIN_NEAR_MISS_MAX_FAILED_CHECKS", "2") or "2"
         if near_miss_max_failed_checks is None
@@ -1026,14 +981,10 @@ def classify_verdict(
         reasons.append("SIGN_FLIP_CANDIDATE")
     if not (_early_high_sh_to or _early_low_to_frozen or _strong_neg_flip) and len(failed_checks) > max_fc:
         return "REJECTED", ";".join(reasons)
-    # P22 turnover-aware rescue: high-turnover raw signals (0.25 < to <= 0.78) have strong decay leverage
-    # (decay reduces turnover and lifts Fitness by ~1.3x-1.6x), so allow slightly lower Stage-1 Sharpe/Fitness.
     high_to_leverage = (to > 0.25) and (delay != 0) and (near_miss_min_fitness is None)
     adaptive_nm_sharpe = min(eff_nm_sharpe, 1.05) if high_to_leverage else eff_nm_sharpe
     if not _early_low_to_frozen and abs(sh) < adaptive_nm_sharpe:
         return "REJECTED", ";".join(reasons)
-    # When Sharpe is strongly negative (e.g. -1.48), BRAIN Fitness/Margin can also be negative (or positive in mocks);
-    # evaluate positive magnitude so Stage-2 negation (-1 * expr) can rescue them reliably.
     eff_fit = -fit if sh < 0 else fit
     eff_margin = abs(norm_margin) if (norm_margin is not None and sh < 0) else norm_margin
     base_nm_fit = float(
@@ -1059,8 +1010,6 @@ def classify_verdict(
         if near_miss_max_turnover is None
         else near_miss_max_turnover
     )
-    # P26/P42: High-Sharpe / High-Turnover rescue fast-track (up to 140% TO, e.g., j2V5zpGk TO=135%, P05M7vpq TO=100.95%):
-    # Cutting 100%-135% turnover -> 25% via decay=10/hump/trade_when lifts Fitness by ~2x.
     high_sharpe_high_to_rescue = (
         ((abs(sh) >= 1.50) and (0.70 < to <= 1.40) and (eff_fit >= 0.20))
         or ((abs(sh) >= 1.35) and (0.50 < to <= 1.40) and (eff_fit >= 0.25))
@@ -1129,7 +1078,6 @@ class TwoStageAlphaFunnel:
                 )
             except Exception:
                 pass
-        # In-session only: near-miss seeds are refined immediately in this run, never re-mined from DB
         self._session_refinement_queue: list[dict[str, Any]] = []
         self._unavailable_neutralizations: set[str] = set()
         self._session_seen_hashes: set[str] = set()
@@ -1217,7 +1165,6 @@ class TwoStageAlphaFunnel:
                     )
                     """
                 )
-                # Backfill skeleton column if upgrading from an earlier schema
                 cols = {r["name"] for r in conn.execute("PRAGMA table_info(funnel_reference_db)").fetchall()}
                 if "skeleton" not in cols:
                     conn.execute("ALTER TABLE funnel_reference_db ADD COLUMN skeleton TEXT NOT NULL DEFAULT ''")
@@ -1353,11 +1300,10 @@ class TwoStageAlphaFunnel:
                     mean_r = r_sum / r_pulls
                     ucb = mean_r + 1.25 * math.sqrt(math.log(total_pulls + 1.0) / r_pulls)
                 elif g_pulls > 0:
-                    # Regress gently toward regional exploration while keeping strong global signal
                     mean_g = g_sum / g_pulls
                     ucb = 0.55 * mean_g + 1.35 * math.sqrt(math.log(total_pulls + 1.0) / max(1, g_pulls))
                 else:
-                    ucb = 10.0  # untried arms get priority exploration
+                    ucb = 10.0
                 scored.append((ucb, ds_id, probe_name, template))
         scored.sort(key=lambda x: x[0], reverse=True)
         return [(ds, pn, tmpl) for _, ds, pn, tmpl in scored]
@@ -1388,7 +1334,6 @@ class TwoStageAlphaFunnel:
         failure_tokens: list[frozenset[str]] = []
         good_anchors: list[tuple[frozenset[str], float, str]] = []
         bad_anchors: list[tuple[frozenset[str], float, str]] = []
-        # P110/P133: Build SUBMITTED/FAILED_CORR skeleton guard + Min-Max contrastive anchors
         for r in rows:
             outc = str(r["outcome"] or "").upper()
             expr_s = str(r["expression"] or "")
@@ -1471,15 +1416,12 @@ class TwoStageAlphaFunnel:
         *,
         region: str | None = None,
     ) -> bool:
-        # 1. Never generate parameter-tweaked clones of already PASSED/SUBMITTED alphas
         if _structural_skeleton(expression) in submitted_skeletons:
             return True
-        # 2. Stay away from expressions structurally too close to recent REJECTED/SUBMIT_FAILED ones
         toks = _token_set(expression)
         for ftoks in failure_tokens:
             if _jaccard(toks, ftoks) >= self.repulsion_jaccard:
                 return True
-        # 3. P133 Min-Max tight neighborhood push: block close neighbors of severe negative/toxic failures in same region
         reg_u = str(region or self.base_settings.get("region") or "USA").strip().upper() or "USA"
         for btoks, bw, br in self._minmax_bad_anchors:
             if bw >= 1.45 and br == reg_u:
@@ -1557,7 +1499,6 @@ class TwoStageAlphaFunnel:
         src_to = result.get("turnover")
 
         candidates: list[tuple[str, dict[str, Any]]] = []
-        # P22/P133: Always try pure sign-flipped -(expr) first (plus CHN price-limit guard when CHN)
         if is_neg_sharpe:
             candidates.append((expr, dict(base_sett)))
             _reg_s2 = str(base_sett.get("region") or "USA").strip().upper()
@@ -1570,14 +1511,12 @@ class TwoStageAlphaFunnel:
             if (src_margin is not None and float(src_margin) > 0.5)
             else (float(src_margin) if src_margin is not None else None)
         )
-        # Diagnostic tuning: target the specific bottleneck instead of blind grid search
         _norm_src_to = (
             float(src_to) / 100.0 if (src_to is not None and 2.0 < float(src_to) <= 150.0) else (float(src_to) if src_to is not None else None)
         )
         from worldquant_brain.fastexpr_linter import contains_turnover_wrapper as _contains_tvr_wrap
         _expr_has_tvr_wrap = _contains_tvr_wrap(expr)
         if _norm_src_to is not None and _norm_src_to > 0.70:
-            # P26 aggressive turnover crush for >70% turnover gems (e.g., P05M7vpq 100.95%)
             candidates.append((f"ts_decay_linear({expr}, 10)", dict(base_sett, decay=10)))
             _w4 = expr if "winsorize(" in expr else f"winsorize({expr}, std=4)"
             if not _expr_has_tvr_wrap:
@@ -1592,15 +1531,11 @@ class TwoStageAlphaFunnel:
             candidates.append((f"ts_decay_linear({expr}, 8)", dict(base_sett, decay=6)))
         if "MARGIN" in reason or (norm_margin is not None and norm_margin < 0.0010):
             candidates.append((f"signed_power(rank({expr}) - 0.5, 2)", dict(base_sett, decay=0)))
-        # P41 (KB-430): Targeted NEAR_MISS rescue rules (100% Bronze-unlocked)
         if "FITNESS" in reason:
-            # KB #66/#285/#370: Fitness = Sharpe * sqrt(|Returns| / max(TO, 0.125)) — cut TO toward 12.5% floor
             candidates.append((f"ts_mean({expr}, 2)", dict(base_sett, decay=8)))
             candidates.append((f"trade_when(volume > adv20, {expr}, -1)", dict(base_sett, decay=6)))
             candidates.append((f"ts_decay_linear({expr}, 5)", dict(base_sett, decay=8)))
-            # KB #242: volatility regime gate pushes stuck 0.85-0.99 Fitness > 1.0 without hurting Sharpe
             candidates.append((f"trade_when(ts_rank(ts_std_dev(returns, 20), 63) > 0.5, {expr}, -1)", dict(base_sett, decay=2)))
-        # KB v231 Exact Identity Rescue: when MaxTrade=OFF has investabilityConstrained Sharpe>=1.58 & Fit>=1.0, flipping maxTrade=ON directly unlocks investable sub-universe viability
         _res_metrics = result.get("metrics") if isinstance(result.get("metrics"), Mapping) else {}
         _ic_sh = result.get("ic_sharpe") if result.get("ic_sharpe") is not None else _res_metrics.get("ic_sharpe")
         _ic_fit = result.get("ic_fitness") if result.get("ic_fitness") is not None else _res_metrics.get("ic_fitness")
@@ -1613,7 +1548,6 @@ class TwoStageAlphaFunnel:
         ):
             candidates.insert(0, (expr, dict(base_sett, maxTrade="ON")))
         if "SUB_UNIVERSE" in reason:
-            # KB v266 + Official Sub-universe Sharpe FAQ: MaxTrade=ON + winsorize -> group_neutralize -> hump=0.01 + liquidity-tiered decay
             if str(base_sett.get("maxTrade") or "OFF").upper() == "OFF" and not _expr_has_tvr_wrap:
                 candidates.append((f"hump(group_neutralize(winsorize({expr}, std=3), subindustry), hump=0.01)", dict(base_sett, maxTrade="ON", truncation=0.05)))
             candidates.append((
@@ -1623,17 +1557,13 @@ class TwoStageAlphaFunnel:
             if not _expr_has_tvr_wrap:
                 candidates.append((f"hump(group_neutralize({expr}, subindustry), hump=0.01)", dict(base_sett, decay=0)))
         if "DRAWDOWN" in reason:
-            # KB #328: 3-step drawdown rescue (clamp extremes + industry neut + mild decay)
             _w3 = expr if "winsorize(" in expr else f"winsorize({expr}, std=3)"
             candidates.append((_w3, dict(base_sett, decay=5, neutralization="INDUSTRY", truncation=0.05)))
-            # KB #298: rolling volatility normalization + tight truncation
             candidates.append((f"({expr}) / (ts_std_dev(returns, 20) + 0.001)", dict(base_sett, truncation=0.02, neutralization="SUBINDUSTRY")))
         if "WEIGHT" in reason and str(base_sett.get("neutralization") or "").upper() == "MARKET":
-            # KB #297: switch Market -> Sector/Industry FIRST to eliminate forced offsetting concentration
             candidates.append((f"zscore({expr})", dict(base_sett, neutralization="INDUSTRY", truncation=0.04)))
             candidates.append((f"zscore({expr})", dict(base_sett, neutralization="SECTOR", truncation=0.04)))
         if "WEIGHT" in reason or "SUB_UNIVERSE" in reason:
-            # Official BRAIN Weight/Coverage FAQ: rank/group_rank balances long-short counts + lower truncation
             candidates.append((f"group_rank({expr}, subindustry)", dict(base_sett, truncation=0.05)))
             _w3b = expr if "winsorize(" in expr else f"winsorize({expr}, std=3)"
             candidates.append((f"group_rank({_w3b}, subindustry)", dict(base_sett, truncation=0.04)))
@@ -1641,12 +1571,10 @@ class TwoStageAlphaFunnel:
             if not _expr_has_tvr_wrap:
                 candidates.append((f"hump({expr}, hump=0.0008)", dict(base_sett, truncation=0.05)))
         if src_to is not None and float(src_to) < 0.08 and ("FITNESS" in reason or "SHARPE" in reason or "TURNOVER" in reason):
-            # Official BRAIN Returns/Turnover FAQ: boost stale low-turnover signals via lower decay, liquid TOP1000, shorter window
             candidates.append((expr, dict(base_sett, decay=0, universe="TOP1000")))
             for sw_expr in _log_window_variants(expr, prefer_larger=False):
                 candidates.append((sw_expr, dict(base_sett, decay=0)))
         if "2Y_SHARPE" in reason or "LOW_2Y" in reason or "SHARPE" in reason:
-            # Official v7 BRAIN Tip: avoid amplifying concentration when WEIGHT also failed
             if "WEIGHT" not in reason and not _expr_has_tvr_wrap:
                 candidates.append((f"hump(group_neutralize(rank({expr}) / (1.5 - rank({expr})), subindustry), hump=0.0008)", dict(base_sett, decay=2)))
             candidates.append((f"group_neutralize(rank({expr}), densify(bucket(rank(volume), range=\"0, 1, 0.1\")))", dict(base_sett, decay=0)))
@@ -1659,12 +1587,10 @@ class TwoStageAlphaFunnel:
         weight_issue = ("WEIGHT" in reason or "SUB_UNIVERSE" in reason)
 
         _sweep_candidates: list[tuple[str, dict[str, Any]]] = []
-        # P151: Turnover-conditioned & 2X theme-aware neutralization priority (KB v282)
         if _norm_src_to is not None and _norm_src_to > 0.70 and "FAST" not in self._unavailable_neutralizations:
             _sweep_candidates.append((expr, dict(base_sett, neutralization="FAST")))
         elif _norm_src_to is not None and _norm_src_to < 0.50 and "SLOW" not in self._unavailable_neutralizations:
             _sweep_candidates.append((expr, dict(base_sett, neutralization="SLOW")))
-        # KB v252 PowerPoolSelected optimal config: STATISTICAL neutralization + decay=10 + pasteurization=ON when Power-Pool eligible & TO >= 8%
         try:
             from worldquant_brain.multi_sim_client import check_power_pool_eligibility
             if (
@@ -1693,8 +1619,6 @@ class TwoStageAlphaFunnel:
                 continue
             _sweep_candidates.append((expr, dict(base_sett, truncation=trunc)))
 
-        # Reserve up to 1 sweep slot when structural fixes >= 3 and cap <= 4 (prevents starving P26 trade_when liquidity gate),
-        # otherwise reserve up to 2 slots for neut/decay sweeps.
         _sweep_reserve = (
             1
             if (len(candidates) >= 3 and self.max_stage2_variants_per_seed <= 4)
@@ -1706,7 +1630,7 @@ class TwoStageAlphaFunnel:
         try:
             from worldquant_brain.consultant_rules import sanitize_regional_sim_settings as _san_reg_s2
         except Exception:
-            _san_reg_s2 = None  # type: ignore[assignment]
+            _san_reg_s2 = None
         _cons_s2 = is_consultant_mode()
         priority_sharpe = abs(float(sharpe)) if sharpe is not None else 0.0
         added = 0
@@ -1850,7 +1774,6 @@ class TwoStageAlphaFunnel:
             eff_datasets_fields = self._rank_and_prune_regional_datasets(conn, datasets_fields, region=_cur_region)
             arms = self._ucb_rank_arms(conn, list(eff_datasets_fields.keys()), active_probes, region=_cur_region)
             submitted_skels, failure_toks = self._load_reference_guards(conn)
-            # P30/P107: Inject untried curated v8 seeds filtered by 10-region Gold whitelist & live fields
             active_ds_low = {str(k).lower() for k in eff_datasets_fields.keys()}
             _avail_toks_low = {
                 str(f[4:] if str(f).startswith("VEC:") else f).lower()
@@ -1915,7 +1838,6 @@ class TwoStageAlphaFunnel:
                     }
                 )
                 econ_added += 1
-            # P102: Interleaved GEN_LANE_A..D injection (removes _p99_cap=2 starvation & preserves VEC: for Lane B)
             _lane_weights_raw = os.getenv("BRAIN_LANE_WEIGHTS", "1,1,1,1")
             _p99_cap = (
                 max(4, min(batch_size, int(batch_size * 0.6)))
@@ -1934,7 +1856,7 @@ class TwoStageAlphaFunnel:
                     if str(_ft_ds or "").lower() == "univ1" or not _ft_fields:
                         continue
                     _clean_fields = [
-                        f  # P103: Keep VEC: raw so Lane B wraps vec_* exactly once (fixes vec_avg(vec_avg()) regression)
+                        f
                         for f in _ft_fields
                         if not is_obscure_footnote_field(f)
                         and not (
@@ -1962,7 +1884,6 @@ class TwoStageAlphaFunnel:
                         near_miss_alphas=_nm_rows,
                         limit=max(4, batch_size * 2),
                     )
-                    # P103: Round-robin interleave tracks rotated by _lane_cursor so Track B/C/D are never starved
                     _by_track: dict[str, list[dict[str, Any]]] = {}
                     for _cand in _ft_cands:
                         _tk = str(_cand.get("track") or _cand.get("stage") or "A")
@@ -2021,7 +1942,6 @@ class TwoStageAlphaFunnel:
                             }
                         )
                         _p99_added += 1
-            # P107: Dedicated USA D0 low-frequency slot ONLY when batch is empty (keeps delay=0 homogeneous)
             if is_cons and _cur_region == "USA" and len(out) == 0 and batch_size >= 4:
                 _d0_fields = [f for ds_k, f_list in datasets_fields.items() if str(ds_k).lower() != "univ1" for f in f_list][:10]
                 _d0_ds = next((ds_k for ds_k in datasets_fields.keys() if str(ds_k).lower() != "univ1"), "fundamental6")
@@ -2354,7 +2274,6 @@ class TwoStageAlphaFunnel:
                 region=str((settings or self.base_settings).get("region") or "USA"),
             )
 
-        # P23: When a good Alpha is rejected specifically for SELF/PROD correlation, enqueue 4-pillar de-correlation rescue
         if "CORR" in str(reason or "").upper():
             res_expr = expression
             res_sett = dict(self.base_settings)
@@ -2469,7 +2388,6 @@ class TwoStageAlphaFunnel:
                 alpha_id = r.get("alpha_id")
                 sh_hash = _sim_hash(expr, sett) if expr else hashlib.sha256(str(alpha_id or now_iso).encode()).hexdigest()
 
-                # P18: Do NOT burn funnel_tried or penalize RL when simulation never completed (API/auth/429/timeout error)
                 if not r.get("success") and sharpe is None:
                     err_up = str(r.get("error") or r.get("status") or "").upper()
                     for m_neut in _UNAVAILABLE_NEUT_RE.finditer(err_up):
@@ -2579,7 +2497,6 @@ class TwoStageAlphaFunnel:
                         _neg_rew = -0.4 - min(1.2, abs(min(0.0, _rej_sh)) * 0.3)
                     self._update_rl_arm(conn, ds_id, probe, _neg_rew, region=_res_reg)
 
-        # Update prefix early-stop stats & collect strong fields for pairwise synergy
         for r in results:
             if str(r.get("stage") or "STAGE1") != "STAGE1":
                 continue
@@ -2613,17 +2530,14 @@ class TwoStageAlphaFunnel:
             before_tried = int(conn.execute("SELECT COUNT(*) FROM funnel_tried").fetchone()[0] or 0)
             before_ref = int(conn.execute("SELECT COUNT(*) FROM funnel_reference_db").fetchone()[0] or 0)
 
-            # P152: Ensure indexes exist so 600k+ purge runs in <0.5s via NOT EXISTS instead of O(N*M) NOT IN scan
             conn.execute("CREATE INDEX IF NOT EXISTS idx_funnel_ref_simhash ON funnel_reference_db(sim_hash)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_funnel_tried_simhash ON funnel_tried(sim_hash)")
 
-            # 1. Remove REJECTED rows in funnel_reference_db that have NULL sharpe (unsimulated API failures)
             cur_ref = conn.execute(
                 "DELETE FROM funnel_reference_db WHERE UPPER(outcome) = 'REJECTED' AND sharpe IS NULL"
             )
             deleted_ref = int(cur_ref.rowcount or 0)
 
-            # 2. Remove funnel_tried rows that do NOT have a real simulated entry (sharpe IS NOT NULL) in funnel_reference_db
             cur_tried = conn.execute(
                 """DELETE FROM funnel_tried
                    WHERE NOT EXISTS (
@@ -2633,7 +2547,6 @@ class TwoStageAlphaFunnel:
             )
             deleted_tried = int(cur_tried.rowcount or 0)
 
-            # 3. Reset heavily negative RL arms that only had false failures (seeds_found=0 and passed_count=0)
             conn.execute(
                 """DELETE FROM funnel_rl_policy
                    WHERE reward_sum < -5.0 AND dataset_id IN (
@@ -2763,9 +2676,6 @@ class TwoStageAlphaFunnel:
         }
 
 
-# ---------------------------------------------------------------------------
-# P98 Consultant Profit-Max: 12.5% / 30% Turnover Kink & IPS Reward
-# ---------------------------------------------------------------------------
 def compute_turnover_kink_penalty(turnover: float) -> float:
     """Piecewise turnover penalty reflecting BRAIN Fitness denominator & Consultant IPS kink at 12.5% and 30%."""
     tv = max(0.0, float(turnover))
@@ -2799,11 +2709,7 @@ def compute_ips_reward(
     return round(base + bonus - penalty, 6)
 
 
-# ---------------------------------------------------------------------------
-# P99 4-Track High-Yield Alpha Generation Engine
-# ---------------------------------------------------------------------------
 POWER_POOL_CLEAN_PROBES: tuple[tuple[str, str], ...] = (
-    # Track A (35%): Zero ts_backfill, zero group_backfill, <=3 fields, <=8 total ops
     ("pp_clean_z60_sub", "group_rank(ts_zscore({f}, 60), subindustry)"),
     ("pp_clean_rank126_ind", "group_rank(ts_rank({f}, 126), industry)"),
     ("pp_clean_delta20_std60", "group_rank(ts_delta({f}, 20) / (ts_std_dev({f}, 60) + 0.001), subindustry)"),
@@ -2815,7 +2721,6 @@ POWER_POOL_CLEAN_PROBES: tuple[tuple[str, str], ...] = (
 )
 
 GOLD_UNUSED_OP_PROBES: tuple[tuple[str, str], ...] = (
-    # Track C (15%): Activate 25+ previously unused Gold Consultant operators
     ("gold_vector_neut_ret", "group_neutralize(vector_neut(rank({f}), rank(returns)), subindustry)"),
     ("gold_regression_proj_vol", "group_rank(regression_proj(rank({f}), rank(ts_std_dev(returns, 60))), industry)"),
     ("gold_vector_proj_cap", "group_rank(vector_proj(rank({f}), rank(cap)), subindustry)"),
@@ -3051,7 +2956,6 @@ def build_four_track_candidates(
             }
         )
 
-    # Track A (35%): Power-Pool-Clean (ZERO ts_backfill / group_backfill)
     n_a = max(1, int(round(limit * 0.35)))
     non_vec = [f for f, r in norm_fields if r != "vector"] or [f"vec_avg({f})" for f, _ in norm_fields]
     for idx, f in enumerate(non_vec):
@@ -3060,15 +2964,12 @@ def build_four_track_candidates(
         pname, tmpl = POWER_POOL_CLEAN_PROBES[idx % len(POWER_POOL_CLEAN_PROBES)]
         _push("TRACK_A_PP_CLEAN", f"{pname}_{idx}", tmpl.format(f=f), pp_clean=True)
 
-    # Track B (35%): Economic Multi-Field Pairing & VECTOR Aggregation
     n_b_target = len(out) + max(1, int(round(limit * 0.35)))
-    # 1) VECTOR fields with vec_avg/vec_max/vec_min/vec_range/vec_stddev/vec_count
     for v_idx, vf in enumerate(by_role.get("vector", [])):
         if len(out) >= n_b_target:
             break
         vop = VECTOR_AGG_OPS[v_idx % len(VECTOR_AGG_OPS)]
         _push("TRACK_B_ECONOMIC_PAIR", f"vec_{vop}_{v_idx}", f"group_rank(ts_zscore({vop}({vf}), 60), subindustry)", pp_clean=True)
-    # 2) Profitability / Cashflow vs Valuation
     qual_fields = by_role.get("profitability", []) + by_role.get("cashflow", [])
     val_fields = by_role.get("valuation", [])
     for qi, qf in enumerate(qual_fields):
@@ -3081,7 +2982,6 @@ def build_four_track_candidates(
             f"group_rank(ts_rank({qf} / (abs({vf}) + 0.001), 126), subindustry)",
             pp_clean=True,
         )
-    # 3) Revision x Low-Vol / Option IV
     rev_fields = by_role.get("revision", [])
     iv_fields = by_role.get("option_iv", []) + by_role.get("volatility", [])
     for ri, rf in enumerate(rev_fields):
@@ -3093,7 +2993,6 @@ def build_four_track_candidates(
         else:
             expr = f"group_rank(ts_zscore({rf}, 63), industry) * (1 - 0.5 * rank(ts_std_dev(returns, 60)))"
         _push("TRACK_B_ECONOMIC_PAIR", f"econ_rev_vol_{ri}", expr, pp_clean=False)
-    # 4) Pairwise fallback across distinct non-vector fields (backfill fundamental ratios to prevent sparse 0.0 metrics)
     _ds_is_fnd = any(k in str(dataset_id or "").lower() for k in ("fnd", "fundamental", "balance", "income", "cashflow"))
     for i in range(0, max(0, len(non_vec) - 1)):
         if len(out) >= n_b_target:
@@ -3112,7 +3011,6 @@ def build_four_track_candidates(
                 pp_clean=(not _ds_is_fnd),
             )
 
-    # Track C (15%): Unused Gold Operators & Surveyed Region-Specialized Templates
     reg_u = str(region or "USA").strip().upper() or "USA"
     if reg_u == "CHN":
         for idx, f in enumerate(non_vec[:3]):
@@ -3157,7 +3055,6 @@ def build_four_track_candidates(
         gname, gtmpl = GOLD_UNUSED_OP_PROBES[idx % len(GOLD_UNUSED_OP_PROBES)]
         _push("TRACK_C_GOLD_OPS", f"{gname}_{idx}", gtmpl.format(f=f), pp_clean=False)
 
-    # Track D (15%): Near-Miss Orthogonal Synthesis & Turnover Repair
     nm = [a for a in (near_miss_alphas or []) if str(a.get("expression") or "").strip()]
     from worldquant_brain.fastexpr_linter import contains_turnover_wrapper as _contains_tvr_wrap
     for i in range(len(nm)):
@@ -3178,7 +3075,7 @@ def build_four_track_candidates(
 
 
 LOCKED_ABOVE_GOLD_OPERATORS: frozenset[str] = frozenset({
-    "regression_neut", "ts_ir", "ts_max", "ts_min",  "ts_decay_exp_window", "clamp", "keep", "convert",  # P118_ADD_TS_MAX_MIN_LOCK
+    "regression_neut", "ts_ir", "ts_max", "ts_min",  "ts_decay_exp_window", "clamp", "keep", "convert",
     "vec_ir", "vec_skewness", "vec_kurtosis", "scale_down", "to_nan", "jump_decay",
     "group_max", "group_min",
 })
@@ -3209,9 +3106,6 @@ def load_p109_expanded_seeds() -> list[dict[str, str]]:
         seeds.append({"source": "p109_gold_ops", "id": f"gold_op_{idx}", "expression": tmpl})
     _ = P109_CROSS_REGION_DATASETS
     return seeds
-# =============================================================================
-# P120_V180_V183_SEEDS: Gold-safe, Power-Pool-eligible (<=8 ops, <=3 fields)
-# =============================================================================
 P120_V180_V183_POWER_POOL_SEEDS: tuple[tuple[str, str], ...] = (
     (
         "novy_marx_12_7m_mom",
@@ -3234,9 +3128,6 @@ P120_V180_V183_POWER_POOL_SEEDS: tuple[tuple[str, str], ...] = (
         "group_rank(ts_zscore(ts_rank(close / vwap, 20), 60), country)",
     ),
 )
-# =============================================================================
-# P121_V184_V186_TEMPLATES (CAPM Residual, Per-Share Cleaning, Gold-Safe OLS)
-# =============================================================================
 P121_V184_V186_TEMPLATES: tuple[tuple[str, str], ...] = (
     (
         "v184_capm_residual_template",
@@ -3271,9 +3162,6 @@ def filter_batch_canonical_equiv(batch: list[dict[str, Any]], seen_keys: set[str
             seen.add(key)
         out.append(item)
     return out
-# =============================================================================
-# P123_V187_V189_TIME_PAIRING_AND_COVERAGE_HYGIENE
-# =============================================================================
 _P123_HORIZON_ORDER: tuple[str, ...] = ("fp0", "fp1", "fp2", "fp3", "fp4", "fp5", "fy0", "fy1", "fy2", "fy3")
 _P123_EXCLUDED_NON_TIME_TOKENS: frozenset[str] = frozenset({"buy", "curperiodtype", "cursharesoutstanding"})
 
@@ -3290,7 +3178,6 @@ def generate_time_horizon_field_pairs(fields: Sequence[str], *, max_pairs: int =
 
     for f in clean:
         fl = f.lower()
-        # 1) Adjacent fp/fy horizons
         for idx in range(len(_P123_HORIZON_ORDER) - 1):
             cur_h, nxt_h = _P123_HORIZON_ORDER[idx], _P123_HORIZON_ORDER[idx + 1]
             if cur_h in fl:
@@ -3300,7 +3187,6 @@ def generate_time_horizon_field_pairs(fields: Sequence[str], *, max_pairs: int =
                     if key not in seen:
                         seen.add(key)
                         pairs.append(key)
-        # 2) short_term / long_term pairs
         if "short_term" in fl:
             cand = f.replace("short_term", "long_term")
             if cand != f and cand in field_set and (f, cand) not in seen:

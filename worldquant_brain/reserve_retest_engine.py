@@ -114,7 +114,6 @@ class ReserveRetestEngine:
         self,
         *,
         master_vault_json: str | Path | None = None,
-        # P111: elite-only legacy reserve floor (Sharpe>=1.95, Fitness>=1.35, cap=40)
         min_sharpe: float = 1.25,
         min_fitness: float = 0.85,
     ) -> list[dict[str, Any]]:
@@ -260,7 +259,6 @@ class ReserveRetestEngine:
         now = datetime.now(timezone.utc).isoformat()
         jobs: list[tuple[str, str, str, str, str, str, str, float]] = []
 
-        # (a) RESERVE_FULL_RETEST — full 10Y IS retest of ALL existing reserve alphas
         _full_slice = list(reserve_alphas) if max_full_retest is None else list(reserve_alphas)[:max_full_retest]
         for r in _full_slice:
             expr = str(r.get("expression") or "").strip()
@@ -280,12 +278,10 @@ class ReserveRetestEngine:
                 quick_mode=False,
             )
             sett["simulationMode"] = "FULL"
-            # P119_RETEST_PRIORITY_AND_US_FIELD_GUARD: FULL retests always outrank QUICK port probes
             prio = round(float(r.get("fitness") or 0.0) * 1.5 + float(r.get("sharpe") or 0.0) + 15.0, 4)
             jid = _job_id("RESERVE_FULL_RETEST", orig_reg, clean_expr, "FULL")
             jobs.append((jid, "RESERVE_FULL_RETEST", str(r.get("alpha_id") or ""), orig_reg, "FULL", clean_expr, json.dumps(sett), prio))
 
-        # (b) RESERVE_10REGION_PORT — port across all 9 non-origin unlocked Gold regions (filtered for cross-region portability)
         _us_only_prefixes = (
             "fnd6_", "fnd14_", "fnd110_", "fscore_", "fn_", "anl4_", "anl21_", "anl83_", "analyst_count_",
             "scl12_", "nws12_", "nws18_", "pv13_", "est_", "actual_", "actuals_", "adj_", "opt3_",
@@ -354,7 +350,6 @@ class ReserveRetestEngine:
                 jid = _job_id("RESERVE_10REGION_PORT", tgt, expr, "QUICK")
                 jobs.append((jid, "RESERVE_10REGION_PORT", str(r.get("alpha_id") or ""), tgt, "QUICK", expr, json.dumps(sett), round(base_prio + 11.0, 4)))
 
-        # (c) RESERVE_ORTHO_EVOLVE — pairwise orthogonal synthesis of distinct-skeleton, numeric-only top reserves
         from worldquant_brain.multi_sim_client import is_non_numeric_metadata_field
         top_list = list(reserve_alphas)[: max(2, int(max_ortho_pairs ** 0.5) + 8)]
         pairs_added = 0

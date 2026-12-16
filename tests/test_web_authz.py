@@ -22,20 +22,16 @@ def test_auth_manager_permissions():
     operator_id = auth.create_session("operator_user", Role.OPERATOR)
     admin_id = auth.create_session("admin_user", Role.ADMIN)
 
-    # 訪客 / 匿名
     assert auth.check_permission(None, Role.VIEWER) is True
     assert auth.check_permission(None, Role.OPERATOR) is False
 
-    # VIEWER
     assert auth.check_permission(viewer_id, Role.VIEWER) is True
     assert auth.check_permission(viewer_id, Role.OPERATOR) is False
 
-    # OPERATOR
     assert auth.check_permission(operator_id, Role.VIEWER) is True
     assert auth.check_permission(operator_id, Role.OPERATOR) is True
     assert auth.check_permission(operator_id, Role.ADMIN) is False
 
-    # ADMIN
     assert auth.check_permission(admin_id, Role.ADMIN) is True
 
 
