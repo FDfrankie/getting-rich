@@ -175,3 +175,34 @@ def test_ingest_results_requeues_multi_sim_timeout_to_pending(tmp_path: Path) ->
     assert st is not None and st[0] == "PENDING"
 
 
+def test_ingest_results_enqueues_conc_weight_stage2_cure(tmp_path: Path) -> None:
+    db_path = tmp_path / "vault.db"
+    afv2 = AlphaFactoryV2(db_path, batch_size=6)
+    ing = afv2.ingest_results(
+        [
+            {
+                "success": True,
+                "alpha_id": "GBRCONC1",
+                "expression": "rank(ts_backfill(vec_stddev(mdl307_sales_pct_axj), 60))",
+                "settings": {"region": "GBR", "universe": "TOP700", "delay": 1, "decay": 8, "neutralization": "STATISTICAL", "simulationMode": "QUICK"},
+                "dataset_id": "model307",
+                "archetype": "S1_SINGLE",
+                "stage": "STAGE1",
+                "sharpe": 3.69,
+                "fitness": 3.50,
+                "turnover": 0.092,
+                "margin": 0.0025,
+                "failed_checks": ["CONCENTRATED_WEIGHT", "LOW_SUB_UNIVERSE_SHARPE"],
+            }
+        ]
+    )
+    assert ing["stage2_enqueued"] >= 2
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        rows = conn.execute(
+            "SELECT archetype, settings_json FROM afv2_queue WHERE queue_type='STAGE2_EXPLOIT'"
+        ).fetchall()
+    conc_rows = {r[0]: json.loads(r[1]) for r in rows if str(r[0]).startswith("S2_CONC_")}
+    assert {"S2_CONC_GAUSS", "S2_CONC_IND"} <= set(conc_rows.keys())
+    assert conc_rows["S2_CONC_GAUSS"]["truncation"] == 0.03
+
+

@@ -927,10 +927,18 @@ class AlphaFactoryV2:
 
     def _passes_diversity_guard(self, region: str, expr: str) -> bool:
         toks = _expr_tokens(expr)
-        for existing in self._accepted_tokens_by_region.get(region.upper(), ())[-400:]:
+        reg_u = region.upper()
+        for existing in self._accepted_tokens_by_region.get(reg_u, ())[-400:]:
             if _jaccard(toks, existing) > 0.72:
                 self.metrics["diversity_skipped"] += 1
                 return False
+        for other_reg, other_list in self._accepted_tokens_by_region.items():
+            if other_reg == reg_u:
+                continue
+            for existing in other_list[-120:]:
+                if _jaccard(toks, existing) > 0.80:
+                    self.metrics["diversity_skipped"] += 1
+                    return False
         return True
 
     def _enqueue_item(
@@ -1566,10 +1574,10 @@ class AlphaFactoryV2:
         lim = int(batch_size or self.batch_size)
         reg_u = str(region or "USA").upper()
         if not os.getenv("PYTEST_CURRENT_TEST") and forced_neut is None:
-            _stage1_cap = max(3, min(10, int(os.getenv("BRAIN_STAGE1_BATCH_SIZE", "6") or "6")))
+            _stage1_cap = max(3, min(10, int(os.getenv("BRAIN_STAGE1_BATCH_SIZE", "10") or "10")))
             lim = min(lim, _stage1_cap)
-        elif reg_u in ("JPN", "ASI") and forced_neut is None:
-            _heavy_cap = max(2, min(10, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "6") or "6")))
+        if reg_u in ("JPN", "ASI") and forced_neut is None:
+            _heavy_cap = max(2, min(10, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "8") or "8")))
             lim = min(lim, _heavy_cap)
         cfg = REGION_CONFIGS.get(reg_u, REGION_CONFIGS["USA"])
         fb_w = load_feedback_failure_weights()
@@ -2111,7 +2119,7 @@ class AlphaFactoryV2:
         if slot in exploit_slots:
             exp_b = self._pop_homogeneous_queue_batch(("PAIRWISE", "STAGE2_EXPLOIT"), batch_size=lim, min_bucket_size=min(6, lim))
             if not exp_b:
-                exp_b = self._pop_homogeneous_queue_batch(("PAIRWISE", "STAGE2_EXPLOIT"), batch_size=lim, min_bucket_size=2)
+                exp_b = self._pop_homogeneous_queue_batch(("PAIRWISE", "STAGE2_EXPLOIT"), batch_size=lim, min_bucket_size=4)
             if exp_b:
                 exp_b = self._top_up_quick_batch(exp_b, region_datasets_fields, lim)
                 self.metrics["dispatched_batches"] += 1
@@ -2295,7 +2303,12 @@ class AlphaFactoryV2:
                     1.30 if (_dly_cur == 0 and not _p210_pp_theme_promote)
                     else float(os.getenv("BRAIN_QUICK_PROMOTE_FITNESS", "0.90") or "0.90")
                 )
-                if mode == "QUICK" and (not _P246Screener.has_fatal_quick_check(failed_chks)) and ((sh >= quick_sh_min and fit >= quick_fit_min and (0.01 <= to <= cfg["max_to"])) or _p210_pp_theme_promote):
+                _chk_quick_u = " ".join(str(c).upper() for c in failed_chks)
+                _ladder_weak_quick = (
+                    any(tok in _chk_quick_u for tok in ("IS_LADDER_SHARPE", "LOW_2Y_SHARPE", "LOW_ROBUST_UNIVERSE_SHARPE", "LOW_SUB_UNIVERSE_SHARPE"))
+                    and (sh < 1.85 or fit < 1.10)
+                )
+                if mode == "QUICK" and (not _P246Screener.has_fatal_quick_check(failed_chks)) and (not _ladder_weak_quick) and ((sh >= quick_sh_min and fit >= quick_fit_min and (0.01 <= to <= cfg["max_to"])) or _p210_pp_theme_promote):
                     self.metrics["quick_passed"] += 1
                     _promo_expr = expr
                     _promo_decay = int(sett.get("decay", 4) or 4)
@@ -2377,10 +2390,34 @@ class AlphaFactoryV2:
                         for tok in ("IS_LADDER_SHARPE", "LOW_2Y_SHARPE", "LOW_ROBUST_UNIVERSE")
                     )
                     if _need_ladder_heal and not _s2_blocked and abs(sh) >= 1.55 and abs(fit) >= 0.90:
-                        if not _has_tvr_wrap:
+                        if not contains_turnover_wrapper(eff_expr):
                             variants.append((f"ts_decay_linear({eff_expr}, 6)", "S2_LADDER_DECAY6"))
                         variants.append((f"ts_mean({eff_expr}, 8)", "S2_LADDER_MEAN8"))
                         variants.append((f"winsorize(group_rank({eff_expr}, sector), std=2.5)", "S2_ROBUST_SEC"))
+                    _fcs_upper = " ".join(str(fc).upper() for fc in failed_chks)
+                    _need_conc_heal = any(
+                        tok in _fcs_upper
+                        for tok in ("CONCENTRATED_WEIGHT", "LOW_SUB_UNIVERSE")
+                    )
+                    if _need_conc_heal and not _s2_blocked and abs(sh) >= 1.50 and abs(fit) >= 0.85:
+                        _conc_sett = dict(s2_sett)
+                        _conc_sett["truncation"] = 0.03
+                        for _cw_e, _cw_t in (
+                            (f"quantile(winsorize(rank({eff_expr}), std=2.5), driver=gaussian, sigma=1.0)", "S2_CONC_GAUSS"),
+                            (f"winsorize(group_rank({eff_expr}, industry), std=2.5)", "S2_CONC_IND"),
+                        ):
+                            _cw_expr = _wrap_chn_limit_guard(_cw_e, reg) if reg == "CHN" else _cw_e
+                            if len(_FUNC_RE.findall(_cw_expr)) <= 58 and self._enqueue_item(
+                                conn,
+                                queue_type="STAGE2_EXPLOIT",
+                                expr=_cw_expr,
+                                settings=_conc_sett,
+                                priority=abs(sh) + 0.45,
+                                dataset_id=ds_id,
+                                archetype=_cw_t,
+                            ):
+                                self.metrics["stage2_enqueued"] += 1
+                                summary["stage2_enqueued"] += 1
                     _need_margin_heal = (
                         (reg == "CHN" and mg < 0.0020)
                         or (reg == "ASI" and mg < 0.0016)
