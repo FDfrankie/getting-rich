@@ -47,12 +47,12 @@ def test_p234_to_p236_quant_core_guards():
     empty = pd.Series(dtype=float)
     assert triple_barrier_outcomes(empty, pd.Index([]), vol=empty).empty
 
-    det = BCaveChangePointDetector(window=None, threshold_z=float("nan"), drift=float("inf"))  # type: ignore[arg-type]
+    det = BCaveChangePointDetector(window=None, threshold_z=float("nan"), drift=float("inf"))
     assert det.window == 20 and det.threshold_z == 3.0 and det.drift == 0.5
 
     s = winsorize_series(pd.Series([1.0, 2.0, 100.0]), std=-1.0)
     assert s.notna().all()
-    weights = hump_deadband_weights([1.0, "bad", 2.0], hump=float("nan"))  # type: ignore[list-item]
+    weights = hump_deadband_weights([1.0, "bad", 2.0], hump=float("nan"))
     assert weights == [1.0, 1.0, 2.0]
 
 

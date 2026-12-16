@@ -25,7 +25,7 @@ from crypto_trading.strategies.momentum_breakout import BaseStrategy
 class MLAlphaStrategy(BaseStrategy):
     ARCHIVED = True
     RESEARCH_ONLY = True
-    DO_NOT_DEPLOY = True  # P91 quarantine: legacy ML strategy disabled for live deployment
+    DO_NOT_DEPLOY = True
     """
     機器學習預測 Alpha 策略
     - 透過提取多尺度動量、波動度估計值、微觀結構特徵
@@ -37,7 +37,7 @@ class MLAlphaStrategy(BaseStrategy):
         self,
         model_path: str | None = None,
         trainer: CryptoMLTrainer | None = None,
-        confidence_hurdle: float = 0.0015,  # 預測收益率需高於 0.15% (扣除手續費) 才開倉
+        confidence_hurdle: float = 0.0015,
         allow_unverified: bool = False,
     ):
         self.confidence_hurdle = confidence_hurdle
@@ -78,7 +78,6 @@ class MLAlphaStrategy(BaseStrategy):
     ) -> pd.DataFrame:
         df = df.copy()
         if self.trainer is None:
-            # 未載入合格模型與 manifest 時，回傳 0 (Hold) 並標記 MODEL_UNAVAILABLE，禁止現場 fit_on_data 偷看數據
             df["signal"] = 0.0
             df["ml_prediction"] = 0.0
             df["model_status"] = getattr(self, "model_status", "MODEL_UNAVAILABLE")
@@ -86,7 +85,6 @@ class MLAlphaStrategy(BaseStrategy):
 
         predictions = self.trainer.predict(df)
 
-        # 轉換為策略持倉信號 (1: 做多, -1: 做空, 0: 觀望)
         signals = np.zeros(len(df))
         valid_indices = range(len(df) - len(predictions), len(df))
 

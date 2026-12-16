@@ -61,6 +61,29 @@ def compute_short_liq_buffer_pct(mark_px: float, entry_px: float, equity: float,
     return max(0.0, (liq_px - mark_px) / mark_px)
 
 
+def _sanitize_state_float(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        out = float(val)
+        return out if math.isfinite(out) else default
+    except (TypeError, ValueError):
+        return default
+
+
+_p375_marker = "P375_PYRAMIDER_STATE_AND_PEAK_GUARD"
+
+
+def _sanitize_pyramid_state(state: PyramidState) -> None:
+    state.initial_equity = max(0.0, _sanitize_state_float(state.initial_equity, 0.0))
+    state.last_trigger_px = max(0.0, _sanitize_state_float(state.last_trigger_px, 0.0))
+    state.peak_favorable_px = max(0.0, _sanitize_state_float(state.peak_favorable_px, 0.0))
+    state.base_qty = max(0.0, _sanitize_state_float(state.base_qty, 0.0))
+    state.addon_qty = max(0.0, _sanitize_state_float(state.addon_qty, 0.0))
+    state.latched_addon_sl = max(0.0, _sanitize_state_float(state.latched_addon_sl, 0.0))
+    state.latched_base_sl = max(0.0, _sanitize_state_float(state.latched_base_sl, 0.0))
+
+
 def compute_crash_short_trailing_stop(
     *,
     mark_px: float,
@@ -72,12 +95,24 @@ def compute_crash_short_trailing_stop(
     cfg: PyramiderConfig = PyramiderConfig(),
 ) -> float:
     """Compute Principal-BE + Anti-Bounce Chandelier stop for pyramided crash shorts."""
-    roi = (current_equity / max(initial_equity, 1e-9)) - 1.0
+    safe_mark = max(0.0, _sanitize_state_float(mark_px, 0.0))
+    safe_peak = max(0.0, _sanitize_state_float(peak_low_px, safe_mark))
+    if safe_peak <= 0.0:
+        safe_peak = safe_mark
+    safe_atr = max(0.0, _sanitize_state_float(atr, 0.0))
+    safe_cur_eq = _sanitize_state_float(current_equity, 0.0)
+    safe_init_eq = max(1e-9, _sanitize_state_float(initial_equity, 1e-9))
+    safe_qty = max(0.0, _sanitize_state_float(qty, 0.0))
+    roi = (safe_cur_eq / safe_init_eq) - 1.0
     if roi >= cfg.tight_trail_trigger_roi:
-        dist = max(peak_low_px * cfg.tight_bounce_floor_pct, cfg.tight_trail_atr_mult * max(atr, 0.0))
+        dist = max(safe_peak * cfg.tight_bounce_floor_pct, cfg.tight_trail_atr_mult * safe_atr)
     else:
-        dist = max(peak_low_px * cfg.bounce_floor_pct, cfg.trail_atr_mult * max(atr, 0.0))
-    chandelier_sl = peak_low_px + dist
+        dist = max(safe_peak * cfg.bounce_floor_pct, cfg.trail_atr_mult * safe_atr)
+    chandelier_sl = safe_peak + dist
+    mark_px = safe_mark
+    current_equity = safe_cur_eq
+    initial_equity = safe_init_eq
+    qty = safe_qty
 
     if roi >= 0.25 and qty > 0.0:
         max_loss_from_mark = max(0.0, current_equity - cfg.principal_be_mult * initial_equity)
@@ -121,6 +156,7 @@ class FloatingProfitPyramider:
         if not math.isfinite(equity) or equity <= 0.0:
             return {"action": "HOLD", "delta_qty": 0.0, "reason": "ZERO_EQUITY"}
 
+        _sanitize_pyramid_state(state)
         if state.peak_favorable_px <= 0.0 or mark_px < state.peak_favorable_px:
             state.peak_favorable_px = mark_px
 
@@ -186,6 +222,7 @@ def evaluate_tiered_stops(
     - Early bounce hits latched_addon_sl -> STOP_ADDON_ONLY (unloads only addon_qty, preserves base_qty).
     - Wide Anti-Bounce Chandelier (8.8%/4.2 ATR; tightens to 4.5%/2.2 ATR at ROI >= 450%) -> STOP_ALL.
     """
+    _sanitize_pyramid_state(state)
     try:
         if not all(
             (not isinstance(v, bool)) and math.isfinite(float(v))
@@ -197,6 +234,7 @@ def evaluate_tiered_stops(
     if mark_px <= 0.0 or total_qty <= 0.0 or avg_entry_px <= 0.0:
         return {"action": "HOLD", "delta_qty": 0.0, "addon_sl": 0.0, "base_sl": 0.0}
 
+    _sanitize_pyramid_state(state)
     if state.peak_favorable_px <= 0.0 or mark_px < state.peak_favorable_px:
         state.peak_favorable_px = mark_px
 
@@ -259,6 +297,7 @@ def commit_tiered_stop_fill(
     mark_px: float,
 ) -> None:
     """Commit tiered-stop state mutation strictly AFTER exchange/paper fill confirmation (P108)."""
+    _sanitize_pyramid_state(state)
     act = str(action or "").upper()
     fq = 0.0
     if filled_qty is not None and not isinstance(filled_qty, bool):

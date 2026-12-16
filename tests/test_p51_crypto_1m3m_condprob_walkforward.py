@@ -15,7 +15,6 @@ from scripts.backtest_crypto_usdt_walkforward import (
 def _make_synthetic_ohlcv(n: int = 600, seed: int = 42, drift: float = 0.00015, vol: float = 0.004) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     rets = rng.normal(drift, vol, size=n)
-    # Inject cyclical trend + mean-reversion waves so 3m setups & HTF regimes both appear
     wave = (vol * 0.30) * np.sin(np.linspace(0, 12 * np.pi, n))
     close = 50000.0 * np.exp(np.cumsum(rets + wave))
     open_p = np.roll(close, 1)
@@ -39,7 +38,6 @@ def _make_synthetic_ohlcv(n: int = 600, seed: int = 42, drift: float = 0.00015, 
 
 def test_candlestick_anatomy_and_ofi_detection() -> None:
     df = _make_synthetic_ohlcv(120, seed=7)
-    # Craft an explicit bullish liquidity-sweep Pin Bar at index 90
     df.loc[90, "Open"] = 50000.0
     df.loc[90, "Close"] = 50030.0
     df.loc[90, "High"] = 50060.0
@@ -47,7 +45,6 @@ def test_candlestick_anatomy_and_ofi_detection() -> None:
     df.loc[90, "Volume"] = 400.0
     df.loc[90, "TakerBuyBaseVol"] = 320.0
 
-    # Craft an explicit bearish engulfing bar at index 95
     df.loc[94, "Open"] = 50000.0
     df.loc[94, "Close"] = 50100.0
     df.loc[94, "High"] = 50120.0
@@ -69,7 +66,6 @@ def test_causal_mtf_resampling_zero_lookahead() -> None:
     df_full = _make_synthetic_ohlcv(420, seed=11)
     cutoff = 300
     df_mutated = df_full.copy()
-    # Radically alter all bars strictly after cutoff
     df_mutated.loc[cutoff + 1 :, "Close"] *= 2.5
     df_mutated.loc[cutoff + 1 :, "High"] *= 2.8
     df_mutated.loc[cutoff + 1 :, "Low"] *= 2.2
@@ -80,7 +76,6 @@ def test_causal_mtf_resampling_zero_lookahead() -> None:
     out_a = strat_a.generate_signals(df_full)
     out_b = strat_b.generate_signals(df_mutated)
 
-    # Every single causal output up to cutoff MUST be bit-for-bit identical (zero lookahead!)
     np.testing.assert_allclose(
         out_a["HTF_TREND_Z"].iloc[: cutoff + 1].to_numpy(),
         out_b["HTF_TREND_Z"].iloc[: cutoff + 1].to_numpy(),
@@ -99,7 +94,6 @@ def test_causal_mtf_resampling_zero_lookahead() -> None:
 
 
 def test_triple_barrier_maker_vs_taker_cost_gate() -> None:
-    # Low-vol 1m series where expected TP move is ~15 bps: clears Maker 4 bps * 2.5 = 10 bps, fails Taker 10 bps * 2.5 = 25 bps
     df = _make_synthetic_ohlcv(260, seed=19, drift=0.00002, vol=0.00075)
     strat_maker = ConditionalProbRLStrategy(timeframe="1m", fee_roundtrip=0.0004, maker_mode=True, min_history_bars=100)
     strat_taker = ConditionalProbRLStrategy(timeframe="1m", fee_roundtrip=0.0010, maker_mode=False, min_history_bars=100)

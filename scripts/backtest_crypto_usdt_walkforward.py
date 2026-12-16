@@ -48,7 +48,6 @@ except Exception:
 
 TZ_TAIPEI = timezone(timedelta(hours=8))
 
-# Hard Profitability Gate criteria before live capital promotion
 GATE_MIN_SHARPE = 1.00
 GATE_MIN_PROFIT_FACTOR = 1.25
 GATE_MAX_DRAWDOWN_PCT = 15.0
@@ -261,7 +260,6 @@ def simulate_walkforward_oos(
     peak_fav_px = 0.0
     cur_rt_pnl = 0.0
     pending_ambush: tuple[int, float, float, float] | None = None
-    # P55 Bugfix: Prevent phantom immediate re-entry on stale signal after intrabar SL/TP exit
     locked_dir_until_reset = 0.0
     post_exit_cooldown = 0
     cooldown_after_exit = {"1m": 20, "3m": 15, "5m": 10, "15m": 6, "1h": 4, "4h": 2}.get(timeframe, 10)
@@ -275,7 +273,6 @@ def simulate_walkforward_oos(
         target = float(np.clip(signals[i] * dd_throttle, -max_lev_cap, max_lev_cap))
         opened_via_ambush_this_bar = False
 
-        # 0. P61 Elite Mechanic #1: Evaluate resting Maker Limit Ambush armed at bar i-1 on bar i (0 slippage, Maker fee only)
         if pos == 0.0 and pending_ambush is not None:
             a_dir, a_px, a_sz, ap_arm = pending_ambush
             pending_ambush = None
@@ -302,14 +299,13 @@ def simulate_walkforward_oos(
                     partial_tp_price = (entry_price - partial_tp_mult * atr_abs) if partial_tp_mult > 0.0 else 0.0
                 hard_sl, hard_tp = _apply_bt_chart_brackets(i, 1 if pos > 0 else -1, entry_price, atr_abs, hard_sl, hard_tp)
                 partial_taken = False
-                fee_in = abs(pos) * fee_one_way  # Pure Maker, ZERO slippage!
+                fee_in = abs(pos) * fee_one_way
                 cash_equity *= (1.0 - fee_in)
                 total_fees += fee_in
                 cur_rt_pnl = -fee_in
                 locked_dir_until_reset = 0.0
                 bars_held = 0
 
-        # 1. Check intrabar hard SL (with gap-through Open fill) / TP + P54 50% Partial Maker TP + Break-Even Lock & Chandelier Profit Ratchet
         if pos != 0.0:
             exited = False
             is_stop_exit = False
@@ -323,7 +319,6 @@ def simulate_walkforward_oos(
                     exited = True
                     is_stop_exit = True
                 elif not same_bar_fill:
-                    # P54 50% Partial Maker TP lock + instant Break-Even Lock on remaining 50% runner
                     if (not partial_taken) and partial_tp_price > 0 and high[i] >= partial_tp_price:
                         half_pos = pos * 0.5
                         raw_part = half_pos * ((partial_tp_price - entry_price) / entry_price)
@@ -429,7 +424,6 @@ def simulate_walkforward_oos(
 
             if exited:
                 raw_r = pos * ((exit_p - entry_price) / entry_price)
-                # All stop exits (SL / BE / Chandelier trail) cross spread as Taker + slippage; TP rests as Maker
                 exit_fee = (0.0005 + max(slippage_one_way, 0.0003)) if is_stop_exit else fee_one_way
                 fee_cost = abs(pos) * exit_fee
                 net_r = raw_r - fee_cost
@@ -453,14 +447,12 @@ def simulate_walkforward_oos(
                 bar_returns.append((mtm_equity - prev_mtm_eq) / prev_mtm_eq if prev_mtm_eq > 0 else 0.0)
                 continue
 
-        # Unlock stale direction once strategy signal returns to FLAT or flips opposite
         if locked_dir_until_reset != 0.0:
             if abs(target) < 0.15 or (target * locked_dir_until_reset < 0):
                 locked_dir_until_reset = 0.0
         if post_exit_cooldown > 0:
             post_exit_cooldown -= 1
 
-        # 2. P62/P78 Fix: Rebalance / Close on opposite signal, Donchian channel exit, or timeout (disabled when max_hold_bars <= 0)
         _chan_exit = (pos > 0 and exit_signals[i] == 1) or (pos < 0 and exit_signals[i] == -1)
         _timeout_exit = (max_hold_bars > 0 and bars_held >= max_hold_bars) if hold_until_sl_tp else (target == 0.0)
         _should_signal_close = (target * pos < 0) or _chan_exit or _timeout_exit
@@ -515,21 +507,18 @@ def simulate_walkforward_oos(
                     partial_tp_price = (entry_price * (1.0 - ap * partial_tp_mult)) if partial_tp_mult > 0.0 else 0.0
                 hard_sl, hard_tp = _apply_bt_chart_brackets(i, 1 if pos > 0 else -1, entry_price, entry_price * ap, hard_sl, hard_tp)
 
-        # Arm resting Maker Limit Ambush at bar i close for evaluation on bar i+1
         if pos == 0.0 and pending_ambush is None and post_exit_cooldown == 0 and ambush_dir[i] != 0 and ambush_px[i] > 0.0 and target == 0.0:
             a_dir = int(ambush_dir[i])
             if locked_dir_until_reset == 0.0 or np.sign(a_dir) != locked_dir_until_reset:
                 a_sz = float(np.clip(ambush_size[i] * dd_throttle, 0.5, max_lev_cap))
                 pending_ambush = (a_dir, float(ambush_px[i]), a_sz, float(atr_pct[i]))
 
-        # 3. Accrue perpetual funding cost on open position
         if pos != 0.0:
-            f_cost = pos * funding_per_bar  # longs pay positive funding, shorts receive
+            f_cost = pos * funding_per_bar
             cash_equity *= (1.0 - f_cost)
             total_funding += f_cost
             cur_rt_pnl -= f_cost
 
-        # 4. Mark-to-Market unrealized PnL & intrabar worst-case High/Low Drawdown
         if pos != 0.0 and entry_price > 0.0:
             unrealized_r = pos * ((close[i] - entry_price) / entry_price)
             mtm_equity = cash_equity * max(0.0, 1.0 + unrealized_r)
@@ -547,7 +536,6 @@ def simulate_walkforward_oos(
         max_dd = max(max_dd, dd)
         bar_returns.append((mtm_equity - prev_mtm_eq) / prev_mtm_eq if prev_mtm_eq > 0 else 0.0)
 
-    # Mark-to-market close at final bar
     if pos != 0.0 and entry_price > 0:
         prev_mtm_eq = mtm_equity
         raw_r = pos * ((close[-1] - entry_price) / entry_price)
@@ -747,7 +735,6 @@ def main() -> int:
         )
         btc_lead = None if sym.upper() == "BTCUSDT" else btc_ref_3m
         router_3m = InstitutionalAlphaRouter(timeframe="3m", fee_roundtrip=0.00036, maker_mode=True)
-        # Pre-bind btc_lead for generate_signals
         _orig_gen = router_3m.generate_signals
         router_3m.generate_signals = lambda d, _g=_orig_gen, _b=btc_lead: _g(d, btc_df=_b)
         results.append(

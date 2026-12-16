@@ -80,8 +80,6 @@ class CryptoDataLoader:
         delta = parse_timeframe_delta(target_timeframe)
         now_utc = datetime.now(timezone.utc)
 
-        # 0.9 優先透過 Binance USDT-M Futures REST 抓取含 TakerBuyBaseVol 之真實 K 線（供真實 OFI / Quarter-Hour 計算）
-        #     若 ccxt 被測試 Mock 取代則跳過，保留既有測試路徑
         if ccxt is not None and type(getattr(ccxt, "binance", None)).__name__ == "type":
             try:
                 import requests as _requests
@@ -168,7 +166,6 @@ class CryptoDataLoader:
             except Exception as _fapi_exc:
                 _logger.debug("Binance fapi klines fetch skipped for %s (%s): %s", target_symbol, target_timeframe, _fapi_exc)
 
-        # 1. 嘗試透過 CCXT 抓取
         ccxt_err = None
         try:
             if ccxt is None:
@@ -183,7 +180,6 @@ class CryptoDataLoader:
                 df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
                 df.set_index("timestamp", inplace=True)
 
-                # 排除未收盤 candle (若最新 candle close > now_utc，將其剃除)
                 if len(df) > 0:
                     last_open = df.index[-1].to_pydatetime()
                     if last_open.tzinfo is None:
@@ -212,7 +208,6 @@ class CryptoDataLoader:
         except Exception as e:
             ccxt_err = e
 
-        # 1.5 本地 CSV 快取降級鏈 (crypto_trading/data_cache 及 QUANT_LOCAL_STATE_DIR/market_cache -> DataSource.CACHE)
         if allow_cache:
             try:
                 clean_sym = target_symbol.replace("/", "_").replace(":", "_").upper()
@@ -272,7 +267,6 @@ class CryptoDataLoader:
             except Exception as _cache_exc:
                 _logger.warning("Local OHLCV cache read failed for %s (%s): %s", target_symbol, target_timeframe, _cache_exc)
 
-        # 2. 備援或測試模式判定
         if not allow_synthetic:
             err_msg = f"Failed to fetch live OHLCV for {target_symbol} ({target_timeframe}) and allow_synthetic=False."
             if ccxt_err is not None:
@@ -350,8 +344,6 @@ class CryptoDataLoader:
         else:
             dt = (delta.total_seconds() / 3600) / (365 * 24)
 
-        # 確保最後一根 candle 完全收盤 (last close <= now_utc)
-        # last candle open = now_utc - delta
         last_candle_open = now_utc - delta
         timestamps = [last_candle_open - delta * (limit - 1 - i) for i in range(limit)]
 

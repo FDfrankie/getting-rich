@@ -40,4 +40,4 @@ def test_p119_gemini_api_used_and_cached_when_key_present(tmp_path: Path, monkey
         d2 = generate_alpha_description_with_gemini_fallback(expr, region="JPN", delay=1, db_path=db_p)
         assert d1 == fake_text
         assert d2 == fake_text
-        assert mock_post.call_count == 1  # Second call served from SQLite cache!
+        assert mock_post.call_count == 1

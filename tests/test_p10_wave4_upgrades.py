@@ -90,7 +90,6 @@ class TestP10Wave4Upgrades(unittest.TestCase):
         out = strat.generate_signals(df)
         self.assertIn("funding_is_proxy", out.columns)
         self.assertTrue(bool(out["funding_is_proxy"].iloc[-1]))
-        # Low-volatility basis (< 10 bps) should be filtered by no-arbitrage cost deadband
         self.assertTrue((out["signal"] == 0.0).all())
 
     def test_batch17_rl_env_dsr_incremental_dd_and_nonlinear_impact(self) -> None:
@@ -110,13 +109,11 @@ class TestP10Wave4Upgrades(unittest.TestCase):
         env = CryptoTradingEnv(df, feature_cols=["f1"], reward_type="sharpe_differential")
         env.reset()
         obs, reward, done, info = env.step(1.0)
-        # Positive price move with action=1.0 must produce positive gross return on the SAME bar
-        self.assertGreater(info["trading_cost"], (env.fee_rate + env.slippage))  # includes impact_cost
+        self.assertGreater(info["trading_cost"], (env.fee_rate + env.slippage))
         self.assertFalse(done)
         self.assertTrue(np.isfinite(reward))
 
     def test_batch18_daily_pnl_correlation_and_fitness_diagnosis(self) -> None:
-        # Two cumulative curves with positive drift but opposite daily noise -> daily corr < 0
         rng = np.random.default_rng(42)
         noise = rng.normal(0, 1.0, size=60)
         cum_a = np.cumsum(0.5 + noise).tolist()

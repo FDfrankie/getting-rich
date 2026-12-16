@@ -56,20 +56,17 @@ class ConditionalProbTechStrategy(BaseStrategy):
         ma20 = close.rolling(20, min_periods=20).mean()
         sd20 = close.rolling(20, min_periods=20).std(ddof=1)
 
-        # RSI 14
         delta = close.diff()
         gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
         loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
         rs = gain / loss.replace(0, np.nan)
         rsi = 100.0 - (100.0 / (1.0 + rs))
 
-        # Bollinger %B & Volume Z-score
         bb_pct_b = (close - (ma20 - 2.0 * sd20)) / (4.0 * sd20).replace(0, np.nan)
         vol_mean = vol.rolling(24, min_periods=24).mean()
         vol_std = vol.rolling(24, min_periods=24).std(ddof=1)
         vol_z = (vol - vol_mean) / vol_std.replace(0, np.nan)
 
-        # ATR for risk_manager compatibility
         prev_c = close.shift(1)
         tr = np.maximum(high - low, np.maximum((high - prev_c).abs(), (low - prev_c).abs()))
         out["ATR"] = tr.rolling(14, min_periods=14).mean()
@@ -78,7 +75,6 @@ class ConditionalProbTechStrategy(BaseStrategy):
         out["VOL_Z"] = vol_z
         out["EMA_SPREAD"] = (ema12 - ema26) / close.replace(0, np.nan)
 
-        # Discretize technical conditions into interpretable state keys
         trend = np.where((ema12 > ema26) & (close > ma20), "UP", np.where((ema12 < ema26) & (close < ma20), "DOWN", "FLAT"))
         rsi_zone = np.where(
             rsi < 35,
@@ -114,9 +110,7 @@ class ConditionalProbTechStrategy(BaseStrategy):
         ev_long_arr = np.zeros(n, dtype=float)
         ev_short_arr = np.zeros(n, dtype=float)
 
-        # Strictly causal expanding statistics:
-        # At bar i, only bars j <= i - h have realized horizon returns (close[j + h] / close[j] - 1)!
-        fine_stats: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0])   # [n, wins_long, wins_short, sum_ret]
+        fine_stats: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0])
         coarse_stats: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0])
         global_n = 0.0
         global_wl = 0.0
@@ -127,7 +121,6 @@ class ConditionalProbTechStrategy(BaseStrategy):
         pos = 0
 
         for i in range(n):
-            # 1. Update causal history with bar j = i - h whose future return is now realized at bar i
             j = i - h
             if j >= 26 and not np.isnan(close[j]) and not np.isnan(close[i]) and close[j] > 0:
                 fwd_ret = (close[i] - close[j]) / close[j]
@@ -155,7 +148,6 @@ class ConditionalProbTechStrategy(BaseStrategy):
                 signals[i] = 0.0
                 continue
 
-            # 2. Compute hierarchical Bayesian-shrunk conditional probability at bar i
             p0_l = (global_wl / global_n) if global_n > 0 else 0.5
             p0_s = (global_ws / global_n) if global_n > 0 else 0.5
             ev0 = (global_ret / global_n) if global_n > 0 else 0.0
@@ -180,7 +172,6 @@ class ConditionalProbTechStrategy(BaseStrategy):
             ev_long_arr[i] = ev_long
             ev_short_arr[i] = ev_short
 
-            # 3. Technical confirmation + Asymmetric Hysteresis (solves low holding rate)
             tech_long_ok = (ema_spread[i] > -0.002) and (rsi_arr[i] < 78.0)
             tech_short_ok = (ema_spread[i] < 0.002) and (rsi_arr[i] > 22.0)
 

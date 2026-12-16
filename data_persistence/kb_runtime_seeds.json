@@ -1,16 +1,16 @@
 {
-  "compiled_at_utc": "2026-12-15T16:08:36.292714+00:00",
-  "source_kb": "worldquant_brain_official_kb_v755_clean_quant.json.gz",
-  "kb_version": "v755",
+  "compiled_at_utc": "2026-12-16T16:55:42.798926+00:00",
+  "source_kb": "worldquant_brain_official_kb_v759_clean_quant.json.gz",
+  "kb_version": "v759",
   "completeness_audit": {
-    "uncompressed_mb": 81.39,
-    "estimated_raw_tokens": 28449388,
-    "top_level_keys": 658,
+    "uncompressed_mb": 59.71,
+    "estimated_raw_tokens": 20869301,
+    "top_level_keys": 559,
     "see_mechanism_placeholders": 7121,
-    "sci_1e6_remnants_in_raw": 2381,
+    "sci_1e6_remnants_in_raw": 2376,
     "executable_gold_safe_seeds": 3893,
     "power_pool_eligible_seeds": 3781,
-    "rejected_placeholders_and_invalid": 5300
+    "rejected_placeholders_and_invalid": 5260
   },
   "seeds": [
     {
@@ -197,7 +197,7 @@
     },
     {
       "expression": "rank(-returns)",
-      "source_key": "v570_wave375_clean_quant",
+      "source_key": "waves",
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "6ed935e95612356e863a"
@@ -680,7 +680,7 @@
     },
     {
       "expression": "ts_mean(volume, 20)",
-      "source_key": "v298_scheduled_dfs_round122_net_new_2026_12_10",
+      "source_key": "waves",
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "fb548bc73af133025883"

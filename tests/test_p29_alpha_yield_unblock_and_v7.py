@@ -6,7 +6,6 @@ def test_5bps_margin_passes_and_high_sharpe_high_to_rescue_bypasses_max_fc(monke
     monkeypatch.delenv("BRAIN_MIN_MARGIN", raising=False)
     from worldquant_brain.two_stage_funnel import classify_verdict
 
-    # 6 bps margin (0.0006) + all official BRAIN checks passed -> MUST PASS!
     verdict, reason = classify_verdict({
         "sharpe": 1.52,
         "fitness": 1.18,
@@ -17,7 +16,6 @@ def test_5bps_margin_passes_and_high_sharpe_high_to_rescue_bypasses_max_fc(monke
     })
     assert verdict == "PASSED", f"Expected PASSED at 6bps margin, got {verdict}: {reason}"
 
-    # P05M7vpq-class gem with 3 failed checks (LOW_FITNESS, HIGH_TURNOVER, LOW_2Y_SHARPE) -> MUST rescue as NEAR_MISS!
     v2, r2 = classify_verdict({
         "sharpe": 2.06,
         "fitness": 0.58,
@@ -28,7 +26,6 @@ def test_5bps_margin_passes_and_high_sharpe_high_to_rescue_bypasses_max_fc(monke
     })
     assert v2 == "NEAR_MISS", f"Expected NEAR_MISS rescue, got {v2}: {r2}"
 
-    # 75% turnover high-Sharpe gem (0.70 < to <= 0.78) -> MUST rescue as NEAR_MISS!
     v3, r3 = classify_verdict({
         "sharpe": 1.75,
         "fitness": 0.55,

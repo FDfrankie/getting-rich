@@ -82,14 +82,11 @@ class CryptoFeatureEngineer:
         out["vwap_deviation_24"] = c.div(rolling_vwap).sub(1)
         out["hl_location"] = (2 * c - h - l).div((h - l).replace(0, np.nan))
 
-        # 10 期滾動淨主動量比 (Rolling Net Active Volume Ratio):
-        # direction * v 滾動 10 期加總除以總成交量 10 期加總
         direction = np.sign(c.diff()).fillna(0)
         net_vol_10 = (direction * v).rolling(10, min_periods=10).sum()
         tot_vol_10 = v.rolling(10, min_periods=10).sum()
         out["obv_slope_10"] = net_vol_10.div(tot_vol_10.replace(0, np.nan))
 
-        # --- Advanced Technical Indicators (ADX, Supertrend, Squeeze, Ichimoku, StochRSI, CMF) ---
         up_move = h.diff()
         down_move = -l.diff()
         plus_dm = pd.Series(np.where((up_move > down_move) & (up_move > 0), up_move, 0.0), index=out.index)
@@ -101,22 +98,18 @@ class CryptoFeatureEngineer:
         out["adx_14_norm"] = dx.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean().div(100.0).fillna(0.0)
         out["di_spread_14"] = (plus_di - minus_di).div(100.0).fillna(0.0)
 
-        # Supertrend (10, 3.0) normalized distance
         hl2 = (h + l) / 2.0
         st_lower = hl2 - 3.0 * atr_14
         st_upper = hl2 + 3.0 * atr_14
         out["supertrend_dist"] = np.where(c >= ma20, (c - st_lower).div(c), (c - st_upper).div(c))
 
-        # TTM Squeeze ratio (Bollinger width / Keltner width)
         kc_width = (4.0 * atr_14).div(ma20.replace(0, np.nan))
         out["squeeze_ratio_20"] = out["bb_width_20"].div(kc_width.replace(0, np.nan)).sub(1.0).fillna(0.0)
 
-        # Ichimoku Tenkan-Kijun spread
         tenkan_9 = (h.rolling(9, min_periods=9).max() + l.rolling(9, min_periods=9).min()) / 2.0
         kijun_26 = (h.rolling(26, min_periods=26).max() + l.rolling(26, min_periods=26).min()) / 2.0
         out["ichimoku_tk_spread"] = (tenkan_9 - kijun_26).div(c.replace(0, np.nan)).fillna(0.0)
 
-        # Stochastic RSI (14) & Chaikin Money Flow (20)
         rsi_raw = out["rsi_14_norm"] * 50.0 + 50.0
         rsi_min = rsi_raw.rolling(14, min_periods=14).min()
         rsi_max = rsi_raw.rolling(14, min_periods=14).max()
@@ -128,8 +121,6 @@ class CryptoFeatureEngineer:
         for horizon in self.forward_horizons:
             fwd_ret = c.shift(-horizon).div(c).sub(1)
             out[f"target_fwd_ret_{horizon}"] = fwd_ret
-            # 確保尾端未來收益為 NaN 時，target_direction 也保持為 pd.NA，避免誤標為 0 造成前瞻洩漏
-            # 使用 pd.Series 構建以保留 pd.NA
             dir_series = pd.Series(pd.NA, index=out.index, dtype="Int64")
             valid_mask = ~fwd_ret.isna()
             dir_series[valid_mask] = (fwd_ret[valid_mask] > 0).astype(int)
@@ -162,11 +153,9 @@ class CryptoFeatureEngineer:
             canonical_map[base_key] = sym
             closes[base_key] = norm_df["Close"]
 
-        # 構建跨資產收盤價 DataFrame，嚴格禁止 .bfill()，只允許向前傳播且限制 max_gap 根 candle
         raw_close_df = pd.DataFrame(closes)
         close_df = raw_close_df.ffill(limit=max_gap)
 
-        # 覆蓋率過濾：每根 bar 必須滿足最低資產覆蓋率，否則標記為 NaN
         total_assets = len(asset_dfs)
         valid_counts = close_df.notna().sum(axis=1)
         insufficient_coverage = valid_counts < (total_assets * min_coverage)
@@ -178,7 +167,6 @@ class CryptoFeatureEngineer:
         cross_df["cross_momentum_spread"] = ret_df.max(axis=1) - ret_df.min(axis=1)
         cross_df["cross_volatility_mean"] = ret_df.std(axis=1)
 
-        # 使用 InstrumentRegistry 解析 canonical 資產名稱，杜絕 "BTC" in close_df 猜測
         btc_inst = reg.get("BTC/USDT")
         eth_inst = reg.get("ETH/USDT")
         sol_inst = reg.get("SOL/USDT")

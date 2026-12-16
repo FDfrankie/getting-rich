@@ -35,7 +35,6 @@ def test_verify_alpha_accepts_752bps_P05o9gqw_and_rejects_101pct_turnover(monkey
     monkeypatch.delenv("BRAIN_MIN_MARGIN", raising=False)
     from worldquant_brain.brain_client import BrainClient
 
-    # P05o9gqw-like passing alpha with 7.52 bps margin (0.000752)
     sess_ok = _FakeSession({
         "/alphas/P05o9gqw": _FakeResp(200, {
             "id": "P05o9gqw",
@@ -50,7 +49,6 @@ def test_verify_alpha_accepts_752bps_P05o9gqw_and_rejects_101pct_turnover(monkey
     res_ok = client.verify_alpha_for_submission("P05o9gqw")
     assert res_ok["passed"] is True, f"Expected 7.52 bps alpha to PASS, got: {res_ok}"
 
-    # 101% turnover (1.01) must NOT be mis-normalized to 0.0101!
     sess_bad_to = _FakeSession({
         "/alphas/BADTO": _FakeResp(200, {
             "id": "BADTO",
@@ -102,9 +100,8 @@ def test_harvest_unsubmitted_candidates_stages_qualified_and_skips_failed(tmp_pa
     client.authenticated = True
     client._quota_db = lambda: str(tmp_path / "vault.db")
     staged = client.harvest_unsubmitted_candidates(limit=50, day_str="2026-11-22")
-    assert staged == 2  # vRAOGpeG + P05o9gqw staged; 58JQGZ7n skipped (FAIL check)
+    assert staged == 2
 
-    # Idempotent second call must stage 0 duplicates
     assert client.harvest_unsubmitted_candidates(limit=50, day_str="2026-11-22") == 0
 
     conn = sqlite3.connect(tmp_path / "vault.db")

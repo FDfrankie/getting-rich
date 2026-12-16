@@ -1701,25 +1701,51 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     except (TypeError, ValueError):
                         continue
             _dir_funding = max(0.0, _raw_fr8 if signal > 0 else -_raw_fr8)
+            if (not _prefer_maker) and (not _is_crash_taker):
+                _prefer_maker = True
             _cost_dec = evaluate_usdt_cost_barrier(
                 expected_return=_edge_val,
                 entry_mode="maker" if _prefer_maker else "taker",
                 exit_mode="maker" if _prefer_maker else "taker",
                 funding=_dir_funding,
                 exchange=getattr(self, "exchange_name", "binance"),
+                max_fee_to_gross_ratio=(None if _is_crash_taker else 0.35),
             )
+            if (not _cost_dec.trade_allowed) and (not _prefer_maker) and (not _is_crash_taker):
+                _maker_try = evaluate_usdt_cost_barrier(
+                    expected_return=_edge_val,
+                    entry_mode="maker",
+                    exit_mode="maker",
+                    funding=_dir_funding,
+                    exchange=getattr(self, "exchange_name", "binance"),
+                    max_fee_to_gross_ratio=0.35,
+                )
+                if _maker_try.trade_allowed:
+                    _prefer_maker = True
+                    _cost_dec = _maker_try
             if not _cost_dec.trade_allowed:
                 self.log(f"⛔ [成本門檻攔截] {self.symbol}: {_cost_dec.reason}")
                 return
             from crypto_trading.risk_manager import (
                 RiskManager as _KBRiskManager,
+                compute_ewma_garch_vol_scale as _kb_ewma_garch_scale,
+                compute_funding_oi_crowding_scale as _kb_funding_oi_scale,
                 compute_hmm_posterior_throttle as _kb_hmm_throttle,
                 load_crypto_kb_runtime_rules as _load_ckb_rules,
             )
-            _crowd_fn = getattr(self.risk_manager, "evaluate_kb_crowding_filter", _KBRiskManager.evaluate_kb_crowding_filter)
-            _kb_crowd_ok, _kb_crowd_scale, _kb_crowd_reason = _crowd_fn(signal, _raw_fr8)
+            _oi_chg_raw = 0.0
+            if hasattr(curr, "get"):
+                try:
+                    _oi_v = float(curr.get("oi_flush_pct", 0.0) or 0.0)
+                    if _cost_math.isfinite(_oi_v):
+                        _oi_chg_raw = _oi_v
+                except (TypeError, ValueError):
+                    _oi_chg_raw = 0.0
+            _kb_crowd_ok, _kb_crowd_scale, _kb_crowd_reason = _kb_funding_oi_scale(
+                signal, _raw_fr8, oi_change_pct=_oi_chg_raw
+            )
             if not _kb_crowd_ok:
-                self.log(f"⛔ [KB 資金費率擁擠攔截] {self.symbol}: {_kb_crowd_reason}")
+                self.log(f"⛔ [KB 資金費率/OI擁擠攔截] {self.symbol}: {_kb_crowd_reason}")
                 return
             _kb_slip_bps = 1.5 if _prefer_maker else 5.0
             _cost_fn = getattr(self.risk_manager, "evaluate_kb_execution_cost", _KBRiskManager.evaluate_kb_execution_cost)
@@ -1745,6 +1771,13 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         continue
             _ckb_cfg = _load_ckb_rules()
             _hmm_scale = _kb_hmm_throttle(_hmm_p_raw, min_scale=float(_ckb_cfg.get("hmm_high_vol_min_scale", 0.25) or 0.25)) if _hmm_p_raw > 0.0 else 1.0
+            _vol_scale = 1.0
+            if df_exec is not None and "Close" in df_exec.columns and len(df_exec) >= 15:
+                try:
+                    _ret_win = df_exec["Close"].astype(float).pct_change().dropna().tail(90).tolist()
+                    _vol_scale = float(_kb_ewma_garch_scale(_ret_win, max_scale=1.0).get("vol_scale", 1.0) or 1.0)
+                except Exception:
+                    _vol_scale = 1.0
 
             _meta_p = float(curr.get("meta_prob", 0.58) or 0.58) if hasattr(curr, "get") else 0.58
             if not _cost_math.isfinite(_meta_p):
@@ -1764,7 +1797,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 (_bcave.get("direction", 0) == -1 and signal == 1)
                 or (_bcave.get("direction", 0) == 1 and signal == -1)
             )
-            _bcave_mult = (0.5 if _bcave_counter_alarm else 1.0) * float(_hmm_scale) * float(_kb_crowd_scale)
+            _bcave_mult = (0.5 if _bcave_counter_alarm else 1.0) * float(_hmm_scale) * float(_kb_crowd_scale) * float(_vol_scale)
 
             _lev_cap = float(getattr(self.strategy, "max_leverage_scale", 1.0) or 1.0)
             _eff_lev = float(abs(_raw_sig_f)) if getattr(self.strategy, "direct_vol_sizing", False) else 1.0

@@ -20,12 +20,10 @@ def test_registry_lookup_and_resolution():
     assert btc.base_asset == "BTC"
     assert btc.quote_asset == "USDT"
 
-    # Base asset direct resolution
     assert reg.resolve_base_asset("BTC/USDT") == "BTC"
     assert reg.resolve_base_asset("BTCUSDT") == "BTC"
     assert reg.resolve_base_asset("ETH/USDC") == "ETH"
 
-    # Custom registration
     custom = Instrument("DOGE/USDT", "DOGE", "USDT", "USDT")
     reg.register(custom)
     assert reg.has_instrument("DOGE/USDT")

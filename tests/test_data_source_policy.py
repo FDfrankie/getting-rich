@@ -17,7 +17,6 @@ from crypto_trading.data_loader import (
 def test_fetch_ohlcv_disallow_synthetic_raises_when_no_network(tmp_path: Path):
     loader = CryptoDataLoader()
     loader.cache_dir = str(tmp_path)
-    # Mock ccxt failure
     with (
         patch(
             "crypto_trading.data_loader.ccxt.binance",
@@ -39,4 +38,4 @@ def test_fetch_ohlcv_allow_synthetic_returns_synthetic_source(tmp_path: Path):
         assert res.source == DataSource.SYNTHETIC
         assert res.is_synthetic is True
         assert len(res.df) == 20
-        assert res.df.index.tz is not None  # UTC aware
+        assert res.df.index.tz is not None

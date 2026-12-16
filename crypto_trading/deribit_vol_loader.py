@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import threading
 import time
 import urllib.request
 from datetime import datetime, timezone
@@ -13,6 +14,27 @@ _DERIBIT_DVOL_URL = "https://www.deribit.com/api/v2/public/get_volatility_index_
 _DERIBIT_BOOK_SUMMARY_URL = "https://www.deribit.com/api/v2/public/get_book_summary_by_currency"
 _DVOL_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _SKEW_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_CACHE_LOCK = threading.Lock()
+_MAX_CACHE_ENTRIES = 64
+
+
+def _safe_finite_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _prune_cache(cache: dict[str, tuple[float, dict[str, Any]]], now_mono: float, ttl_sec: float) -> None:
+    expired = [k for k, (ts_val, _) in cache.items() if (now_mono - ts_val) >= ttl_sec]
+    for k in expired:
+        cache.pop(k, None)
+    while len(cache) >= _MAX_CACHE_ENTRIES:
+        oldest_key = min(cache, key=lambda k: cache[k][0])
+        cache.pop(oldest_key, None)
 
 
 def _to_utc_datetime(ts: Any = None) -> datetime:
@@ -41,7 +63,7 @@ def is_friday_expiry_gamma_window(ts: Any = None, *, window_hours: float = 2.0) 
         dt = _to_utc_datetime(ts)
     except Exception:
         return False
-    if dt.weekday() != 4:  # 4 == Friday
+    if dt.weekday() != 4:
         return False
     hour_f = dt.hour + dt.minute / 60.0 + dt.second / 3600.0
     w = max(0.0, float(window_hours))
@@ -67,8 +89,10 @@ def fetch_deribit_dvol_snapshot(
     _hour_bucket = int(_to_utc_datetime(now).timestamp() // 3600)
     cache_key = f"{ccy}_{_hour_bucket}" 
     now_mono = time.monotonic()
-    cached = _DVOL_CACHE.get(cache_key)
-    if cached is not None and (now_mono - cached[0]) < max(1.0, float(ttl_sec)):
+    eff_ttl = max(1.0, float(ttl_sec))
+    with _CACHE_LOCK:
+        cached = _DVOL_CACHE.get(cache_key)
+    if cached is not None and (now_mono - cached[0]) < eff_ttl:
         snap = dict(cached[1])
         snap["expiry_gamma_window"] = expiry_win
         snap["throttle_multiplier"] = 0.5 if (snap.get("extreme_spike") or expiry_win) else 1.0
@@ -89,7 +113,6 @@ def fetch_deribit_dvol_snapshot(
             "from_cache": False,
         }
 
-    # P97 Fix: Anchor DVOL query end_ms to passed `now` timestamp (eliminates backtest lookahead leakage)
     _anchor_dt = _to_utc_datetime(now)
     end_ms = int(_anchor_dt.timestamp() * 1000)
     start_ms = end_ms - 14 * 24 * 3600 * 1000
@@ -99,7 +122,12 @@ def fetch_deribit_dvol_snapshot(
         with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         rows = (raw.get("result") or {}).get("data") or []
-        closes = [float(r[4]) for r in rows if isinstance(r, (list, tuple)) and len(r) >= 5 and math.isfinite(float(r[4]))]
+        closes: list[float] = []
+        for r in rows:
+            if isinstance(r, (list, tuple)) and len(r) >= 5:
+                fv = _safe_finite_float(r[4])
+                if fv is not None:
+                    closes.append(fv)
         if not closes:
             raise ValueError("empty DVOL data")
         curr_dvol = float(closes[-1])
@@ -121,7 +149,9 @@ def fetch_deribit_dvol_snapshot(
             "offline_fallback": False,
             "from_cache": False,
         }
-        _DVOL_CACHE[cache_key] = (now_mono, dict(snap))
+        with _CACHE_LOCK:
+            _prune_cache(_DVOL_CACHE, now_mono, eff_ttl)
+            _DVOL_CACHE[cache_key] = (now_mono, dict(snap))
         return snap
     except Exception as exc:
         return {
@@ -154,8 +184,10 @@ def fetch_deribit_25d_skew_snapshot(
     _hour_bucket = int(_to_utc_datetime(now).timestamp() // 3600)
     cache_key = f"{ccy}_{_hour_bucket}"
     now_mono = time.monotonic()
-    cached = _SKEW_CACHE.get(cache_key)
-    if cached is not None and (now_mono - cached[0]) < max(1.0, float(ttl_sec)):
+    eff_ttl = max(1.0, float(ttl_sec))
+    with _CACHE_LOCK:
+        cached = _SKEW_CACHE.get(cache_key)
+    if cached is not None and (now_mono - cached[0]) < eff_ttl:
         snap = dict(cached[1])
         snap["from_cache"] = True
         return snap
@@ -178,8 +210,10 @@ def fetch_deribit_25d_skew_snapshot(
         with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         rows = raw.get("result") or []
-        put_ivs: list[float] = []
-        call_ivs: list[float] = []
+        put_all: list[float] = []
+        call_all: list[float] = []
+        put_liquid: list[float] = []
+        call_liquid: list[float] = []
         for item in rows:
             if not isinstance(item, dict):
                 continue
@@ -188,25 +222,31 @@ def fetch_deribit_25d_skew_snapshot(
             if len(parts) < 4:
                 continue
             opt_type = parts[-1].upper()
-            try:
-                strike = float(parts[-2])
-                spot = float(item.get("underlying_price") or 0.0)
-                iv = float(item.get("mark_iv") or 0.0)
-            except (TypeError, ValueError):
+            strike = _safe_finite_float(parts[-2])
+            spot = _safe_finite_float(item.get("underlying_price"))
+            iv = _safe_finite_float(item.get("mark_iv"))
+            if strike is None or spot is None or iv is None:
                 continue
-            if spot <= 0.0 or not (math.isfinite(strike) and math.isfinite(iv)) or iv <= 0.0:
+            if spot <= 0.0 or iv < 1.0 or iv > 500.0:
                 continue
+            oi = _safe_finite_float(item.get("open_interest"))
+            is_liquid = oi is not None and oi > 0.0
             moneyness = strike / spot
             if opt_type == "P" and 0.85 <= moneyness <= 0.96:
-                put_ivs.append(iv)
+                put_all.append(iv)
+                if is_liquid:
+                    put_liquid.append(iv)
             elif opt_type == "C" and 1.04 <= moneyness <= 1.15:
-                call_ivs.append(iv)
+                call_all.append(iv)
+                if is_liquid:
+                    call_liquid.append(iv)
+        put_ivs = put_liquid if put_liquid else put_all
+        call_ivs = call_liquid if call_liquid else call_all
         if not put_ivs or not call_ivs:
             raise ValueError("insufficient OTM option quotes for 25d skew")
         put_iv = sum(put_ivs) / len(put_ivs)
         call_iv = sum(call_ivs) / len(call_ivs)
         skew_25d = put_iv - call_iv
-        # Typical BTC/ETH 25d put-call skew baseline ~ 3.0 vol pts, std ~ 4.0 vol pts
         zscore = max(-4.0, min(4.0, (skew_25d - 3.0) / 4.0))
         snap = {
             "currency": ccy,
@@ -218,7 +258,9 @@ def fetch_deribit_25d_skew_snapshot(
             "offline_fallback": False,
             "from_cache": False,
         }
-        _SKEW_CACHE[cache_key] = (now_mono, dict(snap))
+        with _CACHE_LOCK:
+            _prune_cache(_SKEW_CACHE, now_mono, eff_ttl)
+            _SKEW_CACHE[cache_key] = (now_mono, dict(snap))
         return snap
     except Exception as exc:
         return {

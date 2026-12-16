@@ -17,13 +17,9 @@ class TestP23DecorrelationRescue(unittest.TestCase):
         variants = generate_decorrelation_variants(expr, sett, max_variants=5)
         self.assertGreaterEqual(len(variants), 4)
         reasons = {v["reason"] for v in variants}
-        # Pillar 1: field sub (close -> vwap/open)
         self.assertTrue(any("FIELD_SUBSTITUTION" in r for r in reasons))
-        # Pillar 2: operator sub (ts_mean -> ts_median)
         self.assertTrue(any("OP_SUBSTITUTION" in r for r in reasons))
-        # Pillar 3: neutralization rotation (SUBINDUSTRY -> INDUSTRY)
         self.assertTrue(any("NEUTRALIZATION_" in r for r in reasons))
-        # Pillar 4: orthogonal residual / combo
         self.assertTrue(any("ORTHOG_" in r for r in reasons))
 
     def test_mark_submit_failed_corr_auto_enqueues_decorrelation_rescue(self) -> None:

@@ -38,7 +38,6 @@ class TestP4MiningEfficiency(unittest.TestCase):
             )
             self.assertIn("INDUSTRY", funnel._unavailable_neutralizations)
 
-            # Next near-miss refinement must skip INDUSTRY
             funnel._enqueue_immediate_refinement(
                 {
                     "expression": "rank(open)",
@@ -100,9 +99,7 @@ class TestP4MiningEfficiency(unittest.TestCase):
         with patch.dict(os.environ, {"BRAIN_DISABLE_MULTI_SIM": "true", "BRAIN_CONSULTANT_MODE": "true"}):
             res = simulate_multi_alpha(client, items, fallback_item_delay=0.0)
 
-        # Should NOT call session.request for multi-sim POST
         client.session.request.assert_not_called()
-        # Second CROWDING item should be fast-skipped without calling simulate_alpha a 2nd time for CROWDING
         self.assertEqual(client.simulate_alpha.call_count, 2)
         self.assertEqual(res[0]["status"], "FAILED")
         self.assertEqual(res[1]["status"], "SKIPPED")

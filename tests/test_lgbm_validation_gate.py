@@ -114,7 +114,6 @@ def test_causal_hysteresis_and_ic_stability_wrapper_pass_cost_stress() -> None:
     preds = np.sin(np.linspace(0, 20, 300)) + rng.normal(0, 0.1, size=300)
     pos = compute_causal_hysteresis_positions(preds, entry_z=1.5, exit_z=-0.2, max_holding_bars=4)
     assert set(np.unique(pos)).issubset({-1.0, 0.0, 1.0})
-    # Hysteresis should trade far less than every-bar flipping
     turnover_events = int(np.sum(np.abs(np.diff(pos)) > 0))
     assert turnover_events < 80
 

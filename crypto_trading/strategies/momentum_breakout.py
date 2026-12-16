@@ -49,35 +49,28 @@ class MomentumBreakoutStrategy(BaseStrategy):
         high = df["High"]
         low = df["Low"]
 
-        # 計算布林帶
         ma = close.rolling(self.window).mean()
         std = close.rolling(self.window).std()
         df["BB_UPPER"] = ma + (std * self.std_multiplier)
         df["BB_LOWER"] = ma - (std * self.std_multiplier)
         df["BB_MID"] = ma
 
-        # 計算 Donchian 20 週期通道
         df["DONCHIAN_HIGH"] = high.rolling(self.window).max()
         df["DONCHIAN_LOW"] = low.rolling(self.window).min()
 
-        # 計算 ATR 作為波動度濾網
         tr = np.maximum(
             high - low,
             np.maximum((high - close.shift(1)).abs(), (low - close.shift(1)).abs()),
         )
         df["ATR"] = tr.rolling(14).mean()
 
-        # 生成交易信號 (Signal)
-        # 突破布林上軌且創近 20 根 K 線最高價 -> 做多
         long_condition = (close > df["BB_UPPER"].shift(1)) & (close >= df["DONCHIAN_HIGH"].shift(1))
-        # 跌破布林下軌且創近 20 根 K 線最低價 -> 做空
         short_condition = (close < df["BB_LOWER"].shift(1)) & (close <= df["DONCHIAN_LOW"].shift(1))
-        # 回歸均線 (BB_MID) -> 平倉信號
         exit_long = close < df["BB_MID"]
         exit_short = close > df["BB_MID"]
 
         signals = np.zeros(len(df))
-        position = 0  # 1: Long, -1: Short, 0: Flat
+        position = 0
 
         for i in range(self.window, len(df)):
             if position == 0:

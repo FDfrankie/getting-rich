@@ -311,7 +311,7 @@ class RiskManager:
         risk_amount = self.current_capital * self.risk_per_trade * risk_mult
         position_size = risk_amount / max(stop_distance, 1e-12)
 
-        max_notional = self.current_capital * (0.45 if self.defensive_mode else 0.85)
+        max_notional = self.current_capital * (0.25 if self.defensive_mode else 0.35)
         if position_size * px_f > max_notional:
             position_size = max_notional / px_f
 
@@ -652,6 +652,7 @@ class RiskManager:
         kb_rules = load_crypto_kb_runtime_rules()
         hmm_scale = 1.0
         crowd_scale = 1.0
+        vol_scale = 1.0
         if not is_reduce_only:
             raw_hmm = ctx.get("hmm_p_high_vol")
             if raw_hmm is not None:
@@ -659,12 +660,23 @@ class RiskManager:
                     float(raw_hmm),
                     min_scale=float(kb_rules.get("hmm_high_vol_min_scale", 0.25) or 0.25),
                 )
+            raw_ret_win = ctx.get("returns_window")
+            if raw_ret_win is not None:
+                vol_res = compute_ewma_garch_vol_scale(raw_ret_win)
+                vol_scale = float(vol_res.get("vol_scale", 1.0) or 1.0)
             raw_fr = ctx.get("funding_rate_8h")
             if raw_fr is not None:
                 fr_parsed = self._safe_finite(raw_fr)
                 if fr_parsed is not None:
+                    s_up = str(side or "").strip().upper()
                     s_dir = 1 if s_up in ("BUY", "LONG") else (-1 if s_up in ("SELL", "SHORT") else 0)
-                    c_ok, crowd_scale, c_reason = self.evaluate_kb_crowding_filter(s_dir, fr_parsed, kb_rules=kb_rules)
+                    raw_oi_chg = self._safe_finite(ctx.get("oi_change_pct")) or 0.0
+                    c_ok, crowd_scale, c_reason = compute_funding_oi_crowding_scale(
+                        s_dir,
+                        fr_parsed,
+                        oi_change_pct=float(raw_oi_chg),
+                        kb_rules=kb_rules,
+                    )
                     if not c_ok:
                         reasons.append(c_reason)
             raw_edge = ctx.get("expected_edge")
@@ -689,12 +701,13 @@ class RiskManager:
                 action=DecisionAction.APPROVE,
                 allowed=True,
                 reasons=["All centralized risk checks passed"],
-                max_allowed_amount=amount * min(hmm_scale, crowd_scale),
+                max_allowed_amount=amount * min(hmm_scale, crowd_scale, vol_scale),
                 details={
                     "notional": notional,
                     "drawdown_pct": round(drawdown * 100, 2),
                     "hmm_scale": hmm_scale,
                     "funding_crowd_scale": crowd_scale,
+                    "vol_target_scale": vol_scale,
                     "kb_rules_count": int(kb_rules.get("actionable_rules_count", 0) or 0),
                 },
             )
@@ -1030,3 +1043,84 @@ def compute_cvar_position_cap(
     if cvar <= 1e-9 or cvar <= float(max_cvar_pct):
         return 1.0
     return round(max(float(min_scale), min(1.0, float(max_cvar_pct) / cvar)), 6)
+
+
+def compute_ewma_garch_vol_scale(
+    returns_window: Any,
+    *,
+    target_vol_annual: float = 0.45,
+    ewma_lambda: float = 0.94,
+    garch_omega: float = 0.000005,
+    garch_alpha: float = 0.10,
+    garch_beta: float = 0.85,
+    bars_per_year: float = 2190.0,
+    min_scale: float = 0.25,
+    max_scale: float = 1.0,
+) -> dict[str, float]:
+    """Dual-engine EWMA + GARCH(1,1) volatility target scaling clamped cleanly."""
+    import math
+    clean: list[float] = []
+    if returns_window is not None:
+        for r in returns_window:
+            if r is None or isinstance(r, bool):
+                continue
+            try:
+                rf = float(r)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(rf):
+                clean.append(rf)
+    if len(clean) < 10:
+        return {"vol_scale": 1.0, "ewma_vol_ann": 0.0, "garch_vol_ann": 0.0, "forecast_vol_ann": 0.0}
+    sample_var = max(1e-10, sum(x * x for x in clean) / len(clean))
+    ewma_var = sample_var
+    garch_var = sample_var
+    lam = max(0.5, min(0.99, float(ewma_lambda)))
+    ga = max(0.0, float(garch_alpha))
+    gb = max(0.0, float(garch_beta))
+    go = max(0.0, float(garch_omega))
+    if ga + gb >= 0.99:
+        gb = max(0.0, 0.98 - ga)
+    for r in clean:
+        r2 = r * r
+        ewma_var = lam * ewma_var + (1.0 - lam) * r2
+        garch_var = go + ga * r2 + gb * garch_var
+    ann = max(1.0, float(bars_per_year))
+    ewma_vol_ann = math.sqrt(max(0.0, ewma_var) * ann)
+    garch_vol_ann = math.sqrt(max(0.0, garch_var) * ann)
+    forecast_vol = max(ewma_vol_ann, garch_vol_ann)
+    if not math.isfinite(forecast_vol) or forecast_vol <= 1e-6:
+        return {"vol_scale": 1.0, "ewma_vol_ann": 0.0, "garch_vol_ann": 0.0, "forecast_vol_ann": 0.0}
+    raw_scale = float(target_vol_annual) / forecast_vol
+    clamped = max(float(min_scale), min(float(max_scale), raw_scale))
+    return {
+        "vol_scale": round(clamped, 6),
+        "ewma_vol_ann": round(ewma_vol_ann, 6),
+        "garch_vol_ann": round(garch_vol_ann, 6),
+        "forecast_vol_ann": round(forecast_vol, 6),
+    }
+
+
+def compute_funding_oi_crowding_scale(
+    signal_dir: int,
+    funding_rate_8h: float,
+    oi_change_pct: float = 0.0,
+    *,
+    kb_rules: dict[str, Any] | None = None,
+) -> tuple[bool, float, str]:
+    """Deleverage/block when funding carry AND open-interest growth indicate leveraged crowding."""
+    ok_base, scale_base, reason_base = RiskManager.evaluate_kb_crowding_filter(
+        signal_dir, funding_rate_8h, kb_rules=kb_rules
+    )
+    if not ok_base or int(signal_dir or 0) == 0:
+        return ok_base, scale_base, reason_base
+    fr = RiskManager._safe_finite(funding_rate_8h) or 0.0
+    oi_chg = RiskManager._safe_finite(oi_change_pct) or 0.0
+    adverse_fr = fr if signal_dir > 0 else -fr
+    if adverse_fr > 0.0001 and oi_chg >= 0.12:
+        return True, min(scale_base, 0.50), f"KB_FUNDING_OI_CROWDING_DELEVERAGE(fr={fr:+.5f},oi={oi_chg:+.2%},scale=0.50)"
+    if adverse_fr > 0.0 and oi_chg >= 0.06:
+        return True, min(scale_base, 0.75), f"KB_FUNDING_OI_SOFT_THROTTLE(fr={fr:+.5f},oi={oi_chg:+.2%},scale=0.75)"
+    if oi_chg <= -0.10 and abs(adverse_fr) >= 0.00015:
+        return True, min(scale_base, 0.65), f"KB_OI_FLUSH_DELEVERAGE(oi={oi_chg:+.2%},scale=0.65)"
+    return True, scale_base, reason_base

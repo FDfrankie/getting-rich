@@ -24,7 +24,6 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 def _simulate_crash_path(seed: int) -> tuple[float, bool]:
     rng = np.random.default_rng(seed)
-    # 60k -> 40k over 80 4h bars with 3 dead-cat bounces of 4.5%-6.8%
     base = np.linspace(60000.0, 40000.0, 80)
     for b_idx in (20, 45, 65):
         amp = float(rng.uniform(0.045, 0.068))
@@ -34,7 +33,7 @@ def _simulate_crash_path(seed: int) -> tuple[float, bool]:
 
     cfg = PyramiderConfig(target_leverage=6.0, max_leverage=6.2, step_pct=0.025)
     pyr = FloatingProfitPyramider(cfg)
-    fee_slip = 0.0010  # 10 bps per side (20 bps RT)
+    fee_slip = 0.0010
     init_eq = 10000.0
     bal = init_eq
     qty = (bal * cfg.base_leverage) / prices[0]
@@ -81,7 +80,6 @@ def test_crash_60k_to_40k_50_paths_over_400pct_zero_liquidations() -> None:
 
 def test_cvar_short_direction_sign_and_nan_safety() -> None:
     crash_rets = [-0.08] * 15 + [0.005] * 5 + [float("nan")]
-    # For SHORT, -8% market crash is +8% profit -> scale must stay 1.0 (not crushed to 0.20!)
     assert compute_cvar_position_cap(crash_rets, proposed_side="SHORT") == 1.0
     assert compute_cvar_position_cap(crash_rets, proposed_side="LONG") < 0.5
 
@@ -119,35 +117,28 @@ def test_0014_audit_regressions_fixed() -> None:
     from worldquant_brain.consultant_rules import get_quarter_submission_days_status
     from worldquant_brain.two_stage_funnel import classify_field_semantic_role
 
-    # 1. No vec_avg(vec_avg(...)) double wrapping
     assert classify_field_semantic_role("VEC:anl4_est") == "vector"
     assert classify_field_semantic_role("vec_avg(anl4_est)") != "vector"
 
-    # 2. Non-SuperAlpha daily quota filter in submit_api.py (P108: Regular + Power Pool share daily slot)
     sa = (BASE_DIR / "worldquant_brain/submit_api.py").read_text(encoding="utf-8")
     assert "COALESCE(UPPER(submission_type), 'REGULAR') != 'SUPERALPHA'" in sa
     assert "def patch_alpha_description(" in sa
 
-    # 3. reserve_retest_engine has enqueue_job()
     rre = (BASE_DIR / "worldquant_brain/reserve_retest_engine.py").read_text(encoding="utf-8")
     assert "def enqueue_job(" in rre
 
-    # 4. BrainClient has db_path parameter
     bc = (BASE_DIR / "worldquant_brain/brain_client.py").read_text(encoding="utf-8")
     assert "self.db_path" in bc
 
-    # 5. Dynamic quarter dates (no hardcoded 2026-12-05)
     q = get_quarter_submission_days_status(["2027-01-10", "2027-01-12"], today_iso="2027-02-01")
     assert q["distinct_days_completed"] == 2
     assert q["quarter_end"] == "2027-03-31"
 
-    # 6. SSEHub publish/subscribe
     hub = SSEHub()
     q_sub = hub.subscribe()
     hub.publish("crypto.pyramid", {"level": 3})
     assert "crypto.pyramid" in q_sub.get_nowait()
 
-    # 7. Thin README.md & GEMINI.md SSOT pointers
     readme = (BASE_DIR / "README.md").read_text(encoding="utf-8")
     gemini = (BASE_DIR / "GEMINI.md").read_text(encoding="utf-8")
     assert len(readme.splitlines()) < 60 and "AGENTS.md" in readme

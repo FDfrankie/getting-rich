@@ -48,8 +48,8 @@ def test_power_pool_eligibility_excludes_backfill_and_groups():
 
     ok = check_power_pool_eligibility("group_rank(ts_backfill(cashflow_efficiency_rank_derivative, 5), pv13_h2_sector)")
     assert ok["eligible"] is True
-    assert ok["operator_count"] == 1  # ts_backfill excluded
-    assert ok["unique_field_count"] == 1  # pv13_h2_sector group excluded
+    assert ok["operator_count"] == 1
+    assert ok["unique_field_count"] == 1
 
     too_many_fields = check_power_pool_eligibility("rank(a + b + c + d)")
     assert too_many_fields["eligible"] is False

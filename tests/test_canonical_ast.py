@@ -72,7 +72,7 @@ class TestCanonicalASTConvergence(unittest.TestCase):
             for seed in range(200)
             if miner.generate_candidate_settings(domain="PV_REVERSAL", exploration_probability=0.10, random_seed=seed)["_selection_audit"]["used_exploration"]
         )
-        self.assertLessEqual(explore_hits, 35)  # ~10% exploration bounded well below 20%
+        self.assertLessEqual(explore_hits, 35)
 
     def test_sub_universe_classifier_and_miner_avoid_blind_rank_on_sentiment(self) -> None:
         diag = classify_sub_universe_failure(
@@ -126,17 +126,14 @@ class TestCanonicalASTConvergence(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             db_path = Path(td) / "test.db"
             conn = sqlite3.connect(db_path)
-            # Apply twice (idempotency)
             conn.executescript(m010)
             conn.executescript(m010)
             conn.executescript(m011)
             conn.executescript(m011)
-            # Rollback cleanly
             conn.executescript(m011_rb)
             conn.executescript(m010_rb)
             remaining = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
             self.assertEqual(remaining, [])
-            # Reapply cleanly
             conn.executescript(m010)
             conn.executescript(m011)
             reapplied = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}

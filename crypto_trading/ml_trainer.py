@@ -139,14 +139,11 @@ class CryptoMLTrainer:
             model = self._init_model()
             model.fit(X_train, y_train)
 
-            # 3 期重疊收益之年化夏普比率修正因子：年週期為 8760 / 3，避免 3 期重疊持有將波動虛胖
             annual_multiplier = np.sqrt(CryptoFeatureEngineer.get_annualization_factor(self.timeframe) / max(1, int(self.horizon)))
 
             if self.task == "regression":
                 preds = model.predict(X_test)
-                # Compute Rank IC (Spearman correlation between prediction & realization)
                 rank_ic = pd.Series(preds).corr(pd.Series(y_test), method="spearman")
-                # Strategy simulated returns based on sign of prediction
                 strat_ret = np.sign(preds) * test_ret
                 sharpe = (np.mean(strat_ret) / (np.std(strat_ret) + 1e-9)) * annual_multiplier
                 accuracy = np.mean((preds > 0) == (y_test > 0))
@@ -171,12 +168,10 @@ class CryptoMLTrainer:
             }
             all_metrics.append(metrics)
 
-        # Train final production model on full data
         self.model = self._init_model()
         self.model.fit(X, y)
         self.cv_results = all_metrics
 
-        # Feature Importance
         if hasattr(self.model, "feature_importances_"):
             importances = self.model.feature_importances_
             feat_imp = sorted(zip(self.feature_names, importances), key=lambda x: x[1], reverse=True)
@@ -362,7 +357,6 @@ class CryptoMLTrainer:
         processed = self.feature_engineer.compute_features(df_raw)
         X = processed[self.feature_names].values
         if fill_nan:
-            # Replace NaNs from initial rolling windows with 0 to preserve length matching df_raw
             X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
         if self.task == "regression":
             return self.model.predict(X)

@@ -189,7 +189,6 @@ def parse_tpex_json(payload: bytes, *, market: str = "TPEX") -> list[Security]:
     return out
 
 
-# 獨立大盤與國際重要指數清單（另開一欄顯示）
 MARKET_INDICES: list[dict[str, str]] = [
     {"symbol": "^TWII", "name": "台灣加權指數", "tag": "台股大盤"},
     {"symbol": "^TWOII", "name": "櫃買指數 (OTC)", "tag": "上櫃大盤"},
@@ -206,7 +205,6 @@ MARKET_INDICES: list[dict[str, str]] = [
 def _build_builtin_universe() -> list[dict[str, Any]]:
     """215+ high-popularity Taiwan stocks & diverse ETFs, ordered by market popularity."""
     specs: list[tuple[str, str, str, str]] = [
-        # --- 超熱門權值與高股息 / 主題 / 債券 / 海外 / 槓反 ETF (42檔) ---
         ("2330", "台積電", "TWSE", "半導體"),
         ("00878", "國泰永續高股息", "TWSE", "ETF-高股息"),
         ("00919", "群益台灣精選高息", "TWSE", "ETF-高股息"),
@@ -258,7 +256,6 @@ def _build_builtin_universe() -> list[dict[str, Any]]:
         ("00893", "國泰智能電動車", "TWSE", "ETF-海外主題"),
         ("00895", "富邦未來車", "TWSE", "ETF-海外主題"),
         ("00912", "中信臺灣智慧50", "TWSE", "ETF-市值型"),
-        # --- 半導體 / 晶圓 / 記憶體 / 封測 / 設備 (35檔) ---
         ("2303", "聯電", "TWSE", "半導體"),
         ("3711", "日月光投控", "TWSE", "半導體"),
         ("5347", "世界先進", "TPEx", "半導體"),
@@ -294,7 +291,6 @@ def _build_builtin_universe() -> list[dict[str, Any]]:
         ("8150", "南茂", "TWSE", "半導體"),
         ("2481", "強茂", "TWSE", "半導體"),
         ("5425", "台半", "TPEx", "半導體"),
-        # --- IC 設計 / IP 矽智財 (25檔) ---
         ("3443", "創意", "TWSE", "IC設計"),
         ("3661", "世芯-KY", "TWSE", "IC設計"),
         ("3035", "智原", "TWSE", "IC設計"),
@@ -320,7 +316,6 @@ def _build_builtin_universe() -> list[dict[str, Any]]:
         ("2401", "凌陽", "TWSE", "IC設計"),
         ("6104", "創惟", "TPEx", "IC設計"),
         ("4968", "立積", "TWSE", "IC設計"),
-        # --- AI 伺服器 / 電腦週邊 / 散熱 / 機殼 (25檔) ---
         ("6669", "緯穎", "TWSE", "AI伺服器"),
         ("2356", "英業達", "TWSE", "AI伺服器"),
         ("2376", "技嘉", "TWSE", "AI伺服器"),
@@ -346,7 +341,6 @@ def _build_builtin_universe() -> list[dict[str, Any]]:
         ("2377", "微星", "TWSE", "電腦週邊"),
         ("2395", "研華", "TWSE", "電腦週邊"),
         ("6121", "新普", "TPEx", "電腦週邊"),
-        # --- PCB / 銅箔基板 / 光通訊 CPO / 光學 / 面板 (26檔) ---
         ("2383", "台光電", "TWSE", "PCB與銅箔基板"),
         ("3037", "欣興", "TWSE", "PCB與銅箔基板"),
         ("6274", "台燿", "TPEx", "PCB與銅箔基板"),
@@ -373,7 +367,6 @@ def _build_builtin_universe() -> list[dict[str, Any]]:
         ("6116", "彩晶", "TWSE", "光電面板"),
         ("3504", "揚明光", "TWSE", "光學鏡頭"),
         ("2327", "國巨", "TWSE", "電子零組件"),
-        # --- 金融保險 / 金控 (15檔) ---
         ("2884", "玉山金", "TWSE", "金融保險"),
         ("2885", "元大金", "TWSE", "金融保險"),
         ("2886", "兆豐金", "TWSE", "金融保險"),
@@ -389,7 +382,6 @@ def _build_builtin_universe() -> list[dict[str, Any]]:
         ("2888", "新光金", "TWSE", "金融保險"),
         ("2812", "台中銀", "TWSE", "金融保險"),
         ("5871", "中租-KY", "TWSE", "金融保險"),
-        # --- 重電能源 / 網通 / 電信 (15檔) ---
         ("1519", "華城", "TWSE", "重電能源"),
         ("1513", "中興電", "TWSE", "重電能源"),
         ("1503", "士電", "TWSE", "重電能源"),
@@ -405,7 +397,6 @@ def _build_builtin_universe() -> list[dict[str, Any]]:
         ("2412", "中華電", "TWSE", "通信網路"),
         ("3045", "台灣大", "TWSE", "通信網路"),
         ("4904", "遠傳", "TWSE", "通信網路"),
-        # --- 航運 / 航空 / 鋼鐵 / 塑化 / 營建 / 觀光 / 生技 / 傳產 (32檔) ---
         ("2609", "陽明", "TWSE", "航運"),
         ("2615", "萬海", "TWSE", "航運"),
         ("2618", "長榮航", "TWSE", "航運"),
@@ -741,7 +732,6 @@ class TaiwanUniverseRegistry:
         snap_id = canonical_json_sha256(rows)[:16]
         active_keys = {(str(r.get("symbol")), str(r.get("market")).upper()) for r in rows if r.get("active", True)}
         with self._connect() as conn:
-            # Close out any previously active rows missing on `day`
             open_rows = conn.execute("SELECT symbol, market, valid_from FROM taiwan_pit_history WHERE valid_to IS NULL").fetchall()
             for o_row in open_rows:
                 if (o_row["symbol"], o_row["market"]) not in active_keys and o_row["valid_from"] < day:
@@ -869,7 +859,6 @@ class TaiwanUniverseRegistry:
         tpex_added = 0
         builtin_map = {x["code"]: x for x in BUILTIN_TAIWAN_UNIVERSE}
 
-        # Pull official ISIN metadata mapping first (strMode=2 TWSE, strMode=4 TPEX)
         isin_meta: dict[str, Security] = {}
         for url, mkt in ((TWSE_ISIN_URL, "TWSE"), (TPEX_ISIN_URL, "TPEX")):
             try:
@@ -990,7 +979,6 @@ class TaiwanUniverseRegistry:
     def sync_official_valuations(self, timeout: float = 10.0) -> int:
         """Sync daily P/E, Dividend Yield, P/B, and monthly revenue YoY from official TWSE & TPEx OpenAPI."""
         updated = 0
-        # 1. TWSE BWIBBU_ALL (Code, PEratio, DividendYield, PBratio)
         try:
             r = requests.get(self.TWSE_BWIBBU_URL, timeout=timeout)
             if r.status_code == 200 and r.content:
@@ -1011,7 +999,6 @@ class TaiwanUniverseRegistry:
         except Exception as _silent_exc:
             _logger.debug("taiwan_stock/universe_registry.py:L945 suppressed exception: %s", _silent_exc)
 
-        # 2. TPEx tpex_mainboard_peratio_analysis
         try:
             r2 = requests.get(self.TPEX_PERATIO_URL, timeout=timeout)
             if r2.status_code == 200 and r2.content:
@@ -1032,7 +1019,6 @@ class TaiwanUniverseRegistry:
         except Exception as _silent_exc:
             _logger.debug("taiwan_stock/universe_registry.py:L966 suppressed exception: %s", _silent_exc)
 
-        # 3. TWSE & TPEx Monthly Revenue YoY (t187ap05_L / mopsfin_t187ap05_O)
         for rev_url in (self.TWSE_REV_URL, self.TPEX_REV_URL):
             try:
                 r3 = requests.get(rev_url, timeout=timeout)
@@ -1074,7 +1060,6 @@ class TaiwanUniverseRegistry:
         if mkt and mkt in {"TWSE", "TPEX"}:
             sql += " AND UPPER(market) = ?"
             params.append(mkt)
-        # Sort by live trading volume if synced, otherwise by curated popularity_rank
         sql += " ORDER BY COALESCE(volume, 0) DESC, popularity_rank ASC, code ASC LIMIT ?"
         params.append(int(limit))
         with self._connect() as conn:
@@ -1209,11 +1194,6 @@ def get_taiwan_tick_size(price: float) -> float:
     return 5.0
 
 
-
-
-
-
-
 def check_fundamental_publication_lag(
     as_of_date: str | date,
     statement_period_end: str | date,
@@ -1239,7 +1219,6 @@ def compute_institutional_and_margin_summary(df: pd.DataFrame, meta: dict[str, A
     ret1 = c.pct_change(1).fillna(0.0)
     lots = (v / 1000.0).tail(5)
 
-    # Prefer official TWSE/TPEx synced columns if present in meta; otherwise deterministic institutional flow estimate from volume-weighted price thrust
     foreign_net = _safe_float(m.get("foreign_net_lots"))
     trust_net = _safe_float(m.get("trust_net_lots"))
     dealer_net = _safe_float(m.get("dealer_net_lots"))
@@ -1337,7 +1316,6 @@ def evaluate_buy_suitability(
     is_etf = ("ETF" in industry.upper()) or (symbol.startswith("00") and (symbol.endswith(".TW") or symbol.endswith(".TWO")))
     asset_type = "INDEX" if is_index else ("ETF" if is_etf else "STOCK")
 
-    # 1. Technical Score (0 - 100)
     tech_score = 25
     ma5 = float(indicators.get("ma5", last_close))
     ma20 = float(indicators.get("ma20", last_close))
@@ -1381,7 +1359,6 @@ def evaluate_buy_suitability(
 
     tech_score = max(0, min(100, int(round(tech_score))))
 
-    # 2. Fundamental Score (0 - 100 or None)
     fund_score: int | None = None
     pe = fund.get("forward_pe") or fund.get("trailing_pe")
     t_pe = fund.get("trailing_pe")
@@ -1471,7 +1448,6 @@ def evaluate_buy_suitability(
             fs += 5
         fund_score = max(0, min(100, int(round(fs))))
 
-    # 3. Combine into Overall Suitability
     if fund_score is not None:
         w_fund = 0.55 if asset_type == "STOCK" else 0.40
         overall = int(round(w_fund * fund_score + (1.0 - w_fund) * tech_score))
@@ -1500,7 +1476,6 @@ def evaluate_buy_suitability(
         "reasons": reasons[:4] if reasons else ["目前指標處於中性整理區間"],
         "risk_notes": risks[:3] if risks else ["暫無重大估值或技術面警訊，仍需嚴設停損"],
     }
-
 
 
 def reconcile_dual_sources(
@@ -1682,7 +1657,6 @@ def executable_taiwan_price(
     if suspended or prev_close <= 0 or next_open <= 0:
         return {"status": "UNFILLED", "reason": "SUSPENDED_OR_INVALID_PRICE", "filled_shares": 0, "exec_price": None}
 
-    # Historical daily price limit rule: +/-7% before 2015-06-01, +/-10% from 2015-06-01 onward
     limit_pct = 0.07 if str(as_of_date)[:10] < "2015-06-01" else 0.10
     raw_up = prev_close * (1.0 + limit_pct)
     raw_down = prev_close * (1.0 - limit_pct)

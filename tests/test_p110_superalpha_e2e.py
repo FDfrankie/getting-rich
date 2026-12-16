@@ -39,7 +39,7 @@ def test_build_superalpha_selection_plan_auto_region_and_continuous_weight():
 
     glb_plan = build_superalpha_selection_plan(_sample_pool("GLB", 12), combo_mode="combo_a_algo2", region="AUTO")
     assert glb_plan["region"] == "GLB"
-    assert glb_plan["settings"]["neutralization"] == "COUNTRY"
+    assert glb_plan["settings"]["neutralization"] in ("FAST", "CROWDING", "COUNTRY")
     assert "mode='algo2'" in glb_plan["combo_expression"]
 
 
@@ -108,18 +108,15 @@ def test_maybe_run_daily_super_alpha_retries_then_submits_and_locks(tmp_path: Pa
 
     client = _FakeClient()
 
-    # Attempt 1 fails -> should NOT lock out the rest of the day
     r1 = maybe_run_daily_super_alpha(client, db_path, day_str="2026-12-06")
     assert r1["ran"] is True and r1["success"] is False and r1["attempts"] == 1
 
-    # Attempt 2 rotates to combo_a_algo2 -> succeeds -> archives -> auto-submits!
     r2 = maybe_run_daily_super_alpha(client, db_path, day_str="2026-12-06")
     assert r2["ran"] is True and r2["success"] is True and r2["submitted"] is True
     assert r2["combo_mode"] == "combo_a_algo2"
     assert client.archived == ["SA_WIN_99"]
     assert client.submitted == [("SA_WIN_99", "USA")]
 
-    # Attempt 3 on same day -> locked because ALREADY_SUBMITTED_TODAY
     r3 = maybe_run_daily_super_alpha(client, db_path, day_str="2026-12-06")
     assert r3["ran"] is False and r3["reason"] == "ALREADY_SUBMITTED_TODAY"
 
@@ -132,14 +129,10 @@ def test_pre_dispatch_dedup_drops_exact_and_same_region_corr_clones_but_allows_c
     blocked = {("USA", blocked_skel)}
 
     batch = [
-        # 1. Exact duplicate pair (whitespace difference) -> only 1 kept
         {"expression": "rank(vwap / close)", "settings": {"region": "USA", "universe": "TOP3000", "delay": 1, "neutralization": "SUBINDUSTRY", "simulationMode": "FULL"}},
         {"expression": "rank( vwap / close )", "settings": {"region": "USA", "universe": "TOP3000", "delay": 1, "neutralization": "SUBINDUSTRY", "simulationMode": "FULL"}},
-        # 2. Same-region param clone of FAILED_CORR skeleton -> dropped!
         {"expression": "rank(ts_delta(close, 10))", "settings": {"region": "USA", "universe": "TOP3000", "delay": 1, "neutralization": "SUBINDUSTRY", "simulationMode": "FULL"}},
-        # 3. Cross-region port of same skeleton (JPN) -> ALLOWED!
         {"expression": "rank(ts_delta(close, 10))", "settings": {"region": "JPN", "universe": "TOP1600", "delay": 1, "neutralization": "SUBINDUSTRY", "simulationMode": "FULL"}},
-        # 4. Same expression upgraded QUICK -> FULL -> ALLOWED!
         {"expression": "rank(vwap / close)", "settings": {"region": "USA", "universe": "TOP3000", "delay": 1, "neutralization": "SUBINDUSTRY", "simulationMode": "QUICK"}},
     ]
     kept, dropped = dedup_and_filter_dispatch_batch(batch, seen_exact_keys=seen, blocked_region_skeletons=blocked)

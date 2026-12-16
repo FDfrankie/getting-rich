@@ -37,7 +37,6 @@ class TestP15Wave7PrecisionFixes(unittest.TestCase):
         r2 = evaluate_fastexpr_panel("ts_regression(close, open, 5, 0, 6)", panel)
         self.assertAlmostEqual(float(r2["A"].iloc[-1]), 1.0, places=3)
 
-        # trade_when must clear to NaN when exit_cond triggers
         tw = evaluate_fastexpr_panel("trade_when(open >= 2, close, open >= 6)", panel)
         self.assertTrue(np.isfinite(tw["A"].iloc[2]))
         self.assertTrue(np.isnan(tw["A"].iloc[-1]))
@@ -47,7 +46,6 @@ class TestP15Wave7PrecisionFixes(unittest.TestCase):
             repo = SQLiteRepository(str(Path(td) / "repo.db"))
             self.assertTrue(repo.acquire_advisory_lock("sched", "daily", "worker_dead", ttl_seconds=60))
             self.assertFalse(repo.acquire_advisory_lock("sched", "daily", "worker_new", ttl_seconds=60))
-            # Backdate acquired_at to simulate crashed worker
             with repo.connect() as conn:
                 conn.execute("UPDATE advisory_locks SET acquired_at = '2020-01-01T00:00:00+00:00'")
             self.assertTrue(repo.acquire_advisory_lock("sched", "daily", "worker_new", ttl_seconds=60))
@@ -61,7 +59,6 @@ class TestP15Wave7PrecisionFixes(unittest.TestCase):
         notional = mgr.active_positions_notional(mark_prices={"BTC/USDT": 60000.0})
         self.assertAlmostEqual(notional["BTC/USDT"], 6000.0, places=2)
 
-        # High realized vol (1.60 vs target 0.40 -> 0.25x cap) should scale down requested notional
         dec = mgr.evaluate_portfolio_gate(
             "ETH/USDT",
             requested_notional_usdt=4000.0,

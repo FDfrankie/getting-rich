@@ -22,7 +22,6 @@ def _synthetic_ohlcv(n: int = 160, seed: int = 42) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     t0 = pd.Timestamp("2026-01-01T00:00:00Z")
     idx = pd.date_range(t0, periods=n, freq="1h")
-    # Uptrend wave + pullback + breakout structure so pivots/trendlines/S-R trigger naturally
     base = 100.0 + np.linspace(0.0, 12.0, n) + 3.0 * np.sin(np.linspace(0.0, 6.0 * np.pi, n)) + rng.normal(0.0, 0.35, n)
     close = np.maximum(10.0, base)
     open_ = np.roll(close, 1)
@@ -53,7 +52,6 @@ def test_chart_patterns_strictly_causal_and_detects_trader_structures() -> None:
     mutated.iloc[cutoff:, mutated.columns.get_loc("Low")] *= 2.5
     part = compute_trader_chart_features(mutated)
 
-    # Strict causality: mutating future bars >= cutoff must NEVER alter features at < cutoff
     for col in full.columns:
         s1 = full[col].iloc[:cutoff]
         s2 = part[col].iloc[:cutoff]
@@ -62,7 +60,6 @@ def test_chart_patterns_strictly_causal_and_detects_trader_structures() -> None:
         else:
             np.testing.assert_allclose(s1.to_numpy(dtype=float), s2.to_numpy(dtype=float), equal_nan=True)
 
-    # Confirm key trader drawing outputs populated cleanly
     assert np.isfinite(full["fib_618_px"].iloc[-1])
     assert np.isfinite(full["fib_ext_1618_long"].iloc[-1])
     assert full["sr_support"].notna().sum() > 20
@@ -95,7 +92,6 @@ def test_strategy_contracts_maker_fees_pyramider_flag_and_statarb_neutrality() -
     for col in ("ATR", "meta_prob", "expected_edge", "chart_confluence_long", "fib_ext_1272_long"):
         assert col in sig_fib.columns
 
-    # StatArb fib_trend_invvol preserves dollar neutrality after clipping
     eng = CrossSectionalCryptoAlpha(alpha_mode="fib_trend_invvol", max_weight_per_asset=0.10)
     ohlcv_map = {f"SYM{i}/USDT": _synthetic_ohlcv(80, seed=10 + i) for i in range(6)}
     weights = eng.compute_target_weights(ohlcv_map)
@@ -132,7 +128,6 @@ def test_pending_limit_order_respects_ttl_instead_of_immediate_cancel(tmp_path: 
 
 def test_brain_probe_propagation_alphas0_sort_and_funnel_burn_fixes(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
-    # 1. fetch_dataset_fields sorts Alphas=0 free fields to the front
     class _Sess:
         def request(self, method, url, **kwargs):
             r = MagicMock()
@@ -150,7 +145,6 @@ def test_brain_probe_propagation_alphas0_sort_and_funnel_burn_fixes(tmp_path: Pa
     flds = fetch_dataset_fields(c, "model26", limit=10)
     assert flds[0] == "free_f"
 
-    # 2. simulate_multi_alpha propagates probe metadata
     class _SimSess:
         def request(self, method, url, **kwargs):
             r = MagicMock()
@@ -189,7 +183,6 @@ def test_brain_probe_propagation_alphas0_sort_and_funnel_burn_fixes(tmp_path: Pa
     )
     assert sim_out[0]["probe"] == "p151_probe"
 
-    # 3. release_unsimulated_items frees funnel_tried + KOR/TWN negative flip blocked
     funnel = TwoStageAlphaFunnel(db_path=tmp_path / "f_p151.db", base_settings={"region": "KOR", "delay": 1, "universe": "TOP600"})
     items = funnel.next_batch({"model26": [f"mdl_{i}" for i in range(6)], "other176": [f"oth_{i}" for i in range(6)]}, batch_size=6)
     assert len(items) == 6
@@ -208,11 +201,9 @@ def test_p152_country_group_purge_index_structural_brackets_and_trendline_trail(
     from crypto_trading.order_manager import OrderManager
     from crypto_trading.strategies.cross_sectional_crypto_alpha import CrossSectionalStatArbRunner
 
-    # 1. infer_panel_groups provides real country mapping for COUNTRY neutralization
     grp = infer_panel_groups(["AAPL", "7203.T", "AZN.L", "SAP.DE", "2330.TW", "005930.KS", "0700.HK", "600519.SS"])
     assert list(grp["country"]) == ["USA", "JPN", "GBR", "DEU", "TWN", "KOR", "HKG", "CHN"]
 
-    # 2. purge_false_failures indexes funnel_reference_db & removes NULL/absent rows cleanly via NOT EXISTS
     f_db = tmp_path / "purge_p152.db"
     f = TwoStageAlphaFunnel(db_path=f_db)
     with sqlite3.connect(str(f_db)) as conn:
@@ -230,13 +221,12 @@ def test_p152_country_group_purge_index_structural_brackets_and_trendline_trail(
     p_res = f.purge_false_failures()
     assert p_res["before_tried"] == 2 and p_res["after_tried"] == 1
 
-    # 3. Structural chart SL/TP + trendline trailing lock on CryptoTradingBot
     monkeypatch.setenv("STATE_DB_PATH", str(tmp_path / "st_p152.db"))
     bot = CryptoTradingBot(symbol="ETH/USDT", exec_timeframe="5m")
     bot.position_side = "LONG"
     bot.position = 1.0
     bot.entry_price = 2000.0
-    bot.active_stop_loss = 1950.0  # wider initial 2.5*ATR
+    bot.active_stop_loss = 1950.0
     bot.active_take_profit = 2070.0
     chart_row = {
         "sr_support": 1978.0,
@@ -245,16 +235,12 @@ def test_p152_country_group_purge_index_structural_brackets_and_trendline_trail(
         "fib_ext_1618_long": 2150.0,
     }
     bot.apply_structural_chart_brackets("LONG", 2000.0, 20.0, chart_row)
-    # SL tightened right below rising trendline support 1982 - 0.25*20 = 1977.0 (> 1950.0)
     assert bot.active_stop_loss == 1977.0
-    # TP extended to Fib 1.272 extension 2110.0 (>= 1.8 R:R)
     assert bot.active_take_profit == 2110.0
 
-    # Trendline trailing lock raises SL when price advances >= 1.0*ATR above entry
     bot.ratchet_trendline_stop("LONG", 2040.0, 20.0, {"tl_up_support": 2015.0})
     assert bot.active_stop_loss == 2010.0
 
-    # 4. CrossSectionalStatArbRunner accepts OrderManager cleanly
     om = OrderManager(db_path=str(tmp_path / "sa_om.db"))
     runner = CrossSectionalStatArbRunner(order_manager=om, state_path=tmp_path / "sa_st.json")
     assert runner.order_manager is om

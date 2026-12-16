@@ -7,7 +7,9 @@ from typing import Sequence
 
 def cauchy_combination_pvalue(pvalues: Sequence[float], weights: Sequence[float] | None = None) -> float:
     """Liu & Xie (2020) / JFEC (2025) Cauchy Combination Test valid under arbitrary dependence."""
-    use_weights = weights is not None and len(weights) == len(pvalues)
+    _p337_marker = "P337_MULTIPLE_TESTING_SERIES_WEIGHTS_GUARD"
+    weights_list = list(weights) if weights is not None else None
+    use_weights = weights_list is not None and len(weights_list) == len(pvalues)
     pairs: list[tuple[float, float]] = []
     for idx, p in enumerate(pvalues):
         if p is None or isinstance(p, bool):
@@ -21,7 +23,7 @@ def cauchy_combination_pvalue(pvalues: Sequence[float], weights: Sequence[float]
         p_clamped = min(max(pf, 1e-15), 1.0 - 1e-15)
         wf = 1.0
         if use_weights:
-            w_item = weights[idx]
+            w_item = weights_list[idx]
             if isinstance(w_item, bool):
                 wf = 0.0
             else:

@@ -28,7 +28,6 @@ def test_p253_auto_git_commit_and_push_with_local_bare_remote(tmp_path: Path) ->
     subprocess.run(["git", "commit", "-m", "init"], cwd=str(work), check=True)
     subprocess.run(["git", "push", "-u", "origin", "HEAD"], cwd=str(work), check=True, capture_output=True)
 
-    # Create a normal change + a secret .env that must NOT be pushed
     (work / "hello.txt").write_text("p253\n", encoding="utf-8", newline="\n")
     (work / ".env").write_text("SECRET=123\n", encoding="utf-8", newline="\n")
 

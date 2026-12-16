@@ -21,10 +21,14 @@ import pandas as pd
 
 def winsorize_series(series: pd.Series, std: float = 4.0) -> pd.Series:
     """BRAIN `winsorize(x, std=4)` equivalent for Crypto signal stabilization."""
-    try:
-        std_mult = float(std)
-    except (TypeError, ValueError):
+    # P288: reject bool std in winsorize_series
+    if isinstance(std, bool):
         std_mult = 4.0
+    else:
+        try:
+            std_mult = float(std)
+        except (TypeError, ValueError):
+            std_mult = 4.0
     if not np.isfinite(std_mult) or std_mult < 0.0:
         std_mult = 4.0
     s = pd.to_numeric(series, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
@@ -38,12 +42,15 @@ def winsorize_series(series: pd.Series, std: float = 4.0) -> pd.Series:
 
 
 def _safe_window(window: int | float, default: int = 20) -> int:
+    # P288: reject bool window and catch OverflowError
+    if isinstance(window, bool):
+        return default
     try:
         w_f = float(window)
         if not np.isfinite(w_f):
             return default
         return max(2, int(w_f))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -67,26 +74,37 @@ def ts_zscore_series(series: pd.Series, window: int = 20) -> pd.Series:
     """BRAIN `ts_zscore(x, d)` equivalent."""
     w = _safe_window(window, 20)
     s = pd.to_numeric(series, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
+    _p379_marker = "P379_CROSS_DOMAIN_ARRAY_AND_ZSCORE_EPS_GUARD"
     mu = s.rolling(w, min_periods=max(2, w // 2)).mean()
-    sd = s.rolling(w, min_periods=max(2, w // 2)).std(ddof=0).replace(0.0, np.nan)
+    sd_raw = s.rolling(w, min_periods=max(2, w // 2)).std(ddof=0)
+    sd = sd_raw.where(sd_raw > 1e-12, np.nan)
     return ((s - mu) / sd).fillna(0.0)
 
 
 def hump_deadband_weights(target_weights: Sequence[float], hump: float = 0.05) -> list[float]:
     """BRAIN `hump()` deadband applied to Crypto target leverage/weight sequence to cut fee bleed."""
-    try:
-        h_raw = float(hump)
-        threshold = max(0.0, h_raw) if np.isfinite(h_raw) else 0.05
-    except (TypeError, ValueError):
+    # P288: reject bool hump and bool target_weight entries
+    if isinstance(hump, bool):
         threshold = 0.05
+    else:
+        try:
+            h_raw = float(hump)
+            threshold = max(0.0, h_raw) if np.isfinite(h_raw) else 0.05
+        except (TypeError, ValueError):
+            threshold = 0.05
+    _p338_marker = "P338_CROSS_DOMAIN_NONE_WEIGHTS_GUARD"
     out: list[float] = []
     prev = 0.0
-    for raw in target_weights:
-        try:
-            cand = float(raw)
-            val = cand if np.isfinite(cand) else prev
-        except (TypeError, ValueError):
+    seq = () if target_weights is None else target_weights
+    for raw in seq:
+        if isinstance(raw, bool):
             val = prev
+        else:
+            try:
+                cand = float(raw)
+                val = cand if np.isfinite(cand) else prev
+            except (TypeError, ValueError):
+                val = prev
         if not out:
             prev = val
         elif abs(val - prev) >= threshold or (val == 0.0 and prev != 0.0):

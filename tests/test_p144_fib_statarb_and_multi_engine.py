@@ -75,7 +75,6 @@ def test_statarb_runner_excludes_directional_symbols_and_places_rebalance(tmp_pa
     assert adapter.place_order.called
     for call_kw in adapter.place_order.call_args_list:
         assert call_kw.kwargs["symbol"] not in excluded
-    # Second call immediately after must skip (72h rebalance cooldown)
     assert (
         runner.maybe_rebalance(
             adapter=adapter,

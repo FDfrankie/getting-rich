@@ -94,7 +94,6 @@ class TestP13Wave6PrecisionFixes(unittest.TestCase):
         self.assertFalse(res["passed"])
         self.assertIn(res["status"], ("SUBMISSION_CHECK_FAILED", "SUBMIT_TRANSIENT_ERROR"))
 
-        # Delay 0 requires Sharpe >= 2.69 (P120 official Consultant threshold)
         mock_sess.get.side_effect = [
             _resp(200, {"settings": {"delay": 0}, "is": {"sharpe": 1.60, "fitness": 1.2, "turnover": 0.1, "margin": 0.002}}),
             _resp(200, {"is": {"checks": []}}),
@@ -110,7 +109,7 @@ class TestP13Wave6PrecisionFixes(unittest.TestCase):
             "metrics_source": "WORLDQUANT_BRAIN",
             "sharpe": 1.5,
             "fitness": 1.1,
-            "turnover": 25.0,  # percentage form -> 0.25
+            "turnover": 25.0,
             "self_correlation": 0.55,
             "production_correlation": 0.40,
             "is_checks_passed": True,
@@ -119,13 +118,11 @@ class TestP13Wave6PrecisionFixes(unittest.TestCase):
         }
         self.assertTrue(evaluate_pre_submission(base).eligible)
 
-        # Power Pool requires self_correlation < 0.50
         pp = dict(base, is_power_pool=True)
         res_pp = evaluate_pre_submission(pp)
         self.assertFalse(res_pp.eligible)
         self.assertIn("SELF_CORRELATION_NOT_PASSED", res_pp.reasons)
 
-        # Prod correlation >= 0.70 must block
         pc = dict(base, production_correlation=0.72)
         res_pc = evaluate_pre_submission(pc)
         self.assertFalse(res_pc.eligible)
@@ -148,7 +145,7 @@ class TestP13Wave6PrecisionFixes(unittest.TestCase):
         self.assertGreaterEqual(len(bps), 6)
         families = {bp.family for bp in bps}
         self.assertGreaterEqual(len(families), 6)
-        for bp in bps[1:]:  # verify newly added + fundamental catalog fields
+        for bp in bps[1:]:
             params = {k: v[0] for k, v in bp.parameter_space.items()}
             errs = validate_blueprint_fields_against_catalog(bp, params)
             self.assertEqual(errs, [], f"{bp.blueprint_id} invalid fields: {errs}")
@@ -173,8 +170,8 @@ class TestP13Wave6PrecisionFixes(unittest.TestCase):
         df = pd.DataFrame(
             {
                 "Close": np.full(30, 100.0),
-                "signal": np.full(30, -1.0),  # constant short
-                "funding_rate": np.full(30, 0.001),  # positive funding -> shorts receive!
+                "signal": np.full(30, -1.0),
+                "funding_rate": np.full(30, 0.001),
             },
             index=idx,
         )

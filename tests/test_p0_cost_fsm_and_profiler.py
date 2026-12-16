@@ -14,12 +14,10 @@ from worldquant_brain.datafield_profiler import DatafieldProfile, qualify_datafi
 
 class TestP0CostFSMAndProfiler(unittest.TestCase):
     def test_cost_barrier_blocks_gross_positive_but_net_negative_trade(self) -> None:
-        # 10 bps gross forecast vs 12 bps fee + 2 bps slippage + 1 bp spread -> blocked!
         dec = evaluate_cost_barrier(expected_return=0.0010, explicit_fee=0.0012, spread_cost=0.0001, slippage=0.0002)
         self.assertFalse(dec.trade_allowed)
         self.assertLess(dec.cost_estimate.net_edge, 0.0)
 
-        # 45 bps gross forecast clearly clears 1.25x cost barrier -> allowed!
         dec_ok = evaluate_cost_barrier(expected_return=0.0045, explicit_fee=0.0012, spread_cost=0.0001, slippage=0.0002, funding=0.0001, uncertainty_buffer=0.0002, minimum_edge_multiple=1.25)
         self.assertTrue(dec_ok.trade_allowed)
 
@@ -34,7 +32,6 @@ class TestP0CostFSMAndProfiler(unittest.TestCase):
         self.assertEqual(order.state, OrderState.RECONCILING)
         self.assertFalse(order.can_create_replacement_order)
 
-        # Only after exchange confirms CANCELLED/REJECTED can a replacement be created
         order.transition(OrderState.CANCELLED, "confirmed_absent_on_exchange")
         self.assertTrue(order.can_create_replacement_order)
 

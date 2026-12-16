@@ -40,7 +40,6 @@ class TestP25Wave12AndOfficialBrainRules(unittest.TestCase):
         self.assertIn("finally:", gd)
 
     def test_official_kb_delay0_fitness_1_3_and_subuniverse_formula(self) -> None:
-        # P127 Consultant Delay 0 gates: Sharpe >= 2.69, Fitness >= 1.50
         d0_low_fit = {
             "sharpe": 2.75,
             "fitness": 1.15,
@@ -58,7 +57,6 @@ class TestP25Wave12AndOfficialBrainRules(unittest.TestCase):
         v_ok, _ = classify_verdict(d0_good)
         self.assertEqual(v_ok, "PASSED")
 
-        # Official KB 6568644868375: 0.75 * sqrt(2000/3000) * 2.0 = 1.2247
         cutoff = compute_subuniverse_sharpe_cutoff(2.0, 3000, 2000)
         self.assertAlmostEqual(cutoff, round(0.75 * math.sqrt(2000 / 3000) * 2.0, 4), places=4)
 

@@ -30,7 +30,8 @@ def resolve_quant_env_path(repo_root: Path | None = None) -> Path | None:
 
 
 def _load_dotenv_fallback(env_path: Path, *, override: bool = False) -> None:
-    for raw_line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+    # P288: use utf-8-sig so Windows UTF-8 BOM never corrupts the first env var key
+    for raw_line in env_path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue

@@ -52,7 +52,6 @@ def compute_triple_barrier_labels(
         o = pd.to_numeric(df_or_close.get("Open", df_or_close["Close"]), errors="coerce").to_numpy(dtype=float)
         idx = df_or_close.index
 
-    # Strictly causal trailing volatility at bar t (never full-sample volatility)
     log_ret = pd.Series(np.log(np.maximum(c, 1e-12))).diff().fillna(0.0)
     sigma_t = (
         log_ret.rolling(vol_window, min_periods=max(5, vol_window // 2))
@@ -90,7 +89,6 @@ def compute_triple_barrier_labels(
             hit_pt = h[j] >= upper
             hit_sl = l[j] <= lower
             if hit_pt and hit_sl:
-                # Gate M1: Same-bar dual breach is AMBIGUOUS_INTRABAR -> conservative loss-first
                 exit_j = j
                 touch_type = "AMBIGUOUS_INTRABAR"
                 if intrabar_tie_rule == "AMBIGUOUS_NEUTRAL":
@@ -104,14 +102,12 @@ def compute_triple_barrier_labels(
                 hit = -1
                 exit_j = j
                 touch_type = "STOP_LOSS"
-                # Respect gap-down open beyond barrier
                 touch_price = o[j] if o[j] < lower else lower
                 break
             elif hit_pt:
                 hit = 1
                 exit_j = j
                 touch_type = "PROFIT_TAKE"
-                # Respect gap-up open beyond barrier
                 touch_price = o[j] if o[j] > upper else upper
                 break
 
@@ -327,7 +323,6 @@ def compute_deflated_sharpe_and_pbo(
     best_sr = float(sharpes[best_idx])
     best_r = mat[:, best_idx]
 
-    # Exact Bailey & Lopez de Prado (2014) expected max Sharpe with correlated effective trials N_eff
     nd = NormalDist()
     euler_gamma = 0.5772156649015329
     if n_trials <= 1:
@@ -353,7 +348,6 @@ def compute_deflated_sharpe_and_pbo(
             p2 = min(1.0 - 1e-12, max(1e-12, 1.0 - 1.0 / (n_eff * math.e)))
             sr_benchmark = max(0.0, float(sr_std * ((1.0 - euler_gamma) * nd.inv_cdf(p1) + euler_gamma * nd.inv_cdf(p2))))
 
-    # Deflated Sharpe test statistic
     r_centered = (best_r - np.mean(best_r)) / (np.std(best_r, ddof=1) + 1e-12)
     skew = float(np.mean(r_centered ** 3))
     kurt = float(np.mean(r_centered ** 4))
@@ -363,7 +357,6 @@ def compute_deflated_sharpe_and_pbo(
     z_dsr = ((sr_non_ann - sr_bench_non_ann) * math.sqrt(max(1, n_obs - 1))) / denom
     dsr_prob = 0.5 * (1.0 + math.erf(z_dsr / math.sqrt(2.0)))
 
-    # CSCV / PBO across 4 temporal sub-blocks (6 2-block IS/OOS splits)
     if n_trials >= 2 and n_obs >= 40:
         from itertools import combinations
         blocks = np.array_split(mat, 4, axis=0)
@@ -381,9 +374,8 @@ def compute_deflated_sharpe_and_pbo(
             total_splits += 1
         pbo = round(float(underperformed) / max(1, total_splits), 4)
     else:
-        pbo = 1.0  # Fail-closed when n_trials < 2 or n_obs < 40
+        pbo = 1.0
 
-    # Check fold dominance across 4 quartiles
     q_size = max(1, n_obs // 4)
     fold_pnls = [float(np.sum(best_r[i * q_size : (i + 1) * q_size])) for i in range(4)]
     tot_pos_pnl = sum(max(0.0, p) for p in fold_pnls) + 1e-12
@@ -505,7 +497,6 @@ def compute_4h_meta_label_probability(
                 and req_cols
                 and all(c in features_df.columns for c in req_cols)
             ):
-                # P108-delta: verify weights SHA-256 before joblib.load
                 expected_sha = str(m_info.get("weights_sha256") or m_info.get("sha256") or "").strip().lower()
                 if expected_sha:
                     actual_sha = hashlib.sha256(w_path.read_bytes()).hexdigest().lower()
@@ -519,14 +510,12 @@ def compute_4h_meta_label_probability(
         except Exception as _ml_exc:
             _logger.warning("Meta-labeling model inference fallback to Bayesian filter: %s", _ml_exc)
 
-    # Deterministic causal Bayesian meta-probability from KB v63 derivatives + ER + BTC align
     er = pd.to_numeric(features_df.get("efficiency_ratio", pd.Series(0.25, index=features_df.index)), errors="coerce").fillna(0.25)
     fr = pd.to_numeric(features_df.get("FUNDING_RATE_8H", pd.Series(0.0, index=features_df.index)), errors="coerce").fillna(0.0)
     ls_z = pd.to_numeric(features_df.get("TOP_LS_ZSCORE", pd.Series(0.0, index=features_df.index)), errors="coerce").fillna(0.0)
     btc_align = pd.to_numeric(features_df.get("btc_trend_align", pd.Series(0, index=features_df.index)), errors="coerce").fillna(0.0)
     oi_q = features_df.get("OI_QUADRANT", pd.Series("NEUTRAL", index=features_df.index)).astype(str).str.upper()
 
-    # P97/P107 Fix: Calibrated base (0.62), rejection range [0.05, 1.0], direction-aware LIQ_FLUSH
     _sig_dir = pd.to_numeric(features_df["signal"], errors="coerce").fillna(0.0) if "signal" in features_df.columns else pd.Series(0.0, index=features_df.index)
     prob = np.full(n, 0.62, dtype=float)
     prob = prob + np.where((oi_q == "FRESH_LONG") | (oi_q == "FRESH_SHORT"), 0.08, 0.0)

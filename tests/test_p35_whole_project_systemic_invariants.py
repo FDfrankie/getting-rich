@@ -10,7 +10,6 @@ def test_cross_module_5bps_margin_and_turnover_alignment():
     from worldquant_brain.alpha_lifecycle import AlphaState, submission_eligibility
     from worldquant_brain.pre_submission_gate import evaluate_pre_submission
 
-    # 7.52 bps margin passes lifecycle gate (5 bps floor)
     elig = submission_eligibility({
         "status": AlphaState.SUBMISSION_CANDIDATE.value,
         "sharpe": 1.67,
@@ -24,7 +23,6 @@ def test_cross_module_5bps_margin_and_turnover_alignment():
     })
     assert elig.ready is True, f"Expected 7.52 bps eligible, got {elig.reasons}"
 
-    # Pre-submission gate rejects 101% turnover (1.01) and enforces Delay-0 Fitness >= 1.30
     bad_to = evaluate_pre_submission({
         "alpha_id": "A1",
         "simulation_id": "S1",

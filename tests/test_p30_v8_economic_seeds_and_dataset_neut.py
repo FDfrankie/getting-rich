@@ -30,7 +30,6 @@ def test_funnel_injects_v8_economic_seeds_and_uses_dataset_neutralization(tmp_pa
     assert len(batch) == 5
     econ_items = [b for b in batch if str(b.get("probe", "")).startswith("v8_")]
     assert 2 <= len(econ_items) <= 3
-    # Single-field probes should use dataset-calibrated neutralization (option9 -> INDUSTRY, model51 -> INDUSTRY)
     for item in batch:
         if not str(item.get("probe", "")).startswith("v8_"):
             if item["dataset_id"] == "option9":

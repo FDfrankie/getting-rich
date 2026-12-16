@@ -10,7 +10,6 @@ def test_database_migration_lifecycle():
         backup_dir = os.path.join(tmpdir, "backups")
         mgr = DatabaseMigrationManager(db_path=db_path, backup_dir=backup_dir)
 
-        # 1. 初次遷移
         res = mgr.run_migrations()
         assert res["success"] is True
         assert 1 in res["newly_applied"]
@@ -18,7 +17,6 @@ def test_database_migration_lifecycle():
         assert 3 in res["newly_applied"]
         assert res["current_version"] == 3
 
-        # 2. 驗證 WAL PRAGMA 設定
         conn = mgr.get_connection()
         cur = conn.cursor()
         cur.execute("PRAGMA journal_mode")
@@ -30,7 +28,6 @@ def test_database_migration_lifecycle():
         assert fk == 1
         conn.close()
 
-        # 3. 再次重跑 migration (idempotent / 可重跑性)
         res2 = mgr.run_migrations()
         assert res2["success"] is True
         assert len(res2["newly_applied"]) == 0

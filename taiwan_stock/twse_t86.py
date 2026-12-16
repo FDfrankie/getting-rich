@@ -86,7 +86,6 @@ def parse_twse_t86_row(fields: list[str], row: list[str]) -> dict[str, float | s
     dealer_hedge = _shares_to_lots("自營商買賣超股數(避險)")
     official_total = _shares_to_lots("三大法人買賣超股數")
 
-    # Directional institutional flow: foreign + trust + dealer proprietary (excludes mechanical warrant/CB hedging)
     smart_institutional_lots = (foreign_ex_dealer + foreign_dealer) + trust_net + dealer_prop
     return {
         "code": code,

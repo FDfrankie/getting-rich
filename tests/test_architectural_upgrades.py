@@ -39,7 +39,6 @@ class TestArchitecturalUpgrades(unittest.TestCase):
             try:
                 os.remove(self.temp_db)
             except OSError as exc:
-                # Best-effort Windows SQLite file cleanup in tearDown
                 _ = exc
 
     def test_gdrive_sync_and_post_mortem_logging(self):
@@ -60,7 +59,6 @@ class TestArchitecturalUpgrades(unittest.TestCase):
         self.assertEqual(pms[0]["symbol"], "BTC/USDC")
         self.assertIn("ATR", pms[0]["cause_analysis"])
 
-        # 測試快照匯出
         snap_path = self.sync.export_snapshot_json()
         self.assertTrue(os.path.exists(snap_path))
 
@@ -69,12 +67,10 @@ class TestArchitecturalUpgrades(unittest.TestCase):
         client = BinanceTestnetClient(settlement="USDC")
         client.mock_mode = True
         client.is_connected = False
-        # 測試常態檢查
         guard = client.check_liquidity_guard("BTC/USDT", max_spread_pct=0.15)
         self.assertIn("passed", guard)
         self.assertIn("spread_pct", guard)
 
-        # 測試嚴苛價差 (0.000001%) 攔截
         tight_guard = client.check_liquidity_guard("BTC/USDT", max_spread_pct=0.000001)
         self.assertFalse(tight_guard["passed"])
 
@@ -83,12 +79,10 @@ class TestArchitecturalUpgrades(unittest.TestCase):
         client = BinanceTestnetClient(settlement="USDC")
         client.mock_mode = True
         client.is_connected = False
-        # 模擬本地部位 0.05，若遠端為 0.05 則一致
         client._mock_positions = [{"symbol": "BTC/USDC:USDC", "side": "LONG", "contracts": 0.05}]
         res_sync = client.reconcile_with_exchange(local_position=0.05, symbol="BTC/USDC")
         self.assertTrue(res_sync["in_sync"])
 
-        # 模擬本地部位 0.0 (漏記)，偵測到偏離並同調校正
         res_mismatch = client.reconcile_with_exchange(local_position=0.0, symbol="BTC/USDC")
         self.assertFalse(res_mismatch["in_sync"])
         self.assertEqual(res_mismatch["remote_position"], 0.05)
@@ -101,7 +95,6 @@ class TestArchitecturalUpgrades(unittest.TestCase):
         self.assertIn("regime", regime)
         self.assertIn("sizing_multiplier", regime)
 
-        # 模擬高階空頭狀態下，微觀多單信號 (raw_signal=1) 被過濾為 0
         regime_bear = {
             "allow_long": False,
             "allow_short": True,
@@ -110,7 +103,6 @@ class TestArchitecturalUpgrades(unittest.TestCase):
         filtered_sig = rf.filter_micro_signal(raw_signal=1, regime_info=regime_bear)
         self.assertEqual(filtered_sig, 0)
 
-        # 模擬熔斷狀態 (sizing_multiplier=0)，所有信號均置為 0
         regime_shock = {
             "allow_long": False,
             "allow_short": False,
@@ -122,7 +114,6 @@ class TestArchitecturalUpgrades(unittest.TestCase):
     def test_circuit_breaker(self):
         """驗證 RiskManager 最大回撤停機熔斷保護"""
         rm = RiskManager(initial_capital=10000.0)
-        # 資本回撤至 9100 (-9%)，超過 8% 熔斷門檻
         is_safe = rm.update_capital(9100.0)
         self.assertFalse(is_safe)
         self.assertTrue(rm.is_halted)

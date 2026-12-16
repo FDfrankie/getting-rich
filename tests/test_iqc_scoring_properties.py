@@ -97,7 +97,6 @@ class TestIQCScoringProperties(unittest.TestCase):
             rep = evaluate_iqc_candidate(inp)
 
             ctx = f"seed={SEED} trial={i} corr={corr:.6f} to={to:.6f} wt={wt:.6f}"
-            # 1-6: Hard Gate boundaries
             if corr >= 0.70:
                 self.assertFalse(rep.hard_gates.passed, ctx)
                 self.assertIn("SELF_CORRELATION_NOT_PASSED", rep.blockers, ctx)
@@ -108,7 +107,6 @@ class TestIQCScoringProperties(unittest.TestCase):
                 self.assertFalse(rep.hard_gates.passed, ctx)
                 self.assertIn("MAX_WEIGHT_NOT_PASSED", rep.blockers, ctx)
 
-            # 7-8: Score & timing bounds + finite JSON
             self.assertTrue(0.0 <= rep.candidate_score <= 100.0, ctx)
             self.assertTrue(0.0 <= rep.timing_score <= 20.0, ctx)
             self.assertTrue(math.isfinite(rep.candidate_score), ctx)
@@ -117,14 +115,12 @@ class TestIQCScoringProperties(unittest.TestCase):
             serialized = json.dumps(rep.to_dict(), allow_nan=False)
             self.assertIn('"decision":', serialized)
 
-            # 16: Hard gate dominance
             if not rep.hard_gates.passed:
                 self.assertEqual(rep.decision(), IQCCandidateDecision.BLOCKED, ctx)
 
     def test_monotonicity_properties(self) -> None:
         rng = random.Random(SEED + 1)
         for i in range(40):
-            # Penalty monotonicity: adding parameter_cliff cannot increase score
             base_inp = _base(alpha_id=f"m_{i}", sharpe=rng.uniform(1.3, 2.2), parameter_cliff_detected=False)
             pen_inp = _base(alpha_id=f"m_{i}", sharpe=base_inp.sharpe, parameter_cliff_detected=True)
             self.assertLessEqual(
@@ -132,14 +128,12 @@ class TestIQCScoringProperties(unittest.TestCase):
                 evaluate_iqc_candidate(base_inp).candidate_score,
             )
 
-            # Daily slot monotonicity
             r0 = evaluate_iqc_candidate(_base(submitted_today_count=0))
             r2 = evaluate_iqc_candidate(_base(submitted_today_count=2))
             r3 = evaluate_iqc_candidate(_base(submitted_today_count=3))
             self.assertGreaterEqual(r0.timing.daily_slot_value, r2.timing.daily_slot_value)
             self.assertGreaterEqual(r2.timing.daily_slot_value, r3.timing.daily_slot_value)
 
-            # Family crowding monotonicity
             f0 = evaluate_iqc_candidate(_base(family_submission_count=0))
             f4 = evaluate_iqc_candidate(_base(family_submission_count=4))
             self.assertGreaterEqual(f0.components.dataset_idea_diversity, f4.components.dataset_idea_diversity)

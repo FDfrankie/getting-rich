@@ -88,7 +88,6 @@ def test_p153_verify_alpha_skips_slow_check_endpoint_when_static_is_check_alread
     res = _DummyClient().verify_alpha_for_submission("CHN_FAIL_STATIC")
     assert res["passed"] is False
     assert any("CONCENTRATED_WEIGHT" in r for r in res["reasons"])
-    # Fast-reject: must NOT call /alphas/CHN_FAIL_STATIC/check when /alphas/{id} already has a static FAIL
     assert calls == ["https://api.worldquantbrain.com/alphas/CHN_FAIL_STATIC"]
 
 
@@ -136,13 +135,11 @@ def test_p153_partial_tp_resting_gtx_order_never_rehalves_and_occupation_stop_ex
         def execute_order(self, side: str, amount: float, current_price: float, reason: str = "", **kw: Any) -> bool:
             self.order_calls.append((side, amount, current_price, reason))
             if "分批止盈" in reason:
-                # Simulate live ACKNOWLEDGED resting GTX Maker order returning False while resting on book
                 self.pending_limit_order = {"side": side, "amount": amount, "reason": reason, "state": "ACKNOWLEDGED"}
                 return False
             return True
 
     bot = _FakeBot()
-    # First cycle hits partial TP (entry 0.80 - 2.0*0.01 = 0.78) -> places ONE 500.0 resting order and latches partial_tp_taken
     bot._manage_open_position(
         side="SHORT",
         current_price=0.7790,
@@ -157,7 +154,6 @@ def test_p153_partial_tp_resting_gtx_order_never_rehalves_and_occupation_stop_ex
     assert bot.order_calls[0][1] == 500.0
     assert bot.partial_tp_taken is True
 
-    # Second cycle while order is resting/filled must NOT place another 250 / 125 / 62.5 halving ladder
     bot._manage_open_position(
         side="SHORT",
         current_price=0.7785,
@@ -170,7 +166,6 @@ def test_p153_partial_tp_resting_gtx_order_never_rehalves_and_occupation_stop_ex
     )
     assert len(bot.order_calls) == 1
 
-    # Markov occupation-time stop: fresh position (never reached BE) stuck > 1.5*ATR underwater past 55% of max_hold_bars exits before 2.5*ATR hard SL
     bot2 = _FakeBot()
     bot2.active_stop_loss = 0.8250
     bot2._peak_favorable_px = 0.8000
@@ -215,7 +210,6 @@ def test_p153_trader_chart_patterns_wedge_double_bottom_and_psych_levels_strict_
     ):
         assert col in f1.columns
 
-    # Strict causality check: mutating bars > 110 must never alter bars <= 110
     df2 = df.copy()
     df2.loc[111:, "Close"] *= 1.8
     df2.loc[111:, "High"] *= 1.9

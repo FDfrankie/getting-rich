@@ -51,20 +51,16 @@ class TestCorrelationSemantics(unittest.TestCase):
             d0_portfolio_utility=0.80,
             d1_portfolio_utility=0.65,
         )
-        # Same expression D0/D1 without official PnL correlation -> CORRELATION_NOT_VERIFIED
         d_unv = evaluate_delay_pair(DelayPairMetrics(**base, pnl_correlation=None, pnl_correlation_official=False))
         self.assertEqual(d_unv.decision, "CORRELATION_NOT_VERIFIED")
 
-        # < 0.50 -> keep both
         d_low = evaluate_delay_pair(DelayPairMetrics(**base, pnl_correlation=0.42, pnl_correlation_official=True))
         self.assertEqual(d_low.decision, "KEEP_BOTH_FOR_PORTFOLIO_REVIEW")
 
-        # 0.50 <= corr < 0.70 -> keep preferred
         d_mid = evaluate_delay_pair(DelayPairMetrics(**base, pnl_correlation=0.62, pnl_correlation_official=True))
         self.assertEqual(d_mid.decision, "KEEP_PREFERRED_HOLD_OTHER")
         self.assertEqual(d_mid.preferred_alpha_id, "a_d0")
 
-        # >= 0.70 -> keep one
         d_hi = evaluate_delay_pair(DelayPairMetrics(**base, pnl_correlation=0.70, pnl_correlation_official=True))
         self.assertEqual(d_hi.decision, "HIGHLY_CORRELATED_KEEP_ONE")
         self.assertEqual(d_hi.preferred_alpha_id, "a_d0")
@@ -73,7 +69,6 @@ class TestCorrelationSemantics(unittest.TestCase):
         self.assertTrue(official_self_correlation_passed(_ev(correlation_value=0.6999)))
         self.assertFalse(official_self_correlation_passed(_ev(correlation_value=0.7000)))
         self.assertFalse(official_self_correlation_passed(_ev(expired=True)))
-        # Proxy / Inner / Prod / Fingerprint must NEVER pass official self-correlation gate
         self.assertFalse(
             official_self_correlation_passed(
                 _ev(
@@ -119,7 +114,6 @@ class TestCorrelationSemantics(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(reason, "REPAIR_SUCCEEDED")
 
-        # High corr >= 0.70 without 10% improvement -> fail
         ok2, reason2 = evaluate_parent_child_repair(
             parent_child_pnl_corr=0.75,
             official_corr=True,
@@ -131,7 +125,6 @@ class TestCorrelationSemantics(unittest.TestCase):
         self.assertFalse(ok2)
         self.assertIn("10PCT", reason2)
 
-        # Severe Sharpe degradation -> fail
         ok3, reason3 = evaluate_parent_child_repair(
             parent_child_pnl_corr=0.30,
             official_corr=True,
@@ -148,7 +141,7 @@ class TestCorrelationSemantics(unittest.TestCase):
             db_path = Path(tmp) / "corr.db"
             repo = CorrelationEvidenceRepository(db_path)
             repo.migrate()
-            repo.migrate()  # idempotent
+            repo.migrate()
             for i in range(6):
                 repo.save_evidence(
                     _ev(
@@ -157,7 +150,6 @@ class TestCorrelationSemantics(unittest.TestCase):
                         correlation_source=CorrelationSource.BRAIN_GENERATE_SELF_CORRELATION,
                     )
                 )
-            # Different PnL period does NOT overwrite
             repo.save_evidence(
                 _ev(
                     compared_alpha_id="pool-0",

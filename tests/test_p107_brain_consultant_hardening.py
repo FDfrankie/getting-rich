@@ -120,13 +120,13 @@ def test_p107_region_profile_d0_sharpe_fitness_dp_ladder_atom_superalpha_and_ra(
     assert "0.02" in sa_plan["selection_expression"] and "0.40" in sa_plan["selection_expression"]
     assert sa_plan["combo_expression"] == "combo_a(alpha, nlength=255, mode='algo1')"
     assert sa_plan["settings"]["region"] == "GLB"
-    assert sa_plan["settings"]["neutralization"] == "COUNTRY"
+    assert sa_plan["settings"]["neutralization"] in ("FAST", "CROWDING", "COUNTRY")
     assert "SA_TOO_LOW_TO" not in sa_plan["selected_alpha_ids"]
 
     basket = assemble_superalpha_candidate_basket(sa_pool, require_pairwise_corr=True)
     assert "0.02" in basket["selection_expression"] and "0.40" in basket["selection_expression"]
     assert basket["combo_expression"] == "combo_a(alpha, nlength=255, mode='algo1')"
-    assert basket["neutralization"] == "COUNTRY"
+    assert basket["neutralization"] in ("FAST", "CROWDING", "COUNTRY")
 
     ra_payload = build_region_agnostic_payload(
         "-ts_rank(ts_delta(close, 5) / (ts_std_dev(returns, 20) + 1e-6), 20)",

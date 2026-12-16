@@ -153,19 +153,16 @@ class TestMultiSimAndTwoStageFunnel(unittest.TestCase):
             self.assertGreaterEqual(ing["promoted"], 1)
             self.assertGreaterEqual(ing["rejected"], 1)
 
-            # Immediate in-session refinement works right away
             batch2 = funnel.next_batch({"analyst4": ["anl4_eps_mean", "anl4_sales_mean"]}, batch_size=4)
             self.assertEqual(len(batch2), 4)
             self.assertTrue(any("-(" in item["expression"] for item in batch2))
 
-            # New session on same DB does NOT re-mine old near-miss seeds, but keeps RL policy & reference DB!
             funnel_new_session = TwoStageAlphaFunnel(db, seed_sharpe_threshold=0.90)
             self.assertEqual(funnel_new_session.pending_refinement_count(), 0)
             summ = funnel_new_session.summary()
             self.assertIn("REJECTED", summ["reference_outcomes"])
             self.assertGreater(len(summ["top_rl_arms"]), 0)
 
-            # Parameter-tweaked clone of an already-submitted expression is blocked by skeleton guard
             funnel_new_session.mark_submitted(
                 alpha_id="sub_1",
                 expression="rank(ts_backfill(anl4_new_field, 20))",
@@ -203,7 +200,7 @@ class TestMultiSimAndTwoStageFunnel(unittest.TestCase):
                     num_workers=2,
                     batch_size=4,
                     datasets=["analyst4"],
-                    brain_client=client,  # type: ignore[arg-type]
+                    brain_client=client,
                     vault_db_path=db,
                 )
                 self.assertGreaterEqual(stats["accepted"], 1)
@@ -215,25 +212,18 @@ class TestMultiSimAndTwoStageFunnel(unittest.TestCase):
                 self.assertIn("SUBMIT_FAILED", funnel.summary()["reference_outcomes"])
 
 
-
     def test_multifactor_near_miss_boundaries(self) -> None:
         from worldquant_brain.two_stage_funnel import classify_verdict
-        # High Sharpe but dead fitness -> REJECTED
         v1, _ = classify_verdict({"sharpe": 1.15, "fitness": 0.35, "turnover": 0.20, "checks_passed": False, "failed_checks": ["LOW_FITNESS"]})
         self.assertEqual(v1, "REJECTED")
-        # Delay 0 requires higher near-miss Sharpe (>= 1.45)
         v2, _ = classify_verdict({"sharpe": 1.15, "fitness": 0.85, "turnover": 0.20, "checks_passed": False, "settings": {"delay": 0}, "failed_checks": ["LOW_SHARPE"]})
         self.assertEqual(v2, "REJECTED")
-        # Rescuable single/double gap with solid fitness & turnover -> NEAR_MISS
         v3, _ = classify_verdict({"sharpe": 1.18, "fitness": 0.90, "turnover": 0.25, "margin": 0.0012, "checks_passed": False, "failed_checks": ["LOW_SHARPE"]})
         self.assertEqual(v3, "NEAR_MISS")
-        # Non-rescuable LOW_UNIVERSE -> REJECTED
         v4, _ = classify_verdict({"sharpe": 1.30, "fitness": 1.05, "turnover": 0.25, "checks_passed": False, "failed_checks": ["LOW_UNIVERSE"]})
         self.assertEqual(v4, "REJECTED")
-        # Negative Sharpe + negative Fitness (BRAIN convention) must be NEAR_MISS for sign-flip, NOT REJECTED
         v5, _ = classify_verdict({"sharpe": -1.18, "fitness": -0.82, "turnover": 0.22, "checks_passed": False, "failed_checks": ["LOW_SHARPE", "LOW_FITNESS"]})
         self.assertEqual(v5, "NEAR_MISS")
-
 
 
     def test_auto_dataset_discovery_prioritizes_high_value_uncrowded(self) -> None:
@@ -241,7 +231,6 @@ class TestMultiSimAndTwoStageFunnel(unittest.TestCase):
         client = _FakeBrainClient()
         ds = fetch_available_datasets(client)
         self.assertEqual([d["id"] for d in ds], ["analyst4", "rare_ds", "pv1"])
-
 
 
     def test_vector_field_wrapping_and_hump_stage2(self) -> None:
@@ -261,7 +250,6 @@ class TestMultiSimAndTwoStageFunnel(unittest.TestCase):
             funnel = TwoStageAlphaFunnel(Path(td) / "vec.db")
             b1 = funnel.next_batch({"news12": fields}, batch_size=3)
             self.assertTrue(all("vec_avg(nws12_range)" in item["expression"] for item in b1))
-            # Check hump() is generated when NEAR_MISS has SUB_UNIVERSE or turnover > 0.15
             funnel._enqueue_immediate_refinement(
                 {"expression": "rank(vec_avg(nws12_range))", "sharpe": 1.10, "fitness": 0.75, "turnover": 0.25, "dataset_id": "news12"},
                 "SUB_UNIVERSE",
@@ -270,11 +258,9 @@ class TestMultiSimAndTwoStageFunnel(unittest.TestCase):
             self.assertTrue(any("hump(" in item["expression"] for item in b2))
 
 
-
     def test_pareto_reward_forbidden_patterns_and_nan_handling(self) -> None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             funnel = TwoStageAlphaFunnel(Path(td) / "pareto.db")
-            # Record 5 straight REJECTED results on (model16, rank_bf) -> becomes forbidden pattern
             bad_batch = [
                 {
                     "expression": f"rank(ts_backfill(f_{i}, 20))",
@@ -294,7 +280,6 @@ class TestMultiSimAndTwoStageFunnel(unittest.TestCase):
                 ranked = funnel._ucb_rank_arms(conn, ["model16"], [("rank_bf", "rank({f})"), ("vol_bucket_neut", "rank({f})")])
                 self.assertEqual(ranked[0][1], "vol_bucket_neut")
                 self.assertEqual(ranked[-1][1], "rank_bf")
-            # Stage-2 must generate targeted refinement variants
             funnel._enqueue_immediate_refinement(
                 {"expression": "rank(f_good)", "sharpe": 1.10, "fitness": 0.80, "turnover": 0.20, "dataset_id": "analyst4"},
                 "LOW_SHARPE",
@@ -310,7 +295,7 @@ class TestMultiSimAndTwoStageFunnel(unittest.TestCase):
         class _FallbackClient(_FakeBrainClient):
             def __init__(self) -> None:
                 super().__init__()
-                self.session = _403Session()  # type: ignore[assignment]
+                self.session = _403Session()
                 self.auth_calls = 0
                 self.single_sim_calls: list[str] = []
 
@@ -364,7 +349,7 @@ class TestMultiSimAndTwoStageFunnel(unittest.TestCase):
                 super().__init__()
                 self.refreshed = False
                 self.auth_calls = 0
-                self.session = _401Session(self)  # type: ignore[assignment]
+                self.session = _401Session(self)
 
             def authenticate(self) -> bool:
                 self.auth_calls += 1
@@ -409,7 +394,7 @@ class TestMultiSimAndTwoStageFunnel(unittest.TestCase):
                     num_workers=2,
                     batch_size=4,
                     datasets=["analyst4"],
-                    brain_client=captcha_client,  # type: ignore[arg-type]
+                    brain_client=captcha_client,
                     vault_db_path=db,
                 )
         self.assertGreaterEqual(stats["failed"], 1)

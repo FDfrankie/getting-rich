@@ -13,13 +13,13 @@ import scripts.line_ops_cli as rm_mod
 
 
 def test_rich_menu_keeps_7_original_replaces_only_2(tmp_path: Path) -> None:
-    assert rm_mod.RICH_MENU_SPEC["name"] == "QuantOps_P303"
+    assert rm_mod.RICH_MENU_SPEC["name"] == "QuantOps_P369"
     assert len(rm_mod.BUTTON_CELLS) == 9
     expected = [
         (0, 0, "Persona 驗證"),
         (1, 0, "即時狀態"),
         (2, 0, "收益報表"),
-        (0, 1, "套用所有補包"),
+        (0, 1, "套用全部補包並重啟"),
         (1, 1, "補包清單"),
         (2, 1, "平滑重啟"),
         (0, 2, "任務清單"),

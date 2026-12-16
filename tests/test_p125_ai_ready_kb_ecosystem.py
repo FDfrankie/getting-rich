@@ -82,7 +82,7 @@ def test_p125_unified_compile_and_fts5_search(tmp_path: Path):
     assert res["status"] == "OK"
     assert res["executable_gold_safe_seeds"] == 1
     assert res["crypto_actionable_rules"] == 1
-    assert (out_root / "docs" / "AI_QUANT_HOT_INDEX.md").exists()
+    assert (out_root / "docs" / "QUANT_OPS_RUNBOOK.md").exists()
     assert (out_root / "data_persistence" / "crypto_kb_runtime_rules.json").exists()
     assert (out_root / "data_persistence" / "kb_catalog_summary.json").exists()
 
@@ -101,7 +101,7 @@ def test_p125_ai_entrypoints_point_to_hot_index_and_query_tool():
             assert not raw.startswith(b"\xef\xbb\xbf"), f"{fname} must be BOM-free UTF-8"
             assert b"\r\n" not in raw, f"{fname} must use LF line endings"
             text = raw.decode("utf-8")
-            assert "AI_QUANT_HOT_INDEX.md" in text, f"{fname} missing AI_QUANT_HOT_INDEX.md pointer"
+            assert "QUANT_OPS_RUNBOOK.md" in text, f"{fname} missing QUANT_OPS_RUNBOOK.md pointer"
             assert "kb_pipeline.py" in text, f"{fname} missing kb_pipeline.py pointer"
 
 

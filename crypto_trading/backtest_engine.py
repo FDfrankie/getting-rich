@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import math
 from typing import Any
 
 import numpy as np
@@ -17,15 +18,15 @@ class FeeSchedule:
 
     source: str = "binance_futures_default"
     effective_time: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-    maker_fee_rate: float = 0.0002  # 2 bps (0.02%)
-    taker_fee_rate: float = 0.0005  # 5 bps (0.05%)
-    spread_bps: float = 1.0  # 1 bps (0.01%)
-    slippage_bps: float = 5.0  # 5 bps (0.05%)
-    funding_rate_per_bar: float = 0.0001  # 每期資金費率 (預設 0.01% 或每 8 小時結算，可為 0)
-    delay_bars: int = 1  # 信號執行延遲期數 (預設 t+1 即 shift(1))
-    tick_size: float = 0.1  # 價格最小變動單位
-    step_size: float = 0.001  # 數量最小變動單位
-    min_notional: float = 5.0  # 最小名義下單價值 (USD/USDT)
+    maker_fee_rate: float = 0.0002
+    taker_fee_rate: float = 0.0005
+    spread_bps: float = 1.0
+    slippage_bps: float = 5.0
+    funding_rate_per_bar: float = 0.0001
+    delay_bars: int = 1
+    tick_size: float = 0.1
+    step_size: float = 0.001
+    min_notional: float = 5.0
 
     @classmethod
     def for_venue(cls, venue: str = "BINANCE_USDC_FUTURES") -> "FeeSchedule":
@@ -73,7 +74,7 @@ class BacktestEngine:
         timeframe: str = "1h",
         data_source: str | None = None,
     ) -> dict[str, Any]:
-        df = df_with_signals.copy()  # P216_BACKTEST_SAFE
+        df = df_with_signals.copy()
         if df.empty:
             return {
                 "initial_capital": self.initial_capital,
@@ -102,28 +103,19 @@ class BacktestEngine:
 
         source_name = data_source or getattr(df, "data_source", self.fee_schedule.source)
 
-        # 1. 計算資產市場收益率
         market_returns = close.pct_change(fill_method=None).fillna(0)
 
-        # 2. 策略部位：嚴格延遲 delay_bars 期 (預設 t+1，避免 Lookahead Bias)
-        delay = self.fee_schedule.delay_bars
+        delay = max(1, int(self.fee_schedule.delay_bars))
         strategy_pos = signal.shift(delay).fillna(0)
 
-        # 3. 換手率 (Turnover)：部位改變的絕對值
         turnover = (strategy_pos - strategy_pos.shift(1).fillna(0)).abs()
 
-        # 4. 細項交易成本計算
-        # 4.1 Taker 手續費 (以 taker 假設計算換手手續費)
         taker_costs = turnover * self.fee_schedule.taker_fee_rate
-        # 4.2 Maker 手續費 (若策略有掛單情境，可分開追蹤)
-        maker_costs = turnover * self.fee_schedule.maker_fee_rate * 0.0  # 預設市價撮合全部為 taker
-        # 4.3 點差成本 (Spread Cost)
-        spread_rate = (self.fee_schedule.spread_bps / 10000.0) / 2.0  # 半個 spread
+        maker_costs = turnover * self.fee_schedule.maker_fee_rate * 0.0
+        spread_rate = (self.fee_schedule.spread_bps / 10000.0) / 2.0
         spread_costs = turnover * spread_rate
-        # 4.4 滑價成本 (Slippage Cost)
         slippage_rate = self.fee_schedule.slippage_bps / 10000.0
         slippage_costs = turnover * slippage_rate
-        # 4.5 資金費率成本 (Funding Cost)
         if "funding_rate" in df.columns:
             _fr = pd.to_numeric(df["funding_rate"], errors="coerce").fillna(0.0)
             _tf_s = str(timeframe or "1h").strip().lower()
@@ -133,26 +125,22 @@ class BacktestEngine:
         else:
             funding_costs = strategy_pos * self.fee_schedule.funding_rate_per_bar
 
-        # 總摩擦成本
         total_friction_cost = taker_costs + maker_costs + spread_costs + slippage_costs + funding_costs
 
-        # 5. 毛收益率 vs 淨收益率 (過濾 NaN/Inf 避免污染累積淨值)
         gross_returns = (strategy_pos * market_returns).replace([np.inf, -np.inf], 0.0).fillna(0.0)
         net_returns = (gross_returns - total_friction_cost).replace([np.inf, -np.inf], 0.0).fillna(0.0)
 
-        # 累積淨值曲線 (Gross vs Net)
-        gross_equity = (1.0 + gross_returns).clip(lower=0.0).cumprod() * self.initial_capital
-        net_equity = (1.0 + net_returns).clip(lower=0.0).cumprod() * self.initial_capital
+        safe_cap = float(self.initial_capital) if math.isfinite(float(self.initial_capital)) and float(self.initial_capital) > 0.0 else 10000.0
+        gross_equity = (1.0 + gross_returns).clip(lower=0.0).cumprod() * safe_cap
+        net_equity = (1.0 + net_returns).clip(lower=0.0).cumprod() * safe_cap
 
-        gross_return_pct = (gross_equity.iloc[-1] - self.initial_capital) / self.initial_capital
-        net_return_pct = (net_equity.iloc[-1] - self.initial_capital) / self.initial_capital
+        gross_return_pct = (gross_equity.iloc[-1] - safe_cap) / safe_cap
+        net_return_pct = (net_equity.iloc[-1] - safe_cap) / safe_cap
 
-        # 6. 回撤 (Drawdown) 計算
         net_rolling_max = net_equity.cummax()
         drawdowns = ((net_equity - net_rolling_max) / net_rolling_max.replace(0.0, np.nan)).fillna(0.0)
         max_drawdown = float(drawdowns.min())
 
-        # 7. 年化因子與 Sharpe, Sortino, Calmar
         tf_map = {
             "15s": 2102400.0,
             "1m": 525600.0,
@@ -186,7 +174,6 @@ class BacktestEngine:
         else:
             calmar = float(net_return_pct / abs(max_drawdown))
 
-        # 8. Exposure, Hit Rate, Profit Factor, Trade Count
         exposure = float((strategy_pos != 0).mean())
 
         winning_bars = net_returns[net_returns > 0]
@@ -194,7 +181,6 @@ class BacktestEngine:
         hit_rate = float(len(winning_bars) / (len(winning_bars) + len(losing_bars) + 1e-9))
         profit_factor = float(winning_bars.sum() / (abs(losing_bars.sum()) + 1e-9))
 
-        # Closed trades 計算
         trades_pnl = []
         in_trade = False
         curr_pos = 0.0
@@ -261,11 +247,11 @@ class BacktestEngine:
                 "min_notional": self.fee_schedule.min_notional,
             },
             "costs": {
-                "total_cost": round(float(total_friction_cost.sum() * self.initial_capital), 4),
-                "taker_costs": round(float(taker_costs.sum() * self.initial_capital), 4),
-                "maker_costs": round(float(maker_costs.sum() * self.initial_capital), 4),
-                "spread_costs": round(float(spread_costs.sum() * self.initial_capital), 4),
-                "slippage_costs": round(float(slippage_costs.sum() * self.initial_capital), 4),
-                "funding_costs": round(float(funding_costs.sum() * self.initial_capital), 4),
+                "total_cost": round(float(total_friction_cost.sum() * safe_cap), 4),
+                "taker_costs": round(float(taker_costs.sum() * safe_cap), 4),
+                "maker_costs": round(float(maker_costs.sum() * safe_cap), 4),
+                "spread_costs": round(float(spread_costs.sum() * safe_cap), 4),
+                "slippage_costs": round(float(slippage_costs.sum() * safe_cap), 4),
+                "funding_costs": round(float(funding_costs.sum() * safe_cap), 4),
             },
         }

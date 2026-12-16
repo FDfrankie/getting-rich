@@ -49,7 +49,6 @@ def test_p269_bigfont_ocr_10_families_and_legacy(tmp_path: Path) -> None:
         _make_line("Q", 198, 165, 160, [60, 63, 12, 2]),
         _make_line("M", 212, 178, 230, [63, 50, 15, 0]),
         _make_line("R", 235, 202, 240, [2, 18, 1, 1]),
-        # Legacy P267 line without m
         _make_line("S", 195, 160, 195, [40, 15, 1]),
     ]
     parsed = parse_ocr_leaderboard_text("\n".join(lines))

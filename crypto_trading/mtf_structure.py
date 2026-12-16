@@ -59,7 +59,7 @@ def normalize_htf_rule(htf_rule: str) -> str:
     unit = _UNIT_MAP.get(unit_key)
     if unit is None:
         raise ValueError(f"Unsupported htf_rule unit: {htf_rule!r}")
-    if unit == "W":  # Avoid W-SUN right-anchored semantics; use fixed 7D buckets
+    if unit == "W":
         return f"{7 * num}D"
     return f"{num}{unit}"
 
@@ -250,7 +250,6 @@ def build_htf_table(
         },
         index=htf.index,
     )
-    # CRITICAL CAUSALITY: lag every feature by ONE completed HTF bar before any merge.
     feat = feat.shift(1)
 
     need = int(min_htf_bars) if min_htf_bars is not None else max(int(ema_slow), sr_w, r_span + 1, a_span)
@@ -398,7 +397,6 @@ def compute_mtf_alignment_multiplier(
     mult = 1.0
 
     tdir = int(np.sign(float(htf_trend_dir))) if _finite(htf_trend_dir) else 0
-    # Reversal-confirmed exceptions (causal HTF RSI divergence mitigates lagging-EMA counter-trend penalty)
     has_rev_conf = (d > 0 and bool(htf_bull_div)) or (d < 0 and bool(htf_bear_div))
     if d * tdir < 0:
         mult *= (0.80 if has_rev_conf else counter_trend_mult)

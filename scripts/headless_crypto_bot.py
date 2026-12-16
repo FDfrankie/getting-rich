@@ -229,6 +229,7 @@ def build_pnl_snapshot(
     initial_total_equity: float,
     cycle: int,
     trading_mode: str,
+    exchange_equity_usdt: float | None = None,
 ) -> dict[str, Any]:
     rows = manager.status_summary()
     total_equity = 0.0
@@ -273,7 +274,14 @@ def build_pnl_snapshot(
             }
         )
     n_syms = max(1, len(per_symbol))
-    if n_syms > 1 and initial_total_equity > 0:
+    if (
+        exchange_equity_usdt is not None
+        and float(exchange_equity_usdt) > 0.0
+        and "LOCAL_PAPER" not in str(trading_mode).upper()
+    ):
+        total_equity = float(exchange_equity_usdt)
+        pnl_usdt = total_equity - initial_total_equity
+    elif n_syms > 1 and initial_total_equity > 0:
         if "LOCAL_PAPER" in str(trading_mode).upper():
             pnl_usdt = sum(float(r["equity_usdt"]) - initial_total_equity for r in per_symbol)
             total_equity = initial_total_equity + pnl_usdt
@@ -539,6 +547,7 @@ def _sync_headless_reconciliation(
             _emit_log(bot_logger, "warning", f"[CRYPTO_RECON_WARN] Unavailable remote total_equity: {(bal or {}).get('error')}")
             return bool(getattr(recon_svc, "is_reconciled", False))
         rem_eq = float(raw_eq)
+        setattr(recon_svc, "_last_remote_equity", rem_eq)
         remote_map: dict[str, float] = {}
         remote_entry_map: dict[str, float] = {}
         for rp in rem_pos:
@@ -941,6 +950,7 @@ def _run_headless_crypto_loop(
                 initial_total_equity=initial_eq,
                 cycle=cycle,
                 trading_mode=mode_str,
+                exchange_equity_usdt=getattr(_recon_svc, "_last_remote_equity", None),
             )
             snap_ok = True
         except Exception as _snap_exc:

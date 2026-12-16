@@ -32,7 +32,6 @@ def test_p52_low_turnover_3m_slashed_trade_count() -> None:
     assert strat.sl_atr_mult >= 2.0
     assert strat.tp_atr_mult >= 4.0
     m = simulate_walkforward_oos(df, strat, label="P52_3m", symbol="BTCUSDT", timeframe="3m", fee_one_way=0.0002, warmup_bars=180)
-    # Must NOT churn 50+ trades in 620 bars (previously churned ~90 trades per 620 bars!)
     assert m.trades <= 30, f"Too many trades ({m.trades}); turnover killer did not engage"
 
 

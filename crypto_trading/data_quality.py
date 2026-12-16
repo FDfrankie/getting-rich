@@ -62,15 +62,12 @@ def validate_ohlcv(
     if not isinstance(df.index, pd.DatetimeIndex):
         return False, "OHLCV index must be a DatetimeIndex"
 
-    # 1. Monotonic increasing
     if not df.index.is_monotonic_increasing:
         return False, "OHLCV index is not strictly monotonic increasing"
 
-    # 2. No duplicate timestamps
     if df.index.has_duplicates:
         return False, "OHLCV index contains duplicate timestamps"
 
-    # 3. OHLC sanity
     opens = df["Open"].to_numpy()
     highs = df["High"].to_numpy()
     lows = df["Low"].to_numpy()
@@ -100,14 +97,12 @@ def validate_ohlcv(
     if (volumes < 0).any():
         return False, "Data quality violation: Negative volumes found"
 
-    # Time calculations
     delta = parse_timeframe_delta(timeframe)
     if now_utc is None:
         now_utc = datetime.now(timezone.utc)
     elif now_utc.tzinfo is None:
         now_utc = now_utc.replace(tzinfo=timezone.utc)
 
-    # Ensure index is UTC-aware
     idx = df.index
     if idx.tz is None:
         idx_utc = idx.tz_localize(timezone.utc)
@@ -117,14 +112,12 @@ def validate_ohlcv(
     last_candle_open = idx_utc[-1].to_pydatetime()
     last_candle_close = last_candle_open + delta.to_pytimedelta()
 
-    # 4. Exclude unclosed candle: candle must have fully closed
     if last_candle_close > now_utc:
         return (
             False,
             f"Unclosed candle detected: candle close {last_candle_close.isoformat()} > now {now_utc.isoformat()}",
         )
 
-    # 5. Latency guard: <= max_latency_periods
     latency = now_utc - last_candle_close
     max_allowed_latency = delta.to_pytimedelta() * max_latency_periods
     if latency > max_allowed_latency:

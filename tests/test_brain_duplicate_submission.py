@@ -42,7 +42,6 @@ class TestBrainDuplicateSubmission(unittest.TestCase):
         job1, is_new1 = self.queue.create_job(expr)
         self.assertTrue(is_new1)
 
-        # Duplicate click
         job2, is_new2 = self.queue.create_job(expr)
         self.assertFalse(is_new2)
         self.assertEqual(job1.job_id, job2.job_id)

@@ -19,7 +19,9 @@ def _make_client(tmp_path: Path) -> BrainClient:
     db_path = tmp_path / "alpha_vault.db"
     client = BrainClient(email="test@example.com", password="secret")
     client.authenticated = True
-    client._quota_db = lambda: str(db_path)  # type: ignore[method-assign]
+    client.authenticate = lambda *a, **kw: True
+    client.get_daily_submission_count = lambda *a, **kw: 0
+    client._quota_db = lambda: str(db_path)
     client.vault_xlsx_path = tmp_path / "worldquant_brain_qualified_alphas_latest.xlsx"
     client.vault_json_paths = [tmp_path / "qualified_alpha_formulas_vault.json"]
     return client
@@ -81,12 +83,10 @@ def test_p43_worst_first_prioritizes_likely_duplicates_and_allows_clones_in_bron
 
     client = _make_client(tmp_path)
 
-    # Unique low-fitness candidate (not a duplicate)
     st_unique = client.stage_candidate_for_daily_selection(
         "UNIQ_LOW", "rank(ts_delta(fnd6_ebitda, 60))",
         sharpe=1.28, fitness=1.02, turnover=0.15, margin=0.0010, day_str="2026-11-25",
     )
-    # Two structural/parameter clones (slightly higher fitness than UNIQ_LOW, but dup_priority=1!)
     st_clone_hi = client.stage_candidate_for_daily_selection(
         "CLONE_HI", "group_rank(ts_scale(cashflow_op / cap, 120), industry)",
         sharpe=1.42, fitness=1.15, turnover=0.18, margin=0.0012, day_str="2026-11-25",
@@ -105,14 +105,11 @@ def test_p43_worst_first_prioritizes_likely_duplicates_and_allows_clones_in_bron
         submitted_order.append(aid)
         return {"success": True, "status": "SUBMITTED", "alpha_id": aid}
 
-    client.submit_alpha = _fake_submit  # type: ignore[method-assign]
+    client.submit_alpha = _fake_submit
     client.flush_daily_candidates(day_str="2026-11-25", max_daily_submissions=2)
 
-    # Likely-duplicate clone with lower fitness (CLONE_LO) MUST go first, then UNIQ_LOW
-    # (CLONE_HI is skipped in the same round because CLONE_LO's skeleton succeeded)
     assert submitted_order == ["CLONE_LO", "UNIQ_LOW"]
 
-    # Exact hash match to an already-SUBMITTED alpha is still blocked from re-staging
     st_exact_dup = client.stage_candidate_for_daily_selection(
         "EXACT_DUP_OF_SUB", "rank(ts_delta(fnd6_ebitda, 60))",
         sharpe=1.29, fitness=1.03, turnover=0.15, margin=0.0010, day_str="2026-11-25",
@@ -150,10 +147,9 @@ def test_p43_rejected_alpha_pruned_from_backup_and_never_rearchived(
             }
         return {"success": False, "status": "DAILY_QUOTA_REACHED", "alpha_id": aid}
 
-    client.submit_alpha = _fake_submit  # type: ignore[method-assign]
+    client.submit_alpha = _fake_submit
     client.flush_daily_candidates(day_str="2026-11-25", max_daily_submissions=2)
 
-    # 1. BAD_CORR_1 MUST be deleted from qualified_alpha_archive and recorded in brain_rejected_alphas
     conn = sqlite3.connect(client._quota_db())
     arch_ids = {r[0] for r in conn.execute("SELECT alpha_id FROM qualified_alpha_archive").fetchall()}
     rej_ids = {r[0] for r in conn.execute("SELECT alpha_id FROM brain_rejected_alphas").fetchall()}
@@ -164,20 +160,17 @@ def test_p43_rejected_alpha_pruned_from_backup_and_never_rearchived(
     assert "BAD_CORR_1" in rej_ids
     assert pool_st == "FAILED_CORR"
 
-    # 2. Auto-synced XLSX MUST NOT contain BAD_CORR_1
     assert client.vault_xlsx_path.exists()
     sheets = _read_xlsx_sheets(client.vault_xlsx_path)
     all_unsub_ids = [r[0] for r in sheets["All Unsubmitted Backups"][1:]]
     assert "BAD_CORR_1" not in all_unsub_ids
     assert "GOOD_KEEP_1" in all_unsub_ids
 
-    # 3. Direct archive_qualified_alpha MUST refuse re-archiving BAD_CORR_1
     res_arch = client.archive_qualified_alpha(
         "BAD_CORR_1", "rank(close / ts_delay(close, 5))", 1.30, 1.04, 0.20, 0.0010
     )
     assert res_arch == "REJECTED_SKIPPED"
 
-    # 4. backfill_all_passed_alphas & harvest_unsubmitted_candidates MUST skip BAD_CORR_1 even when API returns it UNSUBMITTED
     fake_unsub = {
         "results": [{
             "id": "BAD_CORR_1",
@@ -232,7 +225,7 @@ def test_p43_submitted_alpha_removed_from_xlsx_and_consultant_reserve_protected(
     )
 
     submitted_ids: list[str] = []
-    client.submit_alpha = lambda aid, **kw: (submitted_ids.append(aid) or {"success": True, "status": "SUBMITTED", "alpha_id": aid})  # type: ignore[method-assign]
+    client.submit_alpha = lambda aid, **kw: (submitted_ids.append(aid) or {"success": True, "status": "SUBMITTED", "alpha_id": aid})
     client.flush_daily_candidates(day_str="2026-11-25", max_daily_submissions=1)
 
     assert submitted_ids == ["BRONZE_SUB"]
@@ -245,15 +238,12 @@ def test_p43_submitted_alpha_removed_from_xlsx_and_consultant_reserve_protected(
     reserve_ids = [r[0] for r in sheets["Consultant Reserve"][1:]]
     bronze_ids = [r[0] for r in sheets["Bronze Submittable"][1:]]
 
-    # Submitted alpha MUST be removed from all unsubmitted backup sheets
     assert "BRONZE_SUB" not in all_unsub_ids
     assert "BRONZE_SUB" not in bronze_ids
-    # Consultant Reserve gem MUST be untouched and present
     assert reserve_ids == ["GEM_PROT"]
     assert bronze_ids == ["BRONZE_LEFT"]
     assert set(all_unsub_ids) == {"GEM_PROT", "BRONZE_LEFT"}
 
-    # Sync snapshot also writes clean .xlsx
     status_path = tmp_path / "sync_out" / "brain_pending_status.json"
     sync_res = sync_vault_snapshot_to_drive(
         client._quota_db(),

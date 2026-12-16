@@ -39,7 +39,6 @@ def test_run_ocr_cycle_posts_to_local_ingest(tmp_path: Path, monkeypatch) -> Non
         assert res1["ok"] is True
         assert res1["new_written"] == 1
 
-        # Second identical cycle deduplicates cleanly
         res2 = run_ocr_cycle(
             ingest_url=f"http://127.0.0.1:{port}/labs_ingest",
             ocr_fn=lambda: sample,

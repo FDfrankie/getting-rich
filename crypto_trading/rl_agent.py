@@ -21,7 +21,6 @@ class ActorCritic(nn.Module):
     def __init__(self, state_dim: int, action_dim: int = 1, hidden_dim: int = 128):
         super().__init__()
 
-        # Common feature backbone
         self.shared = nn.Sequential(
             nn.Linear(state_dim, hidden_dim),
             nn.LayerNorm(hidden_dim),
@@ -31,12 +30,9 @@ class ActorCritic(nn.Module):
             nn.Mish(),
         )
 
-        # Actor head: Outputs continuous mean [-1.0, 1.0]
         self.actor_mean = nn.Sequential(nn.Linear(hidden_dim, 64), nn.Mish(), nn.Linear(64, action_dim), nn.Tanh())
-        # Learnable log standard deviation for exploration
         self.actor_log_std = nn.Parameter(torch.full((action_dim,), -0.5))
 
-        # Critic head: Outputs state value scalar V(s)
         self.critic = nn.Sequential(nn.Linear(hidden_dim, 64), nn.Mish(), nn.Linear(64, 1))
 
     def forward(self, state: torch.Tensor) -> tuple[Normal, torch.Tensor]:
@@ -131,7 +127,6 @@ class PPOAgent:
         actions_t = torch.FloatTensor(np.array(actions)).unsqueeze(-1).to(self.device)
         old_log_probs_t = torch.FloatTensor(np.array(old_log_probs)).unsqueeze(-1).to(self.device)
 
-        # Normalize advantages
         if advantages.numel() > 1:
             advantages = (advantages - advantages.mean()) / (advantages.std(unbiased=False) + 1e-8)
         advantages = advantages.unsqueeze(-1)

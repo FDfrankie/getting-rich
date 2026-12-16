@@ -27,7 +27,7 @@ class InstitutionalAlphaRouter(BaseStrategy):
     """Regime-Adaptive Institutional Crypto Strategy supporting 1m / 3m / 15m / 1h USDT-M perpetuals."""
     ARCHIVED = True
     RESEARCH_ONLY = True
-    DO_NOT_DEPLOY = True  # P91 quarantine: InstitutionalRouter failed OOS (-3.54% to -5.41%)
+    DO_NOT_DEPLOY = True
 
     def __init__(
         self,
@@ -38,7 +38,7 @@ class InstitutionalAlphaRouter(BaseStrategy):
         swing_window: int = 20,
         trend_er_threshold: float = 0.30,
         sweep_er_threshold: float = 0.26,
-        crowded_funding_threshold: float = 0.0005,  # 5 bps / 8h
+        crowded_funding_threshold: float = 0.0005,
         partial_tp_atr_mult: float = 2.0,
         tp_atr_mult: float = 5.0,
         sl_atr_mult: float = 2.0,
@@ -85,13 +85,11 @@ class InstitutionalAlphaRouter(BaseStrategy):
         vol = pd.to_numeric(out["Volume"], errors="coerce").fillna(0.0)
         ofi = pd.to_numeric(out["OFI"], errors="coerce").fillna(0.0)
 
-        # 1. Kaufman Efficiency Ratio (strictly causal)
         net_change = (close - close.shift(self.er_window)).abs()
         sum_abs_change = close.diff().abs().rolling(self.er_window, min_periods=self.er_window).sum().replace(0, np.nan)
         er = (net_change / sum_abs_change).fillna(0.0).clip(0.0, 1.0)
         out["KAUFMAN_ER"] = er
 
-        # 2. Causal Pivot-Confirmed Cumulative Volume Delta (CVD) & Divergence (falls back cleanly on short history)
         signed_vol = ofi * vol
         cvd_roll = signed_vol.rolling(30, min_periods=10).sum()
         try:
@@ -118,7 +116,6 @@ class InstitutionalAlphaRouter(BaseStrategy):
         out["LIQ_SWEEP_BULL"] = liq_sweep_bull.fillna(False)
         out["LIQ_SWEEP_BEAR"] = liq_sweep_bear.fillna(False)
 
-        # 4. Cross-Asset BTC Lead-Lag Confirmation (strictly causal)
         if btc_df is not None and len(btc_df) > 20 and "Close" in btc_df.columns:
             btc_work = btc_df
             if "OpenTime" in btc_work.columns:
@@ -184,7 +181,6 @@ class InstitutionalAlphaRouter(BaseStrategy):
             out["BTC_RET5"] = 0.0
             out["BTC_DIR"] = 0.0
 
-        # Defaults if derivatives columns were not pre-enriched
         if "FUNDING_RATE_8H" not in out.columns:
             out["FUNDING_RATE_8H"] = 0.0001
         if "OI_QUADRANT" not in out.columns:
@@ -192,7 +188,6 @@ class InstitutionalAlphaRouter(BaseStrategy):
         if "TOP_LS_ZSCORE" not in out.columns:
             out["TOP_LS_ZSCORE"] = 0.0
 
-        # Regime router label
         vol_reg = pd.to_numeric(out["VOL_REGIME"], errors="coerce").fillna(0.0)
         regime = np.where(
             (vol_reg < -0.25) | (vol_reg > 2.50),
@@ -212,7 +207,6 @@ class InstitutionalAlphaRouter(BaseStrategy):
 
         df_norm = normalize_derivative_columns(df)
         out = self.compute_microstructure_features(df_norm, btc_df=btc_df)
-        # Obtain causal Bayesian posterior from ConditionalProbRLStrategy
         cp_df = self.cond_prob.generate_signals(df_norm)
         if not cp_df.index.equals(out.index) and cp_df.index.is_unique and out.index.is_unique:
             cp_df = cp_df.reindex(out.index)
@@ -239,7 +233,7 @@ class InstitutionalAlphaRouter(BaseStrategy):
         pos = 0.0
         held = 0
         cool = self.cooldown_bars
-        min_move_req = self.fee_roundtrip * 6.0  # Require >= 24 bps expected move on Maker
+        min_move_req = self.fee_roundtrip * 6.0
 
         for i in range(max(120, self.swing_window + 20), n):
             if pos != 0.0:
@@ -249,7 +243,6 @@ class InstitutionalAlphaRouter(BaseStrategy):
                 cool += 1
                 continue
 
-            # Exit on strong regime reversal after min holding period
             if pos > 0 and (htf_z[i] < -0.35 or (bear_sweep[i] and bear_cvd[i])):
                 pos = 0.0
                 held = 0
@@ -268,7 +261,6 @@ class InstitutionalAlphaRouter(BaseStrategy):
                 cool += 1
                 continue
 
-            # Brand-new entry evaluation
             if regime[i] == "CASH" or (atr_pct[i] * self.tp_atr_mult) < min_move_req:
                 signals[i] = 0.0
                 cool += 1
@@ -277,7 +269,6 @@ class InstitutionalAlphaRouter(BaseStrategy):
             target = 0.0
             reg = regime[i]
 
-            # Engine A: TREND Regime (VWAP Pullback-to-Trend + HTF Momentum + OFI + CondProb)
             if reg in ("TREND", "MIXED"):
                 long_trend = (
                     htf_z[i] >= 0.35
@@ -296,26 +287,22 @@ class InstitutionalAlphaRouter(BaseStrategy):
                 elif short_trend:
                     target = -1.0
 
-            # Engine B: SWEEP Regime (Liquidity-Pool Stop-Hunt + CVD Absorption Divergence)
             if target == 0.0 and reg in ("SWEEP", "MIXED"):
                 if (bull_sweep[i] and (bull_cvd[i] or ofi[i] > 0.15)) and htf_z[i] > -0.60:
                     target = 0.85
                 elif (bear_sweep[i] and (bear_cvd[i] or ofi[i] < -0.15)) and htf_z[i] < 0.60:
                     target = -0.85
 
-            # Institutional Filter 1: Perpetual Funding Rate Crowding Block (He et al. 2026)
             if target > 0 and funding[i] > self.crowded_funding_threshold:
                 target = 0.0
             elif target < 0 and funding[i] < -self.crowded_funding_threshold:
                 target = 0.0
 
-            # Institutional Filter 2: Cross-Asset BTC Lead-Lag Guard (block altcoin longs when BTC dumps)
             if target > 0 and (btc_dir[i] < 0 and btc_ret5[i] < -0.003):
                 target = 0.0
             elif target < 0 and (btc_dir[i] > 0 and btc_ret5[i] > 0.003):
                 target = 0.0
 
-            # Institutional Filter 3: OI-Price Quadrant Conviction Scaling
             if target != 0.0:
                 q = oi_quad[i]
                 if target > 0:

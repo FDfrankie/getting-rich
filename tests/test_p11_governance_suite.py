@@ -25,8 +25,6 @@ from model_governance.governance import (
 
 class TestNotebookDrift(unittest.TestCase):
     def test_notebook_imports_formal_module(self):
-        # Validate that notebooks do not redefine duplicate loss functions or model logic
-        # but import formal project packages
         test_script = "import worldquant_brain\nimport taiwan_stock\nimport model_governance"
         exec_globals = {}
         exec(test_script, exec_globals)
@@ -73,7 +71,6 @@ class TestArtifactTrust(unittest.TestCase):
         self.assertFalse(trusted)
         self.assertIn("QUARANTINED", msg)
 
-        # Check file exists in legacy_unverified
         quarantined_file = os.path.join(self.registry.legacy_unverified_dir, "untrusted_model.pt")
         self.assertTrue(os.path.exists(quarantined_file))
 
@@ -95,14 +92,12 @@ class TestArtifactTrust(unittest.TestCase):
 
 class TestPPOActionDistribution(unittest.TestCase):
     def test_healthy_distribution(self):
-        # Balanced action probabilities
         probs = [0.33, 0.34, 0.33]
         valid, entropy = validate_ppo_action_distribution(probs)
         self.assertTrue(valid)
         self.assertGreater(entropy, 1.0)
 
     def test_collapsed_distribution(self):
-        # Degenerate collapsed distribution (all weight on action 0)
         probs = [0.9999, 0.0001, 0.0]
         valid, entropy = validate_ppo_action_distribution(probs, min_entropy_threshold=0.1)
         self.assertFalse(valid)

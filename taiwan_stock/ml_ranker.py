@@ -9,7 +9,7 @@ from typing import Any
 try:
     import joblib
 except ImportError:
-    joblib = None  # type: ignore[assignment]
+    joblib = None
 import numpy as np
 import pandas as pd
 
@@ -161,7 +161,6 @@ class TaiwanStockMLRanker:
             raise ValueError("stock_data_map 沒有可用資料")
 
         combined = pd.concat(panels, axis=0, sort=False)
-        # 關鍵：跨股票合併後，依日期索引進行全域穩定排序。
         combined = combined.sort_index(kind="mergesort")
         for col in (
             "mom_20d",

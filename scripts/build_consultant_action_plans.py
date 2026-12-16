@@ -232,27 +232,35 @@ def build_consultant_plans(
     db_archive, db_submitted = _read_db_readonly(db_path)
 
     merged_by_id: dict[str, dict[str, Any]] = {}
+    skel_to_aid: dict[str, str] = {}
     for src in (db_archive, formula_items, master_items):
         for raw in src:
             if not isinstance(raw, dict):
                 continue
             norm = _normalize_record(raw)
-            aid = norm["alpha_id"] or f"expr:{extract_expression_skeleton(norm['expression'])}"
-            if norm["expression"]:
+            if not norm["expression"]:
+                continue
+            skel = extract_expression_skeleton(norm["expression"])
+            aid = norm["alpha_id"] or skel_to_aid.get(skel) or f"expr:{skel}"
+            if skel and skel not in skel_to_aid:
+                skel_to_aid[skel] = aid
+            if aid not in merged_by_id:
                 merged_by_id[aid] = norm
 
     submitted_map: dict[str, dict[str, Any]] = {}
+    for rec in db_submitted:
+        skel = extract_expression_skeleton(rec["expression"])
+        aid = rec["alpha_id"] or skel_to_aid.get(skel) or f"expr:{skel}"
+        submitted_map[aid] = rec
+
+    submitted_aids = set(submitted_map.keys())
     reserve_pool: list[dict[str, Any]] = []
     for aid, rec in merged_by_id.items():
-        if rec["status"] in {"SUBMITTED", "ACTIVE"} or rec["tier"] == "SUBMITTED_ACTIVE":
-            submitted_map[aid] = rec
+        if aid in submitted_aids or rec["status"] in {"SUBMITTED", "ACTIVE"} or rec["tier"] == "SUBMITTED_ACTIVE":
+            submitted_map.setdefault(aid, rec)
         else:
             if rec["fail_count"] == 0 or rec["sharpe"] >= 1.50 or rec["fitness"] >= 1.20:
                 reserve_pool.append(rec)
-    for rec in db_submitted:
-        aid = rec["alpha_id"] or f"expr:{extract_expression_skeleton(rec['expression'])}"
-        if aid not in submitted_map:
-            submitted_map[aid] = rec
 
     submitted_list = list(submitted_map.values())
     from worldquant_brain.consultant_rules import (
@@ -433,9 +441,9 @@ def build_consultant_plans(
         output_path=basket_out_path,
     )
     pyramid_output["superalpha_basket_summary"] = {
-        "selected_count": basket["selected_count"],
-        "regions_represented": basket["regions_represented"],
-        "categories_represented": basket["categories_represented"],
+        "selected_count": basket.get("selected_count", 0),
+        "regions_represented": basket.get("regions_represented", []),
+        "categories_represented": basket.get("categories_represented", []),
     }
     pyramid_output["dynamic_slot_allocation"] = compute_dynamic_slot_allocation(submitted_list, total_slots=8)
     _atomic_write_json(pyramid_out_path, pyramid_output)

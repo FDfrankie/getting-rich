@@ -116,7 +116,6 @@ class TestObjectiveAwareIntegration(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             conn = sqlite3.connect(str(Path(td) / "obj.db"))
-            # Apply twice (idempotency), rollback, and reapply
             conn.executescript(up_sql)
             conn.executescript(up_sql)
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}

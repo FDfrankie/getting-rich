@@ -51,7 +51,7 @@ from crypto_trading.settings import get_settings
 from data_persistence.state_paths import resolve_sqlite_path
 
 TAIPEI_TZ = timezone(timedelta(hours=8))
-DEFAULT_P170_CUTOFF_UTC = "2026-12-11T15:42:00Z"  # P212_COHORT_SPLIT_ENABLED (2026-12-11 23:42:00+08:00)
+DEFAULT_P170_CUTOFF_UTC = "2026-12-11T15:42:00Z"
 
 
 def _parse_utc_ts(raw: Any) -> datetime | None:
@@ -210,7 +210,6 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
                 exch_id = str(d.get("exchange_order_id") or "") if has_exch_id else ""
                 amount = float(d.get("amount") or 0.0)
                 reason_l = str(d.get("reason") or "").strip().lower()
-                # Filter unit-test fixture rows (explicit 'unit_test' reason or round fixture price/qty pairs)
                 if reason_l == "unit_test" or (
                     price in (45000.0, 50000.0, 55000.0, 65000.0)
                     and (exch_id.startswith("PAPER_") or (not exch_id and amount in (0.01, 1.0)))
@@ -425,7 +424,7 @@ def fetch_exchange_account_ro(trading_mode: str) -> dict[str, Any]:
         return out
 
     try:
-        import ccxt  # type: ignore
+        import ccxt
 
         exchange = ccxt.binanceusdm(
             {
@@ -436,7 +435,6 @@ def fetch_exchange_account_ro(trading_mode: str) -> dict[str, Any]:
             }
         )
         if mode == "BINANCE_TESTNET":
-            # P52: CCXT deprecated binanceusdm.set_sandbox_mode(True); prefer enable_demo_trading(True)
             if hasattr(exchange, "enable_demo_trading"):
                 exchange.enable_demo_trading(True)
             else:
@@ -542,7 +540,7 @@ def read_model_statuses() -> dict[str, Any]:
 
 def detect_crypto_bot_processes(heartbeat_path: Path | None = None) -> tuple[bool, list[int]]:
     try:
-        import psutil  # type: ignore
+        import psutil
 
         pids: list[int] = []
         for proc in psutil.process_iter(["pid", "name", "cmdline"]):
@@ -626,7 +624,7 @@ def render_dashboard_md(payload: dict[str, Any]) -> str:
         f"| Exchange Error | `{ex.get('exchange_error') or 'None'}` |",
     ]
     cohorts = sq.get("cohorts") or {}
-    if False and cohorts:  # P256_REMOVE_DASHBOARD_LEGACY_TABLE
+    if False and cohorts:
         leg = cohorts.get("legacy_pre_p170") or {}
         cln = cohorts.get("clean_post_p170") or {}
         lines.extend(

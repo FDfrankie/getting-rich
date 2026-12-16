@@ -25,9 +25,9 @@ class CryptoTradingEnv:
         df_features: pd.DataFrame,
         feature_cols: list,
         initial_balance: float = 10000.0,
-        fee_rate: float = 0.0005,  # 5 bps fee
-        slippage: float = 0.0002,  # 2 bps slippage
-        max_drawdown_limit: float = 0.25,  # 25% max drawdown termination
+        fee_rate: float = 0.0005,
+        slippage: float = 0.0002,
+        max_drawdown_limit: float = 0.25,
         reward_type: str = "sharpe_differential",
         position_deadband: float = 0.15,
         min_holding_bars: int = 30,
@@ -57,17 +57,14 @@ class CryptoTradingEnv:
         self.turnover_penalty_rate = float(turnover_penalty_rate)
         self.drawdown_penalty_rate = float(drawdown_penalty_rate)
 
-        # Observation dimensions: feature vector size + 2 (current position, unrealized PnL%)
         self.state_dim = len(feature_cols) + 2
-        # Action space: continuous scalar in [-1.0, 1.0] representing target position ratio
         self.action_dim = 1
 
         self.current_step = 0
         self.max_steps = len(self.df) - 1
 
-        # State variables
         self.balance = initial_balance
-        self.position = 0.0  # -1.0 to 1.0
+        self.position = 0.0
         self.entry_price = 0.0
         self.peak_equity = initial_balance
         self.returns_history = []
@@ -128,10 +125,8 @@ class CryptoTradingEnv:
         next_step = self.current_step + 1
         next_price = float(self._close_arr[next_step])
 
-        # 1. Price change return
         price_ret = (next_price - current_price) / current_price
 
-        # 2. Transaction friction + nonlinear market impact cost (Almgren-Chriss proxy)
         position_delta = abs(action - self.position)
         linear_cost = position_delta * (self.fee_rate + self.slippage)
         impact_cost = self.impact_coeff * (position_delta ** 1.5)
@@ -139,22 +134,18 @@ class CryptoTradingEnv:
         funding_cost = abs(action) * self.funding_rate_per_bar
         cost = trading_cost + funding_cost
 
-        # 3. Causal portfolio return on executed target position
         gross_return = action * price_ret
         net_return = gross_return - cost
         self.returns_history.append(net_return)
 
-        # 4. Update portfolio equity, balance & incremental drawdown
         self.balance = self.balance * (1.0 + net_return)
         self.peak_equity = max(self.peak_equity, self.balance)
         drawdown = (self.peak_equity - self.balance) / (self.peak_equity + 1e-9)
         delta_dd = max(0.0, drawdown - self._prev_drawdown)
         self._prev_drawdown = drawdown
 
-        # 5. Reward formulation (online DSR + incremental drawdown penalty)
         reward = self._calculate_reward(net_return, delta_dd, position_delta)
 
-        # Update position
         if action != self.position:
             self.position = action
             self.entry_price = next_price if action != 0 else 0.0

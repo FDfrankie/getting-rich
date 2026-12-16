@@ -51,15 +51,56 @@ def trade_when_mask(
     exit_trigger: FrameOrSeries | None = None,
 ) -> FrameOrSeries:
     """Causal equivalent of BRAIN trade_when(trigger, signal, exit_trigger)."""
-    trig = trigger.astype("boolean").fillna(False).astype(bool)
     if isinstance(signal, pd.DataFrame):
         sig = signal.apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
     else:
         sig = pd.to_numeric(signal, errors="coerce").replace([np.inf, -np.inf], np.nan)
-    out = sig.where(trig)
+    _p337_marker = "P337_TURNOVER_CONTROL_DUP_INDEX_GUARD"
+    _p342_marker = "P342_TURNOVER_CONTROL_DUP_NONE_GUARD"
+    _p378_marker = "P378_TURNOVER_CONTROL_BOOL_MASK_AND_DUP_COL_GUARD"
+    if not sig.index.is_unique:
+        sig = sig[~sig.index.duplicated(keep="last")]
+    if isinstance(sig, pd.DataFrame) and not sig.columns.is_unique:
+        sig = sig.loc[:, ~sig.columns.duplicated(keep="last")]
+    if trigger is None:
+        return sig.fillna(0.0) * 0.0
+    def _to_bool_mask(obj: FrameOrSeries) -> FrameOrSeries:
+        try:
+            res = obj.astype("boolean").fillna(False).astype(bool)
+        except (TypeError, ValueError):
+            if isinstance(obj, pd.DataFrame):
+                num = obj.apply(pd.to_numeric, errors="coerce").fillna(0.0)
+            else:
+                num = pd.to_numeric(obj, errors="coerce").fillna(0.0)
+            res = num != 0.0
+        if not res.index.is_unique:
+            res = res[~res.index.duplicated(keep="last")]
+        if isinstance(res, pd.DataFrame) and not res.columns.is_unique:
+            res = res.loc[:, ~res.columns.duplicated(keep="last")]
+        return res
+    trig = _to_bool_mask(trigger)
+    if isinstance(sig, pd.DataFrame) and isinstance(trig, pd.DataFrame):
+        if not trig.index.equals(sig.index) or not trig.columns.equals(sig.columns):
+            trig = trig.reindex(index=sig.index, columns=sig.columns, fill_value=False)
+    elif not trig.index.equals(sig.index):
+        trig = trig.reindex(sig.index, fill_value=False)
+    if isinstance(sig, pd.DataFrame) and isinstance(trig, pd.Series):
+        out = sig.where(trig, axis=0)
+    else:
+        out = sig.where(trig)
     if exit_trigger is not None:
-        exit_mask = exit_trigger.astype("boolean").fillna(False).astype(bool)
-        out = out.where(~exit_mask, 0.0)
+        exit_mask = _to_bool_mask(exit_trigger)
+        if not exit_mask.index.is_unique:
+            exit_mask = exit_mask[~exit_mask.index.duplicated(keep="last")]
+        if isinstance(out, pd.DataFrame) and isinstance(exit_mask, pd.DataFrame):
+            if not exit_mask.index.equals(out.index) or not exit_mask.columns.equals(out.columns):
+                exit_mask = exit_mask.reindex(index=out.index, columns=out.columns, fill_value=False)
+        elif not exit_mask.index.equals(sig.index):
+            exit_mask = exit_mask.reindex(sig.index, fill_value=False)
+        if isinstance(out, pd.DataFrame) and isinstance(exit_mask, pd.Series):
+            out = out.where(~exit_mask, 0.0, axis=0)
+        else:
+            out = out.where(~exit_mask, 0.0)
     return out.ffill().fillna(0.0)
 
 

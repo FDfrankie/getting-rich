@@ -66,14 +66,28 @@ class ModelManifest:
             "metrics": self.metrics,
         }
 
+    _P327_OBS_GOV_HARDENED = True
+
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> ModelManifest:
+        raw_name = data["model_name"]
+        raw_ver = data["version"]
+        raw_sha = data["weights_sha256"]
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ValueError("model_name must be a non-empty string")
+        if not isinstance(raw_ver, str) or not raw_ver.strip():
+            raise ValueError("version must be a non-empty string")
+        if not isinstance(raw_sha, str) or not raw_sha.strip():
+            raise ValueError("weights_sha256 must be a non-empty string")
+        raw_wo = data.get("weights_only", True)
+        if not isinstance(raw_wo, bool):
+            raise TypeError("weights_only must be a boolean")
         return cls(
-            model_name=data["model_name"],
-            version=data["version"],
-            weights_sha256=data["weights_sha256"],
+            model_name=raw_name.strip(),
+            version=raw_ver.strip(),
+            weights_sha256=raw_sha.strip(),
             framework=data.get("framework", "pytorch"),
-            weights_only=data.get("weights_only", True),
+            weights_only=raw_wo,
             training_date=data.get("training_date"),
             author=data.get("author"),
             metrics=(dict(data["metrics"]) if isinstance(data.get("metrics"), dict) else {}),
@@ -269,11 +283,13 @@ def validate_model_manifest(
 
     Old manifests that omit explicit approval are quarantined intentionally.
     """
+    if model_path is None or not str(model_path).strip():
+        return ManifestDecision(False, "MODEL_MISSING", "empty model_path", {})
     model = Path(model_path)
     manifest_path = resolve_manifest_path(model)
-    if not model.exists():
+    if not model.exists() or not model.is_file():
         return ManifestDecision(False, "MODEL_MISSING", str(model), {})
-    if not manifest_path.exists():
+    if not manifest_path.exists() or not manifest_path.is_file():
         return ManifestDecision(False, "MANIFEST_MISSING", str(manifest_path), {})
     try:
         raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

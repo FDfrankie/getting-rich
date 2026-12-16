@@ -64,12 +64,10 @@ def test_daily_sim_budget_pacer_8000_rate_and_5000_active_cap() -> None:
     assert d0["allow_stage1"] is True
     assert d0["sleep_sec"] == 0.0
 
-    # Ahead of 333/hr pace after 1 hour (600 sims > 333 + 100)
     d_fast = pacer.evaluate(est_date="2026-12-12", daily_sims_done=600, now_mono=4600.0)
     assert d_fast["allow_stage1"] is True
     assert d_fast["sleep_sec"] > 0.0
 
-    # At 5,000 active cap: blind Stage-1 pauses, but high-priority rescues still bypass
     d_cap = pacer.evaluate(est_date="2026-12-12", daily_sims_done=5000, is_high_priority=False, now_mono=50000.0)
     assert d_cap["allow_stage1"] is False
     d_rescue = pacer.evaluate(est_date="2026-12-12", daily_sims_done=5000, is_high_priority=True, now_mono=50000.0)

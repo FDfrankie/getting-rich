@@ -49,10 +49,8 @@ class BitunixClient:
         self.api_key = api_key if api_key is not None else self._settings.bitunix_api_key
         self.api_secret = api_secret if api_secret is not None else self._settings.bitunix_api_secret
         self.base_url = base_url.rstrip("/")
-        # 由 Settings 注入判定 is_live，不得再用 bool(api_key) 判定
         self.is_live = self._settings.trading_mode == TradingMode.BITUNIX_LIVE
 
-        # 實盤尚未填寫 Key 時的沙盒保險箱
         self._simulated_balance = {"USDT": 20000.0, "BTC": 0.0, "ETH": 0.0}
         self._simulated_positions = []
         self._simulated_orders = []
@@ -155,7 +153,6 @@ class BitunixClient:
         try:
             import requests
 
-            # P137: Bitunix v1 /api/v1/futures/account requires marginCoin=USDT in signed query params
             params = {"marginCoin": "USDT"}
             qs = "&".join(f"{k}={v}" for k, v in sorted(params.items()))
             url = f"{self.base_url}/api/v1/futures/account?{qs}"
@@ -405,11 +402,9 @@ class BitunixClient:
                 "message": f"[Bitunix 預備撮合] {order_type} {side} {norm_amount} {symbol} @ {exec_price:.2f} (實盤備便待命)",
             }
 
-        # 實盤發送真實 API 委託
         try:
             import requests
 
-            # P137: Bitunix Futures v1 string protocol (side=BUY/SELL, orderType=LIMIT/MARKET, tradeSide=OPEN/CLOSE)
             url = f"{self.base_url}/api/v1/futures/trade/place_order"
             payload: dict[str, Any] = {
                 "symbol": clean_symbol,
@@ -512,8 +507,6 @@ class BitunixClient:
             "message": f"[Bitunix 實盤] 已結清所有部位 ({count} 筆持倉已處理)",
         }
 
-    # P118_BITUNIX_CLASS_METHODS_FIXED
-    # --- P108 Live Execution Completeness Additions ---
     def _signed_get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         if not self.is_live:
             return {"code": 0, "data": [], "simulated": True}

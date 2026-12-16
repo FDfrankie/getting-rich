@@ -35,11 +35,15 @@ def compute_conformal_var_leverage_cap(
     """Regime-weighted Conformal 97.5% Tail-Risk VaR dynamic leverage cap."""
     import numpy as np
 
-    try:
-        arr = np.asarray([] if returns_series is None else list(returns_series), dtype=np.float64)
-        arr = arr[np.isfinite(arr)]
-    except Exception:
-        arr = np.asarray([], dtype=np.float64)
+    _cvar_vals = []
+    if returns_series is not None:
+        try:
+            for _item in returns_series:
+                if _is_finite_number(_item):
+                    _cvar_vals.append(float(_item))
+        except Exception:
+            _cvar_vals = []
+    arr = np.asarray(_cvar_vals, dtype=np.float64)
 
     n = int(len(arr))
     if n < 5:
@@ -251,7 +255,10 @@ class PortfolioRiskAllocator:
         ):
             return PortfolioAllocationDecision(False, symbol, 0.0, "NON_FINITE_INPUT")
 
+        _p336_marker = "P336_ALLOCATOR_EMPTY_SYMBOL_GUARD"
         norm_sym = _normalize_symbol(symbol)
+        if not norm_sym:
+            return PortfolioAllocationDecision(False, symbol, 0.0, "EMPTY_SYMBOL")
         norm_positions: dict[str, float] = {}
         for k, v in (active_positions_notional or {}).items():
             if not _is_finite_number(v):
@@ -269,10 +276,13 @@ class PortfolioRiskAllocator:
 
         current_sym = abs(norm_positions.get(norm_sym, 0.0))
         req = max(0.0, float(requested_notional_usdt))
+        # P320_PORTFOLIO_REGIME_EXEC_HARDENING
 
         if is_reduce_only:
             if current_sym <= 0.0:
                 return PortfolioAllocationDecision(False, symbol, 0.0, "REDUCE_ONLY_NO_POSITION")
+            if req <= 0.0:
+                return PortfolioAllocationDecision(False, symbol, 0.0, "REDUCE_ONLY_NON_POSITIVE")
             return PortfolioAllocationDecision(
                 allowed=True,
                 symbol=symbol,
@@ -306,6 +316,8 @@ class PortfolioRiskAllocator:
                 _logger.warning("notify_alert failed for CRYPTO_HARD_DRAWDOWN (%s): %s", symbol, _alert_exc)
             return PortfolioAllocationDecision(False, symbol, 0.0, "DRAWDOWN_OR_REDUCING_BLOCK_NEW_RISK")
 
+        if req <= 0.0:
+            return PortfolioAllocationDecision(False, symbol, 0.0, "NON_POSITIVE_REQUEST")
         if req > 0.0:
             if corr_matrix:
                 corr_adj = apply_correlation_discount(
@@ -325,13 +337,15 @@ class PortfolioRiskAllocator:
                     proposed_side=proposed_side,
                 )
                 var_cap_notional = self.total_equity_usdt * float(cvar_info["leverage_cap"])
-                req = min(req, var_cap_notional)
+                eff_var_cap = var_cap_notional if allow_pyramid_leverage else max(0.0, var_cap_notional - current_sym)
+                req = min(req, eff_var_cap)
 
         if self.total_equity_usdt <= 0:
             return PortfolioAllocationDecision(False, symbol, 0.0, "ZERO_EQUITY")
 
         open_syms = {k for k, v in norm_positions.items() if abs(v) >= DEFAULT_DUST_NOTIONAL_USDT}
-        _slot_exempt = {_normalize_symbol(s) for s in (slot_exempt_symbols or ()) if str(s or '').strip()}
+        _exempt_iter = [slot_exempt_symbols] if isinstance(slot_exempt_symbols, str) else (slot_exempt_symbols or ())
+        _slot_exempt = {_normalize_symbol(s) for s in _exempt_iter if str(s or '').strip()}
         counted_open_syms = {k for k in open_syms if k not in _slot_exempt}
         if norm_sym not in open_syms and norm_sym not in _slot_exempt and len(counted_open_syms) >= self.max_open_positions:
             return PortfolioAllocationDecision(
@@ -404,9 +418,9 @@ def compute_hrp_herc_weights(
     if len(symbols) == 1:
         return {symbols[0]: 1.0}
     n = min(len(clean_matrix[s]) for s in symbols)
-    shrink_f = max(0.0, min(1.0, _safe_finite_float(shrinkage, 0.25)))
-    min_w = max(0.0, _safe_finite_float(min_weight, 0.0))
-    max_w = max(min_w, _safe_finite_float(max_weight, 1.0))
+    shrink_f = max(0.0, min(1.0, _safe_finite_float(shrinkage, 0.20)))
+    min_w = max(0.0, _safe_finite_float(min_weight, 0.05))
+    max_w = max(min_w, _safe_finite_float(max_weight, 0.65))
     means = {s: sum(clean_matrix[s][-n:]) / n for s in symbols}
     variances = {}
     for s in symbols:

@@ -19,6 +19,8 @@ def triple_barrier_outcomes(
         return pd.Series(dtype=int)
     if not close.index.is_unique:
         close = close[~close.index.duplicated(keep="last")]
+    if not close.index.is_monotonic_increasing:
+        close = close.sort_index()
     if not vol.index.is_unique:
         vol = vol[~vol.index.duplicated(keep="last")]
     pt_m = (
@@ -84,12 +86,16 @@ def regime_split_sharpe_gate(
         if (not isinstance(min_regime_sharpe, bool) and isinstance(min_regime_sharpe, (int, float)) and np.isfinite(min_regime_sharpe))
         else 0.50
     )
+    _p337_marker = "P337_PRE_SCREEN_DUP_INDEX_GUARD"
+    r_s = pd.to_numeric(strategy_returns, errors="coerce").rename("r")
+    if not r_s.index.is_unique:
+        r_s = r_s[~r_s.index.duplicated(keep="last")]
+    v_s = pd.to_numeric(market_vol, errors="coerce").rename("v")
+    if not v_s.index.is_unique:
+        v_s = v_s[~v_s.index.duplicated(keep="last")]
     aligned = (
         pd.concat(
-            [
-                pd.to_numeric(strategy_returns, errors="coerce").rename("r"),
-                pd.to_numeric(market_vol, errors="coerce").rename("v"),
-            ],
+            [r_s, v_s],
             axis=1,
         )
         .replace([np.inf, -np.inf], np.nan)

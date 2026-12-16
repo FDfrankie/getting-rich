@@ -29,10 +29,6 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-# ==============================================================================
-# 1. Differentiable Sharpe Ratio Loss (Soft Sharpe Loss)
-# ==============================================================================
-
 
 class SoftSharpeLoss(nn.Module):
     """
@@ -80,11 +76,9 @@ class SoftSharpeLoss(nn.Module):
         pos = positions.view(-1)
         ret = forward_returns.view(-1)
 
-        # Portfolio period returns
         p_ret = pos * ret - self.risk_free_rate
 
         mean_ret = torch.mean(p_ret)
-        # Unbiased variance calculation
         var_ret = torch.var(p_ret, unbiased=True)
         std_ret = torch.sqrt(var_ret + self.eps)
 
@@ -106,11 +100,6 @@ def numpy_sharpe_ratio(
     var_ret = np.var(p_ret, ddof=1)
     std_ret = np.sqrt(var_ret + eps)
     return float((mean_ret / std_ret) * np.sqrt(annualization_factor))
-
-
-# ==============================================================================
-# 2. Differentiable Rank IC Loss (Soft Spearman Rank Correlation)
-# ==============================================================================
 
 
 class SoftRankICLoss(nn.Module):
@@ -138,12 +127,8 @@ class SoftRankICLoss(nn.Module):
         Computes soft ranks for a 1D tensor of shape (N,).
         Returns soft ranks of shape (N,).
         """
-        # x: (N, 1)
         x = x.view(-1, 1)
-        # Pairwise diff: diff[i, j] = x[i] - x[j]
         diff = x - x.t()
-        # Soft ranking: sigmoid(diff / temperature)
-        # sum along dim=1 gives how many elements x[i] is greater than
         ranks = 1.0 + torch.sum(torch.sigmoid(diff / self.temperature), dim=1)
         return ranks
 
@@ -171,7 +156,6 @@ class SoftRankICLoss(nn.Module):
         pred_ranks = self._soft_rank(pred)
         tgt_ranks = self._soft_rank(tgt)
 
-        # Pearson correlation between soft ranks
         pred_mean = torch.mean(pred_ranks)
         tgt_mean = torch.mean(tgt_ranks)
 
@@ -198,7 +182,6 @@ def numpy_rank_ic(predictions: np.ndarray, targets: np.ndarray) -> float:
         corr, _ = spearmanr(pred, tgt)
         return float(corr) if not np.isnan(corr) else 0.0
     except ImportError:
-        # Fallback ranking using numpy without scipy dependency
         def get_ranks(arr):
             order = np.argsort(arr)
             ranks = np.empty_like(order, dtype=float)
@@ -211,11 +194,6 @@ def numpy_rank_ic(predictions: np.ndarray, targets: np.ndarray) -> float:
         r_tgt = (r_tgt - np.mean(r_tgt)) / (np.std(r_tgt) + 1e-9)
         corr = np.mean(r_pred * r_tgt)
         return float(corr) if not np.isnan(corr) else 0.0
-
-
-# ==============================================================================
-# 3. Bayesian Conditional Probability Loss (Regime-Switching Focal Loss)
-# ==============================================================================
 
 
 class BayesianConditionalLoss(nn.Module):
@@ -281,31 +259,21 @@ class BayesianConditionalLoss(nn.Module):
         probs = torch.sigmoid(logits)
         probs = torch.clamp(probs, self.eps, 1.0 - self.eps)
 
-        # p_t: probability of true class
         p_t = targets * probs + (1.0 - targets) * (1.0 - probs)
         alpha_t = targets * self.alpha + (1.0 - targets) * (1.0 - self.alpha)
 
-        # Focal modulating factor
         focal_weight = alpha_t * torch.pow(1.0 - p_t, self.gamma)
 
-        # Cross entropy
         bce = -torch.log(p_t)
 
-        # Regime volatility modulation (Bayesian uncertainty weighting)
         if regime_volatility is not None:
             reg_vol = regime_volatility.view(-1).float()
-            # In higher regime volatility, downscale noisy spikes or adapt weights
             regime_weight = torch.exp(-self.vol_scale * (reg_vol - 1.0).clamp(min=-1.0, max=2.0))
         else:
             regime_weight = 1.0
 
         loss = regime_weight * focal_weight * bce
         return torch.mean(loss)
-
-
-# ==============================================================================
-# 4. Latent Space Representation Autoencoder Loss
-# ==============================================================================
 
 
 class LatentRepresentationLoss(nn.Module):
@@ -347,10 +315,8 @@ class LatentRepresentationLoss(nn.Module):
         target_ret : Optional[torch.Tensor]
             Target future return.
         """
-        # 1. Feature reconstruction loss (Smooth L1 / Huber)
         recon_loss = F.smooth_l1_loss(recon_x, x, reduction="mean")
 
-        # 2. KL Divergence: -0.5 * sum(1 + log(sigma^2) - mu^2 - sigma^2)
         kl_loss = -0.5 * torch.mean(1.0 + logvar - mu.pow(2) - logvar.exp())
 
         total_loss = recon_loss + self.beta_kl * kl_loss
@@ -359,7 +325,6 @@ class LatentRepresentationLoss(nn.Module):
             "kl_loss": float(kl_loss.item()),
         }
 
-        # 3. Optional directional loss
         if pred_ret is not None and target_ret is not None:
             dir_loss = F.mse_loss(pred_ret.view(-1), target_ret.view(-1))
             total_loss += self.lambda_dir * dir_loss

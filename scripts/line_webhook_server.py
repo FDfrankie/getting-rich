@@ -14,6 +14,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
@@ -71,7 +72,7 @@ class LineWebhookHandler(BaseHTTPRequestHandler):
 
     def _is_loopback(self) -> bool:
         ip = str((self.client_address or ("",))[0] or "")
-        if ip not in ("127.0.0.1", "::1", "localhost"):
+        if ip not in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"):
             return False
         hdrs = getattr(self, "headers", None)
         if hdrs:
@@ -83,8 +84,14 @@ class LineWebhookHandler(BaseHTTPRequestHandler):
     def _resolve_cors_origin(self) -> str:
         hdrs = getattr(self, "headers", None)
         origin = str((hdrs.get("Origin") if hdrs else "") or "").strip()
-        if origin == _DEFAULT_CORS_ORIGIN or origin.startswith("http://127.0.0.1:") or origin.startswith("http://localhost:"):
+        if origin == _DEFAULT_CORS_ORIGIN:
             return origin
+        try:
+            parsed = urlparse(origin)
+            if parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost") and parsed.port is not None and not parsed.path and not parsed.query:
+                return origin
+        except Exception:
+            pass
         return _DEFAULT_CORS_ORIGIN
 
     def _send_cors_headers(self) -> None:
@@ -102,7 +109,10 @@ class LineWebhookHandler(BaseHTTPRequestHandler):
         if cors:
             self._send_cors_headers()
         self.end_headers()
-        self.wfile.write(out)
+        try:
+            self.wfile.write(out)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
 
     def do_OPTIONS(self) -> None:
         clean_path = self.path.split("?", 1)[0].rstrip("/")
@@ -131,6 +141,10 @@ class LineWebhookHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         clean_path = self.path.split("?", 1)[0].rstrip("/")
+        te = str(self.headers.get("Transfer-Encoding") or "").lower()
+        if "chunked" in te and not self.headers.get("Content-Length"):
+            self._send_json(411, {"ok": False, "error": "length_required"}, cors=(clean_path == "/labs_ingest"))
+            return
         if clean_path == "/labs_ingest":
             if not self._is_loopback():
                 self._send_json(403, {"ok": False, "error": "loopback_only"}, cors=True)
@@ -189,14 +203,56 @@ class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
         super().server_bind()
 
 
+def _probe_local_health(host: str, port: int, timeout_s: float = 1.5) -> bool:
+    import urllib.request
+    probe_host = "127.0.0.1" if str(host or "").strip() in ("", "0.0.0.0", "::") else str(host).strip()
+    try:
+        with urllib.request.urlopen(f"http://{probe_host}:{port}/health", timeout=timeout_s) as resp:
+            return 200 <= int(getattr(resp, "status", 200)) < 300
+    except Exception:
+        return False
+
+
+def _bind_server_with_retry(
+    host: str,
+    port: int,
+    *,
+    server_factory=ExclusiveThreadingHTTPServer,
+    handler_cls=LineWebhookHandler,
+    health_probe=_probe_local_health,
+    max_wait_s: float = 20.0,
+    retry_interval_s: float = 1.0,
+    sleep_fn=None,
+):
+    import time
+    _p373_m = "P373_WEBHOOK_BIND_RETRY_HEALTH_CHECK"
+    _ = _p373_m
+    sleeper = sleep_fn or time.sleep
+    deadline = time.monotonic() + max(0.0, float(max_wait_s))
+    last_exc: OSError | None = None
+    while True:
+        try:
+            return server_factory((host, port), handler_cls)
+        except OSError as exc:
+            last_exc = exc
+            if health_probe(host, port):
+                print(f"[LINE_WEBHOOK] Port {host}:{port} already served by healthy instance ({exc}); exiting.", flush=True)
+                return None
+            if time.monotonic() >= deadline:
+                raise last_exc
+            sleeper(max(0.01, float(retry_interval_s)))
+
+
 def main() -> int:
     load_quant_dotenv(BASE_DIR, override=False)
     host = os.getenv("LINE_WEBHOOK_HOST", "127.0.0.1")
     port = _parse_port(os.getenv("LINE_WEBHOOK_PORT"), default=8788)
     try:
-        srv = ExclusiveThreadingHTTPServer((host, port), LineWebhookHandler)
+        srv = _bind_server_with_retry(host, port, max_wait_s=20.0, retry_interval_s=1.0)
     except OSError as exc:
-        print(f"[LINE_WEBHOOK] Port {host}:{port} already in use ({exc}); another instance is serving. Exiting.", flush=True)
+        print(f"[LINE_WEBHOOK] Failed to bind {host}:{port} after retry ({exc}).", file=sys.stderr, flush=True)
+        return 1
+    if srv is None:
         return 0
     print(f"[LINE_WEBHOOK] Listening on http://{host}:{port}/line/webhook", flush=True)
     with srv:

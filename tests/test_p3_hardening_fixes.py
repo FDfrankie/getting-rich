@@ -20,7 +20,6 @@ class TestP3HardeningFixes(unittest.TestCase):
     def test_ensure_schema_from_ddl_migrates_legacy_tables_idempotently(self) -> None:
         """Simulate legacy SQLite tables missing newer columns (exact class of bug as submit_failed_count)."""
         conn = sqlite3.connect(":memory:")
-        # Legacy table with only 2 columns and an existing row
         conn.execute("CREATE TABLE legacy_metrics (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
         conn.execute("INSERT INTO legacy_metrics (id, name) VALUES (1, 'seed_a')")
         conn.commit()
@@ -40,13 +39,11 @@ class TestP3HardeningFixes(unittest.TestCase):
             set(migrated["legacy_metrics"]),
             {"submit_failed_count", "last_error", "score"},
         )
-        # Verify existing row survived and new columns are queryable
         row = conn.execute(
             "SELECT id, name, submit_failed_count, last_error, score FROM legacy_metrics WHERE id = 1"
         ).fetchone()
         self.assertEqual(row, (1, "seed_a", 0, None, 0.0))
 
-        # Second run must be a no-op (idempotent)
         migrated_again = ensure_schema_from_ddl(conn, ddl)
         self.assertEqual(migrated_again, {})
         conn.close()

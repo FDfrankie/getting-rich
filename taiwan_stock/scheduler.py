@@ -11,9 +11,8 @@ except ImportError:
 from taiwan_stock.config import WEBHOOK_SETTINGS
 from taiwan_stock.report_generator import ReportGenerator
 
-# 雙時段排程 (Asia/Taipei 時區)
-MORNING_SCHEDULE_TIME = "08:00"  # 早上盤前 08:00
-AFTERNOON_SCHEDULE_TIME = "16:30"  # 下午盤後 16:30
+MORNING_SCHEDULE_TIME = "08:00"
+AFTERNOON_SCHEDULE_TIME = "16:30"
 
 
 def scheduled_job(session_type: str = "盤前晨報"):
@@ -44,7 +43,6 @@ def main():
     print(f"   2. 早上盤前晨報：每日 【{MORNING_SCHEDULE_TIME}】")
     print("=" * 60)
 
-    # 註冊雙時段定時排程
     if BlockingScheduler is None or CronTrigger is None:
         raise RuntimeError("APScheduler is required for timezone-safe scheduling (Asia/Taipei)")
     sched = BlockingScheduler(timezone=_TAIPEI_TZ)

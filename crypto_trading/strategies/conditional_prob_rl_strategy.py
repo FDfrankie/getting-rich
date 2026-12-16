@@ -27,8 +27,6 @@ from crypto_trading.strategies.momentum_breakout import BaseStrategy
 
 ACTIONS: tuple[float, ...] = (-1.0, -0.5, 0.0, 0.5, 1.0)
 
-# P52 High-Conviction Low-Turnover presets:
-# (htf_mult, short_h, long_h, halflife_bars, cooldown, min_hold, tp_atr, sl_atr, cusum_atr_mult, min_move_cost_ratio, min_edge)
 TIMEFRAME_PRESETS: dict[str, tuple[int, int, int, float, int, int, float, float, float, float, float]] = {
     "1m": (15, 20, 60, 720.0, 45, 20, 5.0, 2.5, 2.20, 7.0, 0.0018),
     "3m": (20, 16, 48, 480.0, 24, 12, 4.5, 2.2, 1.80, 6.0, 0.0015),
@@ -115,7 +113,6 @@ class BeliefStateContextualRLPolicy:
 
     def q_values(self, state_vec: np.ndarray, current_pos: float) -> np.ndarray:
         raw_q = self.weights @ state_vec
-        # P97 Fix: online_finetune_step already trains on net-of-cost reward; apply turnover_penalty only at inference
         switch_cost = np.array(
             [abs(a - current_pos) * (0.5 * self.turnover_penalty) for a in self.actions],
             dtype=np.float64,
@@ -163,7 +160,7 @@ class ConditionalProbRLStrategy(BaseStrategy):
         short_horizon: int | None = None,
         long_horizon: int | None = None,
         halflife_bars: float | None = None,
-        fee_roundtrip: float | None = None,  # Realistic blended RT: 8 bps (2 bps Maker entry + 6 bps Taker/slip SL)
+        fee_roundtrip: float | None = None,
         maker_mode: bool = True,
         prior_strength: float = 18.0,
         min_history_bars: int = 160,
@@ -218,21 +215,17 @@ class ConditionalProbRLStrategy(BaseStrategy):
             ema_slow = close.ewm(span=72, adjust=False, min_periods=72).mean()
             return ((ema_fast - ema_slow) / (atr.replace(0, np.nan) * 4.0)).fillna(0.0)
 
-        # Group indices into non-overlapping HTF blocks: block_id = idx // htf_mult
-        # For any bar i in block b, only completed blocks <= b - 1 are visible!
         vals = close.to_numpy(dtype=np.float64)
         n_blocks = (n + htf_mult - 1) // htf_mult
         htf_close = np.full(n_blocks, np.nan, dtype=np.float64)
         for b in range(n_blocks):
             end_i = min((b + 1) * htf_mult - 1, n - 1)
-            # Only treat block as completed when full htf_mult bars exist
             if (b + 1) * htf_mult <= n:
                 htf_close[b] = vals[end_i]
 
         htf_s = pd.Series(htf_close)
         htf_ema_fast = htf_s.ewm(span=8, adjust=False, min_periods=4).mean()
         htf_ema_slow = htf_s.ewm(span=24, adjust=False, min_periods=8).mean()
-        # Strict 1-period shift on HTF series (MDPI 2026 causal MTF rule)
         htf_diff_shifted = (htf_ema_fast - htf_ema_slow).shift(1).to_numpy(dtype=np.float64)
 
         expanded = np.zeros(n, dtype=np.float64)
@@ -260,25 +253,21 @@ class ConditionalProbRLStrategy(BaseStrategy):
         atr = tr.rolling(20, min_periods=10).mean()
         atr_pct = (atr / close.replace(0, np.nan)).fillna(0.002)
 
-        # RSI 14
         delta = close.diff()
         gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
         loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
         rs = gain / loss.replace(0, np.nan)
         rsi = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
 
-        # Causal HTF trend + local micro trend
         htf_trend_z = self._compute_causal_htf_trend(close, atr, self.htf_mult)
         ema_fast = close.ewm(span=12, adjust=False, min_periods=12).mean()
         ema_slow = close.ewm(span=36, adjust=False, min_periods=36).mean()
         micro_trend_z = ((ema_fast - ema_slow) / (atr.replace(0, np.nan) * 3.0)).fillna(0.0)
         trend_z = (0.65 * htf_trend_z + 0.35 * micro_trend_z).clip(-4.0, 4.0)
 
-        # Volatility regime (price-level agnostic)
         vol_med = atr_pct.rolling(120, min_periods=20).median().replace(0, np.nan)
         vol_regime = ((atr_pct / vol_med) - 1.0).fillna(0.0).clip(-2.0, 4.0)
 
-        # Candlestick anatomy (pure causal)
         bar_range = (high - low).replace(0, np.nan)
         body = (close - open_p).abs()
         body_ratio = (body / bar_range).fillna(0.0).clip(0.0, 1.0)
@@ -287,7 +276,6 @@ class ConditionalProbRLStrategy(BaseStrategy):
         upper_wick_ratio = (upper_wick / bar_range).fillna(0.0).clip(0.0, 1.0)
         lower_wick_ratio = (lower_wick / bar_range).fillna(0.0).clip(0.0, 1.0)
 
-        # Volume Z-score & Rolling VWAP deviation
         vol_mean = vol.rolling(30, min_periods=10).mean()
         vol_std = vol.rolling(30, min_periods=10).std().replace(0, np.nan)
         vol_z = ((vol - vol_mean) / vol_std).fillna(0.0).clip(-3.0, 5.0)
@@ -297,7 +285,6 @@ class ConditionalProbRLStrategy(BaseStrategy):
         vwap = (pv_roll / v_roll).fillna(close)
         vwap_dev_atr = ((close - vwap) / atr.replace(0, np.nan)).fillna(0.0).clip(-4.0, 4.0)
 
-        # Order Flow Imbalance (OFI): real Binance TakerBuyBaseVol when available, else close-location proxy
         taker_col = None
         for cand in ("TakerBuyBaseVol", "taker_buy_base_vol", "taker_buy_base_asset_volume"):
             if cand in out.columns:
@@ -311,7 +298,6 @@ class ConditionalProbRLStrategy(BaseStrategy):
             ofi_raw = clv * np.tanh(vol_z.clip(lower=0.0) + 0.5)
         ofi_ema = ofi_raw.ewm(span=3, adjust=False).mean().clip(-1.0, 1.0)
 
-        # Discrete candlestick patterns (Pin Bar Liquidity Sweep, Engulfing, Momentum Breakout)
         prev_bear = prev_c < prev_o
         prev_bull = prev_c > prev_o
         curr_bull = close > open_p
@@ -341,7 +327,6 @@ class ConditionalProbRLStrategy(BaseStrategy):
             ),
         )
 
-        # Causal volatility-scaled CUSUM event trigger
         log_ret = np.log((close / prev_c.replace(0, np.nan)).clip(lower=1e-9)).fillna(0.0).to_numpy(dtype=np.float64)
         atr_pct_arr = atr_pct.to_numpy(dtype=np.float64)
         cusum_event = np.zeros(len(out), dtype=bool)
@@ -378,7 +363,6 @@ class ConditionalProbRLStrategy(BaseStrategy):
         ofi_lbl = np.where(ofi_ema > 0.20, "BUYFLOW", np.where(ofi_ema < -0.20, "SELLFLOW", "BAL"))
         vol_lbl = np.where(vol_regime > 0.25, "HIVOL", "NORM")
 
-        # Hierarchical keys: Coarse = HTF|CandlePattern, Fine = HTF|CandlePattern|OFI|Vol
         out["state_coarse"] = [f"{h}|{p}" for h, p in zip(htf_lbl, candle_pattern)]
         out["state_fine"] = [f"{h}|{p}|{o}|{v}" for h, p, o, v in zip(htf_lbl, candle_pattern, ofi_lbl, vol_lbl)]
         return out
@@ -574,7 +558,6 @@ class ConditionalProbRLStrategy(BaseStrategy):
             pl_s, ps_s, ev_s, fn_s = _query_posterior(fine_states[i], coarse_states[i], fine_s, coarse_s, glob_s)
             pl_l, ps_l, ev_l, fn_l = _query_posterior(fine_states[i], coarse_states[i], fine_l, coarse_l, glob_l)
 
-            # Triple-barrier expected value net of USDT-M round-trip fees
             tp_move = max(self.fee_roundtrip * 2.0, float(atr_pct[i]) * self.tp_atr_mult)
             sl_move = max(self.fee_roundtrip * 1.2, float(atr_pct[i]) * self.sl_atr_mult)
             p_long = 0.45 * pl_s + 0.55 * pl_l
@@ -591,7 +574,6 @@ class ConditionalProbRLStrategy(BaseStrategy):
             denom = max(float(atr_pct[i]) * math.sqrt(max(1.0, hl / 12.0)), 0.002)
             conf = float(min(1.0, (fn_s + fn_l) / (2.0 * self.prior_strength)))
 
-            # Minimum expected move vs fee wall (prevents scalping dead 1m/3m chop)
             expected_move = float(atr_pct[i]) * self.tp_atr_mult
             clears_cost_wall = expected_move >= (self.fee_roundtrip * self.min_expected_move_cost_ratio)
             cost_gate_pass[i] = clears_cost_wall
@@ -625,7 +607,6 @@ class ConditionalProbRLStrategy(BaseStrategy):
                 bars_since_trade += 1
                 continue
 
-            # For new entries from FLAT, require CUSUM or explicit candlestick pattern event + cost wall
             is_event_bar = (not self.use_cusum_filter) or bool(cusum_arr[i]) or (patterns[i] != "NEUTRAL")
             if pos == 0.0 and (not clears_cost_wall or not is_event_bar):
                 signals[i] = 0.0
@@ -646,7 +627,6 @@ class ConditionalProbRLStrategy(BaseStrategy):
                 else:
                     target_pos = pos
 
-            # P97 Fix: Apply all P53 entry guards to BOTH new entries (pos == 0) AND reversals (pos * target_pos < 0)
             _is_new_or_flip = (pos == 0.0 and target_pos != 0.0) or (pos * target_pos < 0.0)
             if self.maker_mode and _is_new_or_flip:
                 if target_pos > 0 and ofi_arr[i] < -0.75:
@@ -673,7 +653,6 @@ class ConditionalProbRLStrategy(BaseStrategy):
                 if ev_net_short < self.min_edge_threshold or p_short < 0.54 or ofi_arr[i] > 0.25:
                     target_pos = 0.0
 
-            # P97 Fix: Only run Conformal Half-Kelly sizing on new entries or reversals (prevents per-bar micro-churning fees!)
             if _is_new_or_flip and target_pos != 0.0:
                 edge_aligned = ev_net_long if target_pos > 0 else ev_net_short
                 ofi_aligned = ofi_arr[i] if target_pos > 0 else -ofi_arr[i]
@@ -688,7 +667,6 @@ class ConditionalProbRLStrategy(BaseStrategy):
                 vol_scale = min(1.0, 0.010 / float(atr_pct[i])) if atr_pct[i] > 0.012 else 1.0
                 target_pos = round(float(np.clip(target_pos * kelly_boost * vol_scale, -1.35, 1.35)), 2)
             elif (not _is_new_or_flip) and pos != 0.0 and target_pos != 0.0:
-                # Hold existing size steady without micro-rebalancing churn
                 target_pos = pos
 
             if abs(target_pos - pos) >= 0.25 or (target_pos == 0.0 and pos != 0.0):

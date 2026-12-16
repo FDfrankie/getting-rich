@@ -59,7 +59,6 @@ def _synth_panel(n_days: int = 160, n_stocks: int = 24, *, mom_coef: float = -0.
 
 def test_prescreener_uses_real_groups_blocks_chn_mom_trap_and_flips_strong_negative() -> None:
     panel = _synth_panel(mom_coef=-0.32)
-    # group_zscore + group_neutralize work cleanly via unified AST evaluator
     df_eval = evaluate_fastexpr_panel("group_zscore(rank(-returns), industry)", panel)
     assert df_eval.shape == panel["close"].shape
     assert int(df_eval.notna().sum().sum()) > 0
@@ -67,7 +66,6 @@ def test_prescreener_uses_real_groups_blocks_chn_mom_trap_and_flips_strong_negat
     assert has_unnegated_chn_momentum_trap("ts_sum(returns, 21)") is True
     assert has_unnegated_chn_momentum_trap("-ts_sum(returns, 21)") is False
 
-    # Strong negative PV edge (+momentum on mean-reverting series) auto-flips to -(...) instead of emitting negative Sharpe
     res = prescreen_candidates(
         ["ts_decay_linear(group_rank(returns, industry), 4)"],
         panel,
@@ -85,7 +83,6 @@ def test_prescreener_uses_real_groups_blocks_chn_mom_trap_and_flips_strong_negat
     assert res[0].expression.startswith("-(")
     assert res[0].local_sharpe > 0.75
 
-    # Unified LocalCrossSectionalScreener uses tightened defaults
     scr = LocalCrossSectionalScreener(panel=panel)
     assert scr.min_local_sharpe >= 0.80
 
@@ -137,7 +134,6 @@ def test_classify_verdict_and_near_miss_rescuer_flip_strong_negatives(monkeypatc
     assert "neg_sign_flip" in strategies
     assert "chn_robust_sign_flip" in strategies
 
-    # Load retroactive strong negatives from funnel_reference_db
     db_p = tmp_path / "vault.db"
     conn = sqlite3.connect(db_p)
     conn.execute(
@@ -160,7 +156,6 @@ def test_minmax_push_pull_and_regional_contextual_rl(monkeypatch, tmp_path: Path
         base_settings={"region": "CHN", "universe": "TOP2000U", "delay": 1, "neutralization": "SECTOR"},
     )
     with funnel._connect() as conn:
-        # Insert bad anchor and good anchor in CHN
         conn.execute(
             "INSERT INTO funnel_reference_db VALUES ('bad1', 'group_zscore(ts_regression(ts_backfill(mdl37_news, 5), returns, 60), subindustry)', 'skel_bad', ?, 'model37', 'reg_arm', 'STAGE1', 'B1', 'REJECTED', 'LOW_SHARPE', -2.80, -2.10, 0.15, -0.001, '2026-12-08T00:00:00Z')",
             (json.dumps({"region": "CHN"}),),
@@ -187,7 +182,6 @@ def test_minmax_push_pull_and_regional_contextual_rl(monkeypatch, tmp_path: Path
     )
     assert good_score > bad_score
 
-    # Verify contextual region RL + inverse polarity hint learning
     funnel.ingest_results([
         {
             "success": True,

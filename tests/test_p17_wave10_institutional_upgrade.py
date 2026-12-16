@@ -81,7 +81,6 @@ class TestP17Wave10InstitutionalUpgrade(unittest.TestCase):
         self.assertAlmostEqual(parsed["foreign_net_lots"], 1600.0)
         self.assertAlmostEqual(parsed["dealer_prop_lots"], 200.0)
         self.assertAlmostEqual(parsed["dealer_hedge_lots"], -1200.0)
-        # smart_institutional_lots = 1600 + 400 + 200 = 2200 (excludes -1200 mechanical hedge!)
         self.assertAlmostEqual(parsed["smart_institutional_lots"], 2200.0)
 
     def test_us_stock_pead_sue_and_form4_cluster_buy_strictly_pit(self) -> None:
@@ -94,7 +93,6 @@ class TestP17Wave10InstitutionalUpgrade(unittest.TestCase):
             {"end": "2024-12-31", "filed": "2025-02-01", "eps": 1.15},
             {"end": "2025-03-31", "filed": "2025-05-01", "eps": 1.20},
             {"end": "2025-06-30", "filed": "2025-08-01", "eps": 1.50},
-            # Future filing after as_of_date must be ignored!
             {"end": "2025-09-30", "filed": "2025-11-05", "eps": 9.99},
         ]
         sue = compute_pead_sue_score(records, as_of_date="2025-11-01")
@@ -104,8 +102,8 @@ class TestP17Wave10InstitutionalUpgrade(unittest.TestCase):
         filings = [
             {"filed": "2025-10-15", "transactionCode": "P", "insider_name": "CEO", "shares": 10000, "price": 50.0, "is_10b5_1": False},
             {"filed": "2025-10-20", "transactionCode": "P", "insider_name": "CFO", "shares": 5000, "price": 52.0, "is_10b5_1": False},
-            {"filed": "2025-10-22", "transactionCode": "M", "insider_name": "VP", "shares": 50000, "price": 10.0, "is_10b5_1": False},  # option exercise excluded
-            {"filed": "2025-11-10", "transactionCode": "P", "insider_name": "DIR", "shares": 9000, "price": 55.0, "is_10b5_1": False},  # future excluded
+            {"filed": "2025-10-22", "transactionCode": "M", "insider_name": "VP", "shares": 50000, "price": 10.0, "is_10b5_1": False},
+            {"filed": "2025-11-10", "transactionCode": "P", "insider_name": "DIR", "shares": 9000, "price": 55.0, "is_10b5_1": False},
         ]
         f4 = compute_form4_cluster_buy_score(filings, as_of_date="2025-11-01", lookback_days=30)
         self.assertEqual(f4["distinct_insiders"], 2)

@@ -59,7 +59,6 @@ def test_mode_a_cookie_saves_clears_lock_and_verifies_get_only(tmp_path: Path, m
     assert not auth_path.exists()
     assert not auth_lock.exists()
 
-    # Failure HTTP 401 returns non-zero
     class _FailSession:
         def get(self, url, headers=None, timeout=15.0):
             return SimpleNamespace(status_code=401, json=lambda: {})

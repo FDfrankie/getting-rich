@@ -26,8 +26,8 @@ def test_near_miss_skips_weak_alphas(tmp_path: Path) -> None:
 
 def test_near_miss_generates_sign_flip_and_decay_for_high_turnover_or_negative() -> None:
     miner = ContinuousAlphaMiner()
-    miner.has_tried_expression = lambda _expr: False  # type: ignore[method-assign]
-    miner.mark_expression_tried = lambda _expr: None  # type: ignore[method-assign]
+    miner.has_tried_expression = lambda _expr: False
+    miner.mark_expression_tried = lambda _expr: None
 
     variants = miner.generate_near_miss_refinements(
         "ts_delta(close, 3)",
@@ -51,8 +51,8 @@ def test_near_miss_generates_sign_flip_and_decay_for_high_turnover_or_negative()
 
 def test_near_miss_rotates_neutralization_for_borderline_sharpe() -> None:
     miner = ContinuousAlphaMiner()
-    miner.has_tried_expression = lambda _expr: False  # type: ignore[method-assign]
-    miner.mark_expression_tried = lambda _expr: None  # type: ignore[method-assign]
+    miner.has_tried_expression = lambda _expr: False
+    miner.mark_expression_tried = lambda _expr: None
 
     variants = miner.generate_near_miss_refinements(
         "rank(vwap - close)",

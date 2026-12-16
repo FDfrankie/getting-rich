@@ -20,12 +20,27 @@ from requests.adapters import HTTPAdapter
 _logger = logging.getLogger(__name__)
 
 
+_P322_NOTIFICATIONS_RESILIENCE_HARDENING = True
 def _safe_nonneg_float(val: Any, default: float) -> float:
+    if isinstance(val, bool):
+        return default
     try:
         f = float(val)
         return max(0.0, f) if math.isfinite(f) else default
     except (TypeError, ValueError):
         return default
+
+
+def _safe_pos_int(val: Any, default: int, *, minimum: int = 1) -> int:
+    if isinstance(val, bool):
+        return default
+    try:
+        f = float(val)
+        if math.isfinite(f):
+            return max(minimum, int(f))
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return default
 
 
 class SSRFBlockedError(requests.RequestException):
@@ -217,7 +232,7 @@ class AlertManager:
         sink: Callable[[AlertEvent], None] | None = None,
     ) -> None:
         self.cooldown_seconds = _safe_nonneg_float(cooldown_seconds, 60.0)
-        self._history: deque[AlertEvent] = deque(maxlen=max(10, int(max_history)))
+        self._history: deque[AlertEvent] = deque(maxlen=_safe_pos_int(max_history, 200, minimum=10))
         self._last_sent: dict[str, float] = {}
         self._inflight: set[str] = set()
         self._sink = sink
@@ -350,7 +365,7 @@ class AlertManager:
     def recent_alerts(self, limit: int = 50) -> list[AlertEvent]:
         with self._lock:
             items = list(self._history)
-        return items[-max(1, int(limit)) :]
+        return items[-_safe_pos_int(limit, 50, minimum=1) :]
 
 
 def send_webhook_notification(
@@ -400,7 +415,8 @@ def notify_alert(
     force: bool = False,
 ) -> bool:
     """Emit a deduplicated alert to ALERT_WEBHOOK_URL; safe no-op when webhook URL is unset."""
-    url = (webhook_url if webhook_url is not None else os.getenv("ALERT_WEBHOOK_URL", "")).strip()
+    raw_url = webhook_url if webhook_url is not None else os.getenv("ALERT_WEBHOOK_URL", "")
+    url = (raw_url if isinstance(raw_url, str) else "").strip()
     if not url:
         return False
     now = time.time()

@@ -80,7 +80,6 @@ def evaluate_signals_oos(df_sig: pd.DataFrame, tf: str, oos_start_idx: int, fee_
 
     close = sub["Close"].to_numpy(dtype=np.float64)
     sig = sub["signal"].to_numpy(dtype=np.float64)
-    # Causal execution: signal at bar t enters at bar t close, earns return of t -> t+1
     pos = sig[:-1]
     bar_ret = (close[1:] - close[:-1]) / np.where(close[:-1] == 0, 1.0, close[:-1])
     pos_prev = np.concatenate([[0.0], pos[:-1]])
@@ -120,7 +119,6 @@ def run_benchmark(symbols: list[str], output_dir: Path) -> dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
     results_by_tf: dict[str, dict[str, Any]] = {}
 
-    # Preload 1m data per symbol
     raw_by_sym = {sym: load_base_1m_csv(sym) for sym in symbols}
 
     for tf in TIMEFRAMES:
@@ -129,12 +127,10 @@ def run_benchmark(symbols: list[str], output_dir: Path) -> dict[str, Any]:
             df_tf = resample_ohlcv(df_1m, tf)
             oos_idx = max(40, len(df_tf) // 2)
 
-            # 1. Baseline MomentumBreakout
             mom = MomentumBreakoutStrategy()
             df_mom = mom.generate_signals(df_tf)
             m_mom = evaluate_signals_oos(df_mom, tf, oos_idx, fee_per_side=0.0001)
 
-            # 2. ConditionalProbTech (USDC 0% Maker + 1bps slip = 0.0001 per side, 0.0002 roundtrip)
             cond_maker = ConditionalProbTechStrategy(
                 horizon=3,
                 entry_prob=0.525 if tf in ("1m", "3m", "5m") else 0.535,
@@ -148,7 +144,6 @@ def run_benchmark(symbols: list[str], output_dir: Path) -> dict[str, Any]:
             df_cm = cond_maker.generate_signals(df_tf)
             m_cm = evaluate_signals_oos(df_cm, tf, oos_idx, fee_per_side=0.0001)
 
-            # 3. ConditionalProbTech (Taker 0.02% + 1bps slip = 0.0003 per side, 0.0006 roundtrip)
             cond_taker = ConditionalProbTechStrategy(
                 horizon=3,
                 entry_prob=0.535 if tf in ("1m", "3m", "5m") else 0.54,
@@ -201,7 +196,6 @@ def run_benchmark(symbols: list[str], output_dir: Path) -> dict[str, Any]:
             },
         }
 
-    # Rank only statistically usable combinations. Never recommend seven-trade results.
     viable = [
         (tf, results_by_tf[tf]["summary"]["cond_prob_maker"])
         for tf in TIMEFRAMES

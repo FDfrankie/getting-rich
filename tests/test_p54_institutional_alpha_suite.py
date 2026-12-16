@@ -36,14 +36,12 @@ def test_oi_price_quadrant_and_causal_merge() -> None:
     df = _make_ohlcv(100, seed=1)
     f_df = pd.DataFrame({"OpenTime": [df["OpenTime"].iloc[0], df["OpenTime"].iloc[50]], "FUNDING_RATE_8H": [0.0001, 0.0009]})
     enriched = enrich_ohlcv_with_derivatives(df, funding_df=f_df)
-    # Bar 49 must NOT see bar 50's funding spike (0.0009)
     assert abs(float(enriched.loc[49, "FUNDING_RATE_8H"]) - 0.0001) < 1e-9
     assert abs(float(enriched.loc[50, "FUNDING_RATE_8H"]) - 0.0009) < 1e-9
 
 
 def test_liquidity_sweep_and_cvd_divergence_detection() -> None:
     df = _make_ohlcv(120, seed=2, drift=0.0, vol=0.002)
-    # Craft textbook bullish stop-hunt sweep below 20-bar swing low with close back inside + positive taker buy absorption
     swing_min = float(df["Low"].iloc[60:80].min())
     df.loc[80, "Low"] = swing_min * 0.992
     df.loc[80, "Open"] = swing_min * 1.001
@@ -65,7 +63,7 @@ def test_partial_tp_50pct_locks_profit_before_reversal() -> None:
 
         def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
             out = df.copy()
-            out["ATR_PCT"] = 0.005  # 50 bps ATR -> partial TP at +1.0% (50500)
+            out["ATR_PCT"] = 0.005
             sig = np.zeros(len(out), dtype=float)
             sig[120:] = 1.0
             out["signal"] = sig
@@ -75,14 +73,13 @@ def test_partial_tp_50pct_locks_profit_before_reversal() -> None:
     close = np.full(n, 50000.0)
     high = np.full(n, 50040.0)
     low = np.full(n, 49960.0)
-    high[125] = 50600.0  # hits 50% Partial Maker TP (+1.0%) + arms Break-Even Lock on remaining 50%
+    high[125] = 50600.0
     close[125] = 50500.0
-    low[130] = 48500.0   # crashes -> remaining 50% exits at Break-Even Lock (+6 bps)!
+    low[130] = 48500.0
     close[130:] = 48600.0
     df = pd.DataFrame({"Open": close, "High": high, "Low": low, "Close": close, "Volume": np.full(n, 100.0)})
 
     m = simulate_walkforward_oos(df, _SingleLong(), label="PartialTP_Test", symbol="BTCUSDT", timeframe="3m", fee_one_way=0.0002, warmup_bars=110)
-    # 50% booked +1.0% (= +0.50% equity) and 50% exited at Break-Even -> MUST be solidly net positive!
     assert m.net_return_pct > 0.35, f"50% Partial TP failed to lock net profit: {m.net_return_pct}%"
 
 

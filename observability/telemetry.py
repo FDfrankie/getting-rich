@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hmac
 import json
 import logging
 import math
@@ -16,14 +17,32 @@ _DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "data_persistence"
 _QUARANTINED_STAGES = frozenset({"RESEARCH_ONLY", "QUARANTINED", "REJECTED", "ARCHIVED"})
 
 
+_P327_OBS_GOV_HARDENED = True
+
+
 def _safe_float(value: Any, default: float | None = 0.0) -> float | None:
-    if value is None:
+    if value is None or isinstance(value, bool):
         return default
     try:
         num = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return num if math.isfinite(num) else default
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(num):
+        return default
+    try:
+        return int(num)
+    except (TypeError, ValueError, OverflowError):
+        return default
 
 
 def build_platform_observability_report(
@@ -38,14 +57,19 @@ def build_platform_observability_report(
     tm = dict(trading_metrics or {})
     tw = dict(taiwan_metrics or {})
 
+    unknown_sub_cnt = _safe_int(bm.get("unknown_submission_count"), 0)
+    unknown_ord_cnt = _safe_int(tm.get("unknown_orders"), 0)
+    pos_mismatch_cnt = _safe_int(tm.get("position_mismatch"), 0)
+    tw_univ_cnt = _safe_int(tw.get("universe_size"), 0)
+
     degraded_components: list[dict[str, str]] = []
-    if int(bm.get("unknown_submission_count") or 0) > 0:
+    if unknown_sub_cnt > 0:
         degraded_components.append({"component": "BRAIN_SUBMISSION", "reason": "UNRESOLVED_UNKNOWN_SUBMISSION"})
     if not bool(mm.get("manifest_validity", True)):
         degraded_components.append({"component": "MODEL_GOVERNANCE", "reason": "INVALID_MODEL_MANIFEST"})
-    if int(tm.get("unknown_orders") or 0) > 0 or int(tm.get("position_mismatch") or 0) > 0:
+    if unknown_ord_cnt > 0 or pos_mismatch_cnt > 0:
         degraded_components.append({"component": "TRADING_RECONCILIATION", "reason": "UNKNOWN_ORDERS_OR_POSITION_MISMATCH"})
-    if int(tw.get("universe_size") or 0) < 200:
+    if tw_univ_cnt < 200:
         degraded_components.append({"component": "TAIWAN_UNIVERSE", "reason": "UNIVERSE_BELOW_200_SYMBOLS"})
 
     overall_status = "HEALTHY" if not degraded_components else "DEGRADED"
@@ -55,11 +79,11 @@ def build_platform_observability_report(
         "degraded_components": degraded_components,
         "domains": {
             "brain": {
-                "queue_depth": int(bm.get("queue_depth") or 0),
-                "running_workers": int(bm.get("running_workers") if bm.get("running_workers") is not None else 1),
-                "candidate_inventory": int(bm.get("candidate_inventory") or 0),
-                "submitted_count": int(bm.get("submitted_count") or 0),
-                "unknown_submission_count": int(bm.get("unknown_submission_count") or 0),
+                "queue_depth": _safe_int(bm.get("queue_depth"), 0),
+                "running_workers": _safe_int(bm.get("running_workers"), 1),
+                "candidate_inventory": _safe_int(bm.get("candidate_inventory"), 0),
+                "submitted_count": _safe_int(bm.get("submitted_count"), 0),
+                "unknown_submission_count": unknown_sub_cnt,
             },
             "models": {
                 "manifest_validity": bool(mm.get("manifest_validity", True)),
@@ -68,13 +92,13 @@ def build_platform_observability_report(
                 "shadow_pnl": _safe_float(mm.get("shadow_pnl"), default=0.0),
             },
             "trading": {
-                "unknown_orders": int(tm.get("unknown_orders") or 0),
-                "duplicate_orders": int(tm.get("duplicate_orders") or 0),
-                "position_mismatch": int(tm.get("position_mismatch") or 0),
+                "unknown_orders": unknown_ord_cnt,
+                "duplicate_orders": _safe_int(tm.get("duplicate_orders"), 0),
+                "position_mismatch": pos_mismatch_cnt,
             },
             "taiwan": {
-                "universe_size": int(tw.get("universe_size") or 0),
-                "fundamental_lag_violations": int(tw.get("fundamental_lag_violations") or 0),
+                "universe_size": tw_univ_cnt,
+                "fundamental_lag_violations": _safe_int(tw.get("fundamental_lag_violations"), 0),
             },
         },
     }
@@ -129,8 +153,10 @@ def _validate_active_model_and_profile_artifacts(data_root: Path) -> dict[str, A
                                 and not mf.get("synthetic_data")
                                 and stage not in _QUARANTINED_STAGES
                                 and mf.get("approved_for_inference") is True
-                                and bool(expected_hash)
-                                and actual_hash.lower() == str(expected_hash).lower()
+                                and isinstance(expected_hash, str)
+                                and bool(expected_hash.strip())
+                                and expected_hash.strip().isascii()
+                                and hmac.compare_digest(actual_hash.lower(), expected_hash.strip().lower())
                             )
                             dec_allowed = ok_alt
                         else:

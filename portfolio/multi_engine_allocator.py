@@ -29,6 +29,8 @@ class MultiEnginePortfolioStats:
 
 def compute_inverse_vol_hrp_weights(returns_df: pd.DataFrame) -> dict[str, float]:
     """Compute correlation-discounted inverse-volatility weights summing to 1.0."""
+    if not returns_df.columns.is_unique:
+        returns_df = returns_df.loc[:, ~returns_df.columns.duplicated(keep="last")]
     cols = list(returns_df.columns)
     if not cols:
         return {}
@@ -51,7 +53,10 @@ def compute_inverse_vol_hrp_weights(returns_df: pd.DataFrame) -> dict[str, float
     inv_v = pd.Series(0.0, index=cols, dtype=float)
     inv_v.loc[active_mask] = 1.0 / raw_vols.loc[active_mask].clip(lower=1e-4)
     corr = clean_df.corr().fillna(0.0).clip(lower=0.0, upper=1.0)
-    avg_pos_corr = (corr.sum(axis=1) - 1.0) / max(1, len(cols) - 1)
+    corr_arr = corr.to_numpy(dtype=float, copy=True)
+    np.fill_diagonal(corr_arr, 1.0)
+    corr = pd.DataFrame(corr_arr, index=corr.index, columns=corr.columns)
+    avg_pos_corr = ((corr.sum(axis=1) - 1.0) / max(1, len(cols) - 1)).clip(lower=0.0)
     adj = inv_v / (1.0 + avg_pos_corr.clip(lower=0.0))
     adj_sum = float(adj.sum())
     if not math.isfinite(adj_sum) or adj_sum <= 0.0:
@@ -70,16 +75,28 @@ def optimize_multi_engine_portfolio(
     defensive_scale: float = 0.50,
 ) -> MultiEnginePortfolioStats:
     """Optimize gross leverage & dynamic defensive throttling across orthogonal engines."""
+    _p376_marker = "P376_ALLOCATOR_DUP_INDEX_AND_CARRY_GUARD"
+    if not isinstance(engine_returns, Mapping) or not engine_returns:
+        return MultiEnginePortfolioStats({}, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
+    clean_cols: dict[str, pd.Series] = {}
+    for k, v in engine_returns.items():
+        s = pd.to_numeric(v, errors="coerce")
+        if isinstance(s, pd.Series) and not s.index.is_unique:
+            s = s[~s.index.duplicated(keep="last")]
+        clean_cols[str(k)] = s
     df = (
-        pd.DataFrame({k: pd.to_numeric(v, errors="coerce") for k, v in engine_returns.items()})
+        pd.DataFrame(clean_cols)
         .replace([np.inf, -np.inf], np.nan)
         .fillna(0.0)
     )
-    try:
-        _short_lev = float(max_gross_leverage)
-        _short_lev = min(1.0, max(0.0, _short_lev)) if math.isfinite(_short_lev) else 0.0
-    except (TypeError, ValueError):
+    if isinstance(max_gross_leverage, bool):
         _short_lev = 0.0
+    else:
+        try:
+            _short_lev = float(max_gross_leverage)
+            _short_lev = min(1.0, max(0.0, _short_lev)) if math.isfinite(_short_lev) else 0.0
+        except (TypeError, ValueError):
+            _short_lev = 0.0
     if df.empty or len(df) < 20:
         return MultiEnginePortfolioStats({}, round(_short_lev, 3), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
 
@@ -91,34 +108,24 @@ def optimize_multi_engine_portfolio(
     n_eng = len(df.columns)
     avg_corr = float(corr_mat[~np.eye(n_eng, dtype=bool)].mean()) if n_eng > 1 else 0.0
 
-    try:
-        bars_yr = float(bars_per_year)
-        if not math.isfinite(bars_yr) or bars_yr <= 0.0:
-            bars_yr = 2190.0
-    except (TypeError, ValueError):
-        bars_yr = 2190.0
-    try:
-        max_dd_cap = float(max_portfolio_dd_pct)
-        if not math.isfinite(max_dd_cap) or max_dd_cap < 0.0:
-            max_dd_cap = 12.0
-    except (TypeError, ValueError):
-        max_dd_cap = 12.0
-    try:
-        upper_lev = float(max_gross_leverage)
-        upper_lev = max(0.0, upper_lev) if math.isfinite(upper_lev) else 0.0
-    except (TypeError, ValueError):
-        upper_lev = 0.0
-    try:
-        def_trigger = float(defensive_dd_trigger_pct)
-        if not math.isfinite(def_trigger) or def_trigger < 0.0:
-            def_trigger = 6.0
-    except (TypeError, ValueError):
-        def_trigger = 6.0
-    try:
-        def_scale = float(defensive_scale)
-        def_scale = max(0.0, min(1.0, def_scale)) if math.isfinite(def_scale) else 0.50
-    except (TypeError, ValueError):
-        def_scale = 0.50
+    def _parse_num(val: object, default: float, *, allow_zero: bool = True, max_val: float | None = None) -> float:
+        if isinstance(val, bool):
+            return default
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return default
+        if not math.isfinite(f) or (f < 0.0 if allow_zero else f <= 0.0):
+            return default
+        if max_val is not None:
+            f = min(max_val, f)
+        return f
+
+    bars_yr = _parse_num(bars_per_year, 2190.0, allow_zero=False)
+    max_dd_cap = _parse_num(max_portfolio_dd_pct, 12.0)
+    upper_lev = _parse_num(max_gross_leverage, 0.0)
+    def_trigger = _parse_num(defensive_dd_trigger_pct, 6.0)
+    def_scale = _parse_num(defensive_scale, 0.50, max_val=1.0)
 
     def _simulate(gross_lev: float) -> tuple[float, float, float, float, float, int]:
         eq = 1.0
@@ -128,8 +135,9 @@ def optimize_multi_engine_portfolio(
         port_rets = np.empty(len(base_ret), dtype=float)
         for i, r in enumerate(base_ret):
             cur_dd_pct = (1.0 - eq / peak) * 100.0 if peak > 0 else 0.0
-            eff_lev = gross_lev * def_scale if cur_dd_pct >= def_trigger else gross_lev
-            if cur_dd_pct >= def_trigger:
+            in_def = cur_dd_pct > 0.0 and cur_dd_pct >= def_trigger
+            eff_lev = gross_lev * def_scale if in_def else gross_lev
+            if in_def:
                 def_bars += 1
             pr = max(-0.95, eff_lev * float(r))
             port_rets[i] = pr
@@ -148,7 +156,12 @@ def optimize_multi_engine_portfolio(
         cagr_pct = cagr_raw if math.isfinite(cagr_raw) else 1e6
         std_ret = float(np.std(port_rets, ddof=1)) if len(port_rets) > 1 else 0.0
         sh = float((np.mean(port_rets) / std_ret) * math.sqrt(bars_yr)) if (math.isfinite(std_ret) and std_ret > 1e-12) else 0.0
+        if not math.isfinite(sh):
+            sh = 0.0
         calmar = cagr_pct / max(1.0, max_dd)
+        if not math.isfinite(calmar):
+            calmar = 0.0
+        _p313_marker = "P313_ALLOCATOR_BOOL_FINITE_GUARD"
         return tot_ret_pct, cagr_pct, sh, calmar, max_dd, def_bars
 
     best_lev = 0.0
@@ -186,9 +199,10 @@ def evaluate_idle_margin_funding_carry(funding_rate_8h: float, *, min_apr_pct: f
         return {"funding_rate_8h": 0.0, "annualized_apr_pct": 0.0, "carry_attractive": False}
     if not (math.isfinite(fr) and math.isfinite(min_apr)):
         return {"funding_rate_8h": 0.0, "annualized_apr_pct": 0.0, "carry_attractive": False}
+    min_apr = max(0.0, min_apr)
     apr_pct = fr * 3.0 * 365.0 * 100.0
     return {
         "funding_rate_8h": round(fr, 6),
         "annualized_apr_pct": round(apr_pct, 2),
-        "carry_attractive": bool(apr_pct >= min_apr),
+        "carry_attractive": bool(fr > 0.0 and apr_pct >= min_apr),
     }

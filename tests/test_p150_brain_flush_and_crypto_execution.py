@@ -48,7 +48,6 @@ def test_order_manager_neg5022_marks_rejected_and_reconcile_clears_stale_locks(t
     assert res["state"] == OrderState.REJECTED.value
     assert om.has_unknown_orders("LINK/USDT") is False
 
-    # Seed deadlocks matching historical live DB: UNKNOWN (-5022), stale ACKNOWLEDGED, stale SUBMITTING, fresh ACKNOWLEDGED, live open ACKNOWLEDGED
     old_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
     fresh_ts = (datetime.now(timezone.utc) - timedelta(seconds=20)).isoformat()
     conn = sqlite3.connect(str(db_file))
@@ -111,10 +110,8 @@ def test_bot_runner_passive_bbo_clamp_neg5022_retry_and_cancel_race(tmp_path: Pa
 
         def create_order(self, **kwargs):
             calls.append(dict(kwargs))
-            # Entry BUY: first attempt gets -5022 even at BBO, second deeper passive succeeds
             if kwargs.get("post_only") and not kwargs.get("reduce_only") and len(calls) == 1:
                 raise RuntimeError('{"code":-5022,"msg":"Post Only order will be rejected"}')
-            # Reduce-only exit LIMIT GTX gets -5022 -> falls back to MARKET IOC
             if kwargs.get("reduce_only") and str(kwargs.get("order_type")).lower() == "limit":
                 raise RuntimeError('{"code":-5022,"msg":"Post Only order will be rejected"}')
             return {
@@ -141,7 +138,6 @@ def test_bot_runner_passive_bbo_clamp_neg5022_retry_and_cancel_race(tmp_path: Pa
     bot.sync = MagicMock()
     bot.reconciliation_service = SimpleNamespace(is_ready_for_trading=lambda: True)
 
-    # 1. Entry BUY at ask 14.01 -> clamped to <= 14.00, gets -5022 -> retries deeper passive & fills
     ok_entry = bot.execute_order("BUY", 5.0, 14.01, "Entry_Test", reduce_only=False, prefer_maker=True)
     assert ok_entry is True
     assert len(calls) == 2
@@ -150,7 +146,6 @@ def test_bot_runner_passive_bbo_clamp_neg5022_retry_and_cancel_race(tmp_path: Pa
     assert bot.position_side == "LONG"
     assert bot.position == 5.0
 
-    # 2. Reduce-only SELL -> GTX gets -5022 -> falls back immediately to MARKET IOC so position closes
     calls.clear()
     ok_exit = bot.execute_order("SELL", 5.0, 14.05, "SL_Exit", reduce_only=True, prefer_maker=True)
     assert ok_exit is True
@@ -159,7 +154,6 @@ def test_bot_runner_passive_bbo_clamp_neg5022_retry_and_cancel_race(tmp_path: Pa
     assert calls[1]["order_type"] == "market" and calls[1]["time_in_force"] == "IOC" and calls[1]["reduce_only"] is True
     assert bot.position_side == "FLAT"
 
-    # 3. Cancel race (-2011) in _reconcile_pending_limit_order recovers filled order cleanly
     om_claim = bot.order_manager.claim_order("LINK/USDT", "BUY", "LIMIT", 3.0, 14.0, client_order_id="cid_race_1")
     assert om_claim["claimed"] is True
     bot.order_manager.update_order_state("cid_race_1", OrderState.ACKNOWLEDGED, exchange_order_id="ex_race_1")
@@ -233,12 +227,10 @@ def test_brain_flush_demotes_blocked_pure_pp_and_submits_regular_combined(tmp_pa
         conn.execute(
             "CREATE TABLE brain_candidate_pool (alpha_id TEXT PRIMARY KEY, expression TEXT, sharpe REAL, fitness REAL, turnover REAL, margin REAL, returns REAL, drawdown REAL, score REAL, region TEXT, settings_json TEXT, planned_date TEXT, status TEXT, source TEXT, created_at TEXT)"
         )
-        # 1/1 Pure Power Pool already used today
         conn.execute(
             "INSERT INTO brain_daily_submissions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             ("PURE_DONE_1", "2026-12-10", now_iso, "POWER_POOL_PURE", "CHN", 1, "ANALYST", "TOP2000U"),
         )
-        # Candidate 1: CHN POWER_POOL_PURE (low fitness -> PURE, would previously jump to Tier 0 CAC and block flush)
         conn.execute(
             "INSERT INTO brain_candidate_pool VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
@@ -259,7 +251,6 @@ def test_brain_flush_demotes_blocked_pure_pp_and_submits_regular_combined(tmp_pa
                 now_iso,
             ),
         )
-        # Candidate 2: USA REGULAR eligible alpha
         conn.execute(
             "INSERT INTO brain_candidate_pool VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
@@ -302,12 +293,10 @@ def test_brain_flush_demotes_blocked_pure_pp_and_submits_regular_combined(tmp_pa
 
     monkeypatch.setattr(client, "verify_alpha_for_submission", _mock_verify)
 
-    # Direct Pure-PP submit_alpha must fast-block without spending 20s in verify_alpha_for_submission
     pure_res = client.submit_alpha("PURE_CHN_1", submission_type="POWER_POOL_PURE", power_pool_scope="PURE", day_str="2026-12-10")
     assert pure_res["status"] in ("CONSULTANT_POOL_QUOTA_BLOCKED", "DAILY_QUOTA_REACHED")
     assert verified_ids == []
 
-    # flush_daily_candidates must skip/demote PURE_CHN_1 and submit REG_USA_1 cleanly
     flushed = client.flush_daily_candidates(max_daily_submissions=4, day_str="2026-12-10")
 
     assert isinstance(flushed, list)

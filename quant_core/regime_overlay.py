@@ -33,8 +33,19 @@ def _safe_nonneg_float(val: object, default: float) -> float:
     return default
 
 
+_P336_MARKER = "P336_REGIME_OVERLAY_DUP_LTF_COERCE_HARDENED"
+
+
+def _coerce_numeric_frame_or_series(obj: FrameOrSeries) -> FrameOrSeries:
+    if isinstance(obj, pd.DataFrame):
+        return obj.apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+    return pd.to_numeric(obj, errors="coerce").replace([np.inf, -np.inf], np.nan)
+
+
 def ts_decay_linear(x: FrameOrSeries, window: int = 5) -> FrameOrSeries:
     """Strictly causal linear-weighted moving average matching BRAIN ts_decay_linear."""
+    _p342_marker = "P342_REGIME_OVERLAY_NUMERIC_DUP_EMPTY_GUARD"
+    x = _coerce_numeric_frame_or_series(x)
     w = _safe_pos_int(window, 5, minimum=1)
     weights = np.arange(1, w + 1, dtype=float)
     weights /= weights.sum()
@@ -61,12 +72,21 @@ def vol_scaled_decay(
     vw = _safe_pos_int(vol_window, 20, minimum=2)
     tv = _safe_nonneg_float(target_vol, 0.01)
     mlev = _safe_nonneg_float(max_leverage, 2.0)
-    clean_sig = signal.replace([np.inf, -np.inf], np.nan)
-    clean_ret = returns.replace([np.inf, -np.inf], np.nan)
+    clean_sig = _coerce_numeric_frame_or_series(signal)
+    if not clean_sig.index.is_unique:
+        clean_sig = clean_sig[~clean_sig.index.duplicated(keep="last")]
+    clean_ret = _coerce_numeric_frame_or_series(returns)
+    if not clean_ret.index.is_unique:
+        clean_ret = clean_ret[~clean_ret.index.duplicated(keep="last")]
+    _p378_marker = "P378_REGIME_OVERLAY_PANEL_MUL_AND_DUP_GUARD"
     smoothed = ts_decay_linear(clean_sig, decay_window)
     vol = clean_ret.rolling(vw, min_periods=max(2, vw // 2)).std()
     scale = (tv / (vol + 1e-6)).clip(lower=0.0, upper=mlev)
-    return (smoothed * scale).replace([np.inf, -np.inf], np.nan).fillna(0.0)
+    if isinstance(smoothed, pd.DataFrame) and isinstance(scale, pd.Series):
+        scaled = smoothed.mul(scale.reindex(smoothed.index), axis=0)
+    else:
+        scaled = smoothed * scale
+    return scaled.replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
 
 def causal_mtf_align(
@@ -78,11 +98,35 @@ def causal_mtf_align(
     """Enforce CKB-006: shift completed higher-timeframe bars before forward-fill onto LTF."""
     if isinstance(shift_bars, bool) or not isinstance(shift_bars, int) or shift_bars < 1:
         raise ValueError("shift_bars must be an int >= 1 to guarantee zero HTF lookahead bias.")
-    ordered = htf_features.sort_index() if not htf_features.index.is_monotonic_increasing else htf_features
+    # P320_PORTFOLIO_REGIME_EXEC_HARDENING
+    ordered = htf_features
+    if hasattr(ordered.index, "notna"):
+        ordered = ordered[ordered.index.notna()]
+    if not ordered.index.is_monotonic_increasing:
+        ordered = ordered.sort_index()
     if not ordered.index.is_unique:
         ordered = ordered[~ordered.index.duplicated(keep="last")]
+    ltf_tz = getattr(ltf_index, "tz", None)
+    htf_tz = getattr(ordered.index, "tz", None)
+    if ltf_tz is not None and htf_tz is None and isinstance(ordered.index, pd.DatetimeIndex):
+        ordered = ordered.copy()
+        ordered.index = ordered.index.tz_localize("UTC").tz_convert(ltf_tz)
+    elif ltf_tz is not None and htf_tz is not None and str(htf_tz) != str(ltf_tz):
+        ordered = ordered.copy()
+        ordered.index = ordered.index.tz_convert(ltf_tz)
+    elif ltf_tz is None and htf_tz is not None and isinstance(ordered.index, pd.DatetimeIndex):
+        ordered = ordered.copy()
+        ordered.index = ordered.index.tz_convert("UTC").tz_localize(None)
+    if len(ltf_index) == 0:
+        return ordered.iloc[0:0].reindex(ltf_index)
+    if ordered.empty:
+        return pd.DataFrame(np.nan, index=ltf_index, columns=ordered.columns)
     shifted = ordered.shift(int(shift_bars))
-    return shifted.reindex(ltf_index, method="ffill")
+    unique_ltf = ltf_index[~ltf_index.duplicated(keep="last")].dropna().sort_values()
+    if len(unique_ltf) == 0:
+        return shifted.iloc[0:0].reindex(ltf_index)
+    aligned = shifted.reindex(unique_ltf, method="ffill")
+    return aligned.reindex(ltf_index)
 
 
 def vol_regime_damper(
@@ -97,6 +141,9 @@ def vol_regime_damper(
     rw = max(vw, _safe_pos_int(rank_window, 252, minimum=vw))
     fl = _safe_nonneg_float(floor, 0.25)
     fl = min(max(fl, 0.0), 1.0)
-    vol = returns.rolling(vw, min_periods=max(2, vw // 2)).std()
+    clean_ret = _coerce_numeric_frame_or_series(returns)
+    if not clean_ret.index.is_unique:
+        clean_ret = clean_ret[~clean_ret.index.duplicated(keep="last")]
+    vol = clean_ret.rolling(vw, min_periods=max(2, vw // 2)).std()
     vol_pct = vol.rolling(rw, min_periods=vw).rank(pct=True).fillna(0.5)
     return (1.0 - (1.0 - fl) * vol_pct).clip(lower=fl, upper=1.0)

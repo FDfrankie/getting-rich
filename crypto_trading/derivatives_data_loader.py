@@ -309,7 +309,6 @@ def enrich_ohlcv_with_derivatives(
         valid.index = orig_index
         return normalize_derivative_columns(valid)
 
-    # Re-attach valid merged derivative columns onto full DataFrame (rows with NaT/NaN timestamps keep neutral defaults)
     attach_cols = ["__orig_pos__", "OpenTime", "FUNDING_RATE_8H", "OI_CHANGE_PCT", "OI_QUADRANT", "TOP_LS_ZSCORE"]
     for opt_col in ("OPEN_INTEREST", "TOP_LS_RATIO"):
         if opt_col in valid.columns:

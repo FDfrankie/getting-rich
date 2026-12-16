@@ -70,19 +70,16 @@ class MarketAnalyzer:
         prev_close = float(close.iloc[-2])
         change_pct = (latest_close - prev_close) / prev_close * 100
 
-        # 計算移動平均線
         ma5 = float(close.rolling(5).mean().iloc[-1])
         ma20 = float(close.rolling(20).mean().iloc[-1])
         ma60 = float(close.rolling(60).mean().iloc[-1])
 
-        # 均線架構與型態說明
         bullish_alignment = ma5 > ma20 > ma60
         bearish_alignment = ma5 < ma20 < ma60
         above_ma5 = latest_close > ma5
         above_ma20 = latest_close > ma20
         above_ma60 = latest_close > ma60
 
-        # 1. 均線趨勢分 (40 分)
         ma_pattern = ""
         if bullish_alignment:
             trend_score = 40
@@ -100,7 +97,6 @@ class MarketAnalyzer:
             trend_score = 0
             ma_pattern = "全面空頭破線格局"
 
-        # 2. 短期動能分 (25 分)
         ret_5d = float((close.iloc[-1] - close.iloc[-6]) / close.iloc[-6] * 100) if len(close) >= 6 else change_pct
         if ret_5d >= 2.0:
             momentum_score = 25
@@ -111,7 +107,6 @@ class MarketAnalyzer:
         else:
             momentum_score = 0
 
-        # 3. 20 日歷史年化波動率風險調節 (20 分)
         returns = close.pct_change().dropna()
         volatility_20d = float(returns.tail(20).std() * np.sqrt(250) * 100)
         if np.isnan(volatility_20d):
@@ -126,7 +121,6 @@ class MarketAnalyzer:
         else:
             vol_score = 0
 
-        # 4. 市場廣度與量能 (15 分)
         vol_ma5 = float(volume.rolling(5).mean().iloc[-1]) if len(volume) >= 5 else 1.0
         latest_vol = float(volume.iloc[-1]) if len(volume) > 0 else 1.0
         is_up = change_pct >= 0
@@ -145,11 +139,9 @@ class MarketAnalyzer:
             breadth_score = 0
             volume_status = "爆量下跌 (出貨警訊)"
 
-        # 總分計算 (0 ~ 100)
         score = int(trend_score + momentum_score + vol_score + breadth_score)
         score = max(0, min(100, score))
 
-        # 評定市場狀態與建議
         if score >= 75:
             regime = "強烈看多 (積極做多)"
             suggestion = "大盤均線呈多頭排列且站穩月季線，適合提高多單持股水位，鎖定強勢題材股。"

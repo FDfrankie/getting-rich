@@ -342,7 +342,6 @@ def run_validation_gate(
     """Execute Global Split, Purged Walk-Forward, LOAO, and Cost Stress Tests."""
     df = panel_df.sort_values([timestamp_col, symbol_col]).reset_index(drop=True)
 
-    # 1. Global Timestamp Split (60/20/20)
     train_df, val_df, test_df = make_global_timestamp_splits(
         df, timestamp_col=timestamp_col, purge_bars=purge_bars, embargo_bars=embargo_bars
     )
@@ -383,7 +382,6 @@ def run_validation_gate(
             "per_symbol": {sym: r for sym, r in zip(sorted(test_eval_df[symbol_col].unique()), per_sym)},
         }
 
-    # 2. Purged Walk-Forward (5 Folds) — group evaluation per symbol to prevent same-timestamp cross-symbol leakage
     wf_folds = make_purged_walk_forward_folds(
         df, timestamp_col=timestamp_col, n_folds=5, purge_bars=purge_bars, embargo_bars=embargo_bars
     )
@@ -425,7 +423,6 @@ def run_validation_gate(
             }
         )
 
-    # 3. Leave-One-Asset-Out (LOAO) — strictly restricted to train_df vs test_df (never full df)
     loao_results = {}
     symbols = sorted(df[symbol_col].unique())
     for held_out in symbols:

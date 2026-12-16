@@ -23,14 +23,12 @@ def test_ou_estimator_on_mean_reverting_series():
 def test_hurst_exponent_distinguishes_trend_and_mean_reversion():
     rng = np.random.default_rng(99)
     n = 400
-    # Persistent trending series (positively autocorrelated returns)
     trend_rets = np.zeros(n)
     for t_i in range(1, n):
         trend_rets[t_i] = 0.65 * trend_rets[t_i - 1] + rng.normal(0, 0.001)
     trend_prices = 100.0 * np.exp(np.cumsum(trend_rets))
     h_trend = estimate_hurst_exponent(trend_prices)
 
-    # Mean-reverting series
     x = np.zeros(n)
     for t in range(1, n):
         x[t] = 0.5 * x[t - 1] + rng.normal(0, 0.01)

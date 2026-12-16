@@ -1,23 +1,23 @@
 {
-  "compiled_at_utc": "2026-12-15T16:08:36.575444+00:00",
-  "brain_kb": "worldquant_brain_official_kb_v755_clean_quant.json.gz",
-  "brain_kb_version": "v755",
+  "compiled_at_utc": "2026-12-16T16:55:43.936019+00:00",
+  "brain_kb": "worldquant_brain_official_kb_v759_clean_quant.json.gz",
+  "brain_kb_version": "v759",
   "crypto_kb": "crypto_quant_kb_v67.json.gz",
   "local_fts5_index_path": "C:\\quant_envs\\state\\kb_search_index.sqlite",
   "fts5_stats": {
-    "total_indexed_docs": 83953,
-    "brain_indexed_docs": 73364,
-    "crypto_indexed_docs": 10589
+    "total_indexed_docs": 96495,
+    "brain_indexed_docs": 82689,
+    "crypto_indexed_docs": 13806
   },
   "brain_audit": {
-    "uncompressed_mb": 81.39,
-    "estimated_raw_tokens": 28449388,
-    "top_level_keys": 658,
+    "uncompressed_mb": 59.71,
+    "estimated_raw_tokens": 20869301,
+    "top_level_keys": 559,
     "see_mechanism_placeholders": 7121,
-    "sci_1e6_remnants_in_raw": 2381,
+    "sci_1e6_remnants_in_raw": 2376,
     "executable_gold_safe_seeds": 3893,
     "power_pool_eligible_seeds": 3781,
-    "rejected_placeholders_and_invalid": 5300
+    "rejected_placeholders_and_invalid": 5260
   },
   "crypto_audit": {
     "source_kb": "crypto_quant_kb_v67.json.gz",
@@ -40,6 +40,10 @@
   "query_cli": "python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",
   "top_brain_sections": [
     [
+      "survey_consolidated_latest",
+      6057
+    ],
+    [
       "v84_to_v97_mega_literature_integration",
       3936
     ],
@@ -48,16 +52,16 @@
       2854
     ],
     [
+      "waves",
+      1485
+    ],
+    [
       "v142_v143r3_to_r12_and_gemini_b_wave8_mega_fusion",
       1139
     ],
     [
       "v76_v77_mega_literature_integration",
       1096
-    ],
-    [
-      "waves",
-      1057
     ],
     [
       "v90_v91_uploaded_8vol_integration",
@@ -194,10 +198,6 @@
     [
       "chapter_84_v72_ingestion_and_cycle10_survey",
       203
-    ],
-    [
-      "chapter_82_cycle8_30track_survey",
-      199
     ]
   ],
   "crypto_pillars": {
@@ -211,13 +211,13 @@
     "volatility_and_tail_risk": 164,
     "cross_sectional_and_alt_alpha": 91
   },
-  "zero_orphan_indexed_at_utc": "2026-12-15T16:09:48.771224+00:00",
+  "zero_orphan_indexed_at_utc": "2026-12-16T16:56:22.678299+00:00",
   "project_data_namespaces": {
-    "brain": 73364,
-    "catalog": 2837,
-    "crypto": 10589,
-    "reports": 28,
+    "brain": 82689,
+    "catalog": 2836,
+    "crypto": 13806,
+    "reports": 30,
     "vault": 1630
   },
-  "total_searchable_docs": 88448
+  "total_searchable_docs": 100991
 }

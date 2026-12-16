@@ -65,7 +65,6 @@ def fetch_paginated_ohlcv(symbol: str, timeframe: str = "1m", days: int = 180) -
     df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
     df = df.drop_duplicates(subset=["timestamp"]).set_index("timestamp").sort_index()
 
-    # Causal guard: drop unclosed current candle
     tf_sec = _TF_SECONDS.get(timeframe, 60)
     if len(df) > 0:
         last_open = df.index[-1].to_pydatetime()

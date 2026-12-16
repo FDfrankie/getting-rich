@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import sqlite3
 import uuid
 from dataclasses import asdict, dataclass
@@ -67,6 +68,20 @@ class ShadowTradingService:
         f_hash = hashlib.sha256(json.dumps(dict(features), sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
         now = datetime.now(timezone.utc).isoformat()
 
+        sig_f = float(signal)
+        conf_f = float(confidence)
+        pos_f = float(target_position)
+        px_f = float(current_price)
+        cost_f = float(cost_estimate_bps)
+        inputs_finite = (
+            math.isfinite(sig_f)
+            and math.isfinite(conf_f)
+            and math.isfinite(pos_f)
+            and math.isfinite(px_f)
+            and px_f > 0.0
+            and math.isfinite(cost_f)
+        )
+
         if data_stale:
             risk_decision = "BLOCKED_STALE_DATA"
             eff_sig, eff_pos = 0.0, 0.0
@@ -76,15 +91,24 @@ class ShadowTradingService:
         elif not reconciliation_ok:
             risk_decision = "BLOCKED_RECONCILIATION_MISMATCH"
             eff_sig, eff_pos = 0.0, 0.0
+        elif not inputs_finite:
+            risk_decision = "BLOCKED_INVALID_INPUT"
+            eff_sig, eff_pos = 0.0, 0.0
         else:
             risk_decision = "SHADOW_APPROVED"
-            eff_sig = float(signal)
-            eff_pos = float(target_position)
+            eff_sig = sig_f
+            eff_pos = pos_f
+
+        safe_conf = conf_f if math.isfinite(conf_f) else 0.0
+        safe_px = px_f if (math.isfinite(px_f) and px_f > 0.0) else 0.0
+        safe_cost = cost_f if math.isfinite(cost_f) else 0.0
 
         cf_pnl = 0.0
-        if next_realized_price is not None and current_price > 0 and eff_pos != 0.0:
-            gross = eff_pos * ((float(next_realized_price) - float(current_price)) / float(current_price))
-            cf_pnl = round(gross - abs(eff_pos) * (cost_estimate_bps / 10000.0), 6)
+        if next_realized_price is not None and safe_px > 0.0 and eff_pos != 0.0:
+            next_px_f = float(next_realized_price)
+            if math.isfinite(next_px_f) and next_px_f > 0.0:
+                gross = eff_pos * ((next_px_f - safe_px) / safe_px)
+                cf_pnl = round(gross - abs(eff_pos) * (safe_cost / 10000.0), 6)
 
         intent = OrderIntent(
             intent_id=uuid.uuid4().hex,
@@ -93,16 +117,15 @@ class ShadowTradingService:
             symbol=symbol,
             features_hash=f_hash,
             signal=eff_sig,
-            confidence=float(confidence),
+            confidence=safe_conf,
             target_position=eff_pos,
             risk_decision=risk_decision,
-            cost_estimate_bps=float(cost_estimate_bps),
-            expected_fill_price=float(current_price),
+            cost_estimate_bps=safe_cost,
+            expected_fill_price=safe_px,
             counterfactual_pnl=cf_pnl,
             created_at=now,
         )
 
-        # Single-transaction idempotent insert with UNIQUE index (eliminates TOCTOU race)
         with self.repo.connect() as conn:
             try:
                 conn.execute(

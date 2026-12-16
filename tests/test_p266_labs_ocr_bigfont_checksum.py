@@ -12,7 +12,6 @@ from scripts.labs_ocr_bridge import (
 
 
 def test_bigfont_checksum_and_digit_repair() -> None:
-    # F: 300+370+173+83+17+55+15 = 1013; 1013 % 97 = 43
     f_line = "LABS F 3OO 370 l73 83 17 55 15 C43"
     item = parse_bigfont_checksum_line(f_line)
     assert item is not None
@@ -21,14 +20,12 @@ def test_bigfont_checksum_and_digit_repair() -> None:
     assert item["fitness"] == 3.7
     assert item["turnover"] == 0.173
 
-    # P: 250+196+302+8+18+44 = 818; 818 % 97 = 42
     p_line = "LA8S P 250 196 302 8 18 44 C42"
     p_item = parse_bigfont_checksum_line(p_line)
     assert p_item is not None
     assert p_item["recipe"] == "P|ba=0.08,sa=0.18,wv=0.44"
     assert p_item["sharpe"] == 2.5
 
-    # Corrupted checksum must be rejected
     assert parse_bigfont_checksum_line("LABS F 300 370 173 83 17 55 15 C99") is None
 
 

@@ -73,12 +73,10 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     l = pd.to_numeric(out["Low"], errors="coerce").astype(float)
     v = pd.to_numeric(out["Volume"], errors="coerce").fillna(0.0).astype(float)
 
-    # 1-2. SMA & EMA
     for n in (5, 10, 20, 60):
         out[f"sma_{n}"] = c.rolling(n, min_periods=n).mean()
         out[f"ema_{n}"] = c.ewm(span=n, adjust=False, min_periods=n).mean()
 
-    # 3-6. WMA, DEMA, TEMA, HMA
     out["wma_20"] = _wma(c, 20)
     ema20 = out["ema_20"]
     ema_ema20 = ema20.ewm(span=20, adjust=False, min_periods=20).mean()
@@ -89,7 +87,6 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     wma_full = out["wma_20"]
     out["hma_20"] = _wma(2.0 * wma_half - wma_full, 4)
 
-    # 7. RSI
     delta = c.diff()
     gain = delta.clip(lower=0.0)
     loss = -delta.clip(upper=0.0)
@@ -101,12 +98,10 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     rsi = rsi.where(~((avg_loss == 0.0) & (avg_gain == 0.0)), 50.0)
     out["rsi_14"] = rsi
 
-    # 8. Stochastic
     high14, low14 = h.rolling(14, min_periods=14).max(), l.rolling(14, min_periods=14).min()
     out["stoch_k_14"] = 100.0 * (c - low14) / (high14 - low14).replace(0, np.nan)
     out["stoch_d_3"] = out["stoch_k_14"].rolling(3, min_periods=3).mean()
 
-    # 9-10. MACD & PPO
     ema12 = c.ewm(span=12, adjust=False, min_periods=12).mean()
     ema26 = c.ewm(span=26, adjust=False, min_periods=26).mean()
     out["macd"] = ema12 - ema26
@@ -114,19 +109,16 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     out["ppo"] = ((ema12 - ema26) / ema26.replace(0, np.nan)) * 100.0
     out["ppo_signal"] = out["ppo"].ewm(span=9, adjust=False, min_periods=9).mean()
 
-    # 11. Bollinger Bands
     mid = out["sma_20"]
     std = c.rolling(20, min_periods=20).std(ddof=0)
     out["bb_mid"] = mid
     out["bb_upper"] = mid + 2.0 * std
     out["bb_lower"] = mid - 2.0 * std
 
-    # 12. ATR
     prev = c.shift(1)
     tr = pd.concat([h - l, (h - prev).abs(), (l - prev).abs()], axis=1).max(axis=1)
     out["atr_14"] = tr.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
 
-    # 13. ADX / DMI
     up_move = h.diff()
     down_move = -l.diff()
     plus_dm = pd.Series(np.where((up_move > down_move) & (up_move > 0), up_move, 0.0), index=out.index)
@@ -139,13 +131,11 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     out["plus_di_14"] = plus_di
     out["minus_di_14"] = minus_di
 
-    # 14. CCI
     tp = (h + l + c) / 3.0
     tp_sma = tp.rolling(20, min_periods=20).mean()
     mad = tp.rolling(20, min_periods=20).apply(lambda x: float(np.mean(np.abs(x - np.mean(x)))), raw=True)
     out["cci_20"] = (tp - tp_sma) / (0.015 * mad.replace(0, np.nan))
 
-    # 15. MFI
     raw_mf = tp * v
     pos_mf = pd.Series(np.where(tp > tp.shift(1), raw_mf, 0.0), index=out.index).rolling(14, min_periods=14).sum()
     neg_mf = pd.Series(np.where(tp < tp.shift(1), raw_mf, 0.0), index=out.index).rolling(14, min_periods=14).sum()
@@ -155,11 +145,9 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     mfi = mfi.where(~((neg_mf == 0.0) & (pos_mf == 0.0)), 50.0)
     out["mfi_14"] = mfi
 
-    # 16. OBV
     sign = np.sign(c.diff()).fillna(0.0)
     out["obv"] = (sign * v).cumsum()
 
-    # 17-18. VWAP & Anchored VWAP (anchored at latest rolling swing high/low inside lookback)
     out["vwap_cum"] = (tp * v).cumsum() / v.cumsum().replace(0, np.nan)
     out["vwap_24"] = (tp * v).rolling(24, min_periods=4).sum() / v.rolling(24, min_periods=4).sum().replace(0, np.nan)
     tp_arr = tp.to_numpy(dtype=np.float64)
@@ -176,7 +164,6 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
         _sub_v = v_arr[_s : _i + 1]
         _sub_tp = tp_arr[_s : _i + 1]
         if np.any(np.isfinite(_sub_h)) and np.any(np.isfinite(_sub_l)):
-            # Anchor at most recent dominant swing extremum (low in uptrend, high in downtrend)
             _lo_idx = int(np.nanargmin(_sub_l))
             _hi_idx = int(np.nanargmax(_sub_h))
             _anch = _lo_idx if _lo_idx >= _hi_idx else _hi_idx
@@ -184,7 +171,6 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
             _stp = _sub_tp[_anch:]
             _vsum = float(np.nansum(_sv))
             avwap[_i] = float(np.nansum(_stp * _sv) / _vsum) if _vsum > 0.0 else float(c_arr[_i])
-            # 19. Histogram Volume Profile POC (12 price buckets over rolling 60-bar window)
             _pmin = float(np.nanmin(_sub_l))
             _pmax = float(np.nanmax(_sub_h))
             _valid = np.isfinite(_sub_tp) & np.isfinite(_sub_v) & (_sub_v > 0.0)
@@ -200,10 +186,8 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
                     vpoc[_i] = float(np.sum(_sub_c[_c_valid] * _sub_v[_c_valid]) / np.sum(_sub_v[_c_valid]))
     out["anchored_vwap_60"] = pd.Series(avwap, index=out.index)
 
-    # 19. Volume Profile POC (histogram-binned rolling 60-bar modal volume price)
     out["vpoc_60"] = pd.Series(vpoc, index=out.index)
 
-    # 20. Supertrend (stateful final upper/lower band latching)
     hl2_arr = ((h + l) / 2.0).to_numpy(dtype=np.float64)
     atr_arr = out["atr_14"].to_numpy(dtype=np.float64)
     basic_up = hl2_arr + 3.0 * np.where(np.isfinite(atr_arr), atr_arr, 0.0)
@@ -224,29 +208,23 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     out["supertrend_upper"] = pd.Series(fin_up, index=out.index)
     out["supertrend_dir"] = pd.Series(st_dir, index=out.index)
 
-    # 21. Donchian Channels
     out["donchian_high_20"] = h.rolling(20, min_periods=20).max()
     out["donchian_low_20"] = l.rolling(20, min_periods=20).min()
     out["donchian_mid_20"] = 0.5 * (out["donchian_high_20"] + out["donchian_low_20"])
 
-    # 22. Aroon
     out["aroon_up_25"] = h.rolling(26, min_periods=26).apply(lambda x: float(np.argmax(x)) / 25.0 * 100.0, raw=True)
     out["aroon_down_25"] = l.rolling(26, min_periods=26).apply(lambda x: float(np.argmin(x)) / 25.0 * 100.0, raw=True)
 
-    # 23. BIAS
     out["bias_20"] = ((c - out["sma_20"]) / out["sma_20"].replace(0, np.nan)) * 100.0
 
-    # 24. Keltner Channels
     out["keltner_mid_20"] = out["ema_20"]
     out["keltner_upper_20"] = out["ema_20"] + 1.5 * out["atr_14"]
     out["keltner_lower_20"] = out["ema_20"] - 1.5 * out["atr_14"]
 
-    # 25. Chaikin Money Flow (CMF)
     mfm = ((c - l) - (h - c)) / (h - l).replace(0, np.nan)
     mfv = mfm.fillna(0.0) * v
     out["cmf_20"] = mfv.rolling(20, min_periods=20).sum() / v.rolling(20, min_periods=20).sum().replace(0, np.nan)
 
-    # 26-27. ROC & Williams %R
     out["roc_12"] = c.pct_change(12) * 100.0
     out["williams_r_14"] = -100.0 * (high14 - c) / (high14 - low14).replace(0, np.nan)
 

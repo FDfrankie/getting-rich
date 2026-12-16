@@ -72,7 +72,6 @@ def _simulate_short_pyramid_path(prices: np.ndarray, initial_equity: float = 10_
         elif dec["action"] == "STOP_ADDON_ONLY":
             qty = max(0.0, qty - float(dec["delta_qty"]))
 
-        # Pyramid up to cfg.max_leverage (6.2x) as floating profit grows
         roi = unrealized / max(equity, 1e-9)
         target_notional = curr_eq * cfg.max_leverage
         curr_notional = qty * px_f
@@ -106,7 +105,6 @@ def test_path_3b_with_corr_matrix_and_dust() -> None:
     assert disc["discount_factor"] == 1.0
     assert disc["adjusted_notional"] == 1000.0
 
-    # 60k -> 40k crash path
     prices = np.linspace(60_000.0, 40_000.0, 60)
     res = _simulate_short_pyramid_path(prices)
     assert not res["liquidated"]
@@ -166,7 +164,6 @@ def test_v_shape_60k_to_54500_to_64500() -> None:
 
 def test_six_boundary_probes() -> None:
     """All 6 boundary probes."""
-    # Probe 1: VaR short 6.2x
     short_rets = np.full(30, -0.02, dtype=np.float64)
     var_res = compute_conformal_var_leverage_cap(
         short_rets,
@@ -175,7 +172,6 @@ def test_six_boundary_probes() -> None:
     )
     assert var_res["leverage_cap"] == 6.2
 
-    # Probe 2: dust True
     dust_disc = apply_correlation_discount(
         symbol="BTC/USDT",
         requested_notional=500.0,
@@ -185,13 +181,11 @@ def test_six_boundary_probes() -> None:
     )
     assert dust_disc["discount_factor"] == 1.0
 
-    # Probe 3: Wasserstein NaN/inf safe 0.2/1.0
     assert compute_wasserstein_cvar_cap([0.01] * 20, epsilon=float("nan")) == 0.20
     assert compute_wasserstein_cvar_cap([0.01] * 20, alpha=float("inf")) == 0.20
     assert compute_wasserstein_cvar_cap([0.01] * 20, max_cvar=-0.1) == 0.20
     assert compute_wasserstein_cvar_cap([0.01] * 20) == 1.0
 
-    # Probe 4: flat Hurst 0.5000
     n = 80
     flat_df = pd.DataFrame(
         {
@@ -206,12 +200,10 @@ def test_six_boundary_probes() -> None:
     out_flat = strat.generate_signals(flat_df)
     assert math.isclose(float(out_flat["hurst_exp"].iloc[-1]), 0.5000, abs_tol=1e-4)
 
-    # Probe 5: LIQ_FLUSH single penalty (no double-penalty in crowded)
     import inspect
     src = inspect.getsource(DonchianTrend4hStrategy.generate_signals)
     assert 'q_i == "LIQ_FLUSH"' not in src
 
-    # Probe 6: RM 10k->15k->13.5k (above principal -> no false daily loss lock)
     rm = RiskManager(initial_capital=10_000.0)
     rm.max_drawdown_limit = 0.25
     rm.daily_loss_limit = 0.05

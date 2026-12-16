@@ -61,7 +61,6 @@ def test_p40_stage2_near_miss_rescue_emits_kb304_rules_bronze_safe(tmp_path) -> 
     funnel = TwoStageAlphaFunnel(tmp_path / "vault.db", max_stage2_variants_per_seed=12)
     base_expr = "group_rank(ts_rank(ts_backfill(sales, 20) / (cap + 0.001), 126), subindustry)"
 
-    # Fitness near-miss -> volatility regime gate + outer quantile
     funnel._enqueue_immediate_refinement(
         {"expression": base_expr, "sharpe": 1.65, "fitness": 0.91, "turnover": 0.18, "settings": {"neutralization": "SUBINDUSTRY"}},
         "LOW_FITNESS",
@@ -72,7 +71,6 @@ def test_p40_stage2_near_miss_rescue_emits_kb304_rules_bronze_safe(tmp_path) -> 
     for e in q_exprs:
         assert find_locked_bronze_operators(e) == []
 
-    # Sub-universe near-miss -> liquidity-tiered decay + hump(group_neutralize)
     funnel._session_refinement_queue.clear()
     funnel._enqueue_immediate_refinement(
         {"expression": base_expr, "sharpe": 1.70, "fitness": 1.10, "turnover": 0.15, "settings": {"neutralization": "MARKET"}},

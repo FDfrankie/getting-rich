@@ -7,16 +7,16 @@ and avoiding string-based guesswork like '"BTC" in close_df'.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace  # P216_VENUE_FIX
+from dataclasses import dataclass, replace
 from decimal import Decimal, ROUND_DOWN
 
 
 @dataclass(frozen=True)
 class Instrument:
-    symbol: str  # e.g., "BTC/USDT"
-    base_asset: str  # e.g., "BTC"
-    quote_asset: str  # e.g., "USDT"
-    settlement_asset: str  # e.g., "USDT" or "USDC"
+    symbol: str
+    base_asset: str
+    quote_asset: str
+    settlement_asset: str
     venue: str = "binance"
     is_perpetual: bool = True
     min_order_qty: float = 0.001
@@ -50,7 +50,6 @@ class InstrumentRegistry:
 
     def register(self, instrument: Instrument) -> None:
         self._instruments[instrument.symbol.upper()] = instrument
-        # Also index by base_asset if not present
         if instrument.base_asset.upper() not in self._instruments:
             self._instruments[instrument.base_asset.upper()] = instrument
 
@@ -61,7 +60,6 @@ class InstrumentRegistry:
         inst = self.get(key)
         if inst:
             return inst.base_asset
-        # Fallback parsing
         clean = str(key or "").strip().split("/")[0].split(":")[0].upper()
         for suffix in ("USDT", "USDC", "USD"):
             if clean.endswith(suffix) and len(clean) > len(suffix):

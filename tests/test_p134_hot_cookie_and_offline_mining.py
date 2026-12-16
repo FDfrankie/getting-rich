@@ -42,7 +42,6 @@ def test_wait_in_auth_standby_hot_wakes_immediately_and_runs_prescreen(monkeypat
 
     def _prescreen() -> int:
         prescreen_calls.append(1)
-        # Simulate new T cookie landing on disk during standby prescreen
         time.sleep(0.02)
         ck.write_text(json.dumps({"cookies": {"t": "fresh_token"}}), encoding="utf-8")
         return 1
@@ -69,7 +68,6 @@ def test_offline_cooldown_prescreen_cycle_mines_and_enqueues_to_sqlite(monkeypat
     pd.to_pickle(pnl, panels_dir / "panel_USA.pkl")
     pd.to_pickle(pnl, panels_dir / "panel_CHN.pkl")
 
-    # Verify offline candidate generator produces CHN + USA pure PV formulas
     chn_cands = _build_offline_pv_candidates("CHN", max_candidates=20)
     assert len(chn_cands) >= 10
     assert any("0.095" in e for e in chn_cands)

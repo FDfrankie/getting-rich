@@ -22,7 +22,6 @@ class TestP1RuntimeEfficiency(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "legacy_funnel.db"
             conn = sqlite3.connect(str(db_path))
-            # Simulate old schema without submit_failed_count
             conn.execute(
                 """
                 CREATE TABLE funnel_dataset_stats (
@@ -37,7 +36,6 @@ class TestP1RuntimeEfficiency(unittest.TestCase):
             conn.commit()
             conn.close()
 
-            # Initializing TwoStageAlphaFunnel must auto-add submit_failed_count
             TwoStageAlphaFunnel(db_path=str(db_path))
             conn2 = sqlite3.connect(str(db_path))
             cols = {r[1] for r in conn2.execute("PRAGMA table_info(funnel_dataset_stats)").fetchall()}

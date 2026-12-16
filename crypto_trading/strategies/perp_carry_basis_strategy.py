@@ -22,7 +22,7 @@ from crypto_trading.strategies.momentum_breakout import BaseStrategy
 class PerpCarryBasisStrategy(BaseStrategy):
     ARCHIVED = True
     RESEARCH_ONLY = True
-    DO_NOT_DEPLOY = True  # P88 empirical audit: -20% to -27%, Sharpe -2.8 to -3.8 on 2y OOS
+    DO_NOT_DEPLOY = True
     """合約資金費率套利與基差動量策略 (Funding Rate Carry & Basis Momentum)"""
 
     def __init__(
@@ -30,7 +30,7 @@ class PerpCarryBasisStrategy(BaseStrategy):
         entry_z: float = 1.35,
         exit_z: float = 0.15,
         max_holding_bars: int = 8,
-        crowded_funding_bps: float = 2.5,  # 2.5 bps per 8h (0.025%)
+        crowded_funding_bps: float = 2.5,
     ) -> None:
         self.entry_z = float(entry_z)
         self.exit_z = float(exit_z)
@@ -48,13 +48,10 @@ class PerpCarryBasisStrategy(BaseStrategy):
         open_ = pd.to_numeric(out["Open"], errors="coerce")
         vol = pd.to_numeric(out["Volume"], errors="coerce").fillna(0.0)
 
-        # Rolling VWAP as spot anchor & basis proxy
         tp = (high + low + close) / 3.0
         vwap24 = (tp * vol).rolling(24, min_periods=4).sum() / vol.rolling(24, min_periods=4).sum().replace(0, np.nan)
         basis_bps = ((close - vwap24) / vwap24.replace(0, np.nan) * 10000.0).fillna(0.0)
 
-        # Real funding_rate when present; otherwise Binance clamped funding proxy (He et al., arXiv:2212.06888v7)
-        # Phi(p) = clamp(iota - p, -gamma, +gamma) + p, with iota = 1.0 bps, gamma = 5.0 bps
         used_proxy = "FUNDING_RATE_8H" not in out.columns and "funding_rate" not in out.columns
         if not used_proxy:
             fr_col = "FUNDING_RATE_8H" if "FUNDING_RATE_8H" in out.columns else "funding_rate"
@@ -69,13 +66,9 @@ class PerpCarryBasisStrategy(BaseStrategy):
         ret_6 = close.pct_change(6).fillna(0.0)
         vol_24 = ret_1.rolling(24, min_periods=6).std(ddof=1).replace(0, np.nan)
 
-        # Intrabar buying/selling pressure (Orderbook imbalance proxy)
         hl_range = (high - low).replace(0, np.nan)
         order_flow_imbalance = ((close - open_) / hl_range).fillna(0.0)
 
-        # Composite Carry + Basis + Reversion Alpha Score
-        # When funding is extreme positive & basis is overstretched, negative score (short carry + mean reversion)
-        # When funding is negative or basis oversold with positive flow turn, positive score (long squeeze)
         raw_alpha = (
             -0.45 * (basis_bps / 25.0)
             - 0.30 * ((funding_bps - 1.0) / max(float(crowded_funding_bps), 0.5))
@@ -83,7 +76,6 @@ class PerpCarryBasisStrategy(BaseStrategy):
             + 0.15 * order_flow_imbalance.rolling(3, min_periods=1).mean()
         )
 
-        # ATR for RiskManager compatibility
         prev_c = close.shift(1)
         tr = np.maximum(high - low, np.maximum((high - prev_c).abs(), (low - prev_c).abs()))
         out["ATR"] = tr.rolling(14, min_periods=1).mean()

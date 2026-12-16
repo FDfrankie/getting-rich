@@ -39,7 +39,6 @@ def test_funnel_balanced_stage2_conviction_and_non_us_defaults(tmp_path: Path, m
         base_settings={"region": "ASI", "universe": "MINVOL1M", "delay": 1, "decay": 0},
     )
 
-    # Low-fitness weak noise (Sharpe=1.18, Fitness=0.25) must NOT trigger Stage-2 burn
     res_noise = funnel.ingest_results([
         {
             "success": True,
@@ -59,7 +58,6 @@ def test_funnel_balanced_stage2_conviction_and_non_us_defaults(tmp_path: Path, m
     assert res_noise["promoted"] == 0
     assert funnel.next_stage2_batch(batch_size=10) == []
 
-    # High-conviction borderline alpha (Sharpe=1.45, Fitness=0.82) triggers <= 4 targeted variants
     res_good = funnel.ingest_results([
         {
             "success": True,
@@ -81,7 +79,6 @@ def test_funnel_balanced_stage2_conviction_and_non_us_defaults(tmp_path: Path, m
     assert 1 <= len(s2) <= 4
     assert all((v.get("settings") or {}).get("maxTrade") == "ON" for v in s2)
 
-    # Non-USA Stage1 skips est_eps probe and enforces regional decay >= 4 + COUNTRY neutralization on ASI
     b1 = funnel.next_batch({"fundamental6": ["assets", "sales"]}, batch_size=8)
     assert b1
     for item in b1:
@@ -99,7 +96,6 @@ def test_prescreener_half_consistency_and_pop_floor(tmp_path: Path) -> None:
     dates = pd.date_range("2025-01-01", periods=n_days, freq="B")
     cols = [f"S{i:02d}" for i in range(n_stocks)]
     rets = rng.normal(0.0, 0.006, size=(n_days, n_stocks))
-    # First half strongly reverts (-0.30), second half slightly trends (+0.15) -> unstable half-split
     for t in range(1, n_days // 2):
         rets[t] = -0.35 * rets[t - 1] + rng.normal(0.0, 0.003, size=n_stocks)
     for t in range(n_days // 2, n_days):

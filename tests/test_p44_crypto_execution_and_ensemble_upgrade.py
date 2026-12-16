@@ -95,14 +95,12 @@ class TestP44CryptoExecutionAndEnsemble(unittest.TestCase):
             ):
                 bot = CryptoTradingBot(symbol="BTC/USDT", strategy=_FixedSignalStrategy(0.0), exchange_adapter=client)
                 bot.reconciliation_service = MagicMock(is_ready_for_trading=lambda: True)
-                # Simulate stale SHORT side with 0.0 position (the exact -4003 trigger)
                 bot.position_side = "SHORT"
                 bot.position = 0.0
                 bot.execute_order("BUY", bot.position, 60000.0, reason="exit", reduce_only=True)
                 self.assertEqual(bot.position_side, "FLAT")
                 self.assertEqual(len(client.calls), 0)
 
-                # Now simulate real LONG position close -> must pass reduce_only=True and use avgPrice
                 bot.position_side = "LONG"
                 bot.position = 0.05
                 bot.entry_price = 60000.0
@@ -136,7 +134,6 @@ class TestP44CryptoExecutionAndEnsemble(unittest.TestCase):
             self.skipTest("BTC_USDT_1h_180d.csv not present")
         df = pd.read_csv(btc_csv, index_col=0, parse_dates=True).sort_index()
 
-        # 1. Strict causality check: perturbing future bars after idx=500 must NOT alter signals[:500]
         sub = df.iloc[:700].copy()
         sub_mod = sub.copy()
         sub_mod.iloc[501:, sub_mod.columns.get_loc("Close")] *= 1.35
@@ -147,7 +144,6 @@ class TestP44CryptoExecutionAndEnsemble(unittest.TestCase):
         s2 = NativeCryptoEnsembleStrategy().generate_signals(sub_mod)["signal"].iloc[:500].to_numpy()
         np.testing.assert_array_equal(s1, s2)
 
-        # 2. OOS comparison vs MomentumBreakoutStrategy on last 30% of cached 1h coins
         ens_rets, mom_rets = [], []
         for fname in ("BTC_USDT_1h_180d.csv", "ETH_USDT_1h_180d.csv", "SOL_USDT_1h_180d.csv"):
             p = cache_dir / fname

@@ -11,7 +11,6 @@ import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
-# Provide lightweight mock modules for optional heavy dependencies if running in minimal Python env
 for mod in [
     "yfinance",
     "pandas",
@@ -69,7 +68,6 @@ class TestBrainWebAPIJsonContract(unittest.TestCase):
         req_io = io.BytesIO(body)
         resp_io = io.BytesIO()
 
-        # Build mock handler
         handler = AppAPIHandler.__new__(AppAPIHandler)
         handler.client_address = self.client_address
         handler.server = self.server
@@ -168,7 +166,6 @@ class TestBrainWebAPIJsonContract(unittest.TestCase):
 
     def test_get_job_status_returns_valid_json(self):
         """查詢 GET /api/brain/jobs/{job_id} 回傳標準 JSON"""
-        # Create a job first
         job, _ = APP_STATE.brain_job_queue.create_job("rank(volume)")
         status, headers, body = self._execute_request("GET", f"/api/brain/jobs/{job.job_id}")
 

@@ -16,6 +16,6 @@ class _OfflineDummyClient:
 
 
 def test_headless_miner_exits_cleanly_in_offline_mode() -> None:
-    stats = run_headless_miner(duration_minutes=0.01, brain_client=_OfflineDummyClient())  # type: ignore[arg-type]
+    stats = run_headless_miner(duration_minutes=0.01, brain_client=_OfflineDummyClient())
     assert stats["mined"] == 0
     assert stats["submitted"] == 0

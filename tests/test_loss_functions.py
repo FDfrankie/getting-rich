@@ -25,20 +25,16 @@ class TestCustomLossFunctions(unittest.TestCase):
     def test_soft_sharpe_loss(self):
         loss_fn = SoftSharpeLoss(annualization_factor=252.0)
 
-        # Perfect long positions with positive returns
         positions = torch.ones(100, requires_grad=True)
         returns = torch.normal(0.01, 0.005, size=(100,))
 
         loss = loss_fn(positions, returns)
-        # Loss is -Sharpe, so it should be negative (Sharpe > 0)
         self.assertLess(loss.item(), 0.0)
 
-        # Check backward pass
         loss.backward()
         self.assertIsNotNone(positions.grad)
         self.assertEqual(positions.grad.shape, positions.shape)
 
-        # Compare with numpy helper
         py_sharpe = -loss.item()
         np_sharpe = numpy_sharpe_ratio(positions.detach().numpy(), returns.numpy(), annualization_factor=252.0)
         self.assertAlmostEqual(py_sharpe, np_sharpe, places=3)
@@ -46,24 +42,19 @@ class TestCustomLossFunctions(unittest.TestCase):
     def test_soft_rank_ic_loss(self):
         loss_fn = SoftRankICLoss(temperature=0.1)
 
-        # Perfectly correlated vectors
         x = torch.tensor([1.0, 2.0, 3.0, 4.0, 5.0], requires_grad=True)
         y = torch.tensor([10.0, 20.0, 30.0, 40.0, 50.0])
 
         loss = loss_fn(x, y)
-        # Soft rank IC should be close to -1.0 (since loss is -RankIC)
         self.assertLess(loss.item(), -0.95)
 
         loss.backward()
         self.assertIsNotNone(x.grad)
 
-        # Inversely correlated vectors
         x_inv = torch.tensor([5.0, 4.0, 3.0, 2.0, 1.0], requires_grad=True)
         loss_inv = loss_fn(x_inv, y)
-        # Loss should be positive (RankIC is negative)
         self.assertGreater(loss_inv.item(), 0.95)
 
-        # Check numpy rank IC
         np_ic = numpy_rank_ic([1, 2, 3, 4, 5], [10, 20, 30, 40, 50])
         self.assertAlmostEqual(np_ic, 1.0, places=4)
 

@@ -127,7 +127,7 @@ def test_quant_core_and_env_loader_guards(tmp_path: Path, monkeypatch: pytest.Mo
 
     p = cauchy_combination_pvalue([0.01, None, 0.5], weights=[0.9, 0.05, 0.05])
     assert 0.0 <= p <= 1.0
-    assert BCaveChangePointDetector().update(None)["alarm"] is False  # type: ignore[arg-type]
+    assert BCaveChangePointDetector().update(None)["alarm"] is False
 
     monkeypatch.setenv("QUANT_SECRETS_ENV_PATH", str(tmp_path / "missing.env"))
     with caplog.at_level(logging.WARNING):

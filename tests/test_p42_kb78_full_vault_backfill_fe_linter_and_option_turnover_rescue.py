@@ -31,31 +31,24 @@ def test_p42_fe01_to_fe15_linter_blocks_invalid_and_passes_clean() -> None:
     assert clean["ok"] is True
     assert clean["errors"] == []
 
-    # FE01: positional winsorize arg
     r_fe01 = lint_fastexpr("winsorize(rank(close), 4)", consultant_mode=False)
     assert r_fe01["ok"] is False and "FE01" in r_fe01["rules_triggered"]
 
-    # FE02: 2-arg group_mean
     r_fe02 = lint_fastexpr("group_mean(returns, subindustry)", consultant_mode=False)
     assert r_fe02["ok"] is False and "FE02" in r_fe02["rules_triggered"]
 
-    # FE03: un-densified pv13 grouping
     r_fe03 = lint_fastexpr("group_rank(returns, pv13_h2_sector)", consultant_mode=False)
     assert r_fe03["ok"] is False and "FE03" in r_fe03["rules_triggered"]
 
-    # FE04: bare vec_* field
     r_fe04 = lint_fastexpr("rank(vec_nws18_score)", consultant_mode=False)
     assert r_fe04["ok"] is False and "FE04" in r_fe04["rules_triggered"]
 
-    # FE09: Genius-only operator blocked in Bronze/Silver mode
     r_fe09 = lint_fastexpr("group_cartesian_product(sector, industry)", consultant_mode=False)
     assert r_fe09["ok"] is False and "FE09" in r_fe09["rules_triggered"]
 
-    # FE10: invalid non-positive window
     r_fe10 = lint_fastexpr("ts_rank(close, 0)", consultant_mode=False)
     assert r_fe10["ok"] is False and "FE10" in r_fe10["rules_triggered"]
 
-    # FE15: placeholder token
     r_fe15 = lint_fastexpr("group_rank(ts_backfill({f}, 20), industry)", consultant_mode=False)
     assert r_fe15["ok"] is False and "FE15" in r_fe15["rules_triggered"]
 
@@ -70,7 +63,6 @@ def test_p42_option_decay_floor_and_stabilized_probes() -> None:
 
 
 def test_p42_high_sharpe_high_turnover_gem_rescue() -> None:
-    # Matches live 2026-11-24 Page 1 gem j2V5zpGk (Sharpe=1.77, TO=135%, Fit=0.25)
     verdict, _ = classify_verdict(
         {
             "sharpe": 1.77,
@@ -84,7 +76,6 @@ def test_p42_high_sharpe_high_turnover_gem_rescue() -> None:
     )
     assert verdict == "NEAR_MISS"
 
-    # Matches Sharpe=1.42, TO=0.95, Fit=0.28 -> also rescuable via decay/hump
     verdict2, _ = classify_verdict(
         {
             "sharpe": 1.42,

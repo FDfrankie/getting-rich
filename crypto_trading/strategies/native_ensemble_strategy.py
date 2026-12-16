@@ -38,9 +38,9 @@ from crypto_trading.strategies.perp_carry_basis_strategy import PerpCarryBasisSt
 class NativeCryptoEnsembleStrategy(BaseStrategy):
     ARCHIVED = True
     RESEARCH_ONLY = True
-    DO_NOT_DEPLOY = True  # P91 quarantine: NativeEnsemble 1h failed OOS Walk-Forward
+    DO_NOT_DEPLOY = True
     preferred_timeframe = "1h"
-    cost_gated = True  # bot_runner must not apply the generic edge hurdle a second time
+    cost_gated = True
 
     def __init__(
         self,
@@ -107,7 +107,6 @@ class NativeCryptoEnsembleStrategy(BaseStrategy):
         score = self.w_rl * np.clip(rl_sig, -1, 1) + self.w_carry * np.clip(cr_sig, -1, 1)
         out["ATR"] = pd.to_numeric(carry["ATR"], errors="coerce").reindex(out.index)
 
-        # --- causal regime + extreme carry crash gate (rolling windows only) ---
         ma10 = close.rolling(10, min_periods=10).mean()
         ma30 = close.rolling(30, min_periods=30).mean()
         mom20 = (close / close.shift(20) - 1.0) * 100.0
@@ -116,7 +115,6 @@ class NativeCryptoEnsembleStrategy(BaseStrategy):
         bull = ((close > ma10) & (ma10 > ma30) & (mom20 > 0.5)).fillna(False).to_numpy()
         bear = ((close < ma10) & (ma10 < ma30) & (mom20 < -0.5)).fillna(False).to_numpy()
 
-        # Crypto Carry crash-warning gate (Schmeling et al. 2026)
         funding_bps = (
             pd.to_numeric(carry["funding_bps_8h"], errors="coerce").reindex(out.index).fillna(1.0).to_numpy(float)
             if "funding_bps_8h" in carry.columns
@@ -133,7 +131,6 @@ class NativeCryptoEnsembleStrategy(BaseStrategy):
         allow_long = (~shock) & (~bear) & (~crowded_long_crash)
         allow_short = (~shock) & (~bull) & (~crowded_short_squeeze)
 
-        # --- conformal / quantile volatility-scaled expected edge (strictly past data) ---
         ret_s = close.pct_change().fillna(0.0)
         q_hi = ret_s.rolling(self.edge_window, min_periods=48).quantile(0.875)
         q_lo = ret_s.rolling(self.edge_window, min_periods=48).quantile(0.125)

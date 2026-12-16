@@ -9,7 +9,6 @@ from worldquant_brain.local_alpha_prescreener import LocalPreScreenResult, enque
 
 def test_pop_prescreened_batch_packs_single_region_for_multisim(tmp_path: Path) -> None:
     db_path = tmp_path / "vault.db"
-    # Populate 6 EUR + 6 IND + 6 USA candidates so Multi-Sim should pack 10 from ONE region (EUR first)
     for reg in ("IND", "USA", "EUR"):
         res_list = [
             LocalPreScreenResult(
@@ -36,7 +35,6 @@ def test_pop_prescreened_batch_packs_single_region_for_multisim(tmp_path: Path) 
     regions_in_batch = {str((item.get("settings") or {}).get("region") or "") for item in batch}
     assert regions_in_batch == {"EUR"}, f"Expected homogeneous EUR batch for Multi-Sim, got {regions_in_batch}"
 
-    # Ensure claimed rows were marked DISPATCHED
     with sqlite3.connect(str(db_path)) as conn:
         eur_pending = conn.execute(
             "SELECT COUNT(*) FROM local_prescreened_alphas WHERE region='EUR' AND status='PENDING_API_UNLOCK'"
@@ -60,7 +58,6 @@ def test_near_miss_rescuer_supports_max_candidates_kwarg(tmp_path: Path) -> None
 
 def test_pop_prescreened_batch_sql_exclude_prevents_starvation(tmp_path: Path) -> None:
     db_path = tmp_path / "vault_excl.db"
-    # Insert 120 very high-fitness excluded ASI rows that would crowd out LIMIT without SQL exclusion
     asi_rows = [
         LocalPreScreenResult(
             expression=f"rank(ts_delta(close, {i + 2}))",

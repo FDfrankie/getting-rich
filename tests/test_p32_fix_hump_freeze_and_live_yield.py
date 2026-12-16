@@ -12,7 +12,6 @@ def test_zero_freezing_hump_parameters_in_seeds_probes_or_booster(monkeypatch):
 
     hump_re = re.compile(r"hump\s*=\s*([0-9.]+)")
 
-    # >= 38 total seeds (grows cleanly as P36+/V129+ winners are added), NONE with freezing hump >= 0.005
     assert len(V8_ECONOMIC_HYPOTHESIS_SEEDS) >= 38
     for seed in V8_ECONOMIC_HYPOTHESIS_SEEDS:
         assert not find_locked_bronze_operators(seed["expression"])

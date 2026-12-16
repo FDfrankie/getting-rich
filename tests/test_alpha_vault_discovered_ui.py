@@ -17,7 +17,6 @@ def test_verified_count_and_averages_use_same_rows(tmp_path: Path) -> None:
     vault.save_alpha("V2", "rank(volume)", sharpe=1.76, fitness=1.65, turnover=0.35, status_override="VERIFIED")
     vault.save_alpha("V3", "-1 * ts_rank(close, 10)", sharpe=1.58, fitness=1.42, turnover=0.28, status_override="VERIFIED")
 
-    # Add 4 BRAIN_COMPLETE records — must NOT corrupt VERIFIED averages
     vault.save_alpha("BRAIN_Grmw87qQ", "rank(vwap - close)", sharpe=1.33, fitness=1.17, turnover=0.021, margin=None, status_override="BRAIN_COMPLETE", brain_alpha_id="Grmw87qQ", force=True)
     vault.save_alpha("BRAIN_E5QwaqLG", "rank(high - low)", sharpe=1.31, fitness=1.14, turnover=0.024, margin=None, status_override="BRAIN_COMPLETE", brain_alpha_id="E5QwaqLG", force=True)
     vault.save_alpha("BRAIN_xAvxmLnp", "rank(open - close)", sharpe=1.27, fitness=1.03, turnover=0.026, margin=None, status_override="BRAIN_COMPLETE", brain_alpha_id="xAvxmLnp", force=True)

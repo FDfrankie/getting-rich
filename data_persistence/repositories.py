@@ -22,10 +22,22 @@ _repo_logger = logging.getLogger(__name__)
 _TRANSIENT_SQLITE_ERRORS = ("database is locked", "database table is locked", "database schema is locked", "busy")
 
 
+def _safe_db_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        out = float(value)
+        return out if math.isfinite(out) else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _sanitize_json_payload(value: Any) -> Any:
+    if type(value).__module__ == "numpy" and hasattr(value, "item") and getattr(value, "ndim", 0) == 0:
+        value = value.item()
     if isinstance(value, Mapping):
         return {str(k): _sanitize_json_payload(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple, set, frozenset)):
         return [_sanitize_json_payload(v) for v in value]
     if isinstance(value, float):
         return value if math.isfinite(value) else None
@@ -77,7 +89,15 @@ class SQLiteRepository:
                 raise
 
     def _run_write_tx(self, op_name: str, fn: Callable[[sqlite3.Connection], _T], *, max_retries: int = 3) -> _T:
-        attempts = max(1, int(max_retries))
+        # P288: guard max_retries against bool/NaN/Inf/OverflowError
+        attempts = 3
+        if not isinstance(max_retries, bool):
+            try:
+                rf = float(max_retries)
+                if math.isfinite(rf):
+                    attempts = max(1, min(20, int(rf)))
+            except (TypeError, ValueError, OverflowError):
+                attempts = 3
         last_exc: Exception | None = None
         for attempt in range(attempts):
             try:
@@ -98,7 +118,16 @@ class SQLiteRepository:
         lock_id = advisory_lock_key(namespace, key)
         now_dt = datetime.now(timezone.utc)
         now = now_dt.isoformat(timespec="microseconds")
-        cutoff = (now_dt - timedelta(seconds=max(1, int(ttl_seconds)))).isoformat(timespec="microseconds")
+        # P288: guard ttl_seconds against bool/NaN/Inf/OverflowError
+        safe_ttl = 1800
+        if not isinstance(ttl_seconds, bool):
+            try:
+                tf = float(ttl_seconds)
+                if math.isfinite(tf):
+                    safe_ttl = max(1, min(86400 * 30, int(tf)))
+            except (TypeError, ValueError, OverflowError):
+                safe_ttl = 1800
+        cutoff = (now_dt - timedelta(seconds=safe_ttl)).isoformat(timespec="microseconds")
 
         def _tx(conn: sqlite3.Connection) -> bool:
             conn.execute("DELETE FROM advisory_locks WHERE lock_id=? AND acquired_at < ?", (lock_id, cutoff))
@@ -159,14 +188,14 @@ class SQLiteRepository:
                     str(alpha.get("status") or "GENERATED"),
                     alpha.get("brain_simulation_id"),
                     alpha.get("brain_alpha_id"),
-                    alpha.get("sharpe"),
-                    alpha.get("fitness"),
-                    alpha.get("turnover"),
-                    alpha.get("margin_bps"),
-                    alpha.get("drawdown"),
+                    _safe_db_float(alpha.get("sharpe")),
+                    _safe_db_float(alpha.get("fitness")),
+                    _safe_db_float(alpha.get("turnover")),
+                    _safe_db_float(alpha.get("margin_bps")),
+                    _safe_db_float(alpha.get("drawdown")),
                     alpha.get("is_check_status"),
-                    alpha.get("self_correlation"),
-                    alpha.get("submission_utility"),
+                    _safe_db_float(alpha.get("self_correlation")),
+                    _safe_db_float(alpha.get("submission_utility")),
                     utility_json,
                     alpha.get("submitted_at"),
                     str(alpha.get("created_at") or now),

@@ -51,8 +51,8 @@ class HierarchicalEmpiricalBayesModel:
         self.min_ess = float(min_ess)
         self.entry_threshold = float(entry_threshold)
         self.exit_threshold = float(exit_threshold)
-        self.fine_counts: dict[str, list[float]] = {}   # [wins, total]
-        self.parent_counts: dict[str, list[float]] = {}  # [wins, total]
+        self.fine_counts: dict[str, list[float]] = {}
+        self.parent_counts: dict[str, list[float]] = {}
         self.global_wins: float = 0.0
         self.global_total: float = 0.0
         self.current_signal: int = 0
@@ -136,7 +136,6 @@ def estimate_ou_parameters(prices: np.ndarray | pd.Series, min_bars: int = 30, d
     if detrend and len(raw_x) >= 10:
         t_idx = np.arange(len(raw_x), dtype=np.float64)
         slope, intercept = np.polyfit(t_idx, raw_x, 1)
-        # Only use detrended residual if trend slope is small enough not to mask true level
         x = raw_x - (slope * t_idx) if abs(slope) * len(raw_x) > 0.15 else raw_x
     else:
         x = raw_x
@@ -160,7 +159,6 @@ def estimate_ou_parameters(prices: np.ndarray | pd.Series, min_bars: int = 30, d
     ci_low = float(b - 1.96 * se_b)
     ci_high = float(b + 1.96 * se_b)
 
-    # KPSS stationarity statistic on demeaned series
     u = x - np.mean(x)
     s_t = np.cumsum(u)
     l_var = float(np.var(u, ddof=1)) + 1e-12
@@ -177,7 +175,6 @@ def estimate_ou_parameters(prices: np.ndarray | pd.Series, min_bars: int = 30, d
     sigma_eq = float(sigma_eps / np.sqrt(max(1e-12, 1.0 - phi ** 2)))
     z_score = float((x[-1] - mu) / max(1e-9, sigma_eq))
 
-    # Sub-window half-life CV check
     hl_sub = []
     if len(x) >= 40:
         half_n = len(x) // 2
@@ -212,7 +209,7 @@ class HurstRegimeEstimate:
     hurst: float
     ci_low: float
     ci_high: float
-    regime: str  # TREND / MEAN_REVERTING / UNCERTAIN
+    regime: str
 
 
 def estimate_hurst_with_ci(
@@ -253,7 +250,6 @@ def estimate_hurst_with_ci(
     ci_low = float(np.clip(h - 1.96 * se_h, 0.01, 0.99))
     ci_high = float(np.clip(h + 1.96 * se_h, 0.01, 0.99))
 
-    # Hysteresis rules
     if prev_regime == "TREND":
         regime = "TREND" if h >= 0.52 else ("MEAN_REVERTING" if h < 0.44 and ci_high < 0.52 else "UNCERTAIN")
     elif prev_regime == "MEAN_REVERTING":
@@ -286,7 +282,6 @@ def fractional_kelly_size(
         return 0.0
 
     safe_fraction = max(0.0, float(kelly_fraction))
-    # Conservative shrinkage on expected return before subtracting round-trip friction
     conservative_edge = abs(expected_return) * 0.85 - max(0.0, float(roundtrip_cost))
     if conservative_edge <= 0.0:
         return 0.0

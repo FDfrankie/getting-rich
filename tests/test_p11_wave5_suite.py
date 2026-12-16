@@ -138,7 +138,6 @@ class TestP11Wave5Suite(unittest.TestCase):
         self.assertIn("sec_rank_mom_12_1", panel.columns)
         self.assertIn("gross_profitability", panel.columns)
 
-        # Verify wide .pkl bridge matches LocalCrossSectionalScreener expected dict keys
         with tempfile.TemporaryDirectory() as td:
             pkl_path = USStockMLRanker.export_panel_for_brain_screener(price_map, Path(td) / "local_us_panel_cache.pkl")
             loaded = pd.read_pickle(pkl_path)

@@ -41,7 +41,6 @@ class StockScreener:
             official_equities = self.registry.current_equities(markets={"TWSE", "TIB", "TPEX"}, include_etf=False, limit=2500)
             chosen_mode = universe_mode or ("OFFICIAL_FULL_UNIVERSE" if len(official_equities) >= 1700 else "POPULAR_WATCHLIST")
             if chosen_mode == "POPULAR_WATCHLIST":
-                # Only scan top_n common stocks from popular watchlist (never claim full-market)
                 eq_items = self.registry.current_equities(markets={"TWSE", "TIB", "TPEX"}, include_etf=False, limit=top_n)
                 self.watchlist = [x["symbol"] for x in eq_items] if eq_items else list(DEFAULT_WATCHLIST)
                 self.universe_mode = "POPULAR_WATCHLIST"
@@ -62,26 +61,21 @@ class StockScreener:
         high = df["High"]
         low = df["Low"]
 
-        # 移動平均線
         df["MA5"] = close.rolling(5).mean()
         df["MA20"] = close.rolling(20).mean()
         df["MA60"] = close.rolling(60).mean()
         df["VOL_MA5"] = df["Volume"].rolling(5).mean()
 
-        # 布林通道 (Bollinger Bands)
         std20 = close.rolling(20).std()
         df["BB_MID"] = df["MA20"]
         df["BB_UPPER"] = df["BB_MID"] + (std20 * PARAMS["bbands_std"])
         df["BB_LOWER"] = df["BB_MID"] - (std20 * PARAMS["bbands_std"])
 
-        # KD 指標 (Stochastic Oscillator 9,3,3)
         low9 = low.rolling(PARAMS["kd_period"]).min()
         high9 = high.rolling(PARAMS["kd_period"]).max()
-        # 嚴格使用 np.maximum 與 epsilon 防禦零分母，避免極端數值暴衝
         kd_denom = np.maximum(high9 - low9, 1e-4)
         rsv = ((close - low9) / kd_denom) * 100
 
-        # 簡易計算 EMA 方式的 K 與 D
         k_list = [50.0]
         d_list = [50.0]
         for val in rsv.fillna(50):
@@ -92,7 +86,6 @@ class StockScreener:
         df["K"] = k_list[1:]
         df["D"] = d_list[1:]
 
-        # ATR 指標 (真實波動區間)
         tr1 = high - low
         tr2 = (high - close.shift(1)).abs()
         tr3 = (low - close.shift(1)).abs()
@@ -116,7 +109,6 @@ class StockScreener:
             signals = []
             score = 0
 
-            # 條件 1: 均線多頭排列
             if curr["MA5"] > curr["MA20"] > curr["MA60"]:
                 signals.append("均線多頭排列 (MA5>MA20>MA60)")
                 score += 25
@@ -124,7 +116,6 @@ class StockScreener:
                 signals.append("短天期均線金叉 (MA5>MA20)")
                 score += 10
 
-            # 條件 2: 成交量放大
             vol_denom = max(float(curr["VOL_MA5"]), 1.0)
             if curr["Volume"] > curr["VOL_MA5"] * PARAMS["volume_surge_multiplier"]:
                 vol_ratio = round(float(curr["Volume"]) / vol_denom, 2)
@@ -134,14 +125,12 @@ class StockScreener:
                 signals.append("成交量溫和增溫 (>5日均量)")
                 score += 10
 
-            # 條件 3: 布林通道突破
             if curr["Close"] >= curr["BB_UPPER"] and prev["Close"] < prev["BB_UPPER"]:
                 signals.append("帶量突破布林通道上軌")
                 score += 20
             elif curr["Close"] > curr["BB_MID"]:
                 score += 10
 
-            # 條件 4: KD 黃金交叉或強勢高檔鈍化
             if curr["K"] > curr["D"] and prev["K"] <= prev["D"]:
                 signals.append(f"KD低檔/中檔黃金交叉 (K:{curr['K']:.1f}, D:{curr['D']:.1f})")
                 score += 20
@@ -149,7 +138,6 @@ class StockScreener:
                 signals.append(f"KD強勢高檔鈍化 (K:{curr['K']:.1f})")
                 score += 15
 
-            # 條件 5: 破線轉弱信號 (空方預警)
             bearish_signals = []
             if curr["Close"] < curr["MA20"] and prev["Close"] >= prev["MA20"]:
                 bearish_signals.append("帶量跌破20日月線防守")
@@ -233,7 +221,6 @@ class StockScreener:
         defense_candidates = []
         print(f"[*] 開始掃描台股選股池，共 {len(self.watchlist)} 檔標的...")
 
-        # 額外將反向避險 ETF 00632R.TW (元大台灣50反1) 加入掃描
         scan_pool = list(self.watchlist)
         if "00632R.TW" not in scan_pool:
             scan_pool.append("00632R.TW")
@@ -256,7 +243,6 @@ class StockScreener:
         near_picks = all_evals[:3] if len(qualified) == 0 else []
 
         defense_hedges = []
-        # 優先放入反向 ETF
         for d in defense_candidates:
             if d["symbol"] == "00632R.TW":
                 defense_hedges.insert(

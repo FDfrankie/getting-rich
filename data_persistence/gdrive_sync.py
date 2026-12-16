@@ -205,10 +205,11 @@ class LocalPersistenceService:
                             pnl REAL,
                             pnl_pct REAL,
                             reason TEXT,
+                            exchange_order_id TEXT,
                             timestamp TEXT NOT NULL
                         )
                     """)
-                    ensure_schema_from_ddl(cur.connection, '\n                    CREATE TABLE IF NOT EXISTS trade_logs (\n                        id INTEGER PRIMARY KEY AUTOINCREMENT,\n                        symbol TEXT NOT NULL,\n                        action TEXT NOT NULL,\n                        side TEXT NOT NULL,\n                        price REAL NOT NULL,\n                        amount REAL NOT NULL,\n                        pnl REAL,\n                        pnl_pct REAL,\n                        reason TEXT,\n                        timestamp TEXT NOT NULL\n                    )\n                ')
+                    ensure_schema_from_ddl(cur.connection, '\n                    CREATE TABLE IF NOT EXISTS trade_logs (\n                        id INTEGER PRIMARY KEY AUTOINCREMENT,\n                        symbol TEXT NOT NULL,\n                        action TEXT NOT NULL,\n                        side TEXT NOT NULL,\n                        price REAL NOT NULL,\n                        amount REAL NOT NULL,\n                        pnl REAL,\n                        pnl_pct REAL,\n                        reason TEXT,\n                        exchange_order_id TEXT,\n                        timestamp TEXT NOT NULL\n                    )\n                ')
                     cur.execute("""
                         CREATE TABLE IF NOT EXISTS account_equity (
                             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -420,7 +421,6 @@ class LocalPersistenceService:
         except Exception as e:
             print(f"[!] 更新部位失敗: {e}")
 
-    # 相容別名
     update_position_record = update_position
 
     def get_positions(self) -> list:
@@ -456,17 +456,22 @@ class LocalPersistenceService:
         pnl: float | None = None,
         pnl_pct: float | None = None,
         reason: str | None = None,
+        exchange_order_id: str | None = None,
     ):
         try:
             now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            exch_oid = str(exchange_order_id or "").strip() or None
             with closing(self.get_connection()) as conn, conn:
                 conn.execute("BEGIN IMMEDIATE")
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(trade_logs)").fetchall()}
+                if "exchange_order_id" not in cols:
+                    conn.execute("ALTER TABLE trade_logs ADD COLUMN exchange_order_id TEXT")
                 conn.execute(
                     """
-                    INSERT INTO trade_logs (symbol, action, side, price, amount, pnl, pnl_pct, reason, timestamp)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO trade_logs (symbol, action, side, price, amount, pnl, pnl_pct, reason, exchange_order_id, timestamp)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                    (symbol, action, side, price, amount, pnl, pnl_pct, reason, now_str),
+                    (symbol, action, side, price, amount, pnl, pnl_pct, reason, exch_oid, now_str),
                 )
         except Exception as e:
             print(f"[!] 記錄成交明細失敗: {e}")
@@ -475,13 +480,24 @@ class LocalPersistenceService:
         try:
             with closing(self.get_connection()) as conn:
                 cur = conn.cursor()
-                cur.execute(
-                    """
-                    SELECT id, symbol, action, side, price, amount, pnl, pnl_pct, reason, timestamp
-                    FROM trade_logs ORDER BY id DESC LIMIT ?
-                """,
-                    (limit,),
-                )
+                cols = {r[1] for r in cur.execute("PRAGMA table_info(trade_logs)").fetchall()}
+                has_exch = "exchange_order_id" in cols
+                if has_exch:
+                    cur.execute(
+                        """
+                        SELECT id, symbol, action, side, price, amount, pnl, pnl_pct, reason, timestamp, exchange_order_id
+                        FROM trade_logs ORDER BY id DESC LIMIT ?
+                    """,
+                        (limit,),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT id, symbol, action, side, price, amount, pnl, pnl_pct, reason, timestamp
+                        FROM trade_logs ORDER BY id DESC LIMIT ?
+                    """,
+                        (limit,),
+                    )
                 rows = cur.fetchall()
             return [
                 {
@@ -495,6 +511,7 @@ class LocalPersistenceService:
                     "pnl_pct": r[7],
                     "reason": r[8],
                     "timestamp": r[9],
+                    "exchange_order_id": (r[10] if has_exch else None),
                 }
                 for r in rows
             ]
@@ -576,7 +593,6 @@ class LocalPersistenceService:
         except Exception:
             return []
 
-    # 相容別名
     get_recent_orders = get_orders
 
     def export_snapshot_json(self) -> str:
@@ -700,5 +716,4 @@ class LocalPersistenceService:
             }
 
 
-# 相容舊版名稱別名
 GDrivePersistenceSync = LocalPersistenceService

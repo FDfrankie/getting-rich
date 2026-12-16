@@ -30,6 +30,7 @@ os.environ["BRAIN_AUTH_STATE_PATH"] = str(_PYTEST_STATE_DIR / "brain_auth_state.
 os.environ["BRAIN_CONSULTANT_MODE"] = "false"
 os.environ["BRAIN_ENABLE_MULTI_REGION"] = "false"
 os.environ["BRAIN_AUTO_SUBMIT_ENABLED"] = "false"
+os.environ["BRAIN_FAILED_CHECKS_FEEDBACK_PATH"] = str(_PYTEST_DATA_DIR / "failed_checks_feedback.json")
 os.environ["TRADING_MODE"] = "LOCAL_PAPER"
 os.environ["CRYPTO_SYMBOL_PROFILES"] = ""
 os.environ["HOST"] = "127.0.0.1"
@@ -79,6 +80,9 @@ def _isolate_per_test_auth_and_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "false")
     monkeypatch.setenv("BRAIN_ENABLE_MULTI_REGION", "false")
     monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "false")
+    monkeypatch.setenv("BRAIN_FAILED_CHECKS_FEEDBACK_PATH", str(t_data / "failed_checks_feedback.json"))
+    if "worldquant_brain.throughput_and_prescreen" in sys.modules:
+        sys.modules["worldquant_brain.throughput_and_prescreen"]._GLOBAL_CIRCUIT_BREAKER = None
     monkeypatch.setenv("TRADING_MODE", "LOCAL_PAPER")
     monkeypatch.setenv("CRYPTO_SYMBOL_PROFILES", "")
     monkeypatch.setenv("HOST", "127.0.0.1")

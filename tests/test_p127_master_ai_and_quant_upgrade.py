@@ -17,7 +17,7 @@ from quant_core.turnover_control import (
 )
 from quant_core.regime_overlay import causal_mtf_align, vol_regime_damper, vol_scaled_decay
 from quant_core.pre_screen import regime_split_sharpe_gate, triple_barrier_outcomes
-import verify_bundle_and_readiness as vbr
+import quant_ops_cli as vbr
 
 
 def test_p127_quant_core_cross_market_primitives():
@@ -66,12 +66,9 @@ def test_p127_unified_local_state_dir_and_readiness_gate(tmp_path: Path):
     assert p1 == p2, f"Split-brain state dir: {p1} != {p2}"
 
     for rel in (
-        "AGENTS.md", "CLAUDE.md", "GEMINI.md", "docs/AI_QUANT_HOT_INDEX.md",
-        "docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md",
-        "docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md",
-        "docs/AI_SURVEY_AND_LIFECYCLE_REGISTRY.md",
+        "AGENTS.md", "CLAUDE.md", "GEMINI.md", "docs/QUANT_OPS_RUNBOOK.md",
         "data_persistence/kb_runtime_seeds.json", "data_persistence/crypto_kb_runtime_rules.json",
-        "scripts/kb_pipeline.py", "scripts/line_ops_cli.py",
+        "scripts/kb_pipeline.py", "scripts/line_ops_cli.py", "scripts/quant_ops_cli.py",
     ):
         p = tmp_path / rel
         p.parent.mkdir(parents=True, exist_ok=True)

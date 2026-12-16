@@ -25,7 +25,7 @@ def test_natural_language_captured_into_owner_inbox_md(tmp_path: Path) -> None:
     inbox = tmp_path / "OWNER_INBOX.md"
     assert inbox.exists()
     raw = inbox.read_bytes()
-    assert b"\r\n" not in raw  # strict LF
+    assert b"\r\n" not in raw
     txt = raw.decode("utf-8")
     assert "[T001]" in txt and "BRAIN Lab" in txt
 

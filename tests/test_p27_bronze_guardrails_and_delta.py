@@ -20,7 +20,7 @@ def test_bronze_neutralization_sanitization_and_operator_whitelist(monkeypatch):
     )
     from worldquant_brain.two_stage_funnel import STAGE1_PROBES, STAGE2_NEUTRALIZATIONS
 
-    assert len(BRONZE_UNLOCKED_OPERATORS) == 60  # 66 total minus binary symbol operators
+    assert len(BRONZE_UNLOCKED_OPERATORS) == 60
     for bad in ("CROWDING", "STATISTICAL", "SLOW", "FAST", "REVERSION_AND_MOMENTUM"):
         payload = build_sim_payload("rank(close)", {"neutralization": bad})
         assert payload["settings"]["neutralization"] in {"NONE", "MARKET", "SECTOR", "INDUSTRY", "SUBINDUSTRY"}
@@ -29,7 +29,6 @@ def test_bronze_neutralization_sanitization_and_operator_whitelist(monkeypatch):
     assert sanitize_sim_settings({"neutralization": "STATISTICAL"}, dataset_id="fundamental6")["neutralization"] == "INDUSTRY"
     assert sanitize_sim_settings({"neutralization": "SLOW"}, dataset_id="option9")["neutralization"] == "SECTOR"
 
-    # Every Stage-1 probe must use ONLY Bronze-unlocked operators
     for name, tmpl in STAGE1_PROBES:
         expr = tmpl.format(f="close")
         locked = find_locked_bronze_operators(expr)
@@ -117,7 +116,6 @@ def test_meta_labeling_exact_dsr_and_correlated_neff():
 
     rng = np.random.default_rng(7)
     base = rng.normal(0.001, 0.01, size=(120, 1))
-    # 3 nearly identical trials -> N_eff ~ 1.0
     mat_corr = np.hstack([base, base + rng.normal(0, 1e-4, size=(120, 1)), base + rng.normal(0, 1e-4, size=(120, 1))])
     res = compute_deflated_sharpe_and_pbo(mat_corr)
     assert 0.0 <= res["dsr_prob"] <= 1.0
@@ -159,7 +157,7 @@ def test_risk_allocator_states_and_reduce_only_cap():
     assert red.allowed and red.approved_notional_usdt == 800.0
     assert active.evaluate_allocation("BTCUSDT", 500.0, {}, current_drawdown_pct=0.16).reason == "DRAWDOWN_OR_REDUCING_BLOCK_NEW_RISK"
     soft = active.evaluate_allocation("BTCUSDT", 4000.0, {}, current_drawdown_pct=0.10)
-    assert soft.allowed and soft.approved_notional_usdt == 2500.0  # 0.5 * 0.50 * 10000
+    assert soft.allowed and soft.approved_notional_usdt == 2500.0
 
 
 def test_taiwan_ranker_empty_rows_and_daily_ic():

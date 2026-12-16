@@ -133,7 +133,6 @@ class TestEditMotif(unittest.TestCase):
         self.assertNotEqual(lvl_non, VetoLevel.PERMANENT)
 
     def test_sub_universe_success_is_gate_specific(self) -> None:
-        # Exact Buzz failure case from empirical evidence
         buzz_ok = motif_repair_succeeded(
             failure_gate="SUB_UNIVERSE_FAILURE",
             before_sharpe=1.74,
@@ -153,7 +152,6 @@ class TestEditMotif(unittest.TestCase):
         self.assertFalse(buzz_ok)
 
     def test_turnover_success_requires_margin_retention(self) -> None:
-        # Turnover dropped, but margin collapsed -> must NOT be counted as success
         collapsed = motif_repair_succeeded(
             failure_gate="HIGH_TURNOVER",
             before_sharpe=1.60,
@@ -189,7 +187,6 @@ class TestEditMotif(unittest.TestCase):
             mid, cid = store.record_motif_and_context(m, c)
             self.assertTrue(mid)
             self.assertTrue(cid)
-            # Idempotent 2nd write
             mid2, cid2 = store.record_motif_and_context(m, c)
             self.assertEqual((mid, cid), (mid2, cid2))
 

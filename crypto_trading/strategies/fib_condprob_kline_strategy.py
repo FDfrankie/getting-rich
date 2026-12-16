@@ -19,7 +19,7 @@ import pandas as pd
 try:
     from crypto_trading.strategies.momentum_breakout import BaseStrategy
 except Exception:
-    class BaseStrategy:  # type: ignore[no-redef]
+    class BaseStrategy:
         name = "base"
 
 
@@ -59,8 +59,8 @@ def compute_causal_fibonacci_grid(
     s_low = pd.Series(low).rolling(swing_window, min_periods=1).min().to_numpy(dtype=np.float64)
     span = np.maximum(s_high - s_low, 1e-9)
     retr = np.clip((s_high - close) / span, 0.0, 1.0)
-    fib_618_px = s_high - 0.618 * span  # Golden Pocket Long ambush level
-    fib_382_px = s_high - 0.382 * span  # Shallow Pullback Short ambush level
+    fib_618_px = s_high - 0.618 * span
+    fib_382_px = s_high - 0.382 * span
 
     zones: list[str] = ["MID_RANGE"] * n
     for i in range(n):
@@ -114,7 +114,6 @@ def detect_kline_patterns(
         lower_wick = min(o, c) - l
         vol_ratio = float(volume[i]) / max(float(vol_ma[i]), 1e-9)
 
-        # 1. Hikkake Liquidity Sweep (Stop Hunt Reclaim) — SPA-verified (Moser & Brauneis 2026)
         if l < min(l1, l2) and c > max(l1, o) and lower_wick >= 0.45 * rng and rng >= 0.65 * a:
             patterns[i] = "BULL_HIKKAKE_SWEEP"
             dirs[i] = 1
@@ -124,7 +123,6 @@ def detect_kline_patterns(
             dirs[i] = -1
             continue
 
-        # 2. Pin Bar / Hammer / Shooting Star
         if lower_wick >= 2.0 * max(body, 0.1 * rng) and upper_wick <= 0.28 * rng and rng >= 0.60 * a:
             patterns[i] = "BULL_PIN_BAR"
             dirs[i] = 1
@@ -134,7 +132,6 @@ def detect_kline_patterns(
             dirs[i] = -1
             continue
 
-        # 3. Bullish / Bearish Engulfing with Volume Confirmation
         if c1 < o1 and c > o and c >= o1 and o <= c1 and body >= 0.55 * a and vol_ratio >= 1.05:
             patterns[i] = "BULL_ENGULFING"
             dirs[i] = 1
@@ -144,7 +141,6 @@ def detect_kline_patterns(
             dirs[i] = -1
             continue
 
-        # 4. Bullish / Bearish Harami — SPA-verified (Moser & Brauneis 2026)
         prev_body = abs(c1 - o1)
         if c1 < o1 and prev_body >= 0.70 * a and c > o and o > c1 and c < o1 and body <= 0.60 * prev_body:
             patterns[i] = "BULL_HARAMI"
@@ -155,7 +151,6 @@ def detect_kline_patterns(
             dirs[i] = -1
             continue
 
-        # 5. Volume-Confirmed Marubozu Momentum Expansion
         if body >= 0.72 * rng and rng >= 1.15 * a and vol_ratio >= 1.35:
             if c > o:
                 patterns[i] = "BULL_MARUBOZU_VOL"
@@ -184,14 +179,14 @@ def compute_relative_strength_multiplier(
     rs = sym_ret - btc_ret
     if direction > 0:
         if rs > 0.004:
-            return 1.25  # Strong relative leader -> boost Long
+            return 1.25
         if rs < -0.008:
-            return 0.70  # Weak laggard -> dampen Long
+            return 0.70
     elif direction < 0:
         if rs < -0.004:
-            return 1.25  # Weak relative laggard -> boost Short
+            return 1.25
         if rs > 0.008:
-            return 0.70  # Strong leader -> dampen Short
+            return 0.70
     return 1.0
 
 
@@ -235,8 +230,6 @@ class FibCondProbKLineStrategy(BaseStrategy):
         squeeze_ema_span: int = 8,
         squeeze_ret_bars: int = 6,
         squeeze_atr_mult: float = 3.0,
-        # P87 anti-overfit A/B gate: MTF degraded OOS Crypto Fitness on ETH 3m (6.70->4.22), SOL 3m (9.86->4.70)
-        # so Fib defaults OFF (opt-in only). See data_persistence/CRYPTO_WALKFORWARD_PROFITABILITY_REPORT.md.
         enable_mtf_structure: bool = False,
     ) -> None:
         self.timeframe = str(timeframe or "3m").strip().lower()
@@ -258,7 +251,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
         self.min_leverage_scale = float(min_leverage_scale)
         self.max_leverage_scale = float(max_leverage_scale)
         self.enable_pyramiding = bool(enable_pyramiding)
-        self.enable_crash_short_pyramider = False  # P151: Only 4h CTA uses FloatingProfitPyramider
+        self.enable_crash_short_pyramider = False
         self.pyramid_add_fraction = float(pyramid_add_fraction)
         self.enable_ambush_limits = bool(enable_ambush_limits)
         self.vpin_toxicity_threshold = float(vpin_toxicity_threshold)
@@ -276,12 +269,10 @@ class FibCondProbKLineStrategy(BaseStrategy):
         self.squeeze_ema_span = int(squeeze_ema_span)
         self.squeeze_ret_bars = int(squeeze_ret_bars)
         self.squeeze_atr_mult = float(squeeze_atr_mult)
-        # P87: Strictly causal 1h + 4h HTF structure alignment (geometric-mean multiplier in [0.45, 1.15])
         self.enable_mtf_structure = bool(enable_mtf_structure)
         self.mtf_mult_floor = 0.45
         self.mtf_mult_cap = 1.15
         self.hold_until_sl_tp = True
-        # P64 / V109: Post-cascade thin-depth throttle (JFDA 2026, arXiv:2607.27070) & Quarter-Hour OFI bias (arXiv:2607.09426)
         self.post_cascade_cooldown_bars = 20
         self.post_cascade_size_mult = 0.50
         self.post_cascade_shock_atr_mult = 3.5
@@ -374,7 +365,6 @@ class FibCondProbKLineStrategy(BaseStrategy):
             elif len(btc_df) == n:
                 btc_close = btc_c_raw.ffill().to_numpy(dtype=np.float64)
 
-        # Causal ATR(14) & realized annualized volatility for dynamic vol-targeted leverage
         prev_c = np.concatenate(([close[0]], close[:-1]))
         tr = np.maximum(high - low, np.maximum(np.abs(high - prev_c), np.abs(low - prev_c)))
         atr = pd.Series(tr).ewm(span=14, adjust=False).mean().to_numpy(dtype=np.float64)
@@ -392,7 +382,6 @@ class FibCondProbKLineStrategy(BaseStrategy):
             self.max_leverage_scale,
         )
 
-        # Strictly causal V129-R9 Multi-Scale Variance Ratio (Hurst persistence proxy) & Hawkes Jump-Cluster count
         ret_4 = pd.Series(log_ret).rolling(4, min_periods=4).sum()
         var_1 = pd.Series(log_ret).rolling(48, min_periods=16).var().fillna(1e-8)
         var_4 = ret_4.rolling(48, min_periods=16).var().fillna(4e-8)
@@ -400,8 +389,6 @@ class FibCondProbKLineStrategy(BaseStrategy):
         jump_hits = (np.abs(log_ret) >= 2.2 * atr_pct).astype(np.float64)
         jump_cluster_cnt = pd.Series(jump_hits).rolling(12, min_periods=1).sum().fillna(0.0).to_numpy(dtype=np.float64)
 
-        # Strictly causal P66 BRAIN Short-Horizon Reversion Alpha:
-        # (1) 20-bar causal VWAP deviation normalized by ATR, (2) negative Alpha#101 bar body efficiency EMA(5)
         alpha_101_raw = (close - open_) / np.maximum(high - low, 1e-9)
         alpha_101_ema = pd.Series(alpha_101_raw).ewm(span=5, adjust=False).mean().fillna(0.0).clip(-1.0, 1.0).to_numpy(dtype=np.float64)
         vol_s = pd.Series(volume)
@@ -411,12 +398,10 @@ class FibCondProbKLineStrategy(BaseStrategy):
         vwap_z = np.tanh(((vwap20 - close) / np.maximum(close * atr_pct, 1e-9)) * 0.7)
         brain_alpha_score = np.clip(0.55 * vwap_z - 0.45 * alpha_101_ema, -1.0, 1.0)
 
-        # Causal HTF Trend Regime proxy (EMA fast=24 vs EMA slow=96)
         ema_fast = pd.Series(close).ewm(span=24, adjust=False).mean().to_numpy(dtype=np.float64)
         ema_slow = pd.Series(close).ewm(span=96, adjust=False).mean().to_numpy(dtype=np.float64)
         htf_regime = np.where(ema_fast > ema_slow * 1.0008, 1, np.where(ema_fast < ema_slow * 0.9992, -1, 0))
 
-        # Causal OFI proxy & KB A17/A55 VPIN + signed 16-bar Trade Flow Imbalance (TFI)
         if "TakerBuyBaseVol" in out.columns:
             tbv = pd.to_numeric(out["TakerBuyBaseVol"], errors="coerce").fillna(
                 pd.Series(0.5 * volume, index=out.index)
@@ -439,13 +424,11 @@ class FibCondProbKLineStrategy(BaseStrategy):
         ).fillna(0.0).to_numpy(dtype=np.float64)
         vpin_toxic_block = np.zeros(n, dtype=np.int8)
 
-        # Algorithmic Fibonacci Retracement Grid & 10 K-Line Micro-Patterns
         fib_retr, fib_zones, fib_618_px, fib_382_px = compute_causal_fibonacci_grid(
             high, low, close, swing_window=self.swing_window
         )
         patterns, pat_dirs = detect_kline_patterns(open_, high, low, close, volume, atr)
 
-        # Strictly causal Expanding-Window Empirical Bayes Conditional Table
         stats: dict[tuple[str, str, int], list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0])
         h = self.horizon_bars
         fee_bps = self.fee_roundtrip * 10000.0
@@ -459,7 +442,6 @@ class FibCondProbKLineStrategy(BaseStrategy):
         ambush_size = np.zeros(n, dtype=np.float64)
         post_cascade_regime = np.zeros(n, dtype=np.int8)
         qh_ofi_bias = np.zeros(n, dtype=np.float64)
-        # V109: Causal 15m Quarter-Hour opening OFI bias (arXiv:2607.09426)
         last_qh_ofi = 0.0
         if isinstance(df.index, pd.DatetimeIndex):
             ts_idx = df.index
@@ -476,7 +458,6 @@ class FibCondProbKLineStrategy(BaseStrategy):
         )
         ls_crowd_mult_arr = np.ones(n, dtype=np.float64)
 
-        # KB v51 (Price-Duration Trading-Intensity Proxy): strictly causal bar count since last >= max(min_move, atr_mult*atr_pct) move
         price_duration = np.zeros(n, dtype=np.float64)
         price_dur_mult = np.ones(n, dtype=np.float64)
         pd_anchor = float(close[0])
@@ -496,7 +477,6 @@ class FibCondProbKLineStrategy(BaseStrategy):
             else:
                 price_dur_mult[i] = 1.0
 
-        # KB v57: Strictly causal Short-Squeeze & Waterfall V-Reversal Guard (block counter-spike entries before lagging EMA24/96 flips)
         ema_sq = pd.Series(close).ewm(span=self.squeeze_ema_span, adjust=False).mean().to_numpy(dtype=np.float64)
         ema_sq_slope3 = (
             np.concatenate((np.zeros(3, dtype=np.float64), ema_sq[3:] - ema_sq[:-3]))
@@ -508,7 +488,6 @@ class FibCondProbKLineStrategy(BaseStrategy):
         squeeze_dn = (close < ema_sq) & (ema_sq_slope3 < 0.0) & (ret_sq < -self.squeeze_atr_mult * atr_pct)
         squeeze_block = np.zeros(n, dtype=np.int8)
 
-        # P87: Strictly causal 1h / 4h HTF structure (each shifted one completed HTF bar before backward merge_asof)
         from crypto_trading.chart_patterns import compute_trader_chart_features
         from crypto_trading.mtf_structure import build_causal_htf_features, mtf_multiplier_at
 
@@ -555,7 +534,6 @@ class FibCondProbKLineStrategy(BaseStrategy):
             return float(min(self.mtf_mult_cap, max(self.mtf_mult_floor, g)))
 
         for i in range(n):
-            # 1. Update Bayesian table strictly from COMPLETED past Triple-Barrier outcomes (i - h -> i)
             past_i = i - h
             if past_i >= 2 and pat_dirs[past_i] != 0:
                 p_dir = int(pat_dirs[past_i])
@@ -594,7 +572,6 @@ class FibCondProbKLineStrategy(BaseStrategy):
 
             cur_reg = int(htf_regime[i])
             atr_bps = float(atr_pct[i]) * 10000.0
-            # V109: Detect liquidation shock / cascade bar -> activate post-cascade thin-depth throttle
             bar_ret_abs = abs(close[i] - close[i - 1]) / max(close[i - 1], 1e-9) if i > 0 else 0.0
             bar_vol_ratio = volume[i] / max(vol_ma20[i], 1e-9)
             if (atr_pct[i] > 1e-9 and bar_ret_abs >= self.post_cascade_shock_atr_mult * atr_pct[i]) or (
@@ -606,12 +583,10 @@ class FibCondProbKLineStrategy(BaseStrategy):
             post_cascade_regime[i] = 1 if cascade_rem > 0 else 0
             cascade_mult = self.post_cascade_size_mult if cascade_rem > 0 else 1.0
 
-            # V109: Track 15m Quarter-Hour opening OFI bias (arXiv:2607.09426)
             if ts_idx is not None and pd.notna(ts_idx[i]) and (int(ts_idx[i].minute) % 15 == 0):
                 last_qh_ofi = float(ofi[i])
             qh_ofi_bias[i] = last_qh_ofi
 
-            # V129-R9: Rough-vol jump-cluster & Variance-Ratio Hurst multiplier
             vr_val = float(hurst_vr4[i])
             jc_cnt = float(jump_cluster_cnt[i])
             v129_mult = (0.70 if jc_cnt >= 2.0 else 1.0) * (1.08 if vr_val >= 1.15 else (0.85 if vr_val < 0.78 else 1.0))
@@ -619,8 +594,6 @@ class FibCondProbKLineStrategy(BaseStrategy):
             pd_mult = float(price_dur_mult[i])
             is_dead_chop = (self.price_dur_block_bars > 0) and (price_duration[i] >= self.price_dur_block_bars)
 
-            # 2. P62/P64 Elite Mechanic #1: Selective Resting Maker Limit Ambush at Fib 0.618 / 0.382
-            # Block toxic adverse-selection sweeps (arXiv:2502.18625), dead sideways chop (price_dur >= 24), and low-ATR fee-burn regimes
             trend_sep = abs(ema_fast[i] - ema_slow[i]) / max(close[i], 1e-9)
             min_trend_sep = max(0.0022, 0.85 * float(atr_pct[i]))
             if self.enable_ambush_limits and (not is_dead_chop) and cur_reg != 0 and trend_sep >= min_trend_sep and atr_bps >= fee_bps * self.ambush_atr_fee_mult:
@@ -646,7 +619,6 @@ class FibCondProbKLineStrategy(BaseStrategy):
                     brain_ambush_mult = 1.15 if b_score >= 0.20 else (0.95 if b_score <= -0.35 else 1.0)
                     ls_m = self._ls_crowd_multiplier(1, float(ls_z_arr[i]))
                     ls_crowd_mult_arr[i] = ls_m
-                    # P151/P153: Anchor Maker ambush at confirmed swing-pivot Fib 0.618, rising trendline, & front-run psychological round-number buy wall by ~0.04*ATR
                     _target_l = float(c_fib_618[i]) if np.isfinite(c_fib_618[i]) and (0.2 * atr[i] <= close[i] - c_fib_618[i] <= 2.2 * atr[i]) else float(fib_618_px[i])
                     if np.isfinite(c_tl_up[i]) and (0.1 * atr[i] <= close[i] - c_tl_up[i] <= 1.4 * atr[i]):
                         _target_l = max(_target_l, float(c_tl_up[i]))
@@ -686,7 +658,6 @@ class FibCondProbKLineStrategy(BaseStrategy):
                         mtf_align_mult[i] = m_mtf
                         ambush_size[i] = float(np.clip(ambush_size[i] * m_mtf, 0.0, self.max_leverage_scale))
 
-            # 3. Evaluate K-Line + Fibonacci Conditional Probability confirmation
             if is_dead_chop:
                 continue
             cur_dir = int(pat_dirs[i])

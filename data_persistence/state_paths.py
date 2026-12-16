@@ -97,9 +97,11 @@ def resolve_sqlite_path(
         return override
 
     legacy = Path(legacy_path)
+    _P323_AUTH_STATE_HARDENED = True
     state_dir_env = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip()
-    if local_state_dir is not None:
-        target_dir = Path(local_state_dir)
+    local_dir_str = str(local_state_dir).strip() if local_state_dir is not None else ""
+    if local_dir_str:
+        target_dir = Path(local_dir_str)
     elif state_dir_env:
         target_dir = Path(state_dir_env)
     elif os.name == "nt" and is_cloud_synced_path(legacy):
@@ -122,8 +124,13 @@ def resolve_sqlite_path(
 
 def backup_sqlite_to_drive(local_db_path: str | Path, backup_dir: str | Path, filename: str | None = None) -> str | None:
     """Safely snapshot a local SQLite DB back to Google Drive using sqlite3.backup()."""
-    src_path = Path(local_db_path)
-    if not src_path.exists() or str(local_db_path) == ":memory:":
+    if local_db_path is None:
+        return None
+    raw_src = str(local_db_path).strip()
+    if not raw_src or raw_src == ":memory:":
+        return None
+    src_path = Path(raw_src)
+    if not src_path.exists() or not src_path.is_file():
         return None
     dest_dir = Path(backup_dir)
     raw_name = Path(str(filename).strip()).name if (filename and str(filename).strip()) else ""

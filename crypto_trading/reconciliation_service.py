@@ -80,6 +80,8 @@ class ReconciliationService:
         norm_local_positions: dict[str, float] = {}
         for k, v in (local_positions or {}).items():
             nk = _normalize_recon_symbol(str(k))
+            if not nk:
+                continue
             if isinstance(v, bool):
                 discrepancies.append(f"Non-numeric local position on {nk}: {v!r}")
                 continue
@@ -141,7 +143,8 @@ class ReconciliationService:
                 return OrderState.FILLED
             if st in ("rejected",):
                 return OrderState.REJECTED
-            if st in ("canceled", "cancelled", "expired"):
+            _p340_marker = "P340_BITUNIX_PART_FILLED_CANCELED"
+            if st in ("canceled", "cancelled", "expired", "part_filled_canceled", "partially_canceled"):
                 return OrderState.CANCELLED
             if st in ("partially_filled", "partially filled", "partial_filled", "part_filled"):
                 return OrderState.PARTIALLY_FILLED
@@ -197,6 +200,12 @@ class ReconciliationService:
                         except Exception as _upd_exc:
                             _logger.warning("Failed updating in-flight order %s to %s: %s", cid, target_st.value, _upd_exc)
                             discrepancies.append(f"Order state sync failed for {cid} -> {target_st.value}: {_upd_exc}")
+                    if target_st == OrderState.UNKNOWN:
+                        _p314_marker = "P314_RECON_UNKNOWN_ORDER_GUARD"
+                        unresolved_unknown_count += 1
+                        discrepancies.append(
+                            f"In-flight order {lo.get('client_order_id')} returned unmapped remote status {r_status!r}"
+                        )
                     order_diffs.append(
                         {
                             "client_order_id": cid or lo.get("client_order_id"),
@@ -210,7 +219,17 @@ class ReconciliationService:
             elif state in active_local_states and ro is not None:
                 r_status = str(ro.get("status") or "")
                 target_st = _map_remote_order_state(r_status)
-                if target_st in terminal_mapped_states or (target_st == OrderState.PARTIALLY_FILLED and state != OrderState.PARTIALLY_FILLED.value):
+                if target_st == OrderState.UNKNOWN:
+                    _p372_recon_tag = "P372_RECON_ACTIVE_UNKNOWN_GUARD"
+                    unresolved_unknown_count += 1
+                    discrepancies.append(
+                        f"Active order {cid or ex_id or 'UNKNOWN'} returned unmapped remote status {r_status!r}"
+                    )
+                if (
+                    target_st in terminal_mapped_states
+                    or (target_st == OrderState.PARTIALLY_FILLED and state != OrderState.PARTIALLY_FILLED.value)
+                    or (target_st == OrderState.ACKNOWLEDGED and state in {OrderState.CREATED.value, OrderState.CANCEL_PENDING.value})
+                ):
                     resolved_ex_id = ex_id or str(ro.get("id") or ro.get("orderId") or "").strip() or None
                     if self.order_manager is not None and cid:
                         try:

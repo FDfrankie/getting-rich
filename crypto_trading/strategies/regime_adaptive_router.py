@@ -20,7 +20,7 @@ import pandas as pd
 try:
     from crypto_trading.strategies.momentum_breakout import BaseStrategy
 except Exception:
-    class BaseStrategy:  # type: ignore[no-redef]
+    class BaseStrategy:
         name = "base"
 
 
@@ -40,7 +40,7 @@ class RegimeAdaptiveRouter(BaseStrategy):
     """Strictly causal Trend (`DonchianTrend4hStrategy`) + Chop (`FibCondProbKLineStrategy`) + Carry/CS Neutral Router."""
     ARCHIVED = True
     RESEARCH_ONLY = True
-    DO_NOT_DEPLOY = True  # P91 quarantine: 4h chop Fib router failed OOS (-24% to -37%)
+    DO_NOT_DEPLOY = True
 
     def __init__(
         self,

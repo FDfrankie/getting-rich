@@ -154,8 +154,518 @@
       "applied_at": "2026-12-15 03:09:11",
       "ok": true,
       "test_summary": "2 passed in 39.86s"
+    },
+    "install_p289_sse_line_retrain_consultant_hardening.py": {
+      "applied_at": "2026-12-15 04:19:03",
+      "ok": false,
+      "test_summary": ""
+    },
+    "install_p290_crypto_directional_sizing_maker_and_net_cap.py": {
+      "applied_at": "2026-12-15 04:15:38",
+      "ok": true,
+      "test_summary": "4 passed in 59.44s"
+    },
+    "install_p290_portfolio_quant_core_hardening.py": {
+      "applied_at": "2026-12-15 04:17:23",
+      "ok": true,
+      "test_summary": "9 passed in 21.74s"
+    },
+    "install_p291_ai_collab_skill_account_telemetry_and_line_report.py": {
+      "applied_at": "2026-12-15 04:20:19",
+      "ok": false,
+      "test_summary": "1 failed, 1 passed in 9.63s"
+    },
+    "install_p295_fix_p291_test_and_cleanup.py": {
+      "applied_at": "2026-12-15 04:24:27",
+      "ok": true,
+      "test_summary": "3 passed in 9.24s"
+    },
+    "install_p293_sse_line_retrain_consultant_hardening.py": {
+      "applied_at": "2026-12-15 04:30:20",
+      "ok": true,
+      "test_summary": "5 passed in 34.30s"
+    },
+    "install_p295_fix_sse_retrain_win_path.py": {
+      "applied_at": "2026-12-15 04:28:38",
+      "ok": true,
+      "test_summary": "3 passed in 6.37s"
+    },
+    "install_p297_fix_sse_retrain_win_path.py": {
+      "applied_at": "2026-12-15 04:31:18",
+      "ok": true,
+      "test_summary": "2 passed in 13.37s"
+    },
+    "install_p296_brain_submission_strategy_telemetry_and_prefetch.py": {
+      "applied_at": "2026-12-15 04:32:09",
+      "ok": true,
+      "test_summary": "2 passed in 11.01s"
+    },
+    "install_p292_io_factors_env_repo_safety.py": {
+      "applied_at": "2026-12-15 04:33:21",
+      "ok": true,
+      "test_summary": "5 passed in 23.89s"
+    },
+    "install_p298_fix_pythonw_process_detection.py": {
+      "applied_at": "2026-12-15 04:34:36",
+      "ok": true,
+      "test_summary": "2 passed in 8.94s"
+    },
+    "install_p301_routes_exec_recon_vault_submit_hardening.py": {
+      "applied_at": "2026-12-15 08:06:47",
+      "ok": true,
+      "test_summary": "5 passed in 7.67s"
+    },
+    "install_p300_optimizer_rescuer_cost_risk_hardening.py": {
+      "applied_at": "2026-12-15 08:09:20",
+      "ok": true,
+      "test_summary": "5 passed in 4.94s"
+    },
+    "install_p299_crypto_brain_telemetry_hardening.py": {
+      "applied_at": "2026-12-15 08:10:48",
+      "ok": true,
+      "test_summary": "6 passed in 12.60s"
+    },
+    "install_p302_line_status_elite_and_account_progress.py": {
+      "applied_at": "2026-12-15 08:19:30",
+      "ok": true,
+      "test_summary": "2 passed in 10.75s"
+    },
+    "install_p303_line_rich_menu_account_and_elite.py": {
+      "applied_at": "2026-12-15 08:25:14",
+      "ok": true,
+      "test_summary": "2 passed in 9.98s"
+    },
+    "install_p304_telemetry_pyramider_tunnel_hardening.py": {
+      "applied_at": "2026-12-15 08:53:04",
+      "ok": true,
+      "test_summary": "7 passed in 15.31s"
+    },
+    "install_p305_quant_core_sse_hardening.py": {
+      "applied_at": "2026-12-15 10:19:10",
+      "ok": true,
+      "test_summary": "4 passed in 20.09s"
+    },
+    "install_p306_persona_zero_push_quota.py": {
+      "applied_at": "2026-12-15 10:25:46",
+      "ok": true,
+      "test_summary": "2 passed in 4.86s"
+    },
+    "install_p308_repo_and_survey_hardening.py": {
+      "applied_at": "2026-12-15 12:06:34",
+      "ok": true,
+      "test_summary": "3 passed in 5.27s"
+    },
+    "install_p307_selector_and_order_param_hardening.py": {
+      "applied_at": "2026-12-15 12:06:45",
+      "ok": false,
+      "test_summary": " 'fitness_score', 'margin_score', 'turnover_quality', 'correlation_penalty', 'missing_evidence_penalty', 'complexity_penalty', 'duplicate_penalty', 'gross_utility', 'decision', 'model_version', and 'calculated_at' | FAILED tests/test_p307_selector_and_order_param_hardening.py::TestP307SelectorAndOrderParamHardening::test_pool_safe_for_reserve_rejects_nan_and_bool_corr | 1 failed, 2 passed in 2.80s"
+    },
+    "install_p309_deribit_bcave_and_binary_search_hardening.py": {
+      "applied_at": "2026-12-15 12:36:00",
+      "ok": true,
+      "test_summary": "4 passed in 3.20s"
+    },
+    "install_p309_fix_p307_test_and_cleanup.py": {
+      "applied_at": "2026-12-15 12:39:38",
+      "ok": true,
+      "test_summary": "6 passed in 9.63s"
+    },
+    "install_p310_region_diversity_and_marginal_efficacy_submit.py": {
+      "applied_at": "2026-12-15 12:45:31",
+      "ok": true,
+      "test_summary": "4 passed in 2.40s"
+    },
+    "install_p311_crypto_audit_hardening.py": {
+      "applied_at": "2026-12-15 13:00:32",
+      "ok": true,
+      "test_summary": "4 passed in 19.94s"
+    },
+    "install_p313_regime_allocator_osmosis_hardening.py": {
+      "applied_at": "2026-12-15 14:57:14",
+      "ok": true,
+      "test_summary": "3 passed in 6.56s"
+    },
+    "install_p312_brain_miner_resilience.py": {
+      "applied_at": "2026-12-15 15:34:43",
+      "ok": false,
+      "test_summary": "E                   PermissionError: [WinError 32] 程序無法存取檔案，因為檔案正由另一個程序使用。: 'C:\\\\Users\\\\mis\\\\AppData\\\\Local\\\\Temp\\\\tmpj_isso6a\\\\afv2_test.db' | FAILED tests/test_p312_brain_miner_resilience.py::test_alpha_factory_v2_targets_usa_d0_pv_and_fundamental | 1 failed, 4 passed in 13.68s"
+    },
+    "install_p314_improvement_priority_and_reconcile_guard.py": {
+      "applied_at": "2026-12-15 15:33:24",
+      "ok": true,
+      "test_summary": "2 passed in 11.54s"
+    },
+    "install_p313_fix_p312_win_test.py": {
+      "applied_at": "2026-12-15 15:34:17",
+      "ok": true,
+      "test_summary": "4 passed in 28.96s"
+    },
+    "install_p315_brain_submit_pipeline_resilience.py": {
+      "applied_at": "2026-12-15 15:50:22",
+      "ok": true,
+      "test_summary": "5 passed in 19.89s"
+    },
+    "install_p316_iqc_failed_checks_and_turnover_hardening.py": {
+      "applied_at": "2026-12-15 16:02:49",
+      "ok": true,
+      "test_summary": "3 passed in 5.02s"
+    },
+    "install_p317_crypto_backtest_paper_shadow_hardening.py": {
+      "applied_at": "2026-12-15 17:10:24",
+      "ok": false,
+      "test_summary": "E                   PermissionError: [WinError 32] 程序無法存取檔案，因為檔案正由另一個程序使用。: 'C:\\\\Users\\\\mis\\\\AppData\\\\Local\\\\Temp\\\\tmpeqjtedr7\\\\shadow.db' | FAILED tests/test_p317_crypto_backtest_paper_shadow_hardening.py::TestP317CryptoBacktestPaperShadowHardening::test_shadow_trading_blocks_non_finite_input_and_nan_realized_price | 1 failed, 2 passed in 12.77s"
+    },
+    "install_p318_flush_diagnostics_and_cluster_fallback.py": {
+      "applied_at": "2026-12-15 17:00:22",
+      "ok": true,
+      "test_summary": "3 passed in 8.28s"
+    },
+    "install_p319_fix_p317_win_test.py": {
+      "applied_at": "2026-12-15 17:23:05",
+      "ok": true,
+      "test_summary": ""
+    },
+    "install_p320_portfolio_regime_exec_hardening.py": {
+      "applied_at": "2026-12-15 18:30:57",
+      "ok": true,
+      "test_summary": "3 passed in 12.75s"
+    },
+    "install_p323_auth_and_state_persistence_hardening.py": {
+      "applied_at": "2026-12-15 20:09:02",
+      "ok": false,
+      "test_summary": "E           AssertionError: Windo[35 chars]Temp/pytest-of-mis/pytest-764/test_state_paths[44 chars].db') != Windo[35 chars]Temp/tmp_rcz5_o1/legacy.db') | FAILED tests/test_p323_auth_and_state_persistence_hardening.py::TestP323AuthAndStatePersistenceHardening::test_state_paths_ignores_empty_local_dir_and_nonfile_backup | 1 failed, 2 passed in 4.49s"
+    },
+    "install_p324_fix_p323_state_paths_test.py": {
+      "applied_at": "2026-12-15 20:08:45",
+      "ok": true,
+      "test_summary": ""
+    },
+    "install_p322_notifications_resilience_hardening.py": {
+      "applied_at": "2026-12-15 20:10:24",
+      "ok": false,
+      "test_summary": "E           AssertionError: False is not true | FAILED tests/test_p322_notifications_resilience_hardening.py::TestP322NotificationsResilienceHardening::test_line_remote_ops_list_and_positional_installer | 1 failed, 2 passed in 6.77s"
+    },
+    "install_p321_fix_elite_display_and_mining_speed.py": {
+      "applied_at": "2026-12-15 20:12:51",
+      "ok": true,
+      "test_summary": "3 passed in 6.65s"
+    },
+    "install_p325_fix_p322_remote_ops_test.py": {
+      "applied_at": "2026-12-15 20:13:48",
+      "ok": true,
+      "test_summary": ""
+    },
+    "install_p327_observability_and_governance_hardening.py": {
+      "applied_at": "2026-12-15 20:47:05",
+      "ok": true,
+      "test_summary": "2 passed in 6.13s"
+    },
+    "install_p326_fix_p323_win_tests.py": {
+      "applied_at": "2026-12-15 20:47:33",
+      "ok": true,
+      "test_summary": "4 passed in 3.65s"
+    },
+    "install_p328_yield_and_stale_elites.py": {
+      "applied_at": "2026-12-15 21:24:22",
+      "ok": false,
+      "test_summary": ""
+    },
+    "install_p329_yield_and_stale_elites.py": {
+      "applied_at": "2026-12-15 21:26:42",
+      "ok": true,
+      "test_summary": "1 passed in 2.13s"
+    },
+    "install_p326_fix_corr_cache_table_and_park_ge70.py": {
+      "applied_at": "2026-12-15 21:26:48",
+      "ok": false,
+      "test_summary": ""
+    },
+    "install_p330_yield_and_stale_elites.py": {
+      "applied_at": "2026-12-15 21:28:52",
+      "ok": false,
+      "test_summary": ""
+    },
+    "install_p332_crypto_execution_and_lifecycle_guards.py": {
+      "applied_at": "2026-12-15 21:47:53",
+      "ok": true,
+      "test_summary": "3 passed in 8.16s"
+    },
+    "install_p331_corr_cache_table_fix.py": {
+      "applied_at": "2026-12-15 21:48:08",
+      "ok": true,
+      "test_summary": "1 passed in 1.83s"
+    },
+    "install_p333_risk_and_regime_fail_closed_hardening.py": {
+      "applied_at": "2026-12-15 23:33:50",
+      "ok": true,
+      "test_summary": "3 passed in 5.44s"
+    },
+    "install_p334_unblock_reserve_and_ai_pool_priority.py": {
+      "applied_at": "2026-12-15 23:49:33",
+      "ok": true,
+      "test_summary": "2 passed in 21.32s"
+    },
+    "install_p335_crypto_report_accuracy.py": {
+      "applied_at": "2026-12-15 23:59:36",
+      "ok": true,
+      "test_summary": "1 passed in 9.30s"
+    },
+    "install_p336_regime_and_allocator_edge_hardening.py": {
+      "applied_at": "2026-12-16 00:10:26",
+      "ok": true,
+      "test_summary": "3 passed in 26.95s"
+    },
+    "install_p338_shared_factors_and_signals_hardening.py": {
+      "applied_at": "2026-12-16 02:02:47",
+      "ok": true,
+      "test_summary": "3 passed in 11.45s"
+    },
+    "install_p337_quant_core_index_and_series_hardening.py": {
+      "applied_at": "2026-12-16 02:22:50",
+      "ok": true,
+      "test_summary": "3 passed in 34.18s"
+    },
+    "install_p339_miner_throughput_speedup.py": {
+      "applied_at": "2026-12-16 03:02:33",
+      "ok": false,
+      "test_summary": ""
+    },
+    "install_p340_exec_and_recon_edge_hardening.py": {
+      "applied_at": "2026-12-16 03:01:53",
+      "ok": true,
+      "test_summary": "4 passed in 21.52s"
+    },
+    "install_p339_miner_throughput_speedup_v2.py": {
+      "applied_at": "2026-12-16 03:03:33",
+      "ok": true,
+      "test_summary": "3 passed in 12.24s"
+    },
+    "install_p342_quant_core_and_sse_guard_hardening.py": {
+      "applied_at": "2026-12-16 09:41:48",
+      "ok": true,
+      "test_summary": "3 passed in 6.01s"
+    },
+    "install_p341_line_full_smooth_restart.py": {
+      "applied_at": "2026-12-16 09:42:19",
+      "ok": true,
+      "test_summary": "2 passed in 3.16s"
+    },
+    "install_p341_brain_triage_and_scoring_hardening.py": {
+      "applied_at": "2026-12-16 09:42:42",
+      "ok": true,
+      "test_summary": "6 passed in 12.57s"
+    },
+    "install_p344_fix_line_tunnel_watchdog_regex.py": {
+      "applied_at": "2026-12-16 10:47:32",
+      "ok": true,
+      "test_summary": "2 passed in 3.25s"
+    },
+    "install_p343_efficiency_auth_guard_and_slot_diversity.py": {
+      "applied_at": "2026-12-16 10:47:57",
+      "ok": true,
+      "test_summary": "3 passed in 3.58s"
+    },
+    "install_p345_generator_2f_ortho_and_corr_feedback_guard.py": {
+      "applied_at": "2026-12-16 10:59:04",
+      "ok": true,
+      "test_summary": "3 passed in 3.56s"
+    },
+    "install_p346_crypto_short_stop_sizing_and_acct_fix.py": {
+      "applied_at": "2026-12-16 11:12:54",
+      "ok": false,
+      "test_summary": ""
+    },
+    "install_p348_unlock_8x10_multisim_throughput.py": {
+      "applied_at": "2026-12-16 11:18:43",
+      "ok": false,
+      "test_summary": ""
+    },
+    "install_p348_unlock_8x10_multisim_throughput_v2.py": {
+      "applied_at": "2026-12-16 11:21:22",
+      "ok": true,
+      "test_summary": "2 passed in 5.96s"
+    },
+    "install_p346_crypto_short_stop_sizing_and_acct_fix_v2.py": {
+      "applied_at": "2026-12-16 11:21:48",
+      "ok": true,
+      "test_summary": "3 passed in 5.33s"
+    },
+    "install_p347_brain_ladder_prefilter_xregion_dedup_and_d0_floor.py": {
+      "applied_at": "2026-12-16 11:33:28",
+      "ok": false,
+      "test_summary": ""
+    },
+    "install_p349_apply_all_patches_and_auto_smooth_restart.py": {
+      "applied_at": "2026-12-16 11:33:16",
+      "ok": true,
+      "test_summary": "4 passed in 10.24s"
+    },
+    "install_p345_sqlite_lock_retry_hardening.py": {
+      "applied_at": "2026-12-16 11:35:32",
+      "ok": true,
+      "test_summary": "6 passed in 6.27s"
+    },
+    "install_p347_brain_ladder_prefilter_xregion_dedup_and_d0_floor_v2.py": {
+      "applied_at": "2026-12-16 11:55:33",
+      "ok": true,
+      "test_summary": "3 passed in 3.55s"
+    },
+    "install_p350_restart_complete_line_report.py": {
+      "applied_at": "2026-12-16 11:59:45",
+      "ok": true,
+      "test_summary": "2 passed in 3.89s"
+    },
+    "install_p351_full10_batch_packing_and_post_dedup_topup.py": {
+      "applied_at": "2026-12-16 13:05:04",
+      "ok": true,
+      "test_summary": "2 passed in 2.79s"
+    },
+    "install_p352_autonomous_gp_synthesizer_and_cross_region_port.py": {
+      "applied_at": "2026-12-16 13:10:20",
+      "ok": true,
+      "test_summary": "4 passed in 3.79s"
+    },
+    "install_p353_survey_driven_gp_evolution_and_risk_neut.py": {
+      "applied_at": "2026-12-16 13:16:21",
+      "ok": true,
+      "test_summary": "5 passed in 6.93s"
+    },
+    "install_p354_prefer_free_reply_token_for_line_ops.py": {
+      "applied_at": "2026-12-16 13:24:21",
+      "ok": true,
+      "test_summary": "3 passed in 5.60s"
+    },
+    "install_p355_survey_sync_and_obsolete_cleanup.py": {
+      "applied_at": "2026-12-16 15:52:45",
+      "ok": true,
+      "test_summary": "2 passed in 9.99s"
+    },
+    "install_p357_survey_sync_5874_and_cleanup.py": {
+      "applied_at": "2026-12-16 16:03:07",
+      "ok": true,
+      "test_summary": "2 passed in 3.92s"
+    },
+    "install_p358_nearmiss_sharpe_rescue_and_gold_label_fix.py": {
+      "applied_at": "2026-12-16 16:09:05",
+      "ok": true,
+      "test_summary": "2 passed in 24.80s"
+    },
+    "install_p360_survey_sync_5891_and_cleanup.py": {
+      "applied_at": "2026-12-16 16:56:58",
+      "ok": true,
+      "test_summary": "1 passed in 8.33s"
+    },
+    "install_p359_survey_sync_5881_and_cleanup.py": {
+      "applied_at": "2026-12-16 16:57:13",
+      "ok": true,
+      "test_summary": "2 passed in 2.42s"
+    },
+    "install_p356_report_1am_reset_and_alpha_slot_timeout_fix.py": {
+      "applied_at": "2026-12-16 16:57:42",
+      "ok": true,
+      "test_summary": "3 passed in 9.21s"
+    },
+    "install_p362_survey_sync_5900_and_cleanup.py": {
+      "applied_at": "2026-12-16 17:54:29",
+      "ok": true,
+      "test_summary": "1 passed in 3.17s"
+    },
+    "install_p361_live_dynamic_slot_allocation_and_sync_telemetry.py": {
+      "applied_at": "2026-12-16 17:54:50",
+      "ok": true,
+      "test_summary": "1 passed in 2.21s"
+    },
+    "install_p361_survey_sync_5895_and_cleanup.py": {
+      "applied_at": "2026-12-16 17:55:02",
+      "ok": true,
+      "test_summary": "2 passed in 3.71s"
+    },
+    "install_p363_survey_sync_5921_and_cleanup.py": {
+      "applied_at": "2026-12-16 18:04:34",
+      "ok": true,
+      "test_summary": "1 passed in 3.26s"
+    },
+    "install_p367_survey_sync_5974_and_cleanup.py": {
+      "applied_at": "2026-12-16 19:11:25",
+      "ok": true,
+      "test_summary": "1 passed in 3.26s"
+    },
+    "install_p368_promote_archived_elites_to_pending_on_viable_empty.py": {
+      "applied_at": "2026-12-16 19:58:36",
+      "ok": true,
+      "test_summary": "1 passed in 9.21s"
+    },
+    "install_p369_apply_all_patches_and_restart_button.py": {
+      "applied_at": "2026-12-16 19:47:09",
+      "ok": true,
+      "test_summary": "1 passed in 7.54s"
+    },
+    "install_p370_fix_p368_json_import_in_archive_backfill.py": {
+      "applied_at": "2026-12-16 19:51:59",
+      "ok": true,
+      "test_summary": "1 passed in 8.72s"
+    },
+    "install_p366_survey_sync_5967_and_cleanup.py": {
+      "applied_at": "2026-12-16 19:59:13",
+      "ok": true,
+      "test_summary": "1 passed in 3.28s"
+    },
+    "install_p365_survey_sync_5957_and_cleanup.py": {
+      "applied_at": "2026-12-16 19:59:25",
+      "ok": true,
+      "test_summary": "1 passed in 2.99s"
+    },
+    "install_p364_line_push_health_45s_reply_and_unread_notice_inbox.py": {
+      "applied_at": "2026-12-16 19:59:49",
+      "ok": true,
+      "test_summary": "2 passed in 5.41s"
+    },
+    "install_p372_crypto_exec_recon_safety.py": {
+      "applied_at": "2026-12-16 20:40:30",
+      "ok": true,
+      "test_summary": "1 passed in 8.00s"
+    },
+    "install_p371_survey_sync_6005_and_cleanup.py": {
+      "applied_at": "2026-12-16 20:40:53",
+      "ok": true,
+      "test_summary": "1 passed in 3.19s"
+    },
+    "install_p373_line_restart_bind_retry_and_fast_tunnel_sync.py": {
+      "applied_at": "2026-12-17 00:42:31",
+      "ok": false,
+      "test_summary": ""
+    },
+    "install_p374_prescreen_corr_congestion_breaker.py": {
+      "applied_at": "2026-12-17 00:44:08",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p374_prescreen_corr_congestion_breaker.py']' timed out after 90 seconds"
+    },
+    "install_p375_pyramider_state_and_peak_guard.py": {
+      "applied_at": "2026-12-17 00:45:59",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p375_pyramider_state_and_peak_guard.py']' timed out after 90 seconds"
+    },
+    "install_p376_allocator_dup_index_and_carry_guard.py": {
+      "applied_at": "2026-12-17 00:47:21",
+      "ok": true,
+      "test_summary": "3 passed in 33.31s"
+    },
+    "install_p377_line_remote_ops_missing_os_import.py": {
+      "applied_at": "2026-12-17 00:47:26",
+      "ok": false,
+      "test_summary": ""
+    },
+    "install_p378_quant_core_panel_broadcast_and_mask_guard.py": {
+      "applied_at": "2026-12-17 02:07:34",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p378_daily_consolidation_and_upgrades.py', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p378_quant_core_panel_broadcast_and_mask_guard.py']' timed out after 90 seconds"
+    },
+    "install_p379_cross_domain_and_shared_factors_guard.py": {
+      "applied_at": "2026-12-17 02:09:49",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p379_cross_domain_and_shared_factors_guard.py']' timed out after 90 seconds"
     }
   },
-  "registry_head": "P288",
+  "registry_head": "P379",
   "aligned_at_utc": "2026-12-15T02:55:00+00:00"
 }

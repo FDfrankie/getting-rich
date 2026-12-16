@@ -44,17 +44,14 @@ def evaluate_fastexpr_on_ohlcv(expression: str, df: pd.DataFrame) -> pd.Series:
     vwap = (typical * volume).rolling(24, min_periods=1).sum() / volume.rolling(24, min_periods=1).sum()
     returns = close.pct_change().fillna(0.0)
 
-    # Skip pure equity-fundamental / option6 / sentiment expressions that lack OHLCV equivalents
     unsupported_tokens = (
         "operating_", "sales", "assets", "liabilities", "debt", "equity", "ebitda",
         "target_price", "eps_consensus", "opt6_", "scl12_",
     )
     expr_clean = (expression or "").strip()
     if not expr_clean or any(tok in expr_clean for tok in unsupported_tokens):
-        # Fallback to canonical price-volume reversal-momentum blend
         expr_clean = "ts_decay_linear(rank(close - open) / (ts_std_dev(close, 20) + 0.0001), 5)"
 
-    # Strip cross-sectional group wrappers: group_neutralize(X, subindustry) -> X
     for grp in ("subindustry", "industry", "sector", "market"):
         expr_clean = re.sub(rf"group_neutralize\s*\(\s*(.+?)\s*,\s*{grp}\s*\)", r"(\1)", expr_clean)
         expr_clean = re.sub(rf"group_rank\s*\(\s*(.+?)\s*,\s*{grp}\s*\)", r"rank(\1)", expr_clean)
@@ -242,13 +239,11 @@ def evaluate_fastexpr_on_ohlcv(expression: str, df: pd.DataFrame) -> pd.Series:
         raw = safe_eval_expr(expr_clean, env)
         ser = raw if isinstance(raw, pd.Series) else pd.Series(raw, index=df.index, dtype=float)
         ser = pd.to_numeric(ser, errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0)
-        # Standardize causally into [-1, 1] via rolling z-score tanh
         rm = ser.rolling(48, min_periods=5).mean()
         rsd = ser.rolling(48, min_periods=5).std(ddof=1).replace(0, np.nan)
         z = ((ser - rm) / rsd).fillna(0.0)
         return pd.Series(np.tanh(z * 0.75), index=df.index)
     except Exception:
-        # Never silently fall back to noisy 1-bar intrabar reversal churn; return neutral 0.0
         return pd.Series(0.0, index=df.index, dtype=float)
 
 
@@ -256,7 +251,7 @@ class BrainAlphaCryptoStrategy(BaseStrategy):
     """將 WorldQuant BRAIN Alpha 庫中的高分因子轉譯為加密貨幣多因子共振 + 條件機率操盤策略。"""
     ARCHIVED = True
     RESEARCH_ONLY = True
-    DO_NOT_DEPLOY = True  # P91 quarantine: unverified cross-track equity-factor bridge
+    DO_NOT_DEPLOY = True
 
     def __init__(
         self,
@@ -277,7 +272,6 @@ class BrainAlphaCryptoStrategy(BaseStrategy):
         if not rows:
             self.vault.seed_initial_verified_alphas()
             rows = self.vault.list_alphas()
-        # Prioritize official BRAIN_COMPLETE / SUBMITTED / VERIFIED alphas sorted by Sharpe * Fitness
         scored = sorted(
             rows,
             key=lambda a: (
@@ -317,7 +311,6 @@ class BrainAlphaCryptoStrategy(BaseStrategy):
         alpha_score = (weighted_sum / max(total_weight, 1e-9)).fillna(0.0)
         out["brain_alpha_score"] = alpha_score
 
-        # Combine BRAIN alpha ensemble score with Conditional Probability + Hysteresis
         cond_sig = out["signal"].to_numpy(dtype=float)
         score_arr = alpha_score.to_numpy(dtype=float)
         final_signals = np.zeros(len(out), dtype=float)
@@ -326,7 +319,6 @@ class BrainAlphaCryptoStrategy(BaseStrategy):
         for i in range(len(out)):
             s = score_arr[i]
             cp = cond_sig[i]
-            # Strong BRAIN alpha consensus OR agreement with Conditional Probability triggers entry
             want_long = (s >= self.entry_threshold and cp >= 0) or (s >= 0.10 and cp > 0)
             want_short = (s <= -self.entry_threshold and cp <= 0) or (s <= -0.10 and cp < 0)
 

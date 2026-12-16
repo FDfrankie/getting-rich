@@ -352,7 +352,7 @@ class TestIQCScoring(unittest.TestCase):
             db_path = Path(tmp) / "iqc_test.db"
             repo = IQCScoringRepository(db_path)
             repo.migrate()
-            repo.migrate()  # idempotent
+            repo.migrate()
             r = evaluate_iqc_candidate(_make_base_candidate())
             audit_id = repo.save_report_with_audit(r)
             self.assertTrue(audit_id.startswith("iqc_audit_"))

@@ -467,10 +467,34 @@ def run_tunnel() -> int:
     state_dir = Path((os.getenv("QUANT_LOCAL_STATE_DIR") or "").strip() or default_state_dir)
     pref_provider = (os.getenv("LINE_TUNNEL_PROVIDER") or "auto").strip().lower()
 
+    def _probe_status_health(port_num: int) -> bool:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port_num}/health", timeout=1.5) as resp:
+                return 200 <= int(getattr(resp, "status", 200)) < 300
+        except Exception:
+            return False
+
+    def _bind_tunnel_status_with_retry(port_num: int, max_wait_s: float = 20.0):
+        _p373_t = "P373_TUNNEL_FAST_SYNC_AND_BIND_RETRY"
+        _ = _p373_t
+        deadline = time.monotonic() + max_wait_s
+        while True:
+            try:
+                return ExclusiveThreadingHTTPServer(("127.0.0.1", port_num), _TunnelHealthHandler)
+            except OSError as exc:
+                if _probe_status_health(port_num):
+                    print(f"[LINE_TUNNEL] Status port 127.0.0.1:{port_num} already served by healthy tunnel ({exc}); exiting.", flush=True)
+                    return None
+                if time.monotonic() >= deadline:
+                    raise exc
+                time.sleep(1.0)
+
     try:
-        srv = ExclusiveThreadingHTTPServer(("127.0.0.1", status_port), _TunnelHealthHandler)
+        srv = _bind_tunnel_status_with_retry(status_port, max_wait_s=20.0)
     except OSError as exc:
-        print(f"[LINE_TUNNEL] Status port 127.0.0.1:{status_port} already in use ({exc}); exiting.", flush=True)
+        print(f"[LINE_TUNNEL] Failed to bind status port 127.0.0.1:{status_port} after retry ({exc}).", file=sys.stderr, flush=True)
+        return 1
+    if srv is None:
         return 0
 
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -506,9 +530,16 @@ def run_tunnel() -> int:
         "force_switch": False,
     }
 
+    spawn_epoch_box: list[float] = [0.0]
+
     def _public_liveness_loop() -> None:
         consec_fails = 0
-        while not stop_event.wait(probe_interval):
+        while True:
+            with _STATE_LOCK:
+                cur_ok_pre = bool(_TUNNEL_STATE.get("ok"))
+            wait_sec = probe_interval if cur_ok_pre else 15.0
+            if stop_event.wait(wait_sec):
+                break
             child = current_child[0]
             if child is None or child.poll() is not None:
                 consec_fails = 0
@@ -517,10 +548,11 @@ def run_tunnel() -> int:
                 cur_url = str(_TUNNEL_STATE.get("tunnel_url") or "")
                 cur_ok = bool(_TUNNEL_STATE.get("ok"))
                 updated_ep = float(_TUNNEL_STATE.get("updated_at_epoch") or 0.0)
-            age_s = time.time() - updated_ep if updated_ep > 0 else 0.0
+            ref_ep = updated_ep if updated_ep > 0 else spawn_epoch_box[0]
+            age_s = time.time() - ref_ep if ref_ep > 0 else 0.0
             if not cur_ok:
-                if updated_ep > 0 and age_s >= 180.0:
-                    print("[LINE_TUNNEL] Tunnel unverified >180s; recycling tunnel process...", flush=True)
+                if ref_ep > 0 and age_s >= 45.0:
+                    print("[LINE_TUNNEL] Tunnel unverified >45s; recycling tunnel process...", flush=True)
                     _terminate_child(child)
                     consec_fails = 0
                 continue
@@ -591,6 +623,7 @@ def run_tunnel() -> int:
             creationflags=creationflags,
         )
         current_child[0] = proc
+        spawn_epoch_box[0] = time.time()
         proc_stop = threading.Event()
         provider_state["force_switch"] = False
         synced_url = ""
@@ -613,7 +646,7 @@ def run_tunnel() -> int:
                 init_snap = dict(_TUNNEL_STATE)
             _persist_state(state_dir, init_snap)
 
-            _wait_local_webhook(host, webhook_port, timeout_s=15.0, stop_event=p_stop)
+            _wait_local_webhook(host, webhook_port, timeout_s=45.0, stop_event=p_stop)
             if p_stop.is_set() or stop_event.is_set():
                 return
 
@@ -654,10 +687,11 @@ def run_tunnel() -> int:
                 if p_stop.wait(2.5):
                     return
 
+            sync_fail_count = 0
             while not p_stop.is_set() and not stop_event.is_set() and proc_ref.poll() is None:
                 load_quant_dotenv(BASE_DIR, override=False)
                 tok = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "").strip()
-                res = sync_line_webhook_endpoint(webhook_url, tok, retries=6, retry_delay=4.0, stop_event=p_stop)
+                res = sync_line_webhook_endpoint(webhook_url, tok, retries=8, retry_delay=4.0, stop_event=p_stop)
                 with _STATE_LOCK:
                     _TUNNEL_STATE.update(
                         {
@@ -677,6 +711,11 @@ def run_tunnel() -> int:
                 if res.get("ok"):
                     if active_prov == "cloudflared":
                         provider_state["cf_dns_fail_streak"] = 0
+                    break
+                sync_fail_count += 1
+                if active_prov == "cloudflared" and sync_fail_count >= 2:
+                    print("[LINE_TUNNEL] Sync failed; recycling cloudflared immediately...", flush=True)
+                    _terminate_child(proc_ref)
                     break
                 if p_stop.wait(20.0):
                     break

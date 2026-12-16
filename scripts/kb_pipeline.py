@@ -186,30 +186,6 @@ def _load_verified_catalog_fields() -> frozenset[str]:
         except Exception:
             continue
 
-    audit_path = ROOT / "docs" / "references" / "BRAIN_OFFICIAL_DATASETS_OPERATORS_AUDIT_2026_11_28.json"
-    if audit_path.exists():
-        try:
-            audit_data = json.loads(audit_path.read_text(encoding="utf-8", errors="ignore"))
-
-            def _walk_audit(obj: Any) -> None:
-                if isinstance(obj, dict):
-                    for k, v in obj.items():
-                        if k in ("sample_fields", "fields", "data_fields") and isinstance(v, list):
-                            for item in v:
-                                if isinstance(item, str) and item.strip():
-                                    fields.add(item.strip().lower())
-                                elif isinstance(item, dict) and item.get("id"):
-                                    fields.add(str(item["id"]).strip().lower())
-                        else:
-                            _walk_audit(v)
-                elif isinstance(obj, list):
-                    for item in obj:
-                        _walk_audit(item)
-
-            _walk_audit(audit_data)
-        except Exception as exc:
-            sys.stderr.write(f"[KB_COMPILER_WARN] Failed reading audit JSON {audit_path}: {exc}\n")
-
     try:
         from worldquant_brain.multi_sim_client import CURATED_DATASET_FIELDS
         for flist in CURATED_DATASET_FIELDS.values():
@@ -421,11 +397,17 @@ def _ensure_fts_schema(conn: sqlite3.Connection) -> None:
 def _build_local_fts5_index(
     sqlite_path: Path,
     docs: list[tuple[str, str, str, str, str, str]],
+    *,
+    preserve_existing: bool = False,
 ) -> dict[str, int]:
+    import shutil
+
     sqlite_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = sqlite_path.with_name(f"{sqlite_path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
     if tmp_path.exists():
         tmp_path.unlink()
+    if preserve_existing and sqlite_path.exists():
+        shutil.copyfile(sqlite_path, tmp_path)
 
     conn = sqlite3.connect(str(tmp_path))
     try:
@@ -433,10 +415,12 @@ def _build_local_fts5_index(
         conn.execute("PRAGMA synchronous=NORMAL;")
         _ensure_fts_schema(conn)
 
-        inserted = 0
-        brain_cnt = 0
-        crypto_cnt = 0
         seen: set[str] = set()
+        if preserve_existing:
+            try:
+                seen = {str(r[0]) for r in conn.execute("SELECT content_hash FROM kb_docs").fetchall() if r[0]}
+            except Exception:
+                seen = set()
         batch: list[tuple[str, str, str, str, str, str, str]] = []
         for source_kb, section_key, title, tags, formula, body in docs:
             h = hashlib.sha256(f"{source_kb}|{title.lower()}|{body[:200].lower()}".encode("utf-8")).hexdigest()[:24]
@@ -444,17 +428,13 @@ def _build_local_fts5_index(
                 continue
             seen.add(h)
             batch.append((source_kb, section_key, title, tags, formula, body, h))
-            inserted += 1
-            if source_kb == "brain":
-                brain_cnt += 1
-            else:
-                crypto_cnt += 1
 
         conn.executemany(
             "INSERT OR IGNORE INTO kb_docs (source_kb, section_key, title, tags, formula, body, content_hash) VALUES (?, ?, ?, ?, ?, ?, ?)",
             batch,
         )
         conn.execute("INSERT INTO kb_fts(kb_fts) VALUES('rebuild')")
+        counts = dict(conn.execute("SELECT source_kb, COUNT(*) FROM kb_docs WHERE source_kb IN ('brain', 'crypto') GROUP BY source_kb").fetchall())
         conn.commit()
     finally:
         conn.close()
@@ -462,7 +442,9 @@ def _build_local_fts5_index(
     if sqlite_path.exists():
         sqlite_path.unlink()
     tmp_path.replace(sqlite_path)
-    return {"total_indexed_docs": inserted, "brain_indexed_docs": brain_cnt, "crypto_indexed_docs": crypto_cnt}
+    brain_cnt = int(counts.get("brain", 0))
+    crypto_cnt = int(counts.get("crypto", 0))
+    return {"total_indexed_docs": brain_cnt + crypto_cnt, "brain_indexed_docs": brain_cnt, "crypto_indexed_docs": crypto_cnt}
 
 
 def _resolve_kb_layer_path(base_dir: Path, filename: str) -> Path | None:
@@ -500,6 +482,7 @@ def compile_kb(
     raw_bytes_parts: list[bytes] = []
     raw_text_parts: list[str] = []
 
+    has_missing_declared_bases = False
     if isinstance(inc_kb, dict):
         loaded_paths: set[Path] = {b_path.resolve()}
         layer_candidates: list[Path] = []
@@ -509,14 +492,19 @@ def compile_kb(
                 if lp is not None and lp.exists() and lp.resolve() not in loaded_paths:
                     layer_candidates.append(lp)
                     loaded_paths.add(lp.resolve())
-        for fallback_name in (
-            "worldquant_brain_official_kb_v454_clean_quant.json.gz",
-            "worldquant_brain_official_kb_v715_clean_quant.json.gz",
-        ):
-            fp = b_path.parent / fallback_name
-            if fp.exists() and fp.resolve() not in loaded_paths:
-                layer_candidates.append(fp)
-                loaded_paths.add(fp.resolve())
+                elif lp is None:
+                    has_missing_declared_bases = True
+        if b_path.parent.resolve() == KB_DIR.resolve():
+            for fallback_name in (
+                "worldquant_brain_official_kb_v453_clean_quant.json.gz",
+                "worldquant_brain_official_kb_v454_clean_quant.json.gz",
+                "worldquant_brain_official_kb_v476_clean_quant.json.gz",
+                "worldquant_brain_official_kb_v715_clean_quant.json.gz",
+            ):
+                fp = _resolve_kb_layer_path(b_path.parent, fallback_name)
+                if fp is not None and fp.exists() and fp.resolve() not in loaded_paths:
+                    layer_candidates.append(fp)
+                    loaded_paths.add(fp.resolve())
 
         for lp in layer_candidates:
             with gzip.open(lp, "rb") as gz:
@@ -566,6 +554,48 @@ def compile_kb(
                 if "See Mechanism" not in snippet and len(snippet) > 40:
                     index_docs.append(("brain", str(k), str(k), "section_summary", "", snippet))
                     brain_section_counts[str(k)] = 1
+
+    survey_gz = b_path.parent / "survey_consolidated_latest.json.gz"
+    if survey_gz.exists():
+        try:
+            with gzip.open(survey_gz, "rb") as gz:
+                sv_bytes = gz.read()
+            sv_obj = json.loads(sv_bytes.decode("utf-8", errors="ignore"))
+            sv_entries = sv_obj.get("entries", []) if isinstance(sv_obj, dict) else (sv_obj if isinstance(sv_obj, list) else [])
+            raw_bytes_parts.append(sv_bytes)
+            sv_brain_cnt = 0
+            for item in sv_entries:
+                if not isinstance(item, dict):
+                    continue
+                dom = str(item.get("domain") or "BRAIN").strip().upper()
+                src_ns = "crypto" if dom == "CRYPTO" else "brain"
+                cat = str(item.get("category") or item.get("track") or "survey").strip()
+                prio = str(item.get("priority") or "").strip()
+                title = str(item.get("title") or "").strip()
+                summary_txt = str(item.get("summary") or "").strip()
+                track = str(item.get("track") or "").strip()
+                if title and summary_txt and "see mechanism" not in summary_txt.lower():
+                    tags = f"{dom} {track} {prio} {cat}".strip()[:120]
+                    sec_key = f"survey_{cat}"[:80]
+                    index_docs.append((src_ns, sec_key, title[:240], tags, "", f"{cat} | {summary_txt}"[:1800]))
+                    sv_brain_cnt += 1
+                _walk_extract_brain(item, "survey_consolidated_latest", extracted, index_docs, stats)
+            brain_section_counts["survey_consolidated_latest"] = sv_brain_cnt
+            stats["top_level_keys"] += 1
+        except Exception:
+            pass
+
+    seeds_out = root / "data_persistence" / "kb_runtime_seeds.json"
+    if has_missing_declared_bases and seeds_out.exists():
+        try:
+            prev_payload = json.loads(seeds_out.read_text(encoding="utf-8-sig"))
+            for prev_rec in prev_payload.get("seeds") or []:
+                if isinstance(prev_rec, dict) and prev_rec.get("expression"):
+                    ok_prev, _ = _is_clean_executable_formula(str(prev_rec["expression"]))
+                    if ok_prev:
+                        extracted.append(dict(prev_rec))
+        except Exception:
+            pass
 
     dedup: dict[str, dict[str, Any]] = {}
     for rec in extracted:
@@ -643,7 +673,11 @@ def compile_kb(
         }
 
     sqlite_path = state_dir / "kb_search_index.sqlite"
-    fts_stats = _build_local_fts5_index(sqlite_path, index_docs)
+    fts_stats = _build_local_fts5_index(
+        sqlite_path,
+        index_docs,
+        preserve_existing=bool(has_missing_declared_bases and sqlite_path.exists()),
+    )
 
     runtime_payload = {
         "compiled_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -661,6 +695,7 @@ def compile_kb(
         },
         "seeds": seeds,
     }
+    seeds_out = root / "data_persistence" / "kb_runtime_seeds.json"
     seeds_out = root / "data_persistence" / "kb_runtime_seeds.json"
     _write_utf8_lf(seeds_out, json.dumps(runtime_payload, ensure_ascii=False, indent=2))
 
@@ -695,46 +730,47 @@ def compile_kb(
         for r in top_crypto_rules
     ) or "- (No explicit implementation_rule entries found)"
 
-    hot_md = f"""MANDATORY FIRST READ: docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md
-
-# Antigravity Quant — Unified AI Hot Index (`{b_path.name}` + `{c_path.name if c_path else 'N/A'}`)
+    hot_md = f"""<!-- KB_HOT_INDEX_START -->
+## Unified KB Hot Index (`{b_path.name}` + `{c_path.name if c_path else 'N/A'}`)
 
 > **STOP! Never open raw `.json.gz` KBs (`~{total_raw_tokens:,}` combined tokens).**
-> 1. Read this single file (~2.5K tokens, **99.97% token reduction**) + `PATCH_REGISTRY.json` + `docs/BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md`.
->    Hourly auto-audit patch format & KB retention rules: [`docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md`](docs/AI_HOURLY_AUDIT_AND_PATCH_PROTOCOL.md).
-> 2. To search **100%** of all `{fts_stats['total_indexed_docs']:,}` indexed BRAIN + Crypto records in `< 50 ms`, run:
->    `python scripts/kb_pipeline.py query --q "<keywords>" --kb all --top 8`
-> 3. Runtime artifacts auto-loaded by code:
->    - BRAIN clean seeds: `data_persistence/kb_runtime_seeds.json` (`{len(seeds):,}` Gold-safe; `{pp_count:,}` Power-Pool)
->    - Crypto rules: `data_persistence/crypto_kb_runtime_rules.json` (`{crypto_audit.get('actionable_rules_count', 0):,}` actionable rules from `{crypto_audit.get('total_papers', 0):,}` papers)
->    - Full catalog map: `data_persistence/kb_catalog_summary.json`
+> Search **100%** of all `{fts_stats['total_indexed_docs']:,}` indexed BRAIN + Crypto + Survey records in `< 50 ms`:
+> `python scripts/kb_pipeline.py query --q "<keywords>" --kb all --top 8`
+> Runtime artifacts: `data_persistence/kb_runtime_seeds.json` (`{len(seeds):,}` Gold-safe; `{pp_count:,}` Power-Pool) | `data_persistence/crypto_kb_runtime_rules.json` (`{crypto_audit.get('actionable_rules_count', 0):,}` rules / `{crypto_audit.get('total_papers', 0):,}` papers) | `data_persistence/kb_catalog_summary.json`.
 
-## 1. Unified Knowledge Hygiene & Index Coverage
-- **BRAIN KB (`{b_path.name}`)**: `{runtime_payload['completeness_audit']['uncompressed_mb']} MB` (`{stats['top_level_keys']}` keys) -> `{fts_stats['brain_indexed_docs']:,}` searchable docs + **`{len(seeds):,}`** verified placeholder-free FastExpr seeds (`{pp_count:,}` Power Pool `<= 8` ops). Auto-dropped `{stats['see_mechanism_total']:,}` `See Mechanism` stubs, scrubbed `{stats['sci_1e6_total_in_raw']:,}` `1e-6` traps, and filtered `{runtime_payload['completeness_audit']['rejected_placeholders_and_invalid']:,}` doc-template/invalid snippets.
-- **Crypto KB (`{c_path.name if c_path else 'N/A'}`)**: `{crypto_audit.get('uncompressed_mb', 0)} MB` (`{crypto_audit.get('total_papers', 0):,}` papers across 8 pillars) -> `{fts_stats['crypto_indexed_docs']:,}` searchable docs + **`{crypto_audit.get('actionable_rules_count', 0):,}`** explicit implementation rules.
-- **Local FTS5 Index**: `{sqlite_path}` (strictly local disk per `AGENTS.md` Rule 2).
+### 1. Unified Knowledge Hygiene & Index Coverage
+- **BRAIN KB (`{b_path.name}`)**: `{runtime_payload['completeness_audit']['uncompressed_mb']} MB` (`{stats['top_level_keys']}` keys incl. Survey) -> `{fts_stats['brain_indexed_docs']:,}` searchable docs + **`{len(seeds):,}`** verified placeholder-free FastExpr seeds (`{pp_count:,}` Power Pool `<= 8` ops). Dropped `{stats['see_mechanism_total']:,}` `See Mechanism` stubs, scrubbed `{stats['sci_1e6_total_in_raw']:,}` `1e-6` traps, and filtered `{runtime_payload['completeness_audit']['rejected_placeholders_and_invalid']:,}` invalid snippets.
+- **Crypto KB (`{c_path.name if c_path else 'N/A'}`)**: `{crypto_audit.get('uncompressed_mb', 0)} MB` (`{crypto_audit.get('total_papers', 0):,}` papers across pillars) -> `{fts_stats['crypto_indexed_docs']:,}` searchable docs + **`{crypto_audit.get('actionable_rules_count', 0):,}`** explicit implementation rules.
+- **Local FTS5 Index**: `{sqlite_path}` (local disk only per `AGENTS.md`).
 
-## 2. WorldQuant BRAIN Consultant Rules & Active Campaigns (2026-12)
-- **KOR/HKG/TWN D1 Theme (`2026-12-07`–`2027-01-03`)**: **2X** general, **3X** ATOM + underutilized field; `KOR/HKG/TWN` live-unlocked! Mandatory `maxTrade="ON"` for `ASI/JPN/HKG/KOR/TWN`, `TWN Margin >= 10 bps`, NEVER naive `(-1)*Alpha` in `KOR/TWN`.
-- **2X Risk-Handled Theme Neutralization (set in simulation `settings`)**:
-  - `GLB`: **`FAST`** (median Sharpe `4.15`, DD `1.59%`) or `CROWDING`
-  - `ASI`: **`CROWDING`** (Margin `13.35 bps`) or `REVERSION_AND_MOMENTUM`
-  - `USA` / `EUR`: **`CROWDING`** or **`SLOW_AND_FAST`** (breaks self-corr)
-- **Official Consultant Thresholds**: D1 `Sharpe > 1.58, Fit > 1.0`; D0 `Sharpe > 2.69, Fit > 1.50`; Power Pool `Sharpe >= 1.0, <= 8 ops, <= 3 fields, TO 1%-70%`; `[PP+Regular]` / `[PP+ATOM]` **exempt** from Pure PP 1/day & 10/month cap.
-- **Value Factor `0.50 -> 0.99` Priority**: Region `ASI > USA > TWN > EUR > GLB > JPN=CHN=HKG > KOR > AMR`; Dataset `model > pv > analyst=fundamental > other > option`; single-dataset cap `<= 20%`; target `Fitness >= 2.0`, `Margin >= 10 bps`, `<= 5` ops.
-- **Session & Quota Safety**: Persona biometric limit ~25/day; session ~4h (reuse cookie/session); `Alphas=0` unused fields get unlimited free simulations.
+### 2. WorldQuant BRAIN Consultant Rules & Active Campaigns
+- **KOR/HKG/TWN D1 Theme**: **2X** general, **3X** ATOM + underutilized field; `maxTrade="ON"` mandatory for `ASI/JPN/HKG/KOR/TWN` (+ `CHN`), `TWN Margin >= 10 bps`, NEVER naive `(-1)*Alpha` in `KOR/TWN`.
+- **2X Risk-Handled Theme Neutralization**: `GLB -> FAST / CROWDING`, `ASI -> CROWDING / REVERSION_AND_MOMENTUM`, `USA / EUR -> CROWDING / SLOW_AND_FAST`.
+- **Thresholds & Value Factor**: D1 `Sharpe >= 1.58, Fit >= 1.0`; D0 `Sharpe >= 2.69, Fit >= 1.50`; Power Pool `Sharpe >= 1.0, <= 8 ops, <= 3 fields, TO 1%-70%` (`[PP+Regular]`/`[PP+ATOM]` exempt from Pure PP cap).
 
-## 3. Crypto Quant KB (`{c_path.name if c_path else 'N/A'}`) Pillar Map & Top Actionable Rules
+### 3. Crypto Quant KB (`{c_path.name if c_path else 'N/A'}`) Pillar Map & Top Rules
 {pillar_lines}
 
-### Sample Actionable Implementation Rules (Query more via `scripts/kb_pipeline.py query --kb crypto`)
 {crypto_rule_lines}
 
-## 4. Top Verified Placeholder-Free Power-Pool Runtime Seeds (Sample 20 of {pp_count:,})
-""" + "\n".join(f"- `{e}`" for e in top_pp) + "\n"
+### 4. Sample Power-Pool Runtime Seeds (20 of {pp_count:,})
+""" + "\n".join(f"- `{e}`" for e in top_pp) + "\n<!-- KB_HOT_INDEX_END -->\n"
 
-    hot_out = root / "docs" / "AI_QUANT_HOT_INDEX.md"
-    _write_utf8_lf(hot_out, hot_md)
+    hot_out = root / "docs" / "QUANT_OPS_RUNBOOK.md"
+    if hot_out.exists():
+        existing_rb = hot_out.read_text(encoding="utf-8", errors="ignore")
+        start_tok = "<!-- KB_HOT_INDEX_START -->"
+        end_tok = "<!-- KB_HOT_INDEX_END -->"
+        if start_tok in existing_rb and end_tok in existing_rb:
+            pre = existing_rb.split(start_tok, 1)[0]
+            post = existing_rb.split(end_tok, 1)[1].lstrip("\r\n")
+            merged_rb = pre + hot_md + (("\n" + post) if post else "")
+        else:
+            merged_rb = existing_rb.rstrip() + "\n\n" + hot_md
+        _write_utf8_lf(hot_out, merged_rb)
+    else:
+        header_rb = "MANDATORY FIRST READ: AGENTS.md | docs/QUANT_OPS_RUNBOOK.md\n\n# Antigravity Quant — Operations & KB Runbook\n\n"
+        _write_utf8_lf(hot_out, header_rb + hot_md)
 
     result: dict[str, Any] = {
         "status": "OK",
@@ -921,8 +957,8 @@ def _collect_report_docs(root: Path) -> list[tuple[str, str, str, str, str, str]
         (root / "data_persistence" / "approved_crypto_profiles.json", "approved_crypto_profiles"),
         (root / "data_persistence" / "superalpha_basket_plan.json", "superalpha_basket_plan"),
         (root / "research_catalog" / "strategy_hypotheses.yaml", "strategy_hypotheses"),
-        (root / "docs" / "BRAIN_ALPHA_SUBMISSION_RULES_FOR_AI.md", "brain_submission_rules"),
-        (root / "docs" / "AI_SURVEY_AND_LIFECYCLE_REGISTRY.md", "survey_lifecycle_registry"),
+        (root / "docs" / "QUANT_OPS_RUNBOOK.md", "quant_ops_runbook"),
+        (root / "AGENTS.md", "agents_contract"),
     ]
     for path, section in targets:
         if not path.exists():

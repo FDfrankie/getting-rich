@@ -84,7 +84,6 @@ def test_real_gics_groups_and_synthetic_fallback(monkeypatch, tmp_path: Path) ->
         assert groups["industry"]["TEST.KS"] == "Semiconductors"
         assert groups["subindustry"]["TEST.KS"] == "Memory Chips"
         assert groups["sector"]["AAPL"] == "Technology"
-        # Synthetic tickers remain deterministic across calls
         groups_2 = infer_panel_groups(["STK00", "STK01"])
         assert groups["sector"]["STK00"] == groups_2["sector"]["STK00"]
 
@@ -101,7 +100,6 @@ def test_12_region_panel_builder_includes_campaign_unlocks() -> None:
         assert reg in ACTIVE_PANEL_REGIONS
         assert len(REGIONAL_TICKERS[reg]) >= 30
     assert "AMR" not in ACTIVE_PANEL_REGIONS
-    # Verify P79 / test_consultant_rules contracts remain untouched
     assert len(GOLD_CONSULTANT_REGIONS) == 10
     assert len(CONSULTANT_REGION_PROFILES) == 10
     assert set(GRAND_MASTER_ONLY_REGIONS) == {"KOR", "TWN", "HKG"}

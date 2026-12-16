@@ -92,7 +92,6 @@ def _cluster_sr_level(
     cands = [p for p in pivots if (p[2] <= ref_price + 0.15 * atr if want_support else p[2] >= ref_price - 0.15 * atr)]
     if not cands:
         cands = pivots[-4:]
-    # Cluster recent pivots by price proximity
     clusters: list[list[tuple[int, int, float]]] = []
     for piv in cands[-10:]:
         placed = False
@@ -131,7 +130,6 @@ def _project_trendline(
     if len(pivots) < 2:
         return (np.nan, 0.0, 0)
     recent = pivots[-8:]
-    # Find rightmost valid pair (k1 < k2) matching directional trendline slope
     best_pair: tuple[tuple[int, int, float], tuple[int, int, float]] | None = None
     for idx2 in range(len(recent) - 1, 0, -1):
         p2 = recent[idx2]
@@ -156,7 +154,6 @@ def _project_trendline(
     proj = p2[2] + slope * float(bar_idx - p2[1])
     if proj <= 0.0 or not np.isfinite(proj):
         return (np.nan, 0.0, 0)
-    # Count recent pivots lying near the ray as structural touch confirmation
     touches = 2
     tol = max(abs(p2[2] - p1[2]) * 0.08, p2[2] * 0.002)
     for piv in recent:
@@ -175,7 +172,6 @@ def _nearest_psych_round_levels(price: float) -> tuple[float, float]:
     if not math.isfinite(price) or price <= 0.0:
         return (np.nan, np.nan)
     mag = 10.0 ** math.floor(math.log10(price))
-    # Major psychological grid: e.g. 5000 on 50k BTC, 100 on 2k ETH, 5 on 60 SOL, 0.05 on 0.78 XRP
     lead = price / mag
     step = mag * (0.5 if lead < 2.5 else 1.0) * 0.1
     if step <= 0.0:
@@ -247,7 +243,6 @@ def compute_trader_chart_features(
     open_ = pd.to_numeric(df["Open"], errors="coerce").to_numpy(dtype=np.float64) if "Open" in df.columns else close.copy()
     vol = pd.to_numeric(df["Volume"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64) if "Volume" in df.columns else np.ones(n, dtype=np.float64)
 
-    # Signed order-flow CVD proxy (real TakerBuyBaseVol when available, else close-position volume delta)
     if "TakerBuyBaseVol" in df.columns:
         tbv = pd.to_numeric(df["TakerBuyBaseVol"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
         bar_delta = 2.0 * tbv - vol
@@ -306,7 +301,6 @@ def compute_trader_chart_features(
         cols["tl_dn_slope"][j] = tl_dn_slp
         cols["tl_dn_touches"][j] = tl_dn_t
 
-        # Swing-anchored Fib levels + 1.272 / 1.618 extensions
         sw_hi = max((p[2] for p in active_highs[-3:]), default=np.nan)
         sw_lo = min((p[2] for p in active_lows[-3:]), default=np.nan)
         if np.isfinite(sw_hi) and np.isfinite(sw_lo) and sw_hi > sw_lo:
@@ -321,7 +315,6 @@ def compute_trader_chart_features(
             cols["fib_ext_1272_short"][j] = sw_hi - 1.272 * span
             cols["fib_ext_1618_short"][j] = sw_hi - 1.618 * span
 
-        # Track fresh structural breakout above resistance / downward trendline -> arm S/R flip retest
         upper_gate = res if np.isfinite(res) else tl_dn
         if np.isfinite(upper_gate) and c_prev <= upper_gate and c > upper_gate + 0.12 * a and v_rel >= 1.05:
             broken_res_lvl = upper_gate
@@ -338,7 +331,6 @@ def compute_trader_chart_features(
             if h >= broken_sup_lvl - 0.30 * a and c < broken_sup_lvl + 0.10 * a and c <= o:
                 cols["sr_flip_short"][j] = True
 
-        # Liquidity Sweep / Swing Failure Pattern (SFP) at confirmed pivot wall
         if active_lows:
             recent_low = min(p[2] for p in active_lows[-4:])
             if l < recent_low - 0.08 * a and c > recent_low and c > o and (min(o, c) - l) >= 0.35 * max(h - l, 1e-9):
@@ -348,7 +340,6 @@ def compute_trader_chart_features(
             if h > recent_high + 0.08 * a and c < recent_high and c < o and (h - max(o, c)) >= 0.35 * max(h - l, 1e-9):
                 cols["liq_sweep_short"][j] = True
 
-        # Causal 2-pivot RSI & CVD Divergence + Double Bottom (W) / Double Top (M) Neckline Breakouts
         if len(active_lows) >= 2:
             _, k1, l1 = active_lows[-2]
             c2_j, k2, l2 = active_lows[-1]
@@ -376,7 +367,6 @@ def compute_trader_chart_features(
                 if neckline <= min(h1, h2) - 0.8 * a and c_prev >= neckline and c < neckline - 0.08 * a and v_rel >= 1.05:
                     cols["double_top_short"][j] = True
 
-        # Converging Wedge / Triangle Squeeze Breakout & Psychological Round-Number Walls
         p_sup, p_res = _nearest_psych_round_levels(c)
         cols["psych_round_support"][j] = p_sup
         cols["psych_round_resist"][j] = p_res
@@ -391,7 +381,6 @@ def compute_trader_chart_features(
             if _tight_s and c_prev >= prev_up and c < tl_up - 0.12 * a and v_rel >= 1.10:
                 cols["wedge_break_short"][j] = True
 
-        # Trader Confluence Score [0, 1] combining drawn structural cues
         l_sc = 0.0
         s_sc = 0.0
         if np.isfinite(tl_up) and abs(l - tl_up) <= 0.45 * a and c >= tl_up and tl_up_slp > 0.0:

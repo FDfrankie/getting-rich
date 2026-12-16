@@ -20,9 +20,8 @@ def test_p38_startup_sweep_protects_legacy_pending_gems_before_flush_hour(tmp_pa
 
     db_path = tmp_path / "alpha_vault.db"
     client = WorldQuantBrainClient()
-    client._quota_db = lambda: str(db_path)  # type: ignore[method-assign]
+    client._quota_db = lambda: str(db_path)
 
-    # Seed legacy PENDING rows matching live 01:33 state (RReoNlgn 2.82, A1x5nL5W 2.01, rK7oWXmJ 1.51) + 1 low Bronze alpha
     conn = sqlite3.connect(db_path)
     conn.execute(
         "CREATE TABLE brain_candidate_pool (alpha_id TEXT PRIMARY KEY, expression TEXT NOT NULL, sharpe REAL NOT NULL, "

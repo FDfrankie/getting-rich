@@ -17,11 +17,22 @@ from crypto_trading.ml_trainer import crypto_lgbm_is_stale, retrain_crypto_lgbm_
 
 
 def _sanitize_json(obj: Any) -> Any:
+    if hasattr(obj, "item") and callable(getattr(obj, "item")):
+        try:
+            obj = obj.item()
+        except Exception:
+            pass
+    if isinstance(obj, Path):
+        return str(obj)
+    if isinstance(obj, bool):
+        return obj
     if isinstance(obj, float):
         return obj if math.isfinite(obj) else None
+    if isinstance(obj, int):
+        return obj
     if isinstance(obj, dict):
         return {str(k): _sanitize_json(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
+    if isinstance(obj, (list, tuple, set, frozenset)):
         return [_sanitize_json(v) for v in obj]
     return obj
 
@@ -31,18 +42,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--if-stale", action="store_true", help="Skip if manifest is fresher than --max-age-days")
     parser.add_argument("--max-age-days", type=float, default=7.0)
     parser.add_argument("--refresh", action="store_true", help="Attempt live exchange fetch before cache fallback")
+    parser.add_argument("--root", type=Path, default=ROOT, help="Override project root directory")
     args = parser.parse_args(argv)
 
     if not math.isfinite(args.max_age_days) or args.max_age_days <= 0:
         print(json.dumps({"ok": False, "error": "invalid_max_age_days"}, ensure_ascii=False), file=sys.stderr)
         return 2
 
-    mf = ROOT / "data_persistence" / "models" / "crypto_lgbm_manifest.json"
+    target_root = Path(args.root).resolve()
+    mf = target_root / "data_persistence" / "models" / "crypto_lgbm_manifest.json"
     try:
         if args.if_stale and not crypto_lgbm_is_stale(mf, max_age_days=args.max_age_days):
             print(json.dumps({"ok": True, "skipped": True, "reason": "model_fresh"}, allow_nan=False))
             return 0
-        res = retrain_crypto_lgbm_shadow(root=ROOT, refresh_from_exchange=bool(args.refresh))
+        res = retrain_crypto_lgbm_shadow(root=target_root, refresh_from_exchange=bool(args.refresh))
     except Exception as exc:
         print(
             json.dumps(

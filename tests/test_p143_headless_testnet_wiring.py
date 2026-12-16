@@ -36,7 +36,6 @@ def test_binance_testnet_builds_adapter_and_reconciles_remote_state() -> None:
         exec_timeframe="4h",
     )
 
-    # Stub live network methods for deterministic unit test
     adapter.is_connected = True
     adapter.mock_mode = False
     adapter.fetch_balance = lambda: {"mode": "OFFICIAL_BINANCE_TESTNET", "total_equity": 15432.5}

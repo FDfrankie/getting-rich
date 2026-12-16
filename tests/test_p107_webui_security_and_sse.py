@@ -115,21 +115,17 @@ def _login_session(port: int) -> tuple[str, str]:
 def test_auth_session_me_and_strict_post_guards_on_localhost(web_server):
     _, port, _ = web_server
 
-    # 1. GET /api/auth/me without session -> 401
     st_me_unauth, _, _ = _http_req(port, "GET", "/api/auth/me")
     assert st_me_unauth == 401
 
-    # 2. Create session via POST /api/auth/session
     cookie_pair, csrf = _login_session(port)
 
-    # 3. GET /api/auth/me with cookie -> 200
     st_me, _, raw_me = _http_req(port, "GET", "/api/auth/me", headers={"Cookie": cookie_pair})
     assert st_me == 200
     me_data = json.loads(raw_me.decode("utf-8"))
     assert me_data["authenticated"] is True
     assert me_data["csrf_token"] == csrf
 
-    # 4. Wrong Content-Type -> 415
     st_415, _, _ = _http_req(
         port,
         "POST",
@@ -144,7 +140,6 @@ def test_auth_session_me_and_strict_post_guards_on_localhost(web_server):
     )
     assert st_415 == 415
 
-    # 5. Missing Origin & Sec-Fetch-Site on localhost -> 403
     st_no_orig, _, _ = _http_req(
         port,
         "POST",
@@ -158,7 +153,6 @@ def test_auth_session_me_and_strict_post_guards_on_localhost(web_server):
     )
     assert st_no_orig == 403
 
-    # 6. Evil Origin / cross-site Sec-Fetch-Site -> 403
     st_evil, _, _ = _http_req(
         port,
         "POST",
@@ -174,7 +168,6 @@ def test_auth_session_me_and_strict_post_guards_on_localhost(web_server):
     )
     assert st_evil == 403
 
-    # 7. Missing session cookie on POST -> 401
     st_401, _, _ = _http_req(
         port,
         "POST",
@@ -188,7 +181,6 @@ def test_auth_session_me_and_strict_post_guards_on_localhost(web_server):
     )
     assert st_401 == 401
 
-    # 8. Bad X-CSRF-Token -> 403
     st_bad_csrf, _, _ = _http_req(
         port,
         "POST",
@@ -203,7 +195,6 @@ def test_auth_session_me_and_strict_post_guards_on_localhost(web_server):
     )
     assert st_bad_csrf == 403
 
-    # 9. Valid authenticated POST -> 200
     st_ok, _, raw_ok = _http_req(
         port,
         "POST",
@@ -252,7 +243,6 @@ def test_five_get_endpoints_are_strictly_readonly_and_post_routes_sync(web_serve
     _, port, test_db = web_server
     cookie_pair, csrf = _login_session(port)
 
-    # Seed one alpha for IQC candidate lookup
     APP_STATE.alpha_vault.save_alpha("IQC_RO_TEST", "rank(close)", sharpe=1.8, fitness=1.5, turnover=20.0)
     APP_STATE.last_taiwan_report = ""
     APP_STATE.last_taiwan_html = ""
@@ -263,7 +253,6 @@ def test_five_get_endpoints_are_strictly_readonly_and_post_routes_sync(web_serve
         patch.object(APP_STATE.brain_client, "fetch_challenge_score") as m_chal_fetch,
         patch.object(APP_STATE.brain_score_tracker, "record") as m_chal_rec,
     ):
-        # 1 & 2: IQC candidates list & detail must NOT write audit rows on GET
         st1, _, _ = _http_req(port, "GET", "/api/brain/iqc/candidates")
         assert st1 == 200
         st2, _, _ = _http_req(port, "GET", "/api/brain/iqc/candidates/1")
@@ -275,26 +264,22 @@ def test_five_get_endpoints_are_strictly_readonly_and_post_routes_sync(web_serve
             assert cnt == 0
         conn.close()
 
-        # 3: GET /api/taiwan/universe?sync=1 must NOT call sync_from_official_apis
         st3, _, raw3 = _http_req(port, "GET", "/api/taiwan/universe?sync=1")
         assert st3 == 200
         assert json.loads(raw3.decode("utf-8"))["sync_info"] is None
         m_tw_sync.assert_not_called()
 
-        # 4: GET /api/taiwan/report must NOT generate or mutate cached report
         st4, _, raw4 = _http_req(port, "GET", "/api/taiwan/report")
         assert st4 == 200
         assert json.loads(raw4.decode("utf-8"))["generated"] is False
         m_rep_gen.assert_not_called()
 
-        # 5: GET /api/brain/challenge_score?refresh=1 must NOT fetch or record
         st5, _, raw5 = _http_req(port, "GET", "/api/brain/challenge_score?refresh=1")
         assert st5 == 200
         assert json.loads(raw5.decode("utf-8"))["refresh_result"] is None
         m_chal_fetch.assert_not_called()
         m_chal_rec.assert_not_called()
 
-    # Now verify POST /api/taiwan/universe/sync executes sync & writes audit_log
     with patch.object(APP_STATE.tw_universe, "sync_from_official_apis", return_value={"total_symbols": 1800}) as m_post_sync:
         st_ps, _, raw_ps = _http_req(
             port,
@@ -340,7 +325,6 @@ def test_short_close_sends_buy_reduce_only_and_order_forwards_sl_tp_reduce_only(
             patch.object(APP_STATE.testnet_client, "fetch_ticker", return_value={"last": 64000.0}),
             patch.object(bot, "execute_paper_order", side_effect=spy_paper),
         ):
-            # Partial close SHORT -> must send BUY with reduce_only=True
             st_pc, _, raw_pc = _http_req(
                 port,
                 "POST",
@@ -354,7 +338,6 @@ def test_short_close_sends_buy_reduce_only_and_order_forwards_sl_tp_reduce_only(
             assert d_pc["reduce_only"] is True
             assert calls[-1][0] == "BUY" and calls[-1][2] is True
 
-            # Close all SHORT -> must send BUY with reduce_only=True
             st_ca, _, raw_ca = _http_req(
                 port,
                 "POST",
@@ -368,7 +351,6 @@ def test_short_close_sends_buy_reduce_only_and_order_forwards_sl_tp_reduce_only(
             assert d_ca["reduce_only"] is True
             assert calls[-1][0] == "BUY" and calls[-1][2] is True
 
-            # Order with stop_loss, take_profit, reduce_only
             st_ord, _, raw_ord = _http_req(
                 port,
                 "POST",
@@ -405,7 +387,6 @@ def test_observability_seven_domains_csp_and_static_assets(web_server):
     obs = json.loads(raw_obs.decode("utf-8"))["data"]
     assert set(obs["domains"].keys()) == {"brain", "models", "trading", "taiwan", "risk", "execution", "notifications"}
 
-    # Static assets served with strict CSP & ES module MIME type; old patch deleted
     st_html, hdr_html, raw_html = _http_req(port, "GET", "/")
     assert st_html == 200
     assert "frame-ancestors 'none'" in hdr_html.get("content-security-policy", "")
@@ -423,18 +404,15 @@ def test_observability_seven_domains_csp_and_static_assets(web_server):
 
 def test_sse_stream_replay_keepalive_and_eviction_sentinel(web_server):
     _, port, _ = web_server
-    # Publish 2 events before connecting
     seq1 = APP_STATE.sse_hub.publish("crypto.order", {"id": 1})
     seq2 = APP_STATE.sse_hub.publish("crypto.order", {"id": 2})
 
-    # Unauthenticated SSE stream must return 401
     unauth_st, _, _ = _http_req(port, "GET", "/api/events/stream")
     assert unauth_st == 401
 
     from web_ui.auth import Role, auth_manager
     sid = auth_manager.create_session(username="sse_tester", role=Role.OPERATOR)
 
-    # Connect with Last-Event-ID = seq1 -> must replay only seq2, then close when evicted by max_clients=2
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
     conn.request(
         "GET",
@@ -445,7 +423,6 @@ def test_sse_stream_replay_keepalive_and_eviction_sentinel(web_server):
     assert resp.status == 200
     assert "text/event-stream" in resp.getheader("Content-Type", "")
 
-    # Wait until server handler subscribed client 1, then subscribe 2 more clients to evict client 1 via None sentinel
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline and not APP_STATE.sse_hub._clients:
         time.sleep(0.02)
@@ -460,14 +437,12 @@ def test_sse_stream_replay_keepalive_and_eviction_sentinel(web_server):
     assert f"id: {seq1}" not in body
     assert ": keepalive " in APP_STATE.sse_hub.keepalive_frame()
 
-    # Verify settimeout(None) is ONLY applied inside /api/events/stream handler
     mock_conn = MagicMock()
     h = AppAPIHandler.__new__(AppAPIHandler)
     h.request = mock_conn
     h.connection = mock_conn
     h.path = "/api/status"
     h.setup = lambda: None
-    # Simulate normal setup(): 15s timeout
     AppAPIHandler.setup(h)
     mock_conn.settimeout.assert_called_with(15.0)
 
@@ -481,12 +456,10 @@ def test_ssrf_dns_pinning_adapter_rejects_non_global_and_preserves_host():
     assert _is_safe_webhook_url("https://[::1]/hook") is False
     assert _is_safe_webhook_url("https://[fc00::1]/hook") is False
 
-    # DNS resolving to loopback must fail even when hostname looks public
     with patch("notifications.alert_manager.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("127.0.0.1", 443))]):
         assert _is_safe_webhook_url("https://hooks.slack.com/services/T/B/X") is False
         assert send_webhook_notification("https://hooks.slack.com/services/T/B/X", "t", "c") is False
 
-    # Adapter resolves once, pins URL to global IP, preserves Host header, and rejects non-global mid-flight
     adapter = PinnedDNSHTTPAdapter()
     import requests
     req = requests.Request("POST", "https://hooks.example.com/abc", json={"text": "hi"}).prepare()
@@ -503,7 +476,6 @@ def test_ssrf_dns_pinning_adapter_rejects_non_global_and_preserves_host():
         assert sent_req.headers["Host"] == "hooks.example.com"
         assert getattr(sent_req, "_pinned_orig_host") == "hooks.example.com"
 
-    # Reject if DNS returns a non-global IP directly inside adapter.send
     with patch("notifications.alert_manager.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("192.168.1.10", 443))]):
         with pytest.raises(SSRFBlockedError):
             adapter.send(req, timeout=3.0)
@@ -575,12 +547,10 @@ def test_all_post_control_endpoints_write_audit_log(web_server, monkeypatch):
 def test_observability_ssot_dedup_manifest_artifacts_and_handbook(web_server, tmp_path):
     from observability.telemetry import _validate_active_model_and_profile_artifacts
 
-    # 1. SSOT deduplication: web_ui/server.py must not define duplicate _build_seven_domain_observability
     server_src = (Path(__file__).resolve().parent.parent / "web_ui" / "server.py").read_text(encoding="utf-8")
     assert "def _build_seven_domain_observability(" not in server_src
     assert "from observability.telemetry import build_seven_domain_observability" in server_src
 
-    # 2. _validate_active_model_and_profile_artifacts handles approved profiles + quarantined orphan manifests
     models_dir = tmp_path / "models"
     models_dir.mkdir(parents=True, exist_ok=True)
     (models_dir / "crypto_ppo_agent_manifest.json").write_text(
@@ -600,7 +570,6 @@ def test_observability_ssot_dedup_manifest_artifacts_and_handbook(web_server, tm
     assert "crypto_ppo_agent_manifest.json" in res["archived_manifests"]
     assert res["approved_profiles_count"] == 1
 
-    # 3. /handbook returns 200 HTML with strict CSP (no missing QUANT_HANDBOOK.html 500)
     _, port, _ = web_server
     st_hb, hdr_hb, raw_hb = _http_req(port, "GET", "/handbook")
     assert st_hb == 200

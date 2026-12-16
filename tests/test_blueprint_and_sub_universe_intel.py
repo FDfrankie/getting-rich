@@ -35,7 +35,6 @@ class TestBlueprintAndSubUniverseIntel(unittest.TestCase):
                 self.assertTrue(c["expression"].strip())
 
     def test_compute_sub_universe_sharpe_floor(self) -> None:
-        # 0.75 * sqrt(1000 / 3000) * 1.50 ≈ 0.6495
         floor = compute_sub_universe_sharpe_floor(1.50, alpha_universe_size=3000, sub_universe_size=1000)
         self.assertAlmostEqual(floor, 0.6495, places=4)
         with self.assertRaises(ValueError):

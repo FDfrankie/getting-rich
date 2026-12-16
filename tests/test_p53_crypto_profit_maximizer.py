@@ -24,15 +24,13 @@ class _MockRunnerStrategy:
 
 
 def test_p53_breakeven_ratchet_prevents_winner_reversal_loss() -> None:
-    # Price rises +2.0 ATR (+1.0%) at bar 125 (triggers Break-Even Lock at +6 bps), then crashes -3% at bar 130.
-    # Without Break-Even Lock it would lose -1.0% (-2 ATR); WITH Break-Even Lock it exits at ~0% net!
     n = 160
     close = np.full(n, 50000.0)
     high = np.full(n, 50050.0)
     low = np.full(n, 49950.0)
-    high[125] = 50550.0  # +1.1% = +2.2 ATR -> arms Break-Even Lock at 50030
+    high[125] = 50550.0
     close[125] = 50450.0
-    low[130] = 48500.0   # crash -> hits Break-Even Lock instead of full -2 ATR SL
+    low[130] = 48500.0
     close[130:] = 48600.0
     df = pd.DataFrame({"Open": close, "High": high, "Low": low, "Close": close, "Volume": np.full(n, 100.0)})
 

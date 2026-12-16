@@ -61,14 +61,12 @@ class TestMLRLTradingInfrastructure(unittest.TestCase):
         self.assertIn("mean_sharpe", summary)
         self.assertGreater(len(summary["top_10_features"]), 0)
 
-        # 測試 classification 任務 Walk-Forward (驗證 target_direction_3 正常運作且無 KeyError)
         trainer_clf = CryptoMLTrainer(model_type="lightgbm", task="classification")
         summary_clf = trainer_clf.walk_forward_train(self.df, n_splits=3)
         self.assertIn("mean_accuracy", summary_clf)
         self.assertIn("mean_sharpe", summary_clf)
         self.assertGreaterEqual(summary_clf["mean_accuracy"], 0.0)
 
-        # Test Save & Load
         model_file = os.path.join(self.temp_dir, "test_lgbm.joblib")
         trainer.save_weights(model_file)
         self.assertTrue(os.path.exists(model_file))
@@ -85,7 +83,6 @@ class TestMLRLTradingInfrastructure(unittest.TestCase):
         obs = env.reset()
         self.assertEqual(len(obs), env.state_dim)
 
-        # Execute actions
         for action in [0.5, -0.5, 1.0, 0.0]:
             obs, reward, done, info = env.step(action)
             self.assertIsInstance(reward, float)
@@ -100,7 +97,6 @@ class TestMLRLTradingInfrastructure(unittest.TestCase):
         self.assertGreaterEqual(action, -1.0)
         self.assertLessEqual(action, 1.0)
 
-        # Test save & load
         weight_path = os.path.join(self.temp_dir, "test_ppo.pt")
         agent.save(weight_path)
         self.assertTrue(os.path.exists(weight_path))
@@ -109,14 +105,12 @@ class TestMLRLTradingInfrastructure(unittest.TestCase):
     def test_backtest_with_ml_and_rl_strategies(self):
         engine = BacktestEngine(initial_capital=10000.0)
 
-        # 1. ML Strategy
         ml_strat = MLAlphaStrategy()
         df_ml = ml_strat.generate_signals(self.df)
         self.assertIn("signal", df_ml.columns)
         ml_metrics = engine.run(df_ml)
         self.assertIn("sharpe_ratio", ml_metrics)
 
-        # 2. RL Strategy
         rl_strat = RLAlphaStrategy()
         df_rl = rl_strat.generate_signals(self.df)
         self.assertIn("signal", df_rl.columns)

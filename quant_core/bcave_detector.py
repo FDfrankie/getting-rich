@@ -39,6 +39,12 @@ class BCaveChangePointDetector:
         self._cusum_neg: float = 0.0
         self.consecutive_alarms: int = 0
 
+    def reset(self) -> None:
+        self._buf.clear()
+        self._cusum_pos = 0.0
+        self._cusum_neg = 0.0
+        self.consecutive_alarms = 0
+
     def update(self, value: float) -> dict[str, float | bool | int]:
         if isinstance(value, bool):
             return {"alarm": False, "z": 0.0, "direction": 0, "consecutive_alarms": self.consecutive_alarms}
@@ -54,8 +60,9 @@ class BCaveChangePointDetector:
 
         mean = sum(self._buf) / len(self._buf)
         var = sum((x - mean) ** 2 for x in self._buf) / max(1, len(self._buf) - 1)
-        std = max(math.sqrt(var), 1e-9)
-        z = 0.0 if abs(v - mean) <= 1e-12 else (v - mean) / std
+        std = max(math.sqrt(var), abs(mean) * 1e-6, 1e-9)
+        raw_z = 0.0 if abs(v - mean) <= 1e-12 else (v - mean) / std
+        z = max(-10.0, min(10.0, raw_z))
         self._buf.append(v)
 
         self._cusum_pos = max(0.0, self._cusum_pos + z - self.drift)

@@ -52,7 +52,6 @@ class TestBrainSubmitAndProtocolE2E(unittest.TestCase):
             res = c.submit_alpha("A_201", enforce_checks=False, max_wait_seconds=5.0)
             self.assertTrue(res["success"], res)
             self.assertEqual(res["status"], "SUBMITTED")
-            # Must have polled GET /alphas/A_201/submit
             first_get_url = mock_sess.get.call_args_list[0].args[0]
             self.assertTrue(first_get_url.endswith("/alphas/A_201/submit"))
 
@@ -109,7 +108,6 @@ class TestBrainSubmitAndProtocolE2E(unittest.TestCase):
                     conn.close()
                     self.assertEqual(st, "SUBMITTED")
 
-                    # Second flush MUST NOT resubmit A_ONCE
                     r2 = c.flush_daily_candidates(day_str="2026-11-21", max_daily_submissions=2)
                     self.assertEqual(r2, [])
                     self.assertEqual(m_sub.call_count, 1)

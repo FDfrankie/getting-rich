@@ -10,7 +10,11 @@ Regime types:
 - 'HIGH_VOL_SHOCK': High volatility spike regime, trigger circuit breaker caution.
 """
 
+import math
+from collections.abc import Mapping
 from typing import Any
+
+_P333_RISK_REGIME_FAIL_CLOSED = True
 
 import numpy as np
 import pandas as pd
@@ -26,39 +30,68 @@ class HierarchicalRegimeFilter:
         Input df_high: DataFrame of 1h or 1d OHLCV bars.
         Returns regime status, score (-100 to +100), and permission for micro trade direction.
         """
-        if df_high is None or len(df_high) < 30:
+        if not isinstance(df_high, pd.DataFrame):
+            return {
+                "regime": "HIGH_VOL_SHOCK",
+                "score": -20,
+                "allow_long": False,
+                "allow_short": False,
+                "sizing_multiplier": 0.0,
+                "atr_pct": 0.0,
+                "reason": "Invalid high-timeframe input type, fail-closed.",
+            }
+        if len(df_high) < 30:
             return {
                 "regime": "CHOP_RANGE",
                 "score": 0,
                 "allow_long": True,
                 "allow_short": True,
                 "sizing_multiplier": 0.5,
+                "atr_pct": 0.0,
                 "reason": "High-level data insufficient, fallback to conservative range sizing.",
             }
 
-        close = df_high["Close"]
-        high = df_high["High"]
-        low = df_high["Low"]
+        col_map = {str(c).lower(): c for c in df_high.columns}
+        if not {"close", "high", "low"}.issubset(col_map):
+            return {
+                "regime": "HIGH_VOL_SHOCK",
+                "score": -20,
+                "allow_long": False,
+                "allow_short": False,
+                "sizing_multiplier": 0.0,
+                "atr_pct": 0.0,
+                "reason": "P313_REGIME_NAN_GUARD: Missing OHLC columns, fail-closed.",
+            }
+        close = pd.to_numeric(df_high[col_map["close"]], errors="coerce")
+        high = pd.to_numeric(df_high[col_map["high"]], errors="coerce")
+        low = pd.to_numeric(df_high[col_map["low"]], errors="coerce")
 
-        # 1. 均線層級
         ma10 = close.rolling(10).mean().iloc[-1]
         ma30 = close.rolling(30).mean().iloc[-1]
         latest_c = close.iloc[-1]
 
-        # 2. 趨勢與乖離
         trend_up = latest_c > ma10 > ma30
         trend_down = latest_c < ma10 < ma30
 
-        # 3. 波動度與 ATR 異常
         tr = np.maximum(
             high - low,
             np.maximum((high - close.shift(1)).abs(), (low - close.shift(1)).abs()),
         )
         atr14 = tr.rolling(14).mean().iloc[-1]
+        if not (np.isfinite(latest_c) and latest_c > 0.0 and np.isfinite(ma10) and np.isfinite(ma30) and np.isfinite(atr14)):
+            return {
+                "regime": "HIGH_VOL_SHOCK",
+                "score": -20,
+                "allow_long": False,
+                "allow_short": False,
+                "sizing_multiplier": 0.0,
+                "atr_pct": 0.0,
+                "reason": "Non-finite or non-positive high-timeframe price data, fail-closed.",
+            }
         atr_pct = (atr14 / latest_c) * 100
 
-        # ADX 代理 (趨勢強度)
-        mom20 = (latest_c / close.iloc[-20] - 1.0) * 100 if len(close) >= 20 else 0.0
+        prev20 = close.iloc[-20] if len(close) >= 20 else np.nan
+        mom20 = (latest_c / prev20 - 1.0) * 100 if (np.isfinite(prev20) and prev20 > 0.0) else 0.0
 
         if atr_pct > 4.5:
             if (not trend_up) or mom20 < -1.0:
@@ -66,7 +99,7 @@ class HierarchicalRegimeFilter:
                 score = -90
                 allow_long = False
                 allow_short = True
-                mult = 0.75  # P100: Extreme crash unlocks shorting instead of freezing both sides
+                mult = 0.75
                 reason = f"極端暴跌瀑布 (ATR: {atr_pct:.2f}%)，禁多並解鎖順勢做空 (CRASH_CASCADE)。"
             else:
                 regime = "HIGH_VOL_SHOCK"
@@ -111,10 +144,21 @@ class HierarchicalRegimeFilter:
         """
         依據高階市場狀態濾波微觀交易信號 (1: Long, -1: Short, 0: Flat)
         """
+        if isinstance(raw_signal, bool) or raw_signal not in (-1, 0, 1):
+            return 0
+        if not isinstance(regime_info, Mapping):
+            return 0
         if raw_signal == 1 and not regime_info.get("allow_long", True):
             return 0
         if raw_signal == -1 and not regime_info.get("allow_short", True):
             return 0
-        if regime_info.get("sizing_multiplier", 1.0) <= 0.0:
+        raw_mult = regime_info.get("sizing_multiplier", 1.0)
+        if raw_mult is None or isinstance(raw_mult, bool):
+            return 0
+        try:
+            mult_f = float(raw_mult)
+        except (TypeError, ValueError):
+            return 0
+        if not math.isfinite(mult_f) or mult_f <= 0.0:
             return 0
         return raw_signal

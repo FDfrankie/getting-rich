@@ -40,7 +40,6 @@ _LAZY_EXPORTS: dict[str, tuple[str, str, bool]] = {
     "ConditionalProbRLStrategy": ("crypto_trading.strategies.conditional_prob_rl_strategy", "ConditionalProbRLStrategy", False),
     "ConditionalProbTechStrategy": ("crypto_trading.strategies.conditional_prob_strategy", "ConditionalProbTechStrategy", False),
     "MomentumBreakoutStrategy": ("crypto_trading.strategies.momentum_breakout", "MomentumBreakoutStrategy", False),
-    # Backwards-compatible lazy lookups for legacy/archived research classes (excluded from ACTIVE_STRATEGIES/__all__):
     "StatisticalArbitrageStrategy": ("crypto_trading.strategies.statistical_arbitrage", "StatisticalArbitrageStrategy", False),
     "BrainAlphaCryptoStrategy": ("crypto_trading.strategies.brain_alpha_strategy", "BrainAlphaCryptoStrategy", False),
     "PerpCarryBasisStrategy": ("crypto_trading.strategies.perp_carry_basis_strategy", "PerpCarryBasisStrategy", False),
@@ -55,7 +54,6 @@ ACTIVE_STRATEGIES: tuple[str, ...] = (
     "ConditionalProbRLStrategy",
 )
 
-# Strategies marked ``ARCHIVED = True`` in their respective modules (research/quarantine only).
 ARCHIVED_STRATEGIES: tuple[str, ...] = (
     "InstitutionalAlphaRouter",
     "BrainAlphaCryptoStrategy",

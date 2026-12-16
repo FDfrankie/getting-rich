@@ -17,7 +17,6 @@ class TestP16Wave8AndWave9E2E(unittest.TestCase):
         cfg_pv = generate_smart_settings(domain="PV")
         self.assertEqual(cfg_pv["nanHandling"], "OFF")
 
-        # Word boundary must NOT corrupt anl4_close_price
         repairs = precision_repair_near_miss(
             "rank(anl4_close_price)",
             {"decay": 4, "truncation": 0.08},
@@ -31,7 +30,6 @@ class TestP16Wave8AndWave9E2E(unittest.TestCase):
         self.assertIn("LOW_2Y_SHARPE_HUMP_DECAY_STABILIZE", reasons)
         self.assertNotIn("CORR_FIELD_SUBSTITUTION_VWAP", reasons)
 
-        # Standalone close SHOULD be replaced with vwap
         repairs2 = precision_repair_near_miss(
             "rank(close / open)",
             {"decay": 4},

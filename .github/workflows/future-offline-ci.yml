@@ -22,6 +22,6 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.11", cache: pip}
       - run: pip install -r requirements.txt
-      - run: python -B scripts/generate_project_manifest.py --check
+      - run: python -B scripts/quant_ops_cli.py manifest --check
       - run: python -B -m compileall -q quant_core crypto_trading taiwan_stock us_stock worldquant_brain web_ui data_persistence portfolio model_governance notifications observability scripts
       - run: python -B -m pytest tests -m "not live and not brain_live and not binance_testnet_live and not bitunix_live and not e2e" -q

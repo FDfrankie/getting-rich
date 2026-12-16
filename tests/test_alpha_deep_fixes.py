@@ -14,7 +14,6 @@ from worldquant_brain.two_stage_funnel import classify_verdict
 
 class TestAlphaDeepPipelineFixes(unittest.TestCase):
     def test_negative_sharpe_with_negative_fitness_is_rescued_as_near_miss(self) -> None:
-        # Exact historical case: ts_rank(close, 10) -> sharpe=-1.48, fitness=-0.87, margin=-0.000686
         verdict, reason = classify_verdict(
             {
                 "sharpe": -1.48,
@@ -60,13 +59,11 @@ class TestAlphaDeepPipelineFixes(unittest.TestCase):
             {"expression": "rank(close - open)", "settings": {"delay": 1}},
             {"expression": "rank(high - low)", "settings": {"delay": 1}},
         ]
-        # 1st batch hits 403 and sets _multi_sim_forbidden=True
         out1 = simulate_multi_alpha(client, items, fallback_item_delay=0.0)
         self.assertEqual(len(out1), 2)
         self.assertTrue(getattr(client, "_multi_sim_forbidden", False))
         calls_after_first = client.session.request.call_count
 
-        # 2nd batch skips multi-sim POST entirely (zero additional session.request calls)
         out2 = simulate_multi_alpha(client, items, fallback_item_delay=0.0)
         self.assertEqual(len(out2), 2)
         self.assertEqual(client.session.request.call_count, calls_after_first)

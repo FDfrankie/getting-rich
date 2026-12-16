@@ -27,7 +27,6 @@ def _create_sample_db(db_path: Path) -> None:
     )
     conn.execute("CREATE TABLE bot_state (key TEXT PRIMARY KEY, value TEXT)")
     conn.execute("INSERT INTO bot_state (key, value) VALUES ('trading_mode', 'BINANCE_TESTNET')")
-    # Synthetic unit test rows (must be filtered out)
     conn.execute(
         "INSERT INTO trade_logs (timestamp, symbol, action, price, amount, pnl, exchange_order_id) "
         "VALUES ('2026-11-20T00:00:00Z', 'BTC/USDT', 'CLOSE_LONG', 55000.0, 1.0, 5000.0, 'PAPER_123')"
@@ -36,7 +35,6 @@ def _create_sample_db(db_path: Path) -> None:
         "INSERT INTO trade_logs (timestamp, symbol, action, price, amount, pnl, exchange_order_id) "
         "VALUES ('2026-11-20T00:01:00Z', 'BTC/USDT', 'CLOSE_SHORT', 45000.0, 1.0, 5000.0, 'PAPER_124')"
     )
-    # Real closes
     conn.execute(
         "INSERT INTO trade_logs (timestamp, symbol, action, price, amount, pnl, exchange_order_id) "
         "VALUES ('2026-11-21T01:00:00Z', 'BTC/USDT', 'CLOSE_LONG', 91234.5, 0.05, 42.5, 'BINANCE_9001')"

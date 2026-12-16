@@ -41,7 +41,6 @@ class Settings:
         except ValueError:
             raise ValueError(f"Invalid TRADING_MODE: '{raw_mode}'. Must be one of {[m.value for m in TradingMode]}")
 
-        # Paper trading compatibility
         if "PAPER_TRADING" in self._env:
             warnings.warn(
                 "PAPER_TRADING is deprecated; use TRADING_MODE instead.",
@@ -49,7 +48,6 @@ class Settings:
                 stacklevel=2,
             )
 
-        # Credentials (all default to empty string, no non-empty default)
         raw_binance_main_key = self._env.get("BINANCE_API_KEY", "")
         raw_binance_main_secret = self._env.get("BINANCE_API_SECRET", "")
         raw_binance_test_key = self._env.get("BINANCE_TESTNET_API_KEY", "")
@@ -63,7 +61,6 @@ class Settings:
         self.bitunix_api_key = self._env.get("BITUNIX_API_KEY", "")
         self.bitunix_api_secret = self._env.get("BITUNIX_API_SECRET", "")
 
-        # Risk parameters for live trading
         self.enable_live_trading = self._env.get("ENABLE_LIVE_TRADING", "")
         self.live_operator_ack_version = self._env.get("LIVE_OPERATOR_ACK_VERSION", "")
         self.allow_manual_testnet_order = self._env.get("ALLOW_MANUAL_TESTNET_ORDER", "").strip().upper()
@@ -79,11 +76,9 @@ class Settings:
         )
         self.max_leverage = self._parse_finite_float("MAX_LEVERAGE", self._env.get("MAX_LEVERAGE", "0"))
 
-        # Brain / auxiliary
         self.brain_simulation_enabled = self._env.get("BRAIN_SIMULATION_ENABLED", "false").lower() == "true"
         self.brain_auto_submit_enabled = self._env.get("BRAIN_AUTO_SUBMIT_ENABLED", "false").lower() == "true"
 
-        # Validate
         self._validate()
 
     @staticmethod
@@ -197,7 +192,6 @@ def reset_settings(new_settings: Settings | None = None) -> Settings:
     return get_settings()
 
 
-# Legacy / static configuration constants (consolidated from crypto_trading.config)
 EXCHANGE_NAME = "binance"
 API_KEY = os.getenv("CRYPTO_API_KEY", "")
 API_SECRET = os.getenv("CRYPTO_API_SECRET", "")
@@ -215,11 +209,10 @@ DEFAULT_TIMEFRAME = "1h"
 PAPER_TRADING = True
 INITIAL_BALANCE_USDT = 10000.0
 
-# Binance USD-M Futures (USDT-settled, VIP 0 standard schedule)
-USDT_M_MAKER_FEE_PCT = 0.0002       # 0.02% (2 bps) Maker / Post-Only Limit
-USDT_M_TAKER_FEE_PCT = 0.0005       # 0.05% (5 bps) Taker / Market
-USDT_M_BNB_MAKER_FEE_PCT = 0.00018  # 0.018% (1.8 bps) with 10% BNB discount
-USDT_M_BNB_TAKER_FEE_PCT = 0.00045  # 0.045% (4.5 bps) with 10% BNB discount
+USDT_M_MAKER_FEE_PCT = 0.0002
+USDT_M_TAKER_FEE_PCT = 0.0005
+USDT_M_BNB_MAKER_FEE_PCT = 0.00018
+USDT_M_BNB_TAKER_FEE_PCT = 0.00045
 
 RISK_PARAMS = {
     "max_risk_per_trade_pct": 0.02,

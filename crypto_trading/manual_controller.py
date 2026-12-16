@@ -87,7 +87,6 @@ class ManualPositionController:
                 (symbol, reason, now, ttl_seconds, sl_price, tp_price, now),
             )
 
-            # 記錄結構化事件
             cur.execute(
                 "INSERT INTO manual_events (symbol, action, amount, price, metadata, timestamp) VALUES (?, 'LOCK', NULL, NULL, ?, ?)",
                 (symbol, f"Locked with reason: {reason}, TTL: {ttl_seconds}", now),
@@ -141,14 +140,12 @@ class ManualPositionController:
                 conn.close()
                 return False
 
-            # 檢查 TTL
             try:
                 locked_dt = datetime.fromisoformat(locked_at_str)
                 if locked_dt.tzinfo is None:
                     locked_dt = locked_dt.replace(tzinfo=timezone.utc)
                 elapsed = (datetime.now(timezone.utc) - locked_dt).total_seconds()
                 if elapsed > ttl:
-                    # TTL 已過期，自動解鎖
                     cur.execute(
                         "UPDATE manual_overrides SET is_locked = 0, updated_at = ? WHERE symbol = ?",
                         (datetime.now(timezone.utc).isoformat(), symbol),
@@ -323,7 +320,6 @@ class ManualPositionController:
             conn.commit()
             conn.close()
 
-        # 鎖定手動接管以防 Bot 立即反向開倉
         self.lock_symbol(symbol, reason=lock_reason, ttl_seconds=1800)
         return {
             "success": True,

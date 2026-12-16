@@ -7,7 +7,6 @@ from worldquant_brain.submit_api import BrainSubmitAPIMixin as BrainSubmitMixin
 
 def test_p114_live_pyramid_ev_and_value_factor_tier_ranking() -> None:
     cands = [
-        # Crowded USA PV, high turnover (Tier 2 VF)
         {
             "alpha_id": "usa_hi_to",
             "expression": "rank(ts_delta(close, 5))",
@@ -18,7 +17,6 @@ def test_p114_live_pyramid_ev_and_value_factor_tier_ranking() -> None:
             "settings": {"region": "USA", "delay": 1},
             "category": "pv",
         },
-        # Crowded USA PV, Tier 1 VF, low multiplier 0.8
         {
             "alpha_id": "usa_vf",
             "expression": "rank(ts_mean(volume, 20))",
@@ -29,7 +27,6 @@ def test_p114_live_pyramid_ev_and_value_factor_tier_ranking() -> None:
             "settings": {"region": "USA", "delay": 1},
             "category": "pv",
         },
-        # Scarce EUR fundamental, Tier 1 VF, high multiplier 3.2
         {
             "alpha_id": "eur_vf_high_mult",
             "expression": "rank(assets / (liabilities + 1))",

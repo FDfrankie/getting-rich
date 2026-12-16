@@ -36,9 +36,7 @@ class TestIQCAPIContract(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self._vault_db = Path(self._tmp.name) / "vault.db"
         self._vault = AlphaVault(db_path=self._vault_db)
-        # Seed 3 trusted backend records: 1 strong S/A, 1 blocked (0.7000 corr), 1 negative merged
 
-        # Enrich vault rows directly with official check columns via extra dict or monkeypatched list_alphas
         self._trusted_rows = [
             {
                 "id": "alpha_good",
@@ -131,7 +129,7 @@ class TestIQCAPIContract(unittest.TestCase):
         ]
 
         self._orig_vault = APP_STATE.alpha_vault
-        self._vault.list_alphas = lambda *a, **kw: list(self._trusted_rows)  # type: ignore[method-assign]
+        self._vault.list_alphas = lambda *a, **kw: list(self._trusted_rows)
         APP_STATE.alpha_vault = self._vault
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), AppAPIHandler)
@@ -170,7 +168,6 @@ class TestIQCAPIContract(unittest.TestCase):
         return resp.status, json.loads(raw), ctype
 
     def test_iqc_api_contracts_and_recalculate_idempotency(self) -> None:
-        # 1. GET /api/brain/iqc/candidates
         status, data, ctype = self._req("GET", "/api/brain/iqc/candidates")
         self.assertEqual(status, 200)
         self.assertIn("application/json", ctype)
@@ -183,7 +180,6 @@ class TestIQCAPIContract(unittest.TestCase):
         self.assertTrue(0.0 <= by_id["alpha_good"]["timing_score"] <= 20.0)
         self.assertIsNone(by_id["alpha_good"]["relative_competition_estimate"])
 
-        # 2. GET /api/brain/iqc/candidates/{alpha_id} + 404
         st_ok, d_ok, _ = self._req("GET", "/api/brain/iqc/candidates/alpha_good")
         self.assertEqual(st_ok, 200)
         self.assertEqual(d_ok["alpha_id"], "alpha_good")
@@ -192,7 +188,6 @@ class TestIQCAPIContract(unittest.TestCase):
         self.assertNotIn("Traceback", json.dumps(d_404))
         self.assertNotIn(str(self._vault_db), json.dumps(d_404))
 
-        # 3. GET /api/brain/iqc/daily-plan (excludes blocked & negative merged)
         st_dp, d_dp, _ = self._req("GET", "/api/brain/iqc/daily-plan")
         self.assertEqual(st_dp, 200)
         self.assertLessEqual(len(d_dp["selected"]), 3)
@@ -201,13 +196,12 @@ class TestIQCAPIContract(unittest.TestCase):
         self.assertNotIn("alpha_corr_070", selected_ids)
         self.assertNotIn("alpha_neg_merged", selected_ids)
 
-        # 4. POST /api/brain/iqc/recalculate ignores client-supplied metrics & is idempotent
         st_r1, d_r1, _ = self._req(
             "POST",
             "/api/brain/iqc/recalculate",
             body={
                 "alpha_id": "alpha_corr_070",
-                "self_correlation": 0.05,  # Attempted client spoofing MUST be ignored
+                "self_correlation": 0.05,
                 "sharpe": 9.99,
                 "submit_ready": True,
             },
@@ -224,8 +218,6 @@ class TestIQCAPIContract(unittest.TestCase):
         self.assertEqual(len(repo.list_audits("alpha_corr_070")), audits_before)
 
 
-
-        # 5. GET /api/brain/alphas/{alpha_id}/pnl-diagnosis & /improvement-checklist
         st_pd, d_pd, _ = self._req("GET", "/api/brain/alphas/alpha_good/pnl-diagnosis")
         self.assertEqual(st_pd, 200)
         self.assertEqual(d_pd["alpha_id"], "alpha_good")

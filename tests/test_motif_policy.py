@@ -61,7 +61,6 @@ class TestMotifPolicy(unittest.TestCase):
         self.assertGreater(exp, 0.0)
 
     def test_soft_veto_requires_support_and_batches(self) -> None:
-        # 5/5 failures in 1 batch only -> NOT soft veto yet (stays cooldown)
         lvl_1b, _, _ = determine_veto_level(
             attempts=5,
             failures=5,
@@ -71,7 +70,6 @@ class TestMotifPolicy(unittest.TestCase):
         )
         self.assertNotEqual(lvl_1b, VetoLevel.SOFT)
 
-        # 6/6 failures across >=2 batches and >=2 parents -> SOFT veto (Wilson LB > 0.60)
         lvl_2b, mult, exp = determine_veto_level(
             attempts=6,
             failures=6,

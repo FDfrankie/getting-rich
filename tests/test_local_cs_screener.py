@@ -17,7 +17,6 @@ def _make_synthetic_us_panel(n_days: int = 180, n_stocks: int = 20) -> dict[str,
     rng = np.random.RandomState(42)
     dates = pd.date_range("2025-01-01", periods=n_days, freq="B")
     cols = [f"STK_{i:02d}" for i in range(n_stocks)]
-    # Create mild mean-reverting cross-sectional returns so short-term reversal has positive local Sharpe
     noise = rng.normal(0.0, 0.018, size=(n_days, n_stocks))
     rets = np.zeros_like(noise)
     for t in range(1, n_days):
@@ -62,9 +61,9 @@ class TestLocalCrossSectionalScreener(unittest.TestCase):
         selected = screener.screen_batch(candidates, top_k=5)
         names = [c["name"] for c in selected]
         self.assertIn("Good_Rev", names)
-        self.assertNotIn("Clone_Rev", names)  # filtered out by pairwise peer corr >= 0.65
-        self.assertNotIn("Bad_Mom", names)    # filtered out by negative local Sharpe
-        self.assertIn("Fund_Pass", names)     # non-PV passes straight through
+        self.assertNotIn("Clone_Rev", names)
+        self.assertNotIn("Bad_Mom", names)
+        self.assertIn("Fund_Pass", names)
 
     def test_evaluate_fastexpr_panel_runs_complex_ops(self) -> None:
         panel = _make_synthetic_us_panel(n_days=80, n_stocks=10)

@@ -60,7 +60,6 @@ def test_flush_daily_candidates_prioritizes_combined_over_pure_and_caches_server
     client.authenticated = True
     today = client._today_brain_quota_day()
 
-    # Stage: 1 sub-0.50 junk, 1 non-theme USA Pure PP, 1 Regular/Combined PP
     client.stage_candidate_for_daily_selection(
         "A_SUB05", "rank(close / adv20)", sharpe=1.20, fitness=0.33, turnover=0.15, margin=0.001,
         day_str=today, settings={"region": "USA", "delay": 1, "universe": "TOP3000", "simulationMode": "FULL"},
@@ -90,7 +89,6 @@ def test_flush_daily_candidates_prioritizes_combined_over_pure_and_caches_server
     assert attempted == ["A_COMBINED"]
     assert res1 and res1[0].get("server_quota_exhausted") is True
 
-    # Second call on the same EST day must short-circuit with zero submit_alpha calls
     attempted.clear()
     res2 = client.flush_daily_candidates(day_str=today, max_daily_submissions=4)
     assert res2 == []
@@ -129,7 +127,6 @@ def test_two_stage_funnel_blocks_non_us_kb_runtime_field_mismatch(tmp_path, monk
         base_settings={"region": "GBR", "universe": "TOP700", "delay": 1, "decay": 4, "neutralization": "INDUSTRY"},
     )
     ds_fields = {"pv1": ["close", "open", "volume", "vwap", "returns", "cap"], "other": ["oth1_sig"]}
-    # Drain primary arms so kb_runtime is reached
     batch = funnel.next_batch(ds_fields, batch_size=20)
     for item in batch:
         if item.get("dataset_id") == "kb_runtime":

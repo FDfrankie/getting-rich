@@ -24,7 +24,7 @@ def test_brain_client_is_authenticated_property():
 
         client_with_auth = BrainClient(email="user@example.com", password="pwd")
         assert not client_with_auth.offline_mode
-        assert not client_with_auth.is_authenticated  # 尚未 authenticate
+        assert not client_with_auth.is_authenticated
         client_with_auth.authenticated = True
         assert client_with_auth.is_authenticated
 
@@ -76,7 +76,6 @@ def test_bot_runner_no_paper_fallback_on_error():
     bot.execute_paper_order = MagicMock()
 
     bot.execute_order(side="BUY", amount=0.01, current_price=60000.0, reason="Test order")
-    # 確保 execute_paper_order 未被呼叫
     bot.execute_paper_order.assert_not_called()
     assert bot.position == 0.0
     assert bot.position_side == "FLAT"
@@ -87,16 +86,13 @@ def test_bot_runner_accounting_and_equity():
     bot = CryptoTradingBot(symbol="BTC/USDT", exchange_adapter=None)
     init_bal = bot.balance_usdt
 
-    # 模擬做多開倉
     bot.execute_paper_order(side="BUY", amount=1.0, current_price=50000.0, reason="Open Long")
     assert bot.position == 1.0
     assert bot.position_side == "LONG"
     assert bot.entry_price == 50000.0
-    # 價格漲到 55000
     eq_long = bot.get_equity(current_price=55000.0)
     assert eq_long > init_bal
 
-    # 平多倉
     bot.execute_paper_order(
         side="SELL",
         amount=1.0,
@@ -108,16 +104,13 @@ def test_bot_runner_accounting_and_equity():
     assert bot.position_side == "FLAT"
     assert bot.balance_usdt > init_bal
 
-    # 模擬做空開倉
     bot.execute_paper_order(side="SELL", amount=1.0, current_price=50000.0, reason="Open Short")
     assert bot.position == 1.0
     assert bot.position_side == "SHORT"
     assert bot.entry_price == 50000.0
-    # 價格跌到 45000 獲利
     eq_short = bot.get_equity(current_price=45000.0)
     assert eq_short > bot.balance_usdt
 
-    # 平空倉
     bot.execute_paper_order(
         side="BUY",
         amount=1.0,
@@ -132,7 +125,6 @@ def test_bot_runner_accounting_and_equity():
 def test_backtest_engine_turnover_and_dynamic_annual():
     """驗證 BacktestEngine 雙倍換手成本、動態年化與每筆交易勝率"""
     engine = BacktestEngine(initial_capital=10000.0)
-    # 建立信號: +1, +1, -1, -1, 0, 0
     signals = [0, 1, 1, -1, -1, 0]
     prices = [100.0, 102.0, 104.0, 103.0, 101.0, 100.0]
     df = pd.DataFrame({"Close": prices, "signal": signals})

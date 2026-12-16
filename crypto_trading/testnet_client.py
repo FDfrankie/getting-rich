@@ -83,7 +83,7 @@ class BinanceTestnetClient:
         self,
         api_key: str | None = None,
         api_secret: str | None = None,
-        market_type: str = "future",  # 'future' or 'spot'
+        market_type: str = "future",
         settlement: str = DEFAULT_SETTLEMENT_CURRENCY,
     ):
         self.api_key = api_key or BINANCE_TESTNET_API_KEY
@@ -93,11 +93,9 @@ class BinanceTestnetClient:
         self.is_connected = False
         self.mock_mode = False
 
-        # 初始化 CCXT 幣安實例
         self.exchange = None
         self._init_exchange()
 
-        # Mock 模式內部模擬帳本 (當無真實網路或金鑰異常時提供防護)
         self._mock_balance = {"USDT": 15000.0, "USDC": 15000.0, "BTC": 0.05, "ETH": 0.8}
         self._mock_positions = []
         self._mock_orders = []
@@ -117,7 +115,6 @@ class BinanceTestnetClient:
                 },
             }
             self.exchange = ccxt.binance(config)
-            # 配置 Binance Futures Testnet 官方專用端點
             if "test" in self.exchange.urls:
                 self.exchange.urls["api"] = self.exchange.urls["test"]
 
@@ -156,7 +153,6 @@ class BinanceTestnetClient:
         raw_symbol = self._to_raw_symbol(symbol)
         try:
             if self.exchange:
-                # 優先使用 bookTicker 取得真實買一/賣一 (供 Post-Only GTX 精準掛單)，回退 TickerPrice
                 try:
                     if hasattr(self.exchange, "fapiPublicGetTickerBookTicker"):
                         bt = self.exchange.fapiPublicGetTickerBookTicker({"symbol": raw_symbol})
@@ -178,7 +174,6 @@ class BinanceTestnetClient:
                                 }
                 except Exception as _bt_exc:
                     _logger.debug("crypto_trading/testnet_client.py bookTicker fallback: %s", _bt_exc)
-                # 回退 fapiPublicGetTickerPrice
                 try:
                     res = self.exchange.fapiPublicGetTickerPrice({"symbol": raw_symbol})
                     price = float(res.get("price", 0.0))
@@ -219,7 +214,6 @@ class BinanceTestnetClient:
 
         if not self.mock_mode and self.is_connected:
             return {"symbol": target_symbol, "last": None, "error": "TICKER_UNAVAILABLE", "timestamp": None, "settlement": self.settlement}
-        # 備用模擬報價 (僅限 mock_mode)
         return {
             "symbol": target_symbol,
             "last": 68500.0 if "BTC" in symbol else 3500.0,
@@ -246,7 +240,6 @@ class BinanceTestnetClient:
             }
 
         try:
-            # 優先使用 fapiPrivateV2GetAccount 獲取合約資產
             acc = self.exchange.fapiPrivateV2GetAccount()
             assets = acc.get("assets", [])
             total_usdt = 0.0
@@ -317,7 +310,6 @@ class BinanceTestnetClient:
             return self._mock_positions
 
         try:
-            # 優先使用 fapiPrivateV2GetPositionRisk 獲取真實合約持倉
             pos_data = self.exchange.fapiPrivateV2GetPositionRisk()
             positions = []
             for p in pos_data:
@@ -359,7 +351,6 @@ class BinanceTestnetClient:
         target_symbol = self.format_symbol(symbol)
         raw_symbol = self._to_raw_symbol(symbol)
 
-        # 1. 抓取真實委託簿深度 (L2 order book) — 空簿或失敗一律 fail-closed
         if self.exchange and self.is_connected:
             try:
                 ob = self.exchange.fapiPublicGetDepth({"symbol": raw_symbol, "limit": 5})
@@ -426,7 +417,6 @@ class BinanceTestnetClient:
                 "reason": "EXCHANGE_NOT_CONNECTED",
             }
 
-        # 離線模擬/沙盒深度守護回報 (僅限 mock_mode)
         ticker = self.fetch_ticker(target_symbol)
         last_px = ticker.get("last")
         if last_px is None or float(last_px) <= 0:
@@ -501,11 +491,28 @@ class BinanceTestnetClient:
             else f"偵測到部位偏離 {discrepancy}，自動同調校正至交易所持倉 {remote_amt}",
         }
 
+    def set_leverage(self, symbol: str, leverage: int) -> dict[str, Any]:
+        lev = max(1, min(20, int(leverage)))
+        target_symbol = self.format_symbol(symbol)
+        raw_symbol = self._to_raw_symbol(target_symbol)
+        if self.mock_mode or not self.is_connected or not self.exchange:
+            return {"success": True, "symbol": target_symbol, "leverage": lev, "simulated": True}
+        try:
+            if hasattr(self.exchange, "fapiPrivatePostLeverage"):
+                resp = self.exchange.fapiPrivatePostLeverage({"symbol": raw_symbol, "leverage": lev})
+            elif hasattr(self.exchange, "set_leverage"):
+                resp = self.exchange.set_leverage(lev, target_symbol)
+            else:
+                resp = self.exchange.request("leverage", "fapiPrivate", "POST", {"symbol": raw_symbol, "leverage": lev})
+            return {"success": True, "symbol": target_symbol, "leverage": lev, "raw": resp}
+        except Exception as exc:
+            return {"success": False, "symbol": target_symbol, "leverage": lev, "error": str(exc)}
+
     def create_order(
         self,
         symbol: str,
-        side: str,  # 'buy' or 'sell'
-        order_type: str,  # 'limit' or 'market'
+        side: str,
+        order_type: str,
         amount: float,
         price: float | None = None,
         *,
@@ -521,7 +528,6 @@ class BinanceTestnetClient:
         raw_symbol = self._to_raw_symbol(symbol)
         fee_rate = 0.0 if self.settlement == "USDC" else (0.0002 if (order_type == "LIMIT" and post_only) else 0.0005)
 
-        # 檢查 USDC Liquidity Guard (若為 USDC 市價單；減倉/平倉或 SL 單豁免，避免無法平倉)
         is_closing_order = bool(reduce_only) or bool(closing_position_side and str(closing_position_side).strip())
         if "USDC" in self.settlement and order_type == "MARKET" and not is_closing_order:
             guard = self.check_liquidity_guard(symbol)
@@ -617,7 +623,6 @@ class BinanceTestnetClient:
                     "error": str(e),
                     "details": str(e),
                 }
-            # 真實遠端下單若拋出明確業務拒絕異常，應如實回傳 success: False 與 ambiguous_timeout: False
             return {
                 "success": False,
                 "ambiguous_timeout": False,
@@ -740,7 +745,6 @@ class BinanceTestnetClient:
             return norm
         except Exception as exc:
             err_s = str(exc)
-            # Binance -2011 (Unknown order sent) means order is already filled or canceled -> unblock locally
             if "-2011" in err_s:
                 return {"success": True, "already_closed": True, "status": "canceled", "message": err_s}
             return {"success": False, "error": err_s, "message": err_s}

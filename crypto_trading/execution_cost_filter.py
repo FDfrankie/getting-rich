@@ -157,7 +157,8 @@ class OrderState(StrEnum):
 
 
 _ALLOWED_TRANSITIONS: dict[OrderState, frozenset[OrderState]] = {
-    OrderState.CREATED: frozenset({OrderState.SENT, OrderState.REJECTED, OrderState.CANCELLED}),
+    # P320_PORTFOLIO_REGIME_EXEC_HARDENING
+    OrderState.CREATED: frozenset({OrderState.SENT, OrderState.REJECTED, OrderState.CANCELLED, OrderState.UNKNOWN}),
     OrderState.SENT: frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTIALLY_FILLED, OrderState.FILLED, OrderState.REJECTED, OrderState.EXPIRED, OrderState.UNKNOWN}),
     OrderState.ACKNOWLEDGED: frozenset({OrderState.PARTIALLY_FILLED, OrderState.FILLED, OrderState.CANCEL_PENDING, OrderState.CANCELLED, OrderState.EXPIRED, OrderState.UNKNOWN}),
     OrderState.PARTIALLY_FILLED: frozenset({OrderState.PARTIALLY_FILLED, OrderState.FILLED, OrderState.CANCEL_PENDING, OrderState.CANCELLED, OrderState.EXPIRED, OrderState.UNKNOWN}),
@@ -189,9 +190,15 @@ class OrderRecord:
 
     def on_timeout(self, error_code: str = "-1007") -> None:
         """Handle Binance -1007 TIMEOUT / network timeout safely without retrying create_order."""
+        if self.state == OrderState.UNKNOWN:
+            self.history.append(f"UNKNOWN->UNKNOWN:timeout:{error_code}")
+            return
         self.transition(OrderState.UNKNOWN, f"timeout:{error_code}")
 
     def begin_reconciliation(self) -> None:
+        if self.state == OrderState.RECONCILING:
+            self.history.append("RECONCILING->RECONCILING:query_order_or_user_stream")
+            return
         self.transition(OrderState.RECONCILING, "query_order_or_user_stream")
 
     @property
@@ -204,8 +211,16 @@ class CentralRateLimitBudget:
     """Thread-safe shared API weight & 429/418 backoff budget per exchange."""
 
     def __init__(self, exchange: str, weight_limit_per_min: int = 1200) -> None:
-        self.exchange = exchange.upper()
-        self.weight_limit = max(1, int(weight_limit_per_min))
+        self.exchange = str(exchange or "UNKNOWN").strip().upper() or "UNKNOWN"
+        parsed_limit = 1200
+        if not isinstance(weight_limit_per_min, bool):
+            try:
+                _wl = float(weight_limit_per_min)
+                if math.isfinite(_wl):
+                    parsed_limit = max(1, int(_wl))
+            except (TypeError, ValueError, OverflowError):
+                parsed_limit = 1200
+        self.weight_limit = parsed_limit
         self._lock = threading.Lock()
         self.used_weight: int = 0
         self._window_start: float | None = None
@@ -262,9 +277,14 @@ class CentralRateLimitBudget:
         retry_after_seconds: float | None = None,
         now: float | None = None,
     ) -> None:
-        t = time.monotonic() if now is None else float(now)
-        if not math.isfinite(t):
-            t = time.monotonic()
+        t = time.monotonic()
+        if now is not None and not isinstance(now, bool):
+            try:
+                _cand_t = float(now)
+                if math.isfinite(_cand_t):
+                    t = _cand_t
+            except (TypeError, ValueError):
+                pass
         ra = _safe_finite_float(retry_after_seconds)
         parsed_weight: int | None = None
         if used_weight_header is not None and not isinstance(used_weight_header, bool):
@@ -274,14 +294,20 @@ class CentralRateLimitBudget:
                     parsed_weight = max(0, int(fw))
             except (TypeError, ValueError):
                 parsed_weight = None
+        parsed_status = 0
+        if not isinstance(status_code, bool):
+            try:
+                parsed_status = int(status_code)
+            except (TypeError, ValueError):
+                parsed_status = 0
         with self._lock:
             self._rollover_window_locked(t)
             if parsed_weight is not None:
                 self.used_weight = max(self.used_weight, parsed_weight)
-            if status_code == 429:
+            if parsed_status == 429:
                 wait = max(1.0, ra if (ra is not None and ra > 0.0) else 30.0)
                 self.retry_after_until = max(self.retry_after_until, t + wait)
-            elif status_code == 418:
+            elif parsed_status == 418:
                 wait = max(120.0, ra if (ra is not None and ra > 0.0) else 300.0)
                 self.banned_until = max(self.banned_until, t + wait)
 
@@ -331,11 +357,28 @@ def estimate_usdt_roundtrip_fee(
     return round(total, 8)
 
 
+def recommend_execution_mode(
+    *,
+    is_urgent_exit: bool = False,
+    is_stop_loss: bool = False,
+    spread_bps: float | None = None,
+    expected_return: float | None = None,
+) -> tuple[str, bool, str]:
+    """Select Maker Post-Only (LIMIT/GTX) for non-urgent orders; IOC MARKET only on urgent exits."""
+    if is_urgent_exit or is_stop_loss:
+        return "MARKET", False, "IOC"
+    sp = _safe_finite_float(spread_bps)
+    er = _safe_finite_float(expected_return)
+    if sp is not None and sp <= 1.0 and er is not None and er >= 0.0080:
+        return "MARKET", False, "IOC"
+    return "LIMIT", True, "GTX"
+
+
 def evaluate_usdt_cost_barrier(
     *,
     expected_return: float,
     entry_mode: str = "maker",
-    exit_mode: str = "taker",
+    exit_mode: str = "maker",
     use_bnb_discount: bool = False,
     spread_cost: float | None = None,
     slippage: float | None = None,
@@ -343,6 +386,7 @@ def evaluate_usdt_cost_barrier(
     uncertainty_buffer: float = 0.00015,
     minimum_edge_multiple: float = 1.25,
     exchange: str = "binance",
+    max_fee_to_gross_ratio: float | None = None,
 ) -> TradeGateDecision:
     """USDT-M fee-calibrated no-trade barrier (Maker 4 bps RT vs Taker 10-12 bps RT)."""
     rt_fee = estimate_usdt_roundtrip_fee(
@@ -356,7 +400,7 @@ def evaluate_usdt_cost_barrier(
     is_both_maker = is_maker_entry and is_maker_exit
     eff_spread = 0.00005 if (spread_cost is None and is_both_maker) else (0.00015 if spread_cost is None else spread_cost)
     eff_slip = 0.00005 if (slippage is None and is_both_maker) else (0.00030 if slippage is None else slippage)
-    return evaluate_cost_barrier(
+    dec = evaluate_cost_barrier(
         expected_return=expected_return,
         explicit_fee=rt_fee,
         spread_cost=eff_spread,
@@ -365,3 +409,17 @@ def evaluate_usdt_cost_barrier(
         uncertainty_buffer=uncertainty_buffer,
         minimum_edge_multiple=minimum_edge_multiple,
     )
+    if dec.trade_allowed and max_fee_to_gross_ratio is not None:
+        cap_ratio = _safe_finite_float(max_fee_to_gross_ratio)
+        gross_val = _safe_finite_float(expected_return)
+        if cap_ratio is not None and cap_ratio > 0.0 and gross_val is not None and gross_val > 0.0:
+            fee_ratio = dec.cost_estimate.explicit_fee / gross_val
+            if fee_ratio > cap_ratio:
+                return TradeGateDecision(
+                    trade_allowed=False,
+                    cost_estimate=dec.cost_estimate,
+                    minimum_edge_multiple=dec.minimum_edge_multiple,
+                    required_net_edge=dec.required_net_edge,
+                    reason=f"NO_TRADE_FEE_TO_GROSS_RATIO({fee_ratio:.2%}>{cap_ratio:.0%})",
+                )
+    return dec

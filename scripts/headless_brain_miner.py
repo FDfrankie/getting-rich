@@ -61,7 +61,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-from worldquant_brain.miner_service import (  # noqa: E402, F401
+from worldquant_brain.miner_service import (
     DEFAULT_DATASETS,
     AlphaVault,
     AuthDailyLimitError,

@@ -19,11 +19,9 @@ def test_manual_lock_and_ttl_expiration():
 
     try:
         ctrl = ManualPositionController(db_path=db_path)
-        # 鎖定 1 秒
         ctrl.lock_symbol("BTC/USDT", reason="manual_hedge", ttl_seconds=1)
         assert ctrl.is_symbol_locked("BTC/USDT") is True
 
-        # 等待過期
         import time
 
         time.sleep(1.2)
@@ -57,16 +55,13 @@ def test_manual_close_and_reduce_position():
         ctrl = ManualPositionController(db_path=db_path)
         client = MockExecutionClient()
 
-        # 模擬持倉 LONG 0.5 BTC
         curr_pos = {"contracts": 0.5, "side": "LONG"}
-        # 1. 部分減倉 0.2
         red_res = ctrl.manual_reduce_position(client, "BTC/USDT", curr_pos, reduce_amount=0.2)
         assert red_res["success"] is True
         assert len(client.orders) == 1
         assert client.orders[0]["side"] == "SELL"
         assert client.orders[0]["amount"] == 0.2
 
-        # 2. 全平剩餘 0.3
         close_res = ctrl.manual_close_position(client, "BTC/USDT", {"contracts": 0.3, "side": "LONG"})
         assert close_res["success"] is True
         assert len(client.orders) == 2

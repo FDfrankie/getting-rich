@@ -86,7 +86,6 @@ def test_power_pool_limits_and_backfill_grouping_exclusions() -> None:
     for gf in ("country", "industry", "subindustry", "currency", "market", "sector", "exchange"):
         assert gf in POWER_POOL_LIMITS["grouping_fields"]
 
-    # 8 counted operators + ts_backfill + group_backfill + 3 non-grouping fields + exchange grouping -> ELIGIBLE
     expr_ok = (
         "group_neutralize("
         "rank(ts_mean(ts_backfill(f1, 5), 10) + group_backfill(f2, exchange, 5)) - zscore(ts_delta(f3, 5)), "
@@ -103,7 +102,6 @@ def test_power_pool_limits_and_backfill_grouping_exclusions() -> None:
     assert res_ok["unique_field_count"] == 3
     assert res_ok["power_pool_eligible"] is True
 
-    # 4 unique non-grouping fields -> NOT Power Pool eligible
     res_too_many_fields = tag_special_alpha_programs(
         "rank(f1 + f2 + f3 + f4)",
         datasets_used=["fundamental6"],

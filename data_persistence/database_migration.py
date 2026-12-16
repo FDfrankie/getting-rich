@@ -1,3 +1,4 @@
+import math
 import os
 import re
 import sqlite3
@@ -14,16 +15,35 @@ from data_persistence.state_paths import is_cloud_synced_path, resolve_sqlite_pa
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
 
 
+_P323_AUTH_STATE_HARDENED = True
+
+
 def _replace_with_retry(src_path: str, dst_path: str, *, attempts: int = 5, base_delay: float = 0.05) -> None:
     """Atomically replace dst_path with retry on transient Windows PermissionError."""
-    for attempt in range(max(1, attempts)):
+    safe_attempts = 5
+    if not isinstance(attempts, bool):
+        try:
+            af = float(attempts)
+            if math.isfinite(af):
+                safe_attempts = max(1, min(20, int(af)))
+        except (TypeError, ValueError, OverflowError):
+            safe_attempts = 5
+    safe_delay = 0.05
+    if not isinstance(base_delay, bool):
+        try:
+            df = float(base_delay)
+            if math.isfinite(df) and df >= 0.0:
+                safe_delay = min(df, 5.0)
+        except (TypeError, ValueError):
+            safe_delay = 0.05
+    for attempt in range(safe_attempts):
         try:
             os.replace(src_path, dst_path)
             return
         except PermissionError:
-            if attempt >= attempts - 1:
+            if attempt >= safe_attempts - 1:
                 raise
-            time.sleep(base_delay * (2 ** attempt))
+            time.sleep(safe_delay * (2 ** attempt))
 
 
 class DatabaseMigrationManager:
@@ -73,7 +93,7 @@ class DatabaseMigrationManager:
             self.backup_dir, f".{safe_prefix}_backup_{ts}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
         )
         with _DB_LOCK:
-            if os.path.exists(self.db_path):
+            if isinstance(self.db_path, str) and self.db_path != ":memory:" and os.path.isfile(self.db_path):
                 try:
                     with closing(sqlite3.connect(self.db_path, timeout=15.0)) as src_conn:
                         src_conn.execute("PRAGMA busy_timeout = 15000;")
@@ -87,15 +107,14 @@ class DatabaseMigrationManager:
                         except OSError:
                             pass
             else:
-                # Main DB does not exist yet: skip creating 0-byte placeholder backups
                 return ""
         return backup_file
 
     def restore_database(self, backup_file: str) -> bool:
         """從備份檔案線上復原主資料庫 (sqlite3.backup())"""
-        if not backup_file:
+        if not backup_file or not isinstance(backup_file, str):
             return False
-        if not os.path.exists(backup_file):
+        if not os.path.isfile(backup_file):
             raise FileNotFoundError(f"Backup file not found: {backup_file}")
         with _DB_LOCK:
             with closing(sqlite3.connect(backup_file, timeout=15.0)) as src_conn:
@@ -146,7 +165,6 @@ class DatabaseMigrationManager:
             try:
                 versions.append(int(raw_ver))
             except (TypeError, ValueError):
-                # Ignore non-integer version tags written by data_persistence/migrations.py
                 continue
         return sorted(set(versions))
 
@@ -192,7 +210,6 @@ class DatabaseMigrationManager:
                 "governance_sql_migrations": gov_res.get("sql_migrations_applied", []),
             }
         except Exception as e:
-            # 自動還原 (連線已由 closing() 關閉)
             restore_error = ""
             if backup_file:
                 try:

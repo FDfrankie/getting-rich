@@ -45,7 +45,6 @@ def _simulate_tiered_sl_path(seed: int, early_bounce: bool = False) -> tuple[flo
         if px >= compute_short_liq_price(avg_entry, bal, qty, mmr=cfg.mmr):
             return -100.0, True
 
-        # Active Tiered Stop-Loss inside the loop!
         atr_est = px * 0.02
         st_dec = evaluate_tiered_stops(mark_px=px, avg_entry_px=avg_entry, total_qty=qty, realized_balance=bal, atr=atr_est, state=state, cfg=cfg)
         if st_dec["action"] == "STOP_ALL":
@@ -98,7 +97,7 @@ def test_no_nameerror_in_order_manager_and_alert_manager() -> None:
     assert "import logging" in om and "logger = logging.getLogger(__name__)" in om
     am = (BASE_DIR / "notifications/alert_manager.py").read_text(encoding="utf-8")
     assert "import os" in am
-    assert _is_safe_webhook_url("https://nonexistent.invalid.domain.test/hook") is True  # under PYTEST_CURRENT_TEST
+    assert _is_safe_webhook_url("https://nonexistent.invalid.domain.test/hook") is True
 
 
 def test_bot_runner_and_4h_notional_and_shared_factors() -> None:

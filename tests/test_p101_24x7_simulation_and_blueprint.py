@@ -52,7 +52,6 @@ def test_p101_local_prescreener_queue_consumer_and_half_turnover(tmp_path: Path)
     assert len(popped) == 1 and popped[0]["expression"] == "rank(-returns)"
     assert pop_prescreened_batch(db, batch_size=5) == []
 
-    # Verify one-way turnover is <= 1.0 even on 100% daily sign flip (0.5 * sum(|dw|))
     dates = pd.date_range("2025-01-01", periods=60, freq="B")
     cols = [f"S{i}" for i in range(20)]
     flip = np.array([1.0 if i % 2 == 0 else -1.0 for i in range(60)])[:, None] * np.array([1.0 if j < 10 else -1.0 for j in range(20)])[None, :]

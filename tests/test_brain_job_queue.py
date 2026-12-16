@@ -48,7 +48,6 @@ class TestBrainJobQueue(unittest.TestCase):
     def test_immediate_202_non_blocking(self):
         """HTTP handler 不等待遠端輪詢（0 秒阻塞），非同步 202 立即返回"""
         mock_client = MockBrainClient(offline_mode=False)
-        # Mock session.post and session.get
         mock_post_resp = MagicMock()
         mock_post_resp.status_code = 201
         mock_post_resp.headers = {"Location": "https://api.worldquantbrain.com/simulations/sim_test_123"}
@@ -62,14 +61,12 @@ class TestBrainJobQueue(unittest.TestCase):
 
         queue = BrainJobQueue(mock_client, db_path=self._db_path, default_poll_interval=0.1)
         self._queues.append(queue)
-        # Warm up lazy validator import outside the non-blocking create_job latency check
-        from worldquant_brain.alpha_miner import validate_candidate_expression  # noqa: F401
+        from worldquant_brain.alpha_miner import validate_candidate_expression
 
         t0 = time.monotonic()
         job, is_new = queue.create_job("rank(close / ts_delay(close, 5))")
         t1 = time.monotonic()
 
-        # Job creation should be non-blocking (allow < 0.25s for Windows NTFS SQLite WAL commit jitter)
         self.assertLess(t1 - t0, 0.25)
         self.assertTrue(is_new)
         self.assertIn(job.status, [BrainJobStatus.QUEUED, BrainJobStatus.RUNNING])
@@ -82,7 +79,6 @@ class TestBrainJobQueue(unittest.TestCase):
         mock_post_resp.headers = {"Location": "https://api.worldquantbrain.com/simulations/sim_poll_abc"}
         mock_client.session.post.return_value = mock_post_resp
 
-        # First poll RUNNING, second poll COMPLETE
         poll_running = MagicMock()
         poll_running.status_code = 200
         poll_running.content = b'{"status": "RUNNING"}'
@@ -105,7 +101,6 @@ class TestBrainJobQueue(unittest.TestCase):
         self._queues.append(queue)
         job, _ = queue.create_job("rank(volume * close)")
 
-        # Wait up to 2 seconds for worker to complete
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline and job.status != BrainJobStatus.COMPLETE:
             time.sleep(0.05)

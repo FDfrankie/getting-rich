@@ -49,12 +49,10 @@ def test_p270_risk_allocator_slot_exempt_unlocks_directional_while_keeping_expos
         "ADA/USDT": 210.0,
         "LTC/USDT": 240.0,
     }
-    # Without slot exemption, 6 positions block a new directional BTC/USDT entry
     blocked = alloc.evaluate_allocation("BTC/USDT", 1000.0, statarb_positions)
     assert blocked.allowed is False
     assert "MAX_OPEN_POSITIONS_REACHED" in blocked.reason
 
-    # With StatArb symbols exempt from slot count, BTC/USDT is allowed AND exposure cap still respects 1245 USDT StatArb notional
     allowed = alloc.evaluate_allocation(
         "BTC/USDT",
         1000.0,
@@ -64,7 +62,6 @@ def test_p270_risk_allocator_slot_exempt_unlocks_directional_while_keeping_expos
     assert allowed.allowed is True
     assert allowed.approved_notional_usdt == 1000.0
 
-    # Directional cap of 4 still holds when 4 directional positions are open alongside 6 StatArb positions
     full_positions = {
         **statarb_positions,
         "BTC/USDT": 500.0,
@@ -86,7 +83,6 @@ def test_p270_trend_aligned_fib_alpha_avoids_shorting_breakout_leaders() -> None
     n = 180
     rng = np.random.default_rng(42)
     noise = rng.normal(0.0, 0.005, size=n)
-    # Leader breaks out strongly; laggard collapses to 20d low; middle coins range
     panel = {
         "LEADER/USDT": _make_ohlcv(100.0 * np.exp(np.cumsum(0.006 + noise))),
         "MID1/USDT": _make_ohlcv(100.0 * np.exp(np.cumsum(0.001 + noise * 0.8))),
@@ -117,14 +113,14 @@ def test_p270_statarb_leg_stop_loss_and_sqlite_order_and_trade_log(tmp_path: Pat
                     "side": "SHORT",
                     "contracts": 50.0,
                     "entryPrice": 4.00,
-                    "markPrice": 4.40,  # -10% adverse move on short -> triggers -8% SL
+                    "markPrice": 4.40,
                 },
                 {
                     "symbol": "LTC/USDT:USDT",
                     "side": "LONG",
                     "contracts": 5.0,
                     "entryPrice": 40.00,
-                    "markPrice": 42.00,  # +5% profit -> must NOT be cut
+                    "markPrice": 42.00,
                 },
             ]
 
@@ -151,7 +147,6 @@ def test_p270_statarb_leg_stop_loss_and_sqlite_order_and_trade_log(tmp_path: Pat
     assert cuts[0]["side"] == "BUY"
     assert placed_orders[0]["reduce_only"] is True
 
-    # Verify SQLite orders (with fee) and trade_logs (net PnL)
     conn = sqlite3.connect(str(db_path))
     ord_row = conn.execute("SELECT symbol, side, status, fee, reason FROM orders").fetchone()
     tl_row = conn.execute("SELECT symbol, action, side, pnl, reason FROM trade_logs").fetchone()
@@ -163,7 +158,7 @@ def test_p270_statarb_leg_stop_loss_and_sqlite_order_and_trade_log(tmp_path: Pat
     assert tl_row is not None
     assert tl_row[0] == "UNI/USDT"
     assert tl_row[1] == "CLOSE_SHORT"
-    assert float(tl_row[3]) < -20.0  # gross -20.0 minus 0.11 fee = -20.11
+    assert float(tl_row[3]) < -20.0
 
 
 def test_p270_dashboard_enriches_strategies_and_resolves_leverage(tmp_path: Path, monkeypatch) -> None:

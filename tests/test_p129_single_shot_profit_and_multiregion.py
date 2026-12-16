@@ -9,7 +9,6 @@ def test_p129_risk_manager_profit_locked_liq_guard():
     from crypto_trading.risk_manager import RiskManager
 
     rm = RiskManager()
-    # Profitable crash short: entry=58000, trailing stop ratcheted below entry to 52200, exchange liq=61500
     res = rm.verify_exchange_liquidation_price(
         side="SHORT",
         entry_price=58000.0,
@@ -19,7 +18,6 @@ def test_p129_risk_manager_profit_locked_liq_guard():
     assert res["allowed"] is True, res
     assert res["reason"] == "EXCHANGE_LIQUIDATION_CONFIRMED_PROFIT_LOCKED"
 
-    # Must still fail-closed if liquidation is inside 5% of stop
     bad = rm.verify_exchange_liquidation_price(
         side="SHORT",
         entry_price=58000.0,

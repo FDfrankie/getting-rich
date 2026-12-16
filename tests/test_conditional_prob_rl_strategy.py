@@ -30,7 +30,6 @@ class TestConditionalProbRLStrategy(unittest.TestCase):
         df1 = _synthetic_ohlcv(n=320, seed=11)
         df2 = df1.copy()
         cutoff = 250
-        # Drastically perturb all future bars after cutoff
         df2.loc[cutoff:, "Close"] = df2.loc[cutoff:, "Close"] * 2.5
         df2.loc[cutoff:, "High"] = df2.loc[cutoff:, "High"] * 2.5
         df2.loc[cutoff:, "Low"] = df2.loc[cutoff:, "Low"] * 2.5

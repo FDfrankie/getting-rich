@@ -11,7 +11,6 @@ from worldquant_brain.two_stage_funnel import TwoStageAlphaFunnel, classify_verd
 
 class TestP22AlphaYieldAndRefinement(unittest.TestCase):
     def test_turnover_aware_near_miss_rescues_high_to_and_keeps_low_to_strict(self) -> None:
-        # High-turnover (0.45) signal with Sharpe=1.08, Fitness=0.75 -> rescuable via decay -> NEAR_MISS
         high_to = {
             "sharpe": 1.08,
             "fitness": 0.75,
@@ -23,7 +22,6 @@ class TestP22AlphaYieldAndRefinement(unittest.TestCase):
         v_hi, _ = classify_verdict(high_to)
         self.assertEqual(v_hi, "NEAR_MISS")
 
-        # Low-turnover (0.12) signal with same Sharpe=1.08, Fitness=0.75 -> little decay leverage -> REJECTED
         low_to = dict(high_to, turnover=0.12)
         v_lo, _ = classify_verdict(low_to)
         self.assertEqual(v_lo, "REJECTED")

@@ -65,7 +65,6 @@ def evaluate_video_hypothesis(
     ema60 = feat_df["ema_60"].fillna(c)
     adx = feat_df["adx_14"].fillna(20.0)
 
-    # Hypothesis signal: RSI oversold in uptrend with ADX confirmation vs raw RSI without trend/ADX (ablation)
     sig_full = np.where((rsi < 35.0) & (c > ema60) & (adx > 20.0), 1.0, np.where((rsi > 70.0) & (c < ema60), -1.0, 0.0))
     sig_ablated = np.where(rsi < 35.0, 1.0, np.where(rsi > 70.0, -1.0, 0.0))
     fwd_1 = c.pct_change(1).shift(-1).fillna(0.0).to_numpy()

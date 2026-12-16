@@ -16,7 +16,7 @@ from scripts.headless_brain_miner import sync_vault_snapshot_to_drive
 def _make_client(tmp_path: Path) -> WorldQuantBrainClient:
     db_path = tmp_path / "alpha_vault.db"
     client = WorldQuantBrainClient()
-    client._quota_db = lambda: str(db_path)  # type: ignore[method-assign]
+    client._quota_db = lambda: str(db_path)
     return client
 
 
@@ -29,7 +29,6 @@ def test_p37_bronze_reverse_submit_and_consultant_reserve_protection(tmp_path: P
 
     client = _make_client(tmp_path)
 
-    # 1. Stage 3 alphas: worst qualifying, medium qualifying, and high-value Consultant gem
     st_gem = client.stage_candidate_for_daily_selection(
         "GEM_168", "rank(ts_delta(fnd6_ebitda, 60))", sharpe=1.68, fitness=1.35, turnover=0.12, margin=0.0025,
         day_str="2026-11-22", settings={"region": "USA", "universe": "TOP3000", "decay": 6},
@@ -47,7 +46,6 @@ def test_p37_bronze_reverse_submit_and_consultant_reserve_protection(tmp_path: P
     assert st_mid == "PENDING"
     assert st_worst == "PENDING"
 
-    # 2. Also inject a legacy pre-P37 high-Sharpe row directly as PENDING to test defense-in-depth guard
     conn = sqlite3.connect(client._quota_db())
     conn.execute(
         "INSERT INTO brain_candidate_pool VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', '2026-11-22T00:00:00Z')",
@@ -62,14 +60,12 @@ def test_p37_bronze_reverse_submit_and_consultant_reserve_protection(tmp_path: P
         submitted_order.append(aid)
         return {"success": True, "status": "SUBMITTED", "alpha_id": aid}
 
-    client.submit_alpha = _fake_submit  # type: ignore[method-assign]
+    client.submit_alpha = _fake_submit
     res = client.flush_daily_candidates(day_str="2026-11-22", max_daily_submissions=2)
 
-    # Worst qualifying MUST be submitted first, then medium; BOTH gems (>=1.50) MUST be protected!
     assert submitted_order == ["WORST_128", "MID_142"]
     assert len(res) == 2
 
-    # Verify exported formula vault preserves ALL 4 formulas permanently
     vault_path = tmp_path / "qualified_alpha_formulas_vault.json"
     exp = client.export_qualified_formula_vault(output_path=vault_path)
     assert vault_path.exists()
@@ -105,7 +101,7 @@ def test_p37_consultant_mode_unlocks_best_first(tmp_path: Path, monkeypatch: pyt
     assert st_lo == "PENDING"
 
     submitted_order: list[str] = []
-    client.submit_alpha = lambda aid, **kw: (submitted_order.append(aid) or {"success": True, "status": "SUBMITTED", "alpha_id": aid})  # type: ignore[method-assign]
+    client.submit_alpha = lambda aid, **kw: (submitted_order.append(aid) or {"success": True, "status": "SUBMITTED", "alpha_id": aid})
     client.flush_daily_candidates(day_str="2026-11-22", max_daily_submissions=1)
     assert submitted_order == ["HI_180"]
 
@@ -154,7 +150,6 @@ def test_p37_harvest_unsubmitted_uses_asc_order_and_archives_top_gems(tmp_path: 
 
     staged = client.harvest_unsubmitted_candidates(limit=20, day_str="2026-11-22")
     assert staged == 1
-    # P42 adds an ACTIVE-status sync call (no "order" param) before the UNSUBMITTED passes.
     assert [c["order"] for c in calls if "order" in c] == ["is.fitness", "-is.fitness"]
 
     exp = client.export_qualified_formula_vault()

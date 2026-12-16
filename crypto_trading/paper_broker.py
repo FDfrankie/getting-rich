@@ -132,7 +132,7 @@ class PaperBroker:
                 quantity=abs(raw_qty),
                 contract_size=Decimal("1"),
                 entry_price=entry_p,
-                mark_price=mark_price,
+                mark_price=safe_mark,
                 leverage=Decimal("1"),
                 liquidation_price=None,
                 unrealized_pnl=upnl,
@@ -399,19 +399,25 @@ class PaperBrokerMixin:
 
     def get_equity(self, current_price: float) -> float:
         """合約淨值計算：equity = wallet_balance + unrealized_pnl"""
+        _p372_pb_tag = "P372_PAPER_EQUITY_HURDLE_GUARD"
+        bal = float(self.balance_usdt) if (not isinstance(self.balance_usdt, bool) and math.isfinite(float(self.balance_usdt))) else 0.0
+        if isinstance(current_price, bool):
+            return bal
         try:
             px = float(current_price)
         except (TypeError, ValueError):
-            return float(self.balance_usdt)
+            return bal
         if not (math.isfinite(px) and px > 0.0):
-            return float(self.balance_usdt)
-        if self.position_side == "LONG" and self.entry_price > 0:
-            unrealized_pnl = (px - self.entry_price) * self.position
-        elif self.position_side == "SHORT" and self.entry_price > 0:
-            unrealized_pnl = (self.entry_price - px) * self.position
+            return bal
+        ep = float(self.entry_price) if (not isinstance(self.entry_price, bool) and math.isfinite(float(self.entry_price))) else 0.0
+        pos = float(self.position) if (not isinstance(self.position, bool) and math.isfinite(float(self.position))) else 0.0
+        if self.position_side == "LONG" and ep > 0.0:
+            unrealized_pnl = (px - ep) * pos
+        elif self.position_side == "SHORT" and ep > 0.0:
+            unrealized_pnl = (ep - px) * pos
         else:
             unrealized_pnl = 0.0
-        return self.balance_usdt + unrealized_pnl
+        return bal + unrealized_pnl
 
 
 def passes_net_edge_hurdle(
@@ -421,6 +427,8 @@ def passes_net_edge_hurdle(
     hurdle_mult: float = 2.5,
 ) -> bool:
     """P98 Profit-Max: Require expected edge >= 2.5x round-trip fee+slippage before entry."""
+    if any(isinstance(v, bool) for v in (expected_edge_bps, round_trip_cost_bps, hurdle_mult)):
+        return False
     try:
         edge = float(expected_edge_bps)
         cost = float(round_trip_cost_bps)
@@ -429,4 +437,6 @@ def passes_net_edge_hurdle(
         return False
     if not (math.isfinite(edge) and math.isfinite(cost) and math.isfinite(mult)):
         return False
-    return edge >= max(0.0, cost) * max(0.0, mult)
+    if cost < 0.0 or mult <= 0.0:
+        return False
+    return edge >= cost * mult

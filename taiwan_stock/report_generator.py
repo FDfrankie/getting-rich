@@ -166,7 +166,6 @@ class ReportGenerator:
                     f"| **{p['symbol']}** | {p['close']} | {p['change_pct']:+0.2f}% | **{p['score']}** | {sigs} | {p['stop_loss']} | {p['target_price']} | {p['risk_reward_ratio']} |"
                 )
 
-        # 空頭避險閉環區塊
         if market_info.get("score", 50) <= 50 or defense_hedges:
             report_lines.extend(
                 [
@@ -179,7 +178,6 @@ class ReportGenerator:
             for d in defense_hedges:
                 report_lines.append(f"| **{d['symbol']}** | {d['close']} | {d['change_pct']:+0.2f}% | {d['reason']} |")
 
-        # 區塊 3: 機器學習多因子 Alpha 排名 (讀取已訓練之 taiwan_stock_ranker.joblib，禁止 HTTP request 現場重訓)
         print("[*] 正在載入 ML 多因子預測排序模型...")
         model_saved_path = os.path.join(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -218,7 +216,6 @@ class ReportGenerator:
         except Exception as e:
             report_lines.append(f"\n> ℹ️ ML 多因子預測模型運行略過: {html.escape(str(e), quote=True)}")
 
-        # 區塊 4: 每日覆盤與虧損檢討 (Post-Mortem Analysis)
         post_mortems = self.sync.get_recent_post_mortems(limit=5)
         report_lines.extend(
             [
@@ -253,7 +250,6 @@ class ReportGenerator:
 
         report_content = "\n".join(report_lines)
 
-        # 寫入歷史報告存檔 (區分盤前 am / 盤後 pm 避免同日覆寫)
         report_filename = f"morning_report_{today_str}_{session_slug}.md"
         report_path = os.path.join(REPORTS_DIR, report_filename)
         with open(report_path, "w", encoding="utf-8") as f:
@@ -285,7 +281,6 @@ class ReportGenerator:
         last_trade_date = (market_info.get("date") or "DATA_UNAVAILABLE")
         ma_pattern = market_info.get("ma_pattern", "均線架構判斷中")
 
-        # 燈號顏色邏輯
         if score >= 70:
             badge_class = "bg-rose-500/20 text-rose-400 border border-rose-500/30"
             light_icon = "🟢 多頭強勢格局"
@@ -419,7 +414,6 @@ class ReportGenerator:
             </div>
         """
 
-        # 空頭防禦避險標的表格
         if defense_hedges:
             html_out += """
             <!-- 空頭防禦與轉弱標的表格 -->
@@ -458,7 +452,6 @@ class ReportGenerator:
             </div>
             """
 
-        # 區塊 3: ML 多因子排序榜 (HTML 視圖)
         model_saved_path = os.path.join(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
             "data_persistence",

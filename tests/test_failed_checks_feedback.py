@@ -181,7 +181,6 @@ def test_anti_nested_turnover_wrappers_and_short_window_dedup() -> None:
     assert dropped1 == 2
     assert len(kept1) == 1
 
-    # Same normalized expression with different neutralization on non-rescue stage is blocked in short window
     batch2 = [
         {"expression": "rank( close / vwap )", "stage": "STAGE1", "settings": {"region": "USA", "universe": "TOP3000", "delay": 1, "neutralization": "INDUSTRY", "decay": 8, "simulationMode": "QUICK"}},
     ]
@@ -204,7 +203,7 @@ def test_kb_enhancements_io_utils_and_doc_convergence(tmp_path: Path) -> None:
     assert "A14_size_bucket_neut" in arch_names
 
     repo_root = Path(__file__).resolve().parents[1]
-    for doc_rel in ("docs/AI_ALPHA_YIELD_AND_TUNING_PLAYBOOK.md", "ai_tuned_alphas/README.md"):
+    for doc_rel in ("docs/QUANT_OPS_RUNBOOK.md", "ai_tuned_alphas/README.md"):
         doc_txt = (repo_root / doc_rel).read_text(encoding="utf-8")
         assert "failed_checks_feedback.json" in doc_txt
         assert "brain_failed_checks_feedback.json" not in doc_txt

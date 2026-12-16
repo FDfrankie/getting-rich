@@ -11,7 +11,7 @@ from crypto_trading.config import STRATEGY_PARAMS
 class StatisticalArbitrageStrategy:
     ARCHIVED = True
     RESEARCH_ONLY = True
-    DO_NOT_DEPLOY = True  # P91 quarantine: legacy stat-arb disabled for live deployment
+    DO_NOT_DEPLOY = True
     """
     統計套利與均值回歸策略 (Z-Score Mean Reversion)
     - 基於時間序列統計學檢驗 (Statistically Stationarity & Z-score)
@@ -39,11 +39,9 @@ class StatisticalArbitrageStrategy:
         df = df.copy()
         close = df["Close"]
 
-        # 計算滾動均值與標準差
         rolling_mean = close.rolling(self.window).mean()
         rolling_std = close.rolling(self.window).std()
 
-        # 標準化 Z-Score: (Price - Mean) / Std
         df["ZSCORE"] = (close - rolling_mean) / (rolling_std + 1e-9)
 
         signals = np.zeros(len(df))
@@ -53,17 +51,13 @@ class StatisticalArbitrageStrategy:
             z = df["ZSCORE"].iloc[i]
             if position == 0:
                 if z < -self.entry_z:
-                    # 價格極度超跌 (偏離超過 -2 個標準差)，做多博取均值回歸
                     position = 1
                 elif z > self.entry_z:
-                    # 價格極度超漲 (偏離超過 +2 個標準差)，做空博取回落
                     position = -1
             elif position == 1:
-                # 做多部位當 Z-Score 回歸到 -exit_z 以上時平倉獲利
                 if z >= -self.exit_z:
                     position = 0
             elif position == -1:
-                # 做空部位當 Z-Score 回歸到 +exit_z 以下時平倉獲利
                 if z <= self.exit_z:
                     position = 0
             signals[i] = position

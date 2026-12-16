@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from scripts.generate_project_manifest import MANIFEST_PATH, build_manifest, render_manifest_bytes
+from scripts.quant_ops_cli import MANIFEST_PATH, build_manifest, render_manifest_bytes
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -29,7 +29,7 @@ def test_project_manifest_byte_exact_lf_and_bom_free() -> None:
     raw = MANIFEST_PATH.read_bytes()
     assert not raw.startswith(b"\xef\xbb\xbf"), "PROJECT_MANIFEST.json must be BOM-free UTF-8"
     assert b"\r" not in raw, "PROJECT_MANIFEST.json must use LF-only line endings"
-    assert raw == render_manifest_bytes(BASE_DIR), "PROJECT_MANIFEST.json drifted; run generate_project_manifest.py"
+    assert raw == render_manifest_bytes(BASE_DIR), "PROJECT_MANIFEST.json drifted; run quant_ops_cli.py manifest"
     data = json.loads(raw.decode("utf-8"))
     assert data["runtime_switches"]["brain_auto_submit_default"] in (False, "respect_env")
     assert data["package_py_counts"] == build_manifest(BASE_DIR)["package_py_counts"]
@@ -57,7 +57,7 @@ def test_env_example_parity_and_safe_defaults() -> None:
 def test_ci_and_gitleaks_contract() -> None:
     ci = (BASE_DIR / ".github" / "workflows" / "future-offline-ci.yml").read_text(encoding="utf-8")
     assert "quant_core" in ci
-    assert "scripts/generate_project_manifest.py --check" in ci
+    assert "scripts/quant_ops_cli.py manifest --check" in ci
     gitleaks = (BASE_DIR / ".gitleaks.toml").read_text(encoding="utf-8")
     assert "api[_-]?secret" in gitleaks.lower()
     assert "^tests/.*" not in gitleaks

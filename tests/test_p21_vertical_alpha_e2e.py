@@ -30,7 +30,6 @@ class TestP21VerticalAlphaE2E(unittest.TestCase):
         client = BrainClient(email="u@test.com", password="pw")
         client.authenticated = True
 
-        # Multi-sim array POST returns 403 -> triggers single-sim fallback
         resp_403 = _make_resp(403, text="Multi-sim not entitled")
         post_ok_1 = _make_resp(201, headers={"Location": "https://api.worldquantbrain.com/simulations/sim1"})
         post_ok_2 = _make_resp(201, headers={"Location": "https://api.worldquantbrain.com/simulations/sim2"})
@@ -84,7 +83,6 @@ class TestP21VerticalAlphaE2E(unittest.TestCase):
         results = simulate_multi_alpha(client, items, max_wait_seconds=30.0, poll_interval=0.01, fallback_item_delay=0.0)
         self.assertEqual(len(results), 2)
 
-        # Item 1: checks_passed=True -> classify_verdict MUST return PASSED & preserve probe!
         r1 = results[0]
         self.assertTrue(r1["success"])
         self.assertTrue(r1["checks_passed"])
@@ -94,7 +92,6 @@ class TestP21VerticalAlphaE2E(unittest.TestCase):
         self.assertEqual(verdict1, "PASSED", f"Expected PASSED, got {verdict1} ({reason1})")
         self.assertTrue(AlphaVault.passes_qualification(r1["sharpe"], r1["fitness"], r1["turnover"]))
 
-        # Item 2: failed check must propagate accurately
         r2 = results[1]
         self.assertFalse(r2["checks_passed"])
         self.assertEqual(r2["failed_checks"], ["LOW_SUB_UNIVERSE_SHARPE"])
@@ -112,7 +109,7 @@ class TestP21VerticalAlphaE2E(unittest.TestCase):
             client.authenticated = True
             return True
 
-        client.authenticate = _fake_auth  # type: ignore[method-assign]
+        client.authenticate = _fake_auth
 
         sess = MagicMock()
         sess.post.side_effect = [
@@ -159,7 +156,7 @@ class TestP21VerticalAlphaE2E(unittest.TestCase):
         bad = {
             "sharpe": 1.80,
             "fitness": 1.30,
-            "turnover": 1.50,  # 150% decimal turnover -> MUST NOT be divided by 100!
+            "turnover": 1.50,
             "margin": 0.0020,
             "checks_passed": True,
             "failed_checks": [],
@@ -168,7 +165,7 @@ class TestP21VerticalAlphaE2E(unittest.TestCase):
         self.assertEqual(v_bad, "REJECTED")
         self.assertFalse(AlphaVault.passes_qualification(1.80, 1.30, 1.50))
 
-        good_pct = dict(bad, turnover=22.0)  # 22% percentage
+        good_pct = dict(bad, turnover=22.0)
         v_pct, _ = classify_verdict(good_pct)
         self.assertEqual(v_pct, "PASSED")
         self.assertTrue(AlphaVault.passes_qualification(1.80, 1.30, 22.0))

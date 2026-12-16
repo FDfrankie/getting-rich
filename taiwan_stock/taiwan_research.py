@@ -20,15 +20,14 @@ except Exception:
 
 logger = logging.getLogger("TaiwanStockResearch")
 
-# Inverse / Leveraged ETF filter list
 INVERSE_LEVERAGED_ETFS = {
-    "00632R.TW",  # 元大台灣50反1
+    "00632R.TW",
     "00632R",
-    "00671R.TW",  # 富邦NASDAQ反1
+    "00671R.TW",
     "00671R",
-    "00676R.TW",  # 富邦臺灣加權反1
+    "00676R.TW",
     "00676R",
-    "00631L.TW",  # 元大台灣50正2
+    "00631L.TW",
     "00631L",
 }
 

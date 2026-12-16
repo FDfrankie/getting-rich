@@ -10,7 +10,6 @@ import pytest
 def test_p108_risk_allocator_dust_filter():
     from portfolio.risk_allocator import apply_correlation_discount, DEFAULT_DUST_NOTIONAL_USDT
 
-    # $0.01 ETH + $0.02 SOL dust MUST NOT trigger correlation haircut
     res = apply_correlation_discount(
         symbol="BTC/USDT",
         requested_notional=10000.0,
@@ -52,10 +51,8 @@ def test_p108_pyramider_pure_query_and_post_fill_commit():
     )
     assert dec["action"] == "STOP_ADDON_ONLY"
     assert dec["addon_sl"] == pytest.approx(45000.0)
-    # Pure query: state MUST NOT be mutated before fill confirmation
     assert st.addon_qty == pytest.approx(0.50)
     assert st.level == 3
-    # Post-fill commit mutates cleanly
     commit_tiered_stop_fill(st, action="STOP_ADDON_ONLY", filled_qty=dec["delta_qty"], mark_px=45500.0)
     assert st.addon_qty == 0.0
     assert st.level == 0
@@ -94,9 +91,7 @@ def test_p108_multi_region_ticker_pools_and_zero_neg_sharpe(tmp_path: Path):
     claimed = pop_prescreened_batch(str(db), batch_size=3)
     hashes = [c["expr_hash"] for c in claimed]
     regions = [c["settings"]["region"] for c in claimed]
-    # Negative Sharpe MUST NEVER be dispatched
     assert "h_neg" not in hashes
-    # Non-US regions MUST be interleaved ahead of USA
     assert regions[0] in ("JPN", "EUR")
     assert len(set(regions)) == 3
 

@@ -35,7 +35,6 @@ def test_p36_dataset_sim_profiles_and_sanitize() -> None:
     assert pv["nanHandling"] == "OFF"
     assert pv["decay"] == 12
 
-    # Caller explicit override must be respected while still enforcing Bronze neutralization
     sanitized = sanitize_sim_settings({"neutralization": "CROWDING", "decay": 6}, dataset_id="fundamental6")
     assert sanitized["decay"] == 6
     assert sanitized["nanHandling"] == "ON"
@@ -143,7 +142,6 @@ def test_p36_flush_daily_candidates_fast_skips_corr_clones_to_reach_diverse_alph
             "score REAL NOT NULL, candidate_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', "
             "created_at TEXT NOT NULL)"
         )
-        # 3 clones of the same skeleton (high score, will fail SELF_CORRELATION) + 1 diverse alpha (will pass)
         rows = [
             ("CLONE1", "rank(ts_delta(close, 5))", 1.8, 1.4, 0.10, 0.0020, 95.0, "2026-11-22", "PENDING", "2026-11-22T00:00:00Z"),
             ("CLONE2", "rank(ts_delta(close, 10))", 1.7, 1.3, 0.10, 0.0020, 94.0, "2026-11-22", "PENDING", "2026-11-22T00:00:01Z"),
@@ -155,8 +153,8 @@ def test_p36_flush_daily_candidates_fast_skips_corr_clones_to_reach_diverse_alph
         conn.close()
 
         client = BrainClient(email="test@example.com", password="pw")
-        client._quota_db = lambda: str(db_path)  # type: ignore[method-assign]
-        client.get_daily_submission_count = lambda day=None: 0  # type: ignore[method-assign]
+        client._quota_db = lambda: str(db_path)
+        client.get_daily_submission_count = lambda day=None: 0
 
         submitted_calls: list[str] = []
 
@@ -166,11 +164,10 @@ def test_p36_flush_daily_candidates_fast_skips_corr_clones_to_reach_diverse_alph
                 return {"success": False, "alpha_id": aid, "status": "SUBMISSION_CHECK_FAILED", "corr_rejected": True, "error": "SELF_CORRELATION=FAIL (value=0.95)"}
             return {"success": True, "alpha_id": aid, "status": "SUBMITTED"}
 
-        client.submit_alpha = fake_submit  # type: ignore[method-assign]
+        client.submit_alpha = fake_submit
         with patch.dict(os.environ, {"BRAIN_AUTO_SUBMIT_ENABLED": "true", "BRAIN_SUBMIT_ORDER": "best_first", "BRAIN_RESERVE_MIN_SHARPE": "99", "BRAIN_RESERVE_MIN_FITNESS": "99"}):
             res = client.flush_daily_candidates(day_str="2026-11-22", max_daily_submissions=2)
 
-        # CLONE1 fails SELF_CORRELATION -> CLONE2 & CLONE3 fast-skipped without API calls -> DIVERSE1 submitted!
         assert submitted_calls == ["CLONE1", "DIVERSE1"]
         assert any(r["alpha_id"] == "DIVERSE1" and r["success"] for r in res)
 

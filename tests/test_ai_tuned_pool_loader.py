@@ -46,14 +46,12 @@ def test_homogeneous_batching_dedup_and_guardrails(tmp_path: Path) -> None:
                 "settings": {"region": "EUR", "universe": "TOP2500", "decay": 10, "neutralization": "SECTOR"},
                 "priority": 95,
             },
-            # Locked Expert+ operator must be rejected
             {
                 "parent_alpha_id": "BAD_LOCKED",
                 "expression": "regression_neut(close, volume)",
                 "settings": {"region": "ASI", "universe": "MINVOL1M", "decay": 4},
                 "priority": 120,
             },
-            # Scientific notation must be rejected
             {
                 "parent_alpha_id": "BAD_SCI",
                 "expression": "close / (cap + 1e-6)",
@@ -68,7 +66,6 @@ def test_homogeneous_batching_dedup_and_guardrails(tmp_path: Path) -> None:
     assert stats0["total_valid"] == 3
     assert stats0["pending"] == 3
 
-    # First pop: highest-priority region is ASI -> returns both ASI items homogeneously
     b1 = load_ai_tuned_pool_batch(db_path, limit=10, pool_dir=pool_dir)
     assert len(b1) == 2
     assert all(x["settings"]["region"] == "ASI" for x in b1)
@@ -76,14 +73,12 @@ def test_homogeneous_batching_dedup_and_guardrails(tmp_path: Path) -> None:
     assert all(x["settings"]["simulationMode"] == "FULL" for x in b1)
     assert all(x["stage"] == "AI_TUNED_RESCUE" for x in b1)
 
-    # Second pop: ASI already ingested -> returns EUR item
     b2 = load_ai_tuned_pool_batch(db_path, limit=10, pool_dir=pool_dir)
     assert len(b2) == 1
     assert b2[0]["settings"]["region"] == "EUR"
     assert b2[0]["settings"]["maxTrade"] == "OFF"
     assert b2[0]["settings"]["simulationMode"] == "FULL"
 
-    # Third pop: everything ingested -> returns empty list (no infinite loop)
     b3 = load_ai_tuned_pool_batch(db_path, limit=10, pool_dir=pool_dir)
     assert b3 == []
 
@@ -142,7 +137,6 @@ def test_equal_priority_prefers_newest_batch_id_and_rescue_bypasses_skeleton_ded
     assert len(first) == 2
     assert all(item["ai_tuned_batch_id"] == "ai_tuned_batch_20261212_1915.json" for item in first)
 
-    # AI_TUNED_RESCUE must bypass skeleton blocklist and keep distinct neutralization variants
     from worldquant_brain.canonical_ast import parse_fastexpr
 
     skel = parse_fastexpr(first[0]["expression"]).structural_expression
@@ -220,11 +214,9 @@ def test_release_unsimulated_ai_tuned_and_multisim_metadata_carry(tmp_path: Path
     assert len(loaded) == 1
     assert load_ai_tuned_pool_batch(db_path, limit=10, pool_dir=pool_dir) == []
 
-    # Offline simulation preserves ai_tuned_hash across result dict
     sim_res = simulate_multi_alpha(SimpleNamespace(offline_mode=True), loaded)
     assert sim_res[0]["ai_tuned_hash"] == loaded[0]["ai_tuned_hash"]
 
-    # Releasing allows retry on the next dispatch cycle
     released = release_unsimulated_ai_tuned(db_path, [sim_res[0]["ai_tuned_hash"]])
     assert released == 1
     retried = load_ai_tuned_pool_batch(db_path, limit=10, pool_dir=pool_dir)

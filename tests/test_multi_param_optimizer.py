@@ -23,7 +23,6 @@ class TestMultiParamOptimizer(unittest.TestCase):
         params = extract_tunable_parameters(expr, {"decay": 4, "truncation": 0.05})
         roles = {p.role for p in params}
         self.assertEqual(roles, {"HUMP", "STD", "WINDOW", "EXPONENT", "DECAY", "TRUNCATION"})
-        # Ensure 0.0001 epsilon was NOT extracted
         self.assertFalse(any(abs(p.current - 0.0001) < 1e-6 for p in params))
 
     def test_ternary_search_shrinks_bracket_toward_higher_score(self) -> None:
@@ -77,7 +76,6 @@ class TestMultiParamOptimizer(unittest.TestCase):
         )
         self.assertEqual(r1.disposition, PoolDisposition.SUBMITTABLE_BEST)
 
-        # Polished variant from SAME family scores higher -> becomes SUBMITTABLE_BEST, A1 demoted!
         r2 = pool.register_result(
             alpha_id="A2",
             expression="group_neutralize(ts_zscore(close, 30), industry)",
@@ -88,7 +86,6 @@ class TestMultiParamOptimizer(unittest.TestCase):
         self.assertEqual(r2.disposition, PoolDisposition.SUBMITTABLE_BEST)
         self.assertEqual(pool.records["A1"].disposition, PoolDisposition.PASSED_DO_NOT_SUBMIT)
 
-        # Weaker passing variant -> absorbed directly into PASSED_DO_NOT_SUBMIT
         r3 = pool.register_result(
             alpha_id="A3",
             expression="group_neutralize(ts_zscore(close, 15), industry)",

@@ -18,7 +18,6 @@ class TestP18FunnelRecoveryAndCircuitBreaker(unittest.TestCase):
             batch = funnel.next_batch(ds_fields, batch_size=2)
             self.assertEqual(len(batch), 2)
 
-            # Simulate transient 401/timeout API failure (success=False, sharpe=None)
             failed_results = [
                 {
                     "success": False,
@@ -36,7 +35,6 @@ class TestP18FunnelRecoveryAndCircuitBreaker(unittest.TestCase):
             self.assertEqual(ing["unsimulated_released"], 2)
             self.assertEqual(ing["rejected"], 0)
 
-            # Those 2 formulas must be released from funnel_tried (count == 0)
             conn = sqlite3.connect(str(db))
             try:
                 tried_cnt = conn.execute("SELECT COUNT(*) FROM funnel_tried").fetchone()[0]
@@ -52,7 +50,6 @@ class TestP18FunnelRecoveryAndCircuitBreaker(unittest.TestCase):
             funnel = TwoStageAlphaFunnel(str(db))
             conn = sqlite3.connect(str(db))
             try:
-                # 1 real simulated rejection (sharpe = 0.42) + 2 false unsimulated rejections (sharpe = NULL)
                 conn.execute("INSERT INTO funnel_tried VALUES ('h_real', 'rank(close)', '{}', 'STAGE1', 'pv1', '2026-11-21T00:00:00Z')")
                 conn.execute("INSERT INTO funnel_tried VALUES ('h_fake1', 'rank(open)', '{}', 'STAGE1', 'analyst4', '2026-11-21T00:00:00Z')")
                 conn.execute("INSERT INTO funnel_tried VALUES ('h_fake2', 'rank(high)', '{}', 'STAGE1', 'fundamental6', '2026-11-21T00:00:00Z')")

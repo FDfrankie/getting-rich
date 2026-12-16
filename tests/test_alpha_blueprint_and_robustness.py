@@ -54,43 +54,35 @@ def _baseline() -> EvaluationRun:
 
 def _full_valid_runs() -> list[EvaluationRun]:
     return [
-        # 1. Temporal stability (4 years, each share <= 0.40)
         EvaluationRun("y22", "YEAR", "2022", 1.5, 1.1, 0.22, pnl=100000.0, simulation_id="sim-y22", year=2022),
         EvaluationRun("y23", "YEAR", "2023", 1.6, 1.2, 0.21, pnl=110000.0, simulation_id="sim-y23", year=2023),
         EvaluationRun("y24", "YEAR", "2024", 1.7, 1.25, 0.23, pnl=105000.0, simulation_id="sim-y24", year=2024),
         EvaluationRun("y25", "YEAR", "2025", 1.4, 1.05, 0.24, pnl=95000.0, simulation_id="sim-y25", year=2025),
-        # 2. Parameter stability
         EvaluationRun("p1", "WINDOW", "20", 1.65, 1.22, 0.23, simulation_id="sim-p1"),
         EvaluationRun("p2", "WINDOW", "40", 1.80, 1.35, 0.22, simulation_id="sim-p2"),
         EvaluationRun("p3", "WINDOW", "60", 1.58, 1.18, 0.20, simulation_id="sim-p3"),
         EvaluationRun("p4", "DECAY", "4", 1.62, 1.24, 0.21, simulation_id="sim-p4"),
         EvaluationRun("p5", "TRUNCATION", "0.06", 1.55, 1.19, 0.22, simulation_id="sim-p5"),
-        # 3. Universe stability
         EvaluationRun("u1", "UNIVERSE", "TOP3000", 1.80, 1.35, 0.22, simulation_id="sim-u1", universe="TOP3000"),
         EvaluationRun("u2", "UNIVERSE", "TOP2000", 1.62, 1.22, 0.21, simulation_id="sim-u2", universe="TOP2000"),
         EvaluationRun("u3", "UNIVERSE", "TOP1000", 1.44, 1.10, 0.19, simulation_id="sim-u3", universe="TOP1000"),
-        # 4. Neutralization stability
         EvaluationRun("n1", "NEUTRALIZATION", "SUBINDUSTRY", 1.80, 1.35, 0.22, simulation_id="sim-n1"),
         EvaluationRun("n2", "NEUTRALIZATION", "INDUSTRY", 1.50, 1.16, 0.22, simulation_id="sim-n2"),
-        # 5. Cost stress
         EvaluationRun("c1", "COST", "1.0x", 1.80, 1.35, 0.22, simulation_id="sim-c1"),
         EvaluationRun("c2", "COST", "1.5x", 1.56, 1.16, 0.22, simulation_id="sim-c2"),
         EvaluationRun("c3", "COST", "2.0x", 1.34, 1.04, 0.22, simulation_id="sim-c3"),
-        # 6. Regime stability
         EvaluationRun("r1", "REGIME", "HIGH_VOL", 1.48, 1.12, 0.24, simulation_id="sim-r1", regime="HIGH_VOL"),
         EvaluationRun("r2", "REGIME", "LOW_VOL", 1.62, 1.21, 0.20, simulation_id="sim-r2", regime="LOW_VOL"),
         EvaluationRun("r3", "REGIME", "BEAR", 1.36, 1.04, 0.23, simulation_id="sim-r3", regime="BEAR"),
     ]
 
 
-# 1. Missing economic_rationale -> rejected
 def test_01_missing_economic_rationale_rejected():
     bp = dataclasses.replace(analyst_revision_blueprint(), economic_rationale="   ")
     errs = bp.validate()
     assert any("Economic rationale is required" in e for e in errs)
 
 
-# 2. Complexity budget exceeded -> rejected
 def test_02_complexity_budget_exceeded_rejected():
     bp = analyst_revision_blueprint()
     long_expr = "rank(ts_zscore(ts_delta(winsorize(ts_mean(ts_rank(group_rank(anl4_est_eps, industry), 10), 20), 3), 20), 60))"
@@ -98,7 +90,6 @@ def test_02_complexity_budget_exceeded_rejected():
     assert any("REJECT_COMPLEXITY" in e for e in errs)
 
 
-# 3. Field missing from catalog -> blocked
 def test_03_missing_field_in_catalog_blocked():
     bp = fundamental_quality_blueprint()
     params = {"cf_field": "nonexistent_field_xyz", "debt_field": "debt", "group": "industry", "hump_val": 0.01}
@@ -106,7 +97,6 @@ def test_03_missing_field_in_catalog_blocked():
     assert any("FIELD_NOT_IN_CATALOG:nonexistent_field_xyz" in e for e in errs)
 
 
-# 4. Local proxy baseline -> rejected
 def test_04_local_proxy_baseline_rejected():
     bp = analyst_revision_blueprint()
     local_base = dataclasses.replace(_baseline(), metrics_source="LOCAL_PROXY")
@@ -119,7 +109,6 @@ def test_04_local_proxy_baseline_rejected():
     assert raised
 
 
-# 5. Missing yearly runs -> blocks promotion
 def test_05_missing_yearly_runs_blocks_promotion():
     bp = analyst_revision_blueprint()
     runs = [r for r in _full_valid_runs() if r.year is None]
@@ -128,7 +117,6 @@ def test_05_missing_yearly_runs_blocks_promotion():
     assert any("No yearly runs" in b for b in report.blockers)
 
 
-# 6. Missing universe runs -> blocks promotion
 def test_06_missing_universe_runs_blocks_promotion():
     bp = analyst_revision_blueprint()
     runs = [r for r in _full_valid_runs() if r.variant_type != "UNIVERSE"]
@@ -137,7 +125,6 @@ def test_06_missing_universe_runs_blocks_promotion():
     assert any("UNIVERSE_STABILITY has no runs" in b for b in report.blockers)
 
 
-# 7. Missing cost stress runs -> blocks promotion
 def test_07_missing_cost_stress_blocks_promotion():
     bp = analyst_revision_blueprint()
     runs = [r for r in _full_valid_runs() if r.variant_type != "COST"]
@@ -146,7 +133,6 @@ def test_07_missing_cost_stress_blocks_promotion():
     assert any("COST_STRESS has no runs" in b for b in report.blockers)
 
 
-# 8. Missing regime runs -> blocks promotion
 def test_08_missing_regime_runs_blocks_promotion():
     bp = analyst_revision_blueprint()
     runs = [r for r in _full_valid_runs() if r.variant_type != "REGIME"]
@@ -155,7 +141,6 @@ def test_08_missing_regime_runs_blocks_promotion():
     assert any("REGIME_STABILITY has no runs" in b for b in report.blockers)
 
 
-# 9. Single year PnL > 40% -> blocked
 def test_09_single_year_pnl_concentration_over_40_percent_blocked():
     bp = analyst_revision_blueprint()
     runs = [r for r in _full_valid_runs() if r.year is None]
@@ -170,7 +155,6 @@ def test_09_single_year_pnl_concentration_over_40_percent_blocked():
     assert any("Single-year PnL share" in b for b in report.blockers)
 
 
-# 10. Cliff parameter drop -> FRAGILE
 def test_10_cliff_parameter_drop_marked_fragile():
     bp = analyst_revision_blueprint()
     runs = [r for r in _full_valid_runs() if r.variant_type not in {"WINDOW", "DECAY", "TRUNCATION"}]
@@ -186,7 +170,6 @@ def test_10_cliff_parameter_drop_marked_fragile():
     assert report.status == RobustnessStatus.FRAGILE
 
 
-# 11. Only passing TOP3000 and failing TOP2000/TOP1000 -> FRAGILE
 def test_11_universe_only_passing_top3000_marked_fragile():
     bp = analyst_revision_blueprint()
     runs = [r for r in _full_valid_runs() if r.variant_type != "UNIVERSE"]
@@ -200,7 +183,6 @@ def test_11_universe_only_passing_top3000_marked_fragile():
     assert report.status == RobustnessStatus.FRAGILE
 
 
-# 12. BRAIN offline / local proxy never produces GOOD / ROBUST_GOOD
 def test_12_brain_offline_never_produces_good():
     from worldquant_brain.alpha_quality import AlphaMetrics, evaluate_alpha
     m = AlphaMetrics(
@@ -219,7 +201,6 @@ def test_12_brain_offline_never_produces_good():
     assert rep.submit_ready is False
 
 
-# 13. Direct stage-skipping or direct DB write to ROBUST_GOOD is blocked
 def test_13_stage_skipping_and_direct_db_write_to_robust_good_is_blocked():
     jumped = False
     try:
@@ -240,7 +221,6 @@ def test_13_stage_skipping_and_direct_db_write_to_robust_good_is_blocked():
     assert blocked
 
 
-# 14. API / service returns only verified ROBUST_GOOD alphas
 def test_14_api_returns_only_verified_robust_good():
     db_file = str(pathlib.Path(tempfile.mkdtemp()) / "api_test.db")
     svc = AlphaResearchFactoryService(db_path=db_file)
@@ -258,7 +238,6 @@ def test_14_api_returns_only_verified_robust_good():
     assert rg_items[0]["quality_class"] == "ROBUST_GOOD"
 
 
-# 15. Same simulation replay is idempotent + generates research lessons
 def test_15_idempotent_persistence_and_research_memory():
     db_file = str(pathlib.Path(tempfile.mkdtemp()) / "factory.db")
     svc = AlphaResearchFactoryService(db_path=db_file)
@@ -292,7 +271,6 @@ def test_15_idempotent_persistence_and_research_memory():
     assert len(svc.list_research_lessons()) == 1
 
 
-# 16. Verify 50.19% false drawdown bug is resolved
 def test_16_risk_manager_reanchor_prevents_false_50_percent_drawdown():
     rm = RiskManager(initial_capital=10000.0)
     rm.reanchor_capital(4981.0)

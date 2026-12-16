@@ -71,11 +71,8 @@ class TestAuditBehaviors(unittest.TestCase):
     def test_twse_trading_calendar_holidays_and_bounds(self):
         from taiwan_stock.twse_calendar import is_twse_trading_day
 
-        # 2026-02-17 is Lunar New Year (Tuesday) -> must be False!
         self.assertFalse(is_twse_trading_day(date(2026, 2, 17)))
-        # 2026-11-16 is a normal Monday -> True
         self.assertTrue(is_twse_trading_day(date(2026, 11, 16)))
-        # Outside verified calendar bounds -> fails closed False
         self.assertFalse(is_twse_trading_day(date(2035, 5, 2)))
 
     def test_feature_engineer_preserves_nan_correlation(self):

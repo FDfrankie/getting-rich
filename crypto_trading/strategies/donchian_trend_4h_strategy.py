@@ -22,7 +22,7 @@ _logger = logging.getLogger(__name__)
 try:
     from crypto_trading.strategies.momentum_breakout import BaseStrategy
 except Exception:
-    class BaseStrategy:  # type: ignore[no-redef]
+    class BaseStrategy:
         name = "base"
 
 
@@ -59,7 +59,7 @@ class DonchianTrend4hStrategy(BaseStrategy):
         enable_mtf_structure: bool = True,
         fast_crash_entry: bool = True,
         fast_crash_min_er: float = 0.30,
-        fast_crash_base_leverage: float = 3.00,
+        fast_crash_base_leverage: float | None = None,
         enable_pyramiding: bool = True,
         pyramid_add_fraction: float = 0.50,
         failed_breakout_bars: int = 0,
@@ -78,7 +78,11 @@ class DonchianTrend4hStrategy(BaseStrategy):
         self.atr_span = max(2, int(atr_span))
         self.sl_atr_mult = float(sl_atr_mult)
         self.trail_atr_mult = float(trail_atr_mult)
-        self.max_stop_loss_pct = 0.12
+        import os as _p290_os
+        self.max_stop_loss_pct = max(
+            0.015,
+            min(0.08, float(_p290_os.getenv("CRYPTO_CTA_MAX_STOP_LOSS_PCT", "0.045") or "0.045")),
+        )
         self.tp_atr_mult = 0.0
         self.partial_tp_atr_mult = 0.0
         self.target_ann_vol = float(target_ann_vol)
@@ -88,7 +92,15 @@ class DonchianTrend4hStrategy(BaseStrategy):
         self.enable_mtf_structure = bool(enable_mtf_structure)
         self.fast_crash_entry = bool(fast_crash_entry)
         self.fast_crash_min_er = float(fast_crash_min_er)
-        self.fast_crash_base_leverage = float(fast_crash_base_leverage)
+        _p290_crash_lev_default = float(
+            _p290_os.getenv("CRYPTO_FAST_CRASH_BASE_LEVERAGE", "1.00") or "1.00"
+        )
+        _p290_raw_crash_lev = (
+            _p290_crash_lev_default
+            if fast_crash_base_leverage is None
+            else float(fast_crash_base_leverage)
+        )
+        self.fast_crash_base_leverage = max(0.25, min(1.50, _p290_raw_crash_lev))
         self.hold_until_sl_tp = True
         self.max_hold_bars = 0
         self.enable_pyramiding = bool(enable_pyramiding)
@@ -358,7 +370,6 @@ class DonchianTrend4hStrategy(BaseStrategy):
             if is_fast_crash:
                 fast_crash_flags[i] = 1
 
-            # Bounded additive risk-penalty scaler (NEVER collapses below 0.50x)
             pen_sum = 0.0
             q_i = str(oi_quad[i])
             if (d == 1 and btc_dir[i] < 0) or (d == -1 and btc_dir[i] > 0):
@@ -374,7 +385,6 @@ class DonchianTrend4hStrategy(BaseStrategy):
                 (d == 1 and taker_imbalance[i] > 0.0 and q_i == "FRESH_LONG")
                 or (d == -1 and taker_imbalance[i] < 0.0 and q_i == "FRESH_SHORT")
             )
-            # P137: Do not penalize confirmed bear crash shorts for negative funding or elevated DVOL
             crowded = (
                 (d == 1 and (q_i == "SHORT_COVER" or fr_arr[i] > 0.00025 or dvol_z_arr[i] > 2.0))
                 or (d == -1 and fr_arr[i] < -0.00050 and taker_imbalance[i] > 0.05)
@@ -426,12 +436,10 @@ class DonchianTrend4hStrategy(BaseStrategy):
         out["mtf_align_mult"] = mtf_align_mult
         out["fast_crash_triggered"] = fast_crash_flags
 
-        # P103: Write raw_dir to out["signal"] BEFORE meta-labeling so funding/direction alignment is accurate
         out["signal"] = raw_dir.astype(np.float64)
         meta_probs = compute_4h_meta_label_probability(out).to_numpy(dtype=np.float64)
         out["meta_prob"] = meta_probs
 
-        # P103: Wire quant_core.shared_factors (signed_amihud / VoV) as soft liquidity-regime scaler
         _sf_mult = np.ones(len(out), dtype=np.float64)
         try:
             from quant_core.shared_factors import rolling_skewness_and_vov, signed_amihud
@@ -444,12 +452,10 @@ class DonchianTrend4hStrategy(BaseStrategy):
         except Exception as _sf_exc:
             _logger.debug("Shared factors scaling skipped: %s", _sf_exc)
 
-        # P103: Enforce meta_prob >= 0.50 gate (unless fast_crash_flags == 1) & geometric mean scaling + trader chart boost
         meta_gate = (meta_probs >= 0.50) | (fast_crash_flags == 1)
         _ch_bonus = np.where(raw_dir == 1, 1.0 + 0.15 * np.clip(_c4_conf_l, 0.0, 1.0), np.where(raw_dir == -1, 1.0 + 0.15 * np.clip(_c4_conf_s, 0.0, 1.0), 1.0))
         geom_scale = np.sqrt(np.clip(raw_pen, 0.0, 4.0) * np.clip(meta_probs, 0.0, 1.0)) * _ch_bonus
         mag = np.clip(vol_lev * geom_scale * _sf_mult, max(0.20, self.min_signal_threshold + 0.05), self.max_leverage_scale)
-        # P142: Respect fast_crash_base_leverage & max_leverage_scale (keeps ETHUSDT 4h MaxDD <= 15%)
         is_crash_short = (raw_dir == -1) & ((fast_crash_flags == 1) | (entry_styles == "taker_ioc_crash"))
         _raw_crash_floor = max(0.0, float(getattr(self, "fast_crash_base_leverage", 3.00) or 2.80))
         crash_floor = _raw_crash_floor if bool(getattr(self, "enable_pyramiding", False)) else min(_raw_crash_floor, self.max_leverage_scale)
@@ -461,7 +467,6 @@ class DonchianTrend4hStrategy(BaseStrategy):
         out["limit_timeout_minutes"] = self.limit_timeout_minutes
         _default_pb_l = np.maximum(1e-9, close - self.pullback_atr_mult * atr)
         _default_pb_s = close + self.pullback_atr_mult * atr
-        # Snap pullback limit onto S/R flip level (broken resistance / support) when tighter than 1.2*ATR
         _sr_pb_l = np.where(np.isfinite(_c4_res) & (_c4_res < close) & ((close - _c4_res) <= 1.2 * atr), np.maximum(_default_pb_l, _c4_res), _default_pb_l)
         _sr_pb_s = np.where(np.isfinite(_c4_sup) & (_c4_sup > close) & ((_c4_sup - close) <= 1.2 * atr), np.minimum(_default_pb_s, _c4_sup), _default_pb_s)
         out["pullback_limit_price"] = np.where(

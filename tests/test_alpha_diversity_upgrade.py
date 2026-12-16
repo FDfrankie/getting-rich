@@ -69,9 +69,7 @@ class TestAlphaDiversityUpgrade(unittest.TestCase):
         rows = conn.execute("SELECT alpha_id, sharpe FROM brain_candidate_pool").fetchall()
         conn.close()
         self.assertEqual(len(rows), 1)
-        # P60 bans nested ts_decay_linear clones, so the clean A1 survives even though A2 scores higher.
         self.assertIn(rows[0][0], ("A1", "A2"))
-
 
 
     def test_think_and_select_best_candidate_prefers_high_quality(self):
@@ -142,7 +140,6 @@ class TestAlphaDiversityUpgrade(unittest.TestCase):
         bc.authenticated = True
         with patch.dict(os.environ, {"BRAIN_AUTO_SUBMIT_ENABLED": "true", "BRAIN_SUBMIT_ORDER": "best_first", "BRAIN_RESERVE_MIN_SHARPE": "99", "BRAIN_RESERVE_MIN_FITNESS": "99"}):
             bc.stage_candidate_for_daily_selection("YEST_TOP", "group_neutralize(rank(debt / (abs(equity) + 0.001)), industry)", 1.36, 1.21, 0.022, 0.002, day_str="2026-11-18")
-            # Force insert a second clone from yesterday with lower score
             conn = sqlite3.connect(db_file)
             conn.execute(
                 "INSERT INTO brain_candidate_pool VALUES ('YEST_CLONE', 'ts_decay_linear(group_neutralize(rank(debt / (abs(equity) + 0.001)), industry), 5)', 1.28, 1.05, 0.025, 0.002, 1.80, '2026-11-18', 'PENDING', '2026-11-18T02:00:00Z')"
