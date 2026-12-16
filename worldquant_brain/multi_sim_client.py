@@ -1112,7 +1112,7 @@ def simulate_multi_alpha(
 
             _poll_started = time.monotonic()
             deadline = _poll_started + float(max_wait_seconds)
-            _hard_cap = _poll_started + float(max_wait_seconds) * 2.2
+            _hard_cap = _poll_started + float(max_wait_seconds) * 2.8
             _grace_extended = False
             _last_progress = -1.0
             while True:
@@ -1142,7 +1142,7 @@ def simulate_multi_alpha(
                     ):
                         _grace_extended = True
                         _last_progress = _cur_p
-                        deadline = min(_hard_cap, _now_m + min(120.0, float(max_wait_seconds)))
+                        deadline = min(_hard_cap, _now_m + min(240.0, float(max_wait_seconds) * 1.6))
                     else:
                         break
                 retry_after = poll.headers.get("Retry-After") if poll is not None else None
@@ -1193,8 +1193,7 @@ def simulate_multi_alpha(
                 _prog_f = float(_p_prog)
             except (TypeError, ValueError):
                 _prog_f = None
-        _is_slow_timeout = ("MULTI_SIM_TIMEOUT" in err_msg) and (_prog_f is None or _prog_f < 0.15)
-        if _split_depth == 0 and len(items) >= 4 and ("429" not in err_msg) and ("AUTH" not in err_msg.upper()) and (("MULTI_SIM_TIMEOUT" not in err_msg) or _is_slow_timeout):
+        if _split_depth == 0 and len(items) >= 4 and ("429" not in err_msg) and ("AUTH" not in err_msg.upper()) and ("MULTI_SIM_TIMEOUT" not in err_msg):
             from concurrent.futures import ThreadPoolExecutor
 
             _mid = len(items) // 2
@@ -1397,3 +1396,5 @@ P112_NON_ALPHA_FIELD_SUBSTRINGS: tuple[str, ...] = (
 )
 
 # P339_MULTI_SIM_TIMEOUT_POLL_SPEEDUP
+
+# P343_NO_SPLIT_STORM_ON_TIMEOUT

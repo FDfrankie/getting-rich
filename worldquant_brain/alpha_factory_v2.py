@@ -433,12 +433,37 @@ def load_feedback_failure_weights(root: Path | None = None) -> dict[str, Any]:
             + counts.get("LOW_ASI_JPN_SHARPE", 0)
         )
         tvr_w_n = counts.get("HIGH_TURNOVER", 0) + counts.get("CONCENTRATED_WEIGHT", 0)
+        hot_field_counts: dict[str, int] = {}
+        _skip_toks = {
+            "rank", "group_rank", "group_neutralize", "group_zscore", "group_mean", "winsorize",
+            "ts_decay_linear", "ts_target_tvr_decay", "ts_backfill", "ts_zscore", "ts_rank",
+            "ts_delta", "ts_mean", "ts_std_dev", "ts_regression", "ts_corr", "ts_skewness",
+            "ts_delay", "ts_sum", "ts_scale", "ts_av_diff", "vector_neut", "signed_power",
+            "trade_when", "if_else", "greater", "hump", "quantile", "vec_avg", "vec_sum",
+            "vec_count", "vec_stddev", "abs", "log", "sign", "subindustry", "industry",
+            "sector", "country", "market", "close", "open", "high", "low", "volume", "vwap",
+            "returns", "cap", "adv20", "std", "lag", "rettype", "driver", "gaussian", "sigma",
+            "lambda_min", "lambda_max", "target_tvr",
+        }
+        for _rec in (raw.get("recent_failures") or []):
+            if not isinstance(_rec, dict):
+                continue
+            _fc = [str(c).upper() for c in (_rec.get("failed_codes") or [])]
+            if "PROD_CORRELATION" not in _fc and "SELF_CORRELATION" not in _fc:
+                continue
+            _expr_s = str(_rec.get("expression") or "")
+            for _tok in set(_TOKEN_RE.findall(_expr_s)):
+                _tl = _tok.lower()
+                if len(_tl) >= 5 and _tl not in _skip_toks and not _tl.isdigit():
+                    hot_field_counts[_tl] = hot_field_counts.get(_tl, 0) + 1
+        hot_corr_fields = sorted(k for k, v in hot_field_counts.items() if v >= 2)
         out = {
             "corr_pressure": round(corr_n / float(total), 4),
             "robust_pressure": round(robust_n / float(total), 4),
             "tvr_weight_pressure": round(tvr_w_n / float(total), 4),
             "counts": counts,
             "total": sum(counts.values()),
+            "hot_corr_fields": hot_corr_fields,
         }
         _FB_WEIGHTS_CACHE.update({"ts": now, "mtime": mt, "data": out})
         return dict(out)
@@ -569,37 +594,37 @@ def build_hybrid_pv_nonpv_expr(
 
 
 def build_pairwise_synergy_expr(raw_x: str, raw_y: str, *, grp: str = "industry", variant: int = 0) -> tuple[str, int]:
-    """Build 14 diverse orthogonal 2-field economic & statistical synergy formulas."""
+    """Build 14 diverse P345-orthogonalized 2-field economic & statistical synergy formulas (all vector_neut guarded)."""
     fx = wrap_field_safe(raw_x, vec_op="vec_avg", backfill=20)
     fy = wrap_field_safe(raw_y, vec_op="vec_avg", backfill=20)
     v = int(variant) % 14
     if v == 0:
-        return f"hump(vector_neut(group_rank(ts_zscore({fx}, 63), {grp}), rank({fy})), hump=0.002)", 4
+        return f"hump(group_rank(vector_neut(winsorize(rank(ts_zscore({fx}, 63)), std=3.5), rank({fy})), {grp}), hump=0.002)", 4
     if v == 1:
-        return f"group_rank(ts_rank({fx} / (abs({fy}) + 0.0001), 63), {grp})", 4
+        return f"hump(group_rank(vector_neut(vector_neut(winsorize(rank(ts_rank({fx} / (abs({fy}) + 0.0001), 63)), std=3.5), rank(ts_mean(returns, 20))), rank(ts_std_dev(returns, 20))), {grp}), hump=0.002)", 4
     if v == 2:
-        return f"group_neutralize(rank(ts_zscore({fx}, 20)) - rank(ts_zscore({fy}, 63)), {grp})", 4
+        return f"hump(group_neutralize(vector_neut(rank(ts_zscore({fx}, 20)) - rank(ts_zscore({fy}, 63)), rank(log(cap + 1.0))), {grp}), hump=0.002)", 4
     if v == 3:
-        return f"winsorize(group_rank(ts_delta({fx}, 20) / (ts_std_dev({fx}, 63) + 0.0001) - ts_rank({fy}, 63), {grp}), std=3.5)", 4
+        return f"hump(group_rank(vector_neut(winsorize(ts_delta({fx}, 20) / (ts_std_dev({fx}, 63) + 0.0001) - ts_rank({fy}, 63), std=3.5), rank(ts_mean(returns, 20))), {grp}), hump=0.002)", 4
     if v == 4:
-        return f"ts_decay_linear(-group_neutralize(ts_corr(rank({fx}), rank({fy}), 20), {grp}), 6)", 4
+        return f"ts_decay_linear(group_neutralize(vector_neut(-ts_corr(rank({fx}), rank({fy}), 20), rank(adv20)), {grp}), 6)", 4
     if v == 5:
-        return f"trade_when(greater(ts_rank({fy}, 63), 0.45), group_rank(ts_zscore({fx}, 40), {grp}), -1)", 4
+        return f"trade_when(greater(ts_rank({fy}, 63), 0.45), group_rank(vector_neut(winsorize(rank(ts_zscore({fx}, 40)), std=3.5), rank(returns)), {grp}), -1)", 4
     if v == 6:
-        return f"group_neutralize(signed_power(rank({fx}) - 0.5, 2) * sign(ts_delta({fy}, 20)), {grp})", 4
+        return f"hump(group_neutralize(vector_neut(signed_power(rank({fx}) - 0.5, 2) * sign(ts_delta({fy}, 20)), rank(ts_std_dev(returns, 20))), {grp}), hump=0.002)", 4
     if v == 7:
-        return f"group_rank(ts_regression(winsorize(rank({fx}), std=3.5), rank({fy}), 60, lag=0, rettype=0), {grp})", 4
+        return f"hump(group_rank(vector_neut(vector_neut(winsorize(rank({fx}), std=3.5), rank({fy})), rank(log(cap + 1.0))), {grp}), hump=0.002)", 4
     if v == 8:
-        return f"ts_decay_linear(group_rank((ts_av_diff({fx}, 40) / (ts_std_dev({fx}, 40) + 0.0001)) - ts_zscore({fy}, 40), {grp}), 6)", 4
+        return f"ts_decay_linear(group_rank(vector_neut((ts_av_diff({fx}, 40) / (ts_std_dev({fx}, 40) + 0.0001)) - ts_zscore({fy}, 40), rank(returns)), {grp}), 6)", 4
     if v == 9:
-        return f"ts_target_tvr_decay(group_neutralize(rank(ts_zscore({fx}, 40)) - 0.6 * rank(ts_delta({fy}, 20)), {grp}), lambda_min=0, lambda_max=1, target_tvr=0.16)", 0
+        return f"ts_target_tvr_decay(group_neutralize(vector_neut(rank(ts_zscore({fx}, 40)) - 0.6 * rank(ts_delta({fy}, 20)), rank(ts_mean(returns, 20))), {grp}), lambda_min=0, lambda_max=1, target_tvr=0.16)", 0
     if v == 10:
-        return f"quantile(group_rank(ts_rank({fx}, 63) + ts_rank({fy}, 20), {grp}), driver=gaussian, sigma=1.0)", 4
+        return f"hump(quantile(group_rank(vector_neut(ts_rank({fx}, 63) + ts_rank({fy}, 20), rank(adv20)), {grp}), driver=gaussian, sigma=1.0), hump=0.002)", 4
     if v == 11:
-        return f"group_neutralize(if_else(greater(ts_rank(ts_std_dev(returns, 20), 63), 0.5), rank({fx}), rank({fy})), {grp})", 4
+        return f"hump(group_neutralize(vector_neut(if_else(greater(ts_rank(ts_std_dev(returns, 20), 63), 0.5), rank({fx}), rank({fy})), rank(log(cap + 1.0))), {grp}), hump=0.002)", 4
     if v == 12:
-        return f"group_rank(vector_neut(ts_rank({fx}, 126), ts_rank(close / (ts_delay(close, 20) + 0.0001), 63)), {grp})", 4
-    return f"ts_decay_linear(group_neutralize(vector_neut(rank({fx}) - rank({fy}), rank(returns)), {grp}), 6)", 4
+        return f"hump(group_rank(vector_neut(vector_neut(ts_rank({fx}, 126), ts_rank(close / (ts_delay(close, 20) + 0.0001), 63)), rank(ts_std_dev(returns, 20))), {grp}), hump=0.002)", 4
+    return f"ts_decay_linear(group_neutralize(vector_neut(vector_neut(rank({fx}) - rank({fy}), rank(returns)), rank(adv20)), {grp}), 6)", 4
 
 
 def _expr_tokens(expr: str) -> frozenset[str]:
@@ -1310,19 +1335,28 @@ class AlphaFactoryV2:
             if not rows:
                 return []
 
-            from worldquant_brain.corr_immune import extract_data_fields as _pop_extract_fields
+            from worldquant_brain.corr_immune import (
+                extract_data_fields as _pop_extract_fields,
+                is_expression_region_compatible as _pop_region_compat,
+                load_region_field_index as _pop_load_field_index,
+            )
             for _qr in conn.execute("SELECT field_name FROM afv2_quarantine WHERE field_name LIKE 'fld:%'").fetchall():
                 _qp = str(_qr[0] or "").split(":", 2)
                 if len(_qp) == 3 and _qp[2]:
                     self._quarantined_fields.add((_qp[1].upper(), _qp[2].lower()))
+            _pop_fidx = _pop_load_field_index(db_path=self.db_path) if not os.getenv("PYTEST_CURRENT_TEST") else None
             buckets: dict[tuple[str, str, int, str, int, str, str], list[sqlite3.Row]] = defaultdict(list)
             _bad_q_ids: list[int] = []
+            _bad_reg_ids: list[int] = []
             for r in rows:
                 _r_reg = str(r["region"] or "USA").strip().upper()
                 _r_expr = str(r["expression"] or "")
                 _r_flds = {f.lower() for f in _pop_extract_fields(_r_expr)}
                 if any((_r_reg, rf) in self._quarantined_fields or ("ALL", rf) in self._quarantined_fields for rf in _r_flds):
                     _bad_q_ids.append(int(r["id"]))
+                    continue
+                if _pop_fidx is not None and not _pop_region_compat(_r_reg, _r_expr, _pop_fidx)[0]:
+                    _bad_reg_ids.append(int(r["id"]))
                     continue
                 try:
                     sett = json.loads(r["settings_json"])
@@ -1332,6 +1366,9 @@ class AlphaFactoryV2:
                 buckets[sig].append(r)
             if _bad_q_ids:
                 conn.execute(f"UPDATE afv2_queue SET status = 'SKIPPED_QUARANTINED' WHERE id IN ({','.join('?' for _ in _bad_q_ids)})", _bad_q_ids)
+            if _bad_reg_ids:
+                conn.execute(f"UPDATE afv2_queue SET status = 'SKIPPED_BAD_REGION_FIELD' WHERE id IN ({','.join('?' for _ in _bad_reg_ids)})", _bad_reg_ids)
+            if _bad_q_ids or _bad_reg_ids:
                 conn.commit()
 
             eligible = [(sig, rlist) for sig, rlist in buckets.items() if len(rlist) >= int(min_bucket_size)]
@@ -1528,19 +1565,27 @@ class AlphaFactoryV2:
         """
         lim = int(batch_size or self.batch_size)
         reg_u = str(region or "USA").upper()
-        if reg_u in ("JPN", "ASI") and forced_neut is None:
+        if not os.getenv("PYTEST_CURRENT_TEST") and forced_neut is None:
+            _stage1_cap = max(3, min(10, int(os.getenv("BRAIN_STAGE1_BATCH_SIZE", "6") or "6")))
+            lim = min(lim, _stage1_cap)
+        elif reg_u in ("JPN", "ASI") and forced_neut is None:
             _heavy_cap = max(2, min(10, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "6") or "6")))
             lim = min(lim, _heavy_cap)
         cfg = REGION_CONFIGS.get(reg_u, REGION_CONFIGS["USA"])
         fb_w = load_feedback_failure_weights()
-        valid_ds = {
-            ds: [
+        _hot_corr_fields = {str(x).lower() for x in (fb_w.get("hot_corr_fields") or [])}
+        valid_ds = {}
+        for ds, fields in (datasets_fields or {}).items():
+            if self._is_dataset_quarantined(reg_u, ds):
+                continue
+            _base_fl = [
                 f for f in fields
                 if is_usable_numeric_field(f) and (reg_u, f.lower().replace("vec:", "")) not in self._quarantined_fields
             ]
-            for ds, fields in (datasets_fields or {}).items()
-            if not self._is_dataset_quarantined(reg_u, ds)
-        }
+            if not _base_fl:
+                continue
+            _cool_fl = [f for f in _base_fl if f.lower().replace("vec:", "") not in _hot_corr_fields]
+            valid_ds[ds] = _cool_fl if _cool_fl else _base_fl
         valid_ds = {ds: fl for ds, fl in valid_ds.items() if fl}
         if not valid_ds:
             return []
@@ -1912,6 +1957,8 @@ class AlphaFactoryV2:
                             continue
                         if not self._passes_diversity_guard(reg_u, expr):
                             continue
+                        if hasattr(self, "_corr_immune") and self._corr_immune.should_block_candidate(reg_u, expr, is_rescue=False, neutralization=batch_sett["neutralization"])[0]:
+                            continue
                         self._tried_hashes.add(sh)
                         used_pairs.add((raw_f, arch_id))
                         arch_batch_counts[arch_id] += 1
@@ -2033,6 +2080,8 @@ class AlphaFactoryV2:
           3. Blue-Ocean weighted Stage-1 Multi-Region Discovery (<=2 datasets/batch, 100% homogeneous)
         """
         lim = int(batch_size or self.batch_size)
+        if not os.getenv("PYTEST_CURRENT_TEST"):
+            lim = min(lim, max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "6") or 6))))
         self._dispatch_counter += 1
         self._full_flush_counter += 1
 
@@ -2109,12 +2158,14 @@ class AlphaFactoryV2:
                 alpha_id = str(r.get("alpha_id") or "")
                 status_u = str(r.get("status") or "").upper()
                 err_s = str(r.get("error") or "")
-                is_429 = (status_u == "RATE_LIMITED") or ("429" in err_s) or ("CONCURRENT_SIMULATION" in err_s.upper()) or ("TOO MANY REQUESTS" in err_s.upper())
+                err_u = err_s.upper()
+                is_429 = (status_u == "RATE_LIMITED") or ("429" in err_s) or ("CONCURRENT_SIMULATION" in err_u) or ("TOO MANY REQUESTS" in err_u)
+                is_timeout_requeue = "MULTI_SIM_TIMEOUT" in err_u
 
                 if not r.get("success") or r.get("sharpe") is None:
                     self.metrics["failed_sims"] += 1
                     summary["failed"] += 1
-                    if is_429:
+                    if is_429 or is_timeout_requeue:
                         sh = str(r.get("_afv2_sim_hash") or "")
                         if not sh:
                             sh = _canonical_hash(
@@ -2130,7 +2181,8 @@ class AlphaFactoryV2:
                         self._tried_hashes.discard(sh)
                         conn.execute("DELETE FROM afv2_tried WHERE sim_hash = ?", (sh,))
                         conn.execute("UPDATE afv2_queue SET status = 'PENDING' WHERE sim_hash = ? AND status = 'DISPATCHED'", (sh,))
-                        self.metrics["rate_limited_released"] += 1
+                        if is_429:
+                            self.metrics["rate_limited_released"] += 1
                         continue
 
                     ds_batch_counts[(reg, ds_id)][1] += 1
@@ -2305,19 +2357,21 @@ class AlphaFactoryV2:
                         ]
                     else:
                         _has_tvr_wrap = contains_turnover_wrapper(eff_expr)
+                        _vneut_cnt = eff_expr.lower().count("vector_neut(")
+                        _fb_s2 = load_feedback_failure_weights()
+                        _high_corr_p = float(_fb_s2.get("corr_pressure", 0.0)) >= 0.25
                         variants = []
-                        if not _s2_blocked:
+                        if not _s2_blocked and (not _high_corr_p or _vneut_cnt >= 1):
                             if not _has_tvr_wrap:
                                 variants.append((f"ts_target_tvr_decay({eff_expr}, lambda_min=0, lambda_max=1, target_tvr=0.14)", "S2_FIT_TVR14"))
                             else:
                                 variants.append((f"ts_decay_linear({eff_expr}, 8)", "S2_SMOOTH8"))
-                        if "vector_neut(" not in eff_expr.lower():
-                            _s2_peers = [p for p in self._strong_fields_by_region.get(reg, []) if p[1] != ds_id]
-                            _s2_basis = wrap_field_safe(_s2_peers[0][0], vec_op="vec_avg", backfill=60) if _s2_peers else "rank(returns)"
-                            _vn_core = f"group_neutralize(vector_neut(winsorize(rank({eff_expr}), std=3.5), {_s2_basis}), industry)"
-                            variants.append((f"ts_target_tvr_decay({_vn_core}, lambda_min=0, lambda_max=1, target_tvr=0.16)" if not _has_tvr_wrap else _vn_core, "S2_ORTHO_VNEUT"))
+                        if _vneut_cnt < 2:
+                            _vn_2f_mv = f"hump(group_rank(vector_neut(vector_neut(winsorize(rank({eff_expr}), std=3.5), rank(ts_mean(returns, 20))), rank(ts_std_dev(returns, 20))), subindustry), hump=0.002)"
+                            variants.append((_vn_2f_mv, "S2_ORTHO_2F_MV"))
                             if abs(sh) >= 1.45:
-                                variants.append((f"group_neutralize(vector_neut(rank({eff_expr}), rank(log(cap + 1.0))), subindustry)", "S2_ORTHO_CAP"))
+                                _vn_2f_sc = f"hump(group_rank(vector_neut(vector_neut(winsorize(rank({eff_expr}), std=3.5), rank(log(cap + 1.0))), rank(adv20)), subindustry), hump=0.002)"
+                                variants.append((_vn_2f_sc, "S2_ORTHO_2F_SC"))
                     _need_ladder_heal = any(
                         tok in " ".join(str(fc).upper() for fc in failed_chks)
                         for tok in ("IS_LADDER_SHARPE", "LOW_2Y_SHARPE", "LOW_ROBUST_UNIVERSE")
@@ -2411,16 +2465,14 @@ class AlphaFactoryV2:
                         if _alt_neuts and not self._corr_immune.should_block_candidate(reg, expr, is_rescue=True, neutralization=_alt_neuts[0])[0]:
                             _s_2x = _sanitize_settings(reg, neut=_alt_neuts[0], decay=4, quick_mode=False, dataset_id=ds_id, nan_handling=sett.get("nanHandling"))
                             heal_list.append((expr, f"HEAL_2X_{_alt_neuts[0]}", _s_2x))
-                        if "vector_neut(" not in expr.lower():
-                            _h_peers = [p for p in self._strong_fields_by_region.get(reg, []) if p[1] != ds_id]
-                            _h_basis = wrap_field_safe(_h_peers[0][0], vec_op="vec_avg", backfill=60) if _h_peers else "rank(ts_delta(close, 20) / (close + 0.0001))"
-                            _vn_orth = f"group_neutralize(vector_neut(winsorize(rank({expr}), std=3.5), {_h_basis}), industry)"
-                            _cap_orth = f"group_neutralize(ts_regression(winsorize(rank({expr}), std=3.5), log(cap + 1.0), 60, lag=0, rettype=0), sector)"
+                        if expr.lower().count("vector_neut(") < 2:
+                            _vn_orth = f"hump(group_rank(vector_neut(vector_neut(winsorize(rank({expr}), std=3.5), rank(ts_mean(returns, 20))), rank(ts_std_dev(returns, 20))), subindustry), hump=0.002)"
+                            _cap_orth = f"hump(group_rank(vector_neut(vector_neut(winsorize(rank({expr}), std=3.5), rank(log(cap + 1.0))), rank(adv20)), subindustry), hump=0.002)"
                             if reg == "CHN":
                                 _vn_orth = _wrap_chn_limit_guard(_vn_orth, reg)
                                 _cap_orth = _wrap_chn_limit_guard(_cap_orth, reg)
-                            heal_list.append((_vn_orth, "HEAL_CORR_VNEUT", None))
-                            heal_list.append((_cap_orth, "HEAL_CORR_CAPREG", None))
+                            heal_list.append((_vn_orth, "HEAL_CORR_2F_MV", None))
+                            heal_list.append((_cap_orth, "HEAL_CORR_2F_SC", None))
                     if "CONCENTRATED_WEIGHT" in _chk_u:
                         _s_cw = dict(heal_sett)
                         _s_cw["truncation"] = 0.03

@@ -19,7 +19,7 @@ def test_multi_factor_synthesis_14_diverse_archetypes_and_hybrid_anchors() -> No
     assert len(set(variants)) == 14
     assert any("ts_corr(" in v for v in variants)
     assert any("trade_when(" in v for v in variants)
-    assert any("ts_regression(" in v for v in variants)
+    assert all("vector_neut(" in v for v in variants)
     assert any("if_else(" in v for v in variants)
 
 

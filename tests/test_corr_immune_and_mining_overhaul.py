@@ -177,7 +177,7 @@ def test_dedup_caps_batch_core_signal_clones_and_afv2_stage2_orthogonalizes(tmp_
     assert ing["stage2_enqueued"] <= 5
     with fac._connect() as conn:
         archs = {r[0] for r in conn.execute("SELECT archetype FROM afv2_queue WHERE queue_type='STAGE2_EXPLOIT'").fetchall()}
-    assert "S2_ORTHO_VNEUT" in archs
+    assert "S2_ORTHO_2F_MV" in archs
     assert "S2_GAUSS_HUMP" not in archs
 
 

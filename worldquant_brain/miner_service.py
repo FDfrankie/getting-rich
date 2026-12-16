@@ -2482,23 +2482,40 @@ def run_headless_miner(
                                 or "captcha" in str(r.get("error") or "").lower()
                                 for r in (batch_res or [])
                             ):
-                                _handle_batch_results(batch_res)
+                                for _hb_try in range(3):
+                                    try:
+                                        _handle_batch_results(batch_res)
+                                        break
+                                    except sqlite3.OperationalError as _db_lck:
+                                        if "locked" not in str(_db_lck).lower() or _hb_try == 2:
+                                            raise
+                                        time.sleep(0.4 * (_hb_try + 1))
                                 auth_blocked = True
-                            elif _handle_batch_results(batch_res):
-                                _is_conc = any("CONCURRENT_SIMULATION" in str(r.get("error") or "").upper() for r in (batch_res or []))
-                                if _is_conc:
-                                    _daily_sim_guard["conc_429_streak"] = int(_daily_sim_guard.get("conc_429_streak", 0)) + 1
-                                wait_s = compute_rate_limit_backoff_sec(max(1, _consec_429["count"]), concurrent_limit=_is_conc)
-                                cooldown_until = max(cooldown_until, time.monotonic() + wait_s)
-                                print(f"[COOLDOWN] Hit BRAIN 429/{'concurrent' if _is_conc else 'auth'} throttle (streak={_consec_429['count']}); pausing new dispatches for {int(wait_s)}s")
-                                _rem_g = _daily_sim_guard.get("remaining")
-                                if infinite and _rem_g is not None and int(_rem_g) <= 60 and _daily_sim_guard["conc_429_streak"] >= 2:
-                                    print(f"[DAILY_SIM_LIMIT_REACHED] Remaining~{_rem_g} & 429 limit hit; switching to offline local mining until EST midnight reset.", flush=True)
-                                    wait_in_auth_standby(_next_est_sim_reset_utc_iso(), heartbeat_sec=45.0, standby_prescreen_fn=_standby_prescreen)
-                                    _daily_sim_guard.update({"est_date": _current_est_date(), "remaining": None, "conserve_mode": False, "conc_429_streak": 0})
-                            elif batch_res and all(not bool(r.get("success")) for r in batch_res) and any("cancel" in str(r.get("error") or "").lower() for r in batch_res):
-                                _aimd["cap"] = max(2, int(_aimd.get("cap", 4)) - 1)
-                                _aimd["clean_streak"] = 0
+                            else:
+                                _had_429_res = False
+                                for _hb_try in range(3):
+                                    try:
+                                        _had_429_res = _handle_batch_results(batch_res)
+                                        break
+                                    except sqlite3.OperationalError as _db_lck:
+                                        if "locked" not in str(_db_lck).lower() or _hb_try == 2:
+                                            raise
+                                        time.sleep(0.4 * (_hb_try + 1))
+                                if _had_429_res:
+                                    _is_conc = any("CONCURRENT_SIMULATION" in str(r.get("error") or "").upper() for r in (batch_res or []))
+                                    if _is_conc:
+                                        _daily_sim_guard["conc_429_streak"] = int(_daily_sim_guard.get("conc_429_streak", 0)) + 1
+                                    wait_s = compute_rate_limit_backoff_sec(max(1, _consec_429["count"]), concurrent_limit=_is_conc)
+                                    cooldown_until = max(cooldown_until, time.monotonic() + wait_s)
+                                    print(f"[COOLDOWN] Hit BRAIN 429/{'concurrent' if _is_conc else 'auth'} throttle (streak={_consec_429['count']}); pausing new dispatches for {int(wait_s)}s")
+                                    _rem_g = _daily_sim_guard.get("remaining")
+                                    if infinite and _rem_g is not None and int(_rem_g) <= 60 and _daily_sim_guard["conc_429_streak"] >= 2:
+                                        print(f"[DAILY_SIM_LIMIT_REACHED] Remaining~{_rem_g} & 429 limit hit; switching to offline local mining until EST midnight reset.", flush=True)
+                                        wait_in_auth_standby(_next_est_sim_reset_utc_iso(), heartbeat_sec=45.0, standby_prescreen_fn=_standby_prescreen)
+                                        _daily_sim_guard.update({"est_date": _current_est_date(), "remaining": None, "conserve_mode": False, "conc_429_streak": 0})
+                                elif batch_res and all(not bool(r.get("success")) for r in batch_res) and any("cancel" in str(r.get("error") or "").lower() for r in batch_res):
+                                    _aimd["cap"] = max(2, int(_aimd.get("cap", 4)) - 1)
+                                    _aimd["clean_streak"] = 0
                         except Exception as exc:
                             stats["failed"] += 1
                             _consec_zero["count"] = int(_consec_zero.get("count", 0)) + 1
@@ -2558,32 +2575,46 @@ def run_headless_miner(
 
                 if _consec_zero["count"] >= 3:
                     _err_zero_low = str(_consec_zero.get("last_err") or "").lower()
+                    _is_transient_err = any(
+                        tok in _err_zero_low
+                        for tok in ("multi_sim_timeout", "timed out", "timeout", "429", "too many requests", "502", "503", "504", "connection")
+                    )
                     _session_alive = False
-                    if (
-                        not any(tok in _err_zero_low for tok in ("401", "403", "unauthorized", "unauthenticated", "auth_failed", "session expired", "cookie"))
-                        and getattr(client, "session", None) is not None
-                        and not getattr(client, "offline_mode", False)
-                    ):
-                        try:
-                            _probe_self = client.session.get(
-                                f"{getattr(client, 'BASE_URL', 'https://api.worldquantbrain.com')}/users/self",
-                                timeout=10.0,
-                            )
-                            _session_alive = getattr(_probe_self, "status_code", 0) == 200
-                        except Exception as _probe_exc:
-                            _logger.debug("CONSEC_FAIL_RECOVERY /users/self probe failed: %s", _probe_exc)
-                            _session_alive = False
-                    if _session_alive:
+                    _confirmed_auth_expired = any(
+                        tok in _err_zero_low
+                        for tok in ("401", "403", "unauthorized", "unauthenticated", "auth_failed", "session expired")
+                    )
+                    _probe_status = 0
+                    if getattr(client, "session", None) is not None and not getattr(client, "offline_mode", False):
+                        for _pa in range(2):
+                            try:
+                                _probe_self = client.session.get(
+                                    f"{getattr(client, 'BASE_URL', 'https://api.worldquantbrain.com')}/users/self",
+                                    timeout=12.0,
+                                )
+                                _probe_status = int(getattr(_probe_self, "status_code", 0) or 0)
+                                if _probe_status == 200:
+                                    _session_alive = True
+                                    _confirmed_auth_expired = False
+                                    break
+                                if _probe_status in (401, 403):
+                                    _confirmed_auth_expired = True
+                                    break
+                            except Exception as _probe_exc:
+                                _logger.debug("CONSEC_FAIL_RECOVERY /users/self probe #%d failed: %s", _pa + 1, _probe_exc)
+                            if _pa == 0:
+                                time.sleep(1.5)
+                    if _session_alive or (not _confirmed_auth_expired and (_is_transient_err or _probe_status not in (401, 403))):
                         _non_auth_streak = int(_consec_zero.get("non_auth_recoveries", 0)) + 1
                         _consec_zero["non_auth_recoveries"] = _non_auth_streak
                         _consec_zero["count"] = 0
                         stats["consec_zero_batches"] = 0
                         print(
-                            f"[CONSEC_FAIL_RECOVERY] 3+ consecutive zero-success batches due to expression/data errors "
-                            f"(streak #{_non_auth_streak}, err={_consec_zero['last_err']}); session verified HTTP 200 — keeping persisted cookies and cooling down 60s"
+                            f"[CONSEC_FAIL_RECOVERY] 3+ consecutive zero-success batches (transient/non-auth, probe={_probe_status}, "
+                            f"streak #{_non_auth_streak}, err={_consec_zero['last_err']}); preserving cookies & daily sign-in quota (cooldown 60s)"
                         )
                         if _non_auth_streak >= 10:
-                            print("[CIRCUIT_BREAKER] Repeated non-auth consecutive zero-success batches (streak>=10); stopping safely without burning search space.")
+                            print("[CIRCUIT_BREAKER] Repeated non-auth consecutive zero-success batches (streak>=10); rotating exploration space.")
                             if not infinite:
                                 auth_blocked = True
                                 break
@@ -2593,29 +2624,30 @@ def run_headless_miner(
                     else:
                         _consec_zero["reauth_attempts"] += 1
                         print(
-                            f"[CONSEC_FAIL_RECOVERY] {_consec_zero['count']} consecutive zero-success batches "
-                            f"(attempt #{_consec_zero['reauth_attempts']}, err={_consec_zero['last_err']}); "
-                            f"clearing cookies, re-authenticating, and cooling down 120s"
+                            f"[CONSEC_FAIL_RECOVERY] {_consec_zero['count']} consecutive zero-success batches with confirmed auth expiry "
+                            f"(probe={_probe_status}, attempt #{_consec_zero['reauth_attempts']}, err={_consec_zero['last_err']}); "
+                            f"checking hot cookies before re-authenticating"
                         )
                         _consec_zero["count"] = 0
                         stats["consec_zero_batches"] = 0
-                        try:
-                            if hasattr(client, "_clear_auth_429_block"):
-                                client._clear_auth_429_block()
-                            if hasattr(client, "_clear_session_cookies"):
-                                client._clear_session_cookies()
-                            client.authenticated = False
-                            re_ok = bool(
-                                authenticate_with_backoff(
-                                    client,
-                                    backoff_schedule=(2.0,) if not infinite else (900.0, 1800.0),
-                                    standby_on_daily_limit=infinite,
-                                    standby_prescreen_fn=_standby_prescreen,
+                        if _check_and_apply_hot_cookie_wakeup():
+                            re_ok = True
+                        else:
+                            try:
+                                if hasattr(client, "_clear_session_cookies"):
+                                    client._clear_session_cookies()
+                                client.authenticated = False
+                                re_ok = bool(
+                                    authenticate_with_backoff(
+                                        client,
+                                        backoff_schedule=(2.0,) if not infinite else (900.0, 1800.0),
+                                        standby_on_daily_limit=infinite,
+                                        standby_prescreen_fn=_standby_prescreen,
+                                    )
                                 )
-                            )
-                        except Exception as _re_exc:
-                            _logger.debug("Re-auth recovery error: %s", _re_exc)
-                            re_ok = False
+                            except Exception as _re_exc:
+                                _logger.debug("Re-auth recovery error: %s", _re_exc)
+                                re_ok = False
                         if not re_ok or _consec_zero["reauth_attempts"] >= 3:
                             print("[CIRCUIT_BREAKER] Re-authentication failed or repeated consecutive zero-success batches; stopping safely without burning search space.")
                             if not infinite:
@@ -2782,37 +2814,49 @@ def run_headless_miner(
                             try:
                                 from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
                                 _cold_ai_regs: list[str] = []
-                                if (_dispatched_turn % 10 != 0) and not _daily_sim_guard["conserve_mode"]:
+                                _ai_glob_cold = False
+                                if not _daily_sim_guard["conserve_mode"]:
                                     try:
                                         with managed_connection(str(vault.db_path), timeout=2.0, readonly=True) as _aic_conn:
-                                            for _cr_row in _aic_conn.execute(
-                                                "SELECT COALESCE(UPPER(json_extract(settings_json, '$.region')), 'USA') AS reg, COUNT(*) AS cnt, "
-                                                "SUM(CASE WHEN sharpe >= 1.20 AND fitness >= 0.70 THEN 1 ELSE 0 END) AS hits, AVG(COALESCE(sharpe, 0.0)) AS avg_sh "
-                                                "FROM funnel_reference_db WHERE stage = 'AI_TUNED_RESCUE' AND updated_at >= datetime('now', '-24 hours') "
-                                                "GROUP BY reg"
-                                            ).fetchall():
-                                                if int(_cr_row[1] or 0) >= 20 and int(_cr_row[2] or 0) == 0 and float(_cr_row[3] or 0.0) < 0.45:
-                                                    _cold_ai_regs.append(str(_cr_row[0] or "").strip().upper())
+                                            _g_ai = _aic_conn.execute(
+                                                "SELECT COUNT(*), SUM(CASE WHEN sharpe >= 1.20 AND fitness >= 0.70 THEN 1 ELSE 0 END), AVG(COALESCE(sharpe, 0.0)) "
+                                                "FROM funnel_reference_db WHERE stage = 'AI_TUNED_RESCUE' AND updated_at >= datetime('now', '-24 hours')"
+                                            ).fetchone()
+                                            if _g_ai and int(_g_ai[0] or 0) >= 25 and int(_g_ai[1] or 0) == 0 and float(_g_ai[2] or 0.0) < 0.45:
+                                                _ai_glob_cold = True
+                                            if _dispatched_turn % 15 != 0:
+                                                for _cr_row in _aic_conn.execute(
+                                                    "SELECT COALESCE(UPPER(json_extract(settings_json, '$.region')), 'USA') AS reg, COUNT(*) AS cnt, "
+                                                    "SUM(CASE WHEN sharpe >= 1.20 AND fitness >= 0.70 THEN 1 ELSE 0 END) AS hits, AVG(COALESCE(sharpe, 0.0)) AS avg_sh "
+                                                    "FROM funnel_reference_db WHERE stage = 'AI_TUNED_RESCUE' AND updated_at >= datetime('now', '-24 hours') "
+                                                    "GROUP BY reg"
+                                                ).fetchall():
+                                                    if int(_cr_row[1] or 0) >= 15 and int(_cr_row[2] or 0) == 0 and float(_cr_row[3] or 0.0) < 0.45:
+                                                        _cold_ai_regs.append(str(_cr_row[0] or "").strip().upper())
                                     except Exception:
                                         _cold_ai_regs = []
-                                _ai_tuned_b = load_ai_tuned_pool_batch(
-                                    vault.db_path,
-                                    limit=eff_batch,
-                                    exclude_regions=_cold_ai_regs,
-                                )
+                                if (not _ai_glob_cold) or (_dispatched_turn % 16 == 15):
+                                    _ai_tuned_b = load_ai_tuned_pool_batch(
+                                        vault.db_path,
+                                        limit=min(eff_batch, 6),
+                                        exclude_regions=_cold_ai_regs,
+                                    )
+                                else:
+                                    _ai_tuned_b = []
                                 if _ai_tuned_b:
                                     batch = _ai_tuned_b
                                     _producer_rr["ai_streak"] += 1
-                                    if len(batch) < eff_batch and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
+                                    _ai_pad_cap = min(eff_batch, 6)
+                                    if len(batch) < _ai_pad_cap and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
                                         try:
                                             _p249_cat = _afv2_holder.get("catalog") or {}
                                             _p249_reg = str((batch[0].get("settings") or {}).get("region") or "USA").strip().upper()
                                             if datasets_fields and not _p249_cat.get(_p249_reg) and _p249_reg == str(funnel.base_settings.get("region") or "USA").strip().upper():
                                                 _p249_cat[_p249_reg] = dict(datasets_fields)
                                             _orig_n = len(batch)
-                                            batch = _afv2_holder["engine"]._top_up_full_batch(batch, _p249_cat, eff_batch)
+                                            batch = _afv2_holder["engine"]._top_up_full_batch(batch, _p249_cat, _ai_pad_cap)
                                             if len(batch) > _orig_n:
-                                                print(f"[AI_TUNED_POOL] P249 padded {_orig_n} -> {len(batch)}/{eff_batch} homogeneous FULL alphas ({_p249_reg})", flush=True)
+                                                print(f"[AI_TUNED_POOL] P249 padded {_orig_n} -> {len(batch)}/{_ai_pad_cap} homogeneous FULL alphas ({_p249_reg})", flush=True)
                                         except Exception as _p249_exc:
                                             _logger.debug("P249 AI_TUNED pad skipped: %s", _p249_exc)
                                     print(
@@ -3565,3 +3609,5 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 # P339_MINER_THROUGHPUT_SPEEDUP
+
+# P343_AUTH_QUOTA_SAFE_RECOVERY

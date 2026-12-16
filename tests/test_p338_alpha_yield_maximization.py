@@ -129,3 +129,49 @@ def test_ai_tuned_loader_date_ordering_prefers_20261216_over_labs_20261213(tmp_p
     assert len(picked) == 1
     assert picked[0]["settings"]["region"] == "IND"
 
+
+def test_ingest_results_requeues_multi_sim_timeout_to_pending(tmp_path: Path) -> None:
+    db_path = tmp_path / "vault.db"
+    afv2 = AlphaFactoryV2(db_path, batch_size=6)
+    sett = {
+        "region": "IND",
+        "universe": "TOP500",
+        "delay": 1,
+        "decay": 6,
+        "neutralization": "SECTOR",
+        "nanHandling": "ON",
+        "maxTrade": "OFF",
+        "simulationMode": "QUICK",
+    }
+    with afv2._connect() as conn:
+        assert afv2._enqueue_item(
+            conn,
+            queue_type="STAGE2_EXPLOIT",
+            expr="ts_decay_linear(rank(fnd86_relative_valuation_score), 6)",
+            settings=sett,
+            priority=3.0,
+            dataset_id="fundamental86",
+            archetype="S2_LADDER_DECAY6",
+        )
+    popped = afv2._pop_homogeneous_queue_batch(("STAGE2_EXPLOIT",), batch_size=6)
+    assert len(popped) == 1
+    item = popped[0]
+    afv2.ingest_results(
+        [
+            {
+                "success": False,
+                "status": "FAILED",
+                "expression": item["expression"],
+                "settings": item["settings"],
+                "dataset_id": item["dataset_id"],
+                "archetype": item["archetype"],
+                "_afv2_sim_hash": item["_afv2_sim_hash"],
+                "error": "MULTI_SIM_TIMEOUT (progress=0.35)",
+            }
+        ]
+    )
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        st = conn.execute("SELECT status FROM afv2_queue WHERE sim_hash = ?", (item["_afv2_sim_hash"],)).fetchone()
+    assert st is not None and st[0] == "PENDING"
+
+
