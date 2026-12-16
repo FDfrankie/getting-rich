@@ -1,0 +1,113 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
+from worldquant_brain.alpha_factory_v2 import AlphaFactoryV2
+
+
+def test_ingest_results_asi_and_chn_define_margin_and_enqueue_ladder_rescue(tmp_path: Path) -> None:
+    db_path = tmp_path / "vault.db"
+    afv2 = AlphaFactoryV2(db_path, batch_size=10)
+    summary = afv2.ingest_results(
+        [
+            {
+                "success": True,
+                "alpha_id": "asi_win_1",
+                "expression": "group_rank(ts_rank(fnd86_earnings_score, 20), industry)",
+                "dataset_id": "fundamental86",
+                "archetype": "S1_CROSS_DS",
+                "sharpe": 1.72,
+                "fitness": 1.15,
+                "turnover": 0.14,
+                "margin": 0.0022,
+                "failed_checks": [],
+                "checks_passed": True,
+                "corr_passed": True,
+                "settings": {
+                    "region": "ASI",
+                    "universe": "MINVOL1M",
+                    "delay": 1,
+                    "decay": 4,
+                    "neutralization": "COUNTRY",
+                    "maxTrade": "ON",
+                    "simulationMode": "QUICK",
+                },
+            },
+            {
+                "success": True,
+                "alpha_id": "ind_ladder_1",
+                "expression": "group_rank(vector_neut(ts_rank(ts_backfill(fnd86_relative_valuation_score, 20), 126), ts_rank(close / (ts_delay(close, 20) + 0.0001), 63)), subindustry)",
+                "dataset_id": "fundamental86_x_analyst_base_ref",
+                "archetype": "S1_CROSS_DS",
+                "sharpe": 2.33,
+                "fitness": 2.03,
+                "turnover": 0.142,
+                "margin": 0.0012,
+                "failed_checks": ["IS_LADDER_SHARPE"],
+                "checks_passed": False,
+                "corr_passed": True,
+                "settings": {
+                    "region": "IND",
+                    "universe": "TOP500",
+                    "delay": 1,
+                    "decay": 6,
+                    "neutralization": "SECTOR",
+                    "maxTrade": "OFF",
+                    "simulationMode": "QUICK",
+                },
+            },
+        ]
+    )
+    assert summary["promoted_full"] >= 1
+    assert summary["stage2_enqueued"] >= 4
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        rows = conn.execute("SELECT queue_type, region, archetype FROM afv2_queue WHERE status='PENDING'").fetchall()
+    assert ("FULL_PROMOTE", "ASI", "S1_CROSS_DS") in rows
+    ind_archs = {r[2] for r in rows if r[0] == "STAGE2_EXPLOIT" and r[1] == "IND"}
+    assert "S2_LADDER_DECAY6" in ind_archs
+    assert "S2_LADDER_MEAN8" in ind_archs
+
+
+def test_stage1_prioritizes_multi_pair_cross_ds_and_caps_hybrid(tmp_path: Path) -> None:
+    db_path = tmp_path / "vault.db"
+    afv2 = AlphaFactoryV2(db_path, batch_size=10)
+    ds_fields = {
+        "model176": ["mdl176_energy_efficiency", "mdl176_alpha_a", "mdl176_alpha_b", "mdl176_alpha_c"],
+        "fundamental86": ["fnd86_earnings_score", "fnd86_relative_valuation_score", "fnd86_risk_score"],
+        "risk68": ["rsk68_beta", "rsk68_residual_return", "rsk68_weight_edadv"],
+    }
+    batch = afv2._build_stage1_discovery_batch("IND", ds_fields, batch_size=10, forced_neut="SECTOR", forced_decay=6)
+    assert len(batch) == 10
+    cross_count = sum(1 for item in batch if item.get("archetype") == "S1_CROSS_DS")
+    hyb_count = sum(1 for item in batch if item.get("archetype") == "S1_HYBRID_065_035")
+    assert cross_count >= 6
+    assert hyb_count <= 2
+
+
+def test_ai_tuned_loader_exclude_regions_skips_cold_region(tmp_path: Path) -> None:
+    db_path = tmp_path / "vault.db"
+    pool_dir = tmp_path / "pool"
+    pool_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "batch_id": "20261216_0900",
+        "candidates": [
+            {
+                "expression": "group_rank(ts_zscore(close / open, 20), subindustry)",
+                "settings": {"region": "USA", "universe": "TOP3000", "delay": 1, "neutralization": "SUBINDUSTRY"},
+                "priority": 100,
+            },
+            {
+                "expression": "group_rank(ts_zscore(close / open, 10), industry)",
+                "settings": {"region": "IND", "universe": "TOP500", "delay": 1, "neutralization": "SECTOR"},
+                "priority": 80,
+            },
+        ],
+    }
+    (pool_dir / "ai_tuned_batch_20261216_0900.json").write_text(json.dumps(payload), encoding="utf-8")
+    picked = load_ai_tuned_pool_batch(db_path, limit=10, pool_dir=pool_dir, exclude_regions=["USA"])
+    assert len(picked) == 1
+    assert picked[0]["settings"]["region"] == "IND"

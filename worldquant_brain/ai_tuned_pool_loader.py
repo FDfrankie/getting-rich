@@ -19,7 +19,7 @@ import time
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 _logger = logging.getLogger(__name__)
 
@@ -206,6 +206,7 @@ def load_ai_tuned_pool_batch(
     *,
     limit: int = 10,
     pool_dir: str | Path | None = None,
+    exclude_regions: Sequence[str] | tuple[str, ...] | list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Pop up to `limit` homogeneous, deduplicated, Gold-safe AI-tuned candidates.
 
@@ -285,6 +286,8 @@ def load_ai_tuned_pool_batch(
                     continue
                 sett = _sanitize_settings(item.get("settings") if isinstance(item.get("settings"), Mapping) else {})
                 if _is_region_locked(sett["region"]):
+                    continue
+                if exclude_regions and sett["region"] in {str(r or "").strip().upper() for r in exclude_regions}:
                     continue
                 if quarantined_fields:
                     _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}

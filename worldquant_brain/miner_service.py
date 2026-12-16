@@ -2781,7 +2781,25 @@ def run_headless_miner(
                         if not batch and _allow_ai_tuned_turn:
                             try:
                                 from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
-                                _ai_tuned_b = load_ai_tuned_pool_batch(vault.db_path, limit=eff_batch)
+                                _cold_ai_regs: list[str] = []
+                                if (_dispatched_turn % 10 != 0) and not _daily_sim_guard["conserve_mode"]:
+                                    try:
+                                        with managed_connection(str(vault.db_path), timeout=2.0, readonly=True) as _aic_conn:
+                                            for _cr_row in _aic_conn.execute(
+                                                "SELECT COALESCE(UPPER(json_extract(settings_json, '$.region')), 'USA') AS reg, COUNT(*) AS cnt, "
+                                                "SUM(CASE WHEN sharpe >= 1.20 AND fitness >= 0.70 THEN 1 ELSE 0 END) AS hits, AVG(COALESCE(sharpe, 0.0)) AS avg_sh "
+                                                "FROM funnel_reference_db WHERE stage = 'AI_TUNED_RESCUE' AND updated_at >= datetime('now', '-24 hours') "
+                                                "GROUP BY reg"
+                                            ).fetchall():
+                                                if int(_cr_row[1] or 0) >= 20 and int(_cr_row[2] or 0) == 0 and float(_cr_row[3] or 0.0) < 0.45:
+                                                    _cold_ai_regs.append(str(_cr_row[0] or "").strip().upper())
+                                    except Exception:
+                                        _cold_ai_regs = []
+                                _ai_tuned_b = load_ai_tuned_pool_batch(
+                                    vault.db_path,
+                                    limit=eff_batch,
+                                    exclude_regions=_cold_ai_regs,
+                                )
                                 if _ai_tuned_b:
                                     batch = _ai_tuned_b
                                     _producer_rr["ai_streak"] += 1
@@ -2804,7 +2822,7 @@ def run_headless_miner(
                                     )
                             except Exception as _ait_exc:
                                 _logger.debug("load_ai_tuned_pool_batch skipped: %s", _ait_exc)
-                        if not batch and pv_panel_ready and not _daily_sim_guard["conserve_mode"] and (_dispatched_turn % 3 == 2):
+                        if not batch and pv_panel_ready and not _daily_sim_guard["conserve_mode"] and (_dispatched_turn % 8 == 6):
                             try:
                                 from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
                                 _excl_locked_pre = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG", "AMR")
@@ -2865,7 +2883,7 @@ def run_headless_miner(
                                     batch = _nm_cad
                             except Exception as _nmc_exc:
                                 _logger.debug("Cadence load_near_miss_rescue_batch skipped: %s", _nmc_exc)
-                        if not batch and pv_panel_ready and ((stats["batches"] % 4 == 2) or _daily_sim_guard["conserve_mode"]):
+                        if not batch and pv_panel_ready and ((stats["batches"] % 8 == 6) or _daily_sim_guard["conserve_mode"]):
                             try:
                                 from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
                                 _pre_min_sh = 1.40 if _daily_sim_guard["conserve_mode"] else 1.35

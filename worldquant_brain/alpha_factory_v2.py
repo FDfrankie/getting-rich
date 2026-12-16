@@ -1469,14 +1469,17 @@ class AlphaFactoryV2:
                 usable_bonus = min(3.0, float(u) * 0.5)
                 score = (rs / float(p)) + (3.0 * hit_rate) + usable_bonus + 1.15 * math.sqrt(math.log(float(total_pulls + 1)) / float(p))
             is_dead_ds = (
-                (p >= 12 and h == 0)
-                or (p >= 45 and u == 0 and ds not in ("fundamental6", "fundamental110"))
+                (p >= 8 and h == 0 and rs <= 0.0)
+                or (p >= 12 and h == 0)
+                or (p >= 40 and u == 0 and ds not in ("fundamental6", "fundamental110"))
                 or (pu > now_ts and h == 0)
             )
             if is_dead_ds:
                 tier = max(tier, 5)
                 score -= 10.0
             cat = _infer_dataset_category(ds)
+            if not is_dead_ds and p < 12 and cat in ("model", "fundamental", "risk"):
+                score += 1.65
             sub_cnt = cat_submitted.get(cat, 0)
             if sub_cnt == 2:
                 score += 3.50
@@ -1560,15 +1563,15 @@ class AlphaFactoryV2:
             _primary_cat = _infer_dataset_category(primary_ds)
             chosen_datasets = [primary_ds]
             for ds_cand in ranked_ds[1:]:
-                if len(chosen_datasets) >= 2:
+                if len(chosen_datasets) >= 3:
                     break
                 if _default_nan_handling(ds_cand) == batch_nan and _dataset_priority_tier(ds_cand) <= 2 and _infer_dataset_category(ds_cand) != _primary_cat:
                     chosen_datasets.append(ds_cand)
-            if len(chosen_datasets) < 2:
+            if len(chosen_datasets) < 3:
                 for ds_cand in ranked_ds[1:]:
-                    if len(chosen_datasets) >= 2:
+                    if len(chosen_datasets) >= 3:
                         break
-                    if _default_nan_handling(ds_cand) == batch_nan and _dataset_priority_tier(ds_cand) <= 2:
+                    if ds_cand not in chosen_datasets and _default_nan_handling(ds_cand) == batch_nan and _dataset_priority_tier(ds_cand) <= 2:
                         chosen_datasets.append(ds_cand)
 
             _d0_ready = is_usa_d0_priority_window()
@@ -1686,7 +1689,7 @@ class AlphaFactoryV2:
                     random.shuffle(kb_pick)
                     kb_added = 0
                     for kb_item in kb_pick[:24]:
-                        if len(batch) >= lim or kb_added >= 2:
+                        if len(batch) >= lim or kb_added >= 1:
                             break
                         _kb_reg = str(kb_item.get("region") or "").strip().upper()
                         if _kb_reg and _kb_reg != reg_u:
@@ -1738,53 +1741,70 @@ class AlphaFactoryV2:
                         )
                         kb_added += 1
             if len(chosen_datasets) >= 2 or valid_ds:
-                ds_a = chosen_datasets[0]
-                ds_b = chosen_datasets[1] if len(chosen_datasets) >= 2 else "pv1"
-                f_a_list = [f for f in (valid_ds.get(ds_a) or []) if not str(f).lower().startswith("vec:")] or list(valid_ds.get(ds_a) or [])
-                f_b_raw = valid_ds.get(ds_b) or (["close", "vwap", "volume", "returns", "cap"] if ds_b == "pv1" else [])
-                f_b_list = [f for f in f_b_raw if not str(f).lower().startswith("vec:")] or list(f_b_raw)
-                random.shuffle(f_a_list)
-                random.shuffle(f_b_list)
-                pw_cap = min(max(4, lim // 2), len(f_a_list), len(f_b_list))
-                for p_idx in range(pw_cap):
-                    fa = f_a_list[p_idx]
-                    fb = f_b_list[p_idx]
-                    if fa == fb:
-                        continue
-                    p_grp = "country" if (reg_u in ("EUR", "ASI", "GLB") and p_idx % 2 == 0) else "subindustry"
-                    p_expr, _ = build_pairwise_synergy_expr(fa, fb, grp=p_grp, variant=p_idx + self._dispatch_counter)
-                    if reg_u == "CHN":
-                        p_expr = _wrap_chn_limit_guard(p_expr, reg_u)
-                    p_sh = _canonical_hash(
-                        reg_u,
-                        batch_sett["universe"],
-                        int(batch_sett.get("delay", batch_delay)),
-                        batch_sett["neutralization"],
-                        batch_sett["decay"],
-                        p_expr,
-                        "QUICK",
-                        batch_sett["nanHandling"],
-                    )
-                    if p_sh in self._tried_hashes or not _lint_ok(p_expr, batch_sett) or not self._passes_diversity_guard(reg_u, p_expr):
-                        continue
-                    if hasattr(self, "_corr_immune") and self._corr_immune.should_block_candidate(reg_u, p_expr, is_rescue=False)[0]:
-                        continue
-                    self._tried_hashes.add(p_sh)
-                    ds_pair_tag = f"{ds_a}_x_{ds_b}"
-                    tried_insert.append((p_sh, reg_u, ds_pair_tag, "S1_CROSS_DS", "STAGE1", p_expr, now_iso))
-                    batch.append(
-                        {
-                            "expression": p_expr,
-                            "settings": dict(batch_sett),
-                            "stage": "STAGE1",
-                            "dataset_id": ds_pair_tag,
-                            "archetype": "S1_CROSS_DS",
-                            "_primary_field": fa,
-                            "_afv2_queue_type": "STAGE1_DISCOVERY",
-                            "_afv2_sim_hash": p_sh,
-                            "_afv2_managed": True,
-                        }
-                    )
+                _pair_combos: list[tuple[str, str]] = []
+                if len(chosen_datasets) >= 3:
+                    _pair_combos = [
+                        (chosen_datasets[0], chosen_datasets[1]),
+                        (chosen_datasets[0], chosen_datasets[2]),
+                        (chosen_datasets[1], chosen_datasets[2]),
+                    ]
+                elif len(chosen_datasets) >= 2:
+                    _pair_combos = [(chosen_datasets[0], chosen_datasets[1])]
+                else:
+                    _pair_combos = [(chosen_datasets[0], "pv1")]
+                pw_target = min(lim - 1, max(6, int(round(lim * 0.7)))) if lim >= 4 else lim
+                pw_added = 0
+                for combo_idx, (ds_a, ds_b) in enumerate(_pair_combos):
+                    if pw_added >= pw_target or len(batch) >= lim:
+                        break
+                    f_a_list = [f for f in (valid_ds.get(ds_a) or []) if not str(f).lower().startswith("vec:")] or list(valid_ds.get(ds_a) or [])
+                    f_b_raw = valid_ds.get(ds_b) or (["close", "vwap", "volume", "returns", "cap"] if ds_b == "pv1" else [])
+                    f_b_list = [f for f in f_b_raw if not str(f).lower().startswith("vec:")] or list(f_b_raw)
+                    random.shuffle(f_a_list)
+                    random.shuffle(f_b_list)
+                    per_combo_cap = min(max(2, (pw_target - pw_added)), len(f_a_list), len(f_b_list))
+                    for p_idx in range(per_combo_cap):
+                        if pw_added >= pw_target or len(batch) >= lim:
+                            break
+                        fa = f_a_list[p_idx]
+                        fb = f_b_list[p_idx]
+                        if fa == fb:
+                            continue
+                        p_grp = "country" if (reg_u in ("EUR", "ASI", "GLB") and (p_idx + combo_idx) % 2 == 0) else "subindustry"
+                        p_expr, _ = build_pairwise_synergy_expr(fa, fb, grp=p_grp, variant=p_idx + combo_idx * 3 + self._dispatch_counter)
+                        if reg_u == "CHN":
+                            p_expr = _wrap_chn_limit_guard(p_expr, reg_u)
+                        p_sh = _canonical_hash(
+                            reg_u,
+                            batch_sett["universe"],
+                            int(batch_sett.get("delay", batch_delay)),
+                            batch_sett["neutralization"],
+                            batch_sett["decay"],
+                            p_expr,
+                            "QUICK",
+                            batch_sett["nanHandling"],
+                        )
+                        if p_sh in self._tried_hashes or not _lint_ok(p_expr, batch_sett) or not self._passes_diversity_guard(reg_u, p_expr):
+                            continue
+                        if hasattr(self, "_corr_immune") and self._corr_immune.should_block_candidate(reg_u, p_expr, is_rescue=False)[0]:
+                            continue
+                        self._tried_hashes.add(p_sh)
+                        ds_pair_tag = f"{ds_a}_x_{ds_b}"
+                        tried_insert.append((p_sh, reg_u, ds_pair_tag, "S1_CROSS_DS", "STAGE1", p_expr, now_iso))
+                        batch.append(
+                            {
+                                "expression": p_expr,
+                                "settings": dict(batch_sett),
+                                "stage": "STAGE1",
+                                "dataset_id": ds_pair_tag,
+                                "archetype": "S1_CROSS_DS",
+                                "_primary_field": fa,
+                                "_afv2_queue_type": "STAGE1_DISCOVERY",
+                                "_afv2_sim_hash": p_sh,
+                                "_afv2_managed": True,
+                            }
+                        )
+                        pw_added += 1
             if batch_delay == 1 and forced_neut is None and len(batch) < lim:
                 nonpv_cands: list[tuple[str, str]] = []
                 for ds_npv in chosen_datasets:
@@ -1800,16 +1820,17 @@ class AlphaFactoryV2:
                                 break
                 if nonpv_cands:
                     random.shuffle(nonpv_cands)
-                    hyb_cap = max(2, lim // 4)
+                    hyb_cap = 1 if pw_added >= 7 else min(2, max(1, lim // 5))
                     hyb_added = 0
                     for h_idx, (h_ds, h_field) in enumerate(nonpv_cands):
                         if len(batch) >= lim or hyb_added >= hyb_cap:
                             break
                         h_grp = "country" if (reg_u in ("EUR", "GLB") and h_idx % 2 == 1) else "sector"
                         h_win = (63, 126, 252)[(h_idx + self._dispatch_counter) % 3]
+                        _safe_pv_idx = 1 + ((h_idx + self._dispatch_counter) % max(1, len(HYBRID_PV_ANCHORS) - 1))
                         h_expr, _ = build_hybrid_pv_nonpv_expr(
                             h_field,
-                            pv_idx=h_idx + self._dispatch_counter,
+                            pv_idx=_safe_pv_idx,
                             grp=h_grp,
                             win=h_win,
                             target_tvr=0.14,
@@ -1869,7 +1890,7 @@ class AlphaFactoryV2:
                             continue
                         grp = "country" if (reg_u in ("EUR", "ASI", "GLB") and (f_idx % 3 == 0)) else ("subindustry" if (f_idx % 2 == 0) else "industry")
                         win = random.choice((20, 40, 63) if float(fb_w.get("robust_pressure", 0.0)) >= 0.20 else (20, 40, 63, 120))
-                        vec_op = random.choice(("vec_avg", "vec_sum", "vec_stddev", "vec_count"))
+                        vec_op = random.choice(("vec_avg", "vec_sum", "vec_avg", "vec_stddev"))
                         wrapped_f = wrap_field_safe(raw_f, vec_op=vec_op, backfill=60)
                         expr, _sugg_dec = arch_fn(wrapped_f, grp, win, reg_u)
                         if reg_u == "CHN":
@@ -2017,13 +2038,11 @@ class AlphaFactoryV2:
 
         self.seed_daily_fast_start()
 
-        if flush_partial_full or self._full_flush_counter >= 4:
+        if flush_partial_full or self._full_flush_counter >= 2:
             full_min = 1
-        elif self._full_flush_counter >= 2:
-            full_min = 2
         else:
             full_min = min(3, self.min_full_coalesce)
-        _force_stage1_turn = (not allow_full) or ((not flush_partial_full) and (self._dispatch_counter % 3 != 1))
+        _force_stage1_turn = (not allow_full) or ((not flush_partial_full) and (self._dispatch_counter % 2 != 1))
         full_b = (
             []
             if _force_stage1_turn
@@ -2133,6 +2152,7 @@ class AlphaFactoryV2:
                 fit = float(r.get("fitness") or 0.0)
                 to_raw = float(r.get("turnover") or 0.0)
                 to = to_raw / 100.0 if 2.0 < to_raw <= 100.0 else to_raw
+                mg = float(r.get("margin") or 0.0)
                 failed_chks = r.get("failed_checks") or ()
                 checks_ok = bool(r.get("checks_passed", len(failed_chks) == 0))
                 if "corr_passed" in r:
@@ -2298,6 +2318,15 @@ class AlphaFactoryV2:
                             variants.append((f"ts_target_tvr_decay({_vn_core}, lambda_min=0, lambda_max=1, target_tvr=0.16)" if not _has_tvr_wrap else _vn_core, "S2_ORTHO_VNEUT"))
                             if abs(sh) >= 1.45:
                                 variants.append((f"group_neutralize(vector_neut(rank({eff_expr}), rank(log(cap + 1.0))), subindustry)", "S2_ORTHO_CAP"))
+                    _need_ladder_heal = any(
+                        tok in " ".join(str(fc).upper() for fc in failed_chks)
+                        for tok in ("IS_LADDER_SHARPE", "LOW_2Y_SHARPE", "LOW_ROBUST_UNIVERSE")
+                    )
+                    if _need_ladder_heal and not _s2_blocked and abs(sh) >= 1.55 and abs(fit) >= 0.90:
+                        if not _has_tvr_wrap:
+                            variants.append((f"ts_decay_linear({eff_expr}, 6)", "S2_LADDER_DECAY6"))
+                        variants.append((f"ts_mean({eff_expr}, 8)", "S2_LADDER_MEAN8"))
+                        variants.append((f"winsorize(group_rank({eff_expr}, sector), std=2.5)", "S2_ROBUST_SEC"))
                     _need_margin_heal = (
                         (reg == "CHN" and mg < 0.0020)
                         or (reg == "ASI" and mg < 0.0016)
