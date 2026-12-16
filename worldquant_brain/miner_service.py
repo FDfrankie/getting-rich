@@ -3076,12 +3076,17 @@ def run_headless_miner(
                             for x in batch
                             if isinstance(x, Mapping)
                         )
-                        _all_pre_popped = bool(batch) and all(
-                            str(x.get("dataset_id") or "").startswith("local_prescreened_pv_") or bool(x.get("_afv2_managed"))
+                        _is_afv2_managed = bool(batch) and all(
+                            bool(x.get("_afv2_managed"))
                             for x in batch
                             if isinstance(x, Mapping)
                         )
-                        if pv_panel_ready and batch and not _has_protected_job and not _ran_local_prescreen and not _all_pre_popped:
+                        _all_pre_popped = bool(batch) and all(
+                            str(x.get("dataset_id") or "").startswith("local_prescreened_pv_")
+                            for x in batch
+                            if isinstance(x, Mapping)
+                        )
+                        if pv_panel_ready and batch and not _has_protected_job and not _ran_local_prescreen and not _all_pre_popped and not _is_afv2_managed:
                             try:
                                 _batch_reg = str((batch[0].get("settings") or {}).get("region") or "USA").strip().upper() or "USA"
                                 from worldquant_brain.local_cs_screener import load_panel_for_region
@@ -3234,7 +3239,7 @@ def run_headless_miner(
                                         batch = _af_fb_b
                                 except Exception:
                                     pass
-                        elif not _all_pre_popped and not _has_protected_job and len(batch) < eff_batch and not _daily_sim_guard["conserve_mode"]:
+                        elif not _all_pre_popped and not _is_afv2_managed and not _has_protected_job and len(batch) < eff_batch and not _daily_sim_guard["conserve_mode"]:
                             for _top_round in range(2):
                                 if len(batch) >= eff_batch:
                                     break
