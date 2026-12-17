@@ -1050,11 +1050,11 @@ _P219_STAT_KEYS = ("batches", "mined", "completed", "seeds_promoted", "accepted"
 
 
 def _resolve_brain_report_reset_hour() -> int:
-    """P356_REPORT_RESET_HOUR_1AM: Resolve Taipei daily rollover hour (default 01:00 UTC+8)."""
+    """Resolve Taipei daily rollover hour (default 13:00 UTC+8, matching 00:00 EST)."""
     try:
-        raw_h = int(str(os.getenv("BRAIN_REPORT_RESET_HOUR", "1") or "1").strip())
+        raw_h = int(str(os.getenv("BRAIN_REPORT_RESET_HOUR", "13") or "13").strip())
     except (TypeError, ValueError):
-        raw_h = 1
+        raw_h = 13
     return max(0, min(23, raw_h))
 
 
@@ -1066,7 +1066,7 @@ def _update_and_load_cumulative_miner_stats(
     now_taipei_dt: datetime | None = None,
     reset_hour_taipei: int | None = None,
 ) -> dict[str, Any]:
-    """P223_DAILY_RESET_MINER_STATS + P356_REPORT_RESET_HOUR_1AM: Accumulate within each logical Taipei day, auto-reset at BRAIN_REPORT_RESET_HOUR (default 01:00 UTC+8)."""
+    """Accumulate within each logical Taipei day, auto-resetting at BRAIN_REPORT_RESET_HOUR (default 13:00 UTC+8)."""
     raw = mstats if isinstance(mstats, dict) else {}
     has_numeric = any(isinstance(raw.get(k), (int, float)) for k in _P219_STAT_KEYS)
     cur_vals = {k: max(0, int(raw.get(k) or 0)) for k in _P219_STAT_KEYS} if has_numeric else None
@@ -1145,9 +1145,17 @@ def _update_and_load_cumulative_miner_stats(
                 changed = True
 
     if rec.get("reset_hour_taipei") != reset_h:
-        rec["reset_hour_taipei"] = reset_h
-        if str(rec.get("started_at_taipei") or "").startswith(f"{today_tpe} "):
+        old_rh = rec.get("reset_hour_taipei")
+        if old_rh is not None and active_day == today_tpe and now_dt.hour >= reset_h:
+            hist = rec.get("daily_history") if isinstance(rec.get("daily_history"), dict) else {}
+            hist[f"{active_day}_h{int(old_rh):02d}"] = dict(totals)
+            rec["daily_history"] = hist
+            totals = {k: 0 for k in _P219_STAT_KEYS}
             rec["started_at_taipei"] = f"{today_tpe} {reset_hhmm}"
+            rec["started_at_utc"] = now_dt.astimezone(timezone.utc).isoformat()
+        elif str(rec.get("started_at_taipei") or "").startswith(f"{today_tpe} "):
+            rec["started_at_taipei"] = f"{today_tpe} {reset_hhmm}"
+        rec["reset_hour_taipei"] = reset_h
         changed = True
 
     if changed or rec.get("active_day") != today_tpe:

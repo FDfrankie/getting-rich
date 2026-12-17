@@ -48,6 +48,36 @@ def test_p356_report_1am_taipei_rollover(tmp_path: Path, monkeypatch) -> None:
     assert rec3["daily_history"]["2026-12-16"]["mined"] == 72
 
 
+def test_default_report_reset_hour_is_1pm_taipei(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("BRAIN_REPORT_RESET_HOUR", raising=False)
+    from notifications.line_bot_handler import (
+        _build_report_glossary,
+        _resolve_brain_report_reset_hour,
+        _update_and_load_cumulative_miner_stats,
+    )
+
+    assert _resolve_brain_report_reset_hour() == 13
+    assert "台北 13:00 自動重計" in _build_report_glossary()
+
+    rec_am = _update_and_load_cumulative_miner_stats(
+        tmp_path,
+        {"batches": 5, "mined": 30, "completed": 25, "seeds_promoted": 2, "accepted": 0, "failed": 1},
+        now_taipei_dt=datetime(2026, 12, 17, 12, 45, tzinfo=TAIPEI_TZ),
+    )
+    assert rec_am["active_day"] == "2026-12-16"
+    assert rec_am["started_at_taipei"] == "2026-12-16 13:00"
+
+    rec_pm = _update_and_load_cumulative_miner_stats(
+        tmp_path,
+        {"batches": 7, "mined": 42, "completed": 35, "seeds_promoted": 3, "accepted": 1, "failed": 1},
+        now_taipei_dt=datetime(2026, 12, 17, 13, 5, tzinfo=TAIPEI_TZ),
+    )
+    assert rec_pm["active_day"] == "2026-12-17"
+    assert rec_pm["started_at_taipei"] == "2026-12-17 13:00"
+    assert rec_pm["totals"]["mined"] == 12
+    assert rec_pm["daily_history"]["2026-12-16"]["mined"] == 30
+
+
 def test_p356_consultant_rules_usa_d0_fundamental_and_risk_neut() -> None:
     from worldquant_brain.consultant_rules import (
         MASTER_30_PYRAMID_BLUEPRINT,
