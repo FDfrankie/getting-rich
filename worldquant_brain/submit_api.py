@@ -1520,6 +1520,16 @@ class BrainSubmitAPIMixin:
                 if _has_cc_tbl
                 else ""
             )
+            if is_consultant_mode_enabled():
+                conn.execute(
+                    """
+                    UPDATE brain_candidate_pool
+                    SET status = 'LOW_VF_STANDBY'
+                    WHERE status = 'PENDING'
+                      AND (COALESCE(sharpe, 0.0) < 1.58 OR COALESCE(fitness, 0.0) < 1.00)
+                      AND created_at < datetime('now', '-2 days')
+                    """
+                )
             conn.execute(
                 f"""
                 UPDATE brain_candidate_pool
@@ -1546,12 +1556,10 @@ class BrainSubmitAPIMixin:
                 WHERE UPPER(COALESCE(q.submit_status, '')) IN ('ARCHIVED', 'CONSULTANT_RESERVE', 'CHECK_REVIEW', 'PENDING')
                   AND UPPER(COALESCE(q.settings_json, '')) NOT LIKE '%QUICK%'
                   AND UPPER(COALESCE(q.settings_json, '')) NOT LIKE '%STAGE1%'
-                  AND (
-                        (COALESCE(q.sharpe, 0.0) >= 1.58 AND COALESCE(q.fitness, 0.0) >= 1.00)
-                        OR (COALESCE(q.sharpe, 0.0) >= 1.00 AND COALESCE(q.fitness, 0.0) >= 0.50)
-                  )
-                  AND COALESCE(q.turnover, 1.0) <= 0.70
-                  AND COALESCE(q.archived_at, datetime('now')) >= datetime('now', '-25 days')
+                  AND COALESCE(q.sharpe, 0.0) >= 1.58
+                  AND COALESCE(q.fitness, 0.0) >= 1.00
+                  AND COALESCE(q.turnover, 1.0) BETWEEN 0.01 AND 0.70
+                  AND COALESCE(q.archived_at, datetime('now')) >= datetime('now', '-6 days')
                   AND q.alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
                 """,
                 (day,),
@@ -1588,8 +1596,8 @@ class BrainSubmitAPIMixin:
         _slot2_min_buffer = max(
             0,
             safe_int(
-                os.getenv("BRAIN_SLOT2_MIN_BUFFER", "0" if os.getenv("PYTEST_CURRENT_TEST") else "5"),
-                5,
+                os.getenv("BRAIN_SLOT2_MIN_BUFFER", "0" if os.getenv("PYTEST_CURRENT_TEST") else "2"),
+                2,
             ),
         )
         if is_consultant_mode_enabled() and _slot2_min_buffer > 0:
@@ -1824,7 +1832,7 @@ class BrainSubmitAPIMixin:
                                 _d["_p221_tier"] = 0
                                 _viable_dicts.append(_d)
                                 _admitted_pp = True
-                        if (not _admitted_pp) and _aid_p and (_fit_d < _p221_fallback_fit or (_sh_d < 1.48 and (_reg_d, _dly_d) not in _p210_themes)):
+                        if (not _admitted_pp) and _aid_p and (_fit_d < _p221_fallback_fit or _sh_d < 1.58):
                             _p221_park_reserve.append(_aid_p)
                     if _p221_park_corr or _p221_park_reserve:
                         try:
@@ -2240,7 +2248,8 @@ class BrainSubmitAPIMixin:
                 _p173_blue_ocean = _p173_reg in ("CHN", "ASI", "JPN", "GLB", "EUR", "IND", "AMR", "GBR", "DEU")
                 _p210_pp_slot2_ok = bool(isinstance(row, dict) and row.get("_p210_active_pp_pure")) and (sh_val >= 1.35) and (fit_val >= 0.85) and (0.01 <= to_val <= 0.35)
                 _p310_efficacy_slot2_ok = bool(isinstance(row, dict) and row.get("_p310_efficacy_slot2_ok"))
-                if not ((_p173_quality_ok and (_p173_comp_gem or _p173_blue_ocean)) or _p210_pp_slot2_ok or _p310_efficacy_slot2_ok):
+                _p394_usa_elite_slot2 = (_p173_reg == "USA") and _p173_quality_ok
+                if not ((_p173_quality_ok and (_p173_comp_gem or _p173_blue_ocean)) or _p210_pp_slot2_ok or _p310_efficacy_slot2_ok or _p394_usa_elite_slot2):
                     continue
 
             if _bronze_reserve_sweep and self._is_consultant_reserve(sh_val, fit_val):
@@ -2367,6 +2376,27 @@ class BrainSubmitAPIMixin:
                     _p315_blocked_pyramids.add((_p315_r_reg, _p315_r_dly, _p315_r_cat))
             elif status_val in ("NEEDS_FULL_SIMULATE", "OLD_SIMULATION") or "OLD_SIMULATION" in str(res.get("error") or "") or "BLOCKED_QUICK_SIM_ONLY" in str(res.get("error") or ""):
                 mutated = True
+                if sh_val >= 1.58 and fit_val >= 1.00 and expr:
+                    try:
+                        from worldquant_brain.reserve_retest_engine import ReserveRetestEngine as _P394RRE
+                        _P394RRE(db_p).seed_jobs(
+                            [
+                                {
+                                    "alpha_id": str(aid),
+                                    "expression": str(expr),
+                                    "sharpe": float(sh_val),
+                                    "fitness": float(fit_val),
+                                    "region": str(_p315_r_reg or "USA"),
+                                    "settings": dict(_p315_r_sett) if isinstance(_p315_r_sett, dict) else {},
+                                }
+                            ],
+                            max_full_retest=1,
+                            max_port_sources=0,
+                            max_ortho_pairs=0,
+                        )
+                        logger.info("[P394_OLD_SIM_AUTO_RESIM] Re-queued expired elite %s (Sharpe=%.2f) for fresh FULL sim", aid, sh_val)
+                    except Exception as _p394_rre_exc:
+                        logger.debug("[P394_OLD_SIM_AUTO_RESIM] requeue skipped for %s: %s", aid, _p394_rre_exc)
                 try:
                     c_exp = open_managed_connection(db_p, timeout=10.0)
                     c_exp.execute("UPDATE brain_candidate_pool SET status = 'EXPIRED_LEGACY' WHERE alpha_id = ?", (aid,))

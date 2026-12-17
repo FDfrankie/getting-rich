@@ -298,7 +298,7 @@ def load_region_field_index(
 
 
 _DATASET_PREFIX_RE = re.compile(
-    r"^(?:(?:fnd|anl|mdl|nws|scl|snt|pv\d+|other|oth|risk|rsk|mac|ins|opt|est|actual|credit)\d*_|(?:historical_volatility|parkinson_volatility|implied_volatility|call_breakeven|put_breakeven|option_breakeven|beginning_cash_balance)(?:_|\b))"
+    r"^(?:(?:fnd|anl|mdl|nws|scl|snt|pv\d+|other|oth|risk|rsk|mac|ins|opt|est|actual|credit)\d*_|(?:historical_volatility|parkinson_volatility|implied_volatility|call_breakeven|put_breakeven|option_breakeven|beginning_cash_balance|bonus_share_rate)(?:_|\b))"
 )
 
 
@@ -349,6 +349,7 @@ class CorrImmuneTracker:
         self.tried_corr_neuts: dict[tuple[str, str], set[str]] = {}
         self.field_corr_fails: Counter[tuple[str, str]] = Counter()
         self.field_submitted: Counter[tuple[str, str]] = Counter()
+        self.field_pending_elites: Counter[tuple[str, str]] = Counter()
         if self.db_path and self.db_path != ":memory:" and Path(self.db_path).exists():
             self.reload()
 
@@ -376,6 +377,7 @@ class CorrImmuneTracker:
         self.tried_corr_neuts.clear()
         self.field_corr_fails.clear()
         self.field_submitted.clear()
+        self.field_pending_elites.clear()
         if not self.db_path or self.db_path == ":memory:" or not Path(self.db_path).exists():
             return
         try:
@@ -406,6 +408,8 @@ class CorrImmuneTracker:
             elif status_u in ("PENDING", "STALE_PENDING_REVIEW"):
                 for rk in regs:
                     self.pending_elite_counts[(rk, csig)] += 1
+                    for f in non_base_fields[:3]:
+                        self.field_pending_elites[(rk, f)] += 1
             elif status_u == "FAILED_CORR":
                 for rk in regs:
                     self.corr_fail_counts[(rk, csig)] += 1
@@ -492,18 +496,28 @@ class CorrImmuneTracker:
         reg_u = str(region or "USA").strip().upper() or "USA"
         csig = core_signal_signature(expr)
         pend_elites = (self.pending_elite_counts.get((reg_u, csig), 0) + self.pending_elite_counts.get(("ANY", csig), 0)) if csig else 0
+        neut_u = str(neutralization or "").strip().upper()
+        novel_neut = bool(neut_u and neut_u not in tried_neuts and neut_u in {"CROWDING", "STATISTICAL", "FAST", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM"})
+        low_e = str(expr or "").lower()
+        has_struct_orth = ("vector_neut(" in low_e) or ("ts_regression(" in low_e) or ("regression_neut(" in low_e)
+        non_base_f = [f for f in extract_data_fields(expr) if f not in UNIVERSAL_BASE_FIELDS]
+        for nf in non_base_f[:3]:
+            nf_fc = self.field_corr_fails.get((reg_u, nf), 0) + self.field_corr_fails.get(("ANY", nf), 0)
+            nf_sub = self.field_submitted.get((reg_u, nf), 0) + self.field_submitted.get(("ANY", nf), 0)
+            nf_pend = self.field_pending_elites.get((reg_u, nf), 0) + self.field_pending_elites.get(("ANY", nf), 0)
+            if (nf_fc >= 4 or nf_sub >= 2 or nf_pend >= 2) and not has_struct_orth:
+                return True, f"OVER_CORRELATED_FIELD({nf}:fc={nf_fc},sub={nf_sub},pend={nf_pend})"
+            if nf_fc >= 8 and not (novel_neut and "vector_neut(" in low_e):
+                return True, f"FIELD_CORR_EXHAUSTED({nf}:{nf_fc})"
         if subs >= 1:
-            if not is_rescue or "vector_neut(" not in str(expr or "").lower():
+            if not is_rescue or "vector_neut(" not in low_e:
                 return True, f"CORE_ALREADY_SUBMITTED({subs})"
         if pend_elites >= 1:
-            low_e = str(expr or "").lower()
             if "vector_neut(" not in low_e and "ts_regression(" not in low_e:
                 return True, f"CORE_PENDING_ELITE_EXISTS({pend_elites})"
         if fails == 0:
             return False, "OK"
         has_orthog = has_orthogonalization_op(expr)
-        neut_u = str(neutralization or "").strip().upper()
-        novel_neut = bool(neut_u and neut_u not in tried_neuts and neut_u in {"CROWDING", "STATISTICAL", "FAST", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM"})
         if not is_rescue:
             if fails >= 1 and not ("vector_neut(" in str(expr or "").lower()):
                 return True, f"CORE_FAILED_CORR({fails})"

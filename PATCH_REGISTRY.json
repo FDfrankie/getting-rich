@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-16T18:09:50.184655+00:00",
-  "head_applied_patch": "P379",
-  "next_patch_id": 380,
+  "updated_at_utc": "2026-12-17T08:14:24.139808+00:00",
+  "head_applied_patch": "P397",
+  "next_patch_id": 398,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v759_clean_quant.json.gz",
     "crypto": "BRAIN_官方知識庫與研究紀錄/crypto_quant_kb_v67.json.gz",
@@ -298,7 +298,25 @@
     "P376",
     "P377",
     "P378",
-    "P379"
+    "P379",
+    "P380",
+    "P381",
+    "P382",
+    "P383",
+    "P384",
+    "P385",
+    "P386",
+    "P387",
+    "P388",
+    "P389",
+    "P390",
+    "P391",
+    "P392",
+    "P393",
+    "P394",
+    "P395",
+    "P396",
+    "P397"
   ],
   "pending_upgrade": null,
   "notes": "Consolidated P245-P287 + child-cancel split retry + gaussian/2X variants + pending pyramid tags + Crypto 20x leg USD SL & tail-vol guard + v230/v454/v675/v687 + Crypto v67 KB.",
@@ -365,9 +383,46 @@
         "crypto_trading/bot_runner.py",
         "tests/test_p378_daily_consolidation_and_upgrades.py"
       ]
-    }
+    },
+    {
+      "id": "P392",
+      "name": "miner_quarantine_persist_and_dead_batch_burn_fix",
+      "applied_at_utc": "2026-12-17T06:06:56.166971+00:00"
+    },
+    {
+      "id": "P393",
+      "name": "fix_daily_stats_reset_hour_zero_wipe",
+      "applied_at_utc": "2026-12-17T06:11:40.585675+00:00"
+    },
+    {
+      "id": "P394",
+      "name": "unblock_submit_resim_and_1k_throughput",
+      "summary": "Unblock 2/2 daily submission quota (lower Slot2 buffer 5->2, allow USA high-Sharpe elites in Slot2, park 42 stale sub-1.58 pending zombies -> LOW_VF_STANDBY, tighten archive backfill to >=1.58 & <=6d, auto-requeue OLD_SIMULATION elites into ReserveRetestEngine), enable immediate startup flush + 60s fast retry, raise Multi-Sim batch cap 6->10 & AlphaFactoryV2 target_usable_per_day 100->1000, expand USA D0 pv/fundamental Expert-gap templates, add double-orthogonal PROD_CORR/CLUSTER_TEST/OLD_SIMULATION rescue mutators, and add idempotent scripts/recompile_kb_runtime_seeds.py.",
+      "applied_at_utc": "2026-12-17T06:43:15.316765+00:00",
+      "files": [
+        "worldquant_brain/submit_api.py",
+        "worldquant_brain/miner_service.py",
+        "worldquant_brain/alpha_factory_v2.py",
+        "worldquant_brain/near_miss_rescuer.py",
+        "scripts/recompile_kb_runtime_seeds.py",
+        "tests/test_p394_unblock_submit_resim_and_1k_throughput.py"
+      ]
+    },
+    {
+      "id": "P396",
+      "name": "lifo_10batch_and_zombie_purge",
+      "summary": "Enforce strict LIFO early-exit in ai_tuned_pool_loader.py (1-2 newest batch files scanned instead of all same-day files, exact 10000-bf_idx freshness rank), remove all 7 hardcoded min(eff_batch, 6) caps in miner_service.py to unlock full 10/10 Multi-Sim batches and raise ai_streak cap 2->3, and add atomic immediate_write SQL zombie purge in submit_api.py to cleanly park stale sub-1.58/sub-1.00 PENDING rows into LOW_VF_STANDBY.",
+      "applied_at_utc": "2026-12-17T07:32:39.992545+00:00",
+      "files": [
+        "worldquant_brain/ai_tuned_pool_loader.py",
+        "worldquant_brain/miner_service.py",
+        "worldquant_brain/submit_api.py",
+        "tests/test_p396_lifo_10batch_and_zombie_purge.py"
+      ]
+    },
+    "P397"
   ],
-  "latest_patch_id": "P331",
+  "latest_patch_id": "P397",
   "last_updated": "2026-12-15T13:48:00.879443+00:00",
   "kb_query_cli": "scripts/kb_pipeline.py",
   "ai_entry_rule": "Read AGENTS.md + docs/QUANT_OPS_RUNBOOK.md and query full KBs on demand via python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8 (never open raw .json.gz)",
@@ -380,7 +435,8 @@
     "P347": "BRAIN 3-in-1 root upgrade (v2): (1) Stage-1 QUICK pre-filter blocking doomed IS_LADDER/2Y/ROBUST_UNIVERSE candidates from wasting FULL workers; (2) cross-region SELF_CORRELATION AST/token dedup in AlphaFactoryV2._passes_diversity_guard; (3) reserve >=2 USA D0 exploration slots when USA D0 pv/fundamental themes remain uncovered for Expert promotion",
     "P350": "Add post-restart LINE completion notification: after schedule_detached_full_restart finishes running watchdog_check.ps1, invoke push_restart_complete_notice to verify local webhook health, read PATCH_REGISTRY.json head version, and push a completion confirmation to LINE",
     "P351": "Fix 5.28 alphas/batch underfill: (1) add Stage-1 overflow dataset pass in alpha_factory_v2.py when top-3 chosen_datasets are exhausted by corr/dedup filters; (2) add post-dedup homogeneous top-up for _is_afv2_managed QUICK/FULL batches in miner_service.py so every Multi-Sim dispatch packs to 8-10 alphas",
-    "P352": "Autonomous GP Grammar Synthesizer & Cross-Region Porting Engine: (1) add worldquant_brain/gp_alpha_synthesizer.py generating novel Power-Pool-compliant (<=8 ops, <=3 fields) FastExpr trees via typed grammar + genetic crossover/mutation backed by SQLite afv2_gp_elites Hall of Fame; (2) wire 50% GP-synthesized/evolved slots into AlphaFactoryV2._build_stage1_discovery_batch; (3) auto-port strong/winning alphas across unlocked blue-ocean regions (EUR/GBR/IND/GLB/ASI/JPN/USA) inside AlphaFactoryV2.ingest_results"
+    "P352": "Autonomous GP Grammar Synthesizer & Cross-Region Porting Engine: (1) add worldquant_brain/gp_alpha_synthesizer.py generating novel Power-Pool-compliant (<=8 ops, <=3 fields) FastExpr trees via typed grammar + genetic crossover/mutation backed by SQLite afv2_gp_elites Hall of Fame; (2) wire 50% GP-synthesized/evolved slots into AlphaFactoryV2._build_stage1_discovery_batch; (3) auto-port strong/winning alphas across unlocked blue-ocean regions (EUR/GBR/IND/GLB/ASI/JPN/USA) inside AlphaFactoryV2.ingest_results",
+    "P397": "Unlock full 8x10 Consultant Multi-Sim concurrency (BRAIN_MAX_CONCURRENT_MULTISIMS default 4->8, _init_cap 3->6, _max_full_inflight 3/4 cap) and add Cloud AI Pool stats line to LINE profit report."
   },
   "updated_at_taipei": "2026-12-16 19:51:46+08:00"
 }

@@ -431,3 +431,59 @@ def test_corr_immune_blocks_pending_elite_clones_and_reserve_preserves_sparse_ba
         for j in nm_jobs
     }
     assert len(sigs) == 1
+
+
+def test_over_correlated_field_and_high_fit_turnover_rescue_and_cat_field_guard(tmp_path: Path) -> None:
+    import sqlite3
+    from worldquant_brain.alpha_factory_v2 import is_usable_numeric_field
+    from worldquant_brain.corr_immune import CorrImmuneTracker
+    from worldquant_brain.near_miss_rescuer import load_near_miss_rescue_batch
+
+    assert is_usable_numeric_field("mdl313_sector") is False
+    assert is_usable_numeric_field("pv109_min_increment") is False
+    assert is_usable_numeric_field("mdl176_energy_efficiency") is True
+
+    db_p = tmp_path / "vault.db"
+    with sqlite3.connect(db_p) as conn:
+        conn.execute(
+            """CREATE TABLE brain_candidate_pool (
+                alpha_id TEXT PRIMARY KEY, expression TEXT NOT NULL, sharpe REAL NOT NULL,
+                fitness REAL NOT NULL, turnover REAL NOT NULL, status TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            """CREATE TABLE funnel_reference_db (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                alpha_id TEXT, expression TEXT, sharpe REAL, fitness REAL, turnover REAL,
+                settings_json TEXT, outcome TEXT, reason TEXT, updated_at TEXT, created_at TEXT
+            )"""
+        )
+        for idx in range(4):
+            conn.execute(
+                "INSERT INTO funnel_reference_db (alpha_id, expression, sharpe, fitness, turnover, settings_json, outcome, reason, updated_at, created_at) "
+                "VALUES (?, ?, 2.0, 1.4, 0.10, ?, 'FAILED_CORR', 'PROD_CORRELATION', datetime('now'), datetime('now'))",
+                (f"FC_{idx}", f"group_rank(ts_scale(pv13_revere_key_sector_total, {10 + idx}), industry)", json.dumps({"region": "USA"})),
+            )
+        conn.execute(
+            "INSERT INTO funnel_reference_db (alpha_id, expression, sharpe, fitness, turnover, settings_json, outcome, reason, updated_at, created_at) "
+            "VALUES ('HF_TO', 'rank(ts_delta(close, 3))', 2.29, 2.59, 0.45, ?, 'REJECTED', 'TURNOVER_ABOVE_VALUE_FACTOR(0.446>0.35)', datetime('now'), datetime('now'))",
+            (json.dumps({"region": "CHN", "universe": "TOP2000U", "delay": 1}),),
+        )
+        conn.commit()
+
+    tracker = CorrImmuneTracker(db_p)
+    blk_f, rsn_f = tracker.should_block_candidate("USA", "0.5 * group_rank(ts_zscore(pv13_revere_key_sector_total, 20), subindustry)", is_rescue=True)
+    blk_v, _ = tracker.should_block_candidate("USA", "vector_neut(group_rank(ts_zscore(pv13_revere_key_sector_total, 20), subindustry), rank(returns))", is_rescue=True, neutralization="CROWDING")
+    assert blk_f is True and "OVER_CORRELATED_FIELD" in rsn_f
+    assert blk_v is False
+
+    jobs = load_near_miss_rescue_batch(db_p, limit=6, min_sharpe=1.30, min_fitness=0.70, homogeneous_region=False)
+    assert any(j["region"] == "CHN" and "ts_decay_linear" in j["expression"] for j in jobs)
+
+    from worldquant_brain.alpha_factory_v2 import _arch_tail_gauss_neut, _pp_tail_vneut
+    from worldquant_brain.near_miss_rescuer import build_near_miss_rescue_mutations
+    assert "tail(" not in _arch_tail_gauss_neut("anl4_eps", "subindustry", 20, "ASI")[0]
+    assert "tail(" not in _pp_tail_vneut("anl4_eps", "subindustry", 20, "ASI")[0]
+    assert "tail(" in _pp_tail_vneut("anl4_eps", "subindustry", 20, "USA")[0]
+    asi_muts = build_near_miss_rescue_mutations("rank(close)", region="ASI", fail_reason="CONCENTRATED_WEIGHT")
+    assert all("tail(" not in m["expression"] for m in asi_muts)

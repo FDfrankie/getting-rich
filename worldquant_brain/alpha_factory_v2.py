@@ -65,7 +65,10 @@ GOLD_OPERATORS: frozenset[str] = get_effective_gold_operators() | {"ts_decay_exp
 _BAD_FIELD_SUBSTRS: tuple[str, ...] = (
     "_is_active", "_filer", "_status", "_flag", "company_is_active", "_id", "_code",
     "_name", "_desc", "_text", "_date", "_currency", "_country", "_ticker", "_cusip",
-    "_isin", "_sedol", "_cik", "_url", "_source", "_headline", "_body", "_title",
+    "_isin", "_sedol", "_cik", "_url", "_source", "_headline", "_body", "_title", "_increment",
+)
+_CAT_FIELD_SUFFIXES: tuple[str, ...] = (
+    "_sector", "_industry", "_subindustry", "_country", "_exchange", "_cluster", "_group", "_bucket",
 )
 
 _HIGH_RELIABILITY_DS_PREFIXES: tuple[str, ...] = (
@@ -198,6 +201,8 @@ def is_usable_numeric_field(raw_field: str) -> bool:
         return False
     if any(low.endswith(s) or s in low for s in _BAD_FIELD_SUBSTRS):
         return False
+    if any(low.endswith(suf) for suf in _CAT_FIELD_SUFFIXES):
+        return False
     return True
 
 
@@ -305,16 +310,22 @@ def _arch_vneut_trunc_hump(x: str, grp: str, win: int, reg: str) -> tuple[str, i
 
 
 def _arch_tail_gauss_neut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
-    return f"group_neutralize(tail(quantile(group_rank({x}, {grp}), driver=gaussian, sigma=1.0), lower=-0.35, upper=0.35, newval=0), {grp})", 4
+    if str(reg or "").strip().upper() == "USA":
+        return f"group_neutralize(tail(quantile(group_rank({x}, {grp}), driver=gaussian, sigma=1.0), lower=-0.35, upper=0.35, newval=0), {grp})", 4
+    return f"group_neutralize(winsorize(quantile(group_rank({x}, {grp}), driver=gaussian, sigma=1.0), std=3.0), {grp})", 4
 
 
 def _arch_tail_orthog_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
     orth_op = get_orthogonal_operator()
-    return f"hump(group_neutralize({orth_op}(tail(rank({x}), lower=0.35, upper=0.65, newval=0), rank(returns)), {grp}), hump=0.002)", 4
+    if str(reg or "").strip().upper() == "USA":
+        return f"hump(group_neutralize({orth_op}(tail(rank({x}), lower=0.35, upper=0.65, newval=0), rank(returns)), {grp}), hump=0.002)", 4
+    return f"hump(group_neutralize({orth_op}(winsorize(rank({x}), std=3.0), rank(returns)), {grp}), hump=0.002)", 4
 
 
 def _arch_vec_tail_dispersion(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
-    return f"winsorize(group_neutralize(tail(group_rank(ts_zscore({x}, {win}), {grp}), lower=0.30, upper=0.70, newval=0), {grp}), std=3.0)", 6
+    if str(reg or "").strip().upper() == "USA":
+        return f"winsorize(group_neutralize(tail(group_rank(ts_zscore({x}, {win}), {grp}), lower=0.30, upper=0.70, newval=0), {grp}), std=3.0)", 6
+    return f"winsorize(group_neutralize(group_rank(ts_zscore({x}, {win}), {grp}), {grp}), std=3.0)", 6
 
 
 def _pp_grp_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
@@ -343,7 +354,9 @@ def _pp_target_tvr_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int
 
 def _pp_tail_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
     orth_op = get_orthogonal_operator()
-    return f"group_rank({orth_op}(tail(rank({x}), lower=0.35, upper=0.65, newval=0), returns), {grp})", 4
+    if str(reg or "").strip().upper() == "USA":
+        return f"group_rank({orth_op}(tail(rank({x}), lower=0.35, upper=0.65, newval=0), returns), {grp})", 4
+    return f"group_rank({orth_op}(winsorize(rank({x}), std=3.0), returns), {grp})", 4
 
 
 POWER_POOL_ORTHO_ARCHETYPES: tuple[tuple[str, Callable[[str, str, int, str], tuple[str, int]]], ...] = (
@@ -491,6 +504,10 @@ USA_D0_PV_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("D0_PV_RANGE_REV", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(rank((close - open) / (high - low + 0.0001)), std=3.0), rank(cap)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.16)"),
     ("D0_PV_AMIHUD_TW", "trade_when(greater(volume, ts_mean(volume, 20)), group_neutralize(ts_decay_linear(-ts_zscore(abs(returns) / (volume * close + 1.0), 20), 4), industry), -1)"),
     ("D0_PV_TAIL_GAP", "hump(group_neutralize(vector_neut(tail(rank((close - vwap) / (high - low + 0.0001)), lower=0.30, upper=0.70, newval=0), rank(returns)), subindustry), hump=0.002)"),
+    ("D0_PV_P394_ORTHO_VWAP", "hump(group_neutralize(vector_neut(vector_neut(winsorize(rank(ts_zscore((vwap - close) / (high - low + 0.0001), 20)), std=3.0), rank(ts_mean(returns, 20))), rank(ts_std_dev(returns, 20))), subindustry), hump=0.008)"),
+    ("D0_PV_P394_SKEW_DECAY", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(rank(-ts_skewness(returns, 20)), std=3.0), rank(log(cap + 1.0))), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
+    ("D0_PV_P394_VOL_IMPULSE", "hump(group_neutralize(vector_neut(winsorize(rank(ts_corr(rank(volume), rank(close - open), 10)), std=3.0), rank(returns)), subindustry), hump=0.008)"),
+    ("D0_PV_P394_LIQ_RESID", "trade_when(greater(volume, adv20), hump(group_neutralize(vector_neut(winsorize(rank(ts_delta(vwap / (close + 0.0001), 5)), std=3.0), rank(ts_std_dev(returns, 20))), industry), hump=0.008), -1)"),
 )
 
 USA_D0_FUND_TEMPLATES: tuple[tuple[str, str], ...] = (
@@ -500,6 +517,10 @@ USA_D0_FUND_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("D0_FND_CSHO_COGS", "ts_target_tvr_decay(group_neutralize(vector_neut(group_rank(ts_rank(ts_backfill(fnd6_cogs, 60) / (abs(ts_backfill(fnd6_csho, 60) * close) + 1.0), 63), subindustry), rank(returns)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
     ("D0_FND_GENERIC_VNEUT", "hump(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore({x}, 40), subindustry), std=3.5), rank(returns)), industry), hump=0.002)"),
     ("D0_FND_GENERIC_TW", "trade_when(greater(volume, ts_mean(volume, 20)), ts_target_tvr_decay(group_neutralize(vector_neut(rank({x}), rank(cap)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.14), -1)"),
+    ("D0_FND_P394_OANCF_AT", "hump(group_neutralize(vector_neut(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(fnd6_oancf, 60) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), 63), subindustry), std=3.0), rank(ts_mean(returns, 20))), rank(cap)), subindustry), hump=0.008)"),
+    ("D0_FND_P394_EB_SALE", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_rank(ts_backfill(fnd6_ebitda, 60) / (abs(ts_backfill(fnd6_sale, 60)) + 1.0), 63), subindustry), std=3.0), rank(returns)), industry), lambda_min=0, lambda_max=1, target_tvr=0.12)"),
+    ("D0_FND_P394_INV_COGS", "hump(group_neutralize(vector_neut(winsorize(group_rank(-ts_delta(ts_backfill(fnd6_invt, 60) / (abs(ts_backfill(fnd6_cogs, 60)) + 1.0), 63), subindustry), std=3.0), rank(ts_std_dev(returns, 20))), subindustry), hump=0.008)"),
+    ("D0_FND_P394_DEBT_EFF", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore((ts_backfill(fnd6_che, 60) - ts_backfill(fnd6_dltt, 60)) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), 120), industry), std=3.0), rank(log(cap + 1.0))), industry), lambda_min=0, lambda_max=1, target_tvr=0.12)"),
 )
 
 _SCARCE_PRIORITY_DATASETS: frozenset[str] = frozenset({
@@ -782,7 +803,7 @@ class AlphaFactoryV2:
         db_path: str | Path,
         *,
         batch_size: int = 10,
-        target_usable_per_day: int = 100,
+        target_usable_per_day: int = 1000,
         min_full_coalesce: int = 8,
     ) -> None:
         self.db_path = Path(db_path)
@@ -1948,6 +1969,16 @@ class AlphaFactoryV2:
                 for combo_idx, (ds_a, ds_b) in enumerate(_pair_combos):
                     if pw_added >= pw_target or len(batch) >= lim:
                         break
+                    _pair_key = _combine_dataset_pair(ds_a, ds_b)
+                    _pair_arm = conn.execute(
+                        "SELECT SUM(pulls), SUM(hits) FROM afv2_bandit_arms WHERE region = ? AND dataset_id = ?",
+                        (reg_u, _pair_key),
+                    ).fetchone()
+                    if _pair_arm and int(_pair_arm[0] or 0) >= 12 and int(_pair_arm[1] or 0) == 0:
+                        if ds_b != "pv1":
+                            ds_b = "pv1"
+                        else:
+                            continue
                     f_a_list = list(valid_ds.get(ds_a) or [])
                     f_b_raw = valid_ds.get(ds_b) or (["close", "vwap", "volume", "returns", "cap"] if ds_b == "pv1" else [])
                     f_b_list = list(f_b_raw)
@@ -2491,7 +2522,7 @@ class AlphaFactoryV2:
         try:
             with self._connect() as conn:
                 row = conn.execute(
-                    f"SELECT 1 FROM afv2_queue WHERE status = 'PENDING' AND queue_type = 'FULL_PROMOTE' AND UPPER(region) IN ({placeholders}) LIMIT 1",
+                    f"SELECT 1 FROM afv2_queue WHERE status = 'PENDING' AND queue_type = 'FULL_PROMOTE' AND priority >= 180.0 AND UPPER(region) IN ({placeholders}) LIMIT 1",
                     active_regs,
                 ).fetchone()
                 return row is not None

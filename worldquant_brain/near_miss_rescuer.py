@@ -131,6 +131,8 @@ def build_near_miss_rescue_mutations(
         if tvr_val > 0.30:
             if "ts_decay_linear(" not in expr:
                 out.append({"strategy": "tvr_decay8_trunc05", "expression": f"ts_decay_linear(({expr}), 8)", "decay": 8, "truncation": 0.05})
+                if sh_val >= 1.58:
+                    out.append({"strategy": "tvr_decay10_trunc04", "expression": f"ts_decay_linear(({expr}), 10)", "decay": 10, "truncation": 0.04})
             elif not _has_tvr_wrap:
                 out.append({"strategy": "tvr_decay8_trunc05", "expression": f"hump(({expr}), hump=0.015)", "decay": 8, "truncation": 0.05})
         if not _has_tvr_wrap:
@@ -144,7 +146,7 @@ def build_near_miss_rescue_mutations(
             out.append({"strategy": "check_winsorize_trunc04", "expression": f"winsorize(({expr}), std=3)", "neutralization": alt_neut, "truncation": 0.04})
         else:
             out.append({"strategy": "check_trunc03_altneut", "expression": expr, "neutralization": alt_neut, "truncation": 0.03})
-        if "CONCENTRAT" in reason_u and "tail(" not in expr.lower():
+        if "CONCENTRAT" in reason_u and "tail(" not in expr.lower() and reg_u == "USA":
             _tail_inner = expr if "vector_neut(" in expr.lower() else f"winsorize(rank({expr}), std=2.5)"
             out.append(
                 {
@@ -169,6 +171,20 @@ def build_near_miss_rescue_mutations(
             }
         )
 
+    if "OLD_SIMULATION" in reason_u:
+        out.append({"strategy": "old_sim_fresh_resim", "expression": expr})
+
+    if "CLUSTER" in reason_u:
+        cl_neut = "STATISTICAL" if reg_u in {"USA", "GBR", "EUR", "JPN"} else "CROWDING"
+        out.append(
+            {
+                "strategy": "corr_cluster_stat_decay8",
+                "expression": f"ts_decay_linear(({expr}), 8)" if "ts_decay_linear(" not in expr else expr,
+                "neutralization": cl_neut,
+                "truncation": 0.04,
+            }
+        )
+
     if is_corr_fail:
         corr_neut = "STATISTICAL" if reg_u in {"USA", "GBR", "EUR", "JPN"} else "CROWDING"
         out.append({"strategy": "corr_neut_ortho", "expression": expr, "neutralization": corr_neut})
@@ -187,6 +203,16 @@ def build_near_miss_rescue_mutations(
             )
         if "ts_regression(" not in expr:
             out.append({"strategy": "corr_tsreg_returns", "expression": f"ts_regression(({expr}), returns, 120, rettype=0)"})
+        if "vector_neut(vector_neut(" not in expr:
+            _dbl_neut = "REVERSION_AND_MOMENTUM" if corr_neut == "CROWDING" else corr_neut
+            out.append(
+                {
+                    "strategy": "corr_double_vneut_mom_vol",
+                    "expression": f"hump(group_neutralize(vector_neut(vector_neut(winsorize(rank({expr}), std=3.0), rank(ts_mean(returns, 20))), rank(ts_std_dev(returns, 20))), subindustry), hump=0.008)",
+                    "neutralization": _dbl_neut,
+                    "truncation": 0.05,
+                }
+            )
     if (is_corr_fail or sh_val >= 1.45) and "vector_neut(" not in expr:
         out.append(
             {
@@ -295,23 +321,26 @@ def load_near_miss_rescue_batch(
             f_cols = {r[1] for r in conn.execute("PRAGMA table_info(funnel_reference_db)").fetchall()}
             _ts_col = "updated_at" if "updated_at" in f_cols else ("created_at" if "created_at" in f_cols else "")
             f_recency = f"(CASE WHEN COALESCE({_ts_col}, '') >= datetime('now', '-14 days') THEN 0 ELSE 1 END) ASC, " if _ts_col else ""
+            _rsn_sel = "COALESCE(reason, '')" if "reason" in f_cols else "''"
+            _out_sel = "COALESCE(outcome, '')" if "outcome" in f_cols else "''"
             ref_rows = conn.execute(
                 f"""
-                SELECT expression, sharpe, fitness, turnover, settings_json, outcome
+                SELECT expression, sharpe, fitness, turnover, settings_json, {_out_sel}, {_rsn_sel}
                 FROM funnel_reference_db
                 WHERE sharpe IS NOT NULL AND fitness IS NOT NULL
-                  AND ((sharpe >= ? AND fitness >= ? AND fitness < 1.05)
+                  AND ((sharpe >= ? AND fitness >= ?)
                        OR (sharpe <= -1.35 AND fitness <= -0.75))
-                  AND UPPER(COALESCE(outcome, '')) NOT IN ('PASSED', 'SUBMITTED')
-                ORDER BY {f_recency}ABS(sharpe) DESC, ABS(fitness) DESC
+                  AND UPPER({_out_sel}) NOT IN ('PASSED', 'SUBMITTED')
+                ORDER BY {f_recency}(CASE WHEN ABS(sharpe) >= 1.58 AND ABS(fitness) >= 1.00 THEN 0 ELSE 1 END) ASC, ABS(sharpe) DESC, ABS(fitness) DESC
                 LIMIT ?
                 """,
                 (float(min_sharpe), float(min_fitness), row_cap),
             ).fetchall()
-            for rexpr, rsh, rfit, rtv, rsj, routc in ref_rows:
+            for rexpr, rsh, rfit, rtv, rsj, routc, r_rsn in ref_rows:
                 r_reg, r_sett = _extract_region_and_settings(rsj, fallback_region="USA")
                 if r_reg != "AMR":
-                    src_rows.append((str(rexpr or ""), float(rsh or 0.0), float(rfit or 0.0), float(rtv or 0.20), r_reg, str(routc or ""), r_sett))
+                    _comb_rsn = f"{routc};{r_rsn}" if r_rsn else str(routc or "")
+                    src_rows.append((str(rexpr or ""), float(rsh or 0.0), float(rfit or 0.0), float(rtv or 0.20), r_reg, _comb_rsn, r_sett))
 
         if "alphas" in tables:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(alphas)").fetchall()}

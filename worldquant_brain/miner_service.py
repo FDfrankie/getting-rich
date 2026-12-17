@@ -212,10 +212,11 @@ def _backfill_archived_elites_into_pending(
             "archived_at" if "archived_at" in q_cols else "'' AS archived_at",
         ]
         where_st = "UPPER(COALESCE(submit_status, '')) IN ('ARCHIVED', 'CONSULTANT_RESERVE')" if "submit_status" in q_cols else "1=1"
-        order_expr = "CASE WHEN COALESCE(archived_at, '') >= date('now', '-14 days') THEN 0 ELSE 1 END, COALESCE(sharpe, 0) DESC, COALESCE(fitness, 0) DESC" if "archived_at" in q_cols else "COALESCE(sharpe, 0) DESC, COALESCE(fitness, 0) DESC"
+        order_expr = "CASE WHEN COALESCE(archived_at, '') >= date('now', '-6 days') THEN 0 ELSE 1 END, COALESCE(sharpe, 0) DESC, COALESCE(fitness, 0) DESC" if "archived_at" in q_cols else "COALESCE(sharpe, 0) DESC, COALESCE(fitness, 0) DESC"
+        fresh_guard = "AND COALESCE(archived_at, datetime('now')) >= datetime('now', '-6 days') " if "archived_at" in q_cols else ""
         q_rows = conn.execute(
             f"SELECT {', '.join(sel_cols)} FROM qualified_alpha_archive "
-            f"WHERE {where_st} AND COALESCE(sharpe, 0) >= 1.58 AND COALESCE(fitness, 0) >= 1.0 "
+            f"WHERE {where_st} {fresh_guard}AND COALESCE(sharpe, 0) >= 1.58 AND COALESCE(fitness, 0) >= 1.0 "
             f"  AND COALESCE(turnover, 0) >= 0.01 AND COALESCE(turnover, 0) <= 0.70 "
             f"ORDER BY {order_expr} LIMIT 120"
         ).fetchall()
@@ -1439,7 +1440,7 @@ def run_headless_miner(
         return stats
 
     eff_workers = max(1, int(num_workers))
-    _safe_sim_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "6") or "6")))
+    _safe_sim_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
     eff_batch = max(2, min(_safe_sim_cap, int(batch_size)))
     infinite = float(duration_minutes) <= 0.0
     deadline = float("inf") if infinite else (time.monotonic() + max(0.05, float(duration_minutes)) * 60.0)
@@ -2133,12 +2134,12 @@ def run_headless_miner(
                         _known_bad_exact.add((_kr, _ke_n))
     except Exception:
         pass
-    _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "4") or "4")))
-    _init_cap = min(3, _max_ms_cap)
+    _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "8") or "8")))
+    _init_cap = min(6, _max_ms_cap)
     if get_bool_env("BRAIN_ALPHA_FACTORY_V2", default=True) and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             from worldquant_brain.alpha_factory_v2 import AlphaFactoryV2, get_active_regions as _afv2_active_regs
-            _afv2_holder["engine"] = AlphaFactoryV2(vault.db_path, batch_size=eff_batch, target_usable_per_day=100)
+            _afv2_holder["engine"] = AlphaFactoryV2(vault.db_path, batch_size=eff_batch, target_usable_per_day=1000)
             _afv2_cat = load_region_fields_cache(ttl_seconds=86400 * 7) or {}
             for _rg0 in _afv2_active_regs():
                 _hyd = hydrate_region_datasets_from_catalog(_rg0)
@@ -2379,7 +2380,7 @@ def run_headless_miner(
             return
         _p315_last_sum = stats.get("last_flush_summary") if isinstance(stats.get("last_flush_summary"), dict) else {}
         _p315_fast_retry = _p315_last_sum.get("note") == "ZERO_SUBMITTED"
-        _p315_cooldown = float(os.getenv("BRAIN_FLUSH_RETRY_SEC", "120.0") or "120.0") if _p315_fast_retry else 300.0
+        _p315_cooldown = float(os.getenv("BRAIN_FLUSH_RETRY_SEC", "60.0") or "60.0") if _p315_fast_retry else 180.0
         with _flush_state["lock"]:
             if _flush_state["running"] or (time.monotonic() - float(_flush_state["last_ts"])) < _p315_cooldown:
                 return
@@ -2403,6 +2404,8 @@ def run_headless_miner(
         except Exception as _fexc:
             print(f"[FLUSH_STARTUP_ERROR] {_fexc}")
             time.sleep(1.0)
+    elif auto_submit:
+        _trigger_async_flush_if_due()
     _dispatch_seen_exact: set[tuple[Any, ...]] = set()
     _dispatch_recent_canon: dict[tuple[str, str, str], float] = {}
     try:
@@ -2949,7 +2952,7 @@ def run_headless_miner(
                                 time.sleep(min(5.0, float(_p246_dec["sleep_sec"])))
                         _dispatched_turn = int(_producer_rr.get("dispatched_batches", 0))
                         _active_full_count = sum(1 for _mf in in_flight if in_flight_modes.get(_mf) == "FULL")
-                        _max_full_inflight = max(2, (dispatch_cap + 1) // 2) if dispatch_cap >= 3 else 1
+                        _max_full_inflight = max(2, (dispatch_cap * 3) // 4) if dispatch_cap >= 3 else 1
                         _afv2_eng_ref = _afv2_holder.get("engine")
                         _has_pending_full_promo = bool(
                             _afv2_eng_ref is not None
@@ -2959,7 +2962,7 @@ def run_headless_miner(
                         _allow_ai_tuned_turn = (
                             (datasets is None)
                             and (not _has_pending_full_promo)
-                            and (_producer_rr["ai_streak"] < 2)
+                            and (_producer_rr["ai_streak"] < 3)
                             and ((_dispatched_turn % 2 == 0) or _daily_sim_guard["conserve_mode"])
                             and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"])
                         )
@@ -2995,15 +2998,15 @@ def run_headless_miner(
                                 if _has_fresh_ai_batch or (not _ai_glob_cold) or (_dispatched_turn % 16 == 15):
                                     _ai_tuned_b = load_ai_tuned_pool_batch(
                                         vault.db_path,
-                                        limit=min(eff_batch, 6),
-                                        exclude_regions=([] if (_has_fresh_ai_batch or (_dispatched_turn % 16 == 15)) else _cold_ai_regs),
+                                        limit=eff_batch,
+                                        exclude_regions=([] if (_dispatched_turn % 16 == 15) else _cold_ai_regs),
                                     )
                                 else:
                                     _ai_tuned_b = []
                                 if _ai_tuned_b:
                                     batch = _ai_tuned_b
                                     _producer_rr["ai_streak"] += 1
-                                    _ai_pad_cap = min(eff_batch, 6)
+                                    _ai_pad_cap = eff_batch
                                     if len(batch) < _ai_pad_cap and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
                                         try:
                                             _p249_cat = _afv2_holder.get("catalog") or {}
@@ -3033,7 +3036,7 @@ def run_headless_miner(
                         ):
                             try:
                                 _rre_b = reserve_retest_engine.pop_next_batch(
-                                    batch_size=min(eff_batch, 6),
+                                    batch_size=eff_batch,
                                     job_types=("RESERVE_FULL_RETEST", "RESERVE_ORTHO_EVOLVE"),
                                 )
                                 if _rre_b:
@@ -3050,13 +3053,13 @@ def run_headless_miner(
                             and not _has_pending_full_promo
                             and (datasets is None or not os.getenv("PYTEST_CURRENT_TEST"))
                             and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"])
-                            and (_dispatched_turn % 2 == 0)
+                            and (_dispatched_turn % 2 == 1)
                         ):
                             try:
                                 from worldquant_brain.near_miss_rescuer import load_near_miss_rescue_batch
                                 _nm_pre = load_near_miss_rescue_batch(
                                     vault.db_path,
-                                    limit=min(eff_batch, 6),
+                                    limit=eff_batch,
                                     min_sharpe=1.40,
                                     min_fitness=0.80,
                                     homogeneous_region=True,
@@ -3125,7 +3128,7 @@ def run_headless_miner(
                                 _excl_locked_fb = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG", "AMR")
                                 _pre_b = pop_prescreened_batch(
                                     vault.db_path,
-                                    batch_size=min(eff_batch, 6),
+                                    batch_size=eff_batch,
                                     min_sharpe=1.40,
                                     min_fitness=1.05,
                                     exclude_regions=_excl_locked_fb,
@@ -3213,7 +3216,7 @@ def run_headless_miner(
                                 _excl_locked_fb2 = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG", "AMR")
                                 _pre_b_fb = pop_prescreened_batch(
                                     vault.db_path,
-                                    batch_size=min(eff_batch, 6),
+                                    batch_size=eff_batch,
                                     min_sharpe=1.35,
                                     min_fitness=1.00,
                                     exclude_regions=_excl_locked_fb2,
@@ -3259,7 +3262,7 @@ def run_headless_miner(
                         if not batch and not _allow_ai_tuned_turn and (_dispatched_turn % 20 == 19):
                             try:
                                 from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
-                                _ai_fb_b = load_ai_tuned_pool_batch(vault.db_path, limit=min(eff_batch, 6))
+                                _ai_fb_b = load_ai_tuned_pool_batch(vault.db_path, limit=eff_batch)
                                 if _ai_fb_b:
                                     batch = _ai_fb_b
                             except Exception:

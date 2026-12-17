@@ -64,6 +64,7 @@ def _infer_region_from_expression(expr: str, explicit_region: str | None) -> str
         or "oth370_" in ns
         or "datayes_china" in ns
         or "beginning_cash_balance" in ns
+        or "bonus_share_rate" in ns
     ):
         return "CHN"
     if re.search(r"\b[a-z0-9_]+_jp\b", raw.lower()):

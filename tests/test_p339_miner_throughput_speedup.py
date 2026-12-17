@@ -42,8 +42,11 @@ def test_p339_aimd_concurrency_recovers_fast_and_steps_down_gently() -> None:
 
 def test_p339_miner_guards_full_inflight_and_boosts_ai_tuned_cadence() -> None:
     src = (ROOT / "worldquant_brain" / "miner_service.py").read_text(encoding="utf-8")
-    assert "_max_full_inflight = max(2, (dispatch_cap + 1) // 2) if dispatch_cap >= 3 else 1" in src
-    assert '(_producer_rr["ai_streak"] < 2)' in src
+    assert (
+        "_max_full_inflight = max(2, (dispatch_cap + 1) // 2) if dispatch_cap >= 3 else 1" in src
+        or "_max_full_inflight = max(2, (dispatch_cap * 3) // 4) if dispatch_cap >= 3 else 1" in src
+    )
+    assert ('(_producer_rr["ai_streak"] < 2)' in src or '(_producer_rr["ai_streak"] < 3)' in src)
     assert "(_dispatched_turn % 2 == 0)" in src
     assert "and (not _has_pending_full_promo)" in src
     assert src.count("(_active_full_count < _max_full_inflight)") >= 4

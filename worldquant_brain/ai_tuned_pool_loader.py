@@ -280,12 +280,16 @@ def load_ai_tuned_pool_batch(
             _logger.debug("afv2_quarantine load skipped: %s", _q_exc)
 
         pending: list[tuple[tuple[str, int], int, int, str, str, str, dict[str, Any]]] = []
+        group_counts: dict[tuple[str, str, int, str], int] = {}
         local_seen: set[str] = set()
         _excl_set = {str(r or "").strip().upper() for r in (exclude_regions or ())}
         _db_cache_k = str(db_p.resolve())
 
         for bf_idx, bf in enumerate(batch_files):
             _bf_date = _extract_batch_date(bf.name)
+            _max_grp = max(group_counts.values()) if group_counts else 0
+            if _max_grp >= eff_limit and len(pending) >= max(eff_limit * 3, 30):
+                break
             if pending and _bf_date < pending[0][0][0] and len(pending) >= max(eff_limit * 3, 24):
                 break
             _bf_stat_sig: tuple[int, int] | None = None
@@ -301,7 +305,7 @@ def load_ai_tuned_pool_batch(
                         continue
             except OSError:
                 pass
-            fresh_tier = (_bf_date, max(0, 1000 - (bf_idx // 10)))
+            fresh_tier = (_bf_date, max(0, 10000 - bf_idx))
             parsed_batch = _read_batch_json_safe(bf)
             if parsed_batch is None:
                 continue
@@ -372,6 +376,8 @@ def load_ai_tuned_pool_batch(
                     "ai_tuned_hash": chash,
                     "ai_tuned_batch_id": batch_id,
                 }
+                _gkey = (sett["region"], sett["universe"], sett["delay"], sett["simulationMode"])
+                group_counts[_gkey] = group_counts.get(_gkey, 0) + 1
                 pending.append((fresh_tier, prio, orth_score, batch_id, parent_id, chash, job))
             if (not _file_has_unseen_hash) and _bf_stat_sig is not None:
                 _EXHAUSTED_FILE_CACHE[_bf_cache_k] = _bf_stat_sig
