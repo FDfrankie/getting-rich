@@ -336,7 +336,7 @@ class BrainSubmitAPIMixin:
             ensure_schema_from_ddl(conn, 'CREATE TABLE IF NOT EXISTS brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)')
             self._ensure_daily_submission_pool_columns(conn)
             cur = conn.execute(
-                "SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date = ? AND COALESCE(UPPER(submission_type), 'REGULAR') != 'SUPERALPHA'",
+                "SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date = ? AND COALESCE(UPPER(submission_type), 'REGULAR') NOT IN ('SUPERALPHA', 'POWER_POOL_PURE')",
                 (day,),
             )
             return int(cur.fetchone()[0])
@@ -1479,7 +1479,7 @@ class BrainSubmitAPIMixin:
         _p173_already_today = self.get_daily_submission_count(day)
         if is_consultant_mode_enabled():
             _p173_elite_base = max(1, int(os.getenv("BRAIN_ELITE_DAILY_BASE", "1") or "1"))
-            _p173_elite_max = min(limit, max(_p173_elite_base, int(os.getenv("BRAIN_ELITE_DAILY_MAX", "2") or "2")))
+            _p173_elite_max = min(limit, max(_p173_elite_base, int(os.getenv("BRAIN_ELITE_DAILY_MAX", "4") or "4")))
             remaining = max(0, _p173_elite_max - _p173_already_today)
         else:
             _p173_elite_base = limit
@@ -1500,6 +1500,13 @@ class BrainSubmitAPIMixin:
             return []
         order_mode = self._submit_order_mode()
         order_sql = "ORDER BY p.fitness ASC, p.sharpe ASC, p.score ASC" if order_mode == "worst_first" else "ORDER BY p.score DESC, p.sharpe DESC"
+        _min_submit_gap = max(
+            0.0,
+            safe_float(
+                os.getenv("BRAIN_MIN_SUBMIT_INTERVAL_SEC", "0" if os.getenv("PYTEST_CURRENT_TEST") else "180"),
+                0.0,
+            ),
+        )
         with managed_connection(db_p, timeout=20.0, immediate_write=True, max_retries=6, row_factory=sqlite3.Row) as conn:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS brain_candidate_pool (alpha_id TEXT PRIMARY KEY, expression TEXT NOT NULL, sharpe REAL NOT NULL, fitness REAL NOT NULL, turnover REAL NOT NULL, margin REAL NOT NULL, score REAL NOT NULL, candidate_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', created_at TEXT NOT NULL)"
@@ -1508,6 +1515,34 @@ class BrainSubmitAPIMixin:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)"
             )
+            self._ensure_daily_submission_pool_columns(conn)
+            if _min_submit_gap > 0.0:
+                _last_sub_row = conn.execute(
+                    "SELECT created_at FROM brain_daily_submissions WHERE submitted_date = ? AND COALESCE(UPPER(submission_type), 'REGULAR') != 'SUPERALPHA' ORDER BY created_at DESC LIMIT 1",
+                    (day,),
+                ).fetchone()
+                if _last_sub_row and _last_sub_row[0]:
+                    try:
+                        _raw_ls = str(_last_sub_row[0]).strip()
+                        if _raw_ls.endswith("Z"):
+                            _raw_ls = _raw_ls[:-1] + "+00:00"
+                        _ls_dt = datetime.fromisoformat(_raw_ls)
+                        if _ls_dt.tzinfo is None:
+                            _ls_dt = _ls_dt.replace(tzinfo=timezone.utc)
+                        _elapsed_sub = (datetime.now(timezone.utc) - _ls_dt.astimezone(timezone.utc)).total_seconds()
+                        if 0.0 <= _elapsed_sub < _min_submit_gap:
+                            _wait_rem = round(_min_submit_gap - _elapsed_sub, 1)
+                            self._last_flush_debug = {
+                                "day": day,
+                                "stage": "SUBMIT_PACING_COOLDOWN",
+                                "wait_sec": _wait_rem,
+                                "min_interval_sec": _min_submit_gap,
+                                "already_today": _p173_already_today,
+                                "limit": limit,
+                            }
+                            return []
+                    except Exception as _pace_exc:
+                        logger.debug("Submit spacing parse skipped: %s", _pace_exc)
             self._ensure_qualified_archive_table(conn)
             _has_cc_tbl = bool(
                 conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='brain_alpha_corr_cache'").fetchone()
@@ -2353,6 +2388,10 @@ class BrainSubmitAPIMixin:
                     c_ok.close()
                 except Exception as _ok_exc:
                     logger.debug("Could not mark candidate SUBMITTED for %s: %s", aid, _ok_exc)
+                if _min_submit_gap > 0.0 and submitted_count < remaining:
+                    if isinstance(getattr(self, "_last_flush_debug", None), dict):
+                        self._last_flush_debug["paced_next_sec"] = _min_submit_gap
+                    break
             elif status_val in ("DAILY_QUOTA_REACHED", "AUTH_FAILED", "OFFLINE"):
                 _p315_hard_stop_status = status_val
                 break

@@ -1440,7 +1440,7 @@ def run_headless_miner(
         return stats
 
     eff_workers = max(1, int(num_workers))
-    _safe_sim_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
+    _safe_sim_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "6") or "6")))
     eff_batch = max(2, min(_safe_sim_cap, int(batch_size)))
     infinite = float(duration_minutes) <= 0.0
     deadline = float("inf") if infinite else (time.monotonic() + max(0.05, float(duration_minutes)) * 60.0)
@@ -2062,7 +2062,15 @@ def run_headless_miner(
             "quota_blocked": _p315_f_qb,
             "top_reasons": _p315_f_reasons,
             "debug": _p318_flush_dbg if isinstance(_p318_flush_dbg, dict) else {},
-            "note": "OK" if _p315_f_sub > 0 else ("EMPTY_ELIGIBLE" if not flushed else "ZERO_SUBMITTED"),
+            "note": (
+                "OK"
+                if _p315_f_sub > 0
+                else (
+                    "SUBMIT_PACING_COOLDOWN"
+                    if (not flushed and isinstance(_p318_flush_dbg, dict) and _p318_flush_dbg.get("stage") == "SUBMIT_PACING_COOLDOWN")
+                    else ("EMPTY_ELIGIBLE" if not flushed else "ZERO_SUBMITTED")
+                )
+            ),
         }
         for sr in (flushed or []):
             aid = str(sr.get("alpha_id") or "")
@@ -2134,8 +2142,10 @@ def run_headless_miner(
                         _known_bad_exact.add((_kr, _ke_n))
     except Exception:
         pass
-    _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "8") or "8")))
-    _init_cap = min(6, _max_ms_cap)
+    _p398_tag = "P398_GOLD_THROUGHPUT_SWEET_SPOT"
+    _ = _p398_tag
+    _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "4") or "4")))
+    _init_cap = min(3, _max_ms_cap)
     if get_bool_env("BRAIN_ALPHA_FACTORY_V2", default=True) and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             from worldquant_brain.alpha_factory_v2 import AlphaFactoryV2, get_active_regions as _afv2_active_regs
@@ -2952,7 +2962,7 @@ def run_headless_miner(
                                 time.sleep(min(5.0, float(_p246_dec["sleep_sec"])))
                         _dispatched_turn = int(_producer_rr.get("dispatched_batches", 0))
                         _active_full_count = sum(1 for _mf in in_flight if in_flight_modes.get(_mf) == "FULL")
-                        _max_full_inflight = max(2, (dispatch_cap * 3) // 4) if dispatch_cap >= 3 else 1
+                        _max_full_inflight = max(1, (dispatch_cap + 1) // 2) if dispatch_cap >= 3 else 1
                         _afv2_eng_ref = _afv2_holder.get("engine")
                         _has_pending_full_promo = bool(
                             _afv2_eng_ref is not None
@@ -2962,7 +2972,7 @@ def run_headless_miner(
                         _allow_ai_tuned_turn = (
                             (datasets is None)
                             and (not _has_pending_full_promo)
-                            and (_producer_rr["ai_streak"] < 3)
+                            and (_producer_rr["ai_streak"] < 2)
                             and ((_dispatched_turn % 2 == 0) or _daily_sim_guard["conserve_mode"])
                             and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"])
                         )
@@ -2998,7 +3008,7 @@ def run_headless_miner(
                                 if _has_fresh_ai_batch or (not _ai_glob_cold) or (_dispatched_turn % 16 == 15):
                                     _ai_tuned_b = load_ai_tuned_pool_batch(
                                         vault.db_path,
-                                        limit=eff_batch,
+                                        limit=min(eff_batch, 6),
                                         exclude_regions=([] if (_dispatched_turn % 16 == 15) else _cold_ai_regs),
                                     )
                                 else:
@@ -3006,7 +3016,7 @@ def run_headless_miner(
                                 if _ai_tuned_b:
                                     batch = _ai_tuned_b
                                     _producer_rr["ai_streak"] += 1
-                                    _ai_pad_cap = eff_batch
+                                    _ai_pad_cap = min(eff_batch, 6)
                                     if len(batch) < _ai_pad_cap and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
                                         try:
                                             _p249_cat = _afv2_holder.get("catalog") or {}
