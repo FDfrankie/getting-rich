@@ -345,6 +345,7 @@ class CorrImmuneTracker:
         self.db_path = str(db_path) if db_path else ""
         self.corr_fail_counts: Counter[tuple[str, str]] = Counter()
         self.submitted_counts: Counter[tuple[str, str]] = Counter()
+        self.pending_elite_counts: Counter[tuple[str, str]] = Counter()
         self.tried_corr_neuts: dict[tuple[str, str], set[str]] = {}
         self.field_corr_fails: Counter[tuple[str, str]] = Counter()
         self.field_submitted: Counter[tuple[str, str]] = Counter()
@@ -371,6 +372,7 @@ class CorrImmuneTracker:
     def reload(self) -> None:
         self.corr_fail_counts.clear()
         self.submitted_counts.clear()
+        self.pending_elite_counts.clear()
         self.tried_corr_neuts.clear()
         self.field_corr_fails.clear()
         self.field_submitted.clear()
@@ -401,6 +403,9 @@ class CorrImmuneTracker:
                     self.submitted_counts[(rk, csig)] += 1
                     for f in non_base_fields[:3]:
                         self.field_submitted[(rk, f)] += 1
+            elif status_u in ("PENDING", "STALE_PENDING_REVIEW"):
+                for rk in regs:
+                    self.pending_elite_counts[(rk, csig)] += 1
             elif status_u == "FAILED_CORR":
                 for rk in regs:
                     self.corr_fail_counts[(rk, csig)] += 1
@@ -418,19 +423,27 @@ class CorrImmuneTracker:
             reg_exprs: list[str] = []
             sett_exprs: list[str] = []
             if has_q:
-                joins.append("LEFT JOIN qualified_alpha_archive q ON q.alpha_id = p.alpha_id")
-                sett_exprs.append("q.settings_json")
+                q_cols = {r[1] for r in conn.execute("PRAGMA table_info(qualified_alpha_archive)").fetchall()}
+                if "alpha_id" in q_cols and "settings_json" in q_cols:
+                    joins.append("LEFT JOIN qualified_alpha_archive q ON q.alpha_id = p.alpha_id")
+                    sett_exprs.append("q.settings_json")
             if has_f:
-                joins.append("LEFT JOIN funnel_reference_db f ON f.alpha_id = p.alpha_id")
-                sett_exprs.append("f.settings_json")
+                f_cols = {r[1] for r in conn.execute("PRAGMA table_info(funnel_reference_db)").fetchall()}
+                if "alpha_id" in f_cols and "settings_json" in f_cols:
+                    joins.append("LEFT JOIN funnel_reference_db f ON f.alpha_id = p.alpha_id")
+                    sett_exprs.append("f.settings_json")
             if has_a:
-                joins.append("LEFT JOIN alphas a ON COALESCE(a.brain_alpha_id, a.alpha_id) = p.alpha_id")
-                reg_exprs.append("a.region")
+                a_cols = {r[1] for r in conn.execute("PRAGMA table_info(alphas)").fetchall()}
+                if ("brain_alpha_id" in a_cols or "alpha_id" in a_cols) and "region" in a_cols:
+                    a_id_col = "COALESCE(a.brain_alpha_id, a.alpha_id)" if {"brain_alpha_id", "alpha_id"}.issubset(a_cols) else ("a.brain_alpha_id" if "brain_alpha_id" in a_cols else "a.alpha_id")
+                    joins.append(f"LEFT JOIN alphas a ON {a_id_col} = p.alpha_id")
+                    reg_exprs.append("a.region")
             sels.append(f"COALESCE({', '.join(reg_exprs)}, '')" if reg_exprs else "''")
             sels.append(f"COALESCE({', '.join(sett_exprs)}, '')" if sett_exprs else "''")
             sql = (
                 f"SELECT {', '.join(sels)} FROM brain_candidate_pool p {' '.join(joins)} "
-                "WHERE UPPER(COALESCE(p.status,'')) IN ('SUBMITTED', 'FAILED_CORR')"
+                "WHERE UPPER(COALESCE(p.status,'')) IN ('SUBMITTED', 'FAILED_CORR') "
+                "OR (UPPER(COALESCE(p.status,'')) IN ('PENDING', 'STALE_PENDING_REVIEW') AND COALESCE(p.sharpe, 0.0) >= 1.50 AND COALESCE(p.fitness, 0.0) >= 0.90)"
             )
             for aid, expr, st_u, raw_r, sjson in conn.execute(sql).fetchall():
                 reg_u = self._parse_region(raw_r, sjson, "")
@@ -476,9 +489,16 @@ class CorrImmuneTracker:
     ) -> tuple[bool, str]:
         """Block cosmetic clones of SUBMITTED/FAILED_CORR signals while sparing genuinely new orthogonal rescue."""
         fails, subs, tried_neuts = self.corr_counts_for(region, expr)
+        reg_u = str(region or "USA").strip().upper() or "USA"
+        csig = core_signal_signature(expr)
+        pend_elites = (self.pending_elite_counts.get((reg_u, csig), 0) + self.pending_elite_counts.get(("ANY", csig), 0)) if csig else 0
         if subs >= 1:
             if not is_rescue or "vector_neut(" not in str(expr or "").lower():
                 return True, f"CORE_ALREADY_SUBMITTED({subs})"
+        if pend_elites >= 1:
+            low_e = str(expr or "").lower()
+            if "vector_neut(" not in low_e and "ts_regression(" not in low_e:
+                return True, f"CORE_PENDING_ELITE_EXISTS({pend_elites})"
         if fails == 0:
             return False, "OK"
         has_orthog = has_orthogonalization_op(expr)
@@ -490,6 +510,9 @@ class CorrImmuneTracker:
         if fails >= 2:
             if "vector_neut(" not in str(expr or "").lower() and not novel_neut:
                 return True, f"COSMETIC_CORR_CLONE({fails})"
+        if fails >= 5:
+            if fails >= 6 or not (novel_neut and "vector_neut(" in str(expr or "").lower()):
+                return True, f"EXHAUSTED_CORR_CLUSTER({fails})"
         if fails >= 4 and not ("vector_neut(" in str(expr or "").lower() and has_orthog):
             return True, f"EXHAUSTED_CORR_CLUSTER({fails})"
         return False, "OK"

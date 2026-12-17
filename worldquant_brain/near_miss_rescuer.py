@@ -144,6 +144,22 @@ def build_near_miss_rescue_mutations(
             out.append({"strategy": "check_winsorize_trunc04", "expression": f"winsorize(({expr}), std=3)", "neutralization": alt_neut, "truncation": 0.04})
         else:
             out.append({"strategy": "check_trunc03_altneut", "expression": expr, "neutralization": alt_neut, "truncation": 0.03})
+        if "CONCENTRAT" in reason_u and "tail(" not in expr.lower():
+            _tail_inner = expr if "vector_neut(" in expr.lower() else f"winsorize(rank({expr}), std=2.5)"
+            out.append(
+                {
+                    "strategy": "check_tail_trunc025",
+                    "expression": f"tail({_tail_inner}, lower=-0.02, upper=0.02, newval=0)",
+                    "neutralization": "SECTOR",
+                    "truncation": 0.025,
+                }
+            )
+        if any(k in reason_u for k in ("LADDER", "2Y_SHARPE", "ROBUST", "SUB_UNIVERSE")):
+            if "ts_decay_linear(" not in expr.lower() and not _has_tvr_wrap:
+                out.append({"strategy": "check_ladder_decay8", "expression": f"ts_decay_linear(({expr}), 8)", "neutralization": "INDUSTRY", "decay": 8})
+            if "quantile(" not in expr.lower():
+                _q_inner = expr if "vector_neut(" in expr.lower() else f"winsorize(rank({expr}), std=3.0)"
+                out.append({"strategy": "check_subuniv_gauss", "expression": f"quantile({_q_inner}, driver=gaussian, sigma=1.0)", "neutralization": alt_neut, "truncation": 0.04})
 
     if "trade_when(" not in expr and not is_high_to_pending:
         out.append(
@@ -250,10 +266,11 @@ def load_near_miss_rescue_batch(
                 reg_subq = "'USA'"
                 if "alphas" in tables:
                     reg_subq = "COALESCE((SELECT UPPER(a.region) FROM alphas a WHERE a.alpha_id = p.alpha_id OR a.expression = p.expression LIMIT 1), 'USA')"
+                st_sel = "CASE WHEN UPPER(COALESCE(p.status, '')) = 'PENDING' THEN 'PENDING' ELSE COALESCE(NULLIF(p.is_check_status,''), UPPER(COALESCE(p.status, ''))) END" if "is_check_status" in pool_cols else "UPPER(COALESCE(p.status, ''))"
                 p_rows = conn.execute(
                     f"""
                     SELECT p.expression, p.sharpe, p.fitness, COALESCE(p.turnover, 0.20),
-                           UPPER(COALESCE(p.status, '')), {settings_subq}, {reg_subq}
+                           {st_sel}, {settings_subq}, {reg_subq}
                     FROM brain_candidate_pool p
                     WHERE (UPPER(COALESCE(p.status, '')) IN ('FAILED_CHECKS', 'FAILED_CORR') AND p.sharpe >= ?)
                        OR (UPPER(COALESCE(p.status, '')) = 'PENDING' AND p.sharpe >= 1.60 AND COALESCE(p.turnover, 0.0) > 0.30)
@@ -271,7 +288,7 @@ def load_near_miss_rescue_batch(
                 for p_expr, p_sh, p_fit, p_tv, p_st, p_sj, p_reg_fb in p_rows:
                     p_reg, p_sett = _extract_region_and_settings(p_sj, fallback_region=str(p_reg_fb or "USA"))
                     if p_reg != "AMR":
-                        reason_tag = "PENDING_HIGH_TO" if p_st == "PENDING" else p_st
+                        reason_tag = "PENDING_HIGH_TO" if p_st == "PENDING" else f"{p_st}_FAILED_CHECKS" if "PENDING" not in str(p_st) and "CORR" not in str(p_st) and "CHECK" not in str(p_st) else str(p_st)
                         src_rows.append((str(p_expr or ""), float(p_sh or 0.0), float(p_fit or 0.0), float(p_tv or 0.20), p_reg, reason_tag, p_sett))
 
         if "funnel_reference_db" in tables:
@@ -331,13 +348,12 @@ def load_near_miss_rescue_batch(
         _field_idx = load_region_field_index(db_path=db_p)
         _core_counts: dict[tuple[str, str], int] = {}
         now_iso = datetime.now(timezone.utc).isoformat()
-        new_hist: list[tuple[str, str, str, str]] = []
-        anchor_reg: str | None = None
+        eff_limit = max(1, int(limit))
+        cand_buckets: dict[tuple[str, str, int, str, int, str], list[tuple[str, str, dict[str, Any]]]] = {}
+        flat_selected: list[tuple[str, str, dict[str, Any]]] = []
         for expr, sh, fit, tv, reg, st, base_sett in src_rows:
             reg_u = str(reg or "USA").strip().upper() or "USA"
             if reg_u == "AMR":
-                continue
-            if anchor_reg is not None and homogeneous_region and reg_u != anchor_reg:
                 continue
             for mut in build_near_miss_rescue_mutations(expr, sharpe=sh, fitness=fit, turnover=tv, fail_reason=st, region=reg_u):
                 m_expr = str(mut.get("expression") or "").strip()
@@ -368,7 +384,8 @@ def load_near_miss_rescue_batch(
                 if _blocked_c:
                     continue
                 _csig = core_signal_signature(m_expr)
-                if _csig and _core_counts.get((reg_u, _csig), 0) >= 2:
+                _core_cap = 1 if homogeneous_region else 2
+                if _csig and _core_counts.get((reg_u, _csig), 0) >= _core_cap:
                     continue
                 try:
                     from worldquant_brain.fastexpr_linter import lint_fastexpr
@@ -377,7 +394,7 @@ def load_near_miss_rescue_batch(
                         continue
                 except Exception as _lint_exc:
                     _logger.debug("Near-miss lint check skipped for %s: %s", m_expr, _lint_exc)
-                if _csig:
+                if not homogeneous_region and _csig:
                     _core_counts[(reg_u, _csig)] = _core_counts.get((reg_u, _csig), 0) + 1
                 _ov_sig = ""
                 if any(k in mut for k in ("neutralization", "truncation", "decay")):
@@ -385,24 +402,47 @@ def load_near_miss_rescue_batch(
                 h = hashlib.sha256(f"{reg_u}|{_norm_skel(m_expr)}{_ov_sig}".encode("utf-8")).hexdigest()[:16]
                 if h in seen_hashes or h in tried_history:
                     continue
-                if anchor_reg is None:
-                    anchor_reg = reg_u
+                if homogeneous_region and _csig:
+                    _core_counts[(reg_u, _csig)] = _core_counts.get((reg_u, _csig), 0) + 1
                 seen_hashes.add(h)
-                new_hist.append((h, m_expr, reg_u, now_iso))
-                jobs.append(
-                    {
-                        "expression": m_expr,
-                        "region": reg_u,
-                        "stage": "STAGE2_FULL_NEAR_MISS",
-                        "dataset_id": f"near_miss_rescue_{mut['strategy']}",
-                        "probe": f"p135_opt_{mut['strategy']}_sh{sh:.2f}",
-                        "settings": sett,
-                    }
-                )
-                if len(jobs) >= max(1, int(limit)):
-                    break
-            if len(jobs) >= max(1, int(limit)):
+                job_obj = {
+                    "expression": m_expr,
+                    "region": reg_u,
+                    "stage": "STAGE2_FULL_NEAR_MISS",
+                    "dataset_id": f"near_miss_rescue_{mut['strategy']}",
+                    "probe": f"p135_opt_{mut['strategy']}_sh{sh:.2f}",
+                    "settings": sett,
+                }
+                if homogeneous_region:
+                    hsig = (
+                        str(sett.get("region") or reg_u).upper(),
+                        str(sett.get("universe") or "").upper(),
+                        int(sett.get("delay") if sett.get("delay") is not None else 1),
+                        str(sett.get("neutralization") or "SUBINDUSTRY").upper(),
+                        int(sett.get("decay") if sett.get("decay") is not None else 4),
+                        "FULL",
+                    )
+                    bkt = cand_buckets.setdefault(hsig, [])
+                    bkt.append((h, reg_u, job_obj))
+                    if len(bkt) >= eff_limit:
+                        break
+                else:
+                    flat_selected.append((h, reg_u, job_obj))
+                    if len(flat_selected) >= eff_limit:
+                        break
+            if (not homogeneous_region and len(flat_selected) >= eff_limit) or (homogeneous_region and any(len(b) >= eff_limit for b in cand_buckets.values())):
                 break
+
+        if homogeneous_region:
+            if not cand_buckets:
+                return []
+            best_bkt = max(cand_buckets.values(), key=lambda b: min(len(b), eff_limit))
+            chosen = best_bkt[:eff_limit]
+        else:
+            chosen = flat_selected[:eff_limit]
+
+        new_hist = [(h, job_obj["expression"], r_u, now_iso) for h, r_u, job_obj in chosen]
+        jobs = [job_obj for _, _, job_obj in chosen]
         if new_hist:
             try:
                 with conn:

@@ -351,3 +351,83 @@ def test_reserve_retest_infers_chn_and_skips_cross_region_usa_leaks(tmp_path: Pa
     assert inserted >= 1
     popped_chn = eng.pop_next_batch(batch_size=5, job_types=("RESERVE_FULL_RETEST",))
     assert any(p["settings"]["region"] == "CHN" and p["source_alpha_id"] == "CHN_NOLBL" for p in popped_chn)
+
+
+def test_corr_immune_blocks_pending_elite_clones_and_reserve_preserves_sparse_backfill(tmp_path: Path) -> None:
+    import sqlite3
+    from worldquant_brain.corr_immune import CorrImmuneTracker
+    from worldquant_brain.near_miss_rescuer import load_near_miss_rescue_batch
+    from worldquant_brain.reserve_retest_engine import ReserveRetestEngine
+
+    db_p = tmp_path / "vault.db"
+    with sqlite3.connect(db_p) as conn:
+        conn.execute(
+            """CREATE TABLE brain_candidate_pool (
+                alpha_id TEXT PRIMARY KEY, expression TEXT NOT NULL, sharpe REAL NOT NULL,
+                fitness REAL NOT NULL, turnover REAL NOT NULL, status TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            """CREATE TABLE qualified_alpha_archive (
+                alpha_id TEXT PRIMARY KEY, expression TEXT, settings_json TEXT,
+                sharpe REAL, fitness REAL, turnover REAL, margin REAL, submit_status TEXT
+            )"""
+        )
+        conn.execute(
+            """CREATE TABLE funnel_reference_db (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                expression TEXT, sharpe REAL, fitness REAL, turnover REAL,
+                settings_json TEXT, outcome TEXT, created_at TEXT
+            )"""
+        )
+        core = "group_rank(ts_zscore(fnd14_cmp_off_bnk_1y, 20), subindustry)"
+        conn.execute(
+            "INSERT INTO brain_candidate_pool VALUES ('PE1', ?, 2.08, 2.33, 0.09, 'PENDING')",
+            (f"winsorize({core}, std=3)",),
+        )
+        conn.execute(
+            "INSERT INTO qualified_alpha_archive VALUES ('PE1', ?, ?, 2.08, 2.33, 0.09, 0.002, 'PENDING')",
+            (f"winsorize({core}, std=3)", json.dumps({"region": "USA", "universe": "TOP3000", "delay": 1})),
+        )
+        conn.execute(
+            "INSERT INTO brain_candidate_pool VALUES ('FC1', 'rank(ts_delta(close, 4))', 2.2, 1.4, 0.35, 'FAILED_CHECKS')"
+        )
+        conn.execute(
+            "INSERT INTO funnel_reference_db (expression, sharpe, fitness, turnover, settings_json, outcome, created_at) VALUES (?, 2.2, 1.4, 0.35, ?, 'REJECTED', datetime('now'))",
+            ("rank(ts_delta(close, 4))", json.dumps({"region": "USA", "universe": "TOP3000", "delay": 1})),
+        )
+        conn.commit()
+
+    tracker = CorrImmuneTracker(db_p)
+    blk_cosm, rsn_cosm = tracker.should_block_candidate("USA", f"hump({core}, hump=0.002)", is_rescue=True)
+    blk_orth, _ = tracker.should_block_candidate("USA", f"vector_neut({core}, rank(returns))", is_rescue=True)
+    assert blk_cosm is True and "CORE_PENDING_ELITE_EXISTS" in rsn_cosm
+    assert blk_orth is False
+
+    eng = ReserveRetestEngine(db_p)
+    eng.seed_jobs(
+        [
+            {"alpha_id": "PE_DUP", "expression": f"winsorize({core}, std=3)", "sharpe": 2.08, "fitness": 2.33, "turnover": 0.09, "region": "USA"},
+            {"alpha_id": "CLEAN_R2", "expression": "group_rank(ts_zscore(close / vwap, 20), subindustry)", "sharpe": 1.9, "fitness": 1.3, "turnover": 0.1, "region": "USA"},
+        ],
+        unlocked_regions=("USA",),
+        max_port_sources=0,
+        max_ortho_pairs=0,
+    )
+    popped = eng.pop_next_batch(batch_size=4, job_types=("RESERVE_FULL_RETEST",))
+    assert popped and all(p["source_alpha_id"] == "CLEAN_R2" for p in popped)
+
+    nm_jobs = load_near_miss_rescue_batch(db_p, limit=6, min_sharpe=1.30, min_fitness=0.70, homogeneous_region=True)
+    assert nm_jobs
+    sigs = {
+        (
+            j["settings"]["region"],
+            j["settings"]["universe"],
+            j["settings"]["delay"],
+            j["settings"].get("neutralization"),
+            j["settings"].get("decay", 4),
+            j["settings"]["simulationMode"],
+        )
+        for j in nm_jobs
+    }
+    assert len(sigs) == 1

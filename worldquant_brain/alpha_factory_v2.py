@@ -1102,6 +1102,15 @@ class AlphaFactoryV2:
                 cand_paths.append(Path(vault_json_path))
             cand_paths.append(self.db_path.parent / "qualified_alpha_formulas_vault.json")
             cand_paths.append(Path(__file__).resolve().parents[1] / "data_persistence" / "qualified_alpha_formulas_vault.json")
+            _fs_fidx = None
+            try:
+                from worldquant_brain.corr_immune import (
+                    is_expression_region_compatible as _fs_reg_compat,
+                    load_region_field_index as _fs_load_fidx,
+                )
+                _fs_fidx = _fs_load_fidx(db_path=self.db_path) if not os.getenv("PYTEST_CURRENT_TEST") else None
+            except Exception:
+                _fs_fidx = None
             for vp in cand_paths:
                 if vp.exists():
                     try:
@@ -1119,21 +1128,29 @@ class AlphaFactoryV2:
                                 continue
                             r_id = str(item.get("alpha_id") or "")
                             r_sh = float(item.get("sharpe") or 0.0)
+                            r_tv = float(item.get("turnover") or 0.0)
                             if not r_expr or r_sh < 1.50:
                                 continue
-                            if contains_turnover_wrapper(r_expr):
-                                if "ts_decay_linear(" in r_expr.lower():
-                                    healed_expr = r_expr
-                                else:
-                                    healed_expr = f"ts_decay_linear({r_expr}, 6)"
+                            if _fs_fidx is not None and not _fs_reg_compat(r_reg, r_expr, _fs_fidx)[0]:
+                                continue
+                            if r_tv > 0.25 and not contains_turnover_wrapper(r_expr):
+                                healed_expr = (
+                                    f"hump({r_expr}, hump=0.005)"
+                                    if "ts_decay_linear(" in r_expr.lower()
+                                    else f"ts_decay_linear({r_expr}, 6)"
+                                )
                             else:
-                                healed_expr = f"hump(ts_decay_linear({r_expr}, 6), hump=0.001)"
+                                healed_expr = r_expr
                             _neuts = REGION_CONFIGS[r_reg]["neuts"]
-                            _t_neut = _neuts[rescued % min(3, len(_neuts))]
+                            _pref_2x = [n for n in ("CROWDING", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM", "STATISTICAL") if n in _neuts]
+                            _neut_ring = _pref_2x + [n for n in _neuts if n not in _pref_2x]
+                            _t_neut = _neut_ring[rescued % max(1, min(4, len(_neut_ring)))]
+                            if hasattr(self, "_corr_immune") and self._corr_immune.should_block_candidate(r_reg, healed_expr, is_rescue=True, neutralization=_t_neut)[0]:
+                                continue
                             _r_sett = _sanitize_settings(
                                 r_reg,
                                 neut=_t_neut,
-                                decay=8,
+                                decay=(8 if r_tv > 0.25 else int(r_sett.get("decay") or 4)),
                                 quick_mode=False,
                                 delay=1,
                                 dataset_id="reserve_rescue",
@@ -1146,7 +1163,7 @@ class AlphaFactoryV2:
                                 settings=_r_sett,
                                 priority=136.0 + min(5.0, r_sh),
                                 dataset_id="reserve_rescue",
-                                archetype="RES_HUMP_DECAY6",
+                                archetype="RES_2X_ORTHO",
                                 source_alpha_id=r_id,
                                 skip_diversity=True,
                             ):
@@ -1462,6 +1479,7 @@ class AlphaFactoryV2:
             if _bad_q_ids or _bad_reg_ids:
                 conn.commit()
 
+            from worldquant_brain.corr_immune import core_signal_signature as _pop_core_sig
             eligible = [(sig, rlist) for sig, rlist in buckets.items() if len(rlist) >= int(min_bucket_size)]
             if not eligible:
                 return []
@@ -1476,7 +1494,20 @@ class AlphaFactoryV2:
                     -max(float(x["priority"]) for x in item[1]),
                 ),
             )
-            chosen = best_rows[:lim]
+            chosen: list[sqlite3.Row] = []
+            _pop_core_cnt: dict[str, int] = {}
+            for _br in best_rows:
+                _br_cs = _pop_core_sig(str(_br["expression"] or ""))
+                _br_cap = 1 if str(_br["queue_type"] or "").upper() in ("FULL_PROMOTE", "PAIRWISE") else 2
+                if _br_cs and _pop_core_cnt.get(_br_cs, 0) >= _br_cap:
+                    continue
+                if _br_cs:
+                    _pop_core_cnt[_br_cs] = _pop_core_cnt.get(_br_cs, 0) + 1
+                chosen.append(_br)
+                if len(chosen) >= lim:
+                    break
+            if not chosen:
+                chosen = best_rows[:lim]
             self._region_pop_counts[best_sig[0]] += 1
             ids = [int(r["id"]) for r in chosen]
             conn.execute(f"UPDATE afv2_queue SET status = 'DISPATCHED' WHERE id IN ({','.join('?' for _ in ids)})", ids)
@@ -1595,13 +1626,15 @@ class AlphaFactoryV2:
                 score = 1.90 + random.random() * 0.20
             else:
                 hit_rate = h / float(max(1, p))
-                usable_bonus = min(3.0, float(u) * 0.5)
+                usable_rate = u / float(max(1, p))
+                usable_bonus = min(5.0, usable_rate * 10.0) + min(3.5, math.sqrt(float(u)) * 0.75)
                 hit_exploit = (min(3.5, 4.0 * hit_rate) + min(1.5, 0.25 * math.sqrt(float(h)))) if h >= 2 else 0.0
                 score = (rs / float(p)) + (2.5 * hit_rate) + hit_exploit + usable_bonus + 1.0 * math.sqrt(math.log(float(total_pulls + 1)) / float(p))
             is_dead_ds = (
                 (p >= 8 and h == 0 and rs <= 0.0)
-                or (p >= 14 and h == 0)
-                or (p >= 45 and (h / float(p)) < 0.04 and rs <= 0.0)
+                or (p >= 12 and h == 0)
+                or (p >= 35 and (h / float(p)) < 0.04 and u == 0)
+                or (p >= 60 and (h / float(p)) < 0.06 and (u / float(p)) < 0.015)
                 or (pu > now_ts and h == 0)
             )
             if is_dead_ds:
@@ -2702,7 +2735,7 @@ class AlphaFactoryV2:
                     if not any(p[0] == prim_field for p in self._strong_fields_by_region[reg]):
                         self._strong_fields_by_region[reg].append((prim_field, ds_id, abs(sh)))
                     p_sett = _sanitize_settings(reg, neut=cfg["neuts"][0], decay=4, quick_mode=True, dataset_id=ds_id, nan_handling="ON")
-                    for peer_idx, (peer_f, peer_ds, peer_sh) in enumerate(peers[:8]):
+                    for peer_idx, (peer_f, peer_ds, peer_sh) in enumerate(peers[:3]):
                         _pw_mode = peer_idx % 3
                         if _pw_mode == 0:
                             p_expr, _p_dec, _p_arch = synthesize_power_pool_pairwise(prim_field, peer_f, region=reg, grp="industry", variant=peer_idx + len(peers))
@@ -2786,8 +2819,8 @@ class AlphaFactoryV2:
                     ):
                         self.metrics["full_promoted"] += 1
                         summary["promoted_full"] += 1
-                    if _dly_cur >= 1 and sh >= 1.55 and fit >= 0.95 and ("vector_neut(" not in _promo_expr.lower()) and not contains_turnover_wrapper(_promo_expr):
-                        _alt_n_cands = [n for n in ("REVERSION_AND_MOMENTUM", "SLOW_AND_FAST", "CROWDING", "FAST") if n in cfg["neuts"] and n != full_sett["neutralization"]]
+                    if _dly_cur >= 1 and sh >= 1.55 and fit >= 0.95 and ("vector_neut(" not in _promo_expr.lower()):
+                        _alt_n_cands = [n for n in ("REVERSION_AND_MOMENTUM", "SLOW_AND_FAST", "CROWDING", "FAST", "STATISTICAL") if n in cfg["neuts"] and n != full_sett["neutralization"]]
                         _comp_neut = _alt_n_cands[0] if _alt_n_cands else full_sett["neutralization"]
                         _comp_sett = _sanitize_settings(
                             reg,
@@ -2800,8 +2833,11 @@ class AlphaFactoryV2:
                             nan_handling=sett.get("nanHandling"),
                         )
                         _comp_sett["truncation"] = 0.05
-                        _comp_expr = f"hump(ts_decay_linear({_promo_expr}, 6), hump=0.002)"
-                        if self._enqueue_item(
+                        _comp_expr = f"group_neutralize(vector_neut(winsorize(rank({_promo_expr}), std=3.5), rank(returns)), subindustry)"
+                        if reg == "CHN":
+                            _comp_expr = _wrap_chn_limit_guard(_comp_expr, reg)
+                        _comp_blocked = hasattr(self, "_corr_immune") and self._corr_immune.should_block_candidate(reg, _comp_expr, is_rescue=True, neutralization=_comp_neut)[0]
+                        if (not _comp_blocked) and len(_FUNC_RE.findall(_comp_expr)) <= 56 and self._enqueue_item(
                             conn,
                             queue_type="FULL_PROMOTE",
                             expr=_comp_expr,

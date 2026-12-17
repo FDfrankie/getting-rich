@@ -486,21 +486,42 @@ class ReserveRetestEngine:
                     (max(want * 24, 96),),
                 ).fetchall()
             _field_idx = None
+            _corr_tracker = None
+            _core_sig_fn = None
             try:
-                from worldquant_brain.corr_immune import load_region_field_index
+                from worldquant_brain.corr_immune import (
+                    CorrImmuneTracker,
+                    core_signal_signature,
+                    load_region_field_index,
+                )
                 _field_idx = load_region_field_index(db_path=self.db_path)
+                _corr_tracker = CorrImmuneTracker(self.db_path)
+                _core_sig_fn = core_signal_signature
             except Exception:
                 _field_idx = None
+                _corr_tracker = None
+                _core_sig_fn = None
             anchor_sig: tuple[str, str, int, str] | None = None
+            seen_batch_cores: set[str] = set()
             for jid, jtype, src_id, reg, smode, expr, sjson in rows:
                 sett = json.loads(sjson) if sjson else {"region": reg, "simulationMode": smode}
                 _reg_u = str(sett.get("region") or reg or "USA").upper()
-                if not _is_reserve_expr_region_valid(_reg_u, str(expr or ""), _field_idx):
+                _expr_s = str(expr or "")
+                _neut_u = str(sett.get("neutralization") or "").upper()
+                if not _is_reserve_expr_region_valid(_reg_u, _expr_s, _field_idx):
                     conn.execute(
                         "UPDATE reserve_retest_queue SET status = 'FAILED', updated_at = ? WHERE job_id = ?",
                         (now, jid),
                     )
                     continue
+                if _corr_tracker is not None:
+                    _blk_c, _ = _corr_tracker.should_block_candidate(_reg_u, _expr_s, is_rescue=True, neutralization=_neut_u)
+                    if _blk_c:
+                        conn.execute(
+                            "UPDATE reserve_retest_queue SET status = 'FAILED', updated_at = ? WHERE job_id = ?",
+                            (now, jid),
+                        )
+                        continue
                 sig = (
                     _reg_u,
                     str(sett.get("simulationMode") or smode or "FULL").upper(),
@@ -511,6 +532,11 @@ class ReserveRetestEngine:
                     anchor_sig = sig
                 elif sig != anchor_sig:
                     continue
+                _cs = _core_sig_fn(_expr_s) if _core_sig_fn is not None else ""
+                if _cs and _cs in seen_batch_cores:
+                    continue
+                if _cs:
+                    seen_batch_cores.add(_cs)
                 conn.execute(
                     "UPDATE reserve_retest_queue SET status = 'DISPATCHED', updated_at = ? WHERE job_id = ?",
                     (now, jid),

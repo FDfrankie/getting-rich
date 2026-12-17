@@ -1499,7 +1499,27 @@ def run_headless_miner(
             if a.get("brain_alpha_id") == alpha_id or a.get("name") == f"BRAIN_{alpha_id}":
                 vault.delete_alpha(int(a["id"]))
 
-    _quarantined_fields: set[tuple[str, str]] = set()
+    _p392_q_tag = "P392_PERSISTENT_FIELD_QUARANTINE"
+    _ = _p392_q_tag
+    _quarantined_fields: set[tuple[str, str]] = {
+        (_r, "bonus_share_rate")
+        for _r in ("USA", "GLB", "EUR", "ASI", "JPN", "GBR", "IND", "DEU", "AMR")
+    }
+    try:
+        with managed_connection(str(vault.db_path), timeout=3.0, readonly=True) as _qinit_conn:
+            _qtbls_init = {
+                r[0]
+                for r in _qinit_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if "afv2_quarantine" in _qtbls_init:
+                for (_qkey,) in _qinit_conn.execute(
+                    "SELECT key FROM afv2_quarantine WHERE key LIKE 'fld:%'"
+                ).fetchall():
+                    _parts = str(_qkey or "").split(":", 2)
+                    if len(_parts) == 3 and _parts[1].strip() and _parts[2].strip():
+                        _quarantined_fields.add((_parts[1].strip().upper(), _parts[2].strip().lower()))
+    except Exception:
+        pass
     _field_missing_counts: dict[str, int] = {}
 
     def _quarantine_bad_field(tok: str, reason_tag: str, region: str = "ALL") -> None:
@@ -1520,13 +1540,14 @@ def run_headless_miner(
                     datasets_fields[_ds_k] = _kept
         try:
             with managed_connection(str(vault.db_path), timeout=3.0, immediate_write=True) as _qconn:
-                _qtbls = {r[0] for r in _qconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-                if "afv2_quarantine" in _qtbls:
-                    _qconn.execute(
-                        "INSERT OR IGNORE INTO afv2_quarantine VALUES (?, ?, ?)",
-                        (f"fld:{reg_u}:{tok_l}", str(reason_tag or "quarantined"), datetime.now(timezone.utc).isoformat()),
-                    )
-                    _qconn.commit()
+                _qconn.execute(
+                    "CREATE TABLE IF NOT EXISTS afv2_quarantine (key TEXT PRIMARY KEY, reason TEXT, created_at TEXT)"
+                )
+                _qconn.execute(
+                    "INSERT OR IGNORE INTO afv2_quarantine VALUES (?, ?, ?)",
+                    (f"fld:{reg_u}:{tok_l}", str(reason_tag or "quarantined"), datetime.now(timezone.utc).isoformat()),
+                )
+                _qconn.commit()
         except Exception:
             pass
         print(f"[FIELD_QUARANTINED] Removed '{tok_l}' for region={reg_u} ({reason_tag})", flush=True)
@@ -2892,18 +2913,6 @@ def run_headless_miner(
                                     _explore_targets = _chn_slots + _other_slots
                             except Exception:
                                 pass
-                            if len(batch) < min(4, eff_batch) and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
-                                try:
-                                    _af_cat_fb = _afv2_holder.get("catalog") or {}
-                                    _af_fb_b = _afv2_holder["engine"].next_batch(
-                                        _af_cat_fb,
-                                        batch_size=eff_batch,
-                                        allow_full=(_active_full_count < _max_full_inflight),
-                                    )
-                                    if _af_fb_b and len(_af_fb_b) >= len(batch):
-                                        batch = _af_fb_b
-                                except Exception:
-                                    pass
                             _port_budget = max(1, int(_dyn_alloc.get("refinement_and_port_slot_count", 1) or 1))
                         except Exception as _exc:
                             _logger.debug('Suppressed non-fatal exception: %s', _exc)
@@ -2922,18 +2931,6 @@ def run_headless_miner(
                                         print(f"[DAILY_SIM_CONSERVE] Daily submission quota ({_q_cnt}/{max_daily}) filled for {_now_est_d}; conserving Stage-1 sims", flush=True)
                             except Exception:
                                 pass
-                            if len(batch) < min(4, eff_batch) and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
-                                try:
-                                    _af_cat_fb = _afv2_holder.get("catalog") or {}
-                                    _af_fb_b = _afv2_holder["engine"].next_batch(
-                                        _af_cat_fb,
-                                        batch_size=eff_batch,
-                                        allow_full=(_active_full_count < _max_full_inflight),
-                                    )
-                                    if _af_fb_b and len(_af_fb_b) >= len(batch):
-                                        batch = _af_fb_b
-                                except Exception:
-                                    pass
                         batch: list[dict[str, Any]] = []
                         if _p246_pacer is not None and (not _daily_sim_guard["conserve_mode"]):
                             _effective_sims_done = max(
@@ -2969,32 +2966,37 @@ def run_headless_miner(
                         if not batch and _allow_ai_tuned_turn:
                             try:
                                 from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
+                                _ai_pool_dir = BASE_DIR / "ai_tuned_alphas"
+                                _has_fresh_ai_batch = _ai_pool_dir.exists() and any(
+                                    (time.time() - _apf.stat().st_mtime) < 43200.0
+                                    for _apf in _ai_pool_dir.glob("ai_tuned_batch_*.json")
+                                )
                                 _cold_ai_regs: list[str] = []
                                 _ai_glob_cold = False
                                 if not _daily_sim_guard["conserve_mode"]:
                                     try:
                                         with managed_connection(str(vault.db_path), timeout=2.0, readonly=True) as _aic_conn:
                                             _g_ai = _aic_conn.execute(
-                                                "SELECT COUNT(*), SUM(CASE WHEN sharpe >= 1.40 AND fitness >= 0.85 THEN 1 ELSE 0 END), AVG(ABS(COALESCE(sharpe, 0.0))) "
-                                                "FROM funnel_reference_db WHERE stage = 'AI_TUNED_RESCUE' AND updated_at >= datetime('now', '-6 hours')"
+                                                "SELECT COUNT(*), SUM(CASE WHEN sharpe >= 1.50 AND fitness >= 0.90 THEN 1 ELSE 0 END), AVG(ABS(COALESCE(sharpe, 0.0))) "
+                                                "FROM funnel_reference_db WHERE stage = 'AI_TUNED_RESCUE' AND updated_at >= datetime('now', '-24 hours')"
                                             ).fetchone()
-                                            if _g_ai and int(_g_ai[0] or 0) >= 12 and int(_g_ai[1] or 0) == 0 and float(_g_ai[2] or 0.0) < 0.70:
+                                            if _g_ai and int(_g_ai[0] or 0) >= 12 and int(_g_ai[1] or 0) == 0 and float(_g_ai[2] or 0.0) < 0.75:
                                                 _ai_glob_cold = True
                                             for _cr_row in _aic_conn.execute(
                                                 "SELECT COALESCE(UPPER(json_extract(settings_json, '$.region')), 'USA') AS reg, COUNT(*) AS cnt, "
-                                                "SUM(CASE WHEN sharpe >= 1.40 AND fitness >= 0.85 THEN 1 ELSE 0 END) AS hits, AVG(ABS(COALESCE(sharpe, 0.0))) AS avg_sh "
-                                                "FROM funnel_reference_db WHERE stage = 'AI_TUNED_RESCUE' AND updated_at >= datetime('now', '-6 hours') "
+                                                "SUM(CASE WHEN sharpe >= 1.50 AND fitness >= 0.90 THEN 1 ELSE 0 END) AS hits, AVG(ABS(COALESCE(sharpe, 0.0))) AS avg_sh "
+                                                "FROM funnel_reference_db WHERE stage = 'AI_TUNED_RESCUE' AND updated_at >= datetime('now', '-24 hours') "
                                                 "GROUP BY reg"
                                             ).fetchall():
-                                                if int(_cr_row[1] or 0) >= 8 and int(_cr_row[2] or 0) == 0 and float(_cr_row[3] or 0.0) < 0.70:
+                                                if int(_cr_row[1] or 0) >= 8 and int(_cr_row[2] or 0) == 0 and float(_cr_row[3] or 0.0) < 0.75:
                                                     _cold_ai_regs.append(str(_cr_row[0] or "").strip().upper())
                                     except Exception:
                                         _cold_ai_regs = []
-                                if (not _ai_glob_cold) or (_dispatched_turn % 20 == 19):
+                                if _has_fresh_ai_batch or (not _ai_glob_cold) or (_dispatched_turn % 16 == 15):
                                     _ai_tuned_b = load_ai_tuned_pool_batch(
                                         vault.db_path,
                                         limit=min(eff_batch, 6),
-                                        exclude_regions=([] if (_dispatched_turn % 20 == 19) else _cold_ai_regs),
+                                        exclude_regions=([] if (_has_fresh_ai_batch or (_dispatched_turn % 16 == 15)) else _cold_ai_regs),
                                     )
                                 else:
                                     _ai_tuned_b = []
@@ -3048,7 +3050,7 @@ def run_headless_miner(
                             and not _has_pending_full_promo
                             and (datasets is None or not os.getenv("PYTEST_CURRENT_TEST"))
                             and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"])
-                            and (_dispatched_turn % 5 == 2)
+                            and (_dispatched_turn % 2 == 0)
                         ):
                             try:
                                 from worldquant_brain.near_miss_rescuer import load_near_miss_rescue_batch
@@ -3481,6 +3483,25 @@ def run_headless_miner(
                                             if len(batch) >= _target_lim:
                                                 break
                                             batch.append(_ei)
+                            except Exception:
+                                pass
+                        if (
+                            not _has_protected_job
+                            and len(batch) < min(4, eff_batch)
+                            and _afv2_holder.get("engine") is not None
+                            and not _daily_sim_guard["conserve_mode"]
+                        ):
+                            _p392_tu_tag = "P392_POST_FILTER_AFV2_TOPUP"
+                            _ = _p392_tu_tag
+                            try:
+                                _af_cat_p392 = _afv2_holder.get("catalog") or {}
+                                _af_p392_b = _afv2_holder["engine"].next_batch(
+                                    _af_cat_p392,
+                                    batch_size=eff_batch,
+                                    allow_full=(_active_full_count < _max_full_inflight),
+                                )
+                                if _af_p392_b and len(_af_p392_b) > len(batch):
+                                    batch = _af_p392_b
                             except Exception:
                                 pass
                         elif not _all_pre_popped and not _is_afv2_managed and not _has_protected_job and len(batch) < eff_batch and not _daily_sim_guard["conserve_mode"]:
