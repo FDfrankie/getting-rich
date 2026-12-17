@@ -1453,7 +1453,7 @@ def run_headless_miner(
         return stats
 
     eff_workers = max(1, int(num_workers))
-    _safe_sim_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "6") or "6")))
+    _safe_sim_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
     eff_batch = max(2, min(_safe_sim_cap, int(batch_size)))
     infinite = float(duration_minutes) <= 0.0
     deadline = float("inf") if infinite else (time.monotonic() + max(0.05, float(duration_minutes)) * 60.0)
@@ -2158,10 +2158,10 @@ def run_headless_miner(
                         _known_bad_exact.add((_kr, _ke_n))
     except Exception:
         pass
-    _p398_tag = "P398_GOLD_THROUGHPUT_SWEET_SPOT"
-    _ = _p398_tag
-    _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "4") or "4")))
-    _init_cap = min(3, _max_ms_cap)
+    _p406_tag = "P406_5K_THROUGHPUT_PACK10_AIMD8"
+    _ = _p406_tag
+    _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "8") or "8")))
+    _init_cap = min(4, _max_ms_cap)
     _env_aimd_init = int(os.getenv("BRAIN_AIMD_INIT_CAP", "0") or "0")
     if _env_aimd_init > 0:
         _init_cap = max(_init_cap, min(_max_ms_cap, eff_workers, _env_aimd_init))
@@ -2991,7 +2991,7 @@ def run_headless_miner(
                                 time.sleep(min(5.0, float(_p246_dec["sleep_sec"])))
                         _dispatched_turn = int(_producer_rr.get("dispatched_batches", 0))
                         _active_full_count = sum(1 for _mf in in_flight if in_flight_modes.get(_mf) == "FULL")
-                        _max_full_inflight = max(1, (dispatch_cap + 1) // 2) if dispatch_cap >= 3 else 1
+                        _max_full_inflight = max(3, (dispatch_cap * 3) // 4) if dispatch_cap >= 4 else max(2, dispatch_cap - 1)
                         _afv2_eng_ref = _afv2_holder.get("engine")
                         _has_pending_full_promo = bool(
                             _afv2_eng_ref is not None
@@ -3009,7 +3009,7 @@ def run_headless_miner(
                         _allow_ai_tuned_turn = (
                             (datasets is None)
                             and ((not _has_pending_full_promo) or _has_fresh_ai_batch)
-                            and (_producer_rr["ai_streak"] < 2)
+                            and (_producer_rr["ai_streak"] < 4)
                             and ((_dispatched_turn % 2 == 0) or _has_fresh_ai_batch or _daily_sim_guard["conserve_mode"])
                             and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"])
                         )
@@ -3037,8 +3037,8 @@ def run_headless_miner(
                                                     _cold_ai_regs.append(str(_cr_row[0] or "").strip().upper())
                                     except Exception:
                                         _cold_ai_regs = []
-                                _ai_safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "6") or "6")))
-                                _ai_batch_cap = max(min(eff_batch, 6), min(eff_batch, _ai_safe_cap))
+                                _ai_safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
+                                _ai_batch_cap = max(min(eff_batch, 10), min(eff_batch, _ai_safe_cap))
                                 if _has_fresh_ai_batch or (not _ai_glob_cold) or (_dispatched_turn % 16 == 15):
                                     _ai_tuned_b = load_ai_tuned_pool_batch(
                                         vault.db_path,
@@ -3050,7 +3050,7 @@ def run_headless_miner(
                                 if _ai_tuned_b:
                                     batch = _ai_tuned_b
                                     _producer_rr["ai_streak"] += 1
-                                    _ai_pad_cap = min(eff_batch, 6)
+                                    _ai_pad_cap = min(eff_batch, 10)
                                     _ai_pad_cap = max(_ai_pad_cap, _ai_batch_cap)
                                     if len(batch) < _ai_pad_cap and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
                                         try:
@@ -3136,7 +3136,7 @@ def run_headless_miner(
                             except Exception as _af_disp_exc:
                                 _logger.debug("P169 AFV2 next_batch skipped: %s", _af_disp_exc)
                         if not batch and stage2_full_promote_queue and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"]):
-                            _safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "6") or "6")))
+                            _safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
                             _promo_lim = min(eff_batch, _safe_cap)
                             _promo_batch = [stage2_full_promote_queue.pop(0) for _ in range(min(_promo_lim, len(stage2_full_promote_queue)))]
                             for _pi in _promo_batch:
@@ -3500,13 +3500,13 @@ def run_headless_miner(
                                 _b0_s = batch[0].get("settings") or {}
                                 _b0_reg = str(_b0_s.get("region") or "USA").strip().upper()
                                 _b0_mode = str(_b0_s.get("simulationMode") or "QUICK").strip().upper()
-                                _safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "6") or "6")))
+                                _safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
                                 _target_lim = min(eff_batch, _safe_cap)
                                 if _b0_reg in ("GLB", "JPN", "ASI", "EUR") and _b0_mode == "QUICK":
                                     _p356_tu = "P356_GLB_TOPUP_TIMEOUT_CAP"
-                                    _heavy_lim = max(2, min(10, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "6") or "6")))
+                                    _heavy_lim = max(2, min(10, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "8") or "8")))
                                     if _b0_reg == "GLB":
-                                        _heavy_lim = min(_heavy_lim, max(2, min(10, int(os.getenv("BRAIN_GLB_BATCH_SIZE", "4") or "4"))))
+                                        _heavy_lim = min(_heavy_lim, max(2, min(10, int(os.getenv("BRAIN_GLB_BATCH_SIZE", "6") or "6"))))
                                     _target_lim = min(_target_lim, _heavy_lim)
                                     _ = _p356_tu
                                 if len(batch) < _target_lim:

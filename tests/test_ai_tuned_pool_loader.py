@@ -222,3 +222,72 @@ def test_release_unsimulated_ai_tuned_and_multisim_metadata_carry(tmp_path: Path
     retried = load_ai_tuned_pool_batch(db_path, limit=10, pool_dir=pool_dir)
     assert len(retried) == 1
     assert retried[0]["ai_tuned_hash"] == loaded[0]["ai_tuned_hash"]
+
+
+def test_full_batch_packing_and_region_rotation_over_orphan_high_prio(tmp_path: Path) -> None:
+    pool_dir = tmp_path / "ai_tuned_alphas"
+    pool_dir.mkdir()
+    db_path = tmp_path / "alpha_vault.db"
+
+    cands: list[dict] = [
+        {
+            "parent_alpha_id": "IND_ORPHAN_1",
+            "expression": "group_rank(ts_zscore(close / vwap, 10), industry)",
+            "settings": {"region": "IND", "universe": "TOP500", "decay": 4, "neutralization": "SUBINDUSTRY"},
+            "priority": 100,
+        },
+        {
+            "parent_alpha_id": "IND_ORPHAN_2",
+            "expression": "winsorize(rank(ts_delta(close, 5)), std=3.0)",
+            "settings": {"region": "IND", "universe": "TOP500", "decay": 4, "neutralization": "SUBINDUSTRY"},
+            "priority": 100,
+        },
+    ]
+    usa_exprs = [
+        "winsorize(group_rank(ts_zscore(close / (vwap + 0.0001), 10), subindustry), std=3.0)",
+        "winsorize(group_rank(ts_delta(high - low, 5) / (close + 0.0001), subindustry), std=3.0)",
+        "winsorize(group_rank(ts_rank(volume / (adv20 + 1.0), 15), subindustry), std=3.0)",
+        "winsorize(group_rank(ts_corr(returns, volume, 12), subindustry), std=3.0)",
+        "winsorize(group_rank(ts_skewness(returns, 20), subindustry), std=3.0)",
+        "winsorize(group_rank((open - close) / (cap + 1.0), subindustry), std=3.0)",
+    ]
+    for i, uexpr in enumerate(usa_exprs):
+        cands.append(
+            {
+                "parent_alpha_id": f"USA_A_{i}",
+                "expression": uexpr,
+                "settings": {"region": "USA", "universe": "TOP3000", "decay": 4, "neutralization": "SUBINDUSTRY"},
+                "priority": 90,
+            }
+        )
+    gbr_exprs = [
+        "hump(group_neutralize(ts_rank(volume / (adv20 + 1.0), 12), industry), hump=0.002)",
+        "hump(group_neutralize(ts_zscore(close / (vwap + 0.0001), 14), industry), hump=0.002)",
+        "hump(group_neutralize(ts_delta(high / (low + 0.0001), 5), industry), hump=0.002)",
+        "hump(group_neutralize(ts_corr(open, volume, 10), industry), hump=0.002)",
+        "hump(group_neutralize(ts_std_dev(returns, 20) * sign(close - open), industry), hump=0.002)",
+        "hump(group_neutralize(ts_mean(cap / (volume * close + 1.0), 10), industry), hump=0.002)",
+    ]
+    for i, gexpr in enumerate(gbr_exprs):
+        cands.append(
+            {
+                "parent_alpha_id": f"GBR_B_{i}",
+                "expression": gexpr,
+                "settings": {"region": "GBR", "universe": "TOP700", "decay": 6, "neutralization": "INDUSTRY"},
+                "priority": 88,
+            }
+        )
+    _write_batch(pool_dir, "ai_tuned_batch_20261218_0050.json", cands)
+
+    b1 = load_ai_tuned_pool_batch(db_path, limit=10, pool_dir=pool_dir)
+    assert len(b1) == 6
+    assert all(x["settings"]["region"] == "USA" for x in b1)
+
+    b2 = load_ai_tuned_pool_batch(db_path, limit=10, pool_dir=pool_dir)
+    assert len(b2) == 6
+    assert all(x["settings"]["region"] == "GBR" for x in b2)
+
+    b3 = load_ai_tuned_pool_batch(db_path, limit=10, pool_dir=pool_dir)
+    assert len(b3) == 2
+    assert all(x["settings"]["region"] == "IND" for x in b3)
+

@@ -1,0 +1,329 @@
+{
+  "batch_id": "ai_tuned_batch_20261215_2125",
+  "generated_at_taipei": "2026-12-15T21:25:00+08:00",
+  "target_gap": [
+    "USA|D0|pv",
+    "USA|D0|fundamental",
+    "EUR|D1",
+    "KOR|D1",
+    "TWN|D1"
+  ],
+  "candidates": [
+    {
+      "parent_alpha_id": "TUNE_USA_D0_PV_01",
+      "dataset_id": "pv1",
+      "category": "pv",
+      "expression": "group_rank(vector_neut(ts_decay_linear(winsorize(rank((close - vwap) / (high - low + 0.0001)), std=3.5), 5), rank(returns)), subindustry)",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 4,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.04
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_USA_D0_PV_02",
+      "dataset_id": "pv1",
+      "category": "pv",
+      "expression": "group_rank(vector_neut(ts_zscore(close / (vwap + 0.0001), 20), rank(ts_mean(volume * close, 20))), subindustry)",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 6,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.04
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_USA_D0_PV_03",
+      "dataset_id": "pv1",
+      "category": "pv",
+      "expression": "group_rank(ts_decay_linear(vector_neut(rank(ts_delta(vwap / (open + 0.0001), 5)), rank(ts_std_dev(returns, 20))), 4), industry)",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 4,
+        "neutralization": "STATISTICAL",
+        "truncation": 0.04
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_USA_D0_PV_04",
+      "dataset_id": "pv1",
+      "category": "pv",
+      "expression": "group_rank(vector_neut(ts_rank(volume / (ts_mean(volume, 20) + 0.0001), 20), rank(ts_sum(returns, 5))), subindustry)",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 8,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.04
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_USA_D0_PV_05",
+      "dataset_id": "pv1",
+      "category": "pv",
+      "expression": "group_rank(hump(vector_neut(winsorize(rank((high + low) * 0.5 - vwap), std=3.5), rank(ts_mean(returns, 10))), hump=0.002), subindustry)",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 4,
+        "neutralization": "INDUSTRY",
+        "truncation": 0.04
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_USA_D0_FND_01",
+      "dataset_id": "fundamental2",
+      "category": "fundamental",
+      "expression": "group_rank(vector_neut(winsorize(rank(ts_backfill(operating_income / (assets + 0.0001), 40)), std=3.5), rank(cap)), subindustry)",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 6,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.04
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_USA_D0_FND_02",
+      "dataset_id": "fundamental2",
+      "category": "fundamental",
+      "expression": "group_rank(vector_neut(winsorize(rank(ts_backfill((sales - cogs) / (assets - cash + 0.0001), 40)), std=3.5), rank(ts_mean(returns, 20))), subindustry)",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 8,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.04
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_USA_D0_FND_03",
+      "dataset_id": "fundamental2",
+      "category": "fundamental",
+      "expression": "group_rank(vector_neut(winsorize(rank(ts_delta(ts_backfill(ebitda / (enterprise_value + 0.0001), 40), 20)), std=3.5), rank(cap)), industry)",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 6,
+        "neutralization": "INDUSTRY",
+        "truncation": 0.04
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_USA_D0_FND_04",
+      "dataset_id": "fundamental2",
+      "category": "fundamental",
+      "expression": "group_rank(vector_neut(winsorize(rank(ts_backfill((cash - debt) / (cap + 0.0001), 40)), std=3.5), rank(ts_std_dev(returns, 20))), subindustry)",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 8,
+        "neutralization": "STATISTICAL",
+        "truncation": 0.04
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_USA_D0_FND_05",
+      "dataset_id": "fundamental2",
+      "category": "fundamental",
+      "expression": "group_rank(vector_neut(winsorize(rank(ts_backfill((rd_expense + capex) / (sales + 0.0001), 60)), std=3.5), rank(assets)), subindustry)",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 6,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.04
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_EUR_D1_01",
+      "dataset_id": "pv1",
+      "category": "pv",
+      "expression": "group_rank(vector_neut(ts_decay_linear(winsorize(rank((close - vwap) / (high - low + 0.0001)), std=3.5), 5), rank(ts_mean(returns, 10))), subindustry)",
+      "settings": {
+        "region": "EUR",
+        "universe": "TOP2500",
+        "delay": 1,
+        "decay": 6,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.04
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_EUR_D1_02",
+      "dataset_id": "pv1",
+      "category": "pv",
+      "expression": "group_rank(vector_neut(ts_zscore(vwap / (close + 0.0001), 20), rank(ts_std_dev(returns, 20))), country)",
+      "settings": {
+        "region": "EUR",
+        "universe": "TOP2500",
+        "delay": 1,
+        "decay": 6,
+        "neutralization": "COUNTRY",
+        "truncation": 0.04
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_EUR_D1_03",
+      "dataset_id": "fundamental2",
+      "category": "fundamental",
+      "expression": "group_rank(vector_neut(winsorize(rank(ts_backfill(operating_income / (assets + 0.0001), 40)), std=3.5), rank(cap)), subindustry)",
+      "settings": {
+        "region": "EUR",
+        "universe": "TOP2500",
+        "delay": 1,
+        "decay": 8,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.04
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_EUR_D1_04",
+      "dataset_id": "fundamental2",
+      "category": "fundamental",
+      "expression": "group_rank(vector_neut(winsorize(rank(ts_backfill((sales - cogs) / (assets + 0.0001), 40)), std=3.5), rank(ts_mean(returns, 20))), industry)",
+      "settings": {
+        "region": "EUR",
+        "universe": "TOP2500",
+        "delay": 1,
+        "decay": 8,
+        "neutralization": "INDUSTRY",
+        "truncation": 0.04
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_KOR_D1_01",
+      "dataset_id": "pv1",
+      "category": "pv",
+      "expression": "group_rank(vector_neut(ts_decay_linear(winsorize(rank((close - vwap) / (high - low + 0.0001)), std=3.5), 5), rank(returns)), subindustry)",
+      "settings": {
+        "region": "KOR",
+        "universe": "TOP600",
+        "delay": 1,
+        "decay": 6,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.04,
+        "maxTrade": "ON"
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_KOR_D1_02",
+      "dataset_id": "pv1",
+      "category": "pv",
+      "expression": "group_rank(vector_neut(ts_rank(volume / (ts_mean(volume, 20) + 0.0001), 20), rank(ts_sum(returns, 5))), subindustry)",
+      "settings": {
+        "region": "KOR",
+        "universe": "TOP600",
+        "delay": 1,
+        "decay": 6,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.04,
+        "maxTrade": "ON"
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_KOR_D1_03",
+      "dataset_id": "fundamental2",
+      "category": "fundamental",
+      "expression": "group_rank(vector_neut(winsorize(rank(ts_backfill(ebitda / (enterprise_value + 0.0001), 40)), std=3.5), rank(cap)), industry)",
+      "settings": {
+        "region": "KOR",
+        "universe": "TOP600",
+        "delay": 1,
+        "decay": 8,
+        "neutralization": "INDUSTRY",
+        "truncation": 0.04,
+        "maxTrade": "ON"
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_KOR_D1_04",
+      "dataset_id": "fundamental2",
+      "category": "fundamental",
+      "expression": "group_rank(vector_neut(winsorize(rank(ts_backfill((sales - cogs) / (assets + 0.0001), 40)), std=3.5), rank(cap)), subindustry)",
+      "settings": {
+        "region": "KOR",
+        "universe": "TOP600",
+        "delay": 1,
+        "decay": 8,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.04,
+        "maxTrade": "ON"
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_TWN_D1_01",
+      "dataset_id": "pv1",
+      "category": "pv",
+      "expression": "group_rank(vector_neut(ts_decay_linear(winsorize(rank((close - vwap) / (high - low + 0.0001)), std=3.5), 5), rank(returns)), subindustry)",
+      "settings": {
+        "region": "TWN",
+        "universe": "TOP500",
+        "delay": 1,
+        "decay": 6,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.04,
+        "maxTrade": "ON"
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_TWN_D1_02",
+      "dataset_id": "pv1",
+      "category": "pv",
+      "expression": "group_rank(vector_neut(ts_zscore(close / (vwap + 0.0001), 20), rank(ts_mean(volume * close, 20))), subindustry)",
+      "settings": {
+        "region": "TWN",
+        "universe": "TOP500",
+        "delay": 1,
+        "decay": 6,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.04,
+        "maxTrade": "ON"
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_TWN_D1_03",
+      "dataset_id": "fundamental2",
+      "category": "fundamental",
+      "expression": "group_rank(vector_neut(winsorize(rank(ts_backfill(operating_income / (assets + 0.0001), 40)), std=3.5), rank(cap)), industry)",
+      "settings": {
+        "region": "TWN",
+        "universe": "TOP500",
+        "delay": 1,
+        "decay": 8,
+        "neutralization": "INDUSTRY",
+        "truncation": 0.04,
+        "maxTrade": "ON"
+      }
+    },
+    {
+      "parent_alpha_id": "TUNE_TWN_D1_04",
+      "dataset_id": "fundamental2",
+      "category": "fundamental",
+      "expression": "group_rank(vector_neut(winsorize(rank(ts_backfill((cash - debt) / (cap + 0.0001), 40)), std=3.5), rank(ts_std_dev(returns, 20))), subindustry)",
+      "settings": {
+        "region": "TWN",
+        "universe": "TOP500",
+        "delay": 1,
+        "decay": 8,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.04,
+        "maxTrade": "ON"
+      }
+    }
+  ]
+}

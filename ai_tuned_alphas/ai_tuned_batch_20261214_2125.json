@@ -1,0 +1,218 @@
+[
+  {
+    "priority": "P9566",
+    "parent_alpha_id": "leEE5krN",
+    "expression": "ts_decay_linear(winsorize(group_rank(ts_zscore(ts_sum(ts_backfill(fnd17_10_2anrhsfcfq, 20), 20), 252), industry), std=3), 4)",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP2500",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w185_track1_pending_nearmiss",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Tier-1 Pending leEE5krN (EUR/TOP2500 Sh 1.80, Fit 0.98): strip /cap & nested tvr_decay, apply 252d ts_zscore + industry + winsorize + 4d decay + CROWDING."
+  },
+  {
+    "priority": "P9567",
+    "parent_alpha_id": "LLEEmoRa",
+    "expression": "ts_decay_linear(signed_power(group_rank(ts_zscore(ts_sum(ts_backfill(fnd17_10_rhsfcfq, 20), 20), 180), subindustry) - 0.5, 1.2), 4)",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP2500",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w185_track1_pending_nearmiss",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Tier-1 Pending LLEEmoRa (EUR/TOP2500 Sh 1.78, Fit 0.94): strip /cap & nested tvr_decay, apply 180d ts_zscore + signed_power 1.2 + 4d decay + SLOW_AND_FAST."
+  },
+  {
+    "priority": "P9568",
+    "parent_alpha_id": "MPdZYQ66",
+    "expression": "ts_decay_linear(group_neutralize(0.65 * rank(group_mean(ts_sum(returns, 5), 1, subindustry) - ts_sum(returns, 5)) + 0.35 * rank(ts_zscore(ts_backfill(anl69_analyst_best_eeps_cur_yr, 20), 180)), sector), 8)",
+    "settings": {
+      "region": "ASI",
+      "universe": "MINVOL1M",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 4,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "ON",
+      "simulationMode": "FULL"
+    },
+    "source": "w185_track1_pending_nearmiss",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Tier-1 Pending MPdZYQ66 (ASI/MINVOL1M Sh 1.76, Fit 0.81): strip vwap, pair 5d subindustry return reversal + 180d anl69 cur_yr EPS zscore + 8d decay + SLOW_AND_FAST + maxTrade=ON."
+  },
+  {
+    "priority": "P9569",
+    "parent_alpha_id": "9q85Mpr2",
+    "expression": "ts_decay_linear(quantile(group_rank(ts_zscore(ts_backfill(vec_count(mdl240_sbcomp_oe_ratio), 60), 126), subindustry), driver=gaussian, sigma=1.0), 4)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w185_track1_pending_nearmiss",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Tier-1 Pending 9q85Mpr2 (USA/TOP3000 Sh 1.57, Fit 1.19, 0.01 shy of 1.58): 126d ts_zscore + gaussian quantile + 4d decay + CROWDING."
+  },
+  {
+    "priority": "P9570",
+    "parent_alpha_id": "58r1ppWz",
+    "expression": "ts_decay_linear(group_rank(ts_regression(winsorize(rank(ts_backfill(vec_avg(mdl240_q3q_debtusd_growth), 20)), std=3), winsorize(rank(ts_backfill(vec_avg(mdl176_metrics), 20)), std=3), 180, lag=0, rettype=0), subindustry), 6)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w185_track1_pending_nearmiss",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Pending 58r1ppWz (USA/TOP3000 Sh 1.53, Fit 1.08): widen ts_regression to 180d + subindustry + 6d decay + SLOW_AND_FAST to clear Gold 1.58."
+  },
+  {
+    "priority": "P9571",
+    "parent_alpha_id": "xAVL6j5g",
+    "expression": "ts_decay_linear(signed_power(group_rank(ts_av_diff(ts_backfill(vec_avg(mdl240_fiveyr_debtusd_growth_fast_d1), 20), 126), subindustry) - 0.5, 1.2), 4)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w185_track1_pending_nearmiss",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Pending xAVL6j5g (USA/TOP3000 Sh 1.51, Fit 1.00): cap-free 126d ts_av_diff + signed_power 1.2 + 4d decay + CROWDING."
+  },
+  {
+    "priority": "P9572",
+    "parent_alpha_id": "6XZWvp97",
+    "expression": "ts_decay_linear(-group_neutralize(winsorize(ts_zscore(returns, 63), std=3), subindustry) * (1 - rank(ts_std_dev(returns, 63))), 6)",
+    "settings": {
+      "region": "GBR",
+      "universe": "TOP700",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w185_track2_champion_pp_clone",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Pending Champion 6XZWvp97 (IND/TOP500 Sh 2.55, Fit 1.47) Power Pool transplant to GBR/TOP700 with 63d windows (>=63d GBR rule) + CROWDING (6 ops, 1 field)."
+  },
+  {
+    "priority": "P9573",
+    "parent_alpha_id": "MPdEoGL9",
+    "expression": "group_neutralize(ts_decay_linear(-rank(ts_delta(close, 5) / (close + 0.001)) * rank(volume / (ts_mean(volume, 20) + 1.0)), 8), subindustry)",
+    "settings": {
+      "region": "GBR",
+      "universe": "TOP700",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w185_track2_champion_pp_clone",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Pending Champion MPdEoGL9 (IND/TOP500 Sh 2.31, Fit 1.73) Power Pool transplant to GBR/TOP700 + 8d decay + SLOW_AND_FAST (6 ops, 2 fields)."
+  },
+  {
+    "priority": "P9574",
+    "parent_alpha_id": "omRbMN62",
+    "expression": "ts_decay_linear(group_neutralize(ts_regression(winsorize(rank(-ts_delta(close, 10) / (close + 0.001)), std=3.5), rank(volume * close), 63, lag=0, rettype=0), subindustry), 6)",
+    "settings": {
+      "region": "JPN",
+      "universe": "TOP1600",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "ON",
+      "simulationMode": "FULL"
+    },
+    "source": "w185_track2_champion_pp_clone",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Pending Champion omRbMN62 (IND/TOP500 Sh 1.97, Fit 1.30) Power Pool transplant to JPN/TOP1600 + 63d reg + 6d decay + CROWDING + maxTrade=ON (7 ops, 2 fields)."
+  },
+  {
+    "priority": "P9575",
+    "parent_alpha_id": "leEnqj9A",
+    "expression": "ts_decay_linear(group_rank(ts_zscore(ts_backfill(vec_avg(mdl176_energy_efficiency), 20), 126), subindustry), 6)",
+    "settings": {
+      "region": "ASI",
+      "universe": "MINVOL1M",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "ON",
+      "simulationMode": "FULL"
+    },
+    "source": "w185_track2_champion_pp_clone",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Pending Champion leEnqj9A (USA/TOP3000 Sh 1.76, Fit 1.42) cross-region Power Pool transplant to ASI/MINVOL1M + 126d zscore + 6d decay + CROWDING + maxTrade=ON (5 ops, 1 field)."
+  },
+  {
+    "priority": "P9576",
+    "parent_alpha_id": "2270",
+    "expression": "ts_decay_linear(group_rank(ts_zscore(ts_backfill(vec_stddev(mdl240_fiveyr_debtusd_growth_fast_d1), 20), 63), subindustry), 4)",
+    "settings": {
+      "region": "ASI",
+      "universe": "MINVOL1M",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "ON",
+      "simulationMode": "FULL"
+    },
+    "source": "w185_track2_champion_pp_clone",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Vault Superstar 2270 (USA/TOP3000 Sh 4.16, Fit 3.26) cross-region Power Pool transplant to ASI/MINVOL1M + 63d zscore + 4d decay + SLOW_AND_FAST + maxTrade=ON (5 ops, 1 field)."
+  },
+  {
+    "priority": "P9577",
+    "parent_alpha_id": "58reEOGz",
+    "expression": "ts_decay_linear(group_neutralize(0.65 * rank(group_mean(ts_sum(returns, 3), 1, subindustry) - ts_sum(returns, 3)) + 0.35 * rank(ts_zscore(ts_backfill(anl4_afv4_eps_mean, 20), 252)), sector), 6)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP1000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w185_track2_champion_pp_clone",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "SUBMITTED Champion 58reEOGz (ASI/MINVOL1M Sh 2.15, Fit 1.09) VWAP-free Power Pool transplant to USA/TOP1000 + 6d decay + CROWDING (8 ops, 2 fields)."
+  }
+]

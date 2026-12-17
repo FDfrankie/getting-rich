@@ -1,0 +1,61 @@
+{
+  "batch_id": "labs_20261213_201338",
+  "created_utc": "2026-12-13T20:13:38.169464+00:00",
+  "source": "BRAIN_LABS_AUTO_BRIDGE_P271",
+  "candidates": [
+    {
+      "expression": "ts_decay_linear(vector_neut(group_zscore(0.72 * zscore(ts_zscore(operating_income / (abs(sales) + 1), 63)) + 0.28 * zscore(-(close - open) / (high - low + 0.01)), subindustry), rank(adv20 * close)), 7)",
+      "priority": 98,
+      "dataset_id": "labs_evo_cross_blend",
+      "source": "BRAIN_LABS_EVOSCREEN",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "Labs auto-bridge S=+2.39 F=+1.35 T=0.153 | B|f1=2,f2=5,wb=0.72,a=0.25,m=1",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 0,
+        "truncation": 0.05,
+        "neutralization": "SUBINDUSTRY",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.48 * zscore(-(close - open) / (high - low + 0.01)) + 0.52 * zscore(-ts_zscore(debt / (abs(equity) + 1), 63)), subindustry), rank(ts_std_dev(returns, 60))), 11)",
+      "priority": 98,
+      "dataset_id": "labs_evo_cross_blend",
+      "source": "BRAIN_LABS_EVOSCREEN",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "Labs auto-bridge S=+2.58 F=+1.48 T=0.217 | B|f1=5,f2=3,wb=0.48,a=0.17,m=0",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 0,
+        "truncation": 0.05,
+        "neutralization": "SUBINDUSTRY",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.58 * zscore(-ts_corr(rank(close), rank(volume), 20)) + 0.42 * zscore(-ts_zscore(debt / (abs(equity) + 1), 63)), subindustry), rank(ts_std_dev(returns, 60))), 5)",
+      "priority": 98,
+      "dataset_id": "labs_evo_cross_blend",
+      "source": "BRAIN_LABS_EVOSCREEN",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "Labs auto-bridge S=+2.11 F=+1.30 T=0.152 | B|f1=6,f2=3,wb=0.58,a=0.35,m=0",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 0,
+        "truncation": 0.05,
+        "neutralization": "SUBINDUSTRY",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    }
+  ]
+}

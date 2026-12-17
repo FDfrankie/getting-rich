@@ -37,9 +37,12 @@ def _scrub_str(text: str) -> str:
 
 
 _P390_MARKER = "p390_audit_log_and_ml_ranker_guard"
+_P405_AUDIT_SCRUB_GUARD = True
 
 
 def scrub(value: Any) -> Any:
+    if type(value).__module__ == "numpy" and hasattr(value, "item") and getattr(value, "ndim", 0) == 0:
+        value = value.item()
     if isinstance(value, Mapping):
         return {str(k): ("***" if _SECRET.search(str(k)) else scrub(v)) for k, v in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
@@ -60,8 +63,9 @@ class AuditLog:
     def __init__(self, db_path: str | Path) -> None:
         if db_path is None or not str(db_path).strip():
             raise ValueError("db_path must be non-empty")
-        self.db_path = str(db_path)
-        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        self.db_path = str(db_path).strip()
+        if self.db_path != ":memory:":
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         _audit_ddl = """
             CREATE TABLE IF NOT EXISTS audit_events (
                 event_id TEXT PRIMARY KEY,

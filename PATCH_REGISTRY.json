@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-17T16:10:22.701767+00:00",
-  "head_applied_patch": "P405",
-  "next_patch_id": 406,
+  "updated_at_utc": "2026-12-17T17:05:55.119365+00:00",
+  "head_applied_patch": "P406",
+  "next_patch_id": 407,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v759_clean_quant.json.gz",
     "crypto": "BRAIN_官方知識庫與研究紀錄/crypto_quant_kb_v67.json.gz",
@@ -323,7 +323,9 @@
     "P401",
     "P402",
     "P403",
-    "P404"
+    "P404",
+    "P405",
+    "P406"
   ],
   "pending_upgrade": null,
   "notes": "Consolidated P245-P287 + child-cancel split retry + gaussian/2X variants + pending pyramid tags + Crypto 20x leg USD SL & tail-vol guard + v230/v454/v675/v687 + Crypto v67 KB.",

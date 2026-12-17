@@ -1,0 +1,245 @@
+{
+  "batch_id": "20261216_1055_usa_d0_2f_ortho",
+  "candidates": [
+    {
+      "id": "USA_D0_PV_01",
+      "region": "USA",
+      "dataset_id": "pv1",
+      "theme": "USA D0 pv",
+      "expression": "hump(group_rank(vector_neut(vector_neut(winsorize(rank((vwap - close) / (high - low + 0.0001)), std=3.5), rank(ts_mean(returns, 20))), rank(ts_std_dev(returns, 20))), subindustry), hump=0.002)",
+      "settings": {
+        "instrumentType": "EQUITY",
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 4,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.05,
+        "pasteurization": "ON",
+        "nanHandling": "ON",
+        "unitHandling": "VERIFY",
+        "testPeriod": "P0Y0M"
+      }
+    },
+    {
+      "id": "USA_D0_PV_02",
+      "region": "USA",
+      "dataset_id": "pv1",
+      "theme": "USA D0 pv",
+      "expression": "hump(group_rank(vector_neut(vector_neut(winsorize(rank(-(open - ts_delay(close, 1)) / (ts_delay(close, 1) + 0.0001)), std=3.5), rank(log(cap + 1.0))), rank(adv20)), subindustry), hump=0.002)",
+      "settings": {
+        "instrumentType": "EQUITY",
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 4,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.05,
+        "pasteurization": "ON",
+        "nanHandling": "ON",
+        "unitHandling": "VERIFY",
+        "testPeriod": "P0Y0M"
+      }
+    },
+    {
+      "id": "USA_D0_PV_03",
+      "region": "USA",
+      "dataset_id": "pv1",
+      "theme": "USA D0 pv",
+      "expression": "hump(group_rank(vector_neut(vector_neut(winsorize(rank(-ts_corr(rank(close), rank(volume), 20)), std=3.5), rank(ts_mean(returns, 20))), rank(log(cap + 1.0))), subindustry), hump=0.002)",
+      "settings": {
+        "instrumentType": "EQUITY",
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 4,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.05,
+        "pasteurization": "ON",
+        "nanHandling": "ON",
+        "unitHandling": "VERIFY",
+        "testPeriod": "P0Y0M"
+      }
+    },
+    {
+      "id": "USA_D0_PV_04",
+      "region": "USA",
+      "dataset_id": "pv1",
+      "theme": "USA D0 pv",
+      "expression": "hump(group_rank(vector_neut(vector_neut(winsorize(rank(-ts_skewness(returns, 60)), std=3.5), rank(ts_std_dev(returns, 20))), rank(adv20)), subindustry), hump=0.002)",
+      "settings": {
+        "instrumentType": "EQUITY",
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 4,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.05,
+        "pasteurization": "ON",
+        "nanHandling": "ON",
+        "unitHandling": "VERIFY",
+        "testPeriod": "P0Y0M"
+      }
+    },
+    {
+      "id": "USA_D0_PV_05",
+      "region": "USA",
+      "dataset_id": "pv1",
+      "theme": "USA D0 pv",
+      "expression": "trade_when(greater(volume, adv20), hump(group_rank(vector_neut(vector_neut(winsorize(rank((close - open) / (high - low + 0.0001)), std=3.5), rank(ts_mean(returns, 20))), rank(log(cap + 1.0))), industry), hump=0.002), -1)",
+      "settings": {
+        "instrumentType": "EQUITY",
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 4,
+        "neutralization": "INDUSTRY",
+        "truncation": 0.05,
+        "pasteurization": "ON",
+        "nanHandling": "ON",
+        "unitHandling": "VERIFY",
+        "testPeriod": "P0Y0M"
+      }
+    },
+    {
+      "id": "USA_D0_PV_06",
+      "region": "USA",
+      "dataset_id": "pv1",
+      "theme": "USA D0 pv",
+      "expression": "hump(group_rank(vector_neut(vector_neut(winsorize(rank(-ts_zscore(abs(returns) / (volume * close + 1.0), 40)), std=3.5), rank(ts_mean(returns, 20))), rank(ts_std_dev(returns, 20))), industry), hump=0.002)",
+      "settings": {
+        "instrumentType": "EQUITY",
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 4,
+        "neutralization": "INDUSTRY",
+        "truncation": 0.05,
+        "pasteurization": "ON",
+        "nanHandling": "ON",
+        "unitHandling": "VERIFY",
+        "testPeriod": "P0Y0M"
+      }
+    },
+    {
+      "id": "USA_D0_FND_01",
+      "region": "USA",
+      "dataset_id": "fundamental6",
+      "theme": "USA D0 fundamental",
+      "expression": "hump(group_rank(vector_neut(vector_neut(winsorize(ts_rank((ts_backfill(fnd6_che, 60) - ts_backfill(fnd6_dlc, 60)) / (abs(ts_backfill(fnd6_ceq, 60)) + 0.0001), 63), std=3.5), rank(ts_mean(returns, 20))), rank(log(cap + 1.0))), subindustry), hump=0.002)",
+      "settings": {
+        "instrumentType": "EQUITY",
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 4,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.05,
+        "pasteurization": "ON",
+        "nanHandling": "ON",
+        "unitHandling": "VERIFY",
+        "testPeriod": "P0Y0M"
+      }
+    },
+    {
+      "id": "USA_D0_FND_02",
+      "region": "USA",
+      "dataset_id": "fundamental6",
+      "theme": "USA D0 fundamental",
+      "expression": "hump(group_rank(vector_neut(vector_neut(winsorize(rank(ts_delta(ts_backfill(fnd6_capxv, 60) / (abs(ts_backfill(fnd6_cogs, 60)) + 1.0), 20)), std=3.5), rank(ts_std_dev(returns, 20))), rank(adv20)), subindustry), hump=0.002)",
+      "settings": {
+        "instrumentType": "EQUITY",
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 4,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.05,
+        "pasteurization": "ON",
+        "nanHandling": "ON",
+        "unitHandling": "VERIFY",
+        "testPeriod": "P0Y0M"
+      }
+    },
+    {
+      "id": "USA_D0_FND_03",
+      "region": "USA",
+      "dataset_id": "fundamental6",
+      "theme": "USA D0 fundamental",
+      "expression": "hump(group_rank(vector_neut(vector_neut(winsorize(ts_zscore((ts_backfill(fnd6_ebitda, 60) - ts_backfill(fnd6_capxv, 60)) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), 63), std=3.5), rank(ts_mean(returns, 20))), rank(ts_std_dev(returns, 20))), subindustry), hump=0.002)",
+      "settings": {
+        "instrumentType": "EQUITY",
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 4,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.05,
+        "pasteurization": "ON",
+        "nanHandling": "ON",
+        "unitHandling": "VERIFY",
+        "testPeriod": "P0Y0M"
+      }
+    },
+    {
+      "id": "USA_D0_FND_04",
+      "region": "USA",
+      "dataset_id": "fundamental6",
+      "theme": "USA D0 fundamental",
+      "expression": "hump(group_rank(vector_neut(vector_neut(winsorize(ts_rank(ts_backfill(fnd6_oancf, 60) / (abs(ts_backfill(fnd6_lt, 60)) + 1.0), 126), std=3.5), rank(log(cap + 1.0))), rank(adv20)), subindustry), hump=0.002)",
+      "settings": {
+        "instrumentType": "EQUITY",
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 4,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.05,
+        "pasteurization": "ON",
+        "nanHandling": "ON",
+        "unitHandling": "VERIFY",
+        "testPeriod": "P0Y0M"
+      }
+    },
+    {
+      "id": "USA_D0_FND_05",
+      "region": "USA",
+      "dataset_id": "fundamental6",
+      "theme": "USA D0 fundamental",
+      "expression": "hump(group_rank(vector_neut(vector_neut(winsorize(ts_zscore(ts_delta(ts_backfill(fnd6_sale, 60) / (abs(ts_backfill(fnd6_invt, 60)) + 1.0), 63), 63), std=3.5), rank(ts_mean(returns, 20))), rank(log(cap + 1.0))), industry), hump=0.002)",
+      "settings": {
+        "instrumentType": "EQUITY",
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 4,
+        "neutralization": "INDUSTRY",
+        "truncation": 0.05,
+        "pasteurization": "ON",
+        "nanHandling": "ON",
+        "unitHandling": "VERIFY",
+        "testPeriod": "P0Y0M"
+      }
+    },
+    {
+      "id": "USA_D0_FND_06",
+      "region": "USA",
+      "dataset_id": "fundamental6",
+      "theme": "USA D0 fundamental",
+      "expression": "hump(group_rank(vector_neut(vector_neut(winsorize(ts_rank((ts_backfill(fnd6_ni, 60) - ts_backfill(fnd6_oancf, 60)) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), 63), std=3.5), rank(ts_std_dev(returns, 20))), rank(adv20)), industry), hump=0.002)",
+      "settings": {
+        "instrumentType": "EQUITY",
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 0,
+        "decay": 4,
+        "neutralization": "INDUSTRY",
+        "truncation": 0.05,
+        "pasteurization": "ON",
+        "nanHandling": "ON",
+        "unitHandling": "VERIFY",
+        "testPeriod": "P0Y0M"
+      }
+    }
+  ]
+}

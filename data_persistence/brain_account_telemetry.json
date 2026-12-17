@@ -1,0 +1,166 @@
+{
+  "ok": true,
+  "live_fetched": true,
+  "fetched_ts": 1797426652.4835112,
+  "updated_at_taipei": "2026-12-16 21:10:56+08:00",
+  "level": "GOLD",
+  "rank": null,
+  "alpha_count": 24,
+  "pyramid_filled": 15,
+  "pyramid_total": 211,
+  "pyramid_missing_themes": [
+    "USA D0 pv",
+    "USA D0 fundamental",
+    "USA D0 socialmedia",
+    "USA D0 news",
+    "USA D0 option",
+    "USA D0 analyst"
+  ],
+  "osmosis_score": [
+    {
+      "region": "ALL",
+      "delay": 1,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "USA",
+      "delay": 1,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "USA",
+      "delay": 0,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "GLB",
+      "delay": 1,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "EUR",
+      "delay": 1,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "EUR",
+      "delay": 0,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "ASI",
+      "delay": 1,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "CHN",
+      "delay": 0,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "CHN",
+      "delay": 1,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "KOR",
+      "delay": 1,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "TWN",
+      "delay": 1,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "HKG",
+      "delay": 1,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "JPN",
+      "delay": 1,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "JPN",
+      "delay": 0,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "IND",
+      "delay": 1,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "DEU",
+      "delay": 1,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "DEU",
+      "delay": 0,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "GBR",
+      "delay": 1,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    },
+    {
+      "region": "GBR",
+      "delay": 0,
+      "pointsAllocated": 0,
+      "alphas": 0,
+      "scalable": false
+    }
+  ],
+  "osmosis_regions": 10,
+  "next_goal": {
+    "current_level": "GOLD",
+    "next_target": "Expert",
+    "need_alphas": 16,
+    "need_pyramids": 0,
+    "need_regions": 0,
+    "gaps": [
+      "Alpha差16支",
+      "缺主題:USA D0 pv/USA D0 fundamental"
+    ]
+  }
+}

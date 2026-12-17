@@ -85,6 +85,10 @@ _INFIX_OP_RE = re.compile(r"<=|>=|==|!=|&&|\|\||[+\-*/<>?]")
 _BATCH_DATE_RE = re.compile(r"(\d{8})")
 _EXHAUSTED_FILE_CACHE: dict[tuple[str, str], tuple[int, int]] = {}
 _FILE_REGIONS_CACHE: dict[tuple[str, str], tuple[tuple[int, int], frozenset[str]]] = {}
+_FIELD_INDEX_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_CORR_TRACKER_CACHE: dict[str, tuple[float, Any]] = {}
+_PARSED_BATCH_CACHE: dict[str, tuple[tuple[int, int], str, list[tuple[str, dict[str, Any], str, int, str, str, str]]]] = {}
+_LAST_DISPATCHED_REG_BY_DB: dict[str, str] = {}
 
 
 def _safe_int(val: Any, default: int, *, lo: int | None = None, hi: int | None = None) -> int:
@@ -266,8 +270,21 @@ def load_ai_tuned_pool_batch(
         )
         from worldquant_brain.fastexpr_linter import has_nested_turnover_wrapper, lint_fastexpr
 
-        field_index = load_region_field_index(db_path=db_p)
-        corr_tracker = CorrImmuneTracker(db_p)
+        _db_cache_k = str(db_p.resolve())
+        _now_mono = time.monotonic()
+        _fi_hit = _FIELD_INDEX_CACHE.get(_db_cache_k)
+        if _fi_hit is not None and (_now_mono - _fi_hit[0]) < 180.0:
+            field_index = _fi_hit[1]
+        else:
+            field_index = load_region_field_index(db_path=db_p)
+            _FIELD_INDEX_CACHE[_db_cache_k] = (_now_mono, field_index)
+
+        _ct_hit = _CORR_TRACKER_CACHE.get(_db_cache_k)
+        if _ct_hit is not None and (_now_mono - _ct_hit[0]) < 120.0:
+            corr_tracker = _ct_hit[1]
+        else:
+            corr_tracker = CorrImmuneTracker(db_p)
+            _CORR_TRACKER_CACHE[_db_cache_k] = (_now_mono, corr_tracker)
         quarantined_fields: set[tuple[str, str]] = set()
         try:
             _qtbls = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() if r and r[0]}
@@ -286,17 +303,19 @@ def load_ai_tuned_pool_batch(
         group_counts: dict[tuple[str, str, int, str], int] = {}
         local_seen: set[str] = set()
         _excl_set = {str(r or "").strip().upper() for r in (exclude_regions or ())}
-        _db_cache_k = str(db_p.resolve())
 
         for bf_idx, bf in enumerate(batch_files):
             _bf_date = _extract_batch_date(bf.name)
             _max_grp = max(group_counts.values()) if group_counts else 0
             if _max_grp >= eff_limit and len(pending) >= max(eff_limit * 3, 30):
                 break
-            if pending and _bf_date < pending[0][0][0] and len(pending) >= max(eff_limit * 3, 24):
+            if bf_idx >= 24 and _max_grp >= min(eff_limit, 5):
+                break
+            if pending and _bf_date < pending[0][0][0] and _max_grp >= min(eff_limit, 5):
                 break
             _bf_stat_sig: tuple[int, int] | None = None
-            _bf_cache_k = (_db_cache_k, str(bf.resolve()))
+            _bf_resolve = str(bf.resolve())
+            _bf_cache_k = (_db_cache_k, _bf_resolve)
             try:
                 _st = bf.stat()
                 _bf_stat_sig = (int(_st.st_size), int(_st.st_mtime_ns))
@@ -309,49 +328,79 @@ def load_ai_tuned_pool_batch(
             except OSError:
                 pass
             fresh_tier = (_bf_date, max(0, 10000 - bf_idx))
-            parsed_batch = _read_batch_json_safe(bf)
-            if parsed_batch is None:
-                continue
-            batch_id, items = parsed_batch
+            _pc_hit = _PARSED_BATCH_CACHE.get(_bf_resolve) if _bf_stat_sig is not None else None
+            if _pc_hit is not None and _pc_hit[0] == _bf_stat_sig:
+                batch_id = _pc_hit[1]
+                _prepared_items = _pc_hit[2]
+            else:
+                parsed_batch = _read_batch_json_safe(bf)
+                if parsed_batch is None:
+                    continue
+                batch_id, raw_items = parsed_batch
+                _prepared_items = []
+                for item in raw_items:
+                    if not isinstance(item, Mapping):
+                        continue
+                    expr = str(item.get("expression") or "").strip()
+                    if not _is_gold_safe_expression(expr):
+                        continue
+                    if has_nested_turnover_wrapper(expr):
+                        continue
+                    _op_cnt = len(_OP_CALL_RE.findall(expr))
+                    if _op_cnt > 28 or expr.lower().count("ts_regression(") > 1:
+                        continue
+                    if "ts_regression(" in expr.lower() and ("group_backfill(" in expr.lower() or _op_cnt > 18):
+                        continue
+                    if re.search(r"ts_regression\([^;]+,\s*(?:4\d\d|[5-9]\d\d|\d{4,})\b", expr, re.I):
+                        continue
+                    sett = _sanitize_settings(item.get("settings") if isinstance(item.get("settings"), Mapping) else {})
+                    if _is_region_locked(sett["region"]):
+                        continue
+                    _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
+                    if sett["region"] != "USA" and (_toks & _USA_ONLY_UNIVERSE_FLAGS):
+                        continue
+                    if not lint_fastexpr(expr, sett, consultant_mode=True).get("ok", False):
+                        continue
+                    chash = _candidate_hash(
+                        sett["region"],
+                        expr,
+                        sett["decay"],
+                        sett["neutralization"],
+                        sett["truncation"],
+                    )
+                    prio = _safe_int(item.get("priority"), 90, lo=0, hi=1000)
+                    orth_score = 2 if "vector_neut(" in expr.lower() else (1 if has_orthogonalization_op(expr) else 0)
+                    parent_id = str(item.get("parent_alpha_id") or "")
+                    job_tpl = {
+                        "expression": expr,
+                        "settings": sett,
+                        "stage": "AI_TUNED_RESCUE",
+                        "dataset_id": str(item.get("dataset_id") or "ai_tuned_pool"),
+                        "source": str(item.get("source") or "AI_TUNED_15M"),
+                        "parent_alpha_id": parent_id,
+                        "track_hint": str(item.get("track_hint") or "REGULAR"),
+                        "tuning_rationale": str(item.get("tuning_rationale") or ""),
+                        "ai_tuned_hash": chash,
+                        "ai_tuned_batch_id": batch_id,
+                    }
+                    _prepared_items.append((chash, job_tpl, expr, prio, parent_id, orth_score))
+                if _bf_stat_sig is not None:
+                    if len(_PARSED_BATCH_CACHE) >= 120:
+                        _PARSED_BATCH_CACHE.clear()
+                    _PARSED_BATCH_CACHE[_bf_resolve] = (_bf_stat_sig, batch_id, _prepared_items)
+
             _file_has_unseen_hash = False
             _file_unseen_regions: set[str] = set()
-            for item in items:
-                if not isinstance(item, Mapping):
-                    continue
-                expr = str(item.get("expression") or "").strip()
-                if not _is_gold_safe_expression(expr):
-                    continue
-                if has_nested_turnover_wrapper(expr):
-                    continue
-                _op_cnt = len(_OP_CALL_RE.findall(expr))
-                if _op_cnt > 28 or expr.lower().count("ts_regression(") > 1:
-                    continue
-                if "ts_regression(" in expr.lower() and ("group_backfill(" in expr.lower() or _op_cnt > 18):
-                    continue
-                if re.search(r"ts_regression\([^;]+,\s*(?:4\d\d|[5-9]\d\d|\d{4,})\b", expr, re.I):
-                    continue
-                sett = _sanitize_settings(item.get("settings") if isinstance(item.get("settings"), Mapping) else {})
-                if _is_region_locked(sett["region"]):
-                    continue
-                chash = _candidate_hash(
-                    sett["region"],
-                    expr,
-                    sett["decay"],
-                    sett["neutralization"],
-                    sett["truncation"],
-                )
+            for chash, job_tpl, expr, prio, parent_id, orth_score in _prepared_items:
                 if chash in seen_hashes or chash in local_seen:
                     continue
+                sett = job_tpl["settings"]
                 _file_has_unseen_hash = True
                 _file_unseen_regions.add(sett["region"])
                 if _excl_set and sett["region"] in _excl_set:
                     continue
-                _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
-                if sett["region"] != "USA" and (_toks & _USA_ONLY_UNIVERSE_FLAGS):
-                    continue
-                if not lint_fastexpr(expr, sett, consultant_mode=True).get("ok", False):
-                    continue
                 if quarantined_fields:
+                    _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
                     if any((sett["region"], t) in quarantined_fields or ("ALL", t) in quarantined_fields for t in _toks):
                         continue
                 compat_ok, _ = is_expression_region_compatible(sett["region"], expr, field_index)
@@ -366,24 +415,9 @@ def load_ai_tuned_pool_batch(
                 if blocked_corr:
                     continue
                 local_seen.add(chash)
-                prio = _safe_int(item.get("priority"), 90, lo=0, hi=1000)
-                orth_score = 2 if "vector_neut(" in expr.lower() else (1 if has_orthogonalization_op(expr) else 0)
-                parent_id = str(item.get("parent_alpha_id") or "")
-                job = {
-                    "expression": expr,
-                    "settings": sett,
-                    "stage": "AI_TUNED_RESCUE",
-                    "dataset_id": str(item.get("dataset_id") or "ai_tuned_pool"),
-                    "source": str(item.get("source") or "AI_TUNED_15M"),
-                    "parent_alpha_id": parent_id,
-                    "track_hint": str(item.get("track_hint") or "REGULAR"),
-                    "tuning_rationale": str(item.get("tuning_rationale") or ""),
-                    "ai_tuned_hash": chash,
-                    "ai_tuned_batch_id": batch_id,
-                }
                 _gkey = (sett["region"], sett["universe"], sett["delay"], sett["simulationMode"])
                 group_counts[_gkey] = group_counts.get(_gkey, 0) + 1
-                pending.append((fresh_tier, prio, orth_score, batch_id, parent_id, chash, job))
+                pending.append((fresh_tier, prio, orth_score, batch_id, parent_id, chash, dict(job_tpl)))
             if (not _file_has_unseen_hash) and _bf_stat_sig is not None:
                 _EXHAUSTED_FILE_CACHE[_bf_cache_k] = _bf_stat_sig
             elif _bf_stat_sig is not None:
@@ -393,12 +427,49 @@ def load_ai_tuned_pool_batch(
             return []
 
         pending.sort(key=lambda t: (t[0], t[1], t[3], t[2]), reverse=True)
-        top_sett = pending[0][6]["settings"]
-        anchor_sig = (
-            top_sett["region"],
-            top_sett["universe"],
-            top_sett["delay"],
-            top_sett["simulationMode"],
+        _top_date = pending[0][0][0]
+        _sig_stats: dict[tuple[str, str, int, str], dict[str, Any]] = {}
+        _sig_core_counts: dict[tuple[str, str, int, str], dict[str, int]] = {}
+        for _fresh, _prio, _orth, _bid, _pid, _ch, job in pending:
+            s = job["settings"]
+            sig = (s["region"], s["universe"], s["delay"], s["simulationMode"])
+            cc_map = _sig_core_counts.setdefault(sig, {})
+            csig = core_signal_signature(job["expression"])
+            if csig and cc_map.get(csig, 0) >= 2:
+                continue
+            if csig:
+                cc_map[csig] = cc_map.get(csig, 0) + 1
+            st_rec = _sig_stats.setdefault(
+                sig,
+                {"count": 0, "max_fresh": _fresh, "max_prio": _prio, "has_top_date": False},
+            )
+            st_rec["count"] += 1
+            if _fresh[0] == _top_date:
+                st_rec["has_top_date"] = True
+
+        _min_full = min(eff_limit, 5)
+        _last_reg = _LAST_DISPATCHED_REG_BY_DB.get(_db_cache_k, "")
+
+        def _sig_rank(kv: tuple[tuple[str, str, int, str], dict[str, Any]]) -> tuple[Any, ...]:
+            sig, info = kv
+            reg = sig[0]
+            reg_cap = min(eff_limit, 5) if reg in {"ASI", "JPN"} else eff_limit
+            is_full = 1 if info["count"] >= min(reg_cap, _min_full) else 0
+            rot_ok = 1 if (reg != _last_reg or len(_sig_stats) <= 1) else 0
+            return (
+                1 if info["has_top_date"] else 0,
+                is_full,
+                rot_ok if is_full else 1,
+                info["max_fresh"],
+                info["max_prio"],
+                info["count"],
+            )
+
+        anchor_sig = max(_sig_stats.items(), key=_sig_rank)[0] if _sig_stats else (
+            pending[0][6]["settings"]["region"],
+            pending[0][6]["settings"]["universe"],
+            pending[0][6]["settings"]["delay"],
+            pending[0][6]["settings"]["simulationMode"],
         )
         batch_cap = min(eff_limit, 5) if anchor_sig[0] in {"ASI", "JPN"} else eff_limit
 
@@ -432,6 +503,8 @@ def load_ai_tuned_pool_batch(
                 )
                 if cur.rowcount == 1:
                     claimed_jobs.append(job)
+        if claimed_jobs:
+            _LAST_DISPATCHED_REG_BY_DB[_db_cache_k] = anchor_sig[0]
         return claimed_jobs
 
 
@@ -550,6 +623,8 @@ def release_unsimulated_ai_tuned(db_path: str | Path, hashes: list[str] | tuple[
     """Release transient 429/AUTH_FAILED ai_tuned_ingest_history entries so unsimulated alphas retry later."""
     _EXHAUSTED_FILE_CACHE.clear()
     _FILE_REGIONS_CACHE.clear()
+    _FIELD_INDEX_CACHE.clear()
+    _CORR_TRACKER_CACHE.clear()
     clean = [str(h or "").strip() for h in hashes if str(h or "").strip()]
     if not clean:
         return 0

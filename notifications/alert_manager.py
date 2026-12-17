@@ -48,6 +48,7 @@ class SSRFBlockedError(requests.RequestException):
 
 
 _P389_MARKER = "p389_governance_and_alert_manager_guard"
+_P405_ALERT_SEVERITY_GUARD = True
 
 
 class AlertSeverity(str, Enum):
@@ -441,10 +442,11 @@ def notify_alert(
     url = (raw_url if isinstance(raw_url, str) else "").strip()
     if not url:
         return False
+    sev = _coerce_severity(severity)
     now = time.time()
     if not _DEFAULT_ALERT_MANAGER.try_begin_emit(
         category,
-        severity=severity,
+        severity=sev,
         now=now,
         cooldown_seconds=cooldown_seconds,
         force=force,
@@ -452,7 +454,7 @@ def notify_alert(
         return False
     try:
         try:
-            sent = bool(send_webhook_notification(url, f"[{severity.value}] {category}", message))
+            sent = bool(send_webhook_notification(url, f"[{sev.value}] {category}", message))
         except Exception:
             return False
         if not sent:
@@ -460,13 +462,13 @@ def notify_alert(
         _DEFAULT_ALERT_MANAGER.record_emission(
             category,
             message,
-            severity=severity,
+            severity=sev,
             details=details,
             now=now,
         )
         return True
     finally:
-        _DEFAULT_ALERT_MANAGER.release_inflight(category, severity=severity)
+        _DEFAULT_ALERT_MANAGER.release_inflight(category, severity=sev)
 
 
 def notify_line_biometrics(*, force: bool = False, dry_run: bool = False) -> dict[str, Any]:

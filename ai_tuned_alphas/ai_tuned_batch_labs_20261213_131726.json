@@ -1,0 +1,43 @@
+{
+  "batch_id": "labs_20261213_131726",
+  "created_utc": "2026-12-13T13:17:26.320900+00:00",
+  "source": "BRAIN_LABS_AUTO_BRIDGE_P271",
+  "candidates": [
+    {
+      "expression": "ts_decay_linear(vector_neut(group_rank(rank(operating_income / (abs(sales) + 1)) * rank(-abs(returns) / (volume / (adv20 + 1) + 0.01)), subindustry), rank(ts_std_dev(returns, 60))), 4)",
+      "priority": 98,
+      "dataset_id": "labs_evo_rank_interaction",
+      "source": "BRAIN_LABS_EVOSCREEN",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "Labs auto-bridge S=+2.16 F=+1.39 T=0.291 | R|sub=2,a=0.4,dir=1,m=0",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 0,
+        "truncation": 0.05,
+        "neutralization": "SUBINDUSTRY",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "ts_decay_linear(vector_neut(group_rank(0.34 * zscore(ebitda / (abs(enterprise_value) + 1)) + 0.66 * zscore(cashflow_op / (abs(assets) + 1)) - 0.87 * zscore(returns), subindustry), rank(ts_std_dev(returns, 60))), 10)",
+      "priority": 98,
+      "dataset_id": "labs_evo_fundamental",
+      "source": "BRAIN_LABS_EVOSCREEN",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "Labs auto-bridge S=+2.11 F=+1.45 T=0.323 | F|wy=0.34,wc=0.66,wd=0.87,a=0.19,m=0",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 0,
+        "truncation": 0.05,
+        "neutralization": "SUBINDUSTRY",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    }
+  ]
+}

@@ -1,0 +1,691 @@
+{
+  "batch_id": "ai_tuned_20261215_0305_ortho_pyramids",
+  "created_utc": "2026-12-14T19:04:56.797408+00:00",
+  "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+  "candidates": [
+    {
+      "expression": "hump(vector_neut(group_rank((sales - cogs) / (assets + 0.001), subindustry), rank(ts_std_dev(returns, 60))), hump=0.002)",
+      "priority": 99,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "GLB fundamental empty pyramid + 2X FAST Risk-Handled + vol orthogonalization",
+      "settings": {
+        "region": "GLB",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "FAST",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(cashflow_op / (abs(debt) + abs(equity) + 0.001), subindustry), rank(adv20)), hump=0.002)",
+      "priority": 98,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "GLB fundamental cashflow-to-capital orthogonalized against liquidity",
+      "settings": {
+        "region": "GLB",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "FAST",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank((ebitda - capex) / (enterprise_value + 0.001), industry), rank(returns)), hump=0.002)",
+      "priority": 98,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "GLB free cash yield orthogonalized against short-term returns",
+      "settings": {
+        "region": "GLB",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "FAST",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank((rd_expense / (sales + 0.001)) * (cash / (assets + 0.001)), subindustry), rank(cap)), hump=0.002)",
+      "priority": 97,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "GLB innovation-liquidity quality orthogonalized against market cap",
+      "settings": {
+        "region": "GLB",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 8,
+        "truncation": 0.04,
+        "neutralization": "FAST",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(ts_backfill(ebit / (interest_expense + 0.001), 60), country), rank(ts_std_dev(returns, 40))), hump=0.002)",
+      "priority": 97,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "GLB interest coverage country-peer rank orthogonalized against realized vol",
+      "settings": {
+        "region": "GLB",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(operating_income / (assets - cash + 0.001), subindustry), rank(volume / (adv20 + 0.001))), hump=0.002)",
+      "priority": 97,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "GLB return on invested capital orthogonalized against volume surge",
+      "settings": {
+        "region": "GLB",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank((intangibles / (assets + 0.001)) * (operating_income / (sales + 0.001)), subindustry), rank(ts_mean(returns, 20))), hump=0.002)",
+      "priority": 96,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "GLB intangible profitability orthogonalized against 20d momentum",
+      "settings": {
+        "region": "GLB",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 8,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(-ts_corr(rank(close), rank(volume), 20), subindustry), rank(ts_std_dev(returns, 60))), hump=0.002)",
+      "priority": 96,
+      "dataset_id": "pv1",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "GLB PV price-volume divergence orthogonalized against 60d volatility",
+      "settings": {
+        "region": "GLB",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "FAST",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(-ts_zscore(vwap / (close + 0.0001), 20), subindustry), rank(adv20)), hump=0.002)",
+      "priority": 96,
+      "dataset_id": "pv1",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "GLB PV intraday VWAP reversion orthogonalized against liquidity",
+      "settings": {
+        "region": "GLB",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "FAST",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(-ts_delta(close, 5) / (ts_std_dev(close, 20) + 0.0001), industry), rank(volume / (adv20 + 0.001))), hump=0.002)",
+      "priority": 95,
+      "dataset_id": "pv1",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "GLB PV vol-scaled 5d reversion orthogonalized against relative volume",
+      "settings": {
+        "region": "GLB",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(ts_decay_linear((close - low) / (high - low + 0.0001), 10), subindustry), rank(ts_mean(returns, 60))), hump=0.002)",
+      "priority": 95,
+      "dataset_id": "pv1",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "GLB PV smoothed close-location value orthogonalized against 60d trend",
+      "settings": {
+        "region": "GLB",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(ts_backfill((cashflow_op - capex) / (cap + 0.001), 60), subindustry), rank(ts_std_dev(returns, 20))), hump=0.002)",
+      "priority": 97,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "GLB FCF-to-cap orthogonalized against 20d vol",
+      "settings": {
+        "region": "GLB",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "FAST",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank((sales - cogs) / (assets + 0.001), subindustry), rank(ts_std_dev(returns, 60))), hump=0.002)",
+      "priority": 99,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "ASI Dec'26 Power Pool + 2X CROWDING Risk-Handled gross profitability",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(cashflow_op / (assets + 0.001), subindustry), rank(adv20)), hump=0.002)",
+      "priority": 99,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "ASI Power Pool operating cashflow-to-assets orthogonalized against adv20",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank((ebitda - capex) / (enterprise_value + 0.001), industry), rank(returns)), hump=0.002)",
+      "priority": 98,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "ASI Power Pool FCF yield orthogonalized against returns",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(operating_income / (assets - cash + 0.001), subindustry), rank(cap)), hump=0.002)",
+      "priority": 98,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "ASI Power Pool ROIC orthogonalized against cap",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(-ts_zscore(debt / (abs(equity) + 0.001), 63), subindustry), rank(ts_std_dev(returns, 60))), hump=0.002)",
+      "priority": 97,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "ASI deleveraging z-score orthogonalized against realized vol",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 8,
+        "truncation": 0.04,
+        "neutralization": "REVERSION_AND_MOMENTUM",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(ts_backfill(ebit / (interest_expense + 0.001), 60), country), rank(ts_mean(returns, 20))), hump=0.002)",
+      "priority": 97,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "ASI country-peer interest coverage orthogonalized against 20d momentum",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 8,
+        "truncation": 0.04,
+        "neutralization": "REVERSION_AND_MOMENTUM",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(-ts_corr(rank(close), rank(volume), 20), subindustry), rank(ts_std_dev(returns, 60))), hump=0.002)",
+      "priority": 97,
+      "dataset_id": "pv1",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "ASI PV price-volume corr reversion orthogonalized against vol",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(-ts_zscore(vwap / (close + 0.0001), 20), subindustry), rank(adv20)), hump=0.002)",
+      "priority": 96,
+      "dataset_id": "pv1",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "ASI PV VWAP deviation reversion orthogonalized against adv20",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(ts_decay_linear((close - low) / (high - low + 0.0001), 10), subindustry), rank(ts_mean(returns, 60))), hump=0.002)",
+      "priority": 96,
+      "dataset_id": "pv1",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "ASI PV close-location smoothed orthogonalized against 60d trend",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "REVERSION_AND_MOMENTUM",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(-ts_delta(close, 10) / (ts_std_dev(close, 30) + 0.0001), industry), rank(volume / (adv20 + 0.001))), hump=0.002)",
+      "priority": 96,
+      "dataset_id": "pv1",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "ASI PV 10d vol-scaled reversion orthogonalized against rel volume",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "REVERSION_AND_MOMENTUM",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank((cashflow_op - capex) / (cap + 0.001), subindustry), rank(ts_std_dev(returns, 40))), hump=0.002)",
+      "priority": 98,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "ASI Power Pool FCF-to-cap orthogonalized against 40d vol",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(-ts_rank(volume / (adv20 + 0.001), 20), subindustry), rank(ts_std_dev(returns, 20))), hump=0.002)",
+      "priority": 95,
+      "dataset_id": "pv1",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "ASI PV low-volume quiet-accumulation rank orthogonalized against vol",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank((sales - cogs) / (assets + 0.001), subindustry), rank(ts_std_dev(returns, 60))), hump=0.002)",
+      "priority": 97,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "JPN empty fundamental pyramid gross profitability orthogonalized against vol",
+      "settings": {
+        "region": "JPN",
+        "universe": "TOP1600",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "SUBINDUSTRY",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(cashflow_op / (assets + 0.001), subindustry), rank(adv20)), hump=0.002)",
+      "priority": 97,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "JPN empty fundamental pyramid cashflow-to-assets orthogonalized against adv20",
+      "settings": {
+        "region": "JPN",
+        "universe": "TOP1600",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "SUBINDUSTRY",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank((ebitda - capex) / (enterprise_value + 0.001), industry), rank(cap)), hump=0.002)",
+      "priority": 96,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "JPN FCF yield orthogonalized against cap",
+      "settings": {
+        "region": "JPN",
+        "universe": "TOP1600",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "INDUSTRY",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(operating_income / (assets - cash + 0.001), subindustry), rank(ts_mean(returns, 20))), hump=0.002)",
+      "priority": 96,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "JPN ROIC orthogonalized against 20d momentum",
+      "settings": {
+        "region": "JPN",
+        "universe": "TOP1600",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "SUBINDUSTRY",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(-ts_corr(rank(close), rank(volume), 20), subindustry), rank(ts_std_dev(returns, 60))), hump=0.002)",
+      "priority": 96,
+      "dataset_id": "pv1",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "JPN empty PV pyramid price-volume corr reversion orthogonalized against vol",
+      "settings": {
+        "region": "JPN",
+        "universe": "TOP1600",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "SUBINDUSTRY",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(-ts_zscore(vwap / (close + 0.0001), 20), subindustry), rank(adv20)), hump=0.002)",
+      "priority": 95,
+      "dataset_id": "pv1",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "JPN empty PV pyramid VWAP deviation reversion orthogonalized against adv20",
+      "settings": {
+        "region": "JPN",
+        "universe": "TOP1600",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "SUBINDUSTRY",
+        "maxTrade": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(implied_volatility_put_60 - implied_volatility_call_60, subindustry), rank(ts_std_dev(returns, 60))), hump=0.002)",
+      "priority": 99,
+      "dataset_id": "option",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "USA empty option pyramid 60d skew orthogonalized against vol + CROWDING breaks PROD_CORR",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(0.5 * (implied_volatility_call_30 + implied_volatility_put_30) - implied_volatility_mean_30, industry), rank(adv20)), hump=0.002)",
+      "priority": 99,
+      "dataset_id": "option",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "USA empty option pyramid 30d IV convexity orthogonalized against liquidity",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "SLOW_AND_FAST",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(ts_zscore(implied_volatility_put_60 - implied_volatility_call_60, 20), subindustry), rank(ts_mean(returns, 20))), hump=0.002)",
+      "priority": 98,
+      "dataset_id": "option",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "USA option skew innovation orthogonalized against 20d momentum",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 6,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank((intangibles / (amortization + 0.001)) / (enterprise_value / (ebitda + 0.001) + 0.001), subindustry), rank(ts_std_dev(returns, 60))), hump=0.002)",
+      "priority": 98,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "USA empty fundamental pyramid intangible longevity / EV-EBITDA orthogonalized against vol",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 8,
+        "truncation": 0.04,
+        "neutralization": "SLOW_AND_FAST",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank((capex / (assets + 0.001)) * (ebitda / (assets - cash + 0.001)), subindustry), rank(cap)), hump=0.002)",
+      "priority": 97,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "USA empty fundamental pyramid reinvestment-ROIC orthogonalized against cap",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 8,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "expression": "hump(vector_neut(group_rank(ts_backfill(rd_expense, 252) / (cap + 0.001), subindustry), rank(ts_std_dev(returns, 40))), hump=0.002)",
+      "priority": 97,
+      "dataset_id": "fundamental6",
+      "source": "AI_TUNED_ORTHO_PYRAMID_20261215",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "USA empty fundamental pyramid R&D intensity orthogonalized against 40d vol",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 8,
+        "truncation": 0.04,
+        "neutralization": "SLOW_AND_FAST",
+        "maxTrade": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    }
+  ]
+}

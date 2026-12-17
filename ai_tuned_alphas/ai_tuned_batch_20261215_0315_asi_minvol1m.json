@@ -1,0 +1,217 @@
+{
+  "batch_id": "gemini_p295_asi_minvol1m_0315",
+  "created_utc": "2026-12-14T19:10:00+00:00",
+  "source": "GEMINI_P295_ALPHA_INJECTION",
+  "candidates": [
+    {
+      "priority": 95,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(vector_neut(ts_zscore(ts_backfill(cashflow_op, 60) / (assets + 0.001), 126), ts_rank(returns, 63)), subindustry), std=3), 8)",
+      "dataset_id": "fundamental6",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "ASI Blue-Ocean: CFO/Assets 126d ts_zscore orthogonalized vs returns + COUNTRY neut",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "COUNTRY",
+        "maxTrade": "ON",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 95,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(quantile(group_rank(vector_neut(ts_rank(ts_backfill(operating_income, 60) / (equity + 0.001), 180), ts_std_dev(returns, 63)), subindustry), driver=gaussian, sigma=1.0), 8)",
+      "dataset_id": "fundamental6",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "ASI Blue-Ocean: ROE 180d ts_rank orthogonalized vs vol + CROWDING",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "CROWDING",
+        "maxTrade": "ON",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 94,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(vector_neut(ts_zscore(ts_backfill(est_eps, 20) / (close + 0.001), 126), ts_rank(returns, 63)), subindustry), std=3), 8)",
+      "dataset_id": "analyst4",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "ASI Blue-Ocean: Forward Earnings Yield 126d ts_zscore + STATISTICAL",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "STATISTICAL",
+        "maxTrade": "ON",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 94,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(vector_neut(ts_zscore(ts_backfill(sales, 60) / (assets + 0.001), 126), log(cap + 1.0)), industry), std=3), 8)",
+      "dataset_id": "fundamental6",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "ASI Blue-Ocean: Asset Turnover 126d ts_zscore orthogonalized vs size",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "COUNTRY",
+        "maxTrade": "ON",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 94,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(quantile(group_rank(vector_neut(-ts_zscore(ts_backfill(debt, 60) / (assets + 0.001), 126), ts_std_dev(returns, 63)), subindustry), driver=gaussian, sigma=1.0), 8)",
+      "dataset_id": "fundamental6",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "ASI Blue-Ocean: Deleveraging -Debt/Assets orthogonalized vs vol",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "CROWDING",
+        "maxTrade": "ON",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 93,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(ts_mean((open - ts_delay(close, 1)) / (ts_delay(close, 1) + 0.001) - (close - open) / (open + 0.001), 10), subindustry), std=3), 6)",
+      "dataset_id": "pv1",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "ASI Blue-Ocean: Overnight-vs-Intraday Return Gap 10d smoothed + 6d decay",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "REVERSION_AND_MOMENTUM",
+        "maxTrade": "ON",
+        "nanHandling": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 93,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(-ts_corr(rank(close), rank(volume), 20), subindustry), std=3), 6)",
+      "dataset_id": "pv1",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "ASI Blue-Ocean: PV1 Price-Volume Negative Correlation 20d + 6d decay",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "COUNTRY",
+        "maxTrade": "ON",
+        "nanHandling": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 93,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(-ts_std_dev(volume / (adv20 + 1.0), 40), industry), std=3), 6)",
+      "dataset_id": "pv1",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "ASI Blue-Ocean: PV1 Volume Stability -std(vol/adv20, 40) + 6d decay",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "CROWDING",
+        "maxTrade": "ON",
+        "nanHandling": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 93,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(quantile(group_rank(vector_neut((cashflow_op - operating_income) / (assets + 0.001), ts_std_dev(returns, 63)), subindustry), driver=gaussian, sigma=1.0), 8)",
+      "dataset_id": "fundamental6",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "ASI Blue-Ocean: Accrual Quality (CFO-EBIT)/Assets orthogonalized vs vol",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "COUNTRY",
+        "maxTrade": "ON",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 93,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(-ts_mean(abs(returns) / (volume / (adv20 + 1.0) + 0.01), 20), subindustry), std=3), 8)",
+      "dataset_id": "pv1",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "ASI Blue-Ocean: Amihud Illiquidity Stability 20d + winsorize + 8d decay",
+      "settings": {
+        "region": "ASI",
+        "universe": "MINVOL1M",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "STATISTICAL",
+        "maxTrade": "ON",
+        "nanHandling": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    }
+  ]
+}

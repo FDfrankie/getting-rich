@@ -1,0 +1,25 @@
+{
+  "batch_id": "labs_20261213_124748",
+  "created_utc": "2026-12-13T12:47:48.862995+00:00",
+  "source": "BRAIN_LABS_AUTO_BRIDGE_P257",
+  "candidates": [
+    {
+      "expression": "ts_decay_linear(0.72 * zscore(ebitda / enterprise_value) + 0.28 * zscore(cashflow_op / assets) - 0.62 * zscore(returns), 4)",
+      "priority": 98,
+      "dataset_id": "labs_evo_fundamental",
+      "source": "BRAIN_LABS_EVOSCREEN",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "Labs auto-bridge S=+2.05 F=+1.35 T=0.343 | F|wy=0.72,wc=0.28,wd=0.62,a=0.38,m=1",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 0,
+        "truncation": 0.08,
+        "neutralization": "SUBINDUSTRY",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    }
+  ]
+}

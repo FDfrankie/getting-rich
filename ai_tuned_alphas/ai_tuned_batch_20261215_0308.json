@@ -1,0 +1,2162 @@
+[
+  {
+    "priority": "P9854",
+    "parent_alpha_id": "6XZWvp97",
+    "expression": "ts_decay_linear(quantile(vector_neut(group_backfill(ts_delta(anl4_afv4_cfps_mean / close, 21), subindustry, 63), ts_sum(returns, 63)), driver=gaussian, sigma=1.0), 8)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t01_elite_peak_opt",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Peak-optimizes 6XZWvp97 using subindustry-backfilled 21d CFPS yield revisions orthogonalized against 63d cumulative returns via vector_neut, Gaussian quantile shaping, and 8d linear decay under CROWDING neutralization."
+  },
+  {
+    "priority": "P9855",
+    "parent_alpha_id": "MPdEoGL9",
+    "expression": "ts_decay_linear(winsorize(vector_neut(zscore(ts_delta(implied_volatility_call_180 - implied_volatility_put_180, 10)) - rank(option_breakeven_120), ts_std_dev(returns, 63)), std=3), 7)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t01_elite_peak_opt",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Peak-optimizes MPdEoGL9 by pairing 10d 180d call-put IV skew shifts with low 120d option breakeven rank, orthogonalized against 63d realized volatility and winsorized at 3 std with 7d decay."
+  },
+  {
+    "priority": "P9856",
+    "parent_alpha_id": "RR9Kl6gd",
+    "expression": "ts_decay_linear(signed_power(vector_neut(group_scale(cashflow_op / (abs(operating_income) + 0.01), industry) - 0.5, ts_mean(returns, 63)), 1.25), 10)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t01_elite_peak_opt",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Rescues RR9Kl6gd with industry-scaled operating cash-flow-to-operating-income conversion, orthogonalized vs 63d average returns, sharpened via signed_power(1.25), and smoothed over 10d."
+  },
+  {
+    "priority": "P9857",
+    "parent_alpha_id": "QPOgvVW5",
+    "expression": "ts_decay_linear(quantile(vector_neut(group_backfill((anl4_afv4_eps_mean - est_eps) / close, industry, 126), ts_std_dev(returns, 63)), driver=gaussian, sigma=1.0), 6)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t01_elite_peak_opt",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Peak-optimizes QPOgvVW5 by capturing industry-backfilled consensus-vs-estimate EPS spread scaled by price, stripped of 63d volatility beta via vector_neut and shaped with Gaussian quantile and 6d decay."
+  },
+  {
+    "priority": "P9858",
+    "parent_alpha_id": "omRbMN62",
+    "expression": "ts_decay_linear(winsorize(vector_neut(group_zscore(ebitda / (abs(sales) + 0.01), subindustry) + group_zscore(sales / (abs(assets) + 0.01), subindustry), ts_sum(returns, 63)), std=3), 9)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t01_elite_peak_opt",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Rescues omRbMN62 by fusing subindustry-zscored EBITDA margin and asset turnover, orthogonalized against 63d momentum via vector_neut, 3-std winsorized, and decayed over 9d under CROWDING neutralization."
+  },
+  {
+    "priority": "P9859",
+    "parent_alpha_id": "1YO8QpwQ",
+    "expression": "ts_decay_linear(signed_power(vector_neut(rank(group_backfill(anl4_afv4_div_median / close, sector, 63)) + rank(operating_income / (abs(equity) + 0.01)) - 1.0, ts_std_dev(returns, 63)), 1.25), 8)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t01_elite_peak_opt",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Peak-optimizes 1YO8QpwQ by combining sector-backfilled median dividend yield with operating ROE rank, orthogonalized vs 63d return volatility, shaped via signed_power(1.25), and 8d decayed."
+  },
+  {
+    "priority": "P9860",
+    "parent_alpha_id": "leEE5krN",
+    "expression": "ts_decay_linear(quantile(vector_neut(group_scale(-ts_delta(group_backfill(fnd6_cld3, subindustry, 252) / (abs(assets) + 0.01), 63), industry) - rank(group_backfill(fnd6_cimii, subindustry, 252) / (abs(equity) + 0.01)), ts_sum(returns, 63)), driver=gaussian, sigma=1.0), 10)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t01_elite_peak_opt",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Rescues leEE5krN using 252d subindustry-backfilled fnd6_cld3 asset-scaled contraction and low fnd6_cimii equity burden, orthogonalized against 63d returns with Gaussian quantile shaping and 10d decay."
+  },
+  {
+    "priority": "P9861",
+    "parent_alpha_id": "1YOOl3J6",
+    "expression": "ts_decay_linear(winsorize(vector_neut(-ts_corr(rank(volume / (adv20 + 0.01)), rank(returns), 20) - zscore(ts_sum(returns, 5)), ts_std_dev(returns, 63)), std=3), 6)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t01_elite_peak_opt",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Peak-optimizes 1YOOl3J6 by pairing 20d relative-volume/return anti-correlation with 5d short-term reversal, orthogonalized against 63d realized volatility, 3-std winsorized, and 6d decayed."
+  },
+  {
+    "priority": "P9862",
+    "parent_alpha_id": "RR99z12j",
+    "expression": "ts_decay_linear(signed_power(vector_neut(-ts_zscore(option_breakeven_120 / (implied_volatility_call_180 + implied_volatility_put_180 + 0.01), 63), ts_sum(returns, 63)), 1.25), 7)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t01_elite_peak_opt",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Rescues RR99z12j via 63d time-series compression of 120d option breakeven normalized by 180d total implied volatility, orthogonalized against 63d return sum, signed_power(1.25) shaped, and 7d decayed."
+  },
+  {
+    "priority": "P9863",
+    "parent_alpha_id": "P0xx8dJq",
+    "expression": "ts_decay_linear(quantile(vector_neut(group_scale(group_backfill(anl4_afv4_cfps_mean / (abs(anl4_afv4_eps_mean) + 0.01), subindustry, 63), subindustry) + group_scale(cashflow_op / (abs(assets) + 0.01), subindustry), ts_mean(returns, 63)), driver=gaussian, sigma=1.0), 9)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t01_elite_peak_opt",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Peak-optimizes P0xx8dJq by aligning analyst CFPS-to-EPS cash backing with realized operating cash flow on assets within subindustry, orthogonalized vs 63d mean returns and Gaussian quantile shaped with 9d decay."
+  },
+  {
+    "priority": "P9864",
+    "parent_alpha_id": "6XZWvp97",
+    "expression": "ts_decay_linear(winsorize(vector_neut(zscore(ts_delta(est_eps / close, 42)) * group_scale(adv20 / (ts_std_dev(volume, 20) + 0.01), sector), ts_sum(returns, 63)), std=3), 8)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t01_elite_peak_opt",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Second peak-opt variant for 6XZWvp97 weighting 42d est_eps yield revisions by sector-scaled volume stability (adv20/vol_std), orthogonalized vs 63d cumulative returns, winsorized at 3 std, and 8d decayed."
+  },
+  {
+    "priority": "P9865",
+    "parent_alpha_id": "MPdEoGL9",
+    "expression": "ts_decay_linear(signed_power(vector_neut(ts_rank(implied_volatility_call_180 / (implied_volatility_put_180 + 0.01), 42) - 0.5 + 0.5 * (group_scale(ebitda / (abs(equity) + 0.01), industry) - 0.5), ts_std_dev(returns, 63)), 1.25), 7)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t01_elite_peak_opt",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Second peak-opt variant for MPdEoGL9 combining 42d ts_rank of 180d call/put IV ratio with an industry-scaled EBITDA-to-equity anchor, orthogonalized against 63d volatility, signed_power(1.25) shaped, and 7d decayed."
+  },
+  {
+    "priority": "P9866",
+    "parent_alpha_id": "ASI_PYRAMID_PP",
+    "expression": "rank(ts_mean(cashflow_op / assets, 63))",
+    "settings": {
+      "region": "ASI",
+      "universe": "MINVOL1M",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t02_asi_dec_pp_pyramid",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental Atom Alpha (3 ops, 2 fields): Smoothed operating cash flow return on assets rewards high-quality cash-generative Asian firms while avoiding earnings accrual noise."
+  },
+  {
+    "priority": "P9867",
+    "parent_alpha_id": "ASI_PYRAMID_PP",
+    "expression": "ts_zscore(operating_income / sales, 252)",
+    "settings": {
+      "region": "ASI",
+      "universe": "MINVOL1M",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t02_asi_dec_pp_pyramid",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental Atom Alpha (2 ops, 2 fields): One-year standardized operating margin captures structural profitability inflection and pricing power across heterogeneous ASI accounting regimes."
+  },
+  {
+    "priority": "P9868",
+    "parent_alpha_id": "ASI_PYRAMID_PP",
+    "expression": "-rank(ts_delta(capex / sales, 252))",
+    "settings": {
+      "region": "ASI",
+      "universe": "MINVOL1M",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t02_asi_dec_pp_pyramid",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental Atom Alpha (4 ops, 2 fields): Penalizes year-over-year capital expenditure intensity expansion, exploiting the investment-growth anomaly and capital discipline premium in ASI."
+  },
+  {
+    "priority": "P9869",
+    "parent_alpha_id": "ASI_PYRAMID_PP",
+    "expression": "rank(ts_delta(net_income / equity, 126))",
+    "settings": {
+      "region": "ASI",
+      "universe": "MINVOL1M",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t02_asi_dec_pp_pyramid",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental Atom Alpha (3 ops, 2 fields): Semi-annual ROE momentum identifies improving capital efficiency and shareholder return trajectories on a currency-invariant basis."
+  },
+  {
+    "priority": "P9870",
+    "parent_alpha_id": "ASI_PYRAMID_PP",
+    "expression": "zscore(ts_rank(ebitda / debt, 252))",
+    "settings": {
+      "region": "ASI",
+      "universe": "MINVOL1M",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t02_asi_dec_pp_pyramid",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental Atom Alpha (3 ops, 2 fields): Captures balance-sheet deleveraging and improving EBITDA debt-service coverage over a rolling 1-year window."
+  },
+  {
+    "priority": "P9871",
+    "parent_alpha_id": "ASI_PYRAMID_PP",
+    "expression": "-rank(ts_zscore(receivable / sales, 252))",
+    "settings": {
+      "region": "ASI",
+      "universe": "MINVOL1M",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t02_asi_dec_pp_pyramid",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental Atom Alpha (4 ops, 2 fields): Shorts rising receivables-to-sales ratios that signal aggressive revenue recognition or deteriorating customer payment quality."
+  },
+  {
+    "priority": "P9872",
+    "parent_alpha_id": "ASI_PYRAMID_PP",
+    "expression": "rank(ts_zscore(est_eps, 126))",
+    "settings": {
+      "region": "ASI",
+      "universe": "MINVOL1M",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t02_asi_dec_pp_pyramid",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Analyst Atom Alpha (2 ops, 1 field): Standardized 6-month consensus EPS revision captures post-revision drift with low turnover and full currency invariance."
+  },
+  {
+    "priority": "P9873",
+    "parent_alpha_id": "ASI_PYRAMID_PP",
+    "expression": "zscore(ts_rank(est_ebitda, 189))",
+    "settings": {
+      "region": "ASI",
+      "universe": "MINVOL1M",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t02_asi_dec_pp_pyramid",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Analyst Atom Alpha (2 ops, 1 field): Non-parametric 9-month percentile rank of consensus EBITDA estimates isolates persistent upward operating-cash-flow revisions."
+  },
+  {
+    "priority": "P9874",
+    "parent_alpha_id": "ASI_PYRAMID_PP",
+    "expression": "rank(ts_delta(log(est_sales), 63))",
+    "settings": {
+      "region": "ASI",
+      "universe": "MINVOL1M",
+      "neutralization": "MARKET",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t02_asi_dec_pp_pyramid",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Analyst Atom Alpha (3 ops, 1 field): Quarterly log-growth in consensus revenue estimates captures top-line demand acceleration cleanly across multi-currency ASI universes."
+  },
+  {
+    "priority": "P9875",
+    "parent_alpha_id": "ASI_PYRAMID_PP",
+    "expression": "rank(ts_mean(returns, 126) / ts_std_dev(returns, 126))",
+    "settings": {
+      "region": "ASI",
+      "universe": "MINVOL1M",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t02_asi_dec_pp_pyramid",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "PV Atom Alpha (4 ops, 1 field): Medium-horizon volatility-adjusted return rewards smooth, low-volatility uptrends in ASI MINVOL1M while keeping turnover controlled."
+  },
+  {
+    "priority": "P9876",
+    "parent_alpha_id": "ASI_PYRAMID_PP",
+    "expression": "-rank(ts_corr(close, volume, 63))",
+    "settings": {
+      "region": "ASI",
+      "universe": "MINVOL1M",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t02_asi_dec_pp_pyramid",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "PV Atom Alpha (3 ops, 2 fields): Negative quarterly price-volume correlation exploits retail-driven volume chasing and subsequent mean reversion in Asian equities."
+  },
+  {
+    "priority": "P9877",
+    "parent_alpha_id": "ASI_PYRAMID_PP",
+    "expression": "-rank(ts_mean(close / open, 42))",
+    "settings": {
+      "region": "ASI",
+      "universe": "MINVOL1M",
+      "neutralization": "MARKET",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t02_asi_dec_pp_pyramid",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "PV Atom Alpha (4 ops, 2 fields): Fades sustained 2-month intraday close-to-open rallies to harvest the overnight-vs-intraday reversal premium prominent in ASI markets."
+  },
+  {
+    "priority": "P9878",
+    "parent_alpha_id": "GLB_PYRAMID_OSMOSIS",
+    "expression": "rank(ts_decay_linear(divide(cashflow_op, assets), 20))",
+    "settings": {
+      "region": "GLB",
+      "universe": "TOP3000",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t03_glb_pyramid_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental Master 30 (cashflow_op, assets; 3 ops, Genius simplicity): Smoothed operating cash flow return on assets captures durable cash-backed profitability across global subindustries with low turnover."
+  },
+  {
+    "priority": "P9879",
+    "parent_alpha_id": "GLB_PYRAMID_OSMOSIS",
+    "expression": "zscore(ts_delta(divide(ebitda, sales), 63))",
+    "settings": {
+      "region": "GLB",
+      "universe": "TOP3000",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t03_glb_pyramid_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental Master 30 (ebitda, sales; 3 ops, Genius simplicity): Quarterly EBITDA margin expansion standardized cross-sectionally isolates operating leverage inflection within global industries."
+  },
+  {
+    "priority": "P9880",
+    "parent_alpha_id": "GLB_PYRAMID_OSMOSIS",
+    "expression": "ts_rank(divide(ts_backfill(operating_income, 60), add(ts_backfill(debt, 60), 1)), 252)",
+    "settings": {
+      "region": "GLB",
+      "universe": "TOP3000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t03_glb_pyramid_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental Master 30 (operating_income, debt; 5 ops, Power Pool): 1-year time-series rank of operating income to debt ratio captures improving global balance-sheet solvency while neutralizing crowding risk."
+  },
+  {
+    "priority": "P9881",
+    "parent_alpha_id": "GLB_PYRAMID_OSMOSIS",
+    "expression": "rank(ts_av_diff(divide(retained_earnings, equity), 120))",
+    "settings": {
+      "region": "GLB",
+      "universe": "TOP3000",
+      "neutralization": "SECTOR",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t03_glb_pyramid_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental Master 30 (retained_earnings, equity; 3 ops, Genius simplicity): Deviation of retained earnings share of equity from its 6-month mean rewards self-funded compounders across global sectors."
+  },
+  {
+    "priority": "P9882",
+    "parent_alpha_id": "GLB_PYRAMID_OSMOSIS",
+    "expression": "subtract(rank(ts_backfill(gross_income, 60)), rank(ts_delta(ts_backfill(capex, 60), 126)))",
+    "settings": {
+      "region": "GLB",
+      "universe": "TOP3000",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t03_glb_pyramid_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental Master 30 (gross_income, capex; 6 ops, Power Pool): Long high gross income while shorting aggressive semi-annual capex surges exploits the global investment-to-profitability spread."
+  },
+  {
+    "priority": "P9883",
+    "parent_alpha_id": "GLB_PYRAMID_OSMOSIS",
+    "expression": "quantile(ts_zscore(divide(ts_backfill(net_income, 60), add(abs(working_capital), 1)), 126))",
+    "settings": {
+      "region": "GLB",
+      "universe": "TOP3000",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t03_glb_pyramid_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental Master 30 (net_income, working_capital; 6 ops, Power Pool): Gaussian-mapped time-series z-score of net income per unit of working capital measures short-term capital efficiency improvements."
+  },
+  {
+    "priority": "P9884",
+    "parent_alpha_id": "GLB_PYRAMID_OSMOSIS",
+    "expression": "group_rank(ts_zscore(est_eps, 60), country)",
+    "settings": {
+      "region": "GLB",
+      "universe": "TOP3000",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t03_glb_pyramid_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Analyst Master 30 + Osmosis (est_eps, country; 2 ops, Genius simplicity): Country-ranked 60-day EPS estimate z-score captures localized analyst revision drift across global equity markets."
+  },
+  {
+    "priority": "P9885",
+    "parent_alpha_id": "GLB_PYRAMID_OSMOSIS",
+    "expression": "group_rank(ts_decay_linear(ts_delta(ts_backfill(est_ebitda, 60), 21), 10), country)",
+    "settings": {
+      "region": "GLB",
+      "universe": "TOP3000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t03_glb_pyramid_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Analyst Master 30 + Osmosis (est_ebitda, country; 4 ops, Genius simplicity): Linearly decayed 1-month EBITDA estimate revisions ranked within country capture persistent forward cash-flow upgrades."
+  },
+  {
+    "priority": "P9886",
+    "parent_alpha_id": "GLB_PYRAMID_OSMOSIS",
+    "expression": "subtract(rank(ts_delta(ts_backfill(est_sales, 60), 42)), rank(ts_delta(log(close), 42)))",
+    "settings": {
+      "region": "GLB",
+      "universe": "TOP3000",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t03_glb_pyramid_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Analyst + PV Master 30 (est_sales, close; 7 ops, Power Pool): Spread between 2-month forward sales estimate growth and concurrent log-price return captures underreacted top-line revisions."
+  },
+  {
+    "priority": "P9887",
+    "parent_alpha_id": "GLB_PYRAMID_OSMOSIS",
+    "expression": "reverse(rank(ts_zscore(divide(subtract(high, low), add(high, low)), 20)))",
+    "settings": {
+      "region": "GLB",
+      "universe": "TOP3000",
+      "neutralization": "SECTOR",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t03_glb_pyramid_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "PV Master 30 (high, low; 6 ops, Power Pool): Reversal of normalized intraday high-low range z-score favors volatility-compressed global equities over overextended high-range names."
+  },
+  {
+    "priority": "P9888",
+    "parent_alpha_id": "GLB_PYRAMID_OSMOSIS",
+    "expression": "reverse(ts_decay_linear(ts_corr(returns, log(volume), 20), 5))",
+    "settings": {
+      "region": "GLB",
+      "universe": "TOP3000",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t03_glb_pyramid_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "PV Master 30 (returns, volume; 4 ops, Genius simplicity): Negated smoothed 20-day return-to-log-volume correlation fades high-volume return spikes and harvests global liquidity mean-reversion."
+  },
+  {
+    "priority": "P9889",
+    "parent_alpha_id": "GLB_PYRAMID_OSMOSIS",
+    "expression": "ts_decay_linear(signed_power(rank(ts_regression(ts_delta(open, 5), log(adv20), 60, rettype=0)), 0.5), 6)",
+    "settings": {
+      "region": "GLB",
+      "universe": "TOP3000",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t03_glb_pyramid_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "PV Master 30 (open, adv20; 5 ops, Power Pool): Liquidity-orthogonalized 5-day open-price momentum residual with concave rank shaping isolates clean opening-session drift across TOP3000."
+  },
+  {
+    "priority": "P9890",
+    "parent_alpha_id": "CHN_PYRAMID_19X",
+    "expression": "ts_decay_linear(rank(ts_backfill(cashflow_op, 60) / ts_backfill(assets, 60)), 8)",
+    "settings": {
+      "region": "CHN",
+      "universe": "TOP2000U",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t04_chn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Operating cash flow return on assets (OCF/Assets) isolates cash-backed profitability and avoids A-share accrual traps, with 8-day linear decay maintaining low turnover."
+  },
+  {
+    "priority": "P9891",
+    "parent_alpha_id": "CHN_PYRAMID_19X",
+    "expression": "ts_decay_linear(ts_zscore(ts_backfill(gross_income, 60) / ts_backfill(sales, 60), 120), 10)",
+    "settings": {
+      "region": "CHN",
+      "universe": "TOP2000U",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t04_chn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "120-day time-series z-score of gross margin captures structural pricing-power expansion relative to each firm's historical baseline within CHN industries."
+  },
+  {
+    "priority": "P9892",
+    "parent_alpha_id": "CHN_PYRAMID_19X",
+    "expression": "ts_decay_linear(ts_rank(ts_backfill(ebitda, 60), 252) - ts_rank(ts_backfill(debt, 60), 252), 9)",
+    "settings": {
+      "region": "CHN",
+      "universe": "TOP2000U",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t04_chn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Contrasts 1-year EBITDA percentile rank against debt percentile rank to reward deleveraging earnings growers while avoiding zero-debt division singularities."
+  },
+  {
+    "priority": "P9893",
+    "parent_alpha_id": "CHN_PYRAMID_19X",
+    "expression": "ts_decay_linear(rank(ts_backfill(operating_income, 60) / (ts_backfill(receivable, 60) + 1)), 7)",
+    "settings": {
+      "region": "CHN",
+      "universe": "TOP2000U",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t04_chn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Operating income per unit of accounts receivable favors firms converting revenue into clean profits without aggressive credit-driven receivable expansion."
+  },
+  {
+    "priority": "P9894",
+    "parent_alpha_id": "CHN_PYRAMID_19X",
+    "expression": "ts_decay_linear(zscore(ts_backfill(net_income, 60) / abs(ts_backfill(equity, 60))), 6)",
+    "settings": {
+      "region": "CHN",
+      "universe": "TOP2000U",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t04_chn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Cross-sectional z-score of return on equity (using abs(equity) for negative-book robustness) harvests persistent quality profitability across TOP2000U."
+  },
+  {
+    "priority": "P9895",
+    "parent_alpha_id": "CHN_PYRAMID_19X",
+    "expression": "-ts_decay_linear(ts_rank(ts_backfill(inventory, 60) / ts_backfill(sales, 60), 180), 10)",
+    "settings": {
+      "region": "CHN",
+      "universe": "TOP2000U",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t04_chn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Falling inventory-to-sales ratio over a 180-day window signals accelerating end-demand and disciplined working-capital efficiency across Chinese supply chains."
+  },
+  {
+    "priority": "P9896",
+    "parent_alpha_id": "CHN_PYRAMID_19X",
+    "expression": "ts_decay_linear(rank(ts_delta(ts_backfill(est_eps, 60), 20)), 6)",
+    "settings": {
+      "region": "CHN",
+      "universe": "TOP2000U",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t04_chn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Compact Atom alpha capturing 20-day consensus EPS upward revision momentum in China A-shares with 6-day linear decay to control daily turnover."
+  },
+  {
+    "priority": "P9897",
+    "parent_alpha_id": "CHN_PYRAMID_19X",
+    "expression": "ts_decay_linear(ts_zscore(ts_backfill(est_ebitda, 60), 90), 8)",
+    "settings": {
+      "region": "CHN",
+      "universe": "TOP2000U",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t04_chn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "3-operator Atom alpha measuring 90-day standardized analyst EBITDA estimate breakouts, paired with crowding neutralization to strip consensus factor congestion."
+  },
+  {
+    "priority": "P9898",
+    "parent_alpha_id": "CHN_PYRAMID_19X",
+    "expression": "ts_decay_linear(ts_rank(ts_backfill(est_sales, 60), 120) - ts_rank(close, 120), 7)",
+    "settings": {
+      "region": "CHN",
+      "universe": "TOP2000U",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t04_chn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Captures analyst-price expectation dislocation when forward revenue estimates reach 120-day highs faster than stock price appreciation, harvesting delayed revision drift."
+  },
+  {
+    "priority": "P9899",
+    "parent_alpha_id": "CHN_PYRAMID_19X",
+    "expression": "-ts_decay_linear(rank(ts_mean((close - open) / open, 5)), 6)",
+    "settings": {
+      "region": "CHN",
+      "universe": "TOP2000U",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t04_chn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fades 5-day average intraday open-to-close return surges driven by retail momentum chasing in CHN A-shares, smoothed via 6-day linear decay."
+  },
+  {
+    "priority": "P9900",
+    "parent_alpha_id": "CHN_PYRAMID_19X",
+    "expression": "-ts_decay_linear(ts_corr(returns, log(volume + 1), 20), 9)",
+    "settings": {
+      "region": "CHN",
+      "universe": "TOP2000U",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t04_chn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Negative 20-day correlation between daily returns and log trading volume penalizes retail blow-off rallies on surging volume that mean-revert in TOP2000U."
+  },
+  {
+    "priority": "P9901",
+    "parent_alpha_id": "CHN_PYRAMID_19X",
+    "expression": "-ts_decay_linear(rank(ts_std_dev(log(high / low), 15)), 10)",
+    "settings": {
+      "region": "CHN",
+      "universe": "TOP2000U",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t04_chn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Favors stocks with low 15-day volatility of intraday log high-low range, harvesting the strong low-idiosyncratic-volatility anomaly in Chinese equities with low turnover."
+  },
+  {
+    "priority": "P9902",
+    "parent_alpha_id": "JPN_PYRAMID_19X",
+    "expression": "rank(ts_delta(divide(cashflow_op, assets), 63))",
+    "settings": {
+      "region": "JPN",
+      "universe": "TOP1600",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t05_jpn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental (3 ops, Genius simplicity): Quarterly change in operating cash flow return on assets captures TSE capital efficiency upgrades and cash-backed earnings quality in JPN/TOP1600."
+  },
+  {
+    "priority": "P9903",
+    "parent_alpha_id": "JPN_PYRAMID_19X",
+    "expression": "zscore(ts_zscore(divide(operating_income, sales), 252))",
+    "settings": {
+      "region": "JPN",
+      "universe": "TOP1600",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t05_jpn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental (3 ops, Genius simplicity): One-year time-series standardized operating margin isolates Japanese corporates achieving structural profitability expansion above historical norms."
+  },
+  {
+    "priority": "P9904",
+    "parent_alpha_id": "JPN_PYRAMID_19X",
+    "expression": "rank(ts_mean(divide(ebitda, add(debt, 1)), 21))",
+    "settings": {
+      "region": "JPN",
+      "universe": "TOP1600",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t05_jpn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental (4 ops, Genius simplicity): Monthly smoothed EBITDA-to-debt coverage rewards cash-generative, low-leverage JPN firms resilient to domestic rate normalization under crowding neutralization."
+  },
+  {
+    "priority": "P9905",
+    "parent_alpha_id": "JPN_PYRAMID_19X",
+    "expression": "ts_rank(divide(gross_income, add(abs(equity), 1)), 126)",
+    "settings": {
+      "region": "JPN",
+      "universe": "TOP1600",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t05_jpn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental (4 ops, Genius simplicity): Semi-annual time-series rank of gross profitability on equity captures quality momentum aligned with TSE PBR-reform beneficiaries."
+  },
+  {
+    "priority": "P9906",
+    "parent_alpha_id": "JPN_PYRAMID_19X",
+    "expression": "rank(subtract(ts_delta(net_income, 126), ts_delta(capex, 126)))",
+    "settings": {
+      "region": "JPN",
+      "universe": "TOP1600",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t05_jpn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental (4 ops, Genius simplicity): Semi-annual spread between net income growth and capex growth favors capital-disciplined compounders over capex-heavy value traps."
+  },
+  {
+    "priority": "P9907",
+    "parent_alpha_id": "JPN_PYRAMID_19X",
+    "expression": "winsorize(zscore(ts_delta(divide(working_capital, add(abs(retained_earnings), 1)), 63)), std=3)",
+    "settings": {
+      "region": "JPN",
+      "universe": "TOP1600",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t05_jpn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Fundamental (6 ops): Winsorized quarterly change in working capital scaled by retained earnings tracks operational liquidity and capital deployment efficiency across JPN industries."
+  },
+  {
+    "priority": "P9908",
+    "parent_alpha_id": "JPN_PYRAMID_19X",
+    "expression": "rank(ts_zscore(ts_backfill(est_eps, 60), 63))",
+    "settings": {
+      "region": "JPN",
+      "universe": "TOP1600",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t05_jpn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Analyst (3 ops, Genius simplicity): Quarterly z-score of backfilled consensus EPS estimates exploits gradual upward revision drift following conservative Japanese corporate guidance."
+  },
+  {
+    "priority": "P9909",
+    "parent_alpha_id": "JPN_PYRAMID_19X",
+    "expression": "group_rank(ts_decay_linear(ts_delta(est_ebitda, 21), 10), subindustry)",
+    "settings": {
+      "region": "JPN",
+      "universe": "TOP1600",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t05_jpn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Analyst (3 ops, Genius simplicity): Linearly decayed monthly EBITDA estimate revisions ranked within subindustry capture persistent institutional earnings upgrades with dampened turnover."
+  },
+  {
+    "priority": "P9910",
+    "parent_alpha_id": "JPN_PYRAMID_19X",
+    "expression": "rank(divide(ts_delta(est_sales, 42), add(ts_std_dev(est_sales, 63), 0.01)))",
+    "settings": {
+      "region": "JPN",
+      "universe": "TOP1600",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t05_jpn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Analyst (5 ops): Dispersion-scaled two-month sales forecast revisions isolate high-conviction top-line upgrades in JPN/TOP1600."
+  },
+  {
+    "priority": "P9911",
+    "parent_alpha_id": "JPN_PYRAMID_19X",
+    "expression": "rank(ts_mean(divide(subtract(open, close), open), 5))",
+    "settings": {
+      "region": "JPN",
+      "universe": "TOP1600",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t05_jpn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "PV (4 ops, Genius simplicity): Five-day mean intraday open-to-close reversal harvests short-term liquidity provision across Tokyo Stock Exchange session order flow."
+  },
+  {
+    "priority": "P9912",
+    "parent_alpha_id": "JPN_PYRAMID_19X",
+    "expression": "rank(-ts_corr(returns, log(add(volume, 1)), 20))",
+    "settings": {
+      "region": "JPN",
+      "universe": "TOP1600",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t05_jpn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "PV (5 ops): Negative 20-day correlation between daily returns and log trading volume captures high-volume capitulation rebounds and fades overextended volume spikes."
+  },
+  {
+    "priority": "P9913",
+    "parent_alpha_id": "JPN_PYRAMID_19X",
+    "expression": "-rank(ts_zscore(divide(subtract(high, low), low), 42))",
+    "settings": {
+      "region": "JPN",
+      "universe": "TOP1600",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t05_jpn_pyramid_19x",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "PV (5 ops): Negative two-month z-score of normalized daily high-low range favors volatility-compressed names over erratic high-range stocks in JPN/TOP1600."
+  },
+  {
+    "priority": "P9914",
+    "parent_alpha_id": "EUR_PP_OSMOSIS",
+    "expression": "winsorize(ts_zscore(cashflow_op / assets, 252), std=3)",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP1200",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t06_eur_pp_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "One-year z-score of operating cash flow return on assets captures improving cash conversion and capital efficiency across EUR/TOP1200 while winsorization caps accounting outliers."
+  },
+  {
+    "priority": "P9915",
+    "parent_alpha_id": "EUR_PP_OSMOSIS",
+    "expression": "quantile(rank(gross_income / assets), driver=gaussian)",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP1200",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t06_eur_pp_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Gaussian-mapped cross-sectional gross profitability isolates durable European quality franchises with balanced portfolio weights and low turnover."
+  },
+  {
+    "priority": "P9916",
+    "parent_alpha_id": "EUR_PP_OSMOSIS",
+    "expression": "signed_power(ts_delta(operating_income / sales, 63), 0.5)",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP1200",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t06_eur_pp_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Concave signed-power scaling of quarterly operating margin expansion rewards steady European profitability inflection while dampening extreme earnings jumps."
+  },
+  {
+    "priority": "P9917",
+    "parent_alpha_id": "EUR_PP_OSMOSIS",
+    "expression": "rank(ts_rank(cashflow_op - net_income, 126))",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP1200",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t06_eur_pp_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Time-series ranking of cash-over-earnings surplus identifies European issuers with strengthening accrual discipline relative to their own 6-month baseline."
+  },
+  {
+    "priority": "P9918",
+    "parent_alpha_id": "EUR_PP_OSMOSIS",
+    "expression": "signed_power(ts_scale(ebitda - capex, 252) - 0.5, 0.5)",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP1200",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t06_eur_pp_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Centered 1-year min-max scaling of EBITDA minus capex captures European capital-discipline cycles where self-funded cash generation reaches annual highs."
+  },
+  {
+    "priority": "P9919",
+    "parent_alpha_id": "EUR_PP_OSMOSIS",
+    "expression": "winsorize(-ts_zscore(debt / equity, 252), std=4)",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP1200",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t06_eur_pp_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Negative 1-year z-score of debt-to-equity rewards European firms actively deleveraging their balance sheets within credit-sensitive industries."
+  },
+  {
+    "priority": "P9920",
+    "parent_alpha_id": "EUR_PP_OSMOSIS",
+    "expression": "-ts_delta(ts_mean(receivable / sales, 63), 126)",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP1200",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t06_eur_pp_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Declining 3-month smoothed receivables-to-sales over a 6-month window signals faster customer collections and lower working-capital drag."
+  },
+  {
+    "priority": "P9921",
+    "parent_alpha_id": "EUR_PP_OSMOSIS",
+    "expression": "group_scale(-ts_zscore(inventory, 252), industry)",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP1200",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t06_eur_pp_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Industry-scaled negative 1-year inventory z-score identifies European companies clearing excess stock faster than sector peers, signaling healthy demand."
+  },
+  {
+    "priority": "P9922",
+    "parent_alpha_id": "EUR_PP_OSMOSIS",
+    "expression": "group_rank(ts_zscore(est_eps, 63), subindustry)",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP1200",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t06_eur_pp_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Subindustry-ranked 3-month consensus EPS z-score captures sell-side analyst revision drift in European equities with controlled peer exposure."
+  },
+  {
+    "priority": "P9923",
+    "parent_alpha_id": "EUR_PP_OSMOSIS",
+    "expression": "quantile(ts_delta(est_ebitda / est_sales, 42), driver=gaussian)",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP1200",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t06_eur_pp_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Two-month change in consensus forward EBITDA margin isolates analyst conviction in operating leverage rather than pure top-line inflation."
+  },
+  {
+    "priority": "P9924",
+    "parent_alpha_id": "EUR_PP_OSMOSIS",
+    "expression": "-ts_corr(ts_rank(close, 10), ts_rank(volume, 10), 20)",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP1200",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t06_eur_pp_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Negative 20-day correlation between short-term price and volume ranks captures mean reversion following exhausted high-volume rallies in liquid EUR stocks."
+  },
+  {
+    "priority": "P9925",
+    "parent_alpha_id": "EUR_PP_OSMOSIS",
+    "expression": "-winsorize(ts_mean(returns, 5) / ts_std_dev(returns, 20), std=3)",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP1200",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t06_eur_pp_osmosis",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Volatility-normalized 5-day return reversal captures short-term liquidity provision across EUR/TOP1200 while controlling for high-beta outliers."
+  },
+  {
+    "priority": "P9926",
+    "parent_alpha_id": "RARE_REG_PYRAMID",
+    "expression": "ts_decay_linear(rank(divide(ts_backfill(cashflow_op, 120), ts_backfill(assets, 120))), 10)",
+    "settings": {
+      "region": "GBR",
+      "universe": "TOP700",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t07_gbr_ind_deu_amr",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Smoothed operating cash flow return on assets (CFROA) capturing cash-backed earnings quality and capital efficiency with ultra-low turnover in GBR/TOP700."
+  },
+  {
+    "priority": "P9927",
+    "parent_alpha_id": "RARE_REG_PYRAMID",
+    "expression": "ts_mean(rank(ts_zscore(ts_backfill(est_eps, 63), 126)), 5)",
+    "settings": {
+      "region": "GBR",
+      "universe": "TOP700",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t07_gbr_ind_deu_amr",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "6-month analyst EPS estimate revision z-score (window=126 >= 63) smoothed over 5 days, neutralized for crowding to isolate clean post-revision drift."
+  },
+  {
+    "priority": "P9928",
+    "parent_alpha_id": "RARE_REG_PYRAMID",
+    "expression": "ts_decay_linear(rank(divide(ts_sum(returns, 63), ts_std_dev(returns, 126))), 5)",
+    "settings": {
+      "region": "GBR",
+      "universe": "TOP700",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t07_gbr_ind_deu_amr",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Quarterly return scaled by 6-month realized volatility (ts_std_dev window=126 >= 63), capturing persistent risk-adjusted industry momentum."
+  },
+  {
+    "priority": "P9929",
+    "parent_alpha_id": "RARE_REG_PYRAMID",
+    "expression": "rank(ts_delta(divide(ts_backfill(operating_income, 120), ts_backfill(sales, 120)), 126))",
+    "settings": {
+      "region": "IND",
+      "universe": "TOP500",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t07_gbr_ind_deu_amr",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Semi-annual operating margin expansion ranking firms with improving core profitability relative to subindustry peers in IND/TOP500."
+  },
+  {
+    "priority": "P9930",
+    "parent_alpha_id": "RARE_REG_PYRAMID",
+    "expression": "ts_mean(rank(divide(ts_delta(ts_backfill(est_sales, 63), 42), ts_backfill(est_sales, 63))), 5)",
+    "settings": {
+      "region": "IND",
+      "universe": "TOP500",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t07_gbr_ind_deu_amr",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "2-month percentage analyst revenue estimate revision momentum capturing top-line growth upgrades across Indian equities."
+  },
+  {
+    "priority": "P9931",
+    "parent_alpha_id": "RARE_REG_PYRAMID",
+    "expression": "ts_decay_linear(rank(ts_arg_max(high, 63) - ts_arg_min(low, 63)), 5)",
+    "settings": {
+      "region": "IND",
+      "universe": "TOP500",
+      "neutralization": "MARKET",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t07_gbr_ind_deu_amr",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "63-day Aroon-style breakout recency differential favoring stocks making fresh highs while avoiding recent lows in trending IND/TOP500 markets."
+  },
+  {
+    "priority": "P9932",
+    "parent_alpha_id": "RARE_REG_PYRAMID",
+    "expression": "rank(divide(ts_backfill(ebitda, 120), ts_backfill(debt, 120) + 0.001))",
+    "settings": {
+      "region": "DEU",
+      "universe": "TOP500",
+      "neutralization": "SECTOR",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t07_gbr_ind_deu_amr",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "EBITDA-to-debt coverage quality factor rewarding deleveraged balance sheets and cash-generative industrials in DEU/TOP200."
+  },
+  {
+    "priority": "P9933",
+    "parent_alpha_id": "RARE_REG_PYRAMID",
+    "expression": "rank(ts_rank(ts_backfill(est_ebitda, 63), 126))",
+    "settings": {
+      "region": "DEU",
+      "universe": "TOP500",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t07_gbr_ind_deu_amr",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Non-parametric 6-month time-series percentile of analyst EBITDA estimates, delivering a clean, outlier-resistant Atom Alpha for DEU/TOP200."
+  },
+  {
+    "priority": "P9934",
+    "parent_alpha_id": "RARE_REG_PYRAMID",
+    "expression": "ts_mean(-rank(ts_corr(returns, volume, 42)), 5)",
+    "settings": {
+      "region": "DEU",
+      "universe": "TOP500",
+      "neutralization": "MARKET",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t07_gbr_ind_deu_amr",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Smoothed negative 42-day return-volume correlation isolating steady, low-attention price appreciation versus high-volume retail spikes."
+  },
+  {
+    "priority": "P9935",
+    "parent_alpha_id": "RARE_REG_PYRAMID",
+    "expression": "rank(ts_mean(divide(ts_backfill(net_income, 120), ts_backfill(equity, 120)), 21))",
+    "settings": {
+      "region": "AMR",
+      "universe": "TOP600",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t07_gbr_ind_deu_amr",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "21-day smoothed return on equity (ROE) capturing durable shareholder profitability and low-turnover quality in AMR/TOP600."
+  },
+  {
+    "priority": "P9936",
+    "parent_alpha_id": "RARE_REG_PYRAMID",
+    "expression": "rank(divide(ts_delta(ts_backfill(est_eps, 63), 42), close))",
+    "settings": {
+      "region": "AMR",
+      "universe": "TOP600",
+      "neutralization": "SECTOR",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t07_gbr_ind_deu_amr",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Price-scaled 2-month EPS estimate revision yield (change in forward earnings per unit of share price) capturing high-EV analyst momentum in AMR/TOP600."
+  },
+  {
+    "priority": "P9937",
+    "parent_alpha_id": "RARE_REG_PYRAMID",
+    "expression": "rank(ts_zscore(close, 63)) - rank(ts_zscore(adv20, 63))",
+    "settings": {
+      "region": "AMR",
+      "universe": "TOP600",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t07_gbr_ind_deu_amr",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Quiet breakout factor pairing strong 63-day price strength with subdued liquidity crowding (adv20 z-score) to filter out overheated momentum."
+  },
+  {
+    "priority": "P9938",
+    "parent_alpha_id": "APAC_RARE_PYRAMID",
+    "expression": "rank(ts_zscore(divide(cashflow_op, assets), 252))",
+    "settings": {
+      "region": "KOR",
+      "universe": "TOP600",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t08_kor_twn_hkg",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Captures cash-flow-to-assets quality improvement over a 1-year window in Korean equities, rewarding firms generating stronger operating cash conversion relative to their asset base."
+  },
+  {
+    "priority": "P9939",
+    "parent_alpha_id": "APAC_RARE_PYRAMID",
+    "expression": "rank(ts_decay_linear(ts_delta(divide(est_ebitda, sales), 63), 10))",
+    "settings": {
+      "region": "KOR",
+      "universe": "TOP600",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t08_kor_twn_hkg",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Measures smoothed quarterly upward revisions in forward EBITDA-to-sales margins, isolating industrial and tech exporters experiencing consensus profitability upgrades."
+  },
+  {
+    "priority": "P9940",
+    "parent_alpha_id": "APAC_RARE_PYRAMID",
+    "expression": "zscore(ts_rank(divide(gross_income, equity), 126))",
+    "settings": {
+      "region": "KOR",
+      "universe": "TOP600",
+      "neutralization": "SECTOR",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t08_kor_twn_hkg",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Targets semi-annual gross return on equity breakout, capturing core operating profitability expansion while avoiding chaebol non-operating accounting noise."
+  },
+  {
+    "priority": "P9941",
+    "parent_alpha_id": "APAC_RARE_PYRAMID",
+    "expression": "rank(ts_mean(divide(est_eps, close), 5))",
+    "settings": {
+      "region": "KOR",
+      "universe": "TOP600",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t08_kor_twn_hkg",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Clean 5-day smoothed forward earnings yield value signal tailored to Korea's persistent value-up rerating dynamics."
+  },
+  {
+    "priority": "P9942",
+    "parent_alpha_id": "APAC_RARE_PYRAMID",
+    "expression": "rank(ts_delta(divide(operating_income, sales), 63))",
+    "settings": {
+      "region": "TWN",
+      "universe": "TOP500",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.03,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t08_kor_twn_hkg",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Tracks quarterly operating margin expansion across Taiwan's semiconductor and hardware supply chain, capturing cyclical pricing power early."
+  },
+  {
+    "priority": "P9943",
+    "parent_alpha_id": "APAC_RARE_PYRAMID",
+    "expression": "zscore(ts_rank(divide(ebitda, add(debt, 1)), 252))",
+    "settings": {
+      "region": "TWN",
+      "universe": "TOP500",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.03,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t08_kor_twn_hkg",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Measures 1-year relative improvement in EBITDA-to-debt coverage, favoring deleveraging balance sheets with strong internal earnings cushions."
+  },
+  {
+    "priority": "P9944",
+    "parent_alpha_id": "APAC_RARE_PYRAMID",
+    "expression": "rank(ts_decay_linear(ts_zscore(divide(est_sales, assets), 126), 10))",
+    "settings": {
+      "region": "TWN",
+      "universe": "TOP500",
+      "neutralization": "SECTOR",
+      "decay": 2,
+      "truncation": 0.03,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t08_kor_twn_hkg",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Captures smoothed acceleration in consensus forward asset turnover, identifying Taiwanese manufacturers seeing rising capacity utilization and order demand."
+  },
+  {
+    "priority": "P9945",
+    "parent_alpha_id": "APAC_RARE_PYRAMID",
+    "expression": "rank(ts_mean(divide(subtract(close, open), open), 20))",
+    "settings": {
+      "region": "TWN",
+      "universe": "TOP500",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.03,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t08_kor_twn_hkg",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Captures persistent 20-day intraday return strength, separating steady institutional session accumulation from noisy overnight gap behavior."
+  },
+  {
+    "priority": "P9946",
+    "parent_alpha_id": "APAC_RARE_PYRAMID",
+    "expression": "rank(ts_zscore(divide(net_income, equity), 252))",
+    "settings": {
+      "region": "HKG",
+      "universe": "TOP500",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.03,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t08_kor_twn_hkg",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Identifies Hong Kong issuers achieving sustained 1-year ROE inflections relative to their own historical baseline."
+  },
+  {
+    "priority": "P9947",
+    "parent_alpha_id": "APAC_RARE_PYRAMID",
+    "expression": "zscore(ts_rank(divide(cashflow_op, add(debt, 1)), 126))",
+    "settings": {
+      "region": "HKG",
+      "universe": "TOP500",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.03,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t08_kor_twn_hkg",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Evaluates 6-month improvement in operating cash flow coverage of debt, discriminating cash-generative HKG firms from leveraged value traps."
+  },
+  {
+    "priority": "P9948",
+    "parent_alpha_id": "APAC_RARE_PYRAMID",
+    "expression": "rank(ts_decay_linear(ts_delta(divide(est_eps, close), 42), 5))",
+    "settings": {
+      "region": "HKG",
+      "universe": "TOP500",
+      "neutralization": "SECTOR",
+      "decay": 2,
+      "truncation": 0.03,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t08_kor_twn_hkg",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Captures 2-month forward earnings yield expansion driven by upward analyst EPS revisions or attractive relative repricing."
+  },
+  {
+    "priority": "P9949",
+    "parent_alpha_id": "APAC_RARE_PYRAMID",
+    "expression": "rank(ts_mean(divide(close, high), 15))",
+    "settings": {
+      "region": "HKG",
+      "universe": "TOP500",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.03,
+      "maxTrade": "ON",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t08_kor_twn_hkg",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Measures 15-day average close-to-high strength, isolating HKG stocks with persistent late-session buying support and low intraday fade."
+  },
+  {
+    "priority": "P9950",
+    "parent_alpha_id": "USA_SCARCE_ATOM",
+    "expression": "quantile(ts_decay_linear(group_backfill(rp_css_technical, industry, 22), 15))",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t09_usa_scarce_atom",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Smoothed RavenPack technical news sentiment with industry backfill captures persistent media-driven technical momentum across TOP3000 while quantile shaping normalizes tails."
+  },
+  {
+    "priority": "P9951",
+    "parent_alpha_id": "USA_SCARCE_ATOM",
+    "expression": "winsorize(ts_delta(ts_mean(ts_backfill(rp_css_society, 63), 22), 63), std=4)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t09_usa_scarce_atom",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Quarterly change in smoothed RavenPack society sentiment tracks improving corporate reputational trends; winsorization controls extreme news-event outliers."
+  },
+  {
+    "priority": "P9952",
+    "parent_alpha_id": "USA_SCARCE_ATOM",
+    "expression": "signed_power(ts_zscore(group_backfill(vec_avg(nws18_bam), subindustry, 22), 63), 0.5)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t09_usa_scarce_atom",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Vector-averaged News18 BAM sentiment backfilled by subindustry and standardized over 63 days isolates positive tone surprises with concave signed_power dampening."
+  },
+  {
+    "priority": "P9953",
+    "parent_alpha_id": "USA_SCARCE_ATOM",
+    "expression": "-group_scale(ts_zscore(ts_backfill(scl12_buzz, 22), 126), sector)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t09_usa_scarce_atom",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Contrarian social attention signal: extreme spikes in social media buzz relative to a 126-day baseline tend to mean-revert when scaled within sector."
+  },
+  {
+    "priority": "P9954",
+    "parent_alpha_id": "USA_SCARCE_ATOM",
+    "expression": "quantile(ts_delta(ts_backfill(pv13_revere_key_sector_total, 126), 126))",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t09_usa_scarce_atom",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Six-month expansion in Revere key-sector relationship count signals strengthening ecosystem centrality and commercial footprint with low turnover."
+  },
+  {
+    "priority": "P9955",
+    "parent_alpha_id": "USA_SCARCE_ATOM",
+    "expression": "group_scale(ts_decay_linear(group_backfill(pv13_ustomergraphrank_auth_rank, industry, 63), 22), industry)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t09_usa_scarce_atom",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Industry-scaled customer graph authority rank identifies structurally critical suppliers with superior pricing power and customer-network prominence."
+  },
+  {
+    "priority": "P9956",
+    "parent_alpha_id": "USA_SCARCE_ATOM",
+    "expression": "winsorize(ts_zscore(ts_backfill(pv13_ustomergraphrank_page_rank, 63), 252), std=3)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t09_usa_scarce_atom",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "One-year z-score of customer graph PageRank captures structural gains in supply-chain importance while winsorization prevents sparse graph jumps from dominating."
+  },
+  {
+    "priority": "P9957",
+    "parent_alpha_id": "USA_SCARCE_ATOM",
+    "expression": "signed_power(rank(group_backfill(pv13_com_rk_au, subindustry, 63)) - 0.5, 1.5)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t09_usa_scarce_atom",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Convex signed_power on centered cross-sectional rank of company graph authority emphasizes dominant network hubs while maintaining full TOP3000 coverage."
+  },
+  {
+    "priority": "P9958",
+    "parent_alpha_id": "USA_SCARCE_ATOM",
+    "expression": "quantile(ts_decay_linear(ts_backfill(implied_volatility_call_180 - implied_volatility_put_180, 10), 10))",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t09_usa_scarce_atom",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "180-day call-minus-put implied volatility spread captures informed bullish options demand (Cremers-Weinbaum effect), smoothed over 10 days to cut quote noise."
+  },
+  {
+    "priority": "P9959",
+    "parent_alpha_id": "USA_SCARCE_ATOM",
+    "expression": "-winsorize(ts_zscore(ts_backfill(implied_volatility_mean_skew_360, 10), 63), std=4)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t09_usa_scarce_atom",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Negated 63-day z-score of 360-day implied volatility skew favors stocks with declining institutional crash-risk pricing and improving tail-risk sentiment."
+  },
+  {
+    "priority": "P9960",
+    "parent_alpha_id": "USA_SCARCE_ATOM",
+    "expression": "-group_scale(ts_mean(group_backfill(pcr_oi_720, sector, 22), 22), sector)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t09_usa_scarce_atom",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Negated sector-scaled 720-day put-call open interest ratio avoids names facing persistent institutional downside hedging and bearish long-horizon positioning."
+  },
+  {
+    "priority": "P9961",
+    "parent_alpha_id": "USA_SCARCE_ATOM",
+    "expression": "-signed_power(rank(ts_decay_linear(ts_backfill(parkinson_volatility_180, 10), 22)) - 0.5, 0.5)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "maxTrade": "OFF",
+      "delay": 1,
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t09_usa_scarce_atom",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Low-volatility anomaly using 180-day Parkinson high-low range volatility; smoothing and concave signed_power shaping deliver a stable, low-turnover defensive signal."
+  },
+  {
+    "priority": "P9962",
+    "parent_alpha_id": "USA_PP_GENIUS",
+    "expression": "ts_decay_linear(rank(ts_zscore(anl4_afv4_cfps_mean, 120)), 8)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP1000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t10_usa_pp_genius",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Single-dataset analyst4 Atom Alpha (3 ops, 1 field): 120-day time-series z-score of consensus cash-flow-per-share forecasts ranked cross-sectionally and linearly decayed over 8 days."
+  },
+  {
+    "priority": "P9963",
+    "parent_alpha_id": "USA_PP_GENIUS",
+    "expression": "ts_mean(zscore(ts_delta(anl4_afv4_div_median, 60)), 20)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP1000",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t10_usa_pp_genius",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Single-dataset analyst4 Atom Alpha (3 ops, 1 field): 60-day change in median dividend forecasts standardized cross-sectionally and smoothed over 20 days."
+  },
+  {
+    "priority": "P9964",
+    "parent_alpha_id": "USA_PP_GENIUS",
+    "expression": "ts_decay_linear(rank(anl4_afv4_cfps_mean - anl4_afv4_eps_mean), 10)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP1000",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t10_usa_pp_genius",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Single-dataset analyst4 Atom Alpha (3 ops, 2 fields): spread between consensus cash flow per share and EPS forecasts captures forward accrual quality."
+  },
+  {
+    "priority": "P9965",
+    "parent_alpha_id": "USA_PP_GENIUS",
+    "expression": "ts_mean(rank(ts_av_diff(anl4_afv4_dts_spe, 90)), 30)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP1000",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t10_usa_pp_genius",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Single-dataset analyst4 Atom Alpha (3 ops, 1 field): 90-day deviation from mean on analyst special-item estimate signal, ranked and averaged over 30 days."
+  },
+  {
+    "priority": "P9966",
+    "parent_alpha_id": "USA_PP_GENIUS",
+    "expression": "ts_decay_linear(rank(-ts_delta(fnd6_cld3, 180)), 7)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP1000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t10_usa_pp_genius",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Single-dataset fundamental6 Atom Alpha (4 ops, 1 field): negative 180-day change in 3-year maturing long-term debt rewards balance-sheet deleveraging."
+  },
+  {
+    "priority": "P9967",
+    "parent_alpha_id": "USA_PP_GENIUS",
+    "expression": "ts_mean(rank(ts_scale(fnd6_cimii, 252)), 40)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP1000",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t10_usa_pp_genius",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Single-dataset fundamental6 Atom Alpha (3 ops, 1 field): 252-day min-max scaling of comprehensive/minority income smoothed over 40 days."
+  },
+  {
+    "priority": "P9968",
+    "parent_alpha_id": "USA_PP_GENIUS",
+    "expression": "-ts_mean(zscore(ts_rank(fnd6_acqgdwl, 252)), 45)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP1000",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t10_usa_pp_genius",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Single-dataset fundamental6 Atom Alpha (4 ops, 1 field): penalizes firms whose acquisition goodwill sits at annual highs, avoiding post-M&A impairment drag."
+  },
+  {
+    "priority": "P9969",
+    "parent_alpha_id": "USA_PP_GENIUS",
+    "expression": "ts_decay_linear(rank(cashflow_op / debt_carrying_amount_total), 10)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP1000",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t10_usa_pp_genius",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Single-dataset fundamental Atom Alpha (3 ops, 2 fields): operating cash flow to total carrying debt ratio acts as a pure solvency-adjusted cash-generation value factor."
+  },
+  {
+    "priority": "P9970",
+    "parent_alpha_id": "USA_PP_GENIUS",
+    "expression": "ts_mean(rank(common_stock_repurchase_payment / debt_carrying_amount_total), 50)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP1000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t10_usa_pp_genius",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Single-dataset fundamental Atom Alpha (3 ops, 2 fields): share repurchase payments scaled by total carrying debt with 50-day smoothing captures conservative shareholder-yield value."
+  },
+  {
+    "priority": "P9971",
+    "parent_alpha_id": "USA_PP_GENIUS",
+    "expression": "ts_decay_linear(zscore(common_stock_repurchase_payment / cashflow_op), 6)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP1000",
+      "neutralization": "SUBINDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t10_usa_pp_genius",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Single-dataset fundamental Atom Alpha (3 ops, 2 fields): buyback-to-operating-cash-flow payout ratio standardized cross-sectionally."
+  },
+  {
+    "priority": "P9972",
+    "parent_alpha_id": "USA_PP_GENIUS",
+    "expression": "-ts_mean(rank(ts_zscore(option_breakeven_120, 120)), 35)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP1000",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t10_usa_pp_genius",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Single-dataset option Atom Alpha (4 ops, 1 field): inverted 120-day z-score of 120-day option breakeven smoothed over 35 days captures low-IV stability."
+  },
+  {
+    "priority": "P9973",
+    "parent_alpha_id": "USA_PP_GENIUS",
+    "expression": "-ts_decay_linear(rank(put_breakeven_180 / option_breakeven_120), 9)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP1000",
+      "neutralization": "INDUSTRY",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w209_t10_usa_pp_genius",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Single-dataset option Atom Alpha (4 ops, 2 fields): inverted ratio of 180-day put breakeven to 120-day option breakeven favors stocks with lower downside tail pricing."
+  }
+]

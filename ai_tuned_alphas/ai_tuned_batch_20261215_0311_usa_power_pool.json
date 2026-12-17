@@ -1,0 +1,217 @@
+{
+  "batch_id": "gemini_p295_usa_power_pool_0311",
+  "created_utc": "2026-12-14T19:10:00+00:00",
+  "source": "GEMINI_P295_ALPHA_INJECTION",
+  "candidates": [
+    {
+      "priority": 96,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(ts_zscore(ts_backfill(cashflow_op, 60) / (assets + 0.001), 126), subindustry), std=3), 6)",
+      "dataset_id": "fundamental6",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "Power Pool (<=8 ops, 2 fields): CFO/Assets 126d ts_zscore + winsorize + 6d decay + CROWDING",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP1000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 96,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(ts_rank(ts_backfill(operating_income, 60) / (equity + 0.001), 180), subindustry), std=3), 6)",
+      "dataset_id": "fundamental6",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "Power Pool (<=8 ops, 2 fields): ROE 180d ts_rank + winsorize + 6d decay + SLOW_AND_FAST",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP1000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.04,
+        "neutralization": "SLOW_AND_FAST",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 96,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(quantile(group_rank(ts_zscore(ts_backfill(est_eps, 20) / (close + 0.001), 126), subindustry), driver=gaussian, sigma=1.0), 6)",
+      "dataset_id": "analyst4",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "Power Pool (<=8 ops, 2 fields): Forward Earnings Yield 126d ts_zscore + gaussian quantile + 6d decay",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP1000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 96,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(ts_mean(ts_backfill(implied_volatility_put_180 - implied_volatility_call_180, 5), 40), subindustry), std=3), 8)",
+      "dataset_id": "option8",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "Power Pool (<=8 ops, 2 fields): 180d Put-Call IV Skew 40d mean + winsorize + 8d decay",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP1000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.04,
+        "neutralization": "SLOW_AND_FAST",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 95,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(ts_zscore(ts_backfill(pcr_oi_180, 5), 126), subindustry), std=3), 8)",
+      "dataset_id": "option9",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "Power Pool (<=8 ops, 1 field): 180d Put-Call OI Ratio 126d ts_zscore + winsorize + 8d decay",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP1000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 95,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(ts_rank(ts_backfill(fscore_bfl_quality, 20), 180), subindustry), std=3), 6)",
+      "dataset_id": "model16",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "Power Pool (<=8 ops, 1 field): BFL Quality Score 180d ts_rank + winsorize + 6d decay",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP1000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.04,
+        "neutralization": "SLOW_AND_FAST",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 95,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(ts_zscore(ts_backfill(earnings_certainty_rank_derivative, 20), 126), subindustry), std=3), 6)",
+      "dataset_id": "model16",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "Power Pool (<=8 ops, 1 field): Earnings Certainty Rank Derivative 126d ts_zscore + 6d decay",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP1000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 95,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(ts_rank(ts_backfill(anl4_ebit_value, 20) / (cap + 0.001), 180), industry), std=3), 6)",
+      "dataset_id": "analyst4",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "Power Pool (<=8 ops, 2 fields): Analyst EBIT/Cap 180d ts_rank + winsorize + 6d decay",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP1000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.04,
+        "neutralization": "SLOW_AND_FAST",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 95,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(-ts_zscore(ts_backfill(debt, 60) / (assets + 0.001), 126), subindustry), std=3), 8)",
+      "dataset_id": "fundamental6",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "Power Pool (<=8 ops, 2 fields): Deleveraging -Debt/Assets 126d ts_zscore + 8d decay",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP1000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.04,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 95,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(-ts_std_dev(volume / (adv20 + 1.0), 40), industry), std=3), 6)",
+      "dataset_id": "pv1",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "Power Pool (<=8 ops, 2 fields): Volume Stability -std(vol/adv20, 40) + winsorize + 6d decay",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP1000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.04,
+        "neutralization": "SLOW_AND_FAST",
+        "maxTrade": "OFF",
+        "nanHandling": "OFF",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    }
+  ]
+}

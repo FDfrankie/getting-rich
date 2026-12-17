@@ -1,0 +1,217 @@
+{
+  "batch_id": "gemini_p295_usa_research_0312",
+  "created_utc": "2026-12-14T19:10:00+00:00",
+  "source": "GEMINI_P295_ALPHA_INJECTION",
+  "candidates": [
+    {
+      "priority": 94,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(quantile(group_rank(vector_neut(ts_zscore(ts_backfill((cashflow_op - operating_income) / (assets + 0.001), 60), 126), ts_std_dev(returns, 60)), subindustry), driver=gaussian, sigma=1.0), 8)",
+      "dataset_id": "fundamental6",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "Research: Accrual Quality (CFO-EBIT)/Assets orthogonalized vs 60d vol + gaussian quantile",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 94,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(vector_neut(ts_zscore(ts_backfill(implied_volatility_put_30 - implied_volatility_call_30, 5), 63), ts_rank(returns, 63)), subindustry), std=3), 8)",
+      "dataset_id": "option8",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "Research: Option-Implied Left-Tail Risk Skew (IV_Put_30 - IV_Call_30) orthogonalized vs returns",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "SLOW_AND_FAST",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 94,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(signed_power(group_rank(vector_neut(ts_rank(ts_backfill(vec_avg(nws18_nip), 5), 126), ts_rank(returns, 63)), subindustry) - 0.5, 1.25), 10)",
+      "dataset_id": "news18",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "Research: Distilled News Impact Projection 126d rank orthogonalized vs returns + signed_power",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 94,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(vector_neut(ts_zscore(ts_backfill(vec_avg(composite_sentiment_score_2), 5), 63), ts_rank(returns, 63)), industry), std=3), 8)",
+      "dataset_id": "news18",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "Research: News Composite Sentiment 63d ts_zscore orthogonalized vs returns + 8d decay",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "SLOW_AND_FAST",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 94,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(quantile(group_rank(vector_neut(ts_zscore(ts_backfill(scl12_sentiment, 5), 63), ts_std_dev(returns, 63)), subindustry), driver=gaussian, sigma=1.0), 8)",
+      "dataset_id": "socialmedia12",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "Research: Social Sentiment Diffusion 63d ts_zscore orthogonalized vs 63d vol + gaussian quantile",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 93,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(vector_neut(ts_rank(ts_backfill(adj_net_income_avg, 20), 180) - ts_rank(ts_backfill(est_eps, 20), 180), ts_rank(returns, 63)), subindustry), std=3), 8)",
+      "dataset_id": "analyst4",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "Research: Analyst Estimate Dispersion / Surprise Gap orthogonalized vs returns + 8d decay",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "SLOW_AND_FAST",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 93,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(group_scale(vector_neut(ts_zscore(ts_backfill(ebitda / (assets + 0.001), 60), 180) - ts_zscore(ts_delta(ts_backfill(debt, 60), 63) / (assets + 0.001), 180), log(cap + 1.0)), subindustry), 8)",
+      "dataset_id": "fundamental6",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "Research: Capital Efficiency & Deleveraging Spread orthogonalized vs log(cap) + 8d decay",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 93,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(vector_neut(ts_rank(ts_backfill(call_breakeven_90 - put_breakeven_90, 5), 126), ts_std_dev(returns, 63)), subindustry), std=3), 8)",
+      "dataset_id": "option9",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "Research: Option Breakeven Asymmetry (Call90 - Put90) orthogonalized vs 63d vol",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "SLOW_AND_FAST",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 93,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(quantile(group_rank(vector_neut(ts_zscore(ts_backfill(analyst_revision_rank_derivative, 20), 126), ts_rank(returns, 63)), subindustry), driver=gaussian, sigma=1.0), 8)",
+      "dataset_id": "model16",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "Research: Analyst Revision Rank Derivative orthogonalized vs returns + gaussian quantile",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "CROWDING",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    },
+    {
+      "priority": 93,
+      "parent_alpha_id": "",
+      "expression": "ts_decay_linear(winsorize(group_rank(vector_neut(ts_zscore(ts_backfill(pv13_com_page_rank, 20), 180), log(cap + 1.0)), industry), std=3), 10)",
+      "dataset_id": "pv13",
+      "source": "gemini_p295_alpha_injection",
+      "track_hint": "REGULAR",
+      "tuning_rationale": "Research: Supply-Chain Centrality (pv13_com_page_rank) orthogonalized vs log(cap) + 10d decay",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 2,
+        "truncation": 0.05,
+        "neutralization": "SLOW_AND_FAST",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    }
+  ]
+}

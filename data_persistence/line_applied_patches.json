@@ -799,8 +799,18 @@
       "applied_at": "2026-12-17 23:31:53",
       "ok": true,
       "test_summary": "2 passed in 16.42s"
+    },
+    "install_p405_alert_audit_guard_and_survey_sync.py": {
+      "applied_at": "2026-12-18 01:01:11",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p405_alert_audit_guard_and_survey_sync.py', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p405_kb_v759_operator_gates_and_crypto_wiring.py']' timed out after 90 seconds"
+    },
+    "install_p406_5k_throughput_pack10_and_aimd8.py": {
+      "applied_at": "2026-12-18 01:05:54",
+      "ok": true,
+      "test_summary": "1 passed in 32.03s"
     }
   },
-  "registry_head": "P404",
+  "registry_head": "P406",
   "aligned_at_utc": "2026-12-15T02:55:00+00:00"
 }

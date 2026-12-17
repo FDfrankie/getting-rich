@@ -1,0 +1,25 @@
+{
+  "batch_id": "labs_20261213_140904",
+  "created_utc": "2026-12-13T14:09:04.593799+00:00",
+  "source": "BRAIN_LABS_AUTO_BRIDGE_P271",
+  "candidates": [
+    {
+      "expression": "ts_decay_linear(vector_neut(group_rank(-zscore((close - open) / (high - low + 0.01)) - 0.83 * zscore((open - ts_delay(close, 1)) / (abs(ts_delay(close, 1)) + 0.01)) + 0.93 * zscore((vwap - close) / (high - low + 0.01)), subindustry), rank(ts_std_dev(returns, 60))), 19)",
+      "priority": 98,
+      "dataset_id": "labs_evo_ohlc_micro",
+      "source": "BRAIN_LABS_EVOSCREEN",
+      "track_hint": "POWER_POOL",
+      "tuning_rationale": "Labs auto-bridge S=+2.57 F=+1.55 T=0.436 | G|wg=0.83,wv=0.93,a=0.1,m=0",
+      "settings": {
+        "region": "USA",
+        "universe": "TOP3000",
+        "delay": 1,
+        "decay": 0,
+        "truncation": 0.05,
+        "neutralization": "SUBINDUSTRY",
+        "language": "FASTEXPR",
+        "simulationMode": "FULL"
+      }
+    }
+  ]
+}

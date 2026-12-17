@@ -1,0 +1,218 @@
+[
+  {
+    "priority": "P9374",
+    "parent_alpha_id": "E5N2z5k9",
+    "expression": "ts_decay_linear(group_neutralize(signed_power(rank(ts_rank(ts_backfill(vec_count(mdl240_sector_price100_diff), 60), 126)), 1.25), subindustry), 4)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w169_track1_pending_nearmiss",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Tier-1 Pending E5N2z5k9 (USA/TOP3000 Sh 1.56, Fit 1.18) surgical upgrade: unwrap double winsorize(group_rank), add 126d ts_rank + 4d decay + CROWDING to push Sh > 1.58."
+  },
+  {
+    "priority": "P9375",
+    "parent_alpha_id": "6XZQnXLL",
+    "expression": "ts_decay_linear(winsorize(group_rank(ts_zscore(ts_backfill(vec_count(mdl240_sbcomp_oe_ratio), 60), 126), industry), std=3), 4)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w169_track1_pending_nearmiss",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Tier-1 Pending 6XZQnXLL (USA/TOP3000 Sh 1.56, Fit 1.18) surgical upgrade: unwrap nested winsorize(group_rank), apply 126d ts_zscore + 4d decay + SLOW_AND_FAST to clear Sh 1.58."
+  },
+  {
+    "priority": "P9376",
+    "parent_alpha_id": "kqv9baWk",
+    "expression": "ts_target_tvr_decay(winsorize(group_rank(ts_scale(ts_backfill(vec_avg(mdl240_fouryr_rev_growth), 20), 252), subindustry), std=3), lambda_min=0, lambda_max=1, target_tvr=0.10)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP3000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w169_track1_pending_nearmiss",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Tier-1 Pending kqv9baWk (USA/TOP3000 Sh 1.56, Fit 1.00) surgical upgrade: strip /cap & double group_rank, extend to 252d ts_scale + target_tvr=0.10 + CROWDING to push Sh > 1.58."
+  },
+  {
+    "priority": "P9377",
+    "parent_alpha_id": "RR99z12j",
+    "expression": "ts_decay_linear(signed_power(group_rank(ts_sum(ts_backfill(fnd17_10_2anrhsfcfq, 20), 20), subindustry) - 0.5, 1.25), 6)",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP2500",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w169_track1_pending_nearmiss",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Tier-1 Pending RR99z12j (EUR/TOP2500 Sh 1.80, Fit 0.98) surgical upgrade: strip 4x tvr_decay & /cap, apply signed_power 1.25 + 6d linear decay + SLOW_AND_FAST to clear Fit >= 1.00."
+  },
+  {
+    "priority": "P9378",
+    "parent_alpha_id": "xAVVGdem",
+    "expression": "ts_decay_linear(quantile(group_rank(ts_sum(ts_backfill(fnd17_10_rhsfcfq, 20), 20), industry), driver=gaussian, sigma=1.0), 6)",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP2500",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.05,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w169_track1_pending_nearmiss",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Tier-1 Pending xAVVGdem (EUR/TOP2500 Sh 1.78, Fit 0.94) surgical upgrade: strip 4x tvr_decay & /cap, apply gaussian quantile + 6d linear decay + SLOW_AND_FAST to lift Fit >= 1.00."
+  },
+  {
+    "priority": "P9379",
+    "parent_alpha_id": "qMO3Ll5K",
+    "expression": "ts_target_tvr_decay(group_neutralize(winsorize(rank(group_mean(ts_sum((close - open) / (open + 0.001), 3), 1, subindustry) - ts_sum((close - open) / (open + 0.001), 3)), std=3), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.12)",
+    "settings": {
+      "region": "ASI",
+      "universe": "MINVOL1M",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 4,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "ON",
+      "simulationMode": "FULL"
+    },
+    "source": "w169_track1_pending_nearmiss",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Tier-1 Pending qMO3Ll5K (ASI/MINVOL1M Sh 1.76, Fit 0.82) surgical upgrade: strip vwap, apply 3d close/open subindustry reversal + target_tvr=0.12 + SLOW_AND_FAST + maxTrade=ON."
+  },
+  {
+    "priority": "P9380",
+    "parent_alpha_id": "2r988bzJ",
+    "expression": "ts_decay_linear(group_rank(ts_rank(ts_backfill(operating_income, 60) / (abs(ts_backfill(equity, 60)) + 0.001), 126), subindustry), 4)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP1000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w169_track2_champion_pp_clone",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Vault Champion 2r988bzJ (USA/TOP3000 Sh 2.01, Fit 1.33) ROE leg Power Pool transplant to USA/TOP1000 + 4d linear decay + CROWDING (5 unique ops, 2 fields)."
+  },
+  {
+    "priority": "P9381",
+    "parent_alpha_id": "2r988bzJ",
+    "expression": "ts_decay_linear(group_rank(ts_rank(ts_backfill(est_eps, 20) / (close + 0.001), 126), industry), 4)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP1000",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w169_track2_champion_pp_clone",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Vault Champion 2r988bzJ (USA/TOP3000 Sh 2.01, Fit 1.33) Earnings-Yield leg Power Pool transplant to USA/TOP1000 + 4d linear decay + SLOW_AND_FAST (4 ops, 2 fields)."
+  },
+  {
+    "priority": "P9382",
+    "parent_alpha_id": "Grm5XkAP",
+    "expression": "ts_decay_linear(group_rank(ts_rank(ts_backfill(debt_stated_interest_rate_pct, 60), 126), subindustry), 4)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP1000",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w169_track2_champion_pp_clone",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Vault Champion Grm5XkAP (USA/TOP3000 Sh 2.10, Fit 1.57) cap-free debt rate Power Pool transplant to USA/TOP1000 + 4d linear decay + CROWDING (4 ops, 1 field)."
+  },
+  {
+    "priority": "P9383",
+    "parent_alpha_id": "RR9YrNVb",
+    "expression": "ts_mean(group_neutralize(vector_neut(rank(volume_weighted_avg_price_dlr2), rank(returns)), industry), 4)",
+    "settings": {
+      "region": "USA",
+      "universe": "TOP1000",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w169_track2_champion_pp_clone",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Vault Champion RR9YrNVb (USA/TOP3000 Sh 2.01, Fit 1.26) Power Pool transplant to USA/TOP1000 + 4d smoothing + industry + SLOW_AND_FAST (4 unique ops, 2 fields)."
+  },
+  {
+    "priority": "P9384",
+    "parent_alpha_id": "VkZXlo25",
+    "expression": "ts_decay_linear(group_rank(ts_sum(ts_backfill(fnd17_10_anrhsfcfq, 20), 20), industry), 4)",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP1200",
+      "neutralization": "CROWDING",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w169_track2_champion_pp_clone",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Vault Champion VkZXlo25 (EUR/TOP2500 Sh 2.04, Fit 1.20) cap-free Power Pool transplant to EUR/TOP1200 + 4d linear decay + CROWDING (4 ops, 1 field)."
+  },
+  {
+    "priority": "P9385",
+    "parent_alpha_id": "58rE0w6n",
+    "expression": "ts_decay_linear(group_neutralize(ts_zscore(ts_backfill(vec_sum(anl8_value), 60), 126), subindustry), 4)",
+    "settings": {
+      "region": "EUR",
+      "universe": "TOP1200",
+      "neutralization": "SLOW_AND_FAST",
+      "decay": 2,
+      "truncation": 0.04,
+      "delay": 1,
+      "maxTrade": "OFF",
+      "simulationMode": "FULL"
+    },
+    "source": "w169_track2_champion_pp_clone",
+    "stage": "AI_TUNED_RESCUE",
+    "rationale": "Vault Champion 58rE0w6n (EUR/TOP2500 Sh 2.12, Fit 1.12) refined 126d Power Pool transplant to EUR/TOP1200 + 4d linear decay + SLOW_AND_FAST (5 ops, 1 field)."
+  }
+]
