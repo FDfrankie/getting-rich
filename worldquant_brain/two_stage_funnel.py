@@ -1173,6 +1173,9 @@ class TwoStageAlphaFunnel:
                     conn.execute("ALTER TABLE funnel_dataset_stats ADD COLUMN submit_failed_count INTEGER NOT NULL DEFAULT 0")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_funnel_ref_alpha_id ON funnel_reference_db(alpha_id)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_funnel_ref_updated_at ON funnel_reference_db(updated_at)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_funnel_ref_expression ON funnel_reference_db(expression)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_funnel_ref_outcome ON funnel_reference_db(outcome)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_funnel_ref_stage_updated ON funnel_reference_db(stage, updated_at)")
             finally:
                 conn.commit()
 

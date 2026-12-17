@@ -20,6 +20,13 @@ def triple_barrier_outcomes(
         return pd.Series(dtype=int)
     if not isinstance(close, pd.Series) or not isinstance(vol, pd.Series):
         return pd.Series(dtype=int)
+    _p411_tb_marker = "P411_PRE_SCREEN_EVENTS_INDEX_GUARD"
+    if isinstance(events, (str, bytes, bytearray)):
+        return pd.Series(dtype=int)
+    try:
+        events = events if isinstance(events, pd.Index) else pd.Index(events)
+    except TypeError:
+        return pd.Series(dtype=int)
     if close.empty or vol.empty or len(events) == 0:
         return pd.Series(dtype=int)
     if not close.index.is_unique:
@@ -58,8 +65,11 @@ def triple_barrier_outcomes(
         entry = prices[pos]
         if not np.isfinite(entry) or entry <= 0.0:
             continue
+        _p411_bound_marker = "P411_PRE_SCREEN_FINITE_BARRIER_GUARD"
         up = entry * (1.0 + pt_m * vols[pos])
         dn = entry * (1.0 - sl_m * vols[pos])
+        if not (np.isfinite(up) and np.isfinite(dn)):
+            continue
         end = min(len(prices) - 1, pos + horizon)
         hit = 0
         for j in range(pos + 1, end + 1):
@@ -117,17 +127,24 @@ def regime_split_sharpe_gate(
     lo = aligned.loc[aligned["v"] <= med_v, "r"]
     hi = aligned.loc[aligned["v"] > med_v, "r"]
 
+    _p411_rs_marker = "P411_PRE_SCREEN_REGIME_BOTH_VALID_GUARD"
+
     def _sr(s: pd.Series) -> float:
         if len(s) < 2:
             return 0.0
         std = float(s.std(ddof=1))
         if not np.isfinite(std) or std <= 1e-12:
             return 0.0
-        return float(s.mean() / std * np.sqrt(ann_f))
+        mean_val = float(s.mean())
+        if not np.isfinite(mean_val):
+            return 0.0
+        sr_val = float(mean_val / std * np.sqrt(ann_f))
+        return sr_val if np.isfinite(sr_val) else 0.0
 
     sr_lo, sr_hi = _sr(lo), _sr(hi)
+    both_regimes_valid = (len(lo) >= 2) and (len(hi) >= 2)
     return {
-        "passed": (sr_lo >= min_sr) and (sr_hi >= min_sr),
+        "passed": both_regimes_valid and (sr_lo >= min_sr) and (sr_hi >= min_sr),
         "low_vol_sharpe": round(sr_lo, 4),
         "high_vol_sharpe": round(sr_hi, 4),
     }

@@ -59,13 +59,23 @@ class BCaveChangePointDetector:
             self._buf.append(v)
             return {"alarm": False, "z": 0.0, "direction": 0, "consecutive_alarms": 0}
 
-        mean = sum(self._buf) / len(self._buf)
-        try:
-            var = sum((x - mean) ** 2 for x in self._buf) / max(1, len(self._buf) - 1)
-            std = max(math.sqrt(var), abs(mean) * 1e-6, 1e-9)
-            raw_z = 0.0 if abs(v - mean) <= 1e-12 else (v - mean) / std
-        except OverflowError:
-            raw_z = 10.0 if v > mean else (-10.0 if v < mean else 0.0)
+        _p411_bcave_marker = "P411_BCAVE_SCALE_INVARIANT_VARIANCE_GUARD"
+        n_buf = len(self._buf)
+        scale = max(abs(x) for x in self._buf)
+        if scale <= 0.0:
+            mean = 0.0
+            raw_z = 0.0 if abs(v) <= 1e-12 else v / 1e-9
+        else:
+            scaled_buf = [x / scale for x in self._buf]
+            s_mean = sum(scaled_buf) / n_buf
+            mean = s_mean * scale
+            try:
+                s_var = sum((sx - s_mean) ** 2 for sx in scaled_buf) / max(1, n_buf - 1)
+                s_std = max(math.sqrt(s_var), abs(s_mean) * 1e-6, 1e-9 / scale)
+                diff_s = (v / scale) - s_mean
+                raw_z = 0.0 if abs(diff_s) <= 1e-12 else diff_s / s_std
+            except OverflowError:
+                raw_z = 10.0 if v > mean else (-10.0 if v < mean else 0.0)
         if not math.isfinite(raw_z):
             raw_z = 10.0 if v > mean else (-10.0 if v < mean else 0.0)
         z = max(-10.0, min(10.0, raw_z))

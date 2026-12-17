@@ -1101,7 +1101,6 @@ def pop_prescreened_batch(
         sel_reg = "COALESCE(UPPER(region), 'USA')" if has_reg else "'USA'"
         sel_dly = "COALESCE(delay, 1)" if has_dly else "1"
         excl_set = {str(x or "").strip().upper() for x in (exclude_regions or ()) if str(x or "").strip()}
-        excl_set.add("AMR")
         excl_sorted = sorted(excl_set)
         excl_placeholders = ",".join("?" for _ in excl_sorted)
         raw_rows = conn.execute(

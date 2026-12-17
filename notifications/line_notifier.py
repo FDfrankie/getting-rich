@@ -232,10 +232,39 @@ def record_pending_line_notice(
         cur = _load_json_safe(np)
         items = cur.get("notices") if isinstance(cur.get("notices"), list) else []
         now_tpe = datetime.now(TAIPEI_TZ).strftime("%H:%M")
+        low_clean = clean.lower()
+        is_bio_notice = (
+            "[brain 生物辨識到期]" in low_clean
+            or "[brain 4h 續期提醒]" in low_clean
+            or "biometrics_required" in low_clean
+            or "proactive_4h_ttl_pre_expiry" in low_clean
+        )
+        if is_bio_notice:
+            items = [
+                x
+                for x in items
+                if isinstance(x, dict)
+                and "[brain 生物辨識到期]" not in str(x.get("text") or "").lower()
+                and "[brain 4h 續期提醒]" not in str(x.get("text") or "").lower()
+                and "biometrics_required" not in str(x.get("text") or "").lower()
+                and "proactive_4h_ttl_pre_expiry" not in str(x.get("text") or "").lower()
+            ]
+        elif str(category or "") == "persona_ok" or "persona 驗證成功" in low_clean:
+            items = [
+                x
+                for x in items
+                if isinstance(x, dict)
+                and str(x.get("category") or "") not in ("persona_fail", "persona_timeout")
+                and "[brain 生物辨識到期]" not in str(x.get("text") or "").lower()
+                and "[brain 4h 續期提醒]" not in str(x.get("text") or "").lower()
+                and "biometrics_required" not in str(x.get("text") or "").lower()
+                and "proactive_4h_ttl_pre_expiry" not in str(x.get("text") or "").lower()
+            ]
         if items and isinstance(items[-1], dict) and str(items[-1].get("text") or "") == clean:
             return
-        items.append({"at": now_tpe, "category": str(category or "async"), "text": clean[:1200]})
-        _write_json_atomic(np, {"notices": items[-10:], "updated_at_taipei": datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")})
+        eff_cat = "biometrics_required" if is_bio_notice else str(category or "async")
+        items.append({"at": now_tpe, "category": eff_cat, "text": clean[:1200]})
+        _write_json_atomic(np, {"notices": items[-8:], "updated_at_taipei": datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")})
     except Exception:
         pass
 

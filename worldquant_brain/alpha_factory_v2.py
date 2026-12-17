@@ -1401,6 +1401,7 @@ class AlphaFactoryV2:
             is_expression_region_compatible,
             load_region_field_index,
         )
+        _resc_field_index = load_region_field_index(db_path=self.db_path)
         for r in rows:
             if seeded >= max_seed:
                 break
@@ -1421,7 +1422,7 @@ class AlphaFactoryV2:
                     except Exception:
                         pass
             reg = str(r[5] or sett_obj.get("region") or "USA").strip().upper() or "USA"
-            if reg not in REGION_CONFIGS or reg in ("KOR", "TWN", "HKG", "AMR"):
+            if reg not in REGION_CONFIGS or reg in ("KOR", "TWN", "HKG"):
                 continue
             csig = core_signal_signature(expr)
             if csig and core_retry_counts.get((reg, csig), 0) >= 2:
@@ -1430,7 +1431,6 @@ class AlphaFactoryV2:
             cfg = REGION_CONFIGS[reg]
             cur_neut = str(sett_obj.get("neutralization") or "SUBINDUSTRY").upper()
 
-            _resc_field_index = load_region_field_index(db_path=self.db_path)
             if st in ("FAILED_CORR", "FAILED_CHECKS", "STALE_PENDING_REVIEW"):
                 alt_neuts = [n for n in ("CROWDING", "STATISTICAL", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM", "FAST") if n in cfg["neuts"] and n != cur_neut]
                 cands: list[tuple[str, str, dict[str, Any]]] = []

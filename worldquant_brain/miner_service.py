@@ -2381,7 +2381,6 @@ def run_headless_miner(
                     from worldquant_brain.local_alpha_prescreener import is_pure_pv_fastexpr
                     _cat_filter = load_live_gold_catalog()
                     _unavail_regs = {str(x).strip().upper() for x in (_cat_filter.get("regions_unavailable") or ())}
-                    _unavail_regs.add("AMR")
                     _raw_jobs = list(_rplan.get("cross_region_port_jobs") or [])[: max(eff_batch, eff_batch * 2)]
                     _port_items = [
                         {
@@ -2537,7 +2536,7 @@ def run_headless_miner(
     def _rotate_infinite_exploration_space(*, force_region: str | None = None) -> None:
         """Rotate region/datasets and reset exhausted funnel cursors so infinite daemon never terminates."""
         _reg_cache = load_region_fields_cache(ttl_seconds=86400 * 7) if (datasets is None and vault_db_path is None) else {}
-        _unavail: set[str] = {"AMR"}
+        _unavail: set[str] = set()
         _regs_avail = [str(k).upper() for k, v in (_reg_cache or {}).items() if isinstance(v, dict) and v and str(k).upper() not in _unavail]
         if datasets is None and vault_db_path is None:
             try:
@@ -2882,7 +2881,7 @@ def run_headless_miner(
                     and not os.getenv("PYTEST_CURRENT_TEST")
                     and get_bool_env("BRAIN_CONTINUOUS_LOCAL_PRESCREEN", default=True)
                     and not _bg_prescreen_state.get("running")
-                    and (time.monotonic() - float(_bg_prescreen_state.get("last_ts", 0.0))) >= max(15.0, float(os.getenv("BRAIN_LOCAL_PRESCREEN_INTERVAL_SEC", "60.0") or "60.0"))
+                    and (time.monotonic() - float(_bg_prescreen_state.get("last_ts", 0.0))) >= max(15.0, float(os.getenv("BRAIN_LOCAL_PRESCREEN_INTERVAL_SEC", "180.0") or "180.0"))
                 ):
                     _bg_prescreen_state["running"] = True
                     _bg_prescreen_state["last_ts"] = time.monotonic()
@@ -2936,12 +2935,11 @@ def run_headless_miner(
                             from worldquant_brain.consultant_rules import compute_dynamic_slot_allocation, load_live_gold_catalog, sanitize_regional_sim_settings
                             _cat_live = load_live_gold_catalog()
                             _unavail_live = {str(x).strip().upper() for x in (_cat_live.get("regions_unavailable") or ())}
-                            _unavail_live.add("AMR")
                             _live_regs = [
                                 str(x).strip().upper()
                                 for x in (_cat_live.get("regions_accessible") or _cat_live.get("regions_unlocked") or [])
                                 if str(x).strip().upper() not in _unavail_live
-                            ] or ["USA", "JPN", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN"]
+                            ] or ["USA", "JPN", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN", "AMR"]
                             _vault_rows = reserve_retest_engine.load_reserve_pool() if reserve_retest_engine is not None else []
                             _dyn_alloc = compute_dynamic_slot_allocation(_vault_rows[:50], unlocked_regions=list(_live_regs), total_slots=max(2, dispatch_cap))
                             _explore_targets = list(_dyn_alloc.get("exploration_slots") or [])
@@ -2999,13 +2997,18 @@ def run_headless_miner(
                             and _afv2_eng_ref.has_pending_full_promote()
                         )
                         _ai_pool_dir = BASE_DIR / "ai_tuned_alphas"
-                        try:
-                            _has_fresh_ai_batch = _ai_pool_dir.exists() and any(
-                                (time.time() - _apf.stat().st_mtime) < 43200.0
-                                for _apf in _ai_pool_dir.glob("ai_tuned_batch_*.json")
-                            )
-                        except OSError:
-                            _has_fresh_ai_batch = False
+                        _now_ai_chk = time.monotonic()
+                        _fresh_cache_ts = float(_ra_probe_state.get("ai_fresh_ts", 0.0) or 0.0)
+                        if (_now_ai_chk - _fresh_cache_ts) < 30.0 and "ai_fresh_val" in _ra_probe_state:
+                            _has_fresh_ai_batch = bool(_ra_probe_state["ai_fresh_val"])
+                        else:
+                            try:
+                                _newest_apfs = sorted(_ai_pool_dir.glob("ai_tuned_batch_*.json"), key=lambda p: p.name, reverse=True)[:25] if _ai_pool_dir.exists() else []
+                                _has_fresh_ai_batch = any((time.time() - _apf.stat().st_mtime) < 43200.0 for _apf in _newest_apfs)
+                            except OSError:
+                                _has_fresh_ai_batch = False
+                            _ra_probe_state["ai_fresh_ts"] = _now_ai_chk
+                            _ra_probe_state["ai_fresh_val"] = _has_fresh_ai_batch
                         _allow_ai_tuned_turn = (
                             (datasets is None)
                             and ((not _has_pending_full_promo) or _has_fresh_ai_batch)
@@ -3170,7 +3173,7 @@ def run_headless_miner(
                         if not batch and pv_panel_ready and _daily_sim_guard["conserve_mode"]:
                             try:
                                 from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
-                                _excl_locked_fb = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG", "AMR")
+                                _excl_locked_fb = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG")
                                 _pre_b = pop_prescreened_batch(
                                     vault.db_path,
                                     batch_size=eff_batch,
@@ -3197,9 +3200,9 @@ def run_headless_miner(
                                             )
                                         else:
                                             _campaign_cycle = (
-                                                ("EUR", "GBR", "GLB", "IND", "USA", "CHN", "ASI", "JPN", "DEU")
+                                                ("EUR", "GBR", "GLB", "IND", "USA", "CHN", "ASI", "JPN", "DEU", "AMR")
                                                 if is_cac_2026_active()
-                                                else ("EUR", "GBR", "GLB", "IND", "USA", "DEU", "ASI", "JPN", "CHN")
+                                                else ("EUR", "GBR", "GLB", "IND", "USA", "DEU", "ASI", "JPN", "CHN", "AMR")
                                             )
                                         _target_reg = _campaign_cycle[(stats["batches"] // 6) % len(_campaign_cycle)]
                                         _cur_funnel_reg = str(funnel.base_settings.get("region") or "USA").strip().upper()
@@ -3258,7 +3261,7 @@ def run_headless_miner(
                         if not batch and pv_panel_ready:
                             try:
                                 from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
-                                _excl_locked_fb2 = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG", "AMR")
+                                _excl_locked_fb2 = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG")
                                 _pre_b_fb = pop_prescreened_batch(
                                     vault.db_path,
                                     batch_size=eff_batch,

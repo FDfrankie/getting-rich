@@ -80,7 +80,7 @@ def _is_reserve_expr_region_valid(
     reg_u = str(region or "USA").strip().upper() or "USA"
     raw = str(expr or "")
     low = raw.lower()
-    if reg_u == "AMR" or "adj_net_income_median" in low:
+    if "adj_net_income_median" in low:
         return False
     ns = re.sub(r"\s+", "", low)
     if reg_u != "CHN" and (
@@ -293,7 +293,6 @@ class ReserveRetestEngine:
         """Populate reserve_retest_queue with RESERVE_FULL_RETEST, RESERVE_10REGION_PORT, and RESERVE_ORTHO_EVOLVE jobs."""
         _cat_info = load_live_gold_catalog()
         _unavail_regs = {str(r).strip().upper() for r in (_cat_info.get("regions_unavailable") or ())}
-        _unavail_regs.add("AMR")
         _default_regs = _cat_info.get("regions_accessible") or GOLD_UNLOCKED_REGIONS_10
         regs = [
             str(r).strip().upper()

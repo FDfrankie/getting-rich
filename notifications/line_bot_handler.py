@@ -152,7 +152,11 @@ def _clear_stale_persona_notices(state_dir: Path) -> None:
             x
             for x in items
             if isinstance(x, dict)
-            and str(x.get("category") or "") not in ("persona_fail", "persona_timeout")
+            and str(x.get("category") or "") not in ("persona_fail", "persona_timeout", "biometrics_required")
+            and "[brain 生物辨識到期]" not in str(x.get("text") or "").lower()
+            and "[brain 4h 續期提醒]" not in str(x.get("text") or "").lower()
+            and "biometrics_required" not in str(x.get("text") or "").lower()
+            and "proactive_4h_ttl_pre_expiry" not in str(x.get("text") or "").lower()
         ]
         if len(kept) != len(items):
             _write_json_atomic(
@@ -1057,17 +1061,12 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
     _elite_block = format_elite_list_block(brain_pending, limit=3)
     return (
         f"📊 即時系統狀態 ({now_tpe} UTC+8)\n"
-        f"• BRAIN 生物辨識：{'🔴 需要驗證' if bio else '🟢 正常'}\n"
-        f"• 上次登入：{last_sign}\n"
-        f"• 登入冷卻：{cooldown_label}\n"
-        f"• Quant_BrainMiner：{miner_up}\n"
-        f"• CryptoBot ({crypto_st.get('trading_mode', '?')})：{bot_up}\n"
-        f"• LINE Tunnel：{tunnel_ok}\n"
-        f"• BRAIN Pending：{pending_cnt} 支\n"
+        f"• BRAIN：{ '🔴 需要驗證' if bio else '🟢 正常' }（上次登入 {last_sign}｜冷卻 {cooldown_label}）\n"
+        f"• 服務：Miner {miner_up}｜Crypto {bot_up} ({crypto_st.get('trading_mode', '?')})｜Tunnel {tunnel_ok}\n"
+        f"• BRAIN Pending：{pending_cnt} 支｜本輪 completed={stats.get('completed', '?')} accepted={stats.get('accepted', '?')}\n"
         f"{_acct_line}\n"
-        f"• 本輪 Sim：completed={stats.get('completed', '?')} accepted={stats.get('accepted', '?')}\n"
         f"• Crypto 權益：{eq} USDT\n"
-        f"{_elite_block}"
+        f"\n{_elite_block}"
     )
 
 
@@ -1722,11 +1721,11 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
         f"{miner_line}\n"
         f"{_cloud_pool_line}\n"
         f"• BRAIN Pending：{pending_str}\n"
-        f"{_acct_line}\n"
+        f"{_acct_line}\n\n"
         f"• Crypto 權益：{exch.get('total_equity_usdt', '?')} USDT（{hb_str}）\n"
         f"• Crypto 可用餘額：{free_bal} USDT（{pos_detail}）\n"
         f"• Crypto 未實現損益：{exch.get('unrealized_pnl_usdt', '?')} USDT\n"
-        f"{crypto_pnl_block}\n"
+        f"{crypto_pnl_block}\n\n"
         f"{_elite_block}"
     )
 
@@ -1856,13 +1855,8 @@ def handle_line_text_command(
         msg = _build_status_report(proj_root, sdir)
         try:
             notices = pop_pending_line_notices(sdir)
-            banner = get_line_push_health_banner(sdir)
-            extra: list[str] = []
-            if banner:
-                extra.append(banner)
-            for it in notices:
-                extra.append(f"🔔 [{it.get('at', '')}] {it.get('text', '')}")
-            if extra:
+            if notices:
+                extra = [f"🔔 [{it.get('at', '')}] {it.get('text', '')}" for it in notices[-3:]]
                 msg = msg + "\n\n" + "\n".join(extra)
         except Exception:
             pass
@@ -1874,13 +1868,8 @@ def handle_line_text_command(
         msg = _build_profit_report(proj_root, sdir)
         try:
             notices = pop_pending_line_notices(sdir)
-            banner = get_line_push_health_banner(sdir)
-            extra: list[str] = []
-            if banner:
-                extra.append(banner)
-            for it in notices:
-                extra.append(f"🔔 [{it.get('at', '')}] {it.get('text', '')}")
-            if extra:
+            if notices:
+                extra = [f"🔔 [{it.get('at', '')}] {it.get('text', '')}" for it in notices[-3:]]
                 msg = msg + "\n\n" + "\n".join(extra)
         except Exception:
             pass
@@ -2010,24 +1999,60 @@ def handle_line_text_command(
             _replier_with_notices(reply_token, [f"⚠️ 遠端運維模組錯誤：{_ro_exc}"])
         return {"ok": False, "action": "REMOTE_OPS_ERROR", "error": str(_ro_exc)}
 
-    try:
-        from notifications.line_remote_ops import capture_natural_language_inbox as _p248_inbox
-        _inb_out = _p248_inbox(
-            cmd,
-            proj_root=proj_root,
-            reply_token=reply_token,
-            user_id=user_id,
-            replier=_replier_with_notices,
-        )
-        if _inb_out is not None:
-            return _inb_out
-    except Exception:
-        pass
+    if cmd in ("嗨", "你好", "哈囉", "早", "早安", "午安", "晚安", "謝謝", "感謝", "收到") or low in ("hi", "hey", "thanks", "thx"):
+        greet_msg = "收到 👍 目前系統正常運行中。要看數據可直接點選單，或輸入「報表」、「狀態」、「菁英」、「已提交」。"
+        if reply_token:
+            _replier_with_notices(reply_token, [greet_msg])
+        return {"ok": True, "action": "NOOP", "message": greet_msg}
+
+    _has_task_verb = any(
+        tok in low
+        for tok in ("幫我", "修復", "修改", "新增", "建立", "實作", "升級", "調整", "處理", "寫一個", "補包", "調查", "研究", "交辦", "任務", "todo")
+    )
+    _is_report_q = any(
+        tok in low
+        for tok in ("收益", "賺", "賠", "虧", "損益", "權益", "餘額", "pnl", "挖礦", "進度", "alpha", "送出", "提交", "菁英", "持倉", "狀態", "怎樣", "如何", "多少", "幾支", "為什麼", "怎麼")
+    )
+    if _is_report_q and not _has_task_verb:
+        if any(tok in low for tok in ("送出", "提交", "幾支")) and "幣" not in low and "虧" not in low and "賺" not in low:
+            msg = _build_today_submissions_report(proj_root, sdir)
+            if reply_token:
+                _replier_with_notices(reply_token, [msg])
+            return {"ok": True, "action": "TODAY_SUBMISSIONS_NLP", "message": msg}
+        if any(tok in low for tok in ("菁英", "持倉", "倉位")) and "收益" not in low:
+            msg = _build_positions_and_elites_report(proj_root, sdir)
+            if reply_token:
+                _replier_with_notices(reply_token, [msg])
+            return {"ok": True, "action": "POSITIONS_ELITES_NLP", "message": msg}
+        if any(tok in low for tok in ("收益", "賺", "賠", "虧", "損益", "權益", "餘額", "幣", "挖礦", "alpha", "pnl")):
+            msg = _build_profit_report(proj_root, sdir)
+            if reply_token:
+                _replier_with_notices(reply_token, [msg])
+            return {"ok": True, "action": "REPORT_NLP", "message": msg}
+        msg = _build_status_report(proj_root, sdir)
+        if reply_token:
+            _replier_with_notices(reply_token, [msg])
+        return {"ok": True, "action": "STATUS_NLP", "message": msg}
+
+    if _has_task_verb or len(cmd) >= 24:
+        try:
+            from notifications.line_remote_ops import capture_natural_language_inbox as _p248_inbox
+            _inb_out = _p248_inbox(
+                cmd,
+                proj_root=proj_root,
+                reply_token=reply_token,
+                user_id=user_id,
+                replier=_replier_with_notices,
+            )
+            if _inb_out is not None:
+                return _inb_out
+        except Exception:
+            pass
 
     if cmd and reply_token:
         _replier_with_notices(
             reply_token,
-            ["❓ 無法識別的指令。可用：Persona 驗證｜即時狀態｜收益報表｜查結果｜持倉與菁英｜補包清單｜套用所有補包｜交辦 <內容>｜任務清單｜跑測試｜平滑重啟"],
+            ["無法識別的指令，想查詢可直接問「現在狀況」或點選「收益報表」「即時狀態」「帳號進度」「菁英列表」；若要指派工程工作請用「交辦 <內容>」。"],
         )
     return {"ok": True, "action": "NOOP", "text": cmd}
 

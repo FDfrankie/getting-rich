@@ -16,6 +16,7 @@ import os
 import re
 import sqlite3
 import time
+from collections import OrderedDict
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,7 +27,7 @@ _logger = logging.getLogger(__name__)
 _DEFAULT_POOL_DIR = Path(__file__).resolve().parents[1] / "ai_tuned_alphas"
 
 _MAX_TRADE_REQUIRED_REGIONS = frozenset({"ASI", "CHN", "JPN", "HKG", "KOR", "TWN"})
-_LOCKED_POOL_REGIONS = frozenset({"KOR", "TWN", "HKG", "AMR"})
+_LOCKED_POOL_REGIONS = frozenset({"KOR", "TWN", "HKG"})
 _USA_ONLY_UNIVERSE_FLAGS = frozenset({"top200", "top500", "top1000", "top2000", "top3000", "topsp500", "minvol1m"})
 
 
@@ -87,7 +88,7 @@ _EXHAUSTED_FILE_CACHE: dict[tuple[str, str], tuple[int, int]] = {}
 _FILE_REGIONS_CACHE: dict[tuple[str, str], tuple[tuple[int, int], frozenset[str]]] = {}
 _FIELD_INDEX_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _CORR_TRACKER_CACHE: dict[str, tuple[float, Any]] = {}
-_PARSED_BATCH_CACHE: dict[str, tuple[tuple[int, int], str, list[tuple[str, dict[str, Any], str, int, str, str, str]]]] = {}
+_PARSED_BATCH_CACHE: OrderedDict[str, tuple[tuple[int, int], str, list[tuple[str, dict[str, Any], str, int, str, str, str]]]] = OrderedDict()
 _LAST_DISPATCHED_REG_BY_DB: dict[str, str] = {}
 
 
@@ -303,6 +304,10 @@ def load_ai_tuned_pool_batch(
         group_counts: dict[tuple[str, str, int, str], int] = {}
         local_seen: set[str] = set()
         _excl_set = {str(r or "").strip().upper() for r in (exclude_regions or ())}
+        _apply_scan_cap = (pool_dir is None) and (not os.getenv("PYTEST_CURRENT_TEST"))
+        _max_scan_files = max(24, int(os.getenv("BRAIN_AI_POOL_MAX_SCAN_FILES", "60") or "60")) if _apply_scan_cap else len(batch_files)
+        _scanned_files = 0
+        _scan_t0 = time.monotonic()
 
         for bf_idx, bf in enumerate(batch_files):
             _bf_date = _extract_batch_date(bf.name)
@@ -313,6 +318,12 @@ def load_ai_tuned_pool_batch(
                 break
             if pending and _bf_date < pending[0][0][0] and _max_grp >= min(eff_limit, 5):
                 break
+            if _apply_scan_cap and bf_idx >= 12:
+                _elapsed_scan = time.monotonic() - _scan_t0
+                if _scanned_files >= _max_scan_files:
+                    break
+                if _elapsed_scan >= (10.0 if pending else 14.0):
+                    break
             _bf_stat_sig: tuple[int, int] | None = None
             _bf_resolve = str(bf.resolve())
             _bf_cache_k = (_db_cache_k, _bf_resolve)
@@ -330,9 +341,11 @@ def load_ai_tuned_pool_batch(
             fresh_tier = (_bf_date, max(0, 10000 - bf_idx))
             _pc_hit = _PARSED_BATCH_CACHE.get(_bf_resolve) if _bf_stat_sig is not None else None
             if _pc_hit is not None and _pc_hit[0] == _bf_stat_sig:
+                _PARSED_BATCH_CACHE.move_to_end(_bf_resolve)
                 batch_id = _pc_hit[1]
                 _prepared_items = _pc_hit[2]
             else:
+                _scanned_files += 1
                 parsed_batch = _read_batch_json_safe(bf)
                 if parsed_batch is None:
                     continue
@@ -385,8 +398,8 @@ def load_ai_tuned_pool_batch(
                     }
                     _prepared_items.append((chash, job_tpl, expr, prio, parent_id, orth_score))
                 if _bf_stat_sig is not None:
-                    if len(_PARSED_BATCH_CACHE) >= 120:
-                        _PARSED_BATCH_CACHE.clear()
+                    while len(_PARSED_BATCH_CACHE) >= 256:
+                        _PARSED_BATCH_CACHE.popitem(last=False)
                     _PARSED_BATCH_CACHE[_bf_resolve] = (_bf_stat_sig, batch_id, _prepared_items)
 
             _file_has_unseen_hash = False

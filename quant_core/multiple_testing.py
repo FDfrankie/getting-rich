@@ -9,16 +9,20 @@ def cauchy_combination_pvalue(pvalues: Sequence[float], weights: Sequence[float]
     """Liu & Xie (2020) / JFEC (2025) Cauchy Combination Test valid under arbitrary dependence."""
     _p337_marker = "P337_MULTIPLE_TESTING_SERIES_WEIGHTS_GUARD"
     _p384_marker = "P384_MULTIPLE_TESTING_NULL_ITERABLE_GUARD"
-    if pvalues is None:
+    _p411_marker = "P411_MULTIPLE_TESTING_STR_AND_WEIGHT_OVERFLOW_GUARD"
+    if pvalues is None or isinstance(pvalues, (str, bytes, bytearray)):
         return 1.0
     try:
         pvals_list = list(pvalues)
     except TypeError:
         return 1.0
-    try:
-        weights_list = list(weights) if weights is not None else None
-    except TypeError:
+    if weights is None or isinstance(weights, (str, bytes, bytearray)):
         weights_list = None
+    else:
+        try:
+            weights_list = list(weights)
+        except TypeError:
+            weights_list = None
     use_weights = weights_list is not None and len(weights_list) == len(pvals_list)
     pairs: list[tuple[float, float]] = []
     for idx, p in enumerate(pvals_list):
@@ -45,9 +49,15 @@ def cauchy_combination_pvalue(pvalues: Sequence[float], weights: Sequence[float]
         pairs.append((p_clamped, wf))
     if not pairs:
         return 1.0
+    _p411_w_marker = "P411_MULTIPLE_TESTING_WEIGHT_SCALE_GUARD"
     n = len(pairs)
-    w_sum = sum(w for _, w in pairs)
-    norm_w = [w / w_sum for _, w in pairs] if (use_weights and w_sum > 0.0) else [1.0 / n] * n
+    max_w = max(w for _, w in pairs) if use_weights else 0.0
+    if use_weights and math.isfinite(max_w) and max_w > 0.0:
+        scaled_w = [w / max_w for _, w in pairs]
+        w_sum = sum(scaled_w)
+        norm_w = [sw / w_sum for sw in scaled_w] if (math.isfinite(w_sum) and w_sum > 0.0) else [1.0 / n] * n
+    else:
+        norm_w = [1.0 / n] * n
     t_stat = sum(wi * math.tan((0.5 - pi) * math.pi) for wi, (pi, _) in zip(norm_w, pairs))
     if not math.isfinite(t_stat):
         return 0.0 if t_stat > 0.0 else 1.0
@@ -66,7 +76,8 @@ def stepwise_cauchy_fwer(pvalues: Sequence[float], *, alpha: float = 0.05) -> li
         return []
     alpha_f = min(alpha_f, 1.0)
     _p384_step_marker = "P384_STEPWISE_CAUCHY_NULL_ITERABLE_GUARD"
-    if pvalues is None:
+    _p411_step_marker = "P411_STEPWISE_CAUCHY_STR_GUARD"
+    if pvalues is None or isinstance(pvalues, (str, bytes, bytearray)):
         return []
     try:
         pvals_list = list(pvalues)

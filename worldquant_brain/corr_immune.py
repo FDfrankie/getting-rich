@@ -5,6 +5,8 @@ import json
 import os
 import re
 import sqlite3
+import threading
+import time
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
@@ -12,6 +14,10 @@ from typing import Any, Mapping, Sequence
 
 from quant_core.db import managed_connection
 from worldquant_brain.fastexpr_linter import _split_top_args
+
+_CI_CACHE_LOCK = threading.Lock()
+_FIELD_INDEX_MEM_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+_TRACKER_SNAP_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
 
 COSMETIC_WRAPPER_OPS: frozenset[str] = frozenset({
     "rank",
@@ -225,6 +231,32 @@ def load_region_field_index(
 
     state_dir = resolve_state_dir()
     fp = Path(cache_path) if cache_path is not None else (state_dir / "region_fields_cache.json")
+    live_cat = (state_dir / "brain_live_catalog_full.json.gz") if cache_path is None else None
+    db_p = Path(db_path) if (db_path and str(db_path) != ":memory:") else None
+
+    def _fsig(p: Path | None) -> tuple[int, int] | None:
+        if p is None:
+            return None
+        try:
+            st = p.stat()
+            return (int(st.st_size), int(st.st_mtime_ns))
+        except OSError:
+            return None
+
+    cache_key = (
+        str(fp.resolve()),
+        _fsig(fp),
+        str(live_cat.resolve()) if live_cat is not None else "",
+        _fsig(live_cat),
+        str(db_p.resolve()) if db_p is not None else "",
+        _fsig(db_p),
+        _fsig(Path(f"{db_p}-wal")) if db_p is not None else None,
+    )
+    with _CI_CACHE_LOCK:
+        hit = _FIELD_INDEX_MEM_CACHE.get(cache_key)
+        if hit is not None:
+            return hit
+
     fields_by_region: dict[str, set[str]] = {}
     dataset_count_by_region: dict[str, int] = {}
     global_field_regions: dict[str, set[str]] = {}
@@ -289,12 +321,17 @@ def load_region_field_index(
         except Exception:
             pass
 
-    return {
+    result = {
         "fields_by_region": fields_by_region,
         "dataset_count_by_region": dataset_count_by_region,
         "global_field_regions": global_field_regions,
         "quarantined": quarantined,
     }
+    with _CI_CACHE_LOCK:
+        if len(_FIELD_INDEX_MEM_CACHE) >= 32:
+            _FIELD_INDEX_MEM_CACHE.clear()
+        _FIELD_INDEX_MEM_CACHE[cache_key] = result
+    return result
 
 
 _DATASET_PREFIX_RE = re.compile(
@@ -351,7 +388,7 @@ class CorrImmuneTracker:
         self.field_submitted: Counter[tuple[str, str]] = Counter()
         self.field_pending_elites: Counter[tuple[str, str]] = Counter()
         if self.db_path and self.db_path != ":memory:" and Path(self.db_path).exists():
-            self.reload()
+            self.reload(use_cache=True)
 
     @staticmethod
     def _parse_region(raw_reg: Any, settings_json: Any, fallback: str = "") -> str:
@@ -370,7 +407,7 @@ class CorrImmuneTracker:
         fb = str(fallback or "").strip().upper()
         return fb if fb else "ANY"
 
-    def reload(self) -> None:
+    def reload(self, *, use_cache: bool = False) -> None:
         self.corr_fail_counts.clear()
         self.submitted_counts.clear()
         self.pending_elite_counts.clear()
@@ -380,9 +417,44 @@ class CorrImmuneTracker:
         self.field_pending_elites.clear()
         if not self.db_path or self.db_path == ":memory:" or not Path(self.db_path).exists():
             return
+        db_p = Path(self.db_path)
+        def _dbsig(p: Path) -> tuple[int, int] | None:
+            try:
+                st = p.stat()
+                return (int(st.st_size), int(st.st_mtime_ns))
+            except OSError:
+                return None
+        ckey = (str(db_p.resolve()), _dbsig(db_p), _dbsig(Path(f"{db_p}-wal")))
+        now_m = time.monotonic()
+        if use_cache:
+            with _CI_CACHE_LOCK:
+                cached = _TRACKER_SNAP_CACHE.get(ckey)
+                if cached is not None and (now_m - cached[0]) < 45.0:
+                    snap = cached[1]
+                    self.corr_fail_counts.update(snap["corr_fail_counts"])
+                    self.submitted_counts.update(snap["submitted_counts"])
+                    self.pending_elite_counts.update(snap["pending_elite_counts"])
+                    self.tried_corr_neuts.update({k: set(v) for k, v in snap["tried_corr_neuts"].items()})
+                    self.field_corr_fails.update(snap["field_corr_fails"])
+                    self.field_submitted.update(snap["field_submitted"])
+                    self.field_pending_elites.update(snap["field_pending_elites"])
+                    return
         try:
             with managed_connection(self.db_path, timeout=5.0, readonly=True) as conn:
                 self._load_from_conn(conn)
+            snap = {
+                "corr_fail_counts": Counter(self.corr_fail_counts),
+                "submitted_counts": Counter(self.submitted_counts),
+                "pending_elite_counts": Counter(self.pending_elite_counts),
+                "tried_corr_neuts": {k: set(v) for k, v in self.tried_corr_neuts.items()},
+                "field_corr_fails": Counter(self.field_corr_fails),
+                "field_submitted": Counter(self.field_submitted),
+                "field_pending_elites": Counter(self.field_pending_elites),
+            }
+            with _CI_CACHE_LOCK:
+                if len(_TRACKER_SNAP_CACHE) >= 16:
+                    _TRACKER_SNAP_CACHE.clear()
+                _TRACKER_SNAP_CACHE[ckey] = (time.monotonic(), snap)
         except Exception:
             pass
 

@@ -346,9 +346,8 @@ def load_near_miss_rescue_batch(
                 ).fetchall()
                 for p_expr, p_sh, p_fit, p_tv, p_st, p_sj, p_reg_fb in p_rows:
                     p_reg, p_sett = _extract_region_and_settings(p_sj, fallback_region=str(p_reg_fb or "USA"))
-                    if p_reg != "AMR":
-                        reason_tag = "PENDING_HIGH_TO" if p_st == "PENDING" else f"{p_st}_FAILED_CHECKS" if "PENDING" not in str(p_st) and "CORR" not in str(p_st) and "CHECK" not in str(p_st) else str(p_st)
-                        src_rows.append((str(p_expr or ""), float(p_sh or 0.0), float(p_fit or 0.0), float(p_tv or 0.20), p_reg, reason_tag, p_sett))
+                    reason_tag = "PENDING_HIGH_TO" if p_st == "PENDING" else f"{p_st}_FAILED_CHECKS" if "PENDING" not in str(p_st) and "CORR" not in str(p_st) and "CHECK" not in str(p_st) else str(p_st)
+                    src_rows.append((str(p_expr or ""), float(p_sh or 0.0), float(p_fit or 0.0), float(p_tv or 0.20), p_reg, reason_tag, p_sett))
 
         if "funnel_reference_db" in tables:
             f_cols = {r[1] for r in conn.execute("PRAGMA table_info(funnel_reference_db)").fetchall()}
@@ -371,9 +370,8 @@ def load_near_miss_rescue_batch(
             ).fetchall()
             for rexpr, rsh, rfit, rtv, rsj, routc, r_rsn in ref_rows:
                 r_reg, r_sett = _extract_region_and_settings(rsj, fallback_region="USA")
-                if r_reg != "AMR":
-                    _comb_rsn = f"{routc};{r_rsn}" if r_rsn else str(routc or "")
-                    src_rows.append((str(rexpr or ""), float(rsh or 0.0), float(rfit or 0.0), float(rtv or 0.20), r_reg, _comb_rsn, r_sett))
+                _comb_rsn = f"{routc};{r_rsn}" if r_rsn else str(routc or "")
+                src_rows.append((str(rexpr or ""), float(rsh or 0.0), float(rfit or 0.0), float(rtv or 0.20), r_reg, _comb_rsn, r_sett))
 
         if "alphas" in tables:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(alphas)").fetchall()}
@@ -389,7 +387,7 @@ def load_near_miss_rescue_batch(
                     WHERE ((sharpe >= ? AND fitness >= ? AND fitness < 1.05)
                        OR (sharpe <= -1.35 AND fitness <= -0.75)
                        OR {st_col} IN ('NEAR_MISS', 'FAILED_CHECKS', 'FAILED_CORR'))
-                      AND UPPER(COALESCE({reg_col}, 'USA')) != 'AMR'
+                      AND UPPER(COALESCE({reg_col}, 'USA')) NOT IN ('KOR', 'TWN', 'HKG')
                     ORDER BY {recency_sql}ABS(fitness) DESC, ABS(sharpe) DESC
                     LIMIT ?
                     """,
@@ -415,8 +413,6 @@ def load_near_miss_rescue_batch(
         flat_selected: list[tuple[str, str, dict[str, Any]]] = []
         for expr, sh, fit, tv, reg, st, base_sett in src_rows:
             reg_u = str(reg or "USA").strip().upper() or "USA"
-            if reg_u == "AMR":
-                continue
             for mut in build_near_miss_rescue_mutations(expr, sharpe=sh, fitness=fit, turnover=tv, fail_reason=st, region=reg_u):
                 m_expr = str(mut.get("expression") or "").strip()
                 if not m_expr:
@@ -716,7 +712,7 @@ def run_offline_cooldown_prescreen_cycle(
         "rejected_neg_sharpe": 0,
         "per_region": {},
     }
-    target_regs = [(r_idx, str(reg or "USA").upper()) for r_idx, reg in enumerate(regions) if str(reg or "USA").upper() != "AMR"]
+    target_regs = [(r_idx, str(reg or "USA").upper()) for r_idx, reg in enumerate(regions) if str(reg or "USA").upper() not in ("KOR", "TWN", "HKG")]
     summary["regions_checked"] = len(target_regs)
     if not target_regs:
         return summary
