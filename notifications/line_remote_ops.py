@@ -302,6 +302,20 @@ def _sync_patch_registries(proj_root: Path, patch_name: str, *, ok: bool, test_s
             _save_json_atomic(reg_path, reg)
             log_data["registry_head"] = reg.get("head_applied_patch")
     _save_json_atomic(log_path, log_data)
+    if ok:
+        try:
+            from quant_core.ai_delta import append_ai_delta
+
+            m_delta = re.search(r"install_(?:[a-z_]+_)?p(\d+)", patch_name, re.IGNORECASE)
+            delta_id = f"P{m_delta.group(1)}" if m_delta else patch_name
+            append_ai_delta(
+                proj_root,
+                patch_id=delta_id,
+                scope="LINE/AutoPatch",
+                summary=f"{patch_name} applied ({test_summary or 'ok'})",
+            )
+        except Exception:
+            pass
 
 
 def _resolve_installer_root_flag(target_path: Path) -> str:

@@ -11,17 +11,22 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
+import re
 import sys
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
 
-from crypto_trading.dataset_manifest import build_dataset_manifest
-
 BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 CACHE_DIR = BASE_DIR / "crypto_trading" / "data_cache"
+
+from crypto_trading.dataset_manifest import build_dataset_manifest
 
 _TF_SECONDS = {
     "1m": 60,
@@ -36,6 +41,12 @@ _TF_SECONDS = {
 
 
 _P388_MARKER = "p388_crypto_scripts_input_and_json_guard"
+_P408_FETCH_CRYPTO_FILENAME_AND_ATOMIC_GUARD = True
+
+
+def _safe_symbol_filename(symbol: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(symbol or "").strip()).strip("_")
+    return cleaned or "UNKNOWN"
 
 
 def _validate_fetch_params(timeframe: str, days: int) -> tuple[str, int]:
@@ -109,9 +120,19 @@ def main(argv: list[str] | None = None) -> int:
         if df.empty:
             print(f"[!] No bars returned for {sym} ({tf}); skipping write")
             continue
-        safe_name = sym.replace("/", "_")
+        safe_name = _safe_symbol_filename(sym)
         out_p = CACHE_DIR / f"{safe_name}_{tf}_{days}d.csv"
-        df.to_csv(out_p)
+        fd, tmp_name = tempfile.mkstemp(dir=str(CACHE_DIR), prefix=".tmp_fhc_", suffix=".csv")
+        os.close(fd)
+        try:
+            df.to_csv(tmp_name)
+            os.replace(tmp_name, out_p)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
         expected_rows = int(days * 86400 / _TF_SECONDS[tf])
         manifest = build_dataset_manifest(
             out_p, symbol=sym, timeframe=tf, source="binance", expected_rows=expected_rows

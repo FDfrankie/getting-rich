@@ -341,7 +341,15 @@ def restore_paper_state_from_heartbeat(
             bot.position_side = side
             bot.position = pos
             bot.entry_price = entry
-            bot.active_stop_loss = float(row.get("active_stop_loss") or 0.0)
+            _restored_sl = float(row.get("active_stop_loss") or 0.0)
+            if int(row.get("pyramid_level", 0) or 0) == 0 and float(row.get("addon_qty", 0.0) or 0.0) <= 0.0:
+                if side == "LONG":
+                    _cap_sl = entry * 0.985
+                    _restored_sl = max(_restored_sl, _cap_sl) if _restored_sl > 0.0 else _cap_sl
+                else:
+                    _cap_sl = entry * 1.015
+                    _restored_sl = min(_restored_sl, _cap_sl) if _restored_sl > 0.0 else _cap_sl
+            bot.active_stop_loss = _restored_sl
             bot.active_take_profit = float(row.get("active_take_profit") or 0.0)
             bot.entry_fee_usdt = float(row.get("entry_fee_usdt") or 0.0)
             bot.partial_tp_taken = bool(row.get("partial_tp_taken", False))

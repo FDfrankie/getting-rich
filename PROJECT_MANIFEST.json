@@ -48,7 +48,7 @@
     "worldquant_brain": 81,
     "crypto_trading": 62,
     "portfolio": 3,
-    "quant_core": 11,
+    "quant_core": 12,
     "taiwan_stock": 12,
     "us_stock": 3,
     "model_governance": 2,
@@ -56,6 +56,6 @@
     "web_ui": 7,
     "observability": 3,
     "notifications": 5,
-    "scripts": 26
+    "scripts": 27
   }
 }

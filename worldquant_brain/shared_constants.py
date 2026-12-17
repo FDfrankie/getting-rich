@@ -102,7 +102,7 @@ REGION_CONFIGS: dict[str, dict[str, Any]] = {
 }
 
 UNLOCKED_CONSULTANT_REGIONS: tuple[str, ...] = (
-    "EUR", "GBR", "GLB", "IND", "USA", "DEU", "ASI", "JPN", "CHN",
+    "EUR", "GBR", "GLB", "IND", "USA", "DEU", "ASI", "JPN", "CHN", "AMR",
 )
 
 VECTOR_PREFIX_RE = re.compile(r"^vec:\s*(.+)$", re.IGNORECASE)

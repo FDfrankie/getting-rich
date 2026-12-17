@@ -379,9 +379,30 @@ def run_survey_sync(argv: list[str] | None = None) -> int:
     return 0
 
 
+def run_delta(argv: list[str] | None = None) -> int:
+    from quant_core.ai_delta import append_ai_delta
+
+    parser = argparse.ArgumentParser(description="Append or update a compact rolling entry in docs/AI_DELTA.md")
+    parser.add_argument("--id", required=True, help="Patch or commit tag (e.g. P409)")
+    parser.add_argument("--scope", required=True, help="Short affected subsystem tag (e.g. BRAIN/Crypto)")
+    parser.add_argument("--summary", required=True, help="Dense 1-line summary of change and active rule")
+    parser.add_argument("--max-entries", type=int, default=10)
+    args = parser.parse_args(argv)
+
+    out_p = append_ai_delta(
+        BASE_DIR,
+        patch_id=args.id,
+        scope=args.scope,
+        summary=args.summary,
+        max_entries=args.max_entries,
+    )
+    print(json.dumps({"ok": True, "delta_path": str(out_p), "id": args.id}, ensure_ascii=False))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    commands = ("manifest", "verify", "package", "inspect-sims", "survey-sync")
+    commands = ("manifest", "verify", "package", "inspect-sims", "survey-sync", "delta")
     if not raw or raw[0] not in commands:
         parser = argparse.ArgumentParser(description="Antigravity Quant Unified Ops CLI")
         parser.add_argument("command", choices=commands)
@@ -396,6 +417,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_package(rest)
     if sub == "inspect-sims":
         return run_inspect_sims(rest)
+    if sub == "delta":
+        return run_delta(rest)
     return run_survey_sync(rest)
 
 

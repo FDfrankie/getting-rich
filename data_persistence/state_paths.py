@@ -76,6 +76,7 @@ def _atomic_sqlite_backup(src_db: Path, dst_db: Path, *, timeout: float = 10.0) 
 
 
 _P394_STATE_PATHS_GUARD = True
+_P408_STATE_PATHS_ENV_KEY_GUARD = True
 
 
 def is_cloud_synced_path(path: str | Path | None) -> bool:
@@ -98,14 +99,14 @@ def resolve_sqlite_path(
     """Return env override if set; otherwise use non-synced local dir on Windows cloud-synced repos."""
     env_key = str(env_var).strip() if isinstance(env_var, str) else ""
     override = os.getenv(env_key, "").strip() if env_key else ""
-    if not override and env_var == "BRAIN_DB_PATH":
+    if not override and env_key == "BRAIN_DB_PATH":
         override = os.getenv("ALPHA_VAULT_DB_PATH", "").strip()
-    elif not override and env_var == "ALPHA_VAULT_DB_PATH":
+    elif not override and env_key == "ALPHA_VAULT_DB_PATH":
         override = os.getenv("BRAIN_DB_PATH", "").strip()
     if override:
         return override
 
-    legacy = Path(legacy_path)
+    legacy = Path(str(legacy_path).strip()) if isinstance(legacy_path, str) else Path(legacy_path)
     _P323_AUTH_STATE_HARDENED = True
     state_dir_env = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip()
     local_dir_str = str(local_state_dir).strip() if local_state_dir is not None else ""

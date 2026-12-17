@@ -1326,19 +1326,27 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 )
                 self._peak_favorable_px = _pstate.peak_favorable_px
                 if _pstate.latched_base_sl > 0.0:
-                    _max_sl_pct = float(getattr(self.strategy, "max_stop_loss_pct", 0.12) or 0.12)
-                    if _pstate.level == 0 and _pstate.addon_qty <= 0.0 and _max_sl_pct > 0.0:
-                        _base_cap_sl = min(float(_pstate.latched_base_sl), float(self.entry_price) * (1.0 + _max_sl_pct))
+                    _raw_max_sl_pct = float(getattr(self.strategy, "max_stop_loss_pct", 0.015) or 0.015)
+                    if _pstate.level == 0 and _pstate.addon_qty <= 0.0:
+                        _eff_initial_sl_pct = min(_raw_max_sl_pct, 0.015) if _raw_max_sl_pct > 0.0 else 0.015
+                        _base_cap_sl = min(float(_pstate.latched_base_sl), float(self.entry_price) * (1.0 + _eff_initial_sl_pct))
                         if self.active_stop_loss <= 0.0 or _base_cap_sl < self.active_stop_loss:
                             self.active_stop_loss = _base_cap_sl
                     else:
                         self.active_stop_loss = float(_pstate.latched_base_sl)
-                if _st_dec["action"] == "STOP_ALL" and self.position >= _min_qty:
+                _initial_sl_hit = (
+                    _pstate.level == 0
+                    and _pstate.addon_qty <= 0.0
+                    and self.active_stop_loss > 0.0
+                    and current_price >= self.active_stop_loss
+                )
+                if (_st_dec["action"] == "STOP_ALL" or _initial_sl_hit) and self.position >= _min_qty:
+                    _sl_reason_px = self.active_stop_loss if _initial_sl_hit else _st_dec["base_sl"]
                     if self.execute_order(
                         "BUY",
                         self.position,
                         current_price,
-                        reason=f"P107 分層全平止損 (base_sl={_st_dec['base_sl']:.2f})",
+                        reason=f"P107 分層全平止損 (base_sl={_sl_reason_px:.2f})",
                         reduce_only=True,
                         prefer_maker=False,
                     ) is not False:
@@ -1915,11 +1923,9 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             )
                             self._peak_favorable_px = _init_ps.peak_favorable_px
                             if _init_ps.latched_base_sl > 0.0:
-                                _max_sl_pct = float(getattr(self.strategy, "max_stop_loss_pct", 0.12) or 0.12)
-                                if _max_sl_pct > 0.0:
-                                    self.active_stop_loss = min(float(_init_ps.latched_base_sl), float(self.entry_price) * (1.0 + _max_sl_pct))
-                                else:
-                                    self.active_stop_loss = float(_init_ps.latched_base_sl)
+                                _raw_max_sl_pct = float(getattr(self.strategy, "max_stop_loss_pct", 0.015) or 0.015)
+                                _eff_initial_sl_pct = min(_raw_max_sl_pct, 0.015) if _raw_max_sl_pct > 0.0 else 0.015
+                                self.active_stop_loss = min(float(_init_ps.latched_base_sl), float(self.entry_price) * (1.0 + _eff_initial_sl_pct))
                         else:
                             self._init_or_ratchet_stops(self.position_side, self.entry_price, atr)
                             if hasattr(self, "apply_structural_chart_brackets"):

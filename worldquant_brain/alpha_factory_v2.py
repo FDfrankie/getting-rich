@@ -523,6 +523,25 @@ def is_usa_d0_priority_window(*, now_utc: datetime | None = None, auth_state_pat
     return True
 
 
+def _usa_d0_deficit_active(root: Path | None = None) -> bool:
+    if os.getenv("BRAIN_FORCE_USA_D0", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    base = Path(root) if root else Path(__file__).resolve().parents[1]
+    bps_p = base / "data_persistence" / "brain_pending_status.json"
+    if not bps_p.is_file():
+        return False
+    try:
+        bps = json.loads(bps_p.read_text(encoding="utf-8", errors="ignore"))
+    except Exception:
+        return False
+    for mt in ((bps.get("pyramid_coverage") or {}).get("missing_targets") or []):
+        if not isinstance(mt, Mapping):
+            continue
+        if str(mt.get("region") or "").strip().upper() == "USA" and int(mt.get("delay", 1) or 0) == 0 and int(mt.get("deficit") or 0) > 0:
+            return True
+    return False
+
+
 USA_D0_PV_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("D0_PV_VWAP_VNEUT", "hump(group_neutralize(vector_neut(winsorize(rank((vwap - close) / (vwap + 0.0001)), std=3.5), rank(returns)), subindustry), hump=0.002)"),
     ("D0_PV_GAP_TRADE", "trade_when(greater(volume, adv20), hump(group_neutralize(vector_neut(-rank((open - ts_delay(close, 1)) / (ts_delay(close, 1) + 0.0001)), rank(volume * close)), industry), hump=0.002), -1)"),
@@ -1149,6 +1168,54 @@ class AlphaFactoryV2:
                         skip_diversity=True,
                     ):
                         added += 1
+
+            if is_usa_d0_priority_window():
+                d0_pv_sett = _sanitize_settings(
+                    "USA",
+                    neut="SUBINDUSTRY",
+                    decay=4,
+                    quick_mode=False,
+                    delay=0,
+                    dataset_id="pv1",
+                    nan_handling="ON",
+                )
+                for d0_i, (d0_tag, d0_expr) in enumerate(USA_D0_PV_TEMPLATES[:6]):
+                    if _lint_ok(d0_expr, d0_pv_sett) and self._enqueue_item(
+                        conn,
+                        queue_type="FULL_PROMOTE",
+                        expr=d0_expr,
+                        settings=d0_pv_sett,
+                        priority=133.5 - d0_i * 0.05,
+                        dataset_id="pv1",
+                        archetype=d0_tag,
+                        skip_diversity=True,
+                    ):
+                        added += 1
+                d0_fnd_sett = _sanitize_settings(
+                    "USA",
+                    neut="SUBINDUSTRY",
+                    decay=6,
+                    quick_mode=False,
+                    delay=0,
+                    dataset_id="fundamental6",
+                    nan_handling="ON",
+                )
+                fnd_idx = 0
+                for d0_tag, d0_expr in USA_D0_FUND_TEMPLATES:
+                    if "{x}" in d0_expr:
+                        continue
+                    if _lint_ok(d0_expr, d0_fnd_sett) and self._enqueue_item(
+                        conn,
+                        queue_type="FULL_PROMOTE",
+                        expr=d0_expr,
+                        settings=d0_fnd_sett,
+                        priority=133.2 - fnd_idx * 0.05,
+                        dataset_id="fundamental6",
+                        archetype=d0_tag,
+                        skip_diversity=True,
+                    ):
+                        added += 1
+                        fnd_idx += 1
 
             cand_paths: list[Path] = []
             if vault_json_path:
@@ -1815,11 +1882,16 @@ class AlphaFactoryV2:
                         chosen_datasets.append(ds_cand)
 
             _d0_ready = is_usa_d0_priority_window()
+            _d0_deficit = _usa_d0_deficit_active()
             if forced_delay is not None:
                 batch_delay = int(forced_delay)
             elif reg_u == "USA" and (_primary_cat in ("pv", "fundamental") or _d0_ready):
-                d0_mod = 2 if _d0_ready else 4
-                batch_delay = 0 if (self._dispatch_counter % d0_mod == 0 and any(_infer_dataset_category(d) in ("pv", "fundamental") for d in ranked_ds)) else 1
+                _has_d0_ds = any(_infer_dataset_category(d) in ("pv", "fundamental") for d in ranked_ds)
+                if _has_d0_ds and _d0_ready and _d0_deficit:
+                    batch_delay = 0 if (self._dispatch_counter % 4 != 3) else 1
+                else:
+                    d0_mod = 2 if _d0_ready else 4
+                    batch_delay = 0 if (self._dispatch_counter % d0_mod == 0 and _has_d0_ds) else 1
             else:
                 batch_delay = 1
             if batch_delay == 0:

@@ -15,9 +15,9 @@ Build, verify, and stage self-contained idempotent Python patch installers (`ins
 ## Steps
 
 1. Inspect live code and project state before designing any edit.
-   - Read `AGENTS.md` and the latest target source files (`worldquant_brain/`, `notifications/`, `scripts/`, `data_persistence/`).
-   - Check `_staging/` to determine the next sequential `P<N>` patch number so filenames never collide.
-   - Perform a thorough line-by-line review of the affected call chain before writing code so you fix the root cause rather than symptoms.
+   - Read `AGENTS.md`, `docs/AI_DELTA.md` (latest 10 deltas), and target source files (`worldquant_brain/`, `notifications/`, `scripts/`, `data_persistence/`).
+   - Check root `PATCH_REGISTRY.json` (`next_patch_id`) AND `_staging/` so `P<N>` never collides (`max(next_patch_id, max_staging + 1)`).
+   - Reuse SSOT helpers (`worldquant_brain.fastexpr_linter.lint_fastexpr`, `worldquant_brain.shared_constants`, `quant_core.io_utils`, `data_persistence.state_paths`) instead of duplicating regexes or lock lists (only `HKG/KOR/TWN` are locked; all 10 including `AMR` are unlocked).
 
 2. Enforce standing safety red lines on every patch.
    - Never modify `.env`.
