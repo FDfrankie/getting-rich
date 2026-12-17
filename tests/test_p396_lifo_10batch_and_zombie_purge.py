@@ -19,7 +19,7 @@ def test_p396_miner_service_full_10_batch_no_6_cap() -> None:
     root = Path(__file__).resolve().parents[1]
     src = (root / "worldquant_brain" / "miner_service.py").read_text(encoding="utf-8")
     assert "min(eff_batch, 6)" not in src
-    assert 'and (_producer_rr["ai_streak"] < 3)' in src
+    assert 'and (_producer_rr["ai_streak"] < 4)' in src
 
 
 def test_p396_submit_api_atomic_zombie_purge_sql() -> None:

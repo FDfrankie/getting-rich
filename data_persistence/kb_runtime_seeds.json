@@ -1,16 +1,16 @@
 {
   "schema_version": "p405_unified_kb_seeds_v2",
-  "compiled_at_utc": "2026-12-17T16:09:56.690641+00:00",
+  "compiled_at_utc": "2026-12-17T17:19:49.571165+00:00",
   "source_kb": "worldquant_brain_official_kb_v759_clean_quant.json.gz",
   "kb_version": "v759",
   "usa_d0_seed_count": 22,
-  "total_seeds": 3937,
+  "total_seeds": 3938,
   "region_counts": {
     "USA": 502,
     "CHN": 463,
     "EUR": 437,
+    "ASI": 434,
     "JPN": 433,
-    "ASI": 433,
     "IND": 432,
     "DEU": 427,
     "GBR": 415,
@@ -22,10 +22,10 @@
     "top_level_keys": 559,
     "see_mechanism_placeholders": 7121,
     "sci_1e6_remnants_in_raw": 2376,
-    "executable_gold_safe_seeds": 3937,
-    "power_pool_eligible_seeds": 3818,
+    "executable_gold_safe_seeds": 3938,
+    "power_pool_eligible_seeds": 3819,
     "usa_d0_seed_count": 22,
-    "rejected_placeholders_and_invalid": 5482
+    "rejected_placeholders_and_invalid": 5515
   },
   "seeds": [
     {
@@ -42,7 +42,7 @@
     },
     {
       "id": "D0_FND_ROA_PP",
-      "expression": "group_rank(vector_neut(ts_backfill(fnd6_ebit, 60) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), returns), subindustry)",
+      "expression": "group_rank(vector_neut(ts_backfill(fnd6_ebitda, 60) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), returns), subindustry)",
       "source_key": "usa_d0_fundamental",
       "region": "USA",
       "universe": "TOP3000",
@@ -50,7 +50,7 @@
       "category": "fundamental",
       "op_count": 5,
       "power_pool_op_ok": true,
-      "expr_hash": "bb003a305b44fb1140a1"
+      "expr_hash": "f6a268200f5c05aa27d4"
     },
     {
       "id": "D0_PV_GAUSS_TURNOVER",
@@ -21387,6 +21387,15 @@
       "expr_hash": "0e622099671d236d91a9",
       "delay": 1,
       "region": "USA"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_corr(log(volume), log(high / low), 21)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "7947604121fa2c0e6ace",
+      "delay": 1,
+      "region": "ASI"
     },
     {
       "expression": "group_neutralize(rank(ts_corr(returns, -ts_delta(close, 20), 126)) * rank(cashflow_op / assets), subindustry)",

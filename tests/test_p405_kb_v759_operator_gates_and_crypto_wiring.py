@@ -84,6 +84,9 @@ def test_tail_gate_and_vec_sum_templates_and_fe22_field_guards(monkeypatch) -> N
     bad_bvps_d0 = lint_fastexpr("group_rank(bookvalue_ps, industry)", settings={"region": "USA", "delay": 0}, consultant_mode=True)
     assert bad_bvps_d0["ok"] is False and "FE22" in bad_bvps_d0["rules_triggered"]
 
+    bad_fnd6_ebit = lint_fastexpr("group_rank(fnd6_ebit, industry)", consultant_mode=True)
+    assert bad_fnd6_ebit["ok"] is False and "FE22" in bad_fnd6_ebit["rules_triggered"]
+
 
 def test_runtime_seeds_and_crypto_kb_rules_loaded_and_wired(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[1]

@@ -329,16 +329,17 @@ def lint_fastexpr(
         )
         rules.append("FE21")
 
+    _fe22_toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
+    if "adj_net_income_median" in _fe22_toks or "fnd6_ebit" in _fe22_toks:
+        errors.append("FE22: unavailable field ('adj_net_income_median'/'fnd6_ebit') blocked")
+        rules.append("FE22")
+
     if sett:
         _fe22_reg = str(sett.get("region") or "").strip().upper()
         try:
             _fe22_dly = int(sett.get("delay")) if sett.get("delay") is not None else 1
         except (TypeError, ValueError):
             _fe22_dly = 1
-        _fe22_toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
-        if "adj_net_income_median" in _fe22_toks:
-            errors.append("FE22: unavailable field 'adj_net_income_median' blocked")
-            rules.append("FE22")
         if "bonus_share_rate" in _fe22_toks and (_fe22_reg != "CHN" or _fe22_dly == 0):
             errors.append(f"FE22: 'bonus_share_rate' is only valid in CHN delay=1 (got {_fe22_reg} d={_fe22_dly})")
             rules.append("FE22")
