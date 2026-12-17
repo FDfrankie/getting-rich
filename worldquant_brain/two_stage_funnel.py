@@ -1171,6 +1171,8 @@ class TwoStageAlphaFunnel:
                 stat_cols = {r["name"] for r in conn.execute("PRAGMA table_info(funnel_dataset_stats)").fetchall()}
                 if "submit_failed_count" not in stat_cols:
                     conn.execute("ALTER TABLE funnel_dataset_stats ADD COLUMN submit_failed_count INTEGER NOT NULL DEFAULT 0")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_funnel_ref_alpha_id ON funnel_reference_db(alpha_id)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_funnel_ref_updated_at ON funnel_reference_db(updated_at)")
             finally:
                 conn.commit()
 
@@ -2532,6 +2534,8 @@ class TwoStageAlphaFunnel:
 
             conn.execute("CREATE INDEX IF NOT EXISTS idx_funnel_ref_simhash ON funnel_reference_db(sim_hash)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_funnel_tried_simhash ON funnel_tried(sim_hash)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_funnel_ref_alpha_id ON funnel_reference_db(alpha_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_funnel_ref_updated_at ON funnel_reference_db(updated_at)")
 
             cur_ref = conn.execute(
                 "DELETE FROM funnel_reference_db WHERE UPPER(outcome) = 'REJECTED' AND sharpe IS NULL"

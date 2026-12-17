@@ -370,6 +370,7 @@ def _load_blocked_region_skeletons(vault_db_path: str | Path) -> set[tuple[str, 
     from worldquant_brain.canonical_ast import parse_fastexpr
 
     blocked: set[tuple[str, str]] = set()
+    _sk_mem: dict[str, str] = {}
     db_s = str(vault_db_path)
     if db_s == ":memory:" or not Path(db_s).exists():
         return blocked
@@ -379,7 +380,8 @@ def _load_blocked_region_skeletons(vault_db_path: str | Path) -> set[tuple[str, 
             if "funnel_reference_db" in tbls:
                 for expr, skel, sjson in conn.execute(
                     "SELECT expression, skeleton, settings_json FROM funnel_reference_db "
-                    "WHERE UPPER(outcome) IN ('SUBMITTED', 'FAILED_CORR', 'SUBMIT_FAILED')"
+                    "WHERE UPPER(outcome) IN ('SUBMITTED', 'FAILED_CORR', 'SUBMIT_FAILED') "
+                    "ORDER BY rowid DESC LIMIT 1500"
                 ).fetchall():
                     reg = "USA"
                     try:
@@ -388,10 +390,14 @@ def _load_blocked_region_skeletons(vault_db_path: str | Path) -> set[tuple[str, 
                         reg = "USA"
                     sk = str(skel or "").strip()
                     if not sk and expr:
-                        try:
-                            sk = parse_fastexpr(str(expr)).structural_expression
-                        except Exception:
-                            sk = str(expr).strip()
+                        e_key = str(expr).strip()
+                        sk = _sk_mem.get(e_key, "")
+                        if not sk:
+                            try:
+                                sk = parse_fastexpr(e_key).structural_expression
+                            except Exception:
+                                sk = e_key
+                            _sk_mem[e_key] = sk
                     if sk:
                         blocked.add((reg, sk))
             if "brain_candidate_pool" in tbls:
@@ -410,7 +416,8 @@ def _load_blocked_region_skeletons(vault_db_path: str | Path) -> set[tuple[str, 
                 sett_sql = f"COALESCE({', '.join(sett_parts)}, '')" if sett_parts else "''"
                 pool_rows = conn.execute(
                     f"SELECT p.expression, {reg_sql}, {sett_sql} FROM brain_candidate_pool p {' '.join(joins)} "
-                    "WHERE UPPER(p.status) IN ('SUBMITTED', 'FAILED_CORR')"
+                    "WHERE UPPER(p.status) IN ('SUBMITTED', 'FAILED_CORR') "
+                    "ORDER BY p.rowid DESC LIMIT 600"
                 ).fetchall()
                 for expr, a_reg, sjson in pool_rows:
                     if expr:
@@ -422,11 +429,17 @@ def _load_blocked_region_skeletons(vault_db_path: str | Path) -> set[tuple[str, 
                                 reg = ""
                         if not reg:
                             reg = "ANY"
-                        try:
-                            sk_parsed = parse_fastexpr(str(expr)).structural_expression
+                        e_key = str(expr).strip()
+                        sk_parsed = _sk_mem.get(e_key)
+                        if sk_parsed is None:
+                            try:
+                                sk_parsed = parse_fastexpr(e_key).structural_expression
+                            except Exception as _sk_exc:
+                                _logger.debug("Failed parsing skeleton for blocked pool row: %s", _sk_exc)
+                                sk_parsed = ""
+                            _sk_mem[e_key] = sk_parsed
+                        if sk_parsed:
                             blocked.add((reg, sk_parsed))
-                        except Exception as _sk_exc:
-                            _logger.debug("Failed parsing skeleton for blocked pool row: %s", _sk_exc)
     except Exception as _blk_exc:
         _logger.debug("Blocked region skeletons load skipped: %s", _blk_exc)
     return blocked
@@ -2418,6 +2431,7 @@ def run_headless_miner(
         _trigger_async_flush_if_due()
     _dispatch_seen_exact: set[tuple[Any, ...]] = set()
     _dispatch_recent_canon: dict[tuple[str, str, str], float] = {}
+    _canon_mem: dict[str, str] = {}
     try:
         import json as _seen_j
         from worldquant_brain.canonical_ast import parse_fastexpr as _parse_seen_fe
@@ -2426,28 +2440,34 @@ def run_headless_miner(
             _seen_tbls = {r[0] for r in _seen_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             if "alphas" in _seen_tbls:
                 for _se, _sr, _su, _sd, _sdec, _sn in _seen_conn.execute(
-                    "SELECT expression, COALESCE(UPPER(region),'USA'), COALESCE(UPPER(universe),'TOP3000'), COALESCE(delay,1), COALESCE(decay,4), COALESCE(tags,'') FROM alphas ORDER BY rowid DESC LIMIT 2000"
+                    "SELECT expression, COALESCE(UPPER(region),'USA'), COALESCE(UPPER(universe),'TOP3000'), COALESCE(delay,1), COALESCE(decay,4), COALESCE(tags,'') FROM alphas ORDER BY rowid DESC LIMIT 600"
                 ).fetchall():
                     _se_raw = str(_se or "").strip()
                     if not _se_raw:
                         continue
-                    try:
-                        _se_c = _parse_seen_fe(_se_raw).canonical_expression
-                    except Exception:
-                        _se_c = " ".join(_se_raw.split())
+                    _se_c = _canon_mem.get(_se_raw)
+                    if _se_c is None:
+                        try:
+                            _se_c = _parse_seen_fe(_se_raw).canonical_expression
+                        except Exception:
+                            _se_c = " ".join(_se_raw.split())
+                        _canon_mem[_se_raw] = _se_c
                     for _sm in ("QUICK", "FULL"):
                         _dispatch_seen_exact.add((_se_c, str(_sr or "USA"), str(_su or "TOP3000"), int(_sd if _sd is not None else 1), "SUBINDUSTRY", int(_sdec if _sdec is not None else 4), _sm))
             if "funnel_reference_db" in _seen_tbls:
                 for _fe, _fsj, _fupd in _seen_conn.execute(
-                    "SELECT expression, settings_json, updated_at FROM funnel_reference_db ORDER BY updated_at DESC LIMIT 2500"
+                    "SELECT expression, settings_json, updated_at FROM funnel_reference_db ORDER BY rowid DESC LIMIT 1200"
                 ).fetchall():
                     _fe_raw = str(_fe or "").strip()
                     if not _fe_raw:
                         continue
-                    try:
-                        _fe_c = _parse_seen_fe(_fe_raw).canonical_expression
-                    except Exception:
-                        _fe_c = " ".join(_fe_raw.split())
+                    _fe_c = _canon_mem.get(_fe_raw)
+                    if _fe_c is None:
+                        try:
+                            _fe_c = _parse_seen_fe(_fe_raw).canonical_expression
+                        except Exception:
+                            _fe_c = " ".join(_fe_raw.split())
+                        _canon_mem[_fe_raw] = _fe_c
                     _fsett: dict[str, Any] = {}
                     if _fsj:
                         try:
@@ -2468,7 +2488,7 @@ def run_headless_miner(
                         _dispatch_recent_canon[(_fe_c, _fr, _fm)] = max(_dispatch_recent_canon.get((_fe_c, _fr, _fm), 0.0), _fdt.timestamp())
             if "brain_candidate_pool" in _seen_tbls:
                 for _be, _bcrt in _seen_conn.execute(
-                    "SELECT expression, created_at FROM brain_candidate_pool ORDER BY created_at DESC LIMIT 500"
+                    "SELECT expression, created_at FROM brain_candidate_pool ORDER BY rowid DESC LIMIT 300"
                 ).fetchall():
                     _be_raw = str(_be or "").strip()
                     if not _be_raw:
@@ -2476,10 +2496,13 @@ def run_headless_miner(
                     _bdt = _parse_ts_utc(_bcrt)
                     if _bdt is None or (_now_wall_init - _bdt.timestamp()) >= 7200.0:
                         continue
-                    try:
-                        _be_c = _parse_seen_fe(_be_raw).canonical_expression
-                    except Exception:
-                        _be_c = " ".join(_be_raw.split())
+                    _be_c = _canon_mem.get(_be_raw)
+                    if _be_c is None:
+                        try:
+                            _be_c = _parse_seen_fe(_be_raw).canonical_expression
+                        except Exception:
+                            _be_c = " ".join(_be_raw.split())
+                        _canon_mem[_be_raw] = _be_c
                     for _breg_k in ("USA", "EUR", "ASI", "CHN", "JPN", "IND", "GBR", "DEU", "GLB", "AMR"):
                         for _bm in ("QUICK", "FULL"):
                             _ck = (_be_c, _breg_k, _bm)

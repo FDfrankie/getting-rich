@@ -138,6 +138,16 @@ def build_near_miss_rescue_mutations(
         if not _has_tvr_wrap:
             out.append({"strategy": "tvr_hump01", "expression": f"hump(({expr}), hump=0.01)"})
             out.append({"strategy": "tvr_target15", "expression": f"ts_target_tvr_decay(({expr}), lambda_min=0, lambda_max=1, target_tvr=0.15)"})
+        if tvr_val >= 0.85 and "ts_decay_linear(" not in expr.lower():
+            out.append(
+                {
+                    "strategy": "tvr_spike_rank_decay12",
+                    "expression": f"hump(ts_decay_linear(rank(({expr})), 12), hump=0.004)",
+                    "neutralization": "SUBINDUSTRY",
+                    "decay": 12,
+                    "truncation": 0.03,
+                }
+            )
 
     if is_check_fail:
         alt_neut = "STATISTICAL" if reg_u in {"USA", "GBR"} else ("CROWDING" if reg_u in {"ASI", "GLB"} else "SECTOR")
@@ -159,11 +169,22 @@ def build_near_miss_rescue_mutations(
         if any(k in reason_u for k in ("LADDER", "2Y_SHARPE", "ROBUST", "SUB_UNIVERSE")):
             if "ts_decay_linear(" not in expr.lower() and not _has_tvr_wrap:
                 out.append({"strategy": "check_ladder_decay8", "expression": f"ts_decay_linear(({expr}), 8)", "neutralization": "INDUSTRY", "decay": 8})
+            if "ROBUST" in reason_u or "SUB_UNIVERSE" in reason_u:
+                _rob_neut = "SUBINDUSTRY" if reg_u in {"USA", "GBR", "JPN", "IND"} else "CROWDING"
+                out.append(
+                    {
+                        "strategy": "check_robust_winsor_rank",
+                        "expression": f"group_neutralize(winsorize(rank(({expr})), std=3.0), industry)",
+                        "neutralization": _rob_neut,
+                        "decay": 8,
+                        "truncation": 0.04,
+                    }
+                )
             if "quantile(" not in expr.lower():
                 _q_inner = expr if "vector_neut(" in expr.lower() else f"winsorize(rank({expr}), std=3.0)"
                 out.append({"strategy": "check_subuniv_gauss", "expression": f"quantile({_q_inner}, driver=gaussian, sigma=1.0)", "neutralization": alt_neut, "truncation": 0.04})
 
-    if "trade_when(" not in expr and not is_high_to_pending:
+    if "trade_when(" not in expr and not is_high_to_pending and not (is_corr_fail and sh_val >= 1.58):
         out.append(
             {
                 "strategy": "vol_regime_gate",

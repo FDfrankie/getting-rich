@@ -77,3 +77,89 @@ def test_flush_unlocks_four_per_day_and_spaces_submits(tmp_path: Path, monkeypat
     second = client.flush_daily_candidates(day_str="2026-12-17", max_daily_submissions=4)
     assert second == []
     assert client._last_flush_debug.get("stage") == "SUBMIT_PACING_COOLDOWN"
+
+
+def test_funnel_indexes_and_near_miss_robust_and_spike_rescue(tmp_path: Path) -> None:
+    from worldquant_brain.near_miss_rescuer import build_near_miss_rescue_mutations
+    from worldquant_brain.two_stage_funnel import TwoStageAlphaFunnel
+
+    db_path = tmp_path / "funnel_idx.db"
+    TwoStageAlphaFunnel(db_path=str(db_path))
+    with sqlite3.connect(db_path) as conn:
+        idxs = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='funnel_reference_db'").fetchall()}
+    assert "idx_funnel_ref_alpha_id" in idxs
+    assert "idx_funnel_ref_updated_at" in idxs
+
+    spike_muts = build_near_miss_rescue_mutations(
+        "group_neutralize(sigmoid(ts_zscore(close, 60)), subindustry)",
+        sharpe=3.5,
+        fitness=4.0,
+        turnover=1.0,
+        fail_reason="TURNOVER_OUT_OF_RANGE(1.000);FAILED_CHECKS(HIGH_TURNOVER,CONCENTRATED_WEIGHT)",
+        region="USA",
+    )
+    assert any(m["strategy"] == "tvr_spike_rank_decay12" for m in spike_muts)
+
+    robust_muts = build_near_miss_rescue_mutations(
+        "group_zscore(ts_av_diff(capex, 63), subindustry)",
+        sharpe=2.09,
+        fitness=2.23,
+        turnover=0.12,
+        fail_reason="FAILED_CHECKS(LOW_ROBUST_UNIVERSE_SHARPE)",
+        region="IND",
+    )
+    assert any(m["strategy"] == "check_robust_winsor_rank" for m in robust_muts)
+
+    corr_muts = build_near_miss_rescue_mutations(
+        "group_rank(close / vwap, subindustry)",
+        sharpe=2.40,
+        fitness=1.80,
+        turnover=0.18,
+        fail_reason="PROD_CORRELATION=0.82",
+        region="USA",
+    )
+    assert all(m["strategy"] != "vol_regime_gate" for m in corr_muts)
+
+
+def test_sync_corr_pnl_caches_backfills_active_alphas_from_api(tmp_path: Path, monkeypatch) -> None:
+    db_path = tmp_path / "sync_active.db"
+    client = BrainClient(email="a@b.com", password="x")
+    client._quota_db_override = str(db_path)
+    client.authenticated = True
+
+    class _FakeResp:
+        def __init__(self, code: int, body: dict) -> None:
+            self.status_code = code
+            self._body = body
+
+        def json(self) -> dict:
+            return self._body
+
+    class _FakeSess:
+        def get(self, url: str, params=None, timeout=None):
+            if url.endswith("/users/self/alphas"):
+                return _FakeResp(
+                    200,
+                    {
+                        "results": [
+                            {
+                                "id": "ACT_IND_1",
+                                "settings": {"region": "IND", "delay": 1},
+                                "tags": ["PowerPoolSelected"],
+                            }
+                        ]
+                    },
+                )
+            return _FakeResp(404, {})
+
+    client.session = _FakeSess()
+    pnl_series = [float(i) * 100.0 for i in range(40)]
+    monkeypatch.setattr(client, "fetch_alpha_pnl", lambda aid: pnl_series if aid == "ACT_IND_1" else [])
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+
+    res = client.sync_corr_pnl_caches(max_active_fetch=20, max_failed_fetch=0)
+    assert res["active_cached"] == 1
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("SELECT region, is_power_pool FROM active_alpha_pnl_cache WHERE alpha_id='ACT_IND_1'").fetchone()
+    assert row == ("IND", 1)
+

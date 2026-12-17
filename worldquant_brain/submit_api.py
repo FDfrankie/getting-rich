@@ -262,6 +262,40 @@ class BrainSubmitAPIMixin:
         finally:
             conn.close()
 
+        if hasattr(self, "session") and getattr(self, "is_authenticated", False) and not os.getenv("PYTEST_CURRENT_TEST"):
+            try:
+                _act_resp = self.session.get(
+                    f"{self.BASE_URL}/users/self/alphas",
+                    params={"status": "ACTIVE", "limit": 100, "offset": 0},
+                    timeout=10.0,
+                )
+                if getattr(_act_resp, "status_code", 0) == 200:
+                    _act_rows = (_act_resp.json() or {}).get("results") or []
+                    _seen_active = {a[0] for a in active_targets}
+                    _cached_ids: set[str] = set()
+                    try:
+                        with open_managed_connection(db_p, timeout=3.0, readonly=True) as _cc_conn:
+                            _cached_ids = {str(r[0]) for r in _cc_conn.execute("SELECT alpha_id FROM active_alpha_pnl_cache").fetchall()}
+                    except Exception:
+                        _cached_ids = set()
+                    for _ar in _act_rows:
+                        if not isinstance(_ar, dict):
+                            continue
+                        _aid_a = str(_ar.get("id") or "").strip()
+                        if not _aid_a or _aid_a in _seen_active or _aid_a in _cached_ids:
+                            continue
+                        _as = _ar.get("settings") if isinstance(_ar.get("settings"), dict) else {}
+                        _areg = str(_as.get("region") or "USA").strip().upper() or "USA"
+                        _adly = safe_int(_as.get("delay"), 1)
+                        _atags = [str(t) for t in (_ar.get("tags") or [])]
+                        _ais_pp = any("powerpool" in t.lower() for t in _atags)
+                        active_targets.append((_aid_a, _areg, _adly, _ais_pp))
+                        _seen_active.add(_aid_a)
+                        if len(active_targets) >= max(int(max_active_fetch), 40):
+                            break
+            except Exception as _act_exc:
+                logger.debug("ACTIVE alpha PnL backfill skipped: %s", _act_exc)
+
         for aid, reg, dly, is_pp in active_targets:
             if self.cache_submitted_alpha_pnl(aid, region=reg, delay=dly, is_power_pool=is_pp):
                 out["active_cached"] += 1
