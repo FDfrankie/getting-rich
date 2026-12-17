@@ -111,3 +111,60 @@ def test_no_token_reply_only_mode_and_universal_notice_piggyback(tmp_path: Path,
     assert res_ok["action"] == "CHECK_RESULTS"
     assert res_ok["notice_count"] == 1
     assert "Persona 驗證失敗" in replied_ok[0][0]
+
+
+def test_persona_transient_403_recovers_to_201_and_ok_command_claims_pending_url(tmp_path: Path, monkeypatch) -> None:
+    from unittest.mock import patch
+    from notifications.line_bot_handler import (
+        handle_line_text_command,
+        poll_and_complete_persona,
+        try_claim_pending_persona_from_state,
+    )
+
+    class _SeqSess:
+        def __init__(self, codes):
+            self._codes = list(codes)
+            self.cookies = {"t": "fresh_tok_201"}
+
+        def post(self, url, **kwargs):
+            code = self._codes.pop(0) if self._codes else 201
+            return type("_R", (), {"status_code": code, "headers": {}, "text": "{}"})()
+
+    pushes: list[str] = []
+    res_rec = poll_and_complete_persona(
+        persona_url="https://api.worldquantbrain.com/authentication/persona?inquiry=inq_pending_ok",
+        session=_SeqSess([403, 403, 201]),
+        state_dir=tmp_path,
+        max_wait_seconds=20,
+        poll_interval_seconds=4,
+        initial_delay_seconds=0,
+        pusher=lambda msg: pushes.append(msg) or {"ok": True},
+        restarter=lambda: True,
+        sleep_fn=lambda _: None,
+    )
+    assert res_rec["ok"] is True
+    assert "Persona 驗證成功" in pushes[-1]
+
+    (tmp_path / "brain_auth_state.json").write_text(
+        '{"biometrics_required": true, "persona_url": "https://api.worldquantbrain.com/authentication/persona?inquiry=inq_claim"}',
+        encoding="utf-8",
+    )
+    claim_ok = try_claim_pending_persona_from_state(
+        tmp_path,
+        session=_SeqSess([201]),
+        restarter=lambda: True,
+    )
+    assert claim_ok is not None and claim_ok["ok"] is True
+    assert "Persona 驗證成功" in claim_ok["message"]
+
+    replied: list[list[str]] = []
+    with patch("notifications.line_bot_handler.try_claim_pending_persona_from_state", return_value={"ok": True, "message": "✅ Persona 驗證成功！新 Session 已生效"}):
+        res_cmd = handle_line_text_command(
+            "ok",
+            reply_token="rt_claim",
+            root=tmp_path,
+            state_dir=tmp_path,
+            replier=lambda _rt, msgs: replied.append(list(msgs)) or {"ok": True},
+        )
+    assert res_cmd["ok"] is True
+    assert "Persona 驗證成功" in replied[0][0]

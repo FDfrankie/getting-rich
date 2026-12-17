@@ -45,6 +45,7 @@ LINE_REPLY_ENDPOINT = "https://api.line.me/v2/bot/message/reply"
 BRAIN_BASE_URL = "https://api.worldquantbrain.com"
 _PERSONA_POLL_LOCK = threading.Lock()
 _PERSONA_POLL_ACTIVE = False
+_PERSONA_POLL_GEN = 0
 
 
 def verify_line_signature(body_bytes: bytes, signature_b64: str, channel_secret: str | None = None) -> bool:
@@ -115,6 +116,31 @@ def _auth_state_path(state_dir: Path) -> Path:
     return Path(raw) if raw else (state_dir / "brain_auth_state.json")
 
 
+def _clear_stale_persona_notices(state_dir: Path) -> None:
+    try:
+        np = state_dir / "line_pending_notices.json"
+        if not np.exists():
+            return
+        cur = _load_json_safe(np)
+        items = cur.get("notices") if isinstance(cur.get("notices"), list) else []
+        kept = [
+            x
+            for x in items
+            if isinstance(x, dict)
+            and str(x.get("category") or "") not in ("persona_fail", "persona_timeout")
+        ]
+        if len(kept) != len(items):
+            _write_json_atomic(
+                np,
+                {
+                    "notices": kept,
+                    "updated_at_taipei": datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00"),
+                },
+            )
+    except Exception:
+        pass
+
+
 def _persist_session_and_clear_biometrics(sess: requests.Session, state_dir: Path) -> None:
     cookies = {k: v for k, v in sess.cookies.items() if v}
     if cookies:
@@ -130,6 +156,7 @@ def _persist_session_and_clear_biometrics(sess: requests.Session, state_dir: Pat
     st["updated_at_utc"] = st["last_signin_utc"]
     st.pop("persona_url", None)
     _write_json_atomic(auth_p, st)
+    _clear_stale_persona_notices(state_dir)
 
 
 def request_brain_persona_challenge(
@@ -175,6 +202,7 @@ def request_brain_persona_challenge(
         st["persona_requested_at_utc"] = now_iso
         st["updated_at_utc"] = now_iso
         _write_json_atomic(auth_p, st)
+        _clear_stale_persona_notices(sdir)
         rem_p = sdir / "line_biometrics_reminder_state.json"
         rem_st = _load_json_safe(rem_p)
         rem_st["reminded_for_current_expiry"] = True
@@ -368,18 +396,53 @@ def schedule_detached_full_restart(root: Path, *, include_crypto: bool = False, 
         return False
 
 
+def try_claim_pending_persona_from_state(
+    state_dir: Path,
+    *,
+    session: requests.Session | None = None,
+    restarter=restart_brain_miner_runner,
+    timeout: float = 6.0,
+) -> dict[str, Any] | None:
+    """Attempt one immediate POST to stored persona_url if biometrics verification is still pending."""
+    global _PERSONA_POLL_ACTIVE, _PERSONA_POLL_GEN
+    auth = _load_json_safe(_auth_state_path(state_dir))
+    if not bool(auth.get("biometrics_required", False)):
+        return None
+    purl = str(auth.get("persona_url") or "").strip()
+    if not purl.startswith("https://") or "persona" not in purl.lower():
+        return None
+    sess = session or requests.Session()
+    try:
+        r = sess.post(purl, timeout=timeout)
+    except Exception as exc:
+        return {"ok": False, "expired": False, "status_code": 0, "error": str(exc)}
+    code = int(getattr(r, "status_code", 0) or 0)
+    if code in (200, 201):
+        _persist_session_and_clear_biometrics(sess, state_dir)
+        with _PERSONA_POLL_LOCK:
+            _PERSONA_POLL_GEN += 1
+            _PERSONA_POLL_ACTIVE = False
+        restarted = bool(restarter())
+        tail = "Quant_BrainMiner 已自動繼續執行。" if restarted else "新 Session 已存檔，看門狗將自動拉起 Miner。"
+        return {"ok": True, "status_code": code, "restarted": restarted, "message": f"✅ Persona 驗證成功！新 Session 已生效，{tail}"}
+    if code in (404, 410):
+        return {"ok": False, "expired": True, "status_code": code}
+    return {"ok": False, "expired": False, "status_code": code}
+
+
 def poll_and_complete_persona(
     *,
     persona_url: str,
     session: requests.Session,
     state_dir: Path | None = None,
-    max_wait_seconds: int = 210,
+    max_wait_seconds: int = 300,
     poll_interval_seconds: int = 8,
-    initial_delay_seconds: int = 12,
+    initial_delay_seconds: int = 20,
     pusher=send_line_push_message,
     restarter=restart_brain_miner_runner,
     sleep_fn=time.sleep,
     notify_push: bool = True,
+    cancel_check=None,
 ) -> dict[str, Any]:
     """Poll POST <persona_url> until user finishes phone verification, then save cookies & restart runner."""
     sdir = state_dir or resolve_local_state_dir()
@@ -387,10 +450,17 @@ def poll_and_complete_persona(
         sleep_fn(initial_delay_seconds)
 
     elapsed = initial_delay_seconds
+    last_http_status = 0
     while elapsed <= max_wait_seconds:
+        if callable(cancel_check) and cancel_check():
+            return {"ok": False, "reason": "SUPERSEDED"}
         try:
             r = session.post(persona_url, timeout=20.0)
-            if r.status_code in (200, 201):
+            if callable(cancel_check) and cancel_check():
+                return {"ok": False, "reason": "SUPERSEDED"}
+            code = int(getattr(r, "status_code", 0) or 0)
+            print(f"[PERSONA_POLL] status={code} elapsed={elapsed}s", flush=True)
+            if code in (200, 201):
                 _persist_session_and_clear_biometrics(session, sdir)
                 restarted = bool(restarter())
                 tail = "Quant_BrainMiner 已自動繼續執行。" if restarted else "新 Session 已存檔，看門狗將自動拉起 Miner。"
@@ -399,12 +469,14 @@ def poll_and_complete_persona(
                 if notify_push and (not isinstance(res_p, dict) or not res_p.get("ok")):
                     record_pending_line_notice(sdir, ok_msg, category="persona_ok")
                 return {"ok": True, "restarted": restarted}
-            if r.status_code in (400, 403, 404, 410):
-                fail_msg = f"❌ Persona 驗證失敗或連結已失效 (HTTP {r.status_code})，請點選「Persona 驗證」重新取得連結。"
+            if code in (404, 410):
+                fail_msg = f"❌ Persona 驗證失敗或連結已失效 (HTTP {code})，請點選「Persona 驗證」重新取得連結。"
                 res_p = pusher(fail_msg) if (notify_push and pusher is not None) else {"ok": False, "skipped": True}
                 if notify_push and (not isinstance(res_p, dict) or not res_p.get("ok")):
                     record_pending_line_notice(sdir, fail_msg, category="persona_fail")
-                return {"ok": False, "reason": f"HTTP_{r.status_code}"}
+                return {"ok": False, "reason": f"HTTP_{code}"}
+            if code in (400, 403):
+                last_http_status = code
         except Exception:
             pass
         if elapsed + poll_interval_seconds > max_wait_seconds:
@@ -412,7 +484,17 @@ def poll_and_complete_persona(
         sleep_fn(poll_interval_seconds)
         elapsed += poll_interval_seconds
 
-    to_msg = "⏱️ Persona 驗證逾時（超過 3.5 分鐘尚未完成），請點選「Persona 驗證」重新取得連結。"
+    if callable(cancel_check) and cancel_check():
+        return {"ok": False, "reason": "SUPERSEDED"}
+
+    if last_http_status in (400, 403):
+        fail_msg = f"❌ Persona 驗證失敗或連結已失效 (HTTP {last_http_status})，請點選「Persona 驗證」重新取得連結。"
+        res_p = pusher(fail_msg) if (notify_push and pusher is not None) else {"ok": False, "skipped": True}
+        if notify_push and (not isinstance(res_p, dict) or not res_p.get("ok")):
+            record_pending_line_notice(sdir, fail_msg, category="persona_fail")
+        return {"ok": False, "reason": f"HTTP_{last_http_status}"}
+
+    to_msg = "⏱️ Persona 驗證逾時（超過 5 分鐘尚未完成），請點選「Persona 驗證」重新取得連結。"
     res_p = pusher(to_msg) if (notify_push and pusher is not None) else {"ok": False, "skipped": True}
     if notify_push and (not isinstance(res_p, dict) or not res_p.get("ok")):
         record_pending_line_notice(sdir, to_msg, category="persona_timeout")
@@ -1556,28 +1638,30 @@ def handle_line_text_command(
             if reply_token:
                 _replier_with_notices(reply_token, [msg], include_pending=False)
             if async_persona:
-                global _PERSONA_POLL_ACTIVE
+                global _PERSONA_POLL_ACTIVE, _PERSONA_POLL_GEN
                 with _PERSONA_POLL_LOCK:
-                    should_spawn = not _PERSONA_POLL_ACTIVE
-                    if should_spawn:
-                        _PERSONA_POLL_ACTIVE = True
-                if should_spawn:
-                    def _run_persona_poller() -> None:
-                        global _PERSONA_POLL_ACTIVE
-                        try:
-                            poll_and_complete_persona(
-                                persona_url=purl,
-                                session=chal["session"],
-                                state_dir=sdir,
-                                pusher=pusher,
-                                notify_push=True,
-                            )
-                        finally:
-                            with _PERSONA_POLL_LOCK:
+                    _PERSONA_POLL_GEN += 1
+                    my_gen = _PERSONA_POLL_GEN
+                    _PERSONA_POLL_ACTIVE = True
+
+                def _run_persona_poller() -> None:
+                    global _PERSONA_POLL_ACTIVE
+                    try:
+                        poll_and_complete_persona(
+                            persona_url=purl,
+                            session=chal["session"],
+                            state_dir=sdir,
+                            pusher=pusher,
+                            notify_push=True,
+                            cancel_check=lambda: _PERSONA_POLL_GEN != my_gen,
+                        )
+                    finally:
+                        with _PERSONA_POLL_LOCK:
+                            if _PERSONA_POLL_GEN == my_gen:
                                 _PERSONA_POLL_ACTIVE = False
 
-                    t = threading.Thread(target=_run_persona_poller, daemon=True)
-                    t.start()
+                t = threading.Thread(target=_run_persona_poller, daemon=True)
+                t.start()
             return {"ok": True, "action": "PERSONA_DISPATCHED", "persona_url": purl, "message": msg}
         msg = f"⚠️ 無法取得 Persona 連結：{chal.get('error', '未知錯誤')} (HTTP {chal.get('http_status', '?')})"
         if reply_token:
@@ -1586,16 +1670,28 @@ def handle_line_text_command(
 
     if cmd in ("查結果", "驗證結果", "待讀通知", "剛才結果", "完成", "完成了", "結果", "檢查", "成功了嗎", "失敗了嗎") or low in ("result", "results", "notices", "ok", "check"):
         notices = pop_pending_line_notices(sdir)
+        has_ok_notice = any(isinstance(it, dict) and str(it.get("category") or "") == "persona_ok" for it in notices)
+        claim = None if has_ok_notice else try_claim_pending_persona_from_state(sdir)
         banner = get_line_push_health_banner(sdir)
         parts: list[str] = []
+        if claim and claim.get("ok"):
+            parts.append(str(claim["message"]))
+            notices = [
+                it
+                for it in notices
+                if not (isinstance(it, dict) and str(it.get("category") or "") in ("persona_fail", "persona_timeout"))
+            ]
+        elif claim and claim.get("expired"):
+            parts.append(f"❌ 目前暫存的 Persona 驗證連結已過期失效 (HTTP {claim.get('status_code')})，請點選「Persona 驗證」取得新連結。")
         if notices:
             parts.append("🔔 近期背景執行結果：")
             for it in notices:
                 parts.append(f"[{it.get('at', '')}] {it.get('text', '')}")
-        elif _PERSONA_POLL_ACTIVE:
-            parts.append("⏳ Persona 驗證仍在背景輪詢中，完成或失敗時會立即寫入通知；請幾秒後再傳「ok」或點「查結果」。")
-        else:
-            parts.append("📭 目前沒有待領取的背景完成通知。")
+        elif not parts:
+            if _PERSONA_POLL_ACTIVE:
+                parts.append("⏳ Persona 驗證仍在背景輪詢中（尚未偵測到手機完成驗證），請確認網頁顯示通過後幾秒再傳「ok」或點「查結果」。")
+            else:
+                parts.append("📭 目前沒有待領取的背景完成通知。")
         if banner:
             parts.append(banner)
         msg = "\n".join(parts)
