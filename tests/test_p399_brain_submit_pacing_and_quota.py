@@ -177,3 +177,139 @@ def test_one_per_day_submit_cap_and_8x10_aimd_hooks(monkeypatch) -> None:
     assert "_ai_pad_cap = max(_ai_pad_cap, _ai_batch_cap)" in miner_src
 
 
+def test_full_10_cancelled_multi_sim_splits_into_halves(monkeypatch) -> None:
+    from worldquant_brain.multi_sim_client import is_non_numeric_metadata_field, simulate_multi_alpha
+
+    assert is_non_numeric_metadata_field("top_300_equity_513_grouping_2_clusters") is True
+    assert is_non_numeric_metadata_field("in_universe") is True
+
+    monkeypatch.setenv("BRAIN_FORCE_MULTI_SIM", "true")
+    monkeypatch.setenv("BRAIN_MULTI_SIM_DISABLE", "false")
+
+    class _FakeResp:
+        def __init__(self, status_code: int, body: dict, headers: dict | None = None) -> None:
+            self.status_code = status_code
+            self._body = body
+            self.headers = headers or {}
+            self.content = json.dumps(body).encode("utf-8") if body is not None else b""
+            self.text = self.content.decode("utf-8", errors="ignore")
+
+        def json(self) -> dict:
+            return self._body
+
+    class _StubSess:
+        def __init__(self) -> None:
+            import threading
+
+            self.post_lengths: list[int] = []
+            self._counter = 0
+            self._lock = threading.Lock()
+
+        def request(self, method: str, url: str, json: object = None, params: object = None, timeout: float = 30.0):
+            if str(method).upper() == "POST":
+                return self.post(url, json=json, timeout=timeout)
+            return self.get(url, timeout=timeout)
+
+        def post(self, url: str, json: object = None, timeout: float = 30.0):
+            if isinstance(json, list):
+                with self._lock:
+                    self.post_lengths.append(len(json))
+                    self._counter += 1
+                    pid = f"P_{self._counter}_{len(json)}"
+                return _FakeResp(201, {"id": pid}, {"Location": f"https://api.worldquantbrain.com/simulations/{pid}"})
+            return _FakeResp(404, {})
+
+        def get(self, url: str, timeout: float = 30.0):
+            if "/simulations/P_1_10" in url:
+                return _FakeResp(
+                    200,
+                    {"status": "COMPLETE", "children": [f"C1_{i}" for i in range(10)]},
+                )
+            if "/simulations/C1_" in url:
+                return _FakeResp(200, {"status": "CANCELLED", "message": "Child simulation CANCELLED"})
+            if "/simulations/P_2_5" in url or "/simulations/P_3_5" in url:
+                tag = "A" if "/simulations/P_2_5" in url else "B"
+                return _FakeResp(
+                    200,
+                    {"status": "COMPLETE", "children": [f"C_{tag}_{i}" for i in range(5)]},
+                )
+            if "/simulations/C_A_" in url or "/simulations/C_B_" in url:
+                cid = url.rsplit("/", 1)[-1]
+                return _FakeResp(200, {"status": "COMPLETE", "alpha": f"AL_{cid}"})
+            if "/alphas/AL_" in url:
+                aid = url.rsplit("/", 1)[-1]
+                return _FakeResp(
+                    200,
+                    {
+                        "id": aid,
+                        "is": {"sharpe": 1.65, "fitness": 1.15, "turnover": 0.25, "margin": 0.002, "checks": []},
+                    },
+                )
+            return _FakeResp(404, {})
+
+    class _StubClient:
+        BASE_URL = "https://api.worldquantbrain.com"
+        offline_mode = False
+        is_authenticated = True
+        authenticated = True
+
+        def __init__(self) -> None:
+            self.session = _StubSess()
+
+        def authenticate(self) -> bool:
+            return True
+
+        def verify_session_authenticated(self) -> bool:
+            return True
+
+    client = _StubClient()
+
+    items = [
+        {"expression": f"rank(ts_delta(close, {i + 5}))", "settings": {"region": "USA", "universe": "TOP3000"}}
+        for i in range(10)
+    ]
+    out = simulate_multi_alpha(client, items, max_wait_seconds=10.0, poll_interval=0.0, fallback_item_delay=0.0)
+    assert client.session.post_lengths == [10, 5, 5]
+    assert len(out) == 10
+    assert all(r["success"] is True for r in out)
+
+
+def test_fe21_blocks_universe_and_grouping_fields_and_factory_skips_univ1(tmp_path: Path) -> None:
+    from worldquant_brain.alpha_factory_v2 import AlphaFactoryV2, is_usable_numeric_field
+    from worldquant_brain.fastexpr_linter import lint_fastexpr
+
+    res_corr = lint_fastexpr("ts_corr(close, top500, 20)", settings={"region": "USA"})
+    assert res_corr["ok"] is False
+    assert "FE21" in res_corr["rules_triggered"]
+
+    res_grp = lint_fastexpr("rank(top_300_equity_513_grouping_2_clusters)", settings={"region": "GLB"})
+    assert res_grp["ok"] is False
+    assert "FE21" in res_grp["rules_triggered"]
+
+    assert is_usable_numeric_field("top_300_equity_513_grouping_2_clusters") is False
+    assert is_usable_numeric_field("in_universe") is False
+    assert is_usable_numeric_field("anl10_est_eps") is True
+
+    fac = AlphaFactoryV2(tmp_path / "vault.db")
+    batch = fac._build_stage1_discovery_batch(
+        region="GLB",
+        datasets_fields={
+            "univ1": ["close", "in_universe", "top_300_equity_513_grouping_2_clusters"],
+            "analyst10_x_univ1": ["top_300_equity_513_grouping_2_clusters"],
+        },
+        batch_size=4,
+    )
+    assert batch == []
+
+
+def test_line_today_brain_submissions_uses_resolved_daily_cap(tmp_path: Path, monkeypatch) -> None:
+    from notifications.line_bot_handler import _load_today_brain_submissions
+
+    monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
+    monkeypatch.setenv("BRAIN_MAX_DAILY_SUBMISSIONS", "1")
+    monkeypatch.setenv("BRAIN_ROLLOUT_DAILY_CAP", "1")
+    res = _load_today_brain_submissions(tmp_path, state_dir=tmp_path)
+    assert res["daily_cap"] == 1
+
+
+

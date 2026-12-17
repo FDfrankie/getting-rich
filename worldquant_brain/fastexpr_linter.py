@@ -323,7 +323,7 @@ def lint_fastexpr(
         errors.append("FE20: nested ts_target_tvr_decay()/hump() turnover wrapper prohibited")
         rules.append("FE20")
 
-    _uni_unit_m = _UNIVERSE_UNIT_ARG_RE.search(expr)
+    _uni_unit_m = _UNIVERSE_UNIT_ARG_RE.search(expr) or _UNIVERSE_UNIT_MULTIARG_RE.search(expr)
     if _uni_unit_m:
         errors.append(
             f"FE21: universe membership field '{_uni_unit_m.group(1)}' has Unit[Universe] and cannot be cross-sectionally ranked/scaled"
@@ -347,8 +347,20 @@ def contains_turnover_wrapper(expr: str) -> bool:
     return bool(re.search(r"\b(?:ts_target_tvr_decay|hump)\s*\(", low))
 
 
+_UNIVERSE_FIELD_TOKEN_PATTERN = (
+    r"(top200|top500|top1000|top2000|top3000|topsp500|minvol1m|illiquid_minvol1m|in_universe"
+    r"|top_\d+_[a-z0-9_]*(?:grouping|cluster|univ)[a-z0-9_]*|[a-z0-9_]*_grouping_\d+(?:_clusters?)?)"
+)
 _UNIVERSE_UNIT_ARG_RE = re.compile(
-    r"\b(?:rank|ts_rank|zscore|ts_zscore|scale|group_rank|group_zscore|group_neutralize|quantile|winsorize|signed_power|ts_delta|ts_mean)\s*\(\s*[+-]?\s*(top200|top500|top1000|top2000|top3000|topsp500|minvol1m|illiquid_minvol1m|in_universe)\s*(?:,|\))",
+    r"\b(?:rank|ts_rank|zscore|ts_zscore|scale|group_rank|group_zscore|group_neutralize|quantile|winsorize|signed_power|ts_delta|ts_mean|ts_corr|ts_covariance|ts_regression|ts_backfill|ts_av_diff|ts_ir)\s*\(\s*[+-]?\s*"
+    + _UNIVERSE_FIELD_TOKEN_PATTERN
+    + r"\s*(?:,|\))",
+    re.IGNORECASE,
+)
+_UNIVERSE_UNIT_MULTIARG_RE = re.compile(
+    r"\b(?:ts_corr|ts_covariance|ts_regression|ts_backfill|ts_av_diff|ts_ir)\s*\([^()]*,\s*[+-]?\s*"
+    + _UNIVERSE_FIELD_TOKEN_PATTERN
+    + r"\s*(?:,|\))",
     re.IGNORECASE,
 )
 

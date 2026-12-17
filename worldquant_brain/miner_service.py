@@ -2995,21 +2995,24 @@ def run_headless_miner(
                             and hasattr(_afv2_eng_ref, "has_pending_full_promote")
                             and _afv2_eng_ref.has_pending_full_promote()
                         )
+                        _ai_pool_dir = BASE_DIR / "ai_tuned_alphas"
+                        try:
+                            _has_fresh_ai_batch = _ai_pool_dir.exists() and any(
+                                (time.time() - _apf.stat().st_mtime) < 43200.0
+                                for _apf in _ai_pool_dir.glob("ai_tuned_batch_*.json")
+                            )
+                        except OSError:
+                            _has_fresh_ai_batch = False
                         _allow_ai_tuned_turn = (
                             (datasets is None)
-                            and (not _has_pending_full_promo)
+                            and ((not _has_pending_full_promo) or _has_fresh_ai_batch)
                             and (_producer_rr["ai_streak"] < 2)
-                            and ((_dispatched_turn % 2 == 0) or _daily_sim_guard["conserve_mode"])
+                            and ((_dispatched_turn % 2 == 0) or _has_fresh_ai_batch or _daily_sim_guard["conserve_mode"])
                             and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"])
                         )
                         if not batch and _allow_ai_tuned_turn:
                             try:
                                 from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
-                                _ai_pool_dir = BASE_DIR / "ai_tuned_alphas"
-                                _has_fresh_ai_batch = _ai_pool_dir.exists() and any(
-                                    (time.time() - _apf.stat().st_mtime) < 43200.0
-                                    for _apf in _ai_pool_dir.glob("ai_tuned_batch_*.json")
-                                )
                                 _cold_ai_regs: list[str] = []
                                 _ai_glob_cold = False
                                 if not _daily_sim_guard["conserve_mode"]:

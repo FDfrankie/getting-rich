@@ -203,6 +203,8 @@ def is_usable_numeric_field(raw_field: str) -> bool:
         return False
     if any(low.endswith(suf) for suf in _CAT_FIELD_SUFFIXES):
         return False
+    if low == "in_universe" or low.startswith("top_") or "_grouping_" in low or low.endswith(("_cluster", "_clusters")):
+        return False
     return True
 
 
@@ -1731,6 +1733,8 @@ class AlphaFactoryV2:
         _hot_corr_fields = {str(x).lower() for x in (fb_w.get("hot_corr_fields") or [])}
         valid_ds = {}
         for ds, fields in (datasets_fields or {}).items():
+            if str(ds or "").strip().lower().startswith("univ"):
+                continue
             if self._is_dataset_quarantined(reg_u, ds):
                 continue
             _base_fl = [

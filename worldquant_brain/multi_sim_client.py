@@ -784,7 +784,7 @@ def fetch_dataset_fields(
 _UNAVAILABLE_NEUT_RE = re.compile(r"Neutralization\s+([A-Z0-9_]+)\s+is\s+not\s+available", re.IGNORECASE)
 
 _NON_NUMERIC_FIELD_RE = re.compile(
-    r"(?:currency_code|_currency$|_code$|_id$|_flag$|_name$|_date$|_type$|_status$|_country$|_ticker$|_cusip$|_isin$|_sedol$|_cik$|_is_active$|_filer$|company_is_active|transtime|msgtype|checksum)",
+    r"(?:currency_code|_currency$|_code$|_id$|_flag$|_name$|_date$|_type$|_status$|_country$|_ticker$|_cusip$|_isin$|_sedol$|_cik$|_is_active$|_filer$|company_is_active|transtime|msgtype|checksum|grouping_\d+|_clusters?$|^top_\d+_|^in_universe$)",
     re.IGNORECASE,
 )
 
@@ -1361,11 +1361,15 @@ def simulate_multi_alpha(
             and "CANCELLED" in f"{r.get('status', '')} {r.get('error', '')}".upper()
             and "429" not in str(r.get("error") or "")
             and "AUTH" not in str(r.get("status") or "").upper()
+            and "TIMEOUT" not in str(r.get("error") or "").upper()
         ]
-        if cancelled_indices and len(cancelled_indices) <= (len(items) // 2):
+        if cancelled_indices:
             from concurrent.futures import ThreadPoolExecutor
 
-            _backoff_sec = min(1.0, max(0.0, float(poll_interval or 0.0) * 0.25))
+            if len(cancelled_indices) > (len(items) // 2):
+                _backoff_sec = min(2.5, max(0.0, float(poll_interval or 0.0) * 0.5))
+            else:
+                _backoff_sec = min(1.0, max(0.0, float(poll_interval or 0.0) * 0.25))
             if _backoff_sec > 0.0:
                 time.sleep(_backoff_sec)
             cancelled_items = [items[i] for i in cancelled_indices]

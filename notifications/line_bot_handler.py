@@ -1144,18 +1144,22 @@ def _update_and_load_cumulative_miner_stats(
                 last_sess[k] = cur_v
                 changed = True
 
+    _p393_tag = "P393_NO_RESET_HOUR_ZERO_WIPE"
+    _ = _p393_tag
     if rec.get("reset_hour_taipei") != reset_h:
-        old_rh = rec.get("reset_hour_taipei")
-        if old_rh is not None and active_day == today_tpe and now_dt.hour >= reset_h:
-            hist = rec.get("daily_history") if isinstance(rec.get("daily_history"), dict) else {}
-            hist[f"{active_day}_h{int(old_rh):02d}"] = dict(totals)
-            rec["daily_history"] = hist
-            totals = {k: 0 for k in _P219_STAT_KEYS}
-            rec["started_at_taipei"] = f"{today_tpe} {reset_hhmm}"
-            rec["started_at_utc"] = now_dt.astimezone(timezone.utc).isoformat()
-        elif str(rec.get("started_at_taipei") or "").startswith(f"{today_tpe} "):
+        if str(rec.get("started_at_taipei") or "").startswith(f"{today_tpe} "):
             rec["started_at_taipei"] = f"{today_tpe} {reset_hhmm}"
         rec["reset_hour_taipei"] = reset_h
+        changed = True
+
+    if (
+        cur_vals is not None
+        and active_day == today_tpe
+        and all(totals[k] == 0 for k in _P219_STAT_KEYS)
+        and any(cur_vals[k] > 0 for k in _P219_STAT_KEYS)
+    ):
+        totals = dict(cur_vals)
+        last_sess = dict(cur_vals)
         changed = True
 
     if changed or rec.get("active_day") != today_tpe:
@@ -1184,9 +1188,21 @@ def _load_today_brain_submissions(root: Path, state_dir: Path | None = None) -> 
 
     qday = _today_brain_quota_day_str()
     try:
-        cap = max(1, int(os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS") or os.getenv("BRAIN_ROLLOUT_DAILY_CAP") or "2"))
-    except (TypeError, ValueError):
-        cap = 2
+        if not os.getenv("PYTEST_CURRENT_TEST"):
+            from data_persistence.env_loader import load_quant_dotenv
+
+            load_quant_dotenv(root, override=True)
+    except Exception:
+        pass
+    try:
+        from worldquant_brain.pre_submission_gate import resolve_effective_daily_submission_cap
+
+        cap = max(1, int(resolve_effective_daily_submission_cap()))
+    except Exception:
+        try:
+            cap = max(1, int(os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS") or os.getenv("BRAIN_ROLLOUT_DAILY_CAP") or "2"))
+        except (TypeError, ValueError):
+            cap = 2
     out: dict[str, Any] = {
         "quota_day": qday,
         "count": 0,
@@ -1417,6 +1433,107 @@ def _build_official_links_message() -> str:
     )
 
 
+def _load_cloud_ai_pool_summary(
+    root: Path,
+    state_dir: Path | None = None,
+    *,
+    now_taipei_dt: datetime | None = None,
+) -> dict[str, int]:
+    """Summarize cloud AI-tuned alpha batches generated and dispatched in the current logical Taipei day."""
+    import sqlite3
+
+    now_tpe = now_taipei_dt or datetime.now(TAIPEI_TZ)
+    reset_h = _resolve_brain_report_reset_hour()
+    win_start_tpe = now_tpe.replace(hour=reset_h, minute=0, second=0, microsecond=0)
+    if now_tpe < win_start_tpe:
+        win_start_tpe -= timedelta(days=1)
+    win_start_stamp = win_start_tpe.strftime("%Y%m%d_%H%M")
+    win_start_ts = win_start_tpe.timestamp()
+    win_start_utc_iso = win_start_tpe.astimezone(timezone.utc).isoformat()
+
+    out = {
+        "window_batches": 0,
+        "window_generated": 0,
+        "window_dispatched": 0,
+        "window_pending": 0,
+        "total_dispatched": 0,
+    }
+
+    pool_dir = root / "ai_tuned_alphas"
+    if pool_dir.is_dir():
+        ymds = {win_start_tpe.strftime("%Y%m%d"), now_tpe.strftime("%Y%m%d")}
+        seen_files: set[Path] = set()
+        for ymd in sorted(ymds):
+            for bf in sorted(pool_dir.glob(f"ai_tuned_batch_{ymd}*.json")):
+                if bf in seen_files:
+                    continue
+                seen_files.add(bf)
+                m = re.search(r"ai_tuned_batch_(\d{8})_(\d{4})", bf.name)
+                if m:
+                    if f"{m.group(1)}_{m.group(2)}" < win_start_stamp:
+                        continue
+                else:
+                    try:
+                        if bf.stat().st_mtime < win_start_ts:
+                            continue
+                    except OSError:
+                        continue
+                try:
+                    raw = json.loads(bf.read_text(encoding="utf-8-sig"))
+                except Exception:
+                    continue
+                if isinstance(raw, list):
+                    cnt = len(raw)
+                elif isinstance(raw, dict) and isinstance(raw.get("candidates"), list):
+                    cnt = len(raw["candidates"])
+                else:
+                    cnt = 0
+                out["window_batches"] += 1
+                out["window_generated"] += cnt
+
+    db_candidates: list[Path] = []
+    if state_dir is not None:
+        db_candidates.append(state_dir / "alpha_vault.db")
+    db_candidates.append(root / "data_persistence" / "alpha_vault.db")
+    db_path = next((p for p in db_candidates if p.is_file()), None)
+    if db_path is not None:
+        conn = None
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3.0)
+            has_tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_tuned_ingest_history'"
+            ).fetchone()
+            if has_tbl:
+                row_tot = conn.execute("SELECT COUNT(*) FROM ai_tuned_ingest_history").fetchone()
+                row_win = conn.execute(
+                    "SELECT COUNT(*) FROM ai_tuned_ingest_history WHERE ingested_at >= ?",
+                    (win_start_utc_iso,),
+                ).fetchone()
+                out["total_dispatched"] = int(row_tot[0] or 0) if row_tot else 0
+                out["window_dispatched"] = int(row_win[0] or 0) if row_win else 0
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    out["window_pending"] = max(0, out["window_generated"] - out["window_dispatched"])
+    return out
+
+
+def _format_cloud_ai_pool_line(summary: dict[str, int]) -> str:
+    return (
+        f"• ☁️ 雲端 AI 彈藥庫：本輪產出 {int(summary.get('window_batches', 0))} 批"
+        f" ({int(summary.get('window_generated', 0))} 支)｜"
+        f"已送測 {int(summary.get('window_dispatched', 0))} 支 / "
+        f"待測 {int(summary.get('window_pending', 0))} 支"
+        f"（累計送測 {int(summary.get('total_dispatched', 0))} 支）"
+    )
+
+
 def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     now_tpe = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M")
     brain_pending = _load_status_snapshot(root, state_dir, "brain_pending_status.json")
@@ -1572,10 +1689,13 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     )
     _elite_block = format_elite_list_block(brain_pending, limit=5)
 
+    _cloud_pool_line = _format_cloud_ai_pool_line(_load_cloud_ai_pool_summary(root, state_dir))
+
     return (
         f"💰 收益與研究報表 ({now_tpe} UTC+8)\n"
         f"{earn_block}\n"
         f"{miner_line}\n"
+        f"{_cloud_pool_line}\n"
         f"• BRAIN Pending：{pending_str}\n"
         f"{_acct_line}\n"
         f"• Crypto 權益：{exch.get('total_equity_usdt', '?')} USDT（{hb_str}）\n"
