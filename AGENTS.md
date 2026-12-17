@@ -8,10 +8,11 @@ MANDATORY FIRST READ: AGENTS.md | docs/AI_DELTA.md | docs/QUANT_OPS_RUNBOOK.md
 1. **Python Interpreter on Windows**: Always use `C:\Users\mis\miniconda3\python.exe` (bare `python` may resolve to MSYS2 without `pytest`/quant deps).
 2. Read [`docs/AI_DELTA.md`](docs/AI_DELTA.md) (last 10 updates + active gotchas in <400 tokens) BEFORE scanning git logs or full docs.
 3. Inspect `_staging/` for pending `PATCH_P###_AUTO_*.md` or `install_p*.py`: audit against live contracts, fix flaws if any, apply ascending by `P###`, verify, and **Delete-After-Apply**.
-4. Check [`PATCH_REGISTRY.json`](PATCH_REGISTRY.json) (`head_applied_patch`, `next_patch_id`, `active_kb`), [`PROJECT_MANIFEST.json`](PROJECT_MANIFEST.json), and [`docs/QUANT_OPS_RUNBOOK.md`](docs/QUANT_OPS_RUNBOOK.md) (only as needed). Update `docs/AI_DELTA.md` via `scripts/quant_ops_cli.py delta` after shipping any change.
+4. Check [`PATCH_REGISTRY.json`](PATCH_REGISTRY.json) (`head_applied_patch`, `next_patch_id`, `active_kb`), [`PROJECT_MANIFEST.json`](PROJECT_MANIFEST.json), [`docs/SURVEY_DIGEST.md`](docs/SURVEY_DIGEST.md) (<850 tokens Survey summary), and [`docs/QUANT_OPS_RUNBOOK.md`](docs/QUANT_OPS_RUNBOOK.md) (only as needed). Update `docs/AI_DELTA.md` via `scripts/quant_ops_cli.py delta` after shipping any change.
 5. Never open raw `.json.gz` KB files directly; query **100%** of all 5 namespaces (`brain`, `crypto`, `catalog`, `vault`, `reports`) in `< 50 ms`:
    ```powershell
    C:\Users\mis\miniconda3\python.exe scripts/kb_pipeline.py query --q "<keywords>" --kb all --top 8
+   C:\Users\mis\miniconda3\python.exe scripts/kb_pipeline.py query --theme CRYPTO_FUNDING_BASIS --q "funding" --verbatim --top 5
    ```
 
 ## 2. Live Runtime Snapshot & Architecture Constraints

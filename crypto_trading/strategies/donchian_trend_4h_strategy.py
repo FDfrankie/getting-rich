@@ -48,13 +48,13 @@ class DonchianTrend4hStrategy(BaseStrategy):
         entry_donchian: int = 30,
         exit_donchian: int = 15,
         er_window: int = 20,
-        min_er: float = 0.20,
+        min_er: float = 0.24,
         atr_span: int = 14,
         sl_atr_mult: float = 3.0,
         trail_atr_mult: float = 3.5,
         target_ann_vol: float = 0.17,
         min_leverage_scale: float = 0.25,
-        max_leverage_scale: float = 0.82,
+        max_leverage_scale: float = 0.60,
         hurst_window: int = 64,
         enable_mtf_structure: bool = True,
         fast_crash_entry: bool = True,
@@ -93,7 +93,7 @@ class DonchianTrend4hStrategy(BaseStrategy):
         self.fast_crash_entry = bool(fast_crash_entry)
         self.fast_crash_min_er = float(fast_crash_min_er)
         _p290_crash_lev_default = float(
-            _p290_os.getenv("CRYPTO_FAST_CRASH_BASE_LEVERAGE", "1.00") or "1.00"
+            _p290_os.getenv("CRYPTO_FAST_CRASH_BASE_LEVERAGE", "0.65") or "0.65"
         )
         _p290_raw_crash_lev = (
             _p290_crash_lev_default
@@ -110,7 +110,7 @@ class DonchianTrend4hStrategy(BaseStrategy):
         self.failed_breakout_min_atr = float(failed_breakout_min_atr)
         self.breakeven_trigger_atr = float(breakeven_trigger_atr)
         self.bypass_external_regime_filter = True
-        self.cost_gated = False
+        self.cost_gated = True
         self.min_history_bars = 250
         self.requires_derivatives = True
         self.direct_vol_sizing = True

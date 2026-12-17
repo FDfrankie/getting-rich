@@ -890,7 +890,14 @@ def _run_headless_crypto_loop(
         try:
             from crypto_trading.strategies.cross_sectional_crypto_alpha import CrossSectionalStatArbRunner
             _sa_om = getattr(next(iter(getattr(mgr, "bots", {}).values()), None), "order_manager", None)
-            _statarb_runner = CrossSectionalStatArbRunner(excluded_symbols=syms, order_manager=_sa_om)
+            _sa_interval = float(os.getenv("STATARB_REBALANCE_INTERVAL_SEC", str(24.0 * 3600.0)) or (24.0 * 3600.0))
+            _sa_max_leg_loss = float(os.getenv("STATARB_MAX_LEG_LOSS_USDT", "8.0") or "8.0")
+            _statarb_runner = CrossSectionalStatArbRunner(
+                excluded_symbols=syms,
+                order_manager=_sa_om,
+                rebalance_interval_sec=_sa_interval,
+                max_leg_loss_usdt=_sa_max_leg_loss,
+            )
         except Exception as _sa_exc:
             _emit_log(bot_logger, "warning", f"[STATARB_INIT_WARN] {_sa_exc}")
     _all_managed_syms: set[str] = set(syms)

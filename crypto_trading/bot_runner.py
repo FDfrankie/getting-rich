@@ -1847,9 +1847,9 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     if notional_caps and current_price > 0:
                         size = min(size, min(notional_caps) / current_price)
             if size > 0.0 and current_price > 0.0 and total_equity > 0.0:
-                _p290_single_notional_pct = max(0.10, float(os.getenv("CRYPTO_MAX_SINGLE_SYMBOL_NOTIONAL_PCT", "1.00") or "1.00"))
+                _p290_single_notional_pct = max(0.10, float(os.getenv("CRYPTO_MAX_SINGLE_SYMBOL_NOTIONAL_PCT", "0.45") or "0.45"))
                 size = min(size, (total_equity * _p290_single_notional_pct) / current_price)
-                _p290_max_trade_risk_pct = max(0.005, float(os.getenv("CRYPTO_MAX_SINGLE_TRADE_RISK_PCT", "0.025") or "0.025"))
+                _p290_max_trade_risk_pct = max(0.005, float(os.getenv("CRYPTO_MAX_SINGLE_TRADE_RISK_PCT", "0.012") or "0.012"))
                 _p290_sl_mult = max(1.0, float(getattr(self.strategy, "sl_atr_mult", 3.0) or 3.0))
                 _p290_max_sl_pct = max(0.01, float(getattr(self.strategy, "max_stop_loss_pct", 0.045) or 0.045))
                 _p290_stop_dist = min(

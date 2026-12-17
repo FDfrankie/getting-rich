@@ -141,10 +141,15 @@ class CrossSectionalCryptoAlpha:
                     if np.isfinite(corr_v):
                         ic_vals.append(corr_v)
             mean_ic = float(np.mean(ic_vals)) if len(ic_vals) >= 8 else 0.0
+            std_ic = float(np.std(ic_vals, ddof=1)) if len(ic_vals) >= 8 else 1.0
+            ic_ir = abs(mean_ic) / max(std_ic, 1e-6)
             if self.ic_threshold > 0.0 and abs(mean_ic) < self.ic_threshold:
                 return {sym: 0.0 for sym in ohlcv_map}
+            if self.ic_threshold > 0.0 and ic_ir < 0.20:
+                return {sym: 0.0 for sym in ohlcv_map}
             sign_dir = 1.0 if mean_ic >= 0.0 else -1.0
-            confidence_scale = max(0.35, min(1.0, abs(mean_ic) / 0.04)) if self.ic_threshold > 0.0 else 1.0
+            ir_damp = min(1.0, max(0.45, ic_ir / 0.50)) if self.ic_threshold > 0.0 else 1.0
+            confidence_scale = (max(0.35, min(1.0, abs(mean_ic) / 0.05)) * ir_damp) if self.ic_threshold > 0.0 else 1.0
             last_row = raw_fac.iloc[-1]
             for sym in price_panel.columns:
                 r = ret_panel[sym].dropna()
@@ -331,14 +336,15 @@ class CrossSectionalStatArbRunner:
         state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR", "") or "data_persistence")
         self.state_path = Path(state_path) if state_path else (state_dir / "statarb_rebalance_state.json")
         resolved_mode = str(alpha_mode or os.getenv("STATARB_ALPHA_MODE", "adaptive_ic_resid") or "adaptive_ic_resid").strip().lower()
+        _sa_ic_thr = float(os.getenv("STATARB_IC_THRESHOLD", "0.04") or "0.04")
         self.engine = CrossSectionalCryptoAlpha(
             fib_window=120,
             resid_window=12,
             ic_lookback=24,
-            ic_threshold=0.02,
+            ic_threshold=max(0.0, _sa_ic_thr),
             alpha_mode=resolved_mode,
             bars_per_year=2190.0,
-            long_short_quantile=0.30,
+            long_short_quantile=0.25,
             max_weight_per_asset=0.25,
         )
 
@@ -398,10 +404,24 @@ class CrossSectionalStatArbRunner:
         panel = dict(ohlcv_map or {})
         if not panel:
             from crypto_trading.data_loader import CryptoDataLoader
+            from crypto_trading.derivatives_data_loader import (
+                enrich_ohlcv_with_derivatives,
+                fetch_funding_rate_history,
+                fetch_open_interest_history,
+            )
+
+            _deriv_cache = self.state_path.parent / "deriv_cache"
             for sym in self.universe:
                 try:
                     df = CryptoDataLoader(sym).fetch_ohlcv(limit=240, timeframe="4h", allow_synthetic=False, allow_cache=False)
                     if df is not None and len(df) >= 125:
+                        try:
+                            ex_sym = sym.replace("/", "").replace(":USDT", "")
+                            f_df = fetch_funding_rate_history(ex_sym, limit=240, cache_dir=_deriv_cache)
+                            oi_df = fetch_open_interest_history(ex_sym, period="4h", limit=240, cache_dir=_deriv_cache)
+                            df = enrich_ohlcv_with_derivatives(df, funding_df=f_df, oi_df=oi_df)
+                        except Exception as _d_exc:
+                            _logger.debug("StatArb derivatives attach skipped for %s: %s", sym, _d_exc)
                         panel[sym] = df
                 except Exception as _exc:
                     _logger.debug("StatArb fetch skipped for %s: %s", sym, _exc)
@@ -508,6 +528,14 @@ class CrossSectionalStatArbRunner:
                     delta_notional = capped_proj - cur_notional
             if abs(delta_notional) < self.min_trade_notional_usdt:
                 continue
+            side = "BUY" if delta_notional > 0 else "SELL"
+            reduce_only = (cur_notional > 0 and delta_notional < 0 and abs(delta_notional) <= cur_notional) or (
+                cur_notional < 0 and delta_notional > 0 and abs(delta_notional) <= abs(cur_notional)
+            )
+            if (not reduce_only) and self.min_rebalance_edge_bps > 0.0 and abs(target_notional) > 0.0:
+                est_signal_edge_bps = abs(float(w)) * 1000.0
+                if est_signal_edge_bps < self.min_rebalance_edge_bps:
+                    continue
             if cur_notional != 0.0 and (cur_notional * target_notional) > 0.0:
                 if abs(delta_notional) < (0.35 * abs(cur_notional)):
                     continue
@@ -522,10 +550,6 @@ class CrossSectionalStatArbRunner:
                 qty = round(abs(delta_notional) / px / step) * step
             if qty < float(spec.min_quantity) or qty * px < self.min_trade_notional_usdt:
                 continue
-            side = "BUY" if delta_notional > 0 else "SELL"
-            reduce_only = (cur_notional > 0 and delta_notional < 0 and abs(delta_notional) <= cur_notional) or (
-                cur_notional < 0 and delta_notional > 0 and abs(delta_notional) <= abs(cur_notional)
-            )
             try:
                 _placed_maker = False
                 _maker_rejected_post_only = False
@@ -567,6 +591,10 @@ class CrossSectionalStatArbRunner:
                 if not _placed_maker and _maker_rejected_post_only:
                     if bot_logger:
                         bot_logger.info(f"[STATARB_MAKER_SKIP] {sym} {side} skipped market fallback after GTX post-only reject to protect fees")
+                    continue
+                if (not _placed_maker) and (not reduce_only) and callable(getattr(adapter, "fetch_ticker", None)):
+                    if bot_logger:
+                        bot_logger.info(f"[STATARB_MAKER_ONLY] {sym} {side} skipped taker market fallback on non-reduce-only open to protect fees")
                     continue
                 if not _placed_maker:
                     if _om is not None and hasattr(_om, "execute_with_idempotency"):

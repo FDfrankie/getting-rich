@@ -340,7 +340,7 @@ def test_afv2_ring_interleaving_heavy_cap_and_db_corr_rescue(tmp_path: Path, mon
     monkeypatch.delenv("BRAIN_AFV2_REGIONS", raising=False)
     ring = get_weighted_region_ring()
     assert ring[0] != ring[1]
-    assert "KOR" not in ring and "TWN" not in ring and "HKG" not in ring and "AMR" not in ring
+    assert "KOR" not in ring and "TWN" not in ring and "HKG" not in ring and "AMR" in ring
 
     db_p = tmp_path / "vault.db"
     with sqlite3.connect(db_p) as conn:

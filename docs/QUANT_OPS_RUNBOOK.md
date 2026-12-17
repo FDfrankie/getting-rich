@@ -95,13 +95,13 @@ Rationale for operators used: <functional purpose of each operator in the expres
 ## Unified KB Hot Index (`worldquant_brain_official_kb_v759_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz`)
 
 > **STOP! Never open raw `.json.gz` KBs (`~23,429,897` combined tokens).**
-> Search **100%** of all `102,085` indexed BRAIN + Crypto + Survey records in `< 50 ms`:
+> Search **100%** of all `111,583` indexed BRAIN + Crypto + Survey records in `< 50 ms`:
 > `python scripts/kb_pipeline.py query --q "<keywords>" --kb all --top 8`
-> Runtime artifacts: `data_persistence/kb_runtime_seeds.json` (`3,938` Gold-safe; `3,819` Power-Pool) | `data_persistence/crypto_kb_runtime_rules.json` (`6,698` rules / `10,589` papers) | `data_persistence/kb_catalog_summary.json`.
+> Runtime artifacts: `data_persistence/kb_runtime_seeds.json` (`3,940` Gold-safe; `3,821` Power-Pool) | `data_persistence/crypto_kb_runtime_rules.json` (`7,721` rules / `10,589` papers) | `data_persistence/kb_catalog_summary.json`.
 
 ### 1. Unified Knowledge Hygiene & Index Coverage
-- **BRAIN KB (`worldquant_brain_official_kb_v759_clean_quant.json.gz`)**: `59.71 MB` (`559` keys incl. Survey) -> `86,903` searchable docs + **`3,938`** verified placeholder-free FastExpr seeds (`3,819` Power Pool `<= 8` ops). Dropped `7,121` `See Mechanism` stubs, scrubbed `2,376` `1e-6` traps, and filtered `5,515` invalid snippets.
-- **Crypto KB (`crypto_quant_kb_v67.json.gz`)**: `7.33 MB` (`10,589` papers across pillars) -> `15,182` searchable docs + **`6,698`** explicit implementation rules.
+- **BRAIN KB (`worldquant_brain_official_kb_v759_clean_quant.json.gz`)**: `59.71 MB` (`559` keys incl. Survey) -> `90,785` searchable docs + **`3,940`** verified placeholder-free FastExpr seeds (`3,821` Power Pool `<= 8` ops). Dropped `7,121` `See Mechanism` stubs, scrubbed `2,376` `1e-6` traps, and filtered `5,540` invalid snippets.
+- **Crypto KB (`crypto_quant_kb_v67.json.gz`)**: `7.33 MB` (`10,589` papers across pillars) -> `20,798` searchable docs + **`7,721`** explicit implementation rules.
 - **Local FTS5 Index**: `C:\quant_envs\state\kb_search_index.sqlite` (local disk only per `AGENTS.md`).
 
 ### 2. WorldQuant BRAIN Consultant Rules & Active Campaigns
@@ -110,14 +110,14 @@ Rationale for operators used: <functional purpose of each operator in the expres
 - **Thresholds & Value Factor**: D1 `Sharpe >= 1.58, Fit >= 1.0`; D0 `Sharpe >= 2.69, Fit >= 1.50`; Power Pool `Sharpe >= 1.0, <= 8 ops, <= 3 fields, TO 1%-70%` (`[PP+Regular]`/`[PP+ATOM]` exempt from Pure PP cap).
 
 ### 3. Crypto Quant KB (`crypto_quant_kb_v67.json.gz`) Pillar Map & Top Rules
-- `general_quant_and_other`: **8,163** papers
-- `crash_regime_and_trend`: **2,146** papers
-- `fee_slippage_and_execution`: **1,607** papers
-- `order_flow_and_microstructure`: **1,087** papers
-- `defi_mev_and_stablecoin`: **870** papers
-- `funding_basis_and_carry`: **631** papers
-- `volatility_and_tail_risk`: **265** papers
-- `ml_fdr_and_validation`: **229** papers
+- `general_quant_and_other`: **8,231** papers
+- `crash_regime_and_trend`: **2,663** papers
+- `fee_slippage_and_execution`: **1,707** papers
+- `order_flow_and_microstructure`: **1,311** papers
+- `defi_mev_and_stablecoin`: **880** papers
+- `funding_basis_and_carry`: **670** papers
+- `volatility_and_tail_risk`: **288** papers
+- `ml_fdr_and_validation`: **230** papers
 
 - **[order_flow_and_microstructure]** Never deploy unvalidated technical rules; require out-of-sample post-cost selection and combine orthogonal rules rather than single indicator triggers.
 - **[order_flow_and_microstructure]** Focus 1m/3m execution on highest-liquidity USDT-M pairs (BTCUSDT, ETHUSDT, SOLUSDT) and enforce explicit per-pair fee gates.
@@ -132,7 +132,7 @@ Rationale for operators used: <functional purpose of each operator in the expres
 - **[order_flow_and_microstructure]** Test contrarian polarity inversion alongside standard Engulfing rules and apply multi-bar holding windows.
 - **[cross_sectional_and_alt_alpha]** Subject candidate crypto technical factors to SPA and Lucky Factors screening, prioritizing short-horizon log-MA ratios.
 
-### 4. Sample Power-Pool Runtime Seeds (20 of 3,819)
+### 4. Sample Power-Pool Runtime Seeds (20 of 3,821)
 - `group_rank(vector_neut(ts_decay_linear((vwap - low) / (high - low + 0.0001) - 0.5, 4), returns), subindustry)`
 - `group_rank(vector_neut(ts_backfill(fnd6_ebitda, 60) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), returns), subindustry)`
 - `hump(group_neutralize(quantile(group_rank(ts_zscore(volume / (adv20 + 1.0) * sign(close - vwap), 15), industry), driver=gaussian, sigma=1.0), subindustry), hump=0.004)`

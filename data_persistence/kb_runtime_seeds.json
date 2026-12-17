@@ -1,19 +1,19 @@
 {
   "schema_version": "p405_unified_kb_seeds_v2",
-  "compiled_at_utc": "2026-12-17T17:19:49.571165+00:00",
+  "compiled_at_utc": "2026-12-17T19:08:11.699616+00:00",
   "source_kb": "worldquant_brain_official_kb_v759_clean_quant.json.gz",
   "kb_version": "v759",
   "usa_d0_seed_count": 22,
-  "total_seeds": 3938,
+  "total_seeds": 3940,
   "region_counts": {
     "USA": 502,
     "CHN": 463,
     "EUR": 437,
+    "JPN": 434,
     "ASI": 434,
-    "JPN": 433,
     "IND": 432,
     "DEU": 427,
-    "GBR": 415,
+    "GBR": 416,
     "GLB": 395
   },
   "completeness_audit": {
@@ -22,10 +22,10 @@
     "top_level_keys": 559,
     "see_mechanism_placeholders": 7121,
     "sci_1e6_remnants_in_raw": 2376,
-    "executable_gold_safe_seeds": 3938,
-    "power_pool_eligible_seeds": 3819,
+    "executable_gold_safe_seeds": 3940,
+    "power_pool_eligible_seeds": 3821,
     "usa_d0_seed_count": 22,
-    "rejected_placeholders_and_invalid": 5515
+    "rejected_placeholders_and_invalid": 5540
   },
   "seeds": [
     {
@@ -7923,6 +7923,15 @@
       "expr_hash": "a52346e5106fd63761e9",
       "delay": 1,
       "region": "CHN"
+    },
+    {
+      "expression": "group_zscore(-anl4_eps_std / abs(anl4_eps_mean) * rank(anl4_rev_freq), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "994a20684b77c90d7a1a",
+      "delay": 1,
+      "region": "JPN"
     },
     {
       "expression": "group_zscore(-rank(debt / ebitda) * rank(operating_income / interest_expense), industry)",
@@ -19938,6 +19947,15 @@
       "expr_hash": "94731c64dccb09492edf",
       "delay": 1,
       "region": "ASI"
+    },
+    {
+      "expression": "group_neutralize(-rank(ts_zscore(short_interest_ratio, 60)) * rank((debt_st + debt_lt) / assets) * rank(debt_st / (cash + 0.000001)), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "4b5c5f2c4cc0e111db1e",
+      "delay": 1,
+      "region": "GBR"
     },
     {
       "expression": "group_neutralize(-rank(ts_zscore(ts_backfill(enterprise_value, 120) / (ts_backfill(ebitda, 120) + 0.000001), 252)) * rank(ts_sum(returns, 21)), industry)",
