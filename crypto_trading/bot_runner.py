@@ -1311,7 +1311,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     self._pyramid_state = _pstate
                 elif _pstate.base_qty <= 0.0:
                     _pstate.base_qty = max(0.0, float(self.position) - float(_pstate.addon_qty or 0.0))
-                self.pyramid_managed_stop = True
+                _pyr_is_active = int(getattr(_pstate, "level", 0) or 0) > 0 or float(getattr(_pstate, "addon_qty", 0.0) or 0.0) > 0.0
+                self.pyramid_managed_stop = bool(_pyr_is_active)
                 _pyramider = FloatingProfitPyramider()
                 _st_dec = evaluate_tiered_stops(
                     mark_px=current_price,
@@ -1327,7 +1328,9 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 if _pstate.latched_base_sl > 0.0:
                     _max_sl_pct = float(getattr(self.strategy, "max_stop_loss_pct", 0.12) or 0.12)
                     if _pstate.level == 0 and _pstate.addon_qty <= 0.0 and _max_sl_pct > 0.0:
-                        self.active_stop_loss = min(float(_pstate.latched_base_sl), float(self.entry_price) * (1.0 + _max_sl_pct))
+                        _base_cap_sl = min(float(_pstate.latched_base_sl), float(self.entry_price) * (1.0 + _max_sl_pct))
+                        if self.active_stop_loss <= 0.0 or _base_cap_sl < self.active_stop_loss:
+                            self.active_stop_loss = _base_cap_sl
                     else:
                         self.active_stop_loss = float(_pstate.latched_base_sl)
                 if _st_dec["action"] == "STOP_ALL" and self.position >= _min_qty:
@@ -1899,7 +1902,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             self.pyramid_level = 0
                             self.pyramid_last_trigger_px = float(self.entry_price)
                             self.pyramid_initial_equity = float(_init_ps.initial_equity)
-                            self.pyramid_managed_stop = True
+                            self.pyramid_managed_stop = False
                             self.active_take_profit = 0.0
                             evaluate_tiered_stops(
                                 mark_px=current_price,

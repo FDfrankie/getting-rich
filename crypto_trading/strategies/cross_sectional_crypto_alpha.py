@@ -773,15 +773,18 @@ class CrossSectionalStatArbRunner:
                     raw_amt = rp.get("amount")
                 if raw_amt is None:
                     raw_amt = rp.get("positionAmt")
+                if raw_amt is None:
+                    raw_amt = rp.get("position_amt")
                 amt_signed = float(raw_amt or 0.0)
                 qty = abs(amt_signed)
                 entry_px = float(rp.get("entryPrice") or rp.get("entry_price") or 0.0)
-                mark_px = float(rp.get("markPrice") or rp.get("mark_price") or 0.0)
+                raw_mark = rp.get("markPrice") if rp.get("markPrice") is not None else rp.get("mark_price")
+                mark_px = float(raw_mark) if raw_mark is not None else 0.0
             except (TypeError, ValueError):
                 continue
             if not (np.isfinite(qty) and np.isfinite(entry_px) and np.isfinite(mark_px)):
                 continue
-            if qty <= 0.0 or entry_px <= 0.0 or mark_px <= 0.0:
+            if qty <= 0.0 or entry_px <= 0.0:
                 continue
             raw_sd = str(rp.get("side") or "").strip().upper()
             if raw_sd in ("LONG", "BUY"):
@@ -793,6 +796,31 @@ class CrossSectionalStatArbRunner:
             else:
                 is_long = amt_signed >= 0.0
                 sd = "LONG" if is_long else "SHORT"
+            if mark_px <= 0.0:
+                raw_upnl = rp.get("unrealized_pnl")
+                if raw_upnl is None:
+                    raw_upnl = rp.get("unrealizedPnl")
+                if raw_upnl is None:
+                    raw_upnl = rp.get("unRealizedProfit")
+                if raw_upnl is not None:
+                    try:
+                        upnl_val = float(raw_upnl)
+                        if np.isfinite(upnl_val):
+                            derived_px = entry_px + (upnl_val / qty) * (1.0 if is_long else -1.0)
+                            if np.isfinite(derived_px) and derived_px > 0.0:
+                                mark_px = derived_px
+                    except (TypeError, ValueError):
+                        pass
+            if mark_px <= 0.0 and hasattr(adapter, "fetch_ticker"):
+                try:
+                    tk = adapter.fetch_ticker(ns) or {}
+                    tk_px = float(tk.get("markPrice") or tk.get("last") or tk.get("close") or 0.0)
+                    if np.isfinite(tk_px) and tk_px > 0.0:
+                        mark_px = tk_px
+                except Exception:
+                    pass
+            if not np.isfinite(mark_px) or mark_px <= 0.0:
+                continue
             ret = ((mark_px - entry_px) / entry_px) if is_long else ((entry_px - mark_px) / entry_px)
             leg_pnl_usdt = qty * (mark_px - entry_px) * (1.0 if is_long else -1.0)
             if not (np.isfinite(ret) and np.isfinite(leg_pnl_usdt)):

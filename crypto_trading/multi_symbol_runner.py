@@ -342,7 +342,10 @@ class MultiSymbolBotManager:
                 pos_side = str(getattr(bot, "position_side", "FLAT") or "FLAT").upper()
                 is_flat = pos_side == "FLAT"
                 is_pyr = bool(getattr(getattr(bot, "strategy", None), "enable_pyramiding", False))
-                if is_flat or is_pyr:
+                _pyr_lvl = int(getattr(bot, "pyramid_level", 0) or 0)
+                _addon_qty = float(getattr(getattr(bot, "_pyramid_state", None), "addon_qty", 0.0) or 0.0)
+                _is_pyr_active = bool(is_pyr and not is_flat and (_pyr_lvl > 0 or _addon_qty > 0.0))
+                if is_flat or _is_pyr_active:
                     _bot_bal = self._bot_mark_equity(bot, mark_prices)
                     _rm = getattr(bot, "risk_manager", None)
                     _init_cap = float(getattr(_rm, "initial_capital", 0.0) or 0.0) if _rm is not None else 0.0
@@ -350,9 +353,9 @@ class MultiSymbolBotManager:
                     _last_sig_dir = getattr(bot, "_last_signal_dir", 0)
                     _prop_side = pos_side if pos_side in ("LONG", "SHORT") else ("SHORT" if _last_sig_dir == -1 else "NEUTRAL")
                     est_notional = (
-                        max(10.0, _bot_bal * (1.0 if is_flat else 3.5))
-                        if is_pyr
-                        else max(10.0, _bot_bal * 0.50)
+                        max(10.0, _bot_bal * 3.5)
+                        if _is_pyr_active
+                        else max(10.0, _bot_bal * 0.45)
                     )
                     gate = self.evaluate_portfolio_gate(
                         real_sym,
@@ -361,7 +364,7 @@ class MultiSymbolBotManager:
                         mark_prices=mark_prices,
                         proposed_side=_prop_side,
                         above_principal=_above_prin,
-                        allow_pyramid_leverage=is_pyr,
+                        allow_pyramid_leverage=_is_pyr_active,
                         slot_key=sym,
                     )
                     if not gate.allowed:

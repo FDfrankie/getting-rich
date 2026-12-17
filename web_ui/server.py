@@ -50,6 +50,7 @@ from crypto_trading.trading_snapshot import (
 from web_ui.trading_snapshot_api import get_trading_snapshot_response
 from worldquant_brain.connectivity_service import BrainConnectivityService
 from crypto_trading.config import (
+    DEFAULT_SETTLEMENT_CURRENCY,
     DEFAULT_SYMBOL,
     INITIAL_BALANCE_USDT,
 )
@@ -163,7 +164,7 @@ class QuantAppContext(TelemetryReaderMixin):
         self.alpha_miner = ContinuousAlphaMiner(symbol=DEFAULT_SYMBOL)
         self._refined_expr_keys: set[str] = set()
 
-        self.testnet_client = BinanceTestnetClient(settlement="USDC")
+        self.testnet_client = BinanceTestnetClient(settlement=DEFAULT_SETTLEMENT_CURRENCY)
         self.reconciliation_service = ReconciliationService()
         self.bitunix_client = BitunixClient()
         if CryptoTradingBot is not None:
@@ -234,22 +235,61 @@ class QuantAppContext(TelemetryReaderMixin):
             return False
         if os.getenv("WEBUI_EMBEDDED_BOT", "false").strip().lower() in ("1", "true", "yes"):
             return False
+
+        def _pid_alive(pid_val: Any) -> bool:
+            try:
+                pid_i = int(pid_val)
+            except (TypeError, ValueError):
+                return False
+            if pid_i <= 0 or pid_i == os.getpid():
+                return False
+            if os.name == "nt":
+                try:
+                    import ctypes
+                    handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid_i)
+                    if not handle:
+                        return False
+                    try:
+                        code = ctypes.c_ulong(0)
+                        ok = ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+                        return bool(ok and code.value == 259)
+                    finally:
+                        ctypes.windll.kernel32.CloseHandle(handle)
+                except Exception:
+                    return False
+            try:
+                os.kill(pid_i, 0)
+                return True
+            except OSError:
+                return False
+
+        lock_path = os.path.join(DATA_DIR, "crypto_bot_heartbeat.lock")
+        if os.path.exists(lock_path):
+            try:
+                with open(lock_path, "r", encoding="utf-8") as lfh:
+                    if _pid_alive(lfh.read().strip()):
+                        return True
+            except OSError:
+                pass
+
         hb_path = os.path.join(DATA_DIR, "crypto_bot_heartbeat.json")
         if not os.path.exists(hb_path):
             return False
         try:
             with open(hb_path, "r", encoding="utf-8") as fh:
                 payload = json.load(fh)
+            if _pid_alive(payload.get("pid")):
+                return True
             raw_ts = payload.get("updated_at_utc")
             if raw_ts:
                 dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=timezone.utc)
-                return (datetime.now(timezone.utc) - dt).total_seconds() <= 180.0
+                return (datetime.now(timezone.utc) - dt).total_seconds() <= 600.0
         except Exception as _silent_exc:
             _logger.debug("crypto_bot_heartbeat parse failed: %s", _silent_exc)
         try:
-            return (time.time() - os.path.getmtime(hb_path)) <= 180.0
+            return (time.time() - os.path.getmtime(hb_path)) <= 600.0
         except OSError:
             return False
 
@@ -260,16 +300,31 @@ class QuantAppContext(TelemetryReaderMixin):
                 payload = json.load(fh)
             eq = float(payload.get("total_equity_usdt") or 0.0)
             syms = payload.get("symbols") if isinstance(payload.get("symbols"), list) else []
+            by_sym = {
+                str((row or {}).get("symbol") or "").upper(): row
+                for row in syms
+                if isinstance(row, dict) and row.get("symbol")
+            }
             with self._state_lock:
                 if eq > 0:
                     self.active_bot.balance_usdt = eq
                 cur_sym = str(getattr(self.active_bot, "symbol", "") or "").upper()
-                for s_row in syms:
-                    if str((s_row or {}).get("symbol") or "").upper() == cur_sym:
-                        self.active_bot.position = abs(float(s_row.get("position") or 0.0))
-                        self.active_bot.position_side = str(s_row.get("position_side") or "FLAT").upper()
-                        self.active_bot.entry_price = float(s_row.get("entry_price") or 0.0)
-                        break
+                if cur_sym in by_sym:
+                    s_row = by_sym[cur_sym]
+                    self.active_bot.position = abs(float(s_row.get("position") or 0.0))
+                    self.active_bot.position_side = str(s_row.get("position_side") or "FLAT").upper()
+                    self.active_bot.entry_price = float(s_row.get("entry_price") or 0.0)
+                mgr = getattr(self, "bot_manager", None)
+                if mgr is not None and hasattr(mgr, "bots") and isinstance(mgr.bots, dict):
+                    for b_key, b_obj in mgr.bots.items():
+                        if eq > 0:
+                            b_obj.balance_usdt = eq
+                        b_sym = str(getattr(b_obj, "symbol", b_key) or "").upper()
+                        if b_sym in by_sym:
+                            brow = by_sym[b_sym]
+                            b_obj.position = abs(float(brow.get("position") or 0.0))
+                            b_obj.position_side = str(brow.get("position_side") or "FLAT").upper()
+                            b_obj.entry_price = float(brow.get("entry_price") or 0.0)
             return eq if eq > 0 else None
         except Exception as _silent_exc:
             _logger.debug("sync external heartbeat failed: %s", _silent_exc)
