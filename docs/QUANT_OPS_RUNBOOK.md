@@ -17,7 +17,7 @@ MANDATORY FIRST READ: AGENTS.md | docs/QUANT_OPS_RUNBOOK.md
 
 ## 2. Five Iron Laws of Alpha Yield & Tuning
 1. **Never Tune Blindly — Read `data_persistence/failed_checks_feedback.json` First**:
-   - `CONCENTRATED_WEIGHT`: tighten `truncation` to `0.03~0.05`; wrap with `rank(...)`, `group_rank(..., subindustry|industry)`, `winsorize(..., std=3|4)`, or `tail(...)` anti-crowding dispersion.
+   - `CONCENTRATED_WEIGHT`: tighten `truncation` to `0.03~0.05`; wrap with `rank(...)`, `group_rank(..., subindustry|industry)`, or `winsorize(..., std=3|4)` (use `tail(...)` anti-crowding only when `is_tail_unlocked()` is True).
    - `HIGH_TURNOVER`: raise `decay` to `4~12` and add `hump(..., hump=0.002~0.005)`, `ts_decay_linear(..., 5~10)`, or `trade_when(...)`.
    - `LOW_2Y_SHARPE`: shorten lookback windows (`126/252` -> `20/40/63`) and avoid crowded pure-PV reversal templates.
    - `LOW_SUB_UNIVERSE_SHARPE` / `LOW_ROBUST_UNIVERSE_SHARPE`: switch to higher-coverage fundamental/analyst/model fields with `SUBINDUSTRY`/`INDUSTRY` or 2X risk-handled neutralizations.
@@ -26,9 +26,10 @@ MANDATORY FIRST READ: AGENTS.md | docs/QUANT_OPS_RUNBOOK.md
    - Strict limits: `<= 8` counted operators (excluding `ts_backfill`, `group_backfill`), `<= 3` unique data fields (excluding grouping fields), `PP Corr < 0.50` (`< 0.30` AC-safe), `Sharpe >= 1.00`, `Turnover 1%-70%`, `simulationMode="FULL"`.
 3. **Fill Empty `pyramid_coverage` Slots & `USA D0` Promotion Gaps**:
    - Read `data_persistence/brain_pending_status.json` (`pyramid_coverage.missing_targets`) and prioritize scarce datasets (`option8/9`, `news12/18`, `socialmedia12`, `shortinterest2/3`, `model51/77/110`, `other455`) and `USA TOP3000 delay=0` (`pv`, `fundamental`). Mandatory `maxTrade="ON"` for `ASI`, `JPN`, `HKG`, `KOR`, `TWN` (+ `CHN`).
-4. **Gold-Safe Zero-Waste Guardrails**:
-   - Forbid scientific notation (`1e-6` -> `0.000001`). Gate Expert+-locked operators (`regression_neut`, `ts_ir`, `ts_max`, `ts_min`, `clamp`, `keep`, `convert`, `scale_down`, `ts_kurtosis`, `ts_theilsen`, `ts_vector_neut`, `ts_vector_proj`) behind `BRAIN_UNLOCK_EXPERT`, falling back to `vector_neut`/`regression_proj` on Gold accounts.
-   - Keep `AI_TUNED_RESCUE` inside `is_rescue` and `_has_protected_job` whitelists in `worldquant_brain/miner_service.py`.
+4. **Gold-Safe Zero-Waste & Region/Delay Guardrails (`FE01`–`FE22`)**:
+   - Forbid scientific notation (`1e-6` -> `0.000001`). Gate Expert+/inaccessible operators (`regression_neut`, `tail`, `pasteurize`, `ts_ir`, `ts_max`, `ts_min`, `clamp`, `keep`, `convert`, `scale_down`, `ts_kurtosis`, `ts_theilsen`, `ts_vector_neut`, `ts_vector_proj`) behind `consultant_platform_capabilities.json` (`unlocked_operators`) and `BRAIN_UNLOCK_EXPERT`/`BRAIN_UNLOCK_TAIL`/`BRAIN_UNLOCK_PASTEURIZE`, falling back cleanly to `vector_neut`/`regression_proj`/`winsorize`.
+   - `FE21` rejects `Unit[Universe:1]` fields (`univ*`, `in_universe`, `top_*_grouping_*_clusters`); `FE22` rejects `(region, delay)` invalid fields (`bonus_share_rate` outside `CHN` D1, `bookvalue_ps` in `delay=0` or `CHN/IND/GBR/DEU/AMR`).
+   - Keep `AI_TUNED_RESCUE` inside `is_rescue` and `_has_protected_job` whitelists in `worldquant_brain/miner_service.py`, and cap `ASI/JPN` AI-pool batch size at `<= 5` to prevent `progress=0.35` Multi-Sim timeouts.
 5. **Submission Hygiene & Full-KB Utilization**:
    - Triage `PENDING > 48h` entries cleanly and query the full FTS5 index via `python scripts/kb_pipeline.py query --q "<keywords>" --kb all --top 8`.
 
@@ -73,23 +74,34 @@ Rationale for operators used: <functional purpose of each operator in the expres
 - **P3 Platform & CI**: `web_ui/`, `observability/`, `notifications/`, `data_persistence/`, `model_governance/`, `taiwan_stock/`, `us_stock/`, `scripts/`, `.github/workflows/`.
 - **P4 Verification Gate**:
   ```powershell
-  python -B -m pytest -o cache_dir=C:\quant_envs\runtime\pytest_cache tests -m "not live and not brain_live and not binance_testnet_live and not bitunix_live and not e2e" -q
-  python -B scripts/quant_ops_cli.py manifest --check
-  python -B scripts/quant_ops_cli.py verify
+  C:\Users\mis\miniconda3\python.exe -B -m pytest -o cache_dir=C:\quant_envs\runtime\pytest_cache tests -m "not live and not brain_live and not binance_testnet_live and not bitunix_live and not e2e" -q
+  C:\Users\mis\miniconda3\python.exe -B scripts/quant_ops_cli.py manifest --check
+  C:\Users\mis\miniconda3\python.exe -B scripts/quant_ops_cli.py verify
   ```
 - **Permanent Anchors (NEVER delete)**: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `README.md`, `PATCH_REGISTRY.json`, `PROJECT_MANIFEST.json`, `docs/QUANT_OPS_RUNBOOK.md`, `_staging/README.md`, `.env`, active KBs (`v230` Vol-1 + newest `v###` + `crypto_quant_kb_v67.json.gz` + `survey_consolidated_latest.json.gz`), and compiled runtime JSON artifacts under `data_persistence/`.
+
+---
+
+## 6. Crypto Execution, Profitability & KB Risk Wiring (`BINANCE_TESTNET`)
+1. **Strategy Stack (`scripts/headless_crypto_bot.py` & `crypto_trading/`)**:
+   - Trend & conditional strategies: `DonchianTrend4hStrategy`, `FibCondProbKLineStrategy`, `ConditionalProbRLStrategy` (`bot_runner.py`).
+   - Market-neutral cross-sectional sleeve: `CrossSectionalCryptoAlpha` + `CrossSectionalStatArbRunner` (`cross_sectional_crypto_alpha.py`), prioritizing GTX maker-only limit execution and skipping market fallback on `-5022` rejections to preserve maker fee edge.
+2. **Hard Loss & Cost Guards (`position_lifecycle.py`, `risk_manager.py`, `execution_cost_filter.py`)**:
+   - Every open position enforces a strict `1.5%` initial hard stop-loss ceiling (`max_stop_loss_pct`), ATR/trendline ratcheting, and emergency deleveraging (`EMERGENCY_DELEV`).
+   - `load_crypto_kb_runtime_rules()` (`data_persistence/crypto_kb_runtime_rules.json` combining `v67` + `survey_consolidated_latest.json.gz`) feeds `execution_thresholds` (`maker_fee_bps=2.0`, `taker_fee_bps=5.0`, `default_slippage_bps=1.5`, `min_edge_cost_mult=1.5`, `max_crowding_funding_rate=0.0005`, `target_ann_vol=0.32`, `max_single_leg_notional_pct=0.10`) directly into `RiskManager` and `CrossSectionalCryptoAlpha`.
+   - Maintain `BINANCE_TESTNET` and `live_order_entry_approved=false` unless explicitly authorized by the owner.
 
 <!-- KB_HOT_INDEX_START -->
 ## Unified KB Hot Index (`worldquant_brain_official_kb_v759_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz`)
 
 > **STOP! Never open raw `.json.gz` KBs (`~23,429,897` combined tokens).**
-> Search **100%** of all `96,495` indexed BRAIN + Crypto + Survey records in `< 50 ms`:
+> Search **100%** of all `101,591` indexed BRAIN + Crypto + Survey records in `< 50 ms`:
 > `python scripts/kb_pipeline.py query --q "<keywords>" --kb all --top 8`
-> Runtime artifacts: `data_persistence/kb_runtime_seeds.json` (`3,893` Gold-safe; `3,781` Power-Pool) | `data_persistence/crypto_kb_runtime_rules.json` (`2,105` rules / `10,589` papers) | `data_persistence/kb_catalog_summary.json`.
+> Runtime artifacts: `data_persistence/kb_runtime_seeds.json` (`3,937` Gold-safe; `3,818` Power-Pool) | `data_persistence/crypto_kb_runtime_rules.json` (`6,575` rules / `10,589` papers) | `data_persistence/kb_catalog_summary.json`.
 
 ### 1. Unified Knowledge Hygiene & Index Coverage
-- **BRAIN KB (`worldquant_brain_official_kb_v759_clean_quant.json.gz`)**: `59.71 MB` (`559` keys incl. Survey) -> `82,689` searchable docs + **`3,893`** verified placeholder-free FastExpr seeds (`3,781` Power Pool `<= 8` ops). Dropped `7,121` `See Mechanism` stubs, scrubbed `2,376` `1e-6` traps, and filtered `5,260` invalid snippets.
-- **Crypto KB (`crypto_quant_kb_v67.json.gz`)**: `7.33 MB` (`10,589` papers across pillars) -> `13,806` searchable docs + **`2,105`** explicit implementation rules.
+- **BRAIN KB (`worldquant_brain_official_kb_v759_clean_quant.json.gz`)**: `59.71 MB` (`559` keys incl. Survey) -> `86,532` searchable docs + **`3,937`** verified placeholder-free FastExpr seeds (`3,818` Power Pool `<= 8` ops). Dropped `7,121` `See Mechanism` stubs, scrubbed `2,376` `1e-6` traps, and filtered `5,482` invalid snippets.
+- **Crypto KB (`crypto_quant_kb_v67.json.gz`)**: `7.33 MB` (`10,589` papers across pillars) -> `15,059` searchable docs + **`6,575`** explicit implementation rules.
 - **Local FTS5 Index**: `C:\quant_envs\state\kb_search_index.sqlite` (local disk only per `AGENTS.md`).
 
 ### 2. WorldQuant BRAIN Consultant Rules & Active Campaigns
@@ -98,14 +110,14 @@ Rationale for operators used: <functional purpose of each operator in the expres
 - **Thresholds & Value Factor**: D1 `Sharpe >= 1.58, Fit >= 1.0`; D0 `Sharpe >= 2.69, Fit >= 1.50`; Power Pool `Sharpe >= 1.0, <= 8 ops, <= 3 fields, TO 1%-70%` (`[PP+Regular]`/`[PP+ATOM]` exempt from Pure PP cap).
 
 ### 3. Crypto Quant KB (`crypto_quant_kb_v67.json.gz`) Pillar Map & Top Rules
-- `general_quant_and_other`: **8,051** papers
-- `defi_mev_and_stablecoin`: **733** papers
-- `fee_slippage_and_execution`: **529** papers
-- `crash_regime_and_trend`: **299** papers
-- `order_flow_and_microstructure`: **267** papers
-- `funding_basis_and_carry`: **230** papers
-- `ml_fdr_and_validation`: **225** papers
-- `volatility_and_tail_risk`: **164** papers
+- `general_quant_and_other`: **8,163** papers
+- `crash_regime_and_trend`: **2,083** papers
+- `fee_slippage_and_execution`: **1,574** papers
+- `order_flow_and_microstructure`: **1,067** papers
+- `defi_mev_and_stablecoin`: **869** papers
+- `funding_basis_and_carry`: **627** papers
+- `volatility_and_tail_risk`: **265** papers
+- `ml_fdr_and_validation`: **229** papers
 
 - **[order_flow_and_microstructure]** Never deploy unvalidated technical rules; require out-of-sample post-cost selection and combine orthogonal rules rather than single indicator triggers.
 - **[order_flow_and_microstructure]** Focus 1m/3m execution on highest-liquidity USDT-M pairs (BTCUSDT, ETHUSDT, SOLUSDT) and enforce explicit per-pair fee gates.
@@ -120,25 +132,25 @@ Rationale for operators used: <functional purpose of each operator in the expres
 - **[order_flow_and_microstructure]** Test contrarian polarity inversion alongside standard Engulfing rules and apply multi-bar holding windows.
 - **[cross_sectional_and_alt_alpha]** Subject candidate crypto technical factors to SPA and Lucky Factors screening, prioritizing short-horizon log-MA ratios.
 
-### 4. Sample Power-Pool Runtime Seeds (20 of 3,781)
+### 4. Sample Power-Pool Runtime Seeds (20 of 3,818)
+- `group_rank(vector_neut(ts_decay_linear((vwap - low) / (high - low + 0.0001) - 0.5, 4), returns), subindustry)`
+- `group_rank(vector_neut(ts_backfill(fnd6_ebit, 60) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), returns), subindustry)`
+- `hump(group_neutralize(quantile(group_rank(ts_zscore(volume / (adv20 + 1.0) * sign(close - vwap), 15), industry), driver=gaussian, sigma=1.0), subindustry), hump=0.004)`
+- `hump(group_neutralize(vector_neut(winsorize(rank((close - vwap) / (high - low + 0.0001)), std=3.0), rank(returns)), subindustry), hump=0.002)`
+- `hump(group_neutralize(vector_neut(winsorize(rank((vwap - close) / (vwap + 0.0001)), std=3.5), rank(returns)), subindustry), hump=0.002)`
+- `ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(rank((close - open) / (high - low + 0.0001)), std=3.0), rank(cap)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.16)`
+- `trade_when(greater(volume, ts_mean(volume, 20)), group_neutralize(ts_decay_linear(-ts_zscore(abs(returns) / (volume * close + 1.0), 20), 4), industry), -1)`
+- `hump(group_neutralize(quantile(group_rank(ts_zscore(ts_backfill(fnd6_ni, 60) / (abs(ts_backfill(fnd6_ceq, 60)) + 1.0), 63), industry), driver=gaussian, sigma=1.0), subindustry), hump=0.003)`
+- `ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_mean(returns, 10) / (ts_std_dev(returns, 20) + 0.0001), subindustry), std=3.0), rank(volume * close)), industry), lambda_min=0, lambda_max=1, target_tvr=0.15)`
+- `ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(rank(-ts_skewness(returns, 20)), std=3.0), rank(log(cap + 1.0))), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)`
+- `ts_target_tvr_decay(group_neutralize(vector_neut(group_rank(ts_rank(ts_backfill(fnd6_cogs, 60) / (abs(ts_backfill(fnd6_csho, 60) * close) + 1.0), 63), subindustry), rank(returns)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.14)`
+- `hump(group_neutralize(vector_neut(group_rank(ts_rank((ts_backfill(fnd6_che, 60) - ts_backfill(fnd6_dlc, 60)) / (abs(ts_backfill(fnd6_ceq, 60)) + 0.0001), 63), subindustry), rank(returns)), subindustry), hump=0.002)`
+- `hump(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(fnd6_ci, 60) / (abs(ts_backfill(fnd6_ceqt, 60)) + 0.0001), 63), subindustry), std=3.0), rank(cap)), industry), hump=0.002)`
+- `ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank((ts_backfill(fnd6_oancf, 60) - ts_backfill(fnd6_ni, 60)) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), subindustry), std=3.0), rank(cap)), industry), lambda_min=0, lambda_max=1, target_tvr=0.12)`
+- `ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_rank(ts_backfill(fnd6_ebitda, 60) / (abs(ts_backfill(fnd6_sale, 60)) + 1.0), 63), subindustry), std=3.0), rank(returns)), industry), lambda_min=0, lambda_max=1, target_tvr=0.12)`
 - `group_neutralize(returns,subindustry)`
 - `group_rank((intangibles / (amortization + 0.001)) / (enterprise_value / ebitda), subindustry)`
 - `group_rank((rd_expense / sales) * (cash / assets), subindustry)`
 - `group_rank((sales-cogs)/assets, subindustry)`
 - `group_rank(0.5 * (implied_volatility_call_30 + implied_volatility_put_30) - implied_volatility_mean_30, industry)`
-- `group_rank(fnd2_ebitdm, industry)`
-- `group_rank(implied_volatility_put_60 - implied_volatility_call_60, subindustry)`
-- `group_rank(rd_expense / cap, industry)`
-- `group_rank(rd_expense/cap, subindustry)`
-- `group_rank(ts_backfill(industry_relative_valuation_score, 60), industry)`
-- `group_rank(ts_backfill(rd_expense,252)/cap,subindustry)`
-- `group_rank(ts_backfill(snt1_d1_netearningsrevision, 20), subindustry)`
-- `group_rank(ts_backfill(star_val_fwd5_eps_cagr, 60), industry)`
-- `group_zscore((capex / assets) * (ebitda / (assets - cash)), subindustry)`
-- `group_zscore((intangibles / assets) * (operating_income / sales), subindustry)`
-- `group_zscore(-est_rec, industry)`
-- `group_zscore(ebit / interest_expense, country)`
-- `group_zscore(returns, subindustry)`
-- `hump(fnd6_aqi)`
-- `rank((capex - cashflow_op) / assets)`
 <!-- KB_HOT_INDEX_END -->

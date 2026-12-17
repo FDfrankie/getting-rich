@@ -5,10 +5,28 @@ import numpy as np
 import pandas as pd
 
 
-def _to_numeric_clean(obj: pd.Series | pd.DataFrame) -> pd.Series | pd.DataFrame:
+def _to_numeric_clean(obj: pd.Series | pd.DataFrame | None) -> pd.Series | pd.DataFrame:
+    _p386_clean_marker = "P386_SHARED_FACTORS_NULL_AND_DUP_COL_GUARD"
+    if obj is None:
+        return pd.Series(dtype=float)
     if isinstance(obj, pd.DataFrame):
-        return obj.apply(pd.to_numeric, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
-    return pd.to_numeric(obj, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
+        cleaned = obj.apply(pd.to_numeric, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
+        if not cleaned.index.is_unique:
+            cleaned = cleaned[~cleaned.index.duplicated(keep="last")]
+        if not cleaned.columns.is_unique:
+            cleaned = cleaned.loc[:, ~cleaned.columns.duplicated(keep="last")]
+        return cleaned
+    if isinstance(obj, pd.Series):
+        raw = obj
+    else:
+        try:
+            raw = pd.Series(list(obj), dtype=object)
+        except TypeError:
+            return pd.Series(dtype=float)
+    cleaned = pd.to_numeric(raw, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
+    if not cleaned.index.is_unique:
+        cleaned = cleaned[~cleaned.index.duplicated(keep="last")]
+    return cleaned
 
 
 def _safe_window(window: int | float, *, min_w: int, default: int) -> int:
@@ -31,14 +49,25 @@ def signed_amihud(
     w = _safe_window(window, min_w=1, default=20)
     # P288: coerce dirty/object inputs safely via pd.to_numeric
     _p379_marker = "P379_SHARED_FACTORS_ASSET_DUP_GUARD"
+    _p386_amihud_marker = "P386_SHARED_FACTORS_AMIHUD_EMPTY_GUARD"
+    if close is None or volume is None:
+        return pd.Series(dtype=float)
     clean_close = _to_numeric_clean(close)
     if not clean_close.index.is_unique:
         clean_close = clean_close[~clean_close.index.duplicated(keep="last")]
     clean_vol = _to_numeric_clean(volume)
     if not clean_vol.index.is_unique:
         clean_vol = clean_vol[~clean_vol.index.duplicated(keep="last")]
+    _p402_amihud_marker = "P402_SHARED_FACTORS_AMIHUD_ALIGN_GUARD"
     ret = clean_close.pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan).fillna(0.0)
-    dollar_vol = (clean_close * clean_vol).clip(lower=0.0).fillna(0.0)
+    if isinstance(clean_close, pd.DataFrame) and isinstance(clean_vol, pd.Series):
+        dollar_vol = clean_close.mul(clean_vol.reindex(clean_close.index), axis=0).clip(lower=0.0).fillna(0.0)
+    elif isinstance(clean_close, pd.Series) and isinstance(clean_vol, pd.DataFrame):
+        dollar_vol = clean_vol.mul(clean_close.reindex(clean_vol.index), axis=0).clip(lower=0.0).fillna(0.0)
+    else:
+        dollar_vol = (clean_close * clean_vol).clip(lower=0.0).fillna(0.0)
+    if isinstance(ret, pd.Series) and isinstance(dollar_vol, pd.DataFrame):
+        ret = pd.DataFrame({c: ret for c in dollar_vol.columns}, index=ret.index)
     raw = np.sign(ret) * (ret.abs() / (dollar_vol + 1e-6))
     _p338_marker = "P338_SHARED_FACTORS_WINDOW_BENCH_GUARD"
     return raw.replace([np.inf, -np.inf], np.nan).rolling(w, min_periods=min(w, max(2, w // 4))).mean().fillna(0.0)
@@ -52,9 +81,10 @@ def rolling_skewness_and_vov(
     w = _safe_window(window, min_w=5, default=20)
     clean_ret = _to_numeric_clean(returns)
     min_p = max(5, w // 2)
-    skew = clean_ret.rolling(w, min_periods=min_p).skew().fillna(0.0)
-    vol = clean_ret.rolling(w, min_periods=min_p).std().fillna(0.0)
-    vov = vol.rolling(w, min_periods=min_p).std().fillna(0.0)
+    _p402_skew_marker = "P402_SHARED_FACTORS_SKEW_VOV_INF_GUARD"
+    skew = clean_ret.rolling(w, min_periods=min_p).skew().replace([np.inf, -np.inf], np.nan).fillna(0.0)
+    vol = clean_ret.rolling(w, min_periods=min_p).std().replace([np.inf, -np.inf], np.nan).fillna(0.0)
+    vov = vol.rolling(w, min_periods=min_p).std().replace([np.inf, -np.inf], np.nan).fillna(0.0)
     return skew, vov
 
 
@@ -65,6 +95,9 @@ def benchmark_beta_residual(
 ) -> pd.Series | pd.DataFrame:
     """Strictly causal rolling residual return orthogonal to benchmark (BTC or Market)."""
     w = _safe_window(window, min_w=6, default=24)
+    _p386_beta_marker = "P386_SHARED_FACTORS_BETA_NULL_GUARD"
+    if asset_returns is None or bench_returns is None:
+        return pd.Series(dtype=float)
     asset_returns = _to_numeric_clean(asset_returns)
     if not asset_returns.index.is_unique:
         asset_returns = asset_returns[~asset_returns.index.duplicated(keep="last")]

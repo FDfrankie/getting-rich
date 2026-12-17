@@ -36,6 +36,9 @@ def _scrub_str(text: str) -> str:
     return text
 
 
+_P390_MARKER = "p390_audit_log_and_ml_ranker_guard"
+
+
 def scrub(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {str(k): ("***" if _SECRET.search(str(k)) else scrub(v)) for k, v in value.items()}
@@ -43,6 +46,8 @@ def scrub(value: Any) -> Any:
         return [scrub(v) for v in value]
     if isinstance(value, float):
         return value if math.isfinite(value) else None
+    if isinstance(value, (bytes, bytearray)):
+        return _scrub_str(value.decode("utf-8", errors="replace"))
     if isinstance(value, str):
         return _scrub_str(value)
     return value
@@ -53,6 +58,8 @@ class AuditLog:
     def scrub(value: Any) -> Any:
         return scrub(value)
     def __init__(self, db_path: str | Path) -> None:
+        if db_path is None or not str(db_path).strip():
+            raise ValueError("db_path must be non-empty")
         self.db_path = str(db_path)
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         _audit_ddl = """
@@ -85,7 +92,11 @@ class AuditLog:
               entity_type: str | None = None, entity_id: str | None = None) -> str:
         event_id = uuid.uuid4().hex
         now_iso = datetime.now(timezone.utc).isoformat()
-        details_str = json.dumps(scrub(details or {}), sort_keys=True, ensure_ascii=False, default=str, allow_nan=False)
+        component = str(component or "").strip() or "unknown"
+        action = str(action or "").strip() or "unknown"
+        outcome = str(outcome or "").strip() or "unknown"
+        safe_details: Mapping[str, Any] = details if isinstance(details, Mapping) else ({} if details is None else {"value": details})
+        details_str = json.dumps(scrub(safe_details), sort_keys=True, ensure_ascii=False, default=str, allow_nan=False)
         from worldquant_brain.sqlite_resilience import managed_connection
         with managed_connection(self.db_path, timeout=30.0) as conn:
             conn.execute(

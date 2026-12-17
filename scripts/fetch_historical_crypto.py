@@ -35,7 +35,20 @@ _TF_SECONDS = {
 }
 
 
+_P388_MARKER = "p388_crypto_scripts_input_and_json_guard"
+
+
+def _validate_fetch_params(timeframe: str, days: int) -> tuple[str, int]:
+    tf = str(timeframe or "").strip()
+    if tf not in _TF_SECONDS:
+        raise ValueError(f"unsupported timeframe: {timeframe!r}")
+    if isinstance(days, bool) or not isinstance(days, int) or days <= 0:
+        raise ValueError(f"days must be a positive integer: {days!r}")
+    return tf, days
+
+
 def fetch_paginated_ohlcv(symbol: str, timeframe: str = "1m", days: int = 180) -> pd.DataFrame:
+    timeframe, days = _validate_fetch_params(timeframe, days)
     import ccxt
 
     exchange = ccxt.binance({"enableRateLimit": True, "options": {"defaultType": "future"}})
@@ -76,25 +89,34 @@ def fetch_paginated_ohlcv(symbol: str, timeframe: str = "1m", days: int = 180) -
     return df
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Paginated Crypto Historical Data Crawler")
     parser.add_argument("--symbols", default="BTC/USDT,ETH/USDT,SOL/USDT")
     parser.add_argument("--timeframe", default="1m")
     parser.add_argument("--days", type=int, default=180, help="Days of history to fetch (default: 180 = ~259,200 1m bars/symbol)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+
+    try:
+        tf, days = _validate_fetch_params(args.timeframe, args.days)
+    except ValueError as exc:
+        print(f"[!] Invalid arguments: {exc}", file=sys.stderr)
+        return 2
 
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     for sym in [s.strip() for s in args.symbols.split(",") if s.strip()]:
-        print(f"[*] Fetching {args.days} days of {sym} ({args.timeframe})...")
-        df = fetch_paginated_ohlcv(sym, args.timeframe, args.days)
+        print(f"[*] Fetching {days} days of {sym} ({tf})...")
+        df = fetch_paginated_ohlcv(sym, tf, days)
+        if df.empty:
+            print(f"[!] No bars returned for {sym} ({tf}); skipping write")
+            continue
         safe_name = sym.replace("/", "_")
-        out_p = CACHE_DIR / f"{safe_name}_{args.timeframe}_{args.days}d.csv"
+        out_p = CACHE_DIR / f"{safe_name}_{tf}_{days}d.csv"
         df.to_csv(out_p)
-        expected_rows = int(args.days * 86400 / _TF_SECONDS.get(args.timeframe, 60))
+        expected_rows = int(days * 86400 / _TF_SECONDS[tf])
         manifest = build_dataset_manifest(
-            out_p, symbol=sym, timeframe=args.timeframe, source="binance", expected_rows=expected_rows
+            out_p, symbol=sym, timeframe=tf, source="binance", expected_rows=expected_rows
         )
-        span_info = f"{df.index[0]} -> {df.index[-1]}" if len(df) > 0 else "empty"
+        span_info = f"{df.index[0]} -> {df.index[-1]}"
         print(
             f"[✓] Saved {len(df)} bars ({span_info}) to {out_p}; "
             f"missing={manifest['missing_intervals']} sha256={manifest['sha256']}"

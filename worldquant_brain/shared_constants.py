@@ -5,6 +5,8 @@ import json
 import math
 import os
 import re
+import time
+from pathlib import Path
 from typing import Any, Mapping
 
 GOLD_UNLOCKED_OPERATORS: frozenset[str] = frozenset({
@@ -108,8 +110,81 @@ FUNC_CALL_RE = re.compile(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(")
 IDENT_TOKEN_RE = re.compile(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\b")
 
 
+_CAPABILITIES_CACHE: dict[str, Any] = {"ts": 0.0, "mtime": -1.0, "ops": None, "has_file": False}
+
+
+def _load_live_unlocked_operators(root: Path | None = None) -> frozenset[str] | None:
+    now = time.monotonic()
+    if root is None and (now - float(_CAPABILITIES_CACHE.get("ts") or 0.0)) < 60.0:
+        if _CAPABILITIES_CACHE.get("has_file"):
+            return _CAPABILITIES_CACHE.get("ops")
+        if float(_CAPABILITIES_CACHE.get("ts") or 0.0) > 0.0:
+            return None
+    base = Path(root) if root else Path(__file__).resolve().parents[1]
+    cap_path = base / "data_persistence" / "consultant_platform_capabilities.json"
+    if not cap_path.is_file():
+        if root is None:
+            _CAPABILITIES_CACHE.update({"ts": now, "has_file": False, "ops": None})
+        return None
+    try:
+        mt = float(cap_path.stat().st_mtime)
+        if _CAPABILITIES_CACHE.get("mtime") == mt and _CAPABILITIES_CACHE.get("ops") is not None:
+            if root is None:
+                _CAPABILITIES_CACHE["ts"] = now
+                _CAPABILITIES_CACHE["has_file"] = True
+            return _CAPABILITIES_CACHE["ops"]
+        raw = json.loads(cap_path.read_text(encoding="utf-8", errors="ignore"))
+        ops_raw = raw.get("unlocked_operators") or ()
+        parsed: set[str] = set()
+        for item in ops_raw:
+            if isinstance(item, str) and item.strip():
+                parsed.add(item.strip().lower())
+            elif isinstance(item, Mapping) and str(item.get("name") or "").strip():
+                parsed.add(str(item["name"]).strip().lower())
+        res = frozenset(parsed) if parsed else None
+        if root is None:
+            _CAPABILITIES_CACHE.update({"ts": now, "mtime": mt, "ops": res, "has_file": True})
+        return res
+    except Exception:
+        return None
+
+
 def is_expert_unlocked() -> bool:
     return os.getenv("BRAIN_UNLOCK_EXPERT", "false").strip().lower() in ("1", "true", "yes")
+
+
+def is_tail_unlocked() -> bool:
+    raw = os.getenv("BRAIN_UNLOCK_TAIL", "").strip().lower()
+    if raw in ("1", "true", "yes"):
+        return True
+    if raw in ("0", "false", "no"):
+        return False
+    if is_expert_unlocked():
+        return True
+    live_ops = _load_live_unlocked_operators()
+    if live_ops is not None:
+        return "tail" in live_ops
+    return False
+
+
+def is_pasteurize_unlocked() -> bool:
+    raw = os.getenv("BRAIN_UNLOCK_PASTEURIZE", "").strip().lower()
+    if raw in ("1", "true", "yes"):
+        return True
+    if raw in ("0", "false", "no"):
+        return False
+    if is_expert_unlocked():
+        return True
+    live_ops = _load_live_unlocked_operators()
+    if live_ops is not None:
+        return "pasteurize" in live_ops
+    return False
+
+
+def wrap_dispersion_guard(expr: str, *, lower: float = 0.35, upper: float = 0.65, std: float = 3.0) -> str:
+    if is_tail_unlocked():
+        return f"tail({expr}, lower={lower}, upper={upper}, newval=0)"
+    return f"winsorize({expr}, std={std})"
 
 
 def get_orthogonal_operator() -> str:
@@ -117,7 +192,11 @@ def get_orthogonal_operator() -> str:
 
 
 def get_effective_gold_operators() -> frozenset[str]:
-    base = GOLD_UNLOCKED_OPERATORS | TEMPLATE_ALLOWED_EXTRA_OPERATORS
+    base = GOLD_UNLOCKED_OPERATORS | (TEMPLATE_ALLOWED_EXTRA_OPERATORS - {"tail", "pasteurize"})
+    if is_tail_unlocked():
+        base = base | {"tail"}
+    if is_pasteurize_unlocked():
+        base = base | {"pasteurize"}
     if is_expert_unlocked():
         return base | EXPERT_UNLOCKED_EXTRA_OPERATORS
     return base

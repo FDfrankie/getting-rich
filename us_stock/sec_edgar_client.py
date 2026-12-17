@@ -23,11 +23,16 @@ GAAP_TAGS: dict[str, tuple[str, ...]] = {
 }
 
 
+_P391_MARKER = "p391_sec_edgar_and_env_loader_guard"
+
+
 def parse_company_facts_pit(payload: dict[str, Any]) -> pd.DataFrame:
     """Parse SEC EDGAR CompanyFacts JSON into a `filed`-date indexed PIT DataFrame."""
     import math
     from datetime import date
 
+    if not isinstance(payload, dict):
+        return pd.DataFrame()
     us_gaap = (payload.get("facts") or {}).get("us-gaap") or {}
     rows: dict[str, dict[str, float]] = {}
 
@@ -42,12 +47,22 @@ def parse_company_facts_pit(payload: dict[str, Any]) -> pd.DataFrame:
 
     for canonical, tags in GAAP_TAGS.items():
         best_records: dict[tuple[str, str, str], tuple[tuple[int, int], float]] = {}
+        _p404_facts_marker = "P404_SEC_EDGAR_FACTS_SHAPE_GUARD"
+        if not isinstance(us_gaap, dict):
+            break
         for tag_idx, tag in enumerate(tags):
-            units = (us_gaap.get(tag) or {}).get("units") or {}
-            usd_items = units.get("USD") or []
-            if not usd_items:
+            tag_obj = us_gaap.get(tag)
+            if not isinstance(tag_obj, dict):
+                continue
+            units = tag_obj.get("units")
+            if not isinstance(units, dict):
+                continue
+            usd_items = units.get("USD")
+            if not isinstance(usd_items, list):
                 continue
             for item in usd_items:
+                if not isinstance(item, dict):
+                    continue
                 form = str(item.get("form") or "").strip()
                 if form not in {"10-K", "10-Q"}:
                     continue
@@ -163,8 +178,13 @@ def compute_pead_sue_score(
     except ValueError:
         return None
 
+    _p404_sue_marker = "P404_SEC_EDGAR_SUE_ITER_GUARD"
+    if not quarterly_eps_records or isinstance(quarterly_eps_records, (str, bytes)):
+        return None
     eligible: list[dict[str, object]] = []
     for r in quarterly_eps_records:
+        if not isinstance(r, dict):
+            continue
         filed_s = str(r.get("filed") or "").strip()[:10]
         if not filed_s:
             continue
@@ -219,12 +239,35 @@ def compute_form4_cluster_buy_score(
     import math
     from datetime import date, timedelta
 
-    as_of_dt = date.fromisoformat(str(as_of_date).strip()[:10])
-    cutoff_dt = as_of_dt - timedelta(days=max(1, int(lookback_days)))
+    as_of_s = str(as_of_date or "").strip()[:10]
+    if not as_of_s:
+        return {"distinct_insiders": 0, "total_buy_usd": 0.0, "cluster_buy_score": 0.0}
+    try:
+        as_of_dt = date.fromisoformat(as_of_s)
+    except ValueError:
+        return {"distinct_insiders": 0, "total_buy_usd": 0.0, "cluster_buy_score": 0.0}
+    if isinstance(lookback_days, bool):
+        safe_lb = 30
+    else:
+        try:
+            safe_lb = max(1, int(lookback_days))
+        except (TypeError, ValueError):
+            safe_lb = 30
+    cutoff_dt = as_of_dt - timedelta(days=safe_lb)
 
     distinct_insiders: set[str] = set()
     total_usd = 0.0
-    for f in filings:
+    _p404_f4_marker = "P404_SEC_EDGAR_FORM4_BOOL_AND_INSIDER_GUARD"
+    if filings is None or isinstance(filings, (str, bytes)):
+        _filings_iter = []
+    else:
+        try:
+            _filings_iter = list(filings)
+        except TypeError:
+            _filings_iter = []
+    for f in _filings_iter:
+        if not isinstance(f, dict):
+            continue
         filed_s = str(f.get("filed") or "").strip()[:10]
         if not filed_s:
             continue
@@ -236,15 +279,27 @@ def compute_form4_cluster_buy_score(
             continue
         if str(f.get("transactionCode") or "").upper() != "P":
             continue
-        if bool(f.get("is_10b5_1")):
+        raw_10b5 = f.get("is_10b5_1")
+        if isinstance(raw_10b5, str):
+            is_plan = raw_10b5.strip().lower() in ("1", "true", "yes", "y")
+        else:
+            is_plan = bool(raw_10b5)
+        if is_plan:
             continue
-        insider = str(f.get("insider_name") or f.get("rptOwnerCik") or "").strip()
-        if insider:
-            distinct_insiders.add(insider)
-        shares = float(f.get("shares") or 0.0)
-        price = float(f.get("price") or 0.0)
-        if shares > 0 and price > 0:
+        raw_shares = f.get("shares")
+        raw_price = f.get("price")
+        if isinstance(raw_shares, bool) or isinstance(raw_price, bool):
+            continue
+        try:
+            shares = float(raw_shares or 0.0)
+            price = float(raw_price or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(shares) and math.isfinite(price) and shares > 0.0 and price > 0.0:
             total_usd += shares * price
+            insider = str(f.get("insider_name") or f.get("rptOwnerCik") or "").strip()
+            if insider:
+                distinct_insiders.add(insider)
 
     n_insiders = len(distinct_insiders)
     cluster_score = round(math.log1p(total_usd) * (1.0 + 0.25 * (n_insiders - 2)), 4) if n_insiders >= 2 else 0.0

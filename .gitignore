@@ -141,6 +141,8 @@ data_persistence/CRYPTO_STRATEGY_PREJUDGE_REPORT.md
 data_persistence/models/legacy_unverified/
 taiwan_stock/universe_snapshots/
 *.tmp
+*.tmp.xlsx
+*.gdoc
 *.bak
 *session_cookies*.json
 *auth_state*.json

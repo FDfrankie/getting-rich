@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import sys
 import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from crypto_trading.exchange_normalizer import normalize_binance_balance, normalize_remote_positions
@@ -38,6 +39,27 @@ except Exception:
 
 def _now_taipei() -> datetime:
     return datetime.now(_TAIPEI_TZ)
+
+
+def _safe_finite_float(val: Any) -> float | None:
+    _p381_marker = "P381_TELEMETRY_READER_FINITE_GUARD"
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        out = float(val)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def _safe_finite_decimal(val: Any) -> Decimal | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        d = Decimal(str(val))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return d if d.is_finite() else None
 
 
 def _resolve_state_db_path() -> str:
@@ -106,9 +128,13 @@ class TelemetryReaderMixin:
                     elif k == "execution_mode":
                         self.execution_mode = v
                     elif k == "position":
-                        self.active_bot.position = float(v)
+                        p_val = _safe_finite_float(v)
+                        if p_val is not None:
+                            self.active_bot.position = p_val
                     elif k == "balance_usdt":
-                        b_val = float(v)
+                        b_val = _safe_finite_float(v)
+                        if b_val is None:
+                            continue
                         self.active_bot.balance_usdt = b_val
                         rm = getattr(self.active_bot, "risk_manager", None)
                         if rm is not None and b_val > 0:
@@ -172,11 +198,15 @@ class TelemetryReaderMixin:
                 comp_at = None
         if comp_at is None:
             return ReconciliationSnapshot("NEVER_RUN", 0, None)
+        _p401_recon_guard = "P401_TELEMETRY_RECON_AND_TESTNET_GUARD"
         age = (now - comp_at).total_seconds()
-        disc = int(latest_rec.get("discrepancy_count") or 0)
+        raw_disc = _safe_finite_float(latest_rec.get("discrepancy_count"))
+        disc = max(0, int(raw_disc)) if raw_disc is not None else 0
+        raw_unk = _safe_finite_float(latest_rec.get("unknown_order_count"))
+        unk_cnt = max(0, int(raw_unk)) if raw_unk is not None else 0
         if age > 30:
             st = "STALE"
-        elif int(latest_rec.get("unknown_order_count") or 0) > 0:
+        elif unk_cnt > 0:
             st = "UNKNOWN_ORDERS"
         elif not latest_rec.get("in_sync", False):
             st = "DRIFT"
@@ -229,7 +259,7 @@ class TelemetryReaderMixin:
                 open_orders = tuple(oo_fn(self.active_bot.symbol) or ()) if callable(oo_fn) else ()
                 latency_ms = round((time.perf_counter() - t0) * 1000)
                 last_p = (t or {}).get("last")
-                price = Decimal(str(last_p)) if last_p is not None else None
+                price = _safe_finite_decimal(last_p)
                 acc = normalize_binance_balance(b or {}, default_currency=str((b or {}).get("settlement_currency", "USDT")), now=now)
                 pos_snaps = normalize_remote_positions(ps or [], self.active_bot.symbol, "BITUNIX_LIVE", now)
                 ctx = RuntimeTradingContext(
@@ -280,8 +310,12 @@ class TelemetryReaderMixin:
             probe_fn = getattr(self.testnet_client, "probe_authenticated_connection", None)
             is_connected = bool(getattr(self.testnet_client, "is_connected", False)) and not bool(getattr(self.testnet_client, "mock_mode", True))
             if callable(probe_fn):
-                probe = probe_fn()
-                is_connected = bool(getattr(probe, "authenticated", False))
+                _p401_probe_guard = "P401_TESTNET_PROBE_TRY_GUARD"
+                try:
+                    probe = probe_fn()
+                    is_connected = bool(getattr(probe, "authenticated", False))
+                except Exception:
+                    is_connected = False
             if not is_connected:
                 ctx = RuntimeTradingContext.degraded_from_remote(
                     TradingMode.BINANCE_TESTNET,
@@ -312,12 +346,9 @@ class TelemetryReaderMixin:
                 open_orders = tuple(oo_fn(self.active_bot.symbol) or ()) if callable(oo_fn) else ()
                 latency_ms = round((time.perf_counter() - t0) * 1000)
 
+                _p401_price_guard = "P401_TESTNET_SAFE_DECIMAL_GUARD"
                 last_p = t.get("last")
-                price = None
-                if last_p is not None:
-                    dec_p = Decimal(str(last_p))
-                    if dec_p.is_finite():
-                        price = dec_p
+                price = _safe_finite_decimal(last_p)
                 mkt_ts = now
                 stale_s = 0.0
                 ts_src = "RECEIVE_TIME"

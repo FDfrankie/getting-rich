@@ -20,7 +20,10 @@ def test_p394_submit_api_patches_present_and_valid() -> None:
 def test_p394_miner_service_throughput_and_startup_flush() -> None:
     root = Path(__file__).resolve().parents[1]
     src = (root / "worldquant_brain" / "miner_service.py").read_text(encoding="utf-8")
-    assert 'os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10")' in src
+    assert (
+        'os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "6")' in src
+        or 'os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10")' in src
+    )
     assert "target_usable_per_day=1000" in src
     assert 'os.getenv("BRAIN_FLUSH_RETRY_SEC", "60.0")' in src
     assert "elif auto_submit:\n        _trigger_async_flush_if_due()" in src

@@ -182,16 +182,33 @@ def recompile_kb_runtime_seeds(root: Path) -> dict[str, Any]:
         entry["region"] = reg
         entry["delay"] = dly
         entry["expression"] = expr
+        if not entry.get("op_count"):
+            _ops = re.findall(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(", expr)
+            entry["op_count"] = max(1, len(_ops))
+            if "power_pool_op_ok" not in entry:
+                _cnt = sum(1 for o in _ops if o.lower() not in ("ts_backfill", "group_backfill", "vec_avg", "vec_sum"))
+                entry["power_pool_op_ok"] = _cnt <= 8
         merged.append(entry)
 
     for s in EXPERT_GAP_USA_D0_SEEDS:
         _add(s)
 
+    try:
+        from worldquant_brain.alpha_factory_v2 import USA_D0_FUND_TEMPLATES, USA_D0_PV_TEMPLATES
+
+        for cat_name, tmpl_list in (("pv", USA_D0_PV_TEMPLATES), ("fundamental", USA_D0_FUND_TEMPLATES)):
+            for tid, texpr in tmpl_list:
+                if "{x}" not in texpr:
+                    _add({"id": tid, "region": "USA", "universe": "TOP3000", "delay": 0, "category": cat_name, "expression": texpr, "source": "AFV2_USA_D0"})
+    except Exception:
+        pass
+
     sources_scanned: list[str] = []
     kb_candidates = sorted(
         list(root.glob("**/worldquant_brain_kb_v*.json"))
         + list(root.glob("**/brain_knowledge_base_v*.json"))
-        + list(root.glob("**/survey_consolidated_latest.json.gz"))
+        + list(root.glob("BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v*.json.gz"))
+        + list(root.glob("BRAIN_官方知識庫與研究紀錄/survey_consolidated_latest.json.gz"))
     )
     for fp in kb_candidates[:12]:
         try:

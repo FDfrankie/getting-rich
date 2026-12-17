@@ -49,7 +49,9 @@ from worldquant_brain.shared_constants import (
     VECTOR_PREFIX_RE as _VECTOR_PREFIX_RE,
     get_effective_gold_operators,
     get_orthogonal_operator,
+    is_tail_unlocked,
     wrap_chn_limit_guard as _wrap_chn_limit_guard,
+    wrap_dispersion_guard,
     wrap_field_with_vec_and_backfill as wrap_field_safe,
 )
 from worldquant_brain.throughput_and_prescreen import (
@@ -312,22 +314,29 @@ def _arch_vneut_trunc_hump(x: str, grp: str, win: int, reg: str) -> tuple[str, i
 
 
 def _arch_tail_gauss_neut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
-    if str(reg or "").strip().upper() == "USA":
+    if str(reg or "").strip().upper() == "USA" and is_tail_unlocked():
         return f"group_neutralize(tail(quantile(group_rank({x}, {grp}), driver=gaussian, sigma=1.0), lower=-0.35, upper=0.35, newval=0), {grp})", 4
     return f"group_neutralize(winsorize(quantile(group_rank({x}, {grp}), driver=gaussian, sigma=1.0), std=3.0), {grp})", 4
 
 
 def _arch_tail_orthog_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
     orth_op = get_orthogonal_operator()
-    if str(reg or "").strip().upper() == "USA":
+    if str(reg or "").strip().upper() == "USA" and is_tail_unlocked():
         return f"hump(group_neutralize({orth_op}(tail(rank({x}), lower=0.35, upper=0.65, newval=0), rank(returns)), {grp}), hump=0.002)", 4
     return f"hump(group_neutralize({orth_op}(winsorize(rank({x}), std=3.0), rank(returns)), {grp}), hump=0.002)", 4
 
 
 def _arch_vec_tail_dispersion(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
-    if str(reg or "").strip().upper() == "USA":
+    if str(reg or "").strip().upper() == "USA" and is_tail_unlocked():
         return f"winsorize(group_neutralize(tail(group_rank(ts_zscore({x}, {win}), {grp}), lower=0.30, upper=0.70, newval=0), {grp}), std=3.0)", 6
     return f"winsorize(group_neutralize(group_rank(ts_zscore({x}, {win}), {grp}), {grp}), std=3.0)", 6
+
+
+def _arch_vec_sum_orth(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    orth_op = get_orthogonal_operator()
+    base_expr = str(x or "")
+    sum_expr = base_expr.replace("vec_avg(", "vec_sum(", 1) if "vec_avg(" in base_expr else base_expr
+    return f"hump(group_neutralize({orth_op}(winsorize(group_rank(ts_zscore({sum_expr}, {min(63, max(20, win))}), {grp}), std=3.0), rank(returns)), {grp}), hump=0.002)", 4
 
 
 def _pp_grp_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
@@ -356,9 +365,16 @@ def _pp_target_tvr_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int
 
 def _pp_tail_vneut(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
     orth_op = get_orthogonal_operator()
-    if str(reg or "").strip().upper() == "USA":
+    if str(reg or "").strip().upper() == "USA" and is_tail_unlocked():
         return f"group_rank({orth_op}(tail(rank({x}), lower=0.35, upper=0.65, newval=0), returns), {grp})", 4
     return f"group_rank({orth_op}(winsorize(rank({x}), std=3.0), returns), {grp})", 4
+
+
+def _pp_vec_sum_orth(x: str, grp: str, win: int, reg: str) -> tuple[str, int]:
+    orth_op = get_orthogonal_operator()
+    base_expr = str(x or "")
+    sum_expr = base_expr.replace("vec_avg(", "vec_sum(", 1) if "vec_avg(" in base_expr else base_expr
+    return f"group_rank({orth_op}(ts_decay_linear({sum_expr}, 4), returns), {grp})", 4
 
 
 POWER_POOL_ORTHO_ARCHETYPES: tuple[tuple[str, Callable[[str, str, int, str], tuple[str, int]]], ...] = (
@@ -368,6 +384,7 @@ POWER_POOL_ORTHO_ARCHETYPES: tuple[tuple[str, Callable[[str, str, int, str], tup
     ("PP04_pp_tw_grp", _pp_trade_when_grp),
     ("PP05_pp_tvr_vneut", _pp_target_tvr_vneut),
     ("PP06_pp_tail_vneut", _pp_tail_vneut),
+    ("PP07_pp_vec_sum_orth", _pp_vec_sum_orth),
 )
 
 
@@ -378,15 +395,16 @@ _USA_D0_PRIORITY_AFTER_UTC = "2026-12-16T00:05:00+00:00"
 
 def load_kb_runtime_seeds(root: Path | None = None, *, limit: int = 120) -> list[dict[str, Any]]:
     now = time.monotonic()
-    if now - float(_KB_SEED_CACHE.get("ts") or 0.0) < 300.0 and _KB_SEED_CACHE.get("seeds"):
-        return list(_KB_SEED_CACHE["seeds"])[:limit]
     base = Path(root) if root else Path(__file__).resolve().parents[1]
     seeds_path = base / "data_persistence" / "kb_runtime_seeds.json"
+    path_key = str(seeds_path.resolve())
+    if _KB_SEED_CACHE.get("path") == path_key and now - float(_KB_SEED_CACHE.get("ts") or 0.0) < 300.0 and _KB_SEED_CACHE.get("seeds"):
+        return list(_KB_SEED_CACHE["seeds"])[:limit]
     if not seeds_path.exists():
         return []
     try:
         mt = seeds_path.stat().st_mtime
-        if mt == _KB_SEED_CACHE.get("mtime") and _KB_SEED_CACHE.get("seeds"):
+        if _KB_SEED_CACHE.get("path") == path_key and mt == _KB_SEED_CACHE.get("mtime") and _KB_SEED_CACHE.get("seeds"):
             _KB_SEED_CACHE["ts"] = now
             return list(_KB_SEED_CACHE["seeds"])[:limit]
         raw = json.loads(seeds_path.read_text(encoding="utf-8", errors="ignore"))
@@ -395,12 +413,17 @@ def load_kb_runtime_seeds(root: Path | None = None, *, limit: int = 120) -> list
             if not isinstance(item, Mapping):
                 continue
             expr = str(item.get("expression") or "").strip()
-            ops = int(item.get("op_count") or 0)
+            raw_ops = int(item.get("op_count") or 0)
+            ops = raw_ops if raw_ops > 0 else len(_FUNC_RE.findall(expr))
             if not expr or ops <= 0 or ops > 14 or "1e-" in expr.lower():
                 continue
-            cleaned.append(dict(item))
+            entry = dict(item)
+            entry["op_count"] = ops
+            if "power_pool_op_ok" not in entry:
+                entry["power_pool_op_ok"] = ops <= 8
+            cleaned.append(entry)
         cleaned.sort(key=lambda x: (0 if x.get("power_pool_op_ok") else 1, int(x.get("op_count") or 99)))
-        _KB_SEED_CACHE.update({"ts": now, "mtime": mt, "seeds": cleaned[:400]})
+        _KB_SEED_CACHE.update({"path": path_key, "ts": now, "mtime": mt, "seeds": cleaned[:400]})
         return list(_KB_SEED_CACHE["seeds"])[:limit]
     except Exception:
         return []
@@ -505,17 +528,20 @@ USA_D0_PV_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("D0_PV_GAP_TRADE", "trade_when(greater(volume, adv20), hump(group_neutralize(vector_neut(-rank((open - ts_delay(close, 1)) / (ts_delay(close, 1) + 0.0001)), rank(volume * close)), industry), hump=0.002), -1)"),
     ("D0_PV_RANGE_REV", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(rank((close - open) / (high - low + 0.0001)), std=3.0), rank(cap)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.16)"),
     ("D0_PV_AMIHUD_TW", "trade_when(greater(volume, ts_mean(volume, 20)), group_neutralize(ts_decay_linear(-ts_zscore(abs(returns) / (volume * close + 1.0), 20), 4), industry), -1)"),
-    ("D0_PV_TAIL_GAP", "hump(group_neutralize(vector_neut(tail(rank((close - vwap) / (high - low + 0.0001)), lower=0.30, upper=0.70, newval=0), rank(returns)), subindustry), hump=0.002)"),
+    ("D0_PV_TAIL_GAP", "hump(group_neutralize(vector_neut(winsorize(rank((close - vwap) / (high - low + 0.0001)), std=3.0), rank(returns)), subindustry), hump=0.002)"),
     ("D0_PV_P394_ORTHO_VWAP", "hump(group_neutralize(vector_neut(vector_neut(winsorize(rank(ts_zscore((vwap - close) / (high - low + 0.0001), 20)), std=3.0), rank(ts_mean(returns, 20))), rank(ts_std_dev(returns, 20))), subindustry), hump=0.008)"),
     ("D0_PV_P394_SKEW_DECAY", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(rank(-ts_skewness(returns, 20)), std=3.0), rank(log(cap + 1.0))), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
     ("D0_PV_P394_VOL_IMPULSE", "hump(group_neutralize(vector_neut(winsorize(rank(ts_corr(rank(volume), rank(close - open), 10)), std=3.0), rank(returns)), subindustry), hump=0.008)"),
     ("D0_PV_P394_LIQ_RESID", "trade_when(greater(volume, adv20), hump(group_neutralize(vector_neut(winsorize(rank(ts_delta(vwap / (close + 0.0001), 5)), std=3.0), rank(ts_std_dev(returns, 20))), industry), hump=0.008), -1)"),
+    ("D0_PV_PP_HIGHLOW_VOL", "group_rank(vector_neut(ts_decay_linear((vwap - low) / (high - low + 0.0001) - 0.5, 4), returns), subindustry)"),
+    ("D0_PV_GAUSS_TURNOVER", "hump(group_neutralize(quantile(group_rank(ts_zscore(volume / (adv20 + 1.0) * sign(close - vwap), 15), industry), driver=gaussian, sigma=1.0), subindustry), hump=0.004)"),
+    ("D0_PV_IDIO_MOM_RESID", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_mean(returns, 10) / (ts_std_dev(returns, 20) + 0.0001), subindustry), std=3.0), rank(volume * close)), industry), lambda_min=0, lambda_max=1, target_tvr=0.15)"),
 )
 
 USA_D0_FUND_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("D0_FND_CHE_CEQ", "hump(group_neutralize(vector_neut(group_rank(ts_rank((ts_backfill(fnd6_che, 60) - ts_backfill(fnd6_dlc, 60)) / (abs(ts_backfill(fnd6_ceq, 60)) + 0.0001), 63), subindustry), rank(returns)), subindustry), hump=0.002)"),
     ("D0_FND_CAPX_COGS", "trade_when(greater(volume, adv20), group_neutralize(vector_neut(winsorize(rank(ts_delta(ts_backfill(fnd6_capxv, 60) / (abs(ts_backfill(fnd6_cogs, 60)) + 1.0), 20)), std=3.5), rank(cap)), industry), -1)"),
-    ("D0_FND_CI_CEQT_TAIL", "hump(group_neutralize(vector_neut(tail(group_rank(ts_zscore(ts_backfill(fnd6_ci, 60) / (abs(ts_backfill(fnd6_ceqt, 60)) + 0.0001), 63), subindustry), lower=0.35, upper=0.65, newval=0), rank(cap)), industry), hump=0.002)"),
+    ("D0_FND_CI_CEQT_TAIL", "hump(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(fnd6_ci, 60) / (abs(ts_backfill(fnd6_ceqt, 60)) + 0.0001), 63), subindustry), std=3.0), rank(cap)), industry), hump=0.002)"),
     ("D0_FND_CSHO_COGS", "ts_target_tvr_decay(group_neutralize(vector_neut(group_rank(ts_rank(ts_backfill(fnd6_cogs, 60) / (abs(ts_backfill(fnd6_csho, 60) * close) + 1.0), 63), subindustry), rank(returns)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
     ("D0_FND_GENERIC_VNEUT", "hump(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore({x}, 40), subindustry), std=3.5), rank(returns)), industry), hump=0.002)"),
     ("D0_FND_GENERIC_TW", "trade_when(greater(volume, ts_mean(volume, 20)), ts_target_tvr_decay(group_neutralize(vector_neut(rank({x}), rank(cap)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.14), -1)"),
@@ -523,6 +549,9 @@ USA_D0_FUND_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("D0_FND_P394_EB_SALE", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_rank(ts_backfill(fnd6_ebitda, 60) / (abs(ts_backfill(fnd6_sale, 60)) + 1.0), 63), subindustry), std=3.0), rank(returns)), industry), lambda_min=0, lambda_max=1, target_tvr=0.12)"),
     ("D0_FND_P394_INV_COGS", "hump(group_neutralize(vector_neut(winsorize(group_rank(-ts_delta(ts_backfill(fnd6_invt, 60) / (abs(ts_backfill(fnd6_cogs, 60)) + 1.0), 63), subindustry), std=3.0), rank(ts_std_dev(returns, 20))), subindustry), hump=0.008)"),
     ("D0_FND_P394_DEBT_EFF", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore((ts_backfill(fnd6_che, 60) - ts_backfill(fnd6_dltt, 60)) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), 120), industry), std=3.0), rank(log(cap + 1.0))), industry), lambda_min=0, lambda_max=1, target_tvr=0.12)"),
+    ("D0_FND_ROA_PP", "group_rank(vector_neut(ts_backfill(fnd6_ebit, 60) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), returns), subindustry)"),
+    ("D0_FND_ROE_GAUSS", "hump(group_neutralize(quantile(group_rank(ts_zscore(ts_backfill(fnd6_ni, 60) / (abs(ts_backfill(fnd6_ceq, 60)) + 1.0), 63), industry), driver=gaussian, sigma=1.0), subindustry), hump=0.003)"),
+    ("D0_FND_ACCRUAL_VNEUT", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank((ts_backfill(fnd6_oancf, 60) - ts_backfill(fnd6_ni, 60)) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), subindustry), std=3.0), rank(cap)), industry), lambda_min=0, lambda_max=1, target_tvr=0.12)"),
 )
 
 _SCARCE_PRIORITY_DATASETS: frozenset[str] = frozenset({
@@ -532,48 +561,48 @@ _SCARCE_PRIORITY_DATASETS: frozenset[str] = frozenset({
 
 SCARCE_DATASET_TEMPLATES: dict[str, tuple[tuple[str, str], ...]] = {
     "option8": (
-        ("SC_OPT8_IV_HV", "hump(group_neutralize(vector_neut(tail(group_rank(ts_backfill(implied_volatility_call_120, 60) - ts_backfill(historical_volatility_120, 60), subindustry), lower=0.35, upper=0.65, newval=0), rank(returns)), industry), hump=0.002)"),
+        ("SC_OPT8_IV_HV", "hump(group_neutralize(vector_neut(winsorize(group_rank(ts_backfill(implied_volatility_call_120, 60) - ts_backfill(historical_volatility_120, 60), subindustry), std=3.0), rank(returns)), industry), hump=0.002)"),
         ("SC_OPT8_TERM", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_backfill(implied_volatility_call_20, 60) - ts_backfill(implied_volatility_call_180, 60), industry), std=3.0), rank(cap)), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
     ),
     "option9": (
-        ("SC_OPT9_PCR_SKEW", "hump(group_neutralize(vector_neut(tail(group_rank(ts_backfill(pcr_oi_30, 60) - ts_backfill(pcr_oi_180, 60), subindustry), lower=0.35, upper=0.65, newval=0), rank(returns)), industry), hump=0.002)"),
+        ("SC_OPT9_PCR_SKEW", "hump(group_neutralize(vector_neut(winsorize(group_rank(ts_backfill(pcr_oi_30, 60) - ts_backfill(pcr_oi_180, 60), subindustry), std=3.0), rank(returns)), industry), hump=0.002)"),
         ("SC_OPT9_BE_RATIO", "ts_target_tvr_decay(group_neutralize(winsorize(group_rank(ts_zscore(ts_backfill(call_breakeven_30, 60) - ts_backfill(put_breakeven_10, 60), 63), industry), std=3.0), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
     ),
     "news12": (
-        ("SC_NWS12_VEC_SENT", "hump(group_neutralize(vector_neut(tail(group_rank(ts_backfill(vec_avg(nws12_prez_4l), 60), subindustry), lower=0.35, upper=0.65, newval=0), rank(returns)), industry), hump=0.002)"),
+        ("SC_NWS12_VEC_SENT", "hump(group_neutralize(vector_neut(winsorize(group_rank(ts_backfill(vec_sum(nws12_prez_4l), 60), subindustry), std=3.0), rank(returns)), industry), hump=0.002)"),
         ("SC_NWS12_TICKS_VOL", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(news_tot_ticks, 60), 40), industry), std=3.0), rank(volume)), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
     ),
     "news18": (
-        ("SC_NWS18_VEC_ESS", "hump(group_neutralize(vector_neut(tail(group_rank(ts_backfill(vec_avg(composite_sentiment_score_2), 60), subindustry), lower=0.35, upper=0.65, newval=0), rank(returns)), industry), hump=0.002)"),
+        ("SC_NWS18_VEC_ESS", "hump(group_neutralize(vector_neut(winsorize(group_rank(ts_backfill(vec_sum(composite_sentiment_score_2), 60), subindustry), std=3.0), rank(returns)), industry), hump=0.002)"),
         ("SC_NWS18_RP_CSS", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(rp_css_earnings, 60), 40), subindustry), std=3.0), rank(cap)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
     ),
     "socialmedia12": (
-        ("SC_SCL12_VEC_SENT", "hump(group_neutralize(vector_neut(tail(group_rank(ts_backfill(vec_avg(scl12_sentvec), 60), subindustry), lower=0.35, upper=0.65, newval=0), rank(returns)), industry), hump=0.002)"),
+        ("SC_SCL12_VEC_SENT", "hump(group_neutralize(vector_neut(winsorize(group_rank(ts_backfill(vec_sum(scl12_sentvec), 60), subindustry), std=3.0), rank(returns)), industry), hump=0.002)"),
         ("SC_SCL12_BUZZ_DISP", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(scl12_sentiment, 60) / (abs(ts_backfill(scl12_buzz, 60)) + 1.0), 40), industry), std=3.0), rank(returns)), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
     ),
     "shortinterest2": (
-        ("SC_SI2_DTC_ORTH", "hump(group_neutralize(vector_neut(tail(group_rank(-ts_zscore(ts_backfill(days_to_cover, 60), 63), subindustry), lower=0.35, upper=0.65, newval=0), rank(cap)), subindustry), hump=0.002)"),
+        ("SC_SI2_DTC_ORTH", "hump(group_neutralize(vector_neut(winsorize(group_rank(-ts_zscore(ts_backfill(days_to_cover, 60), 63), subindustry), std=3.0), rank(cap)), subindustry), hump=0.002)"),
         ("SC_SI2_FEE_RATE", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(-ts_backfill(short_fee_rate, 60), industry), std=3.0), rank(returns)), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
     ),
     "shortinterest3": (
-        ("SC_SI3_UTIL_ORTH", "hump(group_neutralize(vector_neut(tail(group_rank(-ts_zscore(ts_backfill(loan_utilization_ratio, 60), 63), subindustry), lower=0.35, upper=0.65, newval=0), rank(cap)), subindustry), hump=0.002)"),
+        ("SC_SI3_UTIL_ORTH", "hump(group_neutralize(vector_neut(winsorize(group_rank(-ts_zscore(ts_backfill(loan_utilization_ratio, 60), 63), subindustry), std=3.0), rank(cap)), subindustry), hump=0.002)"),
         ("SC_SI3_BORROW_SCORE", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(-ts_zscore(ts_backfill(borrow_activity_score, 60), 63), industry), std=3.0), rank(returns)), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
     ),
     "model51": (
-        ("SC_MDL51_IDIO_BETA", "hump(group_neutralize(vector_neut(tail(group_rank(ts_backfill(unsystematic_risk_last_90_days, 60) / (ts_backfill(systematic_risk_last_90_days, 60) + 0.0001), subindustry), lower=0.35, upper=0.65, newval=0), rank(returns)), subindustry), hump=0.002)"),
+        ("SC_MDL51_IDIO_BETA", "hump(group_neutralize(vector_neut(winsorize(group_rank(ts_backfill(unsystematic_risk_last_90_days, 60) / (ts_backfill(systematic_risk_last_90_days, 60) + 0.0001), subindustry), std=3.0), rank(returns)), subindustry), hump=0.002)"),
         ("SC_MDL51_CORR_TERM", "ts_target_tvr_decay(group_neutralize(winsorize(group_rank(ts_backfill(beta_last_30_days_spy, 60) - ts_backfill(beta_last_360_days_spy, 60), industry), std=3.0), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
     ),
     "model77": (
-        ("SC_MDL77_TWCF_SUE", "hump(group_neutralize(vector_neut(tail(group_rank(ts_backfill(time_weighted_cash_flow_to_price, 60), subindustry), lower=0.35, upper=0.65, newval=0), rank(cap)), subindustry), hump=0.002)"),
+        ("SC_MDL77_TWCF_SUE", "hump(group_neutralize(vector_neut(winsorize(group_rank(ts_backfill(time_weighted_cash_flow_to_price, 60), subindustry), std=3.0), rank(cap)), subindustry), hump=0.002)"),
         ("SC_MDL77_GOV_SUE", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(standardized_unexpected_earnings_2, 60), 63), industry), std=3.0), rank(returns)), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
     ),
     "model110": (
-        ("SC_MDL110_QUAL_VAL", "hump(group_neutralize(vector_neut(tail(group_rank(ts_backfill(mdl110_quality, 60) + ts_backfill(mdl110_value, 60), subindustry), lower=0.35, upper=0.65, newval=0), rank(returns)), subindustry), hump=0.002)"),
+        ("SC_MDL110_QUAL_VAL", "hump(group_neutralize(vector_neut(winsorize(group_rank(ts_backfill(mdl110_quality, 60) + ts_backfill(mdl110_value, 60), subindustry), std=3.0), rank(returns)), subindustry), hump=0.002)"),
         ("SC_MDL110_ANL_TREE", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(mdl110_analyst_sentiment, 60), 40), industry), std=3.0), rank(cap)), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
     ),
     "other455": (
         ("SC_OTH455_N2V_CLUSTER", "group_neutralize(ts_decay_linear(vector_neut(winsorize(rank(returns), std=3.0), rank(cap)), 6), densify(ts_backfill(oth455_relation_n2v_p10_q200_w1_kmeans_cluster_10, 60)))"),
-        ("SC_OTH455_PCA_FACT1", "hump(group_neutralize(vector_neut(tail(group_rank(ts_zscore(ts_backfill(oth455_relation_n2v_p10_q200_w1_pca_fact1_value, 60), 63), subindustry), lower=0.35, upper=0.65, newval=0), rank(returns)), industry), hump=0.002)"),
+        ("SC_OTH455_PCA_FACT1", "hump(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(oth455_relation_n2v_p10_q200_w1_pca_fact1_value, 60), 63), subindustry), std=3.0), rank(returns)), industry), hump=0.002)"),
     ),
 }
 
@@ -604,6 +633,7 @@ SINGLE_FIELD_ARCHETYPES: tuple[tuple[str, Callable[[str, str, int, str], tuple[s
     ("A23_tail_gauss_neut", _arch_tail_gauss_neut),
     ("A24_tail_orthog_vneut", _arch_tail_orthog_vneut),
     ("A25_vec_tail_dispersion", _arch_vec_tail_dispersion),
+    ("A26_vec_sum_orth", _arch_vec_sum_orth),
 )
 
 BLUE_OCEAN_UNIVERSAL_SEEDS: tuple[tuple[str, str], ...] = (

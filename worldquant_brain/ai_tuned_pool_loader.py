@@ -264,7 +264,7 @@ def load_ai_tuned_pool_batch(
             is_expression_region_compatible,
             load_region_field_index,
         )
-        from worldquant_brain.fastexpr_linter import has_nested_turnover_wrapper
+        from worldquant_brain.fastexpr_linter import has_nested_turnover_wrapper, lint_fastexpr
 
         field_index = load_region_field_index(db_path=db_p)
         corr_tracker = CorrImmuneTracker(db_p)
@@ -272,10 +272,13 @@ def load_ai_tuned_pool_batch(
         try:
             _qtbls = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() if r and r[0]}
             if "afv2_quarantine" in _qtbls:
-                for (_qk,) in conn.execute("SELECT quarantine_key FROM afv2_quarantine WHERE quarantine_key LIKE 'fld:%'").fetchall():
-                    _parts = str(_qk or "").split(":", 2)
-                    if len(_parts) == 3 and _parts[1] and _parts[2]:
-                        quarantined_fields.add((_parts[1].strip().upper(), _parts[2].strip().lower()))
+                _qcols = [str(r[1]) for r in conn.execute("PRAGMA table_info(afv2_quarantine)").fetchall() if len(r) > 1]
+                _qcol = next((c for c in ("field_name", "key", "quarantine_key") if c in _qcols), None)
+                if _qcol:
+                    for (_qk,) in conn.execute(f"SELECT {_qcol} FROM afv2_quarantine WHERE {_qcol} LIKE 'fld:%'").fetchall():
+                        _parts = str(_qk or "").split(":", 2)
+                        if len(_parts) == 3 and _parts[1] and _parts[2]:
+                            quarantined_fields.add((_parts[1].strip().upper(), _parts[2].strip().lower()))
         except Exception as _q_exc:
             _logger.debug("afv2_quarantine load skipped: %s", _q_exc)
 
@@ -346,6 +349,8 @@ def load_ai_tuned_pool_batch(
                 _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
                 if sett["region"] != "USA" and (_toks & _USA_ONLY_UNIVERSE_FLAGS):
                     continue
+                if not lint_fastexpr(expr, sett, consultant_mode=True).get("ok", False):
+                    continue
                 if quarantined_fields:
                     if any((sett["region"], t) in quarantined_fields or ("ALL", t) in quarantined_fields for t in _toks):
                         continue
@@ -395,6 +400,7 @@ def load_ai_tuned_pool_batch(
             top_sett["delay"],
             top_sett["simulationMode"],
         )
+        batch_cap = min(eff_limit, 5) if anchor_sig[0] in {"ASI", "JPN"} else eff_limit
 
         selected: list[tuple[str, str, str, dict[str, Any]]] = []
         core_counts: dict[str, int] = {}
@@ -408,7 +414,7 @@ def load_ai_tuned_pool_batch(
                 if csig:
                     core_counts[csig] = core_counts.get(csig, 0) + 1
                 selected.append((batch_id, parent_id, chash, job))
-                if len(selected) >= eff_limit:
+                if len(selected) >= batch_cap:
                     break
 
         now_iso = datetime.now(timezone.utc).isoformat()

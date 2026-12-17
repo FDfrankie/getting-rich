@@ -206,9 +206,10 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
             real_closes: list[dict[str, Any]] = []
             for row in rows:
                 d = dict(row)
-                price = float(d.get("price") or 0.0) if has_price else 0.0
+                _p381_marker = "P381_PNL_EXPORTER_FINITE_FLOAT_GUARD"
+                price = _safe_finite_float(d.get("price"), 0.0) if has_price else 0.0
                 exch_id = str(d.get("exchange_order_id") or "") if has_exch_id else ""
-                amount = float(d.get("amount") or 0.0)
+                amount = _safe_finite_float(d.get("amount"), 0.0)
                 reason_l = str(d.get("reason") or "").strip().lower()
                 if reason_l == "unit_test" or (
                     price in (45000.0, 50000.0, 55000.0, 65000.0)
@@ -218,7 +219,7 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
                     continue
 
                 action = str(d.get("action") or "").upper()
-                pnl_val = float(d.get("pnl") or 0.0) if has_pnl else 0.0
+                pnl_val = _safe_finite_float(d.get("pnl"), 0.0) if has_pnl else 0.0
                 is_close = ("CLOSE" in action) or (pnl_val != 0.0)
                 if is_close:
                     real_closes.append(
@@ -228,7 +229,7 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
                             "symbol": d.get("symbol") or "",
                             "action": d.get("action") or "",
                             "price": round(price, 4),
-                            "amount": round(float(d.get("amount") or 0.0), 6),
+                            "amount": round(amount, 6),
                             "pnl_usdt": round(pnl_val, 4),
                             "exchange_order_id": exch_id,
                         }

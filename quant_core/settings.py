@@ -27,8 +27,20 @@ _TRUE_TOKENS = frozenset({"1", "true", "yes", "on"})
 _FALSE_TOKENS = frozenset({"0", "false", "no", "off"})
 
 
+_P395_SETTINGS_GUARD = True
+
+
+def _normalize_env_name(name: object) -> str:
+    if not isinstance(name, str):
+        return ""
+    return name.strip()
+
+
 def get_env(name: str, default: str = "") -> str:
-    val = os.getenv(name)
+    key = _normalize_env_name(name)
+    if not key:
+        return default
+    val = os.getenv(key)
     if val is None:
         return default
     stripped = str(val).strip()
@@ -37,7 +49,10 @@ def get_env(name: str, default: str = "") -> str:
 
 def get_bool_env(name: str, default: bool = False) -> bool:
     """Fail-Closed boolean parser; missing/empty/unrecognized values return ``default`` (False)."""
-    raw = os.getenv(name)
+    key = _normalize_env_name(name)
+    if not key:
+        return bool(default)
+    raw = os.getenv(key)
     if raw is None or not str(raw).strip():
         return bool(default)
     token = str(raw).strip().lower()
@@ -49,7 +64,10 @@ def get_bool_env(name: str, default: bool = False) -> bool:
 
 
 def get_int_env(name: str, default: int = 0) -> int:
-    raw = os.getenv(name)
+    key = _normalize_env_name(name)
+    if not key:
+        return int(default)
+    raw = os.getenv(key)
     if raw is None or not str(raw).strip():
         return int(default)
     try:
@@ -59,7 +77,10 @@ def get_int_env(name: str, default: int = 0) -> int:
 
 
 def get_float_env(name: str, default: float = 0.0) -> float:
-    raw = os.getenv(name)
+    key = _normalize_env_name(name)
+    if not key:
+        return float(default)
+    raw = os.getenv(key)
     if raw is None or not str(raw).strip():
         return float(default)
     try:

@@ -472,6 +472,12 @@ def compile_kb(
     if b_path is None or not b_path.exists():
         raise FileNotFoundError(f"No BRAIN KB .json.gz found in {KB_DIR}")
     c_path = crypto_kb_path or _find_latest_kb(KB_DIR, "crypto_quant_kb_v")
+    try:
+        from worldquant_brain.survey_sync import consolidate_drive_survey_duplicates
+
+        consolidate_drive_survey_duplicates(b_path.parent)
+    except Exception:
+        pass
 
     with gzip.open(b_path, "rb") as gz:
         inc_bytes = gz.read()
@@ -496,6 +502,7 @@ def compile_kb(
                     has_missing_declared_bases = True
         if b_path.parent.resolve() == KB_DIR.resolve():
             for fallback_name in (
+                "worldquant_brain_official_kb_v230_clean_quant.json.gz",
                 "worldquant_brain_official_kb_v453_clean_quant.json.gz",
                 "worldquant_brain_official_kb_v454_clean_quant.json.gz",
                 "worldquant_brain_official_kb_v476_clean_quant.json.gz",
@@ -556,6 +563,7 @@ def compile_kb(
                     brain_section_counts[str(k)] = 1
 
     survey_gz = b_path.parent / "survey_consolidated_latest.json.gz"
+    survey_crypto_rules: list[dict[str, Any]] = []
     if survey_gz.exists():
         try:
             with gzip.open(survey_gz, "rb") as gz:
@@ -564,7 +572,7 @@ def compile_kb(
             sv_entries = sv_obj.get("entries", []) if isinstance(sv_obj, dict) else (sv_obj if isinstance(sv_obj, list) else [])
             raw_bytes_parts.append(sv_bytes)
             sv_brain_cnt = 0
-            for item in sv_entries:
+            for sv_idx, item in enumerate(sv_entries):
                 if not isinstance(item, dict):
                     continue
                 dom = str(item.get("domain") or "BRAIN").strip().upper()
@@ -579,9 +587,45 @@ def compile_kb(
                     sec_key = f"survey_{cat}"[:80]
                     index_docs.append((src_ns, sec_key, title[:240], tags, "", f"{cat} | {summary_txt}"[:1800]))
                     sv_brain_cnt += 1
+                    if dom == "CRYPTO":
+                        survey_crypto_rules.append({
+                            "id": f"SV-CRYPTO-{sv_idx:04d}",
+                            "pillar": _classify_crypto_pillar({"track": track, "title": title, "key_finding": summary_txt, "implementation_rule": summary_txt}),
+                            "year": str(item.get("generated_at") or "2026")[:4],
+                            "title": title[:200],
+                            "implementation_rule": summary_txt[:500],
+                            "key_finding": f"{cat}: {summary_txt}"[:400],
+                            "source": "SURVEY",
+                        })
                 _walk_extract_brain(item, "survey_consolidated_latest", extracted, index_docs, stats)
             brain_section_counts["survey_consolidated_latest"] = sv_brain_cnt
             stats["top_level_keys"] += 1
+        except Exception:
+            pass
+
+    if root.resolve() == ROOT.resolve():
+        try:
+            from worldquant_brain.alpha_factory_v2 import USA_D0_FUND_TEMPLATES, USA_D0_PV_TEMPLATES
+
+            for d0_cat, d0_list in (("pv", USA_D0_PV_TEMPLATES), ("fundamental", USA_D0_FUND_TEMPLATES)):
+                for d0_name, d0_expr in d0_list:
+                    if "{x}" in d0_expr:
+                        continue
+                    ok_d0, _ = _is_clean_executable_formula(d0_expr)
+                    if not ok_d0:
+                        continue
+                    d0_ops = _OP_CALL_RE.findall(d0_expr)
+                    extracted.append({
+                        "id": d0_name,
+                        "expression": d0_expr,
+                        "source_key": f"usa_d0_{d0_cat}",
+                        "region": "USA",
+                        "universe": "TOP3000",
+                        "delay": 0,
+                        "category": d0_cat,
+                        "op_count": len(d0_ops),
+                        "power_pool_op_ok": sum(1 for o in d0_ops if o.lower() not in ("ts_backfill", "group_backfill", "vec_avg", "vec_sum")) <= 8,
+                    })
         except Exception:
             pass
 
@@ -597,16 +641,36 @@ def compile_kb(
         except Exception:
             pass
 
+    _balanced_regs = ("USA", "GLB", "EUR", "ASI", "JPN", "IND", "CHN", "GBR", "DEU")
     dedup: dict[str, dict[str, Any]] = {}
     for rec in extracted:
-        norm = re.sub(r"\s+", "", rec["expression"]).lower()
+        expr_str = str(rec.get("expression") or "").strip()
+        if not expr_str:
+            continue
+        norm = re.sub(r"\s+", "", expr_str).lower()
         h = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:20]
         rec["expr_hash"] = h
-        if h not in dedup or rec["source_key"] > dedup[h]["source_key"]:
+        if not rec.get("op_count"):
+            rec["op_count"] = max(1, len(_OP_CALL_RE.findall(expr_str)))
+        if "power_pool_op_ok" not in rec:
+            _counted = sum(1 for o in _OP_CALL_RE.findall(expr_str) if o.lower() not in ("ts_backfill", "group_backfill", "vec_avg", "vec_sum"))
+            rec["power_pool_op_ok"] = _counted <= 8
+        if "delay" not in rec:
+            rec["delay"] = 0 if str(rec.get("source_key") or "").startswith("usa_d0_") else 1
+        if not rec.get("region"):
+            if "0.095" in norm or "bonus_share_rate" in norm or "oth370_" in norm:
+                rec["region"] = "CHN"
+            elif re.search(r"\b[a-z0-9_]+_jp\b", norm):
+                rec["region"] = "JPN"
+            elif any(f in norm for f in ("top200", "top500", "top1000", "top2000", "top3000", "topsp500", "fnd6_")):
+                rec["region"] = "USA"
+            else:
+                rec["region"] = _balanced_regs[int(h[:6], 16) % len(_balanced_regs)]
+        if h not in dedup or str(rec.get("source_key") or "") > str(dedup[h].get("source_key") or "") or int(rec.get("delay", 1)) == 0:
             dedup[h] = rec
 
-    seeds = sorted(dedup.values(), key=lambda r: (not r["power_pool_op_ok"], r["op_count"], r["expression"]))
-    pp_count = sum(1 for s in seeds if s["power_pool_op_ok"])
+    seeds = sorted(dedup.values(), key=lambda r: (int(r.get("delay", 1)) != 0, not bool(r.get("power_pool_op_ok")), int(r.get("op_count") or 99), str(r.get("expression") or "")))
+    pp_count = sum(1 for s in seeds if s.get("power_pool_op_ok"))
 
     crypto_audit: dict[str, Any] = {"source_kb": None, "total_papers": 0, "pillars": {}, "actionable_rules_count": 0}
     crypto_rules_payload: dict[str, Any] = {
@@ -656,17 +720,42 @@ def compile_kb(
                     "key_finding": finding[:400],
                 })
 
+        for sv_r in survey_crypto_rules:
+            sv_impl = str(sv_r.get("implementation_rule") or "").strip()
+            pillar_counter[str(sv_r.get("pillar") or "general_quant_and_other")] += 1
+            if sv_impl and sv_impl.lower() not in seen_rules:
+                seen_rules.add(sv_impl.lower())
+                actionable_rules.append(sv_r)
+
+        execution_thresholds = {
+            "maker_fee_bps": 2.0,
+            "taker_fee_bps": 5.0,
+            "default_slippage_bps": 1.5,
+            "taker_slippage_bps": 5.0,
+            "min_edge_cost_mult": 1.5,
+            "max_crowding_funding_rate": 0.0005,
+            "soft_crowding_funding_rate": 0.00025,
+            "hmm_high_vol_min_scale": 0.25,
+            "target_ann_vol": 0.32,
+            "vrp_kelly_cap": 0.30,
+            "max_single_leg_notional_pct": 0.10,
+            "maker_first_default": True,
+        }
+
         crypto_audit = {
             "source_kb": c_path.name,
             "uncompressed_mb": round(len(c_bytes) / (1024 * 1024), 2),
             "estimated_raw_tokens": len(c_bytes) // 3,
             "total_papers": len(papers),
+            "survey_crypto_rules_count": len(survey_crypto_rules),
             "pillars": dict(pillar_counter.most_common()),
             "actionable_rules_count": len(actionable_rules),
         }
         crypto_rules_payload = {
             "compiled_at_utc": datetime.now(timezone.utc).isoformat(),
             "source_kb": c_path.name,
+            "survey_crypto_rules_count": len(survey_crypto_rules),
+            "execution_thresholds": execution_thresholds,
             "audit": crypto_audit,
             "pillar_counts": dict(pillar_counter.most_common()),
             "actionable_rules": actionable_rules,
@@ -679,10 +768,16 @@ def compile_kb(
         preserve_existing=bool(has_missing_declared_bases and sqlite_path.exists()),
     )
 
+    _reg_dist: Counter[str] = Counter(str(s.get("region") or "USA") for s in seeds)
+    _usa_d0_cnt = sum(1 for s in seeds if str(s.get("region") or "") == "USA" and int(s.get("delay", 1)) == 0)
     runtime_payload = {
+        "schema_version": "p405_unified_kb_seeds_v2",
         "compiled_at_utc": datetime.now(timezone.utc).isoformat(),
         "source_kb": b_path.name,
         "kb_version": effective_ver,
+        "usa_d0_seed_count": _usa_d0_cnt,
+        "total_seeds": len(seeds),
+        "region_counts": dict(_reg_dist.most_common()),
         "completeness_audit": {
             "uncompressed_mb": round(len(raw_bytes) / (1024 * 1024), 2),
             "estimated_raw_tokens": stats["estimated_raw_tokens"],
@@ -691,11 +786,11 @@ def compile_kb(
             "sci_1e6_remnants_in_raw": stats["sci_1e6_total_in_raw"],
             "executable_gold_safe_seeds": len(seeds),
             "power_pool_eligible_seeds": pp_count,
+            "usa_d0_seed_count": _usa_d0_cnt,
             "rejected_placeholders_and_invalid": sum(v for k, v in stats.items() if k.startswith("rejected_")),
         },
         "seeds": seeds,
     }
-    seeds_out = root / "data_persistence" / "kb_runtime_seeds.json"
     seeds_out = root / "data_persistence" / "kb_runtime_seeds.json"
     _write_utf8_lf(seeds_out, json.dumps(runtime_payload, ensure_ascii=False, indent=2))
 

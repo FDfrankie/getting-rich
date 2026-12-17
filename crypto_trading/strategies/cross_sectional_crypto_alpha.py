@@ -40,11 +40,15 @@ class CrossSectionalCryptoAlpha:
         ic_threshold: float = 0.02,
         alpha_mode: str = "fib_trend_invvol",
         funding_z_window: int = 168,
-        target_ann_vol: float = 0.35,
+        target_ann_vol: float | None = None,
         bars_per_year: float = 2190.0,
         max_weight_per_asset: float = 0.25,
         long_short_quantile: float = 0.25,
     ) -> None:
+        from crypto_trading.risk_manager import load_crypto_kb_runtime_rules
+
+        _kb_cfg = load_crypto_kb_runtime_rules()
+        self._kb_rules = _kb_cfg
         self.benchmark_symbol = benchmark_symbol
         self.beta_window = int(beta_window)
         self.mom_window = int(mom_window)
@@ -54,7 +58,8 @@ class CrossSectionalCryptoAlpha:
         self.ic_threshold = max(0.0, float(ic_threshold))
         self.alpha_mode = str(alpha_mode or "fib_trend_invvol").strip().lower()
         self.funding_z_window = int(funding_z_window)
-        self.target_ann_vol = float(target_ann_vol)
+        _kb_vol = float(_kb_cfg.get("target_ann_vol", 0.32) or 0.32)
+        self.target_ann_vol = float(target_ann_vol if target_ann_vol is not None else _kb_vol)
         self.bars_per_year = float(bars_per_year)
         self.max_weight_per_asset = float(max_weight_per_asset)
         self.long_short_quantile = float(long_short_quantile)
@@ -88,7 +93,8 @@ class CrossSectionalCryptoAlpha:
             lows[sym] = pd.to_numeric(df["Low"], errors="coerce").fillna(c) if "Low" in df.columns else c
             if "funding_rate" in df.columns:
                 fr_raw = pd.to_numeric(df["funding_rate"], errors="coerce")
-                fr = fr_raw.where(fr_raw.abs() > 0.0005, 0.0)
+                _fr_deadband = float(self._kb_rules.get("max_crowding_funding_rate", 0.0005) or 0.0005)
+                fr = fr_raw.where(fr_raw.abs() > _fr_deadband, 0.0)
                 fr_z = (fr - fr.rolling(self.funding_z_window, min_periods=24).mean()) / (
                     fr.rolling(self.funding_z_window, min_periods=24).std(ddof=1) + 1e-8
                 )
@@ -299,7 +305,12 @@ class CrossSectionalStatArbRunner:
         alpha_mode: str | None = None,
     ) -> None:
         self.order_manager = order_manager
-        _env_edge = float(os.getenv("CRYPTO_STATARB_MIN_EDGE_BPS", "12.0") or "12.0")
+        from crypto_trading.risk_manager import load_crypto_kb_runtime_rules
+
+        _sa_kb = load_crypto_kb_runtime_rules()
+        self._kb_rules = _sa_kb
+        _kb_cost_floor_bps = (float(_sa_kb.get("maker_fee_bps", 2.0) or 2.0) * 2.0 + float(_sa_kb.get("default_slippage_bps", 1.5) or 1.5)) * float(_sa_kb.get("min_edge_cost_mult", 1.5) or 1.5)
+        _env_edge = float(os.getenv("CRYPTO_STATARB_MIN_EDGE_BPS", str(max(12.0, round(_kb_cost_floor_bps, 2)))) or "12.0")
         self.min_rebalance_edge_bps = max(0.0, float(min_rebalance_edge_bps if min_rebalance_edge_bps is not None else _env_edge))
         _env_sl = float(os.getenv("STATARB_LEG_STOP_LOSS_PCT", "0.025") or "0.025")
         self.leg_stop_loss_pct = max(0.015, min(0.25, float(leg_stop_loss_pct if leg_stop_loss_pct is not None else _env_sl)))
@@ -307,7 +318,8 @@ class CrossSectionalStatArbRunner:
         self.leg_take_profit_pct = max(0.04, min(0.50, float(leg_take_profit_pct if leg_take_profit_pct is not None else _env_tp)))
         _env_max_loss = float(os.getenv("STATARB_MAX_LEG_LOSS_USDT", "12.0") or "12.0")
         self.max_leg_loss_usdt = max(0.0, float(max_leg_loss_usdt if max_leg_loss_usdt is not None else _env_max_loss))
-        _env_leg_cap = float(os.getenv("STATARB_MAX_LEG_NOTIONAL_PCT", "0.10") or "0.10")
+        _kb_leg_cap = float(_sa_kb.get("max_single_leg_notional_pct", 0.10) or 0.10)
+        _env_leg_cap = float(os.getenv("STATARB_MAX_LEG_NOTIONAL_PCT", str(_kb_leg_cap)) or str(_kb_leg_cap))
         self.max_leg_notional_pct = max(0.03, min(0.25, float(_env_leg_cap)))
         excl = {self._norm_sym(s) for s in (excluded_symbols or ())}
         self.universe: tuple[str, ...] = tuple(

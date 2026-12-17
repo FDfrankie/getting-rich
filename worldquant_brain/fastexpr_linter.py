@@ -171,9 +171,8 @@ def lint_fastexpr(
     if _bare_op_vars:
         errors.append(f"FE04: bare operator token(s) used as variables: {sorted(_bare_op_vars)}")
         rules.append("FE04")
-    _non_alpha_re = re.compile(r"(?:_is_active\b|_filer\b|_status\b|_flag\b|transtime|msgtype|checksum)", re.IGNORECASE)
     for _id_tok in set(re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)):
-        if _non_alpha_re.search(_id_tok):
+        if _NON_ALPHA_EVENT_FIELD_RE.search(_id_tok):
             errors.append(f"FE04: non-alpha event/metadata field '{_id_tok}' rejected")
             rules.append("FE04")
 
@@ -330,6 +329,28 @@ def lint_fastexpr(
         )
         rules.append("FE21")
 
+    if sett:
+        _fe22_reg = str(sett.get("region") or "").strip().upper()
+        try:
+            _fe22_dly = int(sett.get("delay")) if sett.get("delay") is not None else 1
+        except (TypeError, ValueError):
+            _fe22_dly = 1
+        _fe22_toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
+        if "adj_net_income_median" in _fe22_toks:
+            errors.append("FE22: unavailable field 'adj_net_income_median' blocked")
+            rules.append("FE22")
+        if "bonus_share_rate" in _fe22_toks and (_fe22_reg != "CHN" or _fe22_dly == 0):
+            errors.append(f"FE22: 'bonus_share_rate' is only valid in CHN delay=1 (got {_fe22_reg} d={_fe22_dly})")
+            rules.append("FE22")
+        if "bookvalue_ps" in _fe22_toks and (_fe22_dly == 0 or _fe22_reg in {"CHN", "IND", "GBR", "DEU", "AMR"}):
+            errors.append(f"FE22: 'bookvalue_ps' unavailable for ({_fe22_reg}, delay={_fe22_dly})")
+            rules.append("FE22")
+        if _fe22_reg and _fe22_reg != "USA":
+            _usa_univ_hits = sorted(_fe22_toks & {"topsp500", "top200", "top500", "top1000", "top2000", "top3000"})
+            if _usa_univ_hits:
+                errors.append(f"FE22: USA universe flag(s) {_usa_univ_hits} invalid in region {_fe22_reg}")
+                rules.append("FE22")
+
     return {
         "ok": len(errors) == 0,
         "errors": errors,
@@ -347,6 +368,10 @@ def contains_turnover_wrapper(expr: str) -> bool:
     return bool(re.search(r"\b(?:ts_target_tvr_decay|hump)\s*\(", low))
 
 
+_NON_ALPHA_EVENT_FIELD_RE = re.compile(
+    r"(?:_is_active\b|_filer\b|_status\b|_flag\b|transtime|msgtype|checksum)",
+    re.IGNORECASE,
+)
 _UNIVERSE_FIELD_TOKEN_PATTERN = (
     r"(top200|top500|top1000|top2000|top3000|topsp500|minvol1m|illiquid_minvol1m|in_universe"
     r"|top_\d+_[a-z0-9_]*(?:grouping|cluster|univ)[a-z0-9_]*|[a-z0-9_]*_grouping_\d+(?:_clusters?)?)"

@@ -32,6 +32,9 @@ def _safe_db_float(value: Any) -> float | None:
         return None
 
 
+_P394_REPOSITORIES_GUARD = True
+
+
 def _sanitize_json_payload(value: Any) -> Any:
     if type(value).__module__ == "numpy" and hasattr(value, "item") and getattr(value, "ndim", 0) == 0:
         value = value.item()
@@ -39,6 +42,12 @@ def _sanitize_json_payload(value: Any) -> Any:
         return {str(k): _sanitize_json_payload(v) for k, v in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
         return [_sanitize_json_payload(v) for v in value]
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", errors="replace")
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     return value
@@ -65,7 +74,12 @@ class SQLiteRepository:
     _lock_guard = threading.Lock()
 
     def __init__(self, db_path: str | Path) -> None:
-        self.db_path = str(db_path)
+        if db_path is None:
+            raise ValueError("db_path must not be empty")
+        cleaned_path = str(db_path).strip()
+        if not cleaned_path:
+            raise ValueError("db_path must not be empty")
+        self.db_path = cleaned_path
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as conn, conn:
@@ -153,14 +167,18 @@ class SQLiteRepository:
             self._run_write_tx("release_advisory_lock", _tx)
 
     def upsert_alpha(self, alpha: Mapping[str, Any]) -> dict[str, Any]:
+        if not isinstance(alpha, Mapping):
+            raise ValueError("alpha must be a mapping")
         expr = str(alpha.get("expression") or "").strip()
         if not expr:
             raise ValueError("alpha expression must not be empty")
         expr_hash = str(alpha.get("expression_hash") or hashlib.sha256(expr.encode("utf-8")).hexdigest())
         alpha_id = str(alpha.get("alpha_id") or alpha.get("name") or f"alpha_{expr_hash[:12]}")
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        raw_uc = alpha.get("utility_components")
+        safe_uc = dict(raw_uc) if isinstance(raw_uc, Mapping) else {}
         utility_json = json.dumps(
-            _sanitize_json_payload(dict(alpha.get("utility_components") or {})),
+            _sanitize_json_payload(safe_uc),
             sort_keys=True,
             default=str,
             allow_nan=False,
@@ -251,8 +269,9 @@ class SQLiteRepository:
     ) -> str:
         event_id = uuid.uuid4().hex
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        safe_payload = dict(payload) if isinstance(payload, Mapping) else ({"raw": payload} if payload is not None else {})
         payload_json = json.dumps(
-            _sanitize_json_payload(dict(payload or {})),
+            _sanitize_json_payload(safe_payload),
             ensure_ascii=False,
             sort_keys=True,
             default=str,

@@ -15,7 +15,12 @@ def triple_barrier_outcomes(
     max_horizon: int = 20,
 ) -> pd.Series:
     """Causal Triple-Barrier labels (+1 TP hit first, -1 SL hit first, 0 vertical expiry)."""
-    if close.empty or len(events) == 0:
+    _p384_tb_marker = "P384_PRE_SCREEN_NULL_SERIES_GUARD"
+    if close is None or vol is None or events is None:
+        return pd.Series(dtype=int)
+    if not isinstance(close, pd.Series) or not isinstance(vol, pd.Series):
+        return pd.Series(dtype=int)
+    if close.empty or vol.empty or len(events) == 0:
         return pd.Series(dtype=int)
     if not close.index.is_unique:
         close = close[~close.index.duplicated(keep="last")]
@@ -87,6 +92,11 @@ def regime_split_sharpe_gate(
         else 0.50
     )
     _p337_marker = "P337_PRE_SCREEN_DUP_INDEX_GUARD"
+    _p384_rs_marker = "P384_PRE_SCREEN_REGIME_SPLIT_NULL_GUARD"
+    if not isinstance(strategy_returns, pd.Series) or not isinstance(market_vol, pd.Series):
+        return {"passed": False, "low_vol_sharpe": 0.0, "high_vol_sharpe": 0.0}
+    if strategy_returns.empty or market_vol.empty:
+        return {"passed": False, "low_vol_sharpe": 0.0, "high_vol_sharpe": 0.0}
     r_s = pd.to_numeric(strategy_returns, errors="coerce").rename("r")
     if not r_s.index.is_unique:
         r_s = r_s[~r_s.index.duplicated(keep="last")]

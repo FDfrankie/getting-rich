@@ -212,7 +212,10 @@ class MultiSymbolBotManager:
             return dict(getattr(self, "external_positions_notional", None) or {})
         self.external_positions_notional = ext
         if ext:
-            _logger.warning("Detected %d unmanaged external exchange positions: %s", len(ext), sorted(ext.keys()))
+            if any(abs(v) >= 20.0 for v in ext.values()):
+                _logger.warning("Detected %d unmanaged external exchange positions: %s", len(ext), sorted(ext.keys()))
+            else:
+                _logger.debug("Ignoring sub-$20 external exchange dust positions: %s", sorted(ext.keys()))
         return ext
 
     @property

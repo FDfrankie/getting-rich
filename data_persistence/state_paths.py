@@ -75,8 +75,16 @@ def _atomic_sqlite_backup(src_db: Path, dst_db: Path, *, timeout: float = 10.0) 
                 pass
 
 
-def is_cloud_synced_path(path: str | Path) -> bool:
-    s = os.path.abspath(str(path)).lower()
+_P394_STATE_PATHS_GUARD = True
+
+
+def is_cloud_synced_path(path: str | Path | None) -> bool:
+    if path is None:
+        return False
+    raw = str(path).strip()
+    if not raw:
+        return False
+    s = os.path.abspath(raw).lower()
     return any(tok in s for tok in ("google drive", "my drive", "我的雲端硬碟", "googledrive", "gdrive", "onedrive", "dropbox"))
 
 
@@ -88,7 +96,8 @@ def resolve_sqlite_path(
     local_state_dir: str | Path | None = None,
 ) -> str:
     """Return env override if set; otherwise use non-synced local dir on Windows cloud-synced repos."""
-    override = os.getenv(env_var, "").strip()
+    env_key = str(env_var).strip() if isinstance(env_var, str) else ""
+    override = os.getenv(env_key, "").strip() if env_key else ""
     if not override and env_var == "BRAIN_DB_PATH":
         override = os.getenv("ALPHA_VAULT_DB_PATH", "").strip()
     elif not override and env_var == "ALPHA_VAULT_DB_PATH":
@@ -110,7 +119,8 @@ def resolve_sqlite_path(
         return str(legacy)
 
     target_dir.mkdir(parents=True, exist_ok=True)
-    safe_default_name = Path(str(default_filename or "").strip()).name or legacy.name
+    raw_default = Path(str(default_filename or "").strip()).name if str(default_filename or "").strip() else ""
+    safe_default_name = raw_default if raw_default not in ("", ".", "..") else legacy.name
     target = target_dir / safe_default_name
     if not target.exists() and legacy.exists():
         try:
@@ -132,7 +142,9 @@ def backup_sqlite_to_drive(local_db_path: str | Path, backup_dir: str | Path, fi
     src_path = Path(raw_src)
     if not src_path.exists() or not src_path.is_file():
         return None
-    dest_dir = Path(backup_dir)
+    if backup_dir is None or not str(backup_dir).strip():
+        return None
+    dest_dir = Path(str(backup_dir).strip())
     raw_name = Path(str(filename).strip()).name if (filename and str(filename).strip()) else ""
     safe_name = raw_name if raw_name not in ("", ".", "..") else src_path.name
     dest_path = dest_dir / safe_name

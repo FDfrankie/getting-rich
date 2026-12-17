@@ -5,14 +5,23 @@ MANDATORY FIRST READ: AGENTS.md | docs/QUANT_OPS_RUNBOOK.md
 > **Single Source of Truth**: This file + [`docs/QUANT_OPS_RUNBOOK.md`](docs/QUANT_OPS_RUNBOOK.md) govern ALL AI agents (`agy`, Claude Code, Codex, Gemini) operating on `FDfrankie/getting-rich`. Keep all edits BOM-free UTF-8 with pure LF (`\n`).
 
 ## 1. AI Fast-Bootstrap (Read First Every Session)
-1. Inspect `_staging/` for pending `PATCH_P###_AUTO_*.md` or `install_p*.py`: apply ascending by `P###`, verify, and Delete-After-Apply.
-2. Check [`PATCH_REGISTRY.json`](PATCH_REGISTRY.json) (`head_applied_patch`, `next_patch_id`, `active_kb`), [`PROJECT_MANIFEST.json`](PROJECT_MANIFEST.json), and [`docs/QUANT_OPS_RUNBOOK.md`](docs/QUANT_OPS_RUNBOOK.md).
-3. Never open raw `.json.gz` KB files directly; query **100%** of all 5 namespaces (`brain`, `crypto`, `catalog`, `vault`, `reports`) in `< 50 ms`:
+1. **Python Interpreter on Windows**: Always use `C:\Users\mis\miniconda3\python.exe` (bare `python` may resolve to MSYS2 without `pytest`/quant deps).
+2. Inspect `_staging/` for pending `PATCH_P###_AUTO_*.md` or `install_p*.py`: apply ascending by `P###`, verify, and **Delete-After-Apply**.
+3. Check [`PATCH_REGISTRY.json`](PATCH_REGISTRY.json) (`head_applied_patch`, `next_patch_id`, `active_kb`), [`PROJECT_MANIFEST.json`](PROJECT_MANIFEST.json), and [`docs/QUANT_OPS_RUNBOOK.md`](docs/QUANT_OPS_RUNBOOK.md).
+4. Never open raw `.json.gz` KB files directly; query **100%** of all 5 namespaces (`brain`, `crypto`, `catalog`, `vault`, `reports`) in `< 50 ms`:
    ```powershell
-   python scripts/kb_pipeline.py query --q "<keywords>" --kb all --top 8
+   C:\Users\mis\miniconda3\python.exe scripts/kb_pipeline.py query --q "<keywords>" --kb all --top 8
    ```
 
-## 2. Unified AI Resource Map
+## 2. Live Runtime Snapshot & Architecture Constraints
+| Component | Live Mode / Tier | Key Constraints & Active Design |
+| :--- | :--- | :--- |
+| **WorldQuant BRAIN** | `GOLD` (`FJ10089`), 10 unlocked regions (`USA/EUR/GBR/GLB/IND/DEU/ASI/JPN/CHN/AMR`; `HKG/KOR/TWN` locked) | `85` live unlocked ops (`tail`/`pasteurize`/`regression_neut` capability-gated OFF unless unlocked; fallback: `winsorize`/`vector_neut`). Default daily cap via `.env` (`BRAIN_MAX_DAILY_SUBMISSIONS=1`), `8×10` Multi-Sim AIMD, `ASI/JPN` AI-pool batches capped `<= 5` to prevent `progress=0.35` timeouts. `FE21` blocks `Unit[Universe:1]`/`univ*`; `FE22` blocks `(region, delay)` invalid fields (`bonus_share_rate` CHN-D1 only, `bookvalue_ps` blocked in D0/non-covered regions). |
+| **15m Cloud AI Pool** | `ai_tuned_alphas/` (`ai_tuned_batch_*.json`) | Consumed at Priority `0.5` (`AI_TUNED_RESCUE`, FULL 10Y) via [`worldquant_brain/ai_tuned_pool_loader.py`](worldquant_brain/ai_tuned_pool_loader.py), deduped by `ai_tuned_ingest_history` + `afv2_quarantine`, and lint-gated (`FE01`–`FE22`). |
+| **Crypto Perpetuals** | `BINANCE_TESTNET` (`live_order_entry_approved=false`) | 4-strategy stack (`DonchianTrend4hStrategy`, `FibCondProbKLineStrategy`, `ConditionalProbRLStrategy`, `CrossSectionalStatArbRunner`) + `PositionLifecycleMixin` (`1.5%` hard SL cap) + `crypto_kb_runtime_rules.json` (`v67` + Survey thresholds). |
+| **LINE & WebUI** | Cloudflared Tunnel + Local `8789/8788` | Webhook (`scripts/line_webhook_server.py`), dynamic `.env` daily cap sync in `_build_profit_report`, Push 429 fallback to free Reply. |
+
+## 3. Unified AI Resource Map
 - **Local Runtime State & SQLite DBs (`C:\quant_envs\state\` / `QUANT_LOCAL_STATE_DIR`)**:
   - `C:\quant_envs\state\alpha_vault.db`: Verified alpha vault, candidate pool, submission quotas, failed checks, and `ai_tuned_ingest_history`.
   - `C:\quant_envs\state\crypto_testnet.db` & `C:\quant_envs\state\system_state.db`: Crypto Testnet / Live trade journal, orders, and PnL cohorts.
@@ -30,18 +39,18 @@ MANDATORY FIRST READ: AGENTS.md | docs/QUANT_OPS_RUNBOOK.md
   - [`scripts/line_ops_cli.py`](scripts/line_ops_cli.py) — Unified LINE Ops CLI (`tunnel` / `rich-menu` / `biometrics`).
   - [`scripts/headless_brain_miner.py`](scripts/headless_brain_miner.py), [`scripts/headless_crypto_bot.py`](scripts/headless_crypto_bot.py), [`scripts/line_webhook_server.py`](scripts/line_webhook_server.py).
 
-## 3. Non-Negotiable Safety Red Lines
+## 4. Non-Negotiable Safety Red Lines
 1. Workspace `.env` and `c:\quant_envs\secrets\.env` MAY be read/updated locally, NEVER deleted, logged/printed in plaintext, or committed/pushed to Git.
 2. NEVER delete `C:\quant_envs\state\*.db` or active KBs (`v230` + newest `v###` + `survey_consolidated_latest.json.gz` + `crypto_quant_kb_v67.json.gz`); NEVER store `.db`/`.sqlite` in cloud-synced folders.
 3. NEVER set `BRAIN_AUTO_SUBMIT_ENABLED=false`; NEVER set `live_order_entry_approved=true` without explicit owner confirmation.
 4. NEVER run `git add -A` or `git add .`; always stage explicit paths and write JSON/scripts/docs as **BOM-free UTF-8 with pure LF (`\n`)**.
-5. **Windows Task Scheduler Single-Instance Restart Rule**: Before restarting `Quant_BrainMiner`, `Quant_CryptoBot`, `Quant_LineWebhook`, or `Quant_LineTunnel`, query `Get-CimInstance Win32_Process` filtered by `CommandLine` and terminate lingering `python.exe` child processes first.
+5. **Windows Task Scheduler Single-Instance Restart Rule**: Before restarting `Quant_BrainMiner`, `Quant_CryptoBot`, `Quant_LineWebhook`, or `Quant_LineTunnel`, query `Get-CimInstance Win32_Process` filtered by `Name -match '^python' -and CommandLine` (NEVER match unguarded `CommandLine` against your own PowerShell wrapper!) and terminate lingering `python.exe` child processes first.
 
-## 4. Verification Gate
+## 5. Verification Gate
 ```powershell
-python -B -m pytest -o cache_dir=C:\quant_envs\runtime\pytest_cache tests -m "not live and not brain_live and not binance_testnet_live and not bitunix_live and not e2e" -q
-python -B scripts/quant_ops_cli.py manifest --check
-python -B scripts/quant_ops_cli.py verify
+C:\Users\mis\miniconda3\python.exe -B -m pytest -o cache_dir=C:\quant_envs\runtime\pytest_cache tests -m "not live and not brain_live and not binance_testnet_live and not bitunix_live and not e2e" -q
+C:\Users\mis\miniconda3\python.exe -B scripts/quant_ops_cli.py manifest --check
+C:\Users\mis\miniconda3\python.exe -B scripts/quant_ops_cli.py verify
 ```
 
 ## Code Comment Policy (NO_CODE_COMMENTS_RULE)

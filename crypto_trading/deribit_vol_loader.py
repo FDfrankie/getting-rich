@@ -40,6 +40,8 @@ def _prune_cache(cache: dict[str, tuple[float, dict[str, Any]]], now_mono: float
 def _to_utc_datetime(ts: Any = None) -> datetime:
     if ts is None:
         return datetime.now(timezone.utc)
+    if isinstance(ts, bool):
+        raise ValueError("boolean timestamp")
     if isinstance(ts, datetime):
         return ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts.astimezone(timezone.utc)
     if hasattr(ts, "to_pydatetime"):
@@ -47,6 +49,8 @@ def _to_utc_datetime(ts: Any = None) -> datetime:
         return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
     if isinstance(ts, (int, float)):
         num = float(ts)
+        if not math.isfinite(num):
+            raise ValueError("non-finite timestamp")
         if num > 1e12:
             num /= 1000.0
         return datetime.fromtimestamp(num, tz=timezone.utc)
@@ -55,6 +59,14 @@ def _to_utc_datetime(ts: Any = None) -> datetime:
         s = s[:-1] + "+00:00"
     dt = datetime.fromisoformat(s)
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def _safe_utc_datetime(ts: Any = None) -> datetime:
+    _p380_marker = "P380_DERIBIT_NOW_FALLBACK_GUARD"
+    try:
+        return _to_utc_datetime(ts)
+    except Exception:
+        return datetime.now(timezone.utc)
 
 
 def is_friday_expiry_gamma_window(ts: Any = None, *, window_hours: float = 2.0) -> bool:
@@ -86,7 +98,8 @@ def fetch_deribit_dvol_snapshot(
     if ccy not in ("BTC", "ETH"):
         ccy = "BTC"
     expiry_win = is_friday_expiry_gamma_window(now)
-    _hour_bucket = int(_to_utc_datetime(now).timestamp() // 3600)
+    _anchor_dt = _safe_utc_datetime(now)
+    _hour_bucket = int(_anchor_dt.timestamp() // 3600)
     cache_key = f"{ccy}_{_hour_bucket}" 
     now_mono = time.monotonic()
     eff_ttl = max(1.0, float(ttl_sec))
@@ -181,7 +194,7 @@ def fetch_deribit_25d_skew_snapshot(
     ccy = str(currency or "BTC").strip().upper()
     if ccy not in ("BTC", "ETH"):
         ccy = "BTC"
-    _hour_bucket = int(_to_utc_datetime(now).timestamp() // 3600)
+    _hour_bucket = int(_safe_utc_datetime(now).timestamp() // 3600)
     cache_key = f"{ccy}_{_hour_bucket}"
     now_mono = time.monotonic()
     eff_ttl = max(1.0, float(ttl_sec))

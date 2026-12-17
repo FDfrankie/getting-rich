@@ -36,7 +36,8 @@ def compute_conformal_var_leverage_cap(
     import numpy as np
 
     _cvar_vals = []
-    if returns_series is not None:
+    _p403_cvar_marker = "P403_RISK_ALLOCATOR_STR_SERIES_GUARD"
+    if returns_series is not None and not isinstance(returns_series, (str, bytes)):
         try:
             for _item in returns_series:
                 if _is_finite_number(_item):
@@ -124,8 +125,23 @@ def apply_correlation_discount(
             "correlated_peers": [],
             "error": "NON_FINITE_INPUT",
         }
+    _P397_RISK_ALLOCATOR_GUARD = True
     req = max(0.0, float(requested_notional))
     corr_threshold = max(-1.0, min(1.0, float(corr_threshold)))
+    if corr_matrix is not None and not isinstance(corr_matrix, Mapping):
+        return {
+            "adjusted_notional": 0.0,
+            "discount_factor": 0.0,
+            "correlated_peers": [],
+            "error": "INVALID_CORR_MATRIX",
+        }
+    if active_positions is not None and not isinstance(active_positions, Mapping):
+        return {
+            "adjusted_notional": 0.0,
+            "discount_factor": 0.0,
+            "correlated_peers": [],
+            "error": "INVALID_ACTIVE_POSITIONS",
+        }
     if not corr_matrix or not active_positions:
         return {"adjusted_notional": req, "discount_factor": 1.0, "correlated_peers": []}
 
@@ -259,6 +275,8 @@ class PortfolioRiskAllocator:
         norm_sym = _normalize_symbol(symbol)
         if not norm_sym:
             return PortfolioAllocationDecision(False, symbol, 0.0, "EMPTY_SYMBOL")
+        if active_positions_notional is not None and not isinstance(active_positions_notional, Mapping):
+            return PortfolioAllocationDecision(False, symbol, 0.0, "INVALID_ACTIVE_POSITIONS")
         norm_positions: dict[str, float] = {}
         for k, v in (active_positions_notional or {}).items():
             if not _is_finite_number(v):
@@ -266,6 +284,8 @@ class PortfolioRiskAllocator:
             nk = _normalize_symbol(k)
             norm_positions[nk] = norm_positions.get(nk, 0.0) + float(v)
 
+        if corr_matrix is not None and not isinstance(corr_matrix, Mapping):
+            return PortfolioAllocationDecision(False, symbol, 0.0, "INVALID_CORR_MATRIX")
         if corr_matrix:
             for row in corr_matrix.values():
                 if not isinstance(row, Mapping):
@@ -344,7 +364,16 @@ class PortfolioRiskAllocator:
             return PortfolioAllocationDecision(False, symbol, 0.0, "ZERO_EQUITY")
 
         open_syms = {k for k, v in norm_positions.items() if abs(v) >= DEFAULT_DUST_NOTIONAL_USDT}
-        _exempt_iter = [slot_exempt_symbols] if isinstance(slot_exempt_symbols, str) else (slot_exempt_symbols or ())
+        _p403_exempt_marker = "P403_RISK_ALLOCATOR_EXEMPT_ITER_GUARD"
+        if isinstance(slot_exempt_symbols, str):
+            _exempt_iter = [slot_exempt_symbols]
+        elif isinstance(slot_exempt_symbols, (bytes, bytearray)) or slot_exempt_symbols is None:
+            _exempt_iter = ()
+        else:
+            try:
+                _exempt_iter = list(slot_exempt_symbols)
+            except TypeError:
+                _exempt_iter = ()
         _slot_exempt = {_normalize_symbol(s) for s in _exempt_iter if str(s or '').strip()}
         counted_open_syms = {k for k in open_syms if k not in _slot_exempt}
         if norm_sym not in open_syms and norm_sym not in _slot_exempt and len(counted_open_syms) >= self.max_open_positions:
@@ -407,11 +436,18 @@ def compute_hrp_herc_weights(
     max_weight: float = 0.65,
 ) -> dict[str, float]:
     """Inverse-variance / HRP-style regularized allocation with linear-to-diagonal covariance shrinkage."""
-    clean_matrix = {
-        s: [float(x) for x in vals if _is_finite_number(x)]
-        for s, vals in (returns_matrix or {}).items()
-        if vals
-    }
+    _p380_marker = "P380_HRP_ARRAY_TRUTHINESS_GUARD"
+    _p403_hrp_marker = "P403_RISK_ALLOCATOR_HRP_MAPPING_GUARD"
+    if not isinstance(returns_matrix, Mapping):
+        return {}
+    clean_matrix: dict[str, list[float]] = {}
+    for s, vals in returns_matrix.items():
+        if vals is None or isinstance(vals, (str, bytes)):
+            continue
+        try:
+            clean_matrix[s] = [float(x) for x in vals if _is_finite_number(x)]
+        except TypeError:
+            continue
     symbols = [s for s, vals in clean_matrix.items() if len(vals) >= 5]
     if not symbols:
         return {}
@@ -502,20 +538,27 @@ def compute_wasserstein_cvar_cap(
     ):
         return 0.20
     side_sign = -1.0 if str(proposed_side or "LONG").strip().upper() in ("SHORT", "SELL") else 1.0
+    _p403_wass_marker = "P403_RISK_ALLOCATOR_WASS_ITER_ALPHA_GUARD"
+    alpha_f = min(1.0, float(alpha))
     vals_list: list[float] = []
-    for x in (returns_series if returns_series is not None else ()):
-        if x is None or isinstance(x, bool):
-            continue
+    if returns_series is not None and not isinstance(returns_series, (str, bytes)):
         try:
-            fx = float(x)
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(fx):
-            vals_list.append(side_sign * fx)
+            _wass_iter = iter(returns_series)
+        except TypeError:
+            _wass_iter = iter(())
+        for x in _wass_iter:
+            if x is None or isinstance(x, bool):
+                continue
+            try:
+                fx = float(x)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(fx):
+                vals_list.append(side_sign * fx)
     vals = sorted(vals_list)
     if len(vals) < 10:
         return 1.0
-    k = max(1, int(len(vals) * float(alpha)))
+    k = min(len(vals), max(1, int(len(vals) * alpha_f)))
     emp_cvar = abs(min(0.0, sum(vals[:k]) / k))
     robust_cvar = emp_cvar + float(epsilon) / max(1e-6, float(alpha))
     if not math.isfinite(robust_cvar):

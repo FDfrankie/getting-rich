@@ -27,8 +27,13 @@ class MultiEnginePortfolioStats:
     defensive_throttle_bars: int
 
 
+_P397_MULTI_ENGINE_ALLOCATOR_GUARD = True
+
+
 def compute_inverse_vol_hrp_weights(returns_df: pd.DataFrame) -> dict[str, float]:
     """Compute correlation-discounted inverse-volatility weights summing to 1.0."""
+    if not isinstance(returns_df, pd.DataFrame):
+        return {}
     if not returns_df.columns.is_unique:
         returns_df = returns_df.loc[:, ~returns_df.columns.duplicated(keep="last")]
     cols = list(returns_df.columns)
@@ -37,8 +42,9 @@ def compute_inverse_vol_hrp_weights(returns_df: pd.DataFrame) -> dict[str, float
     if len(cols) == 1:
         return {cols[0]: 1.0}
     clean_df = returns_df.apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+    _p403_vol_marker = "P403_MULTI_ENGINE_INF_VOL_GUARD"
     raw_vols = clean_df.std(ddof=1)
-    active_mask = raw_vols.notna() & (raw_vols > 1e-12)
+    active_mask = raw_vols.notna() & np.isfinite(raw_vols) & (raw_vols > 1e-12)
     def _reconcile_weights(raw_map: dict[str, float]) -> dict[str, float]:
         if not raw_map:
             return {}
@@ -80,10 +86,20 @@ def optimize_multi_engine_portfolio(
         return MultiEnginePortfolioStats({}, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
     clean_cols: dict[str, pd.Series] = {}
     for k, v in engine_returns.items():
-        s = pd.to_numeric(v, errors="coerce")
-        if isinstance(s, pd.Series) and not s.index.is_unique:
+        if v is None or isinstance(v, (str, bytes, pd.DataFrame)) or np.isscalar(v):
+            continue
+        try:
+            s = pd.Series(v) if not isinstance(v, pd.Series) else v
+            s = pd.to_numeric(s, errors="coerce")
+        except Exception:
+            continue
+        if not isinstance(s, pd.Series):
+            continue
+        if not s.index.is_unique:
             s = s[~s.index.duplicated(keep="last")]
         clean_cols[str(k)] = s
+    if not clean_cols:
+        return MultiEnginePortfolioStats({}, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
     df = (
         pd.DataFrame(clean_cols)
         .replace([np.inf, -np.inf], np.nan)
@@ -139,12 +155,14 @@ def optimize_multi_engine_portfolio(
             eff_lev = gross_lev * def_scale if in_def else gross_lev
             if in_def:
                 def_bars += 1
-            pr = max(-0.95, eff_lev * float(r))
+            _p403_sim_marker = "P403_MULTI_ENGINE_SIM_OVERFLOW_GUARD"
+            pr = min(10.0, max(-0.95, eff_lev * float(r)))
             port_rets[i] = pr
-            eq *= (1.0 + pr)
+            next_eq = eq * (1.0 + pr)
+            eq = min(1e12, next_eq) if math.isfinite(next_eq) else 1e12
             if eq > peak:
                 peak = eq
-            dd = (1.0 - eq / peak) * 100.0
+            dd = (1.0 - eq / peak) * 100.0 if (peak > 0.0 and math.isfinite(eq)) else 0.0
             if dd > max_dd:
                 max_dd = dd
         tot_ret_pct = (eq - 1.0) * 100.0

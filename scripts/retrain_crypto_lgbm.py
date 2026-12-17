@@ -16,25 +16,33 @@ if str(ROOT) not in sys.path:
 from crypto_trading.ml_trainer import crypto_lgbm_is_stale, retrain_crypto_lgbm_shadow
 
 
+_P388_MARKER = "p388_crypto_scripts_input_and_json_guard"
+
+
 def _sanitize_json(obj: Any) -> Any:
     if hasattr(obj, "item") and callable(getattr(obj, "item")):
         try:
             obj = obj.item()
         except Exception:
             pass
+    if obj is None or isinstance(obj, (bool, str, int)):
+        return obj
     if isinstance(obj, Path):
         return str(obj)
-    if isinstance(obj, bool):
-        return obj
+    if isinstance(obj, (bytes, bytearray)):
+        return obj.decode("utf-8", errors="replace")
+    if hasattr(obj, "isoformat") and callable(getattr(obj, "isoformat")):
+        try:
+            return obj.isoformat()
+        except Exception:
+            pass
     if isinstance(obj, float):
         return obj if math.isfinite(obj) else None
-    if isinstance(obj, int):
-        return obj
     if isinstance(obj, dict):
         return {str(k): _sanitize_json(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple, set, frozenset)):
         return [_sanitize_json(v) for v in obj]
-    return obj
+    return str(obj)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -45,8 +53,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=ROOT, help="Override project root directory")
     args = parser.parse_args(argv)
 
-    if not math.isfinite(args.max_age_days) or args.max_age_days <= 0:
-        print(json.dumps({"ok": False, "error": "invalid_max_age_days"}, ensure_ascii=False), file=sys.stderr)
+    if isinstance(args.max_age_days, bool) or not math.isfinite(args.max_age_days) or args.max_age_days <= 0:
+        print(json.dumps({"ok": False, "error": "invalid_max_age_days"}, ensure_ascii=False, allow_nan=False), file=sys.stderr)
         return 2
 
     target_root = Path(args.root).resolve()

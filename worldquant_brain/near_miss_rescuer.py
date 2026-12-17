@@ -157,15 +157,27 @@ def build_near_miss_rescue_mutations(
         else:
             out.append({"strategy": "check_trunc03_altneut", "expression": expr, "neutralization": alt_neut, "truncation": 0.03})
         if "CONCENTRAT" in reason_u and "tail(" not in expr.lower() and reg_u == "USA":
+            from worldquant_brain.shared_constants import is_tail_unlocked
+
             _tail_inner = expr if "vector_neut(" in expr.lower() else f"winsorize(rank({expr}), std=2.5)"
-            out.append(
-                {
-                    "strategy": "check_tail_trunc025",
-                    "expression": f"tail({_tail_inner}, lower=-0.02, upper=0.02, newval=0)",
-                    "neutralization": "SECTOR",
-                    "truncation": 0.025,
-                }
-            )
+            if is_tail_unlocked():
+                out.append(
+                    {
+                        "strategy": "check_tail_trunc025",
+                        "expression": f"tail({_tail_inner}, lower=-0.02, upper=0.02, newval=0)",
+                        "neutralization": "SECTOR",
+                        "truncation": 0.025,
+                    }
+                )
+            else:
+                out.append(
+                    {
+                        "strategy": "check_winsor_trunc025",
+                        "expression": f"winsorize(rank({_tail_inner}), std=2.5)",
+                        "neutralization": "SECTOR",
+                        "truncation": 0.025,
+                    }
+                )
         if any(k in reason_u for k in ("LADDER", "2Y_SHARPE", "ROBUST", "SUB_UNIVERSE")):
             if "ts_decay_linear(" not in expr.lower() and not _has_tvr_wrap:
                 out.append({"strategy": "check_ladder_decay8", "expression": f"ts_decay_linear(({expr}), 8)", "neutralization": "INDUSTRY", "decay": 8})

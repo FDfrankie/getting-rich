@@ -30,6 +30,7 @@ from typing import Any
 LINE_PUSH_ENDPOINT = "https://api.line.me/v2/bot/message/push"
 TAIPEI_TZ = timezone(timedelta(hours=8))
 DEFAULT_BRAIN_LOGIN_URL = "https://platform.worldquantbrain.com/"
+_P399_LINE_NOTIFIER_GUARD = True
 
 
 def _parse_iso_utc(raw: str | None) -> datetime | None:
@@ -48,6 +49,8 @@ def _parse_iso_utc(raw: str | None) -> datetime | None:
 
 
 def _parse_hhmm(raw: str) -> tuple[int, int] | None:
+    if not isinstance(raw, str):
+        return None
     parts = raw.strip().split(":")
     if len(parts) != 2:
         return None
@@ -77,11 +80,12 @@ def is_quiet_hours(
     quiet_hours_spec: str | None = None,
 ) -> bool:
     """Return True if now_local (default Taipei UTC+8) falls inside quiet hours (e.g. '01:00-08:00')."""
-    spec = (
+    raw_spec = (
         quiet_hours_spec
         if quiet_hours_spec is not None
         else os.getenv("LINE_QUIET_HOURS", "01:00-08:00")
-    ).strip()
+    )
+    spec = str(raw_spec).strip()
     if not spec or spec.upper() in ("OFF", "NONE", "FALSE", "0"):
         return False
     if "-" not in spec:
@@ -117,12 +121,14 @@ def send_line_push_message(
     timeout: float = 10.0,
 ) -> dict[str, Any]:
     """Send a text push message via LINE Messaging API v2. Safe no-op if credentials are unset."""
-    token = (
+    raw_token = (
         channel_access_token
         if channel_access_token is not None
         else os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "")
-    ).strip()
-    uid = (user_id if user_id is not None else os.getenv("LINE_USER_ID", "")).strip()
+    )
+    token = raw_token.strip() if isinstance(raw_token, str) else ""
+    raw_uid = user_id if user_id is not None else os.getenv("LINE_USER_ID", "")
+    uid = raw_uid.strip() if isinstance(raw_uid, str) else ""
     if not token or not uid:
         return {"ok": False, "skipped": True, "reason": "LINE_NOT_CONFIGURED"}
 
@@ -149,11 +155,14 @@ def send_line_push_message(
         },
         method="POST",
     )
-    try:
-        t_val = float(timeout)
-        safe_timeout = min(max(1.0, t_val), 30.0) if math.isfinite(t_val) else 10.0
-    except (TypeError, ValueError):
+    if isinstance(timeout, bool):
         safe_timeout = 10.0
+    else:
+        try:
+            t_val = float(timeout)
+            safe_timeout = min(max(1.0, t_val), 30.0) if math.isfinite(t_val) else 10.0
+        except (TypeError, ValueError, OverflowError):
+            safe_timeout = 10.0
     try:
         with urllib.request.urlopen(req, timeout=safe_timeout) as resp:
             status = int(getattr(resp, "status", 200))

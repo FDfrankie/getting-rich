@@ -98,15 +98,20 @@ class BacktestEngine:
                 "signal_delay": self.fee_schedule.delay_bars,
                 "data_source": data_source or getattr(df, "data_source", self.fee_schedule.source),
             }
-        close = df["Close"]
-        signal = df["signal"]
+        _p382_marker = "P382_BACKTEST_NUMERIC_COERCION_GUARD"
+        close = pd.to_numeric(df["Close"], errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
+        signal = pd.to_numeric(df["signal"], errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
         source_name = data_source or getattr(df, "data_source", self.fee_schedule.source)
 
-        market_returns = close.pct_change(fill_method=None).fillna(0)
+        market_returns = close.pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
-        delay = max(1, int(self.fee_schedule.delay_bars))
-        strategy_pos = signal.shift(delay).fillna(0)
+        raw_delay = self.fee_schedule.delay_bars
+        try:
+            delay = 1 if isinstance(raw_delay, bool) else max(1, int(float(raw_delay)))
+        except (TypeError, ValueError, OverflowError):
+            delay = 1
+        strategy_pos = signal.shift(delay).fillna(0.0)
 
         turnover = (strategy_pos - strategy_pos.shift(1).fillna(0)).abs()
 
@@ -130,7 +135,11 @@ class BacktestEngine:
         gross_returns = (strategy_pos * market_returns).replace([np.inf, -np.inf], 0.0).fillna(0.0)
         net_returns = (gross_returns - total_friction_cost).replace([np.inf, -np.inf], 0.0).fillna(0.0)
 
-        safe_cap = float(self.initial_capital) if math.isfinite(float(self.initial_capital)) and float(self.initial_capital) > 0.0 else 10000.0
+        try:
+            _cap_f = 0.0 if isinstance(self.initial_capital, bool) else float(self.initial_capital)
+        except (TypeError, ValueError):
+            _cap_f = 0.0
+        safe_cap = _cap_f if math.isfinite(_cap_f) and _cap_f > 0.0 else 10000.0
         gross_equity = (1.0 + gross_returns).clip(lower=0.0).cumprod() * safe_cap
         net_equity = (1.0 + net_returns).clip(lower=0.0).cumprod() * safe_cap
 

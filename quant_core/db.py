@@ -20,14 +20,43 @@ from typing import Any, Callable, Iterator, TypeVar
 _UNSET = object()
 
 
+_P395_DB_GUARD = True
+
+
 def _safe_timeout_seconds(timeout: Any, *, default: float = 15.0) -> float:
+    if isinstance(timeout, bool):
+        return default
     try:
         val = float(timeout)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     if not math.isfinite(val):
         return default
-    return max(0.1, val)
+    return min(max(0.1, val), 300.0)
+
+
+def _safe_retry_count(max_retries: Any, *, default: int = 5) -> int:
+    if isinstance(max_retries, bool):
+        return default
+    try:
+        val = float(max_retries)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(val):
+        return default
+    return max(1, min(50, int(val)))
+
+
+def _safe_base_delay(base_delay: Any, *, default: float = 0.08) -> float:
+    if isinstance(base_delay, bool):
+        return default
+    try:
+        val = float(base_delay)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(val) or val < 0.0:
+        return default
+    return min(val, 5.0)
 
 _logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -52,10 +81,13 @@ _TRANSIENT_SQLITE_TOKENS: tuple[str, ...] = (
 )
 
 
-def is_cloud_sync_path(db_path: str) -> bool:
-    if not db_path or db_path == ":memory:":
+def is_cloud_sync_path(db_path: str | None) -> bool:
+    if db_path is None:
         return False
-    low = os.path.abspath(str(db_path)).lower()
+    raw = str(db_path).strip()
+    if not raw or raw == ":memory:":
+        return False
+    low = os.path.abspath(raw).lower()
     return any(tok in low for tok in _CLOUD_SYNC_TOKENS)
 
 
@@ -114,7 +146,8 @@ def open_managed_connection(
     readonly: bool = False,
 ) -> sqlite3.Connection:
     """Open and configure a SQLite connection with WAL + busy_timeout + retry protection."""
-    target = str(db_path or ":memory:")
+    raw_target = str(db_path).strip() if db_path is not None else ""
+    target = raw_target if raw_target else ":memory:"
     uri = False
     if readonly and target != ":memory:":
         if target.startswith("file:"):
@@ -132,8 +165,9 @@ def open_managed_connection(
             os.makedirs(parent, exist_ok=True)
 
     safe_timeout = _safe_timeout_seconds(timeout, default=15.0)
+    safe_delay = _safe_base_delay(base_delay, default=0.08)
     last_exc: Exception | None = None
-    attempts = max(1, int(max_retries))
+    attempts = _safe_retry_count(max_retries, default=5)
     for attempt in range(attempts):
         conn: sqlite3.Connection | None = None
         try:
@@ -168,7 +202,7 @@ def open_managed_connection(
                     _logger.debug("quant_core.db failed-open close skipped: %s", close_exc)
             if not is_transient_sqlite_error(exc) or attempt >= attempts - 1:
                 raise
-            sleep_s = base_delay * (2 ** attempt) + random.uniform(0.0, 0.03)
+            sleep_s = safe_delay * (2 ** attempt) + random.uniform(0.0, 0.03)
             time.sleep(sleep_s)
     if last_exc is not None:
         raise last_exc
@@ -201,10 +235,12 @@ def managed_connection(
         row_factory=row_factory,
         readonly=readonly,
     )
+    safe_attempts = _safe_retry_count(max_retries, default=5)
+    safe_delay = _safe_base_delay(base_delay, default=0.08)
     try:
         if not readonly:
             _begin_sql = "BEGIN IMMEDIATE" if immediate_write else "BEGIN"
-            for _attempt in range(max(1, int(max_retries))):
+            for _attempt in range(safe_attempts):
                 try:
                     conn.execute(_begin_sql)
                     break
@@ -212,12 +248,12 @@ def managed_connection(
                     _msg_l = str(_op_err).lower()
                     if not is_transient_sqlite_error(_op_err) and "locked" not in _msg_l and "busy" not in _msg_l:
                         raise
-                    if _attempt >= max(1, int(max_retries)) - 1:
+                    if _attempt >= safe_attempts - 1:
                         raise
-                    time.sleep(base_delay * (2 ** _attempt) + random.uniform(0.0, 0.03))
+                    time.sleep(safe_delay * (2 ** _attempt) + random.uniform(0.0, 0.03))
         yield conn
         if not readonly and conn.in_transaction:
-            for _c_attempt in range(max(1, int(max_retries))):
+            for _c_attempt in range(safe_attempts):
                 try:
                     conn.execute("COMMIT")
                     break
@@ -225,9 +261,9 @@ def managed_connection(
                     _msg_l = str(_commit_err).lower()
                     if not is_transient_sqlite_error(_commit_err) and "locked" not in _msg_l and "busy" not in _msg_l:
                         raise
-                    if _c_attempt >= max(1, int(max_retries)) - 1:
+                    if _c_attempt >= safe_attempts - 1:
                         raise
-                    time.sleep(base_delay * (2 ** _c_attempt) + random.uniform(0.0, 0.03))
+                    time.sleep(safe_delay * (2 ** _c_attempt) + random.uniform(0.0, 0.03))
     except Exception:
         if not readonly and conn.in_transaction:
             try:
@@ -254,7 +290,8 @@ def execute_with_retry(
 ) -> T:
     """Execute ``fn(conn)`` inside ``managed_connection`` with transient SQLite retry."""
     last_exc: Exception | None = None
-    attempts = max(1, int(max_retries))
+    attempts = _safe_retry_count(max_retries, default=5)
+    safe_delay = _safe_base_delay(base_delay, default=0.08)
     for attempt in range(attempts):
         try:
             with managed_connection(
@@ -269,7 +306,7 @@ def execute_with_retry(
             last_exc = exc
             if not is_transient_sqlite_error(exc) or attempt >= attempts - 1:
                 raise
-            sleep_s = base_delay * (2 ** attempt) + random.uniform(0.0, 0.03)
+            sleep_s = safe_delay * (2 ** attempt) + random.uniform(0.0, 0.03)
             time.sleep(sleep_s)
     if last_exc is not None:
         raise last_exc

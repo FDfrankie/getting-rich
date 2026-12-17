@@ -47,10 +47,24 @@ class SSRFBlockedError(requests.RequestException):
     """Raised when a webhook target fails DNS-pinning or non-global IP SSRF checks."""
 
 
+_P389_MARKER = "p389_governance_and_alert_manager_guard"
+
+
 class AlertSeverity(str, Enum):
     INFO = "INFO"
     WARNING = "WARNING"
     CRITICAL = "CRITICAL"
+
+
+def _coerce_severity(severity: AlertSeverity | str | None) -> AlertSeverity:
+    if isinstance(severity, AlertSeverity):
+        return severity
+    if isinstance(severity, str):
+        norm = severity.strip().upper()
+        for member in AlertSeverity:
+            if member.value == norm:
+                return member
+    return AlertSeverity.WARNING
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,7 +268,8 @@ class AlertManager:
             if cooldown_seconds is None
             else _safe_nonneg_float(cooldown_seconds, self.cooldown_seconds)
         )
-        key = f"{severity.value}:{category}"
+        sev = _coerce_severity(severity)
+        key = f"{sev.value}:{category}"
         with self._lock:
             last = self._last_sent.get(key)
             if not force and last is not None and (ts - last) < eff_cooldown:
@@ -277,7 +292,8 @@ class AlertManager:
             if cooldown_seconds is None
             else _safe_nonneg_float(cooldown_seconds, self.cooldown_seconds)
         )
-        key = f"{severity.value}:{category}"
+        sev = _coerce_severity(severity)
+        key = f"{sev.value}:{category}"
         with self._lock:
             if key in self._inflight:
                 return False
@@ -288,7 +304,8 @@ class AlertManager:
         return True
 
     def release_inflight(self, category: str, *, severity: AlertSeverity = AlertSeverity.WARNING) -> None:
-        key = f"{severity.value}:{category}"
+        sev = _coerce_severity(severity)
+        key = f"{sev.value}:{category}"
         with self._lock:
             self._inflight.discard(key)
 
@@ -303,10 +320,11 @@ class AlertManager:
     ) -> AlertEvent:
         now_fallback = time.time()
         ts = now_fallback if now is None else _safe_nonneg_float(now, now_fallback)
-        key = f"{severity.value}:{category}"
+        sev = _coerce_severity(severity)
+        key = f"{sev.value}:{category}"
         ev = AlertEvent(
             category=category,
-            severity=severity,
+            severity=sev,
             message=message,
             timestamp=ts,
             details=dict(details or {}),
@@ -340,14 +358,15 @@ class AlertManager:
             if cooldown_seconds is None
             else _safe_nonneg_float(cooldown_seconds, self.cooldown_seconds)
         )
-        key = f"{severity.value}:{category}"
+        sev = _coerce_severity(severity)
+        key = f"{sev.value}:{category}"
         with self._lock:
             last = self._last_sent.get(key)
             if not force and last is not None and (ts - last) < eff_cooldown:
                 return False
             ev = AlertEvent(
                 category=category,
-                severity=severity,
+                severity=sev,
                 message=message,
                 timestamp=ts,
                 details=dict(details or {}),
@@ -386,11 +405,14 @@ def send_webhook_notification(
     safe_content = str(content or "").strip()
     text = f"**{safe_title}**\n{safe_content}"[:1900]
     payload = {"content": text, "text": text}
-    try:
-        t_out = float(timeout)
-        safe_timeout = min(max(0.5, t_out), 30.0) if math.isfinite(t_out) else 10.0
-    except (TypeError, ValueError):
+    if isinstance(timeout, bool):
         safe_timeout = 10.0
+    else:
+        try:
+            t_out = float(timeout)
+            safe_timeout = min(max(0.5, t_out), 30.0) if math.isfinite(t_out) else 10.0
+        except (TypeError, ValueError):
+            safe_timeout = 10.0
     try:
         with requests.Session() as sess:
             sess.trust_env = False

@@ -284,7 +284,6 @@ CURATED_DATASET_FIELDS: dict[str, tuple[str, ...]] = {
     "fundamental6": (
         "assets",
         "assets_curr",
-        "bookvalue_ps",
         "capex",
         "cash",
         "cash_st",
@@ -292,6 +291,8 @@ CURATED_DATASET_FIELDS: dict[str, tuple[str, ...]] = {
         "cashflow_op",
         "cogs",
         "current_ratio",
+        "ebitda",
+        "equity",
         "inventory_turnover",
         "debt",
         "debt_lt",

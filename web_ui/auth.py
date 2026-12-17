@@ -44,8 +44,11 @@ class AuthManager:
             return True
         if now_epoch > exp_at:
             return True
+        _p401_marker = "P401_AUTH_MONO_AND_CSRF_GUARD"
         mono_exp = session.get("_expires_mono")
-        if isinstance(mono_exp, (int, float)) and not isinstance(mono_exp, bool):
+        if mono_exp is not None:
+            if not isinstance(mono_exp, (int, float)) or isinstance(mono_exp, bool) or not math.isfinite(mono_exp):
+                return True
             return now_mono > mono_exp
         return False
 
@@ -113,6 +116,9 @@ class AuthManager:
             return False
         expected = session.get("csrf_token")
         if not expected or not isinstance(expected, str):
+            return False
+        _p401_csrf_guard = "P401_CSRF_ASCII_GUARD"
+        if not expected.isascii() or not csrf_token.isascii():
             return False
         return hmac.compare_digest(expected, csrf_token)
 

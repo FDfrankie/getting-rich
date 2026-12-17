@@ -44,6 +44,16 @@ class OrderIntent:
         return asdict(self)
 
 
+def _safe_finite_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        out = float(val)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
 class ShadowTradingService:
     def __init__(self, db_path: str | Path) -> None:
         self.repo = db_path if isinstance(db_path, SQLiteRepository) else SQLiteRepository(db_path)
@@ -68,19 +78,25 @@ class ShadowTradingService:
         f_hash = hashlib.sha256(json.dumps(dict(features), sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
         now = datetime.now(timezone.utc).isoformat()
 
-        sig_f = float(signal)
-        conf_f = float(confidence)
-        pos_f = float(target_position)
-        px_f = float(current_price)
-        cost_f = float(cost_estimate_bps)
+        _p382_marker = "P382_SHADOW_NUMERIC_FAIL_CLOSED_GUARD"
+        sig_p = _safe_finite_float(signal)
+        conf_p = _safe_finite_float(confidence)
+        pos_p = _safe_finite_float(target_position)
+        px_p = _safe_finite_float(current_price)
+        cost_p = _safe_finite_float(cost_estimate_bps)
         inputs_finite = (
-            math.isfinite(sig_f)
-            and math.isfinite(conf_f)
-            and math.isfinite(pos_f)
-            and math.isfinite(px_f)
-            and px_f > 0.0
-            and math.isfinite(cost_f)
+            sig_p is not None
+            and conf_p is not None
+            and pos_p is not None
+            and px_p is not None
+            and px_p > 0.0
+            and cost_p is not None
         )
+        sig_f = sig_p if sig_p is not None else 0.0
+        conf_f = conf_p if conf_p is not None else 0.0
+        pos_f = pos_p if pos_p is not None else 0.0
+        px_f = px_p if px_p is not None else 0.0
+        cost_f = cost_p if cost_p is not None else 0.0
 
         if data_stale:
             risk_decision = "BLOCKED_STALE_DATA"
@@ -105,8 +121,8 @@ class ShadowTradingService:
 
         cf_pnl = 0.0
         if next_realized_price is not None and safe_px > 0.0 and eff_pos != 0.0:
-            next_px_f = float(next_realized_price)
-            if math.isfinite(next_px_f) and next_px_f > 0.0:
+            next_px_f = _safe_finite_float(next_realized_price)
+            if next_px_f is not None and next_px_f > 0.0:
                 gross = eff_pos * ((next_px_f - safe_px) / safe_px)
                 cf_pnl = round(gross - abs(eff_pos) * (safe_cost / 10000.0), 6)
 
@@ -150,7 +166,7 @@ class ShadowTradingService:
                     target_position=float(dup["target_position"]),
                     risk_decision="BLOCKED_DUPLICATE_INTENT",
                     cost_estimate_bps=float(dup["cost_estimate_bps"]),
-                    expected_fill_price=float(dup["expected_fill_price"] or current_price),
+                    expected_fill_price=_safe_finite_float(dup["expected_fill_price"]) or safe_px,
                     counterfactual_pnl=float(dup["counterfactual_pnl"] or 0.0),
                     created_at=dup["created_at"],
                 )

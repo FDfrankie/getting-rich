@@ -18,6 +18,7 @@ _QUARANTINED_STAGES = frozenset({"RESEARCH_ONLY", "QUARANTINED", "REJECTED", "AR
 
 
 _P327_OBS_GOV_HARDENED = True
+_P399_TELEMETRY_GUARD = True
 
 
 def _safe_float(value: Any, default: float | None = 0.0) -> float | None:
@@ -52,10 +53,10 @@ def build_platform_observability_report(
     trading_metrics: Mapping[str, Any] | None = None,
     taiwan_metrics: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    bm = dict(brain_metrics or {})
-    mm = dict(model_metrics or {})
-    tm = dict(trading_metrics or {})
-    tw = dict(taiwan_metrics or {})
+    bm = dict(brain_metrics) if isinstance(brain_metrics, Mapping) else {}
+    mm = dict(model_metrics) if isinstance(model_metrics, Mapping) else {}
+    tm = dict(trading_metrics) if isinstance(trading_metrics, Mapping) else {}
+    tw = dict(taiwan_metrics) if isinstance(taiwan_metrics, Mapping) else {}
 
     unknown_sub_cnt = _safe_int(bm.get("unknown_submission_count"), 0)
     unknown_ord_cnt = _safe_int(tm.get("unknown_orders"), 0)
@@ -248,7 +249,7 @@ def build_seven_domain_observability(
         _logger.debug("alpha_vault.list_alphas unavailable: %s", exc)
         candidate_inventory = 0
     unknown_submission_count = sum(
-        1 for r in vault_rows if "UNKNOWN" in str(r.get("status", "")).upper()
+        1 for r in vault_rows if isinstance(r, Mapping) and "UNKNOWN" in str(r.get("status", "")).upper()
     )
     try:
         submitted_count = int(state.brain_client.get_daily_submission_count())
@@ -262,12 +263,12 @@ def build_seven_domain_observability(
     latest_rec = recon_svc.get_latest_result() if (recon_svc and callable(getattr(recon_svc, "get_latest_result", None))) else None
     recon_snap = state._parse_recon_snapshot(now_dt) if hasattr(state, "_parse_recon_snapshot") else None
 
-    unknown_orders = int(latest_rec.get("unknown_order_count", 0)) if isinstance(latest_rec, dict) else 0
-    duplicate_orders = int(latest_rec.get("duplicate_order_count", 0)) if isinstance(latest_rec, dict) else 0
+    unknown_orders = _safe_int(latest_rec.get("unknown_order_count", 0), 0) if isinstance(latest_rec, Mapping) else 0
+    duplicate_orders = _safe_int(latest_rec.get("duplicate_order_count", 0), 0) if isinstance(latest_rec, Mapping) else 0
     pos_mismatch = (
         0
-        if (not isinstance(latest_rec, dict) or latest_rec.get("in_sync", True))
-        else int(latest_rec.get("discrepancy_count", 1) or 1)
+        if (not isinstance(latest_rec, Mapping) or latest_rec.get("in_sync", True))
+        else (_safe_int(latest_rec.get("discrepancy_count", 1), 1) or 1)
     )
     shadow_pnl = _safe_float(getattr(bot, "unrealized_pnl", getattr(bot, "total_pnl", 0.0)), default=0.0) if bot is not None else 0.0
 

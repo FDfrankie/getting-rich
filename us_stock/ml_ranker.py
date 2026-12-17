@@ -26,6 +26,8 @@ class USStockMLRanker:
             dt_idx = dt_idx.tz_convert("UTC").tz_localize(None)
         return dt_idx
 
+    _P390_MARKER = "p390_audit_log_and_ml_ranker_guard"
+
     @staticmethod
     def extract_price_features(
         df: pd.DataFrame,
@@ -33,10 +35,15 @@ class USStockMLRanker:
         quarterly_eps_records: list[dict[str, object]] | None = None,
         form4_filings: list[dict[str, object]] | None = None,
     ) -> pd.DataFrame:
+        if not isinstance(df, pd.DataFrame) or df.empty or "Close" not in df.columns or "Volume" not in df.columns:
+            raise ValueError("df must be a non-empty DataFrame with Close and Volume columns")
         out = df.copy()
         orig_idx_name = out.index.name
+        _p404_idx_marker = "P404_ML_RANKER_NAT_DUP_INDEX_GUARD"
         out.index = USStockMLRanker._to_utc_naive_index(out.index)
-        out = out.sort_index()
+        out = out[out.index.notna()].sort_index()
+        if not out.index.is_unique:
+            out = out[~out.index.duplicated(keep="last")]
         c = pd.to_numeric(out["Close"], errors="coerce")
         v = pd.to_numeric(out["Volume"], errors="coerce")
         ret = c.pct_change(fill_method=None)
@@ -53,7 +60,8 @@ class USStockMLRanker:
         neg_63 = (ret < 0).rolling(63, min_periods=40).mean()
         out["fip_63d"] = np.sign(out["mom_3m"]).fillna(0.0) * (pos_63 - neg_63)
 
-        if pit_fundamentals is not None and not pit_fundamentals.empty:
+        _p404_pit_marker = "P404_ML_RANKER_PIT_TYPE_GUARD"
+        if isinstance(pit_fundamentals, pd.DataFrame) and not pit_fundamentals.empty:
             fcols = [
                 col
                 for col in ("gross_profitability", "cash_accrual_quality", "operating_margin")
@@ -156,18 +164,23 @@ class USStockMLRanker:
             "low": "Low",
             "volume": "Volume",
         }
+        _p404_wide_marker = "P404_ML_RANKER_WIDE_MAPPING_GUARD"
+        if not isinstance(price_map, Mapping):
+            return {}
         wide: dict[str, pd.DataFrame] = {}
         for key, col in fields_map.items():
             series_dict = {}
             for sym, df in price_map.items():
-                if df is not None and not df.empty and col in df.columns:
+                if isinstance(df, pd.DataFrame) and not df.empty and col in df.columns:
                     s = pd.to_numeric(df[col], errors="coerce")
                     s.index = USStockMLRanker._to_utc_naive_index(df.index)
+                    s = s[s.index.notna()].sort_index()
+                    s = s[~s.index.duplicated(keep="last")]
                     series_dict[sym] = s
             if series_dict:
                 wide[key] = pd.DataFrame(series_dict).sort_index()
         if "close" in wide:
-            wide["returns"] = wide["close"].pct_change(fill_method=None)
+            wide["returns"] = wide["close"].pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan)
             if "high" in wide and "low" in wide:
                 wide["vwap"] = (wide["high"] + wide["low"] + wide["close"]) / 3.0
         return wide

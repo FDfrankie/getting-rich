@@ -17,7 +17,8 @@ class BCaveChangePointDetector:
                     win = int(wf)
             except (TypeError, ValueError, OverflowError):
                 win = 20
-        self.window = max(5, win)
+        _p385_win_marker = "P385_BCAVE_WINDOW_CAP_AND_OVERFLOW_GUARD"
+        self.window = max(5, min(10000, win))
         self.threshold_z = 3.0
         if not isinstance(threshold_z, bool):
             try:
@@ -59,9 +60,14 @@ class BCaveChangePointDetector:
             return {"alarm": False, "z": 0.0, "direction": 0, "consecutive_alarms": 0}
 
         mean = sum(self._buf) / len(self._buf)
-        var = sum((x - mean) ** 2 for x in self._buf) / max(1, len(self._buf) - 1)
-        std = max(math.sqrt(var), abs(mean) * 1e-6, 1e-9)
-        raw_z = 0.0 if abs(v - mean) <= 1e-12 else (v - mean) / std
+        try:
+            var = sum((x - mean) ** 2 for x in self._buf) / max(1, len(self._buf) - 1)
+            std = max(math.sqrt(var), abs(mean) * 1e-6, 1e-9)
+            raw_z = 0.0 if abs(v - mean) <= 1e-12 else (v - mean) / std
+        except OverflowError:
+            raw_z = 10.0 if v > mean else (-10.0 if v < mean else 0.0)
+        if not math.isfinite(raw_z):
+            raw_z = 10.0 if v > mean else (-10.0 if v < mean else 0.0)
         z = max(-10.0, min(10.0, raw_z))
         self._buf.append(v)
 

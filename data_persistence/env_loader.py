@@ -22,7 +22,8 @@ def resolve_quant_env_path(repo_root: Path | None = None) -> Path | None:
         return secrets_p
     if override_path:
         logger.warning("QUANT_SECRETS_ENV_PATH=%s not found; falling back to repo .env", secrets_p)
-    root = repo_root if repo_root is not None else Path(__file__).resolve().parents[1]
+    _marker = "p391_sec_edgar_and_env_loader_guard"
+    root = Path(repo_root) if repo_root is not None else Path(__file__).resolve().parents[1]
     local_env = root / ".env"
     if local_env.exists() and local_env.is_file():
         return local_env
@@ -44,6 +45,8 @@ def _load_dotenv_fallback(env_path: Path, *, override: bool = False) -> None:
         val = val.strip()
         if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
             val = val[1:-1]
+        elif " #" in val:
+            val = val.split(" #", 1)[0].strip()
         if override or key not in os.environ:
             os.environ[key] = val
 

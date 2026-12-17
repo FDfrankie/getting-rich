@@ -43,7 +43,13 @@ def load_crypto_kb_runtime_rules(root: Path | None = None) -> dict[str, Any]:
         actionable = raw.get("actionable_rules") or []
         cfg = dict(default_cfg)
         cfg["actionable_rules_count"] = len(actionable)
+        cfg["survey_crypto_rules_count"] = int(raw.get("survey_crypto_rules_count") or 0)
         cfg["pillars"] = dict(pillars) if isinstance(pillars, dict) else {}
+        thresholds = raw.get("execution_thresholds")
+        if isinstance(thresholds, dict):
+            for tk, tv in thresholds.items():
+                if tv is not None:
+                    cfg[tk] = tv
         if any("2 bps vs 5 bps" in str((r or {}).get("implementation_rule") or "") for r in actionable[:60] if isinstance(r, dict)):
             cfg["maker_fee_bps"] = 2.0
             cfg["taker_fee_bps"] = 5.0

@@ -1526,12 +1526,15 @@ def run_headless_miner(
                 for r in _qinit_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             }
             if "afv2_quarantine" in _qtbls_init:
-                for (_qkey,) in _qinit_conn.execute(
-                    "SELECT key FROM afv2_quarantine WHERE key LIKE 'fld:%'"
-                ).fetchall():
-                    _parts = str(_qkey or "").split(":", 2)
-                    if len(_parts) == 3 and _parts[1].strip() and _parts[2].strip():
-                        _quarantined_fields.add((_parts[1].strip().upper(), _parts[2].strip().lower()))
+                _qcols_init = [str(r[1]) for r in _qinit_conn.execute("PRAGMA table_info(afv2_quarantine)").fetchall() if len(r) > 1]
+                _qcol_init = next((c for c in ("field_name", "key", "quarantine_key") if c in _qcols_init), None)
+                if _qcol_init:
+                    for (_qkey,) in _qinit_conn.execute(
+                        f"SELECT {_qcol_init} FROM afv2_quarantine WHERE {_qcol_init} LIKE 'fld:%'"
+                    ).fetchall():
+                        _parts = str(_qkey or "").split(":", 2)
+                        if len(_parts) == 3 and _parts[1].strip() and _parts[2].strip():
+                            _quarantined_fields.add((_parts[1].strip().upper(), _parts[2].strip().lower()))
     except Exception:
         pass
     _field_missing_counts: dict[str, int] = {}
@@ -1555,7 +1558,7 @@ def run_headless_miner(
         try:
             with managed_connection(str(vault.db_path), timeout=3.0, immediate_write=True) as _qconn:
                 _qconn.execute(
-                    "CREATE TABLE IF NOT EXISTS afv2_quarantine (key TEXT PRIMARY KEY, reason TEXT, created_at TEXT)"
+                    "CREATE TABLE IF NOT EXISTS afv2_quarantine (field_name TEXT PRIMARY KEY, reason TEXT, created_at TEXT)"
                 )
                 _qconn.execute(
                     "INSERT OR IGNORE INTO afv2_quarantine VALUES (?, ?, ?)",

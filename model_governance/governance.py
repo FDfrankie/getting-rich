@@ -68,8 +68,12 @@ class ModelManifest:
 
     _P327_OBS_GOV_HARDENED = True
 
+    _P389_MARKER = "p389_governance_and_alert_manager_guard"
+
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> ModelManifest:
+        if not isinstance(data, dict):
+            raise TypeError("manifest data must be a dict")
         raw_name = data["model_name"]
         raw_ver = data["version"]
         raw_sha = data["weights_sha256"]
@@ -82,6 +86,18 @@ class ModelManifest:
         raw_wo = data.get("weights_only", True)
         if not isinstance(raw_wo, bool):
             raise TypeError("weights_only must be a boolean")
+        clean_metrics: Dict[str, float] = {}
+        raw_metrics = data.get("metrics")
+        if isinstance(raw_metrics, dict):
+            for mk, mv in raw_metrics.items():
+                if isinstance(mv, bool):
+                    continue
+                try:
+                    mf = float(mv)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(mf):
+                    clean_metrics[str(mk)] = mf
         return cls(
             model_name=raw_name.strip(),
             version=raw_ver.strip(),
@@ -90,7 +106,7 @@ class ModelManifest:
             weights_only=raw_wo,
             training_date=data.get("training_date"),
             author=data.get("author"),
-            metrics=(dict(data["metrics"]) if isinstance(data.get("metrics"), dict) else {}),
+            metrics=clean_metrics,
         )
 
 
@@ -114,7 +130,8 @@ class ArtifactRegistry:
         *,
         quarantine_move: bool = True,
     ) -> Tuple[bool, str]:
-        if not os.path.exists(artifact_path):
+        _p401_gov_guard = "P401_GOVERNANCE_ISFILE_AND_OSERROR_GUARD"
+        if not artifact_path or not os.path.isfile(artifact_path):
             return False, "ARTIFACT_NOT_FOUND"
 
         def _transfer(src: str, dst: str) -> None:
@@ -123,7 +140,7 @@ class ArtifactRegistry:
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             (shutil.move if quarantine_move else shutil.copy2)(src, dst)
 
-        if not manifest_path or not os.path.exists(manifest_path):
+        if not manifest_path or not os.path.isfile(manifest_path):
             dest = os.path.join(self.legacy_unverified_dir, os.path.basename(artifact_path))
             _transfer(artifact_path, dest)
             return False, f"QUARANTINED_TO_{dest}"
@@ -134,7 +151,7 @@ class ArtifactRegistry:
             if not isinstance(manifest_data, dict):
                 raise TypeError("manifest root must be a JSON object")
             manifest = ModelManifest.from_dict(manifest_data)
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError, OSError):
             dest = os.path.join(self.legacy_unverified_dir, f"invalid_manifest_{os.path.basename(artifact_path)}")
             _transfer(artifact_path, dest)
             return False, f"INVALID_MANIFEST_QUARANTINED_TO_{dest}"
@@ -194,6 +211,11 @@ def validate_ppo_action_distribution(
     Validate that PPO agent's action probability distribution has not collapsed to a degenerate state.
     Computes Shannon entropy: -sum(p * log(p))
     """
+    _p401_ppo_guard = "P401_PPO_TYPE_AND_BOOL_GUARD"
+    if isinstance(min_entropy_threshold, bool):
+        return False, 0.0
+    if isinstance(action_probabilities, (str, bytes, bytearray, dict)) or not hasattr(action_probabilities, "__iter__"):
+        return False, 0.0
     if not action_probabilities:
         return False, 0.0
     try:

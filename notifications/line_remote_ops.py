@@ -10,6 +10,7 @@ Security invariants:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -25,6 +26,7 @@ TAIPEI_TZ = timezone(timedelta(hours=8))
 _VALID_PATCH_NAME_RE = re.compile(r"^install_[A-Za-z0-9_]+\.py$")
 _PATCH_RUN_LOCK = threading.Lock()
 _PATCH_RUN_ACTIVE = False
+_P400_LINE_REMOTE_OPS_GUARD = True
 
 
 def _now_tpe_str() -> str:
@@ -49,20 +51,23 @@ def list_staging_installers(proj_root: Path, *, limit: int = 10) -> list[dict[st
     if not staging_dir.exists() or not staging_dir.is_dir():
         return []
     applied_log = _load_json(proj_root / "data_persistence" / "line_applied_patches.json", {})
-    applied_map = applied_log.get("applied", {}) if isinstance(applied_log, dict) else {}
+    raw_applied = applied_log.get("applied") if isinstance(applied_log, dict) else None
+    applied_map = raw_applied if isinstance(raw_applied, dict) else {}
     items: list[dict[str, Any]] = []
     for p in staging_dir.iterdir():
         if not p.is_file() or not _VALID_PATCH_NAME_RE.match(p.name):
             continue
         st = p.stat()
         mtime_str = datetime.fromtimestamp(st.st_mtime, tz=TAIPEI_TZ).strftime("%m-%d %H:%M")
+        applied_entry = applied_map.get(p.name)
+        applied_at_val = applied_entry.get("applied_at") if isinstance(applied_entry, dict) else None
         items.append(
             {
                 "name": p.name,
                 "size_kb": round(st.st_size / 1024.0, 1),
                 "mtime": st.st_mtime,
                 "mtime_str": mtime_str,
-                "applied_at": (applied_map.get(p.name) or {}).get("applied_at"),
+                "applied_at": applied_at_val,
             }
         )
     _P322_NOTIFICATIONS_RESILIENCE_HARDENING = True
@@ -95,10 +100,19 @@ def resolve_whitelisted_installer(proj_root: Path, filename: str | None = None) 
 
 
 def _patch_apply_order_key(item: dict[str, Any]) -> tuple[int, float, str]:
-    name = str(item.get("name") or "")
+    name = str(item.get("name") or "") if isinstance(item, dict) else ""
     m = re.search(r"install_p(\d+)_", name, flags=re.IGNORECASE)
     pnum = int(m.group(1)) if m else 999999
-    return (pnum, float(item.get("mtime") or 0.0), name)
+    raw_mtime = item.get("mtime") if isinstance(item, dict) else None
+    if isinstance(raw_mtime, bool) or raw_mtime is None:
+        safe_mtime = 0.0
+    else:
+        try:
+            mf = float(raw_mtime)
+            safe_mtime = mf if math.isfinite(mf) else 0.0
+        except (TypeError, ValueError, OverflowError):
+            safe_mtime = 0.0
+    return (pnum, safe_mtime, name)
 
 
 def resolve_all_whitelisted_installers(proj_root: Path) -> list[Path]:
@@ -175,7 +189,7 @@ def format_patch_list_message(proj_root: Path) -> str:
         return "📦 _staging 目前沒有 install_*.py 補包。"
     lines = ["📦 _staging 可套用補包（最新 10 筆）："]
     for idx, it in enumerate(items, 1):
-        tag = f" ✅({it['applied_at'][5:16]})" if it.get("applied_at") else " 🆕"
+        tag = f" ✅({str(it['applied_at'])[5:16]})" if it.get("applied_at") is not None and str(it["applied_at"]).strip() else " 🆕"
         lines.append(f"{idx}. {it['name']} ({it['mtime_str']}, {it['size_kb']}KB){tag}")
     lines.append("\n回覆「套用全部補包並重啟」即可一鍵全部套用並自動平滑重啟。")
     return "\n".join(lines)

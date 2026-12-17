@@ -23,10 +23,29 @@ def hump_deadband(
         except (TypeError, ValueError):
             h_raw = 0.05
     h = max(0.0, h_raw) if math.isfinite(h_raw) else 0.05
+    _p383_hump_marker = "P383_TURNOVER_HUMP_NULL_AND_DUP_COL_GUARD"
+    if target_weights is None:
+        return pd.Series(dtype=float)
     if isinstance(target_weights, pd.DataFrame):
         coerced = target_weights.apply(pd.to_numeric, errors="coerce")
+        if not coerced.index.is_unique:
+            coerced = coerced[~coerced.index.duplicated(keep="last")]
+        if not coerced.columns.is_unique:
+            coerced = coerced.loc[:, ~coerced.columns.duplicated(keep="last")]
     else:
-        coerced = pd.to_numeric(target_weights, errors="coerce")
+        _p402_hump_marker = "P402_TURNOVER_HUMP_ARRAY_GUARD"
+        if isinstance(target_weights, pd.Series):
+            raw_tw = target_weights
+        elif isinstance(target_weights, (str, bytes)):
+            return pd.Series(dtype=float)
+        else:
+            try:
+                raw_tw = pd.Series(list(target_weights), dtype=object)
+            except TypeError:
+                return pd.Series(dtype=float)
+        coerced = pd.to_numeric(raw_tw, errors="coerce")
+        if not coerced.index.is_unique:
+            coerced = coerced[~coerced.index.duplicated(keep="last")]
     arr = coerced.to_numpy(dtype=float, copy=True)
     is_1d = arr.ndim == 1
     mat = arr[:, None] if is_1d else arr
@@ -41,8 +60,8 @@ def hump_deadband(
         out[t] = prev
 
     if is_1d:
-        return pd.Series(out[:, 0], index=target_weights.index, name=target_weights.name)
-    return pd.DataFrame(out, index=target_weights.index, columns=target_weights.columns)
+        return pd.Series(out[:, 0], index=coerced.index, name=getattr(coerced, "name", None))
+    return pd.DataFrame(out, index=coerced.index, columns=coerced.columns)
 
 
 def trade_when_mask(
@@ -51,10 +70,23 @@ def trade_when_mask(
     exit_trigger: FrameOrSeries | None = None,
 ) -> FrameOrSeries:
     """Causal equivalent of BRAIN trade_when(trigger, signal, exit_trigger)."""
+    _p383_tw_marker = "P383_TURNOVER_TRADE_WHEN_NULL_AND_PANEL_GUARD"
+    if signal is None:
+        return pd.Series(dtype=float)
+    _p402_tw_marker = "P402_TURNOVER_TRADE_WHEN_ARRAY_GUARD"
     if isinstance(signal, pd.DataFrame):
         sig = signal.apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
     else:
-        sig = pd.to_numeric(signal, errors="coerce").replace([np.inf, -np.inf], np.nan)
+        if isinstance(signal, pd.Series):
+            raw_sig = signal
+        elif isinstance(signal, (str, bytes)):
+            return pd.Series(dtype=float)
+        else:
+            try:
+                raw_sig = pd.Series(list(signal), dtype=object)
+            except TypeError:
+                return pd.Series(dtype=float)
+        sig = pd.to_numeric(raw_sig, errors="coerce").replace([np.inf, -np.inf], np.nan)
     _p337_marker = "P337_TURNOVER_CONTROL_DUP_INDEX_GUARD"
     _p342_marker = "P342_TURNOVER_CONTROL_DUP_NONE_GUARD"
     _p378_marker = "P378_TURNOVER_CONTROL_BOOL_MASK_AND_DUP_COL_GUARD"
@@ -65,9 +97,18 @@ def trade_when_mask(
     if trigger is None:
         return sig.fillna(0.0) * 0.0
     def _to_bool_mask(obj: FrameOrSeries) -> FrameOrSeries:
+        _p402_bool_marker = "P402_TURNOVER_BOOL_ARRAY_GUARD"
+        if not isinstance(obj, (pd.Series, pd.DataFrame)):
+            if isinstance(obj, (str, bytes)):
+                obj = pd.Series(dtype=bool)
+            else:
+                try:
+                    obj = pd.Series(list(obj), dtype=object)
+                except TypeError:
+                    obj = pd.Series(dtype=bool)
         try:
             res = obj.astype("boolean").fillna(False).astype(bool)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, AttributeError):
             if isinstance(obj, pd.DataFrame):
                 num = obj.apply(pd.to_numeric, errors="coerce").fillna(0.0)
             else:
@@ -86,6 +127,8 @@ def trade_when_mask(
         trig = trig.reindex(sig.index, fill_value=False)
     if isinstance(sig, pd.DataFrame) and isinstance(trig, pd.Series):
         out = sig.where(trig, axis=0)
+    elif isinstance(sig, pd.Series) and isinstance(trig, pd.DataFrame):
+        out = pd.DataFrame({c: sig for c in trig.columns}, index=sig.index).where(trig.reindex(index=sig.index, fill_value=False))
     else:
         out = sig.where(trig)
     if exit_trigger is not None:
@@ -99,6 +142,8 @@ def trade_when_mask(
             exit_mask = exit_mask.reindex(sig.index, fill_value=False)
         if isinstance(out, pd.DataFrame) and isinstance(exit_mask, pd.Series):
             out = out.where(~exit_mask, 0.0, axis=0)
+        elif isinstance(out, pd.Series) and isinstance(exit_mask, pd.DataFrame):
+            out = pd.DataFrame({c: out for c in exit_mask.columns}, index=out.index).where(~exit_mask.reindex(index=out.index, fill_value=False), 0.0)
         else:
             out = out.where(~exit_mask, 0.0)
     return out.ffill().fillna(0.0)

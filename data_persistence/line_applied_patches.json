@@ -664,8 +664,143 @@
       "applied_at": "2026-12-17 02:09:49",
       "ok": true,
       "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p379_cross_domain_and_shared_factors_guard.py']' timed out after 90 seconds"
+    },
+    "install_p380_portfolio_and_deribit_input_guard.py": {
+      "applied_at": "2026-12-17 12:53:02",
+      "ok": true,
+      "test_summary": "2 passed in 14.20s"
+    },
+    "install_p381_telemetry_and_pnl_numeric_guard.py": {
+      "applied_at": "2026-12-17 12:53:39",
+      "ok": true,
+      "test_summary": "2 passed in 15.58s"
+    },
+    "install_p382_backtest_and_shadow_numeric_guard.py": {
+      "applied_at": "2026-12-17 12:54:39",
+      "ok": true,
+      "test_summary": "2 passed in 32.48s"
+    },
+    "install_p383_quant_core_panel_and_null_guard.py": {
+      "applied_at": "2026-12-17 12:55:12",
+      "ok": true,
+      "test_summary": "2 passed in 19.92s"
+    },
+    "install_p384_quant_core_testing_and_prescreen_guard.py": {
+      "applied_at": "2026-12-17 12:55:49",
+      "ok": true,
+      "test_summary": "2 passed in 13.32s"
+    },
+    "install_p385_bcave_and_io_utils_guard.py": {
+      "applied_at": "2026-12-17 12:56:12",
+      "ok": true,
+      "test_summary": "2 passed in 10.32s"
+    },
+    "install_p386_cross_domain_and_shared_factors_guard.py": {
+      "applied_at": "2026-12-17 12:56:33",
+      "ok": true,
+      "test_summary": "2 passed in 9.07s"
+    },
+    "install_p387_survey_sync_and_sqlite_resilience_guard.py": {
+      "applied_at": "2026-12-17 12:57:06",
+      "ok": true,
+      "test_summary": "2 passed in 10.82s"
+    },
+    "install_p388_crypto_scripts_input_and_json_guard.py": {
+      "applied_at": "2026-12-17 12:59:11",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p388_crypto_scripts_input_and_json_guard.py']' timed out after 90 seconds"
+    },
+    "install_p389_governance_and_alert_manager_guard.py": {
+      "applied_at": "2026-12-17 13:00:31",
+      "ok": true,
+      "test_summary": "2 passed in 26.96s"
+    },
+    "install_p390_audit_log_and_ml_ranker_guard.py": {
+      "applied_at": "2026-12-17 13:01:30",
+      "ok": true,
+      "test_summary": "2 passed in 29.46s"
+    },
+    "install_p391_sec_edgar_and_env_loader_guard.py": {
+      "applied_at": "2026-12-17 13:53:50",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p391_sec_edgar_and_env_loader_guard.py']' timed out after 90 seconds"
+    },
+    "install_p392_miner_quarantine_persist_and_dead_batch_burn_fix.py": {
+      "applied_at": "2026-12-17 14:08:27",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p392_miner_quarantine_persist_and_dead_batch_burn_fix.py']' timed out after 90 seconds"
+    },
+    "install_p393_fix_daily_stats_reset_hour_zero_wipe.py": {
+      "applied_at": "2026-12-17 14:13:19",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p393_fix_daily_stats_reset_hour_zero_wipe.py']' timed out after 90 seconds"
+    },
+    "install_p394_state_paths_and_repositories_guard.py": {
+      "applied_at": "2026-12-17 14:40:39",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p394_state_paths_and_repositories_guard.py']' timed out after 90 seconds"
+    },
+    "install_p394_unblock_submit_resim_and_1k_throughput.py": {
+      "applied_at": "2026-12-17 14:45:47",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p394_state_paths_and_repositories_guard.py', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p394_unblock_submit_resim_and_1k_throughput.py']' timed out after 90 seconds"
+    },
+    "install_p395_quant_core_db_and_settings_guard.py": {
+      "applied_at": "2026-12-17 15:27:07",
+      "ok": true,
+      "test_summary": "3 passed in 57.83s"
+    },
+    "install_p396_lifo_10batch_and_zombie_purge.py": {
+      "applied_at": "2026-12-17 15:34:16",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p396_lifo_10batch_and_zombie_purge.py']' timed out after 90 seconds"
+    },
+    "install_p397_portfolio_allocators_input_guard.py": {
+      "applied_at": "2026-12-17 16:11:09",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p397_portfolio_allocators_input_guard.py']' timed out after 90 seconds"
+    },
+    "install_p397_unlock_8x10_concurrency_and_cloud_pool_stats.py": {
+      "applied_at": "2026-12-17 16:14:23",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p397_portfolio_allocators_input_guard.py', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p397_unlock_8x10_concurrency_and_cloud_pool_stats.py']' timed out after 90 seconds"
+    },
+    "install_p398_gold_throughput_sweet_spot.py": {
+      "applied_at": "2026-12-17 17:31:32",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p398_crypto_profit_and_dualbot_fix.py', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p398_gold_throughput_sweet_spot.py']' timed out after 90 seconds"
+    },
+    "install_p399_observability_and_line_notifier_guard.py": {
+      "applied_at": "2026-12-17 23:27:19",
+      "ok": true,
+      "test_summary": "13 passed in 51.13s"
+    },
+    "install_p400_line_webhook_and_remote_ops_guard.py": {
+      "applied_at": "2026-12-17 23:28:17",
+      "ok": true,
+      "test_summary": "4 passed in 24.29s"
+    },
+    "install_p401_web_ui_auth_telemetry_and_governance_guard.py": {
+      "applied_at": "2026-12-17 23:29:43",
+      "ok": true,
+      "test_summary": "3 passed in 25.84s"
+    },
+    "install_p402_quant_core_array_and_alignment_guard.py": {
+      "applied_at": "2026-12-17 23:30:39",
+      "ok": true,
+      "test_summary": "3 passed in 31.01s"
+    },
+    "install_p403_portfolio_allocator_input_and_overflow_guard.py": {
+      "applied_at": "2026-12-17 23:31:15",
+      "ok": true,
+      "test_summary": "2 passed, 3 warnings in 16.87s"
+    },
+    "install_p404_us_stock_pit_and_edgar_guard.py": {
+      "applied_at": "2026-12-17 23:31:53",
+      "ok": true,
+      "test_summary": "2 passed in 16.42s"
     }
   },
-  "registry_head": "P379",
+  "registry_head": "P404",
   "aligned_at_utc": "2026-12-15T02:55:00+00:00"
 }

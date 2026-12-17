@@ -8,10 +8,20 @@ from typing import Sequence
 def cauchy_combination_pvalue(pvalues: Sequence[float], weights: Sequence[float] | None = None) -> float:
     """Liu & Xie (2020) / JFEC (2025) Cauchy Combination Test valid under arbitrary dependence."""
     _p337_marker = "P337_MULTIPLE_TESTING_SERIES_WEIGHTS_GUARD"
-    weights_list = list(weights) if weights is not None else None
-    use_weights = weights_list is not None and len(weights_list) == len(pvalues)
+    _p384_marker = "P384_MULTIPLE_TESTING_NULL_ITERABLE_GUARD"
+    if pvalues is None:
+        return 1.0
+    try:
+        pvals_list = list(pvalues)
+    except TypeError:
+        return 1.0
+    try:
+        weights_list = list(weights) if weights is not None else None
+    except TypeError:
+        weights_list = None
+    use_weights = weights_list is not None and len(weights_list) == len(pvals_list)
     pairs: list[tuple[float, float]] = []
-    for idx, p in enumerate(pvalues):
+    for idx, p in enumerate(pvals_list):
         if p is None or isinstance(p, bool):
             continue
         try:
@@ -55,8 +65,15 @@ def stepwise_cauchy_fwer(pvalues: Sequence[float], *, alpha: float = 0.05) -> li
     if not math.isfinite(alpha_f) or alpha_f <= 0.0:
         return []
     alpha_f = min(alpha_f, 1.0)
+    _p384_step_marker = "P384_STEPWISE_CAUCHY_NULL_ITERABLE_GUARD"
+    if pvalues is None:
+        return []
+    try:
+        pvals_list = list(pvalues)
+    except TypeError:
+        return []
     indexed: list[tuple[int, float]] = []
-    for i, p in enumerate(pvalues):
+    for i, p in enumerate(pvals_list):
         if p is None or isinstance(p, bool):
             continue
         try:

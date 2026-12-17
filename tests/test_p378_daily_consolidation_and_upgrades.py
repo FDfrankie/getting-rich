@@ -44,6 +44,9 @@ def test_p378_quant_ops_cli_and_shared_constants(tmp_path: Path, monkeypatch) ->
     monkeypatch.setenv("BRAIN_UNLOCK_EXPERT", "true")
     assert get_orthogonal_operator() == "regression_neut"
     assert len(GOLD_UNLOCKED_OPERATORS) == 85
+    monkeypatch.setenv("BRAIN_UNLOCK_TAIL", "false")
+    assert "tail" not in get_effective_gold_operators()
+    monkeypatch.setenv("BRAIN_UNLOCK_TAIL", "true")
     assert "tail" in get_effective_gold_operators()
 
     ok_d1, reg_d1, _ = passes_archive_backfill_row(1.65, 1.15, 0.25, '{"region": "EUR", "delay": 1, "simulationMode": "FULL"}')
@@ -433,7 +436,7 @@ def test_corr_immune_blocks_pending_elite_clones_and_reserve_preserves_sparse_ba
     assert len(sigs) == 1
 
 
-def test_over_correlated_field_and_high_fit_turnover_rescue_and_cat_field_guard(tmp_path: Path) -> None:
+def test_over_correlated_field_and_high_fit_turnover_rescue_and_cat_field_guard(tmp_path: Path, monkeypatch) -> None:
     import sqlite3
     from worldquant_brain.alpha_factory_v2 import is_usable_numeric_field
     from worldquant_brain.corr_immune import CorrImmuneTracker
@@ -484,6 +487,9 @@ def test_over_correlated_field_and_high_fit_turnover_rescue_and_cat_field_guard(
     from worldquant_brain.near_miss_rescuer import build_near_miss_rescue_mutations
     assert "tail(" not in _arch_tail_gauss_neut("anl4_eps", "subindustry", 20, "ASI")[0]
     assert "tail(" not in _pp_tail_vneut("anl4_eps", "subindustry", 20, "ASI")[0]
+    monkeypatch.setenv("BRAIN_UNLOCK_TAIL", "false")
+    assert "tail(" not in _pp_tail_vneut("anl4_eps", "subindustry", 20, "USA")[0]
+    monkeypatch.setenv("BRAIN_UNLOCK_TAIL", "true")
     assert "tail(" in _pp_tail_vneut("anl4_eps", "subindustry", 20, "USA")[0]
     asi_muts = build_near_miss_rescue_mutations("rank(close)", region="ASI", fail_reason="CONCENTRATED_WEIGHT")
     assert all("tail(" not in m["expression"] for m in asi_muts)

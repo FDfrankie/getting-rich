@@ -21,6 +21,17 @@ def atomic_write_bytes(
     max_retries: int = 5,
 ) -> Path:
     """Atomically write raw bytes to ``path`` using a unique temp file and Windows retry."""
+    _p385_io_marker = "P385_IO_UTILS_NULL_PATH_AND_PAYLOAD_GUARD"
+    if path is None or (isinstance(path, str) and not path.strip()):
+        raise ValueError("path must be a non-empty Path or str")
+    if data is None:
+        raw_bytes = b""
+    elif isinstance(data, str):
+        raw_bytes = data.encode("utf-8")
+    elif isinstance(data, (bytes, bytearray, memoryview)):
+        raw_bytes = bytes(data)
+    else:
+        raise TypeError(f"data must be bytes-like or str, got {type(data).__name__}")
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
@@ -35,7 +46,7 @@ def atomic_write_bytes(
             retries = 5
     try:
         with tmp.open("wb") as fh:
-            fh.write(data)
+            fh.write(raw_bytes)
             fh.flush()
             if fsync:
                 os.fsync(fh.fileno())
@@ -66,7 +77,8 @@ def atomic_write_text(
     max_retries: int = 5,
 ) -> Path:
     """Atomically write text to ``path`` with normalized LF endings."""
-    payload = text.replace("\r\n", "\n").replace("\r", "\n") if normalize_lf else text
+    safe_text = "" if text is None else str(text)
+    payload = safe_text.replace("\r\n", "\n").replace("\r", "\n") if normalize_lf else safe_text
     return atomic_write_bytes(path, payload.encode(encoding), fsync=fsync, max_retries=max_retries)
 
 

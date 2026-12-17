@@ -19,6 +19,20 @@ import numpy as np
 import pandas as pd
 
 
+def _coerce_float_series(series: pd.Series | Sequence[float] | None) -> pd.Series:
+    _p386_helper_marker = "P386_CROSS_DOMAIN_SERIES_COERCE_GUARD"
+    if series is None:
+        return pd.Series(dtype=float)
+    if isinstance(series, pd.Series):
+        raw = series
+    else:
+        try:
+            raw = pd.Series(list(series), dtype=object)
+        except TypeError:
+            return pd.Series(dtype=float)
+    return pd.to_numeric(raw, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
+
+
 def winsorize_series(series: pd.Series, std: float = 4.0) -> pd.Series:
     """BRAIN `winsorize(x, std=4)` equivalent for Crypto signal stabilization."""
     # P288: reject bool std in winsorize_series
@@ -31,7 +45,7 @@ def winsorize_series(series: pd.Series, std: float = 4.0) -> pd.Series:
             std_mult = 4.0
     if not np.isfinite(std_mult) or std_mult < 0.0:
         std_mult = 4.0
-    s = pd.to_numeric(series, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
+    s = _coerce_float_series(series)
     valid = s.dropna()
     mu = float(valid.mean()) if len(valid) else 0.0
     sd = float(valid.std(ddof=0)) if len(valid) else 0.0
@@ -57,7 +71,7 @@ def _safe_window(window: int | float, default: int = 20) -> int:
 def ts_rank_series(series: pd.Series, window: int = 20) -> pd.Series:
     """BRAIN `ts_rank(x, d)` equivalent returning percentile rank in [0, 1]."""
     w = _safe_window(window, 20)
-    s = pd.to_numeric(series, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
+    s = _coerce_float_series(series)
 
     def _rank_last(a: np.ndarray) -> float:
         if len(a) == 0 or not np.isfinite(a[-1]):
@@ -73,7 +87,7 @@ def ts_rank_series(series: pd.Series, window: int = 20) -> pd.Series:
 def ts_zscore_series(series: pd.Series, window: int = 20) -> pd.Series:
     """BRAIN `ts_zscore(x, d)` equivalent."""
     w = _safe_window(window, 20)
-    s = pd.to_numeric(series, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
+    s = _coerce_float_series(series)
     _p379_marker = "P379_CROSS_DOMAIN_ARRAY_AND_ZSCORE_EPS_GUARD"
     mu = s.rolling(w, min_periods=max(2, w // 2)).mean()
     sd_raw = s.rolling(w, min_periods=max(2, w // 2)).std(ddof=0)
@@ -95,7 +109,14 @@ def hump_deadband_weights(target_weights: Sequence[float], hump: float = 0.05) -
     _p338_marker = "P338_CROSS_DOMAIN_NONE_WEIGHTS_GUARD"
     out: list[float] = []
     prev = 0.0
-    seq = () if target_weights is None else target_weights
+    _p386_seq_marker = "P386_CROSS_DOMAIN_SCALAR_WEIGHTS_GUARD"
+    if target_weights is None:
+        seq = ()
+    else:
+        try:
+            seq = list(target_weights)
+        except TypeError:
+            seq = ()
     for raw in seq:
         if isinstance(raw, bool):
             val = prev

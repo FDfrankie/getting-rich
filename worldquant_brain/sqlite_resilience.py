@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import random
@@ -25,6 +26,41 @@ _TRANSIENT_SQLITE_TOKENS = (
 )
 
 
+def _safe_retry_params(
+    max_retries: object,
+    base_delay: object,
+    timeout: object,
+    *,
+    default_timeout: float = 15.0,
+) -> tuple[int, float, float]:
+    _p387_sqlite_marker = "P387_SQLITE_RETRY_PARAM_SANITIZE_GUARD"
+    retries = 5
+    if not isinstance(max_retries, bool):
+        try:
+            rf = float(max_retries)
+            if math.isfinite(rf):
+                retries = max(1, min(20, int(rf)))
+        except (TypeError, ValueError, OverflowError):
+            retries = 5
+    delay = 0.08
+    if not isinstance(base_delay, bool):
+        try:
+            df = float(base_delay)
+            if math.isfinite(df) and df >= 0.0:
+                delay = min(5.0, df)
+        except (TypeError, ValueError, OverflowError):
+            delay = 0.08
+    tout = default_timeout
+    if not isinstance(timeout, bool):
+        try:
+            tf = float(timeout)
+            if math.isfinite(tf) and tf > 0.0:
+                tout = min(300.0, tf)
+        except (TypeError, ValueError, OverflowError):
+            tout = default_timeout
+    return retries, delay, tout
+
+
 def is_transient_sqlite_error(exc: BaseException) -> bool:
     if not isinstance(exc, sqlite3.OperationalError):
         return False
@@ -41,18 +77,20 @@ def execute_with_sqlite_retry(
     timeout: float = 15.0,
 ) -> T:
     """Run a SQLite unit-of-work with exponential backoff on transient Google Drive / lock I/O errors."""
-    if db_path and db_path != ":memory:":
-        parent = os.path.dirname(os.path.abspath(db_path))
+    db_str = str(db_path) if db_path is not None else ":memory:"
+    retries, delay, tout = _safe_retry_params(max_retries, base_delay, timeout, default_timeout=15.0)
+    if db_str and db_str != ":memory:":
+        parent = os.path.dirname(os.path.abspath(db_str))
         if parent:
             os.makedirs(parent, exist_ok=True)
 
     last_exc: Exception | None = None
-    for attempt in range(max(1, int(max_retries))):
+    for attempt in range(retries):
         conn: sqlite3.Connection | None = None
         try:
-            conn = sqlite3.connect(db_path, timeout=timeout)
+            conn = sqlite3.connect(db_str, timeout=tout)
             try:
-                conn.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
+                conn.execute(f"PRAGMA busy_timeout = {int(tout * 1000)}")
                 conn.execute("PRAGMA synchronous = NORMAL")
             except sqlite3.OperationalError as _pragma_exc:
                 _logger.debug("SQLite pragma setup skipped: %s", _pragma_exc)
@@ -60,9 +98,9 @@ def execute_with_sqlite_retry(
                 return fn(conn)
         except sqlite3.OperationalError as exc:
             last_exc = exc
-            if not is_transient_sqlite_error(exc) or attempt >= max_retries - 1:
+            if not is_transient_sqlite_error(exc) or attempt >= retries - 1:
                 raise
-            sleep_s = base_delay * (2 ** attempt) + random.uniform(0.0, 0.03)
+            sleep_s = delay * (2 ** attempt) + random.uniform(0.0, 0.03)
             time.sleep(sleep_s)
         finally:
             if conn is not None:
@@ -348,6 +386,9 @@ def ensure_schema_from_ddl(
     ddl_sql: str,
 ) -> dict[str, list[str]]:
     """Verify every CREATE TABLE IF NOT EXISTS in ddl_sql has all declared columns on legacy DBs."""
+    _p387_ddl_marker = "P387_SQLITE_DDL_NULL_GUARD"
+    if not isinstance(ddl_sql, str) or not ddl_sql.strip():
+        return {}
     migrated: dict[str, list[str]] = {}
     for table_name, cols in _extract_tables_from_ddl(ddl_sql).items():
         added = ensure_table_columns(conn, table_name, cols)
