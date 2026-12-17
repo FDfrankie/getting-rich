@@ -2159,6 +2159,9 @@ def run_headless_miner(
     _ = _p398_tag
     _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "4") or "4")))
     _init_cap = min(3, _max_ms_cap)
+    _env_aimd_init = int(os.getenv("BRAIN_AIMD_INIT_CAP", "0") or "0")
+    if _env_aimd_init > 0:
+        _init_cap = max(_init_cap, min(_max_ms_cap, eff_workers, _env_aimd_init))
     if get_bool_env("BRAIN_ALPHA_FACTORY_V2", default=True) and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             from worldquant_brain.alpha_factory_v2 import AlphaFactoryV2, get_active_regions as _afv2_active_regs
@@ -3028,10 +3031,12 @@ def run_headless_miner(
                                                     _cold_ai_regs.append(str(_cr_row[0] or "").strip().upper())
                                     except Exception:
                                         _cold_ai_regs = []
+                                _ai_safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "6") or "6")))
+                                _ai_batch_cap = max(min(eff_batch, 6), min(eff_batch, _ai_safe_cap))
                                 if _has_fresh_ai_batch or (not _ai_glob_cold) or (_dispatched_turn % 16 == 15):
                                     _ai_tuned_b = load_ai_tuned_pool_batch(
                                         vault.db_path,
-                                        limit=min(eff_batch, 6),
+                                        limit=_ai_batch_cap,
                                         exclude_regions=([] if (_dispatched_turn % 16 == 15) else _cold_ai_regs),
                                     )
                                 else:
@@ -3040,6 +3045,7 @@ def run_headless_miner(
                                     batch = _ai_tuned_b
                                     _producer_rr["ai_streak"] += 1
                                     _ai_pad_cap = min(eff_batch, 6)
+                                    _ai_pad_cap = max(_ai_pad_cap, _ai_batch_cap)
                                     if len(batch) < _ai_pad_cap and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
                                         try:
                                             _p249_cat = _afv2_holder.get("catalog") or {}

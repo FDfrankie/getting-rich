@@ -56,7 +56,7 @@ def test_flush_unlocks_four_per_day_and_spaces_submits(tmp_path: Path, monkeypat
     monkeypatch.setenv("BRAIN_MAX_DAILY_SUBMISSIONS", "4")
     monkeypatch.setenv("BRAIN_ROLLOUT_DAILY_CAP", "4")
     monkeypatch.setenv("BRAIN_SLOT2_MIN_BUFFER", "0")
-    monkeypatch.delenv("BRAIN_ELITE_DAILY_MAX", raising=False)
+    monkeypatch.setenv("BRAIN_ELITE_DAILY_MAX", "4")
     monkeypatch.setenv("BRAIN_MIN_SUBMIT_INTERVAL_SEC", "180")
 
     client = BrainClient(email="", password="")
@@ -162,4 +162,18 @@ def test_sync_corr_pnl_caches_backfills_active_alphas_from_api(tmp_path: Path, m
     with sqlite3.connect(db_path) as conn:
         row = conn.execute("SELECT region, is_power_pool FROM active_alpha_pnl_cache WHERE alpha_id='ACT_IND_1'").fetchone()
     assert row == ("IND", 1)
+
+
+def test_one_per_day_submit_cap_and_8x10_aimd_hooks(monkeypatch) -> None:
+    from worldquant_brain.pre_submission_gate import resolve_effective_daily_submission_cap
+
+    monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
+    monkeypatch.setenv("BRAIN_MAX_DAILY_SUBMISSIONS", "1")
+    monkeypatch.setenv("BRAIN_ROLLOUT_DAILY_CAP", "1")
+    assert resolve_effective_daily_submission_cap() == 1
+
+    miner_src = (Path(__file__).resolve().parents[1] / "worldquant_brain" / "miner_service.py").read_text(encoding="utf-8")
+    assert "BRAIN_AIMD_INIT_CAP" in miner_src
+    assert "_ai_pad_cap = max(_ai_pad_cap, _ai_batch_cap)" in miner_src
+
 
