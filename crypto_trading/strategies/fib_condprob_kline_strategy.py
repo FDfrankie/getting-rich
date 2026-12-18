@@ -55,12 +55,16 @@ def compute_causal_fibonacci_grid(
 ) -> tuple[np.ndarray, list[str], np.ndarray, np.ndarray]:
     """Compute strictly causal rolling swing High/Low retracement in [0, 1], zone labels, and exact Fib 0.618 / 0.382 prices."""
     n = len(close)
-    s_high = pd.Series(high).rolling(swing_window, min_periods=1).max().to_numpy(dtype=np.float64)
-    s_low = pd.Series(low).rolling(swing_window, min_periods=1).min().to_numpy(dtype=np.float64)
+    win = max(1, int(swing_window))
+    h_s = pd.to_numeric(pd.Series(high), errors="coerce").replace([np.inf, -np.inf], np.nan).ffill().bfill().fillna(0.0)
+    l_s = pd.to_numeric(pd.Series(low), errors="coerce").replace([np.inf, -np.inf], np.nan).ffill().bfill().fillna(0.0)
+    c_arr = pd.to_numeric(pd.Series(close), errors="coerce").replace([np.inf, -np.inf], np.nan).ffill().bfill().fillna(0.0).to_numpy(dtype=np.float64)
+    s_high = h_s.rolling(win, min_periods=1).max().to_numpy(dtype=np.float64)
+    s_low = l_s.rolling(win, min_periods=1).min().to_numpy(dtype=np.float64)
     span = np.maximum(s_high - s_low, 1e-9)
-    retr = np.clip((s_high - close) / span, 0.0, 1.0)
-    fib_618_px = s_high - 0.618 * span
-    fib_382_px = s_high - 0.382 * span
+    retr = np.clip(np.nan_to_num((s_high - c_arr) / span, nan=0.5, posinf=1.0, neginf=0.0), 0.0, 1.0)
+    fib_618_px = np.nan_to_num(s_high - 0.618 * span, nan=0.0, posinf=0.0, neginf=0.0)
+    fib_382_px = np.nan_to_num(s_high - 0.382 * span, nan=0.0, posinf=0.0, neginf=0.0)
 
     zones: list[str] = ["MID_RANGE"] * n
     for i in range(n):
@@ -107,12 +111,24 @@ def detect_kline_patterns(
         o, h, l, c = float(open_[i]), float(high[i]), float(low[i]), float(close[i])
         o1, h1, l1, c1 = float(open_[i - 1]), float(high[i - 1]), float(low[i - 1]), float(close[i - 1])
         h2, l2 = float(high[i - 2]), float(low[i - 2])
-        a = max(float(atr[i]), 1e-9)
+        if not (
+            math.isfinite(o) and math.isfinite(h) and math.isfinite(l) and math.isfinite(c)
+            and math.isfinite(o1) and math.isfinite(h1) and math.isfinite(l1) and math.isfinite(c1)
+            and math.isfinite(h2) and math.isfinite(l2)
+        ):
+            continue
+        atr_raw = float(atr[i])
+        a = atr_raw if (math.isfinite(atr_raw) and atr_raw > 1e-9) else 1e-9
         rng = max(h - l, 1e-9)
         body = abs(c - o)
         upper_wick = h - max(o, c)
         lower_wick = min(o, c) - l
-        vol_ratio = float(volume[i]) / max(float(vol_ma[i]), 1e-9)
+        v_cur = float(volume[i])
+        v_ma = float(vol_ma[i])
+        if math.isfinite(v_cur) and math.isfinite(v_ma) and v_ma > 1e-9:
+            vol_ratio = v_cur / v_ma
+        else:
+            vol_ratio = 0.0
 
         if l < min(l1, l2) and c > max(l1, o) and lower_wick >= 0.45 * rng and rng >= 0.65 * a:
             patterns[i] = "BULL_HIKKAKE_SWEEP"
@@ -717,7 +733,9 @@ class FibCondProbKLineStrategy(BaseStrategy):
                 ls_crowd_mult_arr[i] = ls_m
                 _ch_sc = float(chart_conf_l[i] if cur_dir == 1 else chart_conf_s[i])
                 _chart_mult = min(1.25, 1.0 + 0.25 * _ch_sc)
-                raw_size = vol_lev[i] * (0.75 + 1.25 * kelly_f) * rs_mult * qh_mult * cascade_mult * v129_mult * brain_mult * pd_mult * ls_m * _chart_mult
+                raw_size = float(vol_lev[i] * (0.75 + 1.25 * kelly_f) * rs_mult * qh_mult * cascade_mult * v129_mult * brain_mult * pd_mult * ls_m * _chart_mult)
+                if not math.isfinite(raw_size):
+                    continue
                 size = float(np.clip(raw_size, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
                 if self.enable_mtf_structure:
                     m_mtf = _mtf_mult(i, cur_dir)

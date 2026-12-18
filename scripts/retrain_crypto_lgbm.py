@@ -17,6 +17,7 @@ from crypto_trading.ml_trainer import crypto_lgbm_is_stale, retrain_crypto_lgbm_
 
 
 _P388_MARKER = "p388_crypto_scripts_input_and_json_guard"
+_P428_RETRAIN_CADENCE_3D = True
 
 
 def _sanitize_json(obj: Any) -> Any:
@@ -48,7 +49,7 @@ def _sanitize_json(obj: Any) -> Any:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Retrain SHADOW crypto_lgbm model")
     parser.add_argument("--if-stale", action="store_true", help="Skip if manifest is fresher than --max-age-days")
-    parser.add_argument("--max-age-days", type=float, default=7.0)
+    parser.add_argument("--max-age-days", type=float, default=3.0)
     parser.add_argument("--refresh", action="store_true", help="Attempt live exchange fetch before cache fallback")
     parser.add_argument("--root", type=Path, default=ROOT, help="Override project root directory")
     args = parser.parse_args(argv)

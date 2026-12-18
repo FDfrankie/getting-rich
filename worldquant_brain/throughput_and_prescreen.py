@@ -33,6 +33,7 @@ FATAL_CHECK_CODES: frozenset[str] = frozenset({
     "LOW_DURATION",
     "LOW_ROBUST_UNIVERSE_SHARPE",
     "LOW_ROBUST_UNIVERSE_RETURNS",
+    "IS_LADDER_SHARPE",
     "CONCENTRATED_WEIGHT",
 })
 
@@ -60,6 +61,7 @@ CORR_CONGESTION_CODES: frozenset[str] = frozenset({
 })
 
 _p374_marker = "P374_PRESCREEN_CORR_CONGESTION_BREAKER"
+_P432_PRESCREEN_LADDER_AND_ZERO_WINDOW_GUARD = True
 
 INSTANT_BLOCK_CODES: frozenset[str] = frozenset({
     "LOW_ASI_JPN_SHARPE",
@@ -92,7 +94,7 @@ class FeedbackCircuitBreaker:
         ttl_seconds: float = 180.0,
         block_threshold: int = 3,
         instant_block_threshold: int = 2,
-        corr_block_threshold: int = 8,
+        corr_block_threshold: int = 5,
     ) -> None:
         self.feedback_path = Path(feedback_path) if feedback_path else _resolve_default_feedback_path()
         self.ttl_seconds = max(10.0, float(ttl_seconds))
@@ -268,8 +270,12 @@ class PreFlightAlphaScreener:
             return False, "NESTED_TS_TARGET_TVR_DECAY", {"ops": 0, "fields": 0, "power_pool_ready": False}
         if s.count("(") != s.count(")"):
             return False, "UNBALANCED_PARENS", {"ops": 0, "fields": 0, "power_pool_ready": False}
+        if re.search(r"\bts_[a-z0-9_]+\s*\([^()]+,\s*0(?:\.0+)?\s*\)", low):
+            return False, "ZERO_LOOKBACK_WINDOW", {"ops": 0, "fields": 0, "power_pool_ready": False}
 
         n_ops, n_fields = cls.count_operators_and_fields(s)
+        if n_fields == 0:
+            return False, "NO_DATA_FIELDS", {"ops": n_ops, "fields": 0, "power_pool_ready": False}
         pp_ready = (1 <= n_ops <= 8) and (1 <= n_fields <= 3)
         meta = {"ops": n_ops, "fields": n_fields, "power_pool_ready": pp_ready}
         if require_power_pool and not pp_ready:

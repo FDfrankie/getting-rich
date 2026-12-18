@@ -24,6 +24,7 @@ import pandas as pd
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
 
 _logger = logging.getLogger(__name__)
+_P431_META_LABELING_DIRECTIONAL_OI_AND_FINITE_GUARD = True
 
 
 def compute_triple_barrier_labels(
@@ -505,7 +506,9 @@ def compute_4h_meta_label_probability(
                 import joblib
                 model = joblib.load(w_path)
                 if hasattr(model, "predict_proba"):
-                    probs = model.predict_proba(features_df[req_cols].fillna(0.0))[:, 1]
+                    clean_x = features_df[req_cols].replace([np.inf, -np.inf], np.nan).fillna(0.0)
+                    raw_probs = np.asarray(model.predict_proba(clean_x)[:, 1], dtype=float)
+                    probs = np.nan_to_num(raw_probs, nan=0.5, posinf=1.0, neginf=0.0)
                     return pd.Series(np.clip(probs, 0.0, 1.0), index=features_df.index, dtype=float)
         except Exception as _ml_exc:
             _logger.warning("Meta-labeling model inference fallback to Bayesian filter: %s", _ml_exc)
@@ -518,7 +521,9 @@ def compute_4h_meta_label_probability(
 
     _sig_dir = pd.to_numeric(features_df["signal"], errors="coerce").fillna(0.0) if "signal" in features_df.columns else pd.Series(0.0, index=features_df.index)
     prob = np.full(n, 0.62, dtype=float)
-    prob = prob + np.where((oi_q == "FRESH_LONG") | (oi_q == "FRESH_SHORT"), 0.08, 0.0)
+    _aligned_fresh = ((oi_q == "FRESH_LONG") & (_sig_dir >= 0)) | ((oi_q == "FRESH_SHORT") & (_sig_dir <= 0))
+    _counter_fresh = ((oi_q == "FRESH_SHORT") & (_sig_dir > 0)) | ((oi_q == "FRESH_LONG") & (_sig_dir < 0))
+    prob = prob + np.where(_aligned_fresh, 0.08, 0.0) - np.where(_counter_fresh, 0.12, 0.0)
     prob = prob - np.where(oi_q == "SHORT_COVER", 0.18, 0.0)
     prob = prob - np.where(oi_q == "LIQ_FLUSH", np.where(_sig_dir < 0, 0.05, 0.18), 0.0)
     prob = prob + np.where(er >= 0.30, 0.08, -0.06)
@@ -526,6 +531,11 @@ def compute_4h_meta_label_probability(
     _crowded_long = (fr > 0.0004) & (_sig_dir >= 0)
     _crowded_short = (fr < -0.0004) & (_sig_dir <= 0)
     _carry_short_bonus = (fr > 0.0004) & (_sig_dir < 0)
-    prob = prob - np.where(_crowded_long | _crowded_short, 0.12, 0.0) + np.where(_carry_short_bonus, 0.05, 0.0)
+    _carry_long_bonus = (fr < -0.0004) & (_sig_dir > 0)
+    prob = (
+        prob
+        - np.where(_crowded_long | _crowded_short, 0.12, 0.0)
+        + np.where(_carry_short_bonus | _carry_long_bonus, 0.05, 0.0)
+    )
     prob = prob - np.where(ls_z.abs() > 2.5, 0.10, 0.0)
     return pd.Series(np.clip(prob, 0.05, 1.0), index=features_df.index, dtype=float)

@@ -28,9 +28,10 @@ class MultiEnginePortfolioStats:
 
 
 _P397_MULTI_ENGINE_ALLOCATOR_GUARD = True
+_P433_ALLOCATOR_NET_CARRY_AND_WEIGHT_CAP = True
 
 
-def compute_inverse_vol_hrp_weights(returns_df: pd.DataFrame) -> dict[str, float]:
+def compute_inverse_vol_hrp_weights(returns_df: pd.DataFrame, *, max_single_weight: float | None = None) -> dict[str, float]:
     """Compute correlation-discounted inverse-volatility weights summing to 1.0."""
     if not isinstance(returns_df, pd.DataFrame):
         return {}
@@ -68,6 +69,25 @@ def compute_inverse_vol_hrp_weights(returns_df: pd.DataFrame) -> dict[str, float
     if not math.isfinite(adj_sum) or adj_sum <= 0.0:
         return _reconcile_weights({c: round(1.0 / len(cols), 4) for c in cols})
     w = adj / adj_sum
+    if max_single_weight is not None and not isinstance(max_single_weight, bool):
+        try:
+            cap_w = float(max_single_weight)
+        except (TypeError, ValueError):
+            cap_w = 1.0
+        if math.isfinite(cap_w) and (1.0 / len(cols)) <= cap_w < 1.0:
+            w_arr = w.to_numpy(dtype=float, copy=True)
+            for _ in range(len(cols)):
+                over = w_arr > cap_w
+                if not bool(over.any()):
+                    break
+                excess = float(np.sum(w_arr[over] - cap_w))
+                w_arr[over] = cap_w
+                under = ~over
+                under_sum = float(np.sum(w_arr[under]))
+                if under_sum <= 0.0:
+                    break
+                w_arr[under] += excess * (w_arr[under] / under_sum)
+            w = pd.Series(w_arr / max(float(np.sum(w_arr)), 1e-12), index=cols, dtype=float)
     return _reconcile_weights({c: round(float(w[c]), 4) for c in cols})
 
 
@@ -122,7 +142,10 @@ def optimize_multi_engine_portfolio(
 
     corr_mat = df.corr().fillna(0.0).to_numpy(dtype=float)
     n_eng = len(df.columns)
+    _p421_multi_marker = "P421_MULTI_ENGINE_NAN_CORR_GUARD"
     avg_corr = float(corr_mat[~np.eye(n_eng, dtype=bool)].mean()) if n_eng > 1 else 0.0
+    if not math.isfinite(avg_corr):
+        avg_corr = 0.0
 
     def _parse_num(val: object, default: float, *, allow_zero: bool = True, max_val: float | None = None) -> float:
         if isinstance(val, bool):
@@ -139,7 +162,8 @@ def optimize_multi_engine_portfolio(
 
     bars_yr = _parse_num(bars_per_year, 2190.0, allow_zero=False)
     max_dd_cap = _parse_num(max_portfolio_dd_pct, 12.0)
-    upper_lev = _parse_num(max_gross_leverage, 0.0)
+    _p414_lev_marker = "P414_MULTI_ENGINE_UPPER_LEV_CAP_GUARD"
+    upper_lev = _parse_num(max_gross_leverage, 0.0, max_val=100.0)
     def_trigger = _parse_num(defensive_dd_trigger_pct, 6.0)
     def_scale = _parse_num(defensive_scale, 0.50, max_val=1.0)
 
@@ -156,7 +180,13 @@ def optimize_multi_engine_portfolio(
             if in_def:
                 def_bars += 1
             _p403_sim_marker = "P403_MULTI_ENGINE_SIM_OVERFLOW_GUARD"
-            pr = min(10.0, max(-0.95, eff_lev * float(r)))
+            _p421_sim_marker = "P421_MULTI_ENGINE_SIM_NAN_GUARD"
+            r_val = float(r)
+            if not math.isfinite(r_val):
+                pr = 0.0
+            else:
+                raw_pr = eff_lev * r_val
+                pr = 0.0 if not math.isfinite(raw_pr) else min(10.0, max(-0.95, raw_pr))
             port_rets[i] = pr
             next_eq = eq * (1.0 + pr)
             eq = min(1e12, next_eq) if math.isfinite(next_eq) else 1e12
@@ -206,21 +236,50 @@ def optimize_multi_engine_portfolio(
     )
 
 
-def evaluate_idle_margin_funding_carry(funding_rate_8h: float, *, min_apr_pct: float = 25.0) -> dict[str, float | bool]:
-    """Check if positive 8h perpetual funding justifies delta-neutral Spot-Long / Perp-Short carry."""
-    if isinstance(funding_rate_8h, bool) or isinstance(min_apr_pct, bool):
-        return {"funding_rate_8h": 0.0, "annualized_apr_pct": 0.0, "carry_attractive": False}
+def evaluate_idle_margin_funding_carry(
+    funding_rate_8h: float,
+    *,
+    min_apr_pct: float = 25.0,
+    roundtrip_fee_bps: float = 10.0,
+    expected_hold_days: float = 7.0,
+) -> dict[str, float | bool]:
+    """Check if positive 8h perpetual funding justifies delta-neutral Spot-Long / Perp-Short carry after fee drag."""
+    empty_res: dict[str, float | bool] = {
+        "funding_rate_8h": 0.0,
+        "annualized_apr_pct": 0.0,
+        "fee_drag_apr_pct": 0.0,
+        "net_annualized_apr_pct": 0.0,
+        "carry_attractive": False,
+    }
+    if any(isinstance(v, bool) for v in (funding_rate_8h, min_apr_pct, roundtrip_fee_bps, expected_hold_days)):
+        return empty_res
     try:
         fr = float(funding_rate_8h)
         min_apr = float(min_apr_pct)
+        fee_bps = float(roundtrip_fee_bps)
+        hold_days = float(expected_hold_days)
     except (TypeError, ValueError):
-        return {"funding_rate_8h": 0.0, "annualized_apr_pct": 0.0, "carry_attractive": False}
-    if not (math.isfinite(fr) and math.isfinite(min_apr)):
-        return {"funding_rate_8h": 0.0, "annualized_apr_pct": 0.0, "carry_attractive": False}
+        return empty_res
+    if not (
+        math.isfinite(fr)
+        and math.isfinite(min_apr)
+        and math.isfinite(fee_bps)
+        and math.isfinite(hold_days)
+        and fee_bps >= 0.0
+        and hold_days > 0.0
+    ):
+        return empty_res
+    _p414_apr_marker = "P414_MULTI_ENGINE_FUNDING_APR_FINITE_GUARD"
     min_apr = max(0.0, min_apr)
     apr_pct = fr * 3.0 * 365.0 * 100.0
+    fee_drag_apr_pct = (fee_bps / 10000.0) * (365.0 / hold_days) * 100.0
+    net_apr_pct = apr_pct - fee_drag_apr_pct
+    if not (math.isfinite(apr_pct) and math.isfinite(net_apr_pct)):
+        return empty_res
     return {
         "funding_rate_8h": round(fr, 6),
         "annualized_apr_pct": round(apr_pct, 2),
-        "carry_attractive": bool(fr > 0.0 and apr_pct >= min_apr),
+        "fee_drag_apr_pct": round(fee_drag_apr_pct, 2),
+        "net_annualized_apr_pct": round(net_apr_pct, 2),
+        "carry_attractive": bool(fr > 0.0 and net_apr_pct >= min_apr),
     }

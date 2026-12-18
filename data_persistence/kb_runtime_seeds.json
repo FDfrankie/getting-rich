@@ -1,140 +1,26 @@
 {
-  "schema_version": "p405_unified_kb_seeds_v2",
-  "compiled_at_utc": "2026-12-17T19:08:11.699616+00:00",
-  "source_kb": "worldquant_brain_official_kb_v759_clean_quant.json.gz",
-  "kb_version": "v759",
-  "usa_d0_seed_count": 22,
-  "total_seeds": 3940,
-  "region_counts": {
-    "USA": 502,
-    "CHN": 463,
-    "EUR": 437,
-    "JPN": 434,
-    "ASI": 434,
-    "IND": 432,
-    "DEU": 427,
-    "GBR": 416,
-    "GLB": 395
-  },
-  "completeness_audit": {
-    "uncompressed_mb": 59.71,
-    "estimated_raw_tokens": 20869301,
-    "top_level_keys": 559,
-    "see_mechanism_placeholders": 7121,
-    "sci_1e6_remnants_in_raw": 2376,
-    "executable_gold_safe_seeds": 3940,
-    "power_pool_eligible_seeds": 3821,
-    "usa_d0_seed_count": 22,
-    "rejected_placeholders_and_invalid": 5540
-  },
+  "schema_version": "p394_kb_runtime_seeds_v1",
+  "updated_at_utc": "2026-12-18T21:33:23.204287+00:00",
+  "sources_scanned": [
+    "survey_consolidated_latest.json.gz",
+    "worldquant_brain_official_kb_v782_clean_quant.json.gz"
+  ],
+  "usa_d0_seed_count": 24,
+  "total_seeds": 4098,
   "seeds": [
     {
-      "id": "D0_PV_PP_HIGHLOW_VOL",
-      "expression": "group_rank(vector_neut(ts_decay_linear((vwap - low) / (high - low + 0.0001) - 0.5, 4), returns), subindustry)",
-      "source_key": "usa_d0_pv",
+      "id": "P394_USA_D0_PV_01",
       "region": "USA",
       "universe": "TOP3000",
       "delay": 0,
       "category": "pv",
-      "op_count": 3,
-      "power_pool_op_ok": true,
-      "expr_hash": "cdb3688f70c42ac59fac"
-    },
-    {
-      "id": "D0_FND_ROA_PP",
-      "expression": "group_rank(vector_neut(ts_backfill(fnd6_ebitda, 60) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), returns), subindustry)",
-      "source_key": "usa_d0_fundamental",
-      "region": "USA",
-      "universe": "TOP3000",
-      "delay": 0,
-      "category": "fundamental",
-      "op_count": 5,
-      "power_pool_op_ok": true,
-      "expr_hash": "f6a268200f5c05aa27d4"
-    },
-    {
-      "id": "D0_PV_GAUSS_TURNOVER",
-      "expression": "hump(group_neutralize(quantile(group_rank(ts_zscore(volume / (adv20 + 1.0) * sign(close - vwap), 15), industry), driver=gaussian, sigma=1.0), subindustry), hump=0.004)",
-      "source_key": "usa_d0_pv",
-      "region": "USA",
-      "universe": "TOP3000",
-      "delay": 0,
-      "category": "pv",
-      "op_count": 6,
-      "power_pool_op_ok": true,
-      "expr_hash": "f88bab7fd58e477f3b97"
-    },
-    {
-      "id": "D0_PV_TAIL_GAP",
-      "expression": "hump(group_neutralize(vector_neut(winsorize(rank((close - vwap) / (high - low + 0.0001)), std=3.0), rank(returns)), subindustry), hump=0.002)",
-      "source_key": "usa_d0_pv",
-      "region": "USA",
-      "universe": "TOP3000",
-      "delay": 0,
-      "category": "pv",
-      "op_count": 6,
-      "power_pool_op_ok": true,
-      "expr_hash": "9e18ad145dec1d0622b5"
-    },
-    {
-      "id": "D0_PV_VWAP_VNEUT",
-      "expression": "hump(group_neutralize(vector_neut(winsorize(rank((vwap - close) / (vwap + 0.0001)), std=3.5), rank(returns)), subindustry), hump=0.002)",
-      "source_key": "usa_d0_pv",
-      "region": "USA",
-      "universe": "TOP3000",
-      "delay": 0,
-      "category": "pv",
-      "op_count": 6,
-      "power_pool_op_ok": true,
-      "expr_hash": "742d816cb8788ae5651d"
-    },
-    {
-      "id": "D0_PV_RANGE_REV",
-      "expression": "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(rank((close - open) / (high - low + 0.0001)), std=3.0), rank(cap)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.16)",
-      "source_key": "usa_d0_pv",
-      "region": "USA",
-      "universe": "TOP3000",
-      "delay": 0,
-      "category": "pv",
-      "op_count": 6,
-      "power_pool_op_ok": true,
-      "expr_hash": "1ded343e65ba7202b8ed"
-    },
-    {
-      "id": "D0_PV_AMIHUD_TW",
-      "expression": "trade_when(greater(volume, ts_mean(volume, 20)), group_neutralize(ts_decay_linear(-ts_zscore(abs(returns) / (volume * close + 1.0), 20), 4), industry), -1)",
-      "source_key": "usa_d0_pv",
-      "region": "USA",
-      "universe": "TOP3000",
-      "delay": 0,
-      "category": "pv",
-      "op_count": 7,
-      "power_pool_op_ok": true,
-      "expr_hash": "bc13125c7eb1ddf39263"
-    },
-    {
-      "id": "D0_FND_ROE_GAUSS",
-      "expression": "hump(group_neutralize(quantile(group_rank(ts_zscore(ts_backfill(fnd6_ni, 60) / (abs(ts_backfill(fnd6_ceq, 60)) + 1.0), 63), industry), driver=gaussian, sigma=1.0), subindustry), hump=0.003)",
-      "source_key": "usa_d0_fundamental",
-      "region": "USA",
-      "universe": "TOP3000",
-      "delay": 0,
-      "category": "fundamental",
-      "op_count": 8,
-      "power_pool_op_ok": true,
-      "expr_hash": "f6f54d9e29870bf8167a"
-    },
-    {
-      "id": "D0_PV_IDIO_MOM_RESID",
-      "expression": "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_mean(returns, 10) / (ts_std_dev(returns, 20) + 0.0001), subindustry), std=3.0), rank(volume * close)), industry), lambda_min=0, lambda_max=1, target_tvr=0.15)",
-      "source_key": "usa_d0_pv",
-      "region": "USA",
-      "universe": "TOP3000",
-      "delay": 0,
-      "category": "pv",
-      "op_count": 8,
-      "power_pool_op_ok": true,
-      "expr_hash": "e83421b46cfae957fc76"
+      "neutralization": "SUBINDUSTRY",
+      "decay": 4,
+      "truncation": 0.05,
+      "expression": "hump(group_neutralize(vector_neut(vector_neut(winsorize(rank(ts_zscore((vwap - close) / (high - low + 0.0001), 20)), std=3.0), rank(ts_mean(returns, 20))), rank(ts_std_dev(returns, 20))), subindustry), hump=0.008)",
+      "source": "P394_EXPERT_GAP_D0",
+      "op_count": 11,
+      "power_pool_op_ok": false
     },
     {
       "id": "P394_USA_D0_PV_02",
@@ -147,71 +33,7 @@
       "truncation": 0.05,
       "expression": "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(rank(-ts_skewness(returns, 20)), std=3.0), rank(log(cap + 1.0))), industry), lambda_min=0, lambda_max=1, target_tvr=0.14)",
       "source": "P394_EXPERT_GAP_D0",
-      "expr_hash": "380c7c917d71edcc5504",
       "op_count": 8,
-      "power_pool_op_ok": true
-    },
-    {
-      "id": "D0_FND_CSHO_COGS",
-      "expression": "ts_target_tvr_decay(group_neutralize(vector_neut(group_rank(ts_rank(ts_backfill(fnd6_cogs, 60) / (abs(ts_backfill(fnd6_csho, 60) * close) + 1.0), 63), subindustry), rank(returns)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.14)",
-      "source_key": "usa_d0_fundamental",
-      "region": "USA",
-      "universe": "TOP3000",
-      "delay": 0,
-      "category": "fundamental",
-      "op_count": 9,
-      "power_pool_op_ok": true,
-      "expr_hash": "d97a6bebd99400224fa0"
-    },
-    {
-      "id": "D0_FND_CHE_CEQ",
-      "expression": "hump(group_neutralize(vector_neut(group_rank(ts_rank((ts_backfill(fnd6_che, 60) - ts_backfill(fnd6_dlc, 60)) / (abs(ts_backfill(fnd6_ceq, 60)) + 0.0001), 63), subindustry), rank(returns)), subindustry), hump=0.002)",
-      "source_key": "usa_d0_fundamental",
-      "region": "USA",
-      "universe": "TOP3000",
-      "delay": 0,
-      "category": "fundamental",
-      "op_count": 10,
-      "power_pool_op_ok": true,
-      "expr_hash": "42ef89c9f50f87a0e84b"
-    },
-    {
-      "id": "D0_FND_CI_CEQT_TAIL",
-      "expression": "hump(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(fnd6_ci, 60) / (abs(ts_backfill(fnd6_ceqt, 60)) + 0.0001), 63), subindustry), std=3.0), rank(cap)), industry), hump=0.002)",
-      "source_key": "usa_d0_fundamental",
-      "region": "USA",
-      "universe": "TOP3000",
-      "delay": 0,
-      "category": "fundamental",
-      "op_count": 10,
-      "power_pool_op_ok": true,
-      "expr_hash": "79decdc6935aeb63e10e"
-    },
-    {
-      "id": "D0_FND_ACCRUAL_VNEUT",
-      "expression": "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank((ts_backfill(fnd6_oancf, 60) - ts_backfill(fnd6_ni, 60)) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), subindustry), std=3.0), rank(cap)), industry), lambda_min=0, lambda_max=1, target_tvr=0.12)",
-      "source_key": "usa_d0_fundamental",
-      "region": "USA",
-      "universe": "TOP3000",
-      "delay": 0,
-      "category": "fundamental",
-      "op_count": 10,
-      "power_pool_op_ok": true,
-      "expr_hash": "bef1b74063fad4285c63"
-    },
-    {
-      "id": "P394_USA_D0_FND_02",
-      "region": "USA",
-      "universe": "TOP3000",
-      "delay": 0,
-      "category": "fundamental",
-      "neutralization": "INDUSTRY",
-      "decay": 6,
-      "truncation": 0.05,
-      "expression": "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_rank(ts_backfill(fnd6_ebitda, 60) / (abs(ts_backfill(fnd6_sale, 60)) + 1.0), 63), subindustry), std=3.0), rank(returns)), industry), lambda_min=0, lambda_max=1, target_tvr=0.12)",
-      "source": "P394_EXPERT_GAP_D0",
-      "expr_hash": "d8d447b37fa2e8a6b3b2",
-      "op_count": 10,
       "power_pool_op_ok": true
     },
     {
@@ -225,48 +47,36 @@
       "truncation": 0.05,
       "expression": "hump(group_neutralize(vector_neut(winsorize(rank(ts_corr(rank(volume), rank(close - open), 10)), std=3.0), rank(returns)), subindustry), hump=0.008)",
       "source": "P394_EXPERT_GAP_D0",
-      "expr_hash": "515bf4c397aa8a366a65",
       "op_count": 9,
       "power_pool_op_ok": false
     },
     {
-      "id": "D0_PV_GAP_TRADE",
-      "expression": "trade_when(greater(volume, adv20), hump(group_neutralize(vector_neut(-rank((open - ts_delay(close, 1)) / (ts_delay(close, 1) + 0.0001)), rank(volume * close)), industry), hump=0.002), -1)",
-      "source_key": "usa_d0_pv",
+      "id": "P394_USA_D0_FND_01",
       "region": "USA",
       "universe": "TOP3000",
       "delay": 0,
-      "category": "pv",
-      "op_count": 9,
-      "power_pool_op_ok": false,
-      "expr_hash": "97eefa2fe3aa5b6902ba"
-    },
-    {
-      "id": "D0_PV_P394_LIQ_RESID",
-      "expression": "trade_when(greater(volume, adv20), hump(group_neutralize(vector_neut(winsorize(rank(ts_delta(vwap / (close + 0.0001), 5)), std=3.0), rank(ts_std_dev(returns, 20))), industry), hump=0.008), -1)",
-      "source_key": "usa_d0_pv",
-      "region": "USA",
-      "universe": "TOP3000",
-      "delay": 0,
-      "category": "pv",
-      "op_count": 10,
-      "power_pool_op_ok": false,
-      "expr_hash": "cdcb54ecf330e32f90aa"
-    },
-    {
-      "id": "P394_USA_D0_PV_01",
-      "region": "USA",
-      "universe": "TOP3000",
-      "delay": 0,
-      "category": "pv",
+      "category": "fundamental",
       "neutralization": "SUBINDUSTRY",
-      "decay": 4,
+      "decay": 6,
       "truncation": 0.05,
-      "expression": "hump(group_neutralize(vector_neut(vector_neut(winsorize(rank(ts_zscore((vwap - close) / (high - low + 0.0001), 20)), std=3.0), rank(ts_mean(returns, 20))), rank(ts_std_dev(returns, 20))), subindustry), hump=0.008)",
+      "expression": "hump(group_neutralize(vector_neut(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(cashflow_op, 60) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), 63), subindustry), std=3.0), rank(ts_mean(returns, 20))), rank(cap)), subindustry), hump=0.008)",
       "source": "P394_EXPERT_GAP_D0",
-      "expr_hash": "4f1da50f52a23b8265e9",
-      "op_count": 11,
+      "op_count": 13,
       "power_pool_op_ok": false
+    },
+    {
+      "id": "P394_USA_D0_FND_02",
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 0,
+      "category": "fundamental",
+      "neutralization": "INDUSTRY",
+      "decay": 6,
+      "truncation": 0.05,
+      "expression": "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_rank(ts_backfill(fnd6_ebitda, 60) / (abs(ts_backfill(fnd6_sale, 60)) + 1.0), 63), subindustry), std=3.0), rank(returns)), industry), lambda_min=0, lambda_max=1, target_tvr=0.12)",
+      "source": "P394_EXPERT_GAP_D0",
+      "op_count": 10,
+      "power_pool_op_ok": true
     },
     {
       "id": "P394_USA_D0_FND_03",
@@ -279,21 +89,466 @@
       "truncation": 0.05,
       "expression": "hump(group_neutralize(vector_neut(winsorize(group_rank(-ts_delta(ts_backfill(fnd6_invt, 60) / (abs(ts_backfill(fnd6_cogs, 60)) + 1.0), 63), subindustry), std=3.0), rank(ts_std_dev(returns, 20))), subindustry), hump=0.008)",
       "source": "P394_EXPERT_GAP_D0",
-      "expr_hash": "6bc4de8426496674b475",
       "op_count": 11,
       "power_pool_op_ok": false
     },
     {
+      "id": "D0_PV_VWAP_VNEUT",
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 0,
+      "category": "pv",
+      "expression": "hump(group_neutralize(vector_neut(winsorize(rank((vwap - close) / (vwap + 0.0001)), std=3.5), rank(returns)), subindustry), hump=0.002)",
+      "source": "AFV2_USA_D0",
+      "op_count": 6,
+      "power_pool_op_ok": true
+    },
+    {
+      "id": "D0_PV_GAP_TRADE",
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 0,
+      "category": "pv",
+      "expression": "trade_when(greater(volume, adv20), hump(group_neutralize(vector_neut(-rank((open - ts_delay(close, 1)) / (ts_delay(close, 1) + 0.0001)), rank(volume * close)), industry), hump=0.002), -1)",
+      "source": "AFV2_USA_D0",
+      "op_count": 9,
+      "power_pool_op_ok": false
+    },
+    {
+      "id": "D0_PV_RANGE_REV",
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 0,
+      "category": "pv",
+      "expression": "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(rank((close - open) / (high - low + 0.0001)), std=3.0), rank(cap)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.16)",
+      "source": "AFV2_USA_D0",
+      "op_count": 6,
+      "power_pool_op_ok": true
+    },
+    {
+      "id": "D0_PV_AMIHUD_TW",
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 0,
+      "category": "pv",
+      "expression": "trade_when(greater(volume, ts_mean(volume, 20)), group_neutralize(ts_decay_linear(-ts_zscore(abs(returns) / (volume * close + 1.0), 20), 4), industry), -1)",
+      "source": "AFV2_USA_D0",
+      "op_count": 7,
+      "power_pool_op_ok": true
+    },
+    {
+      "id": "D0_PV_TAIL_GAP",
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 0,
+      "category": "pv",
+      "expression": "hump(group_neutralize(vector_neut(winsorize(rank((close - vwap) / (high - low + 0.0001)), std=3.0), rank(returns)), subindustry), hump=0.002)",
+      "source": "AFV2_USA_D0",
+      "op_count": 6,
+      "power_pool_op_ok": true
+    },
+    {
+      "id": "D0_PV_P394_LIQ_RESID",
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 0,
+      "category": "pv",
+      "expression": "trade_when(greater(volume, adv20), hump(group_neutralize(vector_neut(winsorize(rank(ts_delta(vwap / (close + 0.0001), 5)), std=3.0), rank(ts_std_dev(returns, 20))), industry), hump=0.008), -1)",
+      "source": "AFV2_USA_D0",
+      "op_count": 10,
+      "power_pool_op_ok": false
+    },
+    {
+      "id": "D0_PV_PP_HIGHLOW_VOL",
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 0,
+      "category": "pv",
+      "expression": "group_rank(vector_neut(ts_decay_linear((vwap - low) / (high - low + 0.0001) - 0.5, 4), returns), subindustry)",
+      "source": "AFV2_USA_D0",
+      "op_count": 3,
+      "power_pool_op_ok": true
+    },
+    {
+      "id": "D0_PV_GAUSS_TURNOVER",
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 0,
+      "category": "pv",
+      "expression": "hump(group_neutralize(quantile(group_rank(ts_zscore(volume / (adv20 + 1.0) * sign(close - vwap), 15), industry), driver=gaussian, sigma=1.0), subindustry), hump=0.004)",
+      "source": "AFV2_USA_D0",
+      "op_count": 6,
+      "power_pool_op_ok": true
+    },
+    {
+      "id": "D0_PV_IDIO_MOM_RESID",
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 0,
+      "category": "pv",
+      "expression": "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_mean(returns, 10) / (ts_std_dev(returns, 20) + 0.0001), subindustry), std=3.0), rank(volume * close)), industry), lambda_min=0, lambda_max=1, target_tvr=0.15)",
+      "source": "AFV2_USA_D0",
+      "op_count": 8,
+      "power_pool_op_ok": true
+    },
+    {
+      "id": "D0_FND_CHE_CEQ",
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 0,
+      "category": "fundamental",
+      "expression": "hump(group_neutralize(vector_neut(group_rank(ts_rank((ts_backfill(fnd6_che, 60) - ts_backfill(fnd6_dlc, 60)) / (abs(ts_backfill(fnd6_ceq, 60)) + 0.0001), 63), subindustry), rank(returns)), subindustry), hump=0.002)",
+      "source": "AFV2_USA_D0",
+      "op_count": 10,
+      "power_pool_op_ok": true
+    },
+    {
       "id": "D0_FND_CAPX_COGS",
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 0,
+      "category": "fundamental",
       "expression": "trade_when(greater(volume, adv20), group_neutralize(vector_neut(winsorize(rank(ts_delta(ts_backfill(fnd6_capxv, 60) / (abs(ts_backfill(fnd6_cogs, 60)) + 1.0), 20)), std=3.5), rank(cap)), industry), -1)",
+      "source": "AFV2_USA_D0",
+      "op_count": 11,
+      "power_pool_op_ok": false
+    },
+    {
+      "id": "D0_FND_CI_CEQT_TAIL",
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 0,
+      "category": "fundamental",
+      "expression": "hump(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(fnd6_ci, 60) / (abs(ts_backfill(fnd6_ceqt, 60)) + 0.0001), 63), subindustry), std=3.0), rank(cap)), industry), hump=0.002)",
+      "source": "AFV2_USA_D0",
+      "op_count": 10,
+      "power_pool_op_ok": true
+    },
+    {
+      "id": "D0_FND_CSHO_COGS",
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 0,
+      "category": "fundamental",
+      "expression": "ts_target_tvr_decay(group_neutralize(vector_neut(group_rank(ts_rank(ts_backfill(fnd6_cogs, 60) / (abs(ts_backfill(fnd6_csho, 60) * close) + 1.0), 63), subindustry), rank(returns)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.14)",
+      "source": "AFV2_USA_D0",
+      "op_count": 9,
+      "power_pool_op_ok": true
+    },
+    {
+      "id": "D0_FND_ROA_PP",
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 0,
+      "category": "fundamental",
+      "expression": "group_rank(vector_neut(ts_backfill(fnd6_ebitda, 60) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), returns), subindustry)",
+      "source": "AFV2_USA_D0",
+      "op_count": 5,
+      "power_pool_op_ok": true
+    },
+    {
+      "id": "D0_FND_ROE_GAUSS",
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 0,
+      "category": "fundamental",
+      "expression": "hump(group_neutralize(quantile(group_rank(ts_zscore(ts_backfill(fnd6_ni, 60) / (abs(ts_backfill(fnd6_ceq, 60)) + 1.0), 63), industry), driver=gaussian, sigma=1.0), subindustry), hump=0.003)",
+      "source": "AFV2_USA_D0",
+      "op_count": 8,
+      "power_pool_op_ok": true
+    },
+    {
+      "id": "D0_FND_ACCRUAL_VNEUT",
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 0,
+      "category": "fundamental",
+      "expression": "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank((ts_backfill(cashflow_op, 60) - ts_backfill(fnd6_ni, 60)) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), subindustry), std=3.0), rank(cap)), industry), lambda_min=0, lambda_max=1, target_tvr=0.12)",
+      "source": "AFV2_USA_D0",
+      "op_count": 10,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(-ts_rank(returns, 5) * rank(ts_delta(adv20, 20) / adv20), industry)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 4,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "rank(ts_delta(payables / cogs, 252))",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 2,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(-rank(ts_zscore(short_interest / sharesout, 60) * rank(ts_delta(close, 5))), subindustry)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 5,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(rank(-ts_delta(implied_volatility_put_30, 5)) * rank(ts_rank(ts_delay(implied_volatility_put_30, 5), 120)), industry)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 6,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(-rank(implied_volatility_mean_60 / (historical_volatility_60 + 0.01)) + rank(ts_zscore(implied_volatility_mean_60, 252) - group_mean(ts_zscore(implied_volatility_mean_60, 252), 1, industry)), industry)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 6,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(-rank(ts_std_dev(returns - group_mean(returns, 1, industry), 20)) * rank(volume / adv20), sector)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 5,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "rank(ts_mean(implied_volatility_30 / sqrt(252) - abs(returns), 21))",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 4,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(rank(ts_delta(est_ebitda_fy2 / est_sales_fy2, 60) - ts_delta(est_ebitda_fy1 / est_sales_fy1, 60)), subindustry)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 4,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(rank(ts_mean(est_eps_rev_bold, 21) / (est_eps_std + 0.01)), subindustry)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 3,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(rank(ts_delta(est_eps_mean, 63) / abs(ts_delay(est_eps_mean, 63))) - rank(ts_sum(returns, 63)), industry)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 7,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(ts_zscore(short_interest, 60) * sign(close - ts_mean(vwap, 20)) - rank(ts_delta(short_interest, 10)), sector)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 6,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(-rank(implied_volatility_call_30 - implied_volatility_put_30) * rank(ts_mean(volume / sharesout, 10)), industry)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 4,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(rank(ts_mean(implied_volatility_call_60 - implied_volatility_put_60, 5)) - rank(ts_mean(implied_volatility_call_60 - implied_volatility_put_60, 22)), sector)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 5,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(rank(ts_delta(implied_volatility_mean_30 - implied_volatility_mean_90, 10)), industry)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 3,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(rank(ts_delta(rd_expense / assets, 252)) - rank(ts_delta(receivables / sales, 252)), subindustry)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 5,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(rank(payables / cogs) * rank(rd_expense / sales), industry)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 3,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(rank(ts_zscore(implied_volatility_put_30 - implied_volatility_call_30, 60)), subindustry)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 3,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(rank(historical_volatility_30 - implied_volatility_mean_30) + 0.5 * rank(cash / assets) - 0.5 * rank(ts_std_dev(implied_volatility_mean_30, 20)), industry)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 5,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(rank(ts_delta(implied_volatility_mean_30 / historical_volatility_30, 5)) - rank(implied_volatility_mean_30 / historical_volatility_30), subindustry)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 4,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(rank(ts_corr(log(volume), log(high / low), 21)), subindustry)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 5,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(-rank(ts_zscore(returns, 3)) * rank(implied_volatility_call_10 / (implied_volatility_call_60 + 0.01)), sector)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 4,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(rank(operating_income / assets) * rank(ts_corr(returns, group_mean(returns, 1, industry), 126)), industry)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 5,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(-rank(ts_delta(short_interest / sharesout, 21)) * rank(est_ptp_std / close), industry)",
+      "source": "survey_consolidated_latest.json.gz",
+      "op_count": 4,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "rank(ts_delta(close, 5))",
+      "source": "worldquant_brain_official_kb_v782_clean_quant.json.gz",
+      "op_count": 2,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "rank(sqrt(volume))",
+      "source": "worldquant_brain_official_kb_v782_clean_quant.json.gz",
+      "op_count": 2,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "brain_fastexpr_strategy",
+      "expression": "-group_neutralize(rank((close - ts_delay(close, 2)) / ts_delay(close, 2) * power(volume/ts_mean(volume,20), 0.5)), industry)",
+      "source": "worldquant_brain_official_kb_v782_clean_quant.json.gz",
+      "op_count": 6,
+      "power_pool_op_ok": true
+    },
+    {
+      "region": "USA",
+      "universe": "TOP3000",
+      "delay": 1,
+      "category": "kb_extracted",
+      "expression": "group_neutralize(rank((close - ts_delay(close, 2)) / ts_delay(close, 2) * power(volume/ts_mean(volume,20), 0.5)), industry)",
+      "source": "worldquant_brain_official_kb_v782_clean_quant.json.gz",
+      "op_count": 6,
+      "power_pool_op_ok": true
+    },
+    {
+      "id": "D0_FND_ACCRUAL_VNEUT",
+      "expression": "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank((ts_backfill(fnd6_oancf, 60) - ts_backfill(fnd6_ni, 60)) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), subindustry), std=3.0), rank(cap)), industry), lambda_min=0, lambda_max=1, target_tvr=0.12)",
       "source_key": "usa_d0_fundamental",
       "region": "USA",
       "universe": "TOP3000",
       "delay": 0,
       "category": "fundamental",
-      "op_count": 11,
-      "power_pool_op_ok": false,
-      "expr_hash": "f542ddd474aca82a0433"
+      "op_count": 10,
+      "power_pool_op_ok": true,
+      "expr_hash": "bef1b74063fad4285c63"
     },
     {
       "id": "P394_USA_D0_FND_01",
@@ -363,6 +618,15 @@
       "expr_hash": "a799f6556fc5efdf6cb2",
       "delay": 1,
       "region": "EUR"
+    },
+    {
+      "expression": "group_rank(implied_volatility_call_30 / historical_volatility_60, sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "9bb7fdc1b9fe6ab238cf",
+      "delay": 1,
+      "region": "USA"
     },
     {
       "expression": "group_rank(implied_volatility_put_60 - implied_volatility_call_60, subindustry)",
@@ -545,6 +809,33 @@
       "region": "USA"
     },
     {
+      "expression": "rank((implied_volatility_put_180 - implied_volatility_call_180) / implied_volatility_call_180)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "17bb959fa5e49e94c81f",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
+      "expression": "rank(-1 * (cashflow_op / assets - net_income / assets))",
+      "source_key": "waves",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "3fff2f85336feb5d0618",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
+      "expression": "rank(-close)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "97a87d3770730f8aac43",
+      "delay": 1,
+      "region": "USA"
+    },
+    {
       "expression": "rank(-returns)",
       "source_key": "waves",
       "op_count": 1,
@@ -635,6 +926,15 @@
       "region": "GBR"
     },
     {
+      "expression": "rank(implied_volatility_call_30 - historical_volatility_30)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "a58caa213704678ef926",
+      "delay": 1,
+      "region": "JPN"
+    },
+    {
       "expression": "rank(implied_volatility_call_30 - implied_volatility_call_180)",
       "source_key": "v100_mega_literature_integration",
       "op_count": 1,
@@ -644,6 +944,24 @@
       "region": "GLB"
     },
     {
+      "expression": "rank(implied_volatility_call_30 - implied_volatility_mean_30)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "efd31c30350c260ad700",
+      "delay": 1,
+      "region": "GBR"
+    },
+    {
+      "expression": "rank(implied_volatility_call_30 / historical_volatility_30)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "190f8be71567483b5313",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
       "expression": "rank(implied_volatility_mean_10 + implied_volatility_mean_90 - 2 * implied_volatility_mean_30)",
       "source_key": "v82b_v83_mega_literature_integration",
       "op_count": 1,
@@ -651,6 +969,15 @@
       "expr_hash": "4d711f2442c07ebb8373",
       "delay": 1,
       "region": "IND"
+    },
+    {
+      "expression": "rank(implied_volatility_mean_30 - historical_volatility_30)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "1c44ce1b56af4fc86f7f",
+      "delay": 1,
+      "region": "DEU"
     },
     {
       "expression": "rank(implied_volatility_put_30 - implied_volatility_call_30)",
@@ -995,6 +1322,15 @@
       "region": "DEU"
     },
     {
+      "expression": "ts_delta(est_eps_mean, 21) / (est_eps_std + eps)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "c80d57728f9288198085",
+      "delay": 1,
+      "region": "USA"
+    },
+    {
       "expression": "ts_delta(est_eps_std / (close + 0.000001), 20)",
       "source_key": "v84_to_v97_mega_literature_integration",
       "op_count": 1,
@@ -1040,6 +1376,24 @@
       "region": "USA"
     },
     {
+      "expression": "ts_delta(implied_volatility_call_10 - implied_volatility_put_10, 3)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "718faccf6caf935707dd",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
+      "expression": "ts_delta(implied_volatility_call_30, 5)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "5270b1a669437da45503",
+      "delay": 1,
+      "region": "EUR"
+    },
+    {
       "expression": "ts_delta(implied_volatility_mean_30, 5)",
       "source_key": "v161_5round_50track_profit_max_fusion_20261205",
       "op_count": 1,
@@ -1065,6 +1419,15 @@
       "expr_hash": "dae3deb94e84fd60c14d",
       "delay": 1,
       "region": "GLB"
+    },
+    {
+      "expression": "ts_delta(implied_volatility_put_30d - implied_volatility_call_30d, 3)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "93d334b8adfa4765721b",
+      "delay": 1,
+      "region": "DEU"
     },
     {
       "expression": "ts_delta(inventory, 63)",
@@ -1119,6 +1482,15 @@
       "expr_hash": "b5096477d8423d325be7",
       "delay": 1,
       "region": "DEU"
+    },
+    {
+      "expression": "ts_mean(implied_volatility_call_10 / implied_volatility_call_60, 5)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "a16ce843f88d98cd1864",
+      "delay": 1,
+      "region": "USA"
     },
     {
       "expression": "ts_mean(inventory, 252)",
@@ -1243,6 +1615,42 @@
       "op_count": 1,
       "power_pool_op_ok": true,
       "expr_hash": "a176f887846601003d98",
+      "delay": 1,
+      "region": "USA"
+    },
+    {
+      "expression": "ts_rank(historical_volatility_20 / implied_volatility_mean_60, 126)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "c3eab309d2001bec9016",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
+      "expression": "ts_rank(implied_volatility_call_180 - historical_volatility_180, 252)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "43ffa0dd527e07c62523",
+      "delay": 1,
+      "region": "EUR"
+    },
+    {
+      "expression": "ts_rank(implied_volatility_mean_30 - historical_volatility_30, 60)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "debbd6393f4f699a80da",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
+      "expression": "ts_rank(implied_volatility_mean_30, 252)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "a8975ca8f9b4b1c184bf",
       "delay": 1,
       "region": "USA"
     },
@@ -1454,6 +1862,15 @@
       "region": "DEU"
     },
     {
+      "expression": "ts_zscore(enterprise_value/ebitda, 63)",
+      "source_key": "waves",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "84e5766f600f5248a81c",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
       "expression": "ts_zscore(historical_volatility_10 / (adv20 / sharesout), 60)",
       "source_key": "v81_v82_mega_literature_integration",
       "op_count": 1,
@@ -1461,6 +1878,15 @@
       "expr_hash": "3ec14e881a5e7f374d2b",
       "delay": 1,
       "region": "CHN"
+    },
+    {
+      "expression": "ts_zscore(implied_volatility_put_30 - implied_volatility_call_30, 20)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 1,
+      "power_pool_op_ok": true,
+      "expr_hash": "246818bbe7b5aac175cf",
+      "delay": 1,
+      "region": "DEU"
     },
     {
       "expression": "ts_zscore(operating_income / assets, 252)",
@@ -1841,6 +2267,15 @@
       "region": "JPN"
     },
     {
+      "expression": "group_neutralize(rank((est_eps_recent_14d - est_eps_mean_90d) / (est_eps_std_90d + 0.000001)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "788bf736d6eccfc5f401",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
       "expression": "group_neutralize(rank((est_ptp_mean - close) / (est_ptp_std + 0.01 * close)), industry)",
       "source_key": "chapter_91_v74_3round_30track_upload",
       "op_count": 2,
@@ -1947,6 +2382,15 @@
       "expr_hash": "5bb8d75fa1e885a277e1",
       "delay": 1,
       "region": "JPN"
+    },
+    {
+      "expression": "group_neutralize(rank(cashflow_op - capex) / (cap + debt - cash), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "4947bc3510e02ab7082c",
+      "delay": 1,
+      "region": "EUR"
     },
     {
       "expression": "group_neutralize(rank(cashflow_op / (cap + 0.000001)), country)",
@@ -2057,6 +2501,15 @@
       "region": "JPN"
     },
     {
+      "expression": "group_neutralize(rank(implied_volatility_call_60 - implied_volatility_mean_60), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "b3eac51eb595345509d7",
+      "delay": 1,
+      "region": "GLB"
+    },
+    {
       "expression": "group_neutralize(rank(implied_volatility_mean_180 - implied_volatility_mean_30), industry)",
       "source_key": "chapter_79_v71_rounds_1_to_3_mega_survey",
       "op_count": 2,
@@ -2100,6 +2553,15 @@
       "expr_hash": "3cef563d03cc1d5988fc",
       "delay": 1,
       "region": "JPN"
+    },
+    {
+      "expression": "group_neutralize(ts_corr(close - vwap, volume / adv20, 10) * (-1), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "fe7aecd5b7a9177436b5",
+      "delay": 1,
+      "region": "USA"
     },
     {
       "expression": "group_neutralize(ts_delta(implied_volatility_call_60, 20), industry)",
@@ -2165,6 +2627,24 @@
       "region": "ASI"
     },
     {
+      "expression": "group_neutralize(ts_zscore(implied_volatility_call_360 - implied_volatility_call_30, 60), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "9b86b8fda5760945a76d",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
+      "expression": "group_neutralize(ts_zscore(implied_volatility_mean_30 - historical_volatility_30, 60), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "53d85fd8aa3a61ac77f1",
+      "delay": 1,
+      "region": "GLB"
+    },
+    {
       "expression": "group_neutralize(ts_zscore(implied_volatility_mean_30^2 - historical_volatility_30^2, 252), sector)",
       "source_key": "v81_v82_mega_literature_integration",
       "op_count": 2,
@@ -2181,6 +2661,15 @@
       "expr_hash": "13ad5dedea4da7cff70f",
       "delay": 1,
       "region": "USA"
+    },
+    {
+      "expression": "group_neutralize(zscore((implied_volatility_put_90 - implied_volatility_call_90) / implied_volatility_mean_90), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "a41627f5ff4c7c3f3d33",
+      "delay": 1,
+      "region": "CHN"
     },
     {
       "expression": "group_neutralize(zscore(est_ptp_mean / close - 1), subindustry)",
@@ -2525,6 +3014,15 @@
       "region": "DEU"
     },
     {
+      "expression": "group_rank(ts_delta(-sharesout, 126) / sharesout, sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "7014be47b29f1ce895e3",
+      "delay": 1,
+      "region": "GLB"
+    },
+    {
       "expression": "group_rank(ts_delta(ebit / sales, 126), subindustry)",
       "source_key": "v78_v79_mega_literature_integration",
       "op_count": 2,
@@ -2694,6 +3192,24 @@
       "expr_hash": "f2d9399655e82eba4bd3",
       "delay": 1,
       "region": "USA"
+    },
+    {
+      "expression": "group_rank(ts_zscore(est_eps_fy1 / close, 63), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "f84a0762729c29ea92d0",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
+      "expression": "group_rank(ts_zscore(revenue / assets, 252), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "222aafa86d08b3c6357a",
+      "delay": 1,
+      "region": "IND"
     },
     {
       "expression": "group_rank(winsorize(-group_backfill(fn_op_lease_rent_exp_a / (assets + 0.000001), subindustry, 63), std=4), industry)",
@@ -2984,6 +3500,15 @@
       "region": "GBR"
     },
     {
+      "expression": "rank((close - open) / (high - low + 0.0001)) * rank(implied_volatility_put_10 / historical_volatility_10)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "b19e9ebd231c44103598",
+      "delay": 1,
+      "region": "JPN"
+    },
+    {
       "expression": "rank((close - ts_mean(vwap, 120)) / close)",
       "source_key": "chapter_77_v70_round3_mega_survey",
       "op_count": 2,
@@ -3065,6 +3590,15 @@
       "region": "ASI"
     },
     {
+      "expression": "rank(-est_eps_std / abs(est_eps_mean))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "00037b4f3dda49492016",
+      "delay": 1,
+      "region": "USA"
+    },
+    {
       "expression": "rank(-ts_delta((net_income - cashflow_op) / (assets + 0.000001), 252))",
       "source_key": "v76_v77_mega_literature_integration",
       "op_count": 2,
@@ -3090,6 +3624,15 @@
       "expr_hash": "52ec4e1d3852e2489ffb",
       "delay": 1,
       "region": "ASI"
+    },
+    {
+      "expression": "rank(-ts_delta(implied_volatility_call_30 - implied_volatility_put_30, 10))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "5ad015d037372d373138",
+      "delay": 1,
+      "region": "GBR"
     },
     {
       "expression": "rank(-ts_mean((open - close) / close * (volume / adv20), 20))",
@@ -3191,6 +3734,15 @@
       "region": "DEU"
     },
     {
+      "expression": "rank(cash / assets) - rank(ebitda / enterprise_value)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "77da9142ce2c55b49545",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
       "expression": "rank(cashflow_op / assets) - rank(capex / assets)",
       "source_key": "v81_v82_mega_literature_integration",
       "op_count": 2,
@@ -3254,6 +3806,42 @@
       "region": "CHN"
     },
     {
+      "expression": "rank(historical_volatility_20 * historical_volatility_20 / (ts_mean(returns, 20) + 0.01))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "3aee003e1ee17830b5cb",
+      "delay": 1,
+      "region": "DEU"
+    },
+    {
+      "expression": "rank(historical_volatility_20 / implied_volatility_call_30) * rank(cap)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "c035c5c2528d35c81108",
+      "delay": 1,
+      "region": "GBR"
+    },
+    {
+      "expression": "rank(implied_volatility_call_30 - historical_volatility_30) * rank(implied_volatility_call_30)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "9cd29c931822f8b5b586",
+      "delay": 1,
+      "region": "USA"
+    },
+    {
+      "expression": "rank(implied_volatility_call_30 - implied_volatility_put_30) - rank(implied_volatility_mean_30)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "f2b84fc82cd8c3561239",
+      "delay": 1,
+      "region": "GBR"
+    },
+    {
       "expression": "rank(implied_volatility_call_30 / ts_mean(historical_volatility_20, 5))",
       "source_key": "v81_v82_mega_literature_integration",
       "op_count": 2,
@@ -3261,6 +3849,15 @@
       "expr_hash": "ca34c1a7f2e607ad9c80",
       "delay": 1,
       "region": "CHN"
+    },
+    {
+      "expression": "rank(implied_volatility_mean_30 - historical_volatility_30) * ts_zscore(volume / adv20, 20)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "786ff54d586eb23e1dc9",
+      "delay": 1,
+      "region": "DEU"
     },
     {
       "expression": "rank(implied_volatility_mean_30 - ts_mean(historical_volatility_30, 21))",
@@ -3452,6 +4049,24 @@
       "region": "JPN"
     },
     {
+      "expression": "rank(ts_delta(implied_volatility_call_30_otm / implied_volatility_put_30_otm, 5))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "16c2e6b1fc713e5b5627",
+      "delay": 1,
+      "region": "DEU"
+    },
+    {
+      "expression": "rank(ts_delta(implied_volatility_mean_10 - implied_volatility_mean_60, 3))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "83ce146317c5cc743ea1",
+      "delay": 1,
+      "region": "CHN"
+    },
+    {
       "expression": "rank(ts_delta(implied_volatility_mean_10 / implied_volatility_mean_60, 5))",
       "source_key": "chapter_79_v71_rounds_1_to_3_mega_survey",
       "op_count": 2,
@@ -3560,8 +4175,17 @@
       "region": "CHN"
     },
     {
+      "expression": "rank(ts_mean(implied_volatility_30, 5) - historical_volatility_30)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "e6cc6fc796158e8ca68d",
+      "delay": 1,
+      "region": "DEU"
+    },
+    {
       "expression": "rank(ts_mean(implied_volatility_call_120 - implied_volatility_put_120, 20))",
-      "source_key": "v268_scheduled_dfs_round92_net_new_2026_12_10",
+      "source_key": "waves",
       "op_count": 2,
       "power_pool_op_ok": true,
       "expr_hash": "0e5a50a19671e59add4d",
@@ -3585,6 +4209,15 @@
       "expr_hash": "2c9a1bf7df59099e2aa8",
       "delay": 1,
       "region": "CHN"
+    },
+    {
+      "expression": "rank(ts_rank(implied_volatility_call_270 / (parkinson_volatility_120 + 0.000000001), 10))",
+      "source_key": "waves",
+      "op_count": 2,
+      "power_pool_op_ok": true,
+      "expr_hash": "332d6e9922ce047386a3",
+      "delay": 1,
+      "region": "DEU"
     },
     {
       "expression": "rank(ts_regression(sales / assets, cashflow_op / assets, 756, rettype=0))",
@@ -6224,6 +6857,15 @@
       "region": "GLB"
     },
     {
+      "expression": "group_neutralize(rank(implied_volatility_30 - historical_volatility_30) - rank(implied_volatility_10 - implied_volatility_60), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "67df8331814c51cccb74",
+      "delay": 1,
+      "region": "GBR"
+    },
+    {
       "expression": "group_neutralize(rank(implied_volatility_call_180) * rank(cash / (rd_expense + 0.000001)), subindustry)",
       "source_key": "v78_round1_integration",
       "op_count": 3,
@@ -6294,6 +6936,15 @@
       "expr_hash": "4317b28d90588c892560",
       "delay": 1,
       "region": "GLB"
+    },
+    {
+      "expression": "group_neutralize(rank(implied_volatility_mean_60) * rank(implied_volatility_put_60 - implied_volatility_call_60), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "0fbac67d9c6006867e59",
+      "delay": 1,
+      "region": "ASI"
     },
     {
       "expression": "group_neutralize(rank(implied_volatility_put_60 - historical_volatility_60) * rank(-debt / enterprise_value), sector)",
@@ -6818,6 +7469,15 @@
       "region": "IND"
     },
     {
+      "expression": "group_neutralize(rank(ts_rank(implied_volatility_call_30, 252) * (implied_volatility_call_30 - historical_volatility_20)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "ef4fc603957e890aa7ed",
+      "delay": 1,
+      "region": "USA"
+    },
+    {
       "expression": "group_neutralize(rank(ts_regression(sales, capex + rd_expense, 252, rettype=2)), subindustry)",
       "source_key": "v78_v79_mega_literature_integration",
       "op_count": 3,
@@ -7061,6 +7721,15 @@
       "region": "EUR"
     },
     {
+      "expression": "group_neutralize(ts_delta(est_sales_ntm, 21) / abs(est_sales_ntm), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "a665ecb80c2598d79e54",
+      "delay": 1,
+      "region": "EUR"
+    },
+    {
       "expression": "group_neutralize(ts_delta(gross_profit / assets, 252) * rank(-capex / sales), sector)",
       "source_key": "v76_v77_mega_literature_integration",
       "op_count": 3,
@@ -7196,6 +7865,15 @@
       "region": "ASI"
     },
     {
+      "expression": "group_neutralize(ts_rank(signed_power(close - vwap, 1.5) * adv20 / (high - low + 0.0001), 5), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "c4782d8a09a000846d95",
+      "delay": 1,
+      "region": "GBR"
+    },
+    {
       "expression": "group_neutralize(ts_regression(operating_income / assets, ts_step(1), 504, rettype=2), industry)",
       "source_key": "v82b_v83_mega_literature_integration",
       "op_count": 3,
@@ -7329,6 +8007,15 @@
       "expr_hash": "0e3dd3e6c29440e52156",
       "delay": 1,
       "region": "JPN"
+    },
+    {
+      "expression": "group_neutralize(ts_zscore(sales / ts_delay(sales, 252) - 1, 63), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "283761025b07626b1d43",
+      "delay": 1,
+      "region": "ASI"
     },
     {
       "expression": "group_neutralize(ts_zscore(vec_avg(mdl216_armpreferredrevisionscore), 60), industry)",
@@ -7889,6 +8576,15 @@
       "region": "GLB"
     },
     {
+      "expression": "group_rank(ts_zscore(capex / sales, 252) + ts_zscore(est_eps_fy2 / est_eps_fy1, 63), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "e55a2f6d5af37307d991",
+      "delay": 1,
+      "region": "ASI"
+    },
+    {
       "expression": "group_rank(ts_zscore(ebitda / enterprise_value, 756) * ts_rank(operating_income / sales, 252), sector)",
       "source_key": "v78_v79_mega_literature_integration",
       "op_count": 3,
@@ -8182,6 +8878,15 @@
       "op_count": 3,
       "power_pool_op_ok": true,
       "expr_hash": "07cfa338880dd15fe253",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
+      "expression": "group_zscore(ts_delta(interest_expense / total_debt, 252) + ts_delta((receivables + inventory - payables) / sales, 252), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "ef3672763fefb27c9384",
       "delay": 1,
       "region": "IND"
     },
@@ -8735,6 +9440,24 @@
       "region": "JPN"
     },
     {
+      "expression": "rank(est_ptp_std / est_ptp_mean) * rank(ts_delta(est_eps_mean, 21))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "3ebad627e4f191d5c4d9",
+      "delay": 1,
+      "region": "CHN"
+    },
+    {
+      "expression": "rank(free_cash_flow / enterprise_value) * rank(ts_delta(implied_volatility_mean_30, 10))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "3d928d2e6d4fbd8faade",
+      "delay": 1,
+      "region": "USA"
+    },
+    {
       "expression": "rank(group_mean(group_mean(returns, 1, subindustry), 1, sector) - returns)",
       "source_key": "chapter_88_v73_3round_30track_upload",
       "op_count": 3,
@@ -8796,6 +9519,15 @@
       "expr_hash": "e0bf0680d9b9bada6b39",
       "delay": 1,
       "region": "GBR"
+    },
+    {
+      "expression": "rank(operating_income / assets) * (1 - rank(ts_std_dev(returns, 252) * short_interest_ratio))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "f778a1d89dbbc00c13db",
+      "delay": 1,
+      "region": "ASI"
     },
     {
       "expression": "rank(operating_income / equity) * rank(cash / assets) - rank(debt / assets)",
@@ -8895,6 +9627,15 @@
       "expr_hash": "3c6f0b39cd4dbec6c6c2",
       "delay": 1,
       "region": "EUR"
+    },
+    {
+      "expression": "rank(ts_corr(returns, ts_delta(implied_volatility_mean_30, 1), 20))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "fd3d149e3b657e9d8ee8",
+      "delay": 1,
+      "region": "GLB"
     },
     {
       "expression": "rank(ts_corr(returns, ts_delta(implied_volatility_put_60, 1), 60))",
@@ -9023,6 +9764,15 @@
       "region": "IND"
     },
     {
+      "expression": "rank(ts_delta(capex / sales, 252)) * rank(cashflow_op / capex)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "8399ec1106e59324cd40",
+      "delay": 1,
+      "region": "GLB"
+    },
+    {
       "expression": "rank(ts_delta(close, 5) / ts_mean(volume, 20))",
       "source_key": "official_support_and_community_sweep_v28",
       "op_count": 3,
@@ -9057,6 +9807,24 @@
       "expr_hash": "aecdbf33c6bf65be194a",
       "delay": 1,
       "region": "CHN"
+    },
+    {
+      "expression": "rank(ts_delta(est_eps_fy1, 20)) * rank(implied_volatility_mean_30 / historical_volatility_30)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "c3b421f52e3ad3efbf06",
+      "delay": 1,
+      "region": "ASI"
+    },
+    {
+      "expression": "rank(ts_delta(implied_volatility_put_60 - implied_volatility_call_60, 20) * ts_rank(returns, 20))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "0c3c2d1ff6af6c922743",
+      "delay": 1,
+      "region": "USA"
     },
     {
       "expression": "rank(ts_delta(operating_income / sales, 126)) * rank(-1 * assets / sales)",
@@ -9138,6 +9906,15 @@
       "expr_hash": "b399fe9c46fd56a3b5f2",
       "delay": 1,
       "region": "JPN"
+    },
+    {
+      "expression": "rank(ts_delta(volume / adv20, 1)) * (-rank((close - (high + low) / 2) / (high - low + 0.0001)))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "506f80bff22a7ad6c66f",
+      "delay": 1,
+      "region": "GBR"
     },
     {
       "expression": "rank(ts_mean((close - open) / (high - low + 0.000001), 5) * rank(volume / adv20))",
@@ -9284,6 +10061,15 @@
       "region": "ASI"
     },
     {
+      "expression": "rank(ts_regression(implied_volatility_put_30 - implied_volatility_call_30, ts_std_dev(implied_volatility_30, 20), 63, rettype=0))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "f13522a8ef381ccef5de",
+      "delay": 1,
+      "region": "GBR"
+    },
+    {
       "expression": "rank(ts_regression(returns, group_mean(returns, 1, sector), 60, rettype=0))",
       "source_key": "chapter_79_v71_rounds_1_to_3_mega_survey",
       "op_count": 3,
@@ -9327,6 +10113,15 @@
       "expr_hash": "906bc035c09f07f0b73c",
       "delay": 1,
       "region": "DEU"
+    },
+    {
+      "expression": "rank(ts_std_dev(returns, 20) * ts_std_dev(returns, 20))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "088e8d34ef1417649bf5",
+      "delay": 1,
+      "region": "USA"
     },
     {
       "expression": "rank(ts_std_dev(returns, 20)) * rank(1 - mdl175_inst_own)",
@@ -9471,6 +10266,15 @@
       "expr_hash": "763e88a0bdd13df15896",
       "delay": 1,
       "region": "JPN"
+    },
+    {
+      "expression": "rank(ts_zscore(implied_volatility_call_30 / historical_volatility_20, 60)) * rank(implied_volatility_call_30)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 3,
+      "power_pool_op_ok": true,
+      "expr_hash": "1254f3f862fb0212f046",
+      "delay": 1,
+      "region": "ASI"
     },
     {
       "expression": "rank(ts_zscore(log(dividend / close + 0.001), 252))",
@@ -10031,6 +10835,15 @@
       "region": "ASI"
     },
     {
+      "expression": "group_neutralize(-1 * rank(ts_delta(implied_volatility_put_30 - implied_volatility_call_30, 5)) * ts_rank(historical_volatility_20, 252), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "d75e2edd92911ed2a163",
+      "delay": 1,
+      "region": "GLB"
+    },
+    {
       "expression": "group_neutralize(-1 * rank(ts_mean(volume / sharesout, 20) / ts_mean(volume / sharesout, 120)), industry)",
       "source_key": "chapter_79_v71_rounds_1_to_3_mega_survey",
       "op_count": 4,
@@ -10117,6 +10930,15 @@
       "op_count": 4,
       "power_pool_op_ok": true,
       "expr_hash": "fdaaaaa032a765676250",
+      "delay": 1,
+      "region": "EUR"
+    },
+    {
+      "expression": "group_neutralize(-rank((high - low) / (abs(close - open) + 0.0001)) * sign(close - open), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "045005731126a216255f",
       "delay": 1,
       "region": "EUR"
     },
@@ -10526,15 +11348,6 @@
       "region": "GBR"
     },
     {
-      "expression": "group_neutralize(-rank(implied_volatility_call_30 - implied_volatility_put_30) * rank(ts_mean(volume / sharesout, 10)), industry)",
-      "source_key": "survey_consolidated_latest",
-      "op_count": 4,
-      "power_pool_op_ok": true,
-      "expr_hash": "ebfc9235db14c78a3b2e",
-      "delay": 1,
-      "region": "USA"
-    },
-    {
       "expression": "group_neutralize(-rank(implied_volatility_put_60 / implied_volatility_call_60) * rank(ts_std_dev(returns, 20)), industry)",
       "source_key": "v82b_v83_mega_literature_integration",
       "op_count": 4,
@@ -10895,6 +11708,15 @@
       "region": "JPN"
     },
     {
+      "expression": "group_neutralize(-rank(ts_delta(inventory / sales, 63) + ts_delta(receivables / sales, 63)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "a629b9e2419180157a9d",
+      "delay": 1,
+      "region": "DEU"
+    },
+    {
       "expression": "group_neutralize(-rank(ts_delta(liabilities / assets, 252) - ts_delta(debt_lt / assets, 252)), subindustry)",
       "source_key": "v76_v77_mega_literature_integration",
       "op_count": 4,
@@ -10929,6 +11751,33 @@
       "expr_hash": "f4f35394e49c318ea488",
       "delay": 1,
       "region": "USA"
+    },
+    {
+      "expression": "group_neutralize(-rank(ts_delta(short_interest / adv20, 5)) - 0.5 * rank(short_interest / sharesout), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "48ceb4ddc15c454a184e",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
+      "expression": "group_neutralize(-rank(ts_delta(short_interest / sharesout, 21)) * rank(est_ptp_std / close), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "7c597c18fb22f9a16931",
+      "delay": 1,
+      "region": "GBR"
+    },
+    {
+      "expression": "group_neutralize(-rank(ts_delta(short_interest / sharesout, 5)) - rank(short_interest / adv20), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "154ca98f42494f849e88",
+      "delay": 1,
+      "region": "DEU"
     },
     {
       "expression": "group_neutralize(-rank(ts_delta(ts_delta(sales, 63), 63) / assets), industry)",
@@ -11228,6 +12077,15 @@
       "region": "GLB"
     },
     {
+      "expression": "group_neutralize(-rank(ts_std_dev(returns, 5) / (implied_volatility_30 + 0.01)) * rank(adv20), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "670dcf0a6f1354e5c51a",
+      "delay": 1,
+      "region": "DEU"
+    },
+    {
       "expression": "group_neutralize(-rank(ts_std_dev(returns, 5) / (ts_std_dev(returns, 60) + 0.001)), industry)",
       "source_key": "chapter_88_v73_3round_30track_upload",
       "op_count": 4,
@@ -11471,6 +12329,15 @@
       "region": "USA"
     },
     {
+      "expression": "group_neutralize(-rank(ts_zscore(returns, 3)) * rank(implied_volatility_call_10 / (implied_volatility_call_60 + 0.01)), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "47bf494a7e579be65480",
+      "delay": 1,
+      "region": "EUR"
+    },
+    {
       "expression": "group_neutralize(-rank(ts_zscore(sga / sales, 252) - ts_zscore(operating_income / sales, 252)), industry)",
       "source_key": "v82b_v83_mega_literature_integration",
       "op_count": 4,
@@ -11685,6 +12552,15 @@
       "expr_hash": "a322dff6510a6d6dfb30",
       "delay": 1,
       "region": "CHN"
+    },
+    {
+      "expression": "group_neutralize(-ts_sum(returns, 5) * rank(ts_zscore(implied_volatility_put_30 - implied_volatility_call_30, 60)), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "5ea2b4c79e590016fd66",
+      "delay": 1,
+      "region": "GLB"
     },
     {
       "expression": "group_neutralize(-ts_sum(returns, 5), industry) - group_neutralize(-ts_sum(returns, 5), country)",
@@ -13676,6 +14552,15 @@
       "region": "DEU"
     },
     {
+      "expression": "group_neutralize(rank(sue) * (1 - rank(est_eps_std_top_analysts / abs(est_eps_mean))), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "5b2a0710a6c4ef550b4f",
+      "delay": 1,
+      "region": "EUR"
+    },
+    {
       "expression": "group_neutralize(rank(sue) * rank(-ts_delta(sga / (sales + 1), 63)), industry)",
       "source_key": "v84_to_v97_mega_literature_integration",
       "op_count": 4,
@@ -14324,6 +15209,42 @@
       "region": "DEU"
     },
     {
+      "expression": "group_neutralize(rank(ts_delta(est_pt_mean, 63) / close) * rank(-est_pt_std / est_pt_mean), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "f9b10b741348740767ae",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_delta(est_ptp_mean / close, 21)) * rank(operating_income / sales), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "de349785419333b7a084",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_delta(est_sales_fy1, 21)) - rank(est_price_target_std / close), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "bda88036075b841b2e6a",
+      "delay": 1,
+      "region": "DEU"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_delta(est_sales_q1, 21) / est_sales_q1) * rank(cogs / inventory), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "d76b7046a55ad24febb7",
+      "delay": 1,
+      "region": "EUR"
+    },
+    {
       "expression": "group_neutralize(rank(ts_delta(fnd6_dltt / (fnd6_at + 0.000001), 63)) * -rank(fnd6_che / (fnd6_dlc + 0.000001)), subindustry)",
       "source_key": "v118_3round_dual_track_integration",
       "op_count": 4,
@@ -14612,6 +15533,15 @@
       "region": "EUR"
     },
     {
+      "expression": "group_neutralize(rank(ts_mean((implied_volatility_call_30 - ts_std_dev(returns, 20) * 15.87) / (implied_volatility_put_30 + 0.0001), 20)), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "703db8907c71ec53e096",
+      "delay": 1,
+      "region": "CHN"
+    },
+    {
       "expression": "group_neutralize(rank(ts_mean(abs(close-open)/(open*vwap*volume+1), 21)), subindustry)",
       "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
       "op_count": 4,
@@ -14711,6 +15641,15 @@
       "region": "ASI"
     },
     {
+      "expression": "group_neutralize(rank(ts_mean(est_eps_ntm, 21) / ts_mean(est_eps_ntm, 63) - 1), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "e63ebaad8b8a626e1584",
+      "delay": 1,
+      "region": "GLB"
+    },
+    {
       "expression": "group_neutralize(rank(ts_mean(gross_profit / sales, 252) / (ts_std_dev(gross_profit / sales, 252) + 0.01)), subindustry)",
       "source_key": "v81_v82_mega_literature_integration",
       "op_count": 4,
@@ -14754,6 +15693,15 @@
       "expr_hash": "fe7ab75bf1dfc10ebbad",
       "delay": 1,
       "region": "GLB"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_mean(implied_volatility_mean_30 - ts_std_dev(returns, 21) * 15.87, 63)), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "38128bcca243b847e0a6",
+      "delay": 1,
+      "region": "USA"
     },
     {
       "expression": "group_neutralize(rank(ts_mean(operating_income / (assets + 0.000001), 252) / (ts_std_dev(interest_expense / (assets + 0.000001), 252) + 0.000001)), subindustry)",
@@ -15134,6 +16082,15 @@
       "region": "EUR"
     },
     {
+      "expression": "group_neutralize(rank(ts_sum(returns, 20) / (ts_sum(returns * returns, 20) + 0.0001)), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "c3f27191ce907b0131f8",
+      "delay": 1,
+      "region": "GBR"
+    },
+    {
       "expression": "group_neutralize(rank(ts_sum(returns, 252)) * rank(close / (eps + 0.01)), sector)",
       "source_key": "v107_dual_track_integration",
       "op_count": 4,
@@ -15368,6 +16325,15 @@
       "region": "EUR"
     },
     {
+      "expression": "group_neutralize(ts_decay_linear(ts_delta(operating_income / sales, 126), 21) * rank(capex / assets), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "05d81a7b38979260c63b",
+      "delay": 1,
+      "region": "GBR"
+    },
+    {
       "expression": "group_neutralize(ts_decay_linear(ts_zscore(ts_backfill(vec_avg(anl10_bpspast_det_estvalue_6397), 60), 60), 10), subindustry)",
       "source_key": "live_85ops_and_10region_datasets_catalog_2026_12_05",
       "op_count": 4,
@@ -15411,6 +16377,15 @@
       "expr_hash": "5caab6e7ef12e8a197e0",
       "delay": 1,
       "region": "ASI"
+    },
+    {
+      "expression": "group_neutralize(ts_delta(inventory / cogs, 63) * -1 + group_rank(ts_delta(est_ebitda_fy1, 21), industry), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "2e99af86cbf134cf03f3",
+      "delay": 1,
+      "region": "EUR"
     },
     {
       "expression": "group_neutralize(ts_delta(sales / assets, 63) * (-ts_delta(sga / sales, 63)) * (-ts_delta(debt / assets, 63)), subindustry)",
@@ -16115,6 +17090,15 @@
       "region": "ASI"
     },
     {
+      "expression": "group_rank(ts_zscore(est_sales_fy1 / est_sales_fy0, 126), subindustry) * rank(ts_mean(news_sentiment_score, 21))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "b7a6fdc97b918e1e7772",
+      "delay": 1,
+      "region": "EUR"
+    },
+    {
       "expression": "group_rank(ts_zscore(liabilities / equity, 252), industry) * rank(ts_delta(implied_volatility_call_60, 20))",
       "source_key": "v76_v77_mega_literature_integration",
       "op_count": 4,
@@ -16635,6 +17619,15 @@
       "expr_hash": "27c9bcd64cc68ee60a25",
       "delay": 1,
       "region": "IND"
+    },
+    {
+      "expression": "rank(-ts_delta(sharesout, 252) / ts_delay(sharesout, 252)) + rank(cashflow_op / assets)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "74f127ded27a88271b39",
+      "delay": 1,
+      "region": "CHN"
     },
     {
       "expression": "rank(-ts_delta(sharesout, 63) / sharesout) * rank(-ts_std_dev(returns, 63))",
@@ -17159,6 +18152,24 @@
       "region": "EUR"
     },
     {
+      "expression": "rank(ts_delta(est_sales_ntm, 15)) * rank(-ts_std_dev(gross_profit / sales, 252))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "1206d5f1f70f6bdeca55",
+      "delay": 1,
+      "region": "ASI"
+    },
+    {
+      "expression": "rank(ts_delta(gross_profit / inventory, 63)) * rank(ts_zscore(sales / assets, 252))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "bb4e238738493008b339",
+      "delay": 1,
+      "region": "USA"
+    },
+    {
       "expression": "rank(ts_delta(gross_profit / sales, 252)) * rank(-ts_delta(capex / sales, 252))",
       "source_key": "v82b_v83_mega_literature_integration",
       "op_count": 4,
@@ -17519,6 +18530,15 @@
       "region": "IND"
     },
     {
+      "expression": "rank(ts_std_dev(group_neutralize(returns, industry), 60)) * rank(short_interest_ratio)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "f067c7d4369b5baf3dc9",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
       "expression": "rank(ts_std_dev(high - low, 20) / close) * rank(-ts_sum(returns, 5))",
       "source_key": "v78_v79_mega_literature_integration",
       "op_count": 4,
@@ -17654,6 +18674,15 @@
       "region": "GBR"
     },
     {
+      "expression": "rank(ts_sum(returns, 20) / (ts_std_dev(returns, 20) * sqrt(20)))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "26462a462fac1df38d34",
+      "delay": 1,
+      "region": "ASI"
+    },
+    {
       "expression": "rank(ts_sum(returns, 21)) * -rank(ts_std_dev(volume / adv20, 21))",
       "source_key": "v76_v77_mega_literature_integration",
       "op_count": 4,
@@ -17690,6 +18719,15 @@
       "region": "USA"
     },
     {
+      "expression": "rank(ts_sum(returns, 63) - 3.0 * ts_sum(power(returns, 2), 63))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "77850320666b6460eaa9",
+      "delay": 1,
+      "region": "USA"
+    },
+    {
       "expression": "rank(ts_sum(returns,21))*(2*rank(ts_mean(volume/sharesout,21))-1)",
       "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
       "op_count": 4,
@@ -17706,6 +18744,15 @@
       "expr_hash": "b00bc7cfa86ee1ca5528",
       "delay": 1,
       "region": "DEU"
+    },
+    {
+      "expression": "rank(ts_sum(returns^2, 20) * abs(ts_sum(returns, 20)))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 4,
+      "power_pool_op_ok": true,
+      "expr_hash": "e9898964e6e7ab540778",
+      "delay": 1,
+      "region": "ASI"
     },
     {
       "expression": "rank(ts_zscore(abs(returns), 60) * ts_zscore(volume / adv20, 60))",
@@ -18356,6 +19403,15 @@
       "region": "IND"
     },
     {
+      "expression": "group_neutralize(-1 * rank(ts_delta(inventory / sales, 63)) * rank(ts_zscore(cogs / sales, 252)), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "10f8001cd84515a47904",
+      "delay": 1,
+      "region": "CHN"
+    },
+    {
       "expression": "group_neutralize(-1 * rank(ts_delta(sales, 126) / (ts_delay(sales, 126) + 0.000001)) * rank(debt / (assets + 0.000001)), subindustry)",
       "source_key": "chapter_87_cycle13_30track_survey",
       "op_count": 5,
@@ -18442,6 +19498,15 @@
       "op_count": 5,
       "power_pool_op_ok": true,
       "expr_hash": "946498764bb8d94eec43",
+      "delay": 1,
+      "region": "JPN"
+    },
+    {
+      "expression": "group_neutralize(-1 * rank(ts_zscore(short_interest_ratio, 63)) * rank(ts_std_dev(returns, 21)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "f34dda545e32db57b25c",
       "delay": 1,
       "region": "JPN"
     },
@@ -18687,6 +19752,15 @@
       "expr_hash": "5d5df194f22d4602be0b",
       "delay": 1,
       "region": "JPN"
+    },
+    {
+      "expression": "group_neutralize(-rank(est_eps_std / abs(est_eps_mean)) * rank(ts_delta(gross_profit / sales, 63)), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "93e9f71bda631889c9e1",
+      "delay": 1,
+      "region": "ASI"
     },
     {
       "expression": "group_neutralize(-rank(log(adv20 * close + 0.000001)) * rank(ts_delta(cashflow_op / (assets + 0.000001), 252)), sector)",
@@ -19074,6 +20148,15 @@
       "expr_hash": "9145300768482ee01cf8",
       "delay": 1,
       "region": "GBR"
+    },
+    {
+      "expression": "group_neutralize(-rank(ts_delta(inventory / sales, 252)) + rank(ts_delta(free_cash_flow / assets, 252)), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "b5460feb593e1e359008",
+      "delay": 1,
+      "region": "IND"
     },
     {
       "expression": "group_neutralize(-rank(ts_delta(inventory / sales, 252)) - rank(ts_delta(cogs / sales, 252)), industry)",
@@ -19823,6 +20906,15 @@
       "region": "IND"
     },
     {
+      "expression": "group_neutralize(-rank(ts_sum(returns, 63)) * rank(ts_rank(implied_volatility_put_60 - implied_volatility_call_60, 252)), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "4b04bb0f6c8e2f73c04b",
+      "delay": 1,
+      "region": "DEU"
+    },
+    {
       "expression": "group_neutralize(-rank(ts_zscore((high - low) / (close + 0.000001), 20)) * rank(ts_delta(adv20, 5) / (adv20 + 0.000001)), subindustry)",
       "source_key": "v118_3round_dual_track_integration",
       "op_count": 5,
@@ -20098,6 +21190,15 @@
       "op_count": 5,
       "power_pool_op_ok": true,
       "expr_hash": "d1a164ec37e2dbd73192",
+      "delay": 1,
+      "region": "EUR"
+    },
+    {
+      "expression": "group_neutralize(-ts_delta(close, 5) / close * rank(ts_delta(est_eps_up_revisions, 20) - ts_delta(est_eps_mean, 20)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "0647249494bedf13a792",
       "delay": 1,
       "region": "EUR"
     },
@@ -20408,6 +21509,15 @@
       "region": "CHN"
     },
     {
+      "expression": "group_neutralize(rank(-1 * ts_zscore(payables / cogs, 126)) + rank(ts_delta(est_eps_up_ratio, 21)), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "2c27b0d2f7ec31f5313d",
+      "delay": 1,
+      "region": "GLB"
+    },
+    {
       "expression": "group_neutralize(rank(-cap) * rank(rd_expense / assets) * rank(ts_delta(ebitda / assets, 252)), subindustry)",
       "source_key": "v78_round1_integration",
       "op_count": 5,
@@ -20489,6 +21599,15 @@
       "region": "JPN"
     },
     {
+      "expression": "group_neutralize(rank(-ts_delta(implied_volatility_mean_30, 5)) * rank(ts_rank(implied_volatility_mean_30, 252, lag=5)), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "44d8187358b51d9083d5",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
       "expression": "group_neutralize(rank(-ts_delta(income_tax / pretax_income, 252)) + rank(ts_delta(equity / assets, 252)), subindustry)",
       "source_key": "v76_v77_mega_literature_integration",
       "op_count": 5,
@@ -20516,6 +21635,15 @@
       "region": "ASI"
     },
     {
+      "expression": "group_neutralize(rank(-ts_delta(sga / sales, 63)) * rank(ts_delta(est_ebit_fy1 / est_sales_fy1, 21)), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "7f3733e4b20ce1d0b033",
+      "delay": 1,
+      "region": "DEU"
+    },
+    {
       "expression": "group_neutralize(rank(-ts_delta(sga / sales, 63)) - rank(ts_delta(cogs / sales, 63)), subindustry)",
       "source_key": "v78_v79_mega_literature_integration",
       "op_count": 5,
@@ -20523,6 +21651,24 @@
       "expr_hash": "808855184af9629eba75",
       "delay": 1,
       "region": "JPN"
+    },
+    {
+      "expression": "group_neutralize(rank(-ts_delta(sharesout, 126) / ts_delay(sharesout, 126)) * rank(cash_st / debt_lt), country)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "f18fbd14f8cace3df515",
+      "delay": 1,
+      "region": "USA"
+    },
+    {
+      "expression": "group_neutralize(rank(-ts_delta(sharesout, 252) / ts_delay(sharesout, 252)) * rank(cashflow_op / cap), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "a35b47c483790add6334",
+      "delay": 1,
+      "region": "GLB"
     },
     {
       "expression": "group_neutralize(rank(-ts_delta(ts_corr(returns, group_mean(returns, 1, country), 60), 20)), country)",
@@ -20705,6 +21851,15 @@
       "region": "EUR"
     },
     {
+      "expression": "group_neutralize(rank(book_value / cap) - rank(total_debt / ebitda) - rank(ts_std_dev(returns, 63)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "3b27d83d92281c128d12",
+      "delay": 1,
+      "region": "EUR"
+    },
+    {
       "expression": "group_neutralize(rank(book_value / cap) - rank(ts_zscore(ts_std_dev(returns, 60), 252)), subindustry)",
       "source_key": "v81_v82_mega_literature_integration",
       "op_count": 5,
@@ -20811,6 +21966,15 @@
       "expr_hash": "fa52bec29c7441cfada0",
       "delay": 1,
       "region": "USA"
+    },
+    {
+      "expression": "group_neutralize(rank(cashflow_op / cap) + 0.5 * rank(ts_delta(sales, 252) / (ts_delay(sales, 252) + 0.01)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "546c12d3e1600c1b933c",
+      "delay": 1,
+      "region": "ASI"
     },
     {
       "expression": "group_neutralize(rank(cashflow_op / debt) + rank(dividend / close) - rank(ts_std_dev(ebitda / sales, 252)), subindustry)",
@@ -21072,6 +22236,24 @@
       "expr_hash": "cce5c09552f877d70879",
       "delay": 1,
       "region": "USA"
+    },
+    {
+      "expression": "group_neutralize(rank(free_cash_flow / cap) - rank(capex / assets) + rank(ts_delta(est_eps_fy1, 42)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "54d1dfb41252204e53eb",
+      "delay": 1,
+      "region": "USA"
+    },
+    {
+      "expression": "group_neutralize(rank(free_cash_flow / enterprise_value) + rank(-ts_delta(sharesout, 126) / ts_delay(sharesout, 126)), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "56b5942331d5cec94554",
+      "delay": 1,
+      "region": "GBR"
     },
     {
       "expression": "group_neutralize(rank(gross_profit / (assets + 0.000001)) - rank(rd_expense / (assets + 0.000001)) * (-rank(ts_sum(returns, 126))), industry)",
@@ -21983,6 +23165,15 @@
       "region": "ASI"
     },
     {
+      "expression": "group_neutralize(rank(ts_delta(ebit / sales, 126)) + rank(-ts_delta(sharesout, 252) / sharesout), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "ae06249cac00539e1c16",
+      "delay": 1,
+      "region": "USA"
+    },
+    {
       "expression": "group_neutralize(rank(ts_delta(ebitda / (assets + 0.000001), 63)) * rank(-ts_std_dev(returns, 63)), industry)",
       "source_key": "chapter_84_v72_ingestion_and_cycle10_survey",
       "op_count": 5,
@@ -22073,6 +23264,33 @@
       "region": "JPN"
     },
     {
+      "expression": "group_neutralize(rank(ts_delta(est_eps_ntm / close, 63)) * rank(-log(cap)), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "384539b67c4924541929",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_delta(est_eps_ntm, 63) / close) - rank(ts_delta(close, 63) / close), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "524b7ea69d93422191ea",
+      "delay": 1,
+      "region": "GLB"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_delta(est_ptg_mean, 21) / close) - 0.5 * rank(est_ptg_mean / close - 1) - 0.5 * rank(est_ptg_std / est_ptg_mean), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "e941b946db9781a585a4",
+      "delay": 1,
+      "region": "CHN"
+    },
+    {
       "expression": "group_neutralize(rank(ts_delta(est_sales, 60) / abs(est_sales)) * rank(capex / depreciation), subindustry)",
       "source_key": "v78_v79_mega_literature_integration",
       "op_count": 5,
@@ -22152,6 +23370,15 @@
       "expr_hash": "66e34a651d1b3d4fb538",
       "delay": 1,
       "region": "JPN"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_delta(gross_profit / sales, 63)) - rank(ts_delta(cogs / inventory, 63)), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "06809777b2b13a893734",
+      "delay": 1,
+      "region": "ASI"
     },
     {
       "expression": "group_neutralize(rank(ts_delta(implied_volatility_call_30, 21)) - rank(ts_std_dev(returns, 21)), sector)",
@@ -22375,6 +23602,15 @@
       "op_count": 5,
       "power_pool_op_ok": true,
       "expr_hash": "d51be5fe65eaa75ee28a",
+      "delay": 1,
+      "region": "GLB"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_delta(sales / cogs, 126)) - 0.5 * rank(ts_delta(cogs / assets, 126)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "47dbc2b93c4b38927088",
       "delay": 1,
       "region": "GLB"
     },
@@ -22728,6 +23964,15 @@
       "expr_hash": "eb402ac9edfd37d5edb7",
       "delay": 1,
       "region": "DEU"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_mean(inventory_turnover, 126)) - rank(ts_std_dev(inventory_turnover, 126)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "87dba6e03985fb970b3b",
+      "delay": 1,
+      "region": "GBR"
     },
     {
       "expression": "group_neutralize(rank(ts_mean(operating_income / (revenue + 0.000001), 126)) * rank(-ts_std_dev(operating_income / (revenue + 0.000001), 126)), subindustry)",
@@ -23171,6 +24416,15 @@
       "region": "GLB"
     },
     {
+      "expression": "group_neutralize(rank(ts_sum(returns * returns, 10) * ts_std_dev(abs(returns), 10)), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "43a0f98b915b2aa6b2c7",
+      "delay": 1,
+      "region": "DEU"
+    },
+    {
       "expression": "group_neutralize(rank(ts_sum(returns * ts_delay(ts_sum(returns, 5), 1), 21)), subindustry)",
       "source_key": "v82b_v83_mega_literature_integration",
       "op_count": 5,
@@ -23610,6 +24864,15 @@
       "expr_hash": "6f76ea0ea7e848816db4",
       "delay": 1,
       "region": "GBR"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_zscore(volume, 20)) * rank(ts_delta(est_eps_mean, 10) / (est_eps_std + 0.01)), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "26b63c163c07ccaf365f",
+      "delay": 1,
+      "region": "GLB"
     },
     {
       "expression": "group_neutralize(rank(volume / adv20) * rank(-(high - low) / close) * rank(ts_sum(returns, 10)), subindustry)",
@@ -24125,6 +25388,15 @@
       "region": "GLB"
     },
     {
+      "expression": "group_neutralize(ts_sum(returns, 5), subindustry) + 0.5 * group_neutralize(rank(ts_delta(sales / assets, 63)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "fcbf5d96a91ad54d2d3f",
+      "delay": 1,
+      "region": "EUR"
+    },
+    {
       "expression": "group_neutralize(ts_zscore(close / ts_delay(close, 126), 252) - ts_zscore(ts_delta(sales, 252) / assets, 252), subindustry)",
       "source_key": "v81_v82_mega_literature_integration",
       "op_count": 5,
@@ -24339,6 +25611,15 @@
       "expr_hash": "240431a10123ff81a1a6",
       "delay": 1,
       "region": "EUR"
+    },
+    {
+      "expression": "group_neutralize(zscore((est_ptp_mean / close - 1) - ts_mean(ts_delay(est_ptp_mean / close - 1, 252) - ts_sum(returns, 252), 504)), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "9d3be225ac4adf6f13e0",
+      "delay": 1,
+      "region": "JPN"
     },
     {
       "expression": "group_neutralize(zscore((gross_profit / sales) - group_mean(gross_profit / sales, 1, subindustry)) - zscore(ts_std_dev(gross_profit / sales, 504)), subindustry)",
@@ -25086,6 +26367,15 @@
       "expr_hash": "40467cb8504c1df66783",
       "delay": 1,
       "region": "CHN"
+    },
+    {
+      "expression": "rank(implied_volatility_30 - (0.6 * ts_mean(historical_volatility_20, 5) + 0.4 * ts_std_dev(min(returns, 0), 20) * sqrt(252)))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 5,
+      "power_pool_op_ok": true,
+      "expr_hash": "53d96d994d14b1e834a9",
+      "delay": 1,
+      "region": "GLB"
     },
     {
       "expression": "rank(implied_volatility_put_30 - sqrt(252 * ts_mean(min(returns, 0) * min(returns, 0), 30)))",
@@ -26699,6 +27989,15 @@
       "region": "IND"
     },
     {
+      "expression": "group_neutralize(-rank(ts_mean(returns * returns, 20) / (abs(ts_sum(returns, 20)) + 0.01)) * rank(implied_volatility_30), industry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 6,
+      "power_pool_op_ok": true,
+      "expr_hash": "e53f11f32ef6915ff283",
+      "delay": 1,
+      "region": "USA"
+    },
+    {
       "expression": "group_neutralize(-rank(ts_regression(abs(returns) / (volume * close + 0.000001), ts_mean(abs(returns) / (volume * close + 0.000001), 60), 60, rettype=2)), subindustry)",
       "source_key": "chapter_86_cycle12_30track_survey",
       "op_count": 6,
@@ -28094,6 +29393,15 @@
       "region": "GBR"
     },
     {
+      "expression": "group_neutralize(rank(implied_volatility_30 / (ts_mean(abs(returns), 20) * 15.87 + 0.01)) - 0.5 * rank(ts_delta(implied_volatility_30, 5)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 6,
+      "power_pool_op_ok": true,
+      "expr_hash": "4e5cc565760ccebc63d5",
+      "delay": 1,
+      "region": "JPN"
+    },
+    {
       "expression": "group_neutralize(rank(implied_volatility_call_30 - implied_volatility_call_60) * rank(-abs(ts_delta(est_eps, 20) / (abs(est_eps) + 0.01))), subindustry)",
       "source_key": "v82b_v83_mega_literature_integration",
       "op_count": 6,
@@ -28805,6 +30113,15 @@
       "region": "JPN"
     },
     {
+      "expression": "group_neutralize(rank(ts_delta(est_eps_mean, 5) - ts_delta(est_eps_mean, 21)) * rank(-ts_delta(est_eps_std, 21)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 6,
+      "power_pool_op_ok": true,
+      "expr_hash": "3c1f21fa59e8bbd05a0d",
+      "delay": 1,
+      "region": "GLB"
+    },
+    {
       "expression": "group_neutralize(rank(ts_delta(est_eps_num, 63)) * rank(ts_delta(est_eps_mean, 21) / (abs(est_eps_mean) + 0.05)), industry)",
       "source_key": "v84_to_v97_mega_literature_integration",
       "op_count": 6,
@@ -28931,6 +30248,24 @@
       "region": "GBR"
     },
     {
+      "expression": "group_neutralize(rank(ts_delta(sales, 252) / ts_delay(sales, 252)) - rank(ts_delta(depreciation + capex, 252) / assets), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 6,
+      "power_pool_op_ok": true,
+      "expr_hash": "7521a144cc6b6bf5d0e5",
+      "delay": 1,
+      "region": "IND"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_delta(sales, 252) / ts_delay(sales, 252)) - rank(ts_delta(receivables / sales, 63)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 6,
+      "power_pool_op_ok": true,
+      "expr_hash": "7273c61178c0ee90213f",
+      "delay": 1,
+      "region": "GBR"
+    },
+    {
       "expression": "group_neutralize(rank(ts_delta(sales, 252) / ts_delay(sales, 252)) / (1 + rank(ts_std_dev(operating_income / sales, 252))), subindustry)",
       "source_key": "v81_v82_mega_literature_integration",
       "op_count": 6,
@@ -28974,6 +30309,15 @@
       "expr_hash": "e6cb74dd61dc108532dd",
       "delay": 1,
       "region": "USA"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_delta(sharesout, 252) / -sharesout) * rank(1 / (ts_std_dev(ts_delta(sharesout, 63), 252) + 0.000001)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 6,
+      "power_pool_op_ok": true,
+      "expr_hash": "758d22250e82f10d82ed",
+      "delay": 1,
+      "region": "JPN"
     },
     {
       "expression": "group_neutralize(rank(ts_delta(short_interest / sharesout, 20)) * (-rank(ts_delta(ts_std_dev(returns, 20), 20))), industry)",
@@ -29127,6 +30471,15 @@
       "expr_hash": "bbd75ec3ea23f4f1d9c4",
       "delay": 1,
       "region": "JPN"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_mean(max(returns, 0), 63) / (ts_std_dev(min(returns, 0), 63) + 0.0001)), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 6,
+      "power_pool_op_ok": true,
+      "expr_hash": "3616e9f4984de7fa5f3e",
+      "delay": 1,
+      "region": "CHN"
     },
     {
       "expression": "group_neutralize(rank(ts_mean(open / ts_delay(close, 1) - 1, 21)) - rank(ts_mean(close / open - 1, 21)), industry)",
@@ -29343,6 +30696,15 @@
       "expr_hash": "3d747ed4df3036bd15b6",
       "delay": 1,
       "region": "USA"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_skewness(returns, 21)) - rank(ts_sum(power(returns, 2), 21)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 6,
+      "power_pool_op_ok": true,
+      "expr_hash": "319f73a405c678404025",
+      "delay": 1,
+      "region": "IND"
     },
     {
       "expression": "group_neutralize(rank(ts_std_dev(returns - ts_mean(returns, 63), 63)) * -rank(ts_sum(returns, 21)), subindustry)",
@@ -30614,6 +31976,15 @@
       "region": "ASI"
     },
     {
+      "expression": "rank(ts_sum(max(returns, 0)^2, 10) / (ts_sum(returns^2, 10) + 0.0001)) * rank(ts_mean(volume, 5) / adv20)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 6,
+      "power_pool_op_ok": true,
+      "expr_hash": "98237f0b474523b9c81e",
+      "delay": 1,
+      "region": "DEU"
+    },
+    {
       "expression": "rank(ts_sum(returns, 126) - ts_sum(returns, 21)) - rank(ts_sum(returns, 756) - ts_sum(returns, 252))",
       "source_key": "v82b_v83_mega_literature_integration",
       "op_count": 6,
@@ -31721,6 +33092,15 @@
       "region": "CHN"
     },
     {
+      "expression": "group_neutralize(rank(ts_corr(returns, ts_delta(implied_volatility_mean_30, 1), 20)) * rank(-1 * ts_delta(implied_volatility_mean_30, 5)) * rank(call_breakeven_30 - put_breakeven_30), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 7,
+      "power_pool_op_ok": true,
+      "expr_hash": "a8fd5db1c046131e950a",
+      "delay": 1,
+      "region": "JPN"
+    },
+    {
       "expression": "group_neutralize(rank(ts_corr(ts_regression(returns, group_mean(returns, 1, market), 63, rettype=2), ts_std_dev(group_mean(returns, 1, market), 21), 126)), sector)",
       "source_key": "v82b_v83_mega_literature_integration",
       "op_count": 7,
@@ -31962,6 +33342,15 @@
       "expr_hash": "478ab9a5a3765943b1bc",
       "delay": 1,
       "region": "GLB"
+    },
+    {
+      "expression": "group_neutralize(rank(ts_delta(est_eps_fy1, 21) / (abs(est_eps_fy1) + 0.01)) + 0.5 * rank(ts_delta(est_eps_fy2, 63) / (abs(est_eps_fy2) + 0.01)), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 7,
+      "power_pool_op_ok": true,
+      "expr_hash": "a4f7bfaef05db3c509dc",
+      "delay": 1,
+      "region": "IND"
     },
     {
       "expression": "group_neutralize(rank(ts_delta(est_eps_mean, 63) / abs(ts_delay(est_eps_mean, 63))) - rank(ts_sum(returns, 63)), industry)",
@@ -32387,6 +33776,15 @@
       "region": "DEU"
     },
     {
+      "expression": "group_neutralize(rank(ts_sum(sign(ts_delta(est_eps_fy1, 21)), 126)) + rank(ts_delta(operating_income / sales, 252)), sector)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 7,
+      "power_pool_op_ok": true,
+      "expr_hash": "10e4b34a08e7c66e591a",
+      "delay": 1,
+      "region": "CHN"
+    },
+    {
       "expression": "group_neutralize(rank(ts_sum(ts_delay(returns, 21), 231)) * rank(ts_std_dev(returns - group_mean(returns, 1, market), 63)), industry)",
       "source_key": "v161_5round_50track_profit_max_fusion_20261205",
       "op_count": 7,
@@ -32592,6 +33990,15 @@
       "expr_hash": "e9e167542b794c5acf4b",
       "delay": 1,
       "region": "CHN"
+    },
+    {
+      "expression": "group_neutralize(ts_decay_linear(-rank(ts_zscore(inventory / (sales + 1), 8)) * rank(ts_corr(returns, group_mean(returns, 1, subindustry), 63)), 15), subindustry)",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 7,
+      "power_pool_op_ok": true,
+      "expr_hash": "bfff5ab78058ebeac8ce",
+      "delay": 1,
+      "region": "DEU"
     },
     {
       "expression": "group_neutralize(ts_decay_linear(-rank(ts_zscore(returns, 5) * ts_zscore(volume / adv20, 5)) * rank(ts_std_dev(returns, 63)), 5), subindustry)",
@@ -34428,6 +35835,15 @@
       "expr_hash": "f867f0312c41acf6ba92",
       "delay": 1,
       "region": "ASI"
+    },
+    {
+      "expression": "rank(-ts_delta(sharesout, 252) / ts_delay(sharesout, 252)) + rank(depreciation / (capex + 0.000001)) + rank(ts_delta(est_eps_ntm, 126) / abs(ts_delay(est_eps_ntm, 126)))",
+      "source_key": "survey_consolidated_latest",
+      "op_count": 8,
+      "power_pool_op_ok": true,
+      "expr_hash": "253e0ce48d260883de67",
+      "delay": 1,
+      "region": "CHN"
     },
     {
       "expression": "rank(0.5 * ts_zscore(ts_mean(returns, 60) / ts_std_dev(returns, 60), 120) + 0.5 * ts_zscore(ts_mean(returns, 60) / ts_mean(abs(returns), 60), 120))",

@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from typing import Any
 
 _P333_RISK_REGIME_FAIL_CLOSED = True
+_P430_REGIME_FLASH_SHOCK_AND_CHOP_HURDLE = True
 
 import numpy as np
 import pandas as pd
@@ -93,13 +94,40 @@ class HierarchicalRegimeFilter:
         prev20 = close.iloc[-20] if len(close) >= 20 else np.nan
         mom20 = (latest_c / prev20 - 1.0) * 100 if (np.isfinite(prev20) and prev20 > 0.0) else 0.0
 
-        if atr_pct > 4.5:
+        prev_c = close.iloc[-2] if len(close) >= 2 else np.nan
+        bar_ret_pct = (latest_c / prev_c - 1.0) * 100 if (np.isfinite(prev_c) and prev_c > 0.0) else 0.0
+        latest_h = high.iloc[-1]
+        latest_l = low.iloc[-1]
+        bar_range_pct = (
+            ((latest_h - latest_l) / latest_c) * 100
+            if (np.isfinite(latest_h) and np.isfinite(latest_l) and latest_h >= latest_l)
+            else 0.0
+        )
+
+        if bar_ret_pct <= -3.5:
+            regime = "CRASH_CASCADE"
+            score = -90
+            allow_long = False
+            allow_short = True
+            mult = 0.65
+            edge_hurdle_multiplier = 1.5
+            reason = f"單根閃崩急殺 (BarRet: {bar_ret_pct:.2f}%, Range: {bar_range_pct:.2f}%)，禁多並縮倉防禦做空 (CRASH_CASCADE)。"
+        elif bar_range_pct >= 5.0:
+            regime = "HIGH_VOL_SHOCK"
+            score = -20
+            allow_long = False
+            allow_short = False
+            mult = 0.0
+            edge_hurdle_multiplier = 2.0
+            reason = f"單根極端劇烈插針 (Range: {bar_range_pct:.2f}%)，熔斷觀望 (HIGH_VOL_SHOCK)。"
+        elif atr_pct > 4.5:
             if (not trend_up) or mom20 < -1.0:
                 regime = "CRASH_CASCADE"
                 score = -90
                 allow_long = False
                 allow_short = True
                 mult = 0.75
+                edge_hurdle_multiplier = 1.5
                 reason = f"極端暴跌瀑布 (ATR: {atr_pct:.2f}%)，禁多並解鎖順勢做空 (CRASH_CASCADE)。"
             else:
                 regime = "HIGH_VOL_SHOCK"
@@ -107,6 +135,7 @@ class HierarchicalRegimeFilter:
                 allow_long = False
                 allow_short = False
                 mult = 0.0
+                edge_hurdle_multiplier = 2.0
                 reason = f"高階市場雙向劇烈震盪 (ATR: {atr_pct:.2f}%)，暫停逆勢單。"
         elif trend_up and mom20 > 0.5:
             regime = "BULL_TREND"
@@ -114,6 +143,7 @@ class HierarchicalRegimeFilter:
             allow_long = True
             allow_short = False
             mult = 1.0
+            edge_hurdle_multiplier = 1.0
             reason = "高階時框多頭格局確立，允許微觀時框順勢做多，禁止逆勢做空。"
         elif trend_down and mom20 < -0.5:
             regime = "BEAR_TREND"
@@ -121,14 +151,16 @@ class HierarchicalRegimeFilter:
             allow_long = False
             allow_short = True
             mult = 0.8
+            edge_hurdle_multiplier = 1.0
             reason = "高階時框空頭防守格局，微觀時框禁止多頭追價，僅允許防禦性對沖或空手。"
         else:
             regime = "CHOP_RANGE"
-            score = 10
+            score = 0
             allow_long = True
             allow_short = True
-            mult = 0.5
-            reason = "高階時框均線糾結震盪，微觀交易縮減 50% 倉位規模。"
+            mult = 0.35
+            edge_hurdle_multiplier = 1.4
+            reason = "高階時框均線糾結震盪，微觀交易縮減至 35% 倉位並提高 1.4x 成本門檻。"
 
         return {
             "regime": regime,
@@ -136,7 +168,10 @@ class HierarchicalRegimeFilter:
             "allow_long": allow_long,
             "allow_short": allow_short,
             "sizing_multiplier": mult,
+            "edge_hurdle_multiplier": edge_hurdle_multiplier,
             "atr_pct": round(float(atr_pct), 2),
+            "bar_ret_pct": round(float(bar_ret_pct), 2),
+            "bar_range_pct": round(float(bar_range_pct), 2),
             "reason": reason,
         }
 

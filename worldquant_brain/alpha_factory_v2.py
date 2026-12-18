@@ -162,9 +162,9 @@ def get_weighted_region_ring() -> list[str]:
     """P218_OSMOSIS_PYRAMID_SCHEDULER: Boost blank-pyramid Sprint regions (ASI/EUR/GLB/USA/IND/JPN)."""
     allow_chn = os.getenv("BRAIN_ALLOW_CHN_EXPLORE", "0").strip() in ("1", "true", "TRUE")
     base = [r for r in get_active_regions() if allow_chn or r != "CHN"]
-    sprint_raw = os.getenv("BRAIN_OSMOSIS_SPRINT_REGIONS", "EUR,GBR,IND,ASI,GLB,USA").strip()
-    sprint_regs = {x.strip().upper() for x in sprint_raw.split(",") if x.strip()} or {"EUR", "GBR", "IND", "ASI", "USA"}
-    secondary_blue = {"JPN"}
+    sprint_raw = os.getenv("BRAIN_OSMOSIS_SPRINT_REGIONS", "EUR,GBR,ASI,GLB,USA").strip()
+    sprint_regs = {x.strip().upper() for x in sprint_raw.split(",") if x.strip()} or {"EUR", "GBR", "ASI", "GLB", "USA"}
+    secondary_blue = {"JPN", "IND", "DEU", "AMR"}
     if is_usa_d0_priority_window():
         sprint_regs.add("USA")
     deficit_regs: set[str] = set()
@@ -564,13 +564,13 @@ USA_D0_FUND_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("D0_FND_CSHO_COGS", "ts_target_tvr_decay(group_neutralize(vector_neut(group_rank(ts_rank(ts_backfill(fnd6_cogs, 60) / (abs(ts_backfill(fnd6_csho, 60) * close) + 1.0), 63), subindustry), rank(returns)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.14)"),
     ("D0_FND_GENERIC_VNEUT", "hump(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore({x}, 40), subindustry), std=3.5), rank(returns)), industry), hump=0.002)"),
     ("D0_FND_GENERIC_TW", "trade_when(greater(volume, ts_mean(volume, 20)), ts_target_tvr_decay(group_neutralize(vector_neut(rank({x}), rank(cap)), subindustry), lambda_min=0, lambda_max=1, target_tvr=0.14), -1)"),
-    ("D0_FND_P394_OANCF_AT", "hump(group_neutralize(vector_neut(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(fnd6_oancf, 60) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), 63), subindustry), std=3.0), rank(ts_mean(returns, 20))), rank(cap)), subindustry), hump=0.008)"),
+    ("D0_FND_P394_OANCF_AT", "hump(group_neutralize(vector_neut(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(cashflow_op, 60) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), 63), subindustry), std=3.0), rank(ts_mean(returns, 20))), rank(cap)), subindustry), hump=0.008)"),
     ("D0_FND_P394_EB_SALE", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_rank(ts_backfill(fnd6_ebitda, 60) / (abs(ts_backfill(fnd6_sale, 60)) + 1.0), 63), subindustry), std=3.0), rank(returns)), industry), lambda_min=0, lambda_max=1, target_tvr=0.12)"),
     ("D0_FND_P394_INV_COGS", "hump(group_neutralize(vector_neut(winsorize(group_rank(-ts_delta(ts_backfill(fnd6_invt, 60) / (abs(ts_backfill(fnd6_cogs, 60)) + 1.0), 63), subindustry), std=3.0), rank(ts_std_dev(returns, 20))), subindustry), hump=0.008)"),
     ("D0_FND_P394_DEBT_EFF", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank(ts_zscore((ts_backfill(fnd6_che, 60) - ts_backfill(fnd6_dltt, 60)) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), 120), industry), std=3.0), rank(log(cap + 1.0))), industry), lambda_min=0, lambda_max=1, target_tvr=0.12)"),
     ("D0_FND_ROA_PP", "group_rank(vector_neut(ts_backfill(fnd6_ebitda, 60) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), returns), subindustry)"),
     ("D0_FND_ROE_GAUSS", "hump(group_neutralize(quantile(group_rank(ts_zscore(ts_backfill(fnd6_ni, 60) / (abs(ts_backfill(fnd6_ceq, 60)) + 1.0), 63), industry), driver=gaussian, sigma=1.0), subindustry), hump=0.003)"),
-    ("D0_FND_ACCRUAL_VNEUT", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank((ts_backfill(fnd6_oancf, 60) - ts_backfill(fnd6_ni, 60)) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), subindustry), std=3.0), rank(cap)), industry), lambda_min=0, lambda_max=1, target_tvr=0.12)"),
+    ("D0_FND_ACCRUAL_VNEUT", "ts_target_tvr_decay(group_neutralize(vector_neut(winsorize(group_rank((ts_backfill(cashflow_op, 60) - ts_backfill(fnd6_ni, 60)) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), subindustry), std=3.0), rank(cap)), industry), lambda_min=0, lambda_max=1, target_tvr=0.12)"),
 )
 
 _SCARCE_PRIORITY_DATASETS: frozenset[str] = frozenset({

@@ -8,10 +8,14 @@ Implements:
 5. Export & Import weights (.joblib, .json)
 """
 
+import math
 import os
 from typing import Any
 
-import joblib
+try:
+    import joblib
+except ImportError:
+    joblib = None
 import numpy as np
 import pandas as pd
 
@@ -25,6 +29,9 @@ try:
 except ImportError:
     xgb = None
 from crypto_trading.feature_engineer import CryptoFeatureEngineer
+
+_P428_LGBM_PURGED_COST_AWARE_TRAINER = True
+_P440_ML_TRAINER_FINITE_AND_TIMEFRAME_GUARDS = True
 
 
 class CryptoMLTrainer:
@@ -42,31 +49,145 @@ class CryptoMLTrainer:
         self.feature_names: list[str] = []
         self.cv_results: list[dict[str, float]] = []
 
+    @staticmethod
+    def _compute_recency_weights(
+        n_samples: int,
+        halflife_ratio: float = 0.35,
+        min_weight: float = 0.25,
+    ) -> np.ndarray:
+        if n_samples <= 1:
+            return np.ones(max(0, int(n_samples)), dtype=float)
+        try:
+            hr_raw = float(halflife_ratio)
+        except (TypeError, ValueError):
+            hr_raw = 0.35
+        hr = hr_raw if (not isinstance(halflife_ratio, bool) and math.isfinite(hr_raw) and hr_raw > 0.0) else 0.35
+        try:
+            mw_raw = float(min_weight)
+        except (TypeError, ValueError):
+            mw_raw = 0.25
+        mw = mw_raw if (not isinstance(min_weight, bool) and math.isfinite(mw_raw)) else 0.25
+        halflife = max(1.0, float(n_samples) * hr)
+        ages = np.arange(n_samples - 1, -1, -1, dtype=float)
+        decay = np.power(0.5, ages / halflife)
+        floor = max(0.05, min(0.95, mw))
+        weights = floor + (1.0 - floor) * decay
+        mean_w = float(np.mean(weights))
+        return weights / mean_w if (math.isfinite(mean_w) and mean_w > 0.0) else np.ones(n_samples, dtype=float)
+
+    @staticmethod
+    def _fit_with_weights(
+        model: Any,
+        X_fit: np.ndarray,
+        y_fit: np.ndarray,
+        sample_weight: np.ndarray | None,
+    ) -> None:
+        if sample_weight is not None:
+            try:
+                model.fit(X_fit, y_fit, sample_weight=sample_weight)
+                return
+            except TypeError:
+                pass
+        model.fit(X_fit, y_fit)
+
+    @staticmethod
+    def _evaluate_cost_aware_oos(
+        preds: np.ndarray,
+        y_test: np.ndarray,
+        test_ret: np.ndarray,
+        annual_multiplier: float,
+        task: str,
+        fee_one_way: float = 0.0005,
+        signal_deadzone: float = 0.0010,
+        prob: np.ndarray | None = None,
+    ) -> dict[str, float]:
+        preds_arr = np.asarray(preds, dtype=float)
+        ret_arr = np.asarray(test_ret, dtype=float)
+        y_arr = np.asarray(y_test, dtype=float)
+        valid = np.isfinite(preds_arr) & np.isfinite(ret_arr) & np.isfinite(y_arr)
+        if task != "regression":
+            prob_arr_full = np.asarray(prob if prob is not None else (preds_arr + 0.5), dtype=float)
+            valid = valid & np.isfinite(prob_arr_full)
+        else:
+            prob_arr_full = None
+        if not np.any(valid):
+            return {
+                "rank_ic": 0.0,
+                "directional_accuracy": 0.0,
+                "annualized_sharpe": 0.0,
+                "gross_sharpe": 0.0,
+                "turnover": 0.0,
+                "profit_factor": 0.0,
+                "active_ratio": 0.0,
+            }
+        preds_arr = preds_arr[valid]
+        ret_arr = ret_arr[valid]
+        y_arr = y_arr[valid]
+        dz_in = float(signal_deadzone) if math.isfinite(float(signal_deadzone)) else 0.0010
+        fee_in = max(0.0, float(fee_one_way)) if math.isfinite(float(fee_one_way)) else 0.0005
+        ann_in = float(annual_multiplier) if math.isfinite(float(annual_multiplier)) else 1.0
+        if task == "regression":
+            deadzone = max(0.0, dz_in)
+            positions = np.where(np.abs(preds_arr) >= deadzone, np.sign(preds_arr), 0.0)
+            rank_ic = pd.Series(preds_arr).corr(pd.Series(y_arr), method="spearman")
+            accuracy = float(np.mean((preds_arr > 0) == (y_arr > 0)))
+        else:
+            prob_arr = prob_arr_full[valid]
+            deadzone = max(0.02, dz_in)
+            positions = np.where(np.abs(preds_arr) >= deadzone, np.sign(preds_arr), 0.0)
+            rank_ic = pd.Series(prob_arr).corr(pd.Series(y_arr), method="spearman")
+            accuracy = float(np.mean((prob_arr > 0.5) == (y_arr == 1)))
+
+        pos_changes = np.abs(np.diff(positions, prepend=0.0))
+        turnover = float(np.mean(pos_changes)) if len(pos_changes) > 0 else 0.0
+        gross_ret = positions * ret_arr
+        net_ret = gross_ret - pos_changes * fee_in
+        gross_sharpe = float((np.mean(gross_ret) / (np.std(gross_ret) + 1e-9)) * ann_in)
+        net_sharpe = float((np.mean(net_ret) / (np.std(net_ret) + 1e-9)) * ann_in)
+        wins = float(np.sum(net_ret[net_ret > 0.0]))
+        losses = float(np.abs(np.sum(net_ret[net_ret < 0.0])))
+        profit_factor = float(wins / (losses + 1e-9)) if wins > 0.0 else 0.0
+        active_ratio = float(np.mean(positions != 0.0)) if len(positions) > 0 else 0.0
+        return {
+            "rank_ic": float(rank_ic) if (rank_ic is not None and math.isfinite(float(rank_ic))) else 0.0,
+            "directional_accuracy": accuracy if math.isfinite(accuracy) else 0.0,
+            "annualized_sharpe": net_sharpe if math.isfinite(net_sharpe) else 0.0,
+            "gross_sharpe": gross_sharpe if math.isfinite(gross_sharpe) else 0.0,
+            "turnover": turnover if math.isfinite(turnover) else 0.0,
+            "profit_factor": profit_factor if math.isfinite(profit_factor) else 0.0,
+            "active_ratio": active_ratio if math.isfinite(active_ratio) else 0.0,
+        }
+
     def _init_model(self):
         if self.model_type == "lightgbm":
             if self.task == "regression":
                 return lgb.LGBMRegressor(
-                    n_estimators=300,
-                    learning_rate=0.03,
-                    num_leaves=31,
-                    max_depth=5,
+                    objective="huber",
+                    n_estimators=350,
+                    learning_rate=0.025,
+                    num_leaves=15,
+                    max_depth=4,
+                    min_child_samples=50,
                     subsample=0.8,
-                    colsample_bytree=0.8,
-                    reg_alpha=0.1,
-                    reg_lambda=1.0,
+                    subsample_freq=1,
+                    colsample_bytree=0.75,
+                    reg_alpha=0.5,
+                    reg_lambda=5.0,
                     random_state=42,
                     verbosity=-1,
                 )
             else:
                 return lgb.LGBMClassifier(
-                    n_estimators=300,
-                    learning_rate=0.03,
-                    num_leaves=31,
-                    max_depth=5,
+                    n_estimators=350,
+                    learning_rate=0.025,
+                    num_leaves=15,
+                    max_depth=4,
+                    min_child_samples=50,
                     subsample=0.8,
-                    colsample_bytree=0.8,
-                    reg_alpha=0.1,
-                    reg_lambda=1.0,
+                    subsample_freq=1,
+                    colsample_bytree=0.75,
+                    reg_alpha=0.5,
+                    reg_lambda=5.0,
                     random_state=42,
                     verbosity=-1,
                 )
@@ -126,50 +247,58 @@ class CryptoMLTrainer:
         oof_predictions = np.zeros(n_samples)
         oof_mask = np.zeros(n_samples, dtype=bool)
 
+        gap = max(0, int(purge_bars) + int(embargo_bars))
+        annual_multiplier = np.sqrt(
+            CryptoFeatureEngineer.get_annualization_factor(self.timeframe) / max(1, int(self.horizon))
+        )
+
         for fold in range(n_splits):
             train_end = fold_size * (fold + 1)
-            test_end = min(train_end + fold_size, n_samples)
-            if train_end >= test_end:
+            test_start = train_end + gap
+            test_end = min(test_start + fold_size, n_samples)
+            if test_start >= test_end:
                 break
 
             X_train, y_train = X[:train_end], y[:train_end]
-            X_test, y_test = X[train_end:test_end], y[train_end:test_end]
-            test_ret = returns[train_end:test_end]
+            X_test, y_test = X[test_start:test_end], y[test_start:test_end]
+            test_ret = returns[test_start:test_end]
 
             model = self._init_model()
-            model.fit(X_train, y_train)
-
-            annual_multiplier = np.sqrt(CryptoFeatureEngineer.get_annualization_factor(self.timeframe) / max(1, int(self.horizon)))
+            train_weights = self._compute_recency_weights(len(X_train))
+            self._fit_with_weights(model, X_train, y_train, train_weights)
 
             if self.task == "regression":
                 preds = model.predict(X_test)
-                rank_ic = pd.Series(preds).corr(pd.Series(y_test), method="spearman")
-                strat_ret = np.sign(preds) * test_ret
-                sharpe = (np.mean(strat_ret) / (np.std(strat_ret) + 1e-9)) * annual_multiplier
-                accuracy = np.mean((preds > 0) == (y_test > 0))
+                prob = None
             else:
                 prob = model.predict_proba(X_test)[:, 1]
                 preds = prob - 0.5
-                rank_ic = pd.Series(prob).corr(pd.Series(y_test), method="spearman")
-                strat_ret = np.sign(preds) * test_ret
-                sharpe = (np.mean(strat_ret) / (np.std(strat_ret) + 1e-9)) * annual_multiplier
-                accuracy = np.mean((prob > 0.5) == (y_test == 1))
 
-            oof_predictions[train_end:test_end] = preds
-            oof_mask[train_end:test_end] = True
+            eval_stats = self._evaluate_cost_aware_oos(
+                preds=preds,
+                y_test=y_test,
+                test_ret=test_ret,
+                annual_multiplier=annual_multiplier,
+                task=self.task,
+                prob=prob,
+            )
+
+            oof_predictions[test_start:test_end] = preds
+            oof_mask[test_start:test_end] = True
 
             metrics = {
                 "fold": fold + 1,
                 "train_size": len(X_train),
+                "test_start": int(test_start),
                 "test_size": len(X_test),
-                "rank_ic": float(rank_ic if not np.isnan(rank_ic) else 0.0),
-                "directional_accuracy": float(accuracy),
-                "annualized_sharpe": float(sharpe),
+                "purge_embargo_gap": int(gap),
+                **eval_stats,
             }
             all_metrics.append(metrics)
 
         self.model = self._init_model()
-        self.model.fit(X, y)
+        full_weights = self._compute_recency_weights(len(X))
+        self._fit_with_weights(self.model, X, y, full_weights)
         self.cv_results = all_metrics
 
         if hasattr(self.model, "feature_importances_"):
@@ -183,10 +312,12 @@ class CryptoMLTrainer:
             "task": self.task,
             "features_count": len(self.feature_names),
             "folds": all_metrics,
-            "mean_rank_ic": float(np.mean([m["rank_ic"] for m in all_metrics])),
-            "mean_accuracy": float(np.mean([m["directional_accuracy"] for m in all_metrics])),
-            "mean_sharpe": float(np.mean([m["annualized_sharpe"] for m in all_metrics])),
-            "mean_turnover": float(np.mean([m.get("turnover", 0.05) for m in all_metrics])),
+            "mean_rank_ic": float(np.mean([m["rank_ic"] for m in all_metrics])) if all_metrics else 0.0,
+            "mean_accuracy": float(np.mean([m["directional_accuracy"] for m in all_metrics])) if all_metrics else 0.0,
+            "mean_sharpe": float(np.mean([m["annualized_sharpe"] for m in all_metrics])) if all_metrics else 0.0,
+            "mean_gross_sharpe": float(np.mean([m["gross_sharpe"] for m in all_metrics])) if all_metrics else 0.0,
+            "mean_profit_factor": float(np.mean([m["profit_factor"] for m in all_metrics])) if all_metrics else 0.0,
+            "mean_turnover": float(np.mean([m["turnover"] for m in all_metrics])) if all_metrics else 0.0,
             "top_10_features": feat_imp[:10],
         }
         return summary
@@ -250,35 +381,39 @@ class CryptoMLTrainer:
             test_ret = returns[test_start:test_end]
 
             model = self._init_model()
-            model.fit(X_train, y_train)
+            train_weights = self._compute_recency_weights(len(X_train))
+            self._fit_with_weights(model, X_train, y_train, train_weights)
 
             if self.task == "regression":
                 preds = model.predict(X_test)
-                rank_ic = pd.Series(preds).corr(pd.Series(y_test), method="spearman")
-                strat_ret = np.sign(preds) * test_ret
-                sharpe = (np.mean(strat_ret) / (np.std(strat_ret) + 1e-9)) * annual_multiplier
-                accuracy = np.mean((preds > 0) == (y_test > 0))
+                prob = None
             else:
                 prob = model.predict_proba(X_test)[:, 1]
                 preds = prob - 0.5
-                rank_ic = pd.Series(prob).corr(pd.Series(y_test), method="spearman")
-                strat_ret = np.sign(preds) * test_ret
-                sharpe = (np.mean(strat_ret) / (np.std(strat_ret) + 1e-9)) * annual_multiplier
-                accuracy = np.mean((prob > 0.5) == (y_test == 1))
+
+            eval_stats = self._evaluate_cost_aware_oos(
+                preds=preds,
+                y_test=y_test,
+                test_ret=test_ret,
+                annual_multiplier=annual_multiplier,
+                task=self.task,
+                prob=prob,
+            )
 
             all_metrics.append(
                 {
                     "fold": fold + 1,
                     "train_size": len(X_train),
+                    "test_start": int(test_start),
                     "test_size": len(X_test),
-                    "rank_ic": float(rank_ic if not np.isnan(rank_ic) else 0.0),
-                    "directional_accuracy": float(accuracy),
-                    "annualized_sharpe": float(sharpe),
+                    "purge_embargo_gap": int(gap),
+                    **eval_stats,
                 }
             )
 
         self.model = self._init_model()
-        self.model.fit(X, y)
+        full_weights = self._compute_recency_weights(len(X))
+        self._fit_with_weights(self.model, X, y, full_weights)
         self.cv_results = all_metrics
 
         if hasattr(self.model, "feature_importances_"):
@@ -297,7 +432,9 @@ class CryptoMLTrainer:
             "mean_rank_ic": float(np.mean([m["rank_ic"] for m in all_metrics])) if all_metrics else 0.0,
             "mean_accuracy": float(np.mean([m["directional_accuracy"] for m in all_metrics])) if all_metrics else 0.0,
             "mean_sharpe": float(np.mean([m["annualized_sharpe"] for m in all_metrics])) if all_metrics else 0.0,
-            "mean_turnover": float(np.mean([m.get("turnover", 0.05) for m in all_metrics])) if all_metrics else 0.05,
+            "mean_gross_sharpe": float(np.mean([m["gross_sharpe"] for m in all_metrics])) if all_metrics else 0.0,
+            "mean_profit_factor": float(np.mean([m["profit_factor"] for m in all_metrics])) if all_metrics else 0.0,
+            "mean_turnover": float(np.mean([m["turnover"] for m in all_metrics])) if all_metrics else 0.0,
             "top_10_features": feat_imp[:10],
         }
 
@@ -311,6 +448,8 @@ class CryptoMLTrainer:
             "model": self.model,
             "model_type": self.model_type,
             "task": self.task,
+            "timeframe": self.timeframe,
+            "horizon": self.horizon,
             "feature_names": self.feature_names,
             "cv_results": self.cv_results,
         }
@@ -345,7 +484,12 @@ class CryptoMLTrainer:
     @classmethod
     def load_weights(cls, path: str) -> "CryptoMLTrainer":
         bundle = joblib.load(path)
-        trainer = cls(model_type=bundle["model_type"], task=bundle["task"])
+        trainer = cls(
+            model_type=bundle["model_type"],
+            task=bundle["task"],
+            timeframe=bundle.get("timeframe", "1h"),
+            horizon=bundle.get("horizon", 3),
+        )
         trainer.model = bundle["model"]
         trainer.feature_names = bundle["feature_names"]
         trainer.cv_results = bundle.get("cv_results", [])
@@ -354,7 +498,7 @@ class CryptoMLTrainer:
     def predict(self, df_raw: pd.DataFrame, fill_nan: bool = True) -> np.ndarray:
         if self.model is None:
             raise ValueError("Model has not been trained or loaded.")
-        processed = self.feature_engineer.compute_features(df_raw)
+        processed = self.feature_engineer.compute_features(df_raw, timeframe=self.timeframe)
         X = processed[self.feature_names].values
         if fill_nan:
             X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
@@ -389,7 +533,12 @@ def crypto_lgbm_is_stale(
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         age_days = (datetime.now(timezone.utc) - dt.astimezone(timezone.utc)).total_seconds() / 86400.0
-        return age_days >= float(max_age_days)
+        if isinstance(max_age_days, bool):
+            return True
+        max_age_f = float(max_age_days)
+        if not math.isfinite(max_age_f) or max_age_f < 0.0:
+            return True
+        return age_days >= max_age_f
     except Exception:
         return True
 
@@ -397,7 +546,7 @@ def crypto_lgbm_is_stale(
 def retrain_crypto_lgbm_shadow(
     *,
     root: str | os.PathLike[str] = ".",
-    symbols: tuple[str, ...] = ("BTC/USDT", "ETH/USDT", "SOL/USDT"),
+    symbols: tuple[str, ...] = ("BTC/USDT", "ETH/USDT", "SOL/USDT", "LINK/USDT", "DOGE/USDT", "XRP/USDT"),
     timeframe: str = "1h",
     refresh_from_exchange: bool = False,
 ) -> dict[str, Any]:
@@ -455,8 +604,10 @@ def retrain_crypto_lgbm_shadow(
         "oos_metrics": {
             "mean_rank_ic": summary.get("mean_rank_ic", 0.0),
             "mean_sharpe": summary.get("mean_sharpe", 0.0),
+            "mean_gross_sharpe": summary.get("mean_gross_sharpe", 0.0),
+            "mean_profit_factor": summary.get("mean_profit_factor", 0.0),
             "mean_accuracy": summary.get("mean_accuracy", 0.0),
-            "mean_turnover": summary.get("mean_turnover", 0.05),
+            "mean_turnover": summary.get("mean_turnover", 0.0),
         },
     }
     manifest = trainer.save_weights(str(weights_path), metadata=meta)

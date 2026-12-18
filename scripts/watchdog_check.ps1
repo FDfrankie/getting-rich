@@ -213,6 +213,38 @@ try {
     Write-Audit "ERR CryptoBot heartbeat check: $($_.Exception.Message)"
 }
 
+try {
+    $p422StateDir = if ($env:QUANT_STATE_DIR) { $env:QUANT_STATE_DIR } else { "C:\quant_envs\state" }
+    $p422FlagPaths = @(
+        (Join-Path $p422StateDir "crypto_restart_request.flag"),
+        "$dir\data_persistence\crypto_restart_request.flag"
+    )
+    $p422HitFlags = @($p422FlagPaths | Where-Object { Test-Path $_ })
+    if ($p422HitFlags.Count -gt 0) {
+        if ($cryptoProcs.Count -eq 0) {
+            $cryptoProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
+        }
+        Write-Audit "P422_WATCHDOG_CRYPTO_RESTART_FLAG: recycling headless_crypto_bot.py on restart flag (count=$($cryptoProcs.Count))"
+        if ($cryptoProcs.Count -gt 0) {
+            $cryptoProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Seconds 2
+        }
+        $p425Tag = "P425_VERIFY_CRYPTO_EXIT_BEFORE_CONSUMING_FLAG"
+        $p422Remaining = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
+        if ($p422Remaining.Count -eq 0) {
+            $cryptoProcs = @()
+            foreach ($fp in $p422HitFlags) {
+                Remove-Item -Path $fp -Force -ErrorAction SilentlyContinue
+            }
+        } else {
+            $cryptoProcs = $p422Remaining
+            Write-Audit "P425_DEFERRED_ELEVATED_KILL: headless_crypto_bot.py still alive (count=$($p422Remaining.Count)), keeping restart flag for elevated watchdog"
+        }
+    }
+} catch {
+    Write-Audit "ERR P422 crypto restart flag check: $($_.Exception.Message)"
+}
+
 # 3. Keep headless_crypto_bot.py running as a single instance on Prejudge-approved (strategy, symbol, tf) profiles (P86)
 # P118_RESPECT_DOTENV_AUTO_SUBMIT: Do not override .env BRAIN_AUTO_SUBMIT_ENABLED
 try {

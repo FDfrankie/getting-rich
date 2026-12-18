@@ -415,6 +415,96 @@ def restore_paper_state_from_heartbeat(
     return init_eq if init_eq > 0.0 else None
 
 
+_P416_RUNTIME_RATCHET_PERSIST = True
+
+
+def restore_runtime_risk_state_from_heartbeat(
+    manager: MultiSymbolBotManager,
+    heartbeat_path: Path,
+    trading_mode: str,
+) -> int:
+    if "LOCAL_PAPER" in str(trading_mode).upper() or not heartbeat_path.exists():
+        return 0
+    try:
+        hb = json.loads(heartbeat_path.read_text(encoding="utf-8"))
+    except Exception as _hb_exc:
+        logging.getLogger("HeadlessCryptoBot").warning("Failed loading runtime heartbeat %s: %s", heartbeat_path, _hb_exc)
+        return 0
+    if not isinstance(hb, dict) or not isinstance(hb.get("symbols"), list):
+        return 0
+    bots = getattr(manager, "bots", {})
+    restored_count = 0
+    for row in hb["symbols"]:
+        if not isinstance(row, dict):
+            continue
+        sym = str(row.get("symbol") or "")
+        bot = bots.get(sym)
+        if bot is None:
+            continue
+        side = str(row.get("position_side") or "FLAT").upper()
+        pos = float(row.get("position") or 0.0)
+        entry = float(row.get("entry_price") or 0.0)
+        if side not in ("LONG", "SHORT") or pos <= 0.0 or entry <= 0.0:
+            continue
+        _raw_pk = float(row.get("peak_favorable_px") or 0.0)
+        if side == "LONG":
+            _clean_pk = max(entry, _raw_pk) if _raw_pk > 0.0 else entry
+        else:
+            _clean_pk = min(entry, _raw_pk) if _raw_pk > 0.0 else entry
+        bot._peak_favorable_px = _clean_pk
+        _p425_hb_tag = "P425_LIVE_HEARTBEAT_SL_FLOOR"
+        _ = _p425_hb_tag
+        _restored_sl = float(row.get("active_stop_loss") or 0.0)
+        if int(row.get("pyramid_level", 0) or 0) == 0 and float(row.get("addon_qty", 0.0) or 0.0) <= 0.0:
+            if side == "LONG":
+                _cap_sl = entry * 0.985
+                _restored_sl = max(_restored_sl, _cap_sl) if _restored_sl > 0.0 else _cap_sl
+            else:
+                _cap_sl = entry * 1.015
+                _restored_sl = min(_restored_sl, _cap_sl) if _restored_sl > 0.0 else _cap_sl
+        if _restored_sl > 0.0:
+            bot.active_stop_loss = _restored_sl
+        _restored_tp = float(row.get("active_take_profit") or 0.0)
+        if _restored_tp > 0.0:
+            bot.active_take_profit = _restored_tp
+        bot.entry_fee_usdt = float(row.get("entry_fee_usdt") or 0.0)
+        bot.partial_tp_taken = bool(row.get("partial_tp_taken", False))
+        bot.pyramided = bool(row.get("pyramided", False))
+        bot.pyramid_managed_stop = bool(row.get("pyramid_managed_stop", False))
+        bot._bars_held = max(0, int(row.get("bars_held", 0) or 0))
+        if row.get("entry_bar_ts") is not None:
+            bot._entry_bar_ts = row.get("entry_bar_ts")
+        if row.get("last_funding_slot") is not None:
+            bot._last_funding_slot = row.get("last_funding_slot")
+        bot.pyramid_level = int(row.get("pyramid_level", 0) or 0)
+        bot.pyramid_last_trigger_px = float(row.get("pyramid_last_trigger_px", 0.0) or 0.0)
+        bot.pyramid_initial_equity = float(row.get("pyramid_initial_equity", 0.0) or 0.0)
+        if any(
+            float(row.get(k, 0.0) or 0.0) > 0.0
+            for k in ("base_qty", "addon_qty", "latched_addon_sl", "latched_base_sl", "pyramid_level")
+        ):
+            from crypto_trading.floating_profit_pyramider import PyramidState
+            _base_q = float(row.get("base_qty", 0.0) or 0.0)
+            _addon_q = float(row.get("addon_qty", 0.0) or 0.0)
+            if _base_q <= 0.0 and _addon_q <= 0.0:
+                _base_q = pos
+            bot._pyramid_state = PyramidState(
+                level=int(row.get("pyramid_level", 0) or 0),
+                initial_equity=float(row.get("pyramid_initial_equity", 0.0) or row.get("balance_usdt", 0.0) or 5000.0),
+                last_trigger_px=float(row.get("pyramid_last_trigger_px", 0.0) or entry),
+                peak_favorable_px=_clean_pk,
+                base_qty=_base_q,
+                addon_qty=_addon_q,
+                latched_addon_sl=float(row.get("latched_addon_sl", 0.0) or 0.0),
+                latched_base_sl=float(row.get("latched_base_sl", 0.0) or 0.0),
+            )
+            if bot._pyramid_state.latched_base_sl > 0.0:
+                bot.pyramid_managed_stop = True
+        bot._restored_hb_side = side
+        restored_count += 1
+    return restored_count
+
+
 def resolve_default_interval_sec(
     profile: str | None = None,
     env_interval: str | None = None,
@@ -428,6 +518,29 @@ def resolve_default_interval_sec(
         return 15.0
     prof = (profile if profile is not None else (os.getenv("CRYPTO_STRATEGY_PROFILE") or "cta_trend_4h")).strip().lower()
     return 60.0 if "4h" in prof else 15.0
+
+
+def _should_consume_crypto_restart_flag(proc_start_ts: float, flag_paths: list[Path]) -> bool:
+    _p419_marker = "P419_CRYPTO_GRACEFUL_RESTART"
+    _ = _p419_marker
+    triggered = False
+    for fp in flag_paths:
+        try:
+            if not fp.exists():
+                continue
+            req_ts = float(fp.stat().st_mtime)
+            try:
+                raw = json.loads(fp.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and raw.get("requested_at_epoch") is not None:
+                    req_ts = max(req_ts, float(raw["requested_at_epoch"]))
+            except Exception:
+                pass
+            if req_ts > proc_start_ts:
+                triggered = True
+            fp.unlink(missing_ok=True)
+        except Exception:
+            pass
+    return triggered
 
 
 def run_headless_crypto(
@@ -584,23 +697,48 @@ def _sync_headless_reconciliation(
             b.position_side = "LONG" if target_pos > 0.0 else ("SHORT" if target_pos < 0.0 else "FLAT")
             if b.position_side == "FLAT":
                 b.entry_price = 0.0
-                b.active_stop_loss = None
-                b.active_take_profit = None
+                b.active_stop_loss = 0.0
+                b.active_take_profit = 0.0
                 b.partial_tp_taken = False
                 b.pyramided = False
                 b.pyramid_managed_stop = False
                 if hasattr(b, "_bars_held"):
                     b._bars_held = 0
+                if hasattr(b, "_peak_favorable_px"):
+                    b._peak_favorable_px = 0.0
                 if hasattr(b, "_pyramid_state"):
                     b._pyramid_state = None
+                if hasattr(b, "_restored_hb_side"):
+                    b._restored_hb_side = None
                 if hasattr(b, "entry_fee_usdt"):
                     b.entry_fee_usdt = 0.0
                 if hasattr(b, "_entry_fee_usdt"):
                     b._entry_fee_usdt = 0.0
                 if hasattr(b, "_entry_bar_ts"):
                     b._entry_bar_ts = None
-            elif bsym in remote_entry_map:
-                b.entry_price = remote_entry_map[bsym]
+            else:
+                if bsym in remote_entry_map:
+                    b.entry_price = remote_entry_map[bsym]
+                _hb_side = getattr(b, "_restored_hb_side", None)
+                if _hb_side is not None:
+                    if _hb_side != b.position_side:
+                        b.active_stop_loss = 0.0
+                        b.active_take_profit = 0.0
+                        b.partial_tp_taken = False
+                        b.pyramided = False
+                        b.pyramid_managed_stop = False
+                        if hasattr(b, "_peak_favorable_px"):
+                            b._peak_favorable_px = 0.0
+                        if hasattr(b, "_pyramid_state"):
+                            b._pyramid_state = None
+                        if hasattr(b, "_bars_held"):
+                            b._bars_held = 0
+                    b._restored_hb_side = None
+                _p425_sync_tag = "P425_EXCHANGE_SYNC_SL_FLOOR"
+                _ = _p425_sync_tag
+                _cur_sync_sl = float(getattr(b, "active_stop_loss", 0.0) or 0.0)
+                if _cur_sync_sl <= 0.0 and float(getattr(b, "entry_price", 0.0) or 0.0) > 0.0:
+                    b.active_stop_loss = float(b.entry_price) * (0.985 if b.position_side == "LONG" else 1.015)
             if abs(target_pos) > 0.0:
                 if hasattr(b, "_entry_bar_ts") and getattr(b, "_entry_bar_ts", None) is None:
                     b._entry_bar_ts = getattr(b, "_last_bar_ts", None) or datetime.now(timezone.utc).isoformat()
@@ -863,6 +1001,10 @@ def _run_headless_crypto_loop(
         except Exception as _lg_exc:
             _emit_log(bot_logger, "warning", f"[LIVE_ENTRY_GUARD_WARN] {_lg_exc}")
     restored_init = restore_paper_state_from_heartbeat(mgr, out_path, mode_str) if manager is None else None
+    if manager is None:
+        _restored_risk_n = restore_runtime_risk_state_from_heartbeat(mgr, out_path, mode_str)
+        if _restored_risk_n > 0:
+            _emit_log(bot_logger, "info", f"[CRYPTO_RATCHET_RESTORED] restored={_restored_risk_n} mode={mode_str}")
 
     initial_rows = mgr.status_summary()
     n_init = max(1, len(initial_rows))
@@ -909,6 +1051,7 @@ def _run_headless_crypto_loop(
         _reap_unmanaged_orphan_positions(_adapter, _all_managed_syms, mode_str, bot_logger, order_manager=_reap_om)
     _p170_prof_path = BASE_DIR / "data_persistence" / "approved_crypto_profiles.json"
     _p170_prof_mtime = _p170_prof_path.stat().st_mtime if _p170_prof_path.exists() else 0.0
+    _p419_proc_start_ts = time.time()
     cycle = 0
     last_snap: dict[str, Any] = {}
     while True:
@@ -998,6 +1141,16 @@ def _run_headless_crypto_loop(
                 f"pnl={sign}{last_snap['pnl_usdt']:.2f} USDT ({sign}{last_snap['pnl_pct']:.2f}%) | {sym_details}"
             )
             _emit_log(bot_logger, "info", cycle_msg)
+        if iterations is None:
+            _p419_flags = [BASE_DIR / "data_persistence" / "crypto_restart_request.flag"]
+            try:
+                from notifications.line_notifier import resolve_local_state_dir as _p419_state_dir
+                _p419_flags.insert(0, _p419_state_dir() / "crypto_restart_request.flag")
+            except Exception:
+                pass
+            if _should_consume_crypto_restart_flag(_p419_proc_start_ts, _p419_flags):
+                _emit_log(bot_logger, "warning", "[CRYPTO_GRACEFUL_RESTART] Restart flag detected -> exiting cleanly for watchdog reload")
+                break
         if iterations is None and _p170_prof_path.exists():
             try:
                 _cur_mt = _p170_prof_path.stat().st_mtime

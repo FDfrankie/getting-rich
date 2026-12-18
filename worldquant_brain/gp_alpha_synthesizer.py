@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import re
@@ -70,12 +71,16 @@ def apply_survey_regional_guardrails(region: str, settings: Mapping[str, Any]) -
         cur_trunc = float(out.get("truncation", 0.08))
     except (TypeError, ValueError):
         cur_trunc = 0.08
-    if cur_trunc > 0.05 or cur_trunc <= 0.0:
+    if not math.isfinite(cur_trunc) or cur_trunc > 0.05 or cur_trunc <= 0.0:
         out["truncation"] = 0.05
     try:
-        cur_decay = int(out.get("decay", 4))
+        _raw_decay = out.get("decay", 4)
+        cur_decay = int(_raw_decay) if _raw_decay is not None and not isinstance(_raw_decay, bool) else 4
     except (TypeError, ValueError):
         cur_decay = 4
+    if cur_decay < 0:
+        cur_decay = 0
+        out["decay"] = 0
     if reg_u in _LOW_TO_DECAY_REGIONS and cur_decay < 6:
         out["decay"] = 6
     if reg_u == "CHN" and str(out.get("neutralization", "")).upper() in ("COUNTRY", "STATISTICAL"):
@@ -156,9 +161,17 @@ def record_gp_elite(
     prod_corr: float | None = None,
 ) -> bool:
     """Persist a high-Sharpe candidate into the GP Hall of Fame for genetic evolution."""
-    if conn is None or not expression or sharpe < 1.35:
+    if conn is None or not expression:
         return False
-    if prod_corr is not None and float(prod_corr) >= 0.70:
+    try:
+        sharpe_f = float(sharpe)
+        fitness_f = float(fitness)
+        pc_f = None if prod_corr is None else float(prod_corr)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(sharpe_f) or not math.isfinite(fitness_f) or sharpe_f < 1.35:
+        return False
+    if pc_f is not None and (not math.isfinite(pc_f) or pc_f >= 0.70):
         return False
     op_cnt = count_power_pool_ops(expression)
     if op_cnt > 12:
@@ -195,7 +208,7 @@ def record_gp_elite(
 def _wrap_atom(raw_field: str, rng: random.Random) -> str:
     """Wrap a raw field (handling vec: prefix) with optional ts_backfill."""
     f = str(raw_field or "").strip()
-    if f.startswith("vec:"):
+    if f.lower().startswith("vec:"):
         base = f[4:].strip()
         red = rng.choice(("vec_avg", "vec_sum", "vec_max", "vec_stddev"))
         return f"ts_backfill({red}({base}), 60)"

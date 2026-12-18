@@ -28,11 +28,12 @@ def _safe_db_float(value: Any) -> float | None:
     try:
         out = float(value)
         return out if math.isfinite(out) else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
 _P394_REPOSITORIES_GUARD = True
+_P415_REPOSITORIES_GUARD = True
 
 
 def _sanitize_json_payload(value: Any) -> Any:
@@ -129,6 +130,10 @@ class SQLiteRepository:
         raise last_exc
 
     def acquire_advisory_lock(self, namespace: str, key: str, owner: str, ttl_seconds: int = 1800) -> bool:
+        clean_owner = str(owner).strip() if owner is not None else ""
+        if not clean_owner:
+            raise ValueError("owner must not be empty")
+        owner = clean_owner
         lock_id = advisory_lock_key(namespace, key)
         now_dt = datetime.now(timezone.utc)
         now = now_dt.isoformat(timespec="microseconds")

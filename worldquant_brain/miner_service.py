@@ -3009,19 +3009,34 @@ def run_headless_miner(
                                 _has_fresh_ai_batch = False
                             _ra_probe_state["ai_fresh_ts"] = _now_ai_chk
                             _ra_probe_state["ai_fresh_val"] = _has_fresh_ai_batch
+                        _p426_miner_tag = "P426_MINER_UNLOCK_QUICK_SLOTS_AND_FIFO_DRAIN"
+                        _ = _p426_miner_tag
+                        _P434_MINER_AI_POOL_FAST_DRAIN = True
+                        _p434_fast_drain = False
+                        try:
+                            from worldquant_brain.ai_tuned_pool_loader import is_ai_tuned_pool_fast_drain_active
+                            _p434_fast_drain = is_ai_tuned_pool_fast_drain_active(_ai_pool_dir)
+                        except Exception:
+                            _p434_fast_drain = False
+                        _p426_env_streak = int(os.getenv("BRAIN_AI_STREAK_CAP", "16") or "16")
+                        _p420_ai_streak_cap = max(24, _p426_env_streak) if _p434_fast_drain else (max(8, _p426_env_streak) if _has_fresh_ai_batch else max(6, _p426_env_streak // 2))
+                        _p420_boost_tag = "P420_AI_STREAK_BOOST"
+                        _ = _p420_boost_tag
+                        _p426_full_slots_busy = (_active_full_count >= _max_full_inflight) and (not _daily_sim_guard["conserve_mode"])
+                        _p434_drain_old_enabled = str(os.getenv("BRAIN_AI_POOL_DRAIN_OLD", "1") or "1").strip().lower() not in ("0", "false", "no", "off")
+                        _p426_drain_old_turn = ((_dispatched_turn % 2 == 1) if _p434_fast_drain else (_dispatched_turn % 3 == 2)) and _p434_drain_old_enabled
                         _allow_ai_tuned_turn = (
                             (datasets is None)
-                            and ((not _has_pending_full_promo) or _has_fresh_ai_batch)
-                            and (_producer_rr["ai_streak"] < 4)
-                            and ((_dispatched_turn % 2 == 0) or _has_fresh_ai_batch or _daily_sim_guard["conserve_mode"])
-                            and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"])
+                            and ((not _has_pending_full_promo) or _has_fresh_ai_batch or _p426_full_slots_busy or _p434_fast_drain)
+                            and (_producer_rr["ai_streak"] < _p420_ai_streak_cap)
+                            and ((_dispatched_turn % 2 == 0) or _has_fresh_ai_batch or _p426_full_slots_busy or _p434_fast_drain or _daily_sim_guard["conserve_mode"])
                         )
                         if not batch and _allow_ai_tuned_turn:
                             try:
                                 from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
                                 _cold_ai_regs: list[str] = []
                                 _ai_glob_cold = False
-                                if not _daily_sim_guard["conserve_mode"]:
+                                if (not _daily_sim_guard["conserve_mode"]) and (not _p434_fast_drain):
                                     try:
                                         with managed_connection(str(vault.db_path), timeout=2.0, readonly=True) as _aic_conn:
                                             _g_ai = _aic_conn.execute(
@@ -3041,12 +3056,15 @@ def run_headless_miner(
                                     except Exception:
                                         _cold_ai_regs = []
                                 _ai_safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
-                                _ai_batch_cap = max(min(eff_batch, 10), min(eff_batch, _ai_safe_cap))
-                                if _has_fresh_ai_batch or (not _ai_glob_cold) or (_dispatched_turn % 16 == 15):
+                                _ai_batch_cap = max(min(eff_batch, 10), _ai_safe_cap) if _p434_fast_drain else max(min(eff_batch, 10), min(eff_batch, _ai_safe_cap))
+                                if _p434_fast_drain or _has_fresh_ai_batch or (not _ai_glob_cold) or (_dispatched_turn % 16 == 15):
                                     _ai_tuned_b = load_ai_tuned_pool_batch(
                                         vault.db_path,
                                         limit=_ai_batch_cap,
-                                        exclude_regions=([] if (_dispatched_turn % 16 == 15) else _cold_ai_regs),
+                                        exclude_regions=([] if (_p434_fast_drain or _dispatched_turn % 16 == 15 or _p426_drain_old_turn) else _cold_ai_regs),
+                                        drain_oldest=_p426_drain_old_turn,
+                                        prefer_quick_only=_p426_full_slots_busy,
+                                        force_quick_d1=_p434_fast_drain,
                                     )
                                 else:
                                     _ai_tuned_b = []
@@ -3055,7 +3073,8 @@ def run_headless_miner(
                                     _producer_rr["ai_streak"] += 1
                                     _ai_pad_cap = min(eff_batch, 10)
                                     _ai_pad_cap = max(_ai_pad_cap, _ai_batch_cap)
-                                    if len(batch) < _ai_pad_cap and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
+                                    _p423_ai_mode = str((batch[0].get("settings") or {}).get("simulationMode") or "FULL").strip().upper() or "FULL"
+                                    if _p423_ai_mode == "FULL" and len(batch) < _ai_pad_cap and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
                                         try:
                                             _p249_cat = _afv2_holder.get("catalog") or {}
                                             _p249_reg = str((batch[0].get("settings") or {}).get("region") or "USA").strip().upper()
@@ -3068,7 +3087,7 @@ def run_headless_miner(
                                         except Exception as _p249_exc:
                                             _logger.debug("P249 AI_TUNED pad skipped: %s", _p249_exc)
                                     print(
-                                        f"[AI_TUNED_POOL] Dispatched {len(batch)} tuned FULL-sim alpha(s) "
+                                        f"[AI_TUNED_POOL] Dispatched {len(batch)} tuned {_p423_ai_mode}-sim alpha(s) "
                                         f"({batch[0]['settings'].get('region')}/{batch[0]['settings'].get('universe')})",
                                         flush=True,
                                     )
@@ -3395,13 +3414,14 @@ def run_headless_miner(
                                         _b_sett["maxTrade"] = _batch_tgt["maxTrade"]
                                 if str(_b_sett.get("region") or "").strip().upper() == "CHN" and _b_stage == "STAGE1" and str(_b_sett.get("neutralization") or "").strip().upper() in ("", "SUBINDUSTRY"):
                                     _b_sett["neutralization"] = "SECTOR"
+                                _b_is_quick = (_b_stage == "STAGE1") or (str(_b_sett.get("simulationMode") or "").strip().upper() == "QUICK")
                                 try:
-                                    _b_sett = sanitize_regional_sim_settings(_b_sett, consultant_mode=True, quick_mode=(_b_stage == "STAGE1"))
+                                    _b_sett = sanitize_regional_sim_settings(_b_sett, consultant_mode=True, quick_mode=_b_is_quick)
                                 except Exception as _exc:
                                     _logger.debug('Suppressed non-fatal exception: %s', _exc)
                                 _bi["settings"] = apply_consultant_quick_mode(
                                     _b_sett,
-                                    quick_mode=(_b_stage == "STAGE1"),
+                                    quick_mode=_b_is_quick,
                                 )
                         if batch:
                             from worldquant_brain.fastexpr_linter import lint_fastexpr
@@ -3571,11 +3591,12 @@ def run_headless_miner(
                                 for _fi in _f_topup:
                                     _fs = dict(_fi.get("settings") or {})
                                     if _cons_t:
+                                        _fi_is_quick = (str(_fi.get("stage") or "STAGE1").upper() == "STAGE1") or (str(_fs.get("simulationMode") or "").strip().upper() == "QUICK")
                                         try:
-                                            _fs = sanitize_regional_sim_settings(_fs, consultant_mode=True, quick_mode=(str(_fi.get("stage") or "STAGE1").upper() == "STAGE1"))
+                                            _fs = sanitize_regional_sim_settings(_fs, consultant_mode=True, quick_mode=_fi_is_quick)
                                         except Exception:
                                             pass
-                                        _fs = apply_consultant_quick_mode(_fs, quick_mode=(str(_fi.get("stage") or "STAGE1").upper() == "STAGE1"))
+                                        _fs = apply_consultant_quick_mode(_fs, quick_mode=_fi_is_quick)
                                         _fi["settings"] = _fs
                                     if lint_fastexpr(str(_fi.get("expression") or ""), _fs, consultant_mode=_cons_t).get("ok", False):
                                         _clean_ft.append(_fi)

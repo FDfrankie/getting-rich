@@ -374,6 +374,9 @@ def recommend_execution_mode(
     return "LIMIT", True, "GTX"
 
 
+_P430_COST_BARRIER_FEE_CAP_AND_REGIME_SCALE = True
+
+
 def evaluate_usdt_cost_barrier(
     *,
     expected_return: float,
@@ -386,7 +389,8 @@ def evaluate_usdt_cost_barrier(
     uncertainty_buffer: float = 0.00015,
     minimum_edge_multiple: float = 1.25,
     exchange: str = "binance",
-    max_fee_to_gross_ratio: float | None = None,
+    max_fee_to_gross_ratio: float | None = 0.35,
+    regime_edge_multiplier: float = 1.0,
 ) -> TradeGateDecision:
     """USDT-M fee-calibrated no-trade barrier (Maker 4 bps RT vs Taker 10-12 bps RT)."""
     rt_fee = estimate_usdt_roundtrip_fee(
@@ -400,6 +404,9 @@ def evaluate_usdt_cost_barrier(
     is_both_maker = is_maker_entry and is_maker_exit
     eff_spread = 0.00005 if (spread_cost is None and is_both_maker) else (0.00015 if spread_cost is None else spread_cost)
     eff_slip = 0.00005 if (slippage is None and is_both_maker) else (0.00030 if slippage is None else slippage)
+    raw_regime_mult = _safe_finite_float(regime_edge_multiplier)
+    eff_regime_mult = raw_regime_mult if (raw_regime_mult is not None and raw_regime_mult > 1.0) else 1.0
+    eff_edge_multiple = minimum_edge_multiple * eff_regime_mult
     dec = evaluate_cost_barrier(
         expected_return=expected_return,
         explicit_fee=rt_fee,
@@ -407,7 +414,7 @@ def evaluate_usdt_cost_barrier(
         slippage=eff_slip,
         funding=funding,
         uncertainty_buffer=uncertainty_buffer,
-        minimum_edge_multiple=minimum_edge_multiple,
+        minimum_edge_multiple=eff_edge_multiple,
     )
     if dec.trade_allowed and max_fee_to_gross_ratio is not None:
         cap_ratio = _safe_finite_float(max_fee_to_gross_ratio)

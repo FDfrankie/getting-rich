@@ -60,11 +60,16 @@ P109_GOLD_OPERATOR_TEMPLATES: tuple[str, ...] = (
 )
 
 
+_P429_PROD_CORR_RESCUE_AND_ELITE_PRIORITY = True
+
+
 def _norm_skel(expr: str) -> str:
     return re.sub(r"\b\d+(?:\.\d+)?\b", "N", re.sub(r"\s+", "", str(expr or "")))
 
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
+    if isinstance(val, bool):
+        return float(default)
     try:
         out = float(default if val is None else val)
         return out if math.isfinite(out) else float(default)
@@ -119,7 +124,7 @@ def build_near_miss_rescue_mutations(
             out.append({"strategy": "neg_flip_decay6", "expression": f"ts_decay_linear(({neg_expr}), 6)"})
         return out
     reason_u = str(fail_reason or "").upper()
-    is_check_fail = any(k in reason_u for k in ("CHECK", "CONCENTRAT", "SUB_UNIVERSE", "LADDER"))
+    is_check_fail = any(k in reason_u for k in ("CHECK", "CONCENTRAT", "SUB_UNIVERSE", "LADDER", "2Y_SHARPE", "ROBUST"))
     is_corr_fail = "CORR" in reason_u
     is_high_to_pending = "HIGH_TO" in reason_u or (sh_val >= 1.60 and tvr_val > 0.30)
 
@@ -138,7 +143,7 @@ def build_near_miss_rescue_mutations(
         if not _has_tvr_wrap:
             out.append({"strategy": "tvr_hump01", "expression": f"hump(({expr}), hump=0.01)"})
             out.append({"strategy": "tvr_target15", "expression": f"ts_target_tvr_decay(({expr}), lambda_min=0, lambda_max=1, target_tvr=0.15)"})
-        if tvr_val >= 0.85 and "ts_decay_linear(" not in expr.lower():
+        if tvr_val >= 0.85 and "ts_decay_linear(" not in expr.lower() and not _has_tvr_wrap:
             out.append(
                 {
                     "strategy": "tvr_spike_rank_decay12",
@@ -183,10 +188,11 @@ def build_near_miss_rescue_mutations(
                 out.append({"strategy": "check_ladder_decay8", "expression": f"ts_decay_linear(({expr}), 8)", "neutralization": "INDUSTRY", "decay": 8})
             if "ROBUST" in reason_u or "SUB_UNIVERSE" in reason_u:
                 _rob_neut = "SUBINDUSTRY" if reg_u in {"USA", "GBR", "JPN", "IND"} else "CROWDING"
+                _rob_inner = expr if "vector_neut(" in expr.lower() else f"winsorize(rank(({expr})), std=3.0)"
                 out.append(
                     {
                         "strategy": "check_robust_winsor_rank",
-                        "expression": f"group_neutralize(winsorize(rank(({expr})), std=3.0), industry)",
+                        "expression": f"group_neutralize({_rob_inner}, industry)",
                         "neutralization": _rob_neut,
                         "decay": 8,
                         "truncation": 0.04,
@@ -205,7 +211,19 @@ def build_near_miss_rescue_mutations(
         )
 
     if "OLD_SIMULATION" in reason_u:
-        out.append({"strategy": "old_sim_fresh_resim", "expression": expr})
+        if is_corr_fail:
+            old_neut = "STATISTICAL" if reg_u in {"USA", "GBR", "EUR", "JPN"} else "CROWDING"
+            out.append(
+                {
+                    "strategy": "old_sim_fresh_decorr_resim",
+                    "expression": f"ts_decay_linear(({expr}), 6)" if "ts_decay_linear(" not in expr else expr,
+                    "neutralization": old_neut,
+                    "decay": 6,
+                    "truncation": 0.04,
+                }
+            )
+        else:
+            out.append({"strategy": "old_sim_fresh_resim", "expression": expr})
 
     if "CLUSTER" in reason_u:
         cl_neut = "STATISTICAL" if reg_u in {"USA", "GBR", "EUR", "JPN"} else "CROWDING"
@@ -221,12 +239,21 @@ def build_near_miss_rescue_mutations(
     if is_corr_fail:
         corr_neut = "STATISTICAL" if reg_u in {"USA", "GBR", "EUR", "JPN"} else "CROWDING"
         out.append({"strategy": "corr_neut_ortho", "expression": expr, "neutralization": corr_neut})
-        if reg_u in {"USA", "EUR"}:
+        if reg_u in {"USA", "EUR", "GBR", "JPN", "KOR", "TWN"}:
             out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": "SLOW_AND_FAST"})
         elif reg_u == "GLB":
             out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": "FAST"})
-        elif reg_u == "ASI":
+        elif reg_u in {"ASI", "IND", "CHN"}:
             out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": "REVERSION_AND_MOMENTUM"})
+        if "regression_neut(" not in expr:
+            out.append(
+                {
+                    "strategy": "corr_regneut_adv20",
+                    "expression": f"group_neutralize(regression_neut(winsorize(rank({expr}), std=3.0), rank(log(adv20 + 1.0))), industry)",
+                    "neutralization": corr_neut,
+                    "truncation": 0.04,
+                }
+            )
         if "vector_neut(" not in expr:
             out.append(
                 {
@@ -236,6 +263,15 @@ def build_near_miss_rescue_mutations(
             )
         if "ts_regression(" not in expr:
             out.append({"strategy": "corr_tsreg_returns", "expression": f"ts_regression(({expr}), returns, 120, rettype=0)"})
+            out.append(
+                {
+                    "strategy": "corr_tsreg_5d_decay6",
+                    "expression": f"ts_decay_linear(ts_regression(({expr}), ts_mean(returns, 5), 60, rettype=0), 6)",
+                    "neutralization": corr_neut,
+                    "decay": 6,
+                    "truncation": 0.04,
+                }
+            )
         if "vector_neut(vector_neut(" not in expr:
             _dbl_neut = "REVERSION_AND_MOMENTUM" if corr_neut == "CROWDING" else corr_neut
             out.append(
@@ -334,6 +370,8 @@ def load_near_miss_rescue_batch(
                     WHERE (UPPER(COALESCE(p.status, '')) IN ('FAILED_CHECKS', 'FAILED_CORR') AND p.sharpe >= ?)
                        OR (UPPER(COALESCE(p.status, '')) = 'PENDING' AND p.sharpe >= 1.60 AND COALESCE(p.turnover, 0.0) > 0.30)
                     ORDER BY
+                        CASE WHEN p.sharpe >= 2.0 AND p.fitness >= 1.5 THEN 0 ELSE 1 END ASC,
+                        CASE WHEN UPPER({reg_subq}) != 'USA' THEN 0 ELSE 1 END ASC,
                         CASE UPPER(COALESCE(p.status, ''))
                             WHEN 'FAILED_CHECKS' THEN 0
                             WHEN 'FAILED_CORR' THEN 1

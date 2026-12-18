@@ -61,7 +61,7 @@ EXPERT_GAP_USA_D0_SEEDS: list[dict[str, Any]] = [
         "neutralization": "SUBINDUSTRY",
         "decay": 6,
         "truncation": 0.05,
-        "expression": "hump(group_neutralize(vector_neut(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(fnd6_oancf, 60) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), 63), subindustry), std=3.0), rank(ts_mean(returns, 20))), rank(cap)), subindustry), hump=0.008)",
+        "expression": "hump(group_neutralize(vector_neut(vector_neut(winsorize(group_rank(ts_zscore(ts_backfill(cashflow_op, 60) / (abs(ts_backfill(fnd6_at, 60)) + 1.0), 63), subindustry), std=3.0), rank(ts_mean(returns, 20))), rank(cap)), subindustry), hump=0.008)",
         "source": "P394_EXPERT_GAP_D0",
     },
     {

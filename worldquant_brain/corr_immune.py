@@ -18,6 +18,7 @@ from worldquant_brain.fastexpr_linter import _split_top_args
 _CI_CACHE_LOCK = threading.Lock()
 _FIELD_INDEX_MEM_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 _TRACKER_SNAP_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_P432_CORR_IMMUNE_WRAPPER_AND_REPEAT_NEUT_GUARD = True
 
 COSMETIC_WRAPPER_OPS: frozenset[str] = frozenset({
     "rank",
@@ -39,6 +40,13 @@ COSMETIC_WRAPPER_OPS: frozenset[str] = frozenset({
     "normalize",
     "truncate",
     "reverse",
+    "ts_backfill",
+    "ts_scale",
+    "ts_quantile",
+    "sigmoid",
+    "tanh",
+    "tail",
+    "pasteurize",
 })
 
 ORTHOG_OPS: frozenset[str] = frozenset({
@@ -579,7 +587,7 @@ class CorrImmuneTracker:
             nf_pend = self.field_pending_elites.get((reg_u, nf), 0) + self.field_pending_elites.get(("ANY", nf), 0)
             if (nf_fc >= 4 or nf_sub >= 2 or nf_pend >= 2) and not has_struct_orth:
                 return True, f"OVER_CORRELATED_FIELD({nf}:fc={nf_fc},sub={nf_sub},pend={nf_pend})"
-            if nf_fc >= 8 and not (novel_neut and "vector_neut(" in low_e):
+            if nf_fc >= 6 and not (novel_neut and "vector_neut(" in low_e):
                 return True, f"FIELD_CORR_EXHAUSTED({nf}:{nf_fc})"
         if subs >= 1:
             if not is_rescue or "vector_neut(" not in low_e:
@@ -589,6 +597,8 @@ class CorrImmuneTracker:
                 return True, f"CORE_PENDING_ELITE_EXISTS({pend_elites})"
         if fails == 0:
             return False, "OK"
+        if neut_u and neut_u in tried_neuts and (fails >= 2 or not has_struct_orth):
+            return True, f"REPEAT_FAILED_CORR_NEUT({neut_u}:{fails})"
         has_orthog = has_orthogonalization_op(expr)
         if not is_rescue:
             if fails >= 1 and not ("vector_neut(" in str(expr or "").lower()):

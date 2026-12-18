@@ -815,10 +815,13 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     self.partial_tp_taken = True
                     self.active_take_profit = 0.0
                     if _prev_entry > 0.0:
+                        _p425_br_tag = "P425_BOT_RUNNER_NONE_SL_GUARD"
+                        _ = _p425_br_tag
+                        _cur_sl_val = float(getattr(self, "active_stop_loss", 0.0) or 0.0)
                         self.active_stop_loss = (
-                            max(self.active_stop_loss, _prev_entry * 1.0016)
+                            max(_cur_sl_val, _prev_entry * 1.0016)
                             if _prev_side == "LONG"
-                            else (min(self.active_stop_loss, _prev_entry * 0.9984) if self.active_stop_loss > 0 else _prev_entry * 0.9984)
+                            else (min(_cur_sl_val, _prev_entry * 0.9984) if _cur_sl_val > 0 else _prev_entry * 0.9984)
                         )
                 if self.position <= 1e-12:
                     _closed_s = self.position_side
@@ -862,6 +865,17 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 if getattr(self, "_entry_bar_ts", None) is None:
                     self._entry_bar_ts = getattr(self, "_last_bar_ts", None) or pend.get("created_at") or datetime.now(timezone.utc).isoformat()
                 self._peak_favorable_px = fill_px
+                _p441_maker_fill_sl_tag = "P441_MAKER_FILL_SL_INIT"
+                _ = _p441_maker_fill_sl_tag
+                _raw_sl_pct = float(getattr(getattr(self, "strategy", None), "max_stop_loss_pct", 0.015) or getattr(self, "max_stop_loss_pct", 0.015) or 0.015)
+                _eff_sl_pct = min(_raw_sl_pct, 0.015) if _raw_sl_pct > 0.0 else 0.015
+                _cur_entry_sl = float(getattr(self, "active_stop_loss", 0.0) or 0.0)
+                if self.position_side == "LONG":
+                    _floor_sl = fill_px * (1.0 - _eff_sl_pct)
+                    self.active_stop_loss = max(_cur_entry_sl, _floor_sl) if _cur_entry_sl > 0.0 else _floor_sl
+                else:
+                    _floor_sl = fill_px * (1.0 + _eff_sl_pct)
+                    self.active_stop_loss = min(_cur_entry_sl, _floor_sl) if _cur_entry_sl > 0.0 else _floor_sl
                 _rsn_o = str(pend.get("reason") or "Resting Maker Limit Entry")
                 if hasattr(self, "sync"):
                     if hasattr(self.sync, "record_order"):
@@ -1521,7 +1535,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             and self._entry_bar_ts != curr_bar_ts
             and signal == 1
         ):
-            if self.active_stop_loss >= self.entry_price * 1.0005:
+            _pyr_sl_val = float(getattr(self, "active_stop_loss", 0.0) or 0.0)
+            if _pyr_sl_val >= self.entry_price * 1.0005:
                 add_frac = float(getattr(self.strategy, "pyramid_add_fraction", 0.50) or 0.50)
                 add_qty = self.position * add_frac
                 pyr_caps = []
@@ -1543,7 +1558,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     ) is not False:
                         self.pyramided = True
                         if self.entry_price > 0:
-                            self.active_stop_loss = max(self.active_stop_loss, self.entry_price * 1.0012)
+                            self.active_stop_loss = max(float(getattr(self, "active_stop_loss", 0.0) or 0.0), self.entry_price * 1.0012)
                         return
 
         if (

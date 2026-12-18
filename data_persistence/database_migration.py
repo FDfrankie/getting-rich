@@ -16,6 +16,7 @@ from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
 
 
 _P323_AUTH_STATE_HARDENED = True
+_P415_DB_MIGRATION_GUARD = True
 
 
 def _replace_with_retry(src_path: str, dst_path: str, *, attempts: int = 5, base_delay: float = 0.05) -> None:
@@ -34,7 +35,7 @@ def _replace_with_retry(src_path: str, dst_path: str, *, attempts: int = 5, base
             df = float(base_delay)
             if math.isfinite(df) and df >= 0.0:
                 safe_delay = min(df, 5.0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             safe_delay = 0.05
     for attempt in range(safe_attempts):
         try:
@@ -65,24 +66,31 @@ class DatabaseMigrationManager:
             )
             self.db_path = resolved or _gdrive_sync.STATE_DB_PATH
         else:
-            self.db_path = db_path
-        self.backup_dir = backup_dir if backup_dir is not None else _gdrive_sync.BACKUP_DIR
+            cleaned_db = str(db_path).strip()
+            if not cleaned_db:
+                raise ValueError("db_path must not be empty")
+            self.db_path = cleaned_db
+        self.backup_dir = str(backup_dir).strip() if backup_dir is not None else _gdrive_sync.BACKUP_DIR
         if str(self.db_path) != ":memory:":
             os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
         os.makedirs(self.backup_dir, exist_ok=True)
 
     def get_connection(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=15.0)
-        conn.execute("PRAGMA busy_timeout = 15000;")
-        is_cloud = bool(str(self.db_path) != ":memory:" and is_cloud_synced_path(self.db_path))
-        if is_cloud:
-            conn.execute("PRAGMA journal_mode = DELETE;")
-        else:
-            conn.execute("PRAGMA journal_mode = WAL;")
-            conn.execute("PRAGMA wal_autocheckpoint = 1000;")
-        conn.execute("PRAGMA synchronous = FULL;")
-        conn.execute("PRAGMA foreign_keys = ON;")
-        return conn
+        try:
+            conn.execute("PRAGMA busy_timeout = 15000;")
+            is_cloud = bool(str(self.db_path) != ":memory:" and is_cloud_synced_path(self.db_path))
+            if is_cloud:
+                conn.execute("PRAGMA journal_mode = DELETE;")
+            else:
+                conn.execute("PRAGMA journal_mode = WAL;")
+                conn.execute("PRAGMA wal_autocheckpoint = 1000;")
+            conn.execute("PRAGMA synchronous = FULL;")
+            conn.execute("PRAGMA foreign_keys = ON;")
+            return conn
+        except Exception:
+            conn.close()
+            raise
 
     def backup_database(self, prefix: str = "migration") -> str:
         """升級前線上熱備份 (sqlite3.backup())"""
@@ -110,14 +118,19 @@ class DatabaseMigrationManager:
                 return ""
         return backup_file
 
-    def restore_database(self, backup_file: str) -> bool:
+    def restore_database(self, backup_file: str | os.PathLike[str]) -> bool:
         """從備份檔案線上復原主資料庫 (sqlite3.backup())"""
-        if not backup_file or not isinstance(backup_file, str):
+        if backup_file is None or not isinstance(backup_file, (str, os.PathLike)):
             return False
-        if not os.path.isfile(backup_file):
-            raise FileNotFoundError(f"Backup file not found: {backup_file}")
+        backup_path = str(backup_file).strip()
+        if not backup_path:
+            return False
+        if not os.path.isfile(backup_path):
+            raise FileNotFoundError(f"Backup file not found: {backup_path}")
+        if self.db_path != ":memory:" and os.path.abspath(backup_path) == os.path.abspath(self.db_path):
+            return True
         with _DB_LOCK:
-            with closing(sqlite3.connect(backup_file, timeout=15.0)) as src_conn:
+            with closing(sqlite3.connect(backup_path, timeout=15.0)) as src_conn:
                 with closing(sqlite3.connect(self.db_path, timeout=15.0)) as dst_conn:
                     dst_conn.execute("PRAGMA busy_timeout = 15000;")
                     src_conn.backup(dst_conn)

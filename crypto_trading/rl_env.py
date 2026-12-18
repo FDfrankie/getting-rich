@@ -8,6 +8,7 @@ Key features:
 5. Dynamic Drawdown penalty & liquidation guardrails
 """
 
+import math
 from typing import Any
 
 import numpy as np
@@ -44,6 +45,22 @@ class CryptoTradingEnv:
             neginf=-1.0,
         )
         self._close_arr = self.df["Close"].to_numpy(dtype=np.float64)
+        if "funding_rate" in self.df.columns:
+            self._funding_arr = np.nan_to_num(
+                self.df["funding_rate"].to_numpy(dtype=np.float64),
+                nan=float(funding_rate_per_bar),
+                posinf=float(funding_rate_per_bar),
+                neginf=float(funding_rate_per_bar),
+            )
+        elif "FundingRate" in self.df.columns:
+            self._funding_arr = np.nan_to_num(
+                self.df["FundingRate"].to_numpy(dtype=np.float64),
+                nan=float(funding_rate_per_bar),
+                posinf=float(funding_rate_per_bar),
+                neginf=float(funding_rate_per_bar),
+            )
+        else:
+            self._funding_arr = None
         self.feature_cols = feature_cols
         self.initial_balance = initial_balance
         self.fee_rate = fee_rate
@@ -108,7 +125,10 @@ class CryptoTradingEnv:
         Executes one step in the trading environment.
         action: Target position weight in [-1.0, 1.0].
         """
-        proposed_action = float(np.clip(action, -1.0, 1.0))
+        raw_act = float(action)
+        if not math.isfinite(raw_act):
+            raw_act = 0.0
+        proposed_action = float(np.clip(raw_act, -1.0, 1.0))
         delta = proposed_action - self.position
         action = proposed_action
         blocked_reason = None
@@ -125,20 +145,30 @@ class CryptoTradingEnv:
         next_step = self.current_step + 1
         next_price = float(self._close_arr[next_step])
 
-        price_ret = (next_price - current_price) / current_price
+        if math.isfinite(current_price) and math.isfinite(next_price) and current_price > 0.0 and next_price > 0.0:
+            price_ret = (next_price - current_price) / current_price
+        else:
+            price_ret = 0.0
 
         position_delta = abs(action - self.position)
         linear_cost = position_delta * (self.fee_rate + self.slippage)
         impact_cost = self.impact_coeff * (position_delta ** 1.5)
         trading_cost = linear_cost + impact_cost
-        funding_cost = abs(action) * self.funding_rate_per_bar
+        bar_funding_rate = (
+            float(self._funding_arr[self.current_step])
+            if self._funding_arr is not None
+            else self.funding_rate_per_bar
+        )
+        funding_cost = action * bar_funding_rate
         cost = trading_cost + funding_cost
 
         gross_return = action * price_ret
         net_return = gross_return - cost
+        if not math.isfinite(net_return):
+            net_return = 0.0
         self.returns_history.append(net_return)
 
-        self.balance = self.balance * (1.0 + net_return)
+        self.balance = max(0.0, self.balance * (1.0 + net_return))
         self.peak_equity = max(self.peak_equity, self.balance)
         drawdown = (self.peak_equity - self.balance) / (self.peak_equity + 1e-9)
         delta_dd = max(0.0, drawdown - self._prev_drawdown)
@@ -148,7 +178,7 @@ class CryptoTradingEnv:
 
         if action != self.position:
             self.position = action
-            self.entry_price = next_price if action != 0 else 0.0
+            self.entry_price = next_price if (action != 0 and math.isfinite(next_price) and next_price > 0.0) else 0.0
             self.bars_in_position = 0
             self.bars_since_rebalance = 0
         else:
@@ -157,7 +187,7 @@ class CryptoTradingEnv:
                 self.bars_in_position += 1
 
         self.current_step = next_step
-        done = (self.current_step >= self.max_steps) or (drawdown >= self.max_drawdown_limit)
+        done = (self.current_step >= self.max_steps) or (drawdown >= self.max_drawdown_limit) or (self.balance <= 0.0)
 
         info = {
             "step": self.current_step,

@@ -896,6 +896,11 @@ class CrossSectionalStatArbRunner:
                 trigger = "oversized_trim"
                 close_reason = "statarb_leg_notional_cap_trim"
                 tag_prefix = "sa_trim"
+            elif 0.0 < _leg_notional < max(5.0, float(os.getenv("STATARB_DUST_CLEANUP_USDT", str(self.min_trade_notional_usdt)) or self.min_trade_notional_usdt)):
+                _P416_STATARB_DUST_CLEANUP = True
+                trigger = "dust_cleanup"
+                close_reason = "statarb_dust_cleanup"
+                tag_prefix = "sa_dust"
             else:
                 continue
             close_side = "SELL" if is_long else "BUY"

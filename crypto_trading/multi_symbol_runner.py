@@ -466,6 +466,13 @@ class MultiSymbolBotManager:
                     "balance_usdt": float(bot.balance_usdt),
                 }
             except Exception as exc:
+                import logging as _lg
+                import traceback as _tb
+                _lg.getLogger(__name__).error(
+                    "[CRYPTO_STEP_TRACE] symbol=%s %s",
+                    sym,
+                    " | ".join(_tb.format_exc().strip().splitlines()[-6:]),
+                )
                 results[sym] = {
                     "ok": False,
                     "symbol": sym,

@@ -26,6 +26,7 @@ from crypto_trading.strategies.momentum_breakout import BaseStrategy
 
 
 ACTIONS: tuple[float, ...] = (-1.0, -0.5, 0.0, 0.5, 1.0)
+_P427_COND_PROB_CONVICTION_GATE = True
 
 TIMEFRAME_PRESETS: dict[str, tuple[int, int, int, float, int, int, float, float, float, float, float]] = {
     "1m": (15, 20, 60, 720.0, 45, 20, 5.0, 2.5, 2.20, 7.0, 0.0018),
@@ -52,7 +53,7 @@ class BeliefSnapshot:
 
     def to_vector(self) -> np.ndarray:
         """Compact, bounded 12-dim feature vector (with bias term) for low-variance RL."""
-        return np.array(
+        raw_vec = np.array(
             [
                 1.0,
                 float(np.clip(self.p_long_short_h - 0.5, -0.5, 0.5)),
@@ -69,6 +70,7 @@ class BeliefSnapshot:
             ],
             dtype=np.float64,
         )
+        return np.nan_to_num(raw_vec, nan=0.0, posinf=1.0, neginf=-1.0)
 
 
 class BeliefStateContextualRLPolicy:
@@ -83,6 +85,7 @@ class BeliefStateContextualRLPolicy:
         cost_one_way: float = 0.0002,
         turnover_penalty: float = 0.0002,
         min_edge_threshold: float = 0.0003,
+        min_posterior_confidence: float = 0.30,
     ) -> None:
         self.state_dim = int(state_dim)
         self.actions = tuple(float(a) for a in actions)
@@ -91,6 +94,7 @@ class BeliefStateContextualRLPolicy:
         self.cost_one_way = float(cost_one_way)
         self.turnover_penalty = float(turnover_penalty)
         self.min_edge_threshold = float(min_edge_threshold)
+        self.min_posterior_confidence = min(0.90, max(0.10, float(min_posterior_confidence)))
         self.weights = np.zeros((len(self.actions), self.state_dim), dtype=np.float64)
         for idx, act in enumerate(self.actions):
             if act > 0:
@@ -121,13 +125,17 @@ class BeliefStateContextualRLPolicy:
 
     def select_action(self, belief: BeliefSnapshot) -> tuple[float, float]:
         vec = belief.to_vector()
-        q = self.q_values(vec, belief.current_pos)
+        cur_pos = float(belief.current_pos) if math.isfinite(float(belief.current_pos)) else 0.0
+        q = self.q_values(vec, cur_pos)
+        if not np.all(np.isfinite(q)):
+            return 0.0, 0.0
         best_idx = int(np.argmax(q))
         flat_idx = self.actions.index(0.0)
         best_action = self.actions[best_idx]
-        if belief.posterior_confidence < 0.20 and best_action != 0.0:
+        conf = float(belief.posterior_confidence)
+        if (not math.isfinite(conf) or conf < self.min_posterior_confidence) and best_action != 0.0:
             return 0.0, float(q[flat_idx])
-        if belief.current_pos == 0.0 and best_action != 0.0:
+        if cur_pos == 0.0 and best_action != 0.0:
             if (float(q[best_idx]) - float(q[flat_idx])) < self.min_edge_threshold:
                 return 0.0, float(q[flat_idx])
         return best_action, float(q[best_idx])
@@ -139,13 +147,19 @@ class BeliefStateContextualRLPolicy:
         prev_pos: float,
     ) -> None:
         """Strictly causal counterfactual bandit/Q update once forward return is realized."""
-        if not math.isfinite(realized_fwd_return):
+        if (
+            not math.isfinite(realized_fwd_return)
+            or not math.isfinite(prev_pos)
+            or not np.all(np.isfinite(state_vec))
+        ):
             return
         clipped_ret = float(np.clip(realized_fwd_return, -0.08, 0.08))
         eff_lr = self.lr / (1.0 + 0.001 * self.updates)
         for idx, act in enumerate(self.actions):
             net_reward = act * clipped_ret - abs(act - prev_pos) * (self.cost_one_way + self.turnover_penalty)
             pred = float(np.dot(self.weights[idx], state_vec))
+            if not math.isfinite(pred):
+                continue
             err = float(np.clip(net_reward - pred, -0.05, 0.05))
             self.weights[idx] = (1.0 - eff_lr * self.l2_reg) * self.weights[idx] + eff_lr * err * state_vec
         self.updates += 1
@@ -191,6 +205,8 @@ class ConditionalProbRLStrategy(BaseStrategy):
         self.bypass_external_regime_filter = True
         self.partial_tp_atr_mult = 2.0
         self.max_hold_bars = 96 if tf in ("1m", "3m") else 48
+        self.breakeven_trigger_atr = 1.20
+        self.max_stop_loss_pct = 0.015
         self.prior_strength = float(prior_strength)
         self.min_history_bars = max(80, int(min_history_bars))
         self.rebalance_cooldown = max(1, int(rebalance_cooldown if rebalance_cooldown is not None else preset[4]))

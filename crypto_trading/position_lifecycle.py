@@ -5,6 +5,9 @@ import math
 from typing import Any
 
 
+_P427_PROFIT_LOCK_AND_MAX_HOLD_EXIT = True
+
+
 class PositionLifecycleMixin:
     """Manages position cooldowns, flat resets, stop ratcheting, partial TP, and Chandelier trails."""
 
@@ -61,6 +64,17 @@ class PositionLifecycleMixin:
             return
         if not (math.isfinite(atr) and atr >= 0.0):
             atr = 0.0
+        _p418_init_guard = "P418_NONE_SL_TP_COERCE"
+        try:
+            _sl_val = float(getattr(self, "active_stop_loss", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            _sl_val = 0.0
+        self.active_stop_loss = _sl_val if (math.isfinite(_sl_val) and _sl_val > 0.0) else 0.0
+        try:
+            _tp_val = float(getattr(self, "active_take_profit", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            _tp_val = 0.0
+        self.active_take_profit = _tp_val if (math.isfinite(_tp_val) and _tp_val > 0.0) else 0.0
         pos_risk = self.risk_manager.calculate_position_size(price, atr)
 
         def _finite_pos(val: Any, default: float = 0.0) -> float:
@@ -102,10 +116,11 @@ class PositionLifecycleMixin:
             else:
                 self._peak_favorable_px = max(float(getattr(self, "_peak_favorable_px", 0.0) or self.entry_price or price), price)
                 if self.entry_price > 0 and atr > 0:
+                    _be_mult = min(2.0, max(0.8, _finite_pos(getattr(self.strategy, "breakeven_trigger_atr", 1.25), 1.25)))
                     gain = self._peak_favorable_px - self.entry_price
-                    if gain >= 1.6 * atr:
+                    if gain >= _be_mult * atr:
                         self.active_stop_loss = max(self.active_stop_loss, self.entry_price * 1.0016)
-                    if gain >= 2.2 * atr:
+                    if gain >= max(1.8, _be_mult + 0.4) * atr:
                         _ch_mult = 2.5 if gain >= 6.0 * atr else 1.5
                         self.active_stop_loss = max(self.active_stop_loss, self._peak_favorable_px - _ch_mult * atr)
         elif side == "SHORT":
@@ -146,10 +161,11 @@ class PositionLifecycleMixin:
                 _prev_pk = float(getattr(self, "_peak_favorable_px", 0.0) or 0.0)
                 self._peak_favorable_px = min(_prev_pk, price) if _prev_pk > 0.0 else min(self.entry_price or price, price)
                 if self.entry_price > 0 and atr > 0:
+                    _be_mult = min(2.0, max(0.8, _finite_pos(getattr(self.strategy, "breakeven_trigger_atr", 1.25), 1.25)))
                     gain = self.entry_price - self._peak_favorable_px
-                    if gain >= 1.6 * atr:
+                    if gain >= _be_mult * atr:
                         self.active_stop_loss = min(self.active_stop_loss, self.entry_price * 0.9984)
-                    if gain >= 2.2 * atr:
+                    if gain >= max(1.8, _be_mult + 0.4) * atr:
                         _ch_mult = 2.5 if gain >= 6.0 * atr else 1.5
                         self.active_stop_loss = min(self.active_stop_loss, self._peak_favorable_px + _ch_mult * atr)
 
@@ -203,6 +219,17 @@ class PositionLifecycleMixin:
         is_long = norm_side == "LONG"
         close_side = "SELL" if is_long else "BUY"
         _p340_marker = "P340_NORM_SIDE_LIFECYCLE"
+        _p418_manage_guard = "P418_MANAGE_NONE_SL_TP_COERCE"
+        try:
+            _sl_mgr = float(getattr(self, "active_stop_loss", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            _sl_mgr = 0.0
+        self.active_stop_loss = _sl_mgr if (math.isfinite(_sl_mgr) and _sl_mgr > 0.0) else 0.0
+        try:
+            _tp_mgr = float(getattr(self, "active_take_profit", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            _tp_mgr = 0.0
+        self.active_take_profit = _tp_mgr if (math.isfinite(_tp_mgr) and _tp_mgr > 0.0) else 0.0
         if self.active_stop_loss <= 0.0:
             self._init_or_ratchet_stops(norm_side, self.entry_price, atr)
         if self.active_stop_loss <= 0.0 and self.entry_price > 0.0:
@@ -296,13 +323,16 @@ class PositionLifecycleMixin:
             _occ_bars = int(getattr(self, "_bars_held", 0) or 0)
             _occ_cut = max(12, int(_occ_max_hold * 0.55)) if _occ_max_hold > 0 else 24
             _adverse_dist = (self.entry_price - current_price) if is_long else (current_price - self.entry_price)
-            if _occ_bars >= _occ_cut and _adverse_dist >= 1.5 * atr:
+            _hit_mid_underwater = _occ_bars >= _occ_cut and _adverse_dist >= 1.5 * atr
+            _hit_max_hold_underwater = _occ_max_hold > 0 and _occ_bars >= _occ_max_hold and _adverse_dist > 0.0
+            if _hit_mid_underwater or _hit_max_hold_underwater:
                 side_label = "多頭" if is_long else "空頭"
+                _ts_label = "超時水下強制出場" if _hit_max_hold_underwater and not _hit_mid_underwater else "水下滯留時間止損"
                 executed = self.execute_order(
                     close_side,
                     self.position,
                     current_price,
-                    reason=f"觸發{side_label}水下滯留時間止損 ({_occ_bars} bars, -{_adverse_dist / atr:.2f}x ATR)",
+                    reason=f"觸發{side_label}{_ts_label} ({_occ_bars} bars, -{_adverse_dist / atr:.2f}x ATR)",
                     reduce_only=True,
                     prefer_maker=False,
                 )

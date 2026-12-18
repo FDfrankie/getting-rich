@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 _logger = logging.getLogger(__name__)
+_P433_DONCHIAN_FAST_CRASH_SQUEEZE_GUARD = True
 
 try:
     from crypto_trading.strategies.momentum_breakout import BaseStrategy
@@ -357,9 +358,17 @@ class DonchianTrend4hStrategy(BaseStrategy):
             _tl_break_s = bool(_c4_flip_s[i] or (np.isfinite(_c4_tl_up[i]) and close[i] < _c4_tl_up[i] and ema_fast[i] < ema_slow[i] and taker_imbalance[i] < 0.0))
             is_long = (close[i] > don_hi[i] or _tl_break_l) and ema_fast[i] > ema_slow[i]
             is_std_short = (close[i] < don_lo[i] or _tl_break_s) and ema_fast[i] < ema_slow[i]
-            _fast_10_brk = (not np.isnan(don_lo_10[i])) and close[i] < don_lo_10[i] and close[i] < ema_fast[i] * 0.985 and er[i] >= 0.22
+            _short_squeeze_trap = bool(fr_arr[i] <= -0.00050 and taker_imbalance[i] > 0.05)
+            _fast_10_brk = (
+                (not np.isnan(don_lo_10[i]))
+                and close[i] < don_lo_10[i]
+                and close[i] < ema_fast[i] * 0.985
+                and er[i] >= self.min_er
+                and taker_imbalance[i] <= 0.05
+            )
             is_fast_crash = (
                 self.fast_crash_entry
+                and (not _short_squeeze_trap)
                 and ((close[i] < don_lo[i] and close[i] < ema_fast[i] and er[i] >= self.fast_crash_min_er) or _fast_10_brk)
             )
             if not (is_long or is_std_short or is_fast_crash):

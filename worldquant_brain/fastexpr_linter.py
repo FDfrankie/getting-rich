@@ -115,7 +115,24 @@ def lint_fastexpr(
     if not expr:
         return {"ok": False, "errors": ["FE15: empty expression"], "warnings": [], "rules_triggered": ["FE15"]}
 
-    if expr.count("(") != expr.count(")"):
+    _paren_depth = 0
+    _paren_bad = False
+    _in_q: str | None = None
+    for _idx, _ch in enumerate(expr):
+        if _in_q:
+            if _ch == _in_q and (_idx == 0 or expr[_idx - 1] != "\\"):
+                _in_q = None
+            continue
+        if _ch in ('"', "'"):
+            _in_q = _ch
+        elif _ch == "(":
+            _paren_depth += 1
+        elif _ch == ")":
+            _paren_depth -= 1
+            if _paren_depth < 0:
+                _paren_bad = True
+                break
+    if _paren_bad or _paren_depth != 0:
         errors.append("FE10: unbalanced parentheses")
         rules.append("FE10")
 
@@ -255,8 +272,41 @@ def lint_fastexpr(
                 except (TypeError, ValueError):
                     errors.append(f"FE11: non-numeric truncation '{trunc}'")
                     rules.append("FE11")
+        if "decay" in sett and sett.get("decay") is not None:
+            _d_raw = sett.get("decay")
+            if isinstance(_d_raw, bool):
+                errors.append(f"FE11: invalid boolean decay '{_d_raw}'")
+                rules.append("FE11")
+            else:
+                try:
+                    _d_val = float(_d_raw)
+                    if not math.isfinite(_d_val) or _d_val < 0.0 or _d_val > 512.0:
+                        errors.append(f"FE11: decay={_d_raw} outside valid [0, 512] range")
+                        rules.append("FE11")
+                except (TypeError, ValueError):
+                    errors.append(f"FE11: non-numeric decay '{_d_raw}'")
+                    rules.append("FE11")
+        if "delay" in sett and sett.get("delay") is not None:
+            _dl_raw = sett.get("delay")
+            if isinstance(_dl_raw, bool):
+                errors.append(f"FE11: invalid boolean delay '{_dl_raw}'")
+                rules.append("FE11")
+            else:
+                try:
+                    _dl_val = int(_dl_raw)
+                    if _dl_val not in (0, 1) or float(_dl_raw) != float(_dl_val):
+                        errors.append(f"FE11: delay={_dl_raw} must be 0 or 1")
+                        rules.append("FE11")
+                except (TypeError, ValueError):
+                    errors.append(f"FE11: non-integer delay '{_dl_raw}'")
+                    rules.append("FE11")
 
-    if _FAST_DELTA_RE.search(expr) and "ts_decay_linear" not in expr.lower() and "hump(" not in expr.lower():
+    if (
+        _FAST_DELTA_RE.search(expr)
+        and "ts_decay_linear" not in expr.lower()
+        and "hump(" not in expr.lower()
+        and "ts_target_tvr_decay(" not in expr.lower()
+    ):
         try:
             raw_decay = float(sett.get("decay", 0) or 0) if sett else 0.0
             decay_val = int(raw_decay) if math.isfinite(raw_decay) else 0
@@ -345,6 +395,9 @@ def lint_fastexpr(
             rules.append("FE22")
         if "bookvalue_ps" in _fe22_toks and (_fe22_dly == 0 or _fe22_reg in {"CHN", "IND", "GBR", "DEU", "AMR"}):
             errors.append(f"FE22: 'bookvalue_ps' unavailable for ({_fe22_reg}, delay={_fe22_dly})")
+            rules.append("FE22")
+        if "fnd6_oancf" in _fe22_toks and _fe22_dly == 0:
+            errors.append(f"FE22: 'fnd6_oancf' unavailable for ({_fe22_reg}, delay=0); use cashflow_op")
             rules.append("FE22")
         if _fe22_reg and _fe22_reg != "USA":
             _usa_univ_hits = sorted(_fe22_toks & {"topsp500", "top200", "top500", "top1000", "top2000", "top3000"})

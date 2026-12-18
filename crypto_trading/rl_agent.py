@@ -122,11 +122,29 @@ class PPOAgent:
         returns: torch.Tensor,
         k_epochs: int = 4,
         batch_size: int = 64,
+        target_kl: float = 0.03,
     ) -> dict[str, float]:
-        states_t = torch.FloatTensor(np.array(states)).to(self.device)
-        actions_t = torch.FloatTensor(np.array(actions)).unsqueeze(-1).to(self.device)
-        old_log_probs_t = torch.FloatTensor(np.array(old_log_probs)).unsqueeze(-1).to(self.device)
+        states_t = torch.nan_to_num(
+            torch.as_tensor(np.asarray(states, dtype=np.float32), dtype=torch.float32, device=self.device),
+            nan=0.0,
+            posinf=5.0,
+            neginf=-5.0,
+        )
+        actions_t = torch.nan_to_num(
+            torch.as_tensor(np.asarray(actions, dtype=np.float32), dtype=torch.float32, device=self.device),
+            nan=0.0,
+            posinf=1.0,
+            neginf=-1.0,
+        ).unsqueeze(-1)
+        old_log_probs_t = torch.nan_to_num(
+            torch.as_tensor(np.asarray(old_log_probs, dtype=np.float32), dtype=torch.float32, device=self.device),
+            nan=0.0,
+            posinf=20.0,
+            neginf=-20.0,
+        ).unsqueeze(-1)
 
+        advantages = torch.nan_to_num(advantages.to(self.device), nan=0.0, posinf=10.0, neginf=-10.0)
+        returns = torch.nan_to_num(returns.to(self.device), nan=0.0, posinf=100.0, neginf=-100.0)
         if advantages.numel() > 1:
             advantages = (advantages - advantages.mean()) / (advantages.std(unbiased=False) + 1e-8)
         advantages = advantages.unsqueeze(-1)
@@ -135,12 +153,27 @@ class PPOAgent:
         total_loss_accum = 0.0
         policy_loss_accum = 0.0
         value_loss_accum = 0.0
+        approx_kl_accum = 0.0
+        actual_updates = 0
+        kl_early_stopped = False
 
         n_samples = states_t.size(0)
+        if n_samples == 0:
+            return {
+                "loss": 0.0,
+                "policy_loss": 0.0,
+                "value_loss": 0.0,
+                "approx_kl": 0.0,
+                "updates": 0,
+            }
+
+        eff_batch = max(1, int(batch_size))
         for _ in range(k_epochs):
+            if kl_early_stopped:
+                break
             indices = np.random.permutation(n_samples)
-            for start in range(0, n_samples, batch_size):
-                idx = indices[start : start + batch_size]
+            for start in range(0, n_samples, eff_batch):
+                idx = indices[start : start + eff_batch]
                 b_states = states_t[idx]
                 b_actions = actions_t[idx]
                 b_old_log_probs = old_log_probs_t[idx]
@@ -151,7 +184,8 @@ class PPOAgent:
                 log_prob = dist.log_prob(b_actions).sum(dim=-1, keepdim=True)
                 entropy = dist.entropy().sum(dim=-1, keepdim=True)
 
-                ratios = torch.exp(log_prob - b_old_log_probs)
+                log_ratio = torch.clamp(log_prob - b_old_log_probs, -20.0, 20.0)
+                ratios = torch.exp(log_ratio)
                 surr1 = ratios * b_advantages
                 surr2 = torch.clamp(ratios, 1.0 - self.clip_epsilon, 1.0 + self.clip_epsilon) * b_advantages
 
@@ -159,22 +193,34 @@ class PPOAgent:
                 value_loss = nn.MSELoss()(value, b_returns)
                 loss = policy_loss + self.c_val * value_loss - self.c_ent * entropy.mean()
 
+                if not torch.isfinite(loss):
+                    continue
+
                 self.optimizer.zero_grad()
                 loss.backward()
                 nn.utils.clip_grad_norm_(self.policy.parameters(), max_norm=0.5)
                 self.optimizer.step()
 
-                total_loss_accum += loss.item()
-                policy_loss_accum += policy_loss.item()
-                value_loss_accum += value_loss.item()
+                batch_kl = float(((ratios - 1.0) - log_ratio).detach().mean().item())
+                total_loss_accum += float(loss.item())
+                policy_loss_accum += float(policy_loss.item())
+                value_loss_accum += float(value_loss.item())
+                approx_kl_accum += batch_kl if math.isfinite(batch_kl) else 0.0
+                actual_updates += 1
+
+                if target_kl > 0.0 and math.isfinite(batch_kl) and batch_kl > 1.5 * target_kl:
+                    kl_early_stopped = True
+                    break
 
         self.policy_old.load_state_dict(self.policy.state_dict())
-        num_updates = max(1, k_epochs * (n_samples // batch_size + 1))
+        num_updates = max(1, actual_updates)
 
         return {
             "loss": total_loss_accum / num_updates,
             "policy_loss": policy_loss_accum / num_updates,
             "value_loss": value_loss_accum / num_updates,
+            "approx_kl": approx_kl_accum / num_updates,
+            "updates": actual_updates,
         }
 
     def save(self, filepath: str, metadata: dict | None = None):

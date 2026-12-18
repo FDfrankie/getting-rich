@@ -10,8 +10,9 @@ Keep every AI session aligned in under 400 tokens instead of re-reading full doc
 
 1. Read `AGENTS.md` and `docs/AI_DELTA.md` first (~90 lines total); read `docs/SURVEY_DIGEST.md` (~40 lines) for distilled Survey rules/wiring status; skip reading full `docs/QUANT_OPS_RUNBOOK.md` unless you need a specific submission track or checklist.
 2. Check `_staging/` for pending `install_p*.py` or `PATCH_P*_AUTO_*.md`. Audit every staged patch against live `shared_constants.py` and `fastexpr_linter.py` before running; fix unreasonable rules rather than applying blindly.
-3. Query all 5 knowledge namespaces (including lossless verbatim Survey entries) in `< 50 ms` without opening `.json.gz`:
+3. Query all 5 knowledge namespaces (`127,798` indexed docs incl. `14,353` verbatim Survey entries) in `< 50 ms` without opening `.json.gz`:
    `C:\Users\mis\miniconda3\python.exe -B scripts/kb_pipeline.py query --theme <THEME> --q "<keywords>" --verbatim --top 5`
+4. Local C: mirror for Gemini: `C:\quant\炒幣` mirrors `G:\我的雲端硬碟\炒幣` via scheduled task `RcloneCryptoLocalBisync` (`C:\quant\sync_crypto.ps1`). Run `sync_crypto.ps1` after major edits so local Gemini always reads fresh files.
 
 ## Session End (Cross-AI Sync)
 

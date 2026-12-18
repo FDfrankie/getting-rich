@@ -72,6 +72,7 @@ def _sanitize_state_float(val: Any, default: float = 0.0) -> float:
 
 
 _p375_marker = "P375_PYRAMIDER_STATE_AND_PEAK_GUARD"
+_P431_PYRAMIDER_POST_ADD_LIQ_AND_FUNDING_GUARD = True
 
 
 def _sanitize_pyramid_state(state: PyramidState) -> None:
@@ -138,11 +139,12 @@ class FloatingProfitPyramider:
         oi_flush_pct: float = 0.0,
         skew_25d_zscore: float = 0.0,
         committed_margin_usdt: float = 0.0,
+        funding_rate_8h: float = 0.0,
     ) -> dict[str, Any]:
         try:
             if not all(
                 (not isinstance(v, bool)) and math.isfinite(float(v))
-                for v in (mark_px, avg_entry_px, qty, realized_balance, oi_flush_pct, skew_25d_zscore, committed_margin_usdt)
+                for v in (mark_px, avg_entry_px, qty, realized_balance, oi_flush_pct, skew_25d_zscore, committed_margin_usdt, funding_rate_8h)
             ):
                 return {"action": "HOLD", "delta_qty": 0.0, "reason": "NON_FINITE_INPUT"}
         except (TypeError, ValueError):
@@ -174,8 +176,14 @@ class FloatingProfitPyramider:
                     "reason": f"EMERGENCY_DELEV (buf={liq_buf:.3f} < {self.cfg.emergency_delev_liq_pct:.3f})",
                 }
 
+        if liq_buf < self.cfg.min_liq_buffer_pct:
+            return {"action": "HOLD", "delta_qty": 0.0, "liq_buffer_pct": liq_buf, "reason": "LOW_LIQ_BUFFER_GUARD"}
+
         if oi_flush_pct >= self.cfg.oi_exhaustion_drop_pct:
             return {"action": "HOLD", "delta_qty": 0.0, "liq_buffer_pct": liq_buf, "reason": "OI_EXHAUSTION_GUARD"}
+
+        if float(funding_rate_8h) <= -0.0005:
+            return {"action": "HOLD", "delta_qty": 0.0, "liq_buffer_pct": liq_buf, "reason": "CROWDED_SHORT_FUNDING_GUARD"}
 
         ref_px = state.last_trigger_px if state.last_trigger_px > 0.0 else avg_entry_px
         drop_from_ref = (ref_px - mark_px) / max(ref_px, 1e-9)
@@ -197,11 +205,24 @@ class FloatingProfitPyramider:
         if add_qty <= 0.0:
             return {"action": "HOLD", "delta_qty": 0.0, "liq_buffer_pct": liq_buf, "reason": "AT_TARGET_LEVERAGE"}
 
+        new_qty = qty + add_qty
+        new_avg_entry = (qty * avg_entry_px + add_qty * mark_px) / new_qty
+        post_liq_buf = compute_short_liq_buffer_pct(mark_px, new_avg_entry, eff_balance, new_qty, mmr=self.cfg.mmr)
+        if post_liq_buf < self.cfg.min_liq_buffer_pct:
+            return {
+                "action": "HOLD",
+                "delta_qty": 0.0,
+                "liq_buffer_pct": liq_buf,
+                "post_liq_buffer_pct": post_liq_buf,
+                "reason": "POST_ADD_LIQ_BUFFER_GUARD",
+            }
+
         return {
             "action": "ADD_SHORT",
             "delta_qty": add_qty,
             "target_leverage": eff_target_lev,
             "liq_buffer_pct": liq_buf,
+            "post_liq_buffer_pct": post_liq_buf,
             "reason": f"PYRAMID_L{state.level + 1} (lev={eff_target_lev:.2f}x, drop={drop_from_ref*100:.2f}%)",
         }
 

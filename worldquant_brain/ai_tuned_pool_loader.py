@@ -157,7 +157,38 @@ def _is_gold_safe_expression(expression: str) -> bool:
     return depth == 0
 
 
-def _sanitize_settings(raw: Mapping[str, Any] | None) -> dict[str, Any]:
+def _resolve_ai_tuned_sim_mode(
+    raw_mode: str,
+    item: Mapping[str, Any] | None,
+    delay: int,
+    batch_size: int,
+) -> str:
+    env_mode = str(os.getenv("BRAIN_AI_TUNED_SIM_MODE", "AUTO") or "AUTO").strip().upper()
+    if env_mode in ("QUICK", "FULL"):
+        return env_mode
+    if raw_mode == "QUICK":
+        return "QUICK"
+    if delay == 0:
+        return "FULL"
+    if isinstance(item, Mapping):
+        track = str(item.get("track_hint") or "").strip().upper()
+        if track == "POWER_POOL" and batch_size <= 60:
+            return "FULL"
+        src = str(item.get("source") or "").strip().lower()
+        rat = str(item.get("rationale") or item.get("tuning_rationale") or "").strip().lower()
+        if batch_size > 60 or "cross_ds_ortho" in src or "cross_scarce_ortho" in rat or src.startswith("v3_w"):
+            return "QUICK"
+    elif batch_size > 60:
+        return "QUICK"
+    return "FULL"
+
+
+def _sanitize_settings(
+    raw: Mapping[str, Any] | None,
+    *,
+    item: Mapping[str, Any] | None = None,
+    batch_size: int = 0,
+) -> dict[str, Any]:
     s = dict(raw or {})
     region = str(s.get("region") or "USA").strip().upper() or "USA"
     s["region"] = region
@@ -190,7 +221,8 @@ def _sanitize_settings(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     s["pasteurization"] = str(s.get("pasteurization") or "ON").strip().upper()
     s["unitHandling"] = str(s.get("unitHandling") or "VERIFY").strip().upper()
     s["visualization"] = False
-    s["simulationMode"] = "FULL"
+    _p423_raw_mode = str(s.get("simulationMode") or "").strip().upper()
+    s["simulationMode"] = _resolve_ai_tuned_sim_mode(_p423_raw_mode, item, s["delay"], batch_size)
     return s
 
 
@@ -225,12 +257,50 @@ def _iter_batch_files(pool_dir: Path) -> list[Path]:
     )
 
 
+
+_P434_AI_TUNED_POOL_FAST_DRAIN = True
+_FAST_DRAIN_CACHE: dict[str, tuple[float, bool]] = {}
+
+
+def is_ai_tuned_pool_fast_drain_active(
+    pool_dir: str | Path | None = None,
+    *,
+    min_files: int | None = None,
+) -> bool:
+    if str(os.getenv("BRAIN_AI_POOL_FAST_DRAIN", "1") or "1").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    thresh = max(1, int(min_files if min_files is not None else (os.getenv("BRAIN_AI_POOL_FAST_DRAIN_MIN_FILES", "8") or "8")))
+    target_dir = Path(pool_dir) if pool_dir is not None else _DEFAULT_POOL_DIR
+    cache_k = f"{target_dir.resolve()}|{thresh}"
+    now_m = time.monotonic()
+    if pool_dir is None and not os.getenv("PYTEST_CURRENT_TEST"):
+        hit = _FAST_DRAIN_CACHE.get(cache_k)
+        if hit is not None and (now_m - hit[0]) < 60.0:
+            return hit[1]
+    active = False
+    try:
+        if target_dir.exists():
+            cnt = 0
+            for _ in target_dir.glob("ai_tuned_batch_*.json"):
+                cnt += 1
+                if cnt >= thresh:
+                    active = True
+                    break
+    except OSError:
+        active = False
+    _FAST_DRAIN_CACHE[cache_k] = (now_m, active)
+    return active
+
+
 def load_ai_tuned_pool_batch(
     db_path: str | Path,
     *,
     limit: int = 10,
     pool_dir: str | Path | None = None,
     exclude_regions: Sequence[str] | tuple[str, ...] | list[str] | None = None,
+    drain_oldest: bool = False,
+    prefer_quick_only: bool = False,
+    force_quick_d1: bool = False,
 ) -> list[dict[str, Any]]:
     """Pop up to `limit` homogeneous, deduplicated, Gold-safe AI-tuned candidates.
 
@@ -239,9 +309,13 @@ def load_ai_tuned_pool_batch(
     without drops. Dispatched hashes are recorded in `ai_tuned_ingest_history`.
     """
     target_dir = Path(pool_dir) if pool_dir is not None else _DEFAULT_POOL_DIR
+    _p426_loader_tag = "P426_AI_POOL_DRAIN_OLDEST_AND_QUICK_SLOTS"
+    _ = _p426_loader_tag
     batch_files = _iter_batch_files(target_dir)
     if not batch_files:
         return []
+    if drain_oldest:
+        batch_files = list(reversed(batch_files))
 
     db_p = Path(db_path)
     db_p.parent.mkdir(parents=True, exist_ok=True)
@@ -314,9 +388,10 @@ def load_ai_tuned_pool_batch(
             _max_grp = max(group_counts.values()) if group_counts else 0
             if _max_grp >= eff_limit and len(pending) >= max(eff_limit * 3, 30):
                 break
-            if bf_idx >= 24 and _max_grp >= min(eff_limit, 5):
+            _min_stop_grp = min(eff_limit, 8 if (force_quick_d1 or prefer_quick_only) else 5)
+            if bf_idx >= 24 and _max_grp >= _min_stop_grp:
                 break
-            if pending and _bf_date < pending[0][0][0] and _max_grp >= min(eff_limit, 5):
+            if pending and ((not drain_oldest and _bf_date < pending[0][0][0]) or (drain_oldest and _bf_date > pending[0][0][0])) and _max_grp >= _min_stop_grp:
                 break
             if _apply_scan_cap and bf_idx >= 12:
                 _elapsed_scan = time.monotonic() - _scan_t0
@@ -338,7 +413,8 @@ def load_ai_tuned_pool_batch(
                         continue
             except OSError:
                 pass
-            fresh_tier = (_bf_date, max(0, 10000 - bf_idx))
+            _eff_date_key = ("99999999" if not _bf_date else str(99999999 - int(_bf_date)) if _bf_date.isdigit() else _bf_date) if drain_oldest else _bf_date
+            fresh_tier = (_eff_date_key, max(0, 10000 - bf_idx))
             _pc_hit = _PARSED_BATCH_CACHE.get(_bf_resolve) if _bf_stat_sig is not None else None
             if _pc_hit is not None and _pc_hit[0] == _bf_stat_sig:
                 _PARSED_BATCH_CACHE.move_to_end(_bf_resolve)
@@ -366,7 +442,11 @@ def load_ai_tuned_pool_batch(
                         continue
                     if re.search(r"ts_regression\([^;]+,\s*(?:4\d\d|[5-9]\d\d|\d{4,})\b", expr, re.I):
                         continue
-                    sett = _sanitize_settings(item.get("settings") if isinstance(item.get("settings"), Mapping) else {})
+                    sett = _sanitize_settings(
+                        item.get("settings") if isinstance(item.get("settings"), Mapping) else {},
+                        item=item,
+                        batch_size=len(raw_items),
+                    )
                     if _is_region_locked(sett["region"]):
                         continue
                     _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
@@ -430,7 +510,23 @@ def load_ai_tuned_pool_batch(
                 local_seen.add(chash)
                 _gkey = (sett["region"], sett["universe"], sett["delay"], sett["simulationMode"])
                 group_counts[_gkey] = group_counts.get(_gkey, 0) + 1
-                pending.append((fresh_tier, prio, orth_score, batch_id, parent_id, chash, dict(job_tpl)))
+                _job_copy = dict(job_tpl)
+                if prefer_quick_only:
+                    _js = dict(_job_copy.get("settings") or {})
+                    _j_reg = str(_js.get("region") or "").strip().upper()
+                    _j_dly = int(_js.get("delay") if _js.get("delay") is not None else 1)
+                    if _j_reg == "USA" and _j_dly == 0:
+                        continue
+                    _js["simulationMode"] = "QUICK"
+                    _job_copy["settings"] = _js
+                elif drain_oldest or force_quick_d1:
+                    _js = dict(_job_copy.get("settings") or {})
+                    _j_reg = str(_js.get("region") or "").strip().upper()
+                    _j_dly = int(_js.get("delay") if _js.get("delay") is not None else 1)
+                    if not (_j_reg == "USA" and _j_dly == 0):
+                        _js["simulationMode"] = "QUICK"
+                        _job_copy["settings"] = _js
+                pending.append((fresh_tier, prio, orth_score, batch_id, parent_id, chash, _job_copy))
             if (not _file_has_unseen_hash) and _bf_stat_sig is not None:
                 _EXHAUSTED_FILE_CACHE[_bf_cache_k] = _bf_stat_sig
             elif _bf_stat_sig is not None:
@@ -464,14 +560,20 @@ def load_ai_tuned_pool_batch(
         _last_reg = _LAST_DISPATCHED_REG_BY_DB.get(_db_cache_k, "")
 
         def _sig_rank(kv: tuple[tuple[str, str, int, str], dict[str, Any]]) -> tuple[Any, ...]:
+            _p420_tag = "P420_EXPERT_GAP_D0_PRIORITY"
+            _ = _p420_tag
             sig, info = kv
             reg = sig[0]
-            reg_cap = min(eff_limit, 5) if reg in {"ASI", "JPN"} else eff_limit
+            dly = int(sig[2])
+            sim_m = str(sig[3] or "FULL").strip().upper()
+            reg_cap = min(eff_limit, 5) if (reg in {"ASI", "JPN"} and sim_m == "FULL") else eff_limit
             is_full = 1 if info["count"] >= min(reg_cap, _min_full) else 0
+            is_usa_d0_gap = 1 if (reg == "USA" and dly == 0) else 0
             rot_ok = 1 if (reg != _last_reg or len(_sig_stats) <= 1) else 0
             return (
                 1 if info["has_top_date"] else 0,
                 is_full,
+                is_usa_d0_gap,
                 rot_ok if is_full else 1,
                 info["max_fresh"],
                 info["max_prio"],
@@ -484,7 +586,8 @@ def load_ai_tuned_pool_batch(
             pending[0][6]["settings"]["delay"],
             pending[0][6]["settings"]["simulationMode"],
         )
-        batch_cap = min(eff_limit, 5) if anchor_sig[0] in {"ASI", "JPN"} else eff_limit
+        _anchor_mode = str(anchor_sig[3] or "FULL").strip().upper()
+        batch_cap = min(eff_limit, 5) if (anchor_sig[0] in {"ASI", "JPN"} and _anchor_mode == "FULL") else eff_limit
 
         selected: list[tuple[str, str, str, dict[str, Any]]] = []
         core_counts: dict[str, int] = {}

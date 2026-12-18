@@ -37,7 +37,8 @@ def compute_conformal_var_leverage_cap(
 
     _cvar_vals = []
     _p403_cvar_marker = "P403_RISK_ALLOCATOR_STR_SERIES_GUARD"
-    if returns_series is not None and not isinstance(returns_series, (str, bytes)):
+    _p414_cvar_marker = "P414_RISK_ALLOCATOR_CVAR_BYTEARRAY_AND_VOL_RATIO_GUARD"
+    if returns_series is not None and not isinstance(returns_series, (str, bytes, bytearray)):
         try:
             for _item in returns_series:
                 if _is_finite_number(_item):
@@ -74,9 +75,15 @@ def compute_conformal_var_leverage_cap(
     idx = min(max(0, idx), n - 1)
     conformal_var = float(sorted_losses[idx])
 
+    _p414_vol_marker = "P414_RISK_ALLOCATOR_VOL_RATIO_FINITE_GUARD"
     recent_vol = float(np.std(arr[-min(n, 10):])) if n >= 5 else 0.01
     full_vol = float(np.std(arr)) if n >= 5 else 0.01
-    vol_ratio = recent_vol / max(full_vol, 1e-8)
+    if not (math.isfinite(recent_vol) and math.isfinite(full_vol)):
+        vol_ratio = 1.0
+    else:
+        vol_ratio = recent_vol / max(full_vol, 1e-8)
+        if not math.isfinite(vol_ratio):
+            vol_ratio = 1.0
 
     tail_loss_f = max(0.0, _safe_finite_float(max_tail_loss_pct, 0.04))
     min_lev_f = max(0.0, _safe_finite_float(min_leverage, 0.25))
@@ -181,7 +188,15 @@ def apply_correlation_discount(
                 "error": "NON_FINITE_INPUT",
             }
         other_u = _normalize_symbol(other)
-        norm_positions[other_u] = norm_positions.get(other_u, 0.0) + float(pos_val or 0.0)
+        _p421_disc_sum = norm_positions.get(other_u, 0.0) + float(pos_val or 0.0)
+        if not math.isfinite(_p421_disc_sum):
+            return {
+                "adjusted_notional": 0.0,
+                "discount_factor": 0.0,
+                "correlated_peers": [],
+                "error": "NON_FINITE_INPUT",
+            }
+        norm_positions[other_u] = _p421_disc_sum
 
     sym_row = norm_corr.get(sym_u, {})
     for other_u, p_f in norm_positions.items():
@@ -278,11 +293,15 @@ class PortfolioRiskAllocator:
         if active_positions_notional is not None and not isinstance(active_positions_notional, Mapping):
             return PortfolioAllocationDecision(False, symbol, 0.0, "INVALID_ACTIVE_POSITIONS")
         norm_positions: dict[str, float] = {}
+        _p421_pos_sum_marker = "P421_RISK_ALLOCATOR_POS_SUM_OVERFLOW_GUARD"
         for k, v in (active_positions_notional or {}).items():
             if not _is_finite_number(v):
                 return PortfolioAllocationDecision(False, symbol, 0.0, "NON_FINITE_INPUT")
             nk = _normalize_symbol(k)
-            norm_positions[nk] = norm_positions.get(nk, 0.0) + float(v)
+            _p421_acc = norm_positions.get(nk, 0.0) + float(v)
+            if not math.isfinite(_p421_acc):
+                return PortfolioAllocationDecision(False, symbol, 0.0, "NON_FINITE_INPUT")
+            norm_positions[nk] = _p421_acc
 
         if corr_matrix is not None and not isinstance(corr_matrix, Mapping):
             return PortfolioAllocationDecision(False, symbol, 0.0, "INVALID_CORR_MATRIX")
@@ -441,8 +460,9 @@ def compute_hrp_herc_weights(
     if not isinstance(returns_matrix, Mapping):
         return {}
     clean_matrix: dict[str, list[float]] = {}
+    _p421_hrp_marker = "P421_RISK_ALLOCATOR_HRP_BYTEARRAY_GUARD"
     for s, vals in returns_matrix.items():
-        if vals is None or isinstance(vals, (str, bytes)):
+        if vals is None or isinstance(vals, (str, bytes, bytearray)):
             continue
         try:
             clean_matrix[s] = [float(x) for x in vals if _is_finite_number(x)]
@@ -457,13 +477,17 @@ def compute_hrp_herc_weights(
     shrink_f = max(0.0, min(1.0, _safe_finite_float(shrinkage, 0.20)))
     min_w = max(0.0, _safe_finite_float(min_weight, 0.05))
     max_w = max(min_w, _safe_finite_float(max_weight, 0.65))
-    means = {s: sum(clean_matrix[s][-n:]) / n for s in symbols}
+    _p414_hrp_marker = "P414_RISK_ALLOCATOR_HRP_VARIANCE_OVERFLOW_GUARD"
+    means = {s: sum(x / n for x in clean_matrix[s][-n:]) for s in symbols}
     variances = {}
     for s in symbols:
         xs = clean_matrix[s][-n:]
         mu = means[s]
-        var = sum((x - mu) ** 2 for x in xs) / max(1, n - 1)
-        variances[s] = max(1e-10, var if math.isfinite(var) else 1e-10)
+        try:
+            var = sum((x - mu) ** 2 for x in xs) / max(1, n - 1)
+        except OverflowError:
+            var = 1e12
+        variances[s] = max(1e-10, min(1e12, var) if math.isfinite(var) else 1e12)
     avg_var = sum(variances.values()) / len(variances)
     shrunk_var = {
         s: (1.0 - shrink_f) * variances[s] + shrink_f * avg_var
@@ -541,7 +565,8 @@ def compute_wasserstein_cvar_cap(
     _p403_wass_marker = "P403_RISK_ALLOCATOR_WASS_ITER_ALPHA_GUARD"
     alpha_f = min(1.0, float(alpha))
     vals_list: list[float] = []
-    if returns_series is not None and not isinstance(returns_series, (str, bytes)):
+    _p414_wass_marker = "P414_RISK_ALLOCATOR_WASS_ALPHA_CLAMP_AND_SUM_GUARD"
+    if returns_series is not None and not isinstance(returns_series, (str, bytes, bytearray)):
         try:
             _wass_iter = iter(returns_series)
         except TypeError:
@@ -559,8 +584,9 @@ def compute_wasserstein_cvar_cap(
     if len(vals) < 10:
         return 1.0
     k = min(len(vals), max(1, int(len(vals) * alpha_f)))
-    emp_cvar = abs(min(0.0, sum(vals[:k]) / k))
-    robust_cvar = emp_cvar + float(epsilon) / max(1e-6, float(alpha))
+    _p414_wass_denom_marker = "P414_RISK_ALLOCATOR_WASS_PENALTY_DENOM_GUARD"
+    emp_cvar = abs(min(0.0, sum(v / k for v in vals[:k])))
+    robust_cvar = emp_cvar + float(epsilon) / max(1e-6, alpha_f)
     if not math.isfinite(robust_cvar):
         return 0.20
     if robust_cvar <= float(max_cvar):

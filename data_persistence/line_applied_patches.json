@@ -809,8 +809,128 @@
       "applied_at": "2026-12-18 01:05:54",
       "ok": true,
       "test_summary": "1 passed in 32.03s"
+    },
+    "install_p414_portfolio_overflow_and_alpha_guards.py": {
+      "applied_at": "2026-12-18 10:13:17",
+      "ok": true,
+      "test_summary": "2 passed, 1 warning in 14.91s"
+    },
+    "install_p415_data_persistence_sqlite_guards.py": {
+      "applied_at": "2026-12-18 13:25:35",
+      "ok": true,
+      "test_summary": "3 passed in 14.60s"
+    },
+    "install_p416_crypto_restart_ratchet_persist_and_dust_cleanup.py": {
+      "applied_at": "2026-12-18 13:48:13",
+      "ok": true,
+      "test_summary": "3 passed in 35.64s"
+    },
+    "install_p417_governance_and_audit_guards.py": {
+      "applied_at": "2026-12-18 15:54:57",
+      "ok": true,
+      "test_summary": "2 passed in 12.25s"
+    },
+    "install_p418_crypto_sl_none_guard_and_line_git_chunking.py": {
+      "applied_at": "2026-12-18 17:31:53",
+      "ok": true,
+      "test_summary": "5 passed in 21.75s"
+    },
+    "install_p419_crypto_graceful_restart_flag.py": {
+      "applied_at": "2026-12-18 17:46:00",
+      "ok": true,
+      "test_summary": "2 passed in 10.65s"
+    },
+    "install_p420_ai_tuned_pool_priority_and_throughput.py": {
+      "applied_at": "2026-12-18 17:53:16",
+      "ok": true,
+      "test_summary": "2 passed in 22.44s"
+    },
+    "install_p421_portfolio_allocator_guards.py": {
+      "applied_at": "2026-12-18 21:23:26",
+      "ok": true,
+      "test_summary": "3 passed, 1 warning in 26.00s"
+    },
+    "install_p422_watchdog_crypto_restart_flag.py": {
+      "applied_at": "2026-12-18 21:23:51",
+      "ok": true,
+      "test_summary": "3 passed in 6.87s"
+    },
+    "install_p423_ai_tuned_adaptive_quick_full.py": {
+      "applied_at": "2026-12-18 21:40:35",
+      "ok": true,
+      "test_summary": "4 passed in 9.43s"
+    },
+    "install_p424_sync_agents_and_pool_docs.py": {
+      "applied_at": "2026-12-18 21:41:06",
+      "ok": true,
+      "test_summary": "2 passed in 9.09s"
+    },
+    "install_p425_notification_guards_and_survey_sync.py": {
+      "applied_at": "2026-12-18 21:51:04",
+      "ok": true,
+      "test_summary": "4 passed in 12.14s"
+    },
+    "install_p425_watchdog_flag_verify_and_crypto_live_sl_floor.py": {
+      "applied_at": "2026-12-18 21:51:38",
+      "ok": true,
+      "test_summary": "7 passed in 15.40s"
+    },
+    "install_p426_ai_pool_fast_drain_and_old_backlog.py": {
+      "applied_at": "2026-12-18 22:03:26",
+      "ok": true,
+      "test_summary": "2 passed in 9.53s"
+    },
+    "install_p427_crypto_profit_lock_and_conviction_gate.py": {
+      "applied_at": "2026-12-18 22:05:07",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p427_crypto_profit_lock_and_conviction_gate.py']' timed out after 90 seconds"
+    },
+    "install_p428_lgbm_trainer_purged_cost_aware.py": {
+      "applied_at": "2026-12-18 22:08:07",
+      "ok": true,
+      "test_summary": "5 passed in 38.97s"
+    },
+    "install_p429_brain_prod_corr_rescue_and_elite_diagnostics.py": {
+      "applied_at": "2026-12-19 00:16:10",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p429_brain_prod_corr_rescue_and_elite_diagnostics.py']' timed out after 90 seconds"
+    },
+    "install_p430_crypto_regime_shock_and_cost_barrier.py": {
+      "applied_at": "2026-12-19 00:17:26",
+      "ok": true,
+      "test_summary": "4 passed in 39.66s"
+    },
+    "install_p435_rl_directional_funding_and_ppo_stability.py": {
+      "applied_at": "2026-12-19 04:52:55",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p435_rl_directional_funding_and_ppo_stability.py']' timed out after 90 seconds"
+    },
+    "install_p436_fastexpr_linter_and_gp_synthesizer_hardening.py": {
+      "applied_at": "2026-12-19 04:55:51",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p436_fastexpr_linter_and_gp_synthesizer_hardening.py']' timed out after 90 seconds"
+    },
+    "install_p437_fib_kline_finite_guards.py": {
+      "applied_at": "2026-12-19 04:57:57",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p437_fib_kline_finite_guards.py']' timed out after 90 seconds"
+    },
+    "install_p438_near_miss_rescuer_check_and_fe_guards.py": {
+      "applied_at": "2026-12-19 05:01:55",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p438_near_miss_rescuer_check_and_fe_guards.py']' timed out after 90 seconds"
+    },
+    "install_p439_condprob_rl_finite_policy_guards.py": {
+      "applied_at": "2026-12-19 05:03:56",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p439_condprob_rl_finite_policy_guards.py']' timed out after 90 seconds"
+    },
+    "install_p440_ml_trainer_finite_and_timeframe_guards.py": {
+      "applied_at": "2026-12-19 05:07:31",
+      "ok": true,
+      "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p440_ml_trainer_finite_and_timeframe_guards.py']' timed out after 90 seconds"
     }
   },
-  "registry_head": "P406",
+  "registry_head": "P440",
   "aligned_at_utc": "2026-12-15T02:55:00+00:00"
 }

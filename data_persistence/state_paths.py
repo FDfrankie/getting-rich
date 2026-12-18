@@ -26,7 +26,7 @@ def _replace_with_retry(src_path: Path, dst_path: Path, *, attempts: int = 5, ba
             df = float(base_delay)
             if math.isfinite(df) and df >= 0.0:
                 safe_delay = min(df, 5.0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             safe_delay = 0.05
     for attempt in range(safe_attempts):
         try:
@@ -46,7 +46,7 @@ def _atomic_sqlite_backup(src_db: Path, dst_db: Path, *, timeout: float = 10.0) 
         try:
             t_val = float(timeout)
             safe_timeout = min(max(1.0, t_val), 300.0) if math.isfinite(t_val) else 10.0
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             safe_timeout = 10.0
     if not src_db.exists():
         raise FileNotFoundError(f"Source SQLite DB not found: {src_db}")
@@ -77,6 +77,7 @@ def _atomic_sqlite_backup(src_db: Path, dst_db: Path, *, timeout: float = 10.0) 
 
 _P394_STATE_PATHS_GUARD = True
 _P408_STATE_PATHS_ENV_KEY_GUARD = True
+_P415_STATE_PATHS_OVERFLOW_GUARD = True
 
 
 def is_cloud_synced_path(path: str | Path | None) -> bool:
