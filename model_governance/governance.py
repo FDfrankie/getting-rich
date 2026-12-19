@@ -69,6 +69,7 @@ class ModelManifest:
     _P327_OBS_GOV_HARDENED = True
 
     _P389_MARKER = "p389_governance_and_alert_manager_guard"
+    _P417_GOVERNANCE_OVERFLOW_ITER_GUARD = True
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> ModelManifest:
@@ -94,7 +95,7 @@ class ModelManifest:
                     continue
                 try:
                     mf = float(mv)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
                 if math.isfinite(mf):
                     clean_metrics[str(mk)] = mf
@@ -216,11 +217,9 @@ def validate_ppo_action_distribution(
         return False, 0.0
     if isinstance(action_probabilities, (str, bytes, bytearray, dict)) or not hasattr(action_probabilities, "__iter__"):
         return False, 0.0
-    if not action_probabilities:
-        return False, 0.0
     try:
         min_ent = float(min_entropy_threshold)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False, 0.0
     if not math.isfinite(min_ent) or min_ent < 0.0:
         return False, 0.0
@@ -231,12 +230,14 @@ def validate_ppo_action_distribution(
             return False, 0.0
         try:
             pf = float(p)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return False, 0.0
         if not math.isfinite(pf) or pf < 0.0:
             return False, 0.0
         cleaned.append(pf)
 
+    if not cleaned:
+        return False, 0.0
     total = sum(cleaned)
     if not math.isfinite(total) or total <= 0.0:
         return False, 0.0
@@ -307,7 +308,7 @@ def validate_model_manifest(
     """
     if model_path is None or not str(model_path).strip():
         return ManifestDecision(False, "MODEL_MISSING", "empty model_path", {})
-    model = Path(model_path)
+    model = Path(str(model_path).strip())
     manifest_path = resolve_manifest_path(model)
     if not model.exists() or not model.is_file():
         return ManifestDecision(False, "MODEL_MISSING", str(model), {})

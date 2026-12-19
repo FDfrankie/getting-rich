@@ -177,8 +177,8 @@ def get_weighted_region_ring() -> list[str]:
                     r_u = str(mt.get("region") or "").strip().upper()
                     if r_u:
                         deficit_regs.add(r_u)
-    except Exception:
-        pass
+    except Exception as _silent_exc:
+        _logger.debug("Suppressed %s at alpha_factory_v2.py:180: %s", type(_silent_exc).__name__, _silent_exc)
     weighted: list[tuple[str, int]] = []
     for r in base:
         copies = 4 if r in sprint_regs else (2 if (r in secondary_blue or r in deficit_regs) else 1)
@@ -447,7 +447,7 @@ def load_feedback_failure_weights(root: Path | None = None) -> dict[str, Any]:
         counts_raw = raw.get("failure_code_counts") or {}
         counts = {str(k).upper(): int(v or 0) for k, v in counts_raw.items() if int(v or 0) > 0}
         total = max(1, sum(counts.values()))
-        corr_n = counts.get("PROD_CORRELATION", 0) + counts.get("SELF_CORRELATION", 0)
+        corr_n = counts.get("PROD_CORRELATION", 0) + counts.get("SELF_CORRELATION", 0) + counts.get("CLUSTER_TEST", 0)
         robust_n = (
             counts.get("LOW_ROBUST_UNIVERSE_SHARPE", 0)
             + counts.get("LOW_2Y_SHARPE", 0)
@@ -472,7 +472,7 @@ def load_feedback_failure_weights(root: Path | None = None) -> dict[str, Any]:
             if not isinstance(_rec, dict):
                 continue
             _fc = [str(c).upper() for c in (_rec.get("failed_codes") or [])]
-            if "PROD_CORRELATION" not in _fc and "SELF_CORRELATION" not in _fc:
+            if not any(c in _fc for c in ("PROD_CORRELATION", "SELF_CORRELATION", "CLUSTER_TEST")):
                 continue
             _expr_s = str(_rec.get("expression") or "")
             for _tok in set(_TOKEN_RE.findall(_expr_s)):
@@ -504,8 +504,8 @@ def is_usa_d0_priority_window(*, now_utc: datetime | None = None, auth_state_pat
         cutoff = datetime.fromisoformat(_USA_D0_PRIORITY_AFTER_UTC)
         if ref_now < cutoff:
             return False
-    except Exception:
-        pass
+    except Exception as _silent_exc:
+        _logger.debug("Suppressed %s at alpha_factory_v2.py:507: %s", type(_silent_exc).__name__, _silent_exc)
     try:
         state_p = Path(auth_state_path or os.getenv("QUANT_AUTH_STATE_PATH") or (Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state") / "brain_auth_state.json"))
         if state_p.exists():
@@ -518,8 +518,8 @@ def is_usa_d0_priority_window(*, now_utc: datetime | None = None, auth_state_pat
                     bu_dt = bu_dt.replace(tzinfo=timezone.utc)
                 if ref_now < bu_dt:
                     return False
-    except Exception:
-        pass
+    except Exception as _silent_exc:
+        _logger.debug("Suppressed %s at alpha_factory_v2.py:521: %s", type(_silent_exc).__name__, _silent_exc)
     return True
 
 
@@ -827,8 +827,8 @@ def _sanitize_settings(
     try:
         from worldquant_brain.consultant_rules import sanitize_regional_sim_settings
         sett = sanitize_regional_sim_settings(sett, consultant_mode=True, quick_mode=quick_mode)
-    except Exception:
-        pass
+    except Exception as _silent_exc:
+        _logger.debug("Suppressed %s at alpha_factory_v2.py:830: %s", type(_silent_exc).__name__, _silent_exc)
     sett["nanHandling"] = eff_nan
     sett["simulationMode"] = "QUICK" if quick_mode else "FULL"
     return sett
@@ -906,8 +906,8 @@ class AlphaFactoryV2:
             conn.execute("PRAGMA busy_timeout=15000")
             try:
                 conn.execute("PRAGMA journal_mode=WAL")
-            except Exception:
-                pass
+            except Exception as _silent_exc:
+                _logger.debug("Suppressed %s at alpha_factory_v2.py:909: %s", type(_silent_exc).__name__, _silent_exc)
             yield conn
             conn.commit()
         finally:
@@ -1007,8 +1007,8 @@ class AlphaFactoryV2:
                     for r in conn.execute("SELECT region, expression FROM alphas WHERE expression IS NOT NULL ORDER BY id DESC LIMIT 3000").fetchall():
                         reg = str(r[0] or "USA").upper()
                         self._accepted_tokens_by_region[reg].append(_expr_tokens(str(r[1])))
-            except Exception:
-                pass
+            except Exception as _silent_exc:
+                _logger.debug("Suppressed %s at alpha_factory_v2.py:1010: %s", type(_silent_exc).__name__, _silent_exc)
 
     def _is_dataset_quarantined(self, region: str, dataset_id: str) -> bool:
         ds_l = str(dataset_id or "").strip().lower()
@@ -1019,8 +1019,8 @@ class AlphaFactoryV2:
                 _cb_blocked, _ = _p246_circuit_breaker().is_blocked(region, dataset_id)
                 if _cb_blocked:
                     return True
-            except Exception:
-                pass
+            except Exception as _silent_exc:
+                _logger.debug("Suppressed %s at alpha_factory_v2.py:1022: %s", type(_silent_exc).__name__, _silent_exc)
         key = (str(region or "USA").upper(), str(dataset_id or ""))
         exp = self._quarantined_datasets.get(key)
         if exp is None:
@@ -1324,8 +1324,8 @@ class AlphaFactoryV2:
                     ):
                         added += 1
                 _sconn.commit()
-        except Exception:
-            pass
+        except Exception as _silent_exc:
+            _logger.debug("Suppressed %s at alpha_factory_v2.py:1327: %s", type(_silent_exc).__name__, _silent_exc)
         try:
             with self._connect() as _sconn:
                 self._seed_corr_and_near_miss_rescues(_sconn, max_seed=16)
@@ -1419,8 +1419,8 @@ class AlphaFactoryV2:
                         if isinstance(p, dict) and p:
                             sett_obj = p
                             break
-                    except Exception:
-                        pass
+                    except Exception as _silent_exc:
+                        _logger.debug("Suppressed %s at alpha_factory_v2.py:1422: %s", type(_silent_exc).__name__, _silent_exc)
             reg = str(r[5] or sett_obj.get("region") or "USA").strip().upper() or "USA"
             if reg not in REGION_CONFIGS or reg in ("KOR", "TWN", "HKG"):
                 continue
@@ -1708,8 +1708,8 @@ class AlphaFactoryV2:
                             _cat_part = _mt_s.split(":", 1)[1].strip().lower()
                             if _cat_part:
                                 missing_pyramid_cats.add(_cat_part)
-            except Exception:
-                pass
+            except Exception as _silent_exc:
+                _logger.debug("Suppressed %s at alpha_factory_v2.py:1711: %s", type(_silent_exc).__name__, _silent_exc)
         cat_submitted: dict[str, int] = defaultdict(int)
         reg_submitted_total = 0
         try:
@@ -1731,8 +1731,8 @@ class AlphaFactoryV2:
                     _pcat = str(row[0] or "").strip().lower() or "other"
                     cat_submitted[_pcat] = max(cat_submitted[_pcat], 1)
                     reg_submitted_total += 1
-        except Exception:
-            pass
+        except Exception as _silent_exc:
+            _logger.debug("Suppressed %s at alpha_factory_v2.py:1734: %s", type(_silent_exc).__name__, _silent_exc)
 
         osmosis_target_reg = reg_u_target in ("EUR", "GBR", "IND", "ASI", "GLB", "USA")
         active_scored: list[tuple[int, float, str]] = []
@@ -2251,8 +2251,8 @@ class AlphaFactoryV2:
                             }
                         )
                         _gp_added += 1
-                except Exception:
-                    pass
+                except Exception as _silent_exc:
+                    _logger.debug("Suppressed %s at alpha_factory_v2.py:2254: %s", type(_silent_exc).__name__, _silent_exc)
             arch_batch_counts: dict[str, int] = defaultdict(int)
             max_per_arch = max(2, min(3, lim // 3))
             if batch_delay == 1 and len(batch) < lim:
@@ -2588,8 +2588,8 @@ class AlphaFactoryV2:
                         tuple(pop_ids),
                     )
                     conn.commit()
-        except Exception:
-            pass
+        except Exception as _silent_exc:
+            _logger.debug("Suppressed %s at alpha_factory_v2.py:2591: %s", type(_silent_exc).__name__, _silent_exc)
         if len(padded) >= lim:
             return padded
         need = lim - len(padded)
@@ -3036,8 +3036,8 @@ class AlphaFactoryV2:
                                     source_alpha_id=alpha_id,
                                     skip_diversity=True,
                                 )
-                    except Exception:
-                        pass
+                    except Exception as _silent_exc:
+                        _logger.debug("Suppressed %s at alpha_factory_v2.py:3039: %s", type(_silent_exc).__name__, _silent_exc)
 
                 _is_already_s2 = str(arch_id).startswith(("S2_", "HEAL_")) or expr.count("group_") >= 3 or len(expr) > 220 or len(_FUNC_RE.findall(expr)) >= 24
                 if abs(sh) >= 1.38 and abs(fit) >= 0.70 and mode == "QUICK" and not _is_already_s2:

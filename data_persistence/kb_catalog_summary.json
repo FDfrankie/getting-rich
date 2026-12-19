@@ -1,49 +1,53 @@
 {
-  "compiled_at_utc": "2026-12-18T21:29:36.331214+00:00",
-  "brain_kb": "worldquant_brain_official_kb_v782_clean_quant.json.gz",
-  "brain_kb_version": "v782",
+  "compiled_at_utc": "2026-12-18T22:30:58.767794+00:00",
+  "brain_kb": "worldquant_brain_official_kb_v783_clean_quant.json.gz",
+  "brain_kb_version": "v783",
   "crypto_kb": "crypto_quant_kb_v67.json.gz",
   "local_fts5_index_path": "C:\\quant_envs\\state\\kb_search_index.sqlite",
   "fts5_stats": {
-    "total_indexed_docs": 123299,
-    "brain_indexed_docs": 99901,
-    "crypto_indexed_docs": 23398
+    "total_indexed_docs": 159469,
+    "brain_indexed_docs": 136005,
+    "crypto_indexed_docs": 23464
   },
   "brain_audit": {
-    "uncompressed_mb": 61.45,
-    "estimated_raw_tokens": 21479592,
+    "uncompressed_mb": 61.55,
+    "estimated_raw_tokens": 21512262,
     "top_level_keys": 563,
     "see_mechanism_placeholders": 7121,
     "sci_1e6_remnants_in_raw": 2376,
-    "executable_gold_safe_seeds": 4071,
-    "power_pool_eligible_seeds": 3952,
-    "usa_d0_seed_count": 22,
-    "rejected_placeholders_and_invalid": 6112
+    "executable_gold_safe_seeds": 4075,
+    "power_pool_eligible_seeds": 3955,
+    "usa_d0_seed_count": 24,
+    "rejected_placeholders_and_invalid": 6117
   },
   "crypto_audit": {
     "source_kb": "crypto_quant_kb_v67.json.gz",
     "uncompressed_mb": 7.33,
     "estimated_raw_tokens": 2560596,
     "total_papers": 10589,
-    "survey_crypto_rules_count": 8216,
+    "survey_crypto_rules_count": 8282,
     "pillars": {
-      "general_quant_and_other": 8259,
-      "crash_regime_and_trend": 3917,
-      "fee_slippage_and_execution": 2276,
-      "order_flow_and_microstructure": 1867,
-      "defi_mev_and_stablecoin": 920,
-      "funding_basis_and_carry": 769,
-      "volatility_and_tail_risk": 316,
-      "cross_sectional_and_alt_alpha": 250,
+      "general_quant_and_other": 8262,
+      "crash_regime_and_trend": 3942,
+      "fee_slippage_and_execution": 2290,
+      "order_flow_and_microstructure": 1877,
+      "defi_mev_and_stablecoin": 921,
+      "funding_basis_and_carry": 778,
+      "volatility_and_tail_risk": 319,
+      "cross_sectional_and_alt_alpha": 251,
       "ml_fdr_and_validation": 231
     },
-    "actionable_rules_count": 10321
+    "actionable_rules_count": 10387
   },
   "query_cli": "python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",
   "top_brain_sections": [
     [
+      "brain_quant_kb_shards",
+      35763
+    ],
+    [
       "survey_consolidated_latest",
-      14353
+      14452
     ],
     [
       "v84_to_v97_mega_literature_integration",
@@ -51,7 +55,7 @@
     ],
     [
       "waves",
-      2926
+      3033
     ],
     [
       "v141_v143r1_and_gemini_b_mega_fusion",
@@ -196,30 +200,26 @@
     [
       "chapter_73_v70_round1_mega_survey",
       206
-    ],
-    [
-      "chapter_84_v72_ingestion_and_cycle10_survey",
-      203
     ]
   ],
   "crypto_pillars": {
-    "general_quant_and_other": 8259,
-    "crash_regime_and_trend": 3917,
-    "fee_slippage_and_execution": 2276,
-    "order_flow_and_microstructure": 1867,
-    "defi_mev_and_stablecoin": 920,
-    "funding_basis_and_carry": 769,
-    "volatility_and_tail_risk": 316,
-    "cross_sectional_and_alt_alpha": 250,
+    "general_quant_and_other": 8262,
+    "crash_regime_and_trend": 3942,
+    "fee_slippage_and_execution": 2290,
+    "order_flow_and_microstructure": 1877,
+    "defi_mev_and_stablecoin": 921,
+    "funding_basis_and_carry": 778,
+    "volatility_and_tail_risk": 319,
+    "cross_sectional_and_alt_alpha": 251,
     "ml_fdr_and_validation": 231
   },
-  "zero_orphan_indexed_at_utc": "2026-12-18T21:32:43.299239+00:00",
+  "zero_orphan_indexed_at_utc": "2026-12-18T22:34:52.067693+00:00",
   "project_data_namespaces": {
-    "brain": 99901,
+    "brain": 136005,
     "catalog": 2836,
-    "crypto": 23398,
+    "crypto": 23464,
     "reports": 33,
-    "vault": 1630
+    "vault": 51
   },
-  "total_searchable_docs": 127798
+  "total_searchable_docs": 162389
 }

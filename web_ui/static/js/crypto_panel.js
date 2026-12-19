@@ -12,7 +12,7 @@ export function renderTradingSnapshot(s) {
   const account = s.account || {};
   const market = s.market || {};
   const positions = Array.isArray(s.positions) ? s.positions : [];
-  const curr = account.currency || market.settlement_currency || 'USDT';
+  const curr = 'USDT';
 
   const eqText = account.equity === null || account.equity === undefined ? 'N/A' : `${account.equity} ${curr}`;
   const walText = account.wallet_balance === null || account.wallet_balance === undefined ? 'N/A' : `${account.wallet_balance} ${curr}`;
@@ -102,6 +102,39 @@ export async function fetchCryptoData() {
         });
         logBox.scrollTop = logBox.scrollHeight;
       }
+    }
+
+    const g = d.guardrails || {};
+    setText('cryptoGuardrailMode', g.trading_mode || d.mode || 'BINANCE_TESTNET');
+    const slPct = g.hard_sl_floor_pct !== undefined && g.hard_sl_floor_pct !== null ? Number(g.hard_sl_floor_pct).toFixed(1) : '1.5';
+    setText('guardrailSlFloor', `${slPct}%`);
+    const maxLev = g.max_total_leverage !== undefined && g.max_total_leverage !== null ? Number(g.max_total_leverage).toFixed(1) : '2.5';
+    const curLev = g.current_leverage !== undefined && g.current_leverage !== null ? `${Number(g.current_leverage).toFixed(2)}x` : '--';
+    setText('guardrailLeverage', `${curLev} / ${maxLev}x`);
+    setText(
+      'guardrailFunding8h',
+      g.funding_rate_8h_bps !== undefined && g.funding_rate_8h_bps !== null
+        ? `${Number(g.funding_rate_8h_bps).toFixed(2)} bps`
+        : 'N/A'
+    );
+    const ncEl = document.getElementById('guardrailNetCarry');
+    if (ncEl) {
+      if (g.net_carry_usdt !== undefined && g.net_carry_usdt !== null) {
+        const ncVal = Number(g.net_carry_usdt);
+        ncEl.textContent = `${ncVal > 0 ? '+' : ''}${ncVal.toFixed(4)} USDT`;
+        ncEl.className = ncVal > 0 ? 'text-emerald' : ncVal < 0 ? 'text-rose' : 'text-muted';
+      } else {
+        ncEl.textContent = 'N/A USDT';
+        ncEl.className = 'text-muted';
+      }
+    }
+    const stratBox = document.getElementById('cryptoStrategyStatusList');
+    const strats = Array.isArray(d.active_strategies) ? d.active_strategies : Array.isArray(g.active_strategies) ? g.active_strategies : [];
+    if (stratBox && strats.length > 0) {
+      clearEl(stratBox);
+      strats.forEach((sName) => {
+        stratBox.appendChild(createEl('span', { className: 'guardrail-chip is-safe', text: String(sName) }));
+      });
     }
   } catch (err) {
     console.error('[CRYPTO_ACCOUNT]', err);

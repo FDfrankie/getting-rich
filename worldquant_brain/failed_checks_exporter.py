@@ -31,7 +31,7 @@ CHECK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("CLUSTER_TEST", re.compile(r"CLUSTER_TEST", re.I)),
     ("OLD_SIMULATION", re.compile(r"OLD_SIMULATION", re.I)),
     ("SELF_CORRELATION", re.compile(r"SELF_CORR|PP_CORR|POWER_POOL_CORR", re.I)),
-    ("PROD_CORRELATION", re.compile(r"PROD_CORR|FAILED_CORR|(?<!SELF_)CORRELATION", re.I)),
+    ("PROD_CORRELATION", re.compile(r"PROD_CORR|PRODUCTION_CORR", re.I)),
 )
 
 REMEDIATION_HINTS: dict[str, str] = {
@@ -69,12 +69,15 @@ def _extract_check_codes(
     for code, pat in CHECK_PATTERNS:
         if pat.search(blob) and code not in found:
             found.append(code)
-    if str(status or "").upper() == "FAILED_CORR" and "PROD_CORRELATION" not in found:
-        found.append("PROD_CORRELATION")
     if prod_corr is not None and math.isfinite(prod_corr) and prod_corr >= 0.70 and "PROD_CORRELATION" not in found:
         found.append("PROD_CORRELATION")
     if self_corr is not None and math.isfinite(self_corr) and self_corr >= 0.70 and "SELF_CORRELATION" not in found:
         found.append("SELF_CORRELATION")
+    if (
+        str(status or "").upper() == "FAILED_CORR"
+        and not any(c in found for c in ("PROD_CORRELATION", "SELF_CORRELATION", "CLUSTER_TEST"))
+    ):
+        found.append("PROD_CORRELATION")
     if turnover is not None and math.isfinite(turnover) and turnover > 0.70 and "HIGH_TURNOVER" not in found:
         found.append("HIGH_TURNOVER")
     return found or ["UNSPECIFIED_CHECK"]

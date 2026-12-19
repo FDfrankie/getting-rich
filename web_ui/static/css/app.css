@@ -485,3 +485,49 @@ html, body {
   font-size: 0.78rem;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
 }
+.guardrail-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.guardrail-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.22rem 0.6rem;
+  border-radius: 9999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(30, 41, 59, 0.72);
+  color: #cbd5e1;
+}
+
+.guardrail-chip.is-safe {
+  border-color: rgba(16, 185, 129, 0.4);
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+}
+
+.guardrail-chip.is-gold {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.15);
+  color: #fcd34d;
+}
+
+.alpha-filter-bar {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.stat-card {
+  transition: border-color 0.18s ease, transform 0.18s ease;
+}
+
+.stat-card:hover {
+  border-color: rgba(99, 102, 241, 0.45);
+}

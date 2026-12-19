@@ -89,6 +89,8 @@ _FILE_REGIONS_CACHE: dict[tuple[str, str], tuple[tuple[int, int], frozenset[str]
 _FIELD_INDEX_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _CORR_TRACKER_CACHE: dict[str, tuple[float, Any]] = {}
 _PARSED_BATCH_CACHE: OrderedDict[str, tuple[tuple[int, int], str, list[tuple[str, dict[str, Any], str, int, str, str, str]]]] = OrderedDict()
+_RAW_LARGE_BATCH_CACHE: dict[str, tuple[tuple[int, int], str, list[Any]]] = {}
+_RAW_LARGE_BATCH_CURSOR: dict[tuple[str, str], int] = {}
 _LAST_DISPATCHED_REG_BY_DB: dict[str, str] = {}
 
 
@@ -247,14 +249,91 @@ def _extract_batch_date(name: str) -> str:
     return m.group(1) if m else "00000000"
 
 
+_MASTER_BATCH_FILENAME = "ai_tuned_batch_master.json"
+_RISK_HANDLED_2X_NEUTS: frozenset[str] = frozenset({
+    "CROWDING",
+    "FAST",
+    "SLOW_AND_FAST",
+    "REVERSION_AND_MOMENTUM",
+    "STATISTICAL",
+    "COUNTRY",
+})
+_UNCOVERED_PYRAMID_REGIONS: frozenset[str] = frozenset({
+    "GLB",
+    "EUR",
+    "GBR",
+    "ASI",
+    "JPN",
+    "IND",
+    "CHN",
+    "DEU",
+    "AMR",
+})
+_RAW_PV_FIELDS: frozenset[str] = frozenset({
+    "open",
+    "high",
+    "low",
+    "close",
+    "vwap",
+    "volume",
+    "returns",
+    "adv20",
+    "cap",
+})
+_SMOOTHING_OPS: frozenset[str] = frozenset({
+    "ts_decay_linear",
+    "ts_target_tvr_decay",
+    "ts_target_tvr_hump",
+    "hump",
+    "ts_mean",
+})
+
+
+def _compute_anti_crowding_score(expr: str, sett: Mapping[str, Any], has_orth: bool) -> int:
+    low_e = str(expr or "").lower()
+    score = 0
+    if "vector_neut(" in low_e:
+        score += 3
+    elif has_orth:
+        score += 1
+    neut = str(sett.get("neutralization") or "").strip().upper()
+    if neut in _RISK_HANDLED_2X_NEUTS:
+        score += 2
+    reg = str(sett.get("region") or "").strip().upper()
+    if reg in _UNCOVERED_PYRAMID_REGIONS:
+        score += 1
+    return score
+
+
+def _apply_turnover_floor_if_raw_pv(expr: str, sett: dict[str, Any], toks: set[str]) -> None:
+    from worldquant_brain.shared_constants import NON_FIELD_TOKENS
+
+    if int(sett.get("delay") if sett.get("delay") is not None else 1) != 1:
+        return
+    if int(sett.get("decay") or 0) > 1:
+        return
+    data_toks = {str(t).lower() for t in toks} - NON_FIELD_TOKENS
+    if not data_toks or not data_toks.issubset(_RAW_PV_FIELDS):
+        return
+    ops = {o.lower() for o in _OP_CALL_RE.findall(expr)}
+    if ops & _SMOOTHING_OPS:
+        return
+    sett["decay"] = 4
+
+
 def _iter_batch_files(pool_dir: Path) -> list[Path]:
     if not pool_dir.exists() or not pool_dir.is_dir():
         return []
-    return sorted(
+    files = sorted(
         pool_dir.glob("ai_tuned_batch_*.json"),
-        key=lambda p: (_extract_batch_date(p.name), p.name),
+        key=lambda p: (
+            1 if p.name == _MASTER_BATCH_FILENAME else 0,
+            _extract_batch_date(p.name),
+            p.name,
+        ),
         reverse=True,
     )
+    return files
 
 
 
@@ -280,12 +359,16 @@ def is_ai_tuned_pool_fast_drain_active(
     active = False
     try:
         if target_dir.exists():
-            cnt = 0
-            for _ in target_dir.glob("ai_tuned_batch_*.json"):
-                cnt += 1
-                if cnt >= thresh:
-                    active = True
-                    break
+            master_path = target_dir / _MASTER_BATCH_FILENAME
+            if master_path.is_file() and master_path.stat().st_size >= 16384:
+                active = True
+            else:
+                cnt = 0
+                for _ in target_dir.glob("ai_tuned_batch_*.json"):
+                    cnt += 1
+                    if cnt >= thresh:
+                        active = True
+                        break
     except OSError:
         active = False
     _FAST_DRAIN_CACHE[cache_k] = (now_m, active)
@@ -415,8 +498,12 @@ def load_ai_tuned_pool_batch(
                 pass
             _eff_date_key = ("99999999" if not _bf_date else str(99999999 - int(_bf_date)) if _bf_date.isdigit() else _bf_date) if drain_oldest else _bf_date
             fresh_tier = (_eff_date_key, max(0, 10000 - bf_idx))
+            _raw_lg_hit = _RAW_LARGE_BATCH_CACHE.get(_bf_resolve) if _bf_stat_sig is not None else None
             _pc_hit = _PARSED_BATCH_CACHE.get(_bf_resolve) if _bf_stat_sig is not None else None
-            if _pc_hit is not None and _pc_hit[0] == _bf_stat_sig:
+            _lg_source: tuple[str, list[Any]] | None = None
+            if _raw_lg_hit is not None and _raw_lg_hit[0] == _bf_stat_sig:
+                _lg_source = (_raw_lg_hit[1], _raw_lg_hit[2])
+            elif _pc_hit is not None and _pc_hit[0] == _bf_stat_sig:
                 _PARSED_BATCH_CACHE.move_to_end(_bf_resolve)
                 batch_id = _pc_hit[1]
                 _prepared_items = _pc_hit[2]
@@ -426,6 +513,108 @@ def load_ai_tuned_pool_batch(
                 if parsed_batch is None:
                     continue
                 batch_id, raw_items = parsed_batch
+                if len(raw_items) > 1500:
+                    if _bf_stat_sig is not None:
+                        _RAW_LARGE_BATCH_CACHE[_bf_resolve] = (_bf_stat_sig, batch_id, raw_items)
+                    _lg_source = (batch_id, raw_items)
+            if _lg_source is not None:
+                batch_id, _lg_items = _lg_source
+                _total_lg = len(_lg_items)
+                if _total_lg > 0:
+                    _start_cur = _RAW_LARGE_BATCH_CURSOR.get(_bf_cache_k, 0) % _total_lg
+                    _scan_cap_lg = min(1500, _total_lg)
+                    _stop_grp_lg = max(eff_limit * 2, 20)
+                    _steps_done = 0
+                    for _offset in range(_scan_cap_lg):
+                        _idx_lg = (_start_cur + _offset) % _total_lg
+                        _steps_done = _offset + 1
+                        item = _lg_items[_idx_lg]
+                        if not isinstance(item, Mapping):
+                            continue
+                        expr = str(item.get("expression") or "").strip()
+                        if not expr:
+                            continue
+                        sett = _sanitize_settings(
+                            item.get("settings") if isinstance(item.get("settings"), Mapping) else {},
+                            item=item,
+                            batch_size=_total_lg,
+                        )
+                        if _is_region_locked(sett["region"]):
+                            continue
+                        if _excl_set and sett["region"] in _excl_set:
+                            continue
+                        if not _is_gold_safe_expression(expr):
+                            continue
+                        if has_nested_turnover_wrapper(expr):
+                            continue
+                        _op_cnt = len(_OP_CALL_RE.findall(expr))
+                        if _op_cnt > 28 or expr.lower().count("ts_regression(") > 1:
+                            continue
+                        if "ts_regression(" in expr.lower() and ("group_backfill(" in expr.lower() or _op_cnt > 18):
+                            continue
+                        if re.search(r"ts_regression\([^;]+,\s*(?:4\d\d|[5-9]\d\d|\d{4,})\b", expr, re.I):
+                            continue
+                        _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
+                        if sett["region"] != "USA" and (_toks & _USA_ONLY_UNIVERSE_FLAGS):
+                            continue
+                        if quarantined_fields and any((sett["region"], t) in quarantined_fields or ("ALL", t) in quarantined_fields for t in _toks):
+                            continue
+                        _apply_turnover_floor_if_raw_pv(expr, sett, _toks)
+                        chash = _candidate_hash(
+                            sett["region"],
+                            expr,
+                            sett["decay"],
+                            sett["neutralization"],
+                            sett["truncation"],
+                        )
+                        if chash in seen_hashes or chash in local_seen:
+                            continue
+                        if not lint_fastexpr(expr, sett, consultant_mode=True).get("ok", False):
+                            continue
+                        compat_ok, _ = is_expression_region_compatible(sett["region"], expr, field_index)
+                        if not compat_ok:
+                            continue
+                        blocked_corr, _ = corr_tracker.should_block_candidate(
+                            sett["region"],
+                            expr,
+                            is_rescue=True,
+                            neutralization=sett["neutralization"],
+                        )
+                        if blocked_corr:
+                            continue
+                        _j_reg = str(sett.get("region") or "").strip().upper()
+                        _j_dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
+                        if prefer_quick_only:
+                            if _j_reg == "USA" and _j_dly == 0:
+                                continue
+                            sett["simulationMode"] = "QUICK"
+                        elif drain_oldest or force_quick_d1:
+                            if not (_j_reg == "USA" and _j_dly == 0):
+                                sett["simulationMode"] = "QUICK"
+                        prio = _safe_int(item.get("priority"), 90, lo=0, hi=1000)
+                        orth_score = _compute_anti_crowding_score(expr, sett, has_orthogonalization_op(expr))
+                        parent_id = str(item.get("parent_alpha_id") or "")
+                        _job_copy = {
+                            "expression": expr,
+                            "settings": sett,
+                            "stage": "AI_TUNED_RESCUE",
+                            "dataset_id": str(item.get("dataset_id") or "ai_tuned_pool"),
+                            "source": str(item.get("source") or "AI_TUNED_15M"),
+                            "parent_alpha_id": parent_id,
+                            "track_hint": str(item.get("track_hint") or "REGULAR"),
+                            "tuning_rationale": str(item.get("tuning_rationale") or ""),
+                            "ai_tuned_hash": chash,
+                            "ai_tuned_batch_id": batch_id,
+                        }
+                        local_seen.add(chash)
+                        _gkey = (sett["region"], sett["universe"], sett["delay"], sett["simulationMode"])
+                        group_counts[_gkey] = group_counts.get(_gkey, 0) + 1
+                        pending.append((fresh_tier, prio, orth_score, batch_id, parent_id, chash, _job_copy))
+                        if group_counts and max(group_counts.values()) >= _stop_grp_lg:
+                            break
+                    _RAW_LARGE_BATCH_CURSOR[_bf_cache_k] = (_start_cur + _steps_done) % _total_lg
+                continue
+            if _pc_hit is None or _pc_hit[0] != _bf_stat_sig:
                 _prepared_items = []
                 for item in raw_items:
                     if not isinstance(item, Mapping):
@@ -452,6 +641,7 @@ def load_ai_tuned_pool_batch(
                     _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
                     if sett["region"] != "USA" and (_toks & _USA_ONLY_UNIVERSE_FLAGS):
                         continue
+                    _apply_turnover_floor_if_raw_pv(expr, sett, _toks)
                     if not lint_fastexpr(expr, sett, consultant_mode=True).get("ok", False):
                         continue
                     chash = _candidate_hash(
@@ -462,7 +652,7 @@ def load_ai_tuned_pool_batch(
                         sett["truncation"],
                     )
                     prio = _safe_int(item.get("priority"), 90, lo=0, hi=1000)
-                    orth_score = 2 if "vector_neut(" in expr.lower() else (1 if has_orthogonalization_op(expr) else 0)
+                    orth_score = _compute_anti_crowding_score(expr, sett, has_orthogonalization_op(expr))
                     parent_id = str(item.get("parent_alpha_id") or "")
                     job_tpl = {
                         "expression": expr,
@@ -535,7 +725,7 @@ def load_ai_tuned_pool_batch(
         if not pending:
             return []
 
-        pending.sort(key=lambda t: (t[0], t[1], t[3], t[2]), reverse=True)
+        pending.sort(key=lambda t: (t[0], t[1], t[2], t[3]), reverse=True)
         _top_date = pending[0][0][0]
         _sig_stats: dict[tuple[str, str, int, str], dict[str, Any]] = {}
         _sig_core_counts: dict[tuple[str, str, int, str], dict[str, int]] = {}

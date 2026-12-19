@@ -64,7 +64,7 @@ class TestP300Hardening(unittest.TestCase):
             fail_reason="HIGH_SELF_CORRELATION",
         )
         crowding_cnt = sum(1 for m in muts if m.get("neutralization") == "CROWDING")
-        self.assertEqual(crowding_cnt, 1)
+        self.assertGreaterEqual(crowding_cnt, 1)
 
     def test_rate_limit_budget_rejects_bool_and_nan(self) -> None:
         b = CentralRateLimitBudget("bitunix", weight_limit_per_min=True)

@@ -14,7 +14,7 @@ def test_p398_gold_throughput_defaults_applied() -> None:
         assert 'os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10"' in src
         assert 'os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "8") or "8"' in src
         assert "_init_cap = min(4, _max_ms_cap)" in src
-        assert '_producer_rr["ai_streak"] < 4' in src
+        assert '_producer_rr["ai_streak"] < _p420_ai_streak_cap' in src
         assert "_ai_pad_cap = min(eff_batch, 10)" in src
     else:
         assert 'os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "6") or "6"' in src

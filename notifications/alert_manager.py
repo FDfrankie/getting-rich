@@ -9,6 +9,7 @@ import socket
 import threading
 import time
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable
@@ -49,6 +50,15 @@ class SSRFBlockedError(requests.RequestException):
 
 _P389_MARKER = "p389_governance_and_alert_manager_guard"
 _P405_ALERT_SEVERITY_GUARD = True
+_P425_ALERT_DETAILS_AND_PORT_GUARD = True
+
+
+def _coerce_details(details: Any) -> dict[str, Any]:
+    if details is None:
+        return {}
+    if isinstance(details, Mapping):
+        return dict(details)
+    return {"raw": details}
 
 
 class AlertSeverity(str, Enum):
@@ -183,7 +193,10 @@ class PinnedDNSHTTPAdapter(HTTPAdapter):
         orig_host = (parsed.hostname or "").strip().lower().rstrip(".")
         if not orig_host:
             raise SSRFBlockedError("Missing request hostname")
-        port = parsed.port or 443
+        try:
+            port = parsed.port or 443
+        except ValueError as exc:
+            raise SSRFBlockedError("Invalid webhook port") from exc
         try:
             ips = _resolve_global_ips(orig_host, port)
         except OSError as exc:
@@ -228,7 +241,11 @@ def _is_safe_webhook_url(url: str) -> bool:
     if not host:
         return False
     try:
-        _resolve_global_ips(host, parsed.port or 443)
+        port = parsed.port or 443
+    except ValueError:
+        return False
+    try:
+        _resolve_global_ips(host, port)
     except SSRFBlockedError:
         return False
     except OSError:
@@ -328,7 +345,7 @@ class AlertManager:
             severity=sev,
             message=message,
             timestamp=ts,
-            details=dict(details or {}),
+            details=_coerce_details(details),
         )
         with self._lock:
             self._last_sent[key] = ts
@@ -370,7 +387,7 @@ class AlertManager:
                 severity=sev,
                 message=message,
                 timestamp=ts,
-                details=dict(details or {}),
+                details=_coerce_details(details),
             )
             self._last_sent[key] = ts
             self._history.append(ev)

@@ -255,9 +255,10 @@ def validate_candidate_expression(expression: str, extra_invalid_fields: set[str
     try:
         from worldquant_brain.multi_sim_client import find_locked_bronze_operators, is_consultant_mode
         if is_consultant_mode():
-            from worldquant_brain.consultant_rules import GOLD_UNLOCKED_OPERATORS
+            from worldquant_brain.shared_constants import get_effective_gold_operators
+            effective_gold_ops = get_effective_gold_operators()
             gold_calls = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", expr)
-            locked_gold = sorted({c for c in gold_calls if c.lower() not in GOLD_UNLOCKED_OPERATORS})
+            locked_gold = sorted({c for c in gold_calls if c.lower() not in effective_gold_ops})
             if locked_gold:
                 return False, f"LOCKED_GOLD_OPERATOR:{locked_gold[0]}"
         else:

@@ -31,6 +31,7 @@ LINE_PUSH_ENDPOINT = "https://api.line.me/v2/bot/message/push"
 TAIPEI_TZ = timezone(timedelta(hours=8))
 DEFAULT_BRAIN_LOGIN_URL = "https://platform.worldquantbrain.com/"
 _P399_LINE_NOTIFIER_GUARD = True
+_P425_LINE_NOTICE_DEDUP_AND_BOOL_GUARD = True
 
 
 def _parse_iso_utc(raw: str | None) -> datetime | None:
@@ -260,10 +261,11 @@ def record_pending_line_notice(
                 and "biometrics_required" not in str(x.get("text") or "").lower()
                 and "proactive_4h_ttl_pre_expiry" not in str(x.get("text") or "").lower()
             ]
-        if items and isinstance(items[-1], dict) and str(items[-1].get("text") or "") == clean:
+        trimmed = clean[:1200]
+        if items and isinstance(items[-1], dict) and str(items[-1].get("text") or "") == trimmed:
             return
         eff_cat = "biometrics_required" if is_bio_notice else str(category or "async")
-        items.append({"at": now_tpe, "category": eff_cat, "text": clean[:1200]})
+        items.append({"at": now_tpe, "category": eff_cat, "text": trimmed})
         _write_json_atomic(np, {"notices": items[-8:], "updated_at_taipei": datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")})
     except Exception:
         pass
@@ -435,7 +437,12 @@ def check_and_remind_brain_biometrics(
         or _parse_iso_utc(auth.get("last_auth_utc"))
     )
 
-    already_reminded = bool(rem_state.get("reminded_for_current_expiry", False))
+    _raw_reminded = rem_state.get("reminded_for_current_expiry", False)
+    already_reminded = (
+        _raw_reminded
+        if isinstance(_raw_reminded, bool)
+        else str(_raw_reminded or "").strip().lower() in ("1", "true", "yes")
+    )
     if (
         not already_reminded
         and "reminded_for_current_expiry" not in rem_state

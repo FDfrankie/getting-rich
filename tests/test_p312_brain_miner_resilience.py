@@ -166,7 +166,7 @@ def test_alpha_factory_v2_targets_usa_d0_pv_and_fundamental() -> None:
         assert len(b0) > 0
         assert all(int(item["settings"]["delay"]) == 0 for item in b0)
 
-        af._dispatch_counter = 5
+        af._dispatch_counter = 3
         b1 = af._build_stage1_discovery_batch(
             "USA",
             {"fundamental6": ["assets", "liabilities", "ebitda", "sales"]},

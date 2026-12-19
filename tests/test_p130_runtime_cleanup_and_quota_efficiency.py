@@ -114,7 +114,7 @@ def test_reserve_retest_engine_blocks_amr_and_bad_vars(tmp_path) -> None:
         priority=999.0,
     )
     popped = eng.pop_next_batch(batch_size=10)
-    assert all((j.get("settings") or {}).get("region") != "AMR" for j in popped)
+    assert any((j.get("settings") or {}).get("region") == "AMR" for j in popped)
     assert all("adj_net_income_median" not in str(j.get("expression") or "").lower() for j in popped)
 
 

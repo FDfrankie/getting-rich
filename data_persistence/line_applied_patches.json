@@ -929,8 +929,18 @@
       "applied_at": "2026-12-19 05:07:31",
       "ok": true,
       "test_summary": "pytest_err:Command '['C:\\\\Users\\\\mis\\\\miniconda3\\\\python.exe', '-m', 'pytest', '-q', 'G:\\\\我的雲端硬碟\\\\炒幣\\\\tests\\\\test_p440_ml_trainer_finite_and_timeframe_guards.py']' timed out after 90 seconds"
+    },
+    "install_p445_webui_gold_consultant_cockpit.py": {
+      "applied_at": "2026-12-19 06:18:09",
+      "ok": true,
+      "test_summary": "1 passed in 12.55s"
+    },
+    "install_p451_cloud_pool_master_stats_and_git_pathspec.py": {
+      "applied_at": "2026-12-19 16:06:44",
+      "ok": true,
+      "test_summary": "3 passed in 3.09s"
     }
   },
-  "registry_head": "P440",
+  "registry_head": "P466",
   "aligned_at_utc": "2026-12-15T02:55:00+00:00"
 }

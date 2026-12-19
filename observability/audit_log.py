@@ -38,15 +38,32 @@ def _scrub_str(text: str) -> str:
 
 _P390_MARKER = "p390_audit_log_and_ml_ranker_guard"
 _P405_AUDIT_SCRUB_GUARD = True
+_P417_AUDIT_CYCLE_AND_ACTOR_GUARD = True
 
 
-def scrub(value: Any) -> Any:
+def scrub(value: Any, _seen: set[int] | None = None) -> Any:
     if type(value).__module__ == "numpy" and hasattr(value, "item") and getattr(value, "ndim", 0) == 0:
         value = value.item()
     if isinstance(value, Mapping):
-        return {str(k): ("***" if _SECRET.search(str(k)) else scrub(v)) for k, v in value.items()}
+        seen = set() if _seen is None else _seen
+        obj_id = id(value)
+        if obj_id in seen:
+            return "[CIRCULAR]"
+        seen.add(obj_id)
+        try:
+            return {str(k): ("***" if _SECRET.search(str(k)) else scrub(v, seen)) for k, v in value.items()}
+        finally:
+            seen.discard(obj_id)
     if isinstance(value, (list, tuple, set, frozenset)):
-        return [scrub(v) for v in value]
+        seen = set() if _seen is None else _seen
+        obj_id = id(value)
+        if obj_id in seen:
+            return "[CIRCULAR]"
+        seen.add(obj_id)
+        try:
+            return [scrub(v, seen) for v in value]
+        finally:
+            seen.discard(obj_id)
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     if isinstance(value, (bytes, bytearray)):
@@ -117,7 +134,7 @@ class AuditLog:
                     now_iso,
                     component,
                     action,
-                    actor or "",
+                    _scrub_str(str(actor or "")),
                     correlation_id,
                     entity_type,
                     entity_id,

@@ -1,17 +1,17 @@
 {
-  "compiled_at_utc": "2026-12-18T21:28:09.093445+00:00",
+  "compiled_at_utc": "2026-12-18T22:29:01.641986+00:00",
   "source_kb": "crypto_quant_kb_v67.json.gz",
-  "survey_crypto_rules_count": 8216,
+  "survey_crypto_rules_count": 8282,
   "survey_canonical_counts": {
-    "CRYPTO_ORDERBOOK_EXEC": 2932,
-    "CRYPTO_FUNDING_BASIS": 2801,
-    "BRAIN_OPTIONS_IV_SHORT": 2035,
-    "BRAIN_SUPERALPHA_ORTHO": 1649,
-    "BRAIN_SUPPLYCHAIN_ALT": 1010,
-    "BRAIN_MACRO_ML": 999,
-    "CRYPTO_PERPDEX_ONCHAIN": 873,
-    "CRYPTO_VOL_VRP_KELLY": 827,
-    "CRYPTO_STATARB_UNLOCKS": 783,
+    "CRYPTO_ORDERBOOK_EXEC": 2954,
+    "CRYPTO_FUNDING_BASIS": 2814,
+    "BRAIN_OPTIONS_IV_SHORT": 2046,
+    "BRAIN_SUPERALPHA_ORTHO": 1653,
+    "BRAIN_SUPPLYCHAIN_ALT": 1018,
+    "BRAIN_MACRO_ML": 1009,
+    "CRYPTO_PERPDEX_ONCHAIN": 886,
+    "CRYPTO_VOL_VRP_KELLY": 833,
+    "CRYPTO_STATARB_UNLOCKS": 795,
     "BRAIN_NONUS_DELAY0": 444
   },
   "execution_thresholds": {
@@ -33,29 +33,29 @@
     "uncompressed_mb": 7.33,
     "estimated_raw_tokens": 2560596,
     "total_papers": 10589,
-    "survey_crypto_rules_count": 8216,
+    "survey_crypto_rules_count": 8282,
     "pillars": {
-      "general_quant_and_other": 8259,
-      "crash_regime_and_trend": 3917,
-      "fee_slippage_and_execution": 2276,
-      "order_flow_and_microstructure": 1867,
-      "defi_mev_and_stablecoin": 920,
-      "funding_basis_and_carry": 769,
-      "volatility_and_tail_risk": 316,
-      "cross_sectional_and_alt_alpha": 250,
+      "general_quant_and_other": 8262,
+      "crash_regime_and_trend": 3942,
+      "fee_slippage_and_execution": 2290,
+      "order_flow_and_microstructure": 1877,
+      "defi_mev_and_stablecoin": 921,
+      "funding_basis_and_carry": 778,
+      "volatility_and_tail_risk": 319,
+      "cross_sectional_and_alt_alpha": 251,
       "ml_fdr_and_validation": 231
     },
-    "actionable_rules_count": 10321
+    "actionable_rules_count": 10387
   },
   "pillar_counts": {
-    "general_quant_and_other": 8259,
-    "crash_regime_and_trend": 3917,
-    "fee_slippage_and_execution": 2276,
-    "order_flow_and_microstructure": 1867,
-    "defi_mev_and_stablecoin": 920,
-    "funding_basis_and_carry": 769,
-    "volatility_and_tail_risk": 316,
-    "cross_sectional_and_alt_alpha": 250,
+    "general_quant_and_other": 8262,
+    "crash_regime_and_trend": 3942,
+    "fee_slippage_and_execution": 2290,
+    "order_flow_and_microstructure": 1877,
+    "defi_mev_and_stablecoin": 921,
+    "funding_basis_and_carry": 778,
+    "volatility_and_tail_risk": 319,
+    "cross_sectional_and_alt_alpha": 251,
     "ml_fdr_and_validation": 231
   },
   "actionable_rules": [
@@ -99057,6 +99057,666 @@
       "title": "Trading via RFQ",
       "implementation_rule": "Variational replaces a central limit order book with a peer-to-peer request-for-quote (RFQ) architecture where makers quote prices and settlement pool parameters, and Omni routes retail perp flow exclusively through the Omni Liquidity Provider (OLP) vault. Every Omni trade clears through a dual last-look sequence in which OLP validates its risk limits and the taker checks final execution against their slippage tolerance before collateral moves atomically into the bilateral settlement pool.",
       "key_finding": "CRYPTO_FUNDING_BASIS: Variational replaces a central limit order book with a peer-to-peer request-for-quote (RFQ) architecture where makers quote prices and settlement pool parameters, and Omni routes retail perp flow exclusively through the Omni Liquidity Provider (OLP) vault. Every Omni trade clears through a dual last-look sequence in which OLP validates its risk limits and the taker checks fin",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14357",
+      "pillar": "funding_basis_and_carry",
+      "canonical_theme": "CRYPTO_FUNDING_BASIS",
+      "year": "2026",
+      "title": "Hyperbolic Funding Rate Mechanisms for Open Interest Balancing in Perpetual Futures Markets",
+      "implementation_rule": "Analyzes nonlinear hyperbolic funding-rate functions designed to balance long/short open interest in perpetual futures across 100 randomized Monte Carlo shock scenarios. Characterizes welfare redistribution between directional traders and arbitrageurs while deriving explicit parameter bounds where aggressive funding curvature triggers an oscillation failure mode.",
+      "key_finding": "CRYPTO_FUNDING_BASIS: Analyzes nonlinear hyperbolic funding-rate functions designed to balance long/short open interest in perpetual futures across 100 randomized Monte Carlo shock scenarios. Characterizes welfare redistribution between directional traders and arbitrageurs while deriving explicit parameter bounds where aggressive funding curvature triggers an oscillation failure mode.",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14358",
+      "pillar": "funding_basis_and_carry",
+      "canonical_theme": "CRYPTO_FUNDING_BASIS",
+      "year": "2026",
+      "title": "HIP-3 — Hyperliquid: Infrastructure to House All Finance",
+      "implementation_rule": "Documents mainnet adoption of HIP-3 markets since October 2025, noting that the largest deployer, Trade[XYZ], listed over 100 perpetual markets spanning equities, indices, commodities, FX, and pre-IPO stocks averaging $3–4B in 24-hour volume. Highlights institutional milestones including S&P Dow Jones Indices licensing the S&P 500 to Trade[XYZ] in March 2026 for an officially licensed perpetual contract alongside 24/7 crude oil perpetuals.",
+      "key_finding": "CRYPTO_FUNDING_BASIS: Documents mainnet adoption of HIP-3 markets since October 2025, noting that the largest deployer, Trade[XYZ], listed over 100 perpetual markets spanning equities, indices, commodities, FX, and pre-IPO stocks averaging $3–4B in 24-hour volume. Highlights institutional milestones including S&P Dow Jones Indices licensing the S&P 500 to Trade[XYZ] in March 2026 for an officially",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14359",
+      "pillar": "funding_basis_and_carry",
+      "canonical_theme": "CRYPTO_FUNDING_BASIS",
+      "year": "2026",
+      "title": "2026 TradFi on Crypto Exchanges Report",
+      "implementation_rule": "Tracks RWA spot and TradFi perpetual expansion from January 2025 to May 2026 across major CEXs and DEXs, showing TradFi perpetual volume surpassing $1 trillion in the first five months of 2026 (over 12x full-year 2025's $104B) with open interest climbing from under $10M to $6.24B. Compares contract mechanics across crypto-native perps, 24/7 TradFi perps (10–125x leverage on CEXs, up to 1001x on DEXs), and traditional expiring derivatives.",
+      "key_finding": "CRYPTO_FUNDING_BASIS: Tracks RWA spot and TradFi perpetual expansion from January 2025 to May 2026 across major CEXs and DEXs, showing TradFi perpetual volume surpassing $1 trillion in the first five months of 2026 (over 12x full-year 2025's $104B) with open interest climbing from under $10M to $6.24B. Compares contract mechanics across crypto-native perps, 24/7 TradFi perps (10–125x leverage on C",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14360",
+      "pillar": "fee_slippage_and_execution",
+      "canonical_theme": "CRYPTO_FUNDING_BASIS",
+      "year": "2026",
+      "title": "From Crisis to Confidence: Building Regulated Infrastructure for Tokenized Collateral",
+      "implementation_rule": "Examines institutional deployment of tokenized money market funds (such as BlackRock's BUIDL and Franklin Templeton's BENJI within the $8.4B tokenized U.S. Treasury market) as derivatives margin collateral. Identifies three operational bottlenecks: cross-chain valuation discrepancies (e.g., 2 bps spreads across platforms), daily 4 PM NAV updates that miss 24/7 weekend depegs, and the need for automated intraday collateral substitution and real-time issuer-concentration triggers.",
+      "key_finding": "CRYPTO_FUNDING_BASIS: Examines institutional deployment of tokenized money market funds (such as BlackRock's BUIDL and Franklin Templeton's BENJI within the $8.4B tokenized U.S. Treasury market) as derivatives margin collateral. Identifies three operational bottlenecks: cross-chain valuation discrepancies (e.g., 2 bps spreads across platforms), daily 4 PM NAV updates that miss 24/7 weekend depegs,",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14361",
+      "pillar": "general_quant_and_other",
+      "canonical_theme": "CRYPTO_FUNDING_BASIS",
+      "year": "2026",
+      "title": "Introduction to Delta Neutral Strategy",
+      "implementation_rule": "Documents OKX's VIP Delta-Neutral Strategy account mode, which boosts USDT main-account borrowing limits by 4x (e.g., $40M vs. $10M in general mode) and enforces an explicit adjusted Delta-to-Equity formula that restricts accounts to single reduce-delta orders once Delta-to-Equity exceeds 0.3x. Crucially, splits positions for Auto-Deleveraging (ADL) ranking so that the fully hedged leg is queued below all unhedged positions across the exchange.",
+      "key_finding": "CRYPTO_FUNDING_BASIS: Documents OKX's VIP Delta-Neutral Strategy account mode, which boosts USDT main-account borrowing limits by 4x (e.g., $40M vs. $10M in general mode) and enforces an explicit adjusted Delta-to-Equity formula that restricts accounts to single reduce-delta orders once Delta-to-Equity exceeds 0.3x. Crucially, splits positions for Auto-Deleveraging (ADL) ranking so that the fully ",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14362",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Microstructure alpha: hierarchical learning and cross-asset transfer in cryptocurrency markets",
+      "implementation_rule": "Pindza evaluates nine microstructure features—including a 50-minute rolling VPIN toxicity proxy, Corwin-Schultz spread proxies, and realized volatility—across over 3 million minute-level observations from six cryptocurrencies on Binance spot and perpetual markets using purged walk-forward validation. While features are stably selected, gradient-boosted models overfit under strict leakage controls and fail standard retail fee hurdles; critically, models fail to transfer across different coins but",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: Pindza evaluates nine microstructure features—including a 50-minute rolling VPIN toxicity proxy, Corwin-Schultz spread proxies, and realized volatility—across over 3 million minute-level observations from six cryptocurrencies on Binance spot and perpetual markets using purged walk-forward validation. While features are stably selected, gradient-boosted models overfit under s",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14363",
+      "pillar": "order_flow_and_microstructure",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "A Generalization of the Avellaneda–Stoikov Market Making Framework: A Hybrid Minimax Inventory Pressure Control Approach",
+      "implementation_rule": "Generalizes classical Avellaneda-Stoikov quoting into a discrete-time Hybrid Feedback Inventory Dynamics (HFID) model incorporating convexly weighted Order Flow Imbalance (OFI), Queue Ratio (QR), and Toxicity (TX) into a minimax dynamic programming controller. Establishes formal local asymptotic boundedness of inventory and worst-case non-negative expected PnL while acting as a low-pass filter on high-frequency microstructure noise.",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: Generalizes classical Avellaneda-Stoikov quoting into a discrete-time Hybrid Feedback Inventory Dynamics (HFID) model incorporating convexly weighted Order Flow Imbalance (OFI), Queue Ratio (QR), and Toxicity (TX) into a minimax dynamic programming controller. Establishes formal local asymptotic boundedness of inventory and worst-case non-negative expected PnL while acting a",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14364",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_STATARB_UNLOCKS",
+      "year": "2026",
+      "title": "Deep learning-based pairs trading: real-time forecasting of co-integrated cryptocurrency pairs",
+      "implementation_rule": "Combines dynamic lagged Johansen cointegration with a Dynamic Weighted Ensemble (DWE) of DNN and LSTM models and distribution-free 99% conformal prediction intervals across major crypto pairs (2,842 daily observations, Jan 2018–Oct 2025). The DWE achieves the lowest spread forecast error (RMSE 0.1101, MAE 0.0836) and generates 113 live-style signals with a 58.21% hit rate, 1.3662 Sharpe ratio, 1.1411 Sortino ratio, −28.75% max drawdown, and −0.6517 market correlation.",
+      "key_finding": "CRYPTO_STATARB_UNLOCKS: Combines dynamic lagged Johansen cointegration with a Dynamic Weighted Ensemble (DWE) of DNN and LSTM models and distribution-free 99% conformal prediction intervals across major crypto pairs (2,842 daily observations, Jan 2018–Oct 2025). The DWE achieves the lowest spread forecast error (RMSE 0.1101, MAE 0.0836) and generates 113 live-style signals with a 58.21% hit rate, ",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14365",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_PERPDEX_ONCHAIN",
+      "year": "2026",
+      "title": "Who Loses and Why? Market Microstructure of Perpetual Futures (Extended Abstract)",
+      "implementation_rule": "Analyzing 729,540 active wallets across Hyperliquid's top 10 perpetual contracts (Mar 2025–Jun 2026), front-end retail traders lost $1.11B net at the 120-minute markout horizon ($725M in fees, $226M in net forced exits, and $154M in voluntary trading), while algorithmic market makers earned $208M and algorithmic takers broke even. Front-end accounts drove 96.0% of three-group liquidation volume, paying roughly 20x the voluntary half-spread (15.16 bps) with further adverse post-liquidation drift,",
+      "key_finding": "CRYPTO_PERPDEX_ONCHAIN: Analyzing 729,540 active wallets across Hyperliquid's top 10 perpetual contracts (Mar 2025–Jun 2026), front-end retail traders lost $1.11B net at the 120-minute markout horizon ($725M in fees, $226M in net forced exits, and $154M in voluntary trading), while algorithmic market makers earned $208M and algorithmic takers broke even. Front-end accounts drove 96.0% of three-gro",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14366",
+      "pillar": "fee_slippage_and_execution",
+      "canonical_theme": "CRYPTO_PERPDEX_ONCHAIN",
+      "year": "2026",
+      "title": "Priority fees",
+      "implementation_rule": "Hyperliquid separates mempool read speed and write queue ordering into two HYPE-burned auction mechanisms: Gossip (read) priority auctions deliver an empirical ~20 ms latency reduction per slot (resetting at 10x the previous winning price, min 0.1 HYPE), while Order (write) priority supports priority grouping for IOC and non-reduce-only ALO orders. Priority fees are charged from undelegated HYPE staking balances as a fraction of filled notional (IOC) or resting notional (ALO), enabling higher-pr",
+      "key_finding": "CRYPTO_PERPDEX_ONCHAIN: Hyperliquid separates mempool read speed and write queue ordering into two HYPE-burned auction mechanisms: Gossip (read) priority auctions deliver an empirical ~20 ms latency reduction per slot (resetting at 10x the previous winning price, min 0.1 HYPE), while Order (write) priority supports priority grouping for IOC and non-reduce-only ALO orders. Priority fees are charged",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14367",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_PERPDEX_ONCHAIN",
+      "year": "2026",
+      "title": "How Do Large, Sophisticated Cryptocurrency Trades Impact Market Microstructure?",
+      "implementation_rule": "Matching transaction-level on-chain data for BTC, ETH, and WBTC with public Whale Alert disclosures across 15- to 1,440-minute windows, the study isolates market reactions to whale-flow dissemination versus underlying trade execution. Recent 1-hour return momentum strongly amplifies non-whale herding following whale sell alerts across small, medium, and large non-whale wallets (statistically significant across all three BTC tiers), whereas buy-side whale alerts exhibit weaker, statistically insi",
+      "key_finding": "CRYPTO_PERPDEX_ONCHAIN: Matching transaction-level on-chain data for BTC, ETH, and WBTC with public Whale Alert disclosures across 15- to 1,440-minute windows, the study isolates market reactions to whale-flow dissemination versus underlying trade execution. Recent 1-hour return momentum strongly amplifies non-whale herding following whale sell alerts across small, medium, and large non-whale wall",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14372",
+      "pillar": "order_flow_and_microstructure",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Deutsche Borse Expands Xetra Midpoint with New Liquidity and Counterparty Controls",
+      "implementation_rule": "Deutsche Borse expanded its Xetra Midpoint dark pool, operating under a Reference Price Waiver with automated dark-to-lit sweep orders into the Xetra central limit order book, by introducing new liquidity and counterparty controls in December 2026. These controls, alongside attributes such as Minimum Acceptable Quantity and Counterparty Resting Time, are designed to curb adverse selection risk for institutional order flow.",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: Deutsche Borse expanded its Xetra Midpoint dark pool, operating under a Reference Price Waiver with automated dark-to-lit sweep orders into the Xetra central limit order book, by introducing new liquidity and counterparty controls in December 2026. These controls, alongside attributes such as Minimum Acceptable Quantity and Counterparty Resting Time, are designed to curb adv",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14373",
+      "pillar": "general_quant_and_other",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Revision of FSCMA Enforcement Decree to Upgrade Short Sale Rules Ahead of March 31, 2025 Resumption",
+      "implementation_rule": "Ahead of South Korea's full resumption of short selling on 31 March 2025, the FSC finalized Enforcement Decree revisions imposing institutional stock-loan repayment limits under Article 208-6 and mandatory naked short-sale prevention controls under Article 208-7. The framework also tightens rules on short sellers participating in paid-in capital increases under Article 208-4 while linking institutional order-management workflows to KRX's Naked Short-Selling Detection System (NSDS).",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: Ahead of South Korea's full resumption of short selling on 31 March 2025, the FSC finalized Enforcement Decree revisions imposing institutional stock-loan repayment limits under Article 208-6 and mandatory naked short-sale prevention controls under Article 208-7. The framework also tightens rules on short sellers participating in paid-in capital increases under Article 208-4",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14374",
+      "pillar": "order_flow_and_microstructure",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Illegal Short Selling Cases Rise, Most Detected by NSDS",
+      "implementation_rule": "Following a record 77 suspected illegal short-selling cases reported to Korea's Financial Supervisory Service in 2025, KRX's central Naked Short-Selling Detection System (NSDS) filtered 36 of 42 suspected cases (85.7 percent) in 2026. Rising equity prices spurred higher short-selling volume for profit-taking, amplifying automated compliance scrutiny across institutional accounts.",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: Following a record 77 suspected illegal short-selling cases reported to Korea's Financial Supervisory Service in 2025, KRX's central Naked Short-Selling Detection System (NSDS) filtered 36 of 42 suspected cases (85.7 percent) in 2026. Rising equity prices spurred higher short-selling volume for profit-taking, amplifying automated compliance scrutiny across institutional acco",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14378",
+      "pillar": "funding_basis_and_carry",
+      "canonical_theme": "CRYPTO_FUNDING_BASIS",
+      "year": "2026",
+      "title": "Institutional Lending vs Unified Trading Account Manual Borrowing",
+      "implementation_rule": "Bitget contrasts UTA manual borrowing (governed by dynamic 2% to 5% MMR and effective margin computed as asset times price times haircut minus margin used) against Institutional Lending risk units governed by fixed LTV thresholds that restrict transfers at 80%, block new spot buys and futures opens at 85%, and halt trading with liquidation at 90%. Multiple sub-accounts can be bound into one isolated risk unit where collateral and liabilities sit in separate sub-accounts with free internal transf",
+      "key_finding": "CRYPTO_FUNDING_BASIS: Bitget contrasts UTA manual borrowing (governed by dynamic 2% to 5% MMR and effective margin computed as asset times price times haircut minus margin used) against Institutional Lending risk units governed by fixed LTV thresholds that restrict transfers at 80%, block new spot buys and futures opens at 85%, and halt trading with liquidation at 90%. Multiple sub-accounts can be",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14379",
+      "pillar": "funding_basis_and_carry",
+      "canonical_theme": "CRYPTO_FUNDING_BASIS",
+      "year": "2026",
+      "title": "Copper and FalconX Partner to Launch ClearLoop Loans",
+      "implementation_rule": "Copper and FalconX integrated ClearLoop off-exchange settlement with FalconX Prime Financing to create ClearLoop Loans, unifying institutional custody, margin financing, and multi-exchange settlement under one framework. Across ClearLoop, client collateral stays in MPC custody while trading across connected venues including Coinbase International Exchange, Deribit, OKX, Bybit, Kraken MTF, Bitfinex, Gate.io, and Bitget, with trades netted in one settlement step to cut pre-funding lockup and excha",
+      "key_finding": "CRYPTO_FUNDING_BASIS: Copper and FalconX integrated ClearLoop off-exchange settlement with FalconX Prime Financing to create ClearLoop Loans, unifying institutional custody, margin financing, and multi-exchange settlement under one framework. Across ClearLoop, client collateral stays in MPC custody while trading across connected venues including Coinbase International Exchange, Deribit, OKX, Bybit",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14380",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_FUNDING_BASIS",
+      "year": "2026",
+      "title": "2025 Progress: Advancing Institutional Crypto Innovation (MirrorX and MirrorRSV with Yield-Bearing cUSDO and USYC)",
+      "implementation_rule": "Ceffu launched MirrorRSV alongside MirrorX to provide off-exchange settlement on Binance from segregated, on-chain-verifiable MPC cold-storage Qualified Wallets with 100% capital efficiency and automated net settlement. Through integrations with tokenized RWA issuers, Ceffu enabled yield-bearing cUSDO and USYC to sit in Qualified Wallets and be pledged via MirrorRSV as Portfolio Margin collateral while earning daily treasury yield.",
+      "key_finding": "CRYPTO_FUNDING_BASIS: Ceffu launched MirrorRSV alongside MirrorX to provide off-exchange settlement on Binance from segregated, on-chain-verifiable MPC cold-storage Qualified Wallets with 100% capital efficiency and automated net settlement. Through integrations with tokenized RWA issuers, Ceffu enabled yield-bearing cUSDO and USYC to sit in Qualified Wallets and be pledged via MirrorRSV as Portfo",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14381",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Enhanced Liquidity Program (ELP) Maker Order Fee Adjustment",
+      "implementation_rule": "Effective June 3, 2026, OKX updated its ELP (subsequently rebranded to RPI) maker fee schedule across Spot and Derivatives so that VIP 7, VIP 8, and VIP 9 accounts receive a 0.0000% maker fee instead of their standard Spot Group 1 rebates of -0.0020%, -0.0050%, and -0.0075%. Regular through VIP 6 fee tiers remain unchanged, meaning top-tier market makers forfeit direct fee rebates in exchange for non-toxic retail counterparty filtering.",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: Effective June 3, 2026, OKX updated its ELP (subsequently rebranded to RPI) maker fee schedule across Spot and Derivatives so that VIP 7, VIP 8, and VIP 9 accounts receive a 0.0000% maker fee instead of their standard Spot Group 1 rebates of -0.0020%, -0.0050%, and -0.0075%. Regular through VIP 6 fee tiers remain unchanged, meaning top-tier market makers forfeit direct fee r",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14382",
+      "pillar": "order_flow_and_microstructure",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Auto-Deleveraging: what it is and how it affects your positions",
+      "implementation_rule": "OKX ranks ADL candidates by Leverage PnL%, computed as unrealized PnL% divided by account maintenance margin ratio for profitable positions and multiplied by it for loss-making positions. Fully or partially hedged expiry and perpetual futures positions receive a lower ADL queue rank on the hedged portion, while ADL closes at mark price unless the security fund is nearly depleted (bankruptcy price).",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: OKX ranks ADL candidates by Leverage PnL%, computed as unrealized PnL% divided by account maintenance margin ratio for profitable positions and multiplied by it for loss-making positions. Fully or partially hedged expiry and perpetual futures positions receive a lower ADL queue rank on the hedged portion, while ADL closes at mark price unless the security fund is nearly depl",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14383",
+      "pillar": "order_flow_and_microstructure",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Univariate Hawkes-based cryptocurrency forecasting via Limit Order Book data",
+      "implementation_rule": "This study models stochastic arrival times of crypto mid-price changes using Hawkes processes estimated over a 150-second rolling historical event window to capture LOB self- and cross-excitation. Combining multivariate Hawkes arrival-time excitation with book-imbalance-driven directional models yields higher predictive accuracy and trading profitability than Hawkes-only baselines.",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: This study models stochastic arrival times of crypto mid-price changes using Hawkes processes estimated over a 150-second rolling historical event window to capture LOB self- and cross-excitation. Combining multivariate Hawkes arrival-time excitation with book-imbalance-driven directional models yields higher predictive accuracy and trading profitability than Hawkes-only bas",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14384",
+      "pillar": "cross_sectional_and_alt_alpha",
+      "canonical_theme": "CRYPTO_STATARB_UNLOCKS",
+      "year": "2026",
+      "title": "Binance tags leave tokens 8.6% behind untagged peers within a day",
+      "implementation_rule": "Examining 167 Binance Monitoring Tags across 26 batch announcements between July 2023 and October 2026, tagged tokens drop 3.16% during the announcement minute and fall an additional 8.61% over the next 24 hours relative to matched untagged peers, with comparable first-minute drops of 4.40% on Bybit and 4.41% on KuCoin. The post-tag drift shows zero reversal, compounding to -24.63% at 90 days (or -39.31% when delisted tokens are marked to zero).",
+      "key_finding": "CRYPTO_STATARB_UNLOCKS: Examining 167 Binance Monitoring Tags across 26 batch announcements between July 2023 and October 2026, tagged tokens drop 3.16% during the announcement minute and fall an additional 8.61% over the next 24 hours relative to matched untagged peers, with comparable first-minute drops of 4.40% on Bybit and 4.41% on KuCoin. The post-tag drift shows zero reversal, compounding to",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14385",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_PERPDEX_ONCHAIN",
+      "year": "2026",
+      "title": "Drift Protocol Perps Architecture Explained",
+      "implementation_rule": "Drift v2 routes perpetual taker flow sequentially through a 5-second Just-In-Time (JIT) auction, an on-chain Decentralized Limit Order Book (DLOB) cranked by keepers, and a fallback virtual AMM seeded with notional reserves. During liquid hours, JIT competition compresses SOL-PERP and BTC-PERP spreads to within 1 to 2 bps of CEX pricing, whereas Solana congestion or market-maker withdrawal forces fallback to wider vAMM execution and heightens liquidation cascades across correlated collateral suc",
+      "key_finding": "CRYPTO_PERPDEX_ONCHAIN: Drift v2 routes perpetual taker flow sequentially through a 5-second Just-In-Time (JIT) auction, an on-chain Decentralized Limit Order Book (DLOB) cranked by keepers, and a fallback virtual AMM seeded with notional reserves. During liquid hours, JIT competition compresses SOL-PERP and BTC-PERP spreads to within 1 to 2 bps of CEX pricing, whereas Solana congestion or market-",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14386",
+      "pillar": "fee_slippage_and_execution",
+      "canonical_theme": "CRYPTO_PERPDEX_ONCHAIN",
+      "year": "2026",
+      "title": "CIP-Draft: Align Solver Rewards with Protocol Revenue",
+      "implementation_rule": "Analyzing CoW Protocol batch auctions (August 12 to 19, 2025), this proposal introduces a hybrid solver reward paying the greater of the capped second-price reward or 25% of trade surplus whenever protocol fees apply, raising weekly modeled emissions from 502K to 863K COW under a 150K cap. Empirical data across a three-month window shows 27 active CoW solvers earned 2.11M USD (29.8% of 7.06M USD protocol revenue), with the leading solver Rizzolver capturing 36.9% of total rewards.",
+      "key_finding": "CRYPTO_PERPDEX_ONCHAIN: Analyzing CoW Protocol batch auctions (August 12 to 19, 2025), this proposal introduces a hybrid solver reward paying the greater of the capped second-price reward or 25% of trade surplus whenever protocol fees apply, raising weekly modeled emissions from 502K to 863K COW under a 150K cap. Empirical data across a three-month window shows 27 active CoW solvers earned 2.11M U",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14387",
+      "pillar": "order_flow_and_microstructure",
+      "canonical_theme": "CRYPTO_PERPDEX_ONCHAIN",
+      "year": "2026",
+      "title": "High-Throughput MEV Discovery in DEXs with GPU Parallelism (MeVisor)",
+      "implementation_rule": "Evaluated on 3,941 historical Ethereum MEV cases, MeVisor parallelizes arbitrage and sandwich simulation on GPUs to reach 1.43M to 5.1M executions per second, a 100,000x speedup over CPU baselines. An empirical scan of 30,646 January to June 2025 arbitrages shows 82.21% touch fewer than three DEXs, while MeVisor's deep multi-hop search (2 to 14 transactions) uncovered 1.12M USD in overlooked Q1 2025 MEV profit.",
+      "key_finding": "CRYPTO_PERPDEX_ONCHAIN: Evaluated on 3,941 historical Ethereum MEV cases, MeVisor parallelizes arbitrage and sandwich simulation on GPUs to reach 1.43M to 5.1M executions per second, a 100,000x speedup over CPU baselines. An empirical scan of 30,646 January to June 2025 arbitrages shows 82.21% touch fewer than three DEXs, while MeVisor's deep multi-hop search (2 to 14 transactions) uncovered 1.12M",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14388",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_PERPDEX_ONCHAIN",
+      "year": "2026",
+      "title": "Q4 Whale Playbook: Accumulating into Drawdown",
+      "implementation_rule": "Between September 30 and November 21, 2026, the 1K to 10K BTC whale cohort accumulated 121,117 BTC (+4.29%) during a 29.5% price drawdown, reversing net Q4 distribution seen in seven of nine years since 2017, while dolphins (100 to 1K BTC) shed 15,169 BTC. Concurrently, unrealized profits for 1K+ BTC wallets compressed from 124.7B USD to 23.8B USD (5.7% margin) and realized PnL flipped to -41M USD per day (-197M USD per day in November), even as 1K+ BTC exchange inflows stayed below historical Q",
+      "key_finding": "CRYPTO_PERPDEX_ONCHAIN: Between September 30 and November 21, 2026, the 1K to 10K BTC whale cohort accumulated 121,117 BTC (+4.29%) during a 29.5% price drawdown, reversing net Q4 distribution seen in seven of nine years since 2017, while dolphins (100 to 1K BTC) shed 15,169 BTC. Concurrently, unrealized profits for 1K+ BTC wallets compressed from 124.7B USD to 23.8B USD (5.7% margin) and realized",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14389",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_PERPDEX_ONCHAIN",
+      "year": "2026",
+      "title": "The Week On-Chain (Week 50, 2026): The Price of Money",
+      "implementation_rule": "Glassnode analyzes Bitcoin trading in a chop range between 41K USD and its Realized Price near 51K USD following a leverage-heavy drawdown, noting that open interest has barely declined despite lower realized losses. While near-term macro rate pressure and US dollar strength keep downside risk open, historical on-chain regimes show buying below Realized Price has delivered positive six-month forward returns, with a weekly close above 51K USD confirming recovery and a weekly close below 38K USD i",
+      "key_finding": "CRYPTO_PERPDEX_ONCHAIN: Glassnode analyzes Bitcoin trading in a chop range between 41K USD and its Realized Price near 51K USD following a leverage-heavy drawdown, noting that open interest has barely declined despite lower realized losses. While near-term macro rate pressure and US dollar strength keep downside risk open, historical on-chain regimes show buying below Realized Price has delivered ",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14395",
+      "pillar": "fee_slippage_and_execution",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Market Fragmentation: A Cushion Against Exchange Outages?",
+      "implementation_rule": "Studying European equity outages including the 2024 SIX Swiss Exchange disruption across primary exchanges and competing MTFs, Degryse et al. show that effective spreads jump 110% and turnover collapses 96% during primary-venue outages. Crucially, higher ex-ante venue fragmentation does not cushion illiquidity when the primary reference exchange halts.",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: Studying European equity outages including the 2024 SIX Swiss Exchange disruption across primary exchanges and competing MTFs, Degryse et al. show that effective spreads jump 110% and turnover collapses 96% during primary-venue outages. Crucially, higher ex-ante venue fragmentation does not cushion illiquidity when the primary reference exchange halts.",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14396",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Liquidity Landscape: From Q3 Trends to 2025 Transformations",
+      "implementation_rule": "Liquidnet documents European lit primary continuous market share falling to a record low of 29.4% while closing auctions rose above 38% of total lit volume (20% to 30% of the entire addressable market, especially in UK and French mid-caps) and Periodic Auctions hit a record 6.3% share. Dark trading simultaneously climbed to 10.7% in Q3 2024 with wide country dispersion (5% in Italy versus over 12% on Nasdaq Denmark).",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: Liquidnet documents European lit primary continuous market share falling to a record low of 29.4% while closing auctions rose above 38% of total lit volume (20% to 30% of the entire addressable market, especially in UK and French mid-caps) and Periodic Auctions hit a record 6.3% share. Dark trading simultaneously climbed to 10.7% in Q3 2024 with wide country dispersion (5% i",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14397",
+      "pillar": "order_flow_and_microstructure",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Singapore Depository Receipts (SDR) Market Structure and Trading Mechanics",
+      "implementation_rule": "SGX Singapore Depository Receipts trade in SGD on SGX-ST GlobalQuote with a 17:00-17:06 pre-close and 17:06-17:16 Trade-at-Close session, offering two-way convertibility into underlying Thai NVDRs and Hong Kong equities with CDP T+2 settlement and mandatory T+2 short buy-ins. Because SDR dividend payment dates lag underlying home-market distributions and trade during different closing windows, cross-border pricing wedges emerge.",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: SGX Singapore Depository Receipts trade in SGD on SGX-ST GlobalQuote with a 17:00-17:06 pre-close and 17:06-17:16 Trade-at-Close session, offering two-way convertibility into underlying Thai NVDRs and Hong Kong equities with CDP T+2 settlement and mandatory T+2 short buy-ins. Because SDR dividend payment dates lag underlying home-market distributions and trade during differe",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14406",
+      "pillar": "fee_slippage_and_execution",
+      "canonical_theme": "CRYPTO_FUNDING_BASIS",
+      "year": "2026",
+      "title": "Which Exchange Actually Lists the Meme Perps You Want to Trade?",
+      "implementation_rule": "MEXC expanded its catalog to 1,043 perpetual contracts by adding 879 new listings between January 2025 and April 2026, offering 0% maker and 0.02% taker base futures fees alongside USDT-M and Coin-M cross or isolated margin. While MEXC uses an 8-hour standard funding interval with leverage caps up to 125x on pairs like PENGU, competing venues such as Binance settle many meme perpetuals every 4 hours and Hyperliquid settles hourly with higher 0.015% to 0.06% fee schedules.",
+      "key_finding": "CRYPTO_FUNDING_BASIS: MEXC expanded its catalog to 1,043 perpetual contracts by adding 879 new listings between January 2025 and April 2026, offering 0% maker and 0.02% taker base futures fees alongside USDT-M and Coin-M cross or isolated margin. While MEXC uses an 8-hour standard funding interval with leverage caps up to 125x on pairs like PENGU, competing venues such as Binance settle many meme ",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14407",
+      "pillar": "order_flow_and_microstructure",
+      "canonical_theme": "CRYPTO_FUNDING_BASIS",
+      "year": "2026",
+      "title": "Pre-market Listings",
+      "implementation_rule": "Extended prices pre-market perpetuals from its own order book with 1-minute updates, capping the anchor price at a multiple such as 5x the opening price while limiting accounts to 3x leverage and 100,000 USD maximum position value. Because the Mark Price reacts to sustained order-book shifts with roughly a 13-minute delay and can overshoot by up to 28% at 25 minutes before settling over 90 minutes, and the slower Index Price drives hourly funding, conversion to external spot oracles at TGE (as s",
+      "key_finding": "CRYPTO_FUNDING_BASIS: Extended prices pre-market perpetuals from its own order book with 1-minute updates, capping the anchor price at a multiple such as 5x the opening price while limiting accounts to 3x leverage and 100,000 USD maximum position value. Because the Mark Price reacts to sustained order-book shifts with roughly a 13-minute delay and can overshoot by up to 28% at 25 minutes before se",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14408",
+      "pillar": "funding_basis_and_carry",
+      "canonical_theme": "CRYPTO_FUNDING_BASIS",
+      "year": "2026",
+      "title": "USD0++ Depegging and Circular Loans Liquidation Issues",
+      "implementation_rule": "Usual Protocol's RWA-backed USD0++ blends underlying Treasury-bill yields (such as USYC) with daily USUAL token emissions, but the team unilaterally introduced an unconditional redemption floor at 87% (0.87 USD) alongside conditional redemption rules. Setting the unconditional floor at 0.87, just above Morpho's 0.86 LTV liquidation line, demonstrated how protocol-controlled redemption parameter changes can abruptly compress secondary-market pricing and squeeze leveraged circular-loan carry loops",
+      "key_finding": "CRYPTO_FUNDING_BASIS: Usual Protocol's RWA-backed USD0++ blends underlying Treasury-bill yields (such as USYC) with daily USUAL token emissions, but the team unilaterally introduced an unconditional redemption floor at 87% (0.87 USD) alongside conditional redemption rules. Setting the unconditional floor at 0.87, just above Morpho's 0.86 LTV liquidation line, demonstrated how protocol-controlled r",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14409",
+      "pillar": "funding_basis_and_carry",
+      "canonical_theme": "CRYPTO_FUNDING_BASIS",
+      "year": "2026",
+      "title": "How Funding Rates Work on Perp DEXs",
+      "implementation_rule": "Castle Labs' November 2026 cross-venue audit contrasts Perp DEX funding architectures, including Lighter's hourly random 60x/hour sampling scaled down for RWA and pre-IPO markets, Aster's split across 361 4-hour, 331 8-hour, and 104 1-hour live markets, dYdX's validator-voted hourly premiums, and Hyperliquid's hourly compounding (quoting the 0.01% per 8-hour baseline as 11.6% annualized versus 10.95% simple). Empirical September 2026 figures show annualized BTC funding ranging from 1.9% to 7.6% ",
+      "key_finding": "CRYPTO_FUNDING_BASIS: Castle Labs' November 2026 cross-venue audit contrasts Perp DEX funding architectures, including Lighter's hourly random 60x/hour sampling scaled down for RWA and pre-IPO markets, Aster's split across 361 4-hour, 331 8-hour, and 104 1-hour live markets, dYdX's validator-voted hourly premiums, and Hyperliquid's hourly compounding (quoting the 0.01% per 8-hour baseline as 11.6%",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14410",
+      "pillar": "order_flow_and_microstructure",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Bithumb Open API Changelog: WebSocket Compression, 30-Order Batching, and 250-Code Subscription Caps",
+      "implementation_rule": "Bithumb's late-2026 API updates rolled out WebSocket message compression and expanded multi-order batch capacity from 20 to 30 orders in August 2026, deprecated Private WebSocket v1 in November 2026, and updated unique trade IDs across REST and WebSocket feeds on December 2, 2026. Effective December 29, 2026, Public WebSocket sessions are capped at 250 combined ticker, trade, and orderbook symbol subscriptions per connection.",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: Bithumb's late-2026 API updates rolled out WebSocket message compression and expanded multi-order batch capacity from 20 to 30 orders in August 2026, deprecated Private WebSocket v1 in November 2026, and updated unique trade IDs across REST and WebSocket feeds on December 2, 2026. Effective December 29, 2026, Public WebSocket sessions are capped at 250 combined ticker, trade",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14411",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Kimchi Premium Explained: Empirical Upbit vs. Coinbase Decomposition Against USDT-KRW",
+      "implementation_rule": "Across 377 daily observations from December 2025 to December 2026, Bitcoin's official-FX kimchi premium on Upbit averaged a 0.48% median (ranging from -3.20% across 143 discount days to +4.88%), but collapsed to a 0.06% median (-0.22% to +0.33%) when converted at Upbit's own USDT-KRW rate due to a 0.998 correlation with Tether's won premium. On the 11 sample days when Bitcoin dropped more than 5% on Coinbase, the official-rate premium widened to a 2.99% median as domestic retail dip-buying and F",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: Across 377 daily observations from December 2025 to December 2026, Bitcoin's official-FX kimchi premium on Upbit averaged a 0.48% median (ranging from -3.20% across 143 discount days to +4.88%), but collapsed to a 0.06% median (-0.22% to +0.33%) when converted at Upbit's own USDT-KRW rate due to a 0.998 correlation with Tether's won premium. On the 11 sample days when Bitcoi",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14412",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_STATARB_UNLOCKS",
+      "year": "2026",
+      "title": "A Machine Learning-Based Analysis of Short-Term Surges and Listing Premiums for Newly Listed Altcoins on Korean Exchanges Using Offshore Prices and Social Signals",
+      "implementation_rule": "Park, Lee, and Kim empirically test the predictability of post-listing price surges and cross-exchange premiums for newly listed altcoins on Upbit. By integrating pre-listing offshore Binance price dynamics with online social signals in a machine learning framework, they demonstrate a systematic basis for screening structural inefficiencies in segmented Korean markets.",
+      "key_finding": "CRYPTO_STATARB_UNLOCKS: Park, Lee, and Kim empirically test the predictability of post-listing price surges and cross-exchange premiums for newly listed altcoins on Upbit. By integrating pre-listing offshore Binance price dynamics with online social signals in a machine learning framework, they demonstrate a systematic basis for screening structural inefficiencies in segmented Korean markets.",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14413",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_STATARB_UNLOCKS",
+      "year": "2026",
+      "title": "Retrospective on 82 Risk Warning Cases from Upbit: Why Korean Retail Investors Grow Increasingly Frenzied as Delisting Nears",
+      "implementation_rule": "An audit of all 82 Upbit Trading Caution warnings from March 2022 through December 1, 2026 reveals that 44 warnings occurred in 2026 alone, surpassing the prior four years combined, and 82% of resolved cases (59 of 72) ended in delisting. Because Upbit freezes deposits on flagged, thinly traded tokens, modest retail inflows trigger violent Gaduri pumping (gate-closing) short squeezes before final trading termination.",
+      "key_finding": "CRYPTO_STATARB_UNLOCKS: An audit of all 82 Upbit Trading Caution warnings from March 2022 through December 1, 2026 reveals that 44 warnings occurred in 2026 alone, surpassing the prior four years combined, and 82% of resolved cases (59 of 72) ended in delisting. Because Upbit freezes deposits on flagged, thinly traded tokens, modest retail inflows trigger violent Gaduri pumping (gate-closing) shor",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14414",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_STATARB_UNLOCKS",
+      "year": "2026",
+      "title": "Bullish Or Bearish: What Really Happens When Tokens List On A CEX",
+      "implementation_rule": "RockawayX analyzes empirical listing returns across Binance, Bybit, and MEXC, finding statistically significant bullish drift over the first 7 days post-listing on Binance and Bybit, with smaller-cap Binance listings outperforming. Over a 30-day window on Bybit, however, average ROI reverts to neutral following a pre-listing week run-up and gradual post-listing sell-off.",
+      "key_finding": "CRYPTO_STATARB_UNLOCKS: RockawayX analyzes empirical listing returns across Binance, Bybit, and MEXC, finding statistically significant bullish drift over the first 7 days post-listing on Binance and Bybit, with smaller-cap Binance listings outperforming. Over a 30-day window on Bybit, however, average ROI reverts to neutral following a pre-listing week run-up and gradual post-listing sell-off.",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14415",
+      "pillar": "defi_mev_and_stablecoin",
+      "canonical_theme": "CRYPTO_STATARB_UNLOCKS",
+      "year": "2026",
+      "title": "Binance Alpha Narratives, Listing, and Distribution",
+      "implementation_rule": "DWF Labs tracks 190+ early-stage tokens added to Binance Alpha, noting that roughly 70% trade below USD 50 million in market cap, memecoins and AI-agent protocols dominate narrative share, and Solana (>32% overall; >50% of Alpha memecoins) and BNB Chain (>37% of memecoins) lead chain distribution. Only 18 of 190+ tokens (~9.5%) converted to a full Binance Spot listing, with DeFi projects posting the highest conversion share (over 25% of all Alpha-to-Spot graduations).",
+      "key_finding": "CRYPTO_STATARB_UNLOCKS: DWF Labs tracks 190+ early-stage tokens added to Binance Alpha, noting that roughly 70% trade below USD 50 million in market cap, memecoins and AI-agent protocols dominate narrative share, and Solana (>32% overall; >50% of Alpha memecoins) and BNB Chain (>37% of memecoins) lead chain distribution. Only 18 of 190+ tokens (~9.5%) converted to a full Binance Spot listing, with",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14416",
+      "pillar": "fee_slippage_and_execution",
+      "canonical_theme": "CRYPTO_STATARB_UNLOCKS",
+      "year": "2026",
+      "title": "DeFi's Revenue Problem: Which Protocols Actually Make Money",
+      "implementation_rule": "Spark Research separates gross ecosystem fees from true protocol revenue, highlighting that Aave retained roughly USD 140 million (~15%) of its USD 907 million in 2025 fees to fund a USD 1 million per week Buy and Distribute program, while documenting that HYPE's net supply expanded 47.1% despite over USD 1.3 billion in buybacks. Among 10 major buyback announcements examined, only OKB (+318.7% vs BTC) and AAVE (+29.1% vs BTC) delivered sustained outperformance.",
+      "key_finding": "CRYPTO_STATARB_UNLOCKS: Spark Research separates gross ecosystem fees from true protocol revenue, highlighting that Aave retained roughly USD 140 million (~15%) of its USD 907 million in 2025 fees to fund a USD 1 million per week Buy and Distribute program, while documenting that HYPE's net supply expanded 47.1% despite over USD 1.3 billion in buybacks. Among 10 major buyback announcements examine",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14417",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_STATARB_UNLOCKS",
+      "year": "2026",
+      "title": "Raydium Token Holder Report Q3 2025",
+      "implementation_rule": "Blockworks details Raydium's Q3 2025 revenue surge to USD 24.3 million (+69% QoQ, with LaunchLab contributing 53%) and USD 27.5 million in operating cash flow across USD 51.9 billion in swap volume. Protocol pools route 12% of swap fees to open-market RAY buybacks, supplemented by a single-sided CLMM repurchase of 2.06 million RAY using 33,000 SOL, against modest quarterly emissions of roughly 450,000 RAY.",
+      "key_finding": "CRYPTO_STATARB_UNLOCKS: Blockworks details Raydium's Q3 2025 revenue surge to USD 24.3 million (+69% QoQ, with LaunchLab contributing 53%) and USD 27.5 million in operating cash flow across USD 51.9 billion in swap volume. Protocol pools route 12% of swap fees to open-market RAY buybacks, supplemented by a single-sided CLMM repurchase of 2.06 million RAY using 33,000 SOL, against modest quarterly ",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14418",
+      "pillar": "funding_basis_and_carry",
+      "canonical_theme": "CRYPTO_VOL_VRP_KELLY",
+      "year": "2026",
+      "title": "CME Group to Launch Options on Bitcoin Friday Futures",
+      "implementation_rule": "CME Group announced financially settled, daily-expiry options on Bitcoin Friday futures (BFF) launching February 24, 2025, sized at 1/50 of a bitcoin and settling at 16:00 New York time to the BRRNY benchmark. Prior to the options rollout, Bitcoin Friday futures had traded over 775,000 contracts at 9,700 average daily volume with 44% of flow occurring outside U.S. hours.",
+      "key_finding": "CRYPTO_VOL_VRP_KELLY: CME Group announced financially settled, daily-expiry options on Bitcoin Friday futures (BFF) launching February 24, 2025, sized at 1/50 of a bitcoin and settling at 16:00 New York time to the BRRNY benchmark. Prior to the options rollout, Bitcoin Friday futures had traded over 775,000 contracts at 9,700 average daily volume with 44% of flow occurring outside U.S. hours.",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14419",
+      "pillar": "volatility_and_tail_risk",
+      "canonical_theme": "CRYPTO_VOL_VRP_KELLY",
+      "year": "2026",
+      "title": "Bitcoin Volatility Near 2-Year Low Before Fed and 12B USD Options Expiry",
+      "implementation_rule": "Ahead of an October 28 FOMC decision and a roughly 12B USD monthly expiry, Deribit DVOL compressed to 37.3, lower than nearly 90% of trading days since early 2024, even as equity VIX jumped on hot inflation prints. QCP Capital attributed the muted reaction to dealers holding net long gamma pinning BTC inside an 80,000 USD to 88,000 USD range, while Greeks.live flagged heavy dealer gamma concentration near 90,000 USD and put buildup at 80,000 USD.",
+      "key_finding": "CRYPTO_VOL_VRP_KELLY: Ahead of an October 28 FOMC decision and a roughly 12B USD monthly expiry, Deribit DVOL compressed to 37.3, lower than nearly 90% of trading days since early 2024, even as equity VIX jumped on hot inflation prints. QCP Capital attributed the muted reaction to dealers holding net long gamma pinning BTC inside an 80,000 USD to 88,000 USD range, while Greeks.live flagged heavy d",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14420",
+      "pillar": "volatility_and_tail_risk",
+      "canonical_theme": "CRYPTO_VOL_VRP_KELLY",
+      "year": "2026",
+      "title": "STS Digital Launches Smart Bitcoin, Expanding Its Structured Products Offering With Quantitative Investment Strategies",
+      "implementation_rule": "STS Digital introduced institutional Quantitative Investment Strategies (QIS) delivered via bilateral OTC derivatives under its Bermuda Monetary Authority DABA Class F license, led by Smart Bitcoin. Smart Bitcoin systematically scales BTC exposure down as realized volatility rises and up as volatility falls, with the broader QIS framework supporting rules-based covered-call overlays, volatility strategies, and defined-outcome option structures.",
+      "key_finding": "CRYPTO_VOL_VRP_KELLY: STS Digital introduced institutional Quantitative Investment Strategies (QIS) delivered via bilateral OTC derivatives under its Bermuda Monetary Authority DABA Class F license, led by Smart Bitcoin. Smart Bitcoin systematically scales BTC exposure down as realized volatility rises and up as volatility falls, with the broader QIS framework supporting rules-based covered-call o",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14421",
+      "pillar": "fee_slippage_and_execution",
+      "canonical_theme": "CRYPTO_VOL_VRP_KELLY",
+      "year": "2026",
+      "title": "Premia Is Now Kyan: Rebrand FAQs",
+      "implementation_rule": "Premia Labs halted OLM emissions and active development on Premia Blue (V3) to transition to Kyan, a ground-up low-latency derivatives exchange integrating options, perpetuals, and multi-leg strategies. The protocol plans to replace legacy V3 vaults with passive yield strategy vaults sharing liquidity between Kyan and Archetype.",
+      "key_finding": "CRYPTO_VOL_VRP_KELLY: Premia Labs halted OLM emissions and active development on Premia Blue (V3) to transition to Kyan, a ground-up low-latency derivatives exchange integrating options, perpetuals, and multi-leg strategies. The protocol plans to replace legacy V3 vaults with passive yield strategy vaults sharing liquidity between Kyan and Archetype.",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14422",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_VOL_VRP_KELLY",
+      "year": "2026",
+      "title": "Anwar's 10% Breaker Left Cash Idle for 916 of 1,009 Days",
+      "implementation_rule": "Evaluating a 37-asset universe including 11 crypto pairs from January 2024 to October 2026 at 0.30% round-trip costs, this ablation shows that pairing half-Kelly sizing with a naive 10% drawdown circuit breaker (P6b) locked the portfolio out of entries for 916 of 1,009 daily bars (90.8%), returning minus 1.95%. Adding pre-trade Monte Carlo and CVaR sizing ahead of the breaker (P7) cut lockout days to 135 while beating baseline variants on drawdown and CVaR95 in 100% of 5,000 block bootstrap resa",
+      "key_finding": "CRYPTO_VOL_VRP_KELLY: Evaluating a 37-asset universe including 11 crypto pairs from January 2024 to October 2026 at 0.30% round-trip costs, this ablation shows that pairing half-Kelly sizing with a naive 10% drawdown circuit breaker (P6b) locked the portfolio out of entries for 916 of 1,009 daily bars (90.8%), returning minus 1.95%. Adding pre-trade Monte Carlo and CVaR sizing ahead of the breaker",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14423",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_PERPDEX_ONCHAIN",
+      "year": "2026",
+      "title": "CEX/DEX Arbitrage, Transaction Fees, Block Times, and LP Profits",
+      "implementation_rule": "Extending LVR-with-fees to incorporate EIP-1559 basefees and operational friction on the Uniswap v3 ETH/USDC 5 bps pool (909M to 1B USD virtual depth, roughly 7x concentration), this study simulates 50% to 61% annualized volatility across 2 USD to 10 USD swap gas regimes. Results show that transaction costs create a secondary non-arbitrage friction band causing actual LP losses to diverge from simple square-root block-time scaling when evaluating 12-second versus 8-second (EIP-7781) slot times.",
+      "key_finding": "CRYPTO_PERPDEX_ONCHAIN: Extending LVR-with-fees to incorporate EIP-1559 basefees and operational friction on the Uniswap v3 ETH/USDC 5 bps pool (909M to 1B USD virtual depth, roughly 7x concentration), this study simulates 50% to 61% annualized volatility across 2 USD to 10 USD swap gas regimes. Results show that transaction costs create a secondary non-arbitrage friction band causing actual LP lo",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14427",
+      "pillar": "order_flow_and_microstructure",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Reduction of Minimum Spreads in the Hong Kong Securities Market: Frequently Asked Questions and Phase 1 / Phase 2 Implementation Schedule",
+      "implementation_rule": "HKEX executed a two-phase tick-size reduction across equities, REITs, and equity warrants (excluding ETPs, ETOs, debt, and structured products): Phase 1 on August 4, 2025 cut minimum spreads by 50% (HKD 0.02 to HKD 0.01) for stocks priced HKD 10 to HKD 20 and by 60% (HKD 0.05 to HKD 0.02) for HKD 20 to HKD 50, followed by Phase 2 on August 3, 2026 cutting spreads by 50% (HKD 0.01 to HKD 0.005) for stocks priced HKD 0.50 to HKD 10. Under updated Quotation Rules, allowable continuous-session order",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: HKEX executed a two-phase tick-size reduction across equities, REITs, and equity warrants (excluding ETPs, ETOs, debt, and structured products): Phase 1 on August 4, 2025 cut minimum spreads by 50% (HKD 0.02 to HKD 0.01) for stocks priced HKD 10 to HKD 20 and by 60% (HKD 0.05 to HKD 0.02) for HKD 20 to HKD 50, followed by Phase 2 on August 3, 2026 cutting spreads by 50% (HKD",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14428",
+      "pillar": "volatility_and_tail_risk",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Single-Stock Leveraged ETFs and Underlying Market Quality: Evidence from Samsung Electronics and SK Hynix",
+      "implementation_rule": "Analyzing Korea's May 27, 2026 launch of 2x single-stock leveraged ETFs on Samsung Electronics and SK Hynix using consolidated KRX plus Nextrade (NXT) data—noting NXT captured roughly 28.8% of total domestic trading value in its first year after launching in March 2025—the authors document significant post-listing spikes in Parkinson range volatility (+1.222 percentage points to 5.173% for Samsung Electronics; +2.210 percentage points to 6.050% for SK Hynix) with no persistent abnormal returns. ",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: Analyzing Korea's May 27, 2026 launch of 2x single-stock leveraged ETFs on Samsung Electronics and SK Hynix using consolidated KRX plus Nextrade (NXT) data—noting NXT captured roughly 28.8% of total domestic trading value in its first year after launching in March 2025—the authors document significant post-listing spikes in Parkinson range volatility (+1.222 percentage point",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14429",
+      "pillar": "fee_slippage_and_execution",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Short Selling and the Probability of Informed Trading: Insights from Interlocking Directorate Networks",
+      "implementation_rule": "Using a staggered difference-in-differences design on China A-share stepwise short-selling deregulation (2006 to 2022), Li, Shi, and Sha (2026) demonstrate that lifting short-sale constraints significantly reduces the probability of informed trading (PIN) and adverse selection. The suppressive effect of short selling on informed-trading asymmetry is positively mediated by interlocking directorate network centrality and is strongest among firms with high ownership-control separation, high ownersh",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: Using a staggered difference-in-differences design on China A-share stepwise short-selling deregulation (2006 to 2022), Li, Shi, and Sha (2026) demonstrate that lifting short-sale constraints significantly reduces the probability of informed trading (PIN) and adverse selection. The suppressive effect of short selling on informed-trading asymmetry is positively mediated by in",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14436",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_FUNDING_BASIS",
+      "year": "2026",
+      "title": "State of the Network Issue 335: Ethena and the Mechanics of USDe",
+      "implementation_rule": "Ethena backs USDe by pairing off-exchange custodied long spot crypto (BTC, ETH, and staked ETH) with offsetting short perpetual futures across Binance, Bybit, and OKX, layering ETH staking rewards and liquid stablecoin yields (USDC and BlackRock BUIDL-backed USDtb) on top of funding carry. During the October 2025 flash crash, perpetual funding rates flipped negative and stress-tested USDe yield generation, relying on Ethena's 41.8M USD Reserve Fund held in USDtb to absorb negative-funding drag. ",
+      "key_finding": "CRYPTO_FUNDING_BASIS: Ethena backs USDe by pairing off-exchange custodied long spot crypto (BTC, ETH, and staked ETH) with offsetting short perpetual futures across Binance, Bybit, and OKX, layering ETH staking rewards and liquid stablecoin yields (USDC and BlackRock BUIDL-backed USDtb) on top of funding carry. During the October 2025 flash crash, perpetual funding rates flipped negative and stres",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14437",
+      "pillar": "general_quant_and_other",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "When Will the Next Shock Happen? A Dynamic Framework for Event Probability Estimation",
+      "implementation_rule": "Develops a real-time probabilistic shock-forecasting framework on Bitcoin combining Isolation Forest extreme-return detection, empirical inter-arrival recurrence tables, and a 7-day Hawkes self-exciting kernel fused via logistic regression. Results show positive extreme shocks recur more frequently than negative ones while self-excitation clustering materially sharpens short-run event hazard rates. Out-of-sample Brier scores and log-loss values decline consistently as additional shock arrival hi",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: Develops a real-time probabilistic shock-forecasting framework on Bitcoin combining Isolation Forest extreme-return detection, empirical inter-arrival recurrence tables, and a 7-day Hawkes self-exciting kernel fused via logistic regression. Results show positive extreme shocks recur more frequently than negative ones while self-excitation clustering materially sharpens short",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14438",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Bybit Claims Lowest BTC Slippage on Its Own Q1 Data (Rapid Price Improvement Mechanism Analysis)",
+      "implementation_rule": "Bybit's Q1 2026 execution study reports average BTC/USDT spot slippage of 0.01 bps on 10,000 USD orders, 0.10 bps on 100,000 USD orders, and 1.02 bps on 1,000,000 USD orders, compared with 0.02 to 0.07 bps (10K USD) and 2.35 to 4.15 bps (1M USD) at two peer exchanges, supported by 10.4M USD average executable depth within 5 bps and 15.1M USD within 10 bps. The improvement stems from Bybit's Retail Price Improvement (RPI) pool (launched February 24, 2025), where authorized market makers post insi",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: Bybit's Q1 2026 execution study reports average BTC/USDT spot slippage of 0.01 bps on 10,000 USD orders, 0.10 bps on 100,000 USD orders, and 1.02 bps on 1,000,000 USD orders, compared with 0.02 to 0.07 bps (10K USD) and 2.35 to 4.15 bps (1M USD) at two peer exchanges, supported by 10.4M USD average executable depth within 5 bps and 15.1M USD within 10 bps. The improvement st",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14439",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "OKX API V5 Changelog: Retail Price Improvement (RPI) Order Type, Speedbump, and Spacing Rules",
+      "implementation_rule": "OKX formally migrated its Enhanced Liquidity Program (ELP) to Retail Price Improvement (RPI) with an October 31, 2026 deprecation deadline, introducing ordType rpi, dedicated books-rpi and bbo-rpi-tbt WebSocket channels, and per-instrument spacing fields rpiMinLevel and rpiMinPxBand. Effective August to September 2026, OKX enforced product-specific minimum notional thresholds on RPI maker orders (rejecting undersized orders with error code 54051) and refined spacing checks to reference only the ",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: OKX formally migrated its Enhanced Liquidity Program (ELP) to Retail Price Improvement (RPI) with an October 31, 2026 deprecation deadline, introducing ordType rpi, dedicated books-rpi and bbo-rpi-tbt WebSocket channels, and per-instrument spacing fields rpiMinLevel and rpiMinPxBand. Effective August to September 2026, OKX enforced product-specific minimum notional threshold",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14440",
+      "pillar": "fee_slippage_and_execution",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Coinbase Prime API Changelog: Post-Only Execution, Adaptive PEG Orders, and Live TWAP/VWAP Editing",
+      "implementation_rule": "Between July 2025 and June 2026, Coinbase Prime rolled out POST_ONLY support on LIMIT orders (FIX Tag 18=A with GTC/GTD), live cancel/replace editing of open TWAP and VWAP orders (October 2025), and Adaptive PEG orders (January 2026, with live REST/FIX editing added June 3, 2026). PEG orders dynamically track the best bid/offer using PegOffsetType in price, basis points, or cumulative base depth (offset 0 pegs directly to BBO) with an optional Would-if-Good (wig_level / Tag 8007) threshold for o",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: Between July 2025 and June 2026, Coinbase Prime rolled out POST_ONLY support on LIMIT orders (FIX Tag 18=A with GTC/GTD), live cancel/replace editing of open TWAP and VWAP orders (October 2025), and Adaptive PEG orders (January 2026, with live REST/FIX editing added June 3, 2026). PEG orders dynamically track the best bid/offer using PegOffsetType in price, basis points, or ",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14441",
+      "pillar": "funding_basis_and_carry",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Auto Deleveraging (ADL) Guarantee on BTC, ETH, and BNB USD-M Futures Contracts (2025 Amendment)",
+      "implementation_rule": "Amended on August 15, 2025, Binance expanded its Auto-Deleveraging (ADL) Guarantee ceiling from 4B USDT to 10B USDT in combined open interest across core USD-M contracts. The amendment added BTCUSDC and ETHUSDC perpetuals alongside BTCUSDT, ETHUSDT, and BNBUSDT perpetual and quarterly contracts. Under the guarantee, Binance utilizes each contract's insurance fund to compensate users who incur losses from ADL events while aggregate covered open interest remains below the 10B USDT cap.",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: Amended on August 15, 2025, Binance expanded its Auto-Deleveraging (ADL) Guarantee ceiling from 4B USDT to 10B USDT in combined open interest across core USD-M contracts. The amendment added BTCUSDC and ETHUSDC perpetuals alongside BTCUSDT, ETHUSDT, and BNBUSDT perpetual and quarterly contracts. Under the guarantee, Binance utilizes each contract's insurance fund to compensa",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14442",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_ORDERBOOK_EXEC",
+      "year": "2026",
+      "title": "Bitget Futures: Introduction to Auto-Deleveraging (ADL) Ranking and Risk Mitigation",
+      "implementation_rule": "Details Bitget's ADL engine, which bypasses open-market liquidation orders when the Insurance Fund is depleted and directly matches bankrupt positions against opposite-side accounts ranked by risk-adjusted and leverage-adjusted ROI (profitability multiplied by leverage). Counterparty ADL fills execute at mark price (or the Insurance Fund's bankruptcy price during severe collateral shortfalls) with zero transaction fee and zero order-book slippage, while real-time queue exposure is surfaced via a",
+      "key_finding": "CRYPTO_ORDERBOOK_EXEC: Details Bitget's ADL engine, which bypasses open-market liquidation orders when the Insurance Fund is depleted and directly matches bankrupt positions against opposite-side accounts ranked by risk-adjusted and leverage-adjusted ROI (profitability multiplied by leverage). Counterparty ADL fills execute at mark price (or the Insurance Fund's bankruptcy price during severe coll",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14443",
+      "pillar": "fee_slippage_and_execution",
+      "canonical_theme": "CRYPTO_STATARB_UNLOCKS",
+      "year": "2026",
+      "title": "Weekly Token Unlocks Digest: Feb 23-Mar 1, 2026 - The Shift Toward Deflationary Tokenomics",
+      "implementation_rule": "Examines early-2026 supply-driven underperformance and major cliff overhangs including SUI (USD 41M, 1.13% of circulating supply, already down over 80% from its early-2025 peak) and GRASS (USD 10.5M contributor cliff, 13.15% of circulating supply). Documents a structural 2026 pivot away from uncapped inflation as Aptos (779M circulating APT with 5.19% annualized staking inflation) proposes a 10x gas-fee increase with 100% base-fee burn, permanent Foundation locking of 210M APT, and KPI-linked ec",
+      "key_finding": "CRYPTO_STATARB_UNLOCKS: Examines early-2026 supply-driven underperformance and major cliff overhangs including SUI (USD 41M, 1.13% of circulating supply, already down over 80% from its early-2025 peak) and GRASS (USD 10.5M contributor cliff, 13.15% of circulating supply). Documents a structural 2026 pivot away from uncapped inflation as Aptos (779M circulating APT with 5.19% annualized staking inf",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14444",
+      "pillar": "fee_slippage_and_execution",
+      "canonical_theme": "CRYPTO_STATARB_UNLOCKS",
+      "year": "2026",
+      "title": "Crypto Protocol Annual Revenue Approaches USD 14 Billion: Why Token Buybacks Became Key to Outperformance",
+      "implementation_rule": "Reports that 2026 YTD on-chain protocol revenue reached USD 11.68B (annualizing to USD 13.9B) while protocols deployed over USD 900M into 2026 buybacks, led by Hyperliquid (over USD 505M), Pump.fun (over USD 269M), Uniswap (over USD 56M), Sky (USD 34.08M), and Jupiter (over USD 28M). Among the top 30 revenue-generating protocols with liquid tokens (16 projects), the 12 active buyback tokens averaged +62.2% YTD (median +32.6%, 9 positive) versus -31.6% average (-31.5% median) for the 4 non-buybac",
+      "key_finding": "CRYPTO_STATARB_UNLOCKS: Reports that 2026 YTD on-chain protocol revenue reached USD 11.68B (annualizing to USD 13.9B) while protocols deployed over USD 900M into 2026 buybacks, led by Hyperliquid (over USD 505M), Pump.fun (over USD 269M), Uniswap (over USD 56M), Sky (USD 34.08M), and Jupiter (over USD 28M). Among the top 30 revenue-generating protocols with liquid tokens (16 projects), the 12 acti",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14445",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_STATARB_UNLOCKS",
+      "year": "2026",
+      "title": "IOSG: From Coinbase to Upbit - How a Token Completes the 28-Day Exit-Liquidity Path",
+      "implementation_rule": "Analyzes 207 CEX listing events across 92 unique tokens through mid-May 2026 on Coinbase (45 listings, 67% first-mover rate), Binance Perps (33, 48% first-mover), ByBit (31, 39% first-mover), Bithumb (30, 85% follower), Upbit (27, avg rank 4.44, avg 28-day lag), OKX (22), and Binance Spot (19, 28% first-mover). Finds that 75% of Coinbase and 70% of ByBit listings subsequently list on Binance Perps within an average of 4.9 days (10 of 17 within 0 to 2 days), while tokens that convert from Perps t",
+      "key_finding": "CRYPTO_STATARB_UNLOCKS: Analyzes 207 CEX listing events across 92 unique tokens through mid-May 2026 on Coinbase (45 listings, 67% first-mover rate), Binance Perps (33, 48% first-mover), ByBit (31, 39% first-mover), Bithumb (30, 85% follower), Upbit (27, avg rank 4.44, avg 28-day lag), OKX (22), and Binance Spot (19, 28% first-mover). Finds that 75% of Coinbase and 70% of ByBit listings subsequent",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14446",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_STATARB_UNLOCKS",
+      "year": "2026",
+      "title": "Reviewing 82 Upbit Trading Caution Warnings: Why Korean Retail Speculation Intensifies Near Delisting",
+      "implementation_rule": "Audits all 82 Upbit Trading Caution warnings from March 2022 through December 1, 2026 (surging to 44 in 2026 alone versus 14 in 2025), showing that 82% of resolved cases (59 of 72) terminated in delisting. Because Upbit freezes external deposits upon warning while keeping internal trading open (creating a closed-order-book liquidity island), 24-hour trading volume jumped a median 8.6x over the prior 7-day average (12.1x across 58 cases in 2025-2026). In 2025-2026, 38% (22 of 58) of warned tokens",
+      "key_finding": "CRYPTO_STATARB_UNLOCKS: Audits all 82 Upbit Trading Caution warnings from March 2022 through December 1, 2026 (surging to 44 in 2026 alone versus 14 in 2025), showing that 82% of resolved cases (59 of 72) terminated in delisting. Because Upbit freezes external deposits upon warning while keeping internal trading open (creating a closed-order-book liquidity island), 24-hour trading volume jumped a ",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14447",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_VOL_VRP_KELLY",
+      "year": "2026",
+      "title": "Kelly Criterion and Optimal-f Position Sizing for Crypto Perps (2026)",
+      "implementation_rule": "Modeling a 50% win-rate, 2.0R crypto strategy (full Kelly f* of 25%), TraderMap (2026) shows that 1.0x full Kelly carries roughly a 68% probability of a -30% drawdown, whereas 0.5x Half-Kelly (12.5% risk) retains 75% of maximum geometric growth with about a 34% probability of a -30% drawdown, and 0.25x Quarter-Kelly (6.25% or capped at 1% to 2%) retains roughly 44% of maximum growth while cutting -30% drawdown probability below 8%. The framework enforces a practical live crypto sizing ceiling of",
+      "key_finding": "CRYPTO_VOL_VRP_KELLY: Modeling a 50% win-rate, 2.0R crypto strategy (full Kelly f* of 25%), TraderMap (2026) shows that 1.0x full Kelly carries roughly a 68% probability of a -30% drawdown, whereas 0.5x Half-Kelly (12.5% risk) retains 75% of maximum geometric growth with about a 34% probability of a -30% drawdown, and 0.25x Quarter-Kelly (6.25% or capped at 1% to 2%) retains roughly 44% of maximum",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14448",
+      "pillar": "fee_slippage_and_execution",
+      "canonical_theme": "CRYPTO_PERPDEX_ONCHAIN",
+      "year": "2026",
+      "title": "Hyperliquid Priority Fees Explained: 16M USD Generated in Six Months",
+      "implementation_rule": "Between April 13 and October 6, 2026, Hyperliquid priority fees raised 16.0M USD in HYPE across IOC order priority (7.73M USD), read priority (5.58M USD), and ALO queue priority (2.71M USD), representing 4.7 percent of 339M USD total trading fees and reaching 8.0 percent in early October. Just 7 entities paid 78 percent of all priority fees, with BTC (1.88M USD), ETH (1.19M USD), and HIP-3 equity perps such as xyz:SNDK (624K USD) and xyz:SPCX (540K USD) leading order-priority spend. IOC priority",
+      "key_finding": "CRYPTO_PERPDEX_ONCHAIN: Between April 13 and October 6, 2026, Hyperliquid priority fees raised 16.0M USD in HYPE across IOC order priority (7.73M USD), read priority (5.58M USD), and ALO queue priority (2.71M USD), representing 4.7 percent of 339M USD total trading fees and reaching 8.0 percent in early October. Just 7 entities paid 78 percent of all priority fees, with BTC (1.88M USD), ETH (1.19M",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14449",
+      "pillar": "fee_slippage_and_execution",
+      "canonical_theme": "CRYPTO_PERPDEX_ONCHAIN",
+      "year": "2026",
+      "title": "Drift's Contagion Loop: From Operational Breach to Market Drain",
+      "implementation_rule": "Chaos Labs quantified the April 2026 Drift operational breach at more than 300M USD in total Solana DeFi impact, representing roughly 5.5 percent of Solana TVL, with downstream vault and collateral contagion hitting DeFi Carrot (16.8M USD), PrimeNumber (over 10M USD), deprecated Gauntlet vaults (6.4M USD), Trade Neutral (3.67M USD), Knightrade (3.05M USD), Elemental DeFi (2.92M USD), and Reflect Money (at least 1.95M USD). Across the top 18 non-fraud crypto exploits reviewed, roughly 55 percent ",
+      "key_finding": "CRYPTO_PERPDEX_ONCHAIN: Chaos Labs quantified the April 2026 Drift operational breach at more than 300M USD in total Solana DeFi impact, representing roughly 5.5 percent of Solana TVL, with downstream vault and collateral contagion hitting DeFi Carrot (16.8M USD), PrimeNumber (over 10M USD), deprecated Gauntlet vaults (6.4M USD), Trade Neutral (3.67M USD), Knightrade (3.05M USD), Elemental DeFi (2",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14450",
+      "pillar": "crash_regime_and_trend",
+      "canonical_theme": "CRYPTO_PERPDEX_ONCHAIN",
+      "year": "2026",
+      "title": "Best Perps DEXs in 2026: Microstructure, Volume, and Open Interest",
+      "implementation_rule": "DefiLlama data as of September 2026 shows decentralized perp liquidity consolidating across four distinct architectures: Hyperliquid's custom L1 CLOB led with 225B USD 30-day volume, 8.83B USD open interest, and 5.37T USD cumulative volume across 350-plus markets; Aster's multi-chain CLOB ranked second at 69.6B USD 30-day volume and 1.42B USD open interest with 0.035 percent pro taker fees. Lighter's Ethereum zk-SNARK CLOB recorded 54.3B USD 30-day volume and 844M USD open interest with zero ret",
+      "key_finding": "CRYPTO_PERPDEX_ONCHAIN: DefiLlama data as of September 2026 shows decentralized perp liquidity consolidating across four distinct architectures: Hyperliquid's custom L1 CLOB led with 225B USD 30-day volume, 8.83B USD open interest, and 5.37T USD cumulative volume across 350-plus markets; Aster's multi-chain CLOB ranked second at 69.6B USD 30-day volume and 1.42B USD open interest with 0.035 percen",
+      "source": "SURVEY"
+    },
+    {
+      "id": "SV-CRYPTO-14451",
+      "pillar": "fee_slippage_and_execution",
+      "canonical_theme": "CRYPTO_PERPDEX_ONCHAIN",
+      "year": "2026",
+      "title": "Ethereum PropAMMs: Today and Tomorrow",
+      "implementation_rule": "Proprietary AMMs (PropAMMs) grew to 5 to 10 percent of Ethereum mainnet swap volume by September 2026 (Fermi 280.17M USD and Metric 177.89M USD versus Uniswap 6.0B USD during September 14 to 20), trailing Solana where PropAMMs (BisonFi 2.8B USD, HumidiFi 1.8B USD, Tessera V 1.0B USD) captured roughly 40 percent of major-venue volume. On Ethereum, Titan's PropAMM API—also adopted by Quasar and BuilderNet—combines maker priority, conditional inclusion, and a 50 ms freshness speed bump to eliminate",
+      "key_finding": "CRYPTO_PERPDEX_ONCHAIN: Proprietary AMMs (PropAMMs) grew to 5 to 10 percent of Ethereum mainnet swap volume by September 2026 (Fermi 280.17M USD and Metric 177.89M USD versus Uniswap 6.0B USD during September 14 to 20), trailing Solana where PropAMMs (BisonFi 2.8B USD, HumidiFi 1.8B USD, Tessera V 1.0B USD) captured roughly 40 percent of major-venue volume. On Ethereum, Titan's PropAMM API—also ad",
       "source": "SURVEY"
     }
   ]

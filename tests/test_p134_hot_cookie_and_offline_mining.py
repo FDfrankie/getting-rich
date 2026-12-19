@@ -79,7 +79,7 @@ def test_offline_cooldown_prescreen_cycle_mines_and_enqueues_to_sqlite(monkeypat
         candidate_expressions=["ts_decay_linear(-group_rank(returns, industry), 4)"],
         min_local_sharpe=0.70,
     )
-    assert "AMR" not in summary["per_region"]
+    assert "USA" in summary["per_region"] and "CHN" in summary["per_region"]
     assert summary["panels_ready"] == 2
     assert summary["accepted"] >= 1
     assert summary["enqueued"] >= 1

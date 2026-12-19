@@ -57,21 +57,32 @@ class TestBrainSubmitPatch(unittest.TestCase):
             sess.post.side_effect = [auth_resp, sub_resp, sub_resp]
             c = BrainClient(email="u@example.com", password="pw", session=sess)
             c.quota_db_path = os.path.join(td, "q.db")
+            prev_cap = os.environ.get("BRAIN_MAX_DAILY_SUBMISSIONS")
+            prev_roll = os.environ.get("BRAIN_ROLLOUT_DAILY_CAP")
+            os.environ["BRAIN_MAX_DAILY_SUBMISSIONS"] = "2"
+            os.environ.pop("BRAIN_ROLLOUT_DAILY_CAP", None)
+            try:
+                r1 = c.submit_alpha("alpha_1", max_daily_submissions=2)
+                self.assertTrue(r1["success"])
+                self.assertEqual(r1["status"], "SUBMITTED")
 
-            r1 = c.submit_alpha("alpha_1")
-            self.assertTrue(r1["success"])
-            self.assertEqual(r1["status"], "SUBMITTED")
+                r2 = c.submit_alpha("alpha_2", max_daily_submissions=2)
+                self.assertTrue(r2["success"])
+                self.assertEqual(r2["status"], "SUBMITTED")
 
-            r2 = c.submit_alpha("alpha_2")
-            self.assertTrue(r2["success"])
-            self.assertEqual(r2["status"], "SUBMITTED")
-
-            r3 = c.submit_alpha("alpha_3")
-            self.assertFalse(r3["success"])
-            self.assertEqual(r3["status"], "DAILY_QUOTA_REACHED")
-            self.assertEqual(r3["daily_limit"], 2)
-            self.assertEqual(r3["submitted_today"], 2)
-            self.assertEqual(sess.post.call_count, 3)
+                r3 = c.submit_alpha("alpha_3", max_daily_submissions=2)
+                self.assertFalse(r3["success"])
+                self.assertEqual(r3["status"], "DAILY_QUOTA_REACHED")
+                self.assertEqual(r3["daily_limit"], 2)
+                self.assertEqual(r3["submitted_today"], 2)
+                self.assertEqual(sess.post.call_count, 3)
+            finally:
+                if prev_cap is None:
+                    os.environ.pop("BRAIN_MAX_DAILY_SUBMISSIONS", None)
+                else:
+                    os.environ["BRAIN_MAX_DAILY_SUBMISSIONS"] = prev_cap
+                if prev_roll is not None:
+                    os.environ["BRAIN_ROLLOUT_DAILY_CAP"] = prev_roll
 
     def test_submit_alpha_blocked_when_is_check_fails_or_low_margin(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:

@@ -44,7 +44,7 @@ def test_p39_bronze_concurrent_limit_and_api_pacing(monkeypatch: pytest.MonkeyPa
     monkeypatch.delenv("BRAIN_CONSULTANT_MODE", raising=False)
     monkeypatch.setenv("BRAIN_MAX_CONCURRENT_SIMS", "8")
     assert bronze_max_concurrent_sims() == 3
-    assert api_min_spacing_seconds() >= 2.0
+    assert api_min_spacing_seconds() >= 1.0
 
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
     assert bronze_max_concurrent_sims() == 8

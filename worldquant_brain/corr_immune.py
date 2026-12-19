@@ -1,6 +1,8 @@
 """Core-signal skeleton normalization, cross-region field validation, and correlation immunity tracker."""
 from __future__ import annotations
 
+import logging
+_logger = logging.getLogger(__name__)
 import json
 import os
 import re
@@ -290,8 +292,8 @@ def load_region_field_index(
                             if fl_low:
                                 rset.add(fl_low)
                                 global_field_regions.setdefault(fl_low, set()).add(ru)
-        except Exception:
-            pass
+        except Exception as _silent_exc:
+            _logger.debug("Suppressed %s at corr_immune.py:293: %s", type(_silent_exc).__name__, _silent_exc)
 
     if cache_path is None:
         live_cat = state_dir / "brain_live_catalog_full.json.gz"
@@ -311,8 +313,8 @@ def load_region_field_index(
                             freg = str(item.get("region") or "").strip().upper()
                             if fid and freg:
                                 global_field_regions.setdefault(fid, set()).add(freg)
-            except Exception:
-                pass
+            except Exception as _silent_exc:
+                _logger.debug("Suppressed %s at corr_immune.py:314: %s", type(_silent_exc).__name__, _silent_exc)
 
     quarantined: set[tuple[str, str]] = set()
     if db_path and str(db_path) != ":memory:" and Path(db_path).exists():
@@ -326,8 +328,8 @@ def load_region_field_index(
                         parts = str(qkey or "").split(":", 2)
                         if len(parts) == 3:
                             quarantined.add((parts[1].strip().upper(), parts[2].strip().lower()))
-        except Exception:
-            pass
+        except Exception as _silent_exc:
+            _logger.debug("Suppressed %s at corr_immune.py:329: %s", type(_silent_exc).__name__, _silent_exc)
 
     result = {
         "fields_by_region": fields_by_region,
@@ -410,8 +412,8 @@ class CorrImmuneTracker:
                     sr = str(parsed.get("region") or "").strip().upper()
                     if sr and sr not in ("UNK", "UNKNOWN", "NONE"):
                         return sr
-            except Exception:
-                pass
+            except Exception as _silent_exc:
+                _logger.debug("Suppressed %s at corr_immune.py:413: %s", type(_silent_exc).__name__, _silent_exc)
         fb = str(fallback or "").strip().upper()
         return fb if fb else "ANY"
 
@@ -463,8 +465,8 @@ class CorrImmuneTracker:
                 if len(_TRACKER_SNAP_CACHE) >= 16:
                     _TRACKER_SNAP_CACHE.clear()
                 _TRACKER_SNAP_CACHE[ckey] = (time.monotonic(), snap)
-        except Exception:
-            pass
+        except Exception as _silent_exc:
+            _logger.debug("Suppressed %s at corr_immune.py:466: %s", type(_silent_exc).__name__, _silent_exc)
 
     def _load_from_conn(self, conn: sqlite3.Connection) -> None:
         tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -601,8 +603,10 @@ class CorrImmuneTracker:
             return True, f"REPEAT_FAILED_CORR_NEUT({neut_u}:{fails})"
         has_orthog = has_orthogonalization_op(expr)
         if not is_rescue:
-            if fails >= 1 and not ("vector_neut(" in str(expr or "").lower()):
+            if fails >= 1 and not ("vector_neut(" in low_e):
                 return True, f"CORE_FAILED_CORR({fails})"
+        elif fails >= 1 and not has_struct_orth and not novel_neut:
+            return True, f"RESCUE_COSMETIC_CORR_CLONE({fails})"
         if fails >= 2:
             if "vector_neut(" not in str(expr or "").lower() and not novel_neut:
                 return True, f"COSMETIC_CORR_CLONE({fails})"

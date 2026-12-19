@@ -386,8 +386,8 @@ class CrossSectionalStatArbRunner:
             if tmp_path.exists():
                 try:
                     tmp_path.unlink()
-                except OSError:
-                    pass
+                except OSError as _silent_exc:
+                    _logger.debug("Suppressed %s at cross_sectional_crypto_alpha.py:389: %s", type(_silent_exc).__name__, _silent_exc)
 
     def maybe_rebalance(
         self,
@@ -487,8 +487,8 @@ class CrossSectionalStatArbRunner:
                         if _cand > 0.0 and np.isfinite(_cand):
                             px = _cand
                             break
-                except Exception:
-                    pass
+                except Exception as _silent_exc:
+                    _logger.debug("Suppressed %s at cross_sectional_crypto_alpha.py:490: %s", type(_silent_exc).__name__, _silent_exc)
             if px <= 0.0 or not np.isfinite(px):
                 continue
             live_prices[sym] = px
@@ -849,16 +849,16 @@ class CrossSectionalStatArbRunner:
                             derived_px = entry_px + (upnl_val / qty) * (1.0 if is_long else -1.0)
                             if np.isfinite(derived_px) and derived_px > 0.0:
                                 mark_px = derived_px
-                    except (TypeError, ValueError):
-                        pass
+                    except (TypeError, ValueError) as _silent_exc:
+                        _logger.debug("Suppressed %s at cross_sectional_crypto_alpha.py:852: %s", type(_silent_exc).__name__, _silent_exc)
             if mark_px <= 0.0 and hasattr(adapter, "fetch_ticker"):
                 try:
                     tk = adapter.fetch_ticker(ns) or {}
                     tk_px = float(tk.get("markPrice") or tk.get("last") or tk.get("close") or 0.0)
                     if np.isfinite(tk_px) and tk_px > 0.0:
                         mark_px = tk_px
-                except Exception:
-                    pass
+                except Exception as _silent_exc:
+                    _logger.debug("Suppressed %s at cross_sectional_crypto_alpha.py:860: %s", type(_silent_exc).__name__, _silent_exc)
             if not np.isfinite(mark_px) or mark_px <= 0.0:
                 continue
             ret = ((mark_px - entry_px) / entry_px) if is_long else ((entry_px - mark_px) / entry_px)

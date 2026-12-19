@@ -73,8 +73,8 @@ def _load_mtf_structure_defaults() -> dict[str, bool]:
             _d = _j.loads(_ap.read_text(encoding="utf-8")).get("mtf_structure_defaults")
             if isinstance(_d, dict):
                 return {str(k): bool(v) for k, v in _d.items()}
-    except Exception:
-        pass
+    except Exception as _mtf_exc:
+        _logger.debug("mtf_structure_defaults load skipped: %s", _mtf_exc)
     return {}
 
 
@@ -944,8 +944,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     _elapsed_s = (datetime.now(timezone.utc) - _c_dt.astimezone(timezone.utc)).total_seconds()
                     if _elapsed_s < (_ttl_min * 60.0):
                         return True
-                except Exception:
-                    pass
+                except Exception as _ttl_exc:
+                    _logger.debug("pending order ttl parse skipped: %s", _ttl_exc)
             if hasattr(adapter, "cancel_order") and (ex_oid or cid):
                 cancel_exc_msg = ""
                 cancel_res: Any = None
@@ -1433,6 +1433,9 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     _pyramider = FloatingProfitPyramider()
                 _oi_flush = float(curr.get("oi_flush_pct", 0.0) or 0.0) if hasattr(curr, "get") else 0.0
                 _skew_z = float(curr.get("skew_25d_zscore", 0.0) or 0.0) if hasattr(curr, "get") else 0.0
+                _fr_8h = float((curr.get("funding_rate_8h") if curr.get("funding_rate_8h") is not None else curr.get("funding_rate", 0.0)) or 0.0) if hasattr(curr, "get") else 0.0
+                if not math.isfinite(_fr_8h):
+                    _fr_8h = 0.0
                 _ext_comm = max(0.0, float(getattr(self, "_external_committed_margin_usdt", 0.0) or 0.0))
                 _pdec = _pyramider.evaluate(
                     mark_px=current_price,
@@ -1443,6 +1446,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     oi_flush_pct=_oi_flush,
                     skew_25d_zscore=_skew_z,
                     committed_margin_usdt=_ext_comm,
+                    funding_rate_8h=_fr_8h,
                 )
                 self._peak_favorable_px = _pstate.peak_favorable_px
                 if _pdec["action"] == "DELEVERAGE" and float(_pdec["delta_qty"]) >= _min_qty:
@@ -1461,6 +1465,11 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     _add_qty = float(_pdec["delta_qty"])
                     _pyr_max_lev = float(getattr(_pyramider.cfg, "max_leverage", 6.2) or 6.2)
                     if current_price > 0:
+                        _p444_pyr_tot_lev = max(0.5, float(os.getenv("CRYPTO_PYRAMID_MAX_TOTAL_LEVERAGE", "2.5") or "2.5"))
+                        _p444_eq = max(0.0, float(self.balance_usdt or 0.0))
+                        _p444_cur_notional = float(self.position) * float(current_price)
+                        _p444_rem_notional = max(0.0, (_p444_eq * _p444_pyr_tot_lev) - _p444_cur_notional)
+                        _add_qty = min(_add_qty, _p444_rem_notional / current_price)
                         if max_notional_usdt is not None:
                             _add_qty = min(_add_qty, max(0.0, float(max_notional_usdt) / current_price))
                         if free_balance_usdt is not None and float(free_balance_usdt) >= 0:
@@ -1479,8 +1488,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                                 self.exchange_liq_price = _lp_liq
                                                 _ex_liq = _lp_liq
                                                 break
-                                except Exception:
-                                    pass
+                                except Exception as _liq_exc:
+                                    _logger.debug("exchange liquidation price fetch skipped: %s", _liq_exc)
                             _liq_chk = self.risk_manager.verify_exchange_liquidation_price(
                                 entry_price=float(getattr(self, "entry_price", current_price) or current_price),
                                 stop_loss_price=float(getattr(self, "active_stop_loss", current_price * 1.08) or (current_price * 1.08)),

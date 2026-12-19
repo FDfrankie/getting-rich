@@ -94,6 +94,22 @@ def _strip_outer_neg_parens(expr: str) -> str:
     return f"-({expr})"
 
 
+def _pick_distinct_2x_neut(preferred: str, current_neut: str, reg_u: str) -> str:
+    cur_u = str(current_neut or "").strip().upper()
+    pref_u = str(preferred or "").strip().upper()
+    if pref_u and pref_u != cur_u:
+        return pref_u
+    pool = (
+        ("STATISTICAL", "SLOW_AND_FAST", "CROWDING", "FAST", "REVERSION_AND_MOMENTUM")
+        if reg_u in {"USA", "GBR", "EUR", "JPN", "KOR", "TWN"}
+        else ("CROWDING", "FAST", "REVERSION_AND_MOMENTUM", "STATISTICAL", "SLOW_AND_FAST")
+    )
+    for cand in pool:
+        if cand != cur_u:
+            return cand
+    return pref_u or "CROWDING"
+
+
 def build_near_miss_rescue_mutations(
     expression: str,
     *,
@@ -102,6 +118,7 @@ def build_near_miss_rescue_mutations(
     turnover: float = 0.20,
     fail_reason: str = "",
     region: str = "USA",
+    current_neutralization: str = "",
 ) -> list[dict[str, Any]]:
     """Generate targeted BRAIN playbook rescue mutations for NEAR_MISS, FAILED_CHECKS/CORR, high-TO PENDING, and strong-negative sign-flip gems."""
     expr = str(expression or "").strip()
@@ -109,6 +126,7 @@ def build_near_miss_rescue_mutations(
     fit_val = _safe_float(fitness, 0.0)
     tvr_val = _safe_float(turnover, 0.0)
     reg_u = str(region or "USA").strip().upper() or "USA"
+    cur_neut_u = str(current_neutralization or "").strip().upper()
     if not expr:
         return []
     out: list[dict[str, Any]] = []
@@ -212,11 +230,18 @@ def build_near_miss_rescue_mutations(
 
     if "OLD_SIMULATION" in reason_u:
         if is_corr_fail:
-            old_neut = "STATISTICAL" if reg_u in {"USA", "GBR", "EUR", "JPN"} else "CROWDING"
+            old_pref = "STATISTICAL" if reg_u in {"USA", "GBR", "EUR", "JPN"} else "CROWDING"
+            old_neut = _pick_distinct_2x_neut(old_pref, cur_neut_u, reg_u)
+            old_core = (
+                expr
+                if "vector_neut(" in expr.lower()
+                else f"vector_neut(winsorize(rank(({expr})), std=3.0), rank(returns))"
+            )
+            old_expr = f"ts_decay_linear(({old_core}), 6)" if "ts_decay_linear(" not in old_core.lower() else old_core
             out.append(
                 {
                     "strategy": "old_sim_fresh_decorr_resim",
-                    "expression": f"ts_decay_linear(({expr}), 6)" if "ts_decay_linear(" not in expr else expr,
+                    "expression": old_expr,
                     "neutralization": old_neut,
                     "decay": 6,
                     "truncation": 0.04,
@@ -226,30 +251,48 @@ def build_near_miss_rescue_mutations(
             out.append({"strategy": "old_sim_fresh_resim", "expression": expr})
 
     if "CLUSTER" in reason_u:
-        cl_neut = "STATISTICAL" if reg_u in {"USA", "GBR", "EUR", "JPN"} else "CROWDING"
+        cl_pref = "STATISTICAL" if reg_u in {"USA", "GBR", "EUR", "JPN"} else "CROWDING"
+        cl_neut = _pick_distinct_2x_neut(cl_pref, cur_neut_u, reg_u)
+        cl_core = (
+            expr
+            if "vector_neut(" in expr.lower()
+            else f"vector_neut(winsorize(rank(({expr})), std=3.0), rank(ts_sum(returns, 20)))"
+        )
+        cl_expr = f"ts_decay_linear(({cl_core}), 8)" if "ts_decay_linear(" not in cl_core.lower() else cl_core
         out.append(
             {
                 "strategy": "corr_cluster_stat_decay8",
-                "expression": f"ts_decay_linear(({expr}), 8)" if "ts_decay_linear(" not in expr else expr,
+                "expression": cl_expr,
                 "neutralization": cl_neut,
+                "decay": 8,
                 "truncation": 0.04,
             }
         )
 
     if is_corr_fail:
-        corr_neut = "STATISTICAL" if reg_u in {"USA", "GBR", "EUR", "JPN"} else "CROWDING"
+        corr_pref = "STATISTICAL" if reg_u in {"USA", "GBR", "EUR", "JPN"} else "CROWDING"
+        corr_neut = _pick_distinct_2x_neut(corr_pref, cur_neut_u, reg_u)
         out.append({"strategy": "corr_neut_ortho", "expression": expr, "neutralization": corr_neut})
         if reg_u in {"USA", "EUR", "GBR", "JPN", "KOR", "TWN"}:
-            out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": "SLOW_AND_FAST"})
+            rt_pref = "SLOW_AND_FAST"
         elif reg_u == "GLB":
-            out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": "FAST"})
+            rt_pref = "FAST"
         elif reg_u in {"ASI", "IND", "CHN"}:
-            out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": "REVERSION_AND_MOMENTUM"})
-        if "regression_neut(" not in expr:
+            rt_pref = "REVERSION_AND_MOMENTUM"
+        else:
+            rt_pref = ""
+        if rt_pref:
+            rt_neut = _pick_distinct_2x_neut(rt_pref, cur_neut_u, reg_u)
+            if rt_neut != corr_neut:
+                out.append({"strategy": "corr_neut_risk_theme", "expression": expr, "neutralization": rt_neut})
+        from worldquant_brain.shared_constants import get_orthogonal_operator
+
+        _orth_op = get_orthogonal_operator()
+        if f"{_orth_op}(" not in expr and "regression_neut(" not in expr:
             out.append(
                 {
                     "strategy": "corr_regneut_adv20",
-                    "expression": f"group_neutralize(regression_neut(winsorize(rank({expr}), std=3.0), rank(log(adv20 + 1.0))), industry)",
+                    "expression": f"group_neutralize({_orth_op}(winsorize(rank({expr}), std=3.0), rank(log(adv20 + 1.0))), industry)",
                     "neutralization": corr_neut,
                     "truncation": 0.04,
                 }
@@ -273,7 +316,8 @@ def build_near_miss_rescue_mutations(
                 }
             )
         if "vector_neut(vector_neut(" not in expr:
-            _dbl_neut = "REVERSION_AND_MOMENTUM" if corr_neut == "CROWDING" else corr_neut
+            _dbl_pref = "REVERSION_AND_MOMENTUM" if corr_neut == "CROWDING" else corr_neut
+            _dbl_neut = _pick_distinct_2x_neut(_dbl_pref, cur_neut_u, reg_u)
             out.append(
                 {
                     "strategy": "corr_double_vneut_mom_vol",
@@ -451,7 +495,8 @@ def load_near_miss_rescue_batch(
         flat_selected: list[tuple[str, str, dict[str, Any]]] = []
         for expr, sh, fit, tv, reg, st, base_sett in src_rows:
             reg_u = str(reg or "USA").strip().upper() or "USA"
-            for mut in build_near_miss_rescue_mutations(expr, sharpe=sh, fitness=fit, turnover=tv, fail_reason=st, region=reg_u):
+            _cur_neut = str((base_sett or {}).get("neutralization") or "").strip().upper() if isinstance(base_sett, dict) else ""
+            for mut in build_near_miss_rescue_mutations(expr, sharpe=sh, fitness=fit, turnover=tv, fail_reason=st, region=reg_u, current_neutralization=_cur_neut):
                 m_expr = str(mut.get("expression") or "").strip()
                 if not m_expr:
                     continue

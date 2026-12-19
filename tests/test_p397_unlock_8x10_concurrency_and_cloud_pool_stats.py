@@ -15,8 +15,8 @@ if str(ROOT) not in sys.path:
 def test_p397_miner_service_concurrency_defaults() -> None:
     src = (ROOT / "worldquant_brain" / "miner_service.py").read_text(encoding="utf-8-sig")
     assert 'os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "8") or "8"' in src
-    assert "_init_cap = min(6, _max_ms_cap)" in src
-    assert "_max_full_inflight = max(2, (dispatch_cap * 3) // 4) if dispatch_cap >= 3 else 1" in src
+    assert "_init_cap = min(4, _max_ms_cap)" in src or "_init_cap = min(6, _max_ms_cap)" in src
+    assert "_max_full_inflight = max(3, (dispatch_cap * 3) // 4) if dispatch_cap >= 4 else max(2, dispatch_cap - 1)" in src or "_max_full_inflight = max(2, (dispatch_cap * 3) // 4) if dispatch_cap >= 3 else 1" in src
 
 
 def test_p397_cloud_ai_pool_summary_and_formatting(tmp_path: Path) -> None:

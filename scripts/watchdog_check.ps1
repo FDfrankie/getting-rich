@@ -182,6 +182,32 @@ try {
                 } catch {}
             }
         }
+        $p462Tag = "P462_BRAIN_MINER_STALE_HEARTBEAT_MONITOR"
+        $brainStatusFile = "$dir\data_persistence\brain_pending_status.json"
+        if (-not $isDryRun -and (Test-Path $brainStatusFile) -and $null -ne $activeProc.CreationDate) {
+            $brainCooldownActive = $false
+            if (Test-Path $authStatePath) {
+                try {
+                    $bAuthObj = Get-Content -Path $authStatePath -Raw -Encoding UTF8 | ConvertFrom-Json
+                    $bBioReq = [bool]($bAuthObj.biometrics_required)
+                    $bBlockedDt = Parse-UtcTimestamp ([string]$bAuthObj.auth_429_blocked_until_utc)
+                    if ($bBioReq -or ($null -ne $bBlockedDt -and $bBlockedDt -gt [DateTimeOffset]::UtcNow)) {
+                        $brainCooldownActive = $true
+                    }
+                } catch {}
+            }
+            if (-not $brainCooldownActive) {
+                $brainStatusAge = ((Get-Date) - (Get-Item $brainStatusFile).LastWriteTime).TotalSeconds
+                $minerUptimeSec = ((Get-Date) - $activeProc.CreationDate).TotalSeconds
+                if ($brainStatusAge -gt 2700 -and $minerUptimeSec -gt 600) {
+                    Write-Audit "P462_STALE_BRAIN_MINER brain_pending_status.json (age=$([int]$brainStatusAge)s > 2700s, uptime=$([int]$minerUptimeSec)s) -> recycling hung Quant_BrainMiner"
+                    $minerProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+                    Start-Sleep -Seconds 2
+                    Start-ScheduledTask -TaskName "Quant_BrainMiner" -ErrorAction SilentlyContinue
+                    Write-Audit "RESTARTED Quant_BrainMiner (P462 stale heartbeat recovery)"
+                }
+            }
+        }
     }
 } catch {
     Write-Audit "ERR BrainMiner watchdog: $($_.Exception.Message)"

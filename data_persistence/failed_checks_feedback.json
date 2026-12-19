@@ -1,20 +1,298 @@
 {
   "schema_version": "1.1",
-  "updated_at_utc": "2026-12-18T21:35:47.815845+00:00",
-  "updated_at_taipei": "2026-12-19 05:35:47+08:00",
+  "updated_at_utc": "2026-12-19T08:00:16.133638+00:00",
+  "updated_at_taipei": "2026-12-19 16:00:16+08:00",
   "source_db": "C:\\quant_envs\\state\\alpha_vault.db",
   "failure_code_counts": {
-    "PROD_CORRELATION": 80,
-    "CLUSTER_TEST": 19,
-    "OLD_SIMULATION": 19,
+    "PROD_CORRELATION": 61,
+    "CLUSTER_TEST": 17,
+    "OLD_SIMULATION": 17,
     "SELF_CORRELATION": 16,
     "HIGH_TURNOVER": 16,
-    "IS_LADDER_SHARPE": 3,
-    "LOW_2Y_SHARPE": 2,
-    "LOW_SUB_UNIVERSE_SHARPE": 2,
-    "LOW_ROBUST_UNIVERSE_SHARPE": 1
+    "IS_LADDER_SHARPE": 6,
+    "LOW_DURATION": 5,
+    "CONCENTRATED_WEIGHT": 4,
+    "LOW_2Y_SHARPE": 3,
+    "LOW_SUB_UNIVERSE_SHARPE": 1
   },
   "recent_failures": [
+    {
+      "alpha_id": "rKNb6pO8",
+      "status": "FAILED_CHECKS",
+      "region": "JPN",
+      "settings": {
+        "decay": 4,
+        "delay": 1,
+        "instrumentType": "EQUITY",
+        "language": "FASTEXPR",
+        "maxTrade": "ON",
+        "nanHandling": "ON",
+        "neutralization": "SUBINDUSTRY",
+        "pasteurization": "ON",
+        "region": "JPN",
+        "simulationMode": "FULL",
+        "truncation": 0.08,
+        "unitHandling": "VERIFY",
+        "universe": "TOP1600",
+        "visualization": false
+      },
+      "dataset_id": "near_miss_rescue_corr_breaker_vneut",
+      "sharpe": 3.94,
+      "fitness": 7.34,
+      "turnover": 0.1617,
+      "margin": 0.006941,
+      "prod_corr": null,
+      "self_corr": null,
+      "expression": "vector_neut((ts_target_tvr_decay(ts_decay_linear(-(group_neutralize(tanh(ts_zscore(ts_backfill(fnd109_quantitative_target_score, 60), 20)), subindustry)), 6), lambda_min=0, lambda_max=1, target_tvr=0.14)), rank(returns))",
+      "failed_codes": [
+        "LOW_DURATION",
+        "IS_LADDER_SHARPE",
+        "CONCENTRATED_WEIGHT"
+      ],
+      "remediation_hints": [
+        "Extend smoothing window via ts_decay_linear(..., 6..12) or fundamental ts_backfill.",
+        "Inspect time-period stability and tighten lookback windows to stabilize sub-period Sharpe.",
+        "Lower truncation to 0.03-0.05 and wrap outer rank()/group_rank()/winsorize(std=3)."
+      ],
+      "raw_reason": "未通過 WorldQuant BRAIN 提交前檢核: CONCENTRATED_WEIGHT=FAIL (value=0.275614); IS_LADDER_SHARPE=FAIL (value=0.0); LOW_DURATION=FAIL (value=26) | SUBMISSION_CHECK_FAILED:未通過 WorldQuant BRAIN 提交前檢核: CONCENTRATED_WEIGHT=FAIL (value=0.275614); IS_LADDER_SHARPE=FAIL (value=0.0); LOW_DURATION=FAIL (value=26)",
+      "updated_at": "2026-12-18T23:58:47.035993+00:00"
+    },
+    {
+      "alpha_id": "XgvkwmbX",
+      "status": "FAILED_CHECKS",
+      "region": "JPN",
+      "settings": {
+        "decay": 4,
+        "delay": 1,
+        "instrumentType": "EQUITY",
+        "language": "FASTEXPR",
+        "maxTrade": "ON",
+        "nanHandling": "ON",
+        "neutralization": "SUBINDUSTRY",
+        "pasteurization": "ON",
+        "region": "JPN",
+        "simulationMode": "FULL",
+        "truncation": 0.08,
+        "unitHandling": "VERIFY",
+        "universe": "TOP1600",
+        "visualization": false
+      },
+      "dataset_id": "near_miss_rescue_corr_breaker_vneut",
+      "sharpe": 3.94,
+      "fitness": 7.34,
+      "turnover": 0.1616,
+      "margin": 0.006944,
+      "prod_corr": null,
+      "self_corr": 0.0,
+      "expression": "vector_neut((ts_decay_linear(-(group_neutralize(tanh(ts_zscore(ts_backfill(fnd109_quantitative_target_score, 60), 20)), subindustry)), 6)), rank(returns))",
+      "failed_codes": [
+        "LOW_DURATION",
+        "IS_LADDER_SHARPE",
+        "CONCENTRATED_WEIGHT"
+      ],
+      "remediation_hints": [
+        "Extend smoothing window via ts_decay_linear(..., 6..12) or fundamental ts_backfill.",
+        "Inspect time-period stability and tighten lookback windows to stabilize sub-period Sharpe.",
+        "Lower truncation to 0.03-0.05 and wrap outer rank()/group_rank()/winsorize(std=3)."
+      ],
+      "raw_reason": "未通過 WorldQuant BRAIN 提交前檢核: CONCENTRATED_WEIGHT=FAIL (value=0.275614); IS_LADDER_SHARPE=FAIL (value=0.0); LOW_DURATION=FAIL (value=26) | SUBMISSION_CHECK_FAILED:未通過 WorldQuant BRAIN 提交前檢核: CONCENTRATED_WEIGHT=FAIL (value=0.275614); IS_LADDER_SHARPE=FAIL (value=0.0); LOW_DURATION=FAIL (value=26)",
+      "updated_at": "2026-12-18T23:56:52.902719+00:00"
+    },
+    {
+      "alpha_id": "gJgmqkQl",
+      "status": "FAILED_CHECKS",
+      "region": "JPN",
+      "settings": {
+        "decay": 4,
+        "delay": 1,
+        "instrumentType": "EQUITY",
+        "language": "FASTEXPR",
+        "maxTrade": "ON",
+        "nanHandling": "ON",
+        "neutralization": "SUBINDUSTRY",
+        "pasteurization": "ON",
+        "region": "JPN",
+        "simulationMode": "FULL",
+        "truncation": 0.08,
+        "unitHandling": "VERIFY",
+        "universe": "TOP1600",
+        "visualization": false
+      },
+      "dataset_id": "near_miss_rescue_corr_breaker_vneut",
+      "sharpe": 3.96,
+      "fitness": 7.38,
+      "turnover": 0.161,
+      "margin": 0.006953,
+      "prod_corr": null,
+      "self_corr": 0.0,
+      "expression": "vector_neut((ts_decay_linear(ts_decay_linear(-(group_neutralize(tanh(ts_zscore(ts_backfill(fnd109_quantitative_target_score, 60), 20)), subindustry)), 6), 8)), rank(returns))",
+      "failed_codes": [
+        "LOW_DURATION",
+        "IS_LADDER_SHARPE",
+        "CONCENTRATED_WEIGHT"
+      ],
+      "remediation_hints": [
+        "Extend smoothing window via ts_decay_linear(..., 6..12) or fundamental ts_backfill.",
+        "Inspect time-period stability and tighten lookback windows to stabilize sub-period Sharpe.",
+        "Lower truncation to 0.03-0.05 and wrap outer rank()/group_rank()/winsorize(std=3)."
+      ],
+      "raw_reason": "未通過 WorldQuant BRAIN 提交前檢核: CONCENTRATED_WEIGHT=FAIL (value=0.275641); IS_LADDER_SHARPE=FAIL (value=0.0); LOW_DURATION=FAIL (value=26) | SUBMISSION_CHECK_FAILED:未通過 WorldQuant BRAIN 提交前檢核: CONCENTRATED_WEIGHT=FAIL (value=0.275641); IS_LADDER_SHARPE=FAIL (value=0.0); LOW_DURATION=FAIL (value=26)",
+      "updated_at": "2026-12-18T23:56:35.800874+00:00"
+    },
+    {
+      "alpha_id": "KP5wwZWN",
+      "status": "FAILED_CORR",
+      "region": "IND",
+      "settings": {
+        "decay": 4,
+        "delay": 1,
+        "instrumentType": "EQUITY",
+        "language": "FASTEXPR",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "neutralization": "STATISTICAL",
+        "pasteurization": "ON",
+        "region": "IND",
+        "simulationMode": "FULL",
+        "truncation": 0.05,
+        "unitHandling": "VERIFY",
+        "universe": "TOP500",
+        "visualization": false
+      },
+      "dataset_id": "fundamental90_x_pv1",
+      "sharpe": 3.43,
+      "fitness": 3.22,
+      "turnover": 0.1805,
+      "margin": 0.00176,
+      "prod_corr": null,
+      "self_corr": null,
+      "expression": "group_zscore(ts_av_diff(ts_backfill(fnd90_qes_gamef_earnigs_timeliness, 60), 63) - ts_av_diff(ts_backfill(cap, 60), 40), industry)",
+      "failed_codes": [
+        "PROD_CORRELATION"
+      ],
+      "remediation_hints": [
+        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR)."
+      ],
+      "raw_reason": "未通過 WorldQuant BRAIN 提交前檢核: PROD_CORRELATION=FAIL (value=0.8159) | SUBMISSION_CHECK_FAILED:未通過 WorldQuant BRAIN 提交前檢核: PROD_CORRELATION=FAIL (value=0.8159)",
+      "updated_at": "2026-12-18T13:53:05.531270+00:00"
+    },
+    {
+      "alpha_id": "akQWr3m6",
+      "status": "FAILED_CORR",
+      "region": "IND",
+      "settings": {
+        "decay": 10,
+        "delay": 1,
+        "instrumentType": "EQUITY",
+        "language": "FASTEXPR",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "neutralization": "STATISTICAL",
+        "pasteurization": "ON",
+        "region": "IND",
+        "simulationMode": "FULL",
+        "truncation": 0.05,
+        "unitHandling": "VERIFY",
+        "universe": "TOP500",
+        "visualization": false
+      },
+      "dataset_id": "kb_seed",
+      "sharpe": 3.4,
+      "fitness": 2.51,
+      "turnover": 0.3253,
+      "margin": 0.00109,
+      "prod_corr": null,
+      "self_corr": null,
+      "expression": "-(group_neutralize(ts_decay_linear(rank(returns / (ts_std_dev(returns, 21) + 0.0001)), 5) - 0.5 * ts_decay_linear(group_mean(rank(returns / (ts_std_dev(returns, 21) + 0.0001)), 1, industry), 5), sector))",
+      "failed_codes": [
+        "PROD_CORRELATION"
+      ],
+      "remediation_hints": [
+        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR)."
+      ],
+      "raw_reason": "未通過 WorldQuant BRAIN 提交前檢核: PROD_CORRELATION=FAIL (value=0.8067) | SUBMISSION_CHECK_FAILED:未通過 WorldQuant BRAIN 提交前檢核: PROD_CORRELATION=FAIL (value=0.8067)",
+      "updated_at": "2026-12-18T12:01:35.205159+00:00"
+    },
+    {
+      "alpha_id": "vRpzXQKv",
+      "status": "FAILED_CHECKS",
+      "region": "CHN",
+      "settings": {
+        "decay": 8,
+        "delay": 1,
+        "instrumentType": "EQUITY",
+        "language": "FASTEXPR",
+        "maxTrade": "ON",
+        "nanHandling": "OFF",
+        "neutralization": "SUBINDUSTRY",
+        "pasteurization": "ON",
+        "region": "CHN",
+        "simulationMode": "FULL",
+        "truncation": 0.08,
+        "unitHandling": "VERIFY",
+        "universe": "TOP2000U",
+        "visualization": false
+      },
+      "dataset_id": "ai_tuned_pool",
+      "sharpe": 2.24,
+      "fitness": 1.4,
+      "turnover": 0.0345,
+      "margin": 0.002844,
+      "prod_corr": null,
+      "self_corr": 0.0,
+      "expression": "hump(group_rank(ts_zscore(ts_backfill(vec_avg(lowest_trading_price), 30), 63) - ts_zscore(ts_backfill(normalized_volume_indicator_0, 30), 120), industry), hump=0.005)",
+      "failed_codes": [
+        "LOW_DURATION",
+        "IS_LADDER_SHARPE"
+      ],
+      "remediation_hints": [
+        "Extend smoothing window via ts_decay_linear(..., 6..12) or fundamental ts_backfill.",
+        "Inspect time-period stability and tighten lookback windows to stabilize sub-period Sharpe."
+      ],
+      "raw_reason": "未通過 WorldQuant BRAIN 提交前檢核: LOW_RETURNS=FAIL (value=0.049); IS_LADDER_SHARPE=FAIL (value=0.0); LOW_DURATION=FAIL (value=84) | SUBMISSION_CHECK_FAILED:未通過 WorldQuant BRAIN 提交前檢核: LOW_RETURNS=FAIL (value=0.049); IS_LADDER_SHARPE=FAIL (value=0.0); LOW_DURATION=FAIL (value=84)",
+      "updated_at": "2026-12-18T11:34:01.971016+00:00"
+    },
+    {
+      "alpha_id": "wp2Xn9rY",
+      "status": "FAILED_CHECKS",
+      "region": "USA",
+      "settings": {
+        "decay": 4,
+        "delay": 1,
+        "instrumentType": "EQUITY",
+        "language": "FASTEXPR",
+        "maxTrade": "OFF",
+        "nanHandling": "ON",
+        "neutralization": "SUBINDUSTRY",
+        "pasteurization": "ON",
+        "region": "USA",
+        "simulationMode": "FULL",
+        "truncation": 0.08,
+        "unitHandling": "VERIFY",
+        "universe": "TOP3000",
+        "visualization": false
+      },
+      "dataset_id": "near_miss_rescue_tvr_target15",
+      "sharpe": 1.98,
+      "fitness": 1.13,
+      "turnover": 0.2065,
+      "margin": 0.000651,
+      "prod_corr": null,
+      "self_corr": 0.0,
+      "expression": "ts_target_tvr_decay((-(group_neutralize(ts_zscore(ts_backfill(vec_stddev(mdl240_q2q_rev_growth_fast_d1), 60), 20), subindustry))), lambda_min=0, lambda_max=1, target_tvr=0.15)",
+      "failed_codes": [
+        "LOW_DURATION",
+        "CONCENTRATED_WEIGHT",
+        "LOW_2Y_SHARPE"
+      ],
+      "remediation_hints": [
+        "Extend smoothing window via ts_decay_linear(..., 6..12) or fundamental ts_backfill.",
+        "Lower truncation to 0.03-0.05 and wrap outer rank()/group_rank()/winsorize(std=3).",
+        "Shorten lookback window (20-63) or pivot to recent-2Y resilient signals."
+      ],
+      "raw_reason": "未通過 WorldQuant BRAIN 提交前檢核: CONCENTRATED_WEIGHT=FAIL (value=None); LOW_2Y_SHARPE=FAIL (value=0.0); LOW_DURATION=FAIL (value=121) | SUBMISSION_CHECK_FAILED:未通過 WorldQuant BRAIN 提交前檢核: CONCENTRATED_WEIGHT=FAIL (value=None); LOW_2Y_SHARPE=FAIL (value=0.0); LOW_DURATION=FAIL (value=121)",
+      "updated_at": "2026-12-17T11:03:44.181973+00:00"
+    },
     {
       "alpha_id": "GrKVjKzG",
       "status": "FAILED_CORR",
@@ -162,12 +440,10 @@
       "expression": "ts_target_tvr_decay(group_neutralize(0.65 * rank(group_mean(ts_sum((close - vwap) / (vwap + 0.001), 3), 1, subindustry) - ts_sum((close - vwap) / (vwap + 0.001), 3)) + 0.35 * rank(ts_rank(ts_backfill(credit_risk_coverage_score_d1, 10), 63)), sector), lambda_min=0, lambda_max=1, target_tvr=0.15)",
       "failed_codes": [
         "IS_LADDER_SHARPE",
-        "PROD_CORRELATION",
         "SELF_CORRELATION"
       ],
       "remediation_hints": [
         "Inspect time-period stability and tighten lookback windows to stabilize sub-period Sharpe.",
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR).",
         "Switch to Risk-Handled 2X neutralization (CROWDING/FAST) or rotate dataset."
       ],
       "raw_reason": "FAILED_CHECKS(IS_LADDER_SHARPE)",
@@ -203,12 +479,10 @@
       "expression": "ts_target_tvr_decay(group_neutralize(0.65 * rank(group_mean(ts_sum((close - vwap) / (vwap + 0.001), 3), 1, subindustry) - ts_sum((close - vwap) / (vwap + 0.001), 3)) + 0.35 * rank(ts_rank(ts_backfill(credit_risk_coverage_score_d1, 10), 63)), sector), lambda_min=0, lambda_max=1, target_tvr=0.14)",
       "failed_codes": [
         "IS_LADDER_SHARPE",
-        "PROD_CORRELATION",
         "SELF_CORRELATION"
       ],
       "remediation_hints": [
         "Inspect time-period stability and tighten lookback windows to stabilize sub-period Sharpe.",
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR).",
         "Switch to Risk-Handled 2X neutralization (CROWDING/FAST) or rotate dataset."
       ],
       "raw_reason": "FAILED_CHECKS(IS_LADDER_SHARPE)",
@@ -321,11 +595,9 @@
       "self_corr": 0.978215,
       "expression": "ts_target_tvr_decay(ts_decay_linear(group_rank(ts_zscore(ts_av_diff(allocated_sbp_expense_total / cap, 2), 20), subindustry), 5), lambda_min=0, lambda_max=1, target_tvr=0.18)",
       "failed_codes": [
-        "PROD_CORRELATION",
         "SELF_CORRELATION"
       ],
       "remediation_hints": [
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR).",
         "Switch to Risk-Handled 2X neutralization (CROWDING/FAST) or rotate dataset."
       ],
       "raw_reason": "QUALIFIED",
@@ -360,11 +632,9 @@
       "self_corr": 0.700037,
       "expression": "group_rank(ts_quantile(anl4_afv4_eps_mean / cap, 60), industry) * group_rank(ts_rank(anl4_afv4_eps_mean / cap, 120), industry)",
       "failed_codes": [
-        "PROD_CORRELATION",
         "SELF_CORRELATION"
       ],
       "remediation_hints": [
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR).",
         "Switch to Risk-Handled 2X neutralization (CROWDING/FAST) or rotate dataset."
       ],
       "raw_reason": "QUALIFIED",
@@ -399,11 +669,9 @@
       "self_corr": 0.816534,
       "expression": "group_rank(ts_quantile(anl4_afv4_median_eps / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)",
       "failed_codes": [
-        "PROD_CORRELATION",
         "SELF_CORRELATION"
       ],
       "remediation_hints": [
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR).",
         "Switch to Risk-Handled 2X neutralization (CROWDING/FAST) or rotate dataset."
       ],
       "raw_reason": "QUALIFIED",
@@ -890,11 +1158,9 @@
       "self_corr": 0.880415,
       "expression": "0.5 * group_rank(winsorize(winsorize(ts_zscore(pv13_revere_key_sector_total, 60), std=4), std=3), densify(bucket(rank(cap), range=\"0, 1, 0.1\"))) + 0.5 * group_rank(rank(ts_zscore(anl4_afv4_eps_low / cap, 252)), densify(bucket(rank(cap), range=\"0, 1, 0.1\")))",
       "failed_codes": [
-        "PROD_CORRELATION",
         "SELF_CORRELATION"
       ],
       "remediation_hints": [
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR).",
         "Switch to Risk-Handled 2X neutralization (CROWDING/FAST) or rotate dataset."
       ],
       "raw_reason": "QUALIFIED",
@@ -1116,12 +1382,10 @@
       "self_corr": 0.94647,
       "expression": "0.5 * group_rank(winsorize(winsorize(ts_scale(pv13_revere_key_sector_total, 60), std=4), std=3), subindustry) + 0.5 * group_rank(zscore(ts_zscore(anl4_afv4_eps_low / cap, 252)), subindustry)",
       "failed_codes": [
-        "SELF_CORRELATION",
-        "PROD_CORRELATION"
+        "SELF_CORRELATION"
       ],
       "remediation_hints": [
-        "Switch to Risk-Handled 2X neutralization (CROWDING/FAST) or rotate dataset.",
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR)."
+        "Switch to Risk-Handled 2X neutralization (CROWDING/FAST) or rotate dataset."
       ],
       "raw_reason": "未通過 WorldQuant BRAIN 提交前檢核: LOCAL_ACTIVE_SELF_CORRELATION=0.9465 >= 0.70 (vs vRZ8ZR6z) | SUBMISSION_CHECK_FAILED:未通過 WorldQuant BRAIN 提交前檢核: LOCAL_ACTIVE_SELF_CORRELATION=0.9465 >= 0.70 (vs vRZ8ZR6z)",
       "updated_at": "2026-12-17T05:55:04.002616+00:00"
@@ -1155,11 +1419,9 @@
       "self_corr": 0.941389,
       "expression": "0.5 * group_rank(winsorize(winsorize(ts_scale(pv13_revere_key_sector_total, 60), std=4), std=3), subindustry) + 0.5 * group_rank(rank(ts_rank(anl4_afv4_eps_low / cap, 252)), subindustry)",
       "failed_codes": [
-        "PROD_CORRELATION",
         "SELF_CORRELATION"
       ],
       "remediation_hints": [
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR).",
         "Switch to Risk-Handled 2X neutralization (CROWDING/FAST) or rotate dataset."
       ],
       "raw_reason": "QUALIFIED",
@@ -1346,11 +1608,9 @@
       "self_corr": 0.820842,
       "expression": "group_rank(ts_zscore(anl4_afv4_median_eps / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)",
       "failed_codes": [
-        "PROD_CORRELATION",
         "SELF_CORRELATION"
       ],
       "remediation_hints": [
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR).",
         "Switch to Risk-Handled 2X neutralization (CROWDING/FAST) or rotate dataset."
       ],
       "raw_reason": "QUALIFIED",
@@ -1681,11 +1941,9 @@
       "self_corr": 0.942578,
       "expression": "0.5 * group_rank(hump(group_neutralize(winsorize(ts_zscore(pv13_revere_key_sector_total, 60), std=4), densify(bucket(rank(cap), range=\"0, 1, 0.1\"))), hump=0.01), subindustry) + 0.5 * group_rank(rank(ts_zscore(anl4_afv4_eps_low / cap, 252)), subindustry)",
       "failed_codes": [
-        "PROD_CORRELATION",
         "SELF_CORRELATION"
       ],
       "remediation_hints": [
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR).",
         "Switch to Risk-Handled 2X neutralization (CROWDING/FAST) or rotate dataset."
       ],
       "raw_reason": "QUALIFIED",
@@ -1761,11 +2019,9 @@
       "self_corr": 0.942543,
       "expression": "0.5 * group_rank(winsorize(winsorize(ts_zscore(pv13_revere_key_sector_total, 60), std=4), std=3), densify(bucket(quantile(cap), range=\"0, 1, 0.1\"))) + 0.5 * group_rank(rank(ts_zscore(anl4_afv4_eps_low / cap, 252)), subindustry)",
       "failed_codes": [
-        "PROD_CORRELATION",
         "SELF_CORRELATION"
       ],
       "remediation_hints": [
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR).",
         "Switch to Risk-Handled 2X neutralization (CROWDING/FAST) or rotate dataset."
       ],
       "raw_reason": "QUALIFIED",
@@ -1800,11 +2056,9 @@
       "self_corr": 0.942392,
       "expression": "0.5 * group_rank(winsorize(winsorize(ts_zscore(pv13_revere_key_sector_total, 60), std=4), std=3), densify(bucket(zscore(cap), range=\"0, 1, 0.1\"))) + 0.5 * group_rank(rank(ts_zscore(anl4_afv4_eps_low / cap, 252)), subindustry)",
       "failed_codes": [
-        "PROD_CORRELATION",
         "SELF_CORRELATION"
       ],
       "remediation_hints": [
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR).",
         "Switch to Risk-Handled 2X neutralization (CROWDING/FAST) or rotate dataset."
       ],
       "raw_reason": "QUALIFIED",
@@ -1954,11 +2208,9 @@
       "self_corr": 0.792769,
       "expression": "group_rank(ts_scale(anl4_afv4_median_eps / cap, 126), subindustry) + 0.5 * group_rank(ts_rank(est_eps / close, 126), industry)",
       "failed_codes": [
-        "PROD_CORRELATION",
         "SELF_CORRELATION"
       ],
       "remediation_hints": [
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR).",
         "Switch to Risk-Handled 2X neutralization (CROWDING/FAST) or rotate dataset."
       ],
       "raw_reason": "QUALIFIED",
@@ -1993,11 +2245,9 @@
       "self_corr": 0.937474,
       "expression": "0.5 * group_rank(winsorize(winsorize(ts_zscore(pv13_revere_key_sector_total, 60), std=4), std=3), densify(bucket(rank(cap), range=\"0, 1, 0.1\"))) + 0.5 * group_rank(rank(ts_zscore(anl4_afv4_eps_low / cap, 252)), subindustry)",
       "failed_codes": [
-        "PROD_CORRELATION",
         "SELF_CORRELATION"
       ],
       "remediation_hints": [
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR).",
         "Switch to Risk-Handled 2X neutralization (CROWDING/FAST) or rotate dataset."
       ],
       "raw_reason": "QUALIFIED",
@@ -2847,256 +3097,6 @@
       ],
       "raw_reason": "SUBMISSION_CHECK_FAILED:未通過 WorldQuant BRAIN 提交前檢核: CLUSTER_TEST=ERROR (value=None); OLD_SIMULATION=FAIL (value=None); REGULAR_SUBMISSION=FAIL (value=4); Official IS-Check failed: CLUSTER_TEST=ERROR, OLD_SIMULATION=FAIL; Turnover 0.3884 outside [0.01, 0.30]; Margin 0.00047 < 0.0005 (5.0 bps)",
       "updated_at": "2026-12-16T13:31:46.524652+00:00"
-    },
-    {
-      "alpha_id": "QPW6b7bX",
-      "status": "FAILED_CORR",
-      "region": "USA",
-      "settings": {
-        "decay": 2,
-        "delay": 1,
-        "instrumentType": "EQUITY",
-        "language": "FASTEXPR",
-        "nanHandling": "ON",
-        "neutralization": "SUBINDUSTRY",
-        "pasteurization": "ON",
-        "region": "USA",
-        "truncation": 0.08,
-        "unitHandling": "VERIFY",
-        "universe": "TOP3000",
-        "visualization": false
-      },
-      "dataset_id": "analyst4",
-      "sharpe": 2.38,
-      "fitness": 2.03,
-      "turnover": 0.0925,
-      "margin": 0.001972,
-      "prod_corr": 0.9556,
-      "self_corr": 0.0,
-      "expression": "rank(ts_zscore(ts_backfill(anl4_afv4_eps_low, 5) / cap, 252))",
-      "failed_codes": [
-        "CLUSTER_TEST",
-        "OLD_SIMULATION",
-        "PROD_CORRELATION"
-      ],
-      "remediation_hints": [
-        "Switch to 2X Risk-Handled neutralization (CROWDING/FAST/SLOW_AND_FAST) or new dataset.",
-        "Re-simulate fresh 10Y FULL version before submission or archive duplicate.",
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR)."
-      ],
-      "raw_reason": "SUBMISSION_CHECK_FAILED:未通過 WorldQuant BRAIN 提交前檢核: CLUSTER_TEST=ERROR (value=None); OLD_SIMULATION=FAIL (value=None); Official IS-Check failed: CLUSTER_TEST=ERROR, OLD_SIMULATION=FAIL",
-      "updated_at": "2026-12-16T13:31:46.524652+00:00"
-    },
-    {
-      "alpha_id": "xAl7r1Pn",
-      "status": "FAILED_CORR",
-      "region": "USA",
-      "settings": {
-        "decay": 2,
-        "delay": 1,
-        "instrumentType": "EQUITY",
-        "language": "FASTEXPR",
-        "nanHandling": "ON",
-        "neutralization": "SUBINDUSTRY",
-        "pasteurization": "ON",
-        "region": "USA",
-        "truncation": 0.08,
-        "unitHandling": "VERIFY",
-        "universe": "TOP3000",
-        "visualization": false
-      },
-      "dataset_id": "analyst4",
-      "sharpe": 2.77,
-      "fitness": 2.24,
-      "turnover": 0.1618,
-      "margin": 0.001312,
-      "prod_corr": 0.932,
-      "self_corr": 0.0,
-      "expression": "group_rank(ts_scale(ts_backfill(anl4_afv4_eps_mean, 5) / cap, 120), subindustry)",
-      "failed_codes": [
-        "PROD_CORRELATION"
-      ],
-      "remediation_hints": [
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR)."
-      ],
-      "raw_reason": "QUALIFIED",
-      "updated_at": "2026-12-16T13:31:46.524652+00:00"
-    },
-    {
-      "alpha_id": "E5mn6LYP",
-      "status": "FAILED_CORR",
-      "region": "USA",
-      "settings": {
-        "decay": 2,
-        "delay": 1,
-        "instrumentType": "EQUITY",
-        "language": "FASTEXPR",
-        "nanHandling": "ON",
-        "neutralization": "SUBINDUSTRY",
-        "pasteurization": "ON",
-        "region": "USA",
-        "truncation": 0.08,
-        "unitHandling": "VERIFY",
-        "universe": "TOP3000",
-        "visualization": false
-      },
-      "dataset_id": "analyst4",
-      "sharpe": 2.67,
-      "fitness": 2.12,
-      "turnover": 0.1611,
-      "margin": 0.001262,
-      "prod_corr": 0.9221,
-      "self_corr": 0.0,
-      "expression": "group_rank(ts_scale(ts_backfill(anl4_afv4_median_eps, 5) / cap, 120), subindustry)",
-      "failed_codes": [
-        "PROD_CORRELATION"
-      ],
-      "remediation_hints": [
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR)."
-      ],
-      "raw_reason": "QUALIFIED",
-      "updated_at": "2026-12-16T13:31:46.524652+00:00"
-    },
-    {
-      "alpha_id": "e71E0n0g",
-      "status": "FAILED_CORR",
-      "region": "USA",
-      "settings": {
-        "decay": 2,
-        "delay": 1,
-        "instrumentType": "EQUITY",
-        "language": "FASTEXPR",
-        "nanHandling": "ON",
-        "neutralization": "SUBINDUSTRY",
-        "pasteurization": "ON",
-        "region": "USA",
-        "truncation": 0.08,
-        "unitHandling": "VERIFY",
-        "universe": "TOP3000",
-        "visualization": false
-      },
-      "dataset_id": "analyst4",
-      "sharpe": 2.4,
-      "fitness": 1.64,
-      "turnover": 0.2131,
-      "margin": 0.000934,
-      "prod_corr": 0.9205,
-      "self_corr": 0.0,
-      "expression": "group_rank(ts_rank(ts_backfill(anl4_afv4_eps_low, 5) / cap, 60), industry) * group_rank(ts_rank(ts_backfill(anl4_afv4_eps_low, 5) / cap, 120), industry)",
-      "failed_codes": [
-        "CLUSTER_TEST",
-        "OLD_SIMULATION",
-        "PROD_CORRELATION"
-      ],
-      "remediation_hints": [
-        "Switch to 2X Risk-Handled neutralization (CROWDING/FAST/SLOW_AND_FAST) or new dataset.",
-        "Re-simulate fresh 10Y FULL version before submission or archive duplicate.",
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR)."
-      ],
-      "raw_reason": "SUBMISSION_CHECK_FAILED:未通過 WorldQuant BRAIN 提交前檢核: CLUSTER_TEST=ERROR (value=None); OLD_SIMULATION=FAIL (value=None); Official IS-Check failed: CLUSTER_TEST=ERROR, OLD_SIMULATION=FAIL",
-      "updated_at": "2026-12-16T13:31:46.524652+00:00"
-    },
-    {
-      "alpha_id": "VkZXlo25",
-      "status": "FAILED_CHECKS",
-      "region": null,
-      "settings": {},
-      "dataset_id": null,
-      "sharpe": 2.04,
-      "fitness": 1.2,
-      "turnover": 0.0251,
-      "margin": 0.003438,
-      "prod_corr": 0.8505,
-      "self_corr": 0.16856,
-      "expression": "group_rank(ts_sum(fnd17_10_anrhsfcfq, 20) / (cap + 0.001), industry)",
-      "failed_codes": [
-        "IS_LADDER_SHARPE",
-        "LOW_SUB_UNIVERSE_SHARPE",
-        "PROD_CORRELATION"
-      ],
-      "remediation_hints": [
-        "Inspect time-period stability and tighten lookback windows to stabilize sub-period Sharpe.",
-        "Use higher-coverage fundamental/analyst fields, SUBINDUSTRY/INDUSTRY, or widen ts_backfill.",
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR)."
-      ],
-      "raw_reason": "未通過 WorldQuant BRAIN 提交前檢核: Official IS-Check failed: LOW_SUB_UNIVERSE_SHARPE=FAIL (value=0.99, limit=1.06), IS_LADDER_SHARPE=FAIL (value=0.76, limit=1.58)",
-      "updated_at": "2026-12-16T13:31:46.524652+00:00"
-    },
-    {
-      "alpha_id": "58rL6VaX",
-      "status": "FAILED_CORR",
-      "region": "EUR",
-      "settings": {
-        "decay": 0,
-        "delay": 1,
-        "instrumentType": "EQUITY",
-        "language": "FASTEXPR",
-        "maxTrade": "OFF",
-        "nanHandling": "ON",
-        "neutralization": "SUBINDUSTRY",
-        "pasteurization": "ON",
-        "region": "EUR",
-        "simulationMode": "FULL",
-        "truncation": 0.08,
-        "unitHandling": "VERIFY",
-        "universe": "TOP2500",
-        "visualization": false
-      },
-      "dataset_id": "fundamental17",
-      "sharpe": 2.04,
-      "fitness": 1.16,
-      "turnover": 0.0321,
-      "margin": 0.002517,
-      "prod_corr": 0.8214,
-      "self_corr": null,
-      "expression": "group_rank(ts_sum(fnd17_10_2anrhsfcfq, 20) / (cap + 0.001), industry)",
-      "failed_codes": [
-        "PROD_CORRELATION"
-      ],
-      "remediation_hints": [
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR)."
-      ],
-      "raw_reason": "QUALIFIED",
-      "updated_at": "2026-12-16T13:31:46.524652+00:00"
-    },
-    {
-      "alpha_id": "akeqGE9v",
-      "status": "FAILED_CHECKS",
-      "region": "IND",
-      "settings": {
-        "decay": 4,
-        "delay": 1,
-        "instrumentType": "EQUITY",
-        "language": "FASTEXPR",
-        "maxTrade": "OFF",
-        "nanHandling": "ON",
-        "neutralization": "SUBINDUSTRY",
-        "pasteurization": "ON",
-        "region": "IND",
-        "simulationMode": "FULL",
-        "truncation": 0.08,
-        "unitHandling": "VERIFY",
-        "universe": "TOP500",
-        "visualization": false
-      },
-      "dataset_id": "reserve_10region_port_ind",
-      "sharpe": 2.16,
-      "fitness": 1.69,
-      "turnover": 0.1797,
-      "margin": 0.001219,
-      "prod_corr": 0.8165,
-      "self_corr": 0.0,
-      "expression": "group_rank(ts_rank(ts_backfill(anl4_afv4_eps_low, 5) / cap, 60), industry) * group_rank(ts_rank(ts_backfill(anl4_afv4_eps_low, 5) / cap, 120), industry)",
-      "failed_codes": [
-        "LOW_ROBUST_UNIVERSE_SHARPE",
-        "PROD_CORRELATION"
-      ],
-      "remediation_hints": [
-        "Replace sparse event fields with high-coverage fields and apply 2X theme neutralization.",
-        "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR)."
-      ],
-      "raw_reason": "未通過 WorldQuant BRAIN 提交前檢核: Official IS-Check failed: LOW_ROBUST_UNIVERSE_SHARPE=FAIL (value=0.88, limit=1) | SUBMISSION_CHECK_FAILED:未通過 WorldQuant BRAIN 提交前檢核: Official IS-Check failed: LOW_ROBUST_UNIVERSE_SHARPE=FAIL (value=0.88, limit=1)",
-      "updated_at": "2026-12-16T13:15:54.340517+00:00"
     }
   ],
   "stale_pending_hours_threshold": 48.0,

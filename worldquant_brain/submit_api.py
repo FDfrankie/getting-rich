@@ -2447,7 +2447,7 @@ class BrainSubmitAPIMixin:
                     _p315_blocked_reserve_4gate = True
                 if "PYRAMID_CONCENTRATION_CAP_EXCEEDED" in _p315_qerr and _p315_r_cat:
                     _p315_blocked_pyramids.add((_p315_r_reg, _p315_r_dly, _p315_r_cat))
-            elif status_val in ("NEEDS_FULL_SIMULATE", "OLD_SIMULATION") or "OLD_SIMULATION" in str(res.get("error") or "") or "BLOCKED_QUICK_SIM_ONLY" in str(res.get("error") or ""):
+            elif status_val in ("NEEDS_FULL_SIMULATE", "OLD_SIMULATION") or "OLD_SIMULATION" in str(res.get("error") or "").upper() or "CLUSTER_TEST=ERROR" in str(res.get("error") or "").upper() or "BLOCKED_QUICK_SIM_ONLY" in str(res.get("error") or "").upper():
                 mutated = True
                 if sh_val >= 1.58 and fit_val >= 1.00 and expr:
                     try:
@@ -2494,7 +2494,7 @@ class BrainSubmitAPIMixin:
                     except Exception as _as_exc:
                         logger.debug("Could not mark already-submitted candidate %s: %s", aid, _as_exc)
                     continue
-                is_corr = bool(res.get("corr_rejected")) or ("CORRELATION" in err_txt) or ("CORR" in err_txt)
+                is_corr = bool(res.get("corr_rejected")) or ("CORRELATION" in err_txt) or ("CORR" in err_txt) or ("CLUSTER_TEST=FAIL" in err_txt)
                 if is_corr and skel:
                     failed_corr_skels[skel] = max(safe_float(failed_corr_skels.get(skel), 0.0), sh_val)
                 if is_corr and not getattr(self, "offline_mode", True) and hasattr(self, "cache_failed_corr_alpha_pnl"):

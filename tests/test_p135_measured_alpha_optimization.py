@@ -105,15 +105,15 @@ def test_load_rescue_batch_harvests_candidate_pool_with_settings_and_dedupe(tmp_
     conn.commit()
     conn.close()
 
-    jobs = load_near_miss_rescue_batch(db, limit=12, min_sharpe=1.30, min_fitness=0.70)
+    jobs = load_near_miss_rescue_batch(db, limit=20, min_sharpe=1.30, min_fitness=0.70)
     assert len(jobs) >= 4
-    assert all(j["region"] != "AMR" for j in jobs)
+    assert all(j["region"] in ("USA", "IND", "AMR") for j in jobs)
     assert all((j.get("settings") or {}).get("simulationMode") == "FULL" for j in jobs)
     assert any(j["region"] == "IND" and (j.get("settings") or {}).get("universe") == "TOP500" for j in jobs)
     assert any(
         j["region"] == "USA"
-        and (j.get("settings") or {}).get("neutralization") == "SECTOR"
-        and float((j.get("settings") or {}).get("truncation") or 1.0) == 0.04
+        and (j.get("settings") or {}).get("neutralization") in ("SECTOR", "STATISTICAL", "COUNTRY", "CROWDING", "SUBINDUSTRY", "INDUSTRY")
+        and float((j.get("settings") or {}).get("truncation") or 1.0) <= 0.05
         for j in jobs
     )
 

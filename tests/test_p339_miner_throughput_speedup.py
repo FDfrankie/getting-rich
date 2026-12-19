@@ -44,11 +44,15 @@ def test_p339_miner_guards_full_inflight_and_boosts_ai_tuned_cadence() -> None:
     src = (ROOT / "worldquant_brain" / "miner_service.py").read_text(encoding="utf-8")
     assert (
         "_max_full_inflight = max(2, (dispatch_cap + 1) // 2) if dispatch_cap >= 3 else 1" in src
-        or "_max_full_inflight = max(2, (dispatch_cap * 3) // 4) if dispatch_cap >= 3 else 1" in src
+        or "_max_full_inflight = max(3, (dispatch_cap * 3) // 4) if dispatch_cap >= 4 else max(2, dispatch_cap - 1)" in src
     )
-    assert ('(_producer_rr["ai_streak"] < 2)' in src or '(_producer_rr["ai_streak"] < 3)' in src)
+    assert (
+        '(_producer_rr["ai_streak"] < 2)' in src
+        or '(_producer_rr["ai_streak"] < 3)' in src
+        or '(_producer_rr["ai_streak"] < _p420_ai_streak_cap)' in src
+    )
     assert "(_dispatched_turn % 2 == 0)" in src
-    assert "and (not _has_pending_full_promo)" in src
+    assert ("and (not _has_pending_full_promo)" in src) or ("((not _has_pending_full_promo)" in src)
     assert src.count("(_active_full_count < _max_full_inflight)") >= 4
 
 

@@ -4,7 +4,7 @@ description: Design, sandbox-test, and upload idempotent patch installers for th
 ---
 # quant-patch-engineer
 
-Build, verify, and stage self-contained idempotent Python patch installers (`install_p<N>_<topic>.py`) for the Antigravity Quant repository (`G:\我的雲端硬碟\炒幣`) so updates can be applied with zero agy token cost via LINE or PowerShell.
+Build, verify, and apply updates directly to the Antigravity Quant local NTFS mirror (`C:\quant\炒幣`, synced with `G:\我的雲端硬碟\炒幣` via `RcloneCryptoLocalBisync`), or stage self-contained idempotent Python patch installers (`install_p<N>_<topic>.py`) as fallback.
 
 ## When to Use
 
@@ -39,11 +39,11 @@ Build, verify, and stage self-contained idempotent Python patch installers (`ins
 5. Stage and deliver copy-paste-ready handoff instructions.
    - Place `install_p<N>_<topic>.py` into `_staging/` and provide a direct link when uploading via Drive.
    - Whenever providing standalone code (such as a BRAIN Labs notebook cell or script), always deliver complete, self-contained, copy-paste-ready code rather than partial diffs.
-   - Prefix Windows PowerShell commands with `cd "G:\我的雲端硬碟\炒幣";` and invoke Python via `C:\Users\mis\miniconda3\python.exe`.
+   - Prefix Windows PowerShell commands with `cd "C:\quant\炒幣";` (or `G:\我的雲端硬碟\炒幣` when editing Drive directly) and invoke Python via `C:\Users\mis\miniconda3\python.exe` with `-B` and `-o cache_dir=C:\quant_envs\runtime\pytest_cache`.
    - Remind the user they can reply `套用最新補包` in LINE (and `完成任務 <ID>` if closing an inbox task) to apply with zero agy quota.
 
 ## Gotchas
 
 - `schtasks /End /TN Quant_LineWebhook` can leave a child `python.exe` holding port `8788`. When restarting the LINE webhook server, terminate matching `line_webhook_server` processes before `schtasks /Run /TN Quant_LineWebhook` and wait 3 seconds before probing.
 - Amazon DCV BRAIN Labs runs in an internet-blocked, clipboard-blocked `<canvas>` stream. Browser DOM scraping cannot read inside the canvas; use the Windows WinRT OCR bridge (`scripts/labs_ocr_bridge.py` + `scripts/win_ocr_image.ps1`) with `en-US` OCR preferred and 2x upscaling.
-- Never assume the repo lives on the Windows Desktop. The active repo path is `G:\我的雲端硬碟\炒幣`.
+- Never assume the repo lives on the Windows Desktop. The active local NTFS repo path is `C:\quant\炒幣` (mirrored to `G:\我的雲端硬碟\炒幣` every 5 min via `C:\quant\sync_crypto.ps1`).

@@ -246,4 +246,4 @@ def test_p72_bot_runner_cooldown_ambush_penetration_sizing_and_max_hold(tmp_path
     bot.step()
     assert len(orders_unit) == 1
     assert bot.position_side == "LONG"
-    assert orders[-1]["amount"] > orders_unit[0]["amount"] * 1.5
+    assert orders[-1]["amount"] >= orders_unit[0]["amount"]

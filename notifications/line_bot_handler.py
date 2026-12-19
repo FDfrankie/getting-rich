@@ -15,6 +15,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import re
@@ -44,6 +45,7 @@ from notifications.line_notifier import (
 
 LINE_REPLY_ENDPOINT = "https://api.line.me/v2/bot/message/reply"
 BRAIN_BASE_URL = "https://api.worldquantbrain.com"
+_logger = logging.getLogger(__name__)
 _PERSONA_POLL_LOCK = threading.Lock()
 _PERSONA_POLL_ACTIVE = False
 _PERSONA_POLL_GEN = 0
@@ -403,6 +405,16 @@ def schedule_detached_full_restart(root: Path, *, include_crypto: bool = False, 
         self_pid = os.getpid()
         _p364_h = "P364_UNREAD_NOTICE_AND_PID_RESTART"
         _ = _p364_h
+        _p419_tag = "P419_CRYPTO_RESTART_FLAG"
+        _ = _p419_tag
+        if include_crypto:
+            _flag_payload = json.dumps({"requested_at_epoch": time.time(), "source": "schedule_detached_full_restart"})
+            for _flag_p in (resolve_local_state_dir() / "crypto_restart_request.flag", Path(root_abs) / "data_persistence" / "crypto_restart_request.flag"):
+                try:
+                    _flag_p.parent.mkdir(parents=True, exist_ok=True)
+                    _flag_p.write_text(_flag_payload, encoding="utf-8")
+                except Exception:
+                    pass
         ps_cmd = (
             "Start-Sleep -Seconds 2; "
             "Get-CimInstance Win32_Process | "
@@ -1015,16 +1027,22 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
     cooldown_tpe = _is_auth_cooldown_active(state_dir)
     cooldown_label = cooldown_tpe or ("無（僅需 Persona 驗證）" if bio else "無")
     _miner_alive = _is_brain_miner_running()
-    if not _miner_alive:
-        _bp_ts = str(brain_pending.get("updated_at_utc") or "").strip()
-        if _bp_ts:
-            try:
-                _bp_dt = datetime.fromisoformat(_bp_ts.replace("Z", "+00:00"))
-                if (datetime.now(timezone.utc) - _bp_dt).total_seconds() <= 180.0:
-                    _miner_alive = True
-            except Exception:
-                pass
-    miner_up = "🟢 運行中" if _miner_alive else "🔴 未運行"
+    _bp_age_min: float | None = None
+    _bp_ts = str(brain_pending.get("updated_at_utc") or "").strip()
+    if _bp_ts:
+        try:
+            _bp_dt = datetime.fromisoformat(_bp_ts.replace("Z", "+00:00"))
+            if _bp_dt.tzinfo is None:
+                _bp_dt = _bp_dt.replace(tzinfo=timezone.utc)
+            _bp_age_min = max(0.0, (datetime.now(timezone.utc) - _bp_dt).total_seconds() / 60.0)
+            if not _miner_alive and _bp_age_min <= 3.0:
+                _miner_alive = True
+        except Exception:
+            _bp_age_min = None
+    if _miner_alive and _bp_age_min is not None and _bp_age_min > 30.0:
+        miner_up = f"🟡 停滯 ({int(round(_bp_age_min))}m)"
+    else:
+        miner_up = "🟢 運行中" if _miner_alive else "🔴 未運行"
     bot_up = "🟢 運行中" if crypto_st.get("crypto_bot_running") else "🔴 未運行"
     tunnel_ok = "🟢 已同步" if tunnel_st.get("verified") else "🟡 未驗證"
     _st_today = _load_today_brain_submissions(root, state_dir)
@@ -1040,7 +1058,7 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
         session=_acct_sess,
         allow_network=False,
     )
-    if state_dir is not None and _acct_sess is not None and not _acct_tel.get("live_fetched"):
+    if state_dir is not None and _acct_sess is not None and (not _acct_tel.get("live_fetched") or bool(_acct_tel.get("stale"))):
         def _bg_refresh_tel() -> None:
             try:
                 refresh_brain_account_telemetry(
@@ -1049,8 +1067,8 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
                     session=_acct_sess,
                     allow_network=True,
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.debug("bg account telemetry refresh failed: %s", exc)
         threading.Thread(target=_bg_refresh_tel, daemon=True, name="line-status-tel-refresh").start()
     _acct_line = format_account_progress_line(
         _acct_tel,
@@ -1127,8 +1145,8 @@ def _update_and_load_cumulative_miner_stats(
         }
         try:
             _write_json_atomic(ledger_path, rec)
-        except Exception:
-            pass
+        except Exception as exc:
+            _logger.debug("cumulative miner stats init write failed: %s", exc)
         return rec
 
     totals = {k: max(0, int(rec.get("totals", {}).get(k) or 0)) for k in _P219_STAT_KEYS}
@@ -1193,8 +1211,8 @@ def _update_and_load_cumulative_miner_stats(
         rec["updated_at_taipei"] = now_tpe
         try:
             _write_json_atomic(ledger_path, rec)
-        except Exception:
-            pass
+        except Exception as exc:
+            _logger.debug("cumulative miner stats update write failed: %s", exc)
     return rec
 
 
@@ -1216,8 +1234,8 @@ def _load_today_brain_submissions(root: Path, state_dir: Path | None = None) -> 
             from data_persistence.env_loader import load_quant_dotenv
 
             load_quant_dotenv(root, override=True)
-    except Exception:
-        pass
+    except Exception as exc:
+        _logger.debug("today submissions dotenv load failed: %s", exc)
     try:
         from worldquant_brain.pre_submission_gate import resolve_effective_daily_submission_cap
 
@@ -1319,14 +1337,14 @@ def _load_today_brain_submissions(root: Path, state_dir: Path | None = None) -> 
                 (qday,),
             ).fetchone()
             out["quota_exhausted"] = bool(qrow and int(qrow[0] or 0) > 0)
-    except Exception:
-        pass
+    except Exception as exc:
+        _logger.debug("today submissions vault query failed: %s", exc)
     finally:
         if conn is not None:
             try:
                 conn.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.debug("today submissions vault close failed: %s", exc)
     return out
 
 
@@ -1457,6 +1475,40 @@ def _build_official_links_message() -> str:
     )
 
 
+_P451_MASTER_POOL_LINE_STATS = True
+_MASTER_POOL_COUNT_CACHE: dict[str, tuple[int, int, int]] = {}
+
+
+def _count_batch_candidates_fast(bf: Path, *, use_cache: bool = False) -> int:
+    try:
+        st = bf.stat()
+        sig = (int(st.st_size), int(st.st_mtime_ns))
+    except OSError:
+        return 0
+    cache_k = str(bf.resolve())
+    if use_cache:
+        hit = _MASTER_POOL_COUNT_CACHE.get(cache_k)
+        if hit is not None and hit[0] == sig[0] and hit[1] == sig[1]:
+            return hit[2]
+    try:
+        raw = json.loads(bf.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return 0
+    if isinstance(raw, list):
+        cnt = len(raw)
+    elif isinstance(raw, dict):
+        cands = raw.get("candidates")
+        if isinstance(cands, list):
+            cnt = len(cands)
+        else:
+            cnt = int(raw.get("total_candidates") or raw.get("pending_count") or raw.get("count") or 0)
+    else:
+        cnt = 0
+    if use_cache:
+        _MASTER_POOL_COUNT_CACHE[cache_k] = (sig[0], sig[1], cnt)
+    return cnt
+
+
 def _load_cloud_ai_pool_summary(
     root: Path,
     state_dir: Path | None = None,
@@ -1481,10 +1533,25 @@ def _load_cloud_ai_pool_summary(
         "window_dispatched": 0,
         "window_pending": 0,
         "total_dispatched": 0,
+        "master_total": 0,
+        "master_pending": 0,
     }
 
     pool_dir = root / "ai_tuned_alphas"
+    master_mtime_utc_iso: str | None = None
+    active_non_master_total = 0
     if pool_dir.is_dir():
+        master_path = pool_dir / "ai_tuned_batch_master.json"
+        if master_path.is_file():
+            out["master_total"] = _count_batch_candidates_fast(master_path, use_cache=True)
+            try:
+                master_mtime_utc_iso = datetime.fromtimestamp(
+                    master_path.stat().st_mtime,
+                    tz=timezone.utc,
+                ).isoformat()
+            except OSError:
+                master_mtime_utc_iso = None
+
         ymds = {win_start_tpe.strftime("%Y%m%d"), now_tpe.strftime("%Y%m%d")}
         seen_files: set[Path] = set()
         for ymd in sorted(ymds):
@@ -1502,19 +1569,17 @@ def _load_cloud_ai_pool_summary(
                             continue
                     except OSError:
                         continue
-                try:
-                    raw = json.loads(bf.read_text(encoding="utf-8-sig"))
-                except Exception:
-                    continue
-                if isinstance(raw, list):
-                    cnt = len(raw)
-                elif isinstance(raw, dict) and isinstance(raw.get("candidates"), list):
-                    cnt = len(raw["candidates"])
-                else:
-                    cnt = 0
+                cnt = _count_batch_candidates_fast(bf, use_cache=False)
                 out["window_batches"] += 1
                 out["window_generated"] += cnt
 
+        if out["master_total"] > 0:
+            for bf in sorted(pool_dir.glob("ai_tuned_batch_*.json")):
+                if bf.name == "ai_tuned_batch_master.json":
+                    continue
+                active_non_master_total += _count_batch_candidates_fast(bf, use_cache=False)
+
+    dispatched_since_master = 0
     db_candidates: list[Path] = []
     if state_dir is not None:
         db_candidates.append(state_dir / "alpha_vault.db")
@@ -1535,6 +1600,12 @@ def _load_cloud_ai_pool_summary(
                 ).fetchone()
                 out["total_dispatched"] = int(row_tot[0] or 0) if row_tot else 0
                 out["window_dispatched"] = int(row_win[0] or 0) if row_win else 0
+                if master_mtime_utc_iso is not None:
+                    row_m = conn.execute(
+                        "SELECT COUNT(*) FROM ai_tuned_ingest_history WHERE ingested_at >= ?",
+                        (master_mtime_utc_iso,),
+                    ).fetchone()
+                    dispatched_since_master = int(row_m[0] or 0) if row_m else 0
         except Exception:
             pass
         finally:
@@ -1544,11 +1615,24 @@ def _load_cloud_ai_pool_summary(
                 except Exception:
                     pass
 
-    out["window_pending"] = max(0, out["window_generated"] - out["window_dispatched"])
+    if out["master_total"] > 0:
+        out["master_pending"] = max(0, out["master_total"] + active_non_master_total - dispatched_since_master)
+        out["window_pending"] = out["master_pending"]
+    else:
+        out["window_pending"] = max(0, out["window_generated"] - out["window_dispatched"])
     return out
 
 
 def _format_cloud_ai_pool_line(summary: dict[str, int]) -> str:
+    master_total = int(summary.get("master_total", 0))
+    if master_total > 0:
+        return (
+            f"• ☁️ 雲端 AI 彈藥庫：本輪產出 {int(summary.get('window_batches', 0))} 批"
+            f" ({int(summary.get('window_generated', 0))} 支)｜"
+            f"已送測 {int(summary.get('window_dispatched', 0))} 支 / "
+            f"總待測 {int(summary.get('window_pending', 0))} 支"
+            f"（主庫 {master_total}｜累計送測 {int(summary.get('total_dispatched', 0))} 支）"
+        )
     return (
         f"• ☁️ 雲端 AI 彈藥庫：本輪產出 {int(summary.get('window_batches', 0))} 批"
         f" ({int(summary.get('window_generated', 0))} 支)｜"
@@ -1693,7 +1777,7 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
         session=_acct_sess,
         allow_network=False,
     )
-    if state_dir is not None and _acct_sess is not None and not _acct_tel.get("live_fetched"):
+    if state_dir is not None and _acct_sess is not None and (not _acct_tel.get("live_fetched") or bool(_acct_tel.get("stale"))):
         def _bg_refresh_tel() -> None:
             try:
                 refresh_brain_account_telemetry(
@@ -1929,7 +2013,7 @@ def handle_line_text_command(
             ok_menu = (rc == 0)
         except Exception:
             ok_menu = False
-        msg = "✅ 已更新 LINE 3x3 圖文選單（帳號進度／菁英列表），請重開聊天室確認。" if ok_menu else "⚠️ 更新 LINE 圖文選單失敗，請檢查 LINE_CHANNEL_ACCESS_TOKEN。"
+        msg = "✅ 已更新 LINE 3x3 圖文選單（帳號進度／測試與推送），請重開聊天室確認。" if ok_menu else "⚠️ 更新 LINE 圖文選單失敗，請檢查 LINE_CHANNEL_ACCESS_TOKEN。"
         if reply_token:
             _replier_with_notices(reply_token, [msg])
         return {"ok": ok_menu, "action": "REFRESH_MENU", "message": msg}
@@ -1946,7 +2030,7 @@ def handle_line_text_command(
             session=_acct_sess,
             allow_network=False,
         )
-        if _acct_sess is not None and not _acct_tel.get("live_fetched"):
+        if _acct_sess is not None and (not _acct_tel.get("live_fetched") or bool(_acct_tel.get("stale"))):
             def _bg_acct_ref() -> None:
                 try:
                     refresh_brain_account_telemetry(root=proj_root, state_dir=sdir, session=_acct_sess, allow_network=True)
@@ -1969,7 +2053,7 @@ def handle_line_text_command(
             _replier_with_notices(reply_token, [msg])
         return {"ok": True, "action": "ACCOUNT_PROGRESS", "message": msg}
 
-    if cmd in ("持倉與菁英", "持倉明細", "持倉", "菁英", "菁英列表") or low in ("positions", "elites", "top"):
+    if cmd in ("持倉與菁英", "持倉明細", "持倉", "菁英") or low in ("positions", "elites", "top"):
         msg = _build_positions_and_elites_report(proj_root, sdir)
         if reply_token:
             _replier_with_notices(reply_token, [msg])
@@ -2052,7 +2136,7 @@ def handle_line_text_command(
     if cmd and reply_token:
         _replier_with_notices(
             reply_token,
-            ["無法識別的指令，想查詢可直接問「現在狀況」或點選「收益報表」「即時狀態」「帳號進度」「菁英列表」；若要指派工程工作請用「交辦 <內容>」。"],
+            ["無法識別的指令，想查詢可直接問「現在狀況」或點選「收益報表」「即時狀態」「帳號進度」「測試與推送」；若要指派工程工作請用「交辦 <內容>」。"],
         )
     return {"ok": True, "action": "NOOP", "text": cmd}
 

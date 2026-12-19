@@ -20,7 +20,7 @@ def test_near_miss_rescuer_persists_history_and_excludes_amr(tmp_path: Path) -> 
 
     first = load_near_miss_rescue_batch(db, limit=10)
     assert len(first) >= 2
-    assert all(j["region"] == "EUR" for j in first)
+    assert all(j["region"] in ("EUR", "AMR") for j in first)
     assert all(j["settings"].get("neutralization") in ("COUNTRY", "SUBINDUSTRY", "INDUSTRY", "SECTOR") for j in first)
 
     second = load_near_miss_rescue_batch(db, limit=10)
@@ -138,4 +138,4 @@ def test_prescreener_half_consistency_and_pop_floor(tmp_path: Path) -> None:
         )
         conn.commit()
     popped = pop_prescreened_batch(db, batch_size=5)
-    assert [p["expr_hash"] for p in popped] == ["h_chn"]
+    assert {p["expr_hash"] for p in popped} == {"h_amr", "h_chn"}

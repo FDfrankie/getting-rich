@@ -49,7 +49,7 @@ BUTTON_CELLS: list[tuple[int, int, tuple[int, int, int], str, str, str]] = [
     (2, 1, (155, 89, 182), "平滑重啟", "Safe Miner Restart", "平滑重啟"),
     (0, 2, (16, 185, 129), "任務清單", "OWNER_INBOX Queue", "任務清單"),
     (1, 2, (245, 158, 11), "帳號進度", "Consultant / Gap", "帳號進度"),
-    (2, 2, (56, 189, 248), "菁英列表", "Elite Alphas Top 5", "菁英列表"),
+    (2, 2, (56, 189, 248), "測試與推送", "Pytest + Git Push", "測試與推送"),
 ]
 
 _P369_MENU_MARKER = "P369_APPLY_ALL_AND_RESTART_MENU"

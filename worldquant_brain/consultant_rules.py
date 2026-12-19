@@ -864,6 +864,64 @@ def tag_special_alpha_programs(
     }
 
 
+_PYRAMID_EXPR_PREFIX_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bfnd\d*_[a-z0-9_]+", re.I), "fundamental"),
+    (re.compile(r"\banl\d*_[a-z0-9_]+", re.I), "analyst"),
+    (re.compile(r"\bmdl\d*_[a-z0-9_]+", re.I), "model"),
+    (re.compile(r"\bopt\d*_[a-z0-9_]+", re.I), "option"),
+    (re.compile(r"\brsk\d*_[a-z0-9_]+", re.I), "risk"),
+    (re.compile(r"\bmcr\d*_[a-z0-9_]+", re.I), "macro"),
+    (re.compile(r"\b(nws|scl|news|social)\d*_[a-z0-9_]+", re.I), "other"),
+)
+
+_PYRAMID_PV_TOKEN_RE = re.compile(
+    r"\b(close|open|high|low|volume|vwap|returns|adv20|cap|sharesout)\b",
+    re.I,
+)
+
+_PYRAMID_SYNTHETIC_LABELS: frozenset[str] = frozenset({
+    "",
+    "other",
+    "ai_tuned_pool",
+    "unknown",
+    "manual",
+    "rescue",
+    "stage2",
+})
+
+
+def _infer_pyramid_category(alpha: Mapping[str, Any]) -> str:
+    cat_raw = str(
+        alpha.get("category")
+        or alpha.get("dataset_category")
+        or alpha.get("domain")
+        or alpha.get("dataset_id")
+        or ""
+    ).strip().lower()
+    for k in ("fundamental", "analyst", "model", "option", "risk", "macro", "pv", "news", "social"):
+        if k in cat_raw:
+            return "other" if k in ("news", "social") else k
+    for prefix, mapped in (
+        ("fnd", "fundamental"),
+        ("anl", "analyst"),
+        ("mdl", "model"),
+        ("opt", "option"),
+        ("rsk", "risk"),
+        ("mcr", "macro"),
+    ):
+        if cat_raw.startswith(prefix):
+            return mapped
+    if cat_raw in _PYRAMID_SYNTHETIC_LABELS:
+        expr = str(alpha.get("expression") or alpha.get("regular") or "").strip()
+        if expr:
+            for pat, mapped in _PYRAMID_EXPR_PREFIX_RULES:
+                if pat.search(expr):
+                    return mapped
+            if _PYRAMID_PV_TOKEN_RE.search(expr):
+                return "pv"
+    return "other"
+
+
 def compute_pyramid_coverage(
     submitted_alphas: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
@@ -873,12 +931,7 @@ def compute_pyramid_coverage(
         sett = a.get("settings") if isinstance(a.get("settings"), Mapping) else {}
         reg = str(a.get("region") or sett.get("region") or "USA").strip().upper()
         delay = _resolve_delay(a, default=1)
-        cat_raw = str(a.get("category") or a.get("dataset_category") or a.get("domain") or "other").strip().lower()
-        cat = "other"
-        for k in ("fundamental", "analyst", "model", "option", "risk", "macro", "pv", "news", "social"):
-            if k in cat_raw:
-                cat = "other" if k in ("news", "social") else k
-                break
+        cat = _infer_pyramid_category(a)
         key = (reg, delay, cat)
         counts[key] = counts.get(key, 0) + 1
 

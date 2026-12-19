@@ -11,7 +11,7 @@ def test_p396_ai_tuned_pool_loader_lifo_early_exit() -> None:
     root = Path(__file__).resolve().parents[1]
     src = (root / "worldquant_brain" / "ai_tuned_pool_loader.py").read_text(encoding="utf-8")
     assert "if _max_grp >= eff_limit and len(pending) >= max(eff_limit * 3, 30):" in src
-    assert "fresh_tier = (_bf_date, max(0, 10000 - bf_idx))" in src
+    assert "fresh_tier = (_eff_date_key, max(0, 10000 - bf_idx))" in src
     assert "group_counts[_gkey] = group_counts.get(_gkey, 0) + 1" in src
 
 
@@ -19,7 +19,7 @@ def test_p396_miner_service_full_10_batch_no_6_cap() -> None:
     root = Path(__file__).resolve().parents[1]
     src = (root / "worldquant_brain" / "miner_service.py").read_text(encoding="utf-8")
     assert "min(eff_batch, 6)" not in src
-    assert 'and (_producer_rr["ai_streak"] < 4)' in src
+    assert 'and (_producer_rr["ai_streak"] < _p420_ai_streak_cap)' in src
 
 
 def test_p396_submit_api_atomic_zombie_purge_sql() -> None:

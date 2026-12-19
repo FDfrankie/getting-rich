@@ -142,8 +142,8 @@ def hydrate_region_datasets_from_catalog(region_code: str) -> dict[str, list[str
                         try:
                             if float(_cov_raw) <= 0.05:
                                 continue
-                        except (TypeError, ValueError):
-                            pass
+                        except (TypeError, ValueError) as _silent_exc:
+                            _logger.debug("Suppressed %s at miner_service.py:145: %s", type(_silent_exc).__name__, _silent_exc)
                     if str(item.get("type") or "").upper() == "VECTOR":
                         fid = f"VEC:{fid}"
                     hydrated.setdefault(ds_k, [])
@@ -275,8 +275,8 @@ def _backfill_archived_elites_into_pending(
         if conn is not None:
             try:
                 conn.close()
-            except Exception:
-                pass
+            except Exception as _silent_exc:
+                _logger.debug("Suppressed %s at miner_service.py:278: %s", type(_silent_exc).__name__, _silent_exc)
     return promoted
 
 
@@ -918,14 +918,70 @@ def _parse_ts_utc(raw_ts: Any) -> datetime | None:
     try:
         dt = datetime.fromisoformat(txt)
         return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
-    except ValueError:
-        pass
+    except ValueError as _silent_exc:
+        _logger.debug("Suppressed %s at miner_service.py:921: %s", type(_silent_exc).__name__, _silent_exc)
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
         try:
             return datetime.strptime(txt[:19], fmt).replace(tzinfo=timezone.utc)
         except ValueError:
             continue
     return None
+
+
+_SUBMITTED_VAULT_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+
+
+def _load_submitted_vault_alphas(db_path: Path, *, ttl_sec: float = 0.0) -> list[dict[str, Any]]:
+    import json
+
+    key = str(db_path)
+    now_m = time.monotonic()
+    if ttl_sec > 0.0:
+        hit = _SUBMITTED_VAULT_CACHE.get(key)
+        if hit is not None and (now_m - hit[0]) < ttl_sec:
+            return list(hit[1])
+    rows: list[dict[str, Any]] = []
+    if db_path.exists():
+        try:
+            with managed_connection(str(db_path), timeout=5.0, readonly=True) as conn:
+                tbls = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                }
+                if "brain_candidate_pool" in tbls:
+                    cols = {
+                        r[1]
+                        for r in conn.execute(
+                            "PRAGMA table_info(brain_candidate_pool)"
+                        ).fetchall()
+                    }
+                    ds_expr = "dataset_id" if "dataset_id" in cols else "''"
+                    sett_expr = "settings_json" if "settings_json" in cols else "'{}'"
+                    expr_col = "expression" if "expression" in cols else ("regular" if "regular" in cols else "''")
+                    for s_ds, s_json, s_expr in conn.execute(
+                        f"SELECT {ds_expr}, {sett_expr}, {expr_col} FROM brain_candidate_pool WHERE UPPER(COALESCE(status, '')) = 'SUBMITTED'"
+                    ).fetchall():
+                        try:
+                            s_sett = json.loads(s_json or "{}") if s_json else {}
+                        except Exception:
+                            s_sett = {}
+                        if not isinstance(s_sett, dict):
+                            s_sett = {}
+                        rows.append(
+                            {
+                                "region": str(s_sett.get("region") or "USA").strip().upper() or "USA",
+                                "delay": s_sett.get("delay", 1),
+                                "dataset_id": str(s_ds or ""),
+                                "expression": str(s_expr or ""),
+                                "settings": s_sett,
+                            }
+                        )
+        except Exception as exc:
+            _logger.debug("P456 submitted vault query skipped: %s", exc)
+    _SUBMITTED_VAULT_CACHE[key] = (now_m, list(rows))
+    return rows
 
 
 def sync_vault_snapshot_to_drive(
@@ -1055,8 +1111,8 @@ def sync_vault_snapshot_to_drive(
                                 if isinstance(_parsed_s, dict) and _parsed_s:
                                     _sett_obj = _parsed_s
                                     break
-                            except Exception:
-                                pass
+                            except Exception as _silent_exc:
+                                _logger.debug("Suppressed %s at miner_service.py:1058: %s", type(_silent_exc).__name__, _silent_exc)
                     _reg_val = str(
                         row_map.get("b_region")
                         or row_map.get("q_region")
@@ -1101,8 +1157,8 @@ def sync_vault_snapshot_to_drive(
                             if _cc_row:
                                 _pc_val = _cc_row[0]
                                 _lsc_val = _cc_row[1]
-                        except Exception:
-                            pass
+                        except Exception as _silent_exc:
+                            _logger.debug("Suppressed %s at miner_service.py:1104: %s", type(_silent_exc).__name__, _silent_exc)
                     _corr_blk = (
                         (_pc_val is not None and abs(float(_pc_val)) >= 0.68)
                         or (_lsc_val is not None and abs(float(_lsc_val)) >= 0.68)
@@ -1220,9 +1276,26 @@ def sync_vault_snapshot_to_drive(
         try:
             _p361_tag = "P361_LIVE_DYNAMIC_SLOT_ALLOCATION"
             _ = _p361_tag
-            from worldquant_brain.consultant_rules import compute_dynamic_slot_allocation
-            _real_vault_alphas = list(pending_alphas or [])
-            _live_alloc = compute_dynamic_slot_allocation(_real_vault_alphas, unlocked_regions=_regions_unlocked, total_slots=8)
+            from worldquant_brain.consultant_rules import (
+                compute_dynamic_slot_allocation,
+                compute_pyramid_coverage,
+            )
+            _submitted_vault_alphas = _load_submitted_vault_alphas(src)
+            _live_cov = compute_pyramid_coverage(_submitted_vault_alphas)
+            if isinstance(_live_cov, dict):
+                _live_cov_copy = dict(_live_cov)
+                if isinstance(_live_cov_copy.get("missing_targets"), list):
+                    _live_cov_copy["missing_targets"] = [
+                        t
+                        for t in _live_cov_copy["missing_targets"]
+                        if not any(gm in str(t).upper() for gm in _GM_LOCKED_REGIONS)
+                    ]
+                _pyramid_cov = _live_cov_copy
+            _live_alloc = compute_dynamic_slot_allocation(
+                _submitted_vault_alphas,
+                unlocked_regions=_regions_unlocked,
+                total_slots=8,
+            )
             if isinstance(_live_alloc, dict) and _live_alloc.get("exploration_slots"):
                 _dynamic_slot_allocation = _live_alloc
         except Exception as _exc:
@@ -1493,12 +1566,33 @@ def run_headless_miner(
             return
         _drive_sync_state["running"] = True
         _stats_snap = dict(stats)
+        _p444_tel_sess = getattr(client, "session", None)
 
         def _bg_drive_sync() -> None:
             try:
                 res = sync_vault_snapshot_to_drive(vault.db_path, miner_stats=_stats_snap)
                 if res.get("status_written"):
                     print(f"[DRIVE_SYNC] Mirrored vault={res.get('db_mirrored')} pending={res.get('pending_count')}", flush=True)
+                try:
+                    from worldquant_brain.account_telemetry import refresh_brain_account_telemetry
+                    from notifications.line_notifier import resolve_local_state_dir
+                    refresh_brain_account_telemetry(
+                        root=BASE_DIR,
+                        state_dir=resolve_local_state_dir(),
+                        session=_p444_tel_sess,
+                        allow_network=(_p444_tel_sess is not None and not os.getenv("PYTEST_CURRENT_TEST")),
+                        ttl_sec=1800.0,
+                    )
+                except Exception as _tel_exc:
+                    _logger.debug("Background account telemetry refresh skipped: %s", _tel_exc)
+                _now_hyg = time.monotonic()
+                if (_now_hyg - float(_drive_sync_state.get("last_survey_hyg_ts", 0.0))) >= 3600.0:
+                    _drive_sync_state["last_survey_hyg_ts"] = _now_hyg
+                    try:
+                        from worldquant_brain.survey_sync import consolidate_drive_survey_duplicates
+                        consolidate_drive_survey_duplicates(BASE_DIR / "BRAIN_官方知識庫與研究紀錄")
+                    except Exception as _sh_exc:
+                        _logger.debug("Background survey duplicate consolidation skipped: %s", _sh_exc)
             except Exception as _ds_exc:
                 _logger.debug("Background drive sync skipped: %s", _ds_exc)
             finally:
@@ -1535,8 +1629,8 @@ def run_headless_miner(
                         _parts = str(_qkey or "").split(":", 2)
                         if len(_parts) == 3 and _parts[1].strip() and _parts[2].strip():
                             _quarantined_fields.add((_parts[1].strip().upper(), _parts[2].strip().lower()))
-    except Exception:
-        pass
+    except Exception as _silent_exc:
+        _logger.debug("Suppressed %s at miner_service.py:1559: %s", type(_silent_exc).__name__, _silent_exc)
     _field_missing_counts: dict[str, int] = {}
 
     def _quarantine_bad_field(tok: str, reason_tag: str, region: str = "ALL") -> None:
@@ -1565,8 +1659,8 @@ def run_headless_miner(
                     (f"fld:{reg_u}:{tok_l}", str(reason_tag or "quarantined"), datetime.now(timezone.utc).isoformat()),
                 )
                 _qconn.commit()
-        except Exception:
-            pass
+        except Exception as _silent_exc:
+            _logger.debug("Suppressed %s at miner_service.py:1589: %s", type(_silent_exc).__name__, _silent_exc)
         print(f"[FIELD_QUARANTINED] Removed '{tok_l}' for region={reg_u} ({reason_tag})", flush=True)
 
     _afv2_holder: dict[str, Any] = {"engine": None, "catalog": {}, "catalog_loading": False, "tel_last_batch": -5}
@@ -2022,7 +2116,8 @@ def run_headless_miner(
                         "SELECT COUNT(*) FROM reserve_retest_queue WHERE status = 'PENDING' AND job_type = 'STAGE2_FULL_PROMOTE'"
                     ).fetchone()
                     _pending_full_retests = int(_p120_row[0]) if _p120_row else 0
-            except Exception:
+            except Exception as _p120_exc:
+                _logger.debug("pending STAGE2_FULL_PROMOTE count query skipped: %s", _p120_exc)
                 _pending_full_retests = 0
         _allow_flush_during_retest = os.getenv("BRAIN_ALLOW_FLUSH_DURING_RETEST", "true").strip().lower() in ("1", "true", "yes")
         if _pending_full_retests > 0 and not _allow_flush_during_retest:
@@ -2156,8 +2251,8 @@ def run_headless_miner(
                     _ke_n = " ".join(str(_ke or "").strip().split())
                     if _ke_n:
                         _known_bad_exact.add((_kr, _ke_n))
-    except Exception:
-        pass
+    except Exception as _kbad_exc:
+        _logger.debug("known_bad_exact preload skipped: %s", _kbad_exc)
     _p406_tag = "P406_5K_THROUGHPUT_PACK10_AIMD8"
     _ = _p406_tag
     _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "8") or "8")))
@@ -2301,8 +2396,8 @@ def run_headless_miner(
         try:
             with _flush_state["lock"]:
                 _flush_state["last_ts"] = 0.0
-        except Exception:
-            pass
+        except Exception as _silent_exc:
+            _logger.debug("Suppressed %s at miner_service.py:2326: %s", type(_silent_exc).__name__, _silent_exc)
         print("[HOT_COOKIE_WAKEUP] Fresh t cookie detected on disk; cleared cooldown/locks and resuming simulations immediately!", flush=True)
         return True
     if hasattr(client, "sweep_consultant_reserve"):
@@ -2513,8 +2608,8 @@ def run_headless_miner(
                             _ck = (_be_c, _breg_k, _bm)
                             if _ck not in _dispatch_recent_canon:
                                 _dispatch_recent_canon[_ck] = _bdt.timestamp()
-    except Exception:
-        pass
+    except Exception as _silent_exc:
+        _logger.debug("Suppressed %s at miner_service.py:2538: %s", type(_silent_exc).__name__, _silent_exc)
     _dispatch_blocked_skels = _load_blocked_region_skeletons(vault.db_path)
     from worldquant_brain.corr_immune import CorrImmuneTracker as _MinerCorrImmune
     _dispatch_corr_immune = _MinerCorrImmune(vault.db_path)
@@ -2547,8 +2642,8 @@ def run_headless_miner(
                     _u_up = str(_ur or "").strip().upper()
                     if _u_up and _u_up not in _unavail and _u_up not in _regs_avail:
                         _regs_avail.append(_u_up)
-            except Exception:
-                pass
+            except Exception as _silent_exc:
+                _logger.debug("Suppressed %s at miner_service.py:2572: %s", type(_silent_exc).__name__, _silent_exc)
         _P328_LOW_CORR_REGS = ("KOR", "TWN", "HKG", "EUR", "GLB", "IND")
         if _regs_avail:
             _pri_head = [r for r in _P328_LOW_CORR_REGS if r in _regs_avail]
@@ -2558,8 +2653,8 @@ def run_headless_miner(
             from worldquant_brain.consultant_rules import is_cac_2026_active
             if is_cac_2026_active() and "CHN" in _regs_avail:
                 _regs_avail = ["CHN"] + [r for r in _regs_avail if r != "CHN"]
-        except Exception:
-            pass
+        except Exception as _silent_exc:
+            _logger.debug("Suppressed %s at miner_service.py:2583: %s", type(_silent_exc).__name__, _silent_exc)
         _CAMPAIGN_REGION_DEFAULTS: dict[str, tuple[str, str, bool]] = {
             "KOR": ("TOP600", "SUBINDUSTRY", True),
             "TWN": ("TOP500", "SUBINDUSTRY", True),
@@ -2632,8 +2727,8 @@ def run_headless_miner(
                     for _cf in reversed(_cflist[:12]):
                         if _cf not in _cur_fl:
                             _cur_fl.insert(0, _cf)
-            except Exception:
-                pass
+            except Exception as _silent_exc:
+                _logger.debug("Suppressed %s at miner_service.py:2657: %s", type(_silent_exc).__name__, _silent_exc)
         else:
             _new_df = _hydrate_region_datasets_from_catalog(_next_reg)
         _new_df = {k: v for k, v in _new_df.items() if v}
@@ -2668,8 +2763,8 @@ def run_headless_miner(
                         quick_mode=is_consultant_mode(),
                     )
                 )
-        except Exception:
-            pass
+        except Exception as _silent_exc:
+            _logger.debug("Suppressed %s at miner_service.py:2693: %s", type(_silent_exc).__name__, _silent_exc)
         funnel._exhausted_arms.clear()
         _rot_msg = f"[INFINITE_ROTATE_EXPANSION] Rotated continuous discovery to region={_next_reg} (datasets={len(datasets_fields)})"
         print(_rot_msg, flush=True)
@@ -2940,8 +3035,8 @@ def run_headless_miner(
                                 for x in (_cat_live.get("regions_accessible") or _cat_live.get("regions_unlocked") or [])
                                 if str(x).strip().upper() not in _unavail_live
                             ] or ["USA", "JPN", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN", "AMR"]
-                            _vault_rows = reserve_retest_engine.load_reserve_pool() if reserve_retest_engine is not None else []
-                            _dyn_alloc = compute_dynamic_slot_allocation(_vault_rows[:50], unlocked_regions=list(_live_regs), total_slots=max(2, dispatch_cap))
+                            _submitted_rows = _load_submitted_vault_alphas(Path(vault.db_path), ttl_sec=60.0)
+                            _dyn_alloc = compute_dynamic_slot_allocation(_submitted_rows, unlocked_regions=list(_live_regs), total_slots=max(2, dispatch_cap))
                             _explore_targets = list(_dyn_alloc.get("exploration_slots") or [])
                             try:
                                 from worldquant_brain.consultant_rules import is_cac_2026_active
@@ -2951,8 +3046,8 @@ def run_headless_miner(
                                     if not _chn_slots:
                                         _chn_slots = [{"region": "CHN", "universe": "TOP2000U", "neutralization": "SUBINDUSTRY", "maxTrade": "OFF"}]
                                     _explore_targets = _chn_slots + _other_slots
-                            except Exception:
-                                pass
+                            except Exception as _cac_exc:
+                                _logger.debug("CAC CHN slot prioritization skipped: %s", _cac_exc)
                             _port_budget = max(1, int(_dyn_alloc.get("refinement_and_port_slot_count", 1) or 1))
                         except Exception as _exc:
                             _logger.debug('Suppressed non-fatal exception: %s', _exc)
@@ -2969,8 +3064,8 @@ def run_headless_miner(
                                     if _q_cnt >= max_daily:
                                         _daily_sim_guard["conserve_mode"] = True
                                         print(f"[DAILY_SIM_CONSERVE] Daily submission quota ({_q_cnt}/{max_daily}) filled for {_now_est_d}; conserving Stage-1 sims", flush=True)
-                            except Exception:
-                                pass
+                            except Exception as _qchk_exc:
+                                _logger.debug("daily submission quota conserve check skipped: %s", _qchk_exc)
                         batch: list[dict[str, Any]] = []
                         if _p246_pacer is not None and (not _daily_sim_guard["conserve_mode"]):
                             _effective_sims_done = max(
@@ -3003,7 +3098,8 @@ def run_headless_miner(
                             _has_fresh_ai_batch = bool(_ra_probe_state["ai_fresh_val"])
                         else:
                             try:
-                                _newest_apfs = sorted(_ai_pool_dir.glob("ai_tuned_batch_*.json"), key=lambda p: p.name, reverse=True)[:25] if _ai_pool_dir.exists() else []
+                                _master_apf = _ai_pool_dir / "ai_tuned_batch_master.json"
+                                _newest_apfs = ([_master_apf] if _master_apf.is_file() else []) + (sorted(_ai_pool_dir.glob("ai_tuned_batch_*.json"), key=lambda p: p.name, reverse=True)[:25] if _ai_pool_dir.exists() else [])
                                 _has_fresh_ai_batch = any((time.time() - _apf.stat().st_mtime) < 43200.0 for _apf in _newest_apfs)
                             except OSError:
                                 _has_fresh_ai_batch = False
@@ -3016,8 +3112,50 @@ def run_headless_miner(
                         try:
                             from worldquant_brain.ai_tuned_pool_loader import is_ai_tuned_pool_fast_drain_active
                             _p434_fast_drain = is_ai_tuned_pool_fast_drain_active(_ai_pool_dir)
-                        except Exception:
+                        except Exception as _fd_exc:
+                            _logger.debug("ai_tuned_pool fast_drain check skipped: %s", _fd_exc)
                             _p434_fast_drain = False
+                        _p443_ai_priority_only = str(os.getenv("BRAIN_AI_POOL_PRIORITY_ONLY", "1") or "1").strip().lower() not in ("0", "false", "no", "off")
+                        _p443_tag = "P443_AI_POOL_PRIORITY_AND_STAGE2_PROMOTE_FIRST"
+                        _ = _p443_tag
+                        if not batch and stage2_full_promote_queue and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"]):
+                            _safe_cap_p443 = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
+                            _promo_lim_p443 = min(eff_batch, _safe_cap_p443)
+                            _head_s = dict(stage2_full_promote_queue[0].get("settings") or {})
+                            _anchor_p443 = (
+                                str(_head_s.get("region") or "USA").strip().upper(),
+                                str(_head_s.get("universe") or "TOP3000").strip().upper(),
+                                int(_head_s.get("delay") if _head_s.get("delay") is not None else 1),
+                            )
+                            _promo_batch_p443: list[dict[str, Any]] = []
+                            _rem_promo_p443: list[dict[str, Any]] = []
+                            for _qi in stage2_full_promote_queue:
+                                _qs = dict(_qi.get("settings") or {})
+                                _qkey = (
+                                    str(_qs.get("region") or "USA").strip().upper(),
+                                    str(_qs.get("universe") or "TOP3000").strip().upper(),
+                                    int(_qs.get("delay") if _qs.get("delay") is not None else 1),
+                                )
+                                if len(_promo_batch_p443) < _promo_lim_p443 and _qkey == _anchor_p443:
+                                    _qs["simulationMode"] = "FULL"
+                                    _qi["settings"] = _qs
+                                    _promo_batch_p443.append(_qi)
+                                else:
+                                    _rem_promo_p443.append(_qi)
+                            stage2_full_promote_queue[:] = _rem_promo_p443
+                            if _promo_batch_p443:
+                                batch = _promo_batch_p443
+                                print(
+                                    f"[STAGE2_FULL_PROMOTE] Dispatched {len(batch)} promoted FULL alpha(s) ({_anchor_p443[0]}/{_anchor_p443[1]}/D{_anchor_p443[2]})",
+                                    flush=True,
+                                )
+                        if not batch and reserve_retest_engine is not None and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"]):
+                            try:
+                                _db_s2_b = reserve_retest_engine.pop_next_batch(batch_size=eff_batch, job_types=("STAGE2_FULL_PROMOTE",))
+                                if _db_s2_b:
+                                    batch = _db_s2_b
+                            except Exception as _s2_p443_exc:
+                                _logger.debug("P443 DB STAGE2_FULL_PROMOTE pop skipped: %s", _s2_p443_exc)
                         _p426_env_streak = int(os.getenv("BRAIN_AI_STREAK_CAP", "16") or "16")
                         _p420_ai_streak_cap = max(24, _p426_env_streak) if _p434_fast_drain else (max(8, _p426_env_streak) if _has_fresh_ai_batch else max(6, _p426_env_streak // 2))
                         _p420_boost_tag = "P420_AI_STREAK_BOOST"
@@ -3027,9 +3165,13 @@ def run_headless_miner(
                         _p426_drain_old_turn = ((_dispatched_turn % 2 == 1) if _p434_fast_drain else (_dispatched_turn % 3 == 2)) and _p434_drain_old_enabled
                         _allow_ai_tuned_turn = (
                             (datasets is None)
-                            and ((not _has_pending_full_promo) or _has_fresh_ai_batch or _p426_full_slots_busy or _p434_fast_drain)
-                            and (_producer_rr["ai_streak"] < _p420_ai_streak_cap)
-                            and ((_dispatched_turn % 2 == 0) or _has_fresh_ai_batch or _p426_full_slots_busy or _p434_fast_drain or _daily_sim_guard["conserve_mode"])
+                            if _p443_ai_priority_only
+                            else (
+                                (datasets is None)
+                                and ((not _has_pending_full_promo) or _has_fresh_ai_batch or _p426_full_slots_busy or _p434_fast_drain)
+                                and (_producer_rr["ai_streak"] < _p420_ai_streak_cap)
+                                and ((_dispatched_turn % 2 == 0) or _has_fresh_ai_batch or _p426_full_slots_busy or _p434_fast_drain or _daily_sim_guard["conserve_mode"])
+                            )
                         )
                         if not batch and _allow_ai_tuned_turn:
                             try:
@@ -3056,15 +3198,15 @@ def run_headless_miner(
                                     except Exception:
                                         _cold_ai_regs = []
                                 _ai_safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
-                                _ai_batch_cap = max(min(eff_batch, 10), _ai_safe_cap) if _p434_fast_drain else max(min(eff_batch, 10), min(eff_batch, _ai_safe_cap))
-                                if _p434_fast_drain or _has_fresh_ai_batch or (not _ai_glob_cold) or (_dispatched_turn % 16 == 15):
+                                _ai_batch_cap = max(min(eff_batch, 10), _ai_safe_cap) if (_p434_fast_drain or _p443_ai_priority_only) else max(min(eff_batch, 10), min(eff_batch, _ai_safe_cap))
+                                if _p443_ai_priority_only or _p434_fast_drain or _has_fresh_ai_batch or (not _ai_glob_cold) or (_dispatched_turn % 16 == 15):
                                     _ai_tuned_b = load_ai_tuned_pool_batch(
                                         vault.db_path,
                                         limit=_ai_batch_cap,
-                                        exclude_regions=([] if (_p434_fast_drain or _dispatched_turn % 16 == 15 or _p426_drain_old_turn) else _cold_ai_regs),
+                                        exclude_regions=([] if (_p443_ai_priority_only or _p434_fast_drain or _dispatched_turn % 16 == 15 or _p426_drain_old_turn) else _cold_ai_regs),
                                         drain_oldest=_p426_drain_old_turn,
                                         prefer_quick_only=_p426_full_slots_busy,
-                                        force_quick_d1=_p434_fast_drain,
+                                        force_quick_d1=(_p434_fast_drain or _p443_ai_priority_only),
                                     )
                                 else:
                                     _ai_tuned_b = []
@@ -3074,7 +3216,7 @@ def run_headless_miner(
                                     _ai_pad_cap = min(eff_batch, 10)
                                     _ai_pad_cap = max(_ai_pad_cap, _ai_batch_cap)
                                     _p423_ai_mode = str((batch[0].get("settings") or {}).get("simulationMode") or "FULL").strip().upper() or "FULL"
-                                    if _p423_ai_mode == "FULL" and len(batch) < _ai_pad_cap and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
+                                    if (not _p443_ai_priority_only) and _p423_ai_mode == "FULL" and len(batch) < _ai_pad_cap and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
                                         try:
                                             _p249_cat = _afv2_holder.get("catalog") or {}
                                             _p249_reg = str((batch[0].get("settings") or {}).get("region") or "USA").strip().upper()
@@ -3169,8 +3311,8 @@ def run_headless_miner(
                             if len(batch) < _promo_lim and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
                                 try:
                                     batch = _afv2_holder["engine"]._top_up_full_batch(batch, _afv2_holder.get("catalog") or {}, _promo_lim)
-                                except Exception:
-                                    pass
+                                except Exception as _silent_exc:
+                                    _logger.debug("Suppressed %s at miner_service.py:3241: %s", type(_silent_exc).__name__, _silent_exc)
                         if not batch and reserve_retest_engine is not None and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"]):
                             try:
                                 batch = reserve_retest_engine.pop_next_batch(batch_size=eff_batch, job_types=("STAGE2_FULL_PROMOTE",))
@@ -3227,8 +3369,8 @@ def run_headless_miner(
                                         _cur_funnel_reg = str(funnel.base_settings.get("region") or "USA").strip().upper()
                                         if _cur_funnel_reg != _target_reg:
                                             _rotate_infinite_exploration_space(force_region=_target_reg)
-                                except Exception:
-                                    pass
+                                except Exception as _silent_exc:
+                                    _logger.debug("Suppressed %s at miner_service.py:3299: %s", type(_silent_exc).__name__, _silent_exc)
                             _has_pv_ds = any(str(dk).lower().startswith("pv") for dk in (datasets_fields or {}).keys())
                             raw_size = (eff_batch * 2) if (local_screener and pv_panel_ready and _has_pv_ds) else eff_batch
                             try:
@@ -3290,8 +3432,8 @@ def run_headless_miner(
                                 )
                                 if _pre_b_fb:
                                     batch = _pre_b_fb
-                            except Exception:
-                                pass
+                            except Exception as _silent_exc:
+                                _logger.debug("Suppressed %s at miner_service.py:3362: %s", type(_silent_exc).__name__, _silent_exc)
                             if len(batch) < min(4, eff_batch) and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
                                 try:
                                     _af_cat_fb = _afv2_holder.get("catalog") or {}
@@ -3302,8 +3444,8 @@ def run_headless_miner(
                                     )
                                     if _af_fb_b and len(_af_fb_b) >= len(batch):
                                         batch = _af_fb_b
-                                except Exception:
-                                    pass
+                                except Exception as _silent_exc:
+                                    _logger.debug("Suppressed %s at miner_service.py:3374: %s", type(_silent_exc).__name__, _silent_exc)
                         if not batch and reserve_retest_engine is not None and reserve_retest_engine.pending_count() > 0 and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"]):
                             batch = reserve_retest_engine.pop_next_batch(batch_size=eff_batch)
                             if batch:
@@ -3332,8 +3474,8 @@ def run_headless_miner(
                                 _ai_fb_b = load_ai_tuned_pool_batch(vault.db_path, limit=eff_batch)
                                 if _ai_fb_b:
                                     batch = _ai_fb_b
-                            except Exception:
-                                pass
+                            except Exception as _silent_exc:
+                                _logger.debug("Suppressed %s at miner_service.py:3404: %s", type(_silent_exc).__name__, _silent_exc)
                             if len(batch) < min(4, eff_batch) and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
                                 try:
                                     _af_cat_fb = _afv2_holder.get("catalog") or {}
@@ -3344,8 +3486,8 @@ def run_headless_miner(
                                     )
                                     if _af_fb_b and len(_af_fb_b) >= len(batch):
                                         batch = _af_fb_b
-                                except Exception:
-                                    pass
+                                except Exception as _silent_exc:
+                                    _logger.debug("Suppressed %s at miner_service.py:3416: %s", type(_silent_exc).__name__, _silent_exc)
                         if not batch:
                             exhausted = True
                             break
@@ -3504,8 +3646,8 @@ def run_headless_miner(
                                         )
                                         if not batch or _t_sig == _b_sig:
                                             batch.append(_ti)
-                            except Exception:
-                                pass
+                            except Exception as _silent_exc:
+                                _logger.debug("Suppressed %s at miner_service.py:3576: %s", type(_silent_exc).__name__, _silent_exc)
                             if len(batch) < min(4, eff_batch) and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
                                 try:
                                     _af_cat_fb = _afv2_holder.get("catalog") or {}
@@ -3516,8 +3658,8 @@ def run_headless_miner(
                                     )
                                     if _af_fb_b and len(_af_fb_b) >= len(batch):
                                         batch = _af_fb_b
-                                except Exception:
-                                    pass
+                                except Exception as _silent_exc:
+                                    _logger.debug("Suppressed %s at miner_service.py:3588: %s", type(_silent_exc).__name__, _silent_exc)
                         elif _is_afv2_managed and batch and len(batch) < eff_batch and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
                             try:
                                 _b0_s = batch[0].get("settings") or {}
@@ -3554,8 +3696,8 @@ def run_headless_miner(
                                             if len(batch) >= _target_lim:
                                                 break
                                             batch.append(_ei)
-                            except Exception:
-                                pass
+                            except Exception as _silent_exc:
+                                _logger.debug("Suppressed %s at miner_service.py:3626: %s", type(_silent_exc).__name__, _silent_exc)
                         if (
                             not _has_protected_job
                             and len(batch) < min(4, eff_batch)
@@ -3573,8 +3715,8 @@ def run_headless_miner(
                                 )
                                 if _af_p392_b and len(_af_p392_b) > len(batch):
                                     batch = _af_p392_b
-                            except Exception:
-                                pass
+                            except Exception as _silent_exc:
+                                _logger.debug("Suppressed %s at miner_service.py:3645: %s", type(_silent_exc).__name__, _silent_exc)
                         elif not _all_pre_popped and not _is_afv2_managed and not _has_protected_job and len(batch) < eff_batch and not _daily_sim_guard["conserve_mode"]:
                             for _top_round in range(2):
                                 if len(batch) >= eff_batch:
@@ -3594,8 +3736,8 @@ def run_headless_miner(
                                         _fi_is_quick = (str(_fi.get("stage") or "STAGE1").upper() == "STAGE1") or (str(_fs.get("simulationMode") or "").strip().upper() == "QUICK")
                                         try:
                                             _fs = sanitize_regional_sim_settings(_fs, consultant_mode=True, quick_mode=_fi_is_quick)
-                                        except Exception:
-                                            pass
+                                        except Exception as _silent_exc:
+                                            _logger.debug("Suppressed %s at miner_service.py:3666: %s", type(_silent_exc).__name__, _silent_exc)
                                         _fs = apply_consultant_quick_mode(_fs, quick_mode=_fi_is_quick)
                                         _fi["settings"] = _fs
                                     if lint_fastexpr(str(_fi.get("expression") or ""), _fs, consultant_mode=_cons_t).get("ok", False):
@@ -3865,8 +4007,8 @@ def prescreen_pure_pv_batch_if_ready(
         if db_path is not None and strong:
             try:
                 enqueue_prescreened_candidates(db_path, strong, region=reg_u)
-            except Exception:
-                pass
+            except Exception as _silent_exc:
+                _logger.debug("Suppressed %s at miner_service.py:3937: %s", type(_silent_exc).__name__, _silent_exc)
     return non_pv_items + kept_pv
 
 

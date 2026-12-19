@@ -162,5 +162,5 @@ def test_miner_service_contains_p434_fast_drain_wiring() -> None:
     ms_path = REPO_ROOT / "worldquant_brain" / "miner_service.py"
     text = ms_path.read_text(encoding="utf-8")
     assert "_P434_MINER_AI_POOL_FAST_DRAIN = True" in text
-    assert "force_quick_d1=_p434_fast_drain" in text
+    assert "force_quick_d1=(_p434_fast_drain or _p443_ai_priority_only)" in text or "force_quick_d1=_p434_fast_drain" in text
     assert "is_ai_tuned_pool_fast_drain_active" in text

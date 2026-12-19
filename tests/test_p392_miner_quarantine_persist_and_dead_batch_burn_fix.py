@@ -25,7 +25,7 @@ def test_p392_bonus_share_rate_quarantined_and_sqlite_reload_present() -> None:
     target = Path(__file__).resolve().parents[1] / "worldquant_brain" / "miner_service.py"
     src = target.read_text(encoding="utf-8")
     assert '"bonus_share_rate"' in src
-    assert "SELECT key FROM afv2_quarantine WHERE key LIKE 'fld:%'" in src
+    assert "SELECT field_name FROM afv2_quarantine WHERE field_name LIKE 'fld:%'" in src
     assert "CREATE TABLE IF NOT EXISTS afv2_quarantine" in src
 
 

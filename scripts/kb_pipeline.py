@@ -19,6 +19,7 @@ from functools import lru_cache
 import gzip
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -26,6 +27,8 @@ import sqlite3
 import sys
 from typing import Any
 import uuid
+
+_logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -148,6 +151,86 @@ def _find_latest_kb(kb_dir: Path, prefix: str) -> Path | None:
         return None
     cands.sort(key=lambda x: x[0], reverse=True)
     return cands[0][1]
+
+
+def _find_unified_kb_assets(kb_dir: Path) -> tuple[Path | None, list[Path]]:
+    if not kb_dir.exists():
+        return None, []
+    digest = kb_dir / "brain_quant_kb_ai_digest.json"
+    shards = sorted(kb_dir.glob("brain_quant_kb_shard_*.jsonl.gz"))
+    return (digest if digest.is_file() else None), shards
+
+
+def _ingest_unified_kb_shards(
+    kb_dir: Path,
+    extracted: list[dict[str, Any]],
+    index_docs: list[tuple[str, str, str, str, str, str]],
+    stats: Counter[str],
+    brain_section_counts: dict[str, int],
+) -> dict[str, Any]:
+    digest_path, shard_paths = _find_unified_kb_assets(kb_dir)
+    info: dict[str, Any] = {
+        "digest_file": digest_path.name if digest_path else None,
+        "shard_files": [p.name for p in shard_paths],
+        "shard_docs_indexed": 0,
+        "digest_total_unique_records": 0,
+    }
+    if digest_path is not None:
+        try:
+            dig = json.loads(digest_path.read_text(encoding="utf-8-sig"))
+            if isinstance(dig, dict):
+                st = dig.get("state") or {}
+                info["digest_total_unique_records"] = int(st.get("total_unique_records") or 0)
+                summary_body = json.dumps(
+                    {"state": st, "taxonomy_stats": dig.get("taxonomy_stats")},
+                    ensure_ascii=False,
+                )[:2400]
+                index_docs.append((
+                    "brain",
+                    "unified_kb_digest",
+                    f"Unified Quant KB AI Digest ({st.get('last_legacy_version', 'master')})",
+                    "unified_kb digest taxonomy sso",
+                    digest_path.name,
+                    summary_body,
+                ))
+                brain_section_counts["unified_kb_digest"] = 1
+        except Exception as _dig_exc:
+            _logger.debug("unified KB digest read skipped: %s", _dig_exc)
+    total_shard_docs = 0
+    for sp in shard_paths:
+        shard_cnt = 0
+        try:
+            with gzip.open(sp, "rt", encoding="utf-8", errors="ignore") as gz:
+                for raw_line in gz:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    if not isinstance(rec, dict):
+                        continue
+                    title = str(rec.get("title") or rec.get("id") or "").strip()
+                    dom = str(rec.get("domain") or sp.stem).strip()
+                    src = str(rec.get("source") or "").strip()
+                    yr = str(rec.get("year") or "").strip()
+                    formula = str(rec.get("formula_or_rule") or rec.get("formula") or "").strip()
+                    summary = str(rec.get("summary") or rec.get("key_finding") or "").strip()
+                    url_txt = str(rec.get("url") or "").strip()
+                    if formula and "see mechanism" not in formula.lower():
+                        _walk_extract_brain(formula, sp.stem, extracted, index_docs, stats)
+                    if title and (summary or formula):
+                        tags = f"{dom} {src} {yr}".strip()[:160]
+                        body = " | ".join(p for p in (dom, src, yr, formula[:400], summary[:1200], url_txt[:200]) if p)[:2400]
+                        index_docs.append(("brain", sp.stem, title[:240], tags, formula[:300], body))
+                        shard_cnt += 1
+        except Exception as _sp_exc:
+            _logger.debug("unified KB shard %s read skipped: %s", sp.name, _sp_exc)
+        brain_section_counts[sp.stem] = shard_cnt
+        total_shard_docs += shard_cnt
+    info["shard_docs_indexed"] = total_shard_docs
+    return info
 
 
 def _extract_version_tag(name: str) -> str:
@@ -476,8 +559,8 @@ def compile_kb(
         from worldquant_brain.survey_sync import consolidate_drive_survey_duplicates
 
         consolidate_drive_survey_duplicates(b_path.parent)
-    except Exception:
-        pass
+    except Exception as _sv_sync_exc:
+        _logger.debug("survey duplicate consolidation skipped: %s", _sv_sync_exc)
 
     with gzip.open(b_path, "rb") as gz:
         inc_bytes = gz.read()
@@ -616,8 +699,12 @@ def compile_kb(
                 _walk_extract_brain(item, "survey_consolidated_latest", extracted, index_docs, stats)
             brain_section_counts["survey_consolidated_latest"] = sv_brain_cnt
             stats["top_level_keys"] += 1
-        except Exception:
-            pass
+        except Exception as _sv_exc:
+            _logger.debug("survey_consolidated_latest ingest skipped: %s", _sv_exc)
+
+    unified_kb_info = _ingest_unified_kb_shards(b_path.parent, extracted, index_docs, stats, brain_section_counts)
+    if unified_kb_info.get("shard_docs_indexed", 0) > 0:
+        stats["top_level_keys"] += len(unified_kb_info.get("shard_files") or [])
 
     if root.resolve() == ROOT.resolve():
         try:
@@ -642,8 +729,8 @@ def compile_kb(
                         "op_count": len(d0_ops),
                         "power_pool_op_ok": sum(1 for o in d0_ops if o.lower() not in ("ts_backfill", "group_backfill", "vec_avg", "vec_sum")) <= 8,
                     })
-        except Exception:
-            pass
+        except Exception as _d0_exc:
+            _logger.debug("USA D0 template seed ingest skipped: %s", _d0_exc)
 
     seeds_out = root / "data_persistence" / "kb_runtime_seeds.json"
     if has_missing_declared_bases and seeds_out.exists():
@@ -654,8 +741,8 @@ def compile_kb(
                     ok_prev, _ = _is_clean_executable_formula(str(prev_rec["expression"]))
                     if ok_prev:
                         extracted.append(dict(prev_rec))
-        except Exception:
-            pass
+        except Exception as _prev_exc:
+            _logger.debug("previous runtime seeds merge skipped: %s", _prev_exc)
 
     _balanced_regs = ("USA", "GLB", "EUR", "ASI", "JPN", "IND", "CHN", "GBR", "DEU")
     dedup: dict[str, dict[str, Any]] = {}
@@ -903,12 +990,13 @@ def compile_kb(
         "crypto_total_papers": crypto_audit.get("total_papers", 0),
         "crypto_actionable_rules": crypto_audit.get("actionable_rules_count", 0),
     }
+    result["unified_kb"] = unified_kb_info
     try:
         idx_res = index_all_project_data(root=root, local_state_dir=state_dir, sync_patch_registry=True)
         result["namespaces"] = idx_res.get("namespaces", {})
         result["total_searchable_docs"] = idx_res.get("total_searchable_docs", result.get("total_indexed_docs", 0))
-    except Exception:
-        pass
+    except Exception as _idx_exc:
+        _logger.debug("post-compile project indexing skipped: %s", _idx_exc)
     print(json.dumps(result, ensure_ascii=False))
     return result
 
@@ -986,8 +1074,8 @@ def _collect_catalog_docs(root: Path) -> list[tuple[str, str, str, str, str, str
                             fid[:300],
                             f"Free-sim unused field in {reg}: id={fid} dataset={ds} type={ftype} coverage={cov} alphaCount=0"[:1800],
                         ))
-        except Exception:
-            pass
+        except Exception as _cat_exc:
+            _logger.debug("catalog gz indexing skipped: %s", _cat_exc)
 
     ref_dir = root / "docs" / "references"
     if ref_dir.exists():
@@ -995,8 +1083,8 @@ def _collect_catalog_docs(root: Path) -> list[tuple[str, str, str, str, str, str
             try:
                 raw = jf.read_text(encoding="utf-8", errors="ignore")[:1800]
                 docs.append(("catalog", "docs_references", jf.name, "reference_audit", "", raw))
-            except Exception:
-                pass
+            except Exception as _ref_exc:
+                _logger.debug("reference json %s skipped: %s", jf.name, _ref_exc)
     return docs
 
 
@@ -1027,8 +1115,8 @@ def _collect_vault_docs(root: Path) -> list[tuple[str, str, str, str, str, str]]
                     expr[:300],
                     f"alpha_id={aid} region={reg} delay={delay} tier={tier} sharpe={sharpe} fitness={fitness} turnover={to} | expr={expr}"[:1800],
                 ))
-        except Exception:
-            pass
+        except Exception as _v_exc:
+            _logger.debug("consultant_retest_master_vault indexing skipped: %s", _v_exc)
 
     sweep_v3 = root / "data_persistence" / "unsubmitted_sweep_report_v3.json"
     if sweep_v3.exists():
@@ -1057,8 +1145,8 @@ def _collect_vault_docs(root: Path) -> list[tuple[str, str, str, str, str, str]]
                     aid,
                     json.dumps(s, ensure_ascii=False)[:1800],
                 ))
-        except Exception:
-            pass
+        except Exception as _sw_exc:
+            _logger.debug("unsubmitted_sweep_report_v3 indexing skipped: %s", _sw_exc)
     return docs
 
 
@@ -1091,8 +1179,8 @@ def _collect_report_docs(root: Path) -> list[tuple[str, str, str, str, str, str]
                     str(path.relative_to(root)),
                     chunk,
                 ))
-        except Exception:
-            pass
+        except Exception as _rep_exc:
+            _logger.debug("report doc indexing skipped: %s", _rep_exc)
     return docs
 
 
@@ -1137,8 +1225,10 @@ def index_all_project_data(
     finally:
         conn.close()
 
-    latest_brain_p = _find_latest_kb(base / "BRAIN_官方知識庫與研究紀錄", "worldquant_brain_official_kb_v")
-    latest_crypto_p = _find_latest_kb(base / "BRAIN_官方知識庫與研究紀錄", "crypto_quant_kb_v")
+    kb_root_dir = base / "BRAIN_官方知識庫與研究紀錄"
+    latest_brain_p = _find_latest_kb(kb_root_dir, "worldquant_brain_official_kb_v")
+    latest_crypto_p = _find_latest_kb(kb_root_dir, "crypto_quant_kb_v")
+    unified_digest_p, unified_shard_ps = _find_unified_kb_assets(kb_root_dir)
     latest_brain = latest_brain_p.name if latest_brain_p else None
     latest_crypto = latest_crypto_p.name if latest_crypto_p else None
 
@@ -1156,6 +1246,10 @@ def index_all_project_data(
     if latest_brain:
         summary["brain_kb"] = latest_brain
         summary["brain_kb_version"] = _extract_version_tag(latest_brain)
+    if unified_digest_p:
+        summary["brain_unified_digest"] = unified_digest_p.name
+    if unified_shard_ps:
+        summary["brain_unified_shards"] = [p.name for p in unified_shard_ps]
     if latest_crypto:
         summary["crypto_kb"] = latest_crypto
     _write_utf8_lf(cat_summary_path, json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
@@ -1170,6 +1264,10 @@ def index_all_project_data(
                 if isinstance(akb, dict):
                     if latest_brain:
                         akb["brain"] = f"BRAIN_官方知識庫與研究紀錄/{latest_brain}"
+                    if unified_digest_p:
+                        akb["brain_unified_digest"] = f"BRAIN_官方知識庫與研究紀錄/{unified_digest_p.name}"
+                    if unified_shard_ps:
+                        akb["brain_unified_shards"] = [f"BRAIN_官方知識庫與研究紀錄/{p.name}" for p in unified_shard_ps]
                     if latest_crypto:
                         akb["crypto"] = f"BRAIN_官方知識庫與研究紀錄/{latest_crypto}"
                     akb["zero_orphan_indexer"] = "scripts/kb_pipeline.py"
@@ -1180,8 +1278,8 @@ def index_all_project_data(
                     cs["zero_orphan_indexer"] = "scripts/kb_pipeline.py"
                     cs["kb_query"] = "scripts/kb_pipeline.py"
                 _write_utf8_lf(reg_path, json.dumps(reg, ensure_ascii=False, indent=2) + "\n")
-            except Exception:
-                pass
+            except Exception as _reg_exc:
+                _logger.debug("PATCH_REGISTRY sync skipped: %s", _reg_exc)
 
     res = {
         "status": "OK",

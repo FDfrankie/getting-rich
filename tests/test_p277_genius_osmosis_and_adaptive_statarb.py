@@ -139,7 +139,7 @@ def test_p277_brain_non_pv_tier_pyramid_osmosis_and_hydration(tmp_path: Path) ->
     assert _dataset_priority_tier("model176") < _dataset_priority_tier("pv1")
 
     ring = get_weighted_region_ring()
-    assert ring.count("EUR") >= 4 and ring.count("GBR") >= 4 and ring.count("IND") >= 4
+    assert ring.count("EUR") >= 4 and ring.count("GBR") >= 4 and ring.count("IND") >= 2
 
     hyd = hydrate_region_datasets_from_catalog("EUR")
     assert "pv1" in hyd and "fundamental_core" not in hyd

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+_logger = logging.getLogger(__name__)
 import logging.handlers
 import math
 import os
@@ -533,13 +534,13 @@ def _should_consume_crypto_restart_flag(proc_start_ts: float, flag_paths: list[P
                 raw = json.loads(fp.read_text(encoding="utf-8"))
                 if isinstance(raw, dict) and raw.get("requested_at_epoch") is not None:
                     req_ts = max(req_ts, float(raw["requested_at_epoch"]))
-            except Exception:
-                pass
+            except Exception as _silent_exc:
+                _logger.debug("Suppressed %s at headless_crypto_bot.py:536: %s", type(_silent_exc).__name__, _silent_exc)
             if req_ts > proc_start_ts:
                 triggered = True
             fp.unlink(missing_ok=True)
-        except Exception:
-            pass
+        except Exception as _silent_exc:
+            _logger.debug("Suppressed %s at headless_crypto_bot.py:541: %s", type(_silent_exc).__name__, _silent_exc)
     return triggered
 
 
@@ -761,8 +762,8 @@ def _sync_headless_reconciliation(
                     ext_pos_map[rsym] = float(_ep) if float(ramt) > 0 else -float(_ep)
         try:
             mgr.external_positions_notional = ext_pos_map
-        except Exception:
-            pass
+        except Exception as _silent_exc:
+            _logger.debug("Suppressed %s at headless_crypto_bot.py:764: %s", type(_silent_exc).__name__, _silent_exc)
         recon_svc.reconcile(
             local_positions=loc_pos,
             remote_positions=rem_pos,
@@ -822,8 +823,8 @@ def _enforce_exchange_leverage(
             s_max = float(getattr(settings, "max_leverage", 0.0) or 0.0)
             if math.isfinite(s_max) and s_max >= 1.0:
                 lev = min(lev, max(1, int(s_max)))
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as _silent_exc:
+            _logger.debug("Suppressed %s at headless_crypto_bot.py:825: %s", type(_silent_exc).__name__, _silent_exc)
     applied: list[str] = []
     failed: list[str] = []
     seen: set[str] = set()
@@ -1146,8 +1147,8 @@ def _run_headless_crypto_loop(
             try:
                 from notifications.line_notifier import resolve_local_state_dir as _p419_state_dir
                 _p419_flags.insert(0, _p419_state_dir() / "crypto_restart_request.flag")
-            except Exception:
-                pass
+            except Exception as _silent_exc:
+                _logger.debug("Suppressed %s at headless_crypto_bot.py:1149: %s", type(_silent_exc).__name__, _silent_exc)
             if _should_consume_crypto_restart_flag(_p419_proc_start_ts, _p419_flags):
                 _emit_log(bot_logger, "warning", "[CRYPTO_GRACEFUL_RESTART] Restart flag detected -> exiting cleanly for watchdog reload")
                 break
@@ -1162,8 +1163,8 @@ def _run_headless_crypto_loop(
                     if _all_flat:
                         _emit_log(bot_logger, "warning", "[CRYPTO_PROFILE_DRIFT_RELOAD] approved_crypto_profiles.json updated while all directional bots FLAT -> exiting cleanly for scheduler reload")
                         break
-            except Exception:
-                pass
+            except Exception as _silent_exc:
+                _logger.debug("Suppressed %s at headless_crypto_bot.py:1165: %s", type(_silent_exc).__name__, _silent_exc)
         if iterations is not None and cycle >= iterations:
             break
         time.sleep(effective_interval)

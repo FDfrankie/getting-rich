@@ -206,13 +206,18 @@ def _collect_safe_stage_paths(proj_root: Path, porcelain_output: str) -> list[st
             p_raw = p_raw.split(" -> ", 1)[1].strip()
         p_raw = p_raw.strip('"')
         p_low = p_raw.lower()
+        p_norm = p_low.replace("\\", "/")
+        p_parts = [seg for seg in p_norm.split("/") if seg]
         name = Path(p_raw).name.lower()
         if (
             name == ".env"
             or name.startswith(".env.")
-            or p_low.endswith((".db", ".sqlite", ".sqlite3", ".db-wal", ".db-shm"))
-            or p_low.startswith("_staging/")
-            or p_low.startswith("_staging\\")
+            or p_low.endswith((".db", ".sqlite", ".sqlite3", ".db-wal", ".db-shm", ".pyc", ".pyo", ".tmp", ".jsonl.gz", ".json.gz"))
+            or ".tmp." in name
+            or p_norm.startswith("_staging/")
+            or p_norm.startswith("ai_tuned_alphas/")
+            or ".pytest_cache" in p_parts
+            or "__pycache__" in p_parts
         ):
             continue
         if p_raw:
@@ -242,7 +247,38 @@ def auto_git_commit_and_push(proj_root: Path, patch_name: str, *, timeout_sec: i
         if not safe_paths:
             return {"ok": True, "skipped": True, "summary": "無檔案異動，無需 commit/push"}
 
-        _git("add", "--", *safe_paths)
+        _p418_git_chunk_tag = "P418_GIT_ADD_CHUNKING"
+        _P451_GIT_PATHSPEC_FALLBACK = True
+
+        def _stage_chunk(paths_chunk: list[str]) -> subprocess.CompletedProcess[str]:
+            try:
+                return _git("add", "--", *paths_chunk)
+            except OSError:
+                return subprocess.run(
+                    ["git", "-c", "core.longpaths=true", "add", "--pathspec-from-file=-"],
+                    cwd=str(proj_root),
+                    input="\n".join(paths_chunk) + "\n",
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_sec,
+                )
+
+        _chunk: list[str] = []
+        _chunk_chars = 0
+        for _sp in safe_paths:
+            _sp_len = len(_sp) + 3
+            if _chunk and (len(_chunk) >= 40 or _chunk_chars + _sp_len > 4000):
+                _add_res = _stage_chunk(_chunk)
+                if _add_res.returncode != 0:
+                    return {"ok": False, "summary": f"git add 失敗: {(_add_res.stderr or _add_res.stdout).strip()[:160]}"}
+                _chunk = []
+                _chunk_chars = 0
+            _chunk.append(_sp)
+            _chunk_chars += _sp_len
+        if _chunk:
+            _add_res = _stage_chunk(_chunk)
+            if _add_res.returncode != 0:
+                return {"ok": False, "summary": f"git add 失敗: {(_add_res.stderr or _add_res.stdout).strip()[:160]}"}
 
         diff_chk = _git("diff", "--cached", "--quiet")
         if diff_chk.returncode == 0:
@@ -330,12 +366,48 @@ def _resolve_installer_root_flag(target_path: Path) -> str:
     return "--root"
 
 
+def _registry_head_patch_num(proj_root: Path) -> int:
+    reg_path = proj_root / "PATCH_REGISTRY.json"
+    if not reg_path.exists():
+        return 0
+    reg = _load_json(reg_path, {})
+    if not isinstance(reg, dict):
+        return 0
+    head_s = str(reg.get("head_applied_patch") or "").strip()
+    m_head = re.match(r"^P(\d+)$", head_s, re.IGNORECASE)
+    return int(m_head.group(1)) if m_head else 0
+
+
 def run_whitelisted_installer(
     proj_root: Path,
     target_path: Path,
     *,
     timeout_sec: int = 120,
 ) -> dict[str, Any]:
+    m_obsolete = re.match(r"^install_p(\d+)_", target_path.name, re.IGNORECASE)
+    if m_obsolete:
+        patch_num = int(m_obsolete.group(1))
+        head_num = _registry_head_patch_num(proj_root)
+        if head_num > 0 and patch_num < head_num:
+            deleted_obsolete = False
+            try:
+                if target_path.exists():
+                    target_path.unlink()
+                    deleted_obsolete = True
+            except Exception:
+                deleted_obsolete = False
+            return {
+                "ok": True,
+                "name": target_path.name,
+                "returncode": 0,
+                "stdout": f"Skipped superseded installer P{patch_num} (head already P{head_num})",
+                "stderr": "",
+                "test_summary": f"skipped_superseded_lt_P{head_num}",
+                "skipped_already_applied": True,
+                "deleted_after_apply": deleted_obsolete,
+                "git_push": {},
+            }
+
     primary_flag = _resolve_installer_root_flag(target_path)
     alt_flag = "--repo-root" if primary_flag == "--root" else "--root"
     candidate_cmds = [
@@ -376,11 +448,19 @@ def run_whitelisted_installer(
     if ok and m_patch:
         ptag = m_patch.group(1).lower()
         tests_dir = proj_root / "tests"
-        matched_tests = sorted(tests_dir.glob(f"test_{ptag}_*.py")) if tests_dir.exists() else []
+        _exact_test_name = f"test_{target_path.stem[len('install_'):]}.py" if target_path.stem.lower().startswith("install_") else ""
+        _exact_test_path = (tests_dir / _exact_test_name) if (_exact_test_name and tests_dir.exists()) else None
+        if _exact_test_path is not None and _exact_test_path.exists():
+            matched_tests = [_exact_test_path]
+        else:
+            matched_tests = sorted(tests_dir.glob(f"test_{ptag}_*.py")) if tests_dir.exists() else []
         if matched_tests:
             try:
+                import tempfile as _p444_tf
+                _p444_rt = (os.getenv("QUANT_LOCAL_RUNTIME_DIR") or "").strip()
+                _p444_cache_dir = str((Path(_p444_rt) / "pytest_cache") if _p444_rt else (Path(r"C:\quant_envs\runtime\pytest_cache") if os.name == "nt" else (Path(_p444_tf.gettempdir()) / "quant_pytest_cache")))
                 tproc = subprocess.run(
-                    [sys.executable, "-m", "pytest", "-q", *[str(t) for t in matched_tests]],
+                    [sys.executable, "-B", "-m", "pytest", "-o", f"cache_dir={_p444_cache_dir}", "-q", *[str(t) for t in matched_tests]],
                     cwd=str(proj_root),
                     capture_output=True,
                     text=True,
@@ -769,9 +849,15 @@ def handle_remote_ops_command(
             test_timer.daemon = True
 
         def _run_tests_and_push() -> dict[str, Any]:
+            import tempfile as _p444_tf
+            _p444_rt = (os.getenv("QUANT_LOCAL_RUNTIME_DIR") or "").strip()
+            _p444_cache_dir = str((Path(_p444_rt) / "pytest_cache") if _p444_rt else (Path(r"C:\quant_envs\runtime\pytest_cache") if os.name == "nt" else (Path(_p444_tf.gettempdir()) / "quant_pytest_cache")))
             tests_dir = proj_root / "tests"
-            tfiles = sorted(tests_dir.glob("test_p2*.py")) if tests_dir.exists() else []
-            args = [sys.executable, "-m", "pytest", "-q", *[str(f) for f in tfiles]] if tfiles else [sys.executable, "-m", "pytest", "-q"]
+            tfiles = sorted(tests_dir.glob("test_p4*.py"))[-15:] if tests_dir.exists() else []
+            if not tfiles and tests_dir.exists():
+                tfiles = sorted(tests_dir.glob("test_p3*.py"))[-15:] or sorted(tests_dir.glob("test_p2*.py"))[-15:]
+            base_args = [sys.executable, "-B", "-m", "pytest", "-o", f"cache_dir={_p444_cache_dir}", "-m", "not live and not brain_live and not binance_testnet_live and not bitunix_live and not e2e", "-q"]
+            args = [*base_args, *[str(f) for f in tfiles]] if tfiles else base_args
             try:
                 proc = subprocess.run(args, cwd=str(proj_root), capture_output=True, text=True, timeout=120)
                 tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[-600:]
@@ -809,6 +895,98 @@ def handle_remote_ops_command(
             return {"ok": True, "action": "RUN_TESTS_DISPATCHED"}
         res = _run_tests_and_push()
         return {"ok": bool(res.get("ok")), "action": "RUN_TESTS_DONE", "result": res}
+
+    if cmd in ("測試與推送", "測試並推送", "菁英列表", "pytest與push", "pytest+push") or low in ("pytest_push", "test_push", "test_and_push", "pytest_and_push"):
+        with _PATCH_RUN_LOCK:
+            if _PATCH_RUN_ACTIVE:
+                busy_msg = "⏳ 目前已有補包或測試推送任務正在執行中，請稍候再試。"
+                if reply_token:
+                    replier(reply_token, [busy_msg])
+                return {"ok": False, "action": "PYTEST_PUSH_BUSY", "message": busy_msg}
+            _PATCH_RUN_ACTIVE = True
+
+        tp_reply_state: dict[str, Any] = {"used": False, "lock": threading.Lock()}
+        tp_timer: threading.Timer | None = None
+        if async_exec and reply_token:
+            def _send_tp_progress() -> None:
+                with tp_reply_state["lock"]:
+                    if tp_reply_state["used"]:
+                        return
+                    tp_reply_state["used"] = True
+                try:
+                    replier(reply_token, ["🧪 正在執行 pytest 驗證，通過後將自動安全 git commit & push；完成後會回報結果！"])
+                except Exception:
+                    pass
+
+            tp_timer = threading.Timer(20.0, _send_tp_progress)
+            tp_timer.daemon = True
+
+        def _run_pytest_and_git_push() -> dict[str, Any]:
+            global _PATCH_RUN_ACTIVE
+            try:
+                import tempfile as _p448_tf
+                _p448_rt = (os.getenv("QUANT_LOCAL_RUNTIME_DIR") or "").strip()
+                _p448_cache_dir = str((Path(_p448_rt) / "pytest_cache") if _p448_rt else (Path(r"C:\quant_envs\runtime\pytest_cache") if os.name == "nt" else (Path(_p448_tf.gettempdir()) / "quant_pytest_cache")))
+                tests_dir = proj_root / "tests"
+                tfiles = sorted(tests_dir.glob("test_p4*.py"))[-15:] if tests_dir.exists() else []
+                if not tfiles and tests_dir.exists():
+                    tfiles = sorted(tests_dir.glob("test_p3*.py"))[-15:] or sorted(tests_dir.glob("test_p2*.py"))[-15:]
+                base_args = [sys.executable, "-B", "-m", "pytest", "-o", f"cache_dir={_p448_cache_dir}", "-m", "not live and not brain_live and not binance_testnet_live and not bitunix_live and not e2e", "-q"]
+                args = [*base_args, *[str(f) for f in tfiles]] if tfiles else base_args
+                proc = subprocess.run(args, cwd=str(proj_root), capture_output=True, text=True, timeout=120)
+                tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[-500:]
+                pytest_ok = proc.returncode == 0
+                git_res: dict[str, Any] = {}
+                if pytest_ok:
+                    git_res = auto_git_commit_and_push(proj_root, "line_pytest_push")
+                    g_ok = bool(git_res.get("ok")) or bool(git_res.get("skipped"))
+                    g_sum = str(git_res.get("summary") or "完成")
+                    hdr = "✅ 測試通過並完成 Git 推送" if g_ok else "⚠️ 測試通過但 Git 推送失敗"
+                    msg = f"{hdr}\n🧪 pytest (rc=0)：\n{tail}\n🚀 Git：{g_sum}"
+                    overall_ok = g_ok
+                else:
+                    msg = f"❌ pytest 失敗 (rc={proc.returncode})，已中止 git push：\n{tail}"
+                    overall_ok = False
+                if tp_timer is not None:
+                    tp_timer.cancel()
+                mode = _deliver_reply_first(
+                    msg,
+                    reply_token=reply_token,
+                    replier=replier,
+                    pusher=pusher,
+                    reply_state=tp_reply_state,
+                )
+                return {
+                    "ok": overall_ok,
+                    "pytest_ok": pytest_ok,
+                    "returncode": proc.returncode,
+                    "git_push": git_res,
+                    "delivery_mode": mode,
+                }
+            except Exception as exc:
+                if tp_timer is not None:
+                    tp_timer.cancel()
+                _deliver_reply_first(
+                    f"❌ 測試與推送執行異常：{exc}",
+                    reply_token=reply_token,
+                    replier=replier,
+                    pusher=pusher,
+                    reply_state=tp_reply_state,
+                )
+                return {"ok": False, "pytest_ok": False, "error": str(exc)}
+            finally:
+                if tp_timer is not None:
+                    tp_timer.cancel()
+                with _PATCH_RUN_LOCK:
+                    _PATCH_RUN_ACTIVE = False
+
+        if async_exec:
+            if tp_timer is not None:
+                tp_timer.start()
+            threading.Thread(target=_run_pytest_and_git_push, daemon=True).start()
+            return {"ok": True, "action": "PYTEST_AND_PUSH_DISPATCHED"}
+        res = _run_pytest_and_git_push()
+        return {"ok": bool(res.get("ok")), "action": "PYTEST_AND_PUSH_DONE", "result": res}
 
     if cmd.startswith("交辦 ") or cmd.startswith("任務 ") or low.startswith("todo "):
         body = cmd.split(" ", 1)[1].strip()

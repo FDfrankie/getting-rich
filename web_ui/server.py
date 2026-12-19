@@ -1579,6 +1579,7 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
             local_alive = bool(APP_STATE.miner_thread and APP_STATE.miner_thread.is_alive())
             payload = APP_STATE.brain_connectivity_service.get_status(local_alpha_worker_alive=local_alive)
             payload["time_taipei"] = _now_taipei().strftime("%Y-%m-%d %H:%M:%S")
+            payload["pending_telemetry"] = APP_STATE.read_brain_pending_telemetry(DATA_DIR)
             return self._send_json_response(payload)
 
         if path == "/api/status" or path == "/health" or path == "/api/health":
@@ -1797,6 +1798,8 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
 
         if path == "/api/crypto/account":
             try:
+                guardrails = APP_STATE.get_crypto_guardrails_telemetry()
+                pnl_tel = APP_STATE.read_crypto_pnl_telemetry(DATA_DIR)
                 with APP_STATE._state_lock:
                     mode = APP_STATE.execution_mode
                     bot = APP_STATE.active_bot
@@ -1819,9 +1822,13 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                             "total_equity": bal.get("total_equity"),
                             "free_balance": bal.get("free_balance"),
                             "unrealized_pnl": unrealized_pnl,
+                            "settlement_currency": "USDT",
                             "positions": positions,
                             "bot_running": bot_running,
                             "strategy": bot_strategy,
+                            "active_strategies": guardrails["active_strategies"],
+                            "guardrails": guardrails,
+                            "pnl_telemetry": pnl_tel,
                             "logs": logs_snap,
                         }
                     )
@@ -1841,11 +1848,14 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                             "total_equity": bal.get("total_equity"),
                             "free_balance": bal.get("free_balance"),
                             "unrealized_pnl": unrealized_pnl,
-                            "settlement_currency": bal.get("settlement_currency", "USDC"),
-                            "zero_fee_usdc": bal.get("zero_fee_usdc", True),
+                            "settlement_currency": "USDT",
+                            "zero_fee_usdc": False,
                             "positions": positions,
                             "bot_running": bot_running,
                             "strategy": bot_strategy,
+                            "active_strategies": guardrails["active_strategies"],
+                            "guardrails": guardrails,
+                            "pnl_telemetry": pnl_tel,
                             "logs": logs_snap,
                         }
                     )
@@ -1872,11 +1882,15 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                             "balance_usdt": round(bot.balance_usdt, 2),
                             "free_balance": round(bot.balance_usdt, 2),
                             "unrealized_pnl": round(unrealized_pnl, 2) if unrealized_pnl is not None else None,
+                            "settlement_currency": "USDT",
                             "position_side": bot.position_side,
                             "position_amount": round(bot.position, 4),
                             "entry_price": bot.entry_price,
                             "bot_running": bot_running,
                             "strategy": bot_strategy,
+                            "active_strategies": guardrails["active_strategies"],
+                            "guardrails": guardrails,
+                            "pnl_telemetry": pnl_tel,
                             "logs": logs_snap,
                         }
                     )
@@ -2029,6 +2043,20 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
         if path == "/api/brain/research/lessons":
             lessons = APP_STATE.research_factory.list_research_lessons()
             return self._send_json_response({"success": True, "count": len(lessons), "lessons": lessons})
+
+        if path == "/api/brain/war_room":
+            return self._send_json_response(APP_STATE.get_gold_consultant_war_room())
+
+        if path == "/api/kb/search":
+            qs = parse_qs(parsed.query)
+            q_val = qs.get("q", [""])[0]
+            kb_val = qs.get("kb", ["all"])[0]
+            top_raw = qs.get("top", ["8"])[0]
+            try:
+                top_val = int(top_raw)
+            except (TypeError, ValueError):
+                top_val = 8
+            return self._send_json_response(APP_STATE.search_local_kb(q_val, kb=kb_val, top=top_val))
 
         if path == "/api/brain/schedule":
             return self._send_json_response(APP_STATE.brain_scheduler.status())

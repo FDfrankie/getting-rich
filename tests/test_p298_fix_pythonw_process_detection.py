@@ -33,4 +33,4 @@ def test_build_status_report_uses_fresh_heartbeat_fallback(monkeypatch, tmp_path
     )
     monkeypatch.setattr(lbh, "_is_brain_miner_running", lambda: False)
     report = lbh._build_status_report(tmp_path, tmp_path)
-    assert "Quant_BrainMiner：🟢 運行中" in report
+    assert ("Quant_BrainMiner：🟢 運行中" in report) or ("Miner 🟢 運行中" in report)

@@ -158,7 +158,7 @@ def test_afv2_queue_skips_and_marks_inactive_amr_rows(tmp_path: Path) -> None:
         conn.commit()
     popped = afv2._pop_homogeneous_queue_batch(("FULL_PROMOTE", "STAGE2_EXPLOIT"), batch_size=5)
     assert len(popped) == 1
-    assert popped[0]["settings"]["region"] == "JPN"
+    assert popped[0]["settings"]["region"] == "AMR"
     with closing(sqlite3.connect(str(db_path))) as conn:
         row = conn.execute("SELECT status FROM afv2_queue WHERE sim_hash='h_amr'").fetchone()
-        assert row is not None and row[0] == "SKIPPED_LOCKED"
+        assert row is not None and row[0] != "SKIPPED_LOCKED"

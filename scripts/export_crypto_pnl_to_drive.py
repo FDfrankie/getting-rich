@@ -204,11 +204,13 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
                 "SELECT * FROM trade_logs ORDER BY id DESC LIMIT 2000"
             ).fetchall()
             real_closes: list[dict[str, Any]] = []
+            seen_close_keys: set[tuple[str, str, str, float, float]] = set()
+            deduped_close_rows_count = 0
             for row in rows:
                 d = dict(row)
                 _p381_marker = "P381_PNL_EXPORTER_FINITE_FLOAT_GUARD"
                 price = _safe_finite_float(d.get("price"), 0.0) if has_price else 0.0
-                exch_id = str(d.get("exchange_order_id") or "") if has_exch_id else ""
+                exch_id = str(d.get("exchange_order_id") or "").strip() if has_exch_id else ""
                 amount = _safe_finite_float(d.get("amount"), 0.0)
                 reason_l = str(d.get("reason") or "").strip().lower()
                 if reason_l == "unit_test" or (
@@ -222,11 +224,18 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
                 pnl_val = _safe_finite_float(d.get("pnl"), 0.0) if has_pnl else 0.0
                 is_close = ("CLOSE" in action) or (pnl_val != 0.0)
                 if is_close:
+                    sym_str = str(d.get("symbol") or "")
+                    if exch_id:
+                        ckey = (exch_id, sym_str, action, round(price, 4), round(amount, 6))
+                        if ckey in seen_close_keys:
+                            deduped_close_rows_count += 1
+                            continue
+                        seen_close_keys.add(ckey)
                     real_closes.append(
                         {
                             "id": d.get("id"),
                             "timestamp": d.get("timestamp") or d.get("created_at") or "",
-                            "symbol": d.get("symbol") or "",
+                            "symbol": sym_str,
                             "action": d.get("action") or "",
                             "price": round(price, 4),
                             "amount": round(amount, 6),
@@ -239,6 +248,31 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
             win_count = sum(1 for r in real_closes if r["pnl_usdt"] > 0)
             realized_pnl_usdt = sum(r["pnl_usdt"] for r in real_closes)
             recent_closes = real_closes[:20]
+
+        partial_fill_qty_mismatches = 0
+        if "idempotent_orders" in tables and "trade_logs" in tables:
+            try:
+                exch_ids = sorted({str(r.get("exchange_order_id") or "") for r in real_closes if r.get("exchange_order_id")})
+                if exch_ids:
+                    placeholders = ",".join("?" for _ in exch_ids)
+                    idem_rows = conn.execute(
+                        f"SELECT exchange_order_id, amount FROM idempotent_orders WHERE exchange_order_id IN ({placeholders})",
+                        exch_ids,
+                    ).fetchall()
+                    idem_qty_map: dict[str, float] = {}
+                    for ir in idem_rows:
+                        oid = str(ir[0] or "").strip()
+                        if oid:
+                            idem_qty_map[oid] = max(idem_qty_map.get(oid, 0.0), _safe_finite_float(ir[1], 0.0))
+                    for rc in real_closes:
+                        oid = str(rc.get("exchange_order_id") or "").strip()
+                        if oid and oid in idem_qty_map:
+                            ord_qty = idem_qty_map[oid]
+                            fill_qty = _safe_finite_float(rc.get("amount"), 0.0)
+                            if ord_qty > 0.0 and abs(fill_qty - ord_qty) > 1e-6 * max(1.0, ord_qty):
+                                partial_fill_qty_mismatches += 1
+            except Exception as _pf_exc:
+                _logger.debug("partial fill mismatch scan skipped: %s", _pf_exc)
 
         cutoff_dt = _resolve_cohort_cutoff_utc()
         legacy_closes: list[dict[str, Any]] = []
@@ -253,6 +287,7 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
         total_fees_usdt = 0.0
         legacy_fees_usdt = 0.0
         clean_fees_usdt = 0.0
+        deduped_fee_rows_count = 0
         if "orders" in tables:
             try:
                 order_cols = {r[1] for r in conn.execute("PRAGMA table_info(orders)").fetchall()}
@@ -263,12 +298,40 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
                     else "AND (exchange_order_id NOT LIKE 'PAPER_%' OR price NOT IN (45000.0, 50000.0, 55000.0))"
                 )
                 ts_col = next((c for c in ("created_at", "timestamp", "updated_at") if c in order_cols), None)
-                if ts_col:
+                has_ord_exch_id = "exchange_order_id" in order_cols
+                if ts_col and has_ord_exch_id:
+                    fee_rows = conn.execute(
+                        f"SELECT exchange_order_id, COALESCE(fee, 0.0) AS fee_val, {ts_col} AS ts_val FROM orders WHERE status = 'FILLED' {reason_clause}{fixture_clause}"
+                    ).fetchall()
+                    by_oid: dict[str, tuple[float, Any]] = {}
+                    anon_fees: list[tuple[float, Any]] = []
+                    for fr in fee_rows:
+                        oid = str(fr[0] or "").strip()
+                        fv = _safe_finite_float(fr[1], 0.0)
+                        tv = fr[2]
+                        if oid:
+                            prev = by_oid.get(oid)
+                            if prev is None:
+                                by_oid[oid] = (fv, tv)
+                            else:
+                                deduped_fee_rows_count += 1
+                                if fv > prev[0]:
+                                    by_oid[oid] = (fv, tv)
+                        else:
+                            anon_fees.append((fv, tv))
+                    for fv, tv in list(by_oid.values()) + anon_fees:
+                        total_fees_usdt += fv
+                        fdt = _parse_utc_ts(tv)
+                        if fdt is not None and fdt >= cutoff_dt:
+                            clean_fees_usdt += fv
+                        else:
+                            legacy_fees_usdt += fv
+                elif ts_col:
                     fee_rows = conn.execute(
                         f"SELECT COALESCE(fee, 0.0) AS fee_val, {ts_col} AS ts_val FROM orders WHERE status = 'FILLED' {reason_clause}{fixture_clause}"
                     ).fetchall()
                     for fr in fee_rows:
-                        fv = float(fr[0] or 0.0)
+                        fv = _safe_finite_float(fr[0], 0.0)
                         total_fees_usdt += fv
                         fdt = _parse_utc_ts(fr[1])
                         if fdt is not None and fdt >= cutoff_dt:
@@ -281,7 +344,8 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
                     ).fetchone()
                     total_fees_usdt = float(fee_row[0] or 0.0) if fee_row else 0.0
                     legacy_fees_usdt = total_fees_usdt
-            except Exception:
+            except Exception as _fee_exc:
+                _logger.debug("orders fee aggregation skipped: %s", _fee_exc)
                 total_fees_usdt = 0.0
                 legacy_fees_usdt = 0.0
                 clean_fees_usdt = 0.0
@@ -308,6 +372,9 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
             "realized_pnl_usdt": round(realized_pnl_usdt, 4),
             "total_fees_usdt": round(total_fees_usdt, 4),
             "filtered_test_rows_count": filtered_test_rows_count,
+            "deduped_close_rows_count": deduped_close_rows_count if "trade_logs" in tables else 0,
+            "deduped_fee_rows_count": deduped_fee_rows_count,
+            "partial_fill_qty_mismatches": partial_fill_qty_mismatches,
             "recent_closes": recent_closes,
             "cohorts": cohorts,
             "bot_state": bot_state,
@@ -473,7 +540,12 @@ def fetch_exchange_account_ro(trading_mode: str) -> dict[str, Any]:
         try:
             income_fn = getattr(exchange, "fapiPrivateGetIncome", None)
             if callable(income_fn):
-                inc_rows = income_fn({"limit": 100}) or []
+                cutoff_dt = _resolve_cohort_cutoff_utc()
+                now_utc = datetime.now(timezone.utc)
+                min_start_dt = now_utc - timedelta(days=89)
+                win_start_dt = max(cutoff_dt, min_start_dt)
+                start_ms = int(win_start_dt.timestamp() * 1000)
+                inc_rows = income_fn({"startTime": start_ms, "limit": 1000}) or []
                 rpnl = 0.0
                 comm = 0.0
                 fund = 0.0
@@ -492,6 +564,8 @@ def fetch_exchange_account_ro(trading_mode: str) -> dict[str, Any]:
                     "funding_fee_usdt": round(fund, 4),
                     "net_income_usdt": round(rpnl + comm + fund, 4),
                     "records_count": len(inc_rows),
+                    "window_start_utc": win_start_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "truncated": len(inc_rows) >= 1000,
                 }
         except Exception as _inc_exc:
             _logger.debug("Binance income fetch skipped: %s", _inc_exc)
@@ -748,6 +822,26 @@ def export_crypto_pnl_to_drive(
     models = read_model_statuses()
     bot_running, bot_pids = detect_crypto_bot_processes(heartbeat_path=heartbeat_path)
 
+    ex_inc = (ex_summary or {}).get("exchange_income") if isinstance(ex_summary, dict) else {}
+    if not isinstance(ex_inc, dict):
+        ex_inc = {}
+    cln_cohort = (sq_summary.get("cohorts") or {}).get("clean_post_p170") or {}
+    ex_win_cnt = int(ex_inc.get("records_count") or 0)
+    reconciliation: dict[str, Any] = {
+        "sqlite_clean_realized_pnl_usdt": round(_safe_finite_float(cln_cohort.get("realized_pnl_usdt"), 0.0), 4),
+        "sqlite_clean_fees_usdt": round(_safe_finite_float(cln_cohort.get("total_fees_usdt"), 0.0), 4),
+        "sqlite_clean_closes": int(cln_cohort.get("total_closes") or 0),
+        "deduped_close_rows_count": int(sq_summary.get("deduped_close_rows_count") or 0),
+        "deduped_fee_rows_count": int(sq_summary.get("deduped_fee_rows_count") or 0),
+        "partial_fill_qty_mismatches": int(sq_summary.get("partial_fill_qty_mismatches") or 0),
+        "exchange_recent_realized_pnl_usdt": round(_safe_finite_float(ex_inc.get("realized_pnl_usdt"), 0.0), 4),
+        "exchange_recent_commission_usdt": round(_safe_finite_float(ex_inc.get("commission_usdt"), 0.0), 4),
+        "exchange_recent_funding_usdt": round(_safe_finite_float(ex_inc.get("funding_fee_usdt"), 0.0), 4),
+        "exchange_recent_net_usdt": round(_safe_finite_float(ex_inc.get("net_income_usdt"), 0.0), 4),
+        "exchange_records_window": ex_win_cnt,
+        "window_scope_note": f"exchange_income covers rolling last {ex_win_cnt} exchange events; sqlite.clean_post_p170 is cumulative since cutoff",
+    }
+
     now_utc = datetime.now(timezone.utc)
     now_tpe = now_utc.astimezone(TAIPEI_TZ)
     payload: dict[str, Any] = {
@@ -759,6 +853,7 @@ def export_crypto_pnl_to_drive(
         "crypto_bot_pids": bot_pids,
         "sqlite": sq_summary,
         "exchange": ex_summary,
+        "reconciliation": reconciliation,
         "models": models,
     }
     if legacy_testnet_state:

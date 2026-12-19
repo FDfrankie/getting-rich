@@ -11,7 +11,7 @@ def test_p348_miner_service_unlocks_8_concurrent_multisims() -> None:
         '_max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "4") or "4")))' in src
         or '_max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "8") or "8")))' in src
     )
-    assert "_init_cap = min(3, _max_ms_cap)" in src or "_init_cap = min(6, _max_ms_cap)" in src
+    assert "_init_cap = min(3, _max_ms_cap)" in src or "_init_cap = min(6, _max_ms_cap)" in src or "_init_cap = min(4, _max_ms_cap)" in src
     assert (
         '_safe_sim_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))' in src
         or '_safe_sim_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "6") or "6")))' in src

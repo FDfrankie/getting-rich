@@ -293,8 +293,15 @@ class MultiSymbolBotManager:
                 _avg_eq = max(0.0, _init_anchor + sum(self._bot_mark_equity(b, mark_prices) - _init_anchor for b in _bots_vals))
             else:
                 _avg_eq = sum(self._bot_mark_equity(b, mark_prices) for b in _bots_vals) / _n_bots
+        elif _n_bots > 1:
+            _shared_bal = sum(float(getattr(b, "balance_usdt", 0.0) or 0.0) for b in _bots_vals) / _n_bots
+            _total_unrl = sum(
+                self._bot_mark_equity(b, mark_prices) - float(getattr(b, "balance_usdt", 0.0) or 0.0)
+                for b in _bots_vals
+            )
+            _avg_eq = max(0.0, _shared_bal + _total_unrl)
         else:
-            _avg_eq = sum(self._bot_mark_equity(b, mark_prices) for b in _bots_vals) / _n_bots
+            _avg_eq = self._bot_mark_equity(_bots_vals[0], mark_prices) if _bots_vals else 0.0
         _sym_bot = (self.bots.get(slot_key) if slot_key else None) or self.bots.get(symbol)
         total_eq = max(_avg_eq, self._bot_mark_equity(_sym_bot, mark_prices)) if (allow_pyramid_leverage and _sym_bot is not None) else _avg_eq
         self.portfolio_allocator.update_equity(total_eq)

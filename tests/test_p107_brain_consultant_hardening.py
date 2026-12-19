@@ -641,10 +641,22 @@ def test_p107_auth_session_miner_prescreeners_and_quant_core(tmp_path: Path, mon
     _eng.seed_jobs([{"alpha_id": f"R{i}", "expression": f"rank(close + {i})", "sharpe": 2.0, "fitness": 1.5, "region": "USA"} for i in range(10)])
     with managed_connection(str(sa_db), immediate_write=True) as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS brain_candidate_pool (alpha_id TEXT PRIMARY KEY, expression TEXT NOT NULL, sharpe REAL, fitness REAL, turnover REAL, margin REAL, score REAL, candidate_date TEXT, status TEXT, created_at TEXT)")
+        _distinct_exprs = [
+            "group_rank(ts_zscore(close, 20), subindustry)",
+            "rank(ts_delta(open, 5))",
+            "group_neutralize(rank(high - low), sector)",
+            "ts_rank(vwap / close, 10)",
+            "winsorize(rank(volume / adv20), std=3)",
+            "group_rank(returns, industry)",
+            "rank(sales / cap)",
+            "ts_zscore(ebitda / assets, 60)",
+            "group_rank(cashflow_op / equity, sector)",
+            "rank(-ts_decay_linear(close / vwap, 8))",
+        ]
         for i in range(10):
             conn.execute(
                 "INSERT INTO brain_candidate_pool VALUES (?, ?, 2.1, 1.5, 0.15, 0.001, 90.0, '2026-12-06', 'CONSULTANT_RESERVE', '2026-12-06T00:00:00Z')",
-                (f"R{i}", f"group_rank(ts_zscore(close, {10 + i}), subindustry)"),
+                (f"R{i}", _distinct_exprs[i]),
             )
     sa_disabled = maybe_run_daily_super_alpha(sa_sess_client, sa_db, day_str="2026-12-06")
     assert sa_disabled["ran"] is False and sa_disabled["reason"] == "SUPERALPHA_DISABLED_UNTIL_EXPERT_PERMISSIONED"

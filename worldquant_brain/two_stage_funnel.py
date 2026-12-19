@@ -1076,8 +1076,8 @@ class TwoStageAlphaFunnel:
                 self.base_settings = sanitize_regional_sim_settings(
                     self.base_settings, consultant_mode=is_consultant_mode(), quick_mode=True
                 )
-            except Exception:
-                pass
+            except Exception as _silent_exc:
+                _logger.debug("Suppressed %s at two_stage_funnel.py:1079: %s", type(_silent_exc).__name__, _silent_exc)
         self._session_refinement_queue: list[dict[str, Any]] = []
         self._unavailable_neutralizations: set[str] = set()
         self._session_seen_hashes: set[str] = set()
@@ -1605,8 +1605,8 @@ class TwoStageAlphaFunnel:
                 and check_power_pool_eligibility(expr).get("eligible", False)
             ):
                 _sweep_candidates.append((expr, dict(base_sett, neutralization="STATISTICAL", decay=10, pasteurization="ON")))
-        except Exception:
-            pass
+        except Exception as _silent_exc:
+            _logger.debug("Suppressed %s at two_stage_funnel.py:1608: %s", type(_silent_exc).__name__, _silent_exc)
         for neut in STAGE2_NEUTRALIZATIONS:
             if neut == base_neut or neut in self._unavailable_neutralizations:
                 continue
@@ -1651,8 +1651,8 @@ class TwoStageAlphaFunnel:
                             consultant_mode=_cons_s2,
                             quick_mode=(str(_c_sett.get("simulationMode") or "").upper() == "QUICK"),
                         )
-                    except Exception:
-                        pass
+                    except Exception as _silent_exc:
+                        _logger.debug("Suppressed %s at two_stage_funnel.py:1654: %s", type(_silent_exc).__name__, _silent_exc)
                 if contains_locked_above_gold_operator(c_expr) or not lint_fastexpr(c_expr, _c_sett).get("ok", False):
                     continue
                 sh = _sim_hash(c_expr, _c_sett)
@@ -1820,8 +1820,8 @@ class TwoStageAlphaFunnel:
                         if _cur_region == "CHN" and str(s_sett.get("neutralization") or "").upper() in ("", "SUBINDUSTRY"):
                             s_sett["neutralization"] = "SECTOR"
                         s_sett = sanitize_regional_sim_settings(s_sett, consultant_mode=is_cons, quick_mode=True)
-                    except Exception:
-                        pass
+                    except Exception as _silent_exc:
+                        _logger.debug("Suppressed %s at two_stage_funnel.py:1823: %s", type(_silent_exc).__name__, _silent_exc)
                 sh_e = _sim_hash(s_expr, s_sett)
                 if self._is_tried(conn, sh_e):
                     continue
@@ -1919,8 +1919,8 @@ class TwoStageAlphaFunnel:
                                 if _p99_region == "CHN" and str(_fsett.get("neutralization") or "").upper() in ("", "SUBINDUSTRY"):
                                     _fsett["neutralization"] = "SECTOR"
                                 _fsett = sanitize_regional_sim_settings(_fsett, consultant_mode=is_cons, quick_mode=True)
-                            except Exception:
-                                pass
+                            except Exception as _silent_exc:
+                                _logger.debug("Suppressed %s at two_stage_funnel.py:1922: %s", type(_silent_exc).__name__, _silent_exc)
                         _fsh = _sim_hash(_fexpr, _fsett)
                         if self._is_tried(conn, _fsh):
                             continue
@@ -2060,8 +2060,8 @@ class TwoStageAlphaFunnel:
                             if _cur_region == "CHN" and str(sett.get("neutralization") or "").upper() in ("", "SUBINDUSTRY"):
                                 sett["neutralization"] = "SECTOR"
                             sett = sanitize_regional_sim_settings(sett, consultant_mode=is_cons, quick_mode=True)
-                        except Exception:
-                            pass
+                        except Exception as _silent_exc:
+                            _logger.debug("Suppressed %s at two_stage_funnel.py:2063: %s", type(_silent_exc).__name__, _silent_exc)
                     sh = _sim_hash(expr, sett)
                     if self._is_tried(conn, sh):
                         continue

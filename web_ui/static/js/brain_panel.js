@@ -1,45 +1,104 @@
 import { apiGet, apiPost, clearEl, createEl, setText, showToast } from './api.js';
 
-function applyChallengeScorePayload(d) {
-  if (!d || !d.success) return;
-  const lat = d.latest || {};
-  const tot = lat.total_score !== undefined && lat.total_score !== null ? Number(lat.total_score).toLocaleString() : '--';
-  const day = lat.daily_score !== undefined && lat.daily_score !== null ? Number(lat.daily_score).toLocaleString() : '--';
-  const cap = lat.daily_cap !== undefined && lat.daily_cap !== null ? Number(lat.daily_cap).toLocaleString() : '2,000';
-  setText('brainChallengeTotal', tot);
-  setText('brainChallengeDaily', `${day} / ${cap}`);
-  setText('brainChallengeRank', lat.rank_value !== undefined && lat.rank_value !== null ? `#${lat.rank_value}` : '--');
-  setText('brainChallengeDays60', lat.submission_days_60d !== undefined && lat.submission_days_60d !== null ? `${lat.submission_days_60d} 天` : '--');
-  setText('brainChallengeUniq', lat.uniqueness !== undefined && lat.uniqueness !== null ? `${(Number(lat.uniqueness) * 100).toFixed(1)}%` : '--');
-  setText('brainChallengePct', `${d.progress_pct_to_10000 ?? 0}%`);
-  setText('brainChallengeRemaining', Number(d.distance_to_10000 ?? 10000).toLocaleString());
-  const bar = document.getElementById('brainChallengeProgressBar');
-  if (bar) bar.style.width = `${Math.min(100, Number(d.progress_pct_to_10000 || 0))}%`;
+let lastAlphaRows = [];
 
-  const eta = d.eta_to_10000 || {};
-  setText(
-    'brainChallengeEta',
-    eta.ready ? `約 ${eta.estimated_days} 天 (${eta.optimistic_days}~${eta.conservative_days}天)` : `已觀測 ${eta.observations || 0}/7 日`
-  );
-  setText('brainChallengeObsAt', lat.observed_at || '尚未同步');
-  setText('brainChallengeSource', lat.source || 'LOCAL_DB');
-  setText('brainChallengeNextRefresh', d.next_official_refresh_taipei || '--');
+function applyWarRoomPayload(d) {
+  if (!d || !d.success) return;
+  const pyr = d.pyramid || {};
+  const osm = d.osmosis || {};
+  const ng = osm.next_goal || {};
+  const pp = d.power_pool || {};
+  const s2 = d.stage2_full_promote || {};
+  const pool = d.ai_tuned_pool || {};
+
+  const pct = Number(pyr.coverage_pct ?? 0);
+  setText('brainChallengePct', `${pct.toFixed(1)}%`);
+  setText('brainRegionCoverage', `${d.regions_unlocked_count ?? 10} / ${d.regions_total ?? 13} 區`);
+  const bar = document.getElementById('brainChallengeProgressBar');
+  if (bar) bar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
+
+  setText('warRoomPyramid', `${pyr.filled ?? 0} / ${pyr.master_target ?? 30} (平台 ${pyr.platform_filled ?? 0}/${pyr.platform_total ?? 211})`);
+  setText('warRoomPowerPool', `待送 ${pp.pending_count ?? 0} | 錄取 ${pp.accepted_total ?? 0} | 已交 ${pp.submitted_total ?? 0}`);
+  const needA = Number(ng.need_alphas ?? 0);
+  setText('warRoomOsmosis', `${osm.regions ?? 0} 區 (${osm.score_entries ?? 0} 筆) | 差 ${needA} 支`);
+  setText('warRoomStage2', `排隊 ${s2.queued_pending ?? 0} | 晉級 ${s2.seeds_promoted ?? 0}`);
+  const masterPart = Number(pool.master_total ?? 0) > 0 ? ` · 主池 ${Number(pool.master_total).toLocaleString()}` : '';
+  setText('warRoomAiPoolDepth', `${Number(pool.pending_estimate ?? 0).toLocaleString()} / ${pool.batch_files ?? 0} 檔${masterPart}`);
+  setText('warRoomAiPoolRate', `${Number(pool.drain_per_hour ?? 0).toFixed(1)} / hr (1h:${pool.dispatched_1h ?? 0})`);
+
+  const missing = Array.isArray(pyr.missing_targets) && pyr.missing_targets.length > 0
+    ? pyr.missing_targets.slice(0, 6).join(', ')
+    : (Array.isArray(ng.gaps) && ng.gaps.length > 0 ? ng.gaps.slice(0, 4).join(', ') : '無');
+  setText('warRoomMissingTargets', missing);
+  const obsBase = d.updated_at_taipei || '尚未同步';
+  const staleMin = Math.round(Number(d.telemetry_age_min ?? 0));
+  const obsText = d.miner_stale ? `${obsBase} (⚠️ 礦工停滯 ${staleMin} 分鐘)` : obsBase;
+  setText('brainChallengeObsAt', obsText);
+  const obsEl = document.getElementById('brainChallengeObsAt');
+  if (obsEl) {
+    obsEl.classList.toggle('text-amber', Boolean(d.miner_stale));
+  }
+}
+
+export async function loadBrainWarRoom() {
+  try {
+    const d = await apiGet('/api/brain/war_room');
+    applyWarRoomPayload(d);
+  } catch (err) {
+    console.error('[BRAIN_WAR_ROOM]', err);
+  }
+}
+
+export async function runKbSearch() {
+  const q = String(document.getElementById('kbSearchInput')?.value || '').trim();
+  const kb = String(document.getElementById('kbNamespaceSelect')?.value || 'all').trim();
+  const resBox = document.getElementById('kbSearchResults');
+  if (!resBox) return;
+  if (!q) {
+    setText('kbSearchMeta', '請輸入搜尋關鍵字');
+    clearEl(resBox);
+    resBox.appendChild(createEl('div', { className: 'text-muted', text: '請先輸入關鍵字（例如: funding, vector_neut, pyramid）。' }));
+    return;
+  }
+  setText('kbSearchMeta', '搜尋中...');
+  try {
+    const d = await apiGet(`/api/kb/search?q=${encodeURIComponent(q)}&kb=${encodeURIComponent(kb)}&top=10`);
+    clearEl(resBox);
+    if (!d.success) {
+      setText('kbSearchMeta', `搜尋失敗: ${d.error || 'UNKNOWN'}`);
+      return;
+    }
+    const rows = Array.isArray(d.results) ? d.results : [];
+    setText('kbSearchMeta', `索引總數 ${Number(d.total_docs || 0).toLocaleString()} | 命中 ${rows.length} 筆 (${d.kb || kb})`);
+    if (rows.length === 0) {
+      resBox.appendChild(createEl('div', { className: 'text-muted', text: '查無符合結果。' }));
+      return;
+    }
+    rows.forEach((r) => {
+      const children = [
+        createEl('div', { className: 'row-between' }, [
+          createEl('span', { className: 'badge badge-sky', text: `${r.source_kb || 'kb'} · ${r.section_key || ''}` }),
+          createEl('span', { className: 'text-muted mono', text: `score=${r.score ?? 0}` }),
+        ]),
+        createEl('div', { className: 'text-amber mt-1', text: r.title || '(untitled)' }),
+      ];
+      if (r.formula) {
+        children.push(createEl('div', { className: 'mono text-emerald mt-1', text: r.formula }));
+      }
+      if (r.body) {
+        children.push(createEl('div', { className: 'text-muted mt-1', text: r.body }));
+      }
+      resBox.appendChild(createEl('div', { className: 'stat-card mb-2' }, children));
+    });
+  } catch (err) {
+    setText('kbSearchMeta', `搜尋錯誤: ${err.message}`);
+  }
 }
 
 export async function syncBrainChallengeScore(forceRefresh = false) {
-  try {
-    if (forceRefresh) {
-      const postRes = await apiPost('/api/brain/challenge_score', {});
-      if (!postRes.success) {
-        showToast(`BRAIN 同步提示: ${postRes.error || postRes.status || 'OFFLINE'}`);
-      } else {
-        showToast('BRAIN Challenge 分數已更新');
-      }
-    }
-    const d = await apiGet('/api/brain/challenge_score');
-    applyChallengeScorePayload(d);
-  } catch (err) {
-    console.error('[BRAIN_SCORE]', err);
+  await loadBrainWarRoom();
+  if (forceRefresh) {
+    showToast('Gold Consultant 戰情室已更新');
   }
 }
 
@@ -152,16 +211,38 @@ export async function fetchAlphas() {
     setText('brainAvgFitness', Number(s.avg_fitness || 0).toFixed(2));
     setText('brainAvgTurnover', `${Number(s.avg_turnover_pct || 0).toFixed(2)}%`);
 
-    const list = document.getElementById('alphaList');
-    if (!list) return;
-    clearEl(list);
-    const rows = Array.isArray(d.alphas) ? d.alphas : [];
-    if (rows.length === 0) {
-      list.appendChild(createEl('div', { className: 'stat-card text-xs text-muted', text: '尚無已完成 BRAIN 官方模擬的 Alpha，背景 Worker 持續挖掘中。' }));
-      return;
-    }
+    lastAlphaRows = Array.isArray(d.alphas) ? d.alphas : [];
+    renderFilteredAlphas();
+  } catch (err) {
+    console.error('[BRAIN_ALPHAS]', err);
+  }
+}
 
-    rows.forEach((a) => {
+function renderFilteredAlphas() {
+  const list = document.getElementById('alphaList');
+  if (!list) return;
+  clearEl(list);
+  const q = String(document.getElementById('alphaFilterInput')?.value || '').trim().toLowerCase();
+  const statusMode = String(document.getElementById('alphaStatusFilter')?.value || 'ALL').toUpperCase();
+  const rows = lastAlphaRows.filter((a) => {
+    const st = String(a.status || '').toUpperCase();
+    const isReady = st === 'BRAIN_COMPLETE' || st === 'SUBMISSION_CANDIDATE' || st === 'IS_CHECK_PASSED';
+    if (statusMode === 'READY' && !isReady) return false;
+    if (statusMode === 'SUBMITTED' && st !== 'SUBMITTED') return false;
+    if (statusMode === 'OTHER' && (isReady || st === 'SUBMITTED')) return false;
+    if (!q) return true;
+    const hay = `${a.brain_alpha_id || ''} ${a.name || ''} ${a.expression || ''} ${a.status || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+  if (rows.length === 0) {
+    const emptyMsg = lastAlphaRows.length === 0
+      ? '尚無已完成 BRAIN 官方模擬的 Alpha，背景 Worker 持續挖掘中。'
+      : '沒有符合目前篩選條件的 Alpha。';
+    list.appendChild(createEl('div', { className: 'stat-card text-xs text-muted', text: emptyMsg }));
+    return;
+  }
+
+  rows.forEach((a) => {
       const marginText = a.margin === null || a.margin === undefined ? 'UNAVAILABLE' : `${(Number(a.margin) * 10000).toFixed(2)} bps`;
       const isChk = a.is_check_status || 'UNAVAILABLE';
       const selfCorr = a.self_correlation === null || a.self_correlation === undefined ? 'UNAVAILABLE' : Number(a.self_correlation).toFixed(3);
@@ -202,15 +283,18 @@ export async function fetchAlphas() {
       ]);
       list.appendChild(card);
     });
-  } catch (err) {
-    console.error('[BRAIN_ALPHAS]', err);
-  }
 }
 
 export function initBrainPanel() {
   document.getElementById('btnSyncBrainScore')?.addEventListener('click', () => syncBrainChallengeScore(true));
   document.getElementById('btnReloadBlueprints')?.addEventListener('click', loadBrainBlueprintsAndLessons);
   document.getElementById('btnRefreshAlphas')?.addEventListener('click', fetchAlphas);
+  document.getElementById('alphaFilterInput')?.addEventListener('input', renderFilteredAlphas);
+  document.getElementById('alphaStatusFilter')?.addEventListener('change', renderFilteredAlphas);
+  document.getElementById('btnKbSearch')?.addEventListener('click', runKbSearch);
+  document.getElementById('kbSearchInput')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') runKbSearch();
+  });
 
   document.getElementById('btnSubmitNewAlpha')?.addEventListener('click', async () => {
     try {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -10,6 +11,7 @@ import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any
 
 from crypto_trading.exchange_normalizer import normalize_binance_balance, normalize_remote_positions
@@ -459,3 +461,486 @@ class TelemetryReaderMixin:
                 conn.commit()
         except Exception as _silent_exc:
             _logger.debug("persist bot log skipped: %s", _silent_exc)
+
+    def read_brain_pending_telemetry(self, data_dir: str | Path | None = None) -> dict[str, Any]:
+        import json as _json
+        base = Path(data_dir) if data_dir is not None else Path(__file__).resolve().parent.parent / "data_persistence"
+        path = base / "brain_pending_status.json"
+        if not path.is_file():
+            return {"available": False, "pyramid_coverage": {}, "miner_stats": {}, "pending_count": 0, "consultant_reserve_count": 0}
+        try:
+            raw = _json.loads(path.read_text(encoding="utf-8-sig"))
+        except Exception as _exc:
+            _logger.debug("read_brain_pending_telemetry skipped: %s", _exc)
+            return {"available": False, "pyramid_coverage": {}, "miner_stats": {}, "pending_count": 0, "consultant_reserve_count": 0}
+        if not isinstance(raw, dict):
+            return {"available": False, "pyramid_coverage": {}, "miner_stats": {}, "pending_count": 0, "consultant_reserve_count": 0}
+        return {
+            "available": True,
+            "updated_at_taipei": raw.get("updated_at_taipei") or raw.get("updated_at_utc") or "",
+            "pyramid_coverage": raw.get("pyramid_coverage") or {},
+            "miner_stats": raw.get("miner_stats") or {},
+            "pending_count": int(raw.get("pending_count") or 0),
+            "consultant_reserve_count": int(raw.get("consultant_reserve_count") or 0),
+        }
+
+    def read_crypto_pnl_telemetry(self, data_dir: str | Path | None = None) -> dict[str, Any]:
+        import json as _json
+        base = Path(data_dir) if data_dir is not None else Path(__file__).resolve().parent.parent / "data_persistence"
+        path = base / "crypto_pnl_status.json"
+        if not path.is_file():
+            return {"available": False, "active_strategies": [], "monitored_symbols": [], "sqlite": {}, "exchange_income": {}}
+        try:
+            raw = _json.loads(path.read_text(encoding="utf-8-sig"))
+        except Exception as _exc:
+            _logger.debug("read_crypto_pnl_telemetry skipped: %s", _exc)
+            return {"available": False, "active_strategies": [], "monitored_symbols": [], "sqlite": {}, "exchange_income": {}}
+        if not isinstance(raw, dict):
+            return {"available": False, "active_strategies": [], "monitored_symbols": [], "sqlite": {}, "exchange_income": {}}
+        sq = raw.get("sqlite") or {}
+        ex = raw.get("exchange") or {}
+        return {
+            "available": True,
+            "updated_at_taipei": raw.get("updated_at_taipei") or raw.get("updated_at_utc") or "",
+            "trading_mode": ex.get("trading_mode") or raw.get("trading_mode") or "",
+            "total_equity_usdt": ex.get("total_equity_usdt"),
+            "active_strategies": list(ex.get("active_strategies") or raw.get("active_strategies") or []),
+            "monitored_symbols": list(ex.get("monitored_symbols") or []),
+            "sqlite": {
+                "total_closes": int(sq.get("total_closes") or 0),
+                "win_rate_pct": sq.get("win_rate_pct", 0.0),
+                "realized_pnl_usdt": sq.get("realized_pnl_usdt", 0.0),
+                "total_fees_usdt": sq.get("total_fees_usdt", 0.0),
+            },
+            "exchange_income": ex.get("exchange_income") or {},
+        }
+
+
+    def _read_json_file_safe(self, path: Path) -> dict[str, Any]:
+        if not path.exists():
+            return {}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
+            return raw if isinstance(raw, dict) else {}
+        except Exception:
+            return {}
+
+    def _count_ai_pool_file_cached(self, bf: Path) -> int:
+        try:
+            st = bf.stat()
+            sig = (int(st.st_size), int(st.st_mtime_ns))
+        except OSError:
+            return 0
+        cache = getattr(self, "_pool_count_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._pool_count_cache = cache
+        key = str(bf.resolve())
+        hit = cache.get(key)
+        if hit is not None and hit[0] == sig[0] and hit[1] == sig[1]:
+            return hit[2]
+        try:
+            raw = json.loads(bf.read_text(encoding="utf-8-sig"))
+        except Exception:
+            return 0
+        if isinstance(raw, list):
+            cnt = len(raw)
+        elif isinstance(raw, dict):
+            cands = raw.get("candidates")
+            if isinstance(cands, list):
+                cnt = len(cands)
+            else:
+                cnt = int(raw.get("total_candidates") or raw.get("pending_count") or raw.get("count") or 0)
+        else:
+            cnt = 0
+        cache[key] = (sig[0], sig[1], cnt)
+        return cnt
+
+    @staticmethod
+    def _format_missing_pyramid_target(item: Any) -> str:
+        if isinstance(item, dict):
+            reg = str(item.get("region") or "").strip().upper()
+            delay = item.get("delay")
+            cat = str(item.get("category") or "").strip()
+            have = item.get("have")
+            target = item.get("target")
+            head = " ".join(p for p in (reg, f"D{delay}" if delay is not None else "", cat) if p)
+            if have is not None and target is not None:
+                return f"{head} ({have}/{target})" if head else f"{have}/{target}"
+            return head or str(item)
+        return str(item)
+
+    def get_gold_consultant_war_room(self) -> dict[str, Any]:
+        now_m = time.monotonic()
+        cache = getattr(self, "_war_room_cache", None)
+        if isinstance(cache, tuple) and len(cache) == 2 and (now_m - cache[0]) < 15.0:
+            return cache[1]
+
+        root = Path(__file__).resolve().parent.parent
+        dp = root / "data_persistence"
+        acct = self._read_json_file_safe(dp / "brain_account_telemetry.json")
+        pend = self._read_json_file_safe(dp / "brain_pending_status.json")
+
+        all_regions = ["USA", "EUR", "GBR", "GLB", "IND", "DEU", "ASI", "JPN", "CHN", "AMR", "HKG", "KOR", "TWN"]
+        unlocked_raw = pend.get("regions_unlocked")
+        if isinstance(unlocked_raw, list) and unlocked_raw:
+            unlocked = [str(r).strip().upper() for r in unlocked_raw if str(r).strip()]
+        else:
+            unlocked = ["USA", "EUR", "GBR", "GLB", "IND", "DEU", "ASI", "JPN", "CHN", "AMR"]
+        unlocked_set = set(unlocked)
+        locked = [r for r in all_regions if r not in unlocked_set]
+
+        pyr_cov = pend.get("pyramid_coverage") if isinstance(pend.get("pyramid_coverage"), dict) else {}
+        master_target = 30
+        plat_filled = int(_safe_finite_float(acct.get("pyramid_filled")) or 0)
+        plat_total = int(_safe_finite_float(acct.get("pyramid_total")) or 211)
+        bp_filled = pyr_cov.get("filled_pyramids")
+        filled_val = int(_safe_finite_float(bp_filled) if bp_filled is not None else plat_filled)
+        bp_total = int(_safe_finite_float(pyr_cov.get("total_blueprint_pyramids")) or master_target)
+        cov_ratio = _safe_finite_float(pyr_cov.get("coverage_ratio"))
+        if cov_ratio is None:
+            cov_ratio = round(min(1.0, filled_val / max(1, bp_total)), 4)
+        missing_targets = pyr_cov.get("missing_targets") if isinstance(pyr_cov.get("missing_targets"), list) else []
+        if not missing_targets and isinstance(acct.get("pyramid_missing_themes"), list):
+            missing_targets = acct.get("pyramid_missing_themes")
+
+        osm_score = acct.get("osmosis_score")
+        osm_regions = int(_safe_finite_float(acct.get("osmosis_regions")) or 0)
+        next_goal = acct.get("next_goal") if isinstance(acct.get("next_goal"), dict) else {}
+
+        miner_stats = pend.get("miner_stats") if isinstance(pend.get("miner_stats"), dict) else {}
+        cand_counts = pend.get("candidate_pool_counts") if isinstance(pend.get("candidate_pool_counts"), dict) else {}
+        stage2_queued = 0
+        dispatched_total = 0
+        dispatched_1h = 0
+        dispatched_24h = 0
+        vault_db_path = Path(
+            resolve_sqlite_path(
+                "ALPHA_VAULT_DB_PATH",
+                "alpha_vault.db",
+                str(dp / "alpha_vault.db"),
+            )
+        )
+        pool_dir = root / "ai_tuned_alphas"
+        batch_files = 0
+        master_total = 0
+        non_master_total = 0
+        master_mtime_utc_iso: str | None = None
+        if pool_dir.exists() and pool_dir.is_dir():
+            files = sorted(pool_dir.glob("ai_tuned_batch_*.json"))
+            batch_files = len(files)
+            master_path = pool_dir / "ai_tuned_batch_master.json"
+            if master_path.is_file():
+                master_total = self._count_ai_pool_file_cached(master_path)
+                try:
+                    master_mtime_utc_iso = datetime.fromtimestamp(
+                        master_path.stat().st_mtime,
+                        tz=timezone.utc,
+                    ).isoformat()
+                except OSError:
+                    master_mtime_utc_iso = None
+            for bf in files:
+                if bf.name == "ai_tuned_batch_master.json":
+                    continue
+                non_master_total += self._count_ai_pool_file_cached(bf)
+
+        dispatched_since_master = 0
+        if vault_db_path.exists():
+            try:
+                with closing(open_managed_connection(str(vault_db_path))) as conn:
+                    tables = {
+                        str(r[0])
+                        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                    }
+                    if "afv2_queue" in tables:
+                        row = conn.execute(
+                            "SELECT COUNT(*) FROM afv2_queue WHERE stage='STAGE2_FULL_PROMOTE' AND status='PENDING'"
+                        ).fetchone()
+                        stage2_queued = int(row[0] or 0) if row else 0
+                    if "ai_tuned_ingest_history" in tables:
+                        row_all = conn.execute("SELECT COUNT(*) FROM ai_tuned_ingest_history").fetchone()
+                        dispatched_total = int(row_all[0] or 0) if row_all else 0
+                        cutoff_1h = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+                        cutoff_24h = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+                        row_1h = conn.execute(
+                            "SELECT COUNT(*) FROM ai_tuned_ingest_history WHERE ingested_at >= ?",
+                            (cutoff_1h,),
+                        ).fetchone()
+                        row_24h = conn.execute(
+                            "SELECT COUNT(*) FROM ai_tuned_ingest_history WHERE ingested_at >= ?",
+                            (cutoff_24h,),
+                        ).fetchone()
+                        dispatched_1h = int(row_1h[0] or 0) if row_1h else 0
+                        dispatched_24h = int(row_24h[0] or 0) if row_24h else 0
+                        if master_mtime_utc_iso is not None:
+                            row_m = conn.execute(
+                                "SELECT COUNT(*) FROM ai_tuned_ingest_history WHERE ingested_at >= ?",
+                                (master_mtime_utc_iso,),
+                            ).fetchone()
+                            dispatched_since_master = int(row_m[0] or 0) if row_m else 0
+            except Exception as exc:
+                _logger.debug("war room db read skipped: %s", exc)
+
+        if master_total > 0:
+            pending_estimate = max(0, master_total + non_master_total - dispatched_since_master)
+        else:
+            pending_estimate = max(0, non_master_total - dispatched_total)
+
+        drain_per_hour = float(dispatched_1h) if dispatched_1h > 0 else round(dispatched_24h / 24.0, 1)
+
+        telemetry_age_min: float | None = None
+        miner_stale = False
+        raw_upd_utc = str(pend.get("updated_at_utc") or "").strip()
+        if raw_upd_utc:
+            try:
+                upd_dt = datetime.fromisoformat(raw_upd_utc.replace("Z", "+00:00"))
+                if upd_dt.tzinfo is None:
+                    upd_dt = upd_dt.replace(tzinfo=timezone.utc)
+                telemetry_age_min = round(max(0.0, (datetime.now(timezone.utc) - upd_dt).total_seconds() / 60.0), 1)
+                miner_stale = telemetry_age_min > 30.0
+            except Exception:
+                telemetry_age_min = None
+
+        payload: dict[str, Any] = {
+            "success": True,
+            "tier": str(acct.get("level") or "GOLD").upper(),
+            "account_id": "FJ10089",
+            "updated_at_taipei": str(pend.get("updated_at_taipei") or acct.get("updated_at_taipei") or ""),
+            "telemetry_age_min": telemetry_age_min,
+            "miner_stale": miner_stale,
+            "regions_total": len(all_regions),
+            "regions_unlocked": unlocked,
+            "regions_unlocked_count": len(unlocked),
+            "regions_locked": locked,
+            "pyramid": {
+                "filled": filled_val,
+                "master_target": master_target,
+                "platform_filled": plat_filled,
+                "platform_total": plat_total,
+                "coverage_ratio": round(float(cov_ratio), 4),
+                "coverage_pct": round(min(100.0, float(cov_ratio) * 100.0), 1),
+                "missing_targets": [self._format_missing_pyramid_target(x) for x in missing_targets[:8]],
+            },
+            "osmosis": {
+                "regions": osm_regions,
+                "score_entries": len(osm_score) if isinstance(osm_score, list) else 0,
+                "alpha_count": int(_safe_finite_float(acct.get("alpha_count")) or 0),
+                "next_goal": {
+                    "current_level": str(next_goal.get("current_level") or "GOLD"),
+                    "next_target": str(next_goal.get("next_target") or "EXPERT"),
+                    "need_alphas": int(_safe_finite_float(next_goal.get("need_alphas")) or 0),
+                    "need_pyramids": int(_safe_finite_float(next_goal.get("need_pyramids")) or 0),
+                    "need_regions": int(_safe_finite_float(next_goal.get("need_regions")) or 0),
+                    "gaps": [str(g) for g in (next_goal.get("gaps") or [])[:6]],
+                },
+            },
+            "power_pool": {
+                "pending_count": int(_safe_finite_float(pend.get("pending_count")) or 0),
+                "superalpha_ready_count": int(_safe_finite_float(pend.get("superalpha_ready_count")) or 0),
+                "consultant_reserve_count": int(_safe_finite_float(pend.get("consultant_reserve_count")) or 0),
+                "accepted_total": int(_safe_finite_float(miner_stats.get("accepted")) or 0),
+                "submitted_total": int(
+                    _safe_finite_float(cand_counts.get("SUBMITTED"))
+                    or _safe_finite_float(miner_stats.get("submitted"))
+                    or 0
+                ),
+            },
+            "stage2_full_promote": {
+                "queued_pending": stage2_queued,
+                "seeds_promoted": int(_safe_finite_float(miner_stats.get("seeds_promoted")) or 0),
+            },
+            "ai_tuned_pool": {
+                "batch_files": batch_files,
+                "master_total": master_total,
+                "pending_estimate": pending_estimate,
+                "dispatched_total": dispatched_total,
+                "dispatched_1h": dispatched_1h,
+                "dispatched_24h": dispatched_24h,
+                "drain_per_hour": drain_per_hour,
+            },
+        }
+        self._war_room_cache = (now_m, payload)
+        return payload
+
+    def get_crypto_guardrails_telemetry(self) -> dict[str, Any]:
+        root = Path(__file__).resolve().parent.parent
+        dp = root / "data_persistence"
+        pnl = self._read_json_file_safe(dp / "crypto_pnl_status.json")
+        hb = self._read_json_file_safe(dp / "crypto_bot_heartbeat.json")
+
+        default_strats = [
+            "DonchianTrend4hStrategy",
+            "FibCondProbKLineStrategy",
+            "ConditionalProbRLStrategy",
+            "CrossSectionalStatArbRunner",
+        ]
+        raw_strats = pnl.get("active_strategies")
+        active_strats = (
+            [str(s) for s in raw_strats if str(s).strip()]
+            if isinstance(raw_strats, list) and raw_strats
+            else default_strats
+        )
+
+        max_lev_env = _safe_finite_float(get_env("CRYPTO_PYRAMID_MAX_TOTAL_LEVERAGE", "2.5"))
+        max_total_lev = max_lev_env if (max_lev_env is not None and max_lev_env > 0) else 2.5
+
+        ex_info = pnl.get("exchange") if isinstance(pnl.get("exchange"), dict) else {}
+        ex_income = ex_info.get("exchange_income") if isinstance(ex_info.get("exchange_income"), dict) else {}
+
+        equity = _safe_finite_float(
+            hb.get("total_equity_usdt")
+            if hb.get("total_equity_usdt") is not None
+            else ex_info.get("total_equity_usdt")
+        )
+        notional = _safe_finite_float(
+            hb.get("total_notional_usdt")
+            if hb.get("total_notional_usdt") is not None
+            else ex_info.get("total_notional_usdt")
+        )
+        if notional is None:
+            open_pos = ex_info.get("open_positions")
+            if isinstance(open_pos, list) and (open_pos or ex_info.get("connected") is True):
+                tot_n = 0.0
+                for row in open_pos:
+                    if not isinstance(row, dict):
+                        continue
+                    sz = _safe_finite_float(row.get("size") or row.get("contracts") or row.get("qty")) or 0.0
+                    px = _safe_finite_float(row.get("mark_price") or row.get("entry_price")) or 0.0
+                    tot_n += abs(sz * px)
+                notional = round(tot_n, 4)
+            elif isinstance(hb.get("symbols"), list):
+                tot_n = 0.0
+                for row in hb.get("symbols"):
+                    if not isinstance(row, dict):
+                        continue
+                    if str(row.get("position_side") or "FLAT").upper() == "FLAT":
+                        continue
+                    sz = _safe_finite_float(row.get("position")) or 0.0
+                    px = _safe_finite_float(row.get("entry_price")) or 0.0
+                    tot_n += abs(sz * px)
+                notional = round(tot_n, 4)
+        cur_lev = round(notional / equity, 2) if (equity and equity > 0 and notional is not None) else None
+
+        funding_raw = _safe_finite_float(
+            hb.get("funding_rate_8h")
+            if hb.get("funding_rate_8h") is not None
+            else hb.get("avg_funding_rate_8h")
+        )
+        funding_bps = round(funding_raw * 10000.0, 2) if funding_raw is not None else None
+
+        funding_usdt = _safe_finite_float(
+            hb.get("funding_pnl_usdt")
+            if hb.get("funding_pnl_usdt") is not None
+            else ex_info.get("funding_pnl_usdt")
+            if ex_info.get("funding_pnl_usdt") is not None
+            else ex_income.get("funding_fee_usdt")
+        )
+        fees_usdt = _safe_finite_float(
+            hb.get("total_fees_usdt")
+            if hb.get("total_fees_usdt") is not None
+            else (pnl.get("sqlite") or {}).get("total_fees_usdt")
+            if isinstance(pnl.get("sqlite"), dict)
+            else None
+        )
+        net_carry_usdt = _safe_finite_float(hb.get("net_carry_usdt"))
+        if net_carry_usdt is None and (funding_usdt is not None or fees_usdt is not None):
+            net_carry_usdt = round((funding_usdt or 0.0) - (fees_usdt or 0.0), 4)
+
+        return {
+            "settlement_currency": "USDT",
+            "active_strategies": active_strats,
+            "hard_sl_floor_pct": 1.5,
+            "max_total_leverage": max_total_lev,
+            "current_leverage": cur_lev,
+            "funding_rate_8h_bps": funding_bps,
+            "funding_pnl_usdt": round(funding_usdt, 4) if funding_usdt is not None else None,
+            "fees_usdt": round(fees_usdt, 4) if fees_usdt is not None else None,
+            "net_carry_usdt": round(net_carry_usdt, 4) if net_carry_usdt is not None else None,
+            "maker_priority": True,
+            "bot_pid": int(_safe_finite_float(hb.get("pid")) or 0) or None,
+            "cycle": int(_safe_finite_float(hb.get("cycle")) or 0) or None,
+            "trading_mode": str(pnl.get("trading_mode") or hb.get("trading_mode") or "BINANCE_TESTNET"),
+        }
+
+    def search_local_kb(
+        self,
+        query: str,
+        *,
+        kb: str = "all",
+        top: int = 8,
+        index_path: Path | None = None,
+    ) -> dict[str, Any]:
+        q = str(query or "").strip()
+        try:
+            from scripts.kb_pipeline import VALID_KBS, get_index_stats, search_kb
+        except Exception as exc:
+            return {
+                "success": False,
+                "error": f"KB_PIPELINE_IMPORT_FAILED:{type(exc).__name__}",
+                "query": q,
+                "kb": "all",
+                "total_docs": 0,
+                "count": 0,
+                "results": [],
+            }
+        kb_clean = str(kb or "all").strip().lower()
+        if kb_clean not in VALID_KBS:
+            kb_clean = "all"
+        cap = max(1, min(int(_safe_finite_float(top) or 8), 30))
+        stats_total = 0
+        try:
+            st = get_index_stats(index_path=index_path)
+            stats_total = int(st.get("total_searchable_docs") or st.get("total_docs") or 0)
+        except Exception:
+            stats_total = 0
+        if not q:
+            return {
+                "success": True,
+                "query": q,
+                "kb": kb_clean,
+                "total_docs": stats_total,
+                "count": 0,
+                "results": [],
+            }
+        try:
+            rows = search_kb(q, kb=kb_clean, top=cap, index_path=index_path)
+            trimmed = [
+                {
+                    "source_kb": str(r.get("source_kb") or ""),
+                    "section_key": str(r.get("section_key") or ""),
+                    "title": str(r.get("title") or "")[:200],
+                    "tags": str(r.get("tags") or "")[:160],
+                    "formula": str(r.get("formula") or "")[:360],
+                    "body": str(r.get("body") or "")[:480],
+                    "score": round(float(r.get("score") or 0.0), 4),
+                }
+                for r in rows
+            ]
+            return {
+                "success": True,
+                "query": q,
+                "kb": kb_clean,
+                "total_docs": stats_total,
+                "count": len(trimmed),
+                "results": trimmed,
+            }
+        except FileNotFoundError:
+            return {
+                "success": True,
+                "query": q,
+                "kb": kb_clean,
+                "total_docs": 0,
+                "count": 0,
+                "results": [],
+                "warning": "INDEX_NOT_BUILT",
+            }
+        except Exception as exc:
+            return {
+                "success": False,
+                "error": f"KB_SEARCH_ERROR:{type(exc).__name__}",
+                "query": q,
+                "kb": kb_clean,
+                "total_docs": stats_total,
+                "count": 0,
+                "results": [],
+            }

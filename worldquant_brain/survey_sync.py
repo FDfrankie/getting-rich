@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+_logger = logging.getLogger(__name__)
 import gzip
 import json
 import os
@@ -34,8 +36,8 @@ def consolidate_drive_survey_duplicates(kb_dir: Path) -> list[str]:
             try:
                 item.unlink()
                 removed.append(item.name)
-            except OSError:
-                pass
+            except OSError as _silent_exc:
+                _logger.debug("Suppressed %s at survey_sync.py:37: %s", type(_silent_exc).__name__, _silent_exc)
     valid_cands: list[tuple[float, int, Path]] = []
     for mt, num, path in candidates:
         try:
@@ -48,8 +50,8 @@ def consolidate_drive_survey_duplicates(kb_dir: Path) -> list[str]:
                 try:
                     path.unlink()
                     removed.append(path.name)
-                except OSError:
-                    pass
+                except OSError as _silent_exc:
+                    _logger.debug("Suppressed %s at survey_sync.py:51: %s", type(_silent_exc).__name__, _silent_exc)
     if valid_cands:
         valid_cands.sort(key=lambda x: (x[0], x[1], x[2].stat().st_size), reverse=True)
         winner = valid_cands[0][2]
@@ -69,21 +71,21 @@ def consolidate_drive_survey_duplicates(kb_dir: Path) -> list[str]:
                 if tmp.exists():
                     try:
                         tmp.unlink()
-                    except OSError:
-                        pass
+                    except OSError as _silent_exc:
+                        _logger.debug("Suppressed %s at survey_sync.py:72: %s", type(_silent_exc).__name__, _silent_exc)
             if winner.exists():
                 try:
                     winner.unlink()
                     removed.append(winner.name)
-                except OSError:
-                    pass
+                except OSError as _silent_exc:
+                    _logger.debug("Suppressed %s at survey_sync.py:78: %s", type(_silent_exc).__name__, _silent_exc)
         for _, _, path in valid_cands[1:]:
             if path != primary and path.exists():
                 try:
                     path.unlink()
                     removed.append(path.name)
-                except OSError:
-                    pass
+                except OSError as _silent_exc:
+                    _logger.debug("Suppressed %s at survey_sync.py:85: %s", type(_silent_exc).__name__, _silent_exc)
     return removed
 
 
@@ -95,8 +97,8 @@ def _write_text_atomic(path: Path, text: str) -> bool:
         try:
             if target.read_text(encoding="utf-8") == text:
                 return False
-        except OSError:
-            pass
+        except OSError as _silent_exc:
+            _logger.debug("Suppressed %s at survey_sync.py:98: %s", type(_silent_exc).__name__, _silent_exc)
     tmp = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
     try:
         tmp.write_text(text, encoding="utf-8", newline="\n")
@@ -112,8 +114,8 @@ def _write_text_atomic(path: Path, text: str) -> bool:
         if tmp.exists():
             try:
                 tmp.unlink()
-            except OSError:
-                pass
+            except OSError as _silent_exc:
+                _logger.debug("Suppressed %s at survey_sync.py:115: %s", type(_silent_exc).__name__, _silent_exc)
     return True
 
 
@@ -140,8 +142,8 @@ def cleanup_obsolete_snapshots(proj_root: Path | str) -> dict[str, Any]:
                 try:
                     item.unlink()
                     removed.append(str(item.relative_to(proj_root)).replace("\\", "/"))
-                except OSError:
-                    pass
+                except OSError as _silent_exc:
+                    _logger.debug("Suppressed %s at survey_sync.py:143: %s", type(_silent_exc).__name__, _silent_exc)
 
     kb_dir = proj_root / "BRAIN_官方知識庫與研究紀錄"
     if kb_dir.is_dir():
@@ -168,8 +170,8 @@ def cleanup_obsolete_snapshots(proj_root: Path | str) -> dict[str, Any]:
                     try:
                         path.unlink()
                         removed.append(str(path.relative_to(proj_root)).replace("\\", "/"))
-                    except OSError:
-                        pass
+                    except OSError as _silent_exc:
+                        _logger.debug("Suppressed %s at survey_sync.py:171: %s", type(_silent_exc).__name__, _silent_exc)
                 else:
                     preserved.append(path.name)
 
