@@ -1127,7 +1127,10 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         daily_dd_pct = 0.0
         if hasattr(self.risk_manager, "get_daily_drawdown_pct"):
             try:
-                daily_dd_pct = max(0.0, float(self.risk_manager.get_daily_drawdown_pct() or 0.0))
+                try:
+                    daily_dd_pct = max(0.0, float(self.risk_manager.get_daily_drawdown_pct(current_equity=eq) or 0.0))
+                except TypeError:
+                    daily_dd_pct = max(0.0, float(self.risk_manager.get_daily_drawdown_pct() or 0.0))
             except Exception as _dd_exc:
                 _logger.debug("daily_dd_pct lookup skipped: %s", _dd_exc)
 
@@ -1176,7 +1179,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 prefer_maker=True,
                 skip_no_trade_band=True,
             )
-            if to_flat:
+            if to_flat or getattr(self, "pending_limit_order", None) is not None or self.position_side != "FLAT":
                 return dec
             cur_w = 0.0
 

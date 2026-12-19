@@ -918,7 +918,7 @@ def export_crypto_pnl_to_drive(
             if not ex_summary.get("active_strategies"):
                 strats = list(hb_meta.get("active_strategies") or [])
                 if (
-                    os.getenv("CROSS_SECTIONAL_STATARB_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+                    os.getenv("CROSS_SECTIONAL_STATARB_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
                     and "CrossSectionalStatArbRunner" not in strats
                 ):
                     strats.append("CrossSectionalStatArbRunner")

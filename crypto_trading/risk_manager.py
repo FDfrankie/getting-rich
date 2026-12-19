@@ -179,6 +179,27 @@ class RiskManager:
         """Alias for record_realized_pnl preserving UTC midnight rollover."""
         return self.record_realized_pnl(pnl_usdt, now=now)
 
+    def get_daily_drawdown_pct(
+        self,
+        *,
+        current_equity: float | None = None,
+        now: datetime | None = None,
+    ) -> float:
+        """Return today's realized daily drawdown fraction (>= 0.0) relative to equity."""
+        import math
+
+        self._maybe_reset_daily_pnl(now=now)
+        dpnl = float(self.daily_pnl or 0.0)
+        if (not math.isfinite(dpnl)) or dpnl >= 0.0:
+            return 0.0
+        base = current_equity if (current_equity is not None and math.isfinite(float(current_equity)) and float(current_equity) > 0.0) else (
+            self.current_capital if (self.current_capital is not None and math.isfinite(float(self.current_capital)) and float(self.current_capital) > 0.0) else self.initial_capital
+        )
+        base_f = float(base or 0.0)
+        if (not math.isfinite(base_f)) or base_f <= 1e-9:
+            return 0.0
+        return max(0.0, (-dpnl) / base_f)
+
     def reanchor_capital(self, capital: float, *, defensive: bool = False) -> None:
         """Re-anchor initial, peak, and current capital when syncing balance or recovering after cooldown."""
         import math

@@ -162,6 +162,7 @@ def test_p270_statarb_leg_stop_loss_and_sqlite_order_and_trade_log(tmp_path: Pat
 
 
 def test_p270_dashboard_enriches_strategies_and_resolves_leverage(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("CROSS_SECTIONAL_STATARB_ENABLED", "true")
     assert _extract_position_leverage({"leverage": None, "info": {"leverage": "5"}}) == 5
     assert _extract_position_leverage({"leverage": None, "notional": 600.0, "initialMargin": 200.0}) == 3
     assert _extract_position_leverage({"leverage": 2}) == 2

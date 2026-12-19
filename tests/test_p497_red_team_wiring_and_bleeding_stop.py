@@ -14,8 +14,11 @@ from worldquant_brain.d0_and_ast_engine import SQLiteEVPriorityQueue
 from worldquant_brain.miner_service import _pop_kb_ev_priority_batch
 
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
 def test_statarb_default_disabled_in_headless_crypto_bot():
-    src = Path(r"C:\quant\炒幣\scripts\headless_crypto_bot.py").read_text(encoding="utf-8")
+    src = (REPO_ROOT / "scripts" / "headless_crypto_bot.py").read_text(encoding="utf-8")
     assert 'os.getenv("CROSS_SECTIONAL_STATARB_ENABLED", "false")' in src
     assert '"strategy_execution_mode":' in src
 
@@ -109,7 +112,7 @@ def test_ev_priority_queue_homogeneous_pop_and_miner_priority_wiring(tmp_path):
     batch = _pop_kb_ev_priority_batch(limit=8, state_dir=tmp_path, homogeneous_region=True)
     assert len(batch) == 2
     assert all(b["settings"]["region"] == "USA" for b in batch)
-    miner_src = Path(r"C:\quant\炒幣\worldquant_brain\miner_service.py").read_text(encoding="utf-8")
+    miner_src = (REPO_ROOT / "worldquant_brain" / "miner_service.py").read_text(encoding="utf-8")
     assert "_dispatched_turn % 3 == 0" in miner_src
     assert "Priority turn dispatched" in miner_src
 
@@ -138,6 +141,95 @@ def test_alpha_factory_v2_wires_crowded_factor_bank_auto_ortho(tmp_path):
 
 
 def test_continuous_feedback_engine_wires_post_mortem_and_srm_maintenance():
-    src = Path(r"C:\quant\炒幣\quant_core\continuous_feedback_engine.py").read_text(encoding="utf-8")
+    src = (REPO_ROOT / "quant_core" / "continuous_feedback_engine.py").read_text(encoding="utf-8")
     assert "run_post_mortem_auto_repair" in src
     assert "run_srm_maintenance" in src
+
+
+def test_continuous_rebalance_daily_dd_halt_fires_via_risk_manager():
+    strat = VolTargetTSMOMStrategy(timeframe="4h", lookback_bars=20, vol_window_bars=10)
+    bot = CryptoTradingBot(symbol="ETH/USDT", strategy=strat, exec_timeframe="4h")
+    bot.balance_usdt = 5000.0
+    bot.position = 0.0
+    bot.position_side = "FLAT"
+    bot.risk_manager.reanchor_capital(5000.0)
+    bot.risk_manager.record_daily_pnl(-200.0)
+    assert bot.risk_manager.get_daily_drawdown_pct(current_equity=5000.0) >= 0.039
+
+    recorded = []
+    bot.execute_order = lambda *a, **kw: recorded.append((a, kw))
+    dec = bot._step_continuous_rebalance(
+        raw_target_weight=0.50,
+        current_price=2500.0,
+        atr=50.0,
+        total_equity=5000.0,
+        min_qty=0.001,
+    )
+    assert dec["action"] == "DD_HALT"
+    assert len(recorded) == 0
+
+
+def test_continuous_rebalance_cross_zero_resting_maker_does_not_double_submit():
+    strat = VolTargetTSMOMStrategy(timeframe="4h", lookback_bars=20, vol_window_bars=10)
+    bot = CryptoTradingBot(symbol="ETH/USDT", strategy=strat, exec_timeframe="4h")
+    bot.balance_usdt = 5000.0
+    bot.position = 1.0
+    bot.position_side = "LONG"
+    bot.entry_price = 2500.0
+    bot.pending_limit_order = None
+
+    recorded = []
+
+    def _resting_close(side, qty, price, reason="", reduce_only=False, prefer_maker=False, skip_no_trade_band=False):
+        recorded.append({"side": side, "qty": qty, "reduce_only": reduce_only, "reason": reason})
+        bot.pending_limit_order = {"exchange_order_id": "close-1", "side": side, "reduce_only": reduce_only}
+
+    bot.execute_order = _resting_close
+    dec = bot._step_continuous_rebalance(
+        raw_target_weight=-0.50,
+        current_price=2500.0,
+        atr=50.0,
+        total_equity=5000.0,
+        min_qty=0.001,
+    )
+    assert dec["action"] == "REBALANCE"
+    assert len(recorded) == 1
+    assert recorded[0]["reduce_only"] is True
+    assert recorded[0]["side"] == "SELL"
+    assert bot.pending_limit_order["exchange_order_id"] == "close-1"
+
+
+def test_export_crypto_pnl_excludes_statarb_when_env_unset(tmp_path: Path, monkeypatch):
+    from scripts.export_crypto_pnl_to_drive import export_crypto_pnl_to_drive
+
+    monkeypatch.delenv("CROSS_SECTIONAL_STATARB_ENABLED", raising=False)
+    hb_path = tmp_path / "crypto_bot_heartbeat.json"
+    hb_path.write_text(
+        json.dumps({
+            "updated_at_utc": "2026-12-20T00:00:00Z",
+            "total_equity_usdt": 4939.98,
+            "pnl_usdt": 0.0,
+            "symbols": [
+                {"symbol": "ETH/USDT", "strategy": "VolTargetTSMOMStrategy", "position_side": "FLAT", "position": 0.0},
+                {"symbol": "XRP/USDT", "strategy": "VolSqueezeFundingStrategy", "position_side": "FLAT", "position": 0.0},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    payload = export_crypto_pnl_to_drive(
+        json_path=tmp_path / "crypto_pnl_status.json",
+        md_path=tmp_path / "CRYPTO_PNL_DASHBOARD.md",
+        db_path=tmp_path / "system_state.db",
+        heartbeat_path=hb_path,
+        exchange_override={
+            "trading_mode": "BINANCE_TESTNET",
+            "connected": True,
+            "total_equity_usdt": 4939.98,
+            "free_balance_usdt": 4939.98,
+            "unrealized_pnl_usdt": 0.0,
+            "open_positions": [],
+            "exchange_error": None,
+        },
+    )
+    assert "CrossSectionalStatArbRunner" not in payload["active_strategies"]
+    assert payload["active_strategies"] == ["VolSqueezeFundingStrategy", "VolTargetTSMOMStrategy"]
