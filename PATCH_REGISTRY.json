@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-19T08:06:44.789453+00:00",
+  "updated_at_utc": "2026-12-19T08:07:56.801351+00:00",
   "head_applied_patch": "P466",
   "next_patch_id": 467,
   "active_kb": {
@@ -357,7 +357,8 @@
     "P439",
     "P440",
     "P445",
-    "P451"
+    "P451",
+    "P456"
   ],
   "pending_upgrade": null,
   "notes": "Consolidated P245-P287 + child-cancel split retry + gaussian/2X variants + pending pyramid tags + Crypto 20x leg USD SL & tail-vol guard + v230/v454/v675/v687 + Crypto v67 KB.",

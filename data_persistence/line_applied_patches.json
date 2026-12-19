@@ -939,6 +939,11 @@
       "applied_at": "2026-12-19 16:06:44",
       "ok": true,
       "test_summary": "3 passed in 3.09s"
+    },
+    "install_p456_live_dispatch_submitted_pyramid_ssot.py": {
+      "applied_at": "2026-12-19 16:07:56",
+      "ok": true,
+      "test_summary": "2 passed in 8.68s"
     }
   },
   "registry_head": "P466",
