@@ -399,6 +399,8 @@ def load_ai_tuned_pool_batch(
     force_quick_d1: bool = False,
     max_surrogate_corr_risk: float = 0.88,
     surrogate_model_dir: str | Path | None = None,
+    enable_pre_sim_guard: bool = True,
+    pre_sim_guard: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Pop up to `limit` homogeneous, deduplicated, Gold-safe AI-tuned candidates.
 
@@ -442,6 +444,14 @@ def load_ai_tuned_pool_batch(
             load_region_field_index,
         )
         from worldquant_brain.fastexpr_linter import has_nested_turnover_wrapper, lint_fastexpr
+        from worldquant_brain.pre_sim_guard import get_default_pre_sim_guard
+
+        _active_pre_sim_guard = None
+        if enable_pre_sim_guard:
+            if pre_sim_guard is not None:
+                _active_pre_sim_guard = pre_sim_guard
+            elif not os.getenv("PYTEST_CURRENT_TEST"):
+                _active_pre_sim_guard = get_default_pre_sim_guard()
 
         _db_cache_k = str(db_p.resolve())
         _now_mono = time.monotonic()
@@ -597,6 +607,13 @@ def load_ai_tuned_pool_batch(
                         )
                         if blocked_corr:
                             continue
+                        _pre_sim_pen = 0
+                        if _active_pre_sim_guard is not None:
+                            _pg = _active_pre_sim_guard.evaluate(expr, sett)
+                            if not _pg.get("passed", True):
+                                _logger.debug("PreSimGuard skipped %s: %s", sett.get("region"), _pg.get("reason"))
+                                continue
+                            _pre_sim_pen = int(_pg.get("penalty") or 0)
                         _j_reg = str(sett.get("region") or "").strip().upper()
                         _j_dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
                         _j_ds = str(item.get("dataset_id") or "ai_tuned_pool")
@@ -623,7 +640,7 @@ def load_ai_tuned_pool_batch(
                             if not (_j_reg == "USA" and _j_dly == 0):
                                 sett["simulationMode"] = "QUICK"
                         prio = _safe_int(item.get("priority"), 90, lo=0, hi=1000)
-                        orth_score = _compute_anti_crowding_score(expr, sett, has_orthogonalization_op(expr))
+                        orth_score = _compute_anti_crowding_score(expr, sett, has_orthogonalization_op(expr)) + _pre_sim_pen
                         if _sur_active:
                             if _sur_pass >= 0.35:
                                 orth_score += 2
@@ -737,6 +754,13 @@ def load_ai_tuned_pool_batch(
                 )
                 if blocked_corr:
                     continue
+                _pre_sim_pen = 0
+                if _active_pre_sim_guard is not None:
+                    _pg = _active_pre_sim_guard.evaluate(expr, sett)
+                    if not _pg.get("passed", True):
+                        _logger.debug("PreSimGuard skipped %s: %s", sett.get("region"), _pg.get("reason"))
+                        continue
+                    _pre_sim_pen = int(_pg.get("penalty") or 0)
                 _j_reg = str(sett.get("region") or "").strip().upper()
                 _j_dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
                 _j_ds = str(job_tpl.get("dataset_id") or "ai_tuned_pool")
@@ -755,7 +779,7 @@ def load_ai_tuned_pool_batch(
                                 continue
                     except Exception as _sur_exc:
                         _logger.debug("ai_tuned_pool surrogate score skipped: %s", _sur_exc)
-                _eff_orth = orth_score
+                _eff_orth = orth_score + _pre_sim_pen
                 if _sur_active:
                     if _sur_pass >= 0.35:
                         _eff_orth += 2

@@ -89,4 +89,13 @@ from worldquant_brain.miner_service import (
 
 if __name__ == "__main__":
     configure_brain_miner_runtime_log()
-    main()
+    try:
+        main()
+    except Exception as _miner_exc:
+        try:
+            from worldquant_brain.crash_guard import record_structured_crash
+
+            record_structured_crash(_miner_exc, component="headless_brain_miner")
+        except Exception as _cg_exc:
+            logging.getLogger(__name__).error("Crash guard record failed: %s", _cg_exc)
+        raise

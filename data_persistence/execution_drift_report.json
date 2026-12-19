@@ -1,0 +1,256 @@
+{
+  "implementation_shortfall": {
+    "ok": true,
+    "updated_at_utc": "2026-12-19T18:55:52.805741Z",
+    "db_path": "C:\\quant_envs\\state\\system_state.db",
+    "matched_orders": 14,
+    "outliers_dropped": 0,
+    "nonzero_drift_orders": 4,
+    "total_notional_usdt": 35997.2741,
+    "total_fee_usdt": 17.7645,
+    "total_is_usdt": -0.0,
+    "avg_fee_bps": 4.9349,
+    "total_exec_drag_bps": 4.9349,
+    "implementation_shortfall": {
+      "count": 14,
+      "mean_bps": -0.0,
+      "median_bps": 0.0,
+      "p95_bps": 0.0002,
+      "abs_mean_bps": 0.0002
+    },
+    "by_order_type": {
+      "LIMIT": {
+        "count": 1,
+        "mean_bps": 0.0,
+        "median_bps": 0.0,
+        "p95_bps": 0.0,
+        "abs_mean_bps": 0.0
+      },
+      "MARKET": {
+        "count": 13,
+        "mean_bps": -0.0,
+        "median_bps": 0.0,
+        "p95_bps": 0.0002,
+        "abs_mean_bps": 0.0002
+      }
+    },
+    "top_symbols": {
+      "SOL/USDT": {
+        "count": 4,
+        "mean_bps": 0.0,
+        "median_bps": 0.0,
+        "p95_bps": 0.0,
+        "abs_mean_bps": 0.0
+      },
+      "SUI/USDT": {
+        "count": 2,
+        "mean_bps": -0.0006,
+        "median_bps": -0.0006,
+        "p95_bps": -0.0013,
+        "abs_mean_bps": 0.0008
+      },
+      "LINK/USDT": {
+        "count": 2,
+        "mean_bps": 0.0,
+        "median_bps": 0.0,
+        "p95_bps": 0.0,
+        "abs_mean_bps": 0.0
+      },
+      "DOT/USDT": {
+        "count": 1,
+        "mean_bps": 0.0011,
+        "median_bps": 0.0011,
+        "p95_bps": 0.0011,
+        "abs_mean_bps": 0.0011
+      },
+      "BTC/USDT": {
+        "count": 1,
+        "mean_bps": 0.0,
+        "median_bps": 0.0,
+        "p95_bps": 0.0,
+        "abs_mean_bps": 0.0
+      },
+      "APT/USDT": {
+        "count": 1,
+        "mean_bps": 0.0,
+        "median_bps": 0.0,
+        "p95_bps": 0.0,
+        "abs_mean_bps": 0.0
+      },
+      "XRP/USDT": {
+        "count": 1,
+        "mean_bps": 0.0,
+        "median_bps": 0.0,
+        "p95_bps": 0.0,
+        "abs_mean_bps": 0.0
+      },
+      "AVAX/USDT": {
+        "count": 1,
+        "mean_bps": -0.0001,
+        "median_bps": -0.0001,
+        "p95_bps": -0.0001,
+        "abs_mean_bps": 0.0001
+      },
+      "ARB/USDT": {
+        "count": 1,
+        "mean_bps": 0.0,
+        "median_bps": 0.0,
+        "p95_bps": 0.0,
+        "abs_mean_bps": 0.0
+      }
+    },
+    "alerts": []
+  },
+  "maker_sensitivity": {
+    "xrp_4h_vsf": {
+      "turnover_events": 396,
+      "notional_per_event": 1625.0,
+      "gross_pnl_usdt": 1290.0,
+      "base_equity": 5000.0,
+      "all_taker_baseline": {
+        "total_exec_cost_usdt": 450.45,
+        "effective_cost_bps": 7.0,
+        "net_pnl_usdt": 839.55
+      },
+      "optimal_fill_prob": 1.0,
+      "max_savings_vs_taker_usdt": 257.4,
+      "curve": [
+        {
+          "maker_fill_prob": 0.2,
+          "maker_fee_usdt": 25.74,
+          "taker_fee_usdt": 257.4,
+          "taker_slippage_usdt": 102.96,
+          "adverse_selection_usdt": 12.87,
+          "missed_edge_drag_usdt": 77.4,
+          "total_exec_cost_usdt": 398.97,
+          "effective_cost_bps": 6.2,
+          "net_pnl_usdt": 813.63,
+          "net_return_pct": 16.2726
+        },
+        {
+          "maker_fill_prob": 0.4,
+          "maker_fee_usdt": 51.48,
+          "taker_fee_usdt": 193.05,
+          "taker_slippage_usdt": 77.22,
+          "adverse_selection_usdt": 25.74,
+          "missed_edge_drag_usdt": 58.05,
+          "total_exec_cost_usdt": 347.49,
+          "effective_cost_bps": 5.4,
+          "net_pnl_usdt": 884.46,
+          "net_return_pct": 17.6892
+        },
+        {
+          "maker_fill_prob": 0.6,
+          "maker_fee_usdt": 77.22,
+          "taker_fee_usdt": 128.7,
+          "taker_slippage_usdt": 51.48,
+          "adverse_selection_usdt": 38.61,
+          "missed_edge_drag_usdt": 38.7,
+          "total_exec_cost_usdt": 296.01,
+          "effective_cost_bps": 4.6,
+          "net_pnl_usdt": 955.29,
+          "net_return_pct": 19.1058
+        },
+        {
+          "maker_fill_prob": 0.8,
+          "maker_fee_usdt": 102.96,
+          "taker_fee_usdt": 64.35,
+          "taker_slippage_usdt": 25.74,
+          "adverse_selection_usdt": 51.48,
+          "missed_edge_drag_usdt": 19.35,
+          "total_exec_cost_usdt": 244.53,
+          "effective_cost_bps": 3.8,
+          "net_pnl_usdt": 1026.12,
+          "net_return_pct": 20.5224
+        },
+        {
+          "maker_fill_prob": 1.0,
+          "maker_fee_usdt": 128.7,
+          "taker_fee_usdt": 0.0,
+          "taker_slippage_usdt": 0.0,
+          "adverse_selection_usdt": 64.35,
+          "missed_edge_drag_usdt": 0.0,
+          "total_exec_cost_usdt": 193.05,
+          "effective_cost_bps": 3.0,
+          "net_pnl_usdt": 1096.95,
+          "net_return_pct": 21.939
+        }
+      ]
+    },
+    "basket9_1d_vt60": {
+      "turnover_events": 640,
+      "notional_per_event": 875.0,
+      "gross_pnl_usdt": 2800.0,
+      "base_equity": 5000.0,
+      "all_taker_baseline": {
+        "total_exec_cost_usdt": 392.0,
+        "effective_cost_bps": 7.0,
+        "net_pnl_usdt": 2408.0
+      },
+      "optimal_fill_prob": 1.0,
+      "max_savings_vs_taker_usdt": 224.0,
+      "curve": [
+        {
+          "maker_fill_prob": 0.2,
+          "maker_fee_usdt": 22.4,
+          "taker_fee_usdt": 224.0,
+          "taker_slippage_usdt": 89.6,
+          "adverse_selection_usdt": 11.2,
+          "missed_edge_drag_usdt": 168.0,
+          "total_exec_cost_usdt": 347.2,
+          "effective_cost_bps": 6.2,
+          "net_pnl_usdt": 2284.8,
+          "net_return_pct": 45.696
+        },
+        {
+          "maker_fill_prob": 0.4,
+          "maker_fee_usdt": 44.8,
+          "taker_fee_usdt": 168.0,
+          "taker_slippage_usdt": 67.2,
+          "adverse_selection_usdt": 22.4,
+          "missed_edge_drag_usdt": 126.0,
+          "total_exec_cost_usdt": 302.4,
+          "effective_cost_bps": 5.4,
+          "net_pnl_usdt": 2371.6,
+          "net_return_pct": 47.432
+        },
+        {
+          "maker_fill_prob": 0.6,
+          "maker_fee_usdt": 67.2,
+          "taker_fee_usdt": 112.0,
+          "taker_slippage_usdt": 44.8,
+          "adverse_selection_usdt": 33.6,
+          "missed_edge_drag_usdt": 84.0,
+          "total_exec_cost_usdt": 257.6,
+          "effective_cost_bps": 4.6,
+          "net_pnl_usdt": 2458.4,
+          "net_return_pct": 49.168
+        },
+        {
+          "maker_fill_prob": 0.8,
+          "maker_fee_usdt": 89.6,
+          "taker_fee_usdt": 56.0,
+          "taker_slippage_usdt": 22.4,
+          "adverse_selection_usdt": 44.8,
+          "missed_edge_drag_usdt": 42.0,
+          "total_exec_cost_usdt": 212.8,
+          "effective_cost_bps": 3.8,
+          "net_pnl_usdt": 2545.2,
+          "net_return_pct": 50.904
+        },
+        {
+          "maker_fill_prob": 1.0,
+          "maker_fee_usdt": 112.0,
+          "taker_fee_usdt": 0.0,
+          "taker_slippage_usdt": 0.0,
+          "adverse_selection_usdt": 56.0,
+          "missed_edge_drag_usdt": 0.0,
+          "total_exec_cost_usdt": 168.0,
+          "effective_cost_bps": 3.0,
+          "net_pnl_usdt": 2632.0,
+          "net_return_pct": 52.64
+        }
+      ]
+    }
+  }
+}

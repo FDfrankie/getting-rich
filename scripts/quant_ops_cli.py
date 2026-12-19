@@ -519,9 +519,15 @@ def run_feedback_loop(argv: list[str]) -> int:
     return 0
 
 
+def run_kb_factory(argv: list[str] | None = None) -> int:
+    from scripts.kb_hypothesis_factory import main as kb_factory_main
+
+    return kb_factory_main(argv)
+
+
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    commands = ("manifest", "verify", "package", "inspect-sims", "survey-sync", "delta", "reconcile-ledger", "portfolio-analysis", "feedback-loop")
+    commands = ("manifest", "verify", "package", "inspect-sims", "survey-sync", "delta", "reconcile-ledger", "portfolio-analysis", "feedback-loop", "kb-factory")
     if not raw or raw[0] not in commands:
         parser = argparse.ArgumentParser(description="Antigravity Quant Unified Ops CLI")
         parser.add_argument("command", choices=commands)
@@ -544,6 +550,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_portfolio_analysis(rest)
     if sub == "feedback-loop":
         return run_feedback_loop(rest)
+    if sub == "kb-factory":
+        return run_kb_factory(rest)
     return run_survey_sync(rest)
 
 

@@ -1,0 +1,307 @@
+"""Static Pre-Sim 7-Gate Guard for WorldQuant BRAIN candidate screening."""
+from __future__ import annotations
+
+from collections import Counter
+import json
+import logging
+import os
+from pathlib import Path
+import re
+from typing import Any, Mapping
+
+_logger = logging.getLogger(__name__)
+
+_OP_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_TOKEN_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()")
+_TS_DELTA_SHORT_RE = re.compile(r"\bts_delta\s*\([^()]+,\s*([123])\s*\)", re.IGNORECASE)
+_WINDOW_ARG_RE = re.compile(
+    r"\b(?:ts_delta|ts_mean|ts_std_dev|ts_sum|ts_zscore|ts_rank|ts_decay_linear|ts_delay|ts_av_diff|ts_scale|ts_skewness|ts_arg_max|ts_arg_min|ts_backfill|ts_corr|ts_covariance|ts_regression)\s*\([^;()]+,\s*(\d+)\s*(?:,|\))",
+    re.IGNORECASE,
+)
+
+_NORM_OPS: frozenset[str] = frozenset({
+    "rank",
+    "group_rank",
+    "zscore",
+    "group_zscore",
+    "winsorize",
+    "group_neutralize",
+    "quantile",
+    "scale",
+    "normalize",
+})
+_ORTHO_OPS: frozenset[str] = frozenset({
+    "vector_neut",
+    "regression_neut",
+})
+_SMOOTH_OPS: frozenset[str] = frozenset({
+    "ts_decay_linear",
+    "hump",
+    "ts_target_tvr_decay",
+    "ts_target_tvr_hump",
+    "ts_decay_exp_window",
+})
+_NON_FIELD_LOWER: frozenset[str] = frozenset({
+    "open",
+    "high",
+    "low",
+    "close",
+    "vwap",
+    "volume",
+    "returns",
+    "adv20",
+    "cap",
+    "sharesout",
+    "industry",
+    "subindustry",
+    "sector",
+    "market",
+    "country",
+    "exchange",
+    "std",
+    "driver",
+    "gaussian",
+    "uniform",
+    "cauchy",
+    "true",
+    "false",
+    "nan",
+    "hump",
+    "target_tvr",
+    "lambda_min",
+    "lambda_max",
+    "lag",
+    "rettype",
+    "filter",
+    "scale",
+    "range",
+    "buckets",
+    "sigma",
+    "k",
+})
+
+_DEFAULT_VAULT_PATH = Path(__file__).resolve().parents[1] / "data_persistence" / "qualified_alpha_formulas_vault.json"
+_DEFAULT_FEEDBACK_PATH = Path(__file__).resolve().parents[1] / "data_persistence" / "failed_checks_feedback.json"
+
+
+def extract_core_fields(expression: str) -> frozenset[str]:
+    low = str(expression or "").lower()
+    raw_toks = _TOKEN_RE.findall(low)
+    core = {t for t in raw_toks if t not in _NON_FIELD_LOWER and not t.isdigit() and len(t) >= 3}
+    return frozenset(core)
+
+
+def _extract_delay(settings: Mapping[str, Any] | None) -> int:
+    if not isinstance(settings, Mapping):
+        return 1
+    raw = settings.get("delay")
+    if raw is None or isinstance(raw, bool):
+        return 1
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return 1
+
+
+def _extract_decay(settings: Mapping[str, Any] | None) -> int:
+    if not isinstance(settings, Mapping):
+        return 0
+    raw = settings.get("decay")
+    if raw is None or isinstance(raw, bool):
+        return 0
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _extract_truncation(settings: Mapping[str, Any] | None) -> float:
+    if not isinstance(settings, Mapping):
+        return 0.05
+    raw = settings.get("truncation")
+    if raw is None or isinstance(raw, bool):
+        return 0.05
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return 0.05
+
+
+class PreSimSevenGateGuard:
+    def __init__(
+        self,
+        *,
+        vault_path: str | Path | None = _DEFAULT_VAULT_PATH,
+        feedback_path: str | Path | None = _DEFAULT_FEEDBACK_PATH,
+        prod_corr_crowd_min_count: int = 3,
+    ) -> None:
+        self.vault_path = Path(vault_path) if vault_path is not None else None
+        self.feedback_path = Path(feedback_path) if feedback_path is not None else None
+        self.prod_corr_crowd_min_count = max(1, int(prod_corr_crowd_min_count))
+        self._sig: tuple[float, float] = (-1.0, -1.0)
+        self.self_corr_fields: dict[tuple[str, int], set[str]] = {}
+        self.prod_corr_crowded_fields: dict[str, set[str]] = {}
+        self._reload_if_needed()
+
+    def _file_mtime(self, p: Path | None) -> float:
+        if p is None or not p.is_file():
+            return 0.0
+        try:
+            return float(p.stat().st_mtime)
+        except OSError:
+            return 0.0
+
+    def _reload_if_needed(self) -> None:
+        sig = (self._file_mtime(self.vault_path), self._file_mtime(self.feedback_path))
+        if sig == self._sig:
+            return
+        self._sig = sig
+        self_fields: dict[tuple[str, int], set[str]] = {}
+        prod_counts: dict[str, Counter[str]] = {}
+
+        if self.vault_path is not None and self.vault_path.is_file():
+            try:
+                v_raw = json.loads(self.vault_path.read_text(encoding="utf-8-sig"))
+                sub_rows = v_raw.get("submitted") if isinstance(v_raw, dict) else []
+                if isinstance(sub_rows, list):
+                    for item in sub_rows:
+                        if not isinstance(item, Mapping):
+                            continue
+                        expr = str(item.get("expression") or "").strip()
+                        sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
+                        reg = str(sett.get("region") or item.get("region") or "USA").strip().upper()
+                        dly = _extract_delay(sett)
+                        core = extract_core_fields(expr)
+                        if core:
+                            self_fields.setdefault((reg, dly), set()).update(core)
+            except Exception as exc:
+                _logger.debug("PreSimSevenGateGuard vault load skipped: %s", exc)
+
+        if self.feedback_path is not None and self.feedback_path.is_file():
+            try:
+                fb_raw = json.loads(self.feedback_path.read_text(encoding="utf-8-sig"))
+                rec_rows = fb_raw.get("recent_failures") if isinstance(fb_raw, dict) else []
+                if isinstance(rec_rows, list):
+                    for item in rec_rows:
+                        if not isinstance(item, Mapping):
+                            continue
+                        expr = str(item.get("expression") or "").strip()
+                        sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
+                        reg = str(item.get("region") or sett.get("region") or "USA").strip().upper()
+                        dly = _extract_delay(sett)
+                        codes_raw = item.get("failed_codes") or item.get("failure_codes") or []
+                        codes = {str(c or "").strip().upper() for c in codes_raw}
+                        raw_rsn = str(item.get("raw_reason") or "").upper()
+                        core = extract_core_fields(expr)
+                        if not core:
+                            continue
+                        if "SELF_CORRELATION" in codes or "SELF_CORR" in raw_rsn:
+                            self_fields.setdefault((reg, dly), set()).update(core)
+                        if "PROD_CORRELATION" in codes or "PROD_CORR" in raw_rsn:
+                            cnt = prod_counts.setdefault(reg, Counter())
+                            for fld in core:
+                                cnt[fld] += 1
+            except Exception as exc:
+                _logger.debug("PreSimSevenGateGuard feedback load skipped: %s", exc)
+
+        self.self_corr_fields = self_fields
+        self.prod_corr_crowded_fields = {
+            reg: {fld for fld, c in cnt.items() if c >= self.prod_corr_crowd_min_count}
+            for reg, cnt in prod_counts.items()
+        }
+
+    def evaluate(self, expression: str, settings: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        self._reload_if_needed()
+        expr = str(expression or "").strip()
+        sett = settings if isinstance(settings, Mapping) else {}
+        reg = str(sett.get("region") or "USA").strip().upper() or "USA"
+        dly = _extract_delay(sett)
+        decay = _extract_decay(sett)
+        trunc = _extract_truncation(sett)
+        ops = {o.lower() for o in _OP_CALL_RE.findall(expr)}
+        core = extract_core_fields(expr)
+
+        occ = self.self_corr_fields.get((reg, dly))
+        if core and occ:
+            hit_self = sorted(core & occ)
+            if hit_self:
+                return {
+                    "passed": False,
+                    "blocked_gate": "SELF_CORRELATION",
+                    "reason": f"PRE_SIM_SELF_CORR_OVERLAP({reg}_D{dly}:{','.join(hit_self[:3])})",
+                    "penalty": 0,
+                }
+
+        penalty = 0
+        crowded = self.prod_corr_crowded_fields.get(reg)
+        if core and crowded:
+            hit_prod = sorted(core & crowded)
+            if hit_prod:
+                if not (ops & _ORTHO_OPS):
+                    return {
+                        "passed": False,
+                        "blocked_gate": "PROD_CORRELATION",
+                        "reason": f"PRE_SIM_PROD_CORR_CROWDED({reg}:{','.join(hit_prod[:3])})",
+                        "penalty": 0,
+                    }
+                penalty -= 2
+
+        if not (ops & _NORM_OPS):
+            return {
+                "passed": False,
+                "blocked_gate": "CONCENTRATED_WEIGHT_NAKED",
+                "reason": "PRE_SIM_NAKED_FIELD",
+                "penalty": 0,
+            }
+
+        if trunc > 0.08 + 1e-9:
+            return {
+                "passed": False,
+                "blocked_gate": "CONCENTRATED_WEIGHT_TRUNC",
+                "reason": f"PRE_SIM_TRUNCATION_TOO_HIGH({trunc:.4f}>0.08)",
+                "penalty": 0,
+            }
+
+        if dly == 1 and decay == 0 and _TS_DELTA_SHORT_RE.search(expr) and not (ops & _SMOOTH_OPS):
+            return {
+                "passed": False,
+                "blocked_gate": "HIGH_TURNOVER_D1_DIFF",
+                "reason": "PRE_SIM_HIGH_TVR_D1_SHORT_DIFF",
+                "penalty": 0,
+            }
+
+        windows = [int(w) for w in _WINDOW_ARG_RE.findall(expr) if int(w) > 0]
+        if reg == "GBR" and windows and max(windows) < 63:
+            return {
+                "passed": False,
+                "blocked_gate": "GBR_SHORT_WINDOW",
+                "reason": f"PRE_SIM_GBR_SHORT_WINDOW(max={max(windows)}<63)",
+                "penalty": 0,
+            }
+
+        if dly == 1 and windows and max(windows) <= 3 and not (ops & _SMOOTH_OPS):
+            return {
+                "passed": False,
+                "blocked_gate": "ULTRA_SHORT_WINDOW",
+                "reason": f"PRE_SIM_ULTRA_SHORT_WINDOW(max={max(windows)}<=3)",
+                "penalty": 0,
+            }
+
+        return {
+            "passed": True,
+            "blocked_gate": "",
+            "reason": "OK",
+            "penalty": penalty,
+        }
+
+
+_SHARED_GUARD: PreSimSevenGateGuard | None = None
+
+
+def get_default_pre_sim_guard() -> PreSimSevenGateGuard:
+    global _SHARED_GUARD
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return PreSimSevenGateGuard(vault_path=None, feedback_path=None)
+    if _SHARED_GUARD is None:
+        _SHARED_GUARD = PreSimSevenGateGuard()
+    return _SHARED_GUARD

@@ -190,7 +190,7 @@ class TestIQCScoringBoundaries(unittest.TestCase):
         self.assertEqual(plan, [])
 
     def test_boundary_cases_json_fixture(self) -> None:
-        fixture_path = Path(__file__).resolve().parent.parent / "examples" / "iqc_boundary_cases.json"
+        fixture_path = Path(__file__).resolve().parent / "fixtures" / "iqc_boundary_cases.json"
         cases = json.loads(fixture_path.read_text(encoding="utf-8"))
         for item in cases:
             overrides = {

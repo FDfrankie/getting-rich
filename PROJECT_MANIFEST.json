@@ -45,8 +45,8 @@
     "crypto_pyramider_enabled": true
   },
   "package_py_counts": {
-    "worldquant_brain": 81,
-    "crypto_trading": 63,
+    "worldquant_brain": 84,
+    "crypto_trading": 64,
     "portfolio": 3,
     "quant_core": 13,
     "taiwan_stock": 12,
@@ -56,6 +56,6 @@
     "web_ui": 7,
     "observability": 3,
     "notifications": 5,
-    "scripts": 30
+    "scripts": 31
   }
 }
