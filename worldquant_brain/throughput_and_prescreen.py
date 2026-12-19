@@ -44,6 +44,48 @@ _SYNTHETIC_DATASET_LABELS: frozenset[str] = frozenset({
     "rescue",
     "stage2",
 })
+_SYNTHETIC_DATASET_PREFIXES: tuple[str, ...] = (
+    "near_miss_rescue_",
+    "stage2_",
+    "ai_tuned_",
+    "reserve_",
+)
+_P469_EXPR_DATASET_INFERENCE_BREAKER = True
+_EXPR_DS_PREFIX_MAP: dict[str, str] = {
+    "fnd": "fundamental",
+    "anl": "analyst",
+    "mdl": "model",
+    "opt": "option",
+    "rsk": "risk",
+    "oth": "other",
+    "mcr": "macro",
+    "pv": "pv",
+    "snt": "sentiment",
+    "nws": "news",
+    "ins": "insider",
+}
+_EXPR_DS_TOKEN_RE = re.compile(r"\b(fnd|anl|mdl|opt|rsk|oth|mcr|pv|snt|nws|ins)(\d+)_[a-z0-9_]+\b", re.I)
+
+
+def _is_synthetic_dataset_label(ds: str) -> bool:
+    ds_l = str(ds or "").strip().lower()
+    if not ds_l or ds_l in _SYNTHETIC_DATASET_LABELS:
+        return True
+    return any(ds_l.startswith(pfx) for pfx in _SYNTHETIC_DATASET_PREFIXES)
+
+
+def _infer_datasets_from_expression(expr: str) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    for pfx, num in _EXPR_DS_TOKEN_RE.findall(str(expr or "")):
+        fam = _EXPR_DS_PREFIX_MAP.get(pfx.lower())
+        if not fam:
+            continue
+        ds_id = f"{fam}{num}"
+        if ds_id not in seen:
+            seen.add(ds_id)
+            found.append(ds_id)
+    return found
 
 
 def _canonical_dataset_id(dataset_id: str) -> str:
@@ -143,7 +185,14 @@ class FeedbackCircuitBreaker:
                         or ""
                     ).strip().upper()
                     ds = _canonical_dataset_id(str(rec.get("dataset_id") or ""))
-                    if not reg or not ds or ds in _SYNTHETIC_DATASET_LABELS:
+                    if not reg:
+                        continue
+                    target_datasets = (
+                        _infer_datasets_from_expression(str(rec.get("expression") or ""))
+                        if _is_synthetic_dataset_label(ds)
+                        else [ds]
+                    )
+                    if not target_datasets:
                         continue
                     codes_raw = (
                         rec.get("failed_codes")
@@ -169,10 +218,11 @@ class FeedbackCircuitBreaker:
                         for cc in CORR_CONGESTION_CODES:
                             if cc in raw_reason:
                                 matched_corr.add(cc)
-                    for mc in matched_codes:
-                        counts[(reg, ds)][mc] += 1
-                    for cc in matched_corr:
-                        corr_counts[(reg, ds)][cc] += 1
+                    for t_ds in target_datasets:
+                        for mc in matched_codes:
+                            counts[(reg, t_ds)][mc] += 1
+                        for cc in matched_corr:
+                            corr_counts[(reg, t_ds)][cc] += 1
 
             blocked: dict[tuple[str, str], str] = {}
             for key, ctr in counts.items():
@@ -203,7 +253,7 @@ class FeedbackCircuitBreaker:
             self.refresh()
             reg_u = str(region or "").strip().upper()
             ds_l = _canonical_dataset_id(dataset_id)
-            if not reg_u or not ds_l or ds_l in _SYNTHETIC_DATASET_LABELS:
+            if not reg_u or _is_synthetic_dataset_label(ds_l):
                 return False, ""
             reason = self._blocked_reasons.get((reg_u, ds_l))
             if reason:
@@ -220,7 +270,7 @@ class FeedbackCircuitBreaker:
             self.refresh()
             reg_u = str(region or "").strip().upper()
             ds_l = _canonical_dataset_id(dataset_id)
-            if ds_l in _SYNTHETIC_DATASET_LABELS:
+            if _is_synthetic_dataset_label(ds_l):
                 return 1.0
             if (reg_u, ds_l) in self._blocked_reasons:
                 return 0.05

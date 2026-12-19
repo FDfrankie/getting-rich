@@ -2047,8 +2047,14 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
         if path == "/api/brain/war_room":
             return self._send_json_response(APP_STATE.get_gold_consultant_war_room())
 
+        if path == "/api/brain/forensics":
+            return self._send_json_response(APP_STATE.get_brain_forensics())
+
         if path == "/api/crypto/guardrails":
             return self._send_json_response({"success": True, **APP_STATE.get_crypto_guardrails_telemetry()})
+
+        if path == "/api/crypto/portfolio_overview":
+            return self._send_json_response(APP_STATE.get_crypto_portfolio_overview())
 
         if path == "/api/kb/search":
             qs = parse_qs(parsed.query)

@@ -1,0 +1,42 @@
+{
+  "total_evaluated": 36,
+  "passed_count": 1,
+  "pairwise_correlation": {
+    "cta_trend_4h": {
+      "cta_trend_4h": 1.0,
+      "vol_squeeze_funding_4h": 0.272,
+      "vol_squeeze_funding_1h": 0.091,
+      "fib_condprob_15m": 0.038
+    },
+    "vol_squeeze_funding_4h": {
+      "cta_trend_4h": 0.272,
+      "vol_squeeze_funding_4h": 1.0,
+      "vol_squeeze_funding_1h": 0.053,
+      "fib_condprob_15m": 0.001
+    },
+    "vol_squeeze_funding_1h": {
+      "cta_trend_4h": 0.091,
+      "vol_squeeze_funding_4h": 0.053,
+      "vol_squeeze_funding_1h": 1.0,
+      "fib_condprob_15m": 0.016
+    },
+    "fib_condprob_15m": {
+      "cta_trend_4h": 0.038,
+      "vol_squeeze_funding_4h": 0.001,
+      "vol_squeeze_funding_1h": 0.016,
+      "fib_condprob_15m": 1.0
+    }
+  },
+  "portfolio_summary": {
+    "symbols_passed": [
+      "XRPUSDT"
+    ],
+    "strategies_passed": [
+      "vol_squeeze_funding_4h"
+    ],
+    "avg_sharpe": 1.505,
+    "avg_net_return_pct": 23.653,
+    "avg_max_dd_pct": 6.46,
+    "avg_pf": 1.552
+  }
+}

@@ -400,9 +400,32 @@ def run_delta(argv: list[str] | None = None) -> int:
     return 0
 
 
+def run_reconcile_ledger(argv: list[str] | None = None) -> int:
+    from crypto_trading.reconciliation_service import reconcile_sqlite_ledger
+
+    parser = argparse.ArgumentParser(description="Idempotent SQLite vs Exchange ledger reconciliation and backfill")
+    mode_grp = parser.add_mutually_exclusive_group()
+    mode_grp.add_argument("--dry-run", action="store_true", help="Report discrepancies without writing (default)")
+    mode_grp.add_argument("--apply", action="store_true", help="Apply idempotent fixes to SQLite ledger")
+    parser.add_argument("--db", default="", help="Path to system_state.db")
+    parser.add_argument("--pnl-status", default="", help="Path to crypto_pnl_status.json")
+    args = parser.parse_args(argv)
+
+    state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
+    db_path = Path(args.db) if args.db else (state_dir / "system_state.db")
+    pnl_path = Path(args.pnl_status) if args.pnl_status else (BASE_DIR / "data_persistence" / "crypto_pnl_status.json")
+    res = reconcile_sqlite_ledger(
+        db_path,
+        pnl_status_path=pnl_path,
+        apply=bool(args.apply),
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    commands = ("manifest", "verify", "package", "inspect-sims", "survey-sync", "delta")
+    commands = ("manifest", "verify", "package", "inspect-sims", "survey-sync", "delta", "reconcile-ledger")
     if not raw or raw[0] not in commands:
         parser = argparse.ArgumentParser(description="Antigravity Quant Unified Ops CLI")
         parser.add_argument("command", choices=commands)
@@ -419,6 +442,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_inspect_sims(rest)
     if sub == "delta":
         return run_delta(rest)
+    if sub == "reconcile-ledger":
+        return run_reconcile_ledger(rest)
     return run_survey_sync(rest)
 
 

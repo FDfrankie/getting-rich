@@ -523,6 +523,268 @@ def is_usa_d0_priority_window(*, now_utc: datetime | None = None, auth_state_pat
     return True
 
 
+_P473_ADAPTIVE_PYRAMID_FEEDBACK_SCHEDULER = True
+_KB_REGIONAL_MARGIN_TARGETS: dict[str, tuple[float, float]] = {
+    "USA": (0.0005, 0.0010),
+    "EUR": (0.0008, 0.0015),
+    "ASI": (0.0008, 0.0015),
+    "GLB": (0.0008, 0.0015),
+    "JPN": (0.0008, 0.0015),
+    "IND": (0.0008, 0.0015),
+    "GBR": (0.0008, 0.0015),
+    "CHN": (0.0008, 0.0015),
+    "DEU": (0.0008, 0.0015),
+    "AMR": (0.0008, 0.0015),
+    "KOR": (0.0008, 0.0015),
+    "TWN": (0.0008, 0.0015),
+    "HKG": (0.0008, 0.0015),
+}
+_KB_THEME_MULTIPLIER_BONUS: dict[str, float] = {
+    "AMR": 0.45,
+    "GLB": 0.35,
+    "ASI": 0.35,
+    "EUR": 0.30,
+    "JPN": 0.30,
+    "IND": 0.25,
+    "GBR": 0.25,
+    "CHN": 0.20,
+    "DEU": 0.15,
+    "KOR": 0.30,
+    "TWN": 0.30,
+    "HKG": 0.25,
+    "USA": 0.05,
+}
+_ADAPTIVE_FEEDBACK_CACHE: dict[str, Any] = {"ts": 0.0, "db": "", "data": None}
+
+
+def get_regional_margin_targets(region: str) -> tuple[float, float]:
+    reg_u = str(region or "USA").strip().upper() or "USA"
+    return _KB_REGIONAL_MARGIN_TARGETS.get(reg_u, (0.0008, 0.0015))
+
+
+def _infer_operator_family(expression: str) -> str:
+    low = str(expression or "").lower()
+    if "vector_neut(" in low or "regression_neut(" in low:
+        return "orthogonal"
+    if "ts_decay_linear(" in low or "hump(" in low or "ts_target_tvr_decay(" in low:
+        return "smoothed"
+    if "trade_when(" in low:
+        return "regime_gated"
+    if "group_rank(" in low or "group_neutralize(" in low or "group_zscore(" in low:
+        return "grouped"
+    if "ts_zscore(" in low or "ts_rank(" in low:
+        return "ts_norm"
+    return "raw"
+
+
+def compute_adaptive_region_dataset_weights(
+    *,
+    db_path: str | Path | None = None,
+    root: Path | None = None,
+    regions: Sequence[str] | None = None,
+    lookback_days: int = 7,
+    feedback_path: str | Path | None = None,
+) -> dict[str, Any]:
+    import sqlite3 as _sq3
+
+    base = Path(root) if root else Path(__file__).resolve().parents[1]
+    state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
+    resolved_db = Path(db_path) if db_path else (state_dir / "alpha_vault.db")
+    fb_p = Path(feedback_path or os.getenv("BRAIN_FAILED_CHECKS_FEEDBACK_PATH") or (base / "data_persistence" / "failed_checks_feedback.json"))
+    bps_p = base / "data_persistence" / "brain_pending_status.json"
+
+    deficit_by_region: dict[str, int] = {}
+    if bps_p.is_file():
+        try:
+            bps = json.loads(bps_p.read_text(encoding="utf-8", errors="ignore"))
+            for mt in ((bps.get("pyramid_coverage") or {}).get("missing_targets") or []):
+                if isinstance(mt, Mapping) and int(mt.get("deficit") or 0) > 0:
+                    ru = str(mt.get("region") or "").strip().upper()
+                    if ru:
+                        deficit_by_region[ru] = deficit_by_region.get(ru, 0) + int(mt.get("deficit") or 0)
+        except Exception as _exc:
+            _logger.debug("Adaptive scheduler failed reading pending status: %s", _exc)
+
+    region_stats: dict[str, dict[str, int]] = {}
+    combo_stats: dict[tuple[str, str, str], dict[str, int]] = {}
+    total_all = 0
+    if resolved_db.is_file():
+        conn = None
+        try:
+            conn = _sq3.connect(str(resolved_db), timeout=5.0)
+            days_i = max(1, int(lookback_days))
+            rows = conn.execute(
+                """
+                SELECT COALESCE(json_extract(settings_json, '$.region'), 'UNK'),
+                       COALESCE(dataset_id, 'unknown'),
+                       COALESCE(expression, ''),
+                       COALESCE(outcome, ''),
+                       COALESCE(reason, '')
+                FROM funnel_reference_db
+                WHERE updated_at >= datetime('now', ?)
+                """,
+                (f"-{days_i} days",),
+            ).fetchall()
+            for reg_raw, ds_raw, expr_raw, out_raw, reason_raw in rows:
+                ru = str(reg_raw or "UNK").strip().upper() or "UNK"
+                if ru == "UNK":
+                    continue
+                ds = str(ds_raw or "unknown").strip().lower() or "unknown"
+                op_fam = _infer_operator_family(expr_raw)
+                out_u = str(out_raw or "").strip().upper()
+                rsn_u = str(reason_raw or "").upper()
+                rs = region_stats.setdefault(ru, {"total": 0, "passed": 0, "near_miss": 0, "rejected": 0, "corr_fail": 0})
+                cs = combo_stats.setdefault((ru, ds, op_fam), {"total": 0, "passed": 0, "near_miss": 0, "rejected": 0, "corr_fail": 0})
+                for bucket in (rs, cs):
+                    bucket["total"] += 1
+                    if out_u in ("PASSED", "SUBMITTED", "ACCEPTED"):
+                        bucket["passed"] += 1
+                    elif out_u == "NEAR_MISS":
+                        bucket["near_miss"] += 1
+                    else:
+                        bucket["rejected"] += 1
+                    if any(k in rsn_u for k in ("PROD_CORRELATION", "SELF_CORRELATION", "CLUSTER_TEST")):
+                        bucket["corr_fail"] += 1
+                total_all += 1
+        except Exception as _exc:
+            _logger.warning("Adaptive scheduler SQLite read warning on %s: %s", resolved_db, _exc)
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception as _c_exc:
+                    _logger.debug("Adaptive scheduler close warning: %s", _c_exc)
+
+    fb_corr_rate = 0.0
+    if fb_p.is_file():
+        try:
+            fb = json.loads(fb_p.read_text(encoding="utf-8", errors="ignore"))
+            fc = fb.get("failure_code_counts") or {}
+            fc_tot = max(1, sum(int(v or 0) for v in fc.values()))
+            corr_tot = int(fc.get("PROD_CORRELATION") or 0) + int(fc.get("CLUSTER_TEST") or 0) + int(fc.get("SELF_CORRELATION") or 0)
+            fb_corr_rate = corr_tot / float(fc_tot)
+        except Exception as _exc:
+            _logger.debug("Adaptive scheduler feedback read warning: %s", _exc)
+
+    target_regs = [str(r).strip().upper() for r in (regions or get_active_regions()) if str(r).strip()]
+    if not target_regs:
+        target_regs = ["EUR", "GLB", "ASI", "JPN", "IND", "GBR", "CHN", "DEU", "AMR", "USA"]
+
+    region_scores: dict[str, dict[str, Any]] = {}
+    cooldown_combos: list[dict[str, Any]] = []
+    for ru in target_regs:
+        rs = region_stats.get(ru, {"total": 0, "passed": 0, "near_miss": 0, "rejected": 0, "corr_fail": 0})
+        n_tot = int(rs["total"])
+        n_pass = int(rs["passed"])
+        n_nm = int(rs["near_miss"])
+        n_corr = int(rs["corr_fail"])
+        yield_rate = (n_pass + 0.35 * n_nm + 1.0) / (n_tot + 3.0)
+        ucb_bonus = 0.35 * math.sqrt(math.log(max(2, total_all + 2)) / float(n_tot + 1))
+        deficit_val = int(deficit_by_region.get(ru, 0))
+        pyramid_bonus = min(0.55, 0.04 * deficit_val)
+        theme_bonus = float(_KB_THEME_MULTIPLIER_BONUS.get(ru, 0.15))
+        corr_rate = n_corr / float(max(1, n_tot))
+        penalty = 0.50 * corr_rate
+        saturated_usa = (ru == "USA") and (n_tot >= 150) and ((n_pass / float(max(1, n_tot))) < 0.01)
+        if saturated_usa:
+            penalty += 0.45 + 0.20 * fb_corr_rate
+        if n_tot >= 80 and n_pass == 0 and n_nm <= 1:
+            penalty += 0.30
+        score = max(0.05, round(yield_rate + ucb_bonus + pyramid_bonus + theme_bonus - penalty, 4))
+        m_floor, m_target = get_regional_margin_targets(ru)
+        region_scores[ru] = {
+            "score": score,
+            "yield_rate": round(yield_rate, 4),
+            "ucb_bonus": round(ucb_bonus, 4),
+            "pyramid_deficit": deficit_val,
+            "theme_bonus": theme_bonus,
+            "corr_penalty": round(penalty, 4),
+            "cooled_down": bool(saturated_usa or (n_tot >= 80 and n_pass == 0 and n_nm <= 1)),
+            "margin_floor": m_floor,
+            "margin_target": m_target,
+            "stats": dict(rs),
+        }
+
+    for (ru, ds, op_fam), cs in combo_stats.items():
+        ct = int(cs["total"])
+        cp = int(cs["passed"])
+        cn = int(cs["near_miss"])
+        cc = int(cs["corr_fail"])
+        if ct >= 20 and cp == 0 and (cn / float(ct) < 0.02 or cc / float(ct) >= 0.25):
+            cooldown_combos.append(
+                {
+                    "region": ru,
+                    "dataset_id": ds,
+                    "operator_family": op_fam,
+                    "total": ct,
+                    "passed": cp,
+                    "near_miss": cn,
+                    "corr_fail": cc,
+                }
+            )
+    cooldown_combos.sort(key=lambda x: (-x["corr_fail"], -x["total"]))
+    ranked_regions = sorted(target_regs, key=lambda r: (-region_scores[r]["score"], r))
+    return {
+        "total_events_7d": total_all,
+        "feedback_corr_rate": round(fb_corr_rate, 4),
+        "ranked_regions": ranked_regions,
+        "region_scores": region_scores,
+        "cooldown_combos": cooldown_combos[:40],
+        "deficit_by_region": deficit_by_region,
+    }
+
+
+class AdaptivePyramidFeedbackScheduler:
+    def __init__(self, *, db_path: str | Path | None = None, root: Path | None = None, cache_ttl_sec: float = 180.0) -> None:
+        self.db_path = Path(db_path) if db_path else None
+        self.root = Path(root) if root else Path(__file__).resolve().parents[1]
+        self.cache_ttl_sec = max(10.0, float(cache_ttl_sec))
+        self._last_ts = 0.0
+        self._snapshot: dict[str, Any] = {}
+
+    def refresh(self, *, regions: Sequence[str] | None = None, force: bool = False) -> dict[str, Any]:
+        now = time.monotonic()
+        if (not force) and self._snapshot and (now - self._last_ts) < self.cache_ttl_sec:
+            return self._snapshot
+        snap = compute_adaptive_region_dataset_weights(
+            db_path=self.db_path,
+            root=self.root,
+            regions=regions,
+        )
+        self._snapshot = snap
+        self._last_ts = now
+        return snap
+
+    def is_combo_cooled_down(self, region: str, dataset_id: str, operator_family: str = "") -> bool:
+        snap = self.refresh()
+        ru = str(region or "").strip().upper()
+        ds = str(dataset_id or "").strip().lower()
+        op_f = str(operator_family or "").strip().lower()
+        for item in snap.get("cooldown_combos") or []:
+            if item.get("region") == ru and item.get("dataset_id") == ds:
+                if (not op_f) or item.get("operator_family") == op_f:
+                    return True
+        return False
+
+    def build_weighted_ring(self, regions: Sequence[str]) -> list[str]:
+        snap = self.refresh(regions=regions)
+        scores = snap.get("region_scores") or {}
+        ring: list[str] = []
+        weighted: list[tuple[str, int]] = []
+        for r in snap.get("ranked_regions") or list(regions):
+            meta = scores.get(r) or {}
+            sc = float(meta.get("score") or 0.5)
+            cooled = bool(meta.get("cooled_down"))
+            copies = 1 if cooled else max(1, min(4, int(round(sc * 2.5))))
+            weighted.append((r, copies))
+        max_c = max((c for _, c in weighted), default=0)
+        for round_i in range(max_c):
+            for r, c in weighted:
+                if round_i < c:
+                    ring.append(r)
+        return ring or list(regions)
+
+
 def _usa_d0_deficit_active(root: Path | None = None) -> bool:
     if os.getenv("BRAIN_FORCE_USA_D0", "").strip().lower() in ("1", "true", "yes"):
         return True
@@ -2690,9 +2952,12 @@ class AlphaFactoryV2:
                 self.metrics["dispatched_sims"] += len(exp_b)
                 return exp_b
 
-        ring = [r for r in get_weighted_region_ring() if r in region_datasets_fields and region_datasets_fields[r]]
-        if not ring:
-            ring = [r for r, dm in region_datasets_fields.items() if dm]
+        base_ring = [r for r in get_weighted_region_ring() if r in region_datasets_fields and region_datasets_fields[r]]
+        if not base_ring:
+            base_ring = [r for r, dm in region_datasets_fields.items() if dm]
+        if not hasattr(self, "_adaptive_scheduler"):
+            self._adaptive_scheduler = AdaptivePyramidFeedbackScheduler(db_path=self.db_path)
+        ring = self._adaptive_scheduler.build_weighted_ring(base_ring) if base_ring else base_ring
         if (
             "USA" in region_datasets_fields
             and region_datasets_fields["USA"]

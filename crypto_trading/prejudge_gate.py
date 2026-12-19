@@ -23,6 +23,7 @@ from crypto_trading.strategies.donchian_trend_4h_strategy import DonchianTrend4h
 from crypto_trading.strategies.fib_condprob_kline_strategy import FibCondProbKLineStrategy
 from crypto_trading.strategies.institutional_alpha_router import InstitutionalAlphaRouter
 from crypto_trading.strategies.regime_adaptive_router import RegimeAdaptiveRouter
+from crypto_trading.strategies.vol_squeeze_funding_strategy import VolSqueezeFundingStrategy
 from scripts.backtest_crypto_usdt_walkforward import WalkForwardMetrics, simulate_walkforward_oos
 
 TZ_TAIPEI = timezone(timedelta(hours=8))
@@ -111,6 +112,8 @@ def build_strategy_for_profile(
         return ConditionalProbRLStrategy(timeframe=timeframe, fee_roundtrip=0.0004 if maker_mode else 0.0010, maker_mode=maker_mode), (0.0002 if maker_mode else 0.0005), (0.00003 if maker_mode else 0.00010), ("MAKER_FIRST" if maker_mode else "TAKER")
     if key in ("institutional_router", "institutional"):
         return InstitutionalAlphaRouter(timeframe=timeframe, fee_roundtrip=0.00036, maker_mode=True), 0.00018, 0.00003, "MAKER_BNB"
+    if key in ("vol_squeeze_funding", "vol_squeeze") or key.startswith("vol_squeeze_funding_"):
+        return VolSqueezeFundingStrategy(timeframe=timeframe), (0.00035 if maker_mode else 0.0005), (0.00010 if maker_mode else 0.00015), ("MAKER_ENTRY_TAKER_SL" if maker_mode else "TAKER")
     raise ValueError(f"Unknown pre-judge strategy profile: {profile}")
 
 
@@ -293,9 +296,15 @@ def _sanitize_json_value(obj: Any) -> Any:
     return obj
 
 
+_P470_PREJUDGE_PRESERVE_UNTESTED_PROFILES = True
+
+
 def write_prejudge_report(
     reports: list[PreJudgeReport],
     out_dir: pathlib.Path,
+    *,
+    write_approved_profiles: bool = True,
+    preserve_untested_symbols: bool = True,
 ) -> tuple[pathlib.Path, pathlib.Path]:
     """Atomically write BRAIN-style Crypto Strategy Pre-Judgment JSON and Markdown reports."""
     ts = datetime.now(TZ_TAIPEI).strftime("%Y-%m-%d %H:%M:%S+08:00")
@@ -334,6 +343,9 @@ def write_prejudge_report(
         )
     _atomic_write(md_path, "\n".join(lines) + "\n")
 
+    if not write_approved_profiles:
+        return json_path, md_path
+
     approved_rows = [r for r in reports if str(r.verdict).upper() in ("PROMOTE", "PAPER_ONLY")]
     approved_rows.sort(
         key=lambda r: (
@@ -342,6 +354,65 @@ def write_prejudge_report(
             -(float(r.full_sharpe) if math.isfinite(float(r.full_sharpe)) else float("-inf")),
         )
     )
+    new_profiles = [
+        {
+            "strategy_name": r.strategy_name,
+            "symbol": r.symbol,
+            "timeframe": r.timeframe,
+            "execution_mode": r.execution_mode,
+            "verdict": r.verdict,
+            "crypto_fitness": r.crypto_fitness,
+            "full_net_return_pct": r.full_net_return_pct,
+            "full_profit_factor": r.full_profit_factor,
+            "full_sharpe": r.full_sharpe,
+            "full_max_drawdown_pct": r.full_max_drawdown_pct,
+            "full_trades": r.full_trades,
+            "folds_positive": r.folds_positive,
+            "folds_total": r.folds_total,
+        }
+        for r in approved_rows
+    ]
+    approved_path = out_dir / "approved_crypto_profiles.json"
+    if preserve_untested_symbols and approved_path.is_file():
+        tested_keys = {
+            (
+                str(r.symbol or "").strip().upper(),
+                str(r.strategy_name or "").strip().lower(),
+                str(r.timeframe or "").strip().lower(),
+            )
+            for r in reports
+            if str(r.symbol or "").strip()
+        }
+        tested_sym_strat = {(k[0], k[1]) for k in tested_keys}
+        try:
+            prev_raw = json.loads(approved_path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            prev_raw = {}
+        prev_profiles = prev_raw.get("profiles") if isinstance(prev_raw, dict) else None
+        if isinstance(prev_profiles, list):
+            for prow in prev_profiles:
+                if not isinstance(prow, dict):
+                    continue
+                psym = str(prow.get("symbol") or "").strip().upper()
+                pstrat = str(prow.get("strategy_name") or prow.get("strategy") or "").strip().lower()
+                ptf = str(prow.get("timeframe") or "").strip().lower()
+                pver = str(prow.get("verdict") or "").strip().upper()
+                if not psym or pver not in ("PROMOTE", "PAPER_ONLY"):
+                    continue
+                if (psym, pstrat, ptf) in tested_keys:
+                    continue
+                if not ptf and (psym, pstrat) in tested_sym_strat:
+                    continue
+                new_profiles.append(dict(prow))
+
+    new_profiles.sort(
+        key=lambda p: (
+            0 if str(p.get("verdict") or "").strip().upper() == "PROMOTE" else 1,
+            -(float(p.get("crypto_fitness")) if math.isfinite(float(p.get("crypto_fitness") or 0.0)) else float("-inf")),
+            -(float(p.get("full_sharpe")) if math.isfinite(float(p.get("full_sharpe") or 0.0)) else float("-inf")),
+        )
+    )
+
     approved_payload = {
         "generated_at_taipei": ts,
         "source": "CRYPTO_STRATEGY_PREJUDGE_REPORT.json",
@@ -351,26 +422,8 @@ def write_prejudge_report(
         },
         "live_order_entry_approved": False,
         "note": "PROMOTE/PAPER_ONLY profiles only; REJECT pairs are strictly excluded.",
-        "profiles": [
-            {
-                "strategy_name": r.strategy_name,
-                "symbol": r.symbol,
-                "timeframe": r.timeframe,
-                "execution_mode": r.execution_mode,
-                "verdict": r.verdict,
-                "crypto_fitness": r.crypto_fitness,
-                "full_net_return_pct": r.full_net_return_pct,
-                "full_profit_factor": r.full_profit_factor,
-                "full_sharpe": r.full_sharpe,
-                "full_max_drawdown_pct": r.full_max_drawdown_pct,
-                "full_trades": r.full_trades,
-                "folds_positive": r.folds_positive,
-                "folds_total": r.folds_total,
-            }
-            for r in approved_rows
-        ],
+        "profiles": new_profiles,
     }
-    approved_path = out_dir / "approved_crypto_profiles.json"
     _atomic_write(
         approved_path,
         json.dumps(

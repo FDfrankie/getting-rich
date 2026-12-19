@@ -317,7 +317,7 @@ class ReserveRetestEngine:
             clean_expr = _strip_ts_backfill_balanced(expr)
             if not _is_reserve_expr_region_valid(orig_reg, clean_expr):
                 continue
-            if float(r.get("turnover") or 0.0) > 0.30 and "ts_target_tvr_decay" not in clean_expr and "hump(" not in clean_expr.lower():
+            if float(r.get("turnover") or 0.0) > 0.22 and "ts_target_tvr_decay" not in clean_expr and "hump(" not in clean_expr.lower():
                 clean_expr = f"ts_target_tvr_decay({clean_expr}, lambda_min=0, lambda_max=1, target_tvr=0.18)"
             sett = sanitize_regional_sim_settings(
                 {**dict(r.get("settings") or {}), "region": orig_reg, "simulationMode": "FULL"},
@@ -325,7 +325,11 @@ class ReserveRetestEngine:
                 quick_mode=False,
             )
             sett["simulationMode"] = "FULL"
-            prio = round(float(r.get("fitness") or 0.0) * 1.5 + float(r.get("sharpe") or 0.0) + 15.0, 4)
+            if orig_reg == "USA":
+                sett["truncation"] = min(float(sett.get("truncation") or 0.08), 0.04)
+                sett["decay"] = max(int(sett.get("decay") or 0), 6)
+            _p471_full_bonus = 8.0 if orig_reg == "USA" else 15.0
+            prio = round(float(r.get("fitness") or 0.0) * 1.5 + float(r.get("sharpe") or 0.0) + _p471_full_bonus, 4)
             jid = _job_id("RESERVE_FULL_RETEST", orig_reg, clean_expr, "FULL")
             jobs.append((jid, "RESERVE_FULL_RETEST", str(r.get("alpha_id") or ""), orig_reg, "FULL", clean_expr, json.dumps(sett), prio))
 
@@ -395,7 +399,8 @@ class ReserveRetestEngine:
                 if contains_locked_above_gold_operator(expr) or not lint_fastexpr(expr, sett, consultant_mode=True).get("ok", False):
                     continue
                 jid = _job_id("RESERVE_10REGION_PORT", tgt, expr, "QUICK")
-                jobs.append((jid, "RESERVE_10REGION_PORT", str(r.get("alpha_id") or ""), tgt, "QUICK", expr, json.dumps(sett), round(base_prio + 11.0, 4)))
+                _p471_port_bonus = 13.0 if tgt != "USA" else 9.0
+                jobs.append((jid, "RESERVE_10REGION_PORT", str(r.get("alpha_id") or ""), tgt, "QUICK", expr, json.dumps(sett), round(base_prio + _p471_port_bonus, 4)))
 
         from worldquant_brain.multi_sim_client import is_non_numeric_metadata_field
         top_list = list(reserve_alphas)[: max(2, int(max_ortho_pairs ** 0.5) + 8)]
@@ -422,12 +427,19 @@ class ReserveRetestEngine:
                     continue
                 if reg in GRAND_MASTER_LOCKED_REGIONS:
                     continue
+                _p471_marker = "P471_RESERVE_PYRAMID_DECONGEST"
                 sett = sanitize_regional_sim_settings({"region": reg, "delay": 1, "simulationMode": "FULL"}, consultant_mode=True, quick_mode=False)
                 sett["simulationMode"] = "FULL"
-                prio = round((float(a.get("sharpe") or 0.0) + float(b.get("sharpe") or 0.0)) * 0.5 + 7.0, 4)
+                sett["truncation"] = min(float(sett.get("truncation") or 0.08), 0.04)
+                sett["decay"] = max(int(sett.get("decay") or 0), 6)
+                if reg == "USA" and str(sett.get("neutralization") or "").upper() in ("", "SUBINDUSTRY", "INDUSTRY"):
+                    sett["neutralization"] = "CROWDING"
+                _p471_ortho_bonus = 5.0 if reg == "USA" else 9.0
+                prio = round((float(a.get("sharpe") or 0.0) + float(b.get("sharpe") or 0.0)) * 0.5 + _p471_ortho_bonus, 4)
+                _ = _p471_marker
                 for synth_expr in (
-                    f"group_neutralize(vector_neut(rank({ea}), rank({eb})), subindustry)",
-                    f"group_neutralize(vector_neut(rank({ea}), rank({eb})), industry)",
+                    f"group_neutralize(winsorize(vector_neut(rank({ea}), rank({eb})), std=3.0), subindustry)",
+                    f"group_neutralize(winsorize(vector_neut(rank({ea}), rank({eb})), std=3.0), industry)",
                     f"0.5 * group_rank({ea}, subindustry) + 0.5 * group_rank({eb}, subindustry)",
                 ):
                     if contains_locked_above_gold_operator(synth_expr) or not lint_fastexpr(synth_expr, sett, consultant_mode=True).get("ok", False):

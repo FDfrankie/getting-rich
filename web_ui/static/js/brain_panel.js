@@ -40,10 +40,67 @@ function applyWarRoomPayload(d) {
   }
 }
 
+export async function loadBrainForensics() {
+  try {
+    const d = await apiGet('/api/brain/forensics');
+    if (!d || !d.success) return;
+    const f = d.funnel_24h || {};
+    setText('funnelMined', `${f.mined ?? 0}`);
+    setText('funnelCompleted', `${f.completed ?? 0} (${f.complete_rate_pct ?? 0}%)`);
+    setText('funnelNearMiss', `${f.near_miss ?? 0} (${f.near_miss_rate_pct ?? 0}%)`);
+    setText('funnelStage2', `${f.stage2_promoted ?? 0}`);
+    setText('funnelAccepted', `${f.accepted ?? 0} (${f.accept_rate_pct ?? 0}%)`);
+    setText('funnelSubmitted', `${f.submitted ?? 0}`);
+    setText('brainForensicsMeta', `Pyramid ${d.pyramid_filled ?? 0}/${d.pyramid_total ?? 31} · ${d.updated_at_taipei || ''}`);
+
+    const matBox = document.getElementById('brainPyramidMatrix');
+    if (matBox) {
+      clearEl(matBox);
+      (d.pyramid_matrix || []).forEach((c) => {
+        const cls = c.filled ? 'guardrail-chip is-safe' : (Number(c.have || 0) > 0 ? 'guardrail-chip is-gold' : 'guardrail-chip');
+        matBox.appendChild(createEl('span', { className: cls, text: `${c.region} D${c.delay} ${c.category} ${c.have}/${c.target}` }));
+      });
+    }
+
+    const fcBox = document.getElementById('brainFailureCodes');
+    if (fcBox) {
+      clearEl(fcBox);
+      const entries = Object.entries(d.failure_codes_7d || {});
+      if (entries.length === 0) {
+        fcBox.appendChild(createEl('div', { className: 'text-muted', text: '暫無失敗統計。' }));
+      } else {
+        entries.forEach(([k, v]) => {
+          fcBox.appendChild(createEl('div', { className: 'row-between', text: `${k}: ${v}` }));
+        });
+      }
+    }
+
+    const dsBox = document.getElementById('brainDatasetHeatmap');
+    if (dsBox) {
+      clearEl(dsBox);
+      const rows = Array.isArray(d.dataset_heatmap_7d) ? d.dataset_heatmap_7d : [];
+      if (rows.length === 0) {
+        dsBox.appendChild(createEl('div', { className: 'text-muted', text: '暫無資料集紀錄。' }));
+      } else {
+        rows.forEach((r) => {
+          const cls = r.passed > 0 ? 'text-emerald' : (r.near_miss > 0 ? 'text-amber' : 'text-muted');
+          dsBox.appendChild(createEl('div', {
+            className: cls,
+            text: `${r.region} ${r.dataset_id} | N=${r.total} P=${r.passed} NM=${r.near_miss} (${r.pass_rate_pct}%) maxSh=${r.max_sharpe}`,
+          }));
+        });
+      }
+    }
+  } catch (err) {
+    console.error('[BRAIN_FORENSICS]', err);
+  }
+}
+
 export async function loadBrainWarRoom() {
   try {
     const d = await apiGet('/api/brain/war_room');
     applyWarRoomPayload(d);
+    loadBrainForensics();
   } catch (err) {
     console.error('[BRAIN_WAR_ROOM]', err);
   }

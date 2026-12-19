@@ -958,4 +958,263 @@ class TelemetryReaderMixin:
             }
 
 
+    def get_brain_forensics(self) -> dict[str, Any]:
+        import sqlite3 as _sq3
+
+        base = Path(getattr(self, "base_dir", Path(__file__).resolve().parents[1]))
+        dp = base / "data_persistence"
+        state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
+        db_path = state_dir / "alpha_vault.db"
+
+        bps: dict[str, Any] = {}
+        try:
+            bps_p = dp / "brain_pending_status.json"
+            if bps_p.is_file():
+                bps = json.loads(bps_p.read_text(encoding="utf-8", errors="ignore"))
+        except Exception as exc:
+            _logger.debug("get_brain_forensics pending read warning: %s", exc)
+
+        fb: dict[str, Any] = {}
+        try:
+            fb_p = dp / "failed_checks_feedback.json"
+            if fb_p.is_file():
+                fb = json.loads(fb_p.read_text(encoding="utf-8", errors="ignore"))
+        except Exception as exc:
+            _logger.debug("get_brain_forensics feedback read warning: %s", exc)
+
+        missing_map: dict[tuple[str, int, str], dict[str, Any]] = {}
+        pyr_raw = bps.get("pyramid_coverage") or {}
+        for mt in (pyr_raw.get("missing_targets") or []):
+            if not isinstance(mt, dict):
+                continue
+            key = (str(mt.get("region") or "").upper(), int(mt.get("delay", 1) or 0), str(mt.get("category") or "").lower())
+            missing_map[key] = mt
+
+        pyramid_matrix: list[dict[str, Any]] = []
+        try:
+            from worldquant_brain.consultant_rules import MASTER_PYRAMID_BLUEPRINT
+            for reg, delay, cat in MASTER_PYRAMID_BLUEPRINT:
+                key = (str(reg).upper(), int(delay), str(cat).lower())
+                mt = missing_map.get(key)
+                have = int(mt.get("have", 3) if mt else 3)
+                target = int(mt.get("target", 3) if mt else 3)
+                pyramid_matrix.append(
+                    {
+                        "region": key[0],
+                        "delay": key[1],
+                        "category": key[2],
+                        "have": have,
+                        "target": target,
+                        "deficit": max(0, target - have),
+                        "filled": have >= target,
+                    }
+                )
+        except Exception as exc:
+            _logger.debug("get_brain_forensics blueprint fallback: %s", exc)
+            for (r, d, c), mt in missing_map.items():
+                have = int(mt.get("have") or 0)
+                target = int(mt.get("target") or 3)
+                pyramid_matrix.append(
+                    {"region": r, "delay": d, "category": c, "have": have, "target": target, "deficit": max(0, target - have), "filled": have >= target}
+                )
+
+        ms = bps.get("miner_stats") or {}
+        mined_24h = int(ms.get("mined") or ms.get("submitted_sims") or 0)
+        completed_24h = int(ms.get("completed") or 0)
+        near_miss_24h = int(ms.get("near_miss") or 0)
+        stage2_24h = int(ms.get("seeds_promoted") or 0)
+        accepted_24h = int(ms.get("accepted") or 0)
+        submitted_24h = int(ms.get("submitted") or 0)
+
+        failure_codes_7d = dict(fb.get("failure_code_counts") or {})
+        dataset_heatmap_7d: list[dict[str, Any]] = []
+        region_funnel_24h: list[dict[str, Any]] = []
+        if db_path.is_file():
+            conn = None
+            try:
+                conn = _sq3.connect(str(db_path), timeout=4.0)
+                rows_ds = conn.execute(
+                    """
+                    SELECT COALESCE(json_extract(settings_json,'$.region'),'UNK') AS reg,
+                           COALESCE(dataset_id,'unknown') AS ds,
+                           COUNT(*) AS total,
+                           SUM(CASE WHEN outcome IN ('PASSED','SUBMITTED','ACCEPTED') THEN 1 ELSE 0 END) AS passed,
+                           SUM(CASE WHEN outcome='NEAR_MISS' THEN 1 ELSE 0 END) AS nm,
+                           ROUND(MAX(COALESCE(sharpe,0.0)),2) AS max_sh
+                    FROM funnel_reference_db
+                    WHERE updated_at >= datetime('now', '-7 days')
+                    GROUP BY 1, 2
+                    ORDER BY total DESC
+                    LIMIT 16
+                    """
+                ).fetchall()
+                for reg, ds, tot, pas, nm, msh in rows_ds:
+                    tot_i = int(tot or 0)
+                    pas_i = int(pas or 0)
+                    dataset_heatmap_7d.append(
+                        {
+                            "region": str(reg),
+                            "dataset_id": str(ds),
+                            "total": tot_i,
+                            "passed": pas_i,
+                            "near_miss": int(nm or 0),
+                            "pass_rate_pct": round(100.0 * pas_i / max(1, tot_i), 2),
+                            "max_sharpe": float(msh or 0.0),
+                        }
+                    )
+                rows_r = conn.execute(
+                    """
+                    SELECT COALESCE(json_extract(settings_json,'$.region'),'UNK'),
+                           COUNT(*),
+                           SUM(CASE WHEN outcome='NEAR_MISS' THEN 1 ELSE 0 END),
+                           SUM(CASE WHEN outcome IN ('PASSED','SUBMITTED','ACCEPTED') THEN 1 ELSE 0 END),
+                           SUM(CASE WHEN outcome='SUBMITTED' THEN 1 ELSE 0 END)
+                    FROM funnel_reference_db
+                    WHERE updated_at >= datetime('now', '-24 hours')
+                    GROUP BY 1
+                    ORDER BY 2 DESC
+                    LIMIT 12
+                    """
+                ).fetchall()
+                for reg, tot, nm, pas, sub in rows_r:
+                    region_funnel_24h.append(
+                        {
+                            "region": str(reg),
+                            "total": int(tot or 0),
+                            "near_miss": int(nm or 0),
+                            "passed": int(pas or 0),
+                            "submitted": int(sub or 0),
+                        }
+                    )
+                if completed_24h == 0 and rows_r:
+                    completed_24h = sum(x["total"] for x in region_funnel_24h)
+                if near_miss_24h == 0 and rows_r:
+                    near_miss_24h = sum(x["near_miss"] for x in region_funnel_24h)
+                if accepted_24h == 0 and rows_r:
+                    accepted_24h = sum(x["passed"] for x in region_funnel_24h)
+                if submitted_24h == 0 and rows_r:
+                    submitted_24h = sum(x["submitted"] for x in region_funnel_24h)
+            except Exception as exc:
+                _logger.debug("get_brain_forensics SQLite warning: %s", exc)
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception as c_exc:
+                        _logger.debug("get_brain_forensics close warning: %s", c_exc)
+
+        base_m = max(1, mined_24h, completed_24h)
+        funnel_24h = {
+            "mined": mined_24h,
+            "completed": completed_24h,
+            "near_miss": near_miss_24h,
+            "stage2_promoted": stage2_24h,
+            "accepted": accepted_24h,
+            "submitted": submitted_24h,
+            "complete_rate_pct": round(100.0 * completed_24h / base_m, 1),
+            "near_miss_rate_pct": round(100.0 * near_miss_24h / max(1, completed_24h), 1),
+            "accept_rate_pct": round(100.0 * accepted_24h / max(1, completed_24h), 2),
+        }
+        return {
+            "success": True,
+            "pyramid_filled": int(pyr_raw.get("filled_pyramids") or sum(1 for c in pyramid_matrix if c["filled"])),
+            "pyramid_total": int(pyr_raw.get("total_blueprint_pyramids") or len(pyramid_matrix) or 31),
+            "pyramid_matrix": pyramid_matrix,
+            "failure_codes_7d": dict(sorted(failure_codes_7d.items(), key=lambda kv: -int(kv[1] or 0))[:12]),
+            "dataset_heatmap_7d": dataset_heatmap_7d,
+            "region_funnel_24h": region_funnel_24h,
+            "funnel_24h": funnel_24h,
+            "updated_at_taipei": str(bps.get("updated_at_taipei") or ""),
+        }
+
+    def get_crypto_portfolio_overview(self) -> dict[str, Any]:
+        import sqlite3 as _sq3
+
+        base = Path(getattr(self, "base_dir", Path(__file__).resolve().parents[1]))
+        dp = base / "data_persistence"
+        state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
+
+        approved: dict[str, Any] = {}
+        try:
+            ap_p = dp / "approved_crypto_profiles.json"
+            if ap_p.is_file():
+                approved = json.loads(ap_p.read_text(encoding="utf-8", errors="ignore"))
+        except Exception as exc:
+            _logger.debug("get_crypto_portfolio_overview approved read warning: %s", exc)
+
+        corr: dict[str, Any] = {}
+        try:
+            cr_p = dp / "crypto_strategy_correlation.json"
+            if cr_p.is_file():
+                corr = json.loads(cr_p.read_text(encoding="utf-8", errors="ignore"))
+        except Exception as exc:
+            _logger.debug("get_crypto_portfolio_overview corr read warning: %s", exc)
+
+        pnl_st: dict[str, Any] = {}
+        try:
+            ps_p = dp / "crypto_pnl_status.json"
+            if ps_p.is_file():
+                pnl_st = json.loads(ps_p.read_text(encoding="utf-8", errors="ignore"))
+        except Exception as exc:
+            _logger.debug("get_crypto_portfolio_overview pnl read warning: %s", exc)
+
+        recon = dict(pnl_st.get("reconciliation") or {})
+        live_mismatches = int(recon.get("partial_fill_qty_mismatches") or 0)
+        booked_funding = 0.0
+        db_p = state_dir / "system_state.db"
+        if db_p.is_file():
+            conn = None
+            try:
+                conn = _sq3.connect(str(db_p), timeout=3.0)
+                has_log = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ledger_reconciliation_log'"
+                ).fetchone()
+                if has_log:
+                    bf_r = conn.execute(
+                        "SELECT COALESCE(SUM(CAST(json_extract(details_json, '$.funding_delta_usdt') AS REAL)), 0.0) FROM ledger_reconciliation_log WHERE action='BACKFILL_FUNDING'"
+                    ).fetchone()
+                    booked_funding = round(float((bf_r[0] if bf_r else 0.0) or 0.0), 4)
+                mm_r = conn.execute(
+                    """
+                    SELECT COUNT(*) FROM orders o
+                    INNER JOIN idempotent_orders i ON o.exchange_order_id = i.exchange_order_id
+                    WHERE o.exchange_order_id IS NOT NULL AND o.exchange_order_id != ''
+                      AND i.amount IS NOT NULL AND o.amount IS NOT NULL
+                      AND ABS(o.amount - i.amount) > 1e-6
+                      AND NOT (o.status='PARTIALLY_FILLED' AND i.state='PARTIALLY_FILLED')
+                    """
+                ).fetchone()
+                live_mismatches = int((mm_r[0] if mm_r else 0) or 0)
+            except Exception as exc:
+                _logger.debug("get_crypto_portfolio_overview sqlite check warning: %s", exc)
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception as c_exc:
+                        _logger.debug("get_crypto_portfolio_overview close warning: %s", c_exc)
+
+        profiles = list(approved.get("profiles") or [])
+        return {
+            "success": True,
+            "live_order_entry_approved": bool(approved.get("live_order_entry_approved", False)),
+            "whitelist_count": len(profiles),
+            "whitelist_profiles": profiles,
+            "pairwise_correlation": corr.get("pairwise_correlation") or {},
+            "portfolio_summary": corr.get("portfolio_summary") or {},
+            "reconciliation": {
+                "in_sync": live_mismatches == 0,
+                "partial_fill_qty_mismatches": live_mismatches,
+                "sqlite_realized_usdt": recon.get("sqlite_clean_realized_pnl_usdt"),
+                "sqlite_fees_usdt": recon.get("sqlite_clean_fees_usdt"),
+                "exchange_net_usdt": recon.get("exchange_recent_net_usdt"),
+                "exchange_funding_usdt": recon.get("exchange_recent_funding_usdt"),
+                "booked_funding_usdt": booked_funding,
+                "exchange_window": int(recon.get("exchange_records_window") or 0),
+                "window_scope_note": str(recon.get("window_scope_note") or ""),
+            },
+            "updated_at_taipei": str(pnl_st.get("updated_at_taipei") or approved.get("generated_at_taipei") or ""),
+        }
+
+
 TelemetryReader = TelemetryReaderMixin

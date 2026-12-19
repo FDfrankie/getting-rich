@@ -115,6 +115,21 @@ def _build_strategy_for_profile_name(prof: str, exec_timeframe: str | None = Non
             _resolved_strat = FibCondProbKLineStrategy(timeframe=_fib_tf, maker_mode=True, enable_mtf_structure=_fib_mtf_flag)
         except Exception:
             _resolved_strat = None
+    elif _prof in ("vol_squeeze_funding", "vol_squeeze") or _prof.startswith("vol_squeeze_funding_"):
+        try:
+            from crypto_trading.strategies.vol_squeeze_funding_strategy import VolSqueezeFundingStrategy
+            _vs_tf_map = {
+                "vol_squeeze_funding_15m": "15m",
+                "vol_squeeze_funding_1h": "1h",
+                "vol_squeeze_funding_4h": "4h",
+                "vol_squeeze_funding": "1h",
+                "vol_squeeze": "1h",
+            }
+            _vs_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or _vs_tf_map.get(_prof, "1h")
+            _resolved_strat = VolSqueezeFundingStrategy(timeframe=_vs_tf)
+        except Exception as _vs_exc:
+            _logger.debug("VolSqueezeFundingStrategy load warning: %s", _vs_exc)
+            _resolved_strat = None
     elif _prof in ("institutional_3m", "router_3m"):
         try:
             from crypto_trading.strategies.institutional_alpha_router import InstitutionalAlphaRouter

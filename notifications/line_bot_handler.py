@@ -2017,6 +2017,71 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     )
 
 
+def _build_deep_diagnostic_report(root: Path, state_dir: Path) -> str:
+    bp = _load_status_snapshot(root, state_dir, "brain_pending_status.json")
+    ms = bp.get("miner_stats") or {}
+    pyr = bp.get("pyramid_coverage") or {}
+    mined = int(ms.get("mined") or 0)
+    comp = int(ms.get("completed") or 0)
+    nm = int(ms.get("near_miss") or 0)
+    s2 = int(ms.get("seeds_promoted") or 0)
+    acc = int(ms.get("accepted") or 0)
+    sub = int(ms.get("submitted") or 0)
+    pyr_f = int(pyr.get("filled_pyramids") or 0)
+    pyr_t = int(pyr.get("total_blueprint_pyramids") or 31)
+    nm_rate = round(100.0 * nm / max(1, comp), 1)
+    acc_rate = round(100.0 * acc / max(1, comp), 2)
+
+    cp = _load_status_snapshot(root, state_dir, "crypto_pnl_status.json")
+    ex = cp.get("exchange") or {}
+    rec = cp.get("reconciliation") or {}
+    mon_syms = ex.get("monitored_symbols") or []
+    mm_cnt = int(rec.get("partial_fill_qty_mismatches") or 0)
+    wl_count = 0
+    wl_syms: list[str] = []
+    try:
+        wl_p = root / "data_persistence" / "approved_crypto_profiles.json"
+        if wl_p.is_file():
+            wl = json.loads(wl_p.read_text(encoding="utf-8", errors="ignore"))
+            profs = wl.get("profiles") or []
+            wl_count = len(profs)
+            wl_syms = sorted({str(p.get("symbol") or "") for p in profs if isinstance(p, dict) and p.get("symbol")})
+    except Exception:
+        wl_count = 0
+
+    try:
+        import sqlite3 as _sq3
+        db_p = state_dir / "system_state.db"
+        if db_p.is_file():
+            _conn = _sq3.connect(str(db_p), timeout=2.0)
+            try:
+                _row = _conn.execute(
+                    """
+                    SELECT COUNT(*) FROM orders o
+                    INNER JOIN idempotent_orders i ON o.exchange_order_id = i.exchange_order_id
+                    WHERE o.exchange_order_id IS NOT NULL AND o.exchange_order_id != ''
+                      AND i.amount IS NOT NULL AND o.amount IS NOT NULL
+                      AND ABS(o.amount - i.amount) > 1e-6
+                      AND NOT (o.status='PARTIALLY_FILLED' AND i.state='PARTIALLY_FILLED')
+                    """
+                ).fetchone()
+                mm_cnt = int((_row[0] if _row else 0) or 0)
+            finally:
+                _conn.close()
+    except Exception:
+        pass
+
+    mon_str = ", ".join(str(x) for x in (mon_syms or wl_syms)[:6]) or "無"
+    recon_icon = "🟢 0 異常" if mm_cnt == 0 else f"🟡 {mm_cnt} 筆差異"
+    return (
+        f"🔬 系統深度診斷 (免額度 Reply)\n"
+        f"• BRAIN 24h 漏斗：挖 {mined} → 完 {comp} → NM {nm} ({nm_rate}%) → S2 {s2} → 錄取 {acc} ({acc_rate}%) → 已交 {sub}\n"
+        f"• Master Pyramid：{pyr_f}/{pyr_t} ({round(100.0 * pyr_f / max(1, pyr_t), 1)}%)\n"
+        f"• Crypto 白名單：{wl_count} 組 ({mon_str})\n"
+        f"• 帳本對帳：{recon_icon}｜SQLite {rec.get('sqlite_clean_realized_pnl_usdt', 'N/A')} vs EX {rec.get('exchange_recent_net_usdt', 'N/A')} USDT"
+    )
+
+
 def handle_line_text_command(
     text: str,
     *,
@@ -2245,6 +2310,12 @@ def handle_line_text_command(
         if reply_token:
             _replier_with_notices(reply_token, [msg])
         return {"ok": ok_rs, "action": "RESTART_SERVICE", "target": tgt.lower(), "message": msg}
+
+    if cmd in ("診斷", "深度診斷", "日報") or low in ("diag", "funnel", "diagnostic"):
+        msg = _build_deep_diagnostic_report(proj_root, sdir)
+        if reply_token:
+            _replier_with_notices(reply_token, [msg])
+        return {"ok": True, "action": "DEEP_DIAGNOSTIC", "message": msg}
 
     if cmd in ("帳號進度", "顧問進度", "帳號狀態") or low in ("account", "progress"):
         from worldquant_brain.account_telemetry import (

@@ -879,6 +879,13 @@ NON_RESCUABLE_CHECKS: tuple[str, ...] = (
 )
 
 
+def get_regional_margin_floor(region: str, *, delay: int = 1) -> float:
+    reg_u = str(region or "USA").strip().upper() or "USA"
+    if int(delay) == 0:
+        return 0.0005 if reg_u == "USA" else 0.0008
+    return 0.0005 if reg_u == "USA" else 0.0008
+
+
 def classify_verdict(
     result: Mapping[str, Any],
     *,
@@ -1017,11 +1024,14 @@ def classify_verdict(
     if not (high_sharpe_high_to_rescue or _early_low_to_frozen) and not (nm_min_to <= to <= nm_max_to):
         return "REJECTED", ";".join(reasons)
     base_nm_margin = float(
-        os.getenv("BRAIN_NEAR_MISS_MIN_MARGIN", "0.0007") or "0.0007"
+        os.getenv("BRAIN_NEAR_MISS_MIN_MARGIN", "0.00045") or "0.00045"
         if near_miss_min_margin is None
         else near_miss_min_margin
     )
-    eff_nm_margin = min(base_nm_margin, 0.0005) if abs(sh) >= eff_min_sharpe else base_nm_margin
+    if high_to_leverage or abs(sh) >= eff_min_sharpe:
+        eff_nm_margin = min(base_nm_margin, 0.00035)
+    else:
+        eff_nm_margin = base_nm_margin
     if not high_sharpe_high_to_rescue and eff_margin is not None and eff_margin < eff_nm_margin:
         return "REJECTED", ";".join(reasons)
 

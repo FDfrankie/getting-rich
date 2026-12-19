@@ -38,6 +38,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str, bool]] = {
     "FibCondProbKLineStrategy": ("crypto_trading.strategies.fib_condprob_kline_strategy", "FibCondProbKLineStrategy", False),
     "CrossSectionalCryptoAlpha": ("crypto_trading.strategies.cross_sectional_crypto_alpha", "CrossSectionalCryptoAlpha", False),
     "ConditionalProbRLStrategy": ("crypto_trading.strategies.conditional_prob_rl_strategy", "ConditionalProbRLStrategy", False),
+    "VolSqueezeFundingStrategy": ("crypto_trading.strategies.vol_squeeze_funding_strategy", "VolSqueezeFundingStrategy", False),
     "ConditionalProbTechStrategy": ("crypto_trading.strategies.conditional_prob_strategy", "ConditionalProbTechStrategy", False),
     "MomentumBreakoutStrategy": ("crypto_trading.strategies.momentum_breakout", "MomentumBreakoutStrategy", False),
     "StatisticalArbitrageStrategy": ("crypto_trading.strategies.statistical_arbitrage", "StatisticalArbitrageStrategy", False),
@@ -52,6 +53,7 @@ ACTIVE_STRATEGIES: tuple[str, ...] = (
     "FibCondProbKLineStrategy",
     "CrossSectionalCryptoAlpha",
     "ConditionalProbRLStrategy",
+    "VolSqueezeFundingStrategy",
 )
 
 ARCHIVED_STRATEGIES: tuple[str, ...] = (
@@ -82,6 +84,7 @@ __all__ = [
     "FibCondProbKLineStrategy",
     "CrossSectionalCryptoAlpha",
     "ConditionalProbRLStrategy",
+    "VolSqueezeFundingStrategy",
     "ConditionalProbTechStrategy",
     "MomentumBreakoutStrategy",
     "load_crypto_kb_runtime_rules",

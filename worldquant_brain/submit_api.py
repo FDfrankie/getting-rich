@@ -2449,7 +2449,29 @@ class BrainSubmitAPIMixin:
                     _p315_blocked_pyramids.add((_p315_r_reg, _p315_r_dly, _p315_r_cat))
             elif status_val in ("NEEDS_FULL_SIMULATE", "OLD_SIMULATION") or "OLD_SIMULATION" in str(res.get("error") or "").upper() or "CLUSTER_TEST=ERROR" in str(res.get("error") or "").upper() or "BLOCKED_QUICK_SIM_ONLY" in str(res.get("error") or "").upper():
                 mutated = True
-                if sh_val >= 1.58 and fit_val >= 1.00 and expr:
+                _p471_err_u = str(res.get("error") or "").upper()
+                _p471_has_corr_fail = (
+                    bool(res.get("corr_rejected"))
+                    or ("PROD_CORRELATION" in _p471_err_u)
+                    or ("SELF_CORRELATION" in _p471_err_u)
+                    or ("CLUSTER_TEST=FAIL" in _p471_err_u)
+                )
+                if _p471_has_corr_fail:
+                    if skel:
+                        failed_corr_skels[skel] = max(safe_float(failed_corr_skels.get(skel), 0.0), sh_val)
+                    if not getattr(self, "offline_mode", True) and hasattr(self, "cache_failed_corr_alpha_pnl"):
+                        try:
+                            self.cache_failed_corr_alpha_pnl(
+                                aid,
+                                region=_p315_r_reg,
+                                delay=_p315_r_dly,
+                                fail_kind="SELF_CORRELATION" if "SELF" in _p471_err_u else "PROD_CORRELATION",
+                                expression=expr,
+                            )
+                        except Exception as _p471_pnl_exc:
+                            logger.debug("[P471_OLD_SIM_CORR_SKIP] failed caching corr PnL for %s: %s", aid, _p471_pnl_exc)
+                    logger.info("[P471_OLD_SIM_CORR_SKIP] Skipped auto-resim for expired %s due to concurrent correlation failure", aid)
+                elif sh_val >= 1.58 and fit_val >= 1.00 and expr:
                     try:
                         from worldquant_brain.reserve_retest_engine import ReserveRetestEngine as _P394RRE
                         _P394RRE(db_p).seed_jobs(
@@ -2459,6 +2481,7 @@ class BrainSubmitAPIMixin:
                                     "expression": str(expr),
                                     "sharpe": float(sh_val),
                                     "fitness": float(fit_val),
+                                    "turnover": float(safe_float(row.get("turnover") if isinstance(row, dict) else 0.0, 0.0)),
                                     "region": str(_p315_r_reg or "USA"),
                                     "settings": dict(_p315_r_sett) if isinstance(_p315_r_sett, dict) else {},
                                 }

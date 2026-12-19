@@ -216,6 +216,24 @@
             <div id="cryptoLogs" class="scroll-box mono text-xs">正在連線至撮合核心...</div>
           </div>
         </div>
+
+        <div id="cryptoPortfolioOverviewCard" class="glass-card mt-2">
+          <div class="row-between mb-2">
+            <strong>多策略／多幣種核准白名單、相關性與帳本對帳狀態</strong>
+            <span id="cryptoReconBadge" class="badge">對帳狀態載入中</span>
+          </div>
+          <div id="cryptoReconSummary" class="text-xs mono text-muted mb-2">SQLite vs Exchange 核對中...</div>
+          <div class="grid-2 text-xs mono">
+            <div>
+              <div class="text-muted mb-1">核准白名單 (live_order_entry_approved 安全鎖保持):</div>
+              <div id="cryptoWhitelistList" class="scroll-box">載入中...</div>
+            </div>
+            <div>
+              <div class="text-muted mb-1">策略報酬相關係數摘要:</div>
+              <div id="cryptoCorrSummary" class="scroll-box">載入中...</div>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- TAB 2: Taiwan -->
@@ -455,6 +473,33 @@
             <span>最後更新: <strong id="brainChallengeObsAt">尚未同步</strong></span>
           </div>
           <div id="brainGoldCockpitBar" class="guardrail-strip mt-2"><span class="guardrail-chip is-gold">10/13 區域解鎖 (Master 30 Pyramid)</span><span class="guardrail-chip is-safe">8x10 Multi-Sim AIMD</span><span class="guardrail-chip">STAGE2_FULL_PROMOTE 優先</span><span class="guardrail-chip">Cloud AI Pool (Priority 0.5)</span><span class="guardrail-chip">Power Pool / Osmosis 雙軌</span></div>
+        </div>
+
+        <div id="brainForensicsCard" class="glass-card">
+          <div class="row-between mb-2">
+            <strong>24h 挖礦轉換漏斗 &amp; 31 格 Master Pyramid 矩陣</strong>
+            <span id="brainForensicsMeta" class="text-xs mono text-muted">即時讀取 alpha_vault.db</span>
+          </div>
+          <div id="brainFunnelGrid" class="grid-6 mono text-xs mb-2">
+            <div class="stat-card"><div>Mined</div><strong id="funnelMined">--</strong></div>
+            <div class="stat-card"><div>Completed</div><strong id="funnelCompleted">--</strong></div>
+            <div class="stat-card"><div>Near Miss</div><strong id="funnelNearMiss">--</strong></div>
+            <div class="stat-card"><div>Stage2</div><strong id="funnelStage2">--</strong></div>
+            <div class="stat-card"><div>Accepted</div><strong id="funnelAccepted">--</strong></div>
+            <div class="stat-card"><div>Submitted</div><strong id="funnelSubmitted">--</strong></div>
+          </div>
+          <div class="text-xs mono text-muted mb-1">31 格 Master Pyramid 覆蓋矩陣 (green=達標, amber=部分, slate=空白):</div>
+          <div id="brainPyramidMatrix" class="guardrail-strip mb-2"></div>
+          <div class="grid-2 text-xs mono">
+            <div>
+              <div class="text-muted mb-1">7 天失敗原因 Top 統計:</div>
+              <div id="brainFailureCodes" class="scroll-box">載入中...</div>
+            </div>
+            <div>
+              <div class="text-muted mb-1">7 天資料集熱力分佈 (Top 16):</div>
+              <div id="brainDatasetHeatmap" class="scroll-box">載入中...</div>
+            </div>
+          </div>
         </div>
 
         <div id="kbSearchCard" class="glass-card">

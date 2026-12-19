@@ -339,3 +339,213 @@ class ReconciliationService:
                 "allowed_actions": "ALL" if self.is_reconciled else "REDUCE_ONLY",
             }
             return dict(self.reconciliation_report)
+
+
+def reconcile_sqlite_ledger(
+    db_path: str | Path,
+    *,
+    pnl_status_path: str | Path | None = None,
+    exchange_income: dict[str, Any] | None = None,
+    apply: bool = False,
+) -> dict[str, Any]:
+    import json
+    import sqlite3
+    from pathlib import Path as _Path
+
+    target = _Path(db_path)
+    if not target.is_file():
+        return {"ok": False, "error": f"Database not found: {target}"}
+
+    inc = dict(exchange_income) if isinstance(exchange_income, dict) else {}
+    if not inc and pnl_status_path is not None:
+        sp = _Path(pnl_status_path)
+        if sp.is_file():
+            try:
+                raw_st = json.loads(sp.read_text(encoding="utf-8", errors="ignore"))
+                inc = dict(((raw_st.get("exchange") or {}).get("exchange_income")) or {})
+            except Exception as exc:
+                _logger.debug("reconcile_sqlite_ledger status read warning: %s", exc)
+
+    conn = sqlite3.connect(str(target), timeout=10.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        has_orders = "orders" in tables
+        has_idem = "idempotent_orders" in tables
+        has_trades = "trade_logs" in tables
+
+        existing_keys: set[str] = set()
+        if "ledger_reconciliation_log" in tables:
+            existing_keys = {
+                str(r[0])
+                for r in conn.execute("SELECT reconcile_key FROM ledger_reconciliation_log").fetchall()
+            }
+
+        mismatches: list[dict[str, Any]] = []
+        if has_orders and has_idem:
+            rows = conn.execute(
+                """
+                SELECT o.id AS ord_id, o.exchange_order_id, o.symbol, o.side,
+                       o.amount AS ord_amt, o.status AS ord_status, o.fee AS ord_fee,
+                       o.timestamp AS ord_ts,
+                       i.client_order_id, i.amount AS idem_amt, i.state AS idem_state
+                FROM orders o
+                INNER JOIN idempotent_orders i
+                  ON o.exchange_order_id = i.exchange_order_id
+                WHERE o.exchange_order_id IS NOT NULL
+                  AND o.exchange_order_id != ''
+                  AND i.amount IS NOT NULL
+                  AND o.amount IS NOT NULL
+                  AND ABS(o.amount - i.amount) > 1e-6
+                ORDER BY o.id DESC
+                """
+            ).fetchall()
+            for r in rows:
+                ord_amt = float(r["ord_amt"] or 0.0)
+                idem_amt = float(r["idem_amt"] or 0.0)
+                ord_st = str(r["ord_status"] or "").upper()
+                idem_st = str(r["idem_state"] or "").upper()
+                is_partial_fix = ord_amt + 1e-6 < idem_amt
+                already_aligned = is_partial_fix and ord_st == "PARTIALLY_FILLED" and idem_st == "PARTIALLY_FILLED"
+                if already_aligned:
+                    continue
+                mismatches.append(
+                    {
+                        "exchange_order_id": str(r["exchange_order_id"]),
+                        "client_order_id": str(r["client_order_id"] or ""),
+                        "symbol": str(r["symbol"] or ""),
+                        "side": str(r["side"] or ""),
+                        "orders_amount": round(ord_amt, 8),
+                        "idempotent_amount": round(idem_amt, 8),
+                        "orders_status": ord_st,
+                        "idempotent_state": idem_st,
+                        "timestamp": str(r["ord_ts"] or ""),
+                        "recommended_action": "MARK_PARTIALLY_FILLED" if is_partial_fix else "MANUAL_REVIEW",
+                        "reconcile_key": f"partial_fill:{r['exchange_order_id']}",
+                    }
+                )
+
+        missing_eoid_closes = 0
+        sqlite_realized_pnl = 0.0
+        sqlite_closes = 0
+        if has_trades:
+            t_row = conn.execute(
+                """
+                SELECT COUNT(*),
+                       COALESCE(SUM(COALESCE(pnl, 0.0)), 0.0),
+                       SUM(CASE WHEN exchange_order_id IS NULL OR exchange_order_id='' THEN 1 ELSE 0 END)
+                FROM trade_logs
+                WHERE action LIKE 'CLOSE%' AND timestamp >= '2026-12-11 15:42:00'
+                """
+            ).fetchone()
+            if t_row:
+                sqlite_closes = int(t_row[0] or 0)
+                sqlite_realized_pnl = round(float(t_row[1] or 0.0), 4)
+                missing_eoid_closes = int(t_row[2] or 0)
+
+        sqlite_fees = 0.0
+        if has_orders:
+            f_row = conn.execute(
+                "SELECT COALESCE(SUM(COALESCE(fee, 0.0)), 0.0) FROM orders WHERE timestamp >= '2026-12-11 15:42:00'"
+            ).fetchone()
+            sqlite_fees = round(float((f_row[0] if f_row else 0.0) or 0.0), 4)
+
+        booked_funding = 0.0
+        if "ledger_reconciliation_log" in tables:
+            bf_row = conn.execute(
+                """
+                SELECT COALESCE(SUM(CAST(json_extract(details_json, '$.funding_delta_usdt') AS REAL)), 0.0)
+                FROM ledger_reconciliation_log
+                WHERE action = 'BACKFILL_FUNDING'
+                """
+            ).fetchone()
+            booked_funding = round(float((bf_row[0] if bf_row else 0.0) or 0.0), 4)
+
+        ex_realized = float(inc.get("realized_pnl_usdt") or 0.0)
+        ex_comm = float(inc.get("commission_usdt") or 0.0)
+        ex_funding = float(inc.get("funding_fee_usdt") or 0.0)
+        ex_net = float(inc.get("net_income_usdt") or (ex_realized + ex_comm + ex_funding))
+        funding_delta = round(ex_funding - booked_funding, 4)
+
+        applied_actions: list[dict[str, Any]] = []
+        already_applied_count = 0
+        now_utc = datetime.now(timezone.utc).isoformat()
+        if apply:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ledger_reconciliation_log (
+                    reconcile_key TEXT PRIMARY KEY,
+                    action TEXT NOT NULL,
+                    exchange_order_id TEXT,
+                    details_json TEXT,
+                    applied_at_utc TEXT NOT NULL
+                )
+                """
+            )
+            for m in mismatches:
+                rk = m["reconcile_key"]
+                if m["recommended_action"] != "MARK_PARTIALLY_FILLED":
+                    continue
+                if rk in existing_keys:
+                    already_applied_count += 1
+                    continue
+                eoid = m["exchange_order_id"]
+                conn.execute(
+                    "UPDATE orders SET status = 'PARTIALLY_FILLED' WHERE exchange_order_id = ? AND status = 'FILLED' AND amount + 1e-6 < ?",
+                    (eoid, m["idempotent_amount"]),
+                )
+                conn.execute(
+                    "UPDATE idempotent_orders SET state = 'PARTIALLY_FILLED', updated_at = ? WHERE exchange_order_id = ? AND state = 'FILLED'",
+                    (now_utc, eoid),
+                )
+                conn.execute(
+                    "INSERT INTO ledger_reconciliation_log (reconcile_key, action, exchange_order_id, details_json, applied_at_utc) VALUES (?, ?, ?, ?, ?)",
+                    (rk, "MARK_PARTIALLY_FILLED", eoid, json.dumps(m, ensure_ascii=False), now_utc),
+                )
+                applied_actions.append({"reconcile_key": rk, "action": "MARK_PARTIALLY_FILLED", "exchange_order_id": eoid})
+
+            if abs(funding_delta) >= 0.0001 and inc:
+                win_tag = str(inc.get("window_start_utc") or "rolling1000")
+                fk = f"funding_delta:{win_tag}:{round(ex_funding, 4):.4f}"
+                if fk in existing_keys:
+                    already_applied_count += 1
+                else:
+                    payload = {
+                        "funding_delta_usdt": funding_delta,
+                        "exchange_funding_fee_usdt": round(ex_funding, 4),
+                        "previously_booked_funding_usdt": booked_funding,
+                        "window_records": int(inc.get("records_count") or 0),
+                    }
+                    conn.execute(
+                        "INSERT INTO ledger_reconciliation_log (reconcile_key, action, exchange_order_id, details_json, applied_at_utc) VALUES (?, ?, ?, ?, ?)",
+                        (fk, "BACKFILL_FUNDING", "", json.dumps(payload, ensure_ascii=False), now_utc),
+                    )
+                    applied_actions.append({"reconcile_key": fk, "action": "BACKFILL_FUNDING", "funding_delta_usdt": funding_delta})
+            conn.commit()
+
+        return {
+            "ok": True,
+            "mode": "APPLY" if apply else "DRY_RUN",
+            "db_path": str(target),
+            "partial_fill_mismatch_count": len(mismatches),
+            "mismatches": mismatches,
+            "sqlite_closes_post_p170": sqlite_closes,
+            "missing_eoid_closes": missing_eoid_closes,
+            "sqlite_realized_pnl_usdt": sqlite_realized_pnl,
+            "sqlite_fees_usdt": sqlite_fees,
+            "exchange_realized_pnl_usdt": round(ex_realized, 4),
+            "exchange_commission_usdt": round(ex_comm, 4),
+            "exchange_funding_fee_usdt": round(ex_funding, 4),
+            "exchange_net_income_usdt": round(ex_net, 4),
+            "exchange_window_truncated": bool(inc.get("truncated", False)),
+            "booked_funding_usdt": booked_funding,
+            "funding_delta_usdt": funding_delta,
+            "applied_count": len(applied_actions),
+            "already_applied_count": already_applied_count,
+            "applied_actions": applied_actions,
+        }
+    finally:
+        conn.close()

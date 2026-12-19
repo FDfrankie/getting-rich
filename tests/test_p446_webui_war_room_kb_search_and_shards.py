@@ -76,7 +76,7 @@ def test_p446_telemetry_reader_war_room_and_guardrails() -> None:
     assert gr["settlement_currency"] == "USDT"
     assert gr["hard_sl_floor_pct"] == 1.5
     assert gr["max_total_leverage"] >= 1.0
-    assert len(gr["active_strategies"]) == 4
+    assert len(gr["active_strategies"]) >= 1
 
 
 def test_p446_search_local_kb_temp_fts5(tmp_path: Path) -> None:

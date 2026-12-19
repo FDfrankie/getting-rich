@@ -30,11 +30,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="P66 Crypto Strategy Multi-Fold Pre-Judgment Gate")
     parser.add_argument("--symbols", nargs="+", default=["BTCUSDT", "ETHUSDT", "SOLUSDT"])
     parser.add_argument("--timeframes", nargs="+", default=["3m", "5m", "4h"])
-    parser.add_argument("--profiles", nargs="+", default=["fib_condprob", "condprob", "institutional_router", "cta_trend_4h", "regime_adaptive"])
+    parser.add_argument("--profiles", nargs="+", default=["fib_condprob", "condprob", "institutional_router", "cta_trend_4h", "regime_adaptive", "vol_squeeze_funding"])
     parser.add_argument("--bars-3m", type=int, default=10000)
     parser.add_argument("--bars-4h", type=int, default=4400)
     parser.add_argument("--folds", type=int, default=3)
     parser.add_argument("--out-dir", default=str(ROOT / "data_persistence"))
+    parser.add_argument("--no-write-approved", action="store_true", help="Write report only without modifying approved_crypto_profiles.json")
+    parser.add_argument("--replace-all-profiles", action="store_true", help="Overwrite approved_crypto_profiles.json instead of preserving untested symbols")
     args = parser.parse_args()
 
     cache_dir = resolve_market_cache_dir(ROOT)
@@ -67,7 +69,7 @@ def main() -> int:
                     continue
                 if p_low in ("cta_trend_4h", "cta_trend", "donchian_4h", "regime_adaptive", "regime_adaptive_router") and tf != "4h":
                     continue
-                if tf == "4h" and p_low not in ("cta_trend_4h", "cta_trend", "donchian_4h", "regime_adaptive", "regime_adaptive_router"):
+                if tf == "4h" and p_low not in ("cta_trend_4h", "cta_trend", "donchian_4h", "regime_adaptive", "regime_adaptive_router", "vol_squeeze_funding", "vol_squeeze"):
                     continue
                 _, fee, slip, exec_mode = build_strategy_for_profile(profile, timeframe=tf)
                 factory = lambda _p=profile, _t=tf: build_strategy_for_profile(_p, timeframe=_t)[0]
@@ -93,7 +95,12 @@ def main() -> int:
                     f"Folds+={rep.folds_positive}/{rep.folds_total}"
                 )
 
-    json_p, md_p = write_prejudge_report(reports, pathlib.Path(args.out_dir))
+    json_p, md_p = write_prejudge_report(
+        reports,
+        pathlib.Path(args.out_dir),
+        write_approved_profiles=not bool(args.no_write_approved),
+        preserve_untested_symbols=not bool(args.replace_all_profiles),
+    )
     print(f"[PREJUDGE] Reports written: {md_p} | {json_p}")
     return 0
 

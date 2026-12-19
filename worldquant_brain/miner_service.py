@@ -1850,7 +1850,7 @@ def run_headless_miner(
                         print(f"[STAGE2_PP_QUICK_FILTERED] Skipped {alpha_id} (Sharpe={_q_sh:.2f}, Fit={_q_fit:.2f}, TO={_q_to:.4f})", flush=True)
                         continue
                 elif _q_sh < float(os.getenv("BRAIN_QUICK_PROMOTE_SHARPE", "1.50") or "1.50") or _q_fit < float(os.getenv("BRAIN_QUICK_PROMOTE_FITNESS", "0.90") or "0.90") or not (0.01 <= _q_to <= (0.40 if str(_q_reg).upper() == "IND" else 0.55)):
-                    if _q_sh >= 1.45 and _q_fit >= 0.88 and _q_to <= 0.45 and hasattr(funnel, "enqueue_stage2_variants"):
+                    if _q_sh >= 1.35 and _q_fit >= 0.80 and (0.01 <= _q_to <= 0.70) and hasattr(funnel, "enqueue_stage2_variants"):
                         try:
                             _enq_nm = funnel.enqueue_stage2_variants(r)
                             if _enq_nm > 0:
@@ -3195,8 +3195,18 @@ def run_headless_miner(
                                             ).fetchall():
                                                 if int(_cr_row[1] or 0) >= 8 and int(_cr_row[2] or 0) == 0 and float(_cr_row[3] or 0.0) < 0.75:
                                                     _cold_ai_regs.append(str(_cr_row[0] or "").strip().upper())
-                                    except Exception:
+                                    except Exception as _cr_exc:
+                                        _logger.debug("AI cold-region SQLite check warning: %s", _cr_exc)
                                         _cold_ai_regs = []
+                                try:
+                                    _af_eng = _afv2_holder.get("engine")
+                                    if _af_eng is not None and hasattr(_af_eng, "_adaptive_scheduler"):
+                                        _ad_snap = _af_eng._adaptive_scheduler.refresh()
+                                        for _ad_reg, _ad_meta in (_ad_snap.get("region_scores") or {}).items():
+                                            if bool((_ad_meta or {}).get("cooled_down")) and _ad_reg not in _cold_ai_regs:
+                                                _cold_ai_regs.append(str(_ad_reg).strip().upper())
+                                except Exception as _ad_exc:
+                                    _logger.debug("Adaptive cold-region merge warning: %s", _ad_exc)
                                 _ai_safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
                                 _ai_batch_cap = max(min(eff_batch, 10), _ai_safe_cap) if (_p434_fast_drain or _p443_ai_priority_only) else max(min(eff_batch, 10), min(eff_batch, _ai_safe_cap))
                                 if _p443_ai_priority_only or _p434_fast_drain or _has_fresh_ai_batch or (not _ai_glob_cold) or (_dispatched_turn % 16 == 15):
