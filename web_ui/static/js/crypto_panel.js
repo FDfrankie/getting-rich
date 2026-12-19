@@ -147,15 +147,18 @@ export async function loadCryptoPortfolioOverview() {
     const d = await apiGet('/api/crypto/portfolio_overview');
     if (!d || !d.success) return;
     const rec = d.reconciliation || {};
+    const reconciledCnt = Number(rec.reconciled_partial_fills_count ?? 0);
     const badge = document.getElementById('cryptoReconBadge');
     if (badge) {
       const ok = Boolean(rec.in_sync);
       badge.className = ok ? 'badge badge-emerald' : 'badge badge-amber';
-      badge.textContent = ok ? '對帳正常 (0 差異)' : `差異 ${rec.partial_fill_qty_mismatches ?? 0} 筆`;
+      badge.textContent = ok
+        ? (reconciledCnt > 0 ? `對帳正常 (0 差異 / 已核銷 ${reconciledCnt} 筆)` : '對帳正常 (0 差異)')
+        : `差異 ${rec.partial_fill_qty_mismatches ?? 0} 筆`;
     }
     setText(
       'cryptoReconSummary',
-      `SQLite 已實現: ${rec.sqlite_realized_usdt ?? 'N/A'} USDT (手續費 ${rec.sqlite_fees_usdt ?? 'N/A'}) | 已補記資費: ${rec.booked_funding_usdt ?? 0} USDT | EX 近 ${rec.exchange_window ?? 0} 筆淨額: ${rec.exchange_net_usdt ?? 'N/A'} USDT | live_entry_approved=${Boolean(d.live_order_entry_approved)}`
+      `SQLite 已實現: ${rec.sqlite_realized_usdt ?? 'N/A'} USDT (手續費 ${rec.sqlite_fees_usdt ?? 'N/A'}) | 已核銷部分成交: ${reconciledCnt} 筆 | 已補記資費: ${rec.booked_funding_usdt ?? 0} USDT | EX 近 ${rec.exchange_window ?? 0} 筆淨額: ${rec.exchange_net_usdt ?? 'N/A'} USDT | live_entry_approved=${Boolean(d.live_order_entry_approved)}`
     );
     const wlBox = document.getElementById('cryptoWhitelistList');
     if (wlBox) {

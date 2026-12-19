@@ -1,0 +1,413 @@
+"""Continuous Backtest & Live Feedback Engine for BRAIN Alphas and Crypto Trading."""
+from __future__ import annotations
+
+from contextlib import closing
+from datetime import datetime, timezone
+import json
+import logging
+import math
+import os
+from pathlib import Path
+import sqlite3
+from typing import Any, Mapping
+
+from quant_core.io_utils import atomic_write_json
+
+_logger = logging.getLogger(__name__)
+
+DEFAULT_STATE_FILENAME = "continuous_feedback_state.json"
+DEFAULT_HISTORY_FILENAME = "continuous_feedback_history.jsonl"
+_MULT_MIN = 0.50
+_MULT_MAX = 1.25
+_MULT_CACHE: dict[str, Any] = {"path": "", "mtime": 0.0, "multipliers": {}}
+
+
+def _normalize_symbol(raw: str) -> str:
+    txt = str(raw or "").strip().upper()
+    if ":" in txt:
+        txt = txt.split(":", 1)[0]
+    if "/" not in txt and txt.endswith("USDT") and len(txt) > 4:
+        return f"{txt[:-4]}/USDT"
+    return txt
+
+
+def _compact_symbol(raw: str) -> str:
+    return _normalize_symbol(raw).replace("/", "")
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _count_funnel_rows(db_path: Path) -> int:
+    if not db_path.is_file():
+        return 0
+    try:
+        with closing(sqlite3.connect(str(db_path), timeout=5.0)) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM funnel_reference_db WHERE expression IS NOT NULL AND expression != ''"
+            ).fetchone()
+            return int(row[0] or 0) if row else 0
+    except Exception as exc:
+        _logger.debug("count funnel rows failed for %s: %s", db_path, exc)
+        return 0
+
+
+def _read_json_dict(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception as exc:
+        _logger.debug("read json failed for %s: %s", path, exc)
+        return {}
+
+
+def _extract_mean_offdiag_corr(corr_matrix: Any) -> float | None:
+    if not isinstance(corr_matrix, Mapping) or len(corr_matrix) < 2:
+        return None
+    vals: list[float] = []
+    keys = list(corr_matrix.keys())
+    for k1 in keys:
+        row = corr_matrix.get(k1)
+        if not isinstance(row, Mapping):
+            continue
+        for k2 in keys:
+            if k1 == k2:
+                continue
+            v = row.get(k2)
+            if v is not None and not isinstance(v, bool):
+                vf = _safe_float(v, default=float("nan"))
+                if math.isfinite(vf):
+                    vals.append(vf)
+    if not vals:
+        return None
+    return round(sum(vals) / len(vals), 4)
+
+
+def _read_crypto_live_stats(state_dir: Path) -> tuple[str, dict[str, dict[str, Any]]]:
+    db_candidates = (state_dir / "system_state.db", state_dir / "crypto_testnet.db")
+    chosen_db = ""
+    raw_pnls: dict[str, list[float]] = {}
+    for db_p in db_candidates:
+        if not db_p.is_file():
+            continue
+        try:
+            with closing(sqlite3.connect(str(db_p), timeout=5.0)) as conn:
+                tbls = {
+                    str(r[0])
+                    for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                    if r and r[0]
+                }
+                if "trade_logs" not in tbls:
+                    continue
+                chosen_db = str(db_p)
+                rows = conn.execute(
+                    """
+                    SELECT symbol, pnl
+                    FROM trade_logs
+                    WHERE UPPER(COALESCE(action, '')) LIKE 'CLOSE%'
+                      AND pnl IS NOT NULL
+                    ORDER BY ROWID DESC
+                    LIMIT 500
+                    """
+                ).fetchall()
+                for sym, pnl in rows:
+                    nsym = _normalize_symbol(str(sym or ""))
+                    if not nsym:
+                        continue
+                    pf = _safe_float(pnl, default=float("nan"))
+                    if math.isfinite(pf):
+                        raw_pnls.setdefault(nsym, []).append(pf)
+                if raw_pnls:
+                    break
+        except Exception as exc:
+            _logger.debug("read crypto trade_logs failed for %s: %s", db_p, exc)
+
+    stats: dict[str, dict[str, Any]] = {}
+    for nsym, pnls in sorted(raw_pnls.items()):
+        cnt = len(pnls)
+        net = sum(pnls)
+        wins = [p for p in pnls if p > 0.0]
+        losses = [abs(p) for p in pnls if p < 0.0]
+        win_rate = (len(wins) / cnt) if cnt > 0 else 0.0
+        gross_win = sum(wins)
+        gross_loss = sum(losses)
+        if gross_loss > 1e-12:
+            pf = min(99.99, gross_win / gross_loss)
+        elif gross_win > 0.0:
+            pf = 99.99
+        else:
+            pf = 0.0
+        stats[nsym] = {
+            "trades_count": cnt,
+            "net_pnl_usdt": round(net, 4),
+            "win_rate": round(win_rate, 4),
+            "profit_factor": round(pf, 4),
+        }
+    return chosen_db, stats
+
+
+def run_brain_feedback_cycle(
+    base_dir: Path,
+    state_dir: Path,
+    *,
+    force_retrain: bool = False,
+    min_new_rows: int = 200,
+) -> dict[str, Any]:
+    from worldquant_brain.alpha_factory_v2 import compute_adaptive_region_dataset_weights
+    from worldquant_brain.local_alpha_prescreener import train_brain_surrogate_models
+
+    db_path = state_dir / "alpha_vault.db"
+    models_dir = state_dir / "models"
+    meta_path = models_dir / "brain_surrogate_prescreener.json"
+    pkl_path = models_dir / "brain_surrogate_prescreener.pkl"
+    fb_path = base_dir / "data_persistence" / "failed_checks_feedback.json"
+
+    total_rows = _count_funnel_rows(db_path)
+    prev_meta = _read_json_dict(meta_path)
+    prev_rows = int(prev_meta.get("train_rows") or 0) + int(prev_meta.get("val_rows") or 0)
+    new_rows = max(0, total_rows - prev_rows)
+    model_missing = not pkl_path.is_file()
+    should_retrain = bool(total_rows >= 100 and (force_retrain or model_missing or new_rows >= max(1, int(min_new_rows))))
+
+    retrained = False
+    model_summary = prev_meta
+    if should_retrain:
+        res = train_brain_surrogate_models(db_path, model_dir=models_dir)
+        if res.get("ok"):
+            retrained = bool(res.get("saved"))
+            if retrained:
+                model_summary = res
+            elif not model_summary:
+                model_summary = res
+
+    cal = model_summary.get("corr_calibration") if isinstance(model_summary.get("corr_calibration"), Mapping) else {}
+    rec_thr = model_summary.get("recommended_corr_threshold", cal.get("recommended_corr_threshold"))
+    val_corr_recall = model_summary.get("val_corr_recall", cal.get("val_corr_recall"))
+    val_pass_fp_rate = model_summary.get("val_pass_fp_rate", cal.get("val_pass_fp_rate"))
+
+    ranked_regions: list[str] = []
+    cooled_regions: list[str] = []
+    deficit_by_region: dict[str, Any] = {}
+    total_events_7d = 0
+    feedback_corr_rate = 0.0
+    try:
+        w_info = compute_adaptive_region_dataset_weights(db_path=db_path, feedback_path=fb_path)
+        ranked_regions = [str(r) for r in (w_info.get("ranked_regions") or [])]
+        reg_scores = w_info.get("region_scores") if isinstance(w_info.get("region_scores"), Mapping) else {}
+        cooled_regions = sorted(
+            str(reg)
+            for reg, info in reg_scores.items()
+            if isinstance(info, Mapping) and bool(info.get("cooled_down"))
+        )
+        deficit_by_region = dict(w_info.get("deficit_by_region") or {})
+        total_events_7d = int(w_info.get("total_events_7d") or 0)
+        feedback_corr_rate = _safe_float(w_info.get("feedback_corr_rate"), 0.0)
+    except Exception as exc:
+        _logger.debug("compute_adaptive_region_dataset_weights failed: %s", exc)
+
+    return {
+        "ok": True,
+        "retrained": retrained,
+        "should_retrain": should_retrain,
+        "total_rows": total_rows,
+        "prev_rows": prev_rows,
+        "new_rows": new_rows,
+        "model_exists": pkl_path.is_file(),
+        "pass_auc": round(_safe_float(model_summary.get("pass_auc"), 0.0), 4),
+        "corr_auc": round(_safe_float(model_summary.get("corr_auc"), 0.0), 4),
+        "pass_p_at_20": round(_safe_float(model_summary.get("pass_p_at_20"), 0.0), 4),
+        "recommended_corr_threshold": (round(_safe_float(rec_thr, 0.85), 4) if rec_thr is not None else None),
+        "val_corr_recall": (round(_safe_float(val_corr_recall, 0.0), 4) if val_corr_recall is not None else None),
+        "val_pass_fp_rate": (round(_safe_float(val_pass_fp_rate, 0.0), 4) if val_pass_fp_rate is not None else None),
+        "total_events_7d": total_events_7d,
+        "feedback_corr_rate": round(feedback_corr_rate, 4),
+        "ranked_regions": ranked_regions,
+        "cooled_down_regions": cooled_regions,
+        "deficit_by_region": deficit_by_region,
+    }
+
+
+def _symbol_weights_from_risk_parity(rp_data: Mapping[str, Any]) -> dict[str, float]:
+    weights = rp_data.get("weights")
+    if not isinstance(weights, Mapping):
+        return {}
+    out: dict[str, float] = {}
+    for prof_key, raw_w in weights.items():
+        token = str(prof_key or "").split("_", 1)[0]
+        nsym = _normalize_symbol(token)
+        wf = _safe_float(raw_w, 0.0)
+        if nsym and wf > 0.0:
+            out[nsym] = round(out.get(nsym, 0.0) + wf, 4)
+    return out
+
+
+def run_crypto_feedback_cycle(base_dir: Path, state_dir: Path) -> dict[str, Any]:
+    approved_path = base_dir / "data_persistence" / "approved_crypto_profiles.json"
+    rp_path = base_dir / "data_persistence" / "crypto_portfolio_risk_parity.json"
+    approved_data = _read_json_dict(approved_path)
+    rp_data = _read_json_dict(rp_path)
+
+    profiles = approved_data.get("profiles") if isinstance(approved_data.get("profiles"), list) else []
+    live_approved = bool(approved_data.get("live_order_entry_approved", False))
+    active_syms: set[str] = set()
+    for p in profiles:
+        if isinstance(p, Mapping) and str(p.get("verdict") or "PROMOTE").strip().upper() == "PROMOTE":
+            ns = _normalize_symbol(str(p.get("symbol") or ""))
+            if ns:
+                active_syms.add(ns)
+
+    rp_weights = _symbol_weights_from_risk_parity(rp_data)
+    port_sharpe = _safe_float(rp_data.get("portfolio_sharpe"), 0.0)
+    port_max_dd = _safe_float(rp_data.get("portfolio_max_dd_pct"), 0.0)
+    daily_corr = _extract_mean_offdiag_corr(rp_data.get("correlation_matrix"))
+    top_rp_sym = max(rp_weights.items(), key=lambda kv: kv[1])[0] if rp_weights else ""
+
+    source_db, live_stats = _read_crypto_live_stats(state_dir)
+    all_syms = sorted(active_syms | set(rp_weights.keys()) | set(live_stats.keys()))
+
+    multipliers: dict[str, float] = {}
+    for nsym in all_syms:
+        mult = 1.0
+        if nsym == top_rp_sym and port_sharpe > 0.50:
+            mult += 0.10
+        st = live_stats.get(nsym)
+        if st:
+            tc = int(st.get("trades_count") or 0)
+            net = _safe_float(st.get("net_pnl_usdt"), 0.0)
+            pf = _safe_float(st.get("profit_factor"), 0.0)
+            wr = _safe_float(st.get("win_rate"), 0.0)
+            if tc >= 3:
+                if net < 0.0 and pf < 0.90:
+                    damp = 0.25 + max(0.0, (0.90 - pf) * 0.28)
+                    mult -= damp
+                elif net > 0.0 and pf >= 1.20 and wr >= 0.45:
+                    boost = min(0.20, 0.08 + (pf - 1.20) * 0.10)
+                    mult += boost
+        multipliers[nsym] = round(max(_MULT_MIN, min(_MULT_MAX, mult)), 4)
+
+    return {
+        "ok": True,
+        "source_db": source_db,
+        "approved_profiles_count": len(active_syms),
+        "live_order_entry_approved": live_approved,
+        "portfolio_sharpe": round(port_sharpe, 4),
+        "portfolio_max_dd_pct": round(port_max_dd, 4),
+        "daily_corr": daily_corr,
+        "risk_parity_symbol_weights": rp_weights,
+        "symbol_live_stats": live_stats,
+        "symbol_risk_multipliers": multipliers,
+    }
+
+
+def load_symbol_feedback_multiplier(symbol: str, *, state_path: Path | None = None) -> float:
+    path = (
+        Path(state_path)
+        if state_path is not None
+        else (Path(__file__).resolve().parents[1] / "data_persistence" / DEFAULT_STATE_FILENAME)
+    )
+    if not path.is_file():
+        return 1.0
+    try:
+        mt = path.stat().st_mtime
+        p_str = str(path.resolve())
+        if _MULT_CACHE.get("path") != p_str or _MULT_CACHE.get("mtime") != mt:
+            data = _read_json_dict(path)
+            raw_m = (
+                (data.get("crypto") or {}).get("symbol_risk_multipliers")
+                if isinstance(data.get("crypto"), Mapping)
+                else data.get("symbol_risk_multipliers")
+            )
+            norm_map: dict[str, float] = {}
+            if isinstance(raw_m, Mapping):
+                for k, v in raw_m.items():
+                    vf = _safe_float(v, 1.0)
+                    clamped = max(_MULT_MIN, min(_MULT_MAX, vf))
+                    norm_map[_normalize_symbol(str(k))] = clamped
+                    norm_map[_compact_symbol(str(k))] = clamped
+            _MULT_CACHE["path"] = p_str
+            _MULT_CACHE["mtime"] = mt
+            _MULT_CACHE["multipliers"] = norm_map
+        mmap = _MULT_CACHE.get("multipliers") or {}
+        nsym = _normalize_symbol(symbol)
+        if nsym in mmap:
+            return float(mmap[nsym])
+        csym = _compact_symbol(symbol)
+        if csym in mmap:
+            return float(mmap[csym])
+        return 1.0
+    except Exception as exc:
+        _logger.debug("load_symbol_feedback_multiplier fallback for %s: %s", symbol, exc)
+        return 1.0
+
+
+def run_continuous_feedback_cycle(
+    base_dir: Path | None = None,
+    state_dir: Path | None = None,
+    *,
+    scope: str = "all",
+    force_retrain: bool = False,
+    min_new_rows: int = 200,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    root = Path(base_dir) if base_dir is not None else Path(__file__).resolve().parents[1]
+    st_dir = (
+        Path(state_dir)
+        if state_dir is not None
+        else Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
+    )
+    eff_scope = str(scope or "all").strip().lower()
+    if eff_scope not in ("all", "brain", "crypto"):
+        raise ValueError(f"Unsupported scope: {scope}")
+
+    now_utc = datetime.now(timezone.utc).isoformat()
+    state_path = root / "data_persistence" / DEFAULT_STATE_FILENAME
+    existing = _read_json_dict(state_path)
+
+    payload: dict[str, Any] = {
+        "schema_version": 1,
+        "updated_at_utc": now_utc,
+        "scope": eff_scope,
+        "dry_run": bool(dry_run),
+        "brain": dict(existing.get("brain") or {}) if isinstance(existing.get("brain"), Mapping) else {},
+        "crypto": dict(existing.get("crypto") or {}) if isinstance(existing.get("crypto"), Mapping) else {},
+    }
+    if eff_scope in ("all", "brain"):
+        payload["brain"] = run_brain_feedback_cycle(
+            root,
+            st_dir,
+            force_retrain=force_retrain,
+            min_new_rows=min_new_rows,
+        )
+    if eff_scope in ("all", "crypto"):
+        payload["crypto"] = run_crypto_feedback_cycle(root, st_dir)
+
+    if not dry_run:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(state_path, payload, indent=2, ensure_ascii=False, allow_nan=False)
+        hist_path = st_dir / DEFAULT_HISTORY_FILENAME
+        try:
+            hist_path.parent.mkdir(parents=True, exist_ok=True)
+            compact = {
+                "ts": now_utc,
+                "scope": eff_scope,
+                "brain_retrained": payload["brain"].get("retrained"),
+                "brain_pass_auc": payload["brain"].get("pass_auc"),
+                "brain_corr_auc": payload["brain"].get("corr_auc"),
+                "brain_rec_thr": payload["brain"].get("recommended_corr_threshold"),
+                "crypto_mults": payload["crypto"].get("symbol_risk_multipliers"),
+            }
+            with hist_path.open("a", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(compact, ensure_ascii=False, allow_nan=False) + "\n")
+        except Exception as exc:
+            _logger.debug("append continuous feedback history failed: %s", exc)
+
+    return payload

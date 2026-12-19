@@ -467,7 +467,14 @@ class ReserveRetestEngine:
             conn.commit()
         return inserted
 
-    def pop_next_batch(self, batch_size: int = 2, *, job_types: Sequence[str] | None = None) -> list[dict[str, Any]]:
+    def pop_next_batch(
+        self,
+        batch_size: int = 2,
+        *,
+        job_types: Sequence[str] | None = None,
+        max_surrogate_corr_risk: float = 0.88,
+        surrogate_model_dir: str | Path | None = None,
+    ) -> list[dict[str, Any]]:
         """Atomically claim a homogeneous (region, mode, delay, universe) PENDING batch from reserve_retest_queue."""
         now = datetime.now(timezone.utc).isoformat()
         claimed: list[dict[str, Any]] = []
@@ -534,6 +541,29 @@ class ReserveRetestEngine:
                             (now, jid),
                         )
                         continue
+                _sur_pass = 0.5
+                _sur_corr = 0.0
+                if float(max_surrogate_corr_risk or 0.0) > 0.0:
+                    try:
+                        from worldquant_brain.local_alpha_prescreener import score_alpha_with_surrogate
+                        _sc = score_alpha_with_surrogate(
+                            _expr_s,
+                            region=_reg_u,
+                            dataset_id=f"{str(jtype or 'reserve').lower()}_{_reg_u.lower()}",
+                            delay=int(sett.get("delay") if sett.get("delay") is not None else 1),
+                            model_dir=surrogate_model_dir,
+                        )
+                        if _sc.get("surrogate_active"):
+                            _sur_pass = float(_sc.get("pass_prob") or 0.5)
+                            _sur_corr = float(_sc.get("corr_risk_prob") or 0.0)
+                            if _sur_corr >= float(max_surrogate_corr_risk):
+                                conn.execute(
+                                    "UPDATE reserve_retest_queue SET status = 'FAILED', updated_at = ? WHERE job_id = ?",
+                                    (now, jid),
+                                )
+                                continue
+                    except Exception as _sur_exc:
+                        logging.getLogger(__name__).debug("Reserve surrogate scoring skipped: %s", _sur_exc)
                 sig = (
                     _reg_u,
                     str(sett.get("simulationMode") or smode or "FULL").upper(),
@@ -561,6 +591,8 @@ class ReserveRetestEngine:
                         "stage": ("STAGE2_FULL_PROMOTE" if jtype == "STAGE2_FULL_PROMOTE" else (jtype if smode == "FULL" else "STAGE1")),
                         "dataset_id": f"{jtype.lower()}_{reg.lower()}",
                         "source_alpha_id": src_id,
+                        "surrogate_pass_prob": round(_sur_pass, 4),
+                        "surrogate_corr_risk": round(_sur_corr, 4),
                     }
                 )
                 if len(claimed) >= want:

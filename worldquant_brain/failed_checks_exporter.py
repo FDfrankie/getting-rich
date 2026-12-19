@@ -24,6 +24,7 @@ CHECK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("LOW_SUB_UNIVERSE_SHARPE", re.compile(r"LOW_SUB_UNIVERSE_SHARPE|SUB_UNIVERSE", re.I)),
     ("LOW_SHARPE", re.compile(r"LOW_SHARPE", re.I)),
     ("LOW_FITNESS", re.compile(r"LOW_FITNESS", re.I)),
+    ("LOW_RETURNS", re.compile(r"LOW_RETURNS", re.I)),
     ("LOW_TURNOVER", re.compile(r"LOW_TURNOVER", re.I)),
     ("HIGH_TURNOVER", re.compile(r"(?<!LOW_)TURNOVER", re.I)),
     ("LOW_MARGIN", re.compile(r"LOW_MARGIN|INSUFFICIENT_MARGIN", re.I)),
@@ -47,12 +48,13 @@ REMEDIATION_HINTS: dict[str, str] = {
     "HIGH_TURNOVER": "Raise decay (4-12), wrap hump(..., hump=0.002..0.005) or ts_decay_linear (no double wrapping).",
     "LOW_MARGIN": "Reduce turnover via decay/hump and tighten truncation.",
     "LOW_FITNESS": "Lower decay slightly, apply signed_power(..., 1.25..1.35) or tighten truncation.",
+    "LOW_RETURNS": "Lower decay or hump, or sharpen signal amplitude via signed_power(..., 1.25) while keeping turnover <=0.45.",
     "LOW_SHARPE": "Target Power Pool (<=8 ops, <=3 fields, Sh>=1.0) or sharpen signal.",
     "LOW_COVERAGE": "Apply ts_backfill(field, 60) or group_backfill and verify universe coverage > 0.7.",
     "CLUSTER_TEST": "Switch to 2X Risk-Handled neutralization (CROWDING/FAST/SLOW_AND_FAST) or new dataset.",
     "OLD_SIMULATION": "Re-simulate fresh 10Y FULL version before submission or archive duplicate.",
     "SELF_CORRELATION": "Switch to Risk-Handled 2X neutralization (CROWDING/FAST) or rotate dataset.",
-    "PROD_CORRELATION": "Rotate into uncovered pyramid regions/datasets (GLB/KOR/TWN/HKG/IND/GBR).",
+    "PROD_CORRELATION": "Rotate into uncovered unlocked pyramid regions/datasets (GLB/IND/GBR/JPN/ASI/DEU/AMR).",
 }
 
 

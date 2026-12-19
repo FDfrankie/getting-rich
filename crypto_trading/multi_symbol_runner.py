@@ -311,6 +311,12 @@ class MultiSymbolBotManager:
         total_eq = max(_avg_eq, self._bot_mark_equity(_sym_bot, mark_prices)) if (allow_pyramid_leverage and _sym_bot is not None) else _avg_eq
         self.portfolio_allocator.update_equity(total_eq)
         scaled_req = float(requested_notional_usdt)
+        if not is_reduce_only:
+            try:
+                from quant_core.continuous_feedback_engine import load_symbol_feedback_multiplier
+                scaled_req *= load_symbol_feedback_multiplier(symbol)
+            except Exception as _fb_exc:
+                _logger.debug("continuous feedback multiplier skipped for %s: %s", symbol, _fb_exc)
         if not is_reduce_only and realized_ann_vol is not None and realized_ann_vol > 1e-6:
             vol_mult = max(0.25, min(1.50, float(target_ann_vol) / float(realized_ann_vol)))
             scaled_req *= vol_mult

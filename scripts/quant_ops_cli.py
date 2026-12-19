@@ -497,9 +497,31 @@ def run_portfolio_analysis(argv: list[str] | None = None) -> int:
     return 0 if report.get("ok") else 1
 
 
+def run_feedback_loop(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Continuous Backtest & Live Feedback Engine")
+    parser.add_argument("--scope", choices=("all", "brain", "crypto"), default="all")
+    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--min-new-rows", type=int, default=200)
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+    from quant_core.continuous_feedback_engine import run_continuous_feedback_cycle
+
+    state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
+    report = run_continuous_feedback_cycle(
+        BASE_DIR,
+        state_dir,
+        scope=args.scope,
+        force_retrain=args.force,
+        min_new_rows=args.min_new_rows,
+        dry_run=args.dry_run,
+    )
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    commands = ("manifest", "verify", "package", "inspect-sims", "survey-sync", "delta", "reconcile-ledger", "portfolio-analysis")
+    commands = ("manifest", "verify", "package", "inspect-sims", "survey-sync", "delta", "reconcile-ledger", "portfolio-analysis", "feedback-loop")
     if not raw or raw[0] not in commands:
         parser = argparse.ArgumentParser(description="Antigravity Quant Unified Ops CLI")
         parser.add_argument("command", choices=commands)
@@ -520,6 +542,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_reconcile_ledger(rest)
     if sub == "portfolio-analysis":
         return run_portfolio_analysis(rest)
+    if sub == "feedback-loop":
+        return run_feedback_loop(rest)
     return run_survey_sync(rest)
 
 

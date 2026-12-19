@@ -472,6 +472,18 @@ if (-not $isDryRun) {
             Write-Audit "WARN crypto_lgbm retrain trigger failed: $($_.Exception.Message)"
         }
     }
+    # 4.7 Hourly Continuous Backtest & Live Feedback Loop (P484)
+    $fbStatePath = "$dir\data_persistence\continuous_feedback_state.json"
+    $quantOpsCli = Join-Path $dir "scripts\quant_ops_cli.py"
+    if ((Test-Path $quantOpsCli) -and ((-not (Test-Path $fbStatePath)) -or (((Get-Date) - (Get-Item $fbStatePath).LastWriteTime).TotalMinutes -ge 60))) {
+        try {
+            $fbOut = Join-Path $localLogsDir "continuous_feedback.log"
+            Start-Process -FilePath $pyExe -ArgumentList "-B `"$quantOpsCli`" feedback-loop --scope all" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $fbOut -RedirectStandardError $fbOut
+            Write-Audit "TRIGGERED background hourly continuous feedback-loop (P484)"
+        } catch {
+            Write-Audit "WARN continuous feedback-loop trigger failed: $($_.Exception.Message)"
+        }
+    }
 }
 
 # 5. Drive Hygiene (keep SQLite & recursive __pycache__/.pytest_cache out of Google Drive)

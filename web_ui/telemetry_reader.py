@@ -1117,6 +1117,25 @@ class TelemetryReaderMixin:
             "near_miss_rate_pct": round(100.0 * near_miss_24h / max(1, completed_24h), 1),
             "accept_rate_pct": round(100.0 * accepted_24h / max(1, completed_24h), 2),
         }
+        sur_path = state_dir / "models" / "brain_surrogate_prescreener.pkl"
+        sur_info: dict[str, Any] = {
+            "active": False,
+            "path": str(sur_path),
+            "size_kb": 0.0,
+            "updated_at_utc": "",
+        }
+        try:
+            if sur_path.is_file():
+                st_sur = sur_path.stat()
+                sur_info = {
+                    "active": True,
+                    "path": str(sur_path),
+                    "size_kb": round(st_sur.st_size / 1024.0, 1),
+                    "updated_at_utc": datetime.fromtimestamp(st_sur.st_mtime, tz=timezone.utc).isoformat(),
+                }
+        except OSError as exc:
+            _logger.debug("get_brain_forensics surrogate stat warning: %s", exc)
+
         return {
             "success": True,
             "pyramid_filled": int(pyr_raw.get("filled_pyramids") or sum(1 for c in pyramid_matrix if c["filled"])),
@@ -1126,6 +1145,7 @@ class TelemetryReaderMixin:
             "dataset_heatmap_7d": dataset_heatmap_7d,
             "region_funnel_24h": region_funnel_24h,
             "funnel_24h": funnel_24h,
+            "surrogate_model": sur_info,
             "updated_at_taipei": str(bps.get("updated_at_taipei") or ""),
         }
 

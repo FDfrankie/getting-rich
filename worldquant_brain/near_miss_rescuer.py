@@ -309,7 +309,7 @@ def build_near_miss_rescue_mutations(
             out.append(
                 {
                     "strategy": "corr_tsreg_5d_decay6",
-                    "expression": f"ts_decay_linear(ts_regression(({expr}), ts_mean(returns, 5), 60, rettype=0), 6)",
+                    "expression": f"winsorize(rank(ts_decay_linear(ts_regression(({expr}), ts_mean(returns, 5), 60, rettype=0), 6)), std=3.0)",
                     "neutralization": corr_neut,
                     "decay": 6,
                     "truncation": 0.04,
@@ -342,11 +342,16 @@ def build_near_miss_rescue_mutations(
         )
 
     if "LOW_DURATION" in reason_u:
+        ld_expr = (
+            f"winsorize(rank(({expr})), std=3.0)"
+            if expr.lower().startswith("ts_decay_linear(")
+            else f"ts_decay_linear(winsorize(rank(({expr})), std=3.0), 12)"
+        )
         out.append(
             {
                 "strategy": "low_duration_decay12",
-                "expression": f"ts_decay_linear(winsorize(rank(({expr})), std=3.0), 12)",
-                "decay": 10,
+                "expression": ld_expr,
+                "decay": 12 if expr.lower().startswith("ts_decay_linear(") else 10,
                 "truncation": 0.04,
             }
         )
@@ -369,7 +374,7 @@ def build_near_miss_rescue_mutations(
         out.append(
             {
                 "strategy": "corr_breaker_vneut",
-                "expression": f"vector_neut(winsorize(rank(({expr})), std=3.0), rank(returns))",
+                "expression": f"winsorize(rank(vector_neut(winsorize(rank(({expr})), std=3.0), rank(returns))), std=3.0)",
                 "truncation": 0.04,
             }
         )
@@ -422,6 +427,8 @@ def load_near_miss_rescue_batch(
     min_sharpe: float = 1.20,
     min_fitness: float = 0.75,
     homogeneous_region: bool = False,
+    max_surrogate_corr_risk: float = 0.88,
+    surrogate_model_dir: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     """Load measured optimization candidates (FAILED_CHECKS, FAILED_CORR, high-TO PENDING, NEAR_MISS, strong negatives) and return deduplicated FULL rescue jobs."""
     from datetime import datetime, timezone
@@ -600,8 +607,8 @@ def load_near_miss_rescue_batch(
                     try:
                         sett = sanitize_regional_sim_settings(sett, consultant_mode=True, quick_mode=False)
                         sett["simulationMode"] = "FULL"
-                    except Exception:
-                        pass
+                    except Exception as _san_exc:
+                        _logger.debug("sanitize_regional_sim_settings skipped for %s: %s", reg_u, _san_exc)
                 _compat_ok, _ = is_expression_region_compatible(reg_u, m_expr, _field_idx)
                 if not _compat_ok:
                     continue
@@ -630,6 +637,25 @@ def load_near_miss_rescue_batch(
                         continue
                 except Exception as _lint_exc:
                     _logger.debug("Near-miss lint check skipped for %s: %s", m_expr, _lint_exc)
+                _sur_pass = 0.5
+                _sur_corr = 0.0
+                if float(max_surrogate_corr_risk or 0.0) > 0.0:
+                    try:
+                        from worldquant_brain.local_alpha_prescreener import score_alpha_with_surrogate
+                        _sc = score_alpha_with_surrogate(
+                            m_expr,
+                            region=reg_u,
+                            dataset_id=f"near_miss_rescue_{mut['strategy']}",
+                            delay=int(sett.get("delay") if sett.get("delay") is not None else 1),
+                            model_dir=surrogate_model_dir,
+                        )
+                        if _sc.get("surrogate_active"):
+                            _sur_pass = float(_sc.get("pass_prob") or 0.5)
+                            _sur_corr = float(_sc.get("corr_risk_prob") or 0.0)
+                            if _sur_corr >= float(max_surrogate_corr_risk):
+                                continue
+                    except Exception as _sur_exc:
+                        _logger.debug("Near-miss surrogate scoring skipped: %s", _sur_exc)
                 if not homogeneous_region and _csig:
                     _core_counts[(reg_u, _csig)] = _core_counts.get((reg_u, _csig), 0) + 1
                 _ov_sig = ""
@@ -648,6 +674,8 @@ def load_near_miss_rescue_batch(
                     "dataset_id": f"near_miss_rescue_{mut['strategy']}",
                     "probe": f"p135_opt_{mut['strategy']}_sh{sh:.2f}",
                     "settings": sett,
+                    "surrogate_pass_prob": round(_sur_pass, 4),
+                    "surrogate_corr_risk": round(_sur_corr, 4),
                 }
                 if homogeneous_region:
                     hsig = (
@@ -801,8 +829,8 @@ def _build_offline_pv_candidates(
                 break
             if is_pure_pv_fastexpr(synth_e):
                 _add(synth_e)
-    except Exception:
-        pass
+    except Exception as _synth_exc:
+        _logger.debug("_synthesize_parametric_pv_candidates skipped for %s: %s", reg_u, _synth_exc)
 
     try:
         from worldquant_brain.alpha_template_expander import generate_diverse_domain_candidate
@@ -816,8 +844,8 @@ def _build_offline_pv_candidates(
             e = str((cand or {}).get("expression") or "").strip()
             if e and is_pure_pv_fastexpr(e):
                 _add(e)
-    except Exception:
-        pass
+    except Exception as _dom_exc:
+        _logger.debug("generate_diverse_domain_candidate skipped for %s: %s", reg_u, _dom_exc)
 
     try:
         from worldquant_brain.local_alpha_prescreener import is_pure_pv_fastexpr
@@ -827,8 +855,8 @@ def _build_offline_pv_candidates(
                 break
             if is_pure_pv_fastexpr(kb_e):
                 _add(kb_e)
-    except Exception:
-        pass
+    except Exception as _kb_exc:
+        _logger.debug("load_compiled_kb_runtime_seeds skipped for %s: %s", reg_u, _kb_exc)
 
     baselines = (
         "ts_decay_linear(group_rank(-ts_zscore(close / vwap, 20), subindustry), 6)",

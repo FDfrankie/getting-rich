@@ -592,13 +592,13 @@ def load_ai_tuned_pool_batch(
                         _sur_active = False
                         if float(max_surrogate_corr_risk or 0.0) > 0.0:
                             try:
-                                from worldquant_brain.local_alpha_prescreener import score_alpha_with_surrogate
+                                from worldquant_brain.local_alpha_prescreener import resolve_effective_corr_threshold, score_alpha_with_surrogate
                                 _sc = score_alpha_with_surrogate(expr, region=_j_reg or "USA", dataset_id=_j_ds, delay=_j_dly, model_dir=surrogate_model_dir)
                                 if _sc.get("surrogate_active"):
                                     _sur_active = True
                                     _sur_pass = float(_sc.get("pass_prob") or 0.5)
                                     _sur_corr = float(_sc.get("corr_risk_prob") or 0.0)
-                                    if _sur_corr >= float(max_surrogate_corr_risk):
+                                    if _sur_corr >= resolve_effective_corr_threshold(float(max_surrogate_corr_risk), _sc):
                                         continue
                             except Exception as _sur_exc:
                                 _logger.debug("ai_tuned_pool surrogate score skipped: %s", _sur_exc)
@@ -730,13 +730,13 @@ def load_ai_tuned_pool_batch(
                 _sur_active = False
                 if float(max_surrogate_corr_risk or 0.0) > 0.0:
                     try:
-                        from worldquant_brain.local_alpha_prescreener import score_alpha_with_surrogate
+                        from worldquant_brain.local_alpha_prescreener import resolve_effective_corr_threshold, score_alpha_with_surrogate
                         _sc = score_alpha_with_surrogate(expr, region=_j_reg or "USA", dataset_id=_j_ds, delay=_j_dly, model_dir=surrogate_model_dir)
                         if _sc.get("surrogate_active"):
                             _sur_active = True
                             _sur_pass = float(_sc.get("pass_prob") or 0.5)
                             _sur_corr = float(_sc.get("corr_risk_prob") or 0.0)
-                            if _sur_corr >= float(max_surrogate_corr_risk):
+                            if _sur_corr >= resolve_effective_corr_threshold(float(max_surrogate_corr_risk), _sc):
                                 continue
                     except Exception as _sur_exc:
                         _logger.debug("ai_tuned_pool surrogate score skipped: %s", _sur_exc)

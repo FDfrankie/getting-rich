@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Zero-Lock Cloud PnL Observability Exporter.
 
 Reads local SQLite (read-only), live/testnet exchange account state (read-only,

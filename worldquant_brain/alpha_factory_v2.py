@@ -1152,6 +1152,8 @@ class AlphaFactoryV2:
         self._strong_fields_by_region: dict[str, list[tuple[str, str, float]]] = defaultdict(list)
         self._region_pop_counts: dict[str, int] = defaultdict(int)
         self._last_seed_est_date: str = ""
+        self.max_surrogate_corr_risk: float = 0.88
+        self._surrogate_model_dir: str | Path | None = None
         self.metrics: dict[str, Any] = {
             "dispatched_batches": 0,
             "dispatched_sims": 0,
@@ -1168,6 +1170,7 @@ class AlphaFactoryV2:
             "fast_start_seeded": 0,
             "lint_rejected": 0,
             "diversity_skipped": 0,
+            "surrogate_corr_rejected": 0,
             "mode": "BALANCED_50_35_15",
         }
         self._init_db()
@@ -1354,6 +1357,7 @@ class AlphaFactoryV2:
         archetype: str = "",
         source_alpha_id: str = "",
         skip_diversity: bool = False,
+        skip_surrogate: bool = False,
     ) -> bool:
         reg = str(settings.get("region") or "USA").upper()
         univ = str(settings.get("universe") or REGION_CONFIGS.get(reg, REGION_CONFIGS["USA"])["universe"]).upper()
@@ -1374,6 +1378,36 @@ class AlphaFactoryV2:
             return False
         if not skip_diversity and not self._passes_diversity_guard(reg, expr_clean):
             return False
+        eff_priority = float(priority)
+        if not skip_surrogate and float(self.max_surrogate_corr_risk or 0.0) > 0.0:
+            try:
+                from worldquant_brain.local_alpha_prescreener import score_alpha_with_surrogate
+                _sc = score_alpha_with_surrogate(
+                    expr_clean,
+                    region=reg,
+                    dataset_id=dataset_id or "afv2",
+                    delay=delay,
+                    model_dir=self._surrogate_model_dir,
+                )
+                if _sc.get("surrogate_active"):
+                    _s_pass = float(_sc.get("pass_prob") or 0.5)
+                    _s_corr = float(_sc.get("corr_risk_prob") or 0.0)
+                    _eff_cap = (
+                        min(0.95, float(self.max_surrogate_corr_risk) + 0.04)
+                        if str(queue_type).upper() == "FULL_PROMOTE"
+                        else float(self.max_surrogate_corr_risk)
+                    )
+                    if _s_corr >= _eff_cap:
+                        self.metrics["surrogate_corr_rejected"] = int(self.metrics.get("surrogate_corr_rejected", 0)) + 1
+                        return False
+                    if _s_pass >= 0.35:
+                        eff_priority += 3.0
+                    elif _s_pass >= 0.20:
+                        eff_priority += 1.5
+                    if _s_corr >= 0.70:
+                        eff_priority -= 2.0
+            except Exception as _sur_exc:
+                _logger.debug("AFV2 surrogate scoring skipped: %s", _sur_exc)
         now_iso = datetime.now(timezone.utc).isoformat()
         cur = conn.execute(
             """
@@ -1382,7 +1416,7 @@ class AlphaFactoryV2:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
             """,
             (
-                sh, queue_type, reg, univ, delay, mode, float(priority),
+                sh, queue_type, reg, univ, delay, mode, eff_priority,
                 dataset_id, archetype, expr_clean, json.dumps(dict(settings), sort_keys=True),
                 str(source_alpha_id or ""), now_iso,
             ),

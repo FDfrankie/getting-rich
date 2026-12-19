@@ -1,0 +1,164 @@
+{
+  "schema_version": 1,
+  "updated_at_utc": "2026-12-19T16:32:30.956482+00:00",
+  "scope": "all",
+  "dry_run": false,
+  "brain": {
+    "ok": true,
+    "retrained": true,
+    "should_retrain": true,
+    "total_rows": 60004,
+    "prev_rows": 59112,
+    "new_rows": 892,
+    "model_exists": true,
+    "pass_auc": 0.6092,
+    "corr_auc": 0.882,
+    "pass_p_at_20": 0.4,
+    "recommended_corr_threshold": 0.15,
+    "val_corr_recall": 0.24,
+    "val_pass_fp_rate": 0.0166,
+    "total_events_7d": 25565,
+    "feedback_corr_rate": 0.6438,
+    "ranked_regions": [
+      "AMR",
+      "ASI",
+      "GLB",
+      "JPN",
+      "EUR",
+      "CHN",
+      "IND",
+      "GBR",
+      "DEU",
+      "USA"
+    ],
+    "cooled_down_regions": [
+      "USA"
+    ],
+    "deficit_by_region": {
+      "USA": 20,
+      "GLB": 15,
+      "ASI": 15,
+      "JPN": 12,
+      "EUR": 6,
+      "CHN": 3,
+      "IND": 3,
+      "AMR": 3,
+      "GBR": 3
+    }
+  },
+  "crypto": {
+    "ok": true,
+    "source_db": "C:\\quant_envs\\state\\system_state.db",
+    "approved_profiles_count": 2,
+    "live_order_entry_approved": false,
+    "portfolio_sharpe": 0.766,
+    "portfolio_max_dd_pct": 1.543,
+    "daily_corr": -0.007,
+    "risk_parity_symbol_weights": {
+      "SOL/USDT": 0.8085,
+      "XRP/USDT": 0.1915
+    },
+    "symbol_live_stats": {
+      "ADA/USDT": {
+        "trades_count": 1,
+        "net_pnl_usdt": -7.5375,
+        "win_rate": 0.0,
+        "profit_factor": 0.0
+      },
+      "APT/USDT": {
+        "trades_count": 1,
+        "net_pnl_usdt": -27.2644,
+        "win_rate": 0.0,
+        "profit_factor": 0.0
+      },
+      "ARB/USDT": {
+        "trades_count": 1,
+        "net_pnl_usdt": -6.004,
+        "win_rate": 0.0,
+        "profit_factor": 0.0
+      },
+      "AVAX/USDT": {
+        "trades_count": 2,
+        "net_pnl_usdt": 11.0194,
+        "win_rate": 1.0,
+        "profit_factor": 99.99
+      },
+      "BNB/USDT": {
+        "trades_count": 2,
+        "net_pnl_usdt": -2.2194,
+        "win_rate": 0.0,
+        "profit_factor": 0.0
+      },
+      "BTC/USDT": {
+        "trades_count": 1,
+        "net_pnl_usdt": -27.8463,
+        "win_rate": 0.0,
+        "profit_factor": 0.0
+      },
+      "DOT/USDT": {
+        "trades_count": 1,
+        "net_pnl_usdt": -15.093,
+        "win_rate": 0.0,
+        "profit_factor": 0.0
+      },
+      "LINK/USDT": {
+        "trades_count": 2,
+        "net_pnl_usdt": 13.8313,
+        "win_rate": 0.5,
+        "profit_factor": 27.6732
+      },
+      "LTC/USDT": {
+        "trades_count": 3,
+        "net_pnl_usdt": 26.6563,
+        "win_rate": 0.6667,
+        "profit_factor": 83.4252
+      },
+      "NEAR/USDT": {
+        "trades_count": 2,
+        "net_pnl_usdt": 8.8442,
+        "win_rate": 0.5,
+        "profit_factor": 8.6256
+      },
+      "SOL/USDT": {
+        "trades_count": 2,
+        "net_pnl_usdt": -74.526,
+        "win_rate": 0.5,
+        "profit_factor": 0.0822
+      },
+      "SUI/USDT": {
+        "trades_count": 3,
+        "net_pnl_usdt": -9.2571,
+        "win_rate": 0.3333,
+        "profit_factor": 0.2012
+      },
+      "UNI/USDT": {
+        "trades_count": 1,
+        "net_pnl_usdt": -6.435,
+        "win_rate": 0.0,
+        "profit_factor": 0.0
+      },
+      "XRP/USDT": {
+        "trades_count": 1,
+        "net_pnl_usdt": -21.5716,
+        "win_rate": 0.0,
+        "profit_factor": 0.0
+      }
+    },
+    "symbol_risk_multipliers": {
+      "ADA/USDT": 1.0,
+      "APT/USDT": 1.0,
+      "ARB/USDT": 1.0,
+      "AVAX/USDT": 1.0,
+      "BNB/USDT": 1.0,
+      "BTC/USDT": 1.0,
+      "DOT/USDT": 1.0,
+      "LINK/USDT": 1.0,
+      "LTC/USDT": 1.2,
+      "NEAR/USDT": 1.0,
+      "SOL/USDT": 1.1,
+      "SUI/USDT": 0.5543,
+      "UNI/USDT": 1.0,
+      "XRP/USDT": 1.0
+    }
+  }
+}

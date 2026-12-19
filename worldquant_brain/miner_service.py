@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Standalone High-Throughput Multi-Simulation WorldQuant BRAIN Alpha Miner.
 
 Closed-loop workflow:

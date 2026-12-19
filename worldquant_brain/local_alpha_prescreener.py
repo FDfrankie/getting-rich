@@ -876,9 +876,9 @@ def prescreen_candidates(
                 return nr, st
         return _eval_and_score(expr_txt)
 
-    def _surrogate_corr_block(expr_txt: str) -> tuple[bool, float]:
+    def _surrogate_corr_block(expr_txt: str) -> tuple[bool, float, float]:
         if (not use_surrogate_gate) or float(max_surrogate_corr_risk or 0.0) <= 0.0:
-            return False, 0.0
+            return False, 0.0, float(max_surrogate_corr_risk or 0.0)
         sc = score_alpha_with_surrogate(
             expr_txt,
             region=reg_u,
@@ -887,9 +887,10 @@ def prescreen_candidates(
             model_dir=surrogate_model_dir,
         )
         if not sc.get("surrogate_active"):
-            return False, 0.0
+            return False, 0.0, float(max_surrogate_corr_risk)
         cp = float(sc.get("corr_risk_prob") or 0.0)
-        return (cp >= float(max_surrogate_corr_risk)), cp
+        eff_thr = resolve_effective_corr_threshold(float(max_surrogate_corr_risk), sc)
+        return (cp >= eff_thr), cp, eff_thr
 
     def _check_gates(net_ret: pd.Series, stats: dict[str, float], expr_txt: str = "") -> tuple[float, list[str]]:
         max_c = 0.0
@@ -918,9 +919,9 @@ def prescreen_candidates(
             if min(h1_s, h2_s) < 0.15 and not (stats["sharpe"] >= 1.45 and min(h1_s, h2_s) >= 0.0):
                 reasons.append(f"half_split_unstable({h1_s:.2f}/{h2_s:.2f})")
         if expr_txt and not reasons:
-            _s_blk, _s_cp = _surrogate_corr_block(expr_txt)
+            _s_blk, _s_cp, _s_thr = _surrogate_corr_block(expr_txt)
             if _s_blk:
-                reasons.append(f"SURROGATE_CORR_RISK({_s_cp:.2f}>={float(max_surrogate_corr_risk):.2f})")
+                reasons.append(f"SURROGATE_CORR_RISK({_s_cp:.2f}>={_s_thr:.2f})")
         return max_c, reasons
 
     for expr in expressions:
@@ -930,13 +931,13 @@ def prescreen_candidates(
             continue
         seen_hashes.add(eh)
         if bypass_non_pv and not is_pure_pv_fastexpr(norm, available_fields=panel_fields):
-            _s_blk, _s_cp = _surrogate_corr_block(norm)
+            _s_blk, _s_cp, _s_thr = _surrogate_corr_block(norm)
             if _s_blk:
                 results.append(LocalPreScreenResult(
                     expression=norm, expr_hash=eh, valid=True,
                     local_sharpe=0.0, local_fitness=0.0, local_turnover=0.0, local_max_dd=0.0,
                     half1_sharpe=0.0, half2_sharpe=0.0, max_vault_corr=round(_s_cp, 4),
-                    passed=False, reason=f"SURROGATE_CORR_RISK({_s_cp:.2f}>={float(max_surrogate_corr_risk):.2f})", local_margin=0.0, bypassed_non_pv=True,
+                    passed=False, reason=f"SURROGATE_CORR_RISK({_s_cp:.2f}>={_s_thr:.2f})", local_margin=0.0, bypassed_non_pv=True,
                 ))
                 continue
             if bypass_count >= max_bypass_count:
@@ -1274,6 +1275,68 @@ def _precision_at_k(y_true: np.ndarray, scores: np.ndarray, k: int) -> float:
     return round(float(np.mean(y_true[top_idx])), 4)
 
 
+def _calibrate_corr_threshold(
+    y_pass_val: np.ndarray,
+    y_corr_val: np.ndarray,
+    corr_probs_val: np.ndarray | None,
+    *,
+    max_pass_fp_rate: float = 0.05,
+    min_thr: float = 0.15,
+    max_thr: float = 0.85,
+) -> dict[str, float]:
+    if corr_probs_val is None or len(corr_probs_val) == 0:
+        return {
+            "recommended_corr_threshold": round(float(max_thr), 4),
+            "val_corr_recall": 0.0,
+            "val_pass_fp_rate": 0.0,
+        }
+    probs = np.asarray(corr_probs_val, dtype=np.float64)
+    y_p = np.asarray(y_pass_val, dtype=np.int32)
+    y_c = np.asarray(y_corr_val, dtype=np.int32)
+    q_grid = [float(np.quantile(probs, q)) for q in (0.75, 0.80, 0.85, 0.90, 0.93, 0.95, 0.97, 0.99)]
+    raw_cands = [float(min_thr), 0.20, 0.25, 0.30, 0.40, 0.50, 0.65, 0.80, float(max_thr)] + q_grid
+    cands = sorted({round(max(float(min_thr), min(float(max_thr), c)), 4) for c in raw_cands if np.isfinite(c)})
+    pass_mask = y_p == 1
+    corr_mask = y_c == 1
+    n_pass = int(np.sum(pass_mask))
+    n_corr = int(np.sum(corr_mask))
+    chosen = float(max_thr)
+    chosen_fp = float(np.mean(probs[pass_mask] >= chosen)) if n_pass > 0 else 0.0
+    chosen_rec = float(np.mean(probs[corr_mask] >= chosen)) if n_corr > 0 else 0.0
+    for thr in cands:
+        fp_rate = float(np.mean(probs[pass_mask] >= thr)) if n_pass > 0 else 0.0
+        rec = float(np.mean(probs[corr_mask] >= thr)) if n_corr > 0 else 0.0
+        if fp_rate <= float(max_pass_fp_rate):
+            chosen = float(thr)
+            chosen_fp = fp_rate
+            chosen_rec = rec
+            break
+    return {
+        "recommended_corr_threshold": round(chosen, 4),
+        "val_corr_recall": round(chosen_rec, 4),
+        "val_pass_fp_rate": round(chosen_fp, 4),
+    }
+
+
+def resolve_effective_corr_threshold(
+    configured_max: float,
+    surrogate_result: Mapping[str, Any] | None,
+) -> float:
+    cfg = float(configured_max or 0.0)
+    if cfg <= 0.0:
+        return 0.0
+    if isinstance(surrogate_result, Mapping):
+        rec = surrogate_result.get("recommended_corr_threshold")
+        if rec is not None and not isinstance(rec, bool):
+            try:
+                rec_f = float(rec)
+                if np.isfinite(rec_f) and 0.05 < rec_f < 0.95:
+                    return min(cfg, rec_f)
+            except (TypeError, ValueError):
+                pass
+    return cfg
+
+
 def train_brain_surrogate_models(
     db_path: str | Path,
     model_dir: str | Path | None = None,
@@ -1338,7 +1401,7 @@ def train_brain_surrogate_models(
 
     def _fit_one(ytr, yva):
         if len(np.unique(ytr)) < 2 or len(np.unique(yva)) < 2:
-            return None, 0.5, 0.0, 0.0, []
+            return None, 0.5, 0.0, 0.0, [], None
         try:
             from lightgbm import LGBMClassifier
             clf = LGBMClassifier(
@@ -1361,10 +1424,11 @@ def train_brain_surrogate_models(
             probs = np.asarray(clf.predict_proba(X_va)[:, 1], dtype=np.float64)
             imp = []
         auc = float(roc_auc_score(yva, probs))
-        return clf, round(auc, 4), _precision_at_k(yva, probs, 20), _precision_at_k(yva, probs, 50), imp
+        return clf, round(auc, 4), _precision_at_k(yva, probs, 20), _precision_at_k(yva, probs, 50), imp, probs
 
-    pass_clf, pass_auc, pass_p20, pass_p50, pass_imp = _fit_one(yp_tr, yp_va)
-    corr_clf, corr_auc, corr_p20, corr_p50, corr_imp = _fit_one(yc_tr, yc_va)
+    pass_clf, pass_auc, pass_p20, pass_p50, pass_imp, _pass_probs_va = _fit_one(yp_tr, yp_va)
+    corr_clf, corr_auc, corr_p20, corr_p50, corr_imp, corr_probs_va = _fit_one(yc_tr, yc_va)
+    corr_cal = _calibrate_corr_threshold(yp_va, yc_va, corr_probs_va)
 
     saved = False
     model_path = out_dir / "brain_surrogate_prescreener.pkl"
@@ -1377,6 +1441,8 @@ def train_brain_surrogate_models(
             "corr_model": corr_clf,
             "pass_auc": pass_auc,
             "corr_auc": corr_auc,
+            "recommended_corr_threshold": corr_cal["recommended_corr_threshold"],
+            "corr_calibration": corr_cal,
             "chronological_split": {"train": int(cut), "val": int(len(X_arr) - cut)},
         }
         with tmp_p.open("wb") as fh:
@@ -1393,6 +1459,8 @@ def train_brain_surrogate_models(
             "corr_auc": corr_auc,
             "corr_p_at_20": corr_p20,
             "corr_p_at_50": corr_p50,
+            "recommended_corr_threshold": corr_cal["recommended_corr_threshold"],
+            "corr_calibration": corr_cal,
             "top_features_pass": pass_imp,
             "top_features_corr": corr_imp,
         }
@@ -1414,6 +1482,10 @@ def train_brain_surrogate_models(
         "corr_p_at_20": corr_p20,
         "corr_p_at_50": corr_p50,
         "corr_pos_rate_val": round(float(np.mean(yc_va)), 4),
+        "recommended_corr_threshold": corr_cal["recommended_corr_threshold"],
+        "val_corr_recall": corr_cal["val_corr_recall"],
+        "val_pass_fp_rate": corr_cal["val_pass_fp_rate"],
+        "corr_calibration": corr_cal,
         "top_features_pass": pass_imp,
         "top_features_corr": corr_imp,
     }
@@ -1447,11 +1519,21 @@ def score_alpha_with_surrogate(
         vec = np.array([[float(f_map.get(c, 0.0)) for c in cols]], dtype=np.float64)
         p_pass = float(art["pass_model"].predict_proba(vec)[0, 1]) if art.get("pass_model") is not None else 0.5
         p_corr = float(art["corr_model"].predict_proba(vec)[0, 1]) if art.get("corr_model") is not None else 0.0
+        raw_rec_thr = art.get("recommended_corr_threshold")
+        rec_thr_val: float | None = None
+        if raw_rec_thr is not None and not isinstance(raw_rec_thr, bool):
+            try:
+                _rf = float(raw_rec_thr)
+                if np.isfinite(_rf):
+                    rec_thr_val = round(_rf, 4)
+            except (TypeError, ValueError):
+                rec_thr_val = None
         return {
             "ok": True,
             "surrogate_active": True,
             "pass_prob": round(max(0.0, min(1.0, p_pass)), 4),
             "corr_risk_prob": round(max(0.0, min(1.0, p_corr)), 4),
+            "recommended_corr_threshold": rec_thr_val,
         }
     except Exception:
         return {"ok": False, "pass_prob": 0.5, "corr_risk_prob": 0.0, "surrogate_active": False}
