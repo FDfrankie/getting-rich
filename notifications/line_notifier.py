@@ -266,9 +266,9 @@ def record_pending_line_notice(
             return
         eff_cat = "biometrics_required" if is_bio_notice else str(category or "async")
         items.append({"at": now_tpe, "category": eff_cat, "text": trimmed})
-        _write_json_atomic(np, {"notices": items[-8:], "updated_at_taipei": datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")})
-    except Exception:
-        pass
+        _write_json_atomic(np, {"notices": items[-50:], "updated_at_taipei": datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")})
+    except Exception as _rec_exc:
+        _logger.debug("record_pending_line_notice skipped: %s", _rec_exc)
 
 
 def pop_pending_line_notices(state_dir: Path | None) -> list[dict[str, Any]]:
@@ -282,7 +282,8 @@ def pop_pending_line_notices(state_dir: Path | None) -> list[dict[str, Any]]:
         if valid:
             _write_json_atomic(np, {"notices": [], "cleared_at_taipei": datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")})
         return valid
-    except Exception:
+    except Exception as _pop_exc:
+        _logger.debug("pop_pending_line_notices skipped: %s", _pop_exc)
         return []
 
 

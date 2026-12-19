@@ -26,7 +26,8 @@ def _load_diag_module():
     return mod
 
 
-def test_p429_prod_corr_ind_emits_structural_decorrelation_and_risk_theme() -> None:
+def test_p429_prod_corr_ind_emits_structural_decorrelation_and_risk_theme(monkeypatch) -> None:
+    monkeypatch.setenv("BRAIN_UNLOCK_EXPERT", "true")
     assert _P429_PROD_CORR_RESCUE_AND_ELITE_PRIORITY is True
     muts = build_near_miss_rescue_mutations(
         "rank(fnd2_ebitda / assets)",

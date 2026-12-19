@@ -917,6 +917,17 @@ def _infer_pyramid_category(alpha: Mapping[str, Any]) -> str:
             for pat, mapped in _PYRAMID_EXPR_PREFIX_RULES:
                 if pat.search(expr):
                     return mapped
+            expr_low = expr.lower()
+            if any(tok in expr_low for tok in ("est_eps", "anl4_", "adj_net_income", "analyst")):
+                return "analyst"
+            if any(tok in expr_low for tok in ("fscore_", "model16", "composite_factor", "mdl")):
+                return "model"
+            if any(tok in expr_low for tok in ("fn_", "fnd", "operating_income", "cashflow", "assets", "liabilities", "bookvalue", "cogs", "ebitda", "debt", "equity", "allowance_for_doubtful_accounts", "accounts_receivable", "accounts_payable", "inventory", "depreciation", "amortization", "goodwill", "revenue", "net_income")):
+                return "fundamental"
+            if any(tok in expr_low for tok in ("implied_volatility", "historical_volatility", "pcr_oi", "breakeven")):
+                return "option"
+            if any(tok in expr_low for tok in ("beta_last_", "systematic_risk", "unsystematic_risk")):
+                return "risk"
             if _PYRAMID_PV_TOKEN_RE.search(expr):
                 return "pv"
     return "other"
@@ -1271,33 +1282,6 @@ def build_reserve_activation_and_port_plan(
         "cross_region_port_jobs_count": len(port_jobs),
         "cross_region_port_jobs": port_jobs,
     }
-
-
-def _infer_pyramid_category(record: Mapping[str, Any]) -> str:
-    raw = str(
-        record.get("category")
-        or record.get("dataset_category")
-        or record.get("domain")
-        or record.get("dataset_id")
-        or ""
-    ).strip().lower()
-    for k in ("fundamental", "analyst", "model", "option", "risk", "macro", "pv", "news", "social"):
-        if k in raw:
-            return "other" if k in ("news", "social") else k
-    expr_low = str(record.get("expression") or "").lower()
-    if any(tok in expr_low for tok in ("est_eps", "anl4_", "adj_net_income", "analyst")):
-        return "analyst"
-    if any(tok in expr_low for tok in ("fscore_", "model16", "composite_factor", "mdl")):
-        return "model"
-    if any(tok in expr_low for tok in ("fn_", "fnd", "operating_income", "cashflow", "assets", "liabilities", "bookvalue", "cogs", "ebitda", "debt", "equity", "allowance_for_doubtful_accounts", "accounts_receivable", "accounts_payable", "inventory", "depreciation", "amortization", "goodwill", "revenue", "net_income")):
-        return "fundamental"
-    if any(tok in expr_low for tok in ("implied_volatility", "historical_volatility", "pcr_oi", "breakeven")):
-        return "option"
-    if any(tok in expr_low for tok in ("beta_last_", "systematic_risk", "unsystematic_risk")):
-        return "risk"
-    if any(tok in expr_low for tok in ("returns", "close", "volume", "vwap", "high", "low")):
-        return "pv"
-    return "other"
 
 
 def compute_dynamic_slot_allocation(

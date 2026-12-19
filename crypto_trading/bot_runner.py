@@ -508,13 +508,23 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     except (TypeError, ValueError):
                         _parsed_px = 0.0
                     fill_price = _parsed_px if _parsed_px > 0.0 else float(current_price)
+                    actual_fill_qty = float(amount)
+                    if _filled_qty is not None:
+                        try:
+                            _fq_val = float(_filled_qty)
+                            if math.isfinite(_fq_val) and _fq_val > 0.0:
+                                actual_fill_qty = min(float(amount), _fq_val) if float(amount) > 0.0 else _fq_val
+                        except (TypeError, ValueError):
+                            actual_fill_qty = float(amount)
+                    is_partial_fill = actual_fill_qty + 1e-12 < float(amount)
                     self.last_order_info = res
+                    _fill_tag = "部分成交" if is_partial_fill else "成交"
                     self.log(
-                        f"⚡ [交易所委託成交] {order_side} {amount:.4f} {self.symbol} @ {fill_price:.2f} | 遠端 OrderID: {order_id} | 原因: {reason}"
+                        f"⚡ [交易所委託{_fill_tag}] {order_side} {actual_fill_qty:.4f}/{amount:.4f} {self.symbol} @ {fill_price:.2f} | 遠端 OrderID: {order_id} | 原因: {reason}"
                     )
 
                     _order_fee = self._compute_order_fee(
-                        fill_price * amount,
+                        fill_price * actual_fill_qty,
                         order_type=_exec_order_type,
                         post_only=prefer_maker,
                     )
@@ -523,10 +533,10 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         side=order_side,
                         order_type=_exec_order_type.upper(),
                         price=fill_price,
-                        amount=amount,
-                        status="FILLED",
+                        amount=actual_fill_qty,
+                        status="PARTIALLY_FILLED" if is_partial_fill else "FILLED",
                         exchange_order_id=order_id,
-                        cost=fill_price * amount,
+                        cost=fill_price * actual_fill_qty,
                         fee=_order_fee,
                         reason=reason,
                     )
@@ -536,7 +546,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         or (self.position_side == "LONG" and order_side == "SELL")
                         or (self.position_side == "SHORT" and order_side == "BUY")
                     ):
-                        close_amount = min(self.position, amount) if self.position > 0 else amount
+                        close_amount = min(self.position, actual_fill_qty) if self.position > 0 else actual_fill_qty
                         close_ratio = min(1.0, float(close_amount) / max(float(self.position), float(close_amount), 1e-12))
                         closed_entry_fee = float(getattr(self, "entry_fee_usdt", 0.0)) * close_ratio
                         gross_pnl = (
@@ -597,12 +607,12 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         self.balance_usdt -= _order_fee
                         new_side = "LONG" if order_side == "BUY" else "SHORT"
                         if self.position > 0 and self.position_side == new_side and self.entry_price > 0:
-                            new_total = self.position + amount
-                            self.entry_price = (self.position * self.entry_price + amount * fill_price) / new_total
+                            new_total = self.position + actual_fill_qty
+                            self.entry_price = (self.position * self.entry_price + actual_fill_qty * fill_price) / new_total
                             self.entry_fee_usdt = float(getattr(self, "entry_fee_usdt", 0.0)) + _order_fee
                             self.position = new_total
                         else:
-                            self.position += amount
+                            self.position += actual_fill_qty
                             self.position_side = new_side
                             self.entry_price = fill_price
                             self.entry_fee_usdt = _order_fee

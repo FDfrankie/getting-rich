@@ -1009,6 +1009,209 @@ def _build_labs_bridge_report(root: Path) -> str:
     return "\n".join(lines)
 
 
+def _format_staleness_min(path: Path) -> str:
+    if not path.is_file():
+        return "缺失"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return "讀取異常"
+    raw_ts = ""
+    if isinstance(raw, dict):
+        raw_ts = str(raw.get("updated_at_utc") or raw.get("timestamp") or "").strip()
+    if raw_ts:
+        try:
+            dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            mins = max(0.0, (datetime.now(timezone.utc) - dt).total_seconds() / 60.0)
+            return f"{mins:.1f}m"
+        except Exception as _ts_exc:
+            _logger.debug("staleness ts parse skipped for %s: %s", path.name, _ts_exc)
+    try:
+        age_m = max(0.0, (time.time() - path.stat().st_mtime) / 60.0)
+        return f"{age_m:.1f}m"
+    except OSError:
+        return "未知"
+
+
+def _get_master_pool_pending_total(proj_root: Path, state_dir: Path) -> int:
+    pool_dir = proj_root / "ai_tuned_alphas"
+    if not pool_dir.is_dir():
+        return 0
+    total = 0
+    master_p = pool_dir / "ai_tuned_batch_master.json"
+    if master_p.is_file():
+        total += _count_batch_candidates_fast(master_p, use_cache=True)
+    for bf in pool_dir.glob("ai_tuned_batch_20*.json"):
+        total += _count_batch_candidates_fast(bf, use_cache=True)
+    return total
+
+
+def _build_four_service_lights(proj_root: Path, state_dir: Path) -> dict[str, bool]:
+    miner_up = bool(_is_brain_miner_running())
+    if not miner_up:
+        pend_p = proj_root / "data_persistence" / "brain_pending_status.json"
+        if pend_p.is_file():
+            try:
+                miner_up = (time.time() - pend_p.stat().st_mtime) <= 900.0
+            except OSError:
+                miner_up = False
+    crypto_up = bool(_is_process_running("headless_crypto_bot"))
+    webhook_up = bool(_is_process_running("line_webhook_server"))
+    webui_up = bool(_is_process_running("web_ui"))
+    return {
+        "miner": miner_up,
+        "crypto": crypto_up,
+        "webhook": webhook_up,
+        "webui": webui_up,
+    }
+
+
+def _build_zero_quota_inbox_reply(proj_root: Path, state_dir: Path) -> str:
+    notices = pop_pending_line_notices(state_dir)
+    if not notices:
+        lights = _build_four_service_lights(proj_root, state_dir)
+        l_str = (
+            f"Miner {'🟢' if lights['miner'] else '🔴'}｜"
+            f"Crypto {'🟢' if lights['crypto'] else '🔴'}｜"
+            f"Webhook {'🟢' if lights['webhook'] else '🔴'}｜"
+            f"WebUI {'🟢' if lights['webui'] else '🔴'}"
+        )
+        pool_cnt = _get_master_pool_pending_total(proj_root, state_dir)
+        return (
+            "📭 目前無未讀告警\n"
+            f"• 4 大服務：{l_str}\n"
+            f"• AI 彈藥庫待測：{pool_cnt:,} 支"
+        )
+    ordered = list(reversed(notices))
+    grouped: dict[str, dict[str, Any]] = {}
+    group_order: list[str] = []
+    for n in ordered:
+        txt = str(n.get("text") or "").strip()
+        if not txt:
+            continue
+        at_s = str(n.get("at") or "").strip()
+        key = txt.splitlines()[0].strip()[:120]
+        if key not in grouped:
+            grouped[key] = {"at": at_s, "text": txt, "count": 1}
+            group_order.append(key)
+        else:
+            grouped[key]["count"] += 1
+    cap = 15
+    shown_keys = group_order[:cap]
+    overflow = max(0, len(group_order) - cap)
+    now_tpe = datetime.now(TAIPEI_TZ).strftime("%H:%M")
+    lines = [f"📬 免費收件匣 ({len(notices)} 則，去重後 {len(group_order)} 組｜{now_tpe} UTC+8)"]
+    for idx, k in enumerate(shown_keys, 1):
+        g = grouped[k]
+        cnt_tag = f" (x{g['count']})" if g["count"] > 1 else ""
+        head = g["text"].splitlines()[0].strip()[:160]
+        lines.append(f"{idx}. [{g['at'] or '--:--'}]{cnt_tag} {head}")
+    if overflow > 0:
+        lines.append(f"...其餘 {overflow} 組已摘要省略")
+    return "\n".join(lines)[:4800]
+
+
+def _build_service_health_report(proj_root: Path, state_dir: Path) -> str:
+    now_tpe = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M UTC+8")
+    lights = _build_four_service_lights(proj_root, state_dir)
+    dp = proj_root / "data_persistence"
+    brain_age = _format_staleness_min(dp / "brain_pending_status.json")
+    crypto_age = _format_staleness_min(dp / "crypto_bot_heartbeat.json")
+    cool = _is_auth_cooldown_active(state_dir)
+    cool_str = f"冷卻至 {cool}" if cool else "無冷卻"
+    pnl = _load_status_snapshot(proj_root, state_dir, "crypto_pnl_status.json")
+    hb = _load_status_snapshot(proj_root, state_dir, "crypto_bot_heartbeat.json")
+    ex = pnl.get("exchange") if isinstance(pnl.get("exchange"), dict) else {}
+    eq = ex.get("total_equity_usdt") or hb.get("total_equity_usdt")
+    open_pos = ex.get("open_positions") if isinstance(ex.get("open_positions"), list) else []
+    notional = 0.0
+    for p in open_pos:
+        if isinstance(p, dict):
+            try:
+                nv = abs(float(p.get("notional") or 0.0))
+                if nv <= 0.0:
+                    nv = abs(float(p.get("size") or p.get("contracts") or 0.0) * float(p.get("mark_price") or p.get("entry_price") or 0.0))
+                notional += nv
+            except (TypeError, ValueError):
+                continue
+    if notional <= 0.0 and isinstance(hb.get("symbols"), list):
+        for s in hb["symbols"]:
+            if isinstance(s, dict):
+                try:
+                    notional += abs(float(s.get("notional_usdt") or 0.0))
+                except (TypeError, ValueError):
+                    continue
+    lev_str = "0.00x"
+    try:
+        eq_f = float(eq) if eq is not None else 0.0
+        if eq_f > 0.0:
+            lev_str = f"{notional / eq_f:.2f}x"
+    except (TypeError, ValueError):
+        lev_str = "N/A"
+    pos_cnt = len(open_pos)
+    pool_cnt = _get_master_pool_pending_total(proj_root, state_dir)
+    return "\n".join([
+        f"🩺 4 大服務體檢 ({now_tpe})",
+        f"• Quant_BrainMiner：{'🟢 運行中' if lights['miner'] else '🔴 未運行'}（pending 延遲 {brain_age}）",
+        f"• Quant_CryptoBot：{'🟢 運行中' if lights['crypto'] else '🔴 未運行'}（heartbeat 延遲 {crypto_age}）",
+        f"• Quant_LineWebhook：{'🟢 運行中' if lights['webhook'] else '🔴 未運行'}",
+        f"• Quant_WebUI：{'🟢 運行中' if lights['webui'] else '🔴 未運行'}",
+        f"• BRAIN Auth：{cool_str}",
+        f"• Crypto 槓桿/持倉：{lev_str}｜{pos_cnt} 筆（名義 {notional:,.0f} USDT）",
+        f"• AI 彈藥庫待測：{pool_cnt:,} 支",
+        "• 指令：「重啟服務 <miner|crypto|webhook|webui|all>」",
+    ])
+
+
+def _trigger_targeted_service_restart(target: str, proj_root: Path, state_dir: Path) -> tuple[bool, str]:
+    t = str(target or "").strip().lower()
+    if t in ("all", "全部"):
+        try:
+            state_dir.mkdir(parents=True, exist_ok=True)
+            (state_dir / "crypto_restart_request.flag").write_text("LINE_RESTART_ALL", encoding="utf-8")
+        except OSError as _fe:
+            _logger.debug("crypto_restart_request.flag write failed: %s", _fe)
+        ok = bool(schedule_detached_full_restart(proj_root, include_crypto=False))
+        return ok, "🔄 已排程安全重啟全部服務（Crypto 透過 Watchdog 旗標平滑回收，不中斷進行中下單）。" if ok else "⚠️ 排程全部重啟失敗。"
+    if t in ("crypto", "cryptobot", "幣", "合約"):
+        try:
+            state_dir.mkdir(parents=True, exist_ok=True)
+            (state_dir / "crypto_restart_request.flag").write_text("LINE_RESTART_CRYPTO", encoding="utf-8")
+            return True, "🔄 已寫入 crypto_restart_request.flag，將由 Watchdog 安全回收重啟 Quant_CryptoBot（不中斷進行中下單）。"
+        except OSError as _ce:
+            return False, f"⚠️ 寫入 Crypto 重啟旗標失敗：{_ce}"
+    task_map = {
+        "miner": "Quant_BrainMiner",
+        "brain": "Quant_BrainMiner",
+        "webhook": "Quant_LineWebhook",
+        "line": "Quant_LineWebhook",
+        "webui": "Quant_WebUI",
+        "web": "Quant_WebUI",
+    }
+    task_name = task_map.get(t)
+    if not task_name:
+        return False, "⚠️ 未知服務名稱，可用：miner / crypto / webhook / webui / all。"
+    if os.name != "nt":
+        return True, f"🔄 已接受重啟請求：{task_name}（非 Windows 模擬環境）。"
+    try:
+        subprocess.Popen(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                f"Start-Sleep -Seconds 1; Stop-ScheduledTask -TaskName '{task_name}' -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; Start-ScheduledTask -TaskName '{task_name}'",
+            ],
+            creationflags=0x08000000,
+        )
+        return True, f"🔄 已在背景安全重啟 {task_name}。"
+    except Exception as _se:
+        return False, f"⚠️ 重啟 {task_name} 失敗：{_se}"
+
+
 def _build_status_report(root: Path, state_dir: Path) -> str:
     now_tpe = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M")
     auth = _load_json_safe(_auth_state_path(state_dir))
@@ -2013,10 +2216,35 @@ def handle_line_text_command(
             ok_menu = (rc == 0)
         except Exception:
             ok_menu = False
-        msg = "✅ 已更新 LINE 3x3 圖文選單（帳號進度／測試與推送），請重開聊天室確認。" if ok_menu else "⚠️ 更新 LINE 圖文選單失敗，請檢查 LINE_CHANNEL_ACCESS_TOKEN。"
+        msg = "✅ 已更新 LINE 3x3 圖文選單（服務體檢／領取通知／測試與推送），請重開聊天室確認。" if ok_menu else "⚠️ 更新 LINE 圖文選單失敗，請檢查 LINE_CHANNEL_ACCESS_TOKEN。"
         if reply_token:
             _replier_with_notices(reply_token, [msg])
         return {"ok": ok_menu, "action": "REFRESH_MENU", "message": msg}
+
+    if cmd in ("領取通知", "收件匣", "未讀", "未讀通知", "查結果") or low in ("inbox", "free", "unread"):
+        msg = _build_zero_quota_inbox_reply(proj_root, sdir)
+        if reply_token:
+            replier(reply_token, [msg])
+        return {"ok": True, "action": "FREE_REPLY_INBOX", "message": msg}
+
+    if cmd in ("服務體檢", "體檢", "系統體檢") or low in ("health", "service_health"):
+        msg = _build_service_health_report(proj_root, sdir)
+        if reply_token:
+            _replier_with_notices(reply_token, [msg])
+        return {"ok": True, "action": "SERVICE_HEALTH", "message": msg}
+
+    if cmd.startswith("重啟服務") or low.startswith("restart service"):
+        parts = cmd.split(maxsplit=1) if cmd.startswith("重啟服務") else cmd.split(maxsplit=2)[-1:]
+        tgt = parts[1].strip() if (cmd.startswith("重啟服務") and len(parts) > 1) else (parts[0].strip() if (not cmd.startswith("重啟服務") and parts and low != "restart service") else "")
+        if not tgt:
+            msg = "請指定要重啟的服務：重啟服務 <miner|crypto|webhook|webui|all>"
+            if reply_token:
+                _replier_with_notices(reply_token, [msg])
+            return {"ok": False, "action": "RESTART_SERVICE", "message": msg}
+        ok_rs, msg = _trigger_targeted_service_restart(tgt, proj_root, sdir)
+        if reply_token:
+            _replier_with_notices(reply_token, [msg])
+        return {"ok": ok_rs, "action": "RESTART_SERVICE", "target": tgt.lower(), "message": msg}
 
     if cmd in ("帳號進度", "顧問進度", "帳號狀態") or low in ("account", "progress"):
         from worldquant_brain.account_telemetry import (
@@ -2053,7 +2281,7 @@ def handle_line_text_command(
             _replier_with_notices(reply_token, [msg])
         return {"ok": True, "action": "ACCOUNT_PROGRESS", "message": msg}
 
-    if cmd in ("持倉與菁英", "持倉明細", "持倉", "菁英") or low in ("positions", "elites", "top"):
+    if cmd in ("持倉與菁英", "持倉明細", "持倉", "菁英", "菁英列表") or low in ("positions", "elites", "top"):
         msg = _build_positions_and_elites_report(proj_root, sdir)
         if reply_token:
             _replier_with_notices(reply_token, [msg])

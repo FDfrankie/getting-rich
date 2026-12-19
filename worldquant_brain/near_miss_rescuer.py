@@ -326,15 +326,80 @@ def build_near_miss_rescue_mutations(
                     "truncation": 0.05,
                 }
             )
+    if "CONCENTRATED_WEIGHT" in reason_u:
+        cw_expr = (
+            f"winsorize(rank(({expr})), std=3.0)"
+            if expr.lower().startswith("group_neutralize(")
+            else f"group_neutralize(winsorize(rank(({expr})), std=3.0), subindustry)"
+        )
+        out.append(
+            {
+                "strategy": "conc_weight_rank_trunc03",
+                "expression": cw_expr,
+                "truncation": 0.03,
+                "decay": 6,
+            }
+        )
+
+    if "LOW_DURATION" in reason_u:
+        out.append(
+            {
+                "strategy": "low_duration_decay12",
+                "expression": f"ts_decay_linear(winsorize(rank(({expr})), std=3.0), 12)",
+                "decay": 10,
+                "truncation": 0.04,
+            }
+        )
+
+    if ("IS_LADDER_SHARPE" in reason_u) or ("LOW_2Y_SHARPE" in reason_u):
+        if expr.lower().startswith("ts_decay_linear("):
+            ladder_expr = f"winsorize(rank(({expr})), std=3.0)"
+        else:
+            ladder_expr = f"winsorize(rank(ts_decay_linear(({expr}), 10)), std=3.0)"
+        out.append(
+            {
+                "strategy": "is_ladder_stabilize_decay10",
+                "expression": ladder_expr,
+                "decay": 8,
+                "truncation": 0.04,
+            }
+        )
+
     if (is_corr_fail or sh_val >= 1.45) and "vector_neut(" not in expr:
         out.append(
             {
                 "strategy": "corr_breaker_vneut",
-                "expression": f"vector_neut(({expr}), rank(returns))",
+                "expression": f"vector_neut(winsorize(rank(({expr})), std=3.0), rank(returns))",
+                "truncation": 0.04,
             }
         )
 
     return out
+
+
+def build_rescue_mutations(
+    expression: str,
+    *,
+    sharpe: float = 0.0,
+    fitness: float = 0.0,
+    turnover: float = 0.20,
+    fail_reason: str = "",
+    reason: str = "",
+    region: str = "USA",
+    current_neutralization: str = "",
+) -> list[dict[str, Any]]:
+    return build_near_miss_rescue_mutations(
+        expression,
+        sharpe=sharpe,
+        fitness=fitness,
+        turnover=turnover,
+        fail_reason=fail_reason or reason,
+        region=region,
+        current_neutralization=current_neutralization,
+    )
+
+
+build_rescue_variants = build_rescue_mutations
 
 
 def _extract_region_and_settings(settings_json: str | None, fallback_region: str = "USA") -> tuple[str, dict[str, Any]]:

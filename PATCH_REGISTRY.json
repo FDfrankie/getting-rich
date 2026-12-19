@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-19T08:07:56.801351+00:00",
-  "head_applied_patch": "P466",
-  "next_patch_id": 467,
+  "updated_at_utc": "2026-12-19T08:40:00Z",
+  "head_applied_patch": "P468",
+  "next_patch_id": 469,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v783_clean_quant.json.gz",
     "brain_ai_digest": "BRAIN_官方知識庫與研究紀錄/brain_quant_kb_ai_digest.json",
@@ -358,7 +358,8 @@
     "P440",
     "P445",
     "P451",
-    "P456"
+    "P456",
+    "P468"
   ],
   "pending_upgrade": null,
   "notes": "Consolidated P245-P287 + child-cancel split retry + gaussian/2X variants + pending pyramid tags + Crypto 20x leg USD SL & tail-vol guard + v230/v454/v675/v687 + Crypto v67 KB.",
@@ -526,10 +527,15 @@
       "id": "P450",
       "name": "crypto_ablation_ledger_reconciliation_brain_replay_gdoc_cleanup_silent_excepts_and_test_reconcile",
       "applied_at_utc": "2026-12-18T23:36:00.000000+00:00"
+    },
+    {
+      "id": "P468",
+      "name": "line_zero_quota_inbox_service_health_pool_consolidator_brain_ladder_and_crypto_partial_fill_fix",
+      "applied_at_utc": "2026-12-19T08:40:00.000000+00:00"
     }
   ],
-  "latest_patch_id": "P450",
-  "last_updated": "2026-12-18T23:36:00.000000+00:00",
+  "latest_patch_id": "P468",
+  "last_updated": "2026-12-19T08:40:00.000000+00:00",
   "kb_query_cli": "scripts/kb_pipeline.py",
   "ai_entry_rule": "Read AGENTS.md + docs/AI_DELTA.md first (<400 tokens), docs/QUANT_OPS_RUNBOOK.md when needed, and query KBs via python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",
   "patch_notes": {
@@ -555,7 +561,8 @@
     "P441": "Initialize 1.5% hard stop-loss floor immediately on Maker fill in crypto_trading/bot_runner.py (plus P431 meta_labeling/pyramider, P432 corr_immune/prescreen, P433 donchian/allocator net-carry).",
     "P442": "Consolidate v782+14,353-entry Survey+v67 (127,798 FTS5 docs, 4,098 seeds incl. 24 USA D0, 10,321 crypto rules), clean 22 duplicate survey files & 6 _staging installers & 3 orphan SQLite journals, replace dead fnd6_oancf in D0 with cashflow_op + FE22 gate, rebalance IND 4x->2x, queue 19 OLD_SIMULATION elites into afv2_queue, fix test_p429 tmp_path mkdir, and sync AGENTS.md/quant-handoff skill/C: mirror.",
     "P446": "Upgrade Web UI (Gold Consultant War Room /api/brain/war_room, USDT settlement & 4-strategy Risk Guardrail Card with 1.5% SL floor / 2.5x leverage / 8h funding / net carry, and FTS5 /api/kb/search), wire brain_quant_kb_ai_digest.json + 3 brain_quant_kb_shard_*.jsonl.gz shards into scripts/kb_pipeline.py (162,389 searchable docs, 4,075 seeds, 10,387 crypto rules), consolidate 250 ai_tuned_alphas files into ai_tuned_batch_master.json (56,082 pending, 249 archived) with cursor streaming fast-path in ai_tuned_pool_loader.py, and remove _staging/consolidate_ai_tuned_pool.py.",
-    "P450": "Multi-round Crypto 4h/15m Walk-Forward ablations (5 syms x 3 folds) confirming 4h Donchian min_er=0.24 + 1.5% SL floor + MAKER_FIRST beats alternatives and R4 crypto_lgbm SHADOW retrain (IC -0.0187, net Sharpe -2.174 -> locked SHADOW); Crypto ledger dedup + dynamic 1000-event exchange_income reconciliation in export_crypto_pnl_to_drive.py; BRAIN replay (65/80 unwrapped recent failures); deleted 6 .gdoc + 2 orphan SQLite journals; eliminated 69 silent except:pass across 7 core modules; reconciled 31 legacy test assertions."
+    "P450": "Multi-round Crypto 4h/15m Walk-Forward ablations (5 syms x 3 folds) confirming 4h Donchian min_er=0.24 + 1.5% SL floor + MAKER_FIRST beats alternatives and R4 crypto_lgbm SHADOW retrain (IC -0.0187, net Sharpe -2.174 -> locked SHADOW); Crypto ledger dedup + dynamic 1000-event exchange_income reconciliation in export_crypto_pnl_to_drive.py; BRAIN replay (65/80 unwrapped recent failures); deleted 6 .gdoc + 2 orphan SQLite journals; eliminated 69 silent except:pass across 7 core modules; reconciled 31 legacy test assertions.",
+    "P468": "LINE 3x3 Rich Menu refresh (1,1 服務體檢 / 1,2 領取通知 / 2,2 測試與推送) + Zero-Quota Reply Inbox + 4-service health & targeted restart + backward-compat 菁英列表 routing; idempotent scripts/consolidate_ai_tuned_pool.py (39->1 master, 66,492 pending); IS_LADDER_SHARPE decay10 stabilization + reason alias in near_miss_rescuer.py; fix afv2_queue queue_type query & TelemetryReader alias + GET /api/crypto/guardrails; fix partial-fill qty accounting for both close and open/add paths in crypto_trading/bot_runner.py; Prejudge ablation rejected min_er=0.30 (kept 0.24)."
   },
-  "updated_at_taipei": "2026-12-19 14:46:00+08:00"
+  "updated_at_taipei": "2026-12-19 16:40:00+08:00"
 }

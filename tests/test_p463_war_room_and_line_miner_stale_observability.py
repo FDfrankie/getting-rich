@@ -22,7 +22,7 @@ def test_p463_brain_panel_js_renders_miner_stale_and_master_total() -> None:
 
 def test_p463_line_status_report_flags_stale_brain_miner(monkeypatch, tmp_path: Path) -> None:
     dp = tmp_path / "data_persistence"
-    dp.mkdir(parents=True)
+    dp.mkdir(parents=True, exist_ok=True)
     stale_utc = (datetime.now(timezone.utc) - timedelta(minutes=65)).isoformat()
     (dp / "brain_pending_status.json").write_text(
         json.dumps(
@@ -43,6 +43,6 @@ def test_p463_line_status_report_flags_stale_brain_miner(monkeypatch, tmp_path: 
     monkeypatch.setattr(lbh, "_is_brain_miner_running", lambda: True)
     monkeypatch.setattr(lbh, "_load_brain_cookies_into_session", lambda _s: None)
 
-    report = lbh.build_status_report(tmp_path, tmp_path)
+    report = lbh._build_status_report(tmp_path, tmp_path)
     assert "🟡 停滯 (" in report
     assert "Miner 🟢 運行中" not in report

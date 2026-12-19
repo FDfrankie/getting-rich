@@ -20,11 +20,11 @@ def test_rich_menu_keeps_7_original_replaces_only_2(tmp_path: Path) -> None:
         (1, 0, "即時狀態"),
         (2, 0, "收益報表"),
         (0, 1, "套用全部補包並重啟"),
-        (1, 1, "補包清單"),
+        (1, 1, "服務體檢"),
         (2, 1, "平滑重啟"),
         (0, 2, "任務清單"),
-        (1, 2, "帳號進度"),
-        (2, 2, "菁英列表"),
+        (1, 2, "領取通知"),
+        (2, 2, "測試與推送"),
     ]
     actual = [(c[0], c[1], c[5]) for c in rm_mod.BUTTON_CELLS]
     assert actual == expected

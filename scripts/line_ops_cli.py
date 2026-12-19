@@ -45,10 +45,10 @@ BUTTON_CELLS: list[tuple[int, int, tuple[int, int, int], str, str, str]] = [
     (1, 0, (52, 152, 219), "即時狀態", "Live Status / Queue", "即時狀態"),
     (2, 0, (243, 156, 18), "收益報表", "BRAIN / Crypto PnL", "收益報表"),
     (0, 1, (26, 188, 156), "套用全部補包並重啟", "Apply All + Restart", "套用全部補包並重啟"),
-    (1, 1, (99, 102, 241), "補包清單", "Staging Installers", "補包清單"),
+    (1, 1, (99, 102, 241), "服務體檢", "4-Service Health", "服務體檢"),
     (2, 1, (155, 89, 182), "平滑重啟", "Safe Miner Restart", "平滑重啟"),
     (0, 2, (16, 185, 129), "任務清單", "OWNER_INBOX Queue", "任務清單"),
-    (1, 2, (245, 158, 11), "帳號進度", "Consultant / Gap", "帳號進度"),
+    (1, 2, (245, 158, 11), "領取通知", "Free Reply Inbox", "領取通知"),
     (2, 2, (56, 189, 248), "測試與推送", "Pytest + Git Push", "測試與推送"),
 ]
 

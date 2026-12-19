@@ -10,12 +10,13 @@ from scripts import line_ops_cli
 def test_rich_menu_buttons_replaced_with_account_and_elite() -> None:
     titles = [cell[3] for cell in line_ops_cli.BUTTON_CELLS]
     send_texts = [cell[5] for cell in line_ops_cli.BUTTON_CELLS]
-    assert "帳號進度" in titles
-    assert "菁英列表" in titles
+    assert "領取通知" in titles
+    assert "服務體檢" in titles
     assert "今日已提交" not in titles
     assert "Labs 橋接" not in titles
-    assert "帳號進度" in send_texts
-    assert "菁英列表" in send_texts
+    assert "領取通知" in send_texts
+    assert "服務體檢" in send_texts
+    assert "測試與推送" in send_texts
     assert line_ops_cli.RICH_MENU_SPEC["name"] == "QuantOps_P369"
 
 

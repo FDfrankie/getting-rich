@@ -11,7 +11,7 @@ def test_rich_menu_spec_has_9_non_overlapping_buttons() -> None:
     assert RICH_MENU_SPEC["name"] == "QuantOps_P369"
     assert len(areas) == 9
     texts = [a["action"]["text"] for a in areas]
-    for expected in ("Persona 驗證", "即時狀態", "收益報表", "套用全部補包並重啟", "補包清單", "平滑重啟", "任務清單", "帳號進度", "菁英列表"):
+    for expected in ("Persona 驗證", "即時狀態", "收益報表", "套用全部補包並重啟", "服務體檢", "平滑重啟", "任務清單", "領取通知", "測試與推送"):
         assert expected in texts
     for a in areas:
         b = a["bounds"]

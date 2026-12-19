@@ -653,9 +653,21 @@ class TelemetryReaderMixin:
                         for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
                     }
                     if "afv2_queue" in tables:
-                        row = conn.execute(
-                            "SELECT COUNT(*) FROM afv2_queue WHERE stage='STAGE2_FULL_PROMOTE' AND status='PENDING'"
-                        ).fetchone()
+                        q_cols = {
+                            str(r[1])
+                            for r in conn.execute("PRAGMA table_info(afv2_queue)").fetchall()
+                            if len(r) > 1
+                        }
+                        if "queue_type" in q_cols:
+                            row = conn.execute(
+                                "SELECT COUNT(*) FROM afv2_queue WHERE queue_type IN ('STAGE2_FULL_PROMOTE', 'FULL_PROMOTE') AND status='PENDING'"
+                            ).fetchone()
+                        elif "stage" in q_cols:
+                            row = conn.execute(
+                                "SELECT COUNT(*) FROM afv2_queue WHERE stage IN ('STAGE2_FULL_PROMOTE', 'FULL_PROMOTE') AND status='PENDING'"
+                            ).fetchone()
+                        else:
+                            row = None
                         stage2_queued = int(row[0] or 0) if row else 0
                     if "ai_tuned_ingest_history" in tables:
                         row_all = conn.execute("SELECT COUNT(*) FROM ai_tuned_ingest_history").fetchone()
@@ -944,3 +956,6 @@ class TelemetryReaderMixin:
                 "count": 0,
                 "results": [],
             }
+
+
+TelemetryReader = TelemetryReaderMixin
