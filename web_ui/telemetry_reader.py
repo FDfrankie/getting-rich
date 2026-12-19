@@ -1221,6 +1221,47 @@ class TelemetryReaderMixin:
         except OSError as exc:
             _logger.debug("get_brain_forensics surrogate stat warning: %s", exc)
 
+        srm_health: dict[str, Any] = {
+            "circuit_breaker": {},
+            "circuit_breaker_open_count": 0,
+            "ev_queue_pending": 0,
+            "ev_queue_negative": 0,
+            "superalpha_baskets_count": 0,
+        }
+        try:
+            cb_p = state_dir / "miner_circuit_breaker.json"
+            if cb_p.is_file():
+                cb_raw = json.loads(cb_p.read_text(encoding="utf-8", errors="ignore"))
+                subs = cb_raw.get("submodules") if isinstance(cb_raw, dict) else {}
+                if isinstance(subs, dict):
+                    srm_health["circuit_breaker"] = subs
+                    srm_health["circuit_breaker_open_count"] = sum(
+                        1 for v in subs.values() if isinstance(v, dict) and str(v.get("status") or "").upper() == "OPEN"
+                    )
+        except Exception as cb_exc:
+            _logger.debug("get_brain_forensics circuit_breaker read warning: %s", cb_exc)
+        try:
+            evq_p = state_dir / "ev_priority_queue.db"
+            if evq_p.is_file():
+                ev_conn = _sq3.connect(f"file:{evq_p}?mode=ro", uri=True, timeout=2.0)
+                try:
+                    r_p = ev_conn.execute("SELECT COUNT(*) FROM ev_priority_queue WHERE status = 'PENDING'").fetchone()
+                    r_n = ev_conn.execute("SELECT COUNT(*) FROM negative_hypotheses").fetchone()
+                    srm_health["ev_queue_pending"] = int(r_p[0] or 0) if r_p else 0
+                    srm_health["ev_queue_negative"] = int(r_n[0] or 0) if r_n else 0
+                finally:
+                    ev_conn.close()
+        except Exception as ev_exc:
+            _logger.debug("get_brain_forensics ev_priority_queue read warning: %s", ev_exc)
+        try:
+            sa_p = dp / "superalpha_basket_candidates.json"
+            if sa_p.is_file():
+                sa_raw = json.loads(sa_p.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(sa_raw, dict):
+                    srm_health["superalpha_baskets_count"] = len(sa_raw.get("baskets") or [])
+        except Exception as sa_exc:
+            _logger.debug("get_brain_forensics superalpha read warning: %s", sa_exc)
+
         payload_out = {
             "success": True,
             "pyramid_filled": int(pyr_raw.get("filled_pyramids") or sum(1 for c in pyramid_matrix if c["filled"])),
@@ -1231,6 +1272,7 @@ class TelemetryReaderMixin:
             "region_funnel_24h": region_funnel_24h,
             "funnel_24h": funnel_24h,
             "surrogate_model": sur_info,
+            "srm_health": srm_health,
             "continuous_feedback": {
                 "updated_at_utc": fb_updated,
                 "recommended_corr_threshold": fb_brain.get("recommended_corr_threshold"),
@@ -1351,6 +1393,30 @@ class TelemetryReaderMixin:
             _logger.debug("get_crypto_portfolio_overview continuous_feedback read warning: %s", exc)
         fb_crypto = fb_state.get("crypto") if isinstance(fb_state.get("crypto"), dict) else {}
 
+        exec_drift: dict[str, Any] = {
+            "matched_orders": 0,
+            "avg_fee_bps": 0.0,
+            "is_mean_bps": 0.0,
+            "is_p95_bps": 0.0,
+            "alerts": [],
+        }
+        try:
+            dr_p = dp / "execution_drift_report.json"
+            if dr_p.is_file():
+                dr_raw = json.loads(dr_p.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(dr_raw, dict):
+                    is_top = dr_raw.get("implementation_shortfall") if isinstance(dr_raw.get("implementation_shortfall"), dict) else {}
+                    is_sub = is_top.get("implementation_shortfall") if isinstance(is_top.get("implementation_shortfall"), dict) else {}
+                    exec_drift = {
+                        "matched_orders": int(is_top.get("matched_orders") or 0),
+                        "avg_fee_bps": float(is_top.get("avg_fee_bps") or 0.0),
+                        "is_mean_bps": float(is_sub.get("mean_bps") or 0.0),
+                        "is_p95_bps": float(is_sub.get("p95_bps") or 0.0),
+                        "alerts": list(is_top.get("alerts") or []),
+                    }
+        except Exception as dr_exc:
+            _logger.debug("get_crypto_portfolio_overview execution_drift read warning: %s", dr_exc)
+
         profiles = list(approved.get("profiles") or [])
         payload_out = {
             "success": True,
@@ -1359,6 +1425,7 @@ class TelemetryReaderMixin:
             "whitelist_profiles": profiles,
             "pairwise_correlation": corr.get("pairwise_correlation") or {},
             "portfolio_summary": corr.get("portfolio_summary") or {},
+            "execution_drift": exec_drift,
             "continuous_feedback": {
                 "updated_at_utc": str(fb_state.get("updated_at_utc") or ""),
                 "symbol_risk_multipliers": dict(fb_crypto.get("symbol_risk_multipliers") or {}),

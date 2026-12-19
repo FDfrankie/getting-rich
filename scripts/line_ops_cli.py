@@ -10,6 +10,8 @@ Cloudflare Quick Tunnel webhook synchronization into one canonical CLI:
   python -B scripts/line_ops_cli.py tunnel
 """
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import argparse
 import atexit
@@ -171,8 +173,8 @@ def run_rich_menu() -> int:
             old_id = str(old_rm.get("richMenuId") or "")
             if old_id and old_id != rm_id and str(old_rm.get("name") or "").startswith("QuantOps_"):
                 _rich_menu_api(f"https://api.line.me/v2/bot/richmenu/{old_id}", token, method="DELETE")
-    except Exception:
-        pass
+    except Exception as _srm_exc:
+        _logger.debug("Suppressed %s at line_ops_cli.py:%d: %s", type(_srm_exc).__name__, 176, _srm_exc)
     print(json.dumps({"ok": True, "richMenuId": rm_id, "name": RICH_MENU_SPEC["name"]}, indent=2))
     return 0
 
@@ -391,8 +393,8 @@ def sync_line_webhook_endpoint(
 def _persist_state(state_dir: Path, payload: dict) -> None:
     try:
         atomic_write_json(state_dir / "line_tunnel_state.json", payload, indent=2, ensure_ascii=False)
-    except Exception:
-        pass
+    except Exception as _srm_exc:
+        _logger.debug("Suppressed %s at line_ops_cli.py:%d: %s", type(_srm_exc).__name__, 396, _srm_exc)
 
 
 class _TunnelHealthHandler(BaseHTTPRequestHandler):
@@ -448,8 +450,8 @@ def _terminate_child(proc: subprocess.Popen | None) -> None:
     except Exception:
         try:
             proc.kill()
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at line_ops_cli.py:%d: %s", type(_srm_exc).__name__, 453, _srm_exc)
 
 
 def run_tunnel() -> int:

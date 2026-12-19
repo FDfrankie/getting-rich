@@ -6,6 +6,7 @@ import math
 import os
 import re
 import sqlite3
+import threading
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -87,7 +88,7 @@ def _utc_now_iso() -> str:
 
 def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
+    tmp_path = path.with_suffix(path.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
     tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     os.replace(tmp_path, path)
 
@@ -578,7 +579,7 @@ def build_superalpha_basket_candidates(
     max_weight: float = 0.25,
 ) -> Dict[str, Any]:
     vp = Path(vault_path)
-    data = json.loads(vp.read_text(encoding="utf-8"))
+    data = json.loads(vp.read_text(encoding="utf-8-sig"))
     reserve = list(data.get("consultant_reserve") or [])
     submitted = list(data.get("submitted") or [])
     bronze = list(data.get("bronze_submittable_worst_first") or [])

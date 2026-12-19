@@ -20,7 +20,7 @@ if str(BASE_DIR) not in sys.path:
 from worldquant_brain.ai_tuned_pool_loader import compute_candidate_ev_score
 from worldquant_brain.d0_and_ast_engine import ASTFamilyPruner, SQLiteEVPriorityQueue, skeleton_hash
 from worldquant_brain.fastexpr_linter import lint_fastexpr
-from worldquant_brain.local_alpha_prescreener import score_alpha_with_surrogate
+from worldquant_brain.local_alpha_prescreener import resolve_effective_corr_threshold, score_alpha_with_surrogate
 from worldquant_brain.pre_sim_guard import PreSimSevenGateGuard
 
 _SHARD_FILES = (
@@ -110,11 +110,26 @@ def _infer_region_and_delay(rec: Dict[str, Any], expr: str) -> Tuple[str, int]:
     return region, delay
 
 
+_REGION_UNIVERSE_MAP: Dict[str, str] = {
+    "USA": "TOP3000",
+    "GLB": "TOP3000",
+    "EUR": "TOP2500",
+    "JPN": "TOP1600",
+    "ASI": "MINVOL1M",
+    "CHN": "TOP2000U",
+    "AMR": "TOP600",
+    "IND": "TOP500",
+    "GBR": "TOP500",
+    "DEU": "TOP300",
+}
+
+
 def _default_settings(region: str, delay: int) -> Dict[str, Any]:
+    reg_u = str(region or "USA").strip().upper()
     return {
         "instrumentType": "EQUITY",
-        "region": region,
-        "universe": "TOP3000" if region == "USA" else ("TOP1200" if region in ("EUR", "JPN") else "TOP500"),
+        "region": reg_u,
+        "universe": _REGION_UNIVERSE_MAP.get(reg_u, "TOP500"),
         "delay": delay,
         "decay": 4,
         "neutralization": "SUBINDUSTRY",
@@ -123,7 +138,7 @@ def _default_settings(region: str, delay: int) -> Dict[str, Any]:
         "unitHandling": "VERIFY",
         "nanHandling": "ON",
         "language": "FASTEXPR",
-        "maxTrade": "ON" if region in ("ASI", "JPN") else "OFF",
+        "maxTrade": "ON" if reg_u in ("ASI", "JPN", "CHN") else "OFF",
     }
 
 
@@ -190,11 +205,14 @@ def run_kb_hypothesis_factory(
     pruner = ASTFamilyPruner(max_similarity=max_ast_similarity)
     seeded_failures = 0
     if fb_path.is_file():
-        fb = json.loads(fb_path.read_text(encoding="utf-8"))
-        fail_exprs = [str(r.get("expression") or "") for r in fb.get("recent_failures") or [] if r.get("expression")]
-        seeded_failures = pruner.seed_failed(fail_exprs, prefix="FB")
+        try:
+            fb = json.loads(fb_path.read_text(encoding="utf-8-sig"))
+            fail_exprs = [str(r.get("expression") or "") for r in (fb.get("recent_failures") or []) if isinstance(r, dict) and r.get("expression")]
+            seeded_failures = pruner.seed_failed(fail_exprs, prefix="FB")
+        except (OSError, ValueError):
+            seeded_failures = 0
 
-    guard = PreSimSevenGateGuard(vault_path=vp_path, feedback_path=fb_path) if (vp_path.is_file() or fb_path.is_file()) else PreSimSevenGateGuard()
+    guard = PreSimSevenGateGuard(vault_path=vp_path, feedback_path=fb_path)
     queue = SQLiteEVPriorityQueue(qdb)
 
     class_counts: Counter[str] = Counter()
@@ -250,9 +268,10 @@ def run_kb_hypothesis_factory(
             sr = score_alpha_with_surrogate(expr, region=region, dataset_id="kb_unified", delay=delay)
             pp = float(sr.get("pass_prob") or 0.0)
             cr = float(sr.get("corr_risk_prob") or 0.0)
-            if cr >= max_corr_risk:
+            eff_corr_thr = resolve_effective_corr_threshold(max_corr_risk, sr)
+            if eff_corr_thr > 0.0 and cr >= eff_corr_thr:
                 reject_counts["SURROGATE_CORR_HIGH"] += 1
-                queue.record_negative(hyp_id, "KB_FACTORY", "SURROGATE_CORR_HIGH", expression=expr, region=region, detail={"pass_prob": pp, "corr_risk_prob": cr})
+                queue.record_negative(hyp_id, "KB_FACTORY", "SURROGATE_CORR_HIGH", expression=expr, region=region, detail={"pass_prob": pp, "corr_risk_prob": cr, "eff_corr_thr": eff_corr_thr})
                 continue
 
             pdef = 1.6 if region != "USA" else (1.5 if delay == 0 else 0.7)

@@ -8,6 +8,8 @@ Security invariants:
 - Never modifies `.env`, SQLite DBs, `BRAIN_AUTO_SUBMIT_ENABLED`, or `live_order_entry_approved`.
 """
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import json
 import math
@@ -37,8 +39,8 @@ def _load_json(path: Path, default: Any) -> Any:
     try:
         if path.exists():
             return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        pass
+    except Exception as _srm_exc:
+        _logger.debug("Suppressed %s at line_remote_ops.py:%d: %s", type(_srm_exc).__name__, 42, _srm_exc)
     return default
 
 
@@ -168,8 +170,8 @@ def _deliver_reply_first(
             rep = replier(reply_token, [out_msg])
             if not (isinstance(rep, dict) and rep.get("ok") is False):
                 return "reply"
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at line_remote_ops.py:%d: %s", type(_srm_exc).__name__, 173, _srm_exc)
     try:
         res_p = pusher(out_msg)
     except Exception:
@@ -178,8 +180,8 @@ def _deliver_reply_first(
         try:
             from notifications.line_notifier import record_pending_line_notice
             record_pending_line_notice(None, out_msg, category="remote_ops")
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at line_remote_ops.py:%d: %s", type(_srm_exc).__name__, 183, _srm_exc)
     return "push"
 
 
@@ -350,8 +352,8 @@ def _sync_patch_registries(proj_root: Path, patch_name: str, *, ok: bool, test_s
                 scope="LINE/AutoPatch",
                 summary=f"{patch_name} applied ({test_summary or 'ok'})",
             )
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at line_remote_ops.py:%d: %s", type(_srm_exc).__name__, 355, _srm_exc)
 
 
 def _resolve_installer_root_flag(target_path: Path) -> str:
@@ -742,8 +744,8 @@ def handle_remote_ops_command(
                     reply_state["used"] = True
                 try:
                     replier(reply_token, [slow_msg])
-                except Exception:
-                    pass
+                except Exception as _srm_exc:
+                    _logger.debug("Suppressed %s at line_remote_ops.py:%d: %s", type(_srm_exc).__name__, 747, _srm_exc)
 
             _p364_hold = max(10.0, min(52.0, float(os.getenv("LINE_REPLY_HOLD_SECONDS", "24") or "24")))
             _p364_r = "P364_REPLY_HOLD_45S"
@@ -842,8 +844,8 @@ def handle_remote_ops_command(
                     test_reply_state["used"] = True
                 try:
                     replier(reply_token, ["🧪 單元測試執行中（較耗時），完成後將回報結果；若無推播額度可點「查結果」或傳「ok」免額度查看成功／失敗！"])
-                except Exception:
-                    pass
+                except Exception as _srm_exc:
+                    _logger.debug("Suppressed %s at line_remote_ops.py:%d: %s", type(_srm_exc).__name__, 847, _srm_exc)
 
             test_timer = threading.Timer(20.0, _send_test_progress)
             test_timer.daemon = True
@@ -915,8 +917,8 @@ def handle_remote_ops_command(
                     tp_reply_state["used"] = True
                 try:
                     replier(reply_token, ["🧪 正在執行 pytest 驗證，通過後將自動安全 git commit & push；完成後會回報結果！"])
-                except Exception:
-                    pass
+                except Exception as _srm_exc:
+                    _logger.debug("Suppressed %s at line_remote_ops.py:%d: %s", type(_srm_exc).__name__, 920, _srm_exc)
 
             tp_timer = threading.Timer(20.0, _send_tp_progress)
             tp_timer.daemon = True

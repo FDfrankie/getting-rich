@@ -289,6 +289,10 @@ class MultiSymbolBotManager:
         above_principal: bool = False,
         allow_pyramid_leverage: bool = False,
         slot_key: str | None = None,
+        daily_drawdown_pct: float | None = None,
+        max_daily_dd_pct: float = 0.03,
+        avg_pairwise_corr: float | None = None,
+        execution_drift_summary: dict[str, Any] | None = None,
     ) -> PortfolioAllocationDecision:
         _bots_vals = list(self.bots.values())
         _n_bots = max(1, len(_bots_vals))
@@ -310,6 +314,13 @@ class MultiSymbolBotManager:
         _sym_bot = (self.bots.get(slot_key) if slot_key else None) or self.bots.get(symbol)
         total_eq = max(_avg_eq, self._bot_mark_equity(_sym_bot, mark_prices)) if (allow_pyramid_leverage and _sym_bot is not None) else _avg_eq
         self.portfolio_allocator.update_equity(total_eq)
+        if not is_reduce_only and daily_drawdown_pct is not None and float(daily_drawdown_pct) >= float(max_daily_dd_pct):
+            return PortfolioAllocationDecision(
+                allowed=False,
+                symbol=symbol,
+                approved_notional_usdt=0.0,
+                reason=f"DAILY_DD_BREAKER({float(daily_drawdown_pct):.4f}>={float(max_daily_dd_pct):.4f})",
+            )
         scaled_req = float(requested_notional_usdt)
         if not is_reduce_only:
             try:
@@ -317,6 +328,27 @@ class MultiSymbolBotManager:
                 scaled_req *= load_symbol_feedback_multiplier(symbol)
             except Exception as _fb_exc:
                 _logger.debug("continuous feedback multiplier skipped for %s: %s", symbol, _fb_exc)
+            if avg_pairwise_corr is not None and float(avg_pairwise_corr) >= 0.75:
+                scaled_req *= 0.60
+                _logger.info("[CORR_SPIKE_DELEVERAGE] %s avg_corr=%.3f -> 0.60x", symbol, float(avg_pairwise_corr))
+            _drift = execution_drift_summary
+            if _drift is None and not os.getenv("PYTEST_CURRENT_TEST"):
+                try:
+                    import json as _json
+                    from pathlib import Path as _Path
+                    _dp_p = _Path(__file__).resolve().parents[1] / "data_persistence" / "execution_drift_report.json"
+                    if _dp_p.is_file():
+                        _raw_dr = _json.loads(_dp_p.read_text(encoding="utf-8"))
+                        _is_blk = (_raw_dr.get("implementation_shortfall") or {}).get("implementation_shortfall") or {}
+                        _drift = {"mean_bps": _is_blk.get("mean_bps", 0.0), "p95_bps": _is_blk.get("p95_bps", 0.0)}
+                except Exception as _dr_exc:
+                    _logger.debug("execution_drift_report read skipped: %s", _dr_exc)
+            if isinstance(_drift, dict):
+                _d_mean = float(_drift.get("mean_bps") or 0.0)
+                _d_p95 = float(_drift.get("p95_bps") or 0.0)
+                if _d_mean > 10.0 or _d_p95 > 30.0:
+                    scaled_req *= 0.75
+                    _logger.info("[EXEC_DRIFT_GUARD] %s mean_bps=%.2f p95_bps=%.2f -> 0.75x Maker-tight", symbol, _d_mean, _d_p95)
         if not is_reduce_only and realized_ann_vol is not None and realized_ann_vol > 1e-6:
             vol_mult = max(0.25, min(1.50, float(target_ann_vol) / float(realized_ann_vol)))
             scaled_req *= vol_mult

@@ -3,11 +3,14 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+_GUARD_LOCK = threading.Lock()
 
 
 def _default_state_dir() -> Path:
@@ -23,7 +26,7 @@ def _default_state_dir() -> Path:
 
 def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
+    tmp_path = path.with_suffix(path.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
     raw = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     tmp_path.write_text(raw, encoding="utf-8", newline="\n")
     os.replace(tmp_path, path)
@@ -75,8 +78,9 @@ def record_structured_crash(
     if extra:
         event["extra"] = dict(extra)
     events_path = target_dir / "miner_crash_events.jsonl"
-    with events_path.open("a", encoding="utf-8", newline="\n") as fh:
-        fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+    with _GUARD_LOCK:
+        with events_path.open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(event, ensure_ascii=False) + "\n")
     breaker = SubmoduleCircuitBreaker(
         state_dir=target_dir,
         trip_threshold=trip_threshold,
@@ -123,41 +127,43 @@ class SubmoduleCircuitBreaker:
         now_ts: Optional[float] = None,
     ) -> Dict[str, Any]:
         ts = float(now_ts if now_ts is not None else time.time())
-        data = self._load()
-        entry = dict(data["submodules"].get(submodule) or {})
-        count = int(entry.get("consecutive_failures") or 0) + 1
-        total = int(entry.get("total_failures") or 0) + 1
-        entry["consecutive_failures"] = count
-        entry["total_failures"] = total
-        entry["last_failure_epoch"] = round(ts, 3)
-        entry["last_failure_utc"] = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
-        entry["last_error_type"] = type(exc).__name__ if exc is not None else entry.get("last_error_type", "")
-        entry["last_reason"] = (reason or (str(exc) if exc is not None else ""))[:400]
-        if count >= self.trip_threshold:
-            open_until = ts + self.cooldown_sec
-            entry["status"] = "OPEN"
-            entry["open_until_epoch"] = round(open_until, 3)
-            entry["open_until_utc"] = datetime.fromtimestamp(open_until, tz=timezone.utc).isoformat().replace("+00:00", "Z")
-            entry["trip_count"] = int(entry.get("trip_count") or 0) + 1
-        else:
-            entry["status"] = "CLOSED"
-        data["submodules"][submodule] = entry
-        self._save(data)
-        return entry
+        with _GUARD_LOCK:
+            data = self._load()
+            entry = dict(data["submodules"].get(submodule) or {})
+            count = int(entry.get("consecutive_failures") or 0) + 1
+            total = int(entry.get("total_failures") or 0) + 1
+            entry["consecutive_failures"] = count
+            entry["total_failures"] = total
+            entry["last_failure_epoch"] = round(ts, 3)
+            entry["last_failure_utc"] = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+            entry["last_error_type"] = type(exc).__name__ if exc is not None else entry.get("last_error_type", "")
+            entry["last_reason"] = (reason or (str(exc) if exc is not None else ""))[:400]
+            if count >= self.trip_threshold:
+                open_until = ts + self.cooldown_sec
+                entry["status"] = "OPEN"
+                entry["open_until_epoch"] = round(open_until, 3)
+                entry["open_until_utc"] = datetime.fromtimestamp(open_until, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+                entry["trip_count"] = int(entry.get("trip_count") or 0) + 1
+            else:
+                entry["status"] = "CLOSED"
+            data["submodules"][submodule] = entry
+            self._save(data)
+            return entry
 
     def record_success(self, submodule: str, now_ts: Optional[float] = None) -> Dict[str, Any]:
         ts = float(now_ts if now_ts is not None else time.time())
-        data = self._load()
-        entry = dict(data["submodules"].get(submodule) or {})
-        entry["consecutive_failures"] = 0
-        entry["status"] = "CLOSED"
-        entry["open_until_epoch"] = 0.0
-        entry["open_until_utc"] = ""
-        entry["last_success_epoch"] = round(ts, 3)
-        entry["last_success_utc"] = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
-        data["submodules"][submodule] = entry
-        self._save(data)
-        return entry
+        with _GUARD_LOCK:
+            data = self._load()
+            entry = dict(data["submodules"].get(submodule) or {})
+            entry["consecutive_failures"] = 0
+            entry["status"] = "CLOSED"
+            entry["open_until_epoch"] = 0.0
+            entry["open_until_utc"] = ""
+            entry["last_success_epoch"] = round(ts, 3)
+            entry["last_success_utc"] = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+            data["submodules"][submodule] = entry
+            self._save(data)
+            return entry
 
     def is_open(self, submodule: str, now_ts: Optional[float] = None) -> bool:
         ts = float(now_ts if now_ts is not None else time.time())

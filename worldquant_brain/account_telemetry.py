@@ -1,4 +1,6 @@
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import json
 import math
@@ -290,13 +292,13 @@ def refresh_brain_account_telemetry(
     }
     try:
         _write_json_atomic(drive_path, payload)
-    except Exception:
-        pass
+    except Exception as _srm_exc:
+        _logger.debug("Suppressed %s at account_telemetry.py:%d: %s", type(_srm_exc).__name__, 295, _srm_exc)
     if local_path is not None:
         try:
             _write_json_atomic(local_path, payload)
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at account_telemetry.py:%d: %s", type(_srm_exc).__name__, 300, _srm_exc)
     return payload
 
 

@@ -1294,6 +1294,14 @@ def extract_alpha_surrogate_features(
         "ds_is_pv": float(1.0 if ("pv" in ds_l or ds_l == "unknown") else 0.0),
         "ds_hash": float(int(_hlib.md5(ds_l.encode("utf-8")).hexdigest()[:6], 16) % 997) / 997.0,
     }
+    is_usa = 1.0 if reg_u == "USA" else 0.0
+    is_d0 = 1.0 if int(delay) == 0 else 0.0
+    feats["has_ortho_and_norm"] = float(feats["has_neut"] * has_outer_wr)
+    feats["is_usa"] = is_usa
+    feats["is_d0"] = is_d0
+    feats["usa_d0"] = is_usa * is_d0
+    feats["op_per_field"] = round(float(tot_ops) / float(max(1, field_count)), 4)
+    feats["depth_per_op"] = round(float(feats["ast_depth"]) / float(max(1, tot_ops)), 4)
     for op in _SURROGATE_OPS:
         feats[f"op_{op}"] = float(low.count(f"{op}("))
     for r_code in _SURROGATE_REGIONS:
@@ -1477,19 +1485,82 @@ def train_brain_surrogate_models(
         y_corr_list.append(1 if is_corr_fail else 0)
         corr_checked_mask.append(bool(is_corr_checked))
 
+    from collections import Counter as _Counter
+    _stop_toks = {
+        "industry", "subindustry", "sector", "market", "country", "exchange", "std", "driver",
+        "gaussian", "uniform", "cauchy", "true", "false", "nan", "hump", "target_tvr", "lag",
+        "rettype", "filter", "scale", "range", "buckets", "sigma", "k",
+    }
+    tok_sets: list[set[str]] = [
+        {t for t in _SURROGATE_TOKEN_RE.findall(str(expr or "").lower()) if t not in _stop_toks and len(t) >= 3}
+        for expr, *_ in rows
+    ]
+
     X_df = pd.DataFrame(feat_rows).fillna(0.0)
     cols = list(X_df.columns)
+    base_corr_drop = {"has_ortho_and_norm", "is_usa", "is_d0", "usa_d0", "op_per_field", "depth_per_op"}
+    corr_cols = [c for c in cols if c not in base_corr_drop]
     X_arr = X_df.to_numpy(dtype=np.float64)
+    X_corr_arr = X_df[corr_cols].to_numpy(dtype=np.float64)
     y_pass = np.asarray(y_pass_list, dtype=np.int32)
     y_corr_all = np.asarray(y_corr_list, dtype=np.int32)
     checked_arr = np.asarray(corr_checked_mask, dtype=bool)
 
     cut = max(40, min(len(X_arr) - 20, int(len(X_arr) * float(train_frac))))
-    X_tr, X_va = X_arr[:cut], X_arr[cut:]
     yp_tr, yp_va = y_pass[:cut], y_pass[cut:]
     reg_va = reg_list[cut:]
 
-    def _fit_one(xtr, ytr, xva, yva):
+    prior_w = 10.0
+    reg_prior_w = 20.0
+    p_fail_c: _Counter[tuple[str, str]] = _Counter()
+    p_all_c: _Counter[tuple[str, str]] = _Counter()
+    p_reg_f: _Counter[str] = _Counter()
+    p_reg_a: _Counter[str] = _Counter()
+    g_f = 0.0
+    g_a = 0.0
+    tr_rate_rows = np.zeros((cut, 3), dtype=np.float64)
+    for i in range(cut):
+        g_prior = (g_f + 2.0) / (g_a + 10.0)
+        r_i = reg_list[i]
+        r_prior = (p_reg_f[r_i] + reg_prior_w * g_prior) / (p_reg_a[r_i] + reg_prior_w)
+        ts_i = tok_sets[i]
+        if ts_i:
+            rates = [(p_fail_c[(r_i, t)] + prior_w * r_prior) / (p_all_c[(r_i, t)] + prior_w) for t in ts_i]
+            tr_rate_rows[i, 0] = max(rates)
+            tr_rate_rows[i, 1] = float(np.mean(rates))
+        else:
+            tr_rate_rows[i, 0] = r_prior
+            tr_rate_rows[i, 1] = r_prior
+        tr_rate_rows[i, 2] = r_prior
+        yv = float(y_pass[i])
+        g_f += yv
+        g_a += 1.0
+        p_reg_f[r_i] += yv
+        p_reg_a[r_i] += 1.0
+        for t in ts_i:
+            p_all_c[(r_i, t)] += 1.0
+            p_fail_c[(r_i, t)] += yv
+
+    g_prior_end = (g_f + 2.0) / (g_a + 10.0)
+    va_rate_rows = np.zeros((len(X_arr) - cut, 3), dtype=np.float64)
+    for off, i in enumerate(range(cut, len(X_arr))):
+        r_i = reg_list[i]
+        r_prior = (p_reg_f[r_i] + reg_prior_w * g_prior_end) / (p_reg_a[r_i] + reg_prior_w)
+        ts_i = tok_sets[i]
+        if ts_i:
+            rates = [(p_fail_c[(r_i, t)] + prior_w * r_prior) / (p_all_c[(r_i, t)] + prior_w) for t in ts_i]
+            va_rate_rows[off, 0] = max(rates)
+            va_rate_rows[off, 1] = float(np.mean(rates))
+        else:
+            va_rate_rows[off, 0] = r_prior
+            va_rate_rows[off, 1] = r_prior
+        va_rate_rows[off, 2] = r_prior
+
+    pass_cols = list(cols) + ["tok_max_rate_tr", "tok_mean_rate_tr", "reg_rate_tr"]
+    X_tr = np.column_stack([X_arr[:cut], tr_rate_rows])
+    X_va = np.column_stack([X_arr[cut:], va_rate_rows])
+
+    def _fit_one(xtr, ytr, xva, yva, col_names):
         if len(xtr) < 20 or len(xva) < 10 or len(np.unique(ytr)) < 2 or len(np.unique(yva)) < 2:
             return None, 0.5, 0.0, 0.0, [], None
         try:
@@ -1507,7 +1578,7 @@ def train_brain_surrogate_models(
             )
             clf.fit(xtr, ytr)
             probs = np.asarray(clf.predict_proba(xva)[:, 1], dtype=np.float64)
-            imp = sorted(zip(cols, [float(v) for v in clf.feature_importances_]), key=lambda kv: -kv[1])[:12]
+            imp = sorted(zip(col_names, [float(v) for v in clf.feature_importances_]), key=lambda kv: -kv[1])[:12]
         except Exception:
             clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=500, C=0.5, random_state=42))
             clf.fit(xtr, ytr)
@@ -1516,11 +1587,11 @@ def train_brain_surrogate_models(
         auc = float(roc_auc_score(yva, probs))
         return clf, round(auc, 4), _precision_at_k(yva, probs, 20), _precision_at_k(yva, probs, 50), imp, probs
 
-    pass_clf, pass_auc, pass_p20, pass_p50, pass_imp, pass_probs_va = _fit_one(X_tr, yp_tr, X_va, yp_va)
+    pass_clf, pass_auc, pass_p20, pass_p50, pass_imp, pass_probs_va = _fit_one(X_tr, yp_tr, X_va, yp_va, pass_cols)
     pass_brier, pass_ece = _compute_brier_and_ece(yp_va, pass_probs_va)
     pass_reg_metrics = _regional_metrics(yp_va, pass_probs_va, reg_va)
 
-    X_chk = X_arr[checked_arr]
+    X_chk = X_corr_arr[checked_arr]
     yc_chk = y_corr_all[checked_arr]
     reg_chk = [reg_list[i] for i, m in enumerate(checked_arr) if m]
     corr_conditional_used = len(X_chk) >= 80 and len(np.unique(yc_chk)) >= 2
@@ -1529,7 +1600,7 @@ def train_brain_surrogate_models(
         Xc_tr, Xc_va = X_chk[:c_cut], X_chk[c_cut:]
         yc_tr, yc_va = yc_chk[:c_cut], yc_chk[c_cut:]
         reg_c_va = reg_chk[c_cut:]
-        corr_clf, corr_auc, corr_p20, corr_p50, corr_imp, corr_probs_va = _fit_one(Xc_tr, yc_tr, Xc_va, yc_va)
+        corr_clf, corr_auc, corr_p20, corr_p50, corr_imp, corr_probs_va = _fit_one(Xc_tr, yc_tr, Xc_va, yc_va, corr_cols)
         corr_cal = _calibrate_corr_threshold(
             (yc_va == 0).astype(np.int32),
             yc_va,
@@ -1544,12 +1615,23 @@ def train_brain_surrogate_models(
         corr_pos_val = round(float(np.mean(yc_va)), 4)
     else:
         yc_tr_f, yc_va_f = y_corr_all[:cut], y_corr_all[cut:]
-        corr_clf, corr_auc, corr_p20, corr_p50, corr_imp, corr_probs_va = _fit_one(X_tr, yc_tr_f, X_va, yc_va_f)
+        corr_clf, corr_auc, corr_p20, corr_p50, corr_imp, corr_probs_va = _fit_one(X_corr_arr[:cut], yc_tr_f, X_corr_arr[cut:], yc_va_f, corr_cols)
         corr_cal = _calibrate_corr_threshold(yp_va, yc_va_f, corr_probs_va)
         corr_brier, corr_ece = _compute_brier_and_ece(yc_va_f, corr_probs_va)
         corr_reg_metrics = _regional_metrics(yc_va_f, corr_probs_va, reg_va)
         corr_train_n, corr_val_n = int(cut), int(len(X_arr) - cut)
         corr_pos_val = round(float(np.mean(yc_va_f)), 4)
+
+    pass_rate_stats = {
+        "prior_w": prior_w,
+        "reg_prior_w": reg_prior_w,
+        "g_f": float(g_f),
+        "g_a": float(g_a),
+        "reg_f": {str(k): float(v) for k, v in p_reg_f.items()},
+        "reg_a": {str(k): float(v) for k, v in p_reg_a.items()},
+        "tok_f": {f"{k[0]}|{k[1]}": float(v) for k, v in p_fail_c.items() if p_all_c[k] >= 2.0},
+        "tok_a": {f"{k[0]}|{k[1]}": float(v) for k, v in p_all_c.items() if v >= 2.0},
+    }
 
     saved = False
     model_path = out_dir / "brain_surrogate_prescreener.pkl"
@@ -1558,6 +1640,9 @@ def train_brain_surrogate_models(
         tmp_p = model_path.with_suffix(".pkl.tmp")
         art = {
             "feature_columns": cols,
+            "pass_feature_columns": pass_cols,
+            "corr_feature_columns": corr_cols,
+            "pass_rate_stats": pass_rate_stats,
             "pass_model": pass_clf,
             "corr_model": corr_clf,
             "pass_auc": pass_auc,
@@ -1664,10 +1749,40 @@ def score_alpha_with_surrogate(
             _SURROGATE_CACHE["mtime"] = mt
         art = _SURROGATE_CACHE["artifact"]
         cols = art["feature_columns"]
+        pass_cols = art.get("pass_feature_columns") or cols
+        corr_cols = art.get("corr_feature_columns") or cols
         f_map = extract_alpha_surrogate_features(expression, region, dataset_id, delay)
-        vec = np.array([[float(f_map.get(c, 0.0)) for c in cols]], dtype=np.float64)
-        p_pass = float(art["pass_model"].predict_proba(vec)[0, 1]) if art.get("pass_model") is not None else 0.5
-        p_corr = float(art["corr_model"].predict_proba(vec)[0, 1]) if art.get("corr_model") is not None else 0.0
+        prs = art.get("pass_rate_stats")
+        if isinstance(prs, dict) and "tok_max_rate_tr" in pass_cols:
+            reg_u = str(region or "USA").strip().upper() or "USA"
+            pw = float(prs.get("prior_w", 10.0))
+            rpw = float(prs.get("reg_prior_w", 20.0))
+            gf = float(prs.get("g_f", 0.0))
+            ga = float(prs.get("g_a", 0.0))
+            g_prior = (gf + 2.0) / (ga + 10.0)
+            rf = float((prs.get("reg_f") or {}).get(reg_u, 0.0))
+            ra = float((prs.get("reg_a") or {}).get(reg_u, 0.0))
+            r_prior = (rf + rpw * g_prior) / (ra + rpw)
+            stop_toks = {
+                "industry", "subindustry", "sector", "market", "country", "exchange", "std", "driver",
+                "gaussian", "uniform", "cauchy", "true", "false", "nan", "hump", "target_tvr", "lag",
+                "rettype", "filter", "scale", "range", "buckets", "sigma", "k",
+            }
+            tok_set = {t for t in _SURROGATE_TOKEN_RE.findall(str(expression or "").lower()) if t not in stop_toks and len(t) >= 3}
+            tok_f = prs.get("tok_f") or {}
+            tok_a = prs.get("tok_a") or {}
+            if tok_set:
+                rates = [(float(tok_f.get(f"{reg_u}|{t}", 0.0)) + pw * r_prior) / (float(tok_a.get(f"{reg_u}|{t}", 0.0)) + pw) for t in tok_set]
+                f_map["tok_max_rate_tr"] = max(rates)
+                f_map["tok_mean_rate_tr"] = float(np.mean(rates))
+            else:
+                f_map["tok_max_rate_tr"] = r_prior
+                f_map["tok_mean_rate_tr"] = r_prior
+            f_map["reg_rate_tr"] = r_prior
+        vec_pass = np.array([[float(f_map.get(c, 0.0)) for c in pass_cols]], dtype=np.float64)
+        vec_corr = np.array([[float(f_map.get(c, 0.0)) for c in corr_cols]], dtype=np.float64)
+        p_pass = float(art["pass_model"].predict_proba(vec_pass)[0, 1]) if art.get("pass_model") is not None else 0.5
+        p_corr = float(art["corr_model"].predict_proba(vec_corr)[0, 1]) if art.get("corr_model") is not None else 0.0
         raw_rec_thr = art.get("recommended_corr_threshold")
         rec_thr_val: float | None = None
         if raw_rec_thr is not None and not isinstance(raw_rec_thr, bool):

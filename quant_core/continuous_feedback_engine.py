@@ -473,6 +473,30 @@ def run_continuous_feedback_cycle(
         )
     if eff_scope in ("all", "crypto"):
         payload["crypto"] = run_crypto_feedback_cycle(root, st_dir)
+        try:
+            from crypto_trading.execution_drift_monitor import atomic_write_drift_report, compute_implementation_shortfall
+
+            sys_db = st_dir / "system_state.db"
+            if sys_db.is_file():
+                drift_rep = compute_implementation_shortfall(sys_db)
+                if drift_rep.get("ok"):
+                    is_stats = drift_rep.get("implementation_shortfall") or {}
+                    payload["crypto"]["execution_drift"] = {
+                        "matched_orders": int(drift_rep.get("matched_orders") or 0),
+                        "avg_fee_bps": float(drift_rep.get("avg_fee_bps") or 0.0),
+                        "is_mean_bps": float(is_stats.get("mean_bps") or 0.0),
+                        "is_p95_bps": float(is_stats.get("p95_bps") or 0.0),
+                        "total_exec_drag_bps": float(drift_rep.get("total_exec_drag_bps") or 0.0),
+                        "alerts": list(drift_rep.get("alerts") or []),
+                        "updated_at_utc": str(drift_rep.get("updated_at_utc") or now_utc),
+                    }
+                    if not dry_run:
+                        atomic_write_drift_report(
+                            root / "data_persistence" / "execution_drift_report.json",
+                            {"implementation_shortfall": drift_rep},
+                        )
+        except Exception as _drift_exc:
+            _logger.debug("execution_drift_monitor feedback skipped: %s", _drift_exc)
 
     if not dry_run:
         state_path.parent.mkdir(parents=True, exist_ok=True)

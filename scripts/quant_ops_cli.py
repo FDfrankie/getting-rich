@@ -525,9 +525,28 @@ def run_kb_factory(argv: list[str] | None = None) -> int:
     return kb_factory_main(argv)
 
 
+def run_superalpha_baskets(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build diversified SuperAlpha basket candidates from qualified vault")
+    parser.add_argument("--vault", default=str(BASE_DIR / "data_persistence" / "qualified_alpha_formulas_vault.json"))
+    parser.add_argument("--out", default=str(BASE_DIR / "data_persistence" / "superalpha_basket_candidates.json"))
+    parser.add_argument("--basket-size", type=int, default=8)
+    parser.add_argument("--num-baskets", type=int, default=3)
+    args = parser.parse_args(argv)
+    from worldquant_brain.d0_and_ast_engine import build_superalpha_basket_candidates
+
+    res = build_superalpha_basket_candidates(
+        args.vault,
+        out_path=args.out,
+        basket_size=args.basket_size,
+        num_baskets=args.num_baskets,
+    )
+    print(json.dumps({"ok": True, "out": args.out, "pool_counts": res.get("pool_counts"), "basket_count": len(res.get("baskets") or [])}, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    commands = ("manifest", "verify", "package", "inspect-sims", "survey-sync", "delta", "reconcile-ledger", "portfolio-analysis", "feedback-loop", "kb-factory")
+    commands = ("manifest", "verify", "package", "inspect-sims", "survey-sync", "delta", "reconcile-ledger", "portfolio-analysis", "feedback-loop", "kb-factory", "superalpha-baskets")
     if not raw or raw[0] not in commands:
         parser = argparse.ArgumentParser(description="Antigravity Quant Unified Ops CLI")
         parser.add_argument("command", choices=commands)
@@ -552,6 +571,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_feedback_loop(rest)
     if sub == "kb-factory":
         return run_kb_factory(rest)
+    if sub == "superalpha-baskets":
+        return run_superalpha_baskets(rest)
     return run_survey_sync(rest)
 
 

@@ -3045,21 +3045,59 @@ class AlphaFactoryV2:
         *,
         batch_size: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Build a dedicated homogeneous USA TOP3000 delay=0 (pv + fundamental) Stage-1 batch."""
+        """Build a dedicated homogeneous USA TOP3000 delay=0 (pv + fundamental + option) Stage-1 batch."""
         lim = int(batch_size or self.batch_size)
         d0_map: dict[str, Sequence[str]] = {
             str(ds): list(flds)
             for ds, flds in (datasets_fields or {}).items()
-            if _infer_dataset_category(ds) in ("pv", "fundamental") and flds
+            if _infer_dataset_category(ds) in ("pv", "fundamental", "option") and flds
         }
         if not d0_map:
             d0_map = {"pv1": ["close", "open", "high", "low", "volume", "vwap", "returns", "cap", "adv20"]}
-        return self._build_stage1_discovery_batch(
+        base_batch = self._build_stage1_discovery_batch(
             "USA",
             d0_map,
             batch_size=lim,
             forced_delay=0,
         )
+        try:
+            from worldquant_brain.d0_and_ast_engine import generate_usa_d0_candidates
+
+            engine_cands = generate_usa_d0_candidates(limit=18)
+            existing_exprs = {str(it.get("expression") or "").strip() for it in base_batch if isinstance(it, Mapping)}
+            merged: list[dict[str, Any]] = []
+            for cand in engine_cands:
+                if len(merged) >= lim:
+                    break
+                expr = str(cand.get("expression") or "").strip()
+                if not expr or expr in existing_exprs:
+                    continue
+                existing_exprs.add(expr)
+                sett = dict(cand.get("settings") or {})
+                sett["region"] = "USA"
+                sett["delay"] = 0
+                sett.setdefault("universe", "TOP3000")
+                sett["simulationMode"] = "QUICK"
+                merged.append({
+                    "expression": expr,
+                    "settings": sett,
+                    "dataset_id": str(cand.get("dataset_id") or f"{cand.get('theme', 'pv')}_d0"),
+                    "stage": "STAGE1",
+                    "archetype": f"USA_D0_{str(cand.get('theme') or 'pv').upper()}",
+                    "_afv2_managed": True,
+                    "_d0_engine": True,
+                })
+            if merged:
+                need = max(0, lim - len(merged))
+                if need > 0:
+                    for it in base_batch:
+                        if len(merged) >= lim:
+                            break
+                        merged.append(it)
+                return merged[:lim]
+        except Exception as _d0_exc:
+            _logger.debug("USA D0 engine candidate merge skipped: %s", _d0_exc)
+        return base_batch
 
     def ingest_results(self, results: Iterable[Mapping[str, Any]]) -> dict[str, int]:
         """Process completed simulation results, quarantine broken datasets, release 429 hashes, and promote winners."""

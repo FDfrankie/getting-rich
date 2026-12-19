@@ -5,6 +5,8 @@ Lightweight standalone HTTP server for LINE Messaging API Webhook (`/line/webhoo
 Pair with `cloudflared tunnel --url http://127.0.0.1:8788` so LINE can reach your local PC securely.
 """
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import json
 import math
@@ -90,8 +92,8 @@ class LineWebhookHandler(BaseHTTPRequestHandler):
             parsed = urlparse(origin)
             if parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost") and parsed.port is not None and not parsed.path and not parsed.query:
                 return origin
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at line_webhook_server.py:%d: %s", type(_srm_exc).__name__, 95, _srm_exc)
         return _DEFAULT_CORS_ORIGIN
 
     def _send_cors_headers(self) -> None:

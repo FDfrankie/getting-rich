@@ -4,6 +4,7 @@ import json
 import math
 import os
 import sqlite3
+import threading
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -89,7 +90,10 @@ def compute_implementation_shortfall(
     dp = Path(db_path)
     if not dp.exists():
         return {"ok": False, "error": f"db_not_found:{dp}", "matched_orders": 0}
-    conn = sqlite3.connect(str(dp), timeout=15.0)
+    try:
+        conn = sqlite3.connect(f"file:{dp.as_posix()}?mode=ro", uri=True, timeout=5.0)
+    except sqlite3.OperationalError:
+        conn = sqlite3.connect(str(dp), timeout=5.0)
     conn.row_factory = sqlite3.Row
     try:
         tables = {
@@ -185,7 +189,19 @@ def compute_implementation_shortfall(
 
         gross_abs = 0.0
         if "trade_logs" in tables:
-            t_rows = conn.execute("SELECT pnl FROM trade_logs WHERE pnl IS NOT NULL").fetchall()
+            t_cols = {
+                str(c[1]).lower()
+                for c in conn.execute("PRAGMA table_info(trade_logs)").fetchall()
+                if c and len(c) > 1 and c[1]
+            }
+            clauses = ["pnl IS NOT NULL"]
+            if "action" in t_cols:
+                clauses.append("UPPER(COALESCE(action, '')) LIKE 'CLOSE%'")
+            if "reason" in t_cols:
+                clauses.append("LOWER(COALESCE(reason, '')) != 'unit_test'")
+            if "exchange_order_id" in t_cols:
+                clauses.append("UPPER(COALESCE(exchange_order_id, '')) NOT LIKE 'PAPER_%'")
+            t_rows = conn.execute(f"SELECT pnl FROM trade_logs WHERE {' AND '.join(clauses)}").fetchall()
             gross_abs = sum(abs(float(r["pnl"])) for r in t_rows if float(r["pnl"]) != 0.0)
         fee_to_gross = (total_fee / gross_abs) if gross_abs > 0 else None
         if fee_to_gross is not None and fee_to_gross > fee_ratio_alert:
@@ -215,6 +231,6 @@ def compute_implementation_shortfall(
 def atomic_write_drift_report(out_path: Path | str, payload: Dict[str, Any]) -> None:
     p = Path(out_path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + f".{os.getpid()}.tmp")
+    tmp = p.with_suffix(p.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     os.replace(tmp, p)

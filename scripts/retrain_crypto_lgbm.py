@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """CLI runner to retrain SHADOW-only crypto_lgbm weights when stale (>7 days)."""
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import argparse
 import json
@@ -24,8 +26,8 @@ def _sanitize_json(obj: Any) -> Any:
     if hasattr(obj, "item") and callable(getattr(obj, "item")):
         try:
             obj = obj.item()
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at retrain_crypto_lgbm.py:%d: %s", type(_srm_exc).__name__, 29, _srm_exc)
     if obj is None or isinstance(obj, (bool, str, int)):
         return obj
     if isinstance(obj, Path):
@@ -35,8 +37,8 @@ def _sanitize_json(obj: Any) -> Any:
     if hasattr(obj, "isoformat") and callable(getattr(obj, "isoformat")):
         try:
             return obj.isoformat()
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at retrain_crypto_lgbm.py:%d: %s", type(_srm_exc).__name__, 40, _srm_exc)
     if isinstance(obj, float):
         return obj if math.isfinite(obj) else None
     if isinstance(obj, dict):

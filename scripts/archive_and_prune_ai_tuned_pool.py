@@ -1,4 +1,6 @@
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import argparse
 import json
@@ -71,8 +73,8 @@ def _load_ingested_hashes(repo_root: Path, db_path: Path | None = None) -> set[s
         try:
             resolved = Path(resolve_sqlite_path("ALPHA_VAULT_DB_PATH", "alpha_vault.db", repo_root / "data_persistence" / "alpha_vault.db"))
             candidates.append(resolved)
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at archive_and_prune_ai_tuned_pool.py:%d: %s", type(_srm_exc).__name__, 76, _srm_exc)
         local_default = repo_root / "data_persistence" / "alpha_vault.db"
         if local_default not in candidates:
             candidates.append(local_default)

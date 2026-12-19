@@ -6,6 +6,8 @@ worldquant_brain/labs_recipe_transpiler.py (P271)
 and permanent deduplication in data_persistence/labs_ingested_recipes.json.
 """
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import json
 import math
@@ -313,8 +315,8 @@ def _load_registry(root: Path) -> dict[str, Any]:
                                 }
                 data.setdefault("batches", [])
                 return data
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at labs_recipe_transpiler.py:%d: %s", type(_srm_exc).__name__, 318, _srm_exc)
     return {"recipes": {}, "batches": []}
 
 

@@ -24,6 +24,7 @@ from crypto_trading.strategies.fib_condprob_kline_strategy import FibCondProbKLi
 from crypto_trading.strategies.institutional_alpha_router import InstitutionalAlphaRouter
 from crypto_trading.strategies.regime_adaptive_router import RegimeAdaptiveRouter
 from crypto_trading.strategies.vol_squeeze_funding_strategy import VolSqueezeFundingStrategy
+from crypto_trading.strategies.vol_target_tsmom_strategy import VolTargetTSMOMStrategy
 from scripts.backtest_crypto_usdt_walkforward import WalkForwardMetrics, simulate_walkforward_oos
 
 TZ_TAIPEI = timezone(timedelta(hours=8))
@@ -362,6 +363,10 @@ def build_strategy_for_profile(
         strat, fee, slip, mode = InstitutionalAlphaRouter(timeframe=timeframe, fee_roundtrip=0.00036, maker_mode=True), 0.00018, 0.00003, "MAKER_BNB"
     elif key in ("vol_squeeze_funding", "vol_squeeze") or key.startswith("vol_squeeze_funding_"):
         strat, fee, slip, mode = VolSqueezeFundingStrategy(timeframe=timeframe), (0.00035 if maker_mode else 0.0005), (0.00010 if maker_mode else 0.00015), ("MAKER_ENTRY_TAKER_SL" if maker_mode else "TAKER")
+    elif key in ("vol_target_tsmom", "vt_tsmom") or key.startswith("vol_target_tsmom_") or key.startswith("vt_tsmom_"):
+        lb = 240 if timeframe == "4h" else (60 if timeframe == "1d" else 120)
+        vw = 90 if timeframe == "4h" else (20 if timeframe == "1d" else 60)
+        strat, fee, slip, mode = VolTargetTSMOMStrategy(timeframe=timeframe, lookback_bars=lb, vol_window_bars=vw), (0.00035 if maker_mode else 0.0005), (0.00010 if maker_mode else 0.00015), ("MAKER_ENTRY_TAKER_SL" if maker_mode else "TAKER")
     else:
         raise ValueError(f"Unknown pre-judge strategy profile: {profile}")
     if use_meta_filter and symbol:

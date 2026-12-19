@@ -15,6 +15,8 @@ Optional .env tuning:
     LINE_MONTHLY_QUOTA_CAP=190              # Hard cap below 200/month free Messaging API tier
 """
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import json
 import math
@@ -174,8 +176,8 @@ def send_line_push_message(
         err_body = ""
         try:
             err_body = exc.read().decode("utf-8", errors="replace")[:300]
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at line_notifier.py:%d: %s", type(_srm_exc).__name__, 179, _srm_exc)
         code = int(getattr(exc, "code", 0))
         err_str = f"HTTP {code}: {err_body}"
         _record_line_push_health(ok=False, status_code=code, error=err_str)
@@ -213,8 +215,8 @@ def _record_line_push_health(
             "updated_at_taipei": now_tpe,
         }
         _write_json_atomic(hp, rec)
-    except Exception:
-        pass
+    except Exception as _srm_exc:
+        _logger.debug("Suppressed %s at line_notifier.py:%d: %s", type(_srm_exc).__name__, 218, _srm_exc)
 
 
 def record_pending_line_notice(
@@ -299,8 +301,8 @@ def get_line_push_health_banner(state_dir: Path | None) -> str:
         code = int(rec.get("status_code") or 0)
         if code:
             return f"⚠️ LINE 主動推播近期失敗 (HTTP {code})，背景結果已暫存，將由免費回覆自動帶出。"
-    except Exception:
-        pass
+    except Exception as _srm_exc:
+        _logger.debug("Suppressed %s at line_notifier.py:%d: %s", type(_srm_exc).__name__, 304, _srm_exc)
     return ""
 
 

@@ -11,6 +11,8 @@ Autonomous Windows-native OCR bridge for Amazon DCV BRAIN Labs.
 - Tries Win32 PrintWindow first; automatically falls back to DWM desktop ImageGrab in the same cycle.
 """
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import argparse
 import ctypes
@@ -32,8 +34,8 @@ for _stream in (sys.stdout, sys.stderr):
     if _stream is not None and hasattr(_stream, "reconfigure"):
         try:
             _stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at labs_ocr_bridge.py:%d: %s", type(_srm_exc).__name__, 37, _srm_exc)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
@@ -291,8 +293,8 @@ def _prepare_image_for_ocr(img: Any, *, upscale: float = 2.0, max_width: int = 4
             img = img.resize((int(round(w * scale)), int(round(h * scale))), resampling)
     try:
         img = ImageEnhance.Contrast(img).enhance(1.15)
-    except Exception:
-        pass
+    except Exception as _srm_exc:
+        _logger.debug("Suppressed %s at labs_ocr_bridge.py:%d: %s", type(_srm_exc).__name__, 296, _srm_exc)
     return img
 
 
@@ -306,8 +308,8 @@ def capture_hwnd_printwindow(hwnd: int, out_path: Path) -> bool:
     gdi32 = ctypes.windll.gdi32
     try:
         user32.SetProcessDPIAware()
-    except Exception:
-        pass
+    except Exception as _srm_exc:
+        _logger.debug("Suppressed %s at labs_ocr_bridge.py:%d: %s", type(_srm_exc).__name__, 311, _srm_exc)
 
     rect = wintypes.RECT()
     if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
@@ -461,8 +463,8 @@ def post_recipes_to_ingest(
         err_txt = ""
         try:
             err_txt = exc.read().decode("utf-8", errors="replace")[:300]
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at labs_ocr_bridge.py:%d: %s", type(_srm_exc).__name__, 466, _srm_exc)
         return {"ok": False, "status_code": int(getattr(exc, "code", 0)), "error": err_txt or str(exc)}
 
 

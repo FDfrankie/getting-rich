@@ -1,4 +1,6 @@
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import json
 import re
@@ -39,8 +41,8 @@ def append_ai_delta(
             akb = reg.get("active_kb") if isinstance(reg.get("active_kb"), dict) else {}
             active_brain = Path(str(akb.get("brain") or "")).name
             active_crypto = Path(str(akb.get("crypto") or "")).name
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at ai_delta.py:%d: %s", type(_srm_exc).__name__, 44, _srm_exc)
 
     existing_rows: list[tuple[str, str, str, str]] = []
     if delta_path.is_file():

@@ -523,7 +523,7 @@ def dedup_and_filter_dispatch_batch(
                 dropped += 1
                 continue
 
-        is_rescue = stage_u in ("STAGE2_FULL_PROMOTE", "NEAR_MISS_RESCUE", "AI_TUNED_RESCUE") or bool(item.get("job_id"))
+        is_rescue = stage_u in ("STAGE2_FULL_PROMOTE", "NEAR_MISS_RESCUE", "AI_TUNED_RESCUE", "KB_EV_PRIORITY_QUEUE") or bool(item.get("job_id"))
         if not is_rescue:
             _item_ds = str(item.get("dataset_id") or "").strip()
             if _item_ds:
@@ -1365,6 +1365,73 @@ def sync_vault_snapshot_to_drive(
     except Exception as exc:
         print(f"[DRIVE_SYNC_WARN] Status JSON write failed: {exc}")
     return out
+
+
+def _pop_kb_ev_priority_batch(
+    limit: int = 8,
+    *,
+    state_dir: str | Path | None = None,
+    max_per_region: int = 3,
+) -> list[dict[str, Any]]:
+    env_dir = (os.getenv("QUANT_LOCAL_STATE_DIR") or "").strip()
+    if state_dir is not None:
+        sdir = Path(state_dir)
+    elif env_dir:
+        sdir = Path(env_dir)
+    elif os.getenv("PYTEST_CURRENT_TEST"):
+        return []
+    else:
+        sdir = Path(r"C:\quant_envs\state") if os.name == "nt" else (Path.home() / ".antigravity_quant_state")
+    qdb = sdir / "ev_priority_queue.db"
+    if not qdb.is_file():
+        return []
+    from worldquant_brain.d0_and_ast_engine import SQLiteEVPriorityQueue
+
+    q = SQLiteEVPriorityQueue(qdb)
+    try:
+        rows = q.pop_top_slots(n_slots=max(1, min(int(limit), 8)), max_per_region=max_per_region)
+    finally:
+        q.close()
+    batch: list[dict[str, Any]] = []
+    for r in rows:
+        reg = str(r.get("region") or "USA").strip().upper() or "USA"
+        dly = int(r.get("delay") if r.get("delay") is not None else 1)
+        univ = str(r.get("universe") or ("TOP3000" if reg == "USA" else "TOP500")).strip()
+        batch.append({
+            "expression": str(r.get("expression") or "").strip(),
+            "dataset_id": str(r.get("dataset_id") or "kb_unified"),
+            "stage": "KB_EV_PRIORITY_QUEUE",
+            "source": str(r.get("source") or "KB_HYPOTHESIS_FACTORY"),
+            "job_id": str(r.get("queue_id") or ""),
+            "settings": {
+                "instrumentType": "EQUITY",
+                "region": reg,
+                "universe": univ,
+                "delay": dly,
+                "decay": int(r.get("decay") if r.get("decay") is not None else 4),
+                "neutralization": str(r.get("neutralization") or "SUBINDUSTRY").upper(),
+                "truncation": float(r.get("truncation") if r.get("truncation") is not None else 0.04),
+                "pasteurization": "ON",
+                "unitHandling": "VERIFY",
+                "nanHandling": "ON",
+                "language": "FASTEXPR",
+                "maxTrade": "ON" if reg in ("ASI", "JPN", "CHN") else "OFF",
+                "simulationMode": "QUICK",
+            },
+        })
+    return [b for b in batch if b["expression"]]
+
+
+def _get_miner_submodule_breaker() -> Any | None:
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return None
+    try:
+        from worldquant_brain.crash_guard import SubmoduleCircuitBreaker
+
+        return SubmoduleCircuitBreaker(trip_threshold=3, cooldown_sec=1800.0)
+    except Exception as _cb_exc:
+        _logger.debug("SubmoduleCircuitBreaker init skipped: %s", _cb_exc)
+        return None
 
 
 def run_headless_miner(
@@ -3173,7 +3240,11 @@ def run_headless_miner(
                             )
                         )
                         if not batch and _allow_ai_tuned_turn:
-                            try:
+                            _ai_breaker = _get_miner_submodule_breaker()
+                            if _ai_breaker is not None and _ai_breaker.is_open("ai_tuned_pool_loader"):
+                                _logger.warning("[CIRCUIT_BREAKER] Skipping ai_tuned_pool_loader (OPEN)")
+                            else:
+                              try:
                                 from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
                                 _cold_ai_regs: list[str] = []
                                 _ai_glob_cold = False
@@ -3262,7 +3333,11 @@ def run_headless_miner(
                                         f"({batch[0]['settings'].get('region')}/{batch[0]['settings'].get('universe')})",
                                         flush=True,
                                     )
-                            except Exception as _ait_exc:
+                                if _ai_breaker is not None:
+                                    _ai_breaker.record_success("ai_tuned_pool_loader")
+                              except Exception as _ait_exc:
+                                if _ai_breaker is not None:
+                                    _ai_breaker.record_failure("ai_tuned_pool_loader", exc=_ait_exc, reason=str(_ait_exc))
                                 _logger.debug("load_ai_tuned_pool_batch skipped: %s", _ait_exc)
                         if (
                             not batch
@@ -3272,20 +3347,28 @@ def run_headless_miner(
                             and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"])
                             and (_dispatched_turn % 3 == 1)
                         ):
-                            try:
-                                _rre_b = reserve_retest_engine.pop_next_batch(
-                                    batch_size=eff_batch,
-                                    job_types=("RESERVE_FULL_RETEST", "RESERVE_ORTHO_EVOLVE"),
-                                )
-                                if _rre_b:
-                                    batch = _rre_b
-                                    print(
-                                        f"[RESERVE_RETEST_CADENCE] Dispatched {len(batch)} proven-reserve FULL elite job(s) "
-                                        f"({batch[0]['settings'].get('region')})",
-                                        flush=True,
+                            _rre_breaker = _get_miner_submodule_breaker()
+                            if _rre_breaker is not None and _rre_breaker.is_open("reserve_retest_engine"):
+                                _logger.warning("[CIRCUIT_BREAKER] Skipping reserve_retest_engine (OPEN)")
+                            else:
+                                try:
+                                    _rre_b = reserve_retest_engine.pop_next_batch(
+                                        batch_size=eff_batch,
+                                        job_types=("RESERVE_FULL_RETEST", "RESERVE_ORTHO_EVOLVE"),
                                     )
-                            except Exception as _rre_cad_exc:
-                                _logger.debug("Reserve retest cadence pop skipped: %s", _rre_cad_exc)
+                                    if _rre_b:
+                                        batch = _rre_b
+                                        print(
+                                            f"[RESERVE_RETEST_CADENCE] Dispatched {len(batch)} proven-reserve FULL elite job(s) "
+                                            f"({batch[0]['settings'].get('region')})",
+                                            flush=True,
+                                        )
+                                    if _rre_breaker is not None:
+                                        _rre_breaker.record_success("reserve_retest_engine")
+                                except Exception as _rre_cad_exc:
+                                    if _rre_breaker is not None:
+                                        _rre_breaker.record_failure("reserve_retest_engine", exc=_rre_cad_exc, reason=str(_rre_cad_exc))
+                                    _logger.debug("Reserve retest cadence pop skipped: %s", _rre_cad_exc)
                         if (
                             not batch
                             and not _has_pending_full_promo
@@ -3293,24 +3376,32 @@ def run_headless_miner(
                             and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"])
                             and (_dispatched_turn % 2 == 1)
                         ):
-                            try:
-                                from worldquant_brain.near_miss_rescuer import load_near_miss_rescue_batch
-                                _nm_pre = load_near_miss_rescue_batch(
-                                    vault.db_path,
-                                    limit=eff_batch,
-                                    min_sharpe=1.40,
-                                    min_fitness=0.80,
-                                    homogeneous_region=True,
-                                )
-                                if _nm_pre:
-                                    batch = _nm_pre
-                                    print(
-                                        f"[NEAR_MISS_CADENCE] Dispatched {len(batch)} near-miss FULL rescue job(s) "
-                                        f"({batch[0]['settings'].get('region')})",
-                                        flush=True,
+                            _nm_breaker = _get_miner_submodule_breaker()
+                            if _nm_breaker is not None and _nm_breaker.is_open("near_miss_rescuer"):
+                                _logger.warning("[CIRCUIT_BREAKER] Skipping near_miss_rescuer (OPEN)")
+                            else:
+                                try:
+                                    from worldquant_brain.near_miss_rescuer import load_near_miss_rescue_batch
+                                    _nm_pre = load_near_miss_rescue_batch(
+                                        vault.db_path,
+                                        limit=eff_batch,
+                                        min_sharpe=1.40,
+                                        min_fitness=0.80,
+                                        homogeneous_region=True,
                                     )
-                            except Exception as _nm_pre_exc:
-                                _logger.debug("Near-miss cadence pop skipped: %s", _nm_pre_exc)
+                                    if _nm_pre:
+                                        batch = _nm_pre
+                                        print(
+                                            f"[NEAR_MISS_CADENCE] Dispatched {len(batch)} near-miss FULL rescue job(s) "
+                                            f"({batch[0]['settings'].get('region')})",
+                                            flush=True,
+                                        )
+                                    if _nm_breaker is not None:
+                                        _nm_breaker.record_success("near_miss_rescuer")
+                                except Exception as _nm_pre_exc:
+                                    if _nm_breaker is not None:
+                                        _nm_breaker.record_failure("near_miss_rescuer", exc=_nm_pre_exc, reason=str(_nm_pre_exc))
+                                    _logger.debug("Near-miss cadence pop skipped: %s", _nm_pre_exc)
                         if not batch and not _daily_sim_guard["conserve_mode"] and _afv2_holder.get("engine") is not None:
                             try:
                                 _af_cat = _afv2_holder.get("catalog") or {}
@@ -3524,11 +3615,25 @@ def run_headless_miner(
                                         batch = _af_fb_b
                                 except Exception as _silent_exc:
                                     _logger.debug("Suppressed %s at miner_service.py:3416: %s", type(_silent_exc).__name__, _silent_exc)
+                        if not batch and not _daily_sim_guard["conserve_mode"]:
+                            _kb_ev_breaker = _get_miner_submodule_breaker()
+                            if _kb_ev_breaker is None or not _kb_ev_breaker.is_open("kb_ev_priority_queue"):
+                                try:
+                                    _kb_ev_b = _pop_kb_ev_priority_batch(limit=min(eff_batch, 8))
+                                    if _kb_ev_b:
+                                        batch = _kb_ev_b
+                                        print(f"[KB_EV_PRIORITY_QUEUE] Dispatched {len(batch)} verified KB alpha(s)", flush=True)
+                                    if _kb_ev_breaker is not None:
+                                        _kb_ev_breaker.record_success("kb_ev_priority_queue")
+                                except Exception as _kbe_exc:
+                                    if _kb_ev_breaker is not None:
+                                        _kb_ev_breaker.record_failure("kb_ev_priority_queue", exc=_kbe_exc, reason=str(_kbe_exc))
+                                    _logger.debug("kb_ev_priority_queue pop skipped: %s", _kbe_exc)
                         if not batch:
                             exhausted = True
                             break
                         _has_protected_job = any(
-                            bool(x.get("job_id")) or str(x.get("stage") or "").upper() in ("STAGE2_FULL_PROMOTE", "AI_TUNED_RESCUE") or str(x.get("_afv2_queue_type") or "").upper() in ("FULL_PROMOTE", "HEALER")
+                            bool(x.get("job_id")) or str(x.get("stage") or "").upper() in ("STAGE2_FULL_PROMOTE", "AI_TUNED_RESCUE", "KB_EV_PRIORITY_QUEUE") or str(x.get("_afv2_queue_type") or "").upper() in ("FULL_PROMOTE", "HEALER")
                             for x in batch
                             if isinstance(x, Mapping)
                         )

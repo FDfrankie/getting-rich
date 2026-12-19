@@ -1,4 +1,6 @@
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import argparse
 import gzip
@@ -200,8 +202,8 @@ def recompile_kb_runtime_seeds(root: Path) -> dict[str, Any]:
             for tid, texpr in tmpl_list:
                 if "{x}" not in texpr:
                     _add({"id": tid, "region": "USA", "universe": "TOP3000", "delay": 0, "category": cat_name, "expression": texpr, "source": "AFV2_USA_D0"})
-    except Exception:
-        pass
+    except Exception as _srm_exc:
+        _logger.debug("Suppressed %s at recompile_kb_runtime_seeds.py:%d: %s", type(_srm_exc).__name__, 205, _srm_exc)
 
     sources_scanned: list[str] = []
     kb_candidates = sorted(

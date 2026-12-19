@@ -33,6 +33,23 @@
       "folds_positive": 3,
       "folds_total": 3,
       "fee_stress_2x_net_pct": 14.254
+    },
+    {
+      "strategy_name": "vol_target_tsmom_4h",
+      "symbol": "ETHUSDT",
+      "timeframe": "4h",
+      "execution_mode": "MAKER_ENTRY_TAKER_SL",
+      "verdict": "PROMOTE",
+      "crypto_fitness": 0.629,
+      "full_net_return_pct": 3.588,
+      "full_profit_factor": 1.362,
+      "full_sharpe": 0.672,
+      "full_max_drawdown_pct": 3.38,
+      "full_trades": 62,
+      "folds_positive": 2,
+      "folds_total": 3,
+      "fee_stress_1_5x_net_pct": 2.704,
+      "fee_stress_2x_net_pct": 1.828
     }
   ]
 }

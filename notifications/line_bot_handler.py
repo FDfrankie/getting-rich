@@ -126,8 +126,8 @@ def send_line_reply_message(
         err_body = ""
         try:
             err_body = exc.read().decode("utf-8", errors="replace")[:300]
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 129, _srm_exc)
         return {"ok": False, "status_code": int(getattr(exc, "code", 0)), "error": err_body}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
@@ -168,8 +168,8 @@ def _clear_stale_persona_notices(state_dir: Path) -> None:
                     "updated_at_taipei": datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00"),
                 },
             )
-    except Exception:
-        pass
+    except Exception as _srm_exc:
+        _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 171, _srm_exc)
 
 
 def _persist_session_and_clear_biometrics(sess: requests.Session, state_dir: Path) -> None:
@@ -219,8 +219,8 @@ def request_brain_persona_challenge(
         try:
             j = r.json()
             loc = str(j.get("personaUrl") or j.get("location") or "").strip()
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 222, _srm_exc)
     if loc and loc.startswith("/"):
         loc = f"{BRAIN_BASE_URL}{loc}"
 
@@ -338,8 +338,8 @@ def push_restart_complete_notice(
     try:
         from data_persistence.env_loader import load_quant_dotenv
         load_quant_dotenv(root, override=False)
-    except Exception:
-        pass
+    except Exception as _srm_exc:
+        _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 341, _srm_exc)
 
     port = (os.getenv("LINE_WEBHOOK_PORT") or "8788").strip() or "8788"
     url = health_url or f"http://127.0.0.1:{port}/health"
@@ -351,8 +351,8 @@ def push_restart_complete_notice(
                 if 200 <= int(getattr(resp, "status", 0)) < 300:
                     webhook_ok = True
                     break
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 354, _srm_exc)
         if idx + 1 < max_checks:
             sleep_fn(2.0)
 
@@ -362,8 +362,8 @@ def push_restart_complete_notice(
         if reg_p.is_file():
             reg = json.loads(reg_p.read_text(encoding="utf-8"))
             head_patch = str(reg.get("head_applied_patch") or "").strip()
-    except Exception:
-        pass
+    except Exception as _srm_exc:
+        _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 365, _srm_exc)
 
     target_label = (
         "Quant_BrainMiner + LINE Webhook + CryptoBot"
@@ -413,8 +413,8 @@ def schedule_detached_full_restart(root: Path, *, include_crypto: bool = False, 
                 try:
                     _flag_p.parent.mkdir(parents=True, exist_ok=True)
                     _flag_p.write_text(_flag_payload, encoding="utf-8")
-                except Exception:
-                    pass
+                except Exception as _srm_exc:
+                    _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 416, _srm_exc)
         ps_cmd = (
             "Start-Sleep -Seconds 2; "
             "Get-CimInstance Win32_Process | "
@@ -518,8 +518,8 @@ def poll_and_complete_persona(
                 return {"ok": False, "reason": f"HTTP_{code}"}
             if code in (400, 403):
                 last_http_status = code
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 521, _srm_exc)
         if elapsed + poll_interval_seconds > max_wait_seconds:
             break
         sleep_fn(poll_interval_seconds)
@@ -835,8 +835,8 @@ def fetch_brain_earnings_summary(
                             p_sum = _parse_brain_activity_payment(j_sum)
                             if p_sum.get("total") and float(p_sum["total"]) > 0.0:
                                 base_tot = round(float(p_sum["total"]), 2)
-            except Exception:
-                pass
+            except Exception as _srm_exc:
+                _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 838, _srm_exc)
 
         summary = {
             "ok": True,
@@ -860,8 +860,8 @@ def fetch_brain_earnings_summary(
         }
         try:
             _write_json_atomic(cache_path, summary)
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 863, _srm_exc)
         return summary
     except Exception as exc:
         if cached:
@@ -873,8 +873,8 @@ def fetch_brain_earnings_summary(
     finally:
         try:
             sess.close()
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 876, _srm_exc)
 
 
 def _format_brain_earnings_lines(earnings: dict[str, Any]) -> list[str]:
@@ -1809,14 +1809,14 @@ def _load_cloud_ai_pool_summary(
                         (master_mtime_utc_iso,),
                     ).fetchone()
                     dispatched_since_master = int(row_m[0] or 0) if row_m else 0
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 1812, _srm_exc)
         finally:
             if conn is not None:
                 try:
                     conn.close()
-                except Exception:
-                    pass
+                except Exception as _srm_exc:
+                    _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 1818, _srm_exc)
 
     if out["master_total"] > 0:
         out["master_pending"] = max(0, out["master_total"] + active_non_master_total - dispatched_since_master)
@@ -1927,8 +1927,8 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
                         pos_cnt += 1
                     elif _sz > 0.0:
                         dust_cnt += 1
-                except Exception:
-                    pass
+                except Exception as _srm_exc:
+                    _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 1930, _srm_exc)
     try:
         _eq_val = float(exch.get("total_equity_usdt") or 0.0)
     except Exception:
@@ -1989,8 +1989,8 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
                     session=_acct_sess,
                     allow_network=True,
                 )
-            except Exception:
-                pass
+            except Exception as _srm_exc:
+                _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 1992, _srm_exc)
         threading.Thread(target=_bg_refresh_tel, daemon=True, name="line-status-tel-refresh").start()
     _acct_line = format_account_progress_line(
         _acct_tel,
@@ -2115,6 +2115,40 @@ def _build_deep_diagnostic_report(root: Path, state_dir: Path) -> str:
     except Exception as _fb_exc:
         _logger.debug("_build_deep_diagnostic_report continuous_feedback read skipped: %s", _fb_exc)
 
+    srm_line = ""
+    try:
+        cb_open = 0
+        cb_p = state_dir / "miner_circuit_breaker.json"
+        if cb_p.is_file():
+            cb_raw = json.loads(cb_p.read_text(encoding="utf-8", errors="ignore"))
+            subs = cb_raw.get("submodules") if isinstance(cb_raw, dict) else {}
+            if isinstance(subs, dict):
+                cb_open = sum(1 for v in subs.values() if isinstance(v, dict) and str(v.get("status") or "").upper() == "OPEN")
+        ev_pend, ev_neg = 0, 0
+        evq_p = state_dir / "ev_priority_queue.db"
+        if evq_p.is_file():
+            import sqlite3 as _srm_sq3
+            ev_conn = _srm_sq3.connect(f"file:{evq_p}?mode=ro", uri=True, timeout=2.0)
+            try:
+                rp = ev_conn.execute("SELECT COUNT(*) FROM ev_priority_queue WHERE status = 'PENDING'").fetchone()
+                rn = ev_conn.execute("SELECT COUNT(*) FROM negative_hypotheses").fetchone()
+                ev_pend = int(rp[0] or 0) if rp else 0
+                ev_neg = int(rn[0] or 0) if rn else 0
+            finally:
+                ev_conn.close()
+        fee_bps, is_bps, dr_alerts = 0.0, 0.0, 0
+        dr_p = root / "data_persistence" / "execution_drift_report.json"
+        if dr_p.is_file():
+            dr_raw = json.loads(dr_p.read_text(encoding="utf-8", errors="ignore"))
+            is_top = dr_raw.get("implementation_shortfall") if isinstance(dr_raw, dict) and isinstance(dr_raw.get("implementation_shortfall"), dict) else {}
+            is_sub = is_top.get("implementation_shortfall") if isinstance(is_top.get("implementation_shortfall"), dict) else {}
+            fee_bps = float(is_top.get("avg_fee_bps") or 0.0)
+            is_bps = float(is_sub.get("mean_bps") or 0.0)
+            dr_alerts = len(is_top.get("alerts") or [])
+        srm_line = f"\n• SRM 健康度：熔斷 OPEN={cb_open}｜EVQ {ev_pend}/{ev_neg}｜漂移費 {fee_bps:.2f}bps / IS {is_bps:.2f}bps (告警 {dr_alerts})"
+    except Exception as _srm_exc:
+        _logger.debug("_build_deep_diagnostic_report srm check skipped: %s", _srm_exc)
+
     mon_str = ", ".join(str(x) for x in (mon_syms or wl_syms)[:6]) or "無"
     recon_icon = "🟢 0 異常" if mm_cnt == 0 else f"🟡 {mm_cnt} 筆差異"
     return (
@@ -2124,6 +2158,7 @@ def _build_deep_diagnostic_report(root: Path, state_dir: Path) -> str:
         f"• Crypto 白名單：{wl_count} 組 ({mon_str})\n"
         f"• 帳本對帳：{recon_icon}｜SQLite {rec.get('sqlite_clean_realized_pnl_usdt', 'N/A')} vs EX {rec.get('exchange_recent_net_usdt', 'N/A')} USDT"
         f"{fb_line}"
+        f"{srm_line}"
     )
 
 
@@ -2255,8 +2290,8 @@ def handle_line_text_command(
             if notices:
                 extra = [f"🔔 [{it.get('at', '')}] {it.get('text', '')}" for it in notices[-3:]]
                 msg = msg + "\n\n" + "\n".join(extra)
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 2292, _srm_exc)
         if reply_token:
             replier(reply_token, [msg])
         return {"ok": True, "action": "STATUS", "message": msg}
@@ -2268,8 +2303,8 @@ def handle_line_text_command(
             if notices:
                 extra = [f"🔔 [{it.get('at', '')}] {it.get('text', '')}" for it in notices[-3:]]
                 msg = msg + "\n\n" + "\n".join(extra)
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 2305, _srm_exc)
         if reply_token:
             replier(reply_token, [msg])
         return {"ok": True, "action": "REPORT", "message": msg}
@@ -2378,8 +2413,8 @@ def handle_line_text_command(
             def _bg_acct_ref() -> None:
                 try:
                     refresh_brain_account_telemetry(root=proj_root, state_dir=sdir, session=_acct_sess, allow_network=True)
-                except Exception:
-                    pass
+                except Exception as _srm_exc:
+                    _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 2415, _srm_exc)
             threading.Thread(target=_bg_acct_ref, daemon=True, name="line-acct-tel-refresh").start()
         _bp = _load_status_snapshot(proj_root, sdir, "brain_pending_status.json")
         _pool = _bp.get("candidate_pool_counts") or {}
@@ -2474,8 +2509,8 @@ def handle_line_text_command(
             )
             if _inb_out is not None:
                 return _inb_out
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 2511, _srm_exc)
 
     if cmd and reply_token:
         _replier_with_notices(
@@ -2530,4 +2565,4 @@ def process_line_webhook_payload(
 
 _P335_CRYPTO_REPORT_ACCURACY = True
 
-# P341_LINE_FULL_SMOOTH_RESTART
+_P341_LINE_FULL_SMOOTH_RESTART = True

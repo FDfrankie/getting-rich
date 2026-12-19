@@ -401,6 +401,8 @@ def load_ai_tuned_pool_batch(
     surrogate_model_dir: str | Path | None = None,
     enable_pre_sim_guard: bool = True,
     pre_sim_guard: Any | None = None,
+    enable_ast_pruner: bool = True,
+    ast_pruner: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Pop up to `limit` homogeneous, deduplicated, Gold-safe AI-tuned candidates.
 
@@ -452,6 +454,24 @@ def load_ai_tuned_pool_batch(
                 _active_pre_sim_guard = pre_sim_guard
             elif not os.getenv("PYTEST_CURRENT_TEST"):
                 _active_pre_sim_guard = get_default_pre_sim_guard()
+
+        _active_ast_pruner = None
+        if enable_ast_pruner:
+            if ast_pruner is not None:
+                _active_ast_pruner = ast_pruner
+            elif not os.getenv("PYTEST_CURRENT_TEST"):
+                try:
+                    from worldquant_brain.d0_and_ast_engine import ASTFamilyPruner
+
+                    _pruner = ASTFamilyPruner(max_similarity=0.80)
+                    _fb_p = Path(__file__).resolve().parents[1] / "data_persistence" / "failed_checks_feedback.json"
+                    if _fb_p.is_file():
+                        _fb_raw = json.loads(_fb_p.read_text(encoding="utf-8-sig"))
+                        _f_exprs = [str(r.get("expression") or "") for r in (_fb_raw.get("recent_failures") or []) if isinstance(r, Mapping) and r.get("expression")]
+                        _pruner.seed_failed(_f_exprs, prefix="FB")
+                    _active_ast_pruner = _pruner
+                except Exception as _ap_exc:
+                    _logger.debug("ASTFamilyPruner init skipped: %s", _ap_exc)
 
         _db_cache_k = str(db_p.resolve())
         _now_mono = time.monotonic()
@@ -875,6 +895,12 @@ def load_ai_tuned_pool_batch(
                 csig = core_signal_signature(job["expression"])
                 if csig and core_counts.get(csig, 0) >= 2:
                     continue
+                if _active_ast_pruner is not None:
+                    _ast_ok, _ast_sim, _ast_ref = _active_ast_pruner.check(job["expression"])
+                    if not _ast_ok:
+                        _logger.debug("ASTFamilyPruner dropped ai_tuned candidate (sim=%.3f ref=%s)", _ast_sim, _ast_ref)
+                        continue
+                    _active_ast_pruner.add(job["expression"], item_id=chash[:12])
                 if csig:
                     core_counts[csig] = core_counts.get(csig, 0) + 1
                 selected.append((batch_id, parent_id, chash, job))
@@ -919,8 +945,8 @@ def get_ai_tuned_pool_stats(
                 rows = conn.execute("SELECT candidate_hash FROM ai_tuned_ingest_history").fetchall()
                 seen_hashes = {str(r[0]) for r in rows if r and r[0]}
                 dispatched = len(seen_hashes)
-        except Exception:
-            pass
+        except Exception as _srm_exc:
+            _logger.debug("Suppressed %s at ai_tuned_pool_loader.py:%d: %s", type(_srm_exc).__name__, 948, _srm_exc)
     total_valid = 0
     pending_count = 0
     local_seen: set[str] = set()

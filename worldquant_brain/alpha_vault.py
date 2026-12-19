@@ -91,12 +91,12 @@ class AlphaVault:
                     try:
                         if cand.in_transaction:
                             cand.rollback()
-                    except Exception:
-                        pass
+                    except Exception as _srm_exc:
+                        _logger.debug("Suppressed %s at alpha_vault.py:%d: %s", type(_srm_exc).__name__, 94, _srm_exc)
                     try:
                         cand.close()
-                    except Exception:
-                        pass
+                    except Exception as _srm_exc:
+                        _logger.debug("Suppressed %s at alpha_vault.py:%d: %s", type(_srm_exc).__name__, 98, _srm_exc)
                 if not is_transient_sqlite_error(exc) or attempt >= max_retries - 1:
                     raise
                 time.sleep(base_delay * (2 ** attempt) + random.uniform(0.0, 0.03))
