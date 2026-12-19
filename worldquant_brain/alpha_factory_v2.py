@@ -666,7 +666,13 @@ def compute_adaptive_region_dataset_weights(
         except Exception as _exc:
             _logger.debug("Adaptive scheduler feedback read warning: %s", _exc)
 
-    target_regs = [str(r).strip().upper() for r in (regions or get_active_regions()) if str(r).strip()]
+    target_regs = list(
+        dict.fromkeys(
+            str(r).strip().upper()
+            for r in (regions or get_active_regions())
+            if str(r).strip()
+        )
+    )
     if not target_regs:
         target_regs = ["EUR", "GLB", "ASI", "JPN", "IND", "GBR", "CHN", "DEU", "AMR", "USA"]
 
@@ -770,19 +776,29 @@ class AdaptivePyramidFeedbackScheduler:
         snap = self.refresh(regions=regions)
         scores = snap.get("region_scores") or {}
         ring: list[str] = []
-        weighted: list[tuple[str, int]] = []
-        for r in snap.get("ranked_regions") or list(regions):
+        weighted_active: list[tuple[str, int]] = []
+        cooled_tail: list[str] = []
+        seen_regs: set[str] = set()
+        for raw_r in snap.get("ranked_regions") or list(regions):
+            r = str(raw_r or "").strip().upper()
+            if not r or r in seen_regs:
+                continue
+            seen_regs.add(r)
             meta = scores.get(r) or {}
             sc = float(meta.get("score") or 0.5)
             cooled = bool(meta.get("cooled_down"))
-            copies = 1 if cooled else max(1, min(4, int(round(sc * 2.5))))
-            weighted.append((r, copies))
-        max_c = max((c for _, c in weighted), default=0)
+            if cooled:
+                cooled_tail.append(r)
+            else:
+                copies = max(1, min(4, int(round(sc * 2.5))))
+                weighted_active.append((r, copies))
+        max_c = max((c for _, c in weighted_active), default=0)
         for round_i in range(max_c):
-            for r, c in weighted:
+            for r, c in weighted_active:
                 if round_i < c:
                     ring.append(r)
-        return ring or list(regions)
+        ring.extend(cooled_tail)
+        return ring or list(dict.fromkeys(str(r).strip().upper() for r in regions if str(r).strip()))
 
 
 def _usa_d0_deficit_active(root: Path | None = None) -> bool:

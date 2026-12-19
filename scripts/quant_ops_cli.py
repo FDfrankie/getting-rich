@@ -423,9 +423,83 @@ def run_reconcile_ledger(argv: list[str] | None = None) -> int:
     return 0 if res.get("ok") else 1
 
 
+def run_portfolio_analysis(argv: list[str] | None = None) -> int:
+    import numpy as np
+    import pandas as pd
+    from crypto_trading.prejudge_gate import build_strategy_for_profile, compute_risk_parity_portfolio
+    from scripts.backtest_crypto_usdt_walkforward import (
+        enrich_ohlcv_with_derivatives,
+        fetch_binance_usdt_klines,
+        fetch_funding_rate_history,
+        fetch_open_interest_history,
+        fetch_top_trader_ls_ratio,
+        resolve_market_cache_dir,
+    )
+
+    parser = argparse.ArgumentParser(description="Risk-Parity portfolio analysis over approved PROMOTE crypto profiles")
+    parser.add_argument("--approved", default="", help="Path to approved_crypto_profiles.json")
+    parser.add_argument("--out", default="", help="Output JSON path")
+    args = parser.parse_args(argv)
+
+    ap_path = Path(args.approved) if args.approved else (BASE_DIR / "data_persistence" / "approved_crypto_profiles.json")
+    out_path = Path(args.out) if args.out else (BASE_DIR / "data_persistence" / "crypto_portfolio_risk_parity.json")
+    if not ap_path.is_file():
+        print(json.dumps({"ok": False, "error": f"Missing {ap_path}"}))
+        return 1
+    ap = json.loads(ap_path.read_text(encoding="utf-8"))
+    profs = [p for p in (ap.get("profiles") or []) if str(p.get("verdict") or "").upper() == "PROMOTE"]
+    cache = resolve_market_cache_dir(BASE_DIR)
+    btc_cache: dict[str, pd.DataFrame] = {}
+    daily_rets: dict[str, pd.Series] = {}
+
+    for p in profs:
+        sym = str(p.get("symbol") or "").upper()
+        tf = str(p.get("timeframe") or "4h").lower()
+        sname = str(p.get("strategy_name") or "").lower()
+        bars = 4400 if tf == "4h" else (3500 if tf == "1h" else 5000)
+        if tf not in btc_cache:
+            btc_cache[tf] = fetch_binance_usdt_klines("BTCUSDT", tf, bars, cache_dir=cache)
+        raw = btc_cache[tf] if sym == "BTCUSDT" else fetch_binance_usdt_klines(sym, tf, bars, cache_dir=cache)
+        f_df = fetch_funding_rate_history(sym, 500, cache_dir=cache)
+        oi_df = fetch_open_interest_history(sym, "5m", 500, cache_dir=cache)
+        ls_df = fetch_top_trader_ls_ratio(sym, "15m", 500, cache_dir=cache)
+        df = enrich_ohlcv_with_derivatives(raw, f_df, oi_df, ls_df)
+        strat, fee, slip, _ = build_strategy_for_profile(sname, timeframe=tf, symbol=sym, use_meta_filter=True)
+        gen = strat.generate_signals
+        sig_df = gen(df, btc_df=None if sym == "BTCUSDT" else btc_cache[tf]) if "btc_df" in __import__("inspect").signature(gen).parameters else gen(df)
+        s_vec = pd.to_numeric(sig_df.get("signal", 0.0), errors="coerce").fillna(0.0).shift(1).fillna(0.0)
+        r_vec = pd.to_numeric(df["Close"], errors="coerce").pct_change().fillna(0.0)
+        to_vec = s_vec.diff().abs().fillna(0.0)
+        bar_net = (s_vec * r_vec) - to_vec * (fee + slip)
+        key = f"{sym}_{tf}_{sname}"
+        idx = None
+        for col in ("timestamp", "Timestamp", "open_time", "time", "Date", "datetime"):
+            if col in df.columns:
+                raw_t = df[col]
+                if pd.api.types.is_numeric_dtype(raw_t):
+                    unit = "ms" if float(raw_t.iloc[-1]) > 1e11 else "s"
+                    idx = pd.to_datetime(raw_t.to_numpy(), unit=unit, utc=True)
+                else:
+                    idx = pd.to_datetime(raw_t.to_numpy(), utc=True, errors="coerce")
+                break
+        if idx is None and isinstance(df.index, pd.DatetimeIndex):
+            idx = df.index
+        sr = pd.Series(bar_net.to_numpy(dtype=np.float64), index=idx if idx is not None else df.index)
+        if isinstance(sr.index, pd.DatetimeIndex):
+            sr = sr.dropna().resample("1D").sum()
+        daily_rets[key] = sr
+
+    report = compute_risk_parity_portfolio(daily_rets, periods_per_year=365.0)
+    report["live_order_entry_approved"] = bool(ap.get("live_order_entry_approved", False))
+    from quant_core.io_utils import atomic_write_json
+    atomic_write_json(out_path, report, indent=2, ensure_ascii=False, allow_nan=False)
+    print(json.dumps({k: v for k, v in report.items() if k != "tail_equity_curve"}, ensure_ascii=False, indent=2))
+    return 0 if report.get("ok") else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    commands = ("manifest", "verify", "package", "inspect-sims", "survey-sync", "delta", "reconcile-ledger")
+    commands = ("manifest", "verify", "package", "inspect-sims", "survey-sync", "delta", "reconcile-ledger", "portfolio-analysis")
     if not raw or raw[0] not in commands:
         parser = argparse.ArgumentParser(description="Antigravity Quant Unified Ops CLI")
         parser.add_argument("command", choices=commands)
@@ -444,6 +518,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_delta(rest)
     if sub == "reconcile-ledger":
         return run_reconcile_ledger(rest)
+    if sub == "portfolio-analysis":
+        return run_portfolio_analysis(rest)
     return run_survey_sync(rest)
 
 

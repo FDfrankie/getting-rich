@@ -384,6 +384,8 @@ def load_ai_tuned_pool_batch(
     drain_oldest: bool = False,
     prefer_quick_only: bool = False,
     force_quick_d1: bool = False,
+    max_surrogate_corr_risk: float = 0.88,
+    surrogate_model_dir: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     """Pop up to `limit` homogeneous, deduplicated, Gold-safe AI-tuned candidates.
 
@@ -584,6 +586,22 @@ def load_ai_tuned_pool_batch(
                             continue
                         _j_reg = str(sett.get("region") or "").strip().upper()
                         _j_dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
+                        _j_ds = str(item.get("dataset_id") or "ai_tuned_pool")
+                        _sur_pass = 0.5
+                        _sur_corr = 0.0
+                        _sur_active = False
+                        if float(max_surrogate_corr_risk or 0.0) > 0.0:
+                            try:
+                                from worldquant_brain.local_alpha_prescreener import score_alpha_with_surrogate
+                                _sc = score_alpha_with_surrogate(expr, region=_j_reg or "USA", dataset_id=_j_ds, delay=_j_dly, model_dir=surrogate_model_dir)
+                                if _sc.get("surrogate_active"):
+                                    _sur_active = True
+                                    _sur_pass = float(_sc.get("pass_prob") or 0.5)
+                                    _sur_corr = float(_sc.get("corr_risk_prob") or 0.0)
+                                    if _sur_corr >= float(max_surrogate_corr_risk):
+                                        continue
+                            except Exception as _sur_exc:
+                                _logger.debug("ai_tuned_pool surrogate score skipped: %s", _sur_exc)
                         if prefer_quick_only:
                             if _j_reg == "USA" and _j_dly == 0:
                                 continue
@@ -593,18 +611,25 @@ def load_ai_tuned_pool_batch(
                                 sett["simulationMode"] = "QUICK"
                         prio = _safe_int(item.get("priority"), 90, lo=0, hi=1000)
                         orth_score = _compute_anti_crowding_score(expr, sett, has_orthogonalization_op(expr))
+                        if _sur_active:
+                            if _sur_pass >= 0.35:
+                                orth_score += 2
+                            elif _sur_pass >= 0.20:
+                                orth_score += 1
                         parent_id = str(item.get("parent_alpha_id") or "")
                         _job_copy = {
                             "expression": expr,
                             "settings": sett,
                             "stage": "AI_TUNED_RESCUE",
-                            "dataset_id": str(item.get("dataset_id") or "ai_tuned_pool"),
+                            "dataset_id": _j_ds,
                             "source": str(item.get("source") or "AI_TUNED_15M"),
                             "parent_alpha_id": parent_id,
                             "track_hint": str(item.get("track_hint") or "REGULAR"),
                             "tuning_rationale": str(item.get("tuning_rationale") or ""),
                             "ai_tuned_hash": chash,
                             "ai_tuned_batch_id": batch_id,
+                            "surrogate_pass_prob": round(_sur_pass, 4),
+                            "surrogate_corr_risk": round(_sur_corr, 4),
                         }
                         local_seen.add(chash)
                         _gkey = (sett["region"], sett["universe"], sett["delay"], sett["simulationMode"])
@@ -697,26 +722,48 @@ def load_ai_tuned_pool_batch(
                 )
                 if blocked_corr:
                     continue
+                _j_reg = str(sett.get("region") or "").strip().upper()
+                _j_dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
+                _j_ds = str(job_tpl.get("dataset_id") or "ai_tuned_pool")
+                _sur_pass = 0.5
+                _sur_corr = 0.0
+                _sur_active = False
+                if float(max_surrogate_corr_risk or 0.0) > 0.0:
+                    try:
+                        from worldquant_brain.local_alpha_prescreener import score_alpha_with_surrogate
+                        _sc = score_alpha_with_surrogate(expr, region=_j_reg or "USA", dataset_id=_j_ds, delay=_j_dly, model_dir=surrogate_model_dir)
+                        if _sc.get("surrogate_active"):
+                            _sur_active = True
+                            _sur_pass = float(_sc.get("pass_prob") or 0.5)
+                            _sur_corr = float(_sc.get("corr_risk_prob") or 0.0)
+                            if _sur_corr >= float(max_surrogate_corr_risk):
+                                continue
+                    except Exception as _sur_exc:
+                        _logger.debug("ai_tuned_pool surrogate score skipped: %s", _sur_exc)
+                _eff_orth = orth_score
+                if _sur_active:
+                    if _sur_pass >= 0.35:
+                        _eff_orth += 2
+                    elif _sur_pass >= 0.20:
+                        _eff_orth += 1
                 local_seen.add(chash)
                 _gkey = (sett["region"], sett["universe"], sett["delay"], sett["simulationMode"])
                 group_counts[_gkey] = group_counts.get(_gkey, 0) + 1
                 _job_copy = dict(job_tpl)
+                _job_copy["surrogate_pass_prob"] = round(_sur_pass, 4)
+                _job_copy["surrogate_corr_risk"] = round(_sur_corr, 4)
                 if prefer_quick_only:
                     _js = dict(_job_copy.get("settings") or {})
-                    _j_reg = str(_js.get("region") or "").strip().upper()
-                    _j_dly = int(_js.get("delay") if _js.get("delay") is not None else 1)
                     if _j_reg == "USA" and _j_dly == 0:
                         continue
                     _js["simulationMode"] = "QUICK"
                     _job_copy["settings"] = _js
                 elif drain_oldest or force_quick_d1:
                     _js = dict(_job_copy.get("settings") or {})
-                    _j_reg = str(_js.get("region") or "").strip().upper()
-                    _j_dly = int(_js.get("delay") if _js.get("delay") is not None else 1)
                     if not (_j_reg == "USA" and _j_dly == 0):
                         _js["simulationMode"] = "QUICK"
                         _job_copy["settings"] = _js
-                pending.append((fresh_tier, prio, orth_score, batch_id, parent_id, chash, _job_copy))
+                pending.append((fresh_tier, prio, _eff_orth, batch_id, parent_id, chash, _job_copy))
             if (not _file_has_unseen_hash) and _bf_stat_sig is not None:
                 _EXHAUSTED_FILE_CACHE[_bf_cache_k] = _bf_stat_sig
             elif _bf_stat_sig is not None:

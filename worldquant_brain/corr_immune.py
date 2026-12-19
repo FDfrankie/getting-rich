@@ -513,25 +513,44 @@ class CorrImmuneTracker:
                 if "alpha_id" in q_cols and "settings_json" in q_cols:
                     joins.append("LEFT JOIN qualified_alpha_archive q ON q.alpha_id = p.alpha_id")
                     sett_exprs.append("q.settings_json")
+            f_has_reason = False
             if has_f:
                 f_cols = {r[1] for r in conn.execute("PRAGMA table_info(funnel_reference_db)").fetchall()}
                 if "alpha_id" in f_cols and "settings_json" in f_cols:
                     joins.append("LEFT JOIN funnel_reference_db f ON f.alpha_id = p.alpha_id")
                     sett_exprs.append("f.settings_json")
+                    f_has_reason = "reason" in f_cols
+            a_reason_exprs: list[str] = []
             if has_a:
                 a_cols = {r[1] for r in conn.execute("PRAGMA table_info(alphas)").fetchall()}
                 if ("brain_alpha_id" in a_cols or "alpha_id" in a_cols) and "region" in a_cols:
                     a_id_col = "COALESCE(a.brain_alpha_id, a.alpha_id)" if {"brain_alpha_id", "alpha_id"}.issubset(a_cols) else ("a.brain_alpha_id" if "brain_alpha_id" in a_cols else "a.alpha_id")
                     joins.append(f"LEFT JOIN alphas a ON {a_id_col} = p.alpha_id")
                     reg_exprs.append("a.region")
+                    if "rejection_reason" in a_cols:
+                        a_reason_exprs.append("COALESCE(a.rejection_reason, '')")
+                    if "rejection_code" in a_cols:
+                        a_reason_exprs.append("COALESCE(a.rejection_code, '')")
+            if f_has_reason:
+                a_reason_exprs.append("COALESCE(f.reason, '')")
+            reason_sel = " || ';' || ".join(a_reason_exprs) if a_reason_exprs else "''"
             sels.append(f"COALESCE({', '.join(reg_exprs)}, '')" if reg_exprs else "''")
             sels.append(f"COALESCE({', '.join(sett_exprs)}, '')" if sett_exprs else "''")
+            sels.append(reason_sel)
             sql = (
                 f"SELECT {', '.join(sels)} FROM brain_candidate_pool p {' '.join(joins)} "
-                "WHERE UPPER(COALESCE(p.status,'')) IN ('SUBMITTED', 'FAILED_CORR') "
+                "WHERE UPPER(COALESCE(p.status,'')) IN ('SUBMITTED', 'FAILED_CORR', 'FAILED_CHECKS') "
                 "OR (UPPER(COALESCE(p.status,'')) IN ('PENDING', 'STALE_PENDING_REVIEW') AND COALESCE(p.sharpe, 0.0) >= 1.50 AND COALESCE(p.fitness, 0.0) >= 0.90)"
             )
-            for aid, expr, st_u, raw_r, sjson in conn.execute(sql).fetchall():
+            _corr_reason_tokens = ("PROD_CORR", "PRODUCTION_CORR", "SELF_CORR", "PP_CORR", "POWER_POOL_CORR", "CLUSTER_TEST")
+            for aid, expr, st_u, raw_r, sjson, rsn_blob in conn.execute(sql).fetchall():
+                eff_st = str(st_u or "")
+                if eff_st == "FAILED_CHECKS":
+                    rsn_u = str(rsn_blob or "").upper()
+                    if any(tok in rsn_u for tok in _corr_reason_tokens):
+                        eff_st = "FAILED_CORR"
+                    else:
+                        continue
                 reg_u = self._parse_region(raw_r, sjson, "")
                 neut_u = ""
                 if sjson:
@@ -539,13 +558,32 @@ class CorrImmuneTracker:
                         neut_u = str((json.loads(sjson) or {}).get("neutralization") or "").strip().upper()
                     except Exception:
                         neut_u = ""
-                _ingest(str(aid or ""), str(expr or ""), str(st_u or ""), reg_u, neut_u)
+                _ingest(str(aid or ""), str(expr or ""), eff_st, reg_u, neut_u)
 
         if "funnel_reference_db" in tbls:
-            for aid, expr, outc, sjson in conn.execute(
-                "SELECT alpha_id, expression, UPPER(COALESCE(outcome,'')), settings_json "
-                "FROM funnel_reference_db WHERE UPPER(COALESCE(outcome,'')) IN ('SUBMITTED', 'FAILED_CORR')"
-            ).fetchall():
+            f_tbl_cols = {r[1] for r in conn.execute("PRAGMA table_info(funnel_reference_db)").fetchall()}
+            _corr_reason_tokens = ("PROD_CORR", "PRODUCTION_CORR", "SELF_CORR", "PP_CORR", "POWER_POOL_CORR", "CLUSTER_TEST")
+            if "reason" in f_tbl_cols:
+                f_rows = conn.execute(
+                    "SELECT alpha_id, expression, UPPER(COALESCE(outcome,'')), settings_json, COALESCE(reason,'') "
+                    "FROM funnel_reference_db WHERE UPPER(COALESCE(outcome,'')) IN ('SUBMITTED', 'FAILED_CORR', 'FAILED_CHECKS')"
+                ).fetchall()
+            else:
+                f_rows = [
+                    (r[0], r[1], r[2], r[3], "")
+                    for r in conn.execute(
+                        "SELECT alpha_id, expression, UPPER(COALESCE(outcome,'')), settings_json "
+                        "FROM funnel_reference_db WHERE UPPER(COALESCE(outcome,'')) IN ('SUBMITTED', 'FAILED_CORR')"
+                    ).fetchall()
+                ]
+            for aid, expr, outc, sjson, rsn_str in f_rows:
+                eff_outc = str(outc or "")
+                if eff_outc == "FAILED_CHECKS":
+                    rsn_u = str(rsn_str or "").upper()
+                    if any(tok in rsn_u for tok in _corr_reason_tokens):
+                        eff_outc = "FAILED_CORR"
+                    else:
+                        continue
                 reg_u = self._parse_region("", sjson, "")
                 neut_u = ""
                 if sjson:
@@ -553,7 +591,7 @@ class CorrImmuneTracker:
                         neut_u = str((json.loads(sjson) or {}).get("neutralization") or "").strip().upper()
                     except Exception:
                         neut_u = ""
-                _ingest(str(aid or ""), str(expr or ""), str(outc or ""), reg_u, neut_u)
+                _ingest(str(aid or ""), str(expr or ""), eff_outc, reg_u, neut_u)
 
     def corr_counts_for(self, region: str, expr: str) -> tuple[int, int, set[str]]:
         reg_u = str(region or "USA").strip().upper() or "USA"

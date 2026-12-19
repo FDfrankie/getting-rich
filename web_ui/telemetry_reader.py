@@ -984,6 +984,7 @@ class TelemetryReaderMixin:
 
         missing_map: dict[tuple[str, int, str], dict[str, Any]] = {}
         pyr_raw = bps.get("pyramid_coverage") or {}
+        has_pyr_snapshot = isinstance(pyr_raw, dict) and ("missing_targets" in pyr_raw or "filled_pyramids" in pyr_raw)
         for mt in (pyr_raw.get("missing_targets") or []):
             if not isinstance(mt, dict):
                 continue
@@ -996,7 +997,8 @@ class TelemetryReaderMixin:
             for reg, delay, cat in MASTER_PYRAMID_BLUEPRINT:
                 key = (str(reg).upper(), int(delay), str(cat).lower())
                 mt = missing_map.get(key)
-                have = int(mt.get("have", 3) if mt else 3)
+                default_have = 3 if has_pyr_snapshot else 0
+                have = int(mt.get("have", default_have) if mt else default_have)
                 target = int(mt.get("target", 3) if mt else 3)
                 pyramid_matrix.append(
                     {
@@ -1160,6 +1162,7 @@ class TelemetryReaderMixin:
 
         recon = dict(pnl_st.get("reconciliation") or {})
         live_mismatches = int(recon.get("partial_fill_qty_mismatches") or 0)
+        reconciled_partial_fills = int(recon.get("reconciled_partial_fills_count") or 0)
         booked_funding = 0.0
         db_p = state_dir / "system_state.db"
         if db_p.is_file():
@@ -1169,22 +1172,35 @@ class TelemetryReaderMixin:
                 has_log = conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ledger_reconciliation_log'"
                 ).fetchone()
+                reconciled_oids: set[str] = set()
                 if has_log:
                     bf_r = conn.execute(
                         "SELECT COALESCE(SUM(CAST(json_extract(details_json, '$.funding_delta_usdt') AS REAL)), 0.0) FROM ledger_reconciliation_log WHERE action='BACKFILL_FUNDING'"
                     ).fetchone()
                     booked_funding = round(float((bf_r[0] if bf_r else 0.0) or 0.0), 4)
-                mm_r = conn.execute(
+                    rec_rows = conn.execute(
+                        "SELECT exchange_order_id FROM ledger_reconciliation_log WHERE action='MARK_PARTIALLY_FILLED' AND exchange_order_id IS NOT NULL"
+                    ).fetchall()
+                    reconciled_oids = {str(r[0] or "").strip() for r in rec_rows if str(r[0] or "").strip()}
+                mm_rows = conn.execute(
                     """
-                    SELECT COUNT(*) FROM orders o
+                    SELECT o.exchange_order_id, UPPER(COALESCE(o.status, '')), UPPER(COALESCE(i.state, ''))
+                    FROM orders o
                     INNER JOIN idempotent_orders i ON o.exchange_order_id = i.exchange_order_id
                     WHERE o.exchange_order_id IS NOT NULL AND o.exchange_order_id != ''
                       AND i.amount IS NOT NULL AND o.amount IS NOT NULL
                       AND ABS(o.amount - i.amount) > 1e-6
-                      AND NOT (o.status='PARTIALLY_FILLED' AND i.state='PARTIALLY_FILLED')
                     """
-                ).fetchone()
-                live_mismatches = int((mm_r[0] if mm_r else 0) or 0)
+                ).fetchall()
+                live_mismatches = 0
+                rec_cnt = 0
+                for oid_raw, o_st, i_st in mm_rows:
+                    oid = str(oid_raw or "").strip()
+                    if (o_st == "PARTIALLY_FILLED" and i_st == "PARTIALLY_FILLED") or (oid and oid in reconciled_oids):
+                        rec_cnt += 1
+                    else:
+                        live_mismatches += 1
+                reconciled_partial_fills = max(reconciled_partial_fills, rec_cnt)
             except Exception as exc:
                 _logger.debug("get_crypto_portfolio_overview sqlite check warning: %s", exc)
             finally:
@@ -1205,6 +1221,7 @@ class TelemetryReaderMixin:
             "reconciliation": {
                 "in_sync": live_mismatches == 0,
                 "partial_fill_qty_mismatches": live_mismatches,
+                "reconciled_partial_fills_count": reconciled_partial_fills,
                 "sqlite_realized_usdt": recon.get("sqlite_clean_realized_pnl_usdt"),
                 "sqlite_fees_usdt": recon.get("sqlite_clean_fees_usdt"),
                 "exchange_net_usdt": recon.get("exchange_recent_net_usdt"),

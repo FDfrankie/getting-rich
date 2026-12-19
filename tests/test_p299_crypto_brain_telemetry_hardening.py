@@ -27,7 +27,8 @@ class TestP299Hardening(unittest.TestCase):
     def test_multi_symbol_runner_shallow_copy_and_nonzero_ext_pos(self) -> None:
         src = Path(__file__).resolve().parent.parent / "crypto_trading" / "multi_symbol_runner.py"
         text = src.read_text(encoding="utf-8")
-        self.assertIn("DonchianTrend4hStrategy init failed for", text)
+        self.assertIn("build_strategy_for_profile failed for", text)
+        self.assertIn("DonchianTrend4hStrategy fallback failed for", text)
         self.assertIn("btc_df.copy(deep=False) if btc_df is not None else None", text)
         self.assertIn("abs(float(_ev or 0.0)) > 1e-8", text)
 

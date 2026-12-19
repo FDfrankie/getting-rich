@@ -470,11 +470,30 @@ def load_near_miss_rescue_batch(
                 reg_subq = "'USA'"
                 if "alphas" in tables:
                     reg_subq = "COALESCE((SELECT UPPER(a.region) FROM alphas a WHERE a.alpha_id = p.alpha_id OR a.expression = p.expression LIMIT 1), 'USA')"
-                st_sel = "CASE WHEN UPPER(COALESCE(p.status, '')) = 'PENDING' THEN 'PENDING' ELSE COALESCE(NULLIF(p.is_check_status,''), UPPER(COALESCE(p.status, ''))) END" if "is_check_status" in pool_cols else "UPPER(COALESCE(p.status, ''))"
+                st_sel = "UPPER(COALESCE(p.status, ''))"
+                chk_sel = "COALESCE(p.is_check_status, '')" if "is_check_status" in pool_cols else "''"
+                detail_parts: list[str] = []
+                if has_ref:
+                    ref_cols_p = {r[1] for r in conn.execute("PRAGMA table_info(funnel_reference_db)").fetchall()}
+                    if "reason" in ref_cols_p:
+                        detail_parts.append(
+                            "(SELECT f.reason FROM funnel_reference_db f WHERE f.expression = p.expression AND COALESCE(f.reason, '') != '' ORDER BY f.rowid DESC LIMIT 1)"
+                        )
+                if "alphas" in tables:
+                    alpha_cols_p = {r[1] for r in conn.execute("PRAGMA table_info(alphas)").fetchall()}
+                    if "rejection_reason" in alpha_cols_p:
+                        detail_parts.append(
+                            "(SELECT a.rejection_reason FROM alphas a WHERE (a.alpha_id = p.alpha_id OR a.expression = p.expression) AND COALESCE(a.rejection_reason, '') != '' ORDER BY a.rowid DESC LIMIT 1)"
+                        )
+                    if "rejection_code" in alpha_cols_p:
+                        detail_parts.append(
+                            "(SELECT a.rejection_code FROM alphas a WHERE (a.alpha_id = p.alpha_id OR a.expression = p.expression) AND COALESCE(a.rejection_code, '') != '' ORDER BY a.rowid DESC LIMIT 1)"
+                        )
+                detail_subq = f"COALESCE({', '.join(detail_parts)}, '')" if detail_parts else "''"
                 p_rows = conn.execute(
                     f"""
                     SELECT p.expression, p.sharpe, p.fitness, COALESCE(p.turnover, 0.20),
-                           {st_sel}, {settings_subq}, {reg_subq}
+                           {st_sel}, {chk_sel}, {detail_subq}, {settings_subq}, {reg_subq}
                     FROM brain_candidate_pool p
                     WHERE (UPPER(COALESCE(p.status, '')) IN ('FAILED_CHECKS', 'FAILED_CORR') AND p.sharpe >= ?)
                        OR (UPPER(COALESCE(p.status, '')) = 'PENDING' AND p.sharpe >= 1.60 AND COALESCE(p.turnover, 0.0) > 0.30)
@@ -491,9 +510,14 @@ def load_near_miss_rescue_batch(
                     """,
                     (float(min_sharpe), row_cap),
                 ).fetchall()
-                for p_expr, p_sh, p_fit, p_tv, p_st, p_sj, p_reg_fb in p_rows:
+                for p_expr, p_sh, p_fit, p_tv, p_st, p_chk, p_det, p_sj, p_reg_fb in p_rows:
                     p_reg, p_sett = _extract_region_and_settings(p_sj, fallback_region=str(p_reg_fb or "USA"))
-                    reason_tag = "PENDING_HIGH_TO" if p_st == "PENDING" else f"{p_st}_FAILED_CHECKS" if "PENDING" not in str(p_st) and "CORR" not in str(p_st) and "CHECK" not in str(p_st) else str(p_st)
+                    p_st_u = str(p_st or "").strip().upper()
+                    if p_st_u == "PENDING":
+                        reason_tag = "PENDING_HIGH_TO"
+                    else:
+                        tag_pieces = [x for x in (p_st_u, str(p_chk or "").strip(), str(p_det or "").strip()) if x]
+                        reason_tag = ";".join(tag_pieces) if tag_pieces else "FAILED_CHECKS"
                     src_rows.append((str(p_expr or ""), float(p_sh or 0.0), float(p_fit or 0.0), float(p_tv or 0.20), p_reg, reason_tag, p_sett))
 
         if "funnel_reference_db" in tables:
@@ -590,8 +614,14 @@ def load_near_miss_rescue_batch(
                 if _blocked_c:
                     continue
                 _csig = core_signal_signature(m_expr)
+                _targeted_rescue = str(mut.get("strategy") or "") in {
+                    "conc_weight_rank_trunc03",
+                    "low_duration_decay12",
+                    "is_ladder_stabilize_decay10",
+                    "corr_cluster_stat_decay8",
+                }
                 _core_cap = 1 if homogeneous_region else 2
-                if _csig and _core_counts.get((reg_u, _csig), 0) >= _core_cap:
+                if (not _targeted_rescue) and _csig and _core_counts.get((reg_u, _csig), 0) >= _core_cap:
                     continue
                 try:
                     from worldquant_brain.fastexpr_linter import lint_fastexpr

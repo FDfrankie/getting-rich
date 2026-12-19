@@ -2055,21 +2055,34 @@ def _build_deep_diagnostic_report(root: Path, state_dir: Path) -> str:
         if db_p.is_file():
             _conn = _sq3.connect(str(db_p), timeout=2.0)
             try:
-                _row = _conn.execute(
+                _reconciled_oids: set[str] = set()
+                _has_log = _conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ledger_reconciliation_log'"
+                ).fetchone()
+                if _has_log:
+                    _rec_rows = _conn.execute(
+                        "SELECT exchange_order_id FROM ledger_reconciliation_log WHERE action='MARK_PARTIALLY_FILLED' AND exchange_order_id IS NOT NULL"
+                    ).fetchall()
+                    _reconciled_oids = {str(r[0] or "").strip() for r in _rec_rows if str(r[0] or "").strip()}
+                _mm_rows = _conn.execute(
                     """
-                    SELECT COUNT(*) FROM orders o
+                    SELECT o.exchange_order_id, UPPER(COALESCE(o.status, '')), UPPER(COALESCE(i.state, ''))
+                    FROM orders o
                     INNER JOIN idempotent_orders i ON o.exchange_order_id = i.exchange_order_id
                     WHERE o.exchange_order_id IS NOT NULL AND o.exchange_order_id != ''
                       AND i.amount IS NOT NULL AND o.amount IS NOT NULL
                       AND ABS(o.amount - i.amount) > 1e-6
-                      AND NOT (o.status='PARTIALLY_FILLED' AND i.state='PARTIALLY_FILLED')
                     """
-                ).fetchone()
-                mm_cnt = int((_row[0] if _row else 0) or 0)
+                ).fetchall()
+                mm_cnt = sum(
+                    1
+                    for _oid, _ost, _ist in _mm_rows
+                    if not ((_ost == "PARTIALLY_FILLED" and _ist == "PARTIALLY_FILLED") or (str(_oid or "").strip() in _reconciled_oids))
+                )
             finally:
                 _conn.close()
-    except Exception:
-        pass
+    except Exception as _diag_exc:
+        _logger.debug("_build_deep_diagnostic_report sqlite check skipped: %s", _diag_exc)
 
     mon_str = ", ".join(str(x) for x in (mon_syms or wl_syms)[:6]) or "無"
     recon_icon = "🟢 0 異常" if mm_cnt == 0 else f"🟡 {mm_cnt} 筆差異"

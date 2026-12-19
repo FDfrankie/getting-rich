@@ -3198,26 +3198,46 @@ def run_headless_miner(
                                     except Exception as _cr_exc:
                                         _logger.debug("AI cold-region SQLite check warning: %s", _cr_exc)
                                         _cold_ai_regs = []
+                                _adaptive_cooled_regs: list[str] = []
                                 try:
                                     _af_eng = _afv2_holder.get("engine")
                                     if _af_eng is not None and hasattr(_af_eng, "_adaptive_scheduler"):
                                         _ad_snap = _af_eng._adaptive_scheduler.refresh()
                                         for _ad_reg, _ad_meta in (_ad_snap.get("region_scores") or {}).items():
-                                            if bool((_ad_meta or {}).get("cooled_down")) and _ad_reg not in _cold_ai_regs:
-                                                _cold_ai_regs.append(str(_ad_reg).strip().upper())
+                                            if bool((_ad_meta or {}).get("cooled_down")):
+                                                _ad_reg_u = str(_ad_reg).strip().upper()
+                                                if _ad_reg_u and _ad_reg_u not in _adaptive_cooled_regs:
+                                                    _adaptive_cooled_regs.append(_ad_reg_u)
+                                                if _ad_reg_u and _ad_reg_u not in _cold_ai_regs:
+                                                    _cold_ai_regs.append(_ad_reg_u)
                                 except Exception as _ad_exc:
                                     _logger.debug("Adaptive cold-region merge warning: %s", _ad_exc)
                                 _ai_safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
                                 _ai_batch_cap = max(min(eff_batch, 10), _ai_safe_cap) if (_p434_fast_drain or _p443_ai_priority_only) else max(min(eff_batch, 10), min(eff_batch, _ai_safe_cap))
                                 if _p443_ai_priority_only or _p434_fast_drain or _has_fresh_ai_batch or (not _ai_glob_cold) or (_dispatched_turn % 16 == 15):
+                                    if _p443_ai_priority_only or _dispatched_turn % 16 == 15:
+                                        _eff_ai_excl: list[str] = []
+                                    elif _p434_fast_drain or _p426_drain_old_turn:
+                                        _eff_ai_excl = list(_adaptive_cooled_regs)
+                                    else:
+                                        _eff_ai_excl = list(_cold_ai_regs)
                                     _ai_tuned_b = load_ai_tuned_pool_batch(
                                         vault.db_path,
                                         limit=_ai_batch_cap,
-                                        exclude_regions=([] if (_p443_ai_priority_only or _p434_fast_drain or _dispatched_turn % 16 == 15 or _p426_drain_old_turn) else _cold_ai_regs),
+                                        exclude_regions=_eff_ai_excl,
                                         drain_oldest=_p426_drain_old_turn,
                                         prefer_quick_only=_p426_full_slots_busy,
                                         force_quick_d1=(_p434_fast_drain or _p443_ai_priority_only),
                                     )
+                                    if (not _ai_tuned_b) and _eff_ai_excl:
+                                        _ai_tuned_b = load_ai_tuned_pool_batch(
+                                            vault.db_path,
+                                            limit=_ai_batch_cap,
+                                            exclude_regions=[],
+                                            drain_oldest=_p426_drain_old_turn,
+                                            prefer_quick_only=_p426_full_slots_busy,
+                                            force_quick_d1=(_p434_fast_drain or _p443_ai_priority_only),
+                                        )
                                 else:
                                     _ai_tuned_b = []
                                 if _ai_tuned_b:
@@ -3481,7 +3501,14 @@ def run_headless_miner(
                         if not batch and not _allow_ai_tuned_turn and (_dispatched_turn % 20 == 19):
                             try:
                                 from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
-                                _ai_fb_b = load_ai_tuned_pool_batch(vault.db_path, limit=eff_batch)
+                                _fb_excl: list[str] = []
+                                _af_eng_fb = _afv2_holder.get("engine")
+                                if _af_eng_fb is not None and hasattr(_af_eng_fb, "_adaptive_scheduler"):
+                                    _fb_snap = _af_eng_fb._adaptive_scheduler.refresh()
+                                    _fb_excl = [str(r).strip().upper() for r, m in (_fb_snap.get("region_scores") or {}).items() if bool((m or {}).get("cooled_down"))]
+                                _ai_fb_b = load_ai_tuned_pool_batch(vault.db_path, limit=eff_batch, exclude_regions=_fb_excl)
+                                if (not _ai_fb_b) and _fb_excl:
+                                    _ai_fb_b = load_ai_tuned_pool_batch(vault.db_path, limit=eff_batch, exclude_regions=[])
                                 if _ai_fb_b:
                                     batch = _ai_fb_b
                             except Exception as _silent_exc:

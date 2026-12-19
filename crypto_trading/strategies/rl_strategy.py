@@ -139,3 +139,33 @@ class RLAlphaStrategy(BaseStrategy):
 
         df["signal"] = signals
         return df
+
+
+class RLPositionOverlayWrapper:
+    def __init__(self, base_strategy: Any, *, weights_path: str | None = None, enabled: bool = False) -> None:
+        self.base_strategy = base_strategy
+        self.weights_path = weights_path
+        self.enabled = bool(enabled) and bool(weights_path) and os.path.exists(str(weights_path))
+        self._agent = None
+        self.preferred_timeframe = getattr(base_strategy, "preferred_timeframe", "4h")
+
+    def _load(self, state_dim: int) -> bool:
+        if (not self.enabled) or PPOAgent is None:
+            return False
+        if self._agent is None:
+            try:
+                self._agent = PPOAgent(state_dim=state_dim, action_dim=1)
+                self._agent.load(str(self.weights_path))
+            except Exception:
+                self.enabled = False
+                return False
+        return True
+
+    def scale_signal(self, obs: np.ndarray, base_signal: float) -> float:
+        if (not self.enabled) or abs(base_signal) <= 1e-12:
+            return float(base_signal)
+        if not self._load(len(obs)):
+            return float(base_signal)
+        from crypto_trading.rl_env import PositionOverlayRLEnv
+        act, _, _ = self._agent.select_action(obs, evaluate=True)
+        return float(base_signal) * PositionOverlayRLEnv.map_action_to_scale(act)

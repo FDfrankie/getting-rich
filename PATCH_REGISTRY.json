@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-19T12:00:00Z",
-  "head_applied_patch": "P474",
-  "next_patch_id": 475,
+  "updated_at_utc": "2026-12-19T13:45:00Z",
+  "head_applied_patch": "P480",
+  "next_patch_id": 481,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v783_clean_quant.json.gz",
     "brain_ai_digest": "BRAIN_官方知識庫與研究紀錄/brain_quant_kb_ai_digest.json",
@@ -542,10 +542,15 @@
       "id": "P473",
       "name": "adaptive_pyramid_feedback_scheduler_vol_squeeze_funding_reconcile_cli_webui_forensics_and_line_diag",
       "applied_at_utc": "2026-12-19T11:48:00.000000+00:00"
+    },
+    {
+      "id": "P479",
+      "name": "sol_drift_audit_purged_meta_labeling_rl_overlay_risk_parity_and_brain_surrogate",
+      "applied_at_utc": "2026-12-19T13:40:00.000000+00:00"
     }
   ],
-  "latest_patch_id": "P473",
-  "last_updated": "2026-12-19T11:48:00.000000+00:00",
+  "latest_patch_id": "P480",
+  "last_updated": "2026-12-19T13:45:00.000000+00:00",
   "kb_query_cli": "scripts/kb_pipeline.py",
   "ai_entry_rule": "Read AGENTS.md + docs/AI_DELTA.md first (<400 tokens), docs/QUANT_OPS_RUNBOOK.md when needed, and query KBs via python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",
   "patch_notes": {
@@ -573,9 +578,16 @@
     "P446": "Upgrade Web UI (Gold Consultant War Room /api/brain/war_room, USDT settlement & 4-strategy Risk Guardrail Card with 1.5% SL floor / 2.5x leverage / 8h funding / net carry, and FTS5 /api/kb/search), wire brain_quant_kb_ai_digest.json + 3 brain_quant_kb_shard_*.jsonl.gz shards into scripts/kb_pipeline.py (162,389 searchable docs, 4,075 seeds, 10,387 crypto rules), consolidate 250 ai_tuned_alphas files into ai_tuned_batch_master.json (56,082 pending, 249 archived) with cursor streaming fast-path in ai_tuned_pool_loader.py, and remove _staging/consolidate_ai_tuned_pool.py.",
     "P450": "Multi-round Crypto 4h/15m Walk-Forward ablations (5 syms x 3 folds) confirming 4h Donchian min_er=0.24 + 1.5% SL floor + MAKER_FIRST beats alternatives and R4 crypto_lgbm SHADOW retrain (IC -0.0187, net Sharpe -2.174 -> locked SHADOW); Crypto ledger dedup + dynamic 1000-event exchange_income reconciliation in export_crypto_pnl_to_drive.py; BRAIN replay (65/80 unwrapped recent failures); deleted 6 .gdoc + 2 orphan SQLite journals; eliminated 69 silent except:pass across 7 core modules; reconciled 31 legacy test assertions.",
     "P468": "LINE 3x3 Rich Menu refresh (1,1 服務體檢 / 1,2 領取通知 / 2,2 測試與推送) + Zero-Quota Reply Inbox + 4-service health & targeted restart + backward-compat 菁英列表 routing; idempotent scripts/consolidate_ai_tuned_pool.py (39->1 master, 66,492 pending); IS_LADDER_SHARPE decay10 stabilization + reason alias in near_miss_rescuer.py; fix afv2_queue queue_type query & TelemetryReader alias + GET /api/crypto/guardrails; fix partial-fill qty accounting for both close and open/add paths in crypto_trading/bot_runner.py; Prejudge ablation rejected min_er=0.30 (kept 0.24).",
-    "P473": "Landed P469-P472 (8/8 tests) + cleaned _staging & 5 .conflict1 files; BRAIN AdaptivePyramidFeedbackScheduler (7d alpha_vault.db UCB/cooling saturated USA ai_tuned_pool + blank-pyramid boost + KB regional margin floors); new causal Crypto VolSqueezeFundingStrategy (XRPUSDT 4h PROMOTE: +23.65%, Sh 1.50, PF 1.55, DD 6.46%, 3/3 folds, corr 0.272 vs CTA / 0.001 vs Fib); idempotent reconcile-ledger CLI (applied LINK partial-fill & +4.3231 USDT funding, zero double-book); Web UI /api/brain/forensics + /api/crypto/portfolio_overview; LINE zero-quota 診斷 command."
+    "P473": "Landed P469-P472 (8/8 tests) + cleaned _staging & 5 .conflict1 files; BRAIN AdaptivePyramidFeedbackScheduler (7d alpha_vault.db UCB/cooling saturated USA ai_tuned_pool + blank-pyramid boost + KB regional margin floors); new causal Crypto VolSqueezeFundingStrategy (XRPUSDT 4h PROMOTE: +23.65%, Sh 1.50, PF 1.55, DD 6.46%, 3/3 folds, corr 0.272 vs CTA / 0.001 vs Fib); idempotent reconcile-ledger CLI (applied LINK partial-fill & +4.3231 USDT funding, zero double-book); Web UI /api/brain/forensics + /api/crypto/portfolio_overview; LINE zero-quota 診斷 command.",
+    "P474": "Fixed prejudge_gate.py same-symbol wipeout by keying preservation on (symbol, strategy_name, timeframe) and upgraded multi_symbol_runner.py secondary profile init to build all strategy families; restored SOLUSDT 15m + XRPUSDT 4h PROMOTE profiles.",
+    "P475": "Fixed duplicate-region ring bloat and cooled-down USA tail placement in alpha_factory_v2.py adaptive scheduler; wired same-symbol secondary promoted families into CRYPTO_SECONDARY_PROFILES in watchdog_check.ps1.",
+    "P476": "Fixed export_crypto_pnl_to_drive.py reconciled partial-fill false-alarm mismatch (honoring ledger_reconciliation_log MARK_PARTIALLY_FILLED & idempotent_orders.state='PARTIALLY_FILLED') and included PARTIALLY_FILLED orders in fee aggregation; fixed near_miss_rescuer.py brain_candidate_pool generic is_check_status='FAIL' overwriting FAILED_CORR and enriched granular failure codes from funnel_reference_db.reason & alphas.rejection_reason/rejection_code.",
+    "P477": "Expanded CorrImmuneTracker._load_from_conn() in worldquant_brain/corr_immune.py to ingest FAILED_CHECKS rows whose funnel_reference_db.reason or alphas.rejection_reason/rejection_code contains PROD_CORR/SELF_CORR/CLUSTER_TEST so correlation & cluster failures are blocked from re-simulation; fixed web_ui/telemetry_reader.py get_brain_forensics() false 31/31 filled pyramids when brain_pending_status.json snapshot is absent, and aligned get_crypto_portfolio_overview() with ledger_reconciliation_log MARK_PARTIALLY_FILLED + reconciled_partial_fills_count.",
+    "P478": "Fixed worldquant_brain/miner_service.py _p434_fast_drain silently wiping AdaptivePyramidFeedbackScheduler cooled_down exclude_regions to [] on every turn (preserving _adaptive_cooled_regs with empty-fallback on both primary and fallback load_ai_tuned_pool_batch calls); aligned notifications/line_bot_handler.py _build_deep_diagnostic_report() with ledger_reconciliation_log MARK_PARTIALLY_FILLED + case-insensitive status check and removed bare except Exception: pass.",
+    "P479": "Fixed near_miss_rescuer.py _core_cap dropping targeted rescue mutations (test_p476 2/2); proved SOLUSDT 15m fib_condprob_15m drift is pure small-sample window sensitivity (2000 bars +5.13%/Sh+3.56 vs 2500 -4.57% vs 5000 -7.89%); implemented Purged+Embargoed Meta-Labeling ensemble (LGBM+XGB+LogReg, calibrated) & CausalMetaFilter across 6 near-miss pairs (all weak/over-pruned models pruned so none pollute live inference); verified 9-symbol Carry/Ensemble baseline (0/9 passed, kept ARCHIVED); implemented PositionOverlayRLEnv + PPO overlay (strict 60/20/20 OOS rejected on both XRP/BTC, kept disabled); added portfolio-analysis Risk-Parity CLI (SOL+XRP daily corr -0.007, MaxDD 1.543%); trained chronological BRAIN Surrogate Prescreener (59,112 rows, pass_auc=0.6219 P@20=0.45, corr_auc=0.8945) saved to C:\\quant_envs\\state\\models\\.",
+    "P480": "Wired P479's trained chronological BRAIN Surrogate (corr_auc=0.8945, pass_auc=0.6219, P@20=0.45) directly into production screening: (1) worldquant_brain/local_alpha_prescreener.py prescreen_candidates() now gates both non-PV bypass and pure-PV candidates against SURROGATE_CORR_RISK (default >=0.85, graceful fallback when model absent); (2) worldquant_brain/ai_tuned_pool_loader.py load_ai_tuned_pool_batch() skips extreme surrogate corr_risk_prob>=0.88 candidates in ai_tuned_batch_master.json and boosts high pass_prob (>=0.35/+2, >=0.20/+1) in anti-crowding ranking."
   },
-  "updated_at_taipei": "2026-12-19 19:48:00+08:00",
+  "updated_at_taipei": "2026-12-19 21:45:00+08:00",
   "patches": [
     {
       "patch_id": "P471",

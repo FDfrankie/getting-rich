@@ -225,3 +225,124 @@ class CryptoTradingEnv:
         dd_penalty = self.drawdown_penalty_rate * delta_dd * 100.0
         turnover_penalty = self.turnover_penalty_rate * delta_pos
         return float(base_reward - dd_penalty - turnover_penalty)
+
+
+OVERLAY_SCALE_ACTIONS: tuple[float, ...] = (0.0, 0.5, 1.0, 1.25)
+
+
+class PositionOverlayRLEnv:
+    def __init__(
+        self,
+        df_features: pd.DataFrame,
+        feature_cols: list[str],
+        base_signals: np.ndarray | pd.Series,
+        *,
+        initial_balance: float = 10000.0,
+        fee_rate: float = 0.00035,
+        slippage: float = 0.00010,
+        drawdown_penalty_rate: float = 2.0,
+        turnover_penalty_rate: float = 0.08,
+        max_drawdown_limit: float = 0.25,
+    ) -> None:
+        self.df = df_features.reset_index(drop=True)
+        self.feature_cols = list(feature_cols)
+        self._feat_arr = np.nan_to_num(
+            self.df[self.feature_cols].to_numpy(dtype=np.float32),
+            nan=0.0,
+            posinf=3.0,
+            neginf=-3.0,
+        )
+        self._close_arr = pd.to_numeric(self.df["Close"], errors="coerce").ffill().bfill().to_numpy(dtype=np.float64)
+        self._base_sig = np.nan_to_num(np.asarray(base_signals, dtype=np.float64), nan=0.0, posinf=1.0, neginf=-1.0)
+        self.initial_balance = float(initial_balance)
+        self.fee_rate = float(fee_rate)
+        self.slippage = float(slippage)
+        self.drawdown_penalty_rate = float(drawdown_penalty_rate)
+        self.turnover_penalty_rate = float(turnover_penalty_rate)
+        self.max_drawdown_limit = float(max_drawdown_limit)
+        self.state_dim = len(self.feature_cols) + 4
+        self.action_dim = 1
+        self.max_steps = max(1, len(self.df) - 1)
+        self.reset()
+
+    def reset(self) -> np.ndarray:
+        self.current_step = 0
+        self.balance = self.initial_balance
+        self.peak_equity = self.initial_balance
+        self.position = 0.0
+        self.entry_price = 0.0
+        self.bars_held = 0
+        self._prev_dd = 0.0
+        self._dsr_a = 0.0
+        self._dsr_b = 0.0
+        self._dsr_eta = 0.02
+        self.returns_history: list[float] = []
+        return self._obs()
+
+    def _obs(self) -> np.ndarray:
+        i = min(self.current_step, len(self._feat_arr) - 1)
+        px = float(self._close_arr[i])
+        unr = 0.0
+        if self.position != 0.0 and self.entry_price > 0.0 and px > 0.0:
+            unr = np.clip(self.position * (px - self.entry_price) / self.entry_price, -1.0, 1.0)
+        dd = (self.peak_equity - self.balance) / max(self.peak_equity, 1e-9)
+        base_s = float(self._base_sig[i]) if i < len(self._base_sig) else 0.0
+        extra = np.array([self.position, unr, dd, base_s], dtype=np.float32)
+        return np.concatenate([self._feat_arr[i], extra]).astype(np.float32)
+
+    @staticmethod
+    def map_action_to_scale(raw_action: float) -> float:
+        a = max(-1.0, min(1.0, float(raw_action)))
+        if a < -0.5:
+            return OVERLAY_SCALE_ACTIONS[0]
+        if a < 0.0:
+            return OVERLAY_SCALE_ACTIONS[1]
+        if a < 0.55:
+            return OVERLAY_SCALE_ACTIONS[2]
+        return OVERLAY_SCALE_ACTIONS[3]
+
+    def step(self, raw_action: float) -> tuple[np.ndarray, float, bool, dict[str, Any]]:
+        scale = self.map_action_to_scale(raw_action)
+        base_pos = float(self._base_sig[self.current_step]) if self.current_step < len(self._base_sig) else 0.0
+        target_pos = base_pos * scale
+        cur_px = float(self._close_arr[self.current_step])
+        nxt_step = min(self.current_step + 1, self.max_steps)
+        nxt_px = float(self._close_arr[nxt_step])
+        ret = (nxt_px - cur_px) / cur_px if (math.isfinite(cur_px) and math.isfinite(nxt_px) and cur_px > 0.0) else 0.0
+        turnover = abs(target_pos - self.position)
+        cost = turnover * (self.fee_rate + self.slippage)
+        net_ret = (target_pos * ret) - cost
+        if not math.isfinite(net_ret):
+            net_ret = 0.0
+        self.returns_history.append(net_ret)
+        self.balance = max(0.0, self.balance * (1.0 + net_ret))
+        self.peak_equity = max(self.peak_equity, self.balance)
+        dd = (self.peak_equity - self.balance) / max(self.peak_equity, 1e-9)
+        delta_dd = max(0.0, dd - self._prev_dd)
+        self._prev_dd = dd
+
+        dA = net_ret - self._dsr_a
+        dB = (net_ret ** 2) - self._dsr_b
+        denom = max(self._dsr_b - (self._dsr_a ** 2), 1e-8) ** 1.5
+        dsr = (self._dsr_b * dA - 0.5 * self._dsr_a * dB) / denom if self.current_step > 5 else net_ret * 100.0
+        self._dsr_a += self._dsr_eta * dA
+        self._dsr_b += self._dsr_eta * dB
+        reward = float(np.clip(dsr, -10.0, 10.0)) - self.drawdown_penalty_rate * delta_dd * 100.0 - self.turnover_penalty_rate * turnover
+
+        if target_pos != self.position:
+            self.position = target_pos
+            self.entry_price = nxt_px if target_pos != 0.0 else 0.0
+            self.bars_held = 0
+        elif self.position != 0.0:
+            self.bars_held += 1
+        self.current_step = nxt_step
+        done = (self.current_step >= self.max_steps) or (dd >= self.max_drawdown_limit) or (self.balance <= 0.0)
+        obs = self._obs() if not done else np.zeros(self.state_dim, dtype=np.float32)
+        return obs, reward, done, {
+            "balance": self.balance,
+            "net_return": net_ret,
+            "drawdown": dd,
+            "scale": scale,
+            "position": self.position,
+            "turnover": turnover,
+        }

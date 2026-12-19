@@ -250,27 +250,49 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
             recent_closes = real_closes[:20]
 
         partial_fill_qty_mismatches = 0
+        reconciled_partial_fills_count = 0
+        reconciled_partial_oids: set[str] = set()
+        if "ledger_reconciliation_log" in tables:
+            try:
+                rec_rows = conn.execute(
+                    "SELECT exchange_order_id FROM ledger_reconciliation_log WHERE action = 'MARK_PARTIALLY_FILLED' AND exchange_order_id IS NOT NULL"
+                ).fetchall()
+                for rr in rec_rows:
+                    roid = str(rr[0] or "").strip()
+                    if roid:
+                        reconciled_partial_oids.add(roid)
+            except Exception as _rec_exc:
+                _logger.debug("ledger_reconciliation_log scan skipped: %s", _rec_exc)
         if "idempotent_orders" in tables and "trade_logs" in tables:
             try:
+                idem_cols = {r[1] for r in conn.execute("PRAGMA table_info(idempotent_orders)").fetchall()}
+                has_idem_state = "state" in idem_cols
                 exch_ids = sorted({str(r.get("exchange_order_id") or "") for r in real_closes if r.get("exchange_order_id")})
                 if exch_ids:
                     placeholders = ",".join("?" for _ in exch_ids)
-                    idem_rows = conn.execute(
-                        f"SELECT exchange_order_id, amount FROM idempotent_orders WHERE exchange_order_id IN ({placeholders})",
-                        exch_ids,
-                    ).fetchall()
+                    idem_sql = (
+                        f"SELECT exchange_order_id, amount, COALESCE(state, '') FROM idempotent_orders WHERE exchange_order_id IN ({placeholders})"
+                        if has_idem_state
+                        else f"SELECT exchange_order_id, amount, '' FROM idempotent_orders WHERE exchange_order_id IN ({placeholders})"
+                    )
+                    idem_rows = conn.execute(idem_sql, exch_ids).fetchall()
                     idem_qty_map: dict[str, float] = {}
                     for ir in idem_rows:
                         oid = str(ir[0] or "").strip()
                         if oid:
                             idem_qty_map[oid] = max(idem_qty_map.get(oid, 0.0), _safe_finite_float(ir[1], 0.0))
+                            if str(ir[2] or "").strip().upper() == "PARTIALLY_FILLED":
+                                reconciled_partial_oids.add(oid)
                     for rc in real_closes:
                         oid = str(rc.get("exchange_order_id") or "").strip()
                         if oid and oid in idem_qty_map:
                             ord_qty = idem_qty_map[oid]
                             fill_qty = _safe_finite_float(rc.get("amount"), 0.0)
                             if ord_qty > 0.0 and abs(fill_qty - ord_qty) > 1e-6 * max(1.0, ord_qty):
-                                partial_fill_qty_mismatches += 1
+                                if oid in reconciled_partial_oids:
+                                    reconciled_partial_fills_count += 1
+                                else:
+                                    partial_fill_qty_mismatches += 1
             except Exception as _pf_exc:
                 _logger.debug("partial fill mismatch scan skipped: %s", _pf_exc)
 
@@ -301,7 +323,7 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
                 has_ord_exch_id = "exchange_order_id" in order_cols
                 if ts_col and has_ord_exch_id:
                     fee_rows = conn.execute(
-                        f"SELECT exchange_order_id, COALESCE(fee, 0.0) AS fee_val, {ts_col} AS ts_val FROM orders WHERE status = 'FILLED' {reason_clause}{fixture_clause}"
+                        f"SELECT exchange_order_id, COALESCE(fee, 0.0) AS fee_val, {ts_col} AS ts_val FROM orders WHERE UPPER(COALESCE(status, '')) IN ('FILLED', 'PARTIALLY_FILLED') {reason_clause}{fixture_clause}"
                     ).fetchall()
                     by_oid: dict[str, tuple[float, Any]] = {}
                     anon_fees: list[tuple[float, Any]] = []
@@ -328,7 +350,7 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
                             legacy_fees_usdt += fv
                 elif ts_col:
                     fee_rows = conn.execute(
-                        f"SELECT COALESCE(fee, 0.0) AS fee_val, {ts_col} AS ts_val FROM orders WHERE status = 'FILLED' {reason_clause}{fixture_clause}"
+                        f"SELECT COALESCE(fee, 0.0) AS fee_val, {ts_col} AS ts_val FROM orders WHERE UPPER(COALESCE(status, '')) IN ('FILLED', 'PARTIALLY_FILLED') {reason_clause}{fixture_clause}"
                     ).fetchall()
                     for fr in fee_rows:
                         fv = _safe_finite_float(fr[0], 0.0)
@@ -340,7 +362,7 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
                             legacy_fees_usdt += fv
                 else:
                     fee_row = conn.execute(
-                        f"SELECT COALESCE(SUM(fee), 0.0) FROM orders WHERE status = 'FILLED' {reason_clause}{fixture_clause}"
+                        f"SELECT COALESCE(SUM(fee), 0.0) FROM orders WHERE UPPER(COALESCE(status, '')) IN ('FILLED', 'PARTIALLY_FILLED') {reason_clause}{fixture_clause}"
                     ).fetchone()
                     total_fees_usdt = float(fee_row[0] or 0.0) if fee_row else 0.0
                     legacy_fees_usdt = total_fees_usdt
@@ -375,6 +397,7 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
             "deduped_close_rows_count": deduped_close_rows_count if "trade_logs" in tables else 0,
             "deduped_fee_rows_count": deduped_fee_rows_count,
             "partial_fill_qty_mismatches": partial_fill_qty_mismatches,
+            "reconciled_partial_fills_count": reconciled_partial_fills_count,
             "recent_closes": recent_closes,
             "cohorts": cohorts,
             "bot_state": bot_state,
@@ -834,6 +857,7 @@ def export_crypto_pnl_to_drive(
         "deduped_close_rows_count": int(sq_summary.get("deduped_close_rows_count") or 0),
         "deduped_fee_rows_count": int(sq_summary.get("deduped_fee_rows_count") or 0),
         "partial_fill_qty_mismatches": int(sq_summary.get("partial_fill_qty_mismatches") or 0),
+        "reconciled_partial_fills_count": int(sq_summary.get("reconciled_partial_fills_count") or 0),
         "exchange_recent_realized_pnl_usdt": round(_safe_finite_float(ex_inc.get("realized_pnl_usdt"), 0.0), 4),
         "exchange_recent_commission_usdt": round(_safe_finite_float(ex_inc.get("commission_usdt"), 0.0), 4),
         "exchange_recent_funding_usdt": round(_safe_finite_float(ex_inc.get("funding_fee_usdt"), 0.0), 4),

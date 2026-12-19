@@ -84,6 +84,60 @@ def compute_crypto_fitness(metrics: WalkForwardMetrics) -> float:
     return round(fitness, 3) if math.isfinite(fitness) else 0.0
 
 
+def compute_risk_parity_portfolio(
+    profile_returns: dict[str, pd.Series],
+    *,
+    periods_per_year: float = 365.0,
+) -> dict[str, Any]:
+    if not profile_returns:
+        return {
+            "ok": False,
+            "error": "NO_PROMOTE_RETURNS",
+            "profiles": [],
+            "weights": {},
+            "correlation_matrix": {},
+            "portfolio_sharpe": 0.0,
+            "portfolio_net_return_pct": 0.0,
+            "portfolio_max_dd_pct": 0.0,
+            "worst_month_dd_pct": 0.0,
+        }
+    import numpy as _np
+    df_r = pd.DataFrame({k: pd.to_numeric(v, errors="coerce").fillna(0.0) for k, v in profile_returns.items()}).fillna(0.0)
+    cols = list(df_r.columns)
+    stds = {c: float(df_r[c].std(ddof=1)) if len(df_r) > 1 else 0.0 for c in cols}
+    inv_vol = {c: (1.0 / s if s > 1e-12 else 0.0) for c, s in stds.items()}
+    iv_sum = sum(inv_vol.values())
+    weights = {c: (inv_vol[c] / iv_sum if iv_sum > 0.0 else 1.0 / len(cols)) for c in cols}
+    w_vec = _np.array([weights[c] for c in cols], dtype=_np.float64)
+    port_r = pd.Series(df_r.to_numpy(dtype=_np.float64) @ w_vec, index=df_r.index)
+    eq = (1.0 + port_r.clip(-0.95, 2.0)).cumprod()
+    peak = eq.cummax()
+    dd = (peak - eq) / peak.replace(0.0, _np.nan)
+    p_std = float(port_r.std(ddof=1)) if len(port_r) > 1 else 0.0
+    p_sh = (float(port_r.mean()) / p_std) * math.sqrt(float(periods_per_year)) if p_std > 1e-12 else 0.0
+    worst_month_dd = 0.0
+    if isinstance(df_r.index, pd.DatetimeIndex) and len(port_r) > 0:
+        m_ret = (1.0 + port_r).resample("ME").prod() - 1.0
+        if len(m_ret) > 0:
+            worst_month_dd = round(float(min(0.0, float(m_ret.min())) * 100.0), 3)
+    corr_mat = df_r.corr().fillna(0.0).round(3).to_dict() if len(cols) >= 2 else ({cols[0]: {cols[0]: 1.0}} if cols else {})
+    return {
+        "ok": True,
+        "profiles": cols,
+        "bars": int(len(df_r)),
+        "weights": {k: round(float(v), 4) for k, v in weights.items()},
+        "correlation_matrix": corr_mat,
+        "portfolio_net_return_pct": round(float((eq.iloc[-1] - 1.0) * 100.0), 3) if len(eq) else 0.0,
+        "portfolio_sharpe": round(float(p_sh), 3) if math.isfinite(p_sh) else 0.0,
+        "portfolio_max_dd_pct": round(float(dd.max() * 100.0), 3) if len(dd) else 0.0,
+        "worst_month_dd_pct": worst_month_dd,
+        "tail_equity_curve": [
+            {"ts": str(ix), "equity": round(float(val), 5)}
+            for ix, val in eq.iloc[-60:].items()
+        ],
+    }
+
+
 def _bind_btc_lead(strategy: Any, btc_slice: pd.DataFrame | None) -> Any:
     if btc_slice is not None and hasattr(strategy, "generate_signals"):
         orig_gen = strategy.generate_signals
@@ -97,24 +151,34 @@ def build_strategy_for_profile(
     *,
     timeframe: str,
     maker_mode: bool = True,
+    symbol: str | None = None,
+    use_meta_filter: bool = False,
+    meta_model_dir: str | pathlib.Path | None = None,
 ) -> tuple[Any, float, float, str]:
     """Return (strategy, fee_one_way, slippage_one_way, execution_mode) for a named profile."""
     key = profile.strip().lower()
     if key in ("cta_trend_4h", "cta_trend", "donchian_4h", "donchian_trend_4h"):
         fee_rt = 0.0007 if maker_mode else 0.0010
-        return DonchianTrend4hStrategy(timeframe=timeframe), (0.00035 if maker_mode else 0.0005), (0.00010 if maker_mode else 0.00015), ("MAKER_PULLBACK" if maker_mode else "TAKER")
-    if key in ("regime_adaptive", "regime_adaptive_router", "regime_adaptive_4h"):
-        return RegimeAdaptiveRouter(timeframe=timeframe), 0.00035, 0.00010, "MAKER_ADAPTIVE"
-    if key in ("fib_condprob", "fib_condprob_elite", "elite_fib") or key.startswith("fib_condprob_"):
+        strat, fee, slip, mode = DonchianTrend4hStrategy(timeframe=timeframe), (0.00035 if maker_mode else 0.0005), (0.00010 if maker_mode else 0.00015), ("MAKER_PULLBACK" if maker_mode else "TAKER")
+    elif key in ("regime_adaptive", "regime_adaptive_router", "regime_adaptive_4h"):
+        strat, fee, slip, mode = RegimeAdaptiveRouter(timeframe=timeframe), 0.00035, 0.00010, "MAKER_ADAPTIVE"
+    elif key in ("fib_condprob", "fib_condprob_elite", "elite_fib") or key.startswith("fib_condprob_"):
         fee_rt = 0.0007 if maker_mode else 0.0010
-        return FibCondProbKLineStrategy(timeframe=timeframe, fee_roundtrip=fee_rt, maker_mode=maker_mode), (0.00035 if maker_mode else 0.0005), (0.00010 if maker_mode else 0.00015), ("MAKER_ENTRY_TAKER_SL" if maker_mode else "TAKER")
-    if key in ("condprob", "condprob_maker") or key.startswith("condprob_"):
-        return ConditionalProbRLStrategy(timeframe=timeframe, fee_roundtrip=0.0004 if maker_mode else 0.0010, maker_mode=maker_mode), (0.0002 if maker_mode else 0.0005), (0.00003 if maker_mode else 0.00010), ("MAKER_FIRST" if maker_mode else "TAKER")
-    if key in ("institutional_router", "institutional"):
-        return InstitutionalAlphaRouter(timeframe=timeframe, fee_roundtrip=0.00036, maker_mode=True), 0.00018, 0.00003, "MAKER_BNB"
-    if key in ("vol_squeeze_funding", "vol_squeeze") or key.startswith("vol_squeeze_funding_"):
-        return VolSqueezeFundingStrategy(timeframe=timeframe), (0.00035 if maker_mode else 0.0005), (0.00010 if maker_mode else 0.00015), ("MAKER_ENTRY_TAKER_SL" if maker_mode else "TAKER")
-    raise ValueError(f"Unknown pre-judge strategy profile: {profile}")
+        strat, fee, slip, mode = FibCondProbKLineStrategy(timeframe=timeframe, fee_roundtrip=fee_rt, maker_mode=maker_mode), (0.00035 if maker_mode else 0.0005), (0.00010 if maker_mode else 0.00015), ("MAKER_ENTRY_TAKER_SL" if maker_mode else "TAKER")
+    elif key in ("condprob", "condprob_maker") or key.startswith("condprob_"):
+        strat, fee, slip, mode = ConditionalProbRLStrategy(timeframe=timeframe, fee_roundtrip=0.0004 if maker_mode else 0.0010, maker_mode=maker_mode), (0.0002 if maker_mode else 0.0005), (0.00003 if maker_mode else 0.00010), ("MAKER_FIRST" if maker_mode else "TAKER")
+    elif key in ("institutional_router", "institutional"):
+        strat, fee, slip, mode = InstitutionalAlphaRouter(timeframe=timeframe, fee_roundtrip=0.00036, maker_mode=True), 0.00018, 0.00003, "MAKER_BNB"
+    elif key in ("vol_squeeze_funding", "vol_squeeze") or key.startswith("vol_squeeze_funding_"):
+        strat, fee, slip, mode = VolSqueezeFundingStrategy(timeframe=timeframe), (0.00035 if maker_mode else 0.0005), (0.00010 if maker_mode else 0.00015), ("MAKER_ENTRY_TAKER_SL" if maker_mode else "TAKER")
+    else:
+        raise ValueError(f"Unknown pre-judge strategy profile: {profile}")
+    if use_meta_filter and symbol:
+        from crypto_trading.meta_labeling import CausalMetaFilter
+        mf = CausalMetaFilter(strat, profile=key, symbol=symbol, timeframe=timeframe, model_dir=meta_model_dir)
+        if mf.enabled:
+            strat = mf
+    return strat, fee, slip, mode
 
 
 def _classify_verdict(
@@ -405,11 +469,18 @@ def write_prejudge_report(
                     continue
                 new_profiles.append(dict(prow))
 
+    def _finite_sort_key(val: Any) -> float:
+        try:
+            f = float(val)
+            return -f if math.isfinite(f) else float("inf")
+        except (TypeError, ValueError):
+            return float("inf")
+
     new_profiles.sort(
         key=lambda p: (
             0 if str(p.get("verdict") or "").strip().upper() == "PROMOTE" else 1,
-            -(float(p.get("crypto_fitness")) if math.isfinite(float(p.get("crypto_fitness") or 0.0)) else float("-inf")),
-            -(float(p.get("full_sharpe")) if math.isfinite(float(p.get("full_sharpe") or 0.0)) else float("-inf")),
+            _finite_sort_key(p.get("crypto_fitness")),
+            _finite_sort_key(p.get("full_sharpe")),
         )
     )
 

@@ -800,6 +800,11 @@ def prescreen_candidates(
     neutralization: str = "SUBINDUSTRY",
     auto_flip_strong_negative: bool = True,
     max_workers: int = 0,
+    dataset_id: str = "unknown",
+    delay: int = 1,
+    max_surrogate_corr_risk: float = 0.85,
+    surrogate_model_dir: str | Path | None = None,
+    use_surrogate_gate: bool = True,
 ) -> list[LocalPreScreenResult]:
     """Screen pure-PV FastExpr candidates locally with group neutralization, slippage calibration, and strong-negative sign-flip rescue."""
     results: list[LocalPreScreenResult] = []
@@ -871,7 +876,22 @@ def prescreen_candidates(
                 return nr, st
         return _eval_and_score(expr_txt)
 
-    def _check_gates(net_ret: pd.Series, stats: dict[str, float]) -> tuple[float, list[str]]:
+    def _surrogate_corr_block(expr_txt: str) -> tuple[bool, float]:
+        if (not use_surrogate_gate) or float(max_surrogate_corr_risk or 0.0) <= 0.0:
+            return False, 0.0
+        sc = score_alpha_with_surrogate(
+            expr_txt,
+            region=reg_u,
+            dataset_id=str(dataset_id or "unknown"),
+            delay=int(delay if delay is not None else 1),
+            model_dir=surrogate_model_dir,
+        )
+        if not sc.get("surrogate_active"):
+            return False, 0.0
+        cp = float(sc.get("corr_risk_prob") or 0.0)
+        return (cp >= float(max_surrogate_corr_risk)), cp
+
+    def _check_gates(net_ret: pd.Series, stats: dict[str, float], expr_txt: str = "") -> tuple[float, list[str]]:
         max_c = 0.0
         for _vid, vret in accepted_rets.items():
             aligned = pd.concat([net_ret, vret], axis=1).dropna()
@@ -897,6 +917,10 @@ def prescreen_candidates(
             h2_s = float(stats.get("h2_sharpe") or 0.0)
             if min(h1_s, h2_s) < 0.15 and not (stats["sharpe"] >= 1.45 and min(h1_s, h2_s) >= 0.0):
                 reasons.append(f"half_split_unstable({h1_s:.2f}/{h2_s:.2f})")
+        if expr_txt and not reasons:
+            _s_blk, _s_cp = _surrogate_corr_block(expr_txt)
+            if _s_blk:
+                reasons.append(f"SURROGATE_CORR_RISK({_s_cp:.2f}>={float(max_surrogate_corr_risk):.2f})")
         return max_c, reasons
 
     for expr in expressions:
@@ -906,6 +930,15 @@ def prescreen_candidates(
             continue
         seen_hashes.add(eh)
         if bypass_non_pv and not is_pure_pv_fastexpr(norm, available_fields=panel_fields):
+            _s_blk, _s_cp = _surrogate_corr_block(norm)
+            if _s_blk:
+                results.append(LocalPreScreenResult(
+                    expression=norm, expr_hash=eh, valid=True,
+                    local_sharpe=0.0, local_fitness=0.0, local_turnover=0.0, local_max_dd=0.0,
+                    half1_sharpe=0.0, half2_sharpe=0.0, max_vault_corr=round(_s_cp, 4),
+                    passed=False, reason=f"SURROGATE_CORR_RISK({_s_cp:.2f}>={float(max_surrogate_corr_risk):.2f})", local_margin=0.0, bypassed_non_pv=True,
+                ))
+                continue
             if bypass_count >= max_bypass_count:
                 results.append(LocalPreScreenResult(
                     expression=norm, expr_hash=eh, valid=True,
@@ -928,7 +961,7 @@ def prescreen_candidates(
                 eh_chn = _region_expr_hash(reg_u, flipped_chn)
                 if eh_chn not in seen_hashes:
                     net_f, stats_f = _get_eval(flipped_chn)
-                    max_cf, reasons_f = _check_gates(net_f, stats_f)
+                    max_cf, reasons_f = _check_gates(net_f, stats_f, flipped_chn)
                     if not reasons_f:
                         seen_hashes.add(eh_chn)
                         accepted_rets[eh_chn] = net_f
@@ -951,7 +984,7 @@ def prescreen_candidates(
                 continue
 
             net_ret, stats = _get_eval(norm)
-            max_c, reasons = _check_gates(net_ret, stats)
+            max_c, reasons = _check_gates(net_ret, stats, norm)
             passed = len(reasons) == 0
 
             if (
@@ -965,7 +998,7 @@ def prescreen_candidates(
                 eh_flip = _region_expr_hash(reg_u, flipped)
                 if eh_flip not in seen_hashes:
                     net_f, stats_f = _get_eval(flipped)
-                    max_cf, reasons_f = _check_gates(net_f, stats_f)
+                    max_cf, reasons_f = _check_gates(net_f, stats_f, flipped)
                     if not reasons_f:
                         seen_hashes.add(eh_flip)
                         accepted_rets[eh_flip] = net_f
@@ -1176,3 +1209,249 @@ def pop_prescreened_batch(
             )
         conn.commit()
     return claimed
+
+
+_SURROGATE_OPS: tuple[str, ...] = (
+    "rank", "group_rank", "group_neutralize", "group_zscore", "ts_decay_linear",
+    "ts_zscore", "ts_rank", "ts_delta", "ts_mean", "ts_std_dev", "ts_regression",
+    "vector_neut", "regression_neut", "winsorize", "hump", "ts_target_tvr_decay",
+    "trade_when", "quantile", "signed_power", "ts_backfill", "vec_avg", "vec_sum",
+)
+_SURROGATE_REGIONS: tuple[str, ...] = ("USA", "EUR", "ASI", "GLB", "JPN", "IND", "GBR", "CHN", "DEU", "AMR")
+_SURROGATE_CACHE: dict[str, Any] = {"path": "", "mtime": 0.0, "artifact": None}
+
+
+def _expr_ast_depth(expr: str) -> int:
+    depth = 0
+    max_d = 0
+    for ch in str(expr or ""):
+        if ch == "(":
+            depth += 1
+            if depth > max_d:
+                max_d = depth
+        elif ch == ")":
+            depth = max(0, depth - 1)
+    return max_d
+
+
+def extract_alpha_surrogate_features(
+    expression: str,
+    region: str = "USA",
+    dataset_id: str = "unknown",
+    delay: int = 1,
+) -> dict[str, float]:
+    import hashlib as _hlib
+    low = str(expression or "").lower()
+    reg_u = str(region or "USA").strip().upper() or "USA"
+    ds_l = str(dataset_id or "unknown").strip().lower() or "unknown"
+    feats: dict[str, float] = {
+        "expr_len": float(len(low)),
+        "ast_depth": float(_expr_ast_depth(low)),
+        "delay": float(int(delay)),
+        "has_neut": float(1.0 if ("vector_neut(" in low or "regression_neut(" in low or "group_neutralize(" in low) else 0.0),
+        "has_tvr_wrap": float(1.0 if ("ts_decay_linear(" in low or "hump(" in low or "ts_target_tvr_decay(" in low) else 0.0),
+        "has_winsor": float(1.0 if ("winsorize(" in low or "quantile(" in low) else 0.0),
+        "has_gate": float(1.0 if "trade_when(" in low else 0.0),
+        "ds_is_ai_pool": float(1.0 if "ai_tuned" in ds_l else 0.0),
+        "ds_is_fnd": float(1.0 if ("fnd" in ds_l or "fundamental" in ds_l) else 0.0),
+        "ds_is_anl": float(1.0 if ("anl" in ds_l or "analyst" in ds_l) else 0.0),
+        "ds_is_mdl": float(1.0 if ("mdl" in ds_l or "model" in ds_l) else 0.0),
+        "ds_is_pv": float(1.0 if ("pv" in ds_l or ds_l == "unknown") else 0.0),
+        "ds_hash": float(int(_hlib.md5(ds_l.encode("utf-8")).hexdigest()[:6], 16) % 997) / 997.0,
+    }
+    for op in _SURROGATE_OPS:
+        feats[f"op_{op}"] = float(low.count(f"{op}("))
+    for r_code in _SURROGATE_REGIONS:
+        feats[f"reg_{r_code}"] = float(1.0 if reg_u == r_code else 0.0)
+    return feats
+
+
+def _precision_at_k(y_true: np.ndarray, scores: np.ndarray, k: int) -> float:
+    if len(y_true) == 0 or k <= 0:
+        return 0.0
+    eff_k = min(int(k), len(y_true))
+    top_idx = np.argsort(-scores)[:eff_k]
+    return round(float(np.mean(y_true[top_idx])), 4)
+
+
+def train_brain_surrogate_models(
+    db_path: str | Path,
+    model_dir: str | Path | None = None,
+    *,
+    train_frac: float = 0.75,
+    min_auc_to_save: float = 0.55,
+) -> dict[str, Any]:
+    import json as _json
+    import os as _os
+    import pickle as _pkl
+    import sqlite3 as _sq3
+    from sklearn.metrics import roc_auc_score
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    db_p = Path(db_path)
+    out_dir = Path(model_dir) if model_dir else (Path(_os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state") / "models")
+    if not db_p.is_file():
+        return {"ok": False, "error": f"DB not found: {db_p}"}
+
+    conn = _sq3.connect(str(db_p), timeout=10.0)
+    try:
+        rows = conn.execute(
+            """
+            SELECT COALESCE(expression, ''),
+                   COALESCE(json_extract(settings_json, '$.region'), 'USA'),
+                   COALESCE(dataset_id, 'unknown'),
+                   COALESCE(CAST(json_extract(settings_json, '$.delay') AS INTEGER), 1),
+                   COALESCE(UPPER(outcome), ''),
+                   COALESCE(UPPER(reason), ''),
+                   COALESCE(updated_at, '')
+            FROM funnel_reference_db
+            WHERE expression IS NOT NULL AND expression != ''
+            ORDER BY updated_at ASC
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+    if len(rows) < 100:
+        return {"ok": False, "error": "INSUFFICIENT_ROWS", "count": len(rows)}
+
+    feat_rows: list[dict[str, float]] = []
+    y_pass_list: list[int] = []
+    y_corr_list: list[int] = []
+    for expr, reg, ds, dly, outc, rsn, _ts in rows:
+        feat_rows.append(extract_alpha_surrogate_features(expr, str(reg), str(ds), int(dly or 1)))
+        y_pass_list.append(1 if outc in ("PASSED", "SUBMITTED", "ACCEPTED", "NEAR_MISS") else 0)
+        y_corr_list.append(1 if any(k in rsn for k in ("PROD_CORR", "SELF_CORR", "CLUSTER_TEST")) else 0)
+
+    X_df = pd.DataFrame(feat_rows).fillna(0.0)
+    cols = list(X_df.columns)
+    X_arr = X_df.to_numpy(dtype=np.float64)
+    y_pass = np.asarray(y_pass_list, dtype=np.int32)
+    y_corr = np.asarray(y_corr_list, dtype=np.int32)
+
+    cut = max(40, min(len(X_arr) - 20, int(len(X_arr) * float(train_frac))))
+    X_tr, X_va = X_arr[:cut], X_arr[cut:]
+    yp_tr, yp_va = y_pass[:cut], y_pass[cut:]
+    yc_tr, yc_va = y_corr[:cut], y_corr[cut:]
+
+    def _fit_one(ytr, yva):
+        if len(np.unique(ytr)) < 2 or len(np.unique(yva)) < 2:
+            return None, 0.5, 0.0, 0.0, []
+        try:
+            from lightgbm import LGBMClassifier
+            clf = LGBMClassifier(
+                n_estimators=120,
+                max_depth=4,
+                num_leaves=15,
+                learning_rate=0.05,
+                min_child_samples=20,
+                subsample=0.8,
+                colsample_bytree=0.8,
+                random_state=42,
+                verbose=-1,
+            )
+            clf.fit(X_tr, ytr)
+            probs = np.asarray(clf.predict_proba(X_va)[:, 1], dtype=np.float64)
+            imp = sorted(zip(cols, [float(v) for v in clf.feature_importances_]), key=lambda kv: -kv[1])[:12]
+        except Exception:
+            clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=500, C=0.5, random_state=42))
+            clf.fit(X_tr, ytr)
+            probs = np.asarray(clf.predict_proba(X_va)[:, 1], dtype=np.float64)
+            imp = []
+        auc = float(roc_auc_score(yva, probs))
+        return clf, round(auc, 4), _precision_at_k(yva, probs, 20), _precision_at_k(yva, probs, 50), imp
+
+    pass_clf, pass_auc, pass_p20, pass_p50, pass_imp = _fit_one(yp_tr, yp_va)
+    corr_clf, corr_auc, corr_p20, corr_p50, corr_imp = _fit_one(yc_tr, yc_va)
+
+    saved = False
+    model_path = out_dir / "brain_surrogate_prescreener.pkl"
+    if pass_clf is not None and pass_auc > float(min_auc_to_save):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        tmp_p = model_path.with_suffix(".pkl.tmp")
+        art = {
+            "feature_columns": cols,
+            "pass_model": pass_clf,
+            "corr_model": corr_clf,
+            "pass_auc": pass_auc,
+            "corr_auc": corr_auc,
+            "chronological_split": {"train": int(cut), "val": int(len(X_arr) - cut)},
+        }
+        with tmp_p.open("wb") as fh:
+            _pkl.dump(art, fh)
+        tmp_p.replace(model_path)
+        meta = {
+            "train_rows": int(cut),
+            "val_rows": int(len(X_arr) - cut),
+            "pass_pos_rate_val": round(float(np.mean(yp_va)), 4),
+            "corr_pos_rate_val": round(float(np.mean(yc_va)), 4),
+            "pass_auc": pass_auc,
+            "pass_p_at_20": pass_p20,
+            "pass_p_at_50": pass_p50,
+            "corr_auc": corr_auc,
+            "corr_p_at_20": corr_p20,
+            "corr_p_at_50": corr_p50,
+            "top_features_pass": pass_imp,
+            "top_features_corr": corr_imp,
+        }
+        model_path.with_suffix(".json").write_text(_json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        saved = True
+
+    return {
+        "ok": True,
+        "saved": saved,
+        "model_path": str(model_path) if saved else "",
+        "total_rows": int(len(X_arr)),
+        "train_rows": int(cut),
+        "val_rows": int(len(X_arr) - cut),
+        "pass_auc": pass_auc,
+        "pass_p_at_20": pass_p20,
+        "pass_p_at_50": pass_p50,
+        "pass_pos_rate_val": round(float(np.mean(yp_va)), 4),
+        "corr_auc": corr_auc,
+        "corr_p_at_20": corr_p20,
+        "corr_p_at_50": corr_p50,
+        "corr_pos_rate_val": round(float(np.mean(yc_va)), 4),
+        "top_features_pass": pass_imp,
+        "top_features_corr": corr_imp,
+    }
+
+
+def score_alpha_with_surrogate(
+    expression: str,
+    region: str = "USA",
+    dataset_id: str = "unknown",
+    delay: int = 1,
+    *,
+    model_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    import os as _os
+    import pickle as _pkl
+
+    base_d = Path(model_dir) if model_dir else (Path(_os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state") / "models")
+    mp = base_d / "brain_surrogate_prescreener.pkl"
+    if not mp.is_file():
+        return {"ok": False, "pass_prob": 0.5, "corr_risk_prob": 0.0, "surrogate_active": False}
+    try:
+        mt = mp.stat().st_mtime
+        if _SURROGATE_CACHE.get("path") != str(mp) or _SURROGATE_CACHE.get("mtime") != mt:
+            with mp.open("rb") as fh:
+                _SURROGATE_CACHE["artifact"] = _pkl.load(fh)
+            _SURROGATE_CACHE["path"] = str(mp)
+            _SURROGATE_CACHE["mtime"] = mt
+        art = _SURROGATE_CACHE["artifact"]
+        cols = art["feature_columns"]
+        f_map = extract_alpha_surrogate_features(expression, region, dataset_id, delay)
+        vec = np.array([[float(f_map.get(c, 0.0)) for c in cols]], dtype=np.float64)
+        p_pass = float(art["pass_model"].predict_proba(vec)[0, 1]) if art.get("pass_model") is not None else 0.5
+        p_corr = float(art["corr_model"].predict_proba(vec)[0, 1]) if art.get("corr_model") is not None else 0.0
+        return {
+            "ok": True,
+            "surrogate_active": True,
+            "pass_prob": round(max(0.0, min(1.0, p_pass)), 4),
+            "corr_risk_prob": round(max(0.0, min(1.0, p_corr)), 4),
+        }
+    except Exception:
+        return {"ok": False, "pass_prob": 0.5, "corr_risk_prob": 0.0, "surrogate_active": False}

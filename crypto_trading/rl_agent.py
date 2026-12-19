@@ -270,3 +270,106 @@ class PPOAgent:
         self.policy.load_state_dict(checkpoint["policy_state_dict"])
         self.policy_old.load_state_dict(checkpoint["policy_state_dict"])
         self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+
+
+def _eval_overlay_returns(returns: list[float], bars_per_year: float = 2190.0) -> dict[str, float]:
+    arr = np.asarray(returns, dtype=np.float64)
+    if len(arr) == 0:
+        return {"net_return_pct": 0.0, "sharpe": 0.0, "max_dd_pct": 0.0}
+    eq = np.cumprod(1.0 + np.clip(arr, -0.95, 2.0))
+    peak = np.maximum.accumulate(np.concatenate([[1.0], eq]))[1:]
+    dd = (peak - eq) / np.maximum(peak, 1e-9)
+    std = float(np.std(arr, ddof=1)) if len(arr) > 1 else 0.0
+    sh = (float(np.mean(arr)) / std) * math.sqrt(bars_per_year) if std > 1e-12 else 0.0
+    return {
+        "net_return_pct": round(float((eq[-1] - 1.0) * 100.0), 3),
+        "sharpe": round(float(sh), 3) if math.isfinite(sh) else 0.0,
+        "max_dd_pct": round(float(np.max(dd) * 100.0), 3),
+    }
+
+
+def train_rl_position_overlay(
+    df_features,
+    feature_cols: list[str],
+    base_signals: np.ndarray,
+    *,
+    episodes: int = 8,
+    bars_per_year: float = 2190.0,
+    fee_rate: float = 0.00035,
+    slippage: float = 0.00010,
+    seed: int = 42,
+) -> dict:
+    from crypto_trading.rl_env import PositionOverlayRLEnv
+
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    n = len(df_features)
+    i_tr = int(n * 0.60)
+    i_va = int(n * 0.80)
+    if i_tr < 50 or (i_va - i_tr) < 20 or (n - i_va) < 20:
+        return {"ok": False, "error": "INSUFFICIENT_BARS", "n": n}
+
+    tr_df = df_features.iloc[:i_tr].reset_index(drop=True)
+    va_df = df_features.iloc[i_tr:i_va].reset_index(drop=True)
+    te_df = df_features.iloc[i_va:].reset_index(drop=True)
+    tr_sig = np.asarray(base_signals[:i_tr], dtype=np.float64)
+    va_sig = np.asarray(base_signals[i_tr:i_va], dtype=np.float64)
+    te_sig = np.asarray(base_signals[i_va:], dtype=np.float64)
+
+    env_tr = PositionOverlayRLEnv(tr_df, feature_cols, tr_sig, fee_rate=fee_rate, slippage=slippage)
+    agent = PPOAgent(state_dim=env_tr.state_dim, action_dim=1, lr=3e-4)
+
+    def _run_fixed(sub_df, sub_sig):
+        e = PositionOverlayRLEnv(sub_df, feature_cols, sub_sig, fee_rate=fee_rate, slippage=slippage)
+        e.reset()
+        done = False
+        while not done:
+            _, _, done, _ = e.step(0.25)
+        return _eval_overlay_returns(e.returns_history, bars_per_year=bars_per_year)
+
+    def _run_eval(sub_df, sub_sig):
+        e = PositionOverlayRLEnv(sub_df, feature_cols, sub_sig, fee_rate=fee_rate, slippage=slippage)
+        obs = e.reset()
+        done = False
+        scales = []
+        while not done:
+            act, _, _ = agent.select_action(obs, evaluate=True)
+            obs, _, done, info = e.step(act)
+            scales.append(info["scale"])
+        m = _eval_overlay_returns(e.returns_history, bars_per_year=bars_per_year)
+        m["avg_scale"] = round(float(np.mean(scales)), 3) if scales else 1.0
+        return m
+
+    for _ep in range(max(1, int(episodes))):
+        obs = env_tr.reset()
+        states, actions, log_probs, rewards, values, dones = [], [], [], [], [], []
+        done = False
+        while not done:
+            act, lp, val = agent.select_action(obs, evaluate=False)
+            nobs, rew, done, _ = env_tr.step(act)
+            states.append(obs)
+            actions.append(act)
+            log_probs.append(lp)
+            rewards.append(rew)
+            values.append(val)
+            dones.append(done)
+            obs = nobs
+        if len(states) >= 8:
+            adv, rets = agent.compute_gae(rewards, values, dones, 0.0)
+            agent.train_step(states, actions, log_probs, adv, rets, k_epochs=2, batch_size=64)
+
+    val_base = _run_fixed(va_df, va_sig)
+    val_rl = _run_eval(va_df, va_sig)
+    oos_base = _run_fixed(te_df, te_sig)
+    oos_rl = _run_eval(te_df, te_sig)
+    promoted = (oos_rl["sharpe"] > oos_base["sharpe"]) and (oos_rl["max_dd_pct"] < oos_base["max_dd_pct"])
+    return {
+        "ok": True,
+        "agent": agent,
+        "promoted": bool(promoted),
+        "val_baseline": val_base,
+        "val_rl": val_rl,
+        "oos_baseline": oos_base,
+        "oos_rl": oos_rl,
+        "splits": {"train": i_tr, "val": i_va - i_tr, "oos": n - i_va},
+    }

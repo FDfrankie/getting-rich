@@ -145,15 +145,20 @@ class MultiSymbolBotManager:
             if slot_key in self.bots:
                 continue
             p_strat = None
-            if "cta_trend_4h" in p_strat_name or "donchian" in p_strat_name:
-                try:
-                    from crypto_trading.strategies.donchian_trend_4h_strategy import DonchianTrend4hStrategy
-                    p_strat = DonchianTrend4hStrategy(timeframe=p_tf)
-                except Exception as _strat_exc:
-                    _logger.warning("DonchianTrend4hStrategy init failed for %s: %s", p_sym, _strat_exc)
-                    p_strat = None
-            elif callable(strategy_factory):
-                p_strat = strategy_factory(p_sym)
+            try:
+                from crypto_trading.prejudge_gate import build_strategy_for_profile
+                p_strat = build_strategy_for_profile(p_strat_name, timeframe=p_tf, symbol=p_sym, use_meta_filter=True)[0]
+            except Exception as _strat_exc:
+                _logger.warning("build_strategy_for_profile failed for %s (%s/%s): %s", p_sym, p_strat_name, p_tf, _strat_exc)
+                if "cta_trend_4h" in p_strat_name or "donchian" in p_strat_name:
+                    try:
+                        from crypto_trading.strategies.donchian_trend_4h_strategy import DonchianTrend4hStrategy
+                        p_strat = DonchianTrend4hStrategy(timeframe=p_tf)
+                    except Exception as _don_exc:
+                        _logger.warning("DonchianTrend4hStrategy fallback failed for %s: %s", p_sym, _don_exc)
+                        p_strat = None
+                elif callable(strategy_factory):
+                    p_strat = strategy_factory(p_sym)
             sec_bot = CryptoTradingBot(
                 symbol=p_sym,
                 strategy=p_strat,

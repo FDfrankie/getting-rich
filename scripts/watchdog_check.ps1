@@ -293,6 +293,7 @@ try {
                     $symList = @()
                     $tfList = @()
                     $profList = @()
+                    $secProfList = @()
                     foreach ($row in $ranked) {
                         $sRaw = ([string]$row.symbol).ToUpper().Trim()
                         if ($sRaw -and ($sRaw -notmatch '/') -and $sRaw.EndsWith("USDT") -and $sRaw.Length -gt 4) {
@@ -302,10 +303,17 @@ try {
                         }
                         $tfNorm = ([string]$row.timeframe).ToLower().Trim()
                         $pName = ([string]$row.strategy_name).ToLower().Trim()
-                        if ($sNorm -and $tfNorm -and $pName -and ($symList -notcontains $sNorm)) {
-                            $symList += $sNorm
-                            $tfList += "${sNorm}:${tfNorm}"
-                            $profList += "${sNorm}:${pName}:${tfNorm}"
+                        if ($sNorm -and $tfNorm -and $pName) {
+                            if ($symList -notcontains $sNorm) {
+                                $symList += $sNorm
+                                $tfList += "${sNorm}:${tfNorm}"
+                                $profList += "${sNorm}:${pName}:${tfNorm}"
+                            } else {
+                                $secEntry = "${pName}:${sNorm}:${tfNorm}"
+                                if ($secProfList -notcontains $secEntry) {
+                                    $secProfList += $secEntry
+                                }
+                            }
                         }
                     }
                     if ($symList.Count -gt 0) {
@@ -313,6 +321,7 @@ try {
                         $chosenTfs = ($tfList -join ",")
                         $chosenSymProfiles = ($profList -join ",")
                     }
+                    $chosenSecProfiles = ($secProfList -join ",")
                 }
             } catch {
                 Write-Audit "WARN Failed reading approved_crypto_profiles.json, using safe multi-symbol fallback: $($_.Exception.Message)"
@@ -323,7 +332,7 @@ try {
         $env:CRYPTO_SYMBOL_TIMEFRAMES = $chosenTfs
         $env:CRYPTO_SYMBOL_PROFILES = $chosenSymProfiles
         $env:CRYPTO_MULTI_FAMILY_ENABLED = "true"
-        $env:CRYPTO_SECONDARY_PROFILES = ""
+        $env:CRYPTO_SECONDARY_PROFILES = if ($chosenSecProfiles) { $chosenSecProfiles } else { "" }
         $env:PYTHONIOENCODING = "utf-8"
         $env:PYTHONUTF8 = "1"
         $botOut = Join-Path $localLogsDir "headless_crypto_bot_stdout.log"
