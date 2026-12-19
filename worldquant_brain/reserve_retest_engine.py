@@ -545,7 +545,10 @@ class ReserveRetestEngine:
                 _sur_corr = 0.0
                 if float(max_surrogate_corr_risk or 0.0) > 0.0:
                     try:
-                        from worldquant_brain.local_alpha_prescreener import score_alpha_with_surrogate
+                        from worldquant_brain.local_alpha_prescreener import (
+                            resolve_effective_corr_threshold,
+                            score_alpha_with_surrogate,
+                        )
                         _sc = score_alpha_with_surrogate(
                             _expr_s,
                             region=_reg_u,
@@ -556,7 +559,7 @@ class ReserveRetestEngine:
                         if _sc.get("surrogate_active"):
                             _sur_pass = float(_sc.get("pass_prob") or 0.5)
                             _sur_corr = float(_sc.get("corr_risk_prob") or 0.0)
-                            if _sur_corr >= float(max_surrogate_corr_risk):
+                            if _sur_corr >= resolve_effective_corr_threshold(float(max_surrogate_corr_risk), _sc):
                                 conn.execute(
                                     "UPDATE reserve_retest_queue SET status = 'FAILED', updated_at = ? WHERE job_id = ?",
                                     (now, jid),

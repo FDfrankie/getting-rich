@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-19T16:33:37Z",
-  "head_applied_patch": "P484",
-  "next_patch_id": 485,
+  "updated_at_utc": "2026-12-19T17:58:25Z",
+  "head_applied_patch": "P488",
+  "next_patch_id": 489,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v783_clean_quant.json.gz",
     "brain_ai_digest": "BRAIN_官方知識庫與研究紀錄/brain_quant_kb_ai_digest.json",
@@ -549,8 +549,8 @@
       "applied_at_utc": "2026-12-19T13:40:00.000000+00:00"
     }
   ],
-  "latest_patch_id": "P483",
-  "last_updated": "2026-12-19T15:38:00.000000+00:00",
+  "latest_patch_id": "P487",
+  "last_updated": "2026-12-19T17:28:00.000000+00:00",
   "kb_query_cli": "scripts/kb_pipeline.py",
   "ai_entry_rule": "Read AGENTS.md + docs/AI_DELTA.md first (<400 tokens), docs/QUANT_OPS_RUNBOOK.md when needed, and query KBs via python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",
   "patch_notes": {
@@ -589,9 +589,13 @@
     "P481": "Completed BRAIN Surrogate production coverage across remaining simulation pipelines + Web UI reconciliation parity: (1) worldquant_brain/alpha_factory_v2.py AlphaFactoryV2._enqueue_item() now scores candidates via score_alpha_with_surrogate() (blocking corr_risk_prob>=0.88, or >=0.92 for FULL_PROMOTE, tracking metrics['surrogate_corr_rejected'], boosting priority +3.0/+1.5 on pass_prob>=0.35/>=0.20 and penalizing -2.0 on corr_risk_prob>=0.70); (2) worldquant_brain/near_miss_rescuer.py load_near_miss_rescue_batch() skips expensive 10Y FULL rescue mutations with corr_risk_prob>=0.88 and attaches surrogate_pass_prob/surrogate_corr_risk; (3) web_ui/static/js/crypto_panel.js loadCryptoPortfolioOverview() displays reconciled_partial_fills_count on cryptoReconBadge and cryptoReconSummary.",
     "P482": "Fixed unbounded orthogonalization residuals causing CONCENTRATED_WEIGHT=0.2756 on 3.96-Sharpe JPN rescue alphas + failed_checks_exporter schema gaps: (1) worldquant_brain/near_miss_rescuer.py now wraps corr_breaker_vneut and corr_tsreg_5d_decay6 outputs in outer winsorize(rank(...), std=3.0) and guards low_duration_decay12 against nested ts_decay_linear; (2) worldquant_brain/failed_checks_exporter.py adds LOW_RETURNS to CHECK_PATTERNS/REMEDIATION_HINTS and removes locked KOR/TWN/HKG regions from PROD_CORRELATION remediation hints.",
     "P483": "Closed final BRAIN Surrogate dispatch gap + Web UI forensics observability: (1) worldquant_brain/reserve_retest_engine.py ReserveRetestEngine.pop_next_batch() now scores PENDING 10Y FULL reserve/port/ortho jobs via score_alpha_with_surrogate(), marking corr_risk_prob>=0.88 rows as FAILED so they never waste FULL Multi-Sim slots and attaching surrogate_pass_prob/surrogate_corr_risk onto claimed jobs; (2) web_ui/telemetry_reader.py get_brain_forensics() now exposes surrogate_model (active, path, size_kb, updated_at_utc) via lightweight stat() for War Room verification.",
-    "P484": "Continuous Backtest & Live Feedback Engine (quant_core/continuous_feedback_engine.py + quant_ops_cli.py feedback-loop + Watchdog 4.7 hourly auto-trigger): chronological BRAIN surrogate auto-retrain & calibrated corr threshold (0.85/0.88 uncalibrated 0% recall -> 0.15 calibrated 24% recall / 1.66% pass FP on 60,004 rows, pass_auc=0.6092, corr_auc=0.8820) wired into prescreen_candidates & ai_tuned_pool_loader with backward-compat fallback; Crypto live trade_logs + Risk-Parity bounded [0.50, 1.25] symbol risk multipliers wired into MultiSymbolBotManager.evaluate_portfolio_gate (LTC 1.20x, SOL 1.10x, SUI 0.5543x; live_order_entry_approved=false)."
+    "P484": "Continuous Backtest & Live Feedback Engine (quant_core/continuous_feedback_engine.py + quant_ops_cli.py feedback-loop + Watchdog 4.7 hourly auto-trigger): chronological BRAIN surrogate auto-retrain & calibrated corr threshold (0.85/0.88 uncalibrated 0% recall -> 0.15 calibrated 24% recall / 1.66% pass FP on 60,004 rows, pass_auc=0.6092, corr_auc=0.8820) wired into prescreen_candidates & ai_tuned_pool_loader with backward-compat fallback; Crypto live trade_logs + Risk-Parity bounded [0.50, 1.25] symbol risk multipliers wired into MultiSymbolBotManager.evaluate_portfolio_gate (LTC 1.20x, SOL 1.10x, SUI 0.5543x; live_order_entry_approved=false).",
+    "P485": "Completed P484 calibrated surrogate corr threshold (0.15 vs uncalibrated 0.88 0% recall) across all 3 remaining BRAIN pipelines + landed & renumbered pending _staging FE17/FE18/WebUI fixes without clobbering P484: (1) wired resolve_effective_corr_threshold() into worldquant_brain/alpha_factory_v2.py, near_miss_rescuer.py, and reserve_retest_engine.py; (2) changed corr_breaker_vneut outer wrapper to winsorize(zscore(vector_neut(...)), std=3.0) (zero FE18 orthogonality warning + bounded weights); (3) added JPN to FE17 maxTrade='ON' in worldquant_brain/fastexpr_linter.py; (4) rendered surrogate_model ON/OFF badge on brainForensicsMeta in web_ui/static/js/brain_panel.js.",
+    "P486": "Hardened P484 Continuous Feedback Engine ledger hygiene & closed War Room Web UI observability blind spot: (1) quant_core/continuous_feedback_engine.py _read_crypto_live_stats_with_hygiene() now aligns with export_crypto_pnl_to_drive.py SSOT by inspecting PRAGMA table_info(trade_logs), filtering synthetic/unit_test rows, deduplicating duplicate close rows by (exchange_order_id, symbol, action, price, amount), and surfacing filtered_test_rows_count/deduped_close_rows_count so duplicate or test closes can never distort live Crypto risk multipliers; (2) web_ui/telemetry_reader.py get_brain_forensics() and get_crypto_portfolio_overview() now expose continuous_feedback_state.json metrics (recommended_corr_threshold, corr_auc, pass_auc, cooled_down_regions, symbol_risk_multipliers) and web_ui/static/js/brain_panel.js + crypto_panel.js render calibrated thr/corrAUC and active Feedback risk multipliers in the War Room.",
+    "P487": "Closed remaining unbounded orthogonalization residual & non-USA CONCENTRATED_WEIGHT rescue blind spots + LINE deep diagnostic Continuous Feedback parity: (1) worldquant_brain/near_miss_rescuer.py now unlocks check_winsor_trunc025 (truncation=0.025, winsorize(zscore(...), std=2.5) when vector_neut present) for all non-USA regions (fixing JPN 3.94-3.96 Sharpe CONCENTRATED_WEIGHT=0.2756 failures) and wraps old_sim_fresh_decorr_resim, corr_cluster_stat_decay8 (CLUSTER_TEST #2 failure), and corr_tsreg_returns residuals in outer winsorize(zscore(...), std=3.0) with zero FE18 warning; (2) notifications/line_bot_handler.py _build_deep_diagnostic_report() now surfaces continuous_feedback_state.json (Surrogate thr, corrAUC, cooled_down_regions, active Crypto risk multipliers) and replaces 2 remaining silent except blocks with _logger.debug.",
+    "P488": "Multi-window Crypto gate (2000/3500/5000, min_trades=60, 1.5x/2x fee stress) & Shrinkage-Sharpe Risk-Parity (max_single_weight=0.65): demoted SOLUSDT 15m (3500:-12.56%/0-3, 5000:-5.50%/1-3, 2x:-6.48%, T=47<60), kept XRPUSDT 4h (+21.56%/Sh1.48/2x:+14.25%), eliminated XS_MOM 0/9, surfaced BASKET9_1d_vt_tsmom_60 (2x:+48.12%/Sh0.864, daily corr +0.054 vs XRP -> RP +33.285%/Sh1.374/DD4.634%, live_order_entry_approved=false); fixed BRAIN Surrogate label shift via conditional CorrModel (corr-checked only: true base 27.94%, P@20 0.05->0.70, USA 0.80, honest AUC 0.5854, Brier/ECE/regional metrics, op_entropy/window_max); Web UI address_string() + pure 15s TTL cache + LIMIT 8000 7d subquery + lazy SQLite indexes (inproc cold 253/291ms, hot 11.6/7.5ms); EV-ranked queue (+131% mean EV) + exchange_income_events watermark ledger; fixed test_p487."
   },
-  "updated_at_taipei": "2026-12-20 00:33:37+08:00",
+  "updated_at_taipei": "2026-12-20 01:58:25+08:00",
   "patches": [
     {
       "patch_id": "P471",

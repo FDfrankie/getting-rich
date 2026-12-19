@@ -1235,6 +1235,14 @@ def _expr_ast_depth(expr: str) -> int:
     return max_d
 
 
+_SURROGATE_RAW_PV: frozenset[str] = frozenset({
+    "open", "high", "low", "close", "vwap", "volume", "returns", "adv20", "cap", "sharesout",
+})
+_SURROGATE_OP_CALL_RE = re.compile(r"\b([a-z_][a-z0-9_]*)\s*\(")
+_SURROGATE_TOKEN_RE = re.compile(r"\b([a-z_][a-z0-9_]*)\b(?!\s*\()")
+_SURROGATE_NUM_RE = re.compile(r"\b(\d+)\b")
+
+
 def extract_alpha_surrogate_features(
     expression: str,
     region: str = "USA",
@@ -1245,10 +1253,36 @@ def extract_alpha_surrogate_features(
     low = str(expression or "").lower()
     reg_u = str(region or "USA").strip().upper() or "USA"
     ds_l = str(dataset_id or "unknown").strip().lower() or "unknown"
+    op_calls = _SURROGATE_OP_CALL_RE.findall(low)
+    op_counts: dict[str, int] = {}
+    for _oc in op_calls:
+        op_counts[_oc] = op_counts.get(_oc, 0) + 1
+    tot_ops = sum(op_counts.values())
+    op_entropy = 0.0
+    if tot_ops > 0:
+        for _cnt in op_counts.values():
+            _p = float(_cnt) / float(tot_ops)
+            if _p > 0.0:
+                op_entropy -= _p * float(np.log2(_p))
+    toks = [t for t in _SURROGATE_TOKEN_RE.findall(low) if t not in ("industry", "subindustry", "sector", "market", "country", "exchange", "std", "driver", "gaussian", "uniform", "cauchy", "true", "false", "nan", "hump", "target_tvr", "lag", "rettype", "filter", "scale", "range", "buckets", "sigma", "k")]
+    uniq_toks = set(toks)
+    pv_toks = uniq_toks & _SURROGATE_RAW_PV
+    field_count = len(uniq_toks)
+    field_crowding_ratio = (float(len(pv_toks)) / float(field_count)) if field_count > 0 else 0.0
+    nums = [int(n) for n in _SURROGATE_NUM_RE.findall(low) if 0 < int(n) <= 2000]
+    window_max = float(max(nums)) if nums else 0.0
+    stripped = low.strip()
+    has_outer_wr = 1.0 if (stripped.startswith("winsorize(") or stripped.startswith("rank(") or stripped.startswith("group_rank(")) else 0.0
     feats: dict[str, float] = {
         "expr_len": float(len(low)),
         "ast_depth": float(_expr_ast_depth(low)),
         "delay": float(int(delay)),
+        "op_count_total": float(tot_ops),
+        "op_entropy": round(float(op_entropy), 4),
+        "field_count": float(field_count),
+        "field_crowding_ratio": round(float(field_crowding_ratio), 4),
+        "has_outer_winsor_or_rank": has_outer_wr,
+        "window_max": window_max,
         "has_neut": float(1.0 if ("vector_neut(" in low or "regression_neut(" in low or "group_neutralize(" in low) else 0.0),
         "has_tvr_wrap": float(1.0 if ("ts_decay_linear(" in low or "hump(" in low or "ts_target_tvr_decay(" in low) else 0.0),
         "has_winsor": float(1.0 if ("winsorize(" in low or "quantile(" in low) else 0.0),
@@ -1265,6 +1299,54 @@ def extract_alpha_surrogate_features(
     for r_code in _SURROGATE_REGIONS:
         feats[f"reg_{r_code}"] = float(1.0 if reg_u == r_code else 0.0)
     return feats
+
+
+def _compute_brier_and_ece(y_true: np.ndarray, probs: np.ndarray | None, n_bins: int = 10) -> tuple[float, float]:
+    if probs is None or len(y_true) == 0 or len(probs) != len(y_true):
+        return 0.0, 0.0
+    yt = np.asarray(y_true, dtype=np.float64)
+    pr = np.clip(np.asarray(probs, dtype=np.float64), 0.0, 1.0)
+    brier = float(np.mean((pr - yt) ** 2))
+    edges = np.linspace(0.0, 1.0, max(2, int(n_bins)) + 1)
+    ece = 0.0
+    n_tot = float(len(yt))
+    for i in range(len(edges) - 1):
+        lo, hi = edges[i], edges[i + 1]
+        if i == len(edges) - 2:
+            mask = (pr >= lo) & (pr <= hi)
+        else:
+            mask = (pr >= lo) & (pr < hi)
+        cnt = int(np.sum(mask))
+        if cnt > 0:
+            ece += (float(cnt) / n_tot) * abs(float(np.mean(pr[mask])) - float(np.mean(yt[mask])))
+    return round(brier, 4), round(float(ece), 4)
+
+
+def _regional_metrics(y_true: np.ndarray, probs: np.ndarray | None, regions: list[str]) -> dict[str, dict[str, Any]]:
+    if probs is None or len(y_true) == 0 or len(regions) != len(y_true):
+        return {}
+    from sklearn.metrics import roc_auc_score
+    yt = np.asarray(y_true, dtype=np.int32)
+    pr = np.asarray(probs, dtype=np.float64)
+    reg_arr = np.asarray([str(r or "UNK").upper() for r in regions])
+    out: dict[str, dict[str, Any]] = {}
+    for reg in sorted(set(reg_arr.tolist())):
+        m = reg_arr == reg
+        yr = yt[m]
+        sr = pr[m]
+        if len(yr) < 10:
+            continue
+        auc_v: float | None = None
+        if len(np.unique(yr)) >= 2:
+            auc_v = round(float(roc_auc_score(yr, sr)), 4)
+        out[reg] = {
+            "n": int(len(yr)),
+            "pos_rate": round(float(np.mean(yr)), 4),
+            "auc": auc_v,
+            "p_at_20": _precision_at_k(yr, sr, 20),
+            "p_at_50": _precision_at_k(yr, sr, 50),
+        }
+    return out
 
 
 def _precision_at_k(y_true: np.ndarray, scores: np.ndarray, k: int) -> float:
@@ -1381,26 +1463,34 @@ def train_brain_surrogate_models(
         return {"ok": False, "error": "INSUFFICIENT_ROWS", "count": len(rows)}
 
     feat_rows: list[dict[str, float]] = []
+    reg_list: list[str] = []
     y_pass_list: list[int] = []
     y_corr_list: list[int] = []
+    corr_checked_mask: list[bool] = []
     for expr, reg, ds, dly, outc, rsn, _ts in rows:
-        feat_rows.append(extract_alpha_surrogate_features(expr, str(reg), str(ds), int(dly or 1)))
+        reg_u = str(reg or "USA").strip().upper() or "USA"
+        feat_rows.append(extract_alpha_surrogate_features(expr, reg_u, str(ds), int(dly or 1)))
+        reg_list.append(reg_u)
         y_pass_list.append(1 if outc in ("PASSED", "SUBMITTED", "ACCEPTED", "NEAR_MISS") else 0)
-        y_corr_list.append(1 if any(k in rsn for k in ("PROD_CORR", "SELF_CORR", "CLUSTER_TEST")) else 0)
+        is_corr_fail = any(k in rsn for k in ("PROD_CORR", "SELF_CORR", "CLUSTER_TEST", "PP_CORR"))
+        is_corr_checked = is_corr_fail or (outc in ("PASSED", "SUBMITTED", "ACCEPTED", "SUBMIT_FAILED"))
+        y_corr_list.append(1 if is_corr_fail else 0)
+        corr_checked_mask.append(bool(is_corr_checked))
 
     X_df = pd.DataFrame(feat_rows).fillna(0.0)
     cols = list(X_df.columns)
     X_arr = X_df.to_numpy(dtype=np.float64)
     y_pass = np.asarray(y_pass_list, dtype=np.int32)
-    y_corr = np.asarray(y_corr_list, dtype=np.int32)
+    y_corr_all = np.asarray(y_corr_list, dtype=np.int32)
+    checked_arr = np.asarray(corr_checked_mask, dtype=bool)
 
     cut = max(40, min(len(X_arr) - 20, int(len(X_arr) * float(train_frac))))
     X_tr, X_va = X_arr[:cut], X_arr[cut:]
     yp_tr, yp_va = y_pass[:cut], y_pass[cut:]
-    yc_tr, yc_va = y_corr[:cut], y_corr[cut:]
+    reg_va = reg_list[cut:]
 
-    def _fit_one(ytr, yva):
-        if len(np.unique(ytr)) < 2 or len(np.unique(yva)) < 2:
+    def _fit_one(xtr, ytr, xva, yva):
+        if len(xtr) < 20 or len(xva) < 10 or len(np.unique(ytr)) < 2 or len(np.unique(yva)) < 2:
             return None, 0.5, 0.0, 0.0, [], None
         try:
             from lightgbm import LGBMClassifier
@@ -1409,26 +1499,57 @@ def train_brain_surrogate_models(
                 max_depth=4,
                 num_leaves=15,
                 learning_rate=0.05,
-                min_child_samples=20,
+                min_child_samples=max(5, min(20, len(xtr) // 25)),
                 subsample=0.8,
                 colsample_bytree=0.8,
                 random_state=42,
                 verbose=-1,
             )
-            clf.fit(X_tr, ytr)
-            probs = np.asarray(clf.predict_proba(X_va)[:, 1], dtype=np.float64)
+            clf.fit(xtr, ytr)
+            probs = np.asarray(clf.predict_proba(xva)[:, 1], dtype=np.float64)
             imp = sorted(zip(cols, [float(v) for v in clf.feature_importances_]), key=lambda kv: -kv[1])[:12]
         except Exception:
             clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=500, C=0.5, random_state=42))
-            clf.fit(X_tr, ytr)
-            probs = np.asarray(clf.predict_proba(X_va)[:, 1], dtype=np.float64)
+            clf.fit(xtr, ytr)
+            probs = np.asarray(clf.predict_proba(xva)[:, 1], dtype=np.float64)
             imp = []
         auc = float(roc_auc_score(yva, probs))
         return clf, round(auc, 4), _precision_at_k(yva, probs, 20), _precision_at_k(yva, probs, 50), imp, probs
 
-    pass_clf, pass_auc, pass_p20, pass_p50, pass_imp, _pass_probs_va = _fit_one(yp_tr, yp_va)
-    corr_clf, corr_auc, corr_p20, corr_p50, corr_imp, corr_probs_va = _fit_one(yc_tr, yc_va)
-    corr_cal = _calibrate_corr_threshold(yp_va, yc_va, corr_probs_va)
+    pass_clf, pass_auc, pass_p20, pass_p50, pass_imp, pass_probs_va = _fit_one(X_tr, yp_tr, X_va, yp_va)
+    pass_brier, pass_ece = _compute_brier_and_ece(yp_va, pass_probs_va)
+    pass_reg_metrics = _regional_metrics(yp_va, pass_probs_va, reg_va)
+
+    X_chk = X_arr[checked_arr]
+    yc_chk = y_corr_all[checked_arr]
+    reg_chk = [reg_list[i] for i, m in enumerate(checked_arr) if m]
+    corr_conditional_used = len(X_chk) >= 80 and len(np.unique(yc_chk)) >= 2
+    if corr_conditional_used:
+        c_cut = max(40, min(len(X_chk) - 20, int(len(X_chk) * float(train_frac))))
+        Xc_tr, Xc_va = X_chk[:c_cut], X_chk[c_cut:]
+        yc_tr, yc_va = yc_chk[:c_cut], yc_chk[c_cut:]
+        reg_c_va = reg_chk[c_cut:]
+        corr_clf, corr_auc, corr_p20, corr_p50, corr_imp, corr_probs_va = _fit_one(Xc_tr, yc_tr, Xc_va, yc_va)
+        corr_cal = _calibrate_corr_threshold(
+            (yc_va == 0).astype(np.int32),
+            yc_va,
+            corr_probs_va,
+            max_pass_fp_rate=0.10,
+            min_thr=0.45,
+            max_thr=0.90,
+        )
+        corr_brier, corr_ece = _compute_brier_and_ece(yc_va, corr_probs_va)
+        corr_reg_metrics = _regional_metrics(yc_va, corr_probs_va, reg_c_va)
+        corr_train_n, corr_val_n = int(c_cut), int(len(X_chk) - c_cut)
+        corr_pos_val = round(float(np.mean(yc_va)), 4)
+    else:
+        yc_tr_f, yc_va_f = y_corr_all[:cut], y_corr_all[cut:]
+        corr_clf, corr_auc, corr_p20, corr_p50, corr_imp, corr_probs_va = _fit_one(X_tr, yc_tr_f, X_va, yc_va_f)
+        corr_cal = _calibrate_corr_threshold(yp_va, yc_va_f, corr_probs_va)
+        corr_brier, corr_ece = _compute_brier_and_ece(yc_va_f, corr_probs_va)
+        corr_reg_metrics = _regional_metrics(yc_va_f, corr_probs_va, reg_va)
+        corr_train_n, corr_val_n = int(cut), int(len(X_arr) - cut)
+        corr_pos_val = round(float(np.mean(yc_va_f)), 4)
 
     saved = False
     model_path = out_dir / "brain_surrogate_prescreener.pkl"
@@ -1441,9 +1562,15 @@ def train_brain_surrogate_models(
             "corr_model": corr_clf,
             "pass_auc": pass_auc,
             "corr_auc": corr_auc,
+            "corr_model_conditional": bool(corr_conditional_used),
             "recommended_corr_threshold": corr_cal["recommended_corr_threshold"],
             "corr_calibration": corr_cal,
+            "pass_brier": pass_brier,
+            "pass_ece": pass_ece,
+            "corr_brier": corr_brier,
+            "corr_ece": corr_ece,
             "chronological_split": {"train": int(cut), "val": int(len(X_arr) - cut)},
+            "corr_chronological_split": {"train": corr_train_n, "val": corr_val_n},
         }
         with tmp_p.open("wb") as fh:
             _pkl.dump(art, fh)
@@ -1451,16 +1578,27 @@ def train_brain_surrogate_models(
         meta = {
             "train_rows": int(cut),
             "val_rows": int(len(X_arr) - cut),
+            "corr_model_conditional": bool(corr_conditional_used),
+            "corr_train_rows": corr_train_n,
+            "corr_val_rows": corr_val_n,
             "pass_pos_rate_val": round(float(np.mean(yp_va)), 4),
-            "corr_pos_rate_val": round(float(np.mean(yc_va)), 4),
+            "corr_pos_rate_val": corr_pos_val,
             "pass_auc": pass_auc,
             "pass_p_at_20": pass_p20,
             "pass_p_at_50": pass_p50,
+            "pass_brier": pass_brier,
+            "pass_ece": pass_ece,
             "corr_auc": corr_auc,
             "corr_p_at_20": corr_p20,
             "corr_p_at_50": corr_p50,
+            "corr_brier": corr_brier,
+            "corr_ece": corr_ece,
             "recommended_corr_threshold": corr_cal["recommended_corr_threshold"],
             "corr_calibration": corr_cal,
+            "regional_metrics": {
+                "pass": pass_reg_metrics,
+                "corr": corr_reg_metrics,
+            },
             "top_features_pass": pass_imp,
             "top_features_corr": corr_imp,
         }
@@ -1474,18 +1612,29 @@ def train_brain_surrogate_models(
         "total_rows": int(len(X_arr)),
         "train_rows": int(cut),
         "val_rows": int(len(X_arr) - cut),
+        "corr_model_conditional": bool(corr_conditional_used),
+        "corr_train_rows": corr_train_n,
+        "corr_val_rows": corr_val_n,
         "pass_auc": pass_auc,
         "pass_p_at_20": pass_p20,
         "pass_p_at_50": pass_p50,
+        "pass_brier": pass_brier,
+        "pass_ece": pass_ece,
         "pass_pos_rate_val": round(float(np.mean(yp_va)), 4),
         "corr_auc": corr_auc,
         "corr_p_at_20": corr_p20,
         "corr_p_at_50": corr_p50,
-        "corr_pos_rate_val": round(float(np.mean(yc_va)), 4),
+        "corr_brier": corr_brier,
+        "corr_ece": corr_ece,
+        "corr_pos_rate_val": corr_pos_val,
         "recommended_corr_threshold": corr_cal["recommended_corr_threshold"],
         "val_corr_recall": corr_cal["val_corr_recall"],
         "val_pass_fp_rate": corr_cal["val_pass_fp_rate"],
         "corr_calibration": corr_cal,
+        "regional_metrics": {
+            "pass": pass_reg_metrics,
+            "corr": corr_reg_metrics,
+        },
         "top_features_pass": pass_imp,
         "top_features_corr": corr_imp,
     }

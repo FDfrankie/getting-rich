@@ -1,268 +1,282 @@
 {
   "ok": true,
+  "weighting_mode": "SHRINKAGE_SHARPE_RISK_PARITY",
+  "max_single_weight": 0.65,
+  "shrunk_sharpe_by_profile": {
+    "XRPUSDT_4h_vol_squeeze_funding_4h": 0.695,
+    "BASKET9_1d_vt_tsmom_60": 0.716
+  },
+  "active_bars_by_profile": {
+    "XRPUSDT_4h_vol_squeeze_funding_4h": 213,
+    "BASKET9_1d_vt_tsmom_60": 673
+  },
+  "trade_confidence_by_profile": {
+    "XRPUSDT_4h_vol_squeeze_funding_4h": 1.0,
+    "BASKET9_1d_vt_tsmom_60": 1.0
+  },
   "profiles": [
-    "SOLUSDT_15m_fib_condprob_15m",
-    "XRPUSDT_4h_vol_squeeze_funding_4h"
+    "XRPUSDT_4h_vol_squeeze_funding_4h",
+    "BASKET9_1d_vt_tsmom_60"
   ],
   "bars": 734,
   "weights": {
-    "SOLUSDT_15m_fib_condprob_15m": 0.8085,
-    "XRPUSDT_4h_vol_squeeze_funding_4h": 0.1915
+    "XRPUSDT_4h_vol_squeeze_funding_4h": 0.65,
+    "BASKET9_1d_vt_tsmom_60": 0.35
   },
   "correlation_matrix": {
-    "SOLUSDT_15m_fib_condprob_15m": {
-      "SOLUSDT_15m_fib_condprob_15m": 1.0,
-      "XRPUSDT_4h_vol_squeeze_funding_4h": -0.007
-    },
     "XRPUSDT_4h_vol_squeeze_funding_4h": {
-      "SOLUSDT_15m_fib_condprob_15m": -0.007,
-      "XRPUSDT_4h_vol_squeeze_funding_4h": 1.0
+      "XRPUSDT_4h_vol_squeeze_funding_4h": 1.0,
+      "BASKET9_1d_vt_tsmom_60": 0.054
+    },
+    "BASKET9_1d_vt_tsmom_60": {
+      "XRPUSDT_4h_vol_squeeze_funding_4h": 0.054,
+      "BASKET9_1d_vt_tsmom_60": 1.0
     }
   },
-  "portfolio_net_return_pct": 3.395,
-  "portfolio_sharpe": 0.766,
-  "portfolio_max_dd_pct": 1.543,
-  "worst_month_dd_pct": -1.373,
+  "portfolio_net_return_pct": 33.285,
+  "portfolio_sharpe": 1.374,
+  "portfolio_max_dd_pct": 4.634,
+  "worst_month_dd_pct": -2.315,
   "tail_equity_curve": [
     {
       "ts": "2026-10-21 00:00:00+00:00",
-      "equity": 1.02299
+      "equity": 1.18886
     },
     {
       "ts": "2026-10-22 00:00:00+00:00",
-      "equity": 1.02299
+      "equity": 1.18335
     },
     {
       "ts": "2026-10-23 00:00:00+00:00",
-      "equity": 1.02299
+      "equity": 1.18326
     },
     {
       "ts": "2026-10-24 00:00:00+00:00",
-      "equity": 1.02299
+      "equity": 1.18276
     },
     {
       "ts": "2026-10-25 00:00:00+00:00",
-      "equity": 1.02299
+      "equity": 1.18202
     },
     {
       "ts": "2026-10-26 00:00:00+00:00",
-      "equity": 1.02299
+      "equity": 1.18205
     },
     {
       "ts": "2026-10-27 00:00:00+00:00",
-      "equity": 1.02319
+      "equity": 1.18094
     },
     {
       "ts": "2026-10-28 00:00:00+00:00",
-      "equity": 1.02319
+      "equity": 1.18216
     },
     {
       "ts": "2026-10-29 00:00:00+00:00",
-      "equity": 1.02682
+      "equity": 1.19282
     },
     {
       "ts": "2026-10-30 00:00:00+00:00",
-      "equity": 1.02288
+      "equity": 1.1914
     },
     {
       "ts": "2026-10-31 00:00:00+00:00",
-      "equity": 1.02288
+      "equity": 1.19179
     },
     {
       "ts": "2026-11-01 00:00:00+00:00",
-      "equity": 1.02288
+      "equity": 1.19251
     },
     {
       "ts": "2026-11-02 00:00:00+00:00",
-      "equity": 1.02288
+      "equity": 1.19088
     },
     {
       "ts": "2026-11-03 00:00:00+00:00",
-      "equity": 1.02254
+      "equity": 1.1883
     },
     {
       "ts": "2026-11-04 00:00:00+00:00",
-      "equity": 1.02572
+      "equity": 1.19312
     },
     {
       "ts": "2026-11-05 00:00:00+00:00",
-      "equity": 1.02572
+      "equity": 1.20015
     },
     {
       "ts": "2026-11-06 00:00:00+00:00",
-      "equity": 1.02572
+      "equity": 1.20043
     },
     {
       "ts": "2026-11-07 00:00:00+00:00",
-      "equity": 1.02572
+      "equity": 1.20054
     },
     {
       "ts": "2026-11-08 00:00:00+00:00",
-      "equity": 1.02572
+      "equity": 1.20639
     },
     {
       "ts": "2026-11-09 00:00:00+00:00",
-      "equity": 1.02572
+      "equity": 1.20694
     },
     {
       "ts": "2026-11-10 00:00:00+00:00",
-      "equity": 1.02572
+      "equity": 1.21264
     },
     {
       "ts": "2026-11-11 00:00:00+00:00",
-      "equity": 1.02511
+      "equity": 1.21335
     },
     {
       "ts": "2026-11-12 00:00:00+00:00",
-      "equity": 1.02511
+      "equity": 1.21765
     },
     {
       "ts": "2026-11-13 00:00:00+00:00",
-      "equity": 1.02511
+      "equity": 1.22595
     },
     {
       "ts": "2026-11-14 00:00:00+00:00",
-      "equity": 1.02875
+      "equity": 1.25604
     },
     {
       "ts": "2026-11-15 00:00:00+00:00",
-      "equity": 1.0474
+      "equity": 1.24815
     },
     {
       "ts": "2026-11-16 00:00:00+00:00",
-      "equity": 1.0474
+      "equity": 1.25085
     },
     {
       "ts": "2026-11-17 00:00:00+00:00",
-      "equity": 1.0474
+      "equity": 1.24615
     },
     {
       "ts": "2026-11-18 00:00:00+00:00",
-      "equity": 1.0474
+      "equity": 1.25273
     },
     {
       "ts": "2026-11-19 00:00:00+00:00",
-      "equity": 1.0474
+      "equity": 1.25524
     },
     {
       "ts": "2026-11-20 00:00:00+00:00",
-      "equity": 1.04857
+      "equity": 1.27681
     },
     {
       "ts": "2026-11-21 00:00:00+00:00",
-      "equity": 1.04857
+      "equity": 1.27156
     },
     {
       "ts": "2026-11-22 00:00:00+00:00",
-      "equity": 1.04857
+      "equity": 1.2679
     },
     {
       "ts": "2026-11-23 00:00:00+00:00",
-      "equity": 1.04514
+      "equity": 1.26537
     },
     {
       "ts": "2026-11-24 00:00:00+00:00",
-      "equity": 1.04514
+      "equity": 1.27171
     },
     {
       "ts": "2026-11-25 00:00:00+00:00",
-      "equity": 1.04834
+      "equity": 1.2679
     },
     {
       "ts": "2026-11-26 00:00:00+00:00",
-      "equity": 1.04834
+      "equity": 1.26659
     },
     {
       "ts": "2026-11-27 00:00:00+00:00",
-      "equity": 1.04834
+      "equity": 1.2659
     },
     {
       "ts": "2026-11-28 00:00:00+00:00",
-      "equity": 1.04834
+      "equity": 1.27027
     },
     {
       "ts": "2026-11-29 00:00:00+00:00",
-      "equity": 1.04834
+      "equity": 1.26851
     },
     {
       "ts": "2026-11-30 00:00:00+00:00",
-      "equity": 1.04834
+      "equity": 1.2655
     },
     {
       "ts": "2026-12-01 00:00:00+00:00",
-      "equity": 1.04809
+      "equity": 1.26517
     },
     {
       "ts": "2026-12-02 00:00:00+00:00",
-      "equity": 1.04681
+      "equity": 1.26966
     },
     {
       "ts": "2026-12-03 00:00:00+00:00",
-      "equity": 1.05015
+      "equity": 1.29756
     },
     {
       "ts": "2026-12-04 00:00:00+00:00",
-      "equity": 1.04402
+      "equity": 1.33956
     },
     {
       "ts": "2026-12-05 00:00:00+00:00",
-      "equity": 1.04402
+      "equity": 1.34654
     },
     {
       "ts": "2026-12-06 00:00:00+00:00",
-      "equity": 1.04517
+      "equity": 1.32946
     },
     {
       "ts": "2026-12-07 00:00:00+00:00",
-      "equity": 1.04041
+      "equity": 1.33036
     },
     {
       "ts": "2026-12-08 00:00:00+00:00",
-      "equity": 1.04041
+      "equity": 1.33056
     },
     {
       "ts": "2026-12-09 00:00:00+00:00",
-      "equity": 1.04041
+      "equity": 1.32182
     },
     {
       "ts": "2026-12-10 00:00:00+00:00",
-      "equity": 1.04007
+      "equity": 1.33209
     },
     {
       "ts": "2026-12-11 00:00:00+00:00",
-      "equity": 1.0403
+      "equity": 1.33217
     },
     {
       "ts": "2026-12-12 00:00:00+00:00",
-      "equity": 1.0403
+      "equity": 1.33137
     },
     {
       "ts": "2026-12-13 00:00:00+00:00",
-      "equity": 1.0403
+      "equity": 1.33016
     },
     {
       "ts": "2026-12-14 00:00:00+00:00",
-      "equity": 1.04248
+      "equity": 1.35433
     },
     {
       "ts": "2026-12-15 00:00:00+00:00",
-      "equity": 1.04242
+      "equity": 1.35805
     },
     {
       "ts": "2026-12-16 00:00:00+00:00",
-      "equity": 1.04242
+      "equity": 1.35854
     },
     {
       "ts": "2026-12-17 00:00:00+00:00",
-      "equity": 1.03395
+      "equity": 1.34851
     },
     {
       "ts": "2026-12-18 00:00:00+00:00",
-      "equity": 1.03395
+      "equity": 1.34034
     },
     {
       "ts": "2026-12-19 00:00:00+00:00",
-      "equity": 1.03395
+      "equity": 1.33285
     }
   ],
   "live_order_entry_approved": false

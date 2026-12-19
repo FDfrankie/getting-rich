@@ -51,7 +51,16 @@ export async function loadBrainForensics() {
     setText('funnelStage2', `${f.stage2_promoted ?? 0}`);
     setText('funnelAccepted', `${f.accepted ?? 0} (${f.accept_rate_pct ?? 0}%)`);
     setText('funnelSubmitted', `${f.submitted ?? 0}`);
-    setText('brainForensicsMeta', `Pyramid ${d.pyramid_filled ?? 0}/${d.pyramid_total ?? 31} · ${d.updated_at_taipei || ''}`);
+    const sur = d.surrogate_model || {};
+    const surParts = [`${sur.size_kb ?? 0}KB`];
+    if (sur.recommended_corr_threshold !== null && sur.recommended_corr_threshold !== undefined) {
+      surParts.push(`thr=${Number(sur.recommended_corr_threshold).toFixed(2)}`);
+    }
+    if (sur.corr_auc !== null && sur.corr_auc !== undefined) {
+      surParts.push(`corrAUC=${Number(sur.corr_auc).toFixed(3)}`);
+    }
+    const surTag = sur.active ? `Surrogate: ON (${surParts.join(' · ')})` : 'Surrogate: OFF';
+    setText('brainForensicsMeta', `Pyramid ${d.pyramid_filled ?? 0}/${d.pyramid_total ?? 31} · ${surTag} · ${d.updated_at_taipei || ''}`);
 
     const matBox = document.getElementById('brainPyramidMatrix');
     if (matBox) {

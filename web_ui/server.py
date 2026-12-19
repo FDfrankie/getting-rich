@@ -1211,6 +1211,9 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=STATIC_DIR, **kwargs)
 
+    def address_string(self):
+        return str(self.client_address[0]) if self.client_address else "127.0.0.1"
+
     def end_headers(self):
         self.send_header("Content-Security-Policy", self.CSP_POLICY)
         self.send_header("X-Content-Type-Options", "nosniff")

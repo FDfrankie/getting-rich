@@ -490,6 +490,113 @@ def _extract_position_leverage(p: dict[str, Any]) -> int | float | None:
     return None
 
 
+def sync_exchange_income_watermark(
+    db_path: Path,
+    income_fn,
+    cutoff_dt: datetime,
+    *,
+    max_pages: int = 20,
+) -> dict[str, Any]:
+    cutoff_ms = int(cutoff_dt.timestamp() * 1000)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=5.0)
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS exchange_income_events (
+                event_key TEXT PRIMARY KEY,
+                tran_id TEXT,
+                symbol TEXT,
+                income_type TEXT NOT NULL,
+                income REAL NOT NULL,
+                asset TEXT,
+                event_time_ms INTEGER NOT NULL,
+                raw_json TEXT
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_exinc_time ON exchange_income_events(event_time_ms)")
+        wm_row = conn.execute("SELECT MAX(event_time_ms) FROM exchange_income_events").fetchone()
+        watermark_ms = int(wm_row[0]) if (wm_row and wm_row[0] is not None) else cutoff_ms
+        cur_start = max(cutoff_ms, watermark_ms - 60000)
+        pages = 0
+        inserted = 0
+        truncated = False
+        while pages < max(1, int(max_pages)):
+            pages += 1
+            batch = income_fn({"startTime": cur_start, "limit": 1000}) or []
+            if not batch:
+                break
+            max_t = cur_start
+            for r in batch:
+                if not isinstance(r, dict):
+                    continue
+                ev_t = int(_safe_finite_float(r.get("time"), 0.0))
+                if ev_t <= 0:
+                    continue
+                if ev_t > max_t:
+                    max_t = ev_t
+                itype = str(r.get("incomeType") or "").upper()
+                ival = _safe_finite_float(r.get("income"), 0.0)
+                sym = str(r.get("symbol") or "").upper()
+                asset = str(r.get("asset") or "").upper()
+                tid = str(r.get("tranId") or "")
+                ev_key = f"{tid}|{sym}|{itype}|{ev_t}|{ival:.8f}" if tid else f"{sym}|{itype}|{ev_t}|{ival:.8f}"
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO exchange_income_events
+                        (event_key, tran_id, symbol, income_type, income, asset, event_time_ms, raw_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (ev_key, tid, sym, itype, ival, asset, ev_t, json.dumps(r, ensure_ascii=False)),
+                )
+                if cur.rowcount == 1:
+                    inserted += 1
+            conn.commit()
+            if len(batch) < 1000:
+                break
+            if max_t <= cur_start:
+                truncated = True
+                break
+            cur_start = max_t + 1
+            if pages == max(1, int(max_pages)):
+                truncated = True
+
+        agg = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(CASE WHEN income_type='REALIZED_PNL' THEN income ELSE 0.0 END), 0.0),
+                COALESCE(SUM(CASE WHEN income_type='COMMISSION' THEN income ELSE 0.0 END), 0.0),
+                COALESCE(SUM(CASE WHEN income_type='FUNDING_FEE' THEN income ELSE 0.0 END), 0.0),
+                COUNT(*),
+                MAX(event_time_ms)
+            FROM exchange_income_events
+            WHERE event_time_ms >= ?
+            """,
+            (cutoff_ms,),
+        ).fetchone()
+        rpnl = float(agg[0] or 0.0)
+        comm = float(agg[1] or 0.0)
+        fund = float(agg[2] or 0.0)
+        cnt = int(agg[3] or 0)
+        wm_out = int(agg[4] or cutoff_ms)
+        return {
+            "realized_pnl_usdt": round(rpnl, 4),
+            "commission_usdt": round(comm, 4),
+            "funding_fee_usdt": round(fund, 4),
+            "net_income_usdt": round(rpnl + comm + fund, 4),
+            "records_count": cnt,
+            "new_events_inserted": inserted,
+            "pages_fetched": pages,
+            "window_start_utc": cutoff_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "watermark_utc": datetime.fromtimestamp(wm_out / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "truncated": truncated,
+            "mode": "WATERMARK_CUMULATIVE",
+        }
+    finally:
+        conn.close()
+
+
 def fetch_exchange_account_ro(trading_mode: str) -> dict[str, Any]:
     raw_val = getattr(trading_mode, "value", trading_mode)
     mode = str(raw_val or "LOCAL_PAPER").strip().upper()
@@ -566,29 +673,8 @@ def fetch_exchange_account_ro(trading_mode: str) -> dict[str, Any]:
                 now_utc = datetime.now(timezone.utc)
                 min_start_dt = now_utc - timedelta(days=89)
                 win_start_dt = max(cutoff_dt, min_start_dt)
-                start_ms = int(win_start_dt.timestamp() * 1000)
-                inc_rows = income_fn({"startTime": start_ms, "limit": 1000}) or []
-                rpnl = 0.0
-                comm = 0.0
-                fund = 0.0
-                for r in inc_rows:
-                    itype = str(r.get("incomeType") or "").upper()
-                    ival = _safe_finite_float(r.get("income"), 0.0)
-                    if itype == "REALIZED_PNL":
-                        rpnl += ival
-                    elif itype == "COMMISSION":
-                        comm += ival
-                    elif itype == "FUNDING_FEE":
-                        fund += ival
-                exchange_income = {
-                    "realized_pnl_usdt": round(rpnl, 4),
-                    "commission_usdt": round(comm, 4),
-                    "funding_fee_usdt": round(fund, 4),
-                    "net_income_usdt": round(rpnl + comm + fund, 4),
-                    "records_count": len(inc_rows),
-                    "window_start_utc": win_start_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    "truncated": len(inc_rows) >= 1000,
-                }
+                local_db_p = resolve_local_state_dir() / "system_state.db"
+                exchange_income = sync_exchange_income_watermark(local_db_p, income_fn, win_start_dt)
         except Exception as _inc_exc:
             _logger.debug("Binance income fetch skipped: %s", _inc_exc)
 

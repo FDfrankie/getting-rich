@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import sys
+import threading
 import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -958,13 +959,77 @@ class TelemetryReaderMixin:
             }
 
 
-    def get_brain_forensics(self) -> dict[str, Any]:
+    _TELEMETRY_CACHE_LOCK = threading.Lock()
+    _TELEMETRY_TTL_CACHE: dict[str, tuple[float, tuple[float, ...], dict[str, Any]]] = {}
+    _TELEMETRY_INDEX_INIT: set[str] = set()
+    _CACHED_BLUEPRINT: list[tuple[str, int, str]] | None = None
+
+    @staticmethod
+    def _mtime_sig(*paths: Path) -> tuple[float, ...]:
+        sig: list[float] = []
+        for p in paths:
+            try:
+                sig.append(float(p.stat().st_mtime) if p.is_file() else 0.0)
+            except OSError:
+                sig.append(0.0)
+        return tuple(sig)
+
+    @classmethod
+    def _get_cached_blueprint(cls) -> list[tuple[str, int, str]]:
+        if cls._CACHED_BLUEPRINT is None:
+            from worldquant_brain.consultant_rules import MASTER_PYRAMID_BLUEPRINT
+            cls._CACHED_BLUEPRINT = [(str(r).upper(), int(d), str(c).lower()) for r, d, c in MASTER_PYRAMID_BLUEPRINT]
+        return cls._CACHED_BLUEPRINT
+
+    @classmethod
+    def _ensure_telemetry_indexes(cls, db_path: Path, kind: str) -> None:
+        import sqlite3 as _sq3
+        key = f"{kind}|{db_path.resolve()}"
+        if key in cls._TELEMETRY_INDEX_INIT or not db_path.is_file():
+            return
+        stmts = (
+            ("CREATE INDEX IF NOT EXISTS idx_funnel_updated_at ON funnel_reference_db(updated_at)",)
+            if kind == "brain"
+            else (
+                "CREATE INDEX IF NOT EXISTS idx_orders_exoid ON orders(exchange_order_id)",
+                "CREATE INDEX IF NOT EXISTS idx_idemp_exoid ON idempotent_orders(exchange_order_id)",
+            )
+        )
+        conn = None
+        try:
+            conn = _sq3.connect(str(db_path), timeout=2.0)
+            for s in stmts:
+                conn.execute(s)
+            conn.commit()
+            cls._TELEMETRY_INDEX_INIT.add(key)
+        except Exception as exc:
+            _logger.debug("ensure telemetry indexes skipped (%s): %s", kind, exc)
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception as c_exc:
+                    _logger.debug("ensure telemetry indexes close warning: %s", c_exc)
+
+    def get_brain_forensics(self, *, force_refresh: bool = False, cache_ttl_sec: float | None = None) -> dict[str, Any]:
         import sqlite3 as _sq3
 
         base = Path(getattr(self, "base_dir", Path(__file__).resolve().parents[1]))
         dp = base / "data_persistence"
         state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
         db_path = state_dir / "alpha_vault.db"
+        bps_p = dp / "brain_pending_status.json"
+        fb_p = dp / "failed_checks_feedback.json"
+        cf_p = dp / "continuous_feedback_state.json"
+        sur_path = state_dir / "models" / "brain_surrogate_prescreener.pkl"
+        eff_ttl = (0.0 if os.getenv("PYTEST_CURRENT_TEST") else 15.0) if cache_ttl_sec is None else float(cache_ttl_sec)
+        cache_key = f"brain_forensics|{base.resolve()}|{state_dir.resolve()}"
+        now_m = time.monotonic()
+        if not force_refresh and eff_ttl > 0.0:
+            with self._TELEMETRY_CACHE_LOCK:
+                hit = self._TELEMETRY_TTL_CACHE.get(cache_key)
+                if hit is not None and (now_m - hit[0]) < eff_ttl:
+                    return dict(hit[2])
 
         bps: dict[str, Any] = {}
         try:
@@ -993,9 +1058,8 @@ class TelemetryReaderMixin:
 
         pyramid_matrix: list[dict[str, Any]] = []
         try:
-            from worldquant_brain.consultant_rules import MASTER_PYRAMID_BLUEPRINT
-            for reg, delay, cat in MASTER_PYRAMID_BLUEPRINT:
-                key = (str(reg).upper(), int(delay), str(cat).lower())
+            for reg_u, dly_i, cat_l in self._get_cached_blueprint():
+                key = (reg_u, dly_i, cat_l)
                 mt = missing_map.get(key)
                 default_have = 3 if has_pyr_snapshot else 0
                 have = int(mt.get("have", default_have) if mt else default_have)
@@ -1032,69 +1096,74 @@ class TelemetryReaderMixin:
         dataset_heatmap_7d: list[dict[str, Any]] = []
         region_funnel_24h: list[dict[str, Any]] = []
         if db_path.is_file():
+            self._ensure_telemetry_indexes(db_path, "brain")
             conn = None
             try:
-                conn = _sq3.connect(str(db_path), timeout=4.0)
-                rows_ds = conn.execute(
+                conn = _sq3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=2.0)
+                rows_combined = conn.execute(
                     """
                     SELECT COALESCE(json_extract(settings_json,'$.region'),'UNK') AS reg,
                            COALESCE(dataset_id,'unknown') AS ds,
-                           COUNT(*) AS total,
-                           SUM(CASE WHEN outcome IN ('PASSED','SUBMITTED','ACCEPTED') THEN 1 ELSE 0 END) AS passed,
-                           SUM(CASE WHEN outcome='NEAR_MISS' THEN 1 ELSE 0 END) AS nm,
-                           ROUND(MAX(COALESCE(sharpe,0.0)),2) AS max_sh
-                    FROM funnel_reference_db
-                    WHERE updated_at >= datetime('now', '-7 days')
+                           COUNT(*) AS total_7d,
+                           SUM(CASE WHEN outcome IN ('PASSED','SUBMITTED','ACCEPTED') THEN 1 ELSE 0 END) AS passed_7d,
+                           SUM(CASE WHEN outcome='NEAR_MISS' THEN 1 ELSE 0 END) AS nm_7d,
+                           ROUND(MAX(COALESCE(sharpe,0.0)),2) AS max_sh_7d,
+                           SUM(CASE WHEN updated_at >= datetime('now', '-24 hours') THEN 1 ELSE 0 END) AS total_24h,
+                           SUM(CASE WHEN updated_at >= datetime('now', '-24 hours') AND outcome='NEAR_MISS' THEN 1 ELSE 0 END) AS nm_24h,
+                           SUM(CASE WHEN updated_at >= datetime('now', '-24 hours') AND outcome IN ('PASSED','SUBMITTED','ACCEPTED') THEN 1 ELSE 0 END) AS passed_24h,
+                           SUM(CASE WHEN updated_at >= datetime('now', '-24 hours') AND outcome='SUBMITTED' THEN 1 ELSE 0 END) AS sub_24h
+                    FROM (
+                        SELECT settings_json, dataset_id, outcome, sharpe, updated_at
+                        FROM funnel_reference_db
+                        WHERE updated_at >= datetime('now', '-7 days')
+                        ORDER BY updated_at DESC
+                        LIMIT 8000
+                    )
                     GROUP BY 1, 2
-                    ORDER BY total DESC
-                    LIMIT 16
+                    ORDER BY total_7d DESC
                     """
                 ).fetchall()
-                for reg, ds, tot, pas, nm, msh in rows_ds:
+                reg_agg_24h: dict[str, dict[str, int]] = {}
+                for reg, ds, tot, pas, nm, msh, t24, nm24, p24, s24 in rows_combined:
+                    reg_s = str(reg)
                     tot_i = int(tot or 0)
                     pas_i = int(pas or 0)
-                    dataset_heatmap_7d.append(
-                        {
-                            "region": str(reg),
-                            "dataset_id": str(ds),
-                            "total": tot_i,
-                            "passed": pas_i,
-                            "near_miss": int(nm or 0),
-                            "pass_rate_pct": round(100.0 * pas_i / max(1, tot_i), 2),
-                            "max_sharpe": float(msh or 0.0),
-                        }
-                    )
-                rows_r = conn.execute(
-                    """
-                    SELECT COALESCE(json_extract(settings_json,'$.region'),'UNK'),
-                           COUNT(*),
-                           SUM(CASE WHEN outcome='NEAR_MISS' THEN 1 ELSE 0 END),
-                           SUM(CASE WHEN outcome IN ('PASSED','SUBMITTED','ACCEPTED') THEN 1 ELSE 0 END),
-                           SUM(CASE WHEN outcome='SUBMITTED' THEN 1 ELSE 0 END)
-                    FROM funnel_reference_db
-                    WHERE updated_at >= datetime('now', '-24 hours')
-                    GROUP BY 1
-                    ORDER BY 2 DESC
-                    LIMIT 12
-                    """
-                ).fetchall()
-                for reg, tot, nm, pas, sub in rows_r:
+                    if len(dataset_heatmap_7d) < 16:
+                        dataset_heatmap_7d.append(
+                            {
+                                "region": reg_s,
+                                "dataset_id": str(ds),
+                                "total": tot_i,
+                                "passed": pas_i,
+                                "near_miss": int(nm or 0),
+                                "pass_rate_pct": round(100.0 * pas_i / max(1, tot_i), 2),
+                                "max_sharpe": float(msh or 0.0),
+                            }
+                        )
+                    t24_i = int(t24 or 0)
+                    if t24_i > 0:
+                        cur_r = reg_agg_24h.setdefault(reg_s, {"total": 0, "near_miss": 0, "passed": 0, "submitted": 0})
+                        cur_r["total"] += t24_i
+                        cur_r["near_miss"] += int(nm24 or 0)
+                        cur_r["passed"] += int(p24 or 0)
+                        cur_r["submitted"] += int(s24 or 0)
+                for reg_s, agg in sorted(reg_agg_24h.items(), key=lambda kv: -kv[1]["total"])[:12]:
                     region_funnel_24h.append(
                         {
-                            "region": str(reg),
-                            "total": int(tot or 0),
-                            "near_miss": int(nm or 0),
-                            "passed": int(pas or 0),
-                            "submitted": int(sub or 0),
+                            "region": reg_s,
+                            "total": agg["total"],
+                            "near_miss": agg["near_miss"],
+                            "passed": agg["passed"],
+                            "submitted": agg["submitted"],
                         }
                     )
-                if completed_24h == 0 and rows_r:
+                if completed_24h == 0 and region_funnel_24h:
                     completed_24h = sum(x["total"] for x in region_funnel_24h)
-                if near_miss_24h == 0 and rows_r:
+                if near_miss_24h == 0 and region_funnel_24h:
                     near_miss_24h = sum(x["near_miss"] for x in region_funnel_24h)
-                if accepted_24h == 0 and rows_r:
+                if accepted_24h == 0 and region_funnel_24h:
                     accepted_24h = sum(x["passed"] for x in region_funnel_24h)
-                if submitted_24h == 0 and rows_r:
+                if submitted_24h == 0 and region_funnel_24h:
                     submitted_24h = sum(x["submitted"] for x in region_funnel_24h)
             except Exception as exc:
                 _logger.debug("get_brain_forensics SQLite warning: %s", exc)
@@ -1117,26 +1186,42 @@ class TelemetryReaderMixin:
             "near_miss_rate_pct": round(100.0 * near_miss_24h / max(1, completed_24h), 1),
             "accept_rate_pct": round(100.0 * accepted_24h / max(1, completed_24h), 2),
         }
+        fb_state: dict[str, Any] = {}
+        try:
+            fb_p = dp / "continuous_feedback_state.json"
+            if fb_p.is_file():
+                raw_fb = json.loads(fb_p.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(raw_fb, dict):
+                    fb_state = raw_fb
+        except Exception as exc:
+            _logger.debug("get_brain_forensics continuous_feedback read warning: %s", exc)
+        fb_brain = fb_state.get("brain") if isinstance(fb_state.get("brain"), dict) else {}
+        fb_updated = str(fb_state.get("updated_at_utc") or "")
+
         sur_path = state_dir / "models" / "brain_surrogate_prescreener.pkl"
         sur_info: dict[str, Any] = {
             "active": False,
             "path": str(sur_path),
             "size_kb": 0.0,
             "updated_at_utc": "",
+            "pass_auc": fb_brain.get("pass_auc"),
+            "corr_auc": fb_brain.get("corr_auc"),
+            "recommended_corr_threshold": fb_brain.get("recommended_corr_threshold"),
+            "val_corr_recall": fb_brain.get("val_corr_recall"),
+            "val_pass_fp_rate": fb_brain.get("val_pass_fp_rate"),
         }
         try:
             if sur_path.is_file():
                 st_sur = sur_path.stat()
-                sur_info = {
+                sur_info.update({
                     "active": True,
-                    "path": str(sur_path),
                     "size_kb": round(st_sur.st_size / 1024.0, 1),
                     "updated_at_utc": datetime.fromtimestamp(st_sur.st_mtime, tz=timezone.utc).isoformat(),
-                }
+                })
         except OSError as exc:
             _logger.debug("get_brain_forensics surrogate stat warning: %s", exc)
 
-        return {
+        payload_out = {
             "success": True,
             "pyramid_filled": int(pyr_raw.get("filled_pyramids") or sum(1 for c in pyramid_matrix if c["filled"])),
             "pyramid_total": int(pyr_raw.get("total_blueprint_pyramids") or len(pyramid_matrix) or 31),
@@ -1146,15 +1231,40 @@ class TelemetryReaderMixin:
             "region_funnel_24h": region_funnel_24h,
             "funnel_24h": funnel_24h,
             "surrogate_model": sur_info,
+            "continuous_feedback": {
+                "updated_at_utc": fb_updated,
+                "recommended_corr_threshold": fb_brain.get("recommended_corr_threshold"),
+                "pass_auc": fb_brain.get("pass_auc"),
+                "corr_auc": fb_brain.get("corr_auc"),
+                "val_corr_recall": fb_brain.get("val_corr_recall"),
+                "val_pass_fp_rate": fb_brain.get("val_pass_fp_rate"),
+                "cooled_down_regions": list(fb_brain.get("cooled_down_regions") or []),
+            },
             "updated_at_taipei": str(bps.get("updated_at_taipei") or ""),
         }
+        with self._TELEMETRY_CACHE_LOCK:
+            self._TELEMETRY_TTL_CACHE[cache_key] = (time.monotonic(), 0.0, payload_out)
+        return dict(payload_out)
 
-    def get_crypto_portfolio_overview(self) -> dict[str, Any]:
+    def get_crypto_portfolio_overview(self, *, force_refresh: bool = False, cache_ttl_sec: float | None = None) -> dict[str, Any]:
         import sqlite3 as _sq3
 
         base = Path(getattr(self, "base_dir", Path(__file__).resolve().parents[1]))
         dp = base / "data_persistence"
         state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
+        db_p = state_dir / "system_state.db"
+        ap_p = dp / "approved_crypto_profiles.json"
+        cr_p = dp / "crypto_strategy_correlation.json"
+        ps_p = dp / "crypto_pnl_status.json"
+        fb_p = dp / "continuous_feedback_state.json"
+        eff_ttl = (0.0 if os.getenv("PYTEST_CURRENT_TEST") else 15.0) if cache_ttl_sec is None else float(cache_ttl_sec)
+        cache_key = f"crypto_overview|{base.resolve()}|{state_dir.resolve()}"
+        now_m = time.monotonic()
+        if not force_refresh and eff_ttl > 0.0:
+            with self._TELEMETRY_CACHE_LOCK:
+                hit = self._TELEMETRY_TTL_CACHE.get(cache_key)
+                if hit is not None and (now_m - hit[0]) < eff_ttl:
+                    return dict(hit[2])
 
         approved: dict[str, Any] = {}
         try:
@@ -1184,11 +1294,11 @@ class TelemetryReaderMixin:
         live_mismatches = int(recon.get("partial_fill_qty_mismatches") or 0)
         reconciled_partial_fills = int(recon.get("reconciled_partial_fills_count") or 0)
         booked_funding = 0.0
-        db_p = state_dir / "system_state.db"
         if db_p.is_file():
+            self._ensure_telemetry_indexes(db_p, "crypto")
             conn = None
             try:
-                conn = _sq3.connect(str(db_p), timeout=3.0)
+                conn = _sq3.connect(f"file:{db_p.as_posix()}?mode=ro", uri=True, timeout=2.0)
                 has_log = conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ledger_reconciliation_log'"
                 ).fetchone()
@@ -1230,14 +1340,33 @@ class TelemetryReaderMixin:
                     except Exception as c_exc:
                         _logger.debug("get_crypto_portfolio_overview close warning: %s", c_exc)
 
+        fb_state: dict[str, Any] = {}
+        try:
+            fb_p = dp / "continuous_feedback_state.json"
+            if fb_p.is_file():
+                raw_fb = json.loads(fb_p.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(raw_fb, dict):
+                    fb_state = raw_fb
+        except Exception as exc:
+            _logger.debug("get_crypto_portfolio_overview continuous_feedback read warning: %s", exc)
+        fb_crypto = fb_state.get("crypto") if isinstance(fb_state.get("crypto"), dict) else {}
+
         profiles = list(approved.get("profiles") or [])
-        return {
+        payload_out = {
             "success": True,
             "live_order_entry_approved": bool(approved.get("live_order_entry_approved", False)),
             "whitelist_count": len(profiles),
             "whitelist_profiles": profiles,
             "pairwise_correlation": corr.get("pairwise_correlation") or {},
             "portfolio_summary": corr.get("portfolio_summary") or {},
+            "continuous_feedback": {
+                "updated_at_utc": str(fb_state.get("updated_at_utc") or ""),
+                "symbol_risk_multipliers": dict(fb_crypto.get("symbol_risk_multipliers") or {}),
+                "risk_parity_symbol_weights": dict(fb_crypto.get("risk_parity_symbol_weights") or {}),
+                "portfolio_sharpe": fb_crypto.get("portfolio_sharpe"),
+                "portfolio_max_dd_pct": fb_crypto.get("portfolio_max_dd_pct"),
+                "daily_corr": fb_crypto.get("daily_corr"),
+            },
             "reconciliation": {
                 "in_sync": live_mismatches == 0,
                 "partial_fill_qty_mismatches": live_mismatches,
@@ -1252,6 +1381,9 @@ class TelemetryReaderMixin:
             },
             "updated_at_taipei": str(pnl_st.get("updated_at_taipei") or approved.get("generated_at_taipei") or ""),
         }
+        with self._TELEMETRY_CACHE_LOCK:
+            self._TELEMETRY_TTL_CACHE[cache_key] = (time.monotonic(), 0.0, payload_out)
+        return dict(payload_out)
 
 
 TelemetryReader = TelemetryReaderMixin

@@ -19,7 +19,7 @@ def test_corr_breaker_vneut_and_tsreg_wrap_outer_winsorize_rank() -> None:
 
     assert "corr_breaker_vneut" in by_strat
     vneut_expr = by_strat["corr_breaker_vneut"]["expression"]
-    assert vneut_expr.startswith("winsorize(rank(vector_neut(")
+    assert vneut_expr.startswith("winsorize(zscore(vector_neut(")
     assert vneut_expr.endswith(", std=3.0)")
     assert by_strat["corr_breaker_vneut"]["truncation"] == 0.04
 

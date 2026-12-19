@@ -319,7 +319,7 @@ def lint_fastexpr(
     if sett and "maxTrade" in sett:
         _reg_u = str(sett.get("region") or "").strip().upper()
         _mt = str(sett.get("maxTrade") or "OFF").strip().upper()
-        if _reg_u in ("ASI", "KOR", "TWN", "HKG") and _mt != "ON":
+        if _reg_u in ("ASI", "JPN", "KOR", "TWN", "HKG") and _mt != "ON":
             errors.append(f"FE17: region {_reg_u} requires maxTrade='ON' (got '{_mt}')")
             rules.append("FE17")
     if sett:

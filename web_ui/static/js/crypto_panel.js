@@ -195,6 +195,17 @@ export async function loadCryptoPortfolioOverview() {
           corrBox.appendChild(createEl('div', { text: `${k}: ${vals}` }));
         });
       }
+      const fb = d.continuous_feedback || {};
+      const mults = fb.symbol_risk_multipliers || {};
+      const activeMults = Object.entries(mults)
+        .filter(([, v]) => Math.abs(Number(v) - 1.0) > 1e-4)
+        .map(([k, v]) => `${k}=${Number(v).toFixed(2)}x`);
+      if (activeMults.length > 0) {
+        corrBox.appendChild(createEl('div', {
+          className: 'text-emerald mt-1',
+          text: `Feedback 風控乘數: ${activeMults.join(' · ')}`,
+        }));
+      }
     }
   } catch (err) {
     console.error('[CRYPTO_PORTFOLIO_OVERVIEW]', err);

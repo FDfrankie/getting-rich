@@ -2046,7 +2046,8 @@ def _build_deep_diagnostic_report(root: Path, state_dir: Path) -> str:
             profs = wl.get("profiles") or []
             wl_count = len(profs)
             wl_syms = sorted({str(p.get("symbol") or "") for p in profs if isinstance(p, dict) and p.get("symbol")})
-    except Exception:
+    except Exception as _wl_exc:
+        _logger.debug("_build_deep_diagnostic_report whitelist read skipped: %s", _wl_exc)
         wl_count = 0
 
     try:
@@ -2084,6 +2085,36 @@ def _build_deep_diagnostic_report(root: Path, state_dir: Path) -> str:
     except Exception as _diag_exc:
         _logger.debug("_build_deep_diagnostic_report sqlite check skipped: %s", _diag_exc)
 
+    fb_line = ""
+    try:
+        fb_p = root / "data_persistence" / "continuous_feedback_state.json"
+        if fb_p.is_file():
+            fb_raw = json.loads(fb_p.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(fb_raw, dict):
+                fb_b = fb_raw.get("brain") if isinstance(fb_raw.get("brain"), dict) else {}
+                fb_c = fb_raw.get("crypto") if isinstance(fb_raw.get("crypto"), dict) else {}
+                fb_parts: list[str] = []
+                r_thr = fb_b.get("recommended_corr_threshold")
+                c_auc = fb_b.get("corr_auc")
+                if r_thr is not None:
+                    auc_txt = f" (corrAUC {float(c_auc):.3f})" if c_auc is not None else ""
+                    fb_parts.append(f"Surrogate thr={float(r_thr):.2f}{auc_txt}")
+                cooled = [str(r) for r in (fb_b.get("cooled_down_regions") or []) if str(r).strip()]
+                if cooled:
+                    fb_parts.append(f"冷卻 {','.join(cooled[:4])}")
+                raw_mults = fb_c.get("symbol_risk_multipliers") if isinstance(fb_c.get("symbol_risk_multipliers"), dict) else {}
+                act_mults = [
+                    f"{k}={float(v):.2f}x"
+                    for k, v in sorted(raw_mults.items())
+                    if isinstance(v, (int, float)) and abs(float(v) - 1.0) > 1e-4
+                ]
+                if act_mults:
+                    fb_parts.append(f"風控乘數 {' / '.join(act_mults[:4])}")
+                if fb_parts:
+                    fb_line = f"\n• 持續回饋：{'｜'.join(fb_parts)}"
+    except Exception as _fb_exc:
+        _logger.debug("_build_deep_diagnostic_report continuous_feedback read skipped: %s", _fb_exc)
+
     mon_str = ", ".join(str(x) for x in (mon_syms or wl_syms)[:6]) or "無"
     recon_icon = "🟢 0 異常" if mm_cnt == 0 else f"🟡 {mm_cnt} 筆差異"
     return (
@@ -2092,6 +2123,7 @@ def _build_deep_diagnostic_report(root: Path, state_dir: Path) -> str:
         f"• Master Pyramid：{pyr_f}/{pyr_t} ({round(100.0 * pyr_f / max(1, pyr_t), 1)}%)\n"
         f"• Crypto 白名單：{wl_count} 組 ({mon_str})\n"
         f"• 帳本對帳：{recon_icon}｜SQLite {rec.get('sqlite_clean_realized_pnl_usdt', 'N/A')} vs EX {rec.get('exchange_recent_net_usdt', 'N/A')} USDT"
+        f"{fb_line}"
     )
 
 
@@ -2126,8 +2158,8 @@ def handle_line_text_command(
                     for it in pending:
                         summary_lines.append(f"[{it.get('at', '')}] {it.get('text', '')}")
                     out_msgs.append("\n".join(summary_lines))
-            except Exception:
-                pass
+            except Exception as _pend_exc:
+                _logger.debug("_replier_with_notices pending notice pop skipped: %s", _pend_exc)
         return replier(rt, out_msgs[:5])
 
     if cmd in ("Persona 驗證", "驗證", "重登") or low in ("persona", "reauth", "login"):

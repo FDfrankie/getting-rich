@@ -92,10 +92,12 @@ def _extract_mean_offdiag_corr(corr_matrix: Any) -> float | None:
     return round(sum(vals) / len(vals), 4)
 
 
-def _read_crypto_live_stats(state_dir: Path) -> tuple[str, dict[str, dict[str, Any]]]:
+def _read_crypto_live_stats_with_hygiene(state_dir: Path) -> tuple[str, dict[str, dict[str, Any]], int, int]:
     db_candidates = (state_dir / "system_state.db", state_dir / "crypto_testnet.db")
     chosen_db = ""
     raw_pnls: dict[str, list[float]] = {}
+    filtered_test_rows_count = 0
+    deduped_close_rows_count = 0
     for db_p in db_candidates:
         if not db_p.is_file():
             continue
@@ -109,9 +111,18 @@ def _read_crypto_live_stats(state_dir: Path) -> tuple[str, dict[str, dict[str, A
                 if "trade_logs" not in tbls:
                     continue
                 chosen_db = str(db_p)
+                cols = {
+                    str(r[1])
+                    for r in conn.execute("PRAGMA table_info(trade_logs)").fetchall()
+                    if r and len(r) > 1 and r[1]
+                }
+                exch_expr = "COALESCE(exchange_order_id, '')" if "exchange_order_id" in cols else "''"
+                price_expr = "COALESCE(price, 0.0)" if "price" in cols else "0.0"
+                amount_expr = "COALESCE(amount, 0.0)" if "amount" in cols else "0.0"
+                reason_expr = "COALESCE(reason, '')" if "reason" in cols else "''"
                 rows = conn.execute(
-                    """
-                    SELECT symbol, pnl
+                    f"""
+                    SELECT symbol, pnl, COALESCE(action, ''), {exch_expr}, {price_expr}, {amount_expr}, {reason_expr}
                     FROM trade_logs
                     WHERE UPPER(COALESCE(action, '')) LIKE 'CLOSE%'
                       AND pnl IS NOT NULL
@@ -119,14 +130,32 @@ def _read_crypto_live_stats(state_dir: Path) -> tuple[str, dict[str, dict[str, A
                     LIMIT 500
                     """
                 ).fetchall()
-                for sym, pnl in rows:
+                seen_close_keys: set[tuple[str, str, str, float, float]] = set()
+                for sym, pnl, action, raw_exch_id, raw_price, raw_amount, raw_reason in rows:
                     nsym = _normalize_symbol(str(sym or ""))
                     if not nsym:
                         continue
+                    exch_id = str(raw_exch_id or "").strip()
+                    price_val = _safe_float(raw_price, 0.0)
+                    amount_val = _safe_float(raw_amount, 0.0)
+                    reason_l = str(raw_reason or "").strip().lower()
+                    if reason_l == "unit_test" or (
+                        price_val in (45000.0, 50000.0, 55000.0, 65000.0)
+                        and (exch_id.startswith("PAPER_") or (not exch_id and amount_val in (0.01, 1.0)))
+                    ):
+                        filtered_test_rows_count += 1
+                        continue
+                    action_u = str(action or "").strip().upper()
+                    if exch_id:
+                        ckey = (exch_id, nsym, action_u, round(price_val, 4), round(amount_val, 6))
+                        if ckey in seen_close_keys:
+                            deduped_close_rows_count += 1
+                            continue
+                        seen_close_keys.add(ckey)
                     pf = _safe_float(pnl, default=float("nan"))
                     if math.isfinite(pf):
                         raw_pnls.setdefault(nsym, []).append(pf)
-                if raw_pnls:
+                if raw_pnls or filtered_test_rows_count or deduped_close_rows_count:
                     break
         except Exception as exc:
             _logger.debug("read crypto trade_logs failed for %s: %s", db_p, exc)
@@ -152,6 +181,11 @@ def _read_crypto_live_stats(state_dir: Path) -> tuple[str, dict[str, dict[str, A
             "win_rate": round(win_rate, 4),
             "profit_factor": round(pf, 4),
         }
+    return chosen_db, stats, filtered_test_rows_count, deduped_close_rows_count
+
+
+def _read_crypto_live_stats(state_dir: Path) -> tuple[str, dict[str, dict[str, Any]]]:
+    chosen_db, stats, _filtered, _deduped = _read_crypto_live_stats_with_hygiene(state_dir)
     return chosen_db, stats
 
 
@@ -224,6 +258,17 @@ def run_brain_feedback_cycle(
         "model_exists": pkl_path.is_file(),
         "pass_auc": round(_safe_float(model_summary.get("pass_auc"), 0.0), 4),
         "corr_auc": round(_safe_float(model_summary.get("corr_auc"), 0.0), 4),
+        "corr_brier": (
+            round(_safe_float(model_summary.get("corr_brier", model_summary.get("corr_brier_score")), 0.0), 4)
+            if (model_summary.get("corr_brier") is not None or model_summary.get("corr_brier_score") is not None)
+            else None
+        ),
+        "corr_ece": (
+            round(_safe_float(model_summary.get("corr_ece"), 0.0), 4)
+            if model_summary.get("corr_ece") is not None
+            else None
+        ),
+        "corr_model_conditional": bool(model_summary.get("corr_model_conditional", False)),
         "pass_p_at_20": round(_safe_float(model_summary.get("pass_p_at_20"), 0.0), 4),
         "recommended_corr_threshold": (round(_safe_float(rec_thr, 0.85), 4) if rec_thr is not None else None),
         "val_corr_recall": (round(_safe_float(val_corr_recall, 0.0), 4) if val_corr_recall is not None else None),
@@ -236,7 +281,7 @@ def run_brain_feedback_cycle(
     }
 
 
-def _symbol_weights_from_risk_parity(rp_data: Mapping[str, Any]) -> dict[str, float]:
+def _symbol_weights_from_risk_parity(rp_data: Mapping[str, Any], *, max_single_weight: float = 0.65) -> dict[str, float]:
     weights = rp_data.get("weights")
     if not isinstance(weights, Mapping):
         return {}
@@ -246,11 +291,33 @@ def _symbol_weights_from_risk_parity(rp_data: Mapping[str, Any]) -> dict[str, fl
         nsym = _normalize_symbol(token)
         wf = _safe_float(raw_w, 0.0)
         if nsym and wf > 0.0:
-            out[nsym] = round(out.get(nsym, 0.0) + wf, 4)
-    return out
+            out[nsym] = out.get(nsym, 0.0) + wf
+    tot = sum(out.values())
+    if tot <= 0.0:
+        return {}
+    out = {k: v / tot for k, v in out.items()}
+    if len(out) >= 2 and 0.0 < float(max_single_weight) < 1.0:
+        cap = max(float(max_single_weight), 1.0 / len(out))
+        for _ in range(10):
+            over = [k for k, v in out.items() if v > cap + 1e-9]
+            if not over:
+                break
+            excess = sum(out[k] - cap for k in over)
+            for k in over:
+                out[k] = cap
+            under = [k for k, v in out.items() if v < cap - 1e-9]
+            under_sum = sum(out[k] for k in under)
+            if not under or under_sum <= 1e-12:
+                break
+            for k in under:
+                out[k] += excess * (out[k] / under_sum)
+        tot2 = sum(out.values())
+        if tot2 > 0.0:
+            out = {k: v / tot2 for k, v in out.items()}
+    return {k: round(v, 4) for k, v in out.items()}
 
 
-def run_crypto_feedback_cycle(base_dir: Path, state_dir: Path) -> dict[str, Any]:
+def run_crypto_feedback_cycle(base_dir: Path, state_dir: Path, *, min_boost_profile_trades: int = 60) -> dict[str, Any]:
     approved_path = base_dir / "data_persistence" / "approved_crypto_profiles.json"
     rp_path = base_dir / "data_persistence" / "crypto_portfolio_risk_parity.json"
     approved_data = _read_json_dict(approved_path)
@@ -259,11 +326,19 @@ def run_crypto_feedback_cycle(base_dir: Path, state_dir: Path) -> dict[str, Any]
     profiles = approved_data.get("profiles") if isinstance(approved_data.get("profiles"), list) else []
     live_approved = bool(approved_data.get("live_order_entry_approved", False))
     active_syms: set[str] = set()
+    profile_trades_by_sym: dict[str, int] = {}
     for p in profiles:
         if isinstance(p, Mapping) and str(p.get("verdict") or "PROMOTE").strip().upper() == "PROMOTE":
             ns = _normalize_symbol(str(p.get("symbol") or ""))
             if ns:
                 active_syms.add(ns)
+                raw_tr = p.get("full_trades")
+                if raw_tr is not None and not isinstance(raw_tr, bool):
+                    try:
+                        tr_i = int(raw_tr)
+                        profile_trades_by_sym[ns] = max(profile_trades_by_sym.get(ns, 0), tr_i)
+                    except (TypeError, ValueError):
+                        pass
 
     rp_weights = _symbol_weights_from_risk_parity(rp_data)
     port_sharpe = _safe_float(rp_data.get("portfolio_sharpe"), 0.0)
@@ -271,14 +346,20 @@ def run_crypto_feedback_cycle(base_dir: Path, state_dir: Path) -> dict[str, Any]
     daily_corr = _extract_mean_offdiag_corr(rp_data.get("correlation_matrix"))
     top_rp_sym = max(rp_weights.items(), key=lambda kv: kv[1])[0] if rp_weights else ""
 
-    source_db, live_stats = _read_crypto_live_stats(state_dir)
+    source_db, live_stats, filtered_test_rows_count, deduped_close_rows_count = _read_crypto_live_stats_with_hygiene(state_dir)
     all_syms = sorted(active_syms | set(rp_weights.keys()) | set(live_stats.keys()))
 
     multipliers: dict[str, float] = {}
+    low_sample_blocked: list[str] = []
+    min_tr = max(1, int(min_boost_profile_trades))
     for nsym in all_syms:
         mult = 1.0
         if nsym == top_rp_sym and port_sharpe > 0.50:
-            mult += 0.10
+            prof_tr = profile_trades_by_sym.get(nsym)
+            if prof_tr is None or prof_tr >= min_tr:
+                mult += 0.10
+            else:
+                low_sample_blocked.append(nsym)
         st = live_stats.get(nsym)
         if st:
             tc = int(st.get("trades_count") or 0)
@@ -302,6 +383,9 @@ def run_crypto_feedback_cycle(base_dir: Path, state_dir: Path) -> dict[str, Any]
         "portfolio_sharpe": round(port_sharpe, 4),
         "portfolio_max_dd_pct": round(port_max_dd, 4),
         "daily_corr": daily_corr,
+        "filtered_test_rows_count": filtered_test_rows_count,
+        "deduped_close_rows_count": deduped_close_rows_count,
+        "low_sample_blocked_boost_symbols": low_sample_blocked,
         "risk_parity_symbol_weights": rp_weights,
         "symbol_live_stats": live_stats,
         "symbol_risk_multipliers": multipliers,

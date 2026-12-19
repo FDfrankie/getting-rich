@@ -289,6 +289,19 @@ _SMOOTHING_OPS: frozenset[str] = frozenset({
 })
 
 
+def compute_candidate_ev_score(
+    pass_prob: float,
+    corr_risk_prob: float,
+    pyramid_deficit: float = 1.0,
+    region_unlock_value: float = 1.0,
+) -> float:
+    pp = max(0.0, min(1.0, float(pass_prob or 0.0)))
+    cp = max(0.0, min(1.0, float(corr_risk_prob or 0.0)))
+    pd_val = max(1.0, float(pyramid_deficit or 1.0))
+    ru_val = max(0.5, float(region_unlock_value or 1.0))
+    return round(pp * (1.0 - cp) * pd_val * ru_val, 6)
+
+
 def _compute_anti_crowding_score(expr: str, sett: Mapping[str, Any], has_orth: bool) -> int:
     low_e = str(expr or "").lower()
     score = 0
@@ -617,6 +630,7 @@ def load_ai_tuned_pool_batch(
                             elif _sur_pass >= 0.20:
                                 orth_score += 1
                         parent_id = str(item.get("parent_alpha_id") or "")
+                        _ev_score = compute_candidate_ev_score(_sur_pass, _sur_corr, 1.0, 1.5 if _j_reg in _UNCOVERED_PYRAMID_REGIONS else 1.0)
                         _job_copy = {
                             "expression": expr,
                             "settings": sett,
@@ -630,6 +644,7 @@ def load_ai_tuned_pool_batch(
                             "ai_tuned_batch_id": batch_id,
                             "surrogate_pass_prob": round(_sur_pass, 4),
                             "surrogate_corr_risk": round(_sur_corr, 4),
+                            "ev_score": _ev_score,
                         }
                         local_seen.add(chash)
                         _gkey = (sett["region"], sett["universe"], sett["delay"], sett["simulationMode"])
@@ -752,6 +767,7 @@ def load_ai_tuned_pool_batch(
                 _job_copy = dict(job_tpl)
                 _job_copy["surrogate_pass_prob"] = round(_sur_pass, 4)
                 _job_copy["surrogate_corr_risk"] = round(_sur_corr, 4)
+                _job_copy["ev_score"] = compute_candidate_ev_score(_sur_pass, _sur_corr, 1.0, 1.5 if _j_reg in _UNCOVERED_PYRAMID_REGIONS else 1.0)
                 if prefer_quick_only:
                     _js = dict(_job_copy.get("settings") or {})
                     if _j_reg == "USA" and _j_dly == 0:

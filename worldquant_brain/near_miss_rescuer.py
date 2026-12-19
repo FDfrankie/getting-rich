@@ -179,11 +179,12 @@ def build_near_miss_rescue_mutations(
             out.append({"strategy": "check_winsorize_trunc04", "expression": f"winsorize(({expr}), std=3)", "neutralization": alt_neut, "truncation": 0.04})
         else:
             out.append({"strategy": "check_trunc03_altneut", "expression": expr, "neutralization": alt_neut, "truncation": 0.03})
-        if "CONCENTRAT" in reason_u and "tail(" not in expr.lower() and reg_u == "USA":
+        if "CONCENTRAT" in reason_u and "tail(" not in expr.lower():
             from worldquant_brain.shared_constants import is_tail_unlocked
 
-            _tail_inner = expr if "vector_neut(" in expr.lower() else f"winsorize(rank({expr}), std=2.5)"
-            if is_tail_unlocked():
+            _has_vneut = "vector_neut(" in expr.lower()
+            _tail_inner = expr if _has_vneut else f"winsorize(rank({expr}), std=2.5)"
+            if reg_u == "USA" and is_tail_unlocked():
                 out.append(
                     {
                         "strategy": "check_tail_trunc025",
@@ -193,10 +194,11 @@ def build_near_miss_rescue_mutations(
                     }
                 )
             else:
+                _cw_expr = f"winsorize(zscore({_tail_inner}), std=2.5)" if _has_vneut else f"winsorize(rank({_tail_inner}), std=2.5)"
                 out.append(
                     {
                         "strategy": "check_winsor_trunc025",
-                        "expression": f"winsorize(rank({_tail_inner}), std=2.5)",
+                        "expression": _cw_expr,
                         "neutralization": "SECTOR",
                         "truncation": 0.025,
                     }
@@ -235,7 +237,7 @@ def build_near_miss_rescue_mutations(
             old_core = (
                 expr
                 if "vector_neut(" in expr.lower()
-                else f"vector_neut(winsorize(rank(({expr})), std=3.0), rank(returns))"
+                else f"winsorize(zscore(vector_neut(winsorize(rank(({expr})), std=3.0), rank(returns))), std=3.0)"
             )
             old_expr = f"ts_decay_linear(({old_core}), 6)" if "ts_decay_linear(" not in old_core.lower() else old_core
             out.append(
@@ -256,7 +258,7 @@ def build_near_miss_rescue_mutations(
         cl_core = (
             expr
             if "vector_neut(" in expr.lower()
-            else f"vector_neut(winsorize(rank(({expr})), std=3.0), rank(ts_sum(returns, 20)))"
+            else f"winsorize(zscore(vector_neut(winsorize(rank(({expr})), std=3.0), rank(ts_sum(returns, 20)))), std=3.0)"
         )
         cl_expr = f"ts_decay_linear(({cl_core}), 8)" if "ts_decay_linear(" not in cl_core.lower() else cl_core
         out.append(
@@ -305,7 +307,7 @@ def build_near_miss_rescue_mutations(
                 }
             )
         if "ts_regression(" not in expr:
-            out.append({"strategy": "corr_tsreg_returns", "expression": f"ts_regression(({expr}), returns, 120, rettype=0)"})
+            out.append({"strategy": "corr_tsreg_returns", "expression": f"winsorize(zscore(ts_regression(({expr}), returns, 120, rettype=0)), std=3.0)"})
             out.append(
                 {
                     "strategy": "corr_tsreg_5d_decay6",
@@ -374,7 +376,7 @@ def build_near_miss_rescue_mutations(
         out.append(
             {
                 "strategy": "corr_breaker_vneut",
-                "expression": f"winsorize(rank(vector_neut(winsorize(rank(({expr})), std=3.0), rank(returns))), std=3.0)",
+                "expression": f"winsorize(zscore(vector_neut(winsorize(rank(({expr})), std=3.0), rank(returns))), std=3.0)",
                 "truncation": 0.04,
             }
         )
@@ -641,7 +643,10 @@ def load_near_miss_rescue_batch(
                 _sur_corr = 0.0
                 if float(max_surrogate_corr_risk or 0.0) > 0.0:
                     try:
-                        from worldquant_brain.local_alpha_prescreener import score_alpha_with_surrogate
+                        from worldquant_brain.local_alpha_prescreener import (
+                            resolve_effective_corr_threshold,
+                            score_alpha_with_surrogate,
+                        )
                         _sc = score_alpha_with_surrogate(
                             m_expr,
                             region=reg_u,
@@ -652,7 +657,7 @@ def load_near_miss_rescue_batch(
                         if _sc.get("surrogate_active"):
                             _sur_pass = float(_sc.get("pass_prob") or 0.5)
                             _sur_corr = float(_sc.get("corr_risk_prob") or 0.0)
-                            if _sur_corr >= float(max_surrogate_corr_risk):
+                            if _sur_corr >= resolve_effective_corr_threshold(float(max_surrogate_corr_risk), _sc):
                                 continue
                     except Exception as _sur_exc:
                         _logger.debug("Near-miss surrogate scoring skipped: %s", _sur_exc)

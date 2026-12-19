@@ -1381,7 +1381,10 @@ class AlphaFactoryV2:
         eff_priority = float(priority)
         if not skip_surrogate and float(self.max_surrogate_corr_risk or 0.0) > 0.0:
             try:
-                from worldquant_brain.local_alpha_prescreener import score_alpha_with_surrogate
+                from worldquant_brain.local_alpha_prescreener import (
+                    resolve_effective_corr_threshold,
+                    score_alpha_with_surrogate,
+                )
                 _sc = score_alpha_with_surrogate(
                     expr_clean,
                     region=reg,
@@ -1392,10 +1395,11 @@ class AlphaFactoryV2:
                 if _sc.get("surrogate_active"):
                     _s_pass = float(_sc.get("pass_prob") or 0.5)
                     _s_corr = float(_sc.get("corr_risk_prob") or 0.0)
+                    _base_thr = resolve_effective_corr_threshold(float(self.max_surrogate_corr_risk), _sc)
                     _eff_cap = (
-                        min(0.95, float(self.max_surrogate_corr_risk) + 0.04)
+                        min(0.95, _base_thr + 0.04)
                         if str(queue_type).upper() == "FULL_PROMOTE"
-                        else float(self.max_surrogate_corr_risk)
+                        else _base_thr
                     )
                     if _s_corr >= _eff_cap:
                         self.metrics["surrogate_corr_rejected"] = int(self.metrics.get("surrogate_corr_rejected", 0)) + 1

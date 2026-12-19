@@ -14,7 +14,7 @@ import os
 import pathlib
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 import pandas as pd
 
@@ -88,6 +88,11 @@ def compute_risk_parity_portfolio(
     profile_returns: dict[str, pd.Series],
     *,
     periods_per_year: float = 365.0,
+    use_shrinkage_sharpe: bool = True,
+    shrinkage_k: float = 180.0,
+    max_single_weight: float = 0.65,
+    profile_trades: Mapping[str, int] | None = None,
+    min_active_trades_ref: float = 60.0,
 ) -> dict[str, Any]:
     if not profile_returns:
         return {
@@ -104,10 +109,68 @@ def compute_risk_parity_portfolio(
     import numpy as _np
     df_r = pd.DataFrame({k: pd.to_numeric(v, errors="coerce").fillna(0.0) for k, v in profile_returns.items()}).fillna(0.0)
     cols = list(df_r.columns)
-    stds = {c: float(df_r[c].std(ddof=1)) if len(df_r) > 1 else 0.0 for c in cols}
-    inv_vol = {c: (1.0 / s if s > 1e-12 else 0.0) for c, s in stds.items()}
-    iv_sum = sum(inv_vol.values())
-    weights = {c: (inv_vol[c] / iv_sum if iv_sum > 0.0 else 1.0 / len(cols)) for c in cols}
+    n_bars = len(df_r)
+    stds = {c: float(df_r[c].std(ddof=1)) if n_bars > 1 else 0.0 for c in cols}
+    shrunk_sh: dict[str, float] = {}
+    active_bars_map: dict[str, int] = {}
+    trade_conf_map: dict[str, float] = {}
+    raw_score: dict[str, float] = {}
+    ref_trades = max(1.0, float(min_active_trades_ref))
+    for c in cols:
+        col_s = df_r[c]
+        s = stds[c]
+        active_mask = col_s.abs() > 1e-12
+        active_cnt = int(active_mask.sum())
+        active_bars_map[c] = active_cnt
+        t_conf = 1.0
+        if isinstance(profile_trades, Mapping) and c in profile_trades:
+            try:
+                t_val = max(0.0, float(profile_trades[c]))
+                t_conf = min(1.0, math.sqrt(max(1.0, t_val) / ref_trades)) if t_val > 0.0 else 0.1
+            except (TypeError, ValueError):
+                t_conf = 1.0
+        trade_conf_map[c] = round(float(t_conf), 4)
+        if s <= 1e-12 or active_cnt <= 0:
+            shrunk_sh[c] = 0.0
+            raw_score[c] = 0.0
+            continue
+        eff_std = s
+        if 3 <= active_cnt < n_bars:
+            active_std = float(col_s[active_mask].std(ddof=1))
+            if math.isfinite(active_std) and active_std > 1e-12:
+                eff_std = max(s, active_std * math.sqrt(float(active_cnt) / float(n_bars)), active_std * 0.50)
+        shrink_factor = float(active_cnt) / (float(active_cnt) + max(1.0, float(shrinkage_k)))
+        sample_sh = (float(col_s.mean()) / eff_std) * math.sqrt(float(periods_per_year))
+        ss = sample_sh * shrink_factor * t_conf
+        shrunk_sh[c] = round(float(ss), 3) if math.isfinite(ss) else 0.0
+        if use_shrinkage_sharpe:
+            sh_mult = max(0.05, max(0.0, ss))
+            raw_score[c] = (sh_mult * t_conf) / eff_std
+        else:
+            raw_score[c] = t_conf / eff_std
+    score_sum = sum(raw_score.values())
+    if score_sum > 0.0:
+        weights = {c: raw_score[c] / score_sum for c in cols}
+    else:
+        weights = {c: 1.0 / len(cols) for c in cols}
+    if len(cols) >= 2 and 0.0 < float(max_single_weight) < 1.0:
+        cap = max(float(max_single_weight), 1.0 / len(cols))
+        for _ in range(10):
+            over = [c for c in cols if weights[c] > cap + 1e-9]
+            if not over:
+                break
+            excess = sum(weights[c] - cap for c in over)
+            for c in over:
+                weights[c] = cap
+            under = [c for c in cols if weights[c] < cap - 1e-9]
+            under_sum = sum(weights[c] for c in under)
+            if not under or under_sum <= 1e-12:
+                break
+            for c in under:
+                weights[c] += excess * (weights[c] / under_sum)
+        w_tot = sum(weights.values())
+        if w_tot > 0.0:
+            weights = {c: weights[c] / w_tot for c in cols}
     w_vec = _np.array([weights[c] for c in cols], dtype=_np.float64)
     port_r = pd.Series(df_r.to_numpy(dtype=_np.float64) @ w_vec, index=df_r.index)
     eq = (1.0 + port_r.clip(-0.95, 2.0)).cumprod()
@@ -123,8 +186,13 @@ def compute_risk_parity_portfolio(
     corr_mat = df_r.corr().fillna(0.0).round(3).to_dict() if len(cols) >= 2 else ({cols[0]: {cols[0]: 1.0}} if cols else {})
     return {
         "ok": True,
+        "weighting_mode": "SHRINKAGE_SHARPE_RISK_PARITY" if use_shrinkage_sharpe else "INVERSE_VOL_RISK_PARITY",
+        "max_single_weight": float(max_single_weight) if len(cols) >= 2 else 1.0,
+        "shrunk_sharpe_by_profile": shrunk_sh,
+        "active_bars_by_profile": active_bars_map,
+        "trade_confidence_by_profile": trade_conf_map,
         "profiles": cols,
-        "bars": int(len(df_r)),
+        "bars": int(n_bars),
         "weights": {k: round(float(v), 4) for k, v in weights.items()},
         "correlation_matrix": corr_mat,
         "portfolio_net_return_pct": round(float((eq.iloc[-1] - 1.0) * 100.0), 3) if len(eq) else 0.0,
@@ -135,6 +203,129 @@ def compute_risk_parity_portfolio(
             {"ts": str(ix), "equity": round(float(val), 5)}
             for ix, val in eq.iloc[-60:].items()
         ],
+    }
+
+
+def prejudge_strategy_multi_window(
+    df: pd.DataFrame,
+    strategy_factory: Callable[[], Any],
+    *,
+    strategy_name: str,
+    symbol: str,
+    timeframe: str,
+    fee_one_way: float = 0.0004,
+    slippage_one_way: float = 0.00015,
+    execution_mode: str = "MAKER_ENTRY_TAKER_SL",
+    windows: tuple[int, ...] = (2000, 3500, 5000),
+    min_trades: int = 60,
+    fee_stress_multipliers: tuple[float, ...] = (1.5, 2.0),
+    n_folds: int = 3,
+    btc_df: pd.DataFrame | None = None,
+) -> dict[str, Any]:
+    if df is None or df.empty:
+        raise ValueError("Input OHLCV DataFrame is empty")
+    total_len = len(df)
+    eff_windows = sorted({int(w) for w in windows if 200 <= int(w) <= total_len})
+    if not eff_windows or eff_windows[-1] < total_len:
+        if total_len not in eff_windows:
+            eff_windows.append(total_len)
+    eff_windows = sorted(eff_windows)
+
+    window_results: list[dict[str, Any]] = []
+    reject_reasons: list[str] = []
+    for w in eff_windows:
+        d_slice = df.iloc[-w:].copy()
+        b_slice = btc_df.iloc[-w:].copy() if (btc_df is not None and len(btc_df) >= w) else btc_df
+        rep = prejudge_strategy(
+            d_slice,
+            strategy_factory,
+            strategy_name=strategy_name,
+            symbol=symbol,
+            timeframe=timeframe,
+            fee_one_way=fee_one_way,
+            slippage_one_way=slippage_one_way,
+            execution_mode=execution_mode,
+            n_folds=n_folds,
+            btc_df=b_slice,
+        )
+        w_ok = bool(
+            rep.verdict == "PROMOTE"
+            or (
+                rep.full_net_return_pct > 0.0
+                and rep.full_sharpe > 0.50
+                and rep.folds_positive >= max(1, (rep.folds_total * 2 + 2) // 3)
+            )
+        )
+        window_results.append(
+            {
+                "bars": int(w),
+                "verdict": rep.verdict,
+                "net_return_pct": round(float(rep.full_net_return_pct), 3),
+                "sharpe": round(float(rep.full_sharpe), 3),
+                "profit_factor": round(float(rep.full_profit_factor), 3),
+                "max_dd_pct": round(float(rep.full_max_drawdown_pct), 3),
+                "trades": int(rep.full_trades),
+                "folds_positive": int(rep.folds_positive),
+                "folds_total": int(rep.folds_total),
+                "crypto_fitness": round(float(rep.crypto_fitness), 3),
+                "window_passed": w_ok,
+            }
+        )
+        if not w_ok:
+            reject_reasons.append(f"WINDOW_{w}_FAILED(net={rep.full_net_return_pct:.2f}%,sh={rep.full_sharpe:.2f},folds={rep.folds_positive}/{rep.folds_total})")
+
+    full_res = window_results[-1]
+    if int(full_res["trades"]) < int(min_trades):
+        reject_reasons.append(f"LOW_TRADES({full_res['trades']}<{int(min_trades)})")
+
+    stress_results: list[dict[str, Any]] = []
+    for mult in fee_stress_multipliers:
+        m_val = float(mult)
+        s_rep = prejudge_strategy(
+            df,
+            strategy_factory,
+            strategy_name=strategy_name,
+            symbol=symbol,
+            timeframe=timeframe,
+            fee_one_way=float(fee_one_way) * m_val,
+            slippage_one_way=float(slippage_one_way) * m_val,
+            execution_mode=execution_mode,
+            n_folds=n_folds,
+            btc_df=btc_df,
+        )
+        s_ok = bool(s_rep.full_net_return_pct > 0.0)
+        stress_results.append(
+            {
+                "fee_multiplier": m_val,
+                "net_return_pct": round(float(s_rep.full_net_return_pct), 3),
+                "sharpe": round(float(s_rep.full_sharpe), 3),
+                "profit_factor": round(float(s_rep.full_profit_factor), 3),
+                "max_dd_pct": round(float(s_rep.full_max_drawdown_pct), 3),
+                "trades": int(s_rep.full_trades),
+                "passed": s_ok,
+            }
+        )
+        if not s_ok:
+            reject_reasons.append(f"FEE_STRESS_{m_val:.1f}X_NEG({s_rep.full_net_return_pct:.2f}%)")
+
+    final_verdict = "PROMOTE" if not reject_reasons else "REJECT"
+    return {
+        "strategy_name": strategy_name,
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "execution_mode": execution_mode,
+        "verdict": final_verdict,
+        "min_trades_required": int(min_trades),
+        "windows_evaluated": window_results,
+        "fee_stress": stress_results,
+        "full_bars": int(total_len),
+        "full_trades": int(full_res["trades"]),
+        "full_net_return_pct": full_res["net_return_pct"],
+        "full_sharpe": full_res["sharpe"],
+        "full_max_dd_pct": full_res["max_dd_pct"],
+        "full_profit_factor": full_res["profit_factor"],
+        "crypto_fitness": full_res["crypto_fitness"],
+        "reject_reasons": reject_reasons,
     }
 
 
