@@ -78,7 +78,7 @@ def _load_mtf_structure_defaults() -> dict[str, bool]:
     return {}
 
 
-def _build_strategy_for_profile_name(prof: str, exec_timeframe: str | None = None) -> BaseStrategy:
+def _build_strategy_for_profile_name(prof: str, exec_timeframe: str | None = None, *, strict: bool = False) -> BaseStrategy:
     """Instantiate concrete strategy for a named profile + timeframe uniformly."""
     _prof = str(prof or "cta_trend_4h").strip().lower()
     _mtf_defs = _load_mtf_structure_defaults()
@@ -130,6 +130,24 @@ def _build_strategy_for_profile_name(prof: str, exec_timeframe: str | None = Non
         except Exception as _vs_exc:
             _logger.debug("VolSqueezeFundingStrategy load warning: %s", _vs_exc)
             _resolved_strat = None
+    elif _prof in ("vol_target_tsmom", "vt_tsmom") or _prof.startswith("vol_target_tsmom_") or _prof.startswith("vt_tsmom_"):
+        try:
+            from crypto_trading.strategies.vol_target_tsmom_strategy import VolTargetTSMOMStrategy
+            _vt_tf_map = {
+                "vol_target_tsmom_15m": "15m",
+                "vol_target_tsmom_1h": "1h",
+                "vol_target_tsmom_4h": "4h",
+                "vol_target_tsmom_1d": "1d",
+                "vt_tsmom_4h": "4h",
+                "vt_tsmom_1d": "1d",
+            }
+            _vt_tf = (str(exec_timeframe).strip().lower() if exec_timeframe else "") or _vt_tf_map.get(_prof, "4h")
+            _vt_lb = 240 if _vt_tf == "4h" else (60 if _vt_tf == "1d" else 120)
+            _vt_vw = 90 if _vt_tf == "4h" else (20 if _vt_tf == "1d" else 60)
+            _resolved_strat = VolTargetTSMOMStrategy(timeframe=_vt_tf, lookback_bars=_vt_lb, vol_window_bars=_vt_vw)
+        except Exception as _vt_exc:
+            _logger.warning("VolTargetTSMOMStrategy load warning: %s", _vt_exc)
+            _resolved_strat = None
     elif _prof in ("institutional_3m", "router_3m"):
         try:
             from crypto_trading.strategies.institutional_alpha_router import InstitutionalAlphaRouter
@@ -149,6 +167,8 @@ def _build_strategy_for_profile_name(prof: str, exec_timeframe: str | None = Non
         except Exception:
             _resolved_strat = None
     if _resolved_strat is None:
+        if strict:
+            raise ValueError(f"UNMAPPED_STRATEGY_PROFILE:{prof}")
         try:
             from crypto_trading.strategies.native_ensemble_strategy import NativeCryptoEnsembleStrategy
             _resolved_strat = NativeCryptoEnsembleStrategy()
@@ -185,7 +205,12 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             self.strategy = strategy
         else:
             _sym_prof, _sym_tf = _resolve_profile_for_symbol(symbol)
-            self.strategy = _build_strategy_for_profile_name(_sym_prof, exec_timeframe=exec_timeframe or _sym_tf)
+            _is_named_prof = bool(str(_sym_prof or "").strip()) and str(_sym_prof or "").strip().lower() not in ("default", "")
+            self.strategy = _build_strategy_for_profile_name(
+                _sym_prof,
+                exec_timeframe=exec_timeframe or _sym_tf,
+                strict=_is_named_prof,
+            )
         self.exec_timeframe = exec_timeframe or getattr(self.strategy, "preferred_timeframe", None) or _resolve_default_timeframe()
         self.risk_manager = RiskManager(initial_capital=INITIAL_BALANCE_USDT)
         self.order_manager = OrderManager()

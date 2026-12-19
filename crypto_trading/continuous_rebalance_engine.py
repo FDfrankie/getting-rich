@@ -1,0 +1,329 @@
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any, Callable
+
+import numpy as np
+import pandas as pd
+
+
+@dataclass(frozen=True)
+class ContinuousRebalanceConfig:
+    deadband: float = 0.05
+    emergency_atr_mult: float = 4.5
+    max_portfolio_daily_dd: float = 0.03
+    maker_fee: float = 0.0002
+    taker_fee: float = 0.0005
+    slippage: float = 0.0001
+    max_weight: float = 1.0
+    min_rebalance_notional_usdt: float = 25.0
+    periods_per_year: float = 365.0
+
+
+def compute_rebalance_order(
+    current_weight: float,
+    target_weight: float,
+    equity_usdt: float,
+    mark_price: float,
+    *,
+    atr_pct: float = 0.02,
+    unrealized_loss_pct: float = 0.0,
+    daily_dd_pct: float = 0.0,
+    config: ContinuousRebalanceConfig | None = None,
+) -> dict[str, Any]:
+    cfg = config or ContinuousRebalanceConfig()
+    eq = max(0.0, float(equity_usdt))
+    px = max(0.0, float(mark_price))
+    cur_w = max(-cfg.max_weight, min(cfg.max_weight, float(current_weight)))
+    tgt_w = max(-cfg.max_weight, min(cfg.max_weight, float(target_weight)))
+    atr_p = max(0.002, float(atr_pct))
+    emg_stop_pct = min(0.20, cfg.emergency_atr_mult * atr_p)
+
+    if abs(cur_w) > 1e-6 and float(unrealized_loss_pct) >= emg_stop_pct:
+        delta_w = -cur_w
+        notional = abs(delta_w) * eq
+        return {
+            "action": "EMERGENCY_EXIT",
+            "order_type": "MARKET_EMERGENCY",
+            "current_weight": round(cur_w, 6),
+            "target_weight": 0.0,
+            "delta_weight": round(delta_w, 6),
+            "notional_usdt": round(notional, 4),
+            "qty": round(notional / px, 8) if px > 0.0 else 0.0,
+            "emergency_stop_pct": round(emg_stop_pct, 4),
+            "reason": f"ATR_EMERGENCY_STOP({float(unrealized_loss_pct):.4f}>={emg_stop_pct:.4f})",
+        }
+
+    is_risk_increasing = (abs(tgt_w) > abs(cur_w) + 1e-9) or (cur_w * tgt_w < 0.0)
+    if is_risk_increasing and float(daily_dd_pct) >= cfg.max_portfolio_daily_dd:
+        return {
+            "action": "DD_HALT",
+            "order_type": "NONE",
+            "current_weight": round(cur_w, 6),
+            "target_weight": round(tgt_w, 6),
+            "delta_weight": 0.0,
+            "notional_usdt": 0.0,
+            "qty": 0.0,
+            "emergency_stop_pct": round(emg_stop_pct, 4),
+            "reason": f"DAILY_DD_HALT({float(daily_dd_pct):.4f}>={cfg.max_portfolio_daily_dd:.4f})",
+        }
+
+    delta_w = tgt_w - cur_w
+    cross_zero = (cur_w * tgt_w) < 0.0
+    to_flat = abs(tgt_w) < 1e-6 and abs(cur_w) >= 1e-6
+    if (not cross_zero) and (not to_flat) and abs(delta_w) < cfg.deadband:
+        return {
+            "action": "HOLD",
+            "order_type": "NONE",
+            "current_weight": round(cur_w, 6),
+            "target_weight": round(tgt_w, 6),
+            "delta_weight": 0.0,
+            "notional_usdt": 0.0,
+            "qty": 0.0,
+            "emergency_stop_pct": round(emg_stop_pct, 4),
+            "reason": f"DEADBAND_HOLD(|dw|={abs(delta_w):.4f}<{cfg.deadband:.4f})",
+        }
+
+    notional = abs(delta_w) * eq
+    if (not to_flat) and notional < cfg.min_rebalance_notional_usdt:
+        return {
+            "action": "HOLD",
+            "order_type": "NONE",
+            "current_weight": round(cur_w, 6),
+            "target_weight": round(tgt_w, 6),
+            "delta_weight": 0.0,
+            "notional_usdt": 0.0,
+            "qty": 0.0,
+            "emergency_stop_pct": round(emg_stop_pct, 4),
+            "reason": f"MIN_NOTIONAL_HOLD({notional:.2f}<{cfg.min_rebalance_notional_usdt:.2f})",
+        }
+
+    return {
+        "action": "REBALANCE",
+        "order_type": "LIMIT_MAKER",
+        "current_weight": round(cur_w, 6),
+        "target_weight": round(tgt_w, 6),
+        "delta_weight": round(delta_w, 6),
+        "notional_usdt": round(notional, 4),
+        "qty": round(notional / px, 8) if px > 0.0 else 0.0,
+        "emergency_stop_pct": round(emg_stop_pct, 4),
+        "reason": "MAKER_REBALANCE",
+    }
+
+
+def _extract_datetime_index(df: pd.DataFrame) -> pd.DatetimeIndex:
+    if isinstance(df.index, pd.DatetimeIndex):
+        return df.index if df.index.tz is not None else df.index.tz_localize("UTC")
+    for col in ("OpenTime", "timestamp", "open_time", "time", "Date", "datetime"):
+        if col in df.columns:
+            raw = df[col]
+            if pd.api.types.is_numeric_dtype(raw):
+                vmax = float(np.nanmax(raw.to_numpy(dtype=float))) if len(raw) else 0.0
+                unit = "ms" if vmax > 1e11 else "s"
+                return pd.DatetimeIndex(pd.to_datetime(raw.to_numpy(), unit=unit, utc=True))
+            return pd.DatetimeIndex(pd.to_datetime(raw.to_numpy(), utc=True, errors="coerce"))
+    return pd.date_range("2025-01-01", periods=len(df), freq="4h", tz="UTC")
+
+
+def _compute_atr_pct(df: pd.DataFrame, span: int = 14) -> np.ndarray:
+    cc = "Close" if "Close" in df.columns else "close"
+    hc = "High" if "High" in df.columns else "high"
+    lc = "Low" if "Low" in df.columns else "low"
+    close = pd.to_numeric(df[cc], errors="coerce").replace([np.inf, -np.inf], np.nan)
+    if hc in df.columns and lc in df.columns:
+        high = pd.to_numeric(df[hc], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        low = pd.to_numeric(df[lc], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        prev_c = close.shift(1)
+        tr = pd.concat([(high - low).abs(), (high - prev_c).abs(), (low - prev_c).abs()], axis=1).max(axis=1)
+        atr = tr.rolling(span, min_periods=max(2, span // 2)).mean()
+        return (atr / close.replace(0.0, np.nan)).fillna(0.02).to_numpy(dtype=float)
+    return close.pct_change().abs().rolling(span, min_periods=max(2, span // 2)).mean().fillna(0.02).to_numpy(dtype=float)
+
+
+def backtest_continuous_target_weight(
+    df: pd.DataFrame,
+    strategy: Any,
+    *,
+    config: ContinuousRebalanceConfig | None = None,
+    fee_multiplier: float = 1.0,
+    btc_df: pd.DataFrame | None = None,
+    n_folds: int = 4,
+) -> dict[str, Any]:
+    cfg = config or ContinuousRebalanceConfig()
+    if df is None or len(df) < 30:
+        return {
+            "ok": False,
+            "net_return_pct": 0.0,
+            "sharpe": 0.0,
+            "max_dd_pct": 0.0,
+            "profit_factor": 0.0,
+            "turnover": 0.0,
+            "rebalance_count": 0,
+            "emergency_exits": 0,
+            "folds_positive": 0,
+            "folds_total": n_folds,
+            "daily_returns": pd.Series(dtype=float),
+        }
+
+    sig_df = strategy.generate_signals(df, btc_df=btc_df)
+    cc = "Close" if "Close" in df.columns else "close"
+    close = pd.to_numeric(df[cc], errors="coerce").replace([np.inf, -np.inf], np.nan).to_numpy(dtype=float)
+    raw_tgt = pd.to_numeric(sig_df.get("signal", 0.0), errors="coerce").fillna(0.0).to_numpy(dtype=float)
+    atr_pct = _compute_atr_pct(df)
+    idx = _extract_datetime_index(df)
+
+    n = len(df)
+    bar_rets = np.zeros(n, dtype=float)
+    cur_w = 0.0
+    peak_entry_px = close[0] if n > 0 and math.isfinite(close[0]) else 1.0
+    rebal_cnt = 0
+    emg_cnt = 0
+    tot_to = 0.0
+    maker_cost = (cfg.maker_fee + cfg.slippage * 0.5) * float(fee_multiplier)
+    taker_cost = (cfg.taker_fee + cfg.slippage) * float(fee_multiplier)
+
+    for i in range(1, n):
+        c_prev = close[i - 1]
+        c_cur = close[i]
+        r_bar = ((c_cur / c_prev) - 1.0) if (math.isfinite(c_prev) and math.isfinite(c_cur) and c_prev > 0.0) else 0.0
+        pnl = cur_w * r_bar
+        cost = 0.0
+        tgt_w = max(-cfg.max_weight, min(cfg.max_weight, float(raw_tgt[i - 1])))
+
+        if abs(cur_w) > 1e-6 and math.isfinite(c_cur) and peak_entry_px > 0.0:
+            unrl_loss = ((peak_entry_px - c_cur) / peak_entry_px) if cur_w > 0.0 else ((c_cur - peak_entry_px) / peak_entry_px)
+        else:
+            unrl_loss = 0.0
+
+        emg_stop = min(0.20, cfg.emergency_atr_mult * max(0.002, float(atr_pct[i - 1])))
+        if abs(cur_w) > 1e-6 and unrl_loss >= emg_stop:
+            dw = abs(cur_w)
+            cost += dw * taker_cost
+            tot_to += dw
+            cur_w = 0.0
+            emg_cnt += 1
+        else:
+            cross_zero = (cur_w * tgt_w) < 0.0
+            to_flat = abs(tgt_w) < 1e-6 and abs(cur_w) >= 1e-6
+            if cross_zero or to_flat or abs(tgt_w - cur_w) >= cfg.deadband:
+                dw = abs(tgt_w - cur_w)
+                if dw > 1e-9:
+                    cost += dw * maker_cost
+                    tot_to += dw
+                    rebal_cnt += 1
+                    if cross_zero or (abs(cur_w) < 1e-6 and abs(tgt_w) >= 1e-6):
+                        peak_entry_px = c_cur if math.isfinite(c_cur) and c_cur > 0.0 else peak_entry_px
+                    elif tgt_w > 0.0 and c_cur > peak_entry_px:
+                        peak_entry_px = c_cur
+                    elif tgt_w < 0.0 and c_cur < peak_entry_px:
+                        peak_entry_px = c_cur
+                    cur_w = tgt_w
+
+        bar_rets[i] = pnl - cost
+
+    daily = pd.Series(bar_rets, index=idx).dropna().resample("1D").sum()
+    if len(daily) < 15:
+        return {
+            "ok": False,
+            "net_return_pct": 0.0,
+            "sharpe": 0.0,
+            "max_dd_pct": 0.0,
+            "profit_factor": 0.0,
+            "turnover": round(tot_to, 3),
+            "rebalance_count": rebal_cnt,
+            "emergency_exits": emg_cnt,
+            "folds_positive": 0,
+            "folds_total": n_folds,
+            "daily_returns": daily,
+        }
+
+    eq = (1.0 + daily.clip(-0.95, 2.0)).cumprod()
+    net_pct = (float(eq.iloc[-1]) - 1.0) * 100.0
+    sd = float(daily.std(ddof=1))
+    sh = (float(daily.mean()) / sd * math.sqrt(cfg.periods_per_year)) if sd > 1e-12 else 0.0
+    dd_pct = float(((eq / eq.cummax()) - 1.0).min()) * 100.0
+    pos = float(daily[daily > 0.0].sum())
+    neg = float(abs(daily[daily < 0.0].sum()))
+    pf = (pos / neg) if neg > 1e-12 else 99.0
+    folds = np.array_split(daily.to_numpy(dtype=float), max(1, int(n_folds)))
+    f_pos = sum(1 for f in folds if len(f) > 5 and float(np.sum(f)) > 0.0)
+    return {
+        "ok": True,
+        "net_return_pct": round(net_pct, 3),
+        "sharpe": round(sh, 3),
+        "max_dd_pct": round(abs(dd_pct), 3),
+        "profit_factor": round(pf, 3),
+        "turnover": round(tot_to, 3),
+        "rebalance_count": int(rebal_cnt),
+        "emergency_exits": int(emg_cnt),
+        "folds_positive": int(f_pos),
+        "folds_total": int(n_folds),
+        "daily_returns": daily,
+    }
+
+
+def evaluate_continuous_multi_window(
+    df: pd.DataFrame,
+    strategy_factory: Callable[[], Any],
+    *,
+    windows: tuple[int, ...] = (2000, 3500, 4400),
+    fee_multipliers: tuple[float, ...] = (1.0, 1.5, 2.0),
+    n_folds: int = 4,
+    config: ContinuousRebalanceConfig | None = None,
+    btc_df: pd.DataFrame | None = None,
+    min_sharpe_2x: float = 0.25,
+    min_folds_ratio: float = 0.75,
+) -> dict[str, Any]:
+    cfg = config or ContinuousRebalanceConfig()
+    win_rows: list[dict[str, Any]] = []
+    all_win_ok = True
+    for w in windows:
+        sub = df.iloc[-int(w):].copy() if len(df) > int(w) else df.copy()
+        btc_sub = btc_df.iloc[-int(w):].copy() if (btc_df is not None and len(btc_df) > int(w)) else btc_df
+        res = backtest_continuous_target_weight(sub, strategy_factory(), config=cfg, fee_multiplier=1.0, btc_df=btc_sub, n_folds=n_folds)
+        req_f = max(1, int(math.ceil(n_folds * min_folds_ratio)))
+        passed = bool(res["ok"] and res["net_return_pct"] > 0.0 and res["sharpe"] >= 0.40 and res["folds_positive"] >= req_f)
+        if not passed:
+            all_win_ok = False
+        win_rows.append({
+            "bars": int(len(sub)),
+            "net_return_pct": res["net_return_pct"],
+            "sharpe": res["sharpe"],
+            "max_dd_pct": res["max_dd_pct"],
+            "profit_factor": res["profit_factor"],
+            "turnover": res["turnover"],
+            "rebalance_count": res["rebalance_count"],
+            "emergency_exits": res["emergency_exits"],
+            "folds_positive": res["folds_positive"],
+            "folds_total": res["folds_total"],
+            "passed": passed,
+        })
+
+    stress_rows: list[dict[str, Any]] = []
+    stress_ok = True
+    full_daily = pd.Series(dtype=float)
+    for fm in fee_multipliers:
+        res_f = backtest_continuous_target_weight(df, strategy_factory(), config=cfg, fee_multiplier=fm, btc_df=btc_df, n_folds=n_folds)
+        if fm == 1.0:
+            full_daily = res_f["daily_returns"]
+        ok_f = bool(res_f["ok"] and res_f["net_return_pct"] > 0.0 and (fm < 2.0 or res_f["sharpe"] >= min_sharpe_2x))
+        if not ok_f:
+            stress_ok = False
+        stress_rows.append({
+            "fee_multiplier": float(fm),
+            "net_return_pct": res_f["net_return_pct"],
+            "sharpe": res_f["sharpe"],
+            "max_dd_pct": res_f["max_dd_pct"],
+            "profit_factor": res_f["profit_factor"],
+            "turnover": res_f["turnover"],
+            "emergency_exits": res_f["emergency_exits"],
+            "passed": ok_f,
+        })
+
+    return {
+        "verdict": "PROMOTE" if (all_win_ok and stress_ok) else "REJECT",
+        "windows": win_rows,
+        "fee_stress": stress_rows,
+        "daily_returns": full_daily,
+    }

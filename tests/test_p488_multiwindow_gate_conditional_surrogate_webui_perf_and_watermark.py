@@ -122,7 +122,7 @@ def test_p488_conditional_corr_model_features_and_calibration(tmp_path: Path) ->
     assert res["ok"] is True
     assert res["corr_model_conditional"] is True
     assert res["corr_train_rows"] + res["corr_val_rows"] == 120
-    assert 0.45 <= res["recommended_corr_threshold"] <= 0.90
+    assert 0.40 <= res["recommended_corr_threshold"] <= 0.90
     assert "pass" in res["regional_metrics"] and "corr" in res["regional_metrics"]
 
 

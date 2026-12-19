@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-19T21:07:42Z",
-  "head_applied_patch": "P493",
-  "next_patch_id": 494,
+  "updated_at_utc": "2026-12-19T22:37:22Z",
+  "head_applied_patch": "P496",
+  "next_patch_id": 497,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v783_clean_quant.json.gz",
     "brain_ai_digest": "BRAIN_官方知識庫與研究紀錄/brain_quant_kb_ai_digest.json",
@@ -374,7 +374,10 @@
     "P490",
     "P491",
     "P492",
-    "P493"
+    "P493",
+    "P494",
+    "P495",
+    "P496"
   ],
   "pending_upgrade": null,
   "notes": "Consolidated P245-P287 + child-cancel split retry + gaussian/2X variants + pending pyramid tags + Crypto 20x leg USD SL & tail-vol guard + v230/v454/v675/v687 + Crypto v67 KB.",
@@ -559,8 +562,8 @@
       "applied_at_utc": "2026-12-19T13:40:00.000000+00:00"
     }
   ],
-  "latest_patch_id": "P493",
-  "last_updated": "2026-12-19T21:07:42.026329Z",
+  "latest_patch_id": "P496",
+  "last_updated": "2026-12-19T22:37:22.641694Z",
   "kb_query_cli": "scripts/kb_pipeline.py",
   "ai_entry_rule": "Read AGENTS.md + docs/AI_DELTA.md first (<400 tokens), docs/QUANT_OPS_RUNBOOK.md when needed, and query KBs via python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",
   "patch_notes": {
@@ -607,9 +610,12 @@
     "P489": "5-Wave profit & efficiency upgrade: (1) Wave 1.3 miner crash_guard.py + SubmoduleCircuitBreaker wrapped in headless_brain_miner.py; (2) Wave 2 pre_sim_guard.py (Pre-Sim 7-Gate) + d0_and_ast_engine.py (SuperAlpha basket optimizer +0.32/+0.83 Sh lift, USA D0 18/18 lint+validate, ASTFamilyPruner 80.25% redundant family prune on 2k master items, SQLiteEVPriorityQueue 3.14x EV/s & 2.63x pass_prob vs cursor8); (3) Wave 3.2 Crypto 4-dir ablation (XS_BETA 0/6 eliminated, FUND_MR sparse/deferred, VT_TSMOM_4h_240 +67.82%/Sh1.405/4-4/2x:+53.34%/PBO=0.10/DSR=0.73, Regime Switcher rejected vs unswitched 0.65 XRP+0.35 VT60 Sh 1.366->1.041); (4) Wave 4.1 execution_drift_monitor.py (live IS mean 0.00 bps, fee drag 4.93 bps dominates, Maker p=1.0 saves +$257/$224); (5) Wave 5 kb_hypothesis_factory.py wired as quant_ops_cli.py kb-factory (9,134 unified KB docs -> 27 survivors to ev_priority_queue.db, 41 rejects to negative_hypotheses).",
     "P491": "BRAIN SRM production wiring closure & leak-free PassModel breakthrough: wired SubmoduleCircuitBreaker around ai_tuned_pool_loader/reserve_retest_engine/near_miss_rescuer and _pop_kb_ev_priority_batch() (SQLiteEVPriorityQueue) into worldquant_brain/miner_service.py; wired ASTFamilyPruner (max_similarity=0.80) into ai_tuned_pool_loader.py; merged generate_usa_d0_candidates(18) (pv/fundamental/option) into alpha_factory_v2.py::build_usa_d0_batch(); added superalpha-baskets CLI to quant_ops_cli.py; retrained BRAIN Surrogate with strictly leak-free expanding smoothed token rates for PassModel (60,955 rows: pass_auc 0.6222->0.6981, P@20 0.45->0.70, P@50 0.46->0.58, Brier 0.0561->0.0480, ECE 0.0435->0.0122) while preserving cleaner baseline CorrModel (auc=0.5854, P@20=0.70, Brier=0.2059, rec_thr=0.55).",
     "P492": "Crypto multi-strategy Risk-Parity & Portfolio SRM closure: added VolTargetTSMOMStrategy (vol_target_tsmom_4h, causal [-1,1], deadband=0.05) registered in prejudge_gate.py; strict multi-window prejudge (2000/3500/4400, min_trades>=60, 1.5x/2x fees) promoted ETHUSDT 4h (+3.59%/Sh0.67/T=62/DD3.38%/2x:+1.83%; continuous vol-targeted +190.46%/Sh2.068/2x:+180.81%), forming 2-leg low-corr portfolio with XRPUSDT 4h (daily_corr=+0.146, weights XRP 0.5852 / ETH 0.4148, RP Sh=2.284, DD=5.661%, live_order_entry_approved=false); wired execution_drift_monitor into continuous_feedback_engine.py and added DAILY_DD_BREAKER(3%), CORR_SPIKE_DELEVERAGE(>=0.75->0.60x), and EXEC_DRIFT_GUARD(>10bps/>30bps->0.75x) into MultiSymbolBotManager.evaluate_portfolio_gate().",
-    "P493": "Zero silent except:pass & unified SRM observability: eliminated all 48 silent bare/Exception:pass blocks across 14 files in the 6 core directories (AST regression test locked at 0); added srm_health (circuit breaker, EVQ 27/41, superalpha baskets 3) to Web UI get_brain_forensics() (fixed _sq3 alias), execution_drift to get_crypto_portfolio_overview(), and SRM line to LINE _build_deep_diagnostic_report() (fixed local _srm_sq3 import); removed legacy # comment marker in line_bot_handler.py; synced continuous_feedback_state.json brain metrics."
+    "P493": "Zero silent except:pass & unified SRM observability: eliminated all 48 silent bare/Exception:pass blocks across 14 files in the 6 core directories (AST regression test locked at 0); added srm_health (circuit breaker, EVQ 27/41, superalpha baskets 3) to Web UI get_brain_forensics() (fixed _sq3 alias), execution_drift to get_crypto_portfolio_overview(), and SRM line to LINE _build_deep_diagnostic_report() (fixed local _srm_sq3 import); removed legacy # comment marker in line_bot_handler.py; synced continuous_feedback_state.json brain metrics.",
+    "P494": "P0 fail-closed strategy factory + Continuous Target-Weight Rebalance Engine: added vol_target_tsmom_4h mapping & strict=True fail-closed guard in crypto_trading/bot_runner.py & multi_symbol_runner.py (eliminating silent NativeCryptoEnsembleStrategy fallback on ETH/USDT); created crypto_trading/continuous_rebalance_engine.py (deadband=0.05, 4.5xATR emergency stop, daily DD halt, Maker Post-Only); 9-symbol continuous multi-window + 2x-fee backtest promoted 7/9 legs (ETH +143.2%/Sh1.75/2x:+137.1%, LINK +101.9%/Sh1.46, SUI +77.4%/Sh1.23, BTC +57.9%/Sh1.02, PBO=0.1286; XRP VSF + ETH VT_TSMOM RP Sh=2.043/DD6.28%, Vol-Regime [0.65-1.0x] Sh=2.120/DD6.16%; eliminated FUND_CARRY 2x:-11.6% & BTC_BETA_NEUT 2x:-24.2%); tagged ETHUSDT CONTINUOUS_REBALANCE_MAKER with live_order_entry_approved=false.",
+    "P495": "BRAIN Crowded Factor Bank + Dual-Breakthrough Surrogate + Post-Mortem Auto-Repair Loop: created worldquant_brain/crowded_factor_bank.py (canonical + vault fingerprints + auto vector_neut/group_neutralize); upgraded CorrModel in local_alpha_prescreener.py to low-dim L2 LogReg (8 leak-free expanding features: reg*dataset, reg*field_prefix, op_entropy, ast_depth, winsor/rank, neut, window_max, reg_USA; C=0.10, FP<=0.25) -> 61,194-row live retrain achieved PassModel AUC=0.7059/P@20=0.80/P@50=0.60/Brier=0.0473/ECE=0.0079 and CorrModel AUC=0.7009/P@20=0.80/P@50=0.52/recall=0.6053 (4.6x from 0.1316)/thr=0.50; created worldquant_brain/post_mortem_repair.py wired as quant_ops_cli.py post-mortem-repair (140 real failures -> 32 repaired survivors enqueued, EVQ PENDING 27->59, neg=246).",
+    "P496": "SRM sync race guard & SQLite WAL maintenance: hardened C:\\quant\\sync_crypto.ps1 (sync_pause.lock + active pytest/git skip + local-priority one-way rclone copy when tracked git edits exist, preventing bisync overwrite); created quant_core/srm_maintenance.py wired as quant_ops_cli.py srm-maint (live WAL TRUNCATE on alpha_vault 484.91MB / system_state 22.67MB / ev_priority_queue 0.20MB, busy=0, wal=0MB, large_logs=[]); added tests/test_p496_sync_guard_and_srm_maintenance.py."
   },
-  "updated_at_taipei": "2026-12-20 05:07:42+08:00",
+  "updated_at_taipei": "2026-12-20 06:37:22+08:00",
   "patches": [
     {
       "patch_id": "P471",

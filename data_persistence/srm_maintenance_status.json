@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "updated_at_utc": "2026-12-19T22:32:34.368980Z",
+  "state_dir": "C:\\quant_envs\\state",
+  "runtime_dir": "C:\\quant_envs\\runtime",
+  "databases": {
+    "alpha_vault.db": {
+      "exists": true,
+      "db_size_mb": 484.91,
+      "wal_before_mb": 0.0,
+      "wal_after_mb": 0.0,
+      "checkpoint_status": "TRUNCATED",
+      "busy": 0
+    },
+    "system_state.db": {
+      "exists": true,
+      "db_size_mb": 22.67,
+      "wal_before_mb": 0.0,
+      "wal_after_mb": 0.0,
+      "checkpoint_status": "TRUNCATED",
+      "busy": 0
+    },
+    "ev_priority_queue.db": {
+      "exists": true,
+      "db_size_mb": 0.2,
+      "wal_before_mb": 0.0,
+      "wal_after_mb": 0.0,
+      "checkpoint_status": "TRUNCATED",
+      "busy": 0
+    }
+  },
+  "large_logs": [],
+  "alerts": []
+}

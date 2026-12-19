@@ -544,9 +544,34 @@ def run_superalpha_baskets(argv: list[str] | None = None) -> int:
     return 0
 
 
+def run_post_mortem_repair(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Post-mortem auto-repair loop into SQLiteEVPriorityQueue")
+    parser.add_argument("--max-repairs", type=int, default=60)
+    parser.add_argument("--max-corr-risk", type=float, default=0.72)
+    args = parser.parse_args(argv)
+    from worldquant_brain.post_mortem_repair import run_post_mortem_auto_repair
+
+    rep = run_post_mortem_auto_repair(max_repairs=args.max_repairs, max_corr_risk=args.max_corr_risk)
+    print(json.dumps(rep, ensure_ascii=False, indent=2))
+    return 0
+
+
+def run_srm_maint(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="SQLite WAL checkpoint & log rotation SRM maintenance")
+    parser.add_argument("--state-dir", default=os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
+    parser.add_argument("--runtime-dir", default=os.getenv("QUANT_LOCAL_RUNTIME_DIR") or r"C:\quant_envs\runtime")
+    parser.add_argument("--out", default=str(BASE_DIR / "data_persistence" / "srm_maintenance_status.json"))
+    args = parser.parse_args(argv)
+    from quant_core.srm_maintenance import run_srm_maintenance
+
+    rep = run_srm_maintenance(args.state_dir, args.runtime_dir, out_path=args.out)
+    print(json.dumps(rep, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    commands = ("manifest", "verify", "package", "inspect-sims", "survey-sync", "delta", "reconcile-ledger", "portfolio-analysis", "feedback-loop", "kb-factory", "superalpha-baskets")
+    commands = ("manifest", "verify", "package", "inspect-sims", "survey-sync", "delta", "reconcile-ledger", "portfolio-analysis", "feedback-loop", "kb-factory", "superalpha-baskets", "post-mortem-repair", "srm-maint")
     if not raw or raw[0] not in commands:
         parser = argparse.ArgumentParser(description="Antigravity Quant Unified Ops CLI")
         parser.add_argument("command", choices=commands)
@@ -573,6 +598,10 @@ def main(argv: list[str] | None = None) -> int:
         return run_kb_factory(rest)
     if sub == "superalpha-baskets":
         return run_superalpha_baskets(rest)
+    if sub == "post-mortem-repair":
+        return run_post_mortem_repair(rest)
+    if sub == "srm-maint":
+        return run_srm_maint(rest)
     return run_survey_sync(rest)
 
 

@@ -45,10 +45,10 @@
     "crypto_pyramider_enabled": true
   },
   "package_py_counts": {
-    "worldquant_brain": 84,
-    "crypto_trading": 65,
+    "worldquant_brain": 86,
+    "crypto_trading": 66,
     "portfolio": 3,
-    "quant_core": 13,
+    "quant_core": 14,
     "taiwan_stock": 12,
     "us_stock": 3,
     "model_governance": 2,

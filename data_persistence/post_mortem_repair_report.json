@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "updated_at_utc": "2026-12-19T22:32:31.609732Z",
+  "sources_scanned": 140,
+  "bank_factors": 140,
+  "survivors_count": 32,
+  "enqueued_changes": 237,
+  "repair_types": {
+    "FIX_CORR_ORTHO_CROWDING": 7,
+    "FIX_LADDER_DUAL_HORIZON": 3,
+    "FIX_ROBUST_UNIV_GROUP_NEUT": 7,
+    "FIX_HIGH_TVR_DECAY8_HUMP": 6,
+    "FIX_CONC_WEIGHT_WINSOR25": 9
+  },
+  "reject_counts": {
+    "AST_SIMILAR": 141,
+    "PRESIM_GUARD": 38,
+    "LINT_FAIL": 19,
+    "DUPLICATE": 37,
+    "SURROGATE_CORR_HIGH": 7
+  },
+  "queue_stats": {
+    "queue_by_status": {
+      "PENDING": 59
+    },
+    "negative_hypotheses": 246
+  }
+}

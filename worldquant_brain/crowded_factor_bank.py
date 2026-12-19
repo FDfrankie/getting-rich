@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_STOP_WORDS = {
+    "rank", "zscore", "winsorize", "group_rank", "group_zscore", "group_neutralize",
+    "ts_decay_linear", "ts_mean", "ts_std_dev", "ts_delta", "ts_rank", "ts_zscore",
+    "ts_corr", "ts_sum", "ts_delay", "vector_neut", "regression_neut", "hump",
+    "trade_when", "divide", "subtract", "add", "multiply", "abs", "sign", "signed_power",
+    "subindustry", "industry", "sector", "market", "country", "exchange",
+    "std", "driver", "gaussian", "uniform", "cauchy", "true", "false", "nan",
+}
+
+_CANONICAL_CROWDED_FACTORS: tuple[tuple[str, str, frozenset[str]], ...] = (
+    ("short_reversal", "winsorize(zscore(-ts_delta(close, 5)), std=3.0)", frozenset({"close", "returns", "vwap"})),
+    ("momentum_20", "winsorize(zscore(ts_delta(close, 20) / close), std=3.0)", frozenset({"close", "returns"})),
+    ("momentum_60", "winsorize(zscore(ts_delta(close, 60) / close), std=3.0)", frozenset({"close", "returns"})),
+    ("realized_vol", "winsorize(zscore(ts_std_dev(returns, 20)), std=3.0)", frozenset({"returns", "close", "high", "low"})),
+    ("liquidity_adv20", "winsorize(zscore(log(adv20 + 1.0)), std=3.0)", frozenset({"adv20", "volume"})),
+    ("size_cap", "winsorize(zscore(log(cap + 1.0)), std=3.0)", frozenset({"cap", "sharesout"})),
+    ("accruals_cf", "winsorize(zscore(divide(cashflow_op, add(assets, 1.0))), std=3.0)", frozenset({"cashflow_op", "assets", "income"})),
+)
+
+
+def _extract_fields(expr: str) -> frozenset[str]:
+    toks = _TOKEN_RE.findall(str(expr or "").lower())
+    return frozenset(t for t in toks if t not in _STOP_WORDS and len(t) >= 3 and not t.isdigit())
+
+
+def _jaccard(a: frozenset[str], b: frozenset[str]) -> float:
+    if not a or not b:
+        return 0.0
+    inter = len(a & b)
+    union = len(a | b)
+    return float(inter) / float(union) if union else 0.0
+
+
+class CrowdedFactorBank:
+    def __init__(self, vault_path: str | Path | None = None, *, crowding_threshold: float = 0.65) -> None:
+        self.crowding_threshold = float(crowding_threshold)
+        self._factors: list[tuple[str, str, frozenset[str], str]] = [
+            (name, fexpr, flds, "ALL") for name, fexpr, flds in _CANONICAL_CROWDED_FACTORS
+        ]
+        if vault_path is not None:
+            vp = Path(vault_path)
+            if vp.is_file():
+                self._load_vault(vp)
+
+    def _load_vault(self, vp: Path) -> None:
+        try:
+            raw = json.loads(vp.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw, Mapping):
+            return
+        for bucket in ("submitted", "consultant_reserve"):
+            for item in raw.get(bucket) or []:
+                if not isinstance(item, Mapping):
+                    continue
+                expr = str(item.get("expression") or "").strip()
+                if not expr:
+                    continue
+                sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
+                reg = str(sett.get("region") or item.get("region") or "USA").strip().upper()
+                aid = str(item.get("alpha_id") or f"{bucket}_{len(self._factors)}")
+                flds = _extract_fields(expr)
+                if flds:
+                    self._factors.append((f"vault:{bucket}:{aid}", expr, flds, reg))
+
+    def evaluate_crowding(
+        self,
+        expression: str,
+        region: str = "USA",
+        panel_corr_map: Mapping[str, float] | None = None,
+    ) -> dict[str, Any]:
+        reg_u = str(region or "USA").strip().upper() or "USA"
+        flds = _extract_fields(expression)
+        best_score = 0.0
+        best_name = ""
+        best_expr = ""
+        for name, fexpr, ref_flds, freg in self._factors:
+            if freg != "ALL" and freg != reg_u:
+                continue
+            jac = _jaccard(flds, ref_flds)
+            ref_expr_flds = _extract_fields(fexpr)
+            if flds and flds == ref_expr_flds:
+                sim = 1.0
+            elif flds and flds.issubset(ref_flds):
+                sim = max(jac, 0.75 * float(len(flds)) / float(max(1, len(flds))))
+            else:
+                sim = jac
+            if sim > best_score:
+                best_score = sim
+                best_name = name
+                best_expr = fexpr
+        if isinstance(panel_corr_map, Mapping):
+            for fname, corr_val in panel_corr_map.items():
+                ac = abs(float(corr_val or 0.0))
+                if ac > best_score:
+                    best_score = ac
+                    best_name = str(fname)
+                    best_expr = next((fe for nm, fe, _, _ in self._factors if nm == fname), "ts_delta(close, 5)")
+        is_crowded = best_score >= self.crowding_threshold
+        return {
+            "is_crowded": bool(is_crowded),
+            "max_crowding_score": round(float(best_score), 4),
+            "matched_factor": best_name,
+            "matched_expression": best_expr,
+            "threshold": self.crowding_threshold,
+            "auto_orthogonalized_expr": self.auto_orthogonalize(expression, best_expr) if is_crowded else expression,
+        }
+
+    def auto_orthogonalize(self, expression: str, factor_expr: str = "") -> str:
+        expr = str(expression or "").strip()
+        if not expr:
+            return ""
+        low = expr.lower()
+        if "vector_neut(" in low:
+            return f"group_neutralize(winsorize(zscore({expr}), std=3.0), subindustry)"
+        f_ref = str(factor_expr or "").strip()
+        if not f_ref or f_ref.lower() == low or len(f_ref) > 160:
+            f_ref = "ts_zscore(returns, 20)"
+        return f"winsorize(zscore(vector_neut({expr}, {f_ref})), std=3.0)"
+
+    @property
+    def factor_count(self) -> int:
+        return len(self._factors)
