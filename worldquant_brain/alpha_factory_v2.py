@@ -1378,6 +1378,25 @@ class AlphaFactoryV2:
             return False
         if not skip_diversity and not self._passes_diversity_guard(reg, expr_clean):
             return False
+        if not skip_diversity and str(queue_type).upper() != "FULL_PROMOTE":
+            try:
+                _cfb = getattr(self, "_crowded_factor_bank", None)
+                if _cfb is None:
+                    from worldquant_brain.crowded_factor_bank import CrowdedFactorBank
+                    _vault_json = Path(__file__).resolve().parents[1] / "data_persistence" / "qualified_alpha_formulas_vault.json"
+                    _cfb = CrowdedFactorBank(vault_path=_vault_json if _vault_json.is_file() else None)
+                    self._crowded_factor_bank = _cfb
+                _ce = _cfb.evaluate_crowding(expr_clean, region=reg)
+                if _ce.get("is_crowded"):
+                    _ortho_expr = str(_ce.get("auto_orthogonalized_expr") or "").strip()
+                    if _ortho_expr and _ortho_expr != expr_clean and not has_nested_turnover_wrapper(_ortho_expr) and _lint_ok(_ortho_expr, settings):
+                        _ortho_sh = _canonical_hash(reg, univ, delay, neut, decay, _ortho_expr, mode, nan_h)
+                        if _ortho_sh not in self._tried_hashes:
+                            expr_clean = _ortho_expr
+                            sh = _ortho_sh
+                            self.metrics["crowded_auto_orthogonalized"] = int(self.metrics.get("crowded_auto_orthogonalized", 0)) + 1
+            except Exception as _cfb_exc:
+                _logger.debug("CrowdedFactorBank check skipped: %s", _cfb_exc)
         eff_priority = float(priority)
         if not skip_surrogate and float(self.max_surrogate_corr_risk or 0.0) > 0.0:
             try:

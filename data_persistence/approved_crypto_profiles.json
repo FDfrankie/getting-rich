@@ -6,6 +6,30 @@
     "FibCondProbKLineStrategy": false
   },
   "live_order_entry_approved": false,
+  "stage2_research_audit": {
+    "updated_at_taipei": "2026-12-20 07:15:00+08:00",
+    "live_loss_attribution": {
+      "total_closes": 25,
+      "realized_pnl_usdt": -152.04,
+      "discrete_taker_sl_usdt": -130.55,
+      "statarb_non_whitelist_usdt": -14.66,
+      "statarb_default_disabled": true
+    },
+    "promoted_orthogonal_pair": {
+      "legs": ["XRPUSDT:vol_squeeze_funding_4h", "ETHUSDT:vol_target_tsmom_4h"],
+      "pairwise_daily_corr": 0.118,
+      "max_corr_gate": 0.35
+    },
+    "watchlist_held_out_for_corr": [
+      {"symbol": "SUIUSDT", "strategy": "vol_target_tsmom_4h", "net_2x_pct": 72.44, "sharpe_2x": 1.176, "pbo": 0.1714, "corr_vs_eth": 0.407, "reason": "CORR_VS_ETH_ABOVE_0.35"},
+      {"symbol": "LINKUSDT", "strategy": "vol_target_tsmom_4h", "net_2x_pct": 96.68, "sharpe_2x": 1.411, "pbo": 0.1429, "corr_vs_eth": 0.704, "reason": "CORR_VS_ETH_ABOVE_0.35"}
+    ],
+    "rejected_falsified": [
+      {"symbol": "BNBUSDT", "strategy": "vol_target_tsmom_4h", "net_2x_pct": 110.34, "pbo": 0.3571, "reason": "CSCV_PBO_ABOVE_0.25"},
+      {"symbol": "BTCUSDT", "strategy": "vol_target_tsmom_4h", "net_2x_pct": 48.32, "pbo": 0.4571, "reason": "CSCV_PBO_ABOVE_0.25"},
+      {"symbol": "CrossSectionalStatArbRunner", "strategy": "stat_arb", "reason": "LIVE_BLEEDING_NON_WHITELIST_DISABLED_P497"}
+    ]
+  },
   "note": "P488: Demoted SOLUSDT_15m_fib_condprob_15m (failed 3500/5000 bars, n_trades=47<60, 2x fee -6.48%). Retained XRPUSDT_4h_vol_squeeze_funding_4h (passed all windows, n_trades=198, 2x fee +14.25%). Added research benchmark BASKET9_1d_vt_tsmom_60 (48.12% at 2x fee) in Risk-Parity only.",
   "demoted_profiles": [
     {

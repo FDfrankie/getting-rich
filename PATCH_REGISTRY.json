@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-19T22:37:22Z",
-  "head_applied_patch": "P496",
-  "next_patch_id": 497,
+  "updated_at_utc": "2026-12-19T23:16:00Z",
+  "head_applied_patch": "P498",
+  "next_patch_id": 499,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v783_clean_quant.json.gz",
     "brain_ai_digest": "BRAIN_官方知識庫與研究紀錄/brain_quant_kb_ai_digest.json",
@@ -377,7 +377,9 @@
     "P493",
     "P494",
     "P495",
-    "P496"
+    "P496",
+    "P497",
+    "P498"
   ],
   "pending_upgrade": null,
   "notes": "Consolidated P245-P287 + child-cancel split retry + gaussian/2X variants + pending pyramid tags + Crypto 20x leg USD SL & tail-vol guard + v230/v454/v675/v687 + Crypto v67 KB.",
@@ -562,8 +564,8 @@
       "applied_at_utc": "2026-12-19T13:40:00.000000+00:00"
     }
   ],
-  "latest_patch_id": "P496",
-  "last_updated": "2026-12-19T22:37:22.641694Z",
+  "latest_patch_id": "P498",
+  "last_updated": "2026-12-19T23:16:00.000000Z",
   "kb_query_cli": "scripts/kb_pipeline.py",
   "ai_entry_rule": "Read AGENTS.md + docs/AI_DELTA.md first (<400 tokens), docs/QUANT_OPS_RUNBOOK.md when needed, and query KBs via python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",
   "patch_notes": {
@@ -613,7 +615,9 @@
     "P493": "Zero silent except:pass & unified SRM observability: eliminated all 48 silent bare/Exception:pass blocks across 14 files in the 6 core directories (AST regression test locked at 0); added srm_health (circuit breaker, EVQ 27/41, superalpha baskets 3) to Web UI get_brain_forensics() (fixed _sq3 alias), execution_drift to get_crypto_portfolio_overview(), and SRM line to LINE _build_deep_diagnostic_report() (fixed local _srm_sq3 import); removed legacy # comment marker in line_bot_handler.py; synced continuous_feedback_state.json brain metrics.",
     "P494": "P0 fail-closed strategy factory + Continuous Target-Weight Rebalance Engine: added vol_target_tsmom_4h mapping & strict=True fail-closed guard in crypto_trading/bot_runner.py & multi_symbol_runner.py (eliminating silent NativeCryptoEnsembleStrategy fallback on ETH/USDT); created crypto_trading/continuous_rebalance_engine.py (deadband=0.05, 4.5xATR emergency stop, daily DD halt, Maker Post-Only); 9-symbol continuous multi-window + 2x-fee backtest promoted 7/9 legs (ETH +143.2%/Sh1.75/2x:+137.1%, LINK +101.9%/Sh1.46, SUI +77.4%/Sh1.23, BTC +57.9%/Sh1.02, PBO=0.1286; XRP VSF + ETH VT_TSMOM RP Sh=2.043/DD6.28%, Vol-Regime [0.65-1.0x] Sh=2.120/DD6.16%; eliminated FUND_CARRY 2x:-11.6% & BTC_BETA_NEUT 2x:-24.2%); tagged ETHUSDT CONTINUOUS_REBALANCE_MAKER with live_order_entry_approved=false.",
     "P495": "BRAIN Crowded Factor Bank + Dual-Breakthrough Surrogate + Post-Mortem Auto-Repair Loop: created worldquant_brain/crowded_factor_bank.py (canonical + vault fingerprints + auto vector_neut/group_neutralize); upgraded CorrModel in local_alpha_prescreener.py to low-dim L2 LogReg (8 leak-free expanding features: reg*dataset, reg*field_prefix, op_entropy, ast_depth, winsor/rank, neut, window_max, reg_USA; C=0.10, FP<=0.25) -> 61,194-row live retrain achieved PassModel AUC=0.7059/P@20=0.80/P@50=0.60/Brier=0.0473/ECE=0.0079 and CorrModel AUC=0.7009/P@20=0.80/P@50=0.52/recall=0.6053 (4.6x from 0.1316)/thr=0.50; created worldquant_brain/post_mortem_repair.py wired as quant_ops_cli.py post-mortem-repair (140 real failures -> 32 repaired survivors enqueued, EVQ PENDING 27->59, neg=246).",
-    "P496": "SRM sync race guard & SQLite WAL maintenance: hardened C:\\quant\\sync_crypto.ps1 (sync_pause.lock + active pytest/git skip + local-priority one-way rclone copy when tracked git edits exist, preventing bisync overwrite); created quant_core/srm_maintenance.py wired as quant_ops_cli.py srm-maint (live WAL TRUNCATE on alpha_vault 484.91MB / system_state 22.67MB / ev_priority_queue 0.20MB, busy=0, wal=0MB, large_logs=[]); added tests/test_p496_sync_guard_and_srm_maintenance.py."
+    "P496": "SRM sync race guard & SQLite WAL maintenance: hardened C:\\quant\\sync_crypto.ps1 (sync_pause.lock + active pytest/git skip + local-priority one-way rclone copy when tracked git edits exist, preventing bisync overwrite); created quant_core/srm_maintenance.py wired as quant_ops_cli.py srm-maint (live WAL TRUNCATE on alpha_vault 484.91MB / system_state 22.67MB / ev_priority_queue 0.20MB, busy=0, wal=0MB, large_logs=[]); added tests/test_p496_sync_guard_and_srm_maintenance.py.",
+    "P497": "Cold-blooded red-team P0 wiring closure & bleeding stoppage: (1) flipped CROSS_SECTIONAL_STATARB_ENABLED default to false in scripts/headless_crypto_bot.py (stopping non-whitelist BNB/NEAR/UNI/AVAX/ARB/SUI bleeding) and exposed strategy_execution_mode in heartbeat; (2) wired CONTINUOUS_REBALANCE_MAKER (_step_continuous_rebalance + compute_rebalance_order, Maker Post-Only, deadband=0.05, 4.5xATR emergency stop) into crypto_trading/bot_runner.py; (3) unstarved ev_priority_queue.db in worldquant_brain/miner_service.py (guaranteed Priority 0.45 every 3rd turn + homogeneous (region,delay,universe) pop_top_slots in d0_and_ast_engine.py); (4) wired CrowdedFactorBank auto-orthogonalization into AlphaFactoryV2._enqueue_item() and run_post_mortem_auto_repair + run_srm_maintenance into continuous_feedback_engine.py; (5) purged 3 stale .conflict1 files.",
+    "P498": "Crypto HRP/Vol-Regime + 9-symbol multi-window/2x-fee/CSCV-PBO audit & BRAIN White-Space Discovery: added compute_hrp_penalized_weights & causal compute_vol_regime_scale to continuous_rebalance_engine.py; completed live loss attribution (-130.55 USDT discrete Taker SL + -14.66 USDT StatArb) and 9-symbol CSCV PBO gate (kept XRP_VSF + ETH_VT corr=0.118 <0.35; SUI/LINK PBO<0.25 watchlist held out for corr>0.35; BNB PBO=0.357 & BTC PBO=0.457 rejected; live_order_entry_approved=false); created worldquant_brain/whitespace_discovery.py + quant_ops_cli.py whitespace-discover injecting 36 verified deficit-region candidates (USA_D0:6, GLB:6, CHN:6, JPN:6, DEU:6, ASI:6) into ev_priority_queue.db; verified SuperAlpha 3 baskets (383 pool); pruned 2 obsolete _staging installers."
   },
   "updated_at_taipei": "2026-12-20 06:37:22+08:00",
   "patches": [

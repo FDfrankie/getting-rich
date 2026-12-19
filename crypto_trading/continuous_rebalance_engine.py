@@ -327,3 +327,52 @@ def evaluate_continuous_multi_window(
         "fee_stress": stress_rows,
         "daily_returns": full_daily,
     }
+
+
+def compute_hrp_penalized_weights(
+    daily_returns: pd.DataFrame,
+    *,
+    max_single_weight: float = 0.60,
+    min_single_weight: float = 0.05,
+) -> dict[str, float]:
+    if daily_returns is None or daily_returns.empty:
+        return {}
+    cols = list(daily_returns.columns)
+    n = len(cols)
+    if n == 1:
+        return {str(cols[0]): 1.0}
+    clean = daily_returns.dropna()
+    if len(clean) < 10:
+        eq = round(1.0 / n, 6)
+        return {str(c): eq for c in cols}
+    vols = clean.std(ddof=1).replace(0.0, np.nan).fillna(0.01).to_numpy(dtype=float)
+    cmat = clean.corr().abs().fillna(0.0).to_numpy(dtype=float)
+    avg_c = np.array([
+        float(np.mean([cmat[i, j] for j in range(n) if j != i]))
+        for i in range(n)
+    ], dtype=float)
+    raw = (1.0 / np.maximum(vols, 1e-6)) / (1.0 + np.maximum(avg_c, 0.0))
+    total = float(np.sum(raw))
+    if total <= 1e-12:
+        w = np.full(n, 1.0 / n, dtype=float)
+    else:
+        w = raw / total
+    w = np.clip(w, float(min_single_weight), float(max_single_weight))
+    w = w / float(np.sum(w))
+    return {str(c): round(float(wv), 6) for c, wv in zip(cols, w)}
+
+
+def compute_vol_regime_scale(
+    portfolio_returns: pd.Series,
+    *,
+    window: int = 20,
+    min_scale: float = 0.65,
+    max_scale: float = 1.05,
+) -> pd.Series:
+    if portfolio_returns is None or len(portfolio_returns) == 0:
+        return pd.Series(dtype=float)
+    s = pd.to_numeric(portfolio_returns, errors="coerce").fillna(0.0)
+    rv = s.rolling(max(5, int(window)), min_periods=max(3, int(window) // 2)).std().shift(1)
+    med = rv.expanding(min_periods=max(5, int(window))).median()
+    scale = (med / rv.replace(0.0, np.nan)).clip(float(min_scale), float(max_scale)).fillna(1.0)
+    return scale

@@ -471,6 +471,26 @@ def run_continuous_feedback_cycle(
             force_retrain=force_retrain,
             min_new_rows=min_new_rows,
         )
+        if not dry_run:
+            try:
+                from worldquant_brain.post_mortem_repair import run_post_mortem_auto_repair
+
+                pm_res = run_post_mortem_auto_repair(
+                    db_path=st_dir / "alpha_vault.db",
+                    feedback_path=root / "data_persistence" / "failed_checks_feedback.json",
+                    queue_db_path=st_dir / "ev_priority_queue.db",
+                    vault_path=root / "data_persistence" / "qualified_alpha_formulas_vault.json",
+                    out_report_path=root / "data_persistence" / "post_mortem_repair_report.json",
+                    max_repairs=30,
+                )
+                payload["brain"]["post_mortem_repair"] = {
+                    "ok": bool(pm_res.get("ok", True)),
+                    "failures_scanned": int(pm_res.get("failures_scanned") or pm_res.get("total_failures") or 0),
+                    "enqueued": int(pm_res.get("enqueued") or 0),
+                    "updated_at_utc": now_utc,
+                }
+            except Exception as _pm_exc:
+                payload["brain"]["post_mortem_repair"] = {"ok": False, "error": str(_pm_exc)}
     if eff_scope in ("all", "crypto"):
         payload["crypto"] = run_crypto_feedback_cycle(root, st_dir)
         try:
@@ -499,6 +519,23 @@ def run_continuous_feedback_cycle(
             _logger.debug("execution_drift_monitor feedback skipped: %s", _drift_exc)
 
     if not dry_run:
+        try:
+            from quant_core.srm_maintenance import run_srm_maintenance
+
+            rt_dir = Path(os.getenv("QUANT_LOCAL_RUNTIME_DIR") or r"C:\quant_envs\runtime")
+            maint_res = run_srm_maintenance(
+                st_dir,
+                rt_dir,
+                out_path=root / "data_persistence" / "srm_maintenance_status.json",
+            )
+            payload["srm_maintenance"] = {
+                "ok": bool(maint_res.get("ok")),
+                "dbs_checked": len(maint_res.get("wal_checkpoints") or maint_res.get("databases") or []),
+                "large_logs": len(maint_res.get("large_logs") or []),
+                "updated_at_utc": now_utc,
+            }
+        except Exception as _sm_exc:
+            payload["srm_maintenance"] = {"ok": False, "error": str(_sm_exc)}
         state_path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_json(state_path, payload, indent=2, ensure_ascii=False, allow_nan=False)
         hist_path = st_dir / DEFAULT_HISTORY_FILENAME

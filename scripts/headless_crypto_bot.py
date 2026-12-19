@@ -248,6 +248,7 @@ def build_pnl_snapshot(
             {
                 "symbol": sym,
                 "strategy": str(row.get("strategy") or ""),
+                "strategy_execution_mode": str(getattr(bot, "strategy_execution_mode", "") or ""),
                 "position_side": str(row.get("position_side") or "FLAT"),
                 "position": round(pos, 6),
                 "entry_price": round(entry, 4),
@@ -1028,7 +1029,7 @@ def _run_headless_crypto_loop(
     if (
         manager is None
         and not os.getenv("PYTEST_CURRENT_TEST")
-        and os.getenv("CROSS_SECTIONAL_STATARB_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+        and os.getenv("CROSS_SECTIONAL_STATARB_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
     ):
         try:
             from crypto_trading.strategies.cross_sectional_crypto_alpha import CrossSectionalStatArbRunner

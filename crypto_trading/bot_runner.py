@@ -64,6 +64,37 @@ def _resolve_profile_for_symbol(symbol: str, default_profile: str = "cta_trend_4
     return (_os.getenv("CRYPTO_STRATEGY_PROFILE", "cta_trend_4h") or default_profile).strip().lower(), None
 
 
+def _resolve_profile_execution_mode(symbol: str, strategy: Any | None = None) -> tuple[str, dict[str, Any]]:
+    try:
+        from pathlib import Path as _P
+        import json as _j
+        from crypto_trading.multi_symbol_runner import _normalize_usdt_symbol
+
+        _ap = _P(__file__).resolve().parents[1] / "data_persistence" / "approved_crypto_profiles.json"
+        if not _ap.exists():
+            return "", {}
+        _raw = _j.loads(_ap.read_text(encoding="utf-8"))
+        _profs = _raw.get("profiles") if isinstance(_raw, dict) else []
+        _sym_key = _normalize_usdt_symbol(symbol).replace("/", "").replace(":USDT", "").upper()
+        _strat_name = str(getattr(strategy, "name", "") or "").strip().lower()
+        _strat_cls = type(strategy).__name__.lower() if strategy is not None else ""
+        for _p in (_profs if isinstance(_profs, list) else []):
+            if not isinstance(_p, dict):
+                continue
+            _psym = str(_p.get("symbol") or "").replace("/", "").replace(":USDT", "").upper()
+            if _psym != _sym_key:
+                continue
+            _pstrat = str(_p.get("strategy_name") or "").strip().lower()
+            if _strat_name and _pstrat and (_pstrat == _strat_name or (_pstrat.startswith("vol_target_tsmom") and "voltargettsmom" in _strat_cls)):
+                return str(_p.get("execution_mode") or "").strip().upper(), dict(_p)
+        for _p in (_profs if isinstance(_profs, list) else []):
+            if isinstance(_p, dict) and str(_p.get("symbol") or "").replace("/", "").replace(":USDT", "").upper() == _sym_key:
+                return str(_p.get("execution_mode") or "").strip().upper(), dict(_p)
+    except Exception as _pem_exc:
+        _logger.debug("profile execution_mode lookup skipped: %s", _pem_exc)
+    return "", {}
+
+
 def _load_mtf_structure_defaults() -> dict[str, bool]:
     try:
         from pathlib import Path as _P
@@ -212,6 +243,9 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 strict=_is_named_prof,
             )
         self.exec_timeframe = exec_timeframe or getattr(self.strategy, "preferred_timeframe", None) or _resolve_default_timeframe()
+        _prof_exec_mode, _prof_meta = _resolve_profile_execution_mode(symbol, self.strategy)
+        self.strategy_execution_mode = _prof_exec_mode
+        self._continuous_rebalance_meta = _prof_meta
         self.risk_manager = RiskManager(initial_capital=INITIAL_BALANCE_USDT)
         self.order_manager = OrderManager()
         self.manual_controller = ManualPositionController()
@@ -1049,6 +1083,126 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         self.log(f"⏳ [尚有未結限價單] {self.symbol} order_id={ex_oid or cid}，跳過本輪防重複下單")
         return True
 
+    def _step_continuous_rebalance(
+        self,
+        *,
+        raw_target_weight: float,
+        current_price: float,
+        atr: float,
+        total_equity: float,
+        min_qty: float,
+        max_notional_usdt: float | None = None,
+        free_balance_usdt: float | None = None,
+    ) -> dict[str, Any]:
+        from crypto_trading.continuous_rebalance_engine import (
+            ContinuousRebalanceConfig,
+            compute_rebalance_order,
+        )
+
+        meta = getattr(self, "_continuous_rebalance_meta", None) or {}
+        cfg = ContinuousRebalanceConfig(
+            deadband=float(meta.get("deadband", 0.05) or 0.05),
+            emergency_atr_mult=float(meta.get("emergency_atr_mult", 4.5) or 4.5),
+            max_portfolio_daily_dd=float(meta.get("max_portfolio_daily_dd", 0.03) or 0.03),
+            max_weight=float(meta.get("max_weight", 1.0) or 1.0),
+        )
+        eq = max(0.0, float(total_equity or self.balance_usdt or 0.0))
+        px = max(0.0, float(current_price or 0.0))
+        if eq <= 1e-9 or px <= 1e-9:
+            return {"action": "HOLD", "reason": "ZERO_EQUITY_OR_PRICE"}
+
+        cur_qty = float(self.position or 0.0)
+        cur_signed = cur_qty if self.position_side == "LONG" else (-cur_qty if self.position_side == "SHORT" else 0.0)
+        cur_w = (cur_signed * px) / eq
+        tgt_w = max(-cfg.max_weight, min(cfg.max_weight, float(raw_target_weight or 0.0)))
+        if max_notional_usdt is not None and eq > 0.0:
+            cap_w = max(0.0, float(max_notional_usdt) / eq)
+            tgt_w = max(-cap_w, min(cap_w, tgt_w))
+
+        unrl_loss_pct = 0.0
+        if abs(cur_qty) >= min_qty and float(self.entry_price or 0.0) > 0.0:
+            ep = float(self.entry_price)
+            unrl_loss_pct = max(0.0, ((ep - px) / ep) if self.position_side == "LONG" else ((px - ep) / ep))
+
+        daily_dd_pct = 0.0
+        if hasattr(self.risk_manager, "get_daily_drawdown_pct"):
+            try:
+                daily_dd_pct = max(0.0, float(self.risk_manager.get_daily_drawdown_pct() or 0.0))
+            except Exception as _dd_exc:
+                _logger.debug("daily_dd_pct lookup skipped: %s", _dd_exc)
+
+        atr_pct = max(0.002, float(atr) / px) if px > 0.0 else 0.02
+        dec = compute_rebalance_order(
+            current_weight=cur_w,
+            target_weight=tgt_w,
+            equity_usdt=eq,
+            mark_price=px,
+            atr_pct=atr_pct,
+            unrealized_loss_pct=unrl_loss_pct,
+            daily_dd_pct=daily_dd_pct,
+            config=cfg,
+        )
+        act = str(dec.get("action") or "HOLD")
+        emg_stop_pct = float(dec.get("emergency_stop_pct") or min(0.20, cfg.emergency_atr_mult * atr_pct))
+        if act == "EMERGENCY_EXIT":
+            if abs(cur_qty) >= min_qty:
+                close_side = "SELL" if self.position_side == "LONG" else "BUY"
+                self.execute_order(
+                    close_side,
+                    abs(cur_qty),
+                    px,
+                    reason=f"CONTINUOUS_{dec.get('reason', 'EMERGENCY_EXIT')}",
+                    reduce_only=True,
+                    prefer_maker=False,
+                    skip_no_trade_band=True,
+                )
+            return dec
+        if act in ("HOLD", "DD_HALT"):
+            if abs(cur_qty) >= min_qty and float(self.entry_price or 0.0) > 0.0:
+                ep = float(self.entry_price)
+                self.active_stop_loss = (ep * (1.0 - emg_stop_pct)) if self.position_side == "LONG" else (ep * (1.0 + emg_stop_pct))
+            return dec
+
+        cross_zero = (cur_w * tgt_w) < 0.0
+        to_flat = abs(tgt_w) < 1e-6 and abs(cur_w) >= 1e-6
+        if (cross_zero or to_flat) and abs(cur_qty) >= min_qty:
+            close_side = "SELL" if self.position_side == "LONG" else "BUY"
+            self.execute_order(
+                close_side,
+                abs(cur_qty),
+                px,
+                reason="CONTINUOUS_REBALANCE_CLOSE",
+                reduce_only=True,
+                prefer_maker=True,
+                skip_no_trade_band=True,
+            )
+            if to_flat:
+                return dec
+            cur_w = 0.0
+
+        dw = tgt_w - cur_w
+        order_notional = abs(dw) * eq
+        if free_balance_usdt is not None and float(free_balance_usdt) >= 0.0 and abs(tgt_w) > abs(cur_w):
+            order_notional = min(order_notional, float(free_balance_usdt) * 2.5 * 0.90)
+        qty = order_notional / px
+        if qty >= min_qty:
+            side = "BUY" if dw > 0.0 else "SELL"
+            is_reduce = (abs(tgt_w) < abs(cur_w)) and (not cross_zero)
+            self.execute_order(
+                side,
+                qty,
+                px,
+                reason=f"CONTINUOUS_MAKER_REBALANCE(cur={cur_w:.3f}->tgt={tgt_w:.3f})",
+                reduce_only=is_reduce,
+                prefer_maker=True,
+                skip_no_trade_band=True,
+            )
+            if self.position_side in ("LONG", "SHORT") and float(self.entry_price or 0.0) > 0.0:
+                ep = float(self.entry_price)
+                self.active_stop_loss = (ep * (1.0 - emg_stop_pct)) if self.position_side == "LONG" else (ep * (1.0 + emg_stop_pct))
+                self.active_take_profit = 0.0
+        return dec
+
     def step(
         self,
         *,
@@ -1348,6 +1502,18 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             self.sync.record_equity(total_equity, self.balance_usdt, total_equity - self.balance_usdt)
         except Exception as _exc:
             _logger.debug('Suppressed non-fatal exception: %s', _exc)
+
+        if str(getattr(self, "strategy_execution_mode", "") or "").upper() == "CONTINUOUS_REBALANCE_MAKER":
+            self._step_continuous_rebalance(
+                raw_target_weight=_raw_sig_f,
+                current_price=current_price,
+                atr=atr,
+                total_equity=total_equity,
+                min_qty=_min_qty,
+                max_notional_usdt=max_notional_usdt,
+                free_balance_usdt=free_balance_usdt,
+            )
+            return
         _pstate = None
         _pyramider = None
         if (

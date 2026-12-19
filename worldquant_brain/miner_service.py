@@ -1372,6 +1372,7 @@ def _pop_kb_ev_priority_batch(
     *,
     state_dir: str | Path | None = None,
     max_per_region: int = 3,
+    homogeneous_region: bool = False,
 ) -> list[dict[str, Any]]:
     env_dir = (os.getenv("QUANT_LOCAL_STATE_DIR") or "").strip()
     if state_dir is not None:
@@ -1389,7 +1390,11 @@ def _pop_kb_ev_priority_batch(
 
     q = SQLiteEVPriorityQueue(qdb)
     try:
-        rows = q.pop_top_slots(n_slots=max(1, min(int(limit), 8)), max_per_region=max_per_region)
+        rows = q.pop_top_slots(
+            n_slots=max(1, min(int(limit), 8)),
+            max_per_region=max_per_region,
+            homogeneous_region=homogeneous_region,
+        )
     finally:
         q.close()
     batch: list[dict[str, Any]] = []
@@ -3239,6 +3244,20 @@ def run_headless_miner(
                                 and ((_dispatched_turn % 2 == 0) or _has_fresh_ai_batch or _p426_full_slots_busy or _p434_fast_drain or _daily_sim_guard["conserve_mode"])
                             )
                         )
+                        if not batch and (not _daily_sim_guard["conserve_mode"]) and (_dispatched_turn % 3 == 0):
+                            _kb_ev_prio_breaker = _get_miner_submodule_breaker()
+                            if _kb_ev_prio_breaker is None or not _kb_ev_prio_breaker.is_open("kb_ev_priority_queue"):
+                                try:
+                                    _kb_ev_prio_b = _pop_kb_ev_priority_batch(limit=min(eff_batch, 8), homogeneous_region=True)
+                                    if _kb_ev_prio_b:
+                                        batch = _kb_ev_prio_b
+                                        print(f"[KB_EV_PRIORITY_QUEUE] Priority turn dispatched {len(batch)} alpha(s)", flush=True)
+                                    if _kb_ev_prio_breaker is not None:
+                                        _kb_ev_prio_breaker.record_success("kb_ev_priority_queue")
+                                except Exception as _kbe_prio_exc:
+                                    if _kb_ev_prio_breaker is not None:
+                                        _kb_ev_prio_breaker.record_failure("kb_ev_priority_queue", exc=_kbe_prio_exc, reason=str(_kbe_prio_exc))
+                                    _logger.debug("kb_ev_priority_queue priority pop skipped: %s", _kbe_prio_exc)
                         if not batch and _allow_ai_tuned_turn:
                             _ai_breaker = _get_miner_submodule_breaker()
                             if _ai_breaker is not None and _ai_breaker.is_open("ai_tuned_pool_loader"):
@@ -3619,7 +3638,7 @@ def run_headless_miner(
                             _kb_ev_breaker = _get_miner_submodule_breaker()
                             if _kb_ev_breaker is None or not _kb_ev_breaker.is_open("kb_ev_priority_queue"):
                                 try:
-                                    _kb_ev_b = _pop_kb_ev_priority_batch(limit=min(eff_batch, 8))
+                                    _kb_ev_b = _pop_kb_ev_priority_batch(limit=min(eff_batch, 8), homogeneous_region=True)
                                     if _kb_ev_b:
                                         batch = _kb_ev_b
                                         print(f"[KB_EV_PRIORITY_QUEUE] Dispatched {len(batch)} verified KB alpha(s)", flush=True)

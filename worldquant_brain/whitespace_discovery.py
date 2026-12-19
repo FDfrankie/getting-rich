@@ -1,0 +1,244 @@
+from __future__ import annotations
+
+import json
+from collections import Counter
+from pathlib import Path
+from typing import Any, Mapping
+
+REGION_UNIVERSE_DEFAULTS: dict[str, tuple[str, str]] = {
+    "USA": ("TOP3000", "OFF"),
+    "EUR": ("TOP2500", "OFF"),
+    "GBR": ("TOP500", "OFF"),
+    "GLB": ("TOP3000", "OFF"),
+    "ASI": ("MINVOL1M", "ON"),
+    "JPN": ("TOP1600", "ON"),
+    "CHN": ("TOP2000U", "ON"),
+    "IND": ("TOP500", "OFF"),
+    "AMR": ("TOP600", "OFF"),
+    "DEU": ("TOP300", "OFF"),
+}
+
+PYRAMID_DEFICIT_TARGETS: tuple[tuple[str, int, float], ...] = (
+    ("USA", 0, 2.0),
+    ("GLB", 1, 1.8),
+    ("JPN", 1, 1.7),
+    ("CHN", 1, 1.7),
+    ("DEU", 1, 1.6),
+    ("ASI", 1, 1.6),
+    ("AMR", 1, 1.6),
+    ("EUR", 1, 1.4),
+    ("IND", 1, 1.4),
+    ("GBR", 1, 1.3),
+)
+
+
+def compute_vault_coverage(vault_json: str | Path) -> dict[str, Any]:
+    vp = Path(vault_json)
+    cov: Counter[tuple[str, int]] = Counter()
+    submitted_n = 0
+    reserve_n = 0
+    if vp.is_file():
+        raw = json.loads(vp.read_text(encoding="utf-8-sig"))
+        sub = raw.get("submitted") or []
+        res = raw.get("consultant_reserve") or []
+        submitted_n = len(sub)
+        reserve_n = len(res)
+        for item in list(sub) + list(res):
+            if not isinstance(item, Mapping):
+                continue
+            sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
+            reg = str(sett.get("region") or item.get("region") or "USA").strip().upper()
+            dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
+            cov[(reg, dly)] += 1
+    deficits: list[dict[str, Any]] = []
+    for reg, dly, pmult in PYRAMID_DEFICIT_TARGETS:
+        cur = int(cov.get((reg, dly), 0))
+        if cur < 5:
+            deficits.append({
+                "region": reg,
+                "delay": dly,
+                "current_count": cur,
+                "deficit_score": round(pmult * (5 - cur) / 5.0, 4),
+                "pyramid_multiplier": pmult,
+            })
+    deficits.sort(key=lambda x: (-float(x["deficit_score"]), x["region"], x["delay"]))
+    return {
+        "submitted": submitted_n,
+        "reserve": reserve_n,
+        "coverage": {f"{r}_D{d}": c for (r, d), c in sorted(cov.items())},
+        "deficits": deficits,
+    }
+
+
+def run_whitespace_discovery(
+    *,
+    vault_json: str | Path,
+    seeds_json: str | Path,
+    ev_queue_db: str | Path,
+    model_dir: str | Path | None = None,
+    max_per_deficit: int = 8,
+    max_total_enqueue: int = 48,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    from worldquant_brain.crowded_factor_bank import CrowdedFactorBank
+    from worldquant_brain.d0_and_ast_engine import (
+        SQLiteEVPriorityQueue,
+        generate_usa_d0_candidates,
+    )
+    from worldquant_brain.fastexpr_linter import lint_fastexpr
+    from worldquant_brain.local_alpha_prescreener import (
+        resolve_effective_corr_threshold,
+        score_alpha_with_surrogate,
+    )
+
+    cov_info = compute_vault_coverage(vault_json)
+    deficit_map = {(d["region"], int(d["delay"])): d for d in cov_info["deficits"]}
+    if not deficit_map:
+        return {"ok": True, "coverage": cov_info, "scanned": 0, "survivors": 0, "enqueued": 0, "by_target": {}}
+
+    bank = CrowdedFactorBank(vault_path=vault_json if Path(vault_json).is_file() else None)
+    pool_by_target: dict[tuple[str, int], list[dict[str, Any]]] = {k: [] for k in deficit_map}
+
+    if ("USA", 0) in deficit_map:
+        for cand in generate_usa_d0_candidates(limit=max(12, max_per_deficit * 2)):
+            if isinstance(cand, Mapping) and cand.get("expression"):
+                pool_by_target[("USA", 0)].append({
+                    "expression": str(cand["expression"]).strip(),
+                    "region": "USA",
+                    "delay": 0,
+                    "universe": str((cand.get("settings") or {}).get("universe") or "TOP3000").upper(),
+                    "dataset_id": str(cand.get("dataset_id") or "usa_d0_whitespace"),
+                    "neutralization": str((cand.get("settings") or {}).get("neutralization") or "SUBINDUSTRY").upper(),
+                    "decay": int((cand.get("settings") or {}).get("decay") or 4),
+                    "truncation": float((cand.get("settings") or {}).get("truncation") or 0.04),
+                    "source": "WHITESPACE_USA_D0",
+                })
+
+    sp = Path(seeds_json)
+    if sp.is_file():
+        raw_seeds = json.loads(sp.read_text(encoding="utf-8-sig"))
+        seeds_list = raw_seeds.get("seeds") if isinstance(raw_seeds, Mapping) else (raw_seeds if isinstance(raw_seeds, list) else [])
+        for s in seeds_list:
+            if not isinstance(s, Mapping):
+                continue
+            expr = str(s.get("expression") or s.get("formula") or "").strip()
+            if not expr:
+                continue
+            sett = s.get("settings") if isinstance(s.get("settings"), Mapping) else {}
+            reg = str(sett.get("region") or s.get("region") or "USA").strip().upper()
+            dly = int(sett.get("delay") if sett.get("delay") is not None else (s.get("delay") if s.get("delay") is not None else 1))
+            if (reg, dly) not in deficit_map:
+                continue
+            def_univ, _ = REGION_UNIVERSE_DEFAULTS.get(reg, ("TOP500", "OFF"))
+            pool_by_target[(reg, dly)].append({
+                "expression": expr,
+                "region": reg,
+                "delay": dly,
+                "universe": str(sett.get("universe") or def_univ).upper(),
+                "dataset_id": str(s.get("dataset_id") or f"kb_ws_{reg.lower()}"),
+                "neutralization": str(sett.get("neutralization") or "SUBINDUSTRY").upper(),
+                "decay": int(sett.get("decay") if sett.get("decay") is not None else 4),
+                "truncation": float(sett.get("truncation") if sett.get("truncation") is not None else 0.04),
+                "source": f"WHITESPACE_KB_{reg}_D{dly}",
+            })
+
+    scanned = 0
+    lint_rejected = 0
+    surrogate_rejected = 0
+    ortho_applied = 0
+    survivors: list[dict[str, Any]] = []
+    by_target_counts: dict[str, int] = {}
+
+    for key, cands in pool_by_target.items():
+        reg, dly = key
+        dmeta = deficit_map[key]
+        pmult = float(dmeta["pyramid_multiplier"])
+        def_univ, max_trade = REGION_UNIVERSE_DEFAULTS.get(reg, ("TOP500", "OFF"))
+        picked_for_target: list[dict[str, Any]] = []
+        seen_exprs: set[str] = set()
+        for c in cands:
+            if len(picked_for_target) >= max_per_deficit * 2:
+                break
+            scanned += 1
+            expr = c["expression"]
+            ce = bank.evaluate_crowding(expr, region=reg)
+            if ce.get("is_crowded"):
+                alt = str(ce.get("auto_orthogonalized_expr") or "").strip()
+                if alt and alt != expr:
+                    expr = alt
+                    ortho_applied += 1
+            if expr in seen_exprs:
+                continue
+            seen_exprs.add(expr)
+            sett = {
+                "region": reg,
+                "delay": dly,
+                "universe": c.get("universe") or def_univ,
+                "neutralization": c.get("neutralization") or "SUBINDUSTRY",
+                "decay": int(c.get("decay") or 4),
+                "truncation": float(c.get("truncation") or 0.04),
+                "maxTrade": max_trade,
+            }
+            lint_res = lint_fastexpr(expr, settings=sett)
+            if not lint_res.get("ok"):
+                lint_rejected += 1
+                continue
+            sc = score_alpha_with_surrogate(
+                expr,
+                region=reg,
+                dataset_id=c["dataset_id"],
+                delay=dly,
+                model_dir=model_dir,
+            )
+            pass_p = float(sc.get("pass_prob") or 0.25)
+            corr_p = float(sc.get("corr_risk_prob") or 0.15)
+            if sc.get("surrogate_active") and dly != 0:
+                thr = resolve_effective_corr_threshold(0.88, sc)
+                if corr_p >= thr:
+                    surrogate_rejected += 1
+                    continue
+            est_sec = 45.0 if reg in ("ASI", "JPN", "CHN", "GLB") else 25.0
+            ev_ps = round((pass_p * max(0.05, 1.0 - corr_p) * pmult) / est_sec, 6)
+            picked_for_target.append({
+                "expression": expr,
+                "region": reg,
+                "delay": dly,
+                "universe": sett["universe"],
+                "dataset_id": c["dataset_id"],
+                "neutralization": sett["neutralization"],
+                "decay": sett["decay"],
+                "truncation": sett["truncation"],
+                "ev_per_sec": ev_ps,
+                "pass_prob": round(pass_p, 4),
+                "corr_risk_prob": round(corr_p, 4),
+                "estimated_sec": est_sec,
+                "source": c["source"],
+            })
+        picked_for_target.sort(key=lambda x: -float(x["ev_per_sec"]))
+        top_t = picked_for_target[:max_per_deficit]
+        if top_t:
+            by_target_counts[f"{reg}_D{dly}"] = len(top_t)
+            survivors.extend(top_t)
+
+    survivors.sort(key=lambda x: -float(x["ev_per_sec"]))
+    to_enqueue = survivors[:max_total_enqueue]
+    enqueued = 0
+    if not dry_run and to_enqueue:
+        q = SQLiteEVPriorityQueue(ev_queue_db)
+        try:
+            enqueued = int(q.enqueue_batch(to_enqueue))
+        finally:
+            q.close()
+
+    return {
+        "ok": True,
+        "coverage": cov_info,
+        "scanned": scanned,
+        "lint_rejected": lint_rejected,
+        "surrogate_rejected": surrogate_rejected,
+        "ortho_applied": ortho_applied,
+        "survivors": len(to_enqueue),
+        "enqueued": enqueued,
+        "by_target": by_target_counts,
+        "dry_run": bool(dry_run),
+    }

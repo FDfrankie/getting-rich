@@ -569,9 +569,30 @@ def run_srm_maint(argv: list[str] | None = None) -> int:
     return 0
 
 
+def run_whitespace_discover(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Discover high-pyramid BRAIN white-space alphas into EV priority queue")
+    parser.add_argument("--max-per-deficit", type=int, default=8)
+    parser.add_argument("--max-total", type=int, default=48)
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+    from worldquant_brain.whitespace_discovery import run_whitespace_discovery
+
+    st_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
+    rep = run_whitespace_discovery(
+        vault_json=BASE_DIR / "data_persistence" / "qualified_alpha_formulas_vault.json",
+        seeds_json=BASE_DIR / "data_persistence" / "kb_runtime_seeds.json",
+        ev_queue_db=st_dir / "ev_priority_queue.db",
+        max_per_deficit=args.max_per_deficit,
+        max_total_enqueue=args.max_total,
+        dry_run=bool(args.dry_run),
+    )
+    print(json.dumps(rep, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    commands = ("manifest", "verify", "package", "inspect-sims", "survey-sync", "delta", "reconcile-ledger", "portfolio-analysis", "feedback-loop", "kb-factory", "superalpha-baskets", "post-mortem-repair", "srm-maint")
+    commands = ("manifest", "verify", "package", "inspect-sims", "survey-sync", "delta", "reconcile-ledger", "portfolio-analysis", "feedback-loop", "kb-factory", "superalpha-baskets", "post-mortem-repair", "srm-maint", "whitespace-discover")
     if not raw or raw[0] not in commands:
         parser = argparse.ArgumentParser(description="Antigravity Quant Unified Ops CLI")
         parser.add_argument("command", choices=commands)
@@ -602,6 +623,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_post_mortem_repair(rest)
     if sub == "srm-maint":
         return run_srm_maint(rest)
+    if sub == "whitespace-discover":
+        return run_whitespace_discover(rest)
     return run_survey_sync(rest)
 
 

@@ -736,10 +736,16 @@ class SQLiteEVPriorityQueue:
         self._conn.commit()
         return self._conn.total_changes
 
-    def pop_top_slots(self, n_slots: int = 8, max_per_region: int = 3) -> List[Dict[str, Any]]:
+    def pop_top_slots(
+        self,
+        n_slots: int = 8,
+        max_per_region: int = 3,
+        *,
+        homogeneous_region: bool = False,
+    ) -> List[Dict[str, Any]]:
         n_slots = max(1, int(n_slots))
         max_per_region = max(1, int(max_per_region))
-        scan_limit = max(n_slots * 10, 80)
+        scan_limit = max(n_slots * 12, 120)
         cur = self._conn.execute(
             """
             SELECT queue_id, expression, region, delay, universe, dataset_id,
@@ -754,23 +760,41 @@ class SQLiteEVPriorityQueue:
         )
         rows = cur.fetchall()
         picked: List[sqlite3.Row] = []
-        reg_counts: Counter[str] = Counter()
-        for row in rows:
-            if len(picked) >= n_slots:
-                break
-            reg = str(row["region"] or "UNK").upper()
-            if reg_counts[reg] >= max_per_region:
-                continue
-            picked.append(row)
-            reg_counts[reg] += 1
-        if len(picked) < n_slots:
-            picked_ids = {r["queue_id"] for r in picked}
+        if homogeneous_region and rows:
+            lead = rows[0]
+            lead_key = (
+                str(lead["region"] or "USA").upper(),
+                int(lead["delay"] if lead["delay"] is not None else 1),
+                str(lead["universe"] or "TOP3000").upper(),
+            )
             for row in rows:
                 if len(picked) >= n_slots:
                     break
-                if row["queue_id"] not in picked_ids:
+                r_key = (
+                    str(row["region"] or "USA").upper(),
+                    int(row["delay"] if row["delay"] is not None else 1),
+                    str(row["universe"] or "TOP3000").upper(),
+                )
+                if r_key == lead_key:
                     picked.append(row)
-                    picked_ids.add(row["queue_id"])
+        else:
+            reg_counts: Counter[str] = Counter()
+            for row in rows:
+                if len(picked) >= n_slots:
+                    break
+                reg = str(row["region"] or "UNK").upper()
+                if reg_counts[reg] >= max_per_region:
+                    continue
+                picked.append(row)
+                reg_counts[reg] += 1
+            if len(picked) < n_slots:
+                picked_ids = {r["queue_id"] for r in picked}
+                for row in rows:
+                    if len(picked) >= n_slots:
+                        break
+                    if row["queue_id"] not in picked_ids:
+                        picked.append(row)
+                        picked_ids.add(row["queue_id"])
         now_iso = _utc_now_iso()
         if picked:
             self._conn.executemany(
