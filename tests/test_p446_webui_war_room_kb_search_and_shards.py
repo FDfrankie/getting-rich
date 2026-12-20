@@ -41,10 +41,9 @@ def test_p446_webui_war_room_crypto_guardrails_and_kb_search_assets() -> None:
     assert 'id="guardrailNetCarry"' in html
     assert 'id="cryptoStrategyStatusList"' in html
     assert "結算幣別 USDT" in html
-    assert "DonchianTrend4hStrategy" in html
-    assert "FibCondProbKLineStrategy" in html
-    assert "ConditionalProbRLStrategy" in html
-    assert "CrossSectionalStatArbRunner" in html
+    assert "VolSqueezeFundingStrategy" in html
+    assert "VolTargetTSMOMStrategy" in html
+    assert "CrossSectionalStatArbRunner" not in html
 
     assert "/api/brain/war_room" in brain_js
     assert "/api/kb/search" in brain_js

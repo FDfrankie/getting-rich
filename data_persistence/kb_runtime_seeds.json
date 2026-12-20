@@ -1697,105 +1697,6 @@
       "region": "GLB"
     },
     {
-      "expression": "bucket(rank(assets), range='0.1, 1, 0.1')",
-      "source_key": "v262_scheduled_dfs_round86_net_new_2026_12_09",
-      "op_count": 2,
-      "power_pool_op_ok": true,
-      "expr_hash": "af4ef36715b101ee3ddd",
-      "delay": 1,
-      "region": "GBR"
-    },
-    {
-      "expression": "bucket(rank(cap), '0,1,0.5')",
-      "source_key": "v303_scheduled_dfs_round127_net_new_2026_12_10",
-      "op_count": 2,
-      "power_pool_op_ok": true,
-      "expr_hash": "efd4f15c516920dda5b9",
-      "delay": 1,
-      "region": "DEU"
-    },
-    {
-      "expression": "bucket(rank(cap), range=\"0,1,0.1\")",
-      "source_key": "v81_v82_mega_literature_integration",
-      "op_count": 2,
-      "power_pool_op_ok": true,
-      "expr_hash": "da7a8d40df4b9f44b1db",
-      "delay": 1,
-      "region": "JPN"
-    },
-    {
-      "expression": "bucket(rank(cap), range=\"0,1,0.2\")",
-      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
-      "op_count": 2,
-      "power_pool_op_ok": true,
-      "expr_hash": "7e36fec4ed4534a4308a",
-      "delay": 1,
-      "region": "EUR"
-    },
-    {
-      "expression": "bucket(rank(cap), range='0,1,0.1')",
-      "source_key": "official_support_and_community_sweep_v42",
-      "op_count": 2,
-      "power_pool_op_ok": true,
-      "expr_hash": "c8bf9dd1cf21a46ba896",
-      "delay": 1,
-      "region": "DEU"
-    },
-    {
-      "expression": "bucket(rank(ebitda/enterprise_value), range=\"0,1,0.2\")",
-      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
-      "op_count": 2,
-      "power_pool_op_ok": true,
-      "expr_hash": "8073d0e67275713e2005",
-      "delay": 1,
-      "region": "GBR"
-    },
-    {
-      "expression": "bucket(rank(operating_income/assets), range=\"0,1,0.2\")",
-      "source_key": "v267_scheduled_dfs_round91_net_new_2026_12_10",
-      "op_count": 2,
-      "power_pool_op_ok": true,
-      "expr_hash": "426f3f2fa185f15b05cd",
-      "delay": 1,
-      "region": "CHN"
-    },
-    {
-      "expression": "bucket(rank(volume), range=\"0,1,0.1\")",
-      "source_key": "official_support_and_community_sweep_v18",
-      "op_count": 2,
-      "power_pool_op_ok": true,
-      "expr_hash": "286766a700334dbb6561",
-      "delay": 1,
-      "region": "EUR"
-    },
-    {
-      "expression": "bucket(rank(volume), range='0,1,0.1')",
-      "source_key": "v198_dfs_mega_sweep_round22_143_net_new_2026_12_08",
-      "op_count": 2,
-      "power_pool_op_ok": true,
-      "expr_hash": "5d226364de8c93b84cb1",
-      "delay": 1,
-      "region": "JPN"
-    },
-    {
-      "expression": "bucket(rank(volume), range='0.1,1,0.1')",
-      "source_key": "v202_dfs_round26_116_net_new_2026_12_08",
-      "op_count": 2,
-      "power_pool_op_ok": true,
-      "expr_hash": "fe29e9eebae96d4d40de",
-      "delay": 1,
-      "region": "CHN"
-    },
-    {
-      "expression": "bucket(ts_rank(volume,120),range='0,1,0.1')",
-      "source_key": "v244_scheduled_dfs_round68_net_new_2026_12_09",
-      "op_count": 2,
-      "power_pool_op_ok": true,
-      "expr_hash": "625d321aeeee1a7febf6",
-      "delay": 1,
-      "region": "GLB"
-    },
-    {
       "expression": "group_neutralize(-rank((close - low) / (high - low + 0.000001) - (open - low) / (high - low + 0.000001)), subindustry)",
       "source_key": "chapter_88_v73_3round_30track_upload",
       "op_count": 2,
@@ -5036,24 +4937,6 @@
       "expr_hash": "242e5176b7f96f428b39",
       "delay": 1,
       "region": "JPN"
-    },
-    {
-      "expression": "bucket(rank(ebitda / (interest_expense + 0.0001)) - rank(debt / (assets + 0.000001)), range=\"-1,1,0.4\")",
-      "source_key": "v82b_v83_mega_literature_integration",
-      "op_count": 3,
-      "power_pool_op_ok": true,
-      "expr_hash": "3519327f1073519c5402",
-      "delay": 1,
-      "region": "DEU"
-    },
-    {
-      "expression": "bucket(rank(ts_std_dev(returns, 63)), range=\"0,1,0.25\")",
-      "source_key": "v82b_v83_mega_literature_integration",
-      "op_count": 3,
-      "power_pool_op_ok": true,
-      "expr_hash": "3469da007137d2d25e43",
-      "delay": 1,
-      "region": "ASI"
     },
     {
       "expression": "group_neutralize(-(close - ts_mean(close, 20)) / ts_std_dev(close, 20)^2, subindustry)",

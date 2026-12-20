@@ -88,7 +88,7 @@
           <div id="cryptoGuardrailsBar" class="guardrail-strip mt-2"><span class="guardrail-chip is-safe">硬停損地板 1.5%</span><span class="guardrail-chip is-safe">總槓桿上限 2.5x</span><span class="guardrail-chip is-gold">結算幣別 USDT</span><span class="guardrail-chip">2 策略聯防 (VSF 4h / VT_TSMOM 4h)</span><span class="guardrail-chip is-gold">Maker 優先 + HRP / VolRegime</span></div>
           <div id="cryptoRiskGuardrailCard" class="stat-card mt-2">
             <div class="row-between mb-2">
-              <strong class="text-xs">風控護欄與 4 策略即時狀態 (USDT 結算)</strong>
+              <strong class="text-xs">風控護欄與 2 策略聯防狀態 (USDT 結算)</strong>
               <span id="cryptoGuardrailMode" class="badge badge-emerald">BINANCE_TESTNET</span>
             </div>
             <div class="grid-4 mono text-xs">
@@ -98,10 +98,8 @@
               <div><div class="text-muted">淨利差 (Net Carry)</div><strong id="guardrailNetCarry">-- USDT</strong></div>
             </div>
             <div id="cryptoStrategyStatusList" class="guardrail-strip mt-2">
-              <span class="guardrail-chip is-safe">DonchianTrend4hStrategy</span>
-              <span class="guardrail-chip is-safe">FibCondProbKLineStrategy</span>
-              <span class="guardrail-chip is-safe">ConditionalProbRLStrategy</span>
-              <span class="guardrail-chip is-safe">CrossSectionalStatArbRunner</span>
+              <span class="guardrail-chip is-safe">VolSqueezeFundingStrategy</span>
+              <span class="guardrail-chip is-safe">VolTargetTSMOMStrategy</span>
             </div>
           </div>
         </div>

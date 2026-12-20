@@ -2962,7 +2962,7 @@ class AlphaFactoryV2:
         try:
             with self._connect() as conn:
                 row = conn.execute(
-                    f"SELECT 1 FROM afv2_queue WHERE status = 'PENDING' AND queue_type = 'FULL_PROMOTE' AND priority >= 180.0 AND UPPER(region) IN ({placeholders}) LIMIT 1",
+                    f"SELECT 1 FROM afv2_queue WHERE status = 'PENDING' AND queue_type = 'FULL_PROMOTE' AND priority >= 100.0 AND UPPER(region) IN ({placeholders}) LIMIT 1",
                     active_regs,
                 ).fetchone()
                 return row is not None

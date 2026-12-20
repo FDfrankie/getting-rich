@@ -482,16 +482,17 @@ if (-not $isDryRun) {
     }
     # 4.6 Monitor Quant_WebUI and RcloneCryptoLocalBisync health (P499)
     try {
-        $webProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match 'web_ui[\\/]app\.py' })
+        $webProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match 'web_ui[\\/]app\.py' } | ForEach-Object { $gp = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; if ($null -ne $gp -and -not $gp.HasExited) { $_ } })
         if ($webProcs.Count -eq 0) {
             $env:BRAIN_DISABLE_WEB_UI_MINER = "true"
             $env:QUANT_LOCAL_STATE_DIR = $localStateDir
             $env:QUANT_LOCAL_RUNTIME_DIR = "C:\quant_envs\runtime"
             $env:PYTHONIOENCODING = "utf-8"
+            $env:PYTHONPYCACHEPREFIX = "C:\quant_envs\runtime\pycache"
             $webOut = Join-Path $localLogsDir "web_ui_stdout.log"
             $webErr = Join-Path $localLogsDir "web_ui_stderr.log"
-            $wp = Start-Process -FilePath $pyExe -ArgumentList "-B -u web_ui\app.py" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $webOut -RedirectStandardError $webErr -PassThru
-            Write-Audit "STARTED web_ui\app.py PID=$($wp.Id) (0 instances found)"
+            $wp = Start-Process -FilePath $pyExe -ArgumentList "-u web_ui\app.py" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $webOut -RedirectStandardError $webErr -PassThru
+            Write-Audit "STARTED web_ui\app.py PID=$($wp.Id) (0 live instances found)"
         }
     } catch {
         Write-Audit "WARN Quant_WebUI check failed: $($_.Exception.Message)"
@@ -532,9 +533,25 @@ if (-not $isDryRun) {
         foreach ($hl in $hbLocks) {
             if (-not (Test-Path $hl)) { continue }
             $lockPid = 0
-            try { $lockPid = [int]((Get-Content -Path $hl -Raw -ErrorAction SilentlyContinue).Trim()) } catch {}
+            $lockReadFailed = $false
+            try {
+                $fs = [System.IO.File]::Open($hl, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                try {
+                    $sr = New-Object System.IO.StreamReader($fs)
+                    try {
+                        $rawLock = $sr.ReadToEnd()
+                        if ($rawLock) { $lockPid = [int]($rawLock.Trim()) }
+                    } finally { $sr.Dispose() }
+                } finally { $fs.Dispose() }
+            } catch [System.IO.IOException] {
+                $lockReadFailed = $true
+            } catch {
+                $lockReadFailed = $true
+            }
             $isAlive = $false
-            if ($lockPid -gt 0) {
+            if ($lockReadFailed) {
+                $isAlive = $true
+            } elseif ($lockPid -gt 0) {
                 $isAlive = $null -ne (Get-Process -Id $lockPid -ErrorAction SilentlyContinue)
             }
             if (-not $isAlive -and (((Get-Date) - (Get-Item $hl).LastWriteTime).TotalMinutes -gt 2)) {

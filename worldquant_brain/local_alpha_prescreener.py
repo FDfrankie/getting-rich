@@ -1416,6 +1416,8 @@ def resolve_effective_corr_threshold(
     if cfg <= 0.0:
         return 0.0
     if isinstance(surrogate_result, Mapping):
+        if surrogate_result.get("corr_gate_trusted") is False:
+            return cfg
         rec = surrogate_result.get("recommended_corr_threshold")
         if rec is not None and not isinstance(rec, bool):
             try:
@@ -1690,19 +1692,25 @@ def train_brain_surrogate_models(
                             best_nll = nll
                             best_t = float(cand_t)
                     best_t = max(2.0, best_t)
-                corr_calibrator = {"kind": "temperature", "temperature": float(best_t)}
+                    corr_calibrator = {"kind": "temperature", "temperature": float(best_t)}
+                else:
+                    corr_calibrator = {"kind": "temperature", "temperature": float(best_t)}
             except Exception as _cal_exc:
-                _logger.debug("CorrModel temperature calibration skipped: %s", _cal_exc)
+                _logger.debug("CorrModel calibration skipped: %s", _cal_exc)
                 corr_calibrator = {"kind": "temperature", "temperature": 2.0}
         corr_clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=0.10, random_state=42))
         corr_clf.fit(Xc_tr, yc_tr, logisticregression__sample_weight=sw_c)
         corr_probs_raw_va = np.asarray(corr_clf.predict_proba(Xc_va)[:, 1], dtype=np.float64)
         corr_probs_va = corr_probs_raw_va
-        if corr_calibrator is not None and corr_calibrator.get("kind") == "temperature":
+        if corr_calibrator is not None:
+            _cal_kind = str(corr_calibrator.get("kind") or "")
             eps_c = 1e-6
-            _temp = max(0.25, float(corr_calibrator.get("temperature") or 2.0))
             l_va = np.log(np.clip(corr_probs_raw_va, eps_c, 1.0 - eps_c) / np.clip(1.0 - corr_probs_raw_va, eps_c, 1.0 - eps_c))
-            corr_probs_va = 1.0 / (1.0 + np.exp(-l_va / _temp))
+            if _cal_kind == "platt" and corr_calibrator.get("model") is not None:
+                corr_probs_va = np.asarray(corr_calibrator["model"].predict_proba(l_va.reshape(-1, 1))[:, 1], dtype=np.float64)
+            elif _cal_kind == "temperature":
+                _temp = max(0.25, float(corr_calibrator.get("temperature") or 2.0))
+                corr_probs_va = 1.0 / (1.0 + np.exp(-l_va / _temp))
         corr_auc = round(float(roc_auc_score(yc_va, corr_probs_va)), 4)
         corr_p20 = _precision_at_k(yc_va, corr_probs_va, 20)
         corr_p50 = _precision_at_k(yc_va, corr_probs_va, 50)
@@ -1718,7 +1726,11 @@ def train_brain_surrogate_models(
         )
         if corr_calibrator is not None:
             corr_cal["calibrator_kind"] = str(corr_calibrator.get("kind"))
-            corr_cal["temperature"] = float(corr_calibrator.get("temperature") or 1.0)
+            if corr_calibrator.get("kind") == "temperature":
+                corr_cal["temperature"] = float(corr_calibrator.get("temperature") or 1.0)
+            elif corr_calibrator.get("kind") == "platt" and corr_calibrator.get("model") is not None:
+                corr_cal["platt_slope"] = round(float(corr_calibrator["model"].coef_[0][0]), 4)
+                corr_cal["platt_intercept"] = round(float(corr_calibrator["model"].intercept_[0]), 4)
         corr_brier, corr_ece = _compute_brier_and_ece(yc_va, corr_probs_va)
         corr_reg_metrics = _regional_metrics(yc_va, corr_probs_va, reg_c_va)
         corr_train_n, corr_val_n = int(c_cut), int(len(X_chk_raw) - c_cut)
@@ -1780,6 +1792,7 @@ def train_brain_surrogate_models(
             "pass_ece": pass_ece,
             "corr_brier": corr_brier,
             "corr_ece": corr_ece,
+            "corr_regional_metrics": corr_reg_metrics,
             "chronological_split": {"train": int(cut), "val": int(len(X_arr) - cut)},
             "corr_chronological_split": {"train": corr_train_n, "val": corr_val_n},
         }
@@ -1953,12 +1966,20 @@ def score_alpha_with_surrogate(
                     rec_thr_val = round(_rf, 4)
             except (TypeError, ValueError):
                 rec_thr_val = None
+        _reg_m = (art.get("corr_regional_metrics") or {}).get(str(region or "USA").strip().upper() or "USA")
+        _corr_gate_trusted = True
+        if isinstance(_reg_m, dict):
+            _rn = int(_reg_m.get("n") or 0)
+            _rauc = _reg_m.get("auc")
+            if _rn >= 25 and (_rauc is None or float(_rauc) < 0.55):
+                _corr_gate_trusted = False
         return {
             "ok": True,
             "surrogate_active": True,
             "pass_prob": round(max(0.0, min(1.0, p_pass)), 4),
             "corr_risk_prob": round(max(0.0, min(1.0, p_corr)), 4),
             "recommended_corr_threshold": rec_thr_val,
+            "corr_gate_trusted": _corr_gate_trusted,
         }
     except Exception:
         return {"ok": False, "pass_prob": 0.5, "corr_risk_prob": 0.0, "surrogate_active": False}

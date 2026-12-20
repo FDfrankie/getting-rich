@@ -405,6 +405,120 @@ def lint_fastexpr(
                 errors.append(f"FE22: USA universe flag(s) {_usa_univ_hits} invalid in region {_fe22_reg}")
                 rules.append("FE22")
 
+    _fe23_stmts: list[str] = []
+    _fe23_buf: list[str] = []
+    _fe23_d = 0
+    _fe23_q: str | None = None
+    for _fi, _fc in enumerate(expr):
+        if _fe23_q:
+            _fe23_buf.append(_fc)
+            if _fc == _fe23_q and (_fi == 0 or expr[_fi - 1] != "\\"):
+                _fe23_q = None
+            continue
+        if _fc in ('"', "'"):
+            _fe23_q = _fc
+            _fe23_buf.append(_fc)
+        elif _fc in "([":
+            _fe23_d += 1
+            _fe23_buf.append(_fc)
+        elif _fc in ")]":
+            _fe23_d = max(0, _fe23_d - 1)
+            _fe23_buf.append(_fc)
+        elif _fc == ";" and _fe23_d == 0:
+            _s_part = "".join(_fe23_buf).strip()
+            if _s_part:
+                _fe23_stmts.append(_s_part)
+            _fe23_buf = []
+        else:
+            _fe23_buf.append(_fc)
+    _fe23_tail = "".join(_fe23_buf).strip()
+    if _fe23_tail:
+        _fe23_stmts.append(_fe23_tail)
+    if _fe23_stmts:
+        def _fe23_strip_expr(_raw: str) -> str:
+            _cur = _raw.strip()
+            while True:
+                _eq_m = re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*=(?!=)\s*(.+)$", _cur, flags=re.DOTALL)
+                if _eq_m:
+                    _cur = _eq_m.group(1).strip()
+                    continue
+                if _cur.startswith(("+", "-")):
+                    _cur = _cur[1:].strip()
+                    continue
+                if _cur.startswith("(") and _cur.endswith(")"):
+                    _d_chk = 0
+                    _q_chk: str | None = None
+                    _wraps = True
+                    for _ci, _cc in enumerate(_cur):
+                        if _q_chk:
+                            if _cc == _q_chk and (_ci == 0 or _cur[_ci - 1] != "\\"):
+                                _q_chk = None
+                            continue
+                        if _cc in ('"', "'"):
+                            _q_chk = _cc
+                        elif _cc == "(":
+                            _d_chk += 1
+                        elif _cc == ")":
+                            _d_chk -= 1
+                            if _d_chk == 0 and _ci < len(_cur) - 1:
+                                _wraps = False
+                                break
+                    if _wraps and _d_chk == 0 and _q_chk is None:
+                        _cur = _cur[1:-1].strip()
+                        continue
+                break
+            return _cur
+
+        _fe23_bare_grp_re = re.compile(
+            r"(?:sector|industry|subindustry|market|country|exchange|currency|country_iso|exchange_code|pv13_h_f[0-9]_[A-Za-z0-9_]+)",
+            flags=re.IGNORECASE,
+        )
+
+        def _fe23_classify_group_unit(_val: str, _grp_vars: set[str]) -> str:
+            _v = _fe23_strip_expr(_val)
+            _grp_call = re.match(r"^(densify|bucket|group_cartesian_product)\s*\(", _v, flags=re.IGNORECASE)
+            if _grp_call and _v.endswith(")"):
+                _d_call = 0
+                _q_call: str | None = None
+                _end_match = True
+                _sub = _v[_grp_call.end() - 1:]
+                for _ci, _cc in enumerate(_sub):
+                    if _q_call:
+                        if _cc == _q_call and (_ci == 0 or _sub[_ci - 1] != "\\"):
+                            _q_call = None
+                        continue
+                    if _cc in ('"', "'"):
+                        _q_call = _cc
+                    elif _cc == "(":
+                        _d_call += 1
+                    elif _cc == ")":
+                        _d_call -= 1
+                        if _d_call == 0 and _ci < len(_sub) - 1:
+                            _end_match = False
+                            break
+                if _end_match and _d_call == 0 and _q_call is None:
+                    return f"top-level {_grp_call.group(1)}() returns Unit[Group]"
+            if _fe23_bare_grp_re.fullmatch(_v):
+                return f"bare grouping field '{_v}' returns Unit[Group]"
+            if _v.lower() in _grp_vars:
+                return f"variable '{_v}' holds Unit[Group]"
+            return ""
+
+        _fe23_grp_vars: set[str] = set()
+        for _stmt in _fe23_stmts[:-1]:
+            _am = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)\s*(.+)$", _stmt.strip(), flags=re.DOTALL)
+            if _am:
+                _lhs = _am.group(1).strip().lower()
+                _rhs = _am.group(2).strip()
+                if _fe23_classify_group_unit(_rhs, _fe23_grp_vars):
+                    _fe23_grp_vars.add(_lhs)
+                else:
+                    _fe23_grp_vars.discard(_lhs)
+        _fe23_reason = _fe23_classify_group_unit(_fe23_stmts[-1], _fe23_grp_vars)
+        if _fe23_reason:
+            errors.append(f"FE23: expression ends with group unit value ({_fe23_reason})")
+            rules.append("FE23")
+
     return {
         "ok": len(errors) == 0,
         "errors": errors,

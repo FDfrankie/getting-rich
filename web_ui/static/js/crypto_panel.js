@@ -201,7 +201,8 @@ export async function loadCryptoPortfolioOverview() {
       if (hrpKeys.length > 0) {
         const hrpStr = hrpKeys.map((k) => `${k}=${(Number(hrp[k]) * 100).toFixed(1)}%`).join(' · ');
         const vr = fb.vol_regime_scale !== undefined && fb.vol_regime_scale !== null ? Number(fb.vol_regime_scale).toFixed(2) : '--';
-        corrBox.appendChild(createEl('div', { className: 'text-sky mt-1', text: `HRP: ${hrpStr} · VolRegime=${vr}x` }));
+        const sh2x = fb.portfolio_sharpe_2x !== undefined && fb.portfolio_sharpe_2x !== null ? ` · Sh2x=${Number(fb.portfolio_sharpe_2x).toFixed(3)}` : '';
+        corrBox.appendChild(createEl('div', { className: 'text-sky mt-1', text: `HRP: ${hrpStr} · VolRegime=${vr}x${sh2x}` }));
       }
       const creb = Array.isArray(d.continuous_rebalance) ? d.continuous_rebalance : [];
       creb.forEach((cr) => {

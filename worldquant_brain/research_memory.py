@@ -32,14 +32,22 @@ class AlphaResearchFactoryService:
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = str(db_path)
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
-            apply_sqlite_migrations(conn)
-        self.seed_builtin_blueprints()
+        try:
+            with self._connect() as conn:
+                apply_sqlite_migrations(conn)
+            self.seed_builtin_blueprints()
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
+                raise
+            if not Path(self.db_path).is_file():
+                raise
+            import logging
+            logging.getLogger(__name__).warning("AlphaResearchFactoryService init skipped DDL/seed due to concurrent writer lock: %s", exc)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10.0)
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=30000")
         return conn
 
     def seed_builtin_blueprints(self) -> int:

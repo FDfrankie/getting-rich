@@ -958,7 +958,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 _expected_side = "LONG" if fill_side == "BUY" else "SHORT"
                 _was_flat = self.position_side == "FLAT"
                 if _was_flat:
-                    self.balance_usdt -= _fee_o
+                    if not _already_booked:
+                        self.balance_usdt -= _fee_o
                     self.position = fill_qty
                     self.entry_price = fill_px
                     self.entry_fee_usdt = _fee_o

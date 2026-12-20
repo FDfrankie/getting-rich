@@ -1039,9 +1039,13 @@ def _reap_unmanaged_orphan_positions(
                             fill_status = "FILLED"
                         elif _ast in ("partially_filled", "partial"):
                             fill_status = "PARTIALLY_FILLED"
+                        elif _ast in ("canceled", "cancelled", "expired", "rejected") and _afq <= 0.0:
+                            fill_status = _ast.upper()
+                            fill_qty = 0.0
+                            ok = False
                 except Exception as _fo_exc:
                     _emit_log(bot_logger, "debug", f"[CRYPTO_ORPHAN_FETCH_ORD_SKIP] {ns} oid={ex_oid}: {_fo_exc}")
-            if ok and sync_service is not None and ex_oid:
+            if ok and fill_qty > 0.0 and sync_service is not None and ex_oid:
                 try:
                     _book_db = getattr(sync_service, "db_path", None) or getattr(sync_service, "_db_path", None)
                     if _book_db:

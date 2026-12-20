@@ -1621,11 +1621,18 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
 
         if path == "/api/observability":
             try:
-                obs = build_seven_domain_observability(
-                    APP_STATE,
-                    data_dir=DATA_DIR,
-                    default_symbol=DEFAULT_SYMBOL,
-                )
+                _obs_cache = getattr(APP_STATE, "_obs_ttl_cache", None)
+                _now_m = time.monotonic()
+                if isinstance(_obs_cache, tuple) and len(_obs_cache) == 2 and (_now_m - _obs_cache[0]) < 15.0:
+                    obs = dict(_obs_cache[1])
+                else:
+                    obs = build_seven_domain_observability(
+                        APP_STATE,
+                        data_dir=DATA_DIR,
+                        default_symbol=DEFAULT_SYMBOL,
+                    )
+                    if isinstance(obs, dict):
+                        APP_STATE._obs_ttl_cache = (_now_m, dict(obs))
                 if isinstance(obs, dict) and hasattr(APP_STATE, "get_srm_system_health"):
                     obs["srm_system"] = APP_STATE.get_srm_system_health()
                 return self._send_json_response({"success": True, "data": obs})

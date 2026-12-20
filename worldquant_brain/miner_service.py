@@ -3832,11 +3832,29 @@ def run_headless_miner(
                                 if _anchor_sig is None:
                                     _anchor_sig = _sig
                                 elif _sig != _anchor_sig:
-                                    if reserve_retest_engine is not None and _bjid:
+                                    if str(_bi.get("stage") or "").upper() == "KB_EV_PRIORITY_QUEUE" and _bjid:
+                                        try:
+                                            _evq_rdir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
+                                            _evq_rdb = _evq_rdir / "ev_priority_queue.db"
+                                            if _evq_rdb.is_file():
+                                                from worldquant_brain.d0_and_ast_engine import SQLiteEVPriorityQueue as _RQEvq
+                                                _rq_obj = _RQEvq(_evq_rdb)
+                                                try:
+                                                    _rq_obj.requeue_ids([str(_bjid)])
+                                                finally:
+                                                    _rq_obj.close()
+                                        except Exception as _rq_exc:
+                                            _logger.debug("EVQ requeue skipped for %s: %s", _bjid, _rq_exc)
+                                    elif reserve_retest_engine is not None and _bjid:
                                         reserve_retest_engine.mark_job_done(str(_bjid), status="PENDING")
                                     continue
                                 _clean_batch.append(_bi)
                             batch = _clean_batch
+                        _pre_dedup_evq_ids = {
+                            str(_di.get("job_id") or "")
+                            for _di in batch
+                            if isinstance(_di, Mapping) and str(_di.get("stage") or "").upper() == "KB_EV_PRIORITY_QUEUE" and _di.get("job_id")
+                        }
                         batch, _dedup_dropped = dedup_and_filter_dispatch_batch(
                             batch,
                             seen_exact_keys=_dispatch_seen_exact,
@@ -3844,6 +3862,15 @@ def run_headless_miner(
                             recent_canon_window=_dispatch_recent_canon,
                             corr_immune=_dispatch_corr_immune,
                         )
+                        if _pre_dedup_evq_ids and _dedup_dropped > 0:
+                            _kept_evq_ids = {
+                                str(_ki.get("job_id") or "")
+                                for _ki in batch
+                                if isinstance(_ki, Mapping) and str(_ki.get("stage") or "").upper() == "KB_EV_PRIORITY_QUEUE" and _ki.get("job_id")
+                            }
+                            _dropped_evq_ids = sorted(_pre_dedup_evq_ids - _kept_evq_ids)
+                            if _dropped_evq_ids:
+                                _logger.info("[KB_EV_PRIORITY_QUEUE] dedup/filter dropped %d item(s): %s", len(_dropped_evq_ids), ",".join(_dropped_evq_ids[:10]))
                         if _all_pre_popped and _dedup_dropped > 0 and len(batch) < eff_batch:
                             try:
                                 from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch

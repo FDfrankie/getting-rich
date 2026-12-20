@@ -2142,7 +2142,7 @@ def _build_deep_diagnostic_report(root: Path, state_dir: Path) -> str:
             subs = cb_raw.get("submodules") if isinstance(cb_raw, dict) else {}
             if isinstance(subs, dict):
                 cb_open = sum(1 for v in subs.values() if isinstance(v, dict) and str(v.get("status") or "").upper() == "OPEN")
-        ev_pend, ev_neg = 0, 0
+        ev_pend, ev_neg, ev_p1 = 0, 0, 0
         evq_p = state_dir / "ev_priority_queue.db"
         if evq_p.is_file():
             import sqlite3 as _srm_sq3
@@ -2152,7 +2152,6 @@ def _build_deep_diagnostic_report(root: Path, state_dir: Path) -> str:
                 rn = ev_conn.execute("SELECT COUNT(*) FROM negative_hypotheses").fetchone()
                 ev_pend = int(rp[0] or 0) if rp else 0
                 ev_neg = int(rn[0] or 0) if rn else 0
-                ev_p1 = 0
                 ev_cols = {str(r[1]) for r in ev_conn.execute("PRAGMA table_info(ev_priority_queue)").fetchall()}
                 if "popped_at_utc" in ev_cols:
                     r_p1 = ev_conn.execute("SELECT COUNT(*) FROM ev_priority_queue WHERE status = 'POPPED' AND popped_at_utc >= ?", ((datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),)).fetchone()

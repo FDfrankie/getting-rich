@@ -121,56 +121,99 @@ class AlphaVault:
             conn.close()
 
     def _init_db(self):
-        with self._managed_conn(immediate_write=True) as conn:
-            cursor = conn.cursor()
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS alphas (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name TEXT NOT NULL,
-                    expression TEXT NOT NULL,
-                    category TEXT DEFAULT 'Momentum',
-                    universe TEXT DEFAULT 'TOP3000',
-                    decay INTEGER DEFAULT 4,
-                    delay INTEGER DEFAULT 1,
-                    sharpe REAL NOT NULL,
-                    fitness REAL NOT NULL,
-                    turnover REAL NOT NULL,
-                    returns REAL DEFAULT 0.0,
-                    drawdown REAL DEFAULT 0.0,
-                    margin REAL DEFAULT 0.0,
-                    status TEXT DEFAULT 'VERIFIED',
-                    tags TEXT DEFAULT '',
-                    notes TEXT DEFAULT '',
-                    created_at TEXT NOT NULL
-                )
-            """)
-            existing_cols = {r["name"] for r in cursor.execute("PRAGMA table_info(alphas)").fetchall()}
-            migrations = [
-                ("region", "TEXT DEFAULT 'USA'"),
-                ("expression_hash", "TEXT"),
-                ("brain_simulation_id", "TEXT"),
-                ("brain_alpha_id", "TEXT"),
-                ("is_check_status", "TEXT"),
-                ("self_correlation", "REAL"),
-                ("production_correlation", "REAL"),
-                ("official_metrics_at", "TEXT"),
-                ("submitted_at", "TEXT"),
-                ("rejection_code", "TEXT"),
-                ("rejection_reason", "TEXT"),
-            ]
-            for col_name, col_type in migrations:
-                if col_name not in existing_cols:
-                    cursor.execute(f"ALTER TABLE alphas ADD COLUMN {col_name} {col_type}")
+        required_cols = {
+            "region",
+            "expression_hash",
+            "brain_simulation_id",
+            "brain_alpha_id",
+            "is_check_status",
+            "self_correlation",
+            "production_correlation",
+            "official_metrics_at",
+            "submitted_at",
+            "rejection_code",
+            "rejection_reason",
+        }
+        required_idx = {"ix_alphas_status", "ix_alphas_simulation_id", "ix_alphas_expression_hash"}
+        has_alphas_table = False
+        if self._shared_conn is None and self.db_path != ":memory:" and os.path.isfile(self.db_path):
+            ro_conn = None
+            try:
+                from pathlib import Path as _P
+                ro_conn = sqlite3.connect(f"file:{_P(self.db_path).as_posix()}?mode=ro", uri=True, timeout=2.0)
+                t_row = ro_conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='alphas' LIMIT 1").fetchone()
+                if t_row:
+                    has_alphas_table = True
+                    ro_cols = {str(r[1]) for r in ro_conn.execute("PRAGMA table_info(alphas)").fetchall()}
+                    ro_idx = {str(r[0]) for r in ro_conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='alphas'").fetchall()}
+                    if required_cols.issubset(ro_cols) and required_idx.issubset(ro_idx):
+                        missing_h = ro_conn.execute("SELECT 1 FROM alphas WHERE expression_hash IS NULL OR expression_hash = '' LIMIT 1").fetchone()
+                        if not missing_h:
+                            return
+            except sqlite3.Error:
+                pass
+            finally:
+                if ro_conn is not None:
+                    try:
+                        ro_conn.close()
+                    except sqlite3.Error:
+                        pass
+        try:
+            with self._managed_conn(immediate_write=True) as conn:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS alphas (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        name TEXT NOT NULL,
+                        expression TEXT NOT NULL,
+                        category TEXT DEFAULT 'Momentum',
+                        universe TEXT DEFAULT 'TOP3000',
+                        decay INTEGER DEFAULT 4,
+                        delay INTEGER DEFAULT 1,
+                        sharpe REAL NOT NULL,
+                        fitness REAL NOT NULL,
+                        turnover REAL NOT NULL,
+                        returns REAL DEFAULT 0.0,
+                        drawdown REAL DEFAULT 0.0,
+                        margin REAL DEFAULT 0.0,
+                        status TEXT DEFAULT 'VERIFIED',
+                        tags TEXT DEFAULT '',
+                        notes TEXT DEFAULT '',
+                        created_at TEXT NOT NULL
+                    )
+                """)
+                existing_cols = {r["name"] for r in cursor.execute("PRAGMA table_info(alphas)").fetchall()}
+                migrations = [
+                    ("region", "TEXT DEFAULT 'USA'"),
+                    ("expression_hash", "TEXT"),
+                    ("brain_simulation_id", "TEXT"),
+                    ("brain_alpha_id", "TEXT"),
+                    ("is_check_status", "TEXT"),
+                    ("self_correlation", "REAL"),
+                    ("production_correlation", "REAL"),
+                    ("official_metrics_at", "TEXT"),
+                    ("submitted_at", "TEXT"),
+                    ("rejection_code", "TEXT"),
+                    ("rejection_reason", "TEXT"),
+                ]
+                for col_name, col_type in migrations:
+                    if col_name not in existing_cols:
+                        cursor.execute(f"ALTER TABLE alphas ADD COLUMN {col_name} {col_type}")
 
-            cursor.execute("CREATE INDEX IF NOT EXISTS ix_alphas_status ON alphas(status)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS ix_alphas_simulation_id ON alphas(brain_simulation_id)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS ix_alphas_expression_hash ON alphas(expression_hash)")
+                cursor.execute("CREATE INDEX IF NOT EXISTS ix_alphas_status ON alphas(status)")
+                cursor.execute("CREATE INDEX IF NOT EXISTS ix_alphas_simulation_id ON alphas(brain_simulation_id)")
+                cursor.execute("CREATE INDEX IF NOT EXISTS ix_alphas_expression_hash ON alphas(expression_hash)")
 
-            rows_no_hash = cursor.execute("SELECT id, expression FROM alphas WHERE expression_hash IS NULL OR expression_hash = ''").fetchall()
-            for r in rows_no_hash:
-                h = self._canonical_expression_hash(str(r["expression"]))
-                cursor.execute("UPDATE alphas SET expression_hash = ? WHERE id = ?", (h, r["id"]))
-            conn.commit()
+                rows_no_hash = cursor.execute("SELECT id, expression FROM alphas WHERE expression_hash IS NULL OR expression_hash = ''").fetchall()
+                for r in rows_no_hash:
+                    h = self._canonical_expression_hash(str(r["expression"]))
+                    cursor.execute("UPDATE alphas SET expression_hash = ? WHERE id = ?", (h, r["id"]))
+                conn.commit()
+        except sqlite3.OperationalError as exc:
+            if has_alphas_table and is_transient_sqlite_error(exc):
+                logger.warning("AlphaVault _init_db skipped due to concurrent writer lock: %s", exc)
+                return
+            raise
 
     @staticmethod
     def _canonical_expression_hash(expression: str) -> str:

@@ -880,6 +880,18 @@ class SQLiteEVPriorityQueue:
             })
         return out
 
+    def requeue_ids(self, queue_ids: Sequence[str]) -> int:
+        ids = [str(qid).strip() for qid in queue_ids if str(qid or "").strip()]
+        if not ids:
+            return 0
+        placeholders = ",".join("?" for _ in ids)
+        cur = self._conn.execute(
+            f"UPDATE ev_priority_queue SET status = 'PENDING', popped_at_utc = NULL WHERE queue_id IN ({placeholders}) AND status = 'POPPED'",
+            ids,
+        )
+        self._conn.commit()
+        return int(cur.rowcount or 0)
+
     def record_negative(
         self,
         hyp_id: str,

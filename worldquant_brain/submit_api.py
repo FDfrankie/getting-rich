@@ -872,7 +872,7 @@ class BrainSubmitAPIMixin:
             out_p.parent.mkdir(parents=True, exist_ok=True)
             tmp_p = out_p.parent / f".{out_p.name}.{os.getpid()}.tmp"
             try:
-                tmp_p.write_text(_json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                tmp_p.write_text(_json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
                 os.replace(tmp_p, out_p)
             finally:
                 if tmp_p.exists():

@@ -559,6 +559,30 @@ def apply_sql_migration_files(conn: sqlite3.Connection, migrations_dir: Path | N
 
 def apply_sqlite_migrations(conn: sqlite3.Connection) -> dict[str, Any]:
     now = datetime.now(timezone.utc).isoformat()
+    try:
+        tables_pre = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if "schema_migrations" in tables_pre and all(t in tables_pre for t in REQUIRED_TABLES):
+            applied_pre = {
+                str(r[0])
+                for r in conn.execute("SELECT version FROM schema_migrations").fetchall()
+            }
+            if (
+                "20261118_001_batches_a_to_j" in applied_pre
+                and "20261119_002_blueprint_robustness" in applied_pre
+                and not [p for p in sorted(Path(__file__).resolve().parents[1].joinpath("migrations").glob("*.sql")) if p.stem not in applied_pre]
+            ):
+                return {
+                    "applied_version": "20261119_002_blueprint_robustness",
+                    "sql_migrations_applied": [],
+                    "missing_tables": [],
+                    "table_count": len(tables_pre),
+                    "skipped_already_applied": True,
+                }
+    except sqlite3.Error:
+        pass
     _ensure_schema_migrations_text_pk(conn)
     conn.executescript(SQLITE_DDL)
     with conn:
