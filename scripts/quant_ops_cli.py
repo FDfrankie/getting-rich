@@ -159,6 +159,8 @@ def verify_readiness(root: Path | None = None) -> dict[str, object]:
         "GEMINI.md",
         "PATCH_REGISTRY.json",
         "PROJECT_MANIFEST.json",
+        "docs/AI_DELTA.md",
+        "docs/SURVEY_DIGEST.md",
         "docs/QUANT_OPS_RUNBOOK.md",
         "data_persistence/kb_catalog_summary.json",
         "data_persistence/kb_runtime_seeds.json",
@@ -173,7 +175,13 @@ def verify_readiness(root: Path | None = None) -> dict[str, object]:
         if not ok:
             errors.append(f"MISSING:{rel}")
 
-    for jrel in ("PATCH_REGISTRY.json", "PROJECT_MANIFEST.json", "data_persistence/kb_catalog_summary.json"):
+    for jrel in (
+        "PATCH_REGISTRY.json",
+        "PROJECT_MANIFEST.json",
+        "data_persistence/kb_catalog_summary.json",
+        "data_persistence/kb_runtime_seeds.json",
+        "data_persistence/crypto_kb_runtime_rules.json",
+    ):
         p = base / jrel
         if p.exists():
             raw = p.read_bytes()
@@ -566,7 +574,7 @@ def run_srm_maint(argv: list[str] | None = None) -> int:
 
     rep = run_srm_maintenance(args.state_dir, args.runtime_dir, out_path=args.out)
     print(json.dumps(rep, ensure_ascii=False, indent=2))
-    return 0
+    return 0 if rep.get("ok", True) else 1
 
 
 def run_whitespace_discover(argv: list[str] | None = None) -> int:

@@ -19,6 +19,7 @@ class ContinuousRebalanceConfig:
     max_weight: float = 1.0
     min_rebalance_notional_usdt: float = 25.0
     periods_per_year: float = 365.0
+    emergency_exit_cooldown_bars: int = 2
 
 
 def compute_rebalance_order(
@@ -163,9 +164,9 @@ def _compute_atr_pct(df: pd.DataFrame, span: int = 14) -> np.ndarray:
         low = pd.to_numeric(df[lc], errors="coerce").replace([np.inf, -np.inf], np.nan)
         prev_c = close.shift(1)
         tr = pd.concat([(high - low).abs(), (high - prev_c).abs(), (low - prev_c).abs()], axis=1).max(axis=1)
-        atr = tr.rolling(span, min_periods=max(2, span // 2)).mean()
+        atr = tr.ewm(alpha=1.0 / float(span), min_periods=span, adjust=False).mean()
         return (atr / close.replace(0.0, np.nan)).fillna(0.02).to_numpy(dtype=float)
-    return close.pct_change().abs().rolling(span, min_periods=max(2, span // 2)).mean().fillna(0.02).to_numpy(dtype=float)
+    return close.pct_change().abs().ewm(alpha=1.0 / float(span), min_periods=span, adjust=False).mean().fillna(0.02).to_numpy(dtype=float)
 
 
 def backtest_continuous_target_weight(
@@ -203,7 +204,8 @@ def backtest_continuous_target_weight(
     n = len(df)
     bar_rets = np.zeros(n, dtype=float)
     cur_w = 0.0
-    peak_entry_px = close[0] if n > 0 and math.isfinite(close[0]) else 1.0
+    entry_px = close[0] if n > 0 and math.isfinite(close[0]) else 1.0
+    cooldown_rem = 0
     rebal_cnt = 0
     emg_cnt = 0
     tot_to = 0.0
@@ -218,8 +220,8 @@ def backtest_continuous_target_weight(
         cost = 0.0
         tgt_w = max(-cfg.max_weight, min(cfg.max_weight, float(raw_tgt[i - 1])))
 
-        if abs(cur_w) > 1e-6 and math.isfinite(c_cur) and peak_entry_px > 0.0:
-            unrl_loss = ((peak_entry_px - c_cur) / peak_entry_px) if cur_w > 0.0 else ((c_cur - peak_entry_px) / peak_entry_px)
+        if abs(cur_w) > 1e-6 and math.isfinite(c_cur) and entry_px > 0.0:
+            unrl_loss = ((entry_px - c_cur) / entry_px) if cur_w > 0.0 else ((c_cur - entry_px) / entry_px)
         else:
             unrl_loss = 0.0
 
@@ -230,6 +232,9 @@ def backtest_continuous_target_weight(
             tot_to += dw
             cur_w = 0.0
             emg_cnt += 1
+            cooldown_rem = max(0, int(cfg.emergency_exit_cooldown_bars))
+        elif cooldown_rem > 0:
+            cooldown_rem -= 1
         else:
             cross_zero = (cur_w * tgt_w) < 0.0
             to_flat = abs(tgt_w) < 1e-6 and abs(cur_w) >= 1e-6
@@ -240,11 +245,7 @@ def backtest_continuous_target_weight(
                     tot_to += dw
                     rebal_cnt += 1
                     if cross_zero or (abs(cur_w) < 1e-6 and abs(tgt_w) >= 1e-6):
-                        peak_entry_px = c_cur if math.isfinite(c_cur) and c_cur > 0.0 else peak_entry_px
-                    elif tgt_w > 0.0 and c_cur > peak_entry_px:
-                        peak_entry_px = c_cur
-                    elif tgt_w < 0.0 and c_cur < peak_entry_px:
-                        peak_entry_px = c_cur
+                        entry_px = c_cur if math.isfinite(c_cur) and c_cur > 0.0 else entry_px
                     cur_w = tgt_w
 
         bar_rets[i] = pnl - cost

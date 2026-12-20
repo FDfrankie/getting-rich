@@ -553,8 +553,8 @@ def run_tunnel() -> int:
             ref_ep = updated_ep if updated_ep > 0 else spawn_epoch_box[0]
             age_s = time.time() - ref_ep if ref_ep > 0 else 0.0
             if not cur_ok:
-                if ref_ep > 0 and age_s >= 45.0:
-                    print("[LINE_TUNNEL] Tunnel unverified >45s; recycling tunnel process...", flush=True)
+                if ref_ep > 0 and age_s >= 90.0:
+                    print("[LINE_TUNNEL] Tunnel unverified >90s; recycling tunnel process...", flush=True)
                     _terminate_child(child)
                     consec_fails = 0
                 continue

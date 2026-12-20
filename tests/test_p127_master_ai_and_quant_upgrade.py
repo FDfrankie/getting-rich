@@ -66,14 +66,19 @@ def test_p127_unified_local_state_dir_and_readiness_gate(tmp_path: Path):
     assert p1 == p2, f"Split-brain state dir: {p1} != {p2}"
 
     for rel in (
-        "AGENTS.md", "CLAUDE.md", "GEMINI.md", "docs/QUANT_OPS_RUNBOOK.md",
-        "data_persistence/kb_runtime_seeds.json", "data_persistence/crypto_kb_runtime_rules.json",
+        "AGENTS.md", "CLAUDE.md", "GEMINI.md", "docs/AI_DELTA.md",
+        "docs/SURVEY_DIGEST.md", "docs/QUANT_OPS_RUNBOOK.md",
         "scripts/kb_pipeline.py", "scripts/line_ops_cli.py", "scripts/quant_ops_cli.py",
     ):
         p = tmp_path / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("ok\n", encoding="utf-8")
-    for jrel in ("PATCH_REGISTRY.json", "PROJECT_MANIFEST.json", "data_persistence/kb_catalog_summary.json"):
+    for jrel in (
+        "PATCH_REGISTRY.json", "PROJECT_MANIFEST.json",
+        "data_persistence/kb_catalog_summary.json",
+        "data_persistence/kb_runtime_seeds.json",
+        "data_persistence/crypto_kb_runtime_rules.json",
+    ):
         p = tmp_path / jrel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps({"ok": True}) + "\n", encoding="utf-8")

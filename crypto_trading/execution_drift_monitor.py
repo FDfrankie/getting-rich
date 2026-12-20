@@ -107,12 +107,24 @@ def compute_implementation_shortfall(
                    i.price AS req_price, o.price AS fill_price,
                    o.amount, o.cost, o.fee, o.status, o.timestamp
             FROM idempotent_orders i
-            INNER JOIN orders o ON i.exchange_order_id = o.exchange_order_id
+            INNER JOIN (
+                SELECT exchange_order_id,
+                       MAX(price) AS price,
+                       MAX(amount) AS amount,
+                       MAX(cost) AS cost,
+                       MAX(fee) AS fee,
+                       MAX(status) AS status,
+                       MAX(timestamp) AS timestamp
+                FROM orders
+                WHERE exchange_order_id IS NOT NULL
+                  AND TRIM(exchange_order_id) != ''
+                  AND price IS NOT NULL AND price > 0
+                  AND UPPER(COALESCE(status, '')) IN ('FILLED', 'CLOSED', 'PARTIALLY_FILLED')
+                GROUP BY exchange_order_id
+            ) o ON i.exchange_order_id = o.exchange_order_id
             WHERE i.exchange_order_id IS NOT NULL
               AND TRIM(i.exchange_order_id) != ''
               AND i.price IS NOT NULL AND i.price > 0
-              AND o.price IS NOT NULL AND o.price > 0
-              AND UPPER(COALESCE(o.status, '')) IN ('FILLED', 'CLOSED', 'PARTIALLY_FILLED')
             """
         ).fetchall()
         total_matched = len(rows)

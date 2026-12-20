@@ -1020,12 +1020,153 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             return True, False
         if status_tok in ("canceled", "cancelled", "expired", "rejected", "failed"):
             new_st = OrderState.REJECTED if status_tok in ("rejected", "failed") else OrderState.CANCELLED
+            _pf_qty = float((remote or {}).get("filled") or 0.0)
+            _pf_px = float(
+                (remote or {}).get("average")
+                or (remote or {}).get("avgPrice")
+                or (remote or {}).get("price")
+                or pend.get("limit_price")
+                or pend.get("price")
+                or 0.0
+            )
+            _pf_side = str(pend.get("side") or (remote or {}).get("side") or "").upper()
+            _pf_oid = str(ex_oid or (remote or {}).get("id") or (remote or {}).get("orderId") or cid or "")
+            _pf_booked = False
+            if _pf_qty > 0.0 and _pf_px > 0.0 and _pf_side in ("BUY", "SELL"):
+                _pf_is_red = bool(pend.get("reduce_only")) or (
+                    (self.position_side == "LONG" and _pf_side == "SELL")
+                    or (self.position_side == "SHORT" and _pf_side == "BUY")
+                )
+                _pf_already = False
+                if _pf_oid and hasattr(self, "sync") and hasattr(self.sync, "has_order"):
+                    try:
+                        _pf_already = self.sync.has_order(_pf_oid) is True
+                    except Exception as _pfb_exc:
+                        _logger.debug("partial cancel has_order check skipped for %s: %s", _pf_oid, _pfb_exc)
+                _pf_rsn = str(pend.get("reason") or f"Partial Maker Fill ({status_tok})")
+                if not _pf_already:
+                    if _pf_is_red and self.position_side in ("LONG", "SHORT"):
+                        _prev_pos = float(self.position)
+                        _prev_entry = float(self.entry_price)
+                        _prev_side = str(self.position_side)
+                        _close_amt = min(_prev_pos, _pf_qty)
+                        if _close_amt > 0.0:
+                            _close_ratio = min(1.0, float(_close_amt) / max(_prev_pos, float(_close_amt), 1e-12))
+                            _closed_entry_fee = float(getattr(self, "entry_fee_usdt", 0.0)) * _close_ratio
+                            _fee_r = self._compute_order_fee(_pf_px * _close_amt, order_type="limit", post_only=True)
+                            _gross = ((_pf_px - _prev_entry) * _close_amt) if _prev_side == "LONG" else ((_prev_entry - _pf_px) * _close_amt)
+                            _net_pnl = _gross - _fee_r - _closed_entry_fee
+                            _pnl_pct = (
+                                ((_pf_px - _prev_entry) / _prev_entry * 100.0)
+                                if (_prev_entry > 0.0 and _prev_side == "LONG")
+                                else (((_prev_entry - _pf_px) / _prev_entry * 100.0) if _prev_entry > 0.0 else 0.0)
+                            )
+                            self.balance_usdt += _gross - _fee_r
+                            self.position = max(0.0, _prev_pos - _close_amt)
+                            self.entry_fee_usdt = max(0.0, float(getattr(self, "entry_fee_usdt", 0.0)) - _closed_entry_fee)
+                            if hasattr(self, "risk_manager") and hasattr(self.risk_manager, "record_realized_pnl"):
+                                self.risk_manager.record_realized_pnl(_net_pnl)
+                            if "分批止盈" in _pf_rsn:
+                                self.partial_tp_taken = True
+                                self.active_take_profit = 0.0
+                            if self.position <= 1e-12:
+                                _closed_s = self.position_side
+                                self._reset_flat_state()
+                                self._record_close_state(_closed_s)
+                            if hasattr(self, "sync"):
+                                if hasattr(self.sync, "record_order"):
+                                    self.sync.record_order(
+                                        symbol=self.symbol,
+                                        side=_pf_side,
+                                        order_type="LIMIT",
+                                        price=_pf_px,
+                                        amount=_close_amt,
+                                        status="PARTIALLY_FILLED",
+                                        exchange_order_id=_pf_oid or None,
+                                        cost=_pf_px * _close_amt,
+                                        fee=_fee_r,
+                                        reason=_pf_rsn,
+                                    )
+                                if hasattr(self.sync, "record_trade_log"):
+                                    self.sync.record_trade_log(
+                                        symbol=self.symbol,
+                                        action="CLOSE",
+                                        side=_pf_side,
+                                        price=_pf_px,
+                                        amount=_close_amt,
+                                        pnl=_net_pnl,
+                                        pnl_pct=_pnl_pct,
+                                        reason=_pf_rsn,
+                                        exchange_order_id=_pf_oid or None,
+                                    )
+                                self.sync.update_position(symbol=self.symbol, side=self.position_side, contracts=self.position, entry_price=self.entry_price)
+                            _pf_booked = True
+                    elif not pend.get("reduce_only"):
+                        _fee_o = self._compute_order_fee(_pf_px * _pf_qty, order_type="limit", post_only=True)
+                        _expected_side = "LONG" if _pf_side == "BUY" else "SHORT"
+                        _was_flat = self.position_side == "FLAT"
+                        if _was_flat:
+                            self.balance_usdt -= _fee_o
+                            self.position = _pf_qty
+                            self.entry_price = _pf_px
+                            self.entry_fee_usdt = _fee_o
+                            self.position_side = _expected_side
+                            self._bars_held = 0
+                            if getattr(self, "_entry_bar_ts", None) is None:
+                                self._entry_bar_ts = getattr(self, "_last_bar_ts", None) or pend.get("created_at") or datetime.now(timezone.utc).isoformat()
+                            self._peak_favorable_px = _pf_px
+                            _exec_mode_u = str(getattr(self, "strategy_execution_mode", "") or "").upper()
+                            if _exec_mode_u != "CONTINUOUS_REBALANCE_MAKER":
+                                _raw_sl_pct = float(getattr(getattr(self, "strategy", None), "max_stop_loss_pct", 0.015) or getattr(self, "max_stop_loss_pct", 0.015) or 0.015)
+                                _eff_sl_pct = min(_raw_sl_pct, 0.015) if _raw_sl_pct > 0.0 else 0.015
+                                _cur_entry_sl = float(getattr(self, "active_stop_loss", 0.0) or 0.0)
+                                if self.position_side == "LONG":
+                                    _floor_sl = _pf_px * (1.0 - _eff_sl_pct)
+                                    self.active_stop_loss = max(_cur_entry_sl, _floor_sl) if _cur_entry_sl > 0.0 else _floor_sl
+                                else:
+                                    _floor_sl = _pf_px * (1.0 + _eff_sl_pct)
+                                    self.active_stop_loss = min(_cur_entry_sl, _floor_sl) if _cur_entry_sl > 0.0 else _floor_sl
+                        elif self.position_side == _expected_side:
+                            _prev_q = max(0.0, float(self.position or 0.0))
+                            _prev_e = max(0.0, float(self.entry_price or 0.0))
+                            _new_q = _prev_q + _pf_qty
+                            if _new_q > 0.0:
+                                self.entry_price = ((_prev_q * _prev_e) + (_pf_qty * _pf_px)) / _new_q if _prev_e > 0.0 else _pf_px
+                                self.position = _new_q
+                                self.balance_usdt -= _fee_o
+                                self.entry_fee_usdt = float(getattr(self, "entry_fee_usdt", 0.0) or 0.0) + _fee_o
+                        if hasattr(self, "sync") and (_was_flat or self.position_side == _expected_side):
+                            if hasattr(self.sync, "record_order"):
+                                self.sync.record_order(
+                                    symbol=self.symbol,
+                                    side=_pf_side,
+                                    order_type="LIMIT",
+                                    price=_pf_px,
+                                    amount=_pf_qty,
+                                    status="PARTIALLY_FILLED",
+                                    exchange_order_id=_pf_oid or None,
+                                    cost=_pf_px * _pf_qty,
+                                    fee=_fee_o,
+                                    reason=_pf_rsn,
+                                )
+                            if hasattr(self.sync, "record_trade_log"):
+                                self.sync.record_trade_log(
+                                    symbol=self.symbol,
+                                    action="OPEN",
+                                    side=_pf_side,
+                                    price=_pf_px,
+                                    amount=_pf_qty,
+                                    reason=_pf_rsn,
+                                    exchange_order_id=_pf_oid or None,
+                                )
+                            self.sync.update_position(symbol=self.symbol, side=self.position_side, contracts=self.position, entry_price=self.entry_price)
+                            _pf_booked = True
             if cid:
                 self.order_manager.update_order_state(str(cid), new_st, exchange_order_id=ex_oid)
-            if "分批止盈" in str(pend.get("reason") or ""):
+            if (not _pf_booked) and _pf_qty <= 0.0 and "分批止盈" in str(pend.get("reason") or ""):
                 self.partial_tp_taken = False
             self.pending_limit_order = None
-            self.log(f"🔄 [限價單已結束] {self.symbol} status={status_tok} order_id={ex_oid or cid}")
+            self.log(f"🔄 [限價單已結束] {self.symbol} status={status_tok} filled={_pf_qty:.6f} booked={_pf_booked} order_id={ex_oid or cid}")
             return True, False
         return False, True
 

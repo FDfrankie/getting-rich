@@ -64,11 +64,24 @@ def _extract_func_calls(expr: str, func_name: str) -> list[str]:
     for m in pat.finditer(expr):
         i = m.end()
         depth = 1
+        in_q: str | None = None
+        esc = False
         while i < len(expr) and depth > 0:
-            if expr[i] == "(":
-                depth += 1
-            elif expr[i] == ")":
-                depth -= 1
+            ch = expr[i]
+            if in_q is not None:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == in_q:
+                    in_q = None
+            else:
+                if ch in ("'", '"'):
+                    in_q = ch
+                elif ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
             i += 1
         if depth == 0:
             out.append(expr[m.end():i - 1])
@@ -78,9 +91,22 @@ def _extract_func_calls(expr: str, func_name: str) -> list[str]:
 def _split_top_args(arg_str: str) -> list[str]:
     parts: list[str] = []
     depth = 0
+    in_q: str | None = None
+    esc = False
     buf: list[str] = []
     for ch in arg_str:
-        if ch in "([":
+        if in_q is not None:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == in_q:
+                in_q = None
+            buf.append(ch)
+            continue
+        if ch in ("'", '"'):
+            in_q = ch
+        elif ch in "([":
             depth += 1
         elif ch in ")]":
             depth = max(0, depth - 1)
@@ -301,8 +327,15 @@ def lint_fastexpr(
                     errors.append(f"FE11: non-integer delay '{_dl_raw}'")
                     rules.append("FE11")
 
+    _has_fast_delta = bool(_FAST_DELTA_RE.search(expr))
+    if not _has_fast_delta:
+        for _td_call in _extract_func_calls(expr, "ts_delta"):
+            _td_args = _split_top_args(_td_call)
+            if len(_td_args) >= 2 and _td_args[1].isdigit() and 1 <= int(_td_args[1]) <= 5:
+                _has_fast_delta = True
+                break
     if (
-        _FAST_DELTA_RE.search(expr)
+        _has_fast_delta
         and "ts_decay_linear" not in expr.lower()
         and "hump(" not in expr.lower()
         and "ts_target_tvr_decay(" not in expr.lower()
@@ -380,8 +413,8 @@ def lint_fastexpr(
         rules.append("FE21")
 
     _fe22_toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
-    if "adj_net_income_median" in _fe22_toks or "fnd6_ebit" in _fe22_toks:
-        errors.append("FE22: unavailable field ('adj_net_income_median'/'fnd6_ebit') blocked")
+    if "adj_net_income_median" in _fe22_toks or "fnd6_ebit" in _fe22_toks or "inventory" in _fe22_toks:
+        errors.append("FE22: unavailable field ('adj_net_income_median'/'fnd6_ebit'/'inventory') blocked")
         rules.append("FE22")
 
     if sett:

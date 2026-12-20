@@ -66,7 +66,7 @@ _STANDARD_PV_GROUP_FIELDS: frozenset[str] = _GROUPING_FIELDS | frozenset({
     "cashflow_op", "operating_income", "book_value", "equity", "rd_expense",
     "cash", "retained_earnings", "revenue", "cogs", "gross_profit",
     "free_cash_flow", "capex", "enterprise_value", "intangibles", "amortization",
-    "depreciation", "inventory", "receivables", "payables", "working_capital",
+    "depreciation", "receivables", "payables", "working_capital",
     "interest_expense", "pretax_income", "income_tax", "goodwill", "sga", "sue",
 })
 

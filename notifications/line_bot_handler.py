@@ -1619,7 +1619,7 @@ def _build_report_glossary() -> str:
         "• BRAIN 累計收益：WorldQuant 顧問分潤總額（Base＝每日基礎分潤；Other＝競賽與額外獎金）。\n"
         f"• BRAIN 今日挖礦：當日（台北 {_rh:02d}:00 自動重計）跨重啟累計的進度——批次（送出批數）、挖（模擬總數）、完（成功回傳數）、晉級（通過初篩進二階）、錄取（達標入庫）、敗（語法或系統失敗）；Pending 待送出池不歸零。\n"
         "• BRAIN Pending：待送審池總數（可送菁英＝Sharpe≥1.58 且 Fitness≥1.00；舊庫存＝較舊低階候選）。\n"
-        "• BRAIN 已提交｜今日送出數量：正式通過並計酬的總 Alpha 數，以及今天（台北 13:00 美東日切重置）已送出數量與每日上限。\n"
+        f"• BRAIN 已提交｜今日送出數量：正式通過並計酬的總 Alpha 數，以及今天（台北 {_rh:02d}:00 美東日切重置）已送出數量與每日上限。\n"
         "• Crypto 權益：加密貨幣帳戶總淨值（Cycle＝巡檢輪數；本輪＝本次啟動後的淨值浮動）。\n"
         "• Crypto 可用餘額：尚未佔用保證金的閒置資金；括號內為持倉筆數、名義倉位與實際槓桿倍數。\n"
         "• Crypto 未實現損益：目前場上所有未平倉部位的即時浮動盈虧。\n"
@@ -1635,22 +1635,31 @@ def _build_positions_and_elites_report(root: Path, state_dir: Path | None = None
     exch = crypto_st.get("exchange") or {}
     open_pos = exch.get("open_positions") if isinstance(exch.get("open_positions"), list) else []
     pos_lines: list[str] = []
-    if open_pos:
-        _active_open_pos = [
-            op for op in open_pos
-            if isinstance(op, dict)
-            and abs(float(op.get("size") or op.get("contracts") or 0.0)) * float(op.get("mark_price") or op.get("entry_price") or 0.0) >= 1.0
-        ]
+    _active_open_pos: list[dict[str, Any]] = []
+    for op in open_pos:
+        if not isinstance(op, dict):
+            continue
+        try:
+            _sz = abs(float(op.get("size") or op.get("contracts") or 0.0))
+            _px = float(op.get("mark_price") or op.get("entry_price") or 0.0)
+            if _sz * _px >= 1.0:
+                _active_open_pos.append(op)
+        except (TypeError, ValueError):
+            continue
+    if _active_open_pos:
         for op in _active_open_pos[:10]:
             sym = str(op.get("symbol") or "?").replace(":USDT", "")
             side = "多" if str(op.get("side") or "").upper() == "LONG" else "空"
-            upnl = float(op.get("unrealized_pnl") or 0.0)
+            try:
+                upnl = float(op.get("unrealized_pnl") or 0.0)
+            except (TypeError, ValueError):
+                upnl = 0.0
             entry_p = op.get("entry_price")
             mark_p = op.get("mark_price")
             px_part = f" ({entry_p}→{mark_p})" if entry_p is not None and mark_p is not None else ""
             pos_lines.append(f"  - {sym} [{side}] {upnl:+.2f} USDT{px_part}")
     else:
-        pos_lines.append("  - 目前空手待機（無持倉）")
+        pos_lines.append("  - 目前空手待機（無有效持倉）")
 
     p_list = brain_pending.get("pending_alphas") if isinstance(brain_pending.get("pending_alphas"), list) else []
     elites = []
@@ -1975,7 +1984,10 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     _ex_inc = exch.get("exchange_income") if isinstance(exch.get("exchange_income"), dict) else {}
     def _num_or(_val: Any, _default: float = 0.0) -> float:
         try:
-            return float(_val) if _val is not None and not isinstance(_val, bool) else _default
+            if _val is None or isinstance(_val, bool):
+                return _default
+            _fv = float(_val)
+            return _fv if math.isfinite(_fv) else _default
         except (TypeError, ValueError):
             return _default
     if int(_num_or(_ex_inc.get("records_count"), 0.0)) > 0 and _ex_inc.get("net_income_usdt") is not None:
@@ -2415,7 +2427,7 @@ def handle_line_text_command(
             _replier_with_notices(reply_token, [msg])
         return {"ok": ok_menu, "action": "REFRESH_MENU", "message": msg}
 
-    if cmd in ("領取通知", "收件匣", "未讀", "未讀通知", "查結果") or low in ("inbox", "free", "unread"):
+    if cmd in ("領取通知", "收件匣", "未讀", "未讀通知") or low in ("inbox", "free", "unread"):
         msg = _build_zero_quota_inbox_reply(proj_root, sdir)
         if reply_token:
             replier(reply_token, [msg])
@@ -2427,7 +2439,7 @@ def handle_line_text_command(
             _replier_with_notices(reply_token, [msg])
         return {"ok": True, "action": "SERVICE_HEALTH", "message": msg}
 
-    if cmd.startswith("重啟服務") or low.startswith("restart service"):
+    if cmd == "重啟服務" or cmd.startswith("重啟服務 ") or low == "restart service" or low.startswith("restart service "):
         parts = cmd.split(maxsplit=1) if cmd.startswith("重啟服務") else cmd.split(maxsplit=2)[-1:]
         tgt = parts[1].strip() if (cmd.startswith("重啟服務") and len(parts) > 1) else (parts[0].strip() if (not cmd.startswith("重啟服務") and parts and low != "restart service") else "")
         if not tgt:

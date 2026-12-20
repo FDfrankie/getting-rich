@@ -262,7 +262,16 @@ class PreSimSevenGateGuard:
                 "penalty": 0,
             }
 
-        if dly == 1 and decay == 0 and _TS_DELTA_SHORT_RE.search(expr) and not (ops & _SMOOTH_OPS):
+        from worldquant_brain.fastexpr_linter import _extract_func_calls, _split_top_args
+
+        _has_short_delta = bool(_TS_DELTA_SHORT_RE.search(expr))
+        if not _has_short_delta:
+            for _td_call in _extract_func_calls(expr, "ts_delta"):
+                _td_args = _split_top_args(_td_call)
+                if len(_td_args) >= 2 and _td_args[1].isdigit() and int(_td_args[1]) in (1, 2, 3):
+                    _has_short_delta = True
+                    break
+        if dly == 1 and decay == 0 and _has_short_delta and not (ops & _SMOOTH_OPS):
             return {
                 "passed": False,
                 "blocked_gate": "HIGH_TURNOVER_D1_DIFF",
@@ -271,6 +280,18 @@ class PreSimSevenGateGuard:
             }
 
         windows = [int(w) for w in _WINDOW_ARG_RE.findall(expr) if int(w) > 0]
+        for _w_op in (
+            "ts_delta", "ts_mean", "ts_std_dev", "ts_sum", "ts_zscore", "ts_rank",
+            "ts_decay_linear", "ts_delay", "ts_av_diff", "ts_scale", "ts_skewness",
+            "ts_arg_max", "ts_arg_min", "ts_backfill", "ts_corr", "ts_covariance", "ts_regression",
+        ):
+            for _w_call in _extract_func_calls(expr, _w_op):
+                _w_args = _split_top_args(_w_call)
+                _w_idx = 2 if _w_op in ("ts_corr", "ts_covariance", "ts_regression") else 1
+                if len(_w_args) > _w_idx and _w_args[_w_idx].isdigit():
+                    _wv = int(_w_args[_w_idx])
+                    if _wv > 0 and _wv not in windows:
+                        windows.append(_wv)
         if reg == "GBR" and windows and max(windows) < 63:
             return {
                 "passed": False,

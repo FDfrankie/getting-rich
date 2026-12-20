@@ -562,7 +562,8 @@ def compute_telemetry_submission_bonus(
             continue
         reg_match = reg.lower() in toks
         dly_match = (f"d{dly}" in toks) or (not any(t.startswith("d") and t[1:].isdigit() for t in toks))
-        cat_match = (bool(cat) and any(cat in t or t in cat for t in toks))
+        cat_toks = [t for t in toks if t != reg.lower() and not (t.startswith("d") and t[1:].isdigit())]
+        cat_match = bool(cat) and (cat in cat_toks)
         if reg_match and dly_match and cat_match:
             pyramid_gap_hit = True
             shortlist_bonus += 1.20

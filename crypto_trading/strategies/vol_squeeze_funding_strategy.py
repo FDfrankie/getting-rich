@@ -124,7 +124,7 @@ class VolSqueezeFundingStrategy(BaseStrategy):
             ],
             axis=1,
         ).max(axis=1)
-        atr_s = tr.ewm(span=self.atr_span, adjust=False, min_periods=1).mean().replace(0.0, np.nan).ffill().fillna(close_s * 0.005)
+        atr_s = tr.ewm(alpha=1.0 / float(self.atr_span), adjust=False, min_periods=self.atr_span).mean().replace(0.0, np.nan).ffill().fillna(close_s * 0.005)
         atr_pct_s = (atr_s / close_s.replace(0.0, np.nan)).fillna(0.005).clip(lower=1e-5, upper=0.25)
 
         bb_mid = close_s.rolling(self.bb_window, min_periods=max(5, self.bb_window // 2)).mean()

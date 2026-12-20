@@ -58,7 +58,10 @@ def _ensure_authenticated(client: Any, *, force_refresh: bool = False) -> bool:
     global _LAST_AUTH_FAIL_TS
     with _AUTH_LOCK:
         now = time.monotonic()
-        fail_ts = float(getattr(client, "_multi_sim_last_auth_fail_ts", 0.0) or 0.0)
+        fail_ts = max(
+            float(getattr(client, "_multi_sim_last_auth_fail_ts", 0.0) or 0.0),
+            float(_LAST_AUTH_FAIL_TS or 0.0),
+        )
         if fail_ts > 0.0 and (now - fail_ts) < _AUTH_FAIL_COOLDOWN_SEC:
             return False
 
@@ -994,6 +997,11 @@ def simulate_multi_alpha(
     if max_wait_seconds is None:
         _has_full_item = any(
             str((it.get("settings") or {}).get("simulationMode") or "").upper() == "FULL"
+            or str((it.get("settings") or {}).get("testPeriod") or "").upper() in ("P0Y0M", "P0Y")
+            or any(
+                _kw in str(it.get("stage") or "").upper()
+                for _kw in ("STAGE2", "RESCUE", "FULL", "PROMOTE")
+            )
             for it in (items or [])
             if isinstance(it, Mapping)
         )

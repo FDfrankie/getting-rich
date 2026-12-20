@@ -594,6 +594,7 @@ def order_candidates_cluster_ladder(
     interleave_families: bool = True,
     live_pyramid_multipliers: Mapping[tuple[str, int, str], float] | None = None,
     prioritize_value_factor: bool = True,
+    telemetry: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """P79 Optimal Consultant Submission Order:
     1. Filter candidates through Consultant Value Factor floor (Sharpe>=1.58, Fitness>=1.00, TO<=30%/40% IND, Margin>=5bps).
@@ -626,7 +627,9 @@ def order_candidates_cluster_ladder(
             fam = str(row.get("ast_family_hash") or row.get("alpha_id") or expr[:64])
         families.setdefault(fam, []).append(row)
 
+    from worldquant_brain.account_telemetry import compute_telemetry_submission_bonus
     from worldquant_brain.pre_submission_gate import compute_deflated_sharpe_ratio
+    _tel_dict = dict(telemetry) if isinstance(telemetry, Mapping) else {}
     family_ladders: list[tuple[tuple[Any, ...], list[dict[str, Any]]]] = []
     step = max(1.01, safe_float(sharpe_step_ratio, 1.10))
     for fam_rows in families.values():
@@ -677,11 +680,12 @@ def order_candidates_cluster_ladder(
         peak_sharpe = max(sh_vals)
         peak_dsr = max(safe_float(r.get("dsr_prob"), 0.0) for r in asc)
         peak_fitness = max(safe_float(r.get("fitness"), 0.0) for r in asc)
-        _use_ev_rank = (live_pyramid_multipliers is not None) or any(
+        _use_ev_rank = (live_pyramid_multipliers is not None) or bool(_tel_dict) or any(
             r.get("prod_correlation") is not None or r.get("pyramid_multiplier") is not None
             for r in ladder
         )
         _has_d0 = 0
+        _has_tel_gap = 0
         _peak_vf = 0
         _peak_ev = 0.0
         _min_fields = 999
@@ -722,11 +726,26 @@ def order_candidates_cluster_ladder(
                 _ev *= 1.25
             if _is_atom:
                 _ev *= 1.10
+            if _tel_dict:
+                _tel_bonus = compute_telemetry_submission_bonus(
+                    region=_reg,
+                    delay=_dly,
+                    category=_cat,
+                    telemetry=_tel_dict,
+                )
+                if _tel_bonus.get("pyramid_gap_hit"):
+                    _has_tel_gap = 1
+                    _ev *= 1.35
+                    _lr["p512_pyramid_gap_hit"] = True
+                elif _tel_bonus.get("osmosis_gap_hit"):
+                    _ev *= 1.15
+                _ev += float(_tel_bonus.get("shortlist_bonus", 0.0) or 0.0)
             _lr["p114_ev_score"] = round(_ev, 6)
             _peak_ev = max(_peak_ev, _ev)
             _f_cnt = len(set(re.findall(r"\b[a-z][a-z0-9_]{2,}\b", _expr.lower()))) if _expr else 999
             _min_fields = min(_min_fields, _f_cnt)
         _sort_key = (
+            _has_tel_gap if _tel_dict else 0,
             _has_d0 if _use_ev_rank else 0,
             _peak_vf if prioritize_value_factor else 0,
             round(_peak_ev, 6) if _use_ev_rank else 0.0,

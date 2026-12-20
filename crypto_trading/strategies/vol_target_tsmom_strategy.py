@@ -114,7 +114,7 @@ class VolTargetTSMOMStrategy(BaseStrategy):
                 [(high_s - low_s).abs(), (high_s - prev_c).abs(), (low_s - prev_c).abs()],
                 axis=1,
             ).max(axis=1)
-            atr_s = tr.ewm(alpha=1.0 / 14.0, min_periods=1, adjust=False).mean().replace([np.inf, -np.inf], np.nan)
+            atr_s = tr.ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False).mean().replace([np.inf, -np.inf], np.nan)
             atr_pct_s = (atr_s / close.replace(0.0, np.nan)).replace([np.inf, -np.inf], np.nan)
             out["ATR"] = atr_s.fillna(0.0).to_numpy(dtype=float)
             out["ATR_PCT"] = atr_pct_s.fillna(0.0).to_numpy(dtype=float)
