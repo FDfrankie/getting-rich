@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import os
+
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,7 +35,7 @@ def test_persona_command_uses_free_reply_only_zero_push(tmp_path: Path, monkeypa
     )
     res = lbh.handle_line_text_command(
         "Persona 驗證",
-        reply_token="rt_free_1",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="rt_free_1",
         root=tmp_path,
         state_dir=dp,
         replier=lambda _rt, msgs: replied.append(msgs),
@@ -54,7 +56,7 @@ def test_persona_command_uses_free_reply_only_zero_push(tmp_path: Path, monkeypa
     )
     res2 = lbh.handle_line_text_command(
         "Persona 驗證",
-        reply_token="rt_free_2",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="rt_free_2",
         root=tmp_path,
         state_dir=dp,
         replier=lambda _rt, msgs: replied.append(msgs),
@@ -74,7 +76,7 @@ def test_persona_command_uses_free_reply_only_zero_push(tmp_path: Path, monkeypa
     )
     res3 = lbh.handle_line_text_command(
         "Persona 驗證",
-        reply_token="rt_free_3",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="rt_free_3",
         root=tmp_path,
         state_dir=dp,
         replier=lambda _rt, msgs: replied.append(msgs),

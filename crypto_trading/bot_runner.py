@@ -705,7 +705,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             action="OPEN",
                             side=order_side,
                             price=fill_price,
-                            amount=amount,
+                            amount=actual_fill_qty,
                             reason=reason,
                             exchange_order_id=str(order_id or ""),
                         )
@@ -878,7 +878,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 _close_already_booked = False
                 if _resolved_oid and hasattr(self, "sync") and hasattr(self.sync, "has_order"):
                     try:
-                        _close_already_booked = bool(self.sync.has_order(_resolved_oid))
+                        _close_already_booked = self.sync.has_order(_resolved_oid) is True
                     except Exception as _cb_exc:
                         _logger.debug("close has_order check skipped for %s: %s", _resolved_oid, _cb_exc)
                 if _close_already_booked:
@@ -951,7 +951,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 _already_booked = False
                 if _resolved_oid and hasattr(self, "sync") and hasattr(self.sync, "has_order"):
                     try:
-                        _already_booked = bool(self.sync.has_order(_resolved_oid))
+                        _already_booked = self.sync.has_order(_resolved_oid) is True
                     except Exception as _hb_exc:
                         _logger.debug("has_order check skipped for %s: %s", _resolved_oid, _hb_exc)
                 _fee_o = self._compute_order_fee(fill_px * fill_qty, order_type="limit", post_only=True)
@@ -960,25 +960,25 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 if _was_flat:
                     if not _already_booked:
                         self.balance_usdt -= _fee_o
-                    self.position = fill_qty
-                    self.entry_price = fill_px
-                    self.entry_fee_usdt = _fee_o
-                    self.position_side = _expected_side
-                    self._bars_held = 0
-                    if getattr(self, "_entry_bar_ts", None) is None:
-                        self._entry_bar_ts = getattr(self, "_last_bar_ts", None) or pend.get("created_at") or datetime.now(timezone.utc).isoformat()
-                    self._peak_favorable_px = fill_px
-                    _exec_mode_u = str(getattr(self, "strategy_execution_mode", "") or "").upper()
-                    if _exec_mode_u != "CONTINUOUS_REBALANCE_MAKER":
-                        _raw_sl_pct = float(getattr(getattr(self, "strategy", None), "max_stop_loss_pct", 0.015) or getattr(self, "max_stop_loss_pct", 0.015) or 0.015)
-                        _eff_sl_pct = min(_raw_sl_pct, 0.015) if _raw_sl_pct > 0.0 else 0.015
-                        _cur_entry_sl = float(getattr(self, "active_stop_loss", 0.0) or 0.0)
-                        if self.position_side == "LONG":
-                            _floor_sl = fill_px * (1.0 - _eff_sl_pct)
-                            self.active_stop_loss = max(_cur_entry_sl, _floor_sl) if _cur_entry_sl > 0.0 else _floor_sl
-                        else:
-                            _floor_sl = fill_px * (1.0 + _eff_sl_pct)
-                            self.active_stop_loss = min(_cur_entry_sl, _floor_sl) if _cur_entry_sl > 0.0 else _floor_sl
+                        self.position = fill_qty
+                        self.entry_price = fill_px
+                        self.entry_fee_usdt = _fee_o
+                        self.position_side = _expected_side
+                        self._bars_held = 0
+                        if getattr(self, "_entry_bar_ts", None) is None:
+                            self._entry_bar_ts = getattr(self, "_last_bar_ts", None) or pend.get("created_at") or datetime.now(timezone.utc).isoformat()
+                        self._peak_favorable_px = fill_px
+                        _exec_mode_u = str(getattr(self, "strategy_execution_mode", "") or "").upper()
+                        if _exec_mode_u != "CONTINUOUS_REBALANCE_MAKER":
+                            _raw_sl_pct = float(getattr(getattr(self, "strategy", None), "max_stop_loss_pct", 0.015) or getattr(self, "max_stop_loss_pct", 0.015) or 0.015)
+                            _eff_sl_pct = min(_raw_sl_pct, 0.015) if _raw_sl_pct > 0.0 else 0.015
+                            _cur_entry_sl = float(getattr(self, "active_stop_loss", 0.0) or 0.0)
+                            if self.position_side == "LONG":
+                                _floor_sl = fill_px * (1.0 - _eff_sl_pct)
+                                self.active_stop_loss = max(_cur_entry_sl, _floor_sl) if _cur_entry_sl > 0.0 else _floor_sl
+                            else:
+                                _floor_sl = fill_px * (1.0 + _eff_sl_pct)
+                                self.active_stop_loss = min(_cur_entry_sl, _floor_sl) if _cur_entry_sl > 0.0 else _floor_sl
                 elif self.position_side == _expected_side:
                     _prev_q = max(0.0, float(self.position or 0.0))
                     _prev_e = max(0.0, float(self.entry_price or 0.0))

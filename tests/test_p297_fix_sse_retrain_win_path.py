@@ -21,7 +21,7 @@ class TestP297WinPathFix(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         inst_path = repo_root / "_staging" / "install_p297_fix_sse_retrain_win_path.py"
         if not inst_path.exists():
-            p293_src = (repo_root / "tests" / "test_p293_sse_line_retrain_consultant_hardening.py").read_text(encoding="utf-8")
+            p293_src = (repo_root / "tests" / "test_p289_sse_line_retrain_consultant_hardening.py").read_text(encoding="utf-8")
             self.assertIn('str(Path("/tmp/x"))', p293_src)
             return
         mod = _load_installer()

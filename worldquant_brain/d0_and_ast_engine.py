@@ -360,18 +360,18 @@ def generate_usa_d0_candidates(limit: int = 18) -> List[Dict[str, Any]]:
         ("pv", "pv_d0", "winsorize(zscore(ts_decay_linear(vector_neut(ts_zscore(subtract(vwap, open), 8), ts_zscore(volume, 20)), 5)), std=3.0)", "INDUSTRY", 4),
         ("pv", "pv_d0", "rank(hump(ts_decay_linear(-divide(subtract(high, low), close), 7), hump=0.003))", "SUBINDUSTRY", 5),
         ("pv", "pv_d0", "winsorize(zscore(ts_decay_linear(-ts_corr(returns, divide(volume, adv20), 12), 6)), std=3.0)", "CROWDING", 4),
-        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(cashflow_op, add(assets, 1.0)), 6)), std=3.0)", "SUBINDUSTRY", 6),
-        ("fundamental", "fnd_d0", "group_rank(winsorize(divide(subtract(cashflow_op, debt), add(equity, 1.0)), std=3.0), industry)", "INDUSTRY", 6),
-        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(operating_income, add(sales, 1.0)), 8)), std=3.0)", "CROWDING", 6),
-        ("fundamental", "fnd_d0", "winsorize(zscore(vector_neut(rank(divide(ebitda, add(assets, 1.0))), rank(divide(liabilities, add(assets, 1.0))))), std=3.0)", "STATISTICAL", 6),
-        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(subtract(ebitda, debt), add(cap, 1.0)), 6)), std=3.0)", "SUBINDUSTRY", 6),
-        ("fundamental", "fnd_d0", "rank(ts_decay_linear(subtract(divide(cashflow_op, add(equity, 1.0)), divide(liabilities, add(assets, 1.0))), 8))", "INDUSTRY", 8),
-        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(subtract(implied_volatility_call_30, implied_volatility_put_30), 5)), std=3.0)", "SUBINDUSTRY", 4),
-        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(-divide(subtract(implied_volatility_put_30, implied_volatility_call_30), add(implied_volatility_mean_30, 0.01)), 6)), std=3.0)", "CROWDING", 4),
-        ("option", "opt_d0", "group_neutralize(winsorize(zscore(subtract(implied_volatility_mean_30, implied_volatility_mean_60)), std=3.0), industry)", "INDUSTRY", 5),
-        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(-ts_zscore(pcr_vol_30, 20), 6)), std=3.0)", "STATISTICAL", 4),
-        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(subtract(implied_volatility_call_60, implied_volatility_put_60), 7)), std=3.0)", "SUBINDUSTRY", 5),
-        ("option", "opt_d0", "rank(hump(ts_decay_linear(-subtract(pcr_oi_30, ts_mean(pcr_oi_30, 20)), 6), hump=0.003))", "CROWDING", 4),
+        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(ts_backfill(cashflow_op, 60), add(ts_backfill(assets, 60), 1.0)), 6)), std=3.0)", "SUBINDUSTRY", 6),
+        ("fundamental", "fnd_d0", "group_rank(winsorize(divide(subtract(ts_backfill(cashflow_op, 60), ts_backfill(debt, 60)), add(ts_backfill(equity, 60), 1.0)), std=3.0), industry)", "INDUSTRY", 6),
+        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(ts_backfill(operating_income, 60), add(ts_backfill(sales, 60), 1.0)), 8)), std=3.0)", "CROWDING", 6),
+        ("fundamental", "fnd_d0", "winsorize(zscore(vector_neut(rank(divide(ts_backfill(ebitda, 60), add(ts_backfill(assets, 60), 1.0))), rank(divide(ts_backfill(liabilities, 60), add(ts_backfill(assets, 60), 1.0))))), std=3.0)", "STATISTICAL", 6),
+        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(subtract(ts_backfill(ebitda, 60), ts_backfill(debt, 60)), add(cap, 1.0)), 6)), std=3.0)", "SUBINDUSTRY", 6),
+        ("fundamental", "fnd_d0", "rank(ts_decay_linear(subtract(divide(ts_backfill(cashflow_op, 60), add(ts_backfill(equity, 60), 1.0)), divide(ts_backfill(liabilities, 60), add(ts_backfill(assets, 60), 1.0))), 8))", "INDUSTRY", 8),
+        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(subtract(ts_backfill(implied_volatility_call_30, 60), ts_backfill(implied_volatility_put_30, 60)), 5)), std=3.0)", "SUBINDUSTRY", 4),
+        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(-divide(subtract(ts_backfill(implied_volatility_put_30, 60), ts_backfill(implied_volatility_call_30, 60)), add(ts_backfill(implied_volatility_mean_30, 60), 0.01)), 6)), std=3.0)", "CROWDING", 4),
+        ("option", "opt_d0", "group_neutralize(winsorize(zscore(subtract(ts_backfill(implied_volatility_mean_30, 60), ts_backfill(implied_volatility_mean_60, 60))), std=3.0), industry)", "INDUSTRY", 5),
+        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(-ts_zscore(ts_backfill(pcr_vol_30, 60), 20), 6)), std=3.0)", "STATISTICAL", 4),
+        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(subtract(ts_backfill(implied_volatility_call_60, 60), ts_backfill(implied_volatility_put_60, 60)), 7)), std=3.0)", "SUBINDUSTRY", 5),
+        ("option", "opt_d0", "rank(hump(ts_decay_linear(-subtract(ts_backfill(pcr_oi_30, 60), ts_mean(ts_backfill(pcr_oi_30, 60), 20)), 6), hump=0.003))", "CROWDING", 4),
     ]
     by_theme: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for idx, (theme, dataset_id, expr, neut, decay) in enumerate(templates):
@@ -779,6 +779,7 @@ class SQLiteEVPriorityQueue:
             ))
         if not rows:
             return 0
+        before_changes = int(self._conn.total_changes)
         self._conn.executemany(
             """
             INSERT OR IGNORE INTO ev_priority_queue (
@@ -791,7 +792,7 @@ class SQLiteEVPriorityQueue:
             rows,
         )
         self._conn.commit()
-        return self._conn.total_changes
+        return max(0, int(self._conn.total_changes) - before_changes)
 
     def pop_top_slots(
         self,

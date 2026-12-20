@@ -1,6 +1,8 @@
 """P259 tests: Keep 7 original LINE Rich Menu buttons untouched, replace only 持倉與菁英 & 跑測試."""
 from __future__ import annotations
 
+import os
+
 import json
 from pathlib import Path
 
@@ -57,7 +59,7 @@ def test_labs_bridge_report_in_status_profit_and_command(tmp_path: Path) -> None
     replied: list[str] = []
     out = handle_line_text_command(
         "Labs 橋接",
-        reply_token="tok",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="tok",
         root=tmp_path,
         state_dir=tmp_path,
         replier=lambda _t, msgs: replied.extend(msgs),

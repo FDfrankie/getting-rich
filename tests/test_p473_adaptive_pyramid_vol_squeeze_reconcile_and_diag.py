@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import json
 import sqlite3
 from pathlib import Path
@@ -287,7 +289,7 @@ def test_p473_webui_forensics_overview_and_line_diag_command(tmp_path: Path, mon
         replies: list[list[str]] = []
         out = lbh.handle_line_text_command(
             alias,
-            reply_token="rt_diag",
+            user_id=os.getenv("LINE_USER_ID", ""), reply_token="rt_diag",
             root=tmp_path,
             state_dir=dp,
             replier=lambda _rt, msgs: replies.append(msgs),

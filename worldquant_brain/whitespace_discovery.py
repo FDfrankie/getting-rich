@@ -220,10 +220,30 @@ def run_whitespace_discovery(
             import logging
             logging.getLogger(__name__).debug("whitespace_discovery DB feeder skipped: %s", _db_exc)
 
+    existing_qids: set[str] = set()
+    evq_path_obj = Path(ev_queue_db)
+    if evq_path_obj.is_file():
+        import sqlite3 as _eq_sq3
+        try:
+            _eq_c = _eq_sq3.connect(f"file:{evq_path_obj.as_posix()}?mode=ro", uri=True, timeout=2.0)
+            try:
+                existing_qids = {
+                    str(r[0])
+                    for r in _eq_c.execute("SELECT queue_id FROM ev_priority_queue").fetchall()
+                    if r and r[0]
+                }
+            finally:
+                _eq_c.close()
+        except Exception as _eq_exc:
+            import logging
+            logging.getLogger(__name__).debug("whitespace_discovery existing queue_id load skipped: %s", _eq_exc)
+
+    import hashlib as _ws_hl
     scanned = 0
     lint_rejected = 0
     surrogate_rejected = 0
     ortho_applied = 0
+    already_queued_skipped = 0
     survivors: list[dict[str, Any]] = []
     by_target_counts: dict[str, int] = {}
 
@@ -248,6 +268,10 @@ def run_whitespace_discovery(
             if expr in seen_exprs:
                 continue
             seen_exprs.add(expr)
+            _cand_qid = f"evq_{_ws_hl.sha1(f'{reg}|{dly}|{expr}'.encode('utf-8')).hexdigest()[:20]}"
+            if _cand_qid in existing_qids:
+                already_queued_skipped += 1
+                continue
             sett = {
                 "region": reg,
                 "delay": dly,

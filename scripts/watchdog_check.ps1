@@ -260,7 +260,7 @@ try {
 }
 
 try {
-    $p422StateDir = if ($env:QUANT_STATE_DIR) { $env:QUANT_STATE_DIR } else { "C:\quant_envs\state" }
+    $p422StateDir = $localStateDir
     $p422FlagPaths = @(
         (Join-Path $p422StateDir "crypto_restart_request.flag"),
         "$dir\data_persistence\crypto_restart_request.flag"
@@ -508,10 +508,15 @@ if (-not $isDryRun) {
     $quantOpsCli = Join-Path $dir "scripts\quant_ops_cli.py"
     if ((Test-Path $quantOpsCli) -and ((-not (Test-Path $fbStatePath)) -or (((Get-Date) - (Get-Item $fbStatePath).LastWriteTime).TotalMinutes -ge 60))) {
         try {
-            $fbOut = Join-Path $localLogsDir "continuous_feedback.out.log"
-            $fbErr = Join-Path $localLogsDir "continuous_feedback.err.log"
-            Start-Process -FilePath $pyExe -ArgumentList "-B `"$quantOpsCli`" feedback-loop --scope all" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $fbOut -RedirectStandardError $fbErr
-            Write-Audit "TRIGGERED background hourly continuous feedback-loop (P499)"
+            $fbProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match 'quant_ops_cli\.py.*feedback-loop' })
+            if ($fbProcs.Count -gt 0) {
+                Write-Audit "SKIPPED hourly feedback-loop trigger: already running (count=$($fbProcs.Count))"
+            } else {
+                $fbOut = Join-Path $localLogsDir "continuous_feedback.out.log"
+                $fbErr = Join-Path $localLogsDir "continuous_feedback.err.log"
+                Start-Process -FilePath $pyExe -ArgumentList "-B `"$quantOpsCli`" feedback-loop --scope all" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $fbOut -RedirectStandardError $fbErr
+                Write-Audit "TRIGGERED background hourly continuous feedback-loop (P499)"
+            }
         } catch {
             Write-Audit "WARN continuous feedback-loop trigger failed: $($_.Exception.Message)"
         }

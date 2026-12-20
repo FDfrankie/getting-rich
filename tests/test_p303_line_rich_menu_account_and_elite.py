@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import os
+
 from pathlib import Path
 
 from notifications import line_bot_handler as lbh
@@ -28,7 +30,7 @@ def test_refresh_menu_command_invokes_run_rich_menu(tmp_path: Path, monkeypatch)
     replies: list[list[str]] = []
     res = lbh.handle_line_text_command(
         "更新選單",
-        reply_token="rt_menu",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="rt_menu",
         root=tmp_path,
         state_dir=dp,
         replier=lambda _rt, msgs: replies.append(msgs),

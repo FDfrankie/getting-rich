@@ -19,6 +19,7 @@ import ast
 import hashlib
 import math
 import re
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -886,7 +887,7 @@ def prescreen_candidates(
             delay=int(delay if delay is not None else 1),
             model_dir=surrogate_model_dir,
         )
-        if not sc.get("surrogate_active"):
+        if (not sc.get("surrogate_active")) or (sc.get("corr_gate_trusted") is False):
             return False, 0.0, float(max_surrogate_corr_risk)
         cp = float(sc.get("corr_risk_prob") or 0.0)
         eff_thr = resolve_effective_corr_threshold(float(max_surrogate_corr_risk), sc)
@@ -1219,6 +1220,7 @@ _SURROGATE_OPS: tuple[str, ...] = (
     "trade_when", "quantile", "signed_power", "ts_backfill", "vec_avg", "vec_sum",
 )
 _SURROGATE_REGIONS: tuple[str, ...] = ("USA", "EUR", "ASI", "GLB", "JPN", "IND", "GBR", "CHN", "DEU", "AMR")
+_SURROGATE_CACHE_LOCK = threading.Lock()
 _SURROGATE_CACHE: dict[str, Any] = {"path": "", "mtime": 0.0, "artifact": None}
 
 
@@ -1482,8 +1484,11 @@ def train_brain_surrogate_models(
         feat_rows.append(extract_alpha_surrogate_features(expr, reg_u, str(ds), int(dly or 1)))
         reg_list.append(reg_u)
         y_pass_list.append(1 if outc in ("PASSED", "SUBMITTED", "ACCEPTED", "NEAR_MISS") else 0)
-        is_corr_fail = any(k in rsn for k in ("PROD_CORR", "SELF_CORR", "CLUSTER_TEST", "PP_CORR"))
-        is_corr_checked = is_corr_fail or (outc in ("PASSED", "SUBMITTED", "ACCEPTED", "SUBMIT_FAILED"))
+        rsn_u = str(rsn or "").upper()
+        _explicit_corr = any(k in rsn_u for k in ("PROD_CORR", "SELF_CORR", "PP_CORR", "CLUSTER_TEST=FAIL", "CLUSTER_TEST:FAIL"))
+        _non_corr_artifact = any(k in rsn_u for k in ("OLD_SIMULATION", "CLUSTER_TEST=ERROR", "REGULAR_SUBMISSION=FAIL"))
+        is_corr_fail = _explicit_corr
+        is_corr_checked = is_corr_fail or ((not _non_corr_artifact) and (outc in ("PASSED", "SUBMITTED", "ACCEPTED", "SUBMIT_FAILED")))
         y_corr_list.append(1 if is_corr_fail else 0)
         corr_checked_mask.append(bool(is_corr_checked))
 
@@ -1881,12 +1886,13 @@ def score_alpha_with_surrogate(
         return {"ok": False, "pass_prob": 0.5, "corr_risk_prob": 0.0, "surrogate_active": False}
     try:
         mt = mp.stat().st_mtime
-        if _SURROGATE_CACHE.get("path") != str(mp) or _SURROGATE_CACHE.get("mtime") != mt:
-            with mp.open("rb") as fh:
-                _SURROGATE_CACHE["artifact"] = _pkl.load(fh)
-            _SURROGATE_CACHE["path"] = str(mp)
-            _SURROGATE_CACHE["mtime"] = mt
-        art = _SURROGATE_CACHE["artifact"]
+        with _SURROGATE_CACHE_LOCK:
+            if _SURROGATE_CACHE.get("path") != str(mp) or _SURROGATE_CACHE.get("mtime") != mt:
+                with mp.open("rb") as fh:
+                    _SURROGATE_CACHE["artifact"] = _pkl.load(fh)
+                _SURROGATE_CACHE["path"] = str(mp)
+                _SURROGATE_CACHE["mtime"] = mt
+            art = _SURROGATE_CACHE["artifact"]
         cols = art["feature_columns"]
         pass_cols = art.get("pass_feature_columns") or cols
         corr_cols = art.get("corr_feature_columns") or cols

@@ -33,14 +33,36 @@ def compute_rebalance_order(
     config: ContinuousRebalanceConfig | None = None,
 ) -> dict[str, Any]:
     cfg = config or ContinuousRebalanceConfig()
-    eq = max(0.0, float(equity_usdt))
-    px = max(0.0, float(mark_price))
-    cur_w = max(-cfg.max_weight, min(cfg.max_weight, float(current_weight)))
-    tgt_w = max(-cfg.max_weight, min(cfg.max_weight, float(target_weight)))
-    atr_p = max(0.002, float(atr_pct))
+    raw_eq = float(equity_usdt)
+    raw_px = float(mark_price)
+    raw_cur_w = float(current_weight)
+    raw_tgt_w = float(target_weight)
+    raw_atr_p = float(atr_pct)
+    raw_unrl = float(unrealized_loss_pct)
+    raw_dd = float(daily_dd_pct)
+    atr_p = max(0.002, raw_atr_p) if (math.isfinite(raw_atr_p) and raw_atr_p > 0.0) else 0.02
     emg_stop_pct = min(0.20, cfg.emergency_atr_mult * atr_p)
 
-    if abs(cur_w) > 1e-6 and float(unrealized_loss_pct) >= emg_stop_pct:
+    if not all(math.isfinite(v) for v in (raw_eq, raw_px, raw_cur_w, raw_tgt_w)) or raw_eq <= 0.0 or raw_px <= 0.0:
+        safe_cur = max(-cfg.max_weight, min(cfg.max_weight, raw_cur_w)) if math.isfinite(raw_cur_w) else 0.0
+        return {
+            "action": "HOLD",
+            "order_type": "NONE",
+            "current_weight": round(safe_cur, 6),
+            "target_weight": round(safe_cur, 6),
+            "delta_weight": 0.0,
+            "notional_usdt": 0.0,
+            "qty": 0.0,
+            "emergency_stop_pct": round(emg_stop_pct, 4),
+            "reason": "NON_FINITE_INPUT",
+        }
+
+    eq = max(0.0, raw_eq)
+    px = max(0.0, raw_px)
+    cur_w = max(-cfg.max_weight, min(cfg.max_weight, raw_cur_w))
+    tgt_w = max(-cfg.max_weight, min(cfg.max_weight, raw_tgt_w))
+
+    if abs(cur_w) > 1e-6 and math.isfinite(raw_unrl) and raw_unrl >= emg_stop_pct:
         delta_w = -cur_w
         notional = abs(delta_w) * eq
         return {
@@ -52,11 +74,16 @@ def compute_rebalance_order(
             "notional_usdt": round(notional, 4),
             "qty": round(notional / px, 8) if px > 0.0 else 0.0,
             "emergency_stop_pct": round(emg_stop_pct, 4),
-            "reason": f"ATR_EMERGENCY_STOP({float(unrealized_loss_pct):.4f}>={emg_stop_pct:.4f})",
+            "reason": f"ATR_EMERGENCY_STOP({raw_unrl:.4f}>={emg_stop_pct:.4f})",
         }
 
     is_risk_increasing = (abs(tgt_w) > abs(cur_w) + 1e-9) or (cur_w * tgt_w < 0.0)
-    if is_risk_increasing and float(daily_dd_pct) >= cfg.max_portfolio_daily_dd:
+    if is_risk_increasing and ((not math.isfinite(raw_dd)) or (not math.isfinite(raw_unrl)) or raw_dd >= cfg.max_portfolio_daily_dd):
+        dd_reason = (
+            "NON_FINITE_RISK_METRIC"
+            if ((not math.isfinite(raw_dd)) or (not math.isfinite(raw_unrl)))
+            else f"DAILY_DD_HALT({raw_dd:.4f}>={cfg.max_portfolio_daily_dd:.4f})"
+        )
         return {
             "action": "DD_HALT",
             "order_type": "NONE",
@@ -66,7 +93,7 @@ def compute_rebalance_order(
             "notional_usdt": 0.0,
             "qty": 0.0,
             "emergency_stop_pct": round(emg_stop_pct, 4),
-            "reason": f"DAILY_DD_HALT({float(daily_dd_pct):.4f}>={cfg.max_portfolio_daily_dd:.4f})",
+            "reason": dd_reason,
         }
 
     delta_w = tgt_w - cur_w

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import sys
 from pathlib import Path
 
@@ -37,7 +39,7 @@ def test_p341_line_smooth_restart_command_triggers_detached_full_restart(tmp_pat
     monkeypatch.setattr(lbh, "schedule_detached_full_restart", lambda root, include_crypto=False: calls.append(bool(include_crypto)) or True)
     res = lbh.handle_line_text_command(
         "平滑重啟",
-        reply_token="tok-1",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="tok-1",
         state_dir=tmp_path,
         root=tmp_path,
         replier=lambda tok, msgs: replies.extend(msgs) or {"ok": True},
@@ -52,7 +54,7 @@ def test_p341_line_smooth_restart_command_triggers_detached_full_restart(tmp_pat
     replies.clear()
     res_all = lbh.handle_line_text_command(
         "全套重啟",
-        reply_token="tok-2",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="tok-2",
         state_dir=tmp_path,
         root=tmp_path,
         replier=lambda tok, msgs: replies.extend(msgs) or {"ok": True},

@@ -42,15 +42,20 @@ def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+_SHORT_WIN_OPS_RE = re.compile(r"\b(ts_delta|ts_rank|ts_zscore|ts_mean|ts_std_dev)\s*\(([^()]+),\s*([1-9]|1[0-9])\s*\)", re.IGNORECASE)
+
+
 def _has_wrapper(expr: str, op: str) -> bool:
-    return f"{op.lower()}(" in str(expr or "").lower()
+    return bool(re.search(rf"\b{re.escape(op.lower())}\s*\(", str(expr or "").lower()))
 
 
 def _replace_short_window(expr: str, min_win: int = 20) -> str:
     def _sub(match: re.Match[str]) -> str:
-        val = int(match.group(1))
-        return f", {max(val, min_win)})"
-    return re.sub(r",\s*([1-9])\s*\)", _sub, expr)
+        op_name = match.group(1)
+        inner = match.group(2)
+        val = int(match.group(3))
+        return f"{op_name}({inner}, {max(val, min_win)})"
+    return _SHORT_WIN_OPS_RE.sub(_sub, expr)
 
 
 def build_failure_repair_mutations(
@@ -73,7 +78,7 @@ def build_failure_repair_mutations(
     base_s.setdefault("unitHandling", "VERIFY")
     base_s.setdefault("nanHandling", "ON")
     base_s.setdefault("language", "FASTEXPR")
-    if reg in ("ASI", "JPN", "CHN"):
+    if reg in ("ASI", "JPN", "CHN", "KOR", "TWN", "HKG"):
         base_s["maxTrade"] = "ON"
 
     codes_u = {str(c or "").strip().upper() for c in failed_codes}
@@ -105,7 +110,12 @@ def build_failure_repair_mutations(
     if "HIGH_TURNOVER" in codes_u:
         s4 = dict(base_s)
         s4["decay"] = max(10, int(s4.get("decay") or 4))
-        m_expr = expr if (_has_wrapper(expr, "ts_decay_linear") or _has_wrapper(expr, "hump")) else f"hump(ts_decay_linear({expr}, 8), hump=0.003)"
+        _has_tvr_wrap = (
+            _has_wrapper(expr, "ts_decay_linear")
+            or _has_wrapper(expr, "hump")
+            or _has_wrapper(expr, "ts_target_tvr_decay")
+        )
+        m_expr = _replace_short_window(expr, min_win=20) if _has_tvr_wrap else f"hump(ts_decay_linear({expr}, 8), hump=0.003)"
         muts.append(("FIX_HIGH_TVR_DECAY8_HUMP", m_expr, s4))
 
     if "IS_LADDER_SHARPE" in codes_u or "LOW_2Y_SHARPE" in codes_u:
@@ -115,6 +125,17 @@ def build_failure_repair_mutations(
         if not _has_wrapper(slow_expr, "ts_decay_linear"):
             slow_expr = f"winsorize(zscore(ts_decay_linear({slow_expr}, 10)), std=3.0)"
         muts.append(("FIX_LADDER_DUAL_HORIZON", slow_expr, s5))
+
+    if "LOW_DURATION" in codes_u:
+        s6 = dict(base_s)
+        s6["decay"] = max(8, int(s6.get("decay") or 4))
+        s6["truncation"] = min(0.04, float(s6.get("truncation") or 0.04))
+        dur_expr = expr if _has_wrapper(expr, "ts_decay_linear") else f"winsorize(zscore(ts_decay_linear(ts_backfill({expr}, 60), 12)), std=3.0)"
+        muts.append(("FIX_LOW_DURATION_BACKFILL12", dur_expr, s6))
+
+    if "OLD_SIMULATION" in codes_u and not ({"PROD_CORRELATION", "SELF_CORRELATION", "CLUSTER_TEST"} & codes_u):
+        s7 = dict(base_s)
+        muts.append(("FIX_OLD_SIM_REFRESH", expr, s7))
 
     if not muts:
         crowd = bank.evaluate_crowding(expr, region=reg)
@@ -183,6 +204,7 @@ def run_post_mortem_auto_repair(
                         "LOW_ROBUST_UNIVERSE_SHARPE", "LOW_SUB_UNIVERSE_SHARPE",
                         "PROD_CORRELATION", "SELF_CORRELATION", "CLUSTER_TEST",
                         "CONCENTRATED_WEIGHT", "HIGH_TURNOVER", "IS_LADDER_SHARPE", "LOW_2Y_SHARPE",
+                        "LOW_DURATION", "OLD_SIMULATION", "LOW_RETURNS",
                     )
                     if code in str(rsn or "")
                 ]

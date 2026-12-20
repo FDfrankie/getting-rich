@@ -2508,11 +2508,9 @@ class BrainSubmitAPIMixin:
                     except Exception as _p394_rre_exc:
                         logger.debug("[P394_OLD_SIM_AUTO_RESIM] requeue skipped for %s: %s", aid, _p394_rre_exc)
                 try:
-                    c_exp = open_managed_connection(db_p, timeout=10.0)
-                    c_exp.execute("UPDATE brain_candidate_pool SET status = 'EXPIRED_LEGACY' WHERE alpha_id = ?", (aid,))
-                    c_exp.execute("UPDATE qualified_alpha_archive SET submit_status = 'EXPIRED_LEGACY' WHERE alpha_id = ?", (aid,))
-                    c_exp.commit()
-                    c_exp.close()
+                    with managed_connection(db_p, timeout=10.0) as c_exp:
+                        c_exp.execute("UPDATE brain_candidate_pool SET status = 'EXPIRED_LEGACY' WHERE alpha_id = ?", (aid,))
+                        c_exp.execute("UPDATE qualified_alpha_archive SET submit_status = 'EXPIRED_LEGACY' WHERE alpha_id = ?", (aid,))
                 except Exception as _exp_exc:
                     logger.debug("Could not retire stale candidate %s: %s", aid, _exp_exc)
             elif status_val in ("SUBMISSION_CHECK_FAILED", "SUBMIT_REJECTED"):
@@ -3117,7 +3115,9 @@ class BrainSubmitAPIMixin:
                             )
                     except Exception as _silent_exc:
                         logger.debug("ReserveRetestEngine quick-requeue failed: %s", _silent_exc)
-                _fail_status = "NEEDS_FULL_SIMULATE" if _is_quick_only else "SUBMISSION_CHECK_FAILED"
+                _reasons_u = " ".join(str(x) for x in (chk.get("reasons") or [])).upper()
+                _is_old_sim = ("OLD_SIMULATION" in _reasons_u) or ("CLUSTER_TEST=ERROR" in _reasons_u)
+                _fail_status = "OLD_SIMULATION" if _is_old_sim else ("NEEDS_FULL_SIMULATE" if _is_quick_only else "SUBMISSION_CHECK_FAILED")
                 return {
                     "success": False,
                     "status": _fail_status,

@@ -90,6 +90,12 @@ def _has_valid_official_desc(alpha: dict[str, Any]) -> bool:
 
 
 def _is_hard_blocked(checks_map: dict[str, dict[str, Any]], is_pure_pp: bool) -> tuple[bool, str]:
+    old_chk = checks_map.get("OLD_SIMULATION")
+    if old_chk and str(old_chk.get("result") or "").upper() in ("FAIL", "FAILED", "ERROR", "WARNING", "PENDING"):
+        return True, "OLD_SIMULATION"
+    ct_chk = checks_map.get("CLUSTER_TEST")
+    if ct_chk and str(ct_chk.get("result") or "").upper() == "ERROR":
+        return True, "CLUSTER_TEST=ERROR"
     for name in ("CONCENTRATED_WEIGHT", "LOW_SUB_UNIVERSE_SHARPE", "SUB_UNIVERSE"):
         chk = checks_map.get(name)
         if chk and str(chk.get("result") or "").upper() in ("FAIL", "FAILED", "ERROR"):
@@ -245,7 +251,24 @@ def sweep_unsubmitted_v3(
 
                     blocked, block_reason = _is_hard_blocked(checks_map, is_pure_pp=(track == "POWER_POOL_PURE"))
                     if blocked:
-                        counts[f"skipped_{block_reason}"] += 1
+                        if block_reason == "OLD_SIMULATION" and expr and sharpe >= 1.58 and fitness >= 1.00:
+                            counts["OLD_SIMULATION_REQUEUE_FULL"] += 1
+                            if not dry_run:
+                                try:
+                                    full_sett = sanitize_v183_regional_settings({**dict(sett), "simulationMode": "FULL"})
+                                    retest_engine.enqueue_job(
+                                        expression=expr,
+                                        settings=full_sett,
+                                        job_type="STAGE2_FULL_PROMOTE",
+                                        priority=98.0 if track.startswith("POWER_POOL") else 92.0,
+                                        source_alpha_id=aid,
+                                    )
+                                    counts["old_sim_enqueued_ok"] += 1
+                                except Exception as exc:
+                                    counts["old_sim_enqueue_errors"] += 1
+                                    print(f"[SWEEP_V3_OLD_SIM_ENQUEUE_ERR] {aid}: {exc}", flush=True)
+                        else:
+                            counts[f"skipped_{block_reason}"] += 1
                         continue
 
                     if is_quick_simulation(alpha) or "quick simulate" in str(is_blk).lower():

@@ -1621,8 +1621,9 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
 
         if path == "/api/observability":
             try:
-                _obs_cache = getattr(APP_STATE, "_obs_ttl_cache", None)
                 _now_m = time.monotonic()
+                with APP_STATE._state_lock:
+                    _obs_cache = getattr(APP_STATE, "_obs_ttl_cache", None)
                 if isinstance(_obs_cache, tuple) and len(_obs_cache) == 2 and (_now_m - _obs_cache[0]) < 15.0:
                     obs = dict(_obs_cache[1])
                 else:
@@ -1632,7 +1633,8 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                         default_symbol=DEFAULT_SYMBOL,
                     )
                     if isinstance(obs, dict):
-                        APP_STATE._obs_ttl_cache = (_now_m, dict(obs))
+                        with APP_STATE._state_lock:
+                            APP_STATE._obs_ttl_cache = (time.monotonic(), dict(obs))
                 if isinstance(obs, dict) and hasattr(APP_STATE, "get_srm_system_health"):
                     obs["srm_system"] = APP_STATE.get_srm_system_health()
                 return self._send_json_response({"success": True, "data": obs})

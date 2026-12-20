@@ -522,9 +522,7 @@ def _build_local_fts5_index(
     finally:
         conn.close()
 
-    if sqlite_path.exists():
-        sqlite_path.unlink()
-    tmp_path.replace(sqlite_path)
+    os.replace(tmp_path, sqlite_path)
     brain_cnt = int(counts.get("brain", 0))
     crypto_cnt = int(counts.get("crypto", 0))
     return {"total_indexed_docs": brain_cnt + crypto_cnt, "brain_indexed_docs": brain_cnt, "crypto_indexed_docs": crypto_cnt}
@@ -1265,9 +1263,9 @@ def index_all_project_data(
                     if latest_brain:
                         akb["brain"] = f"BRAIN_官方知識庫與研究紀錄/{latest_brain}"
                     if unified_digest_p:
-                        akb["brain_unified_digest"] = f"BRAIN_官方知識庫與研究紀錄/{unified_digest_p.name}"
+                        akb["brain_ai_digest"] = f"BRAIN_官方知識庫與研究紀錄/{unified_digest_p.name}"
                     if unified_shard_ps:
-                        akb["brain_unified_shards"] = [f"BRAIN_官方知識庫與研究紀錄/{p.name}" for p in unified_shard_ps]
+                        akb["brain_shards"] = [f"BRAIN_官方知識庫與研究紀錄/{p.name}" for p in unified_shard_ps]
                     if latest_crypto:
                         akb["crypto"] = f"BRAIN_官方知識庫與研究紀錄/{latest_crypto}"
                     akb["zero_orphan_indexer"] = "scripts/kb_pipeline.py"

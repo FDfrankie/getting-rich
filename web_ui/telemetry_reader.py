@@ -784,8 +784,14 @@ class TelemetryReaderMixin:
             self._war_room_cache = (now_m, payload)
         return payload
 
-    def get_srm_system_health(self) -> dict[str, Any]:
+    def get_srm_system_health(self, *, cache_ttl_sec: float = 8.0) -> dict[str, Any]:
         root = Path(getattr(self, "base_dir", Path(__file__).resolve().parents[1]))
+        _srm_ck = f"srm_sys:{root}"
+        _now_m = time.monotonic()
+        with self._TELEMETRY_CACHE_LOCK:
+            _hit = self._TELEMETRY_TTL_CACHE.get(_srm_ck)
+            if _hit is not None and (_now_m - _hit[0]) < max(0.0, float(cache_ttl_sec)):
+                return dict(_hit[2])
         dp = root / "data_persistence"
         state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
         runtime_dir = Path(os.getenv("QUANT_LOCAL_RUNTIME_DIR") or r"C:\quant_envs\runtime")
@@ -841,7 +847,7 @@ class TelemetryReaderMixin:
         except Exception as exc:
             _logger.debug("get_srm_system_health cb read skipped: %s", exc)
         sync_paused = (runtime_dir / "sync_pause.lock").is_file()
-        return {
+        _srm_out = {
             "ok": bool(maint.get("ok", True)) and not sync_paused and int(rclone_st.get("exit_code", 0) or 0) == 0,
             "watchdog_log_age_min": wd_age_min,
             "watchdog_stale": bool(wd_age_min is not None and wd_age_min > 15.0),
@@ -859,6 +865,9 @@ class TelemetryReaderMixin:
             },
             "circuit_breaker_open_count": cb_open,
         }
+        with self._TELEMETRY_CACHE_LOCK:
+            self._TELEMETRY_TTL_CACHE[_srm_ck] = (time.monotonic(), 0.0, _srm_out)
+        return dict(_srm_out)
 
     def get_crypto_guardrails_telemetry(self) -> dict[str, Any]:
         root = Path(__file__).resolve().parent.parent
@@ -1377,6 +1386,9 @@ class TelemetryReaderMixin:
                 "val_corr_recall": fb_brain.get("val_corr_recall", (_sur_meta.get("corr_calibration") or {}).get("val_corr_recall")),
                 "val_pass_fp_rate": fb_brain.get("val_pass_fp_rate", (_sur_meta.get("corr_calibration") or {}).get("val_pass_fp_rate")),
                 "cooled_down_regions": list(fb_brain.get("cooled_down_regions") or []),
+                "cooled_down_region_delays": list(fb_brain.get("cooled_down_region_delays") or []),
+                "usa_d0_exempt_from_cooldown": bool(fb_brain.get("usa_d0_exempt_from_cooldown", False)),
+                "post_mortem_repair": dict(fb_brain.get("post_mortem_repair") or {}) if isinstance(fb_brain.get("post_mortem_repair"), dict) else {},
             },
             "updated_at_taipei": str(bps.get("updated_at_taipei") or ""),
         }

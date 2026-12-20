@@ -1233,6 +1233,10 @@ def _run_headless_crypto_loop(
         except Exception as _sa_exc:
             _emit_log(bot_logger, "warning", f"[STATARB_INIT_WARN] {_sa_exc}")
     _all_managed_syms: set[str] = set(syms)
+    for _mb_key, _mb_obj in (getattr(mgr, "bots", None) or {}).items():
+        _mb_sym = str(getattr(_mb_obj, "symbol", None) or _mb_key or "").strip()
+        if _mb_sym:
+            _all_managed_syms.add(_mb_sym)
     if _statarb_runner is not None:
         _all_managed_syms.update(getattr(_statarb_runner, "universe", ()) or ())
     if _adapter is not None:

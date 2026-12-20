@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import sqlite3
+import threading
 from typing import Any, Mapping
 
 from quant_core.io_utils import atomic_write_json
@@ -19,6 +20,7 @@ DEFAULT_STATE_FILENAME = "continuous_feedback_state.json"
 DEFAULT_HISTORY_FILENAME = "continuous_feedback_history.jsonl"
 _MULT_MIN = 0.50
 _MULT_MAX = 1.25
+_MULT_CACHE_LOCK = threading.Lock()
 _MULT_CACHE: dict[str, Any] = {"path": "", "mtime": 0.0, "multipliers": {}}
 
 
@@ -214,14 +216,19 @@ def run_brain_feedback_cycle(
 
     retrained = False
     model_summary = prev_meta
+    train_error = ""
     if should_retrain:
-        res = train_brain_surrogate_models(db_path, model_dir=models_dir)
-        if res.get("ok"):
-            retrained = bool(res.get("saved"))
-            if retrained:
-                model_summary = res
-            elif not model_summary:
-                model_summary = res
+        try:
+            res = train_brain_surrogate_models(db_path, model_dir=models_dir)
+            if res.get("ok"):
+                retrained = bool(res.get("saved"))
+                if retrained:
+                    model_summary = res
+                elif not model_summary:
+                    model_summary = res
+        except Exception as _tr_exc:
+            train_error = f"{type(_tr_exc).__name__}: {_tr_exc}"
+            _logger.warning("train_brain_surrogate_models failed; keeping prev_meta: %s", train_error)
 
     cal = model_summary.get("corr_calibration") if isinstance(model_summary.get("corr_calibration"), Mapping) else {}
     rec_thr = model_summary.get("recommended_corr_threshold", cal.get("recommended_corr_threshold"))
@@ -427,35 +434,38 @@ def load_symbol_feedback_multiplier(symbol: str, *, state_path: Path | None = No
         st = path.stat()
         mt_key = (st.st_mtime_ns, st.st_size)
         p_str = str(path.resolve())
-        if _MULT_CACHE.get("path") != p_str or _MULT_CACHE.get("mtime") != mt_key:
-            data = _read_json_dict(path)
-            crypto_blk = data.get("crypto") if isinstance(data.get("crypto"), Mapping) else data
-            raw_m = crypto_blk.get("symbol_risk_multipliers") if isinstance(crypto_blk, Mapping) else None
-            raw_vol_obj = crypto_blk.get("vol_regime_scale") if isinstance(crypto_blk, Mapping) else None
-            if raw_vol_obj is None or isinstance(raw_vol_obj, bool):
-                vol_scale = 1.0
-            else:
-                try:
-                    raw_vol_scale = float(raw_vol_obj)
-                except (TypeError, ValueError):
-                    raw_vol_scale = 1.0
-                if not math.isfinite(raw_vol_scale):
+        with _MULT_CACHE_LOCK:
+            if _MULT_CACHE.get("path") != p_str or _MULT_CACHE.get("mtime") != mt_key:
+                data = _read_json_dict(path)
+                if not data:
+                    return 1.0
+                crypto_blk = data.get("crypto") if isinstance(data.get("crypto"), Mapping) else data
+                raw_m = crypto_blk.get("symbol_risk_multipliers") if isinstance(crypto_blk, Mapping) else None
+                raw_vol_obj = crypto_blk.get("vol_regime_scale") if isinstance(crypto_blk, Mapping) else None
+                if raw_vol_obj is None or isinstance(raw_vol_obj, bool):
                     vol_scale = 1.0
                 else:
-                    vol_scale = max(0.35, min(1.0, raw_vol_scale))
-            norm_map: dict[str, float] = {}
-            if isinstance(raw_m, Mapping):
-                for k, v in raw_m.items():
-                    base_mult = max(_MULT_MIN, min(_MULT_MAX, _safe_float(v, 1.0)))
-                    clamped = round(max(0.35, min(_MULT_MAX, base_mult * vol_scale)), 6)
-                    norm_map[_normalize_symbol(str(k))] = clamped
-                    norm_map[_compact_symbol(str(k))] = clamped
-            _MULT_CACHE["path"] = p_str
-            _MULT_CACHE["mtime"] = mt_key
-            _MULT_CACHE["multipliers"] = norm_map
-            _MULT_CACHE["vol_regime_scale"] = vol_scale
-        mmap = _MULT_CACHE.get("multipliers") or {}
-        vol_default = float(_MULT_CACHE.get("vol_regime_scale") or 1.0)
+                    try:
+                        raw_vol_scale = float(raw_vol_obj)
+                    except (TypeError, ValueError):
+                        raw_vol_scale = 1.0
+                    if not math.isfinite(raw_vol_scale):
+                        vol_scale = 1.0
+                    else:
+                        vol_scale = max(0.35, min(1.0, raw_vol_scale))
+                norm_map: dict[str, float] = {}
+                if isinstance(raw_m, Mapping):
+                    for k, v in raw_m.items():
+                        base_mult = max(_MULT_MIN, min(_MULT_MAX, _safe_float(v, 1.0)))
+                        clamped = round(max(0.35, min(_MULT_MAX, base_mult * vol_scale)), 6)
+                        norm_map[_normalize_symbol(str(k))] = clamped
+                        norm_map[_compact_symbol(str(k))] = clamped
+                _MULT_CACHE["path"] = p_str
+                _MULT_CACHE["mtime"] = mt_key
+                _MULT_CACHE["multipliers"] = norm_map
+                _MULT_CACHE["vol_regime_scale"] = vol_scale
+            mmap = dict(_MULT_CACHE.get("multipliers") or {})
+            vol_default = float(_MULT_CACHE.get("vol_regime_scale") or 1.0)
         nsym = _normalize_symbol(symbol)
         if nsym in mmap:
             return float(mmap[nsym])

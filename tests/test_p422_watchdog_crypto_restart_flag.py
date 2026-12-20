@@ -6,7 +6,7 @@ def test_p422_watchdog_consumes_crypto_restart_flag():
     text = ps1.read_text(encoding="utf-8")
     assert "P422_WATCHDOG_CRYPTO_RESTART_FLAG" in text
     assert "crypto_restart_request.flag" in text
-    assert "QUANT_STATE_DIR" in text
+    assert ("QUANT_STATE_DIR" in text) or ("$localStateDir" in text)
     assert "Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue" in text
     assert "Remove-Item -Path $fp -Force -ErrorAction SilentlyContinue" in text
 

@@ -2254,8 +2254,8 @@ class AlphaFactoryV2:
             _d0_deficit = _usa_d0_deficit_active()
             if forced_delay is not None:
                 batch_delay = int(forced_delay)
-            elif reg_u == "USA" and (_primary_cat in ("pv", "fundamental") or _d0_ready):
-                _has_d0_ds = any(_infer_dataset_category(d) in ("pv", "fundamental") for d in ranked_ds)
+            elif reg_u == "USA" and (_primary_cat in ("pv", "fundamental", "option") or _d0_ready):
+                _has_d0_ds = any(_infer_dataset_category(d) in ("pv", "fundamental", "option") for d in ranked_ds)
                 if _has_d0_ds and _d0_ready and _d0_deficit:
                     batch_delay = 0 if (self._dispatch_counter % 4 != 3) else 1
                 else:
@@ -2266,8 +2266,8 @@ class AlphaFactoryV2:
             if batch_delay == 0:
                 chosen_datasets = [
                     ds_c for ds_c in chosen_datasets
-                    if _infer_dataset_category(ds_c) in ("pv", "fundamental")
-                ] or [ds_c for ds_c in ranked_ds if _infer_dataset_category(ds_c) in ("pv", "fundamental")][:2] or [primary_ds]
+                    if _infer_dataset_category(ds_c) in ("pv", "fundamental", "option")
+                ] or [ds_c for ds_c in ranked_ds if _infer_dataset_category(ds_c) in ("pv", "fundamental", "option")][:3] or [primary_ds]
             batch_sett = _sanitize_settings(
                 reg_u,
                 neut=batch_neut,
@@ -2314,14 +2314,21 @@ class AlphaFactoryV2:
                     if _infer_dataset_category(ds_d0) == "fundamental"
                     for rf in (valid_ds.get(ds_d0) or [])[:6]
                 ]
-                for tid, tmpl in USA_D0_PV_TEMPLATES:
-                    d0_cands.append((tid, tmpl, chosen_datasets[0]))
+                _pv_ds = next((ds_c for ds_c in chosen_datasets if _infer_dataset_category(ds_c) == "pv"), "pv1")
+                _fund_ds = next((ds_c for ds_c in chosen_datasets if _infer_dataset_category(ds_c) == "fundamental"), "fundamental6")
+                _pv_cands = [(tid, tmpl, _pv_ds) for tid, tmpl in USA_D0_PV_TEMPLATES]
+                _fund_cands: list[tuple[str, str, str]] = []
                 for tid, tmpl in USA_D0_FUND_TEMPLATES:
                     if "{x}" in tmpl:
                         for fx in d0_fields[:4]:
-                            d0_cands.append((tid, tmpl.format(x=fx), chosen_datasets[0]))
+                            _fund_cands.append((tid, tmpl.format(x=fx), _fund_ds))
                     else:
-                        d0_cands.append((tid, tmpl, "fundamental6"))
+                        _fund_cands.append((tid, tmpl, _fund_ds))
+                for _idx in range(max(len(_pv_cands), len(_fund_cands))):
+                    if _idx < len(_pv_cands):
+                        d0_cands.append(_pv_cands[_idx])
+                    if _idx < len(_fund_cands):
+                        d0_cands.append(_fund_cands[_idx])
                 for d0_arch, d0_expr, d0_ds in d0_cands:
                     if len(batch) >= lim:
                         break
@@ -3118,20 +3125,36 @@ class AlphaFactoryV2:
 
             engine_cands = generate_usa_d0_candidates(limit=18)
             existing_exprs = {str(it.get("expression") or "").strip() for it in base_batch if isinstance(it, Mapping)}
-            merged: list[dict[str, Any]] = []
+            neut_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
             for cand in engine_cands:
-                if len(merged) >= lim:
-                    break
                 expr = str(cand.get("expression") or "").strip()
                 if not expr or expr in existing_exprs:
                     continue
-                existing_exprs.add(expr)
                 sett = dict(cand.get("settings") or {})
                 sett["region"] = "USA"
                 sett["delay"] = 0
                 sett.setdefault("universe", "TOP3000")
                 sett["simulationMode"] = "QUICK"
-                merged.append({
+                neut_u = str(sett.get("neutralization") or "SUBINDUSTRY").strip().upper() or "SUBINDUSTRY"
+                try:
+                    dec_i = int(sett.get("decay") if sett.get("decay") is not None else 4)
+                except (TypeError, ValueError):
+                    dec_i = 4
+                sett["neutralization"] = neut_u
+                sett["decay"] = dec_i
+                if not _lint_ok(expr, sett):
+                    continue
+                if not self._passes_diversity_guard("USA", expr):
+                    continue
+                if hasattr(self, "_corr_immune") and self._corr_immune.should_block_candidate(
+                    "USA",
+                    expr,
+                    is_rescue=False,
+                    neutralization=neut_u,
+                )[0]:
+                    continue
+                existing_exprs.add(expr)
+                neut_buckets[neut_u].append({
                     "expression": expr,
                     "settings": sett,
                     "dataset_id": str(cand.get("dataset_id") or f"{cand.get('theme', 'pv')}_d0"),
@@ -3140,13 +3163,30 @@ class AlphaFactoryV2:
                     "_afv2_managed": True,
                     "_d0_engine": True,
                 })
-            if merged:
-                need = max(0, lim - len(merged))
-                if need > 0:
+            if neut_buckets:
+                anchor_neut, merged = max(
+                    neut_buckets.items(),
+                    key=lambda kv: (len({x.get("archetype") for x in kv[1]}), len(kv[1])),
+                )
+                from collections import Counter as _DecCounter
+                dec_counts = _DecCounter(int((x.get("settings") or {}).get("decay") or 4) for x in merged)
+                anchor_dec = dec_counts.most_common(1)[0][0]
+                merged = list(merged[:lim])
+                for x in merged:
+                    x["settings"]["neutralization"] = anchor_neut
+                    x["settings"]["decay"] = anchor_dec
+                if len(merged) < lim:
                     for it in base_batch:
                         if len(merged) >= lim:
                             break
-                        merged.append(it)
+                        it_copy = dict(it)
+                        it_s = dict(it_copy.get("settings") or {})
+                        it_s["region"] = "USA"
+                        it_s["delay"] = 0
+                        it_s["neutralization"] = anchor_neut
+                        it_s["decay"] = anchor_dec
+                        it_copy["settings"] = it_s
+                        merged.append(it_copy)
                 return merged[:lim]
         except Exception as _d0_exc:
             _logger.debug("USA D0 engine candidate merge skipped: %s", _d0_exc)
@@ -3186,9 +3226,9 @@ class AlphaFactoryV2:
                             sh = _canonical_hash(
                                 reg,
                                 str(sett.get("universe") or cfg["universe"]),
-                                int(sett.get("delay", 1) or 1),
+                                int(sett["delay"] if sett.get("delay") is not None else 1),
                                 str(sett.get("neutralization") or cfg["neuts"][0]),
-                                int(sett.get("decay", 4) or 4),
+                                int(sett["decay"] if sett.get("decay") is not None else 4),
                                 expr,
                                 mode,
                                 str(sett.get("nanHandling") or _default_nan_handling(ds_id)),
@@ -3566,6 +3606,7 @@ class AlphaFactoryV2:
                             neut=str(sett.get("neutralization") or cfg["neuts"][0]),
                             decay=max(base_dec, 10),
                             quick_mode=True,
+                            delay=base_dly,
                             dataset_id=ds_id,
                             nan_handling=sett.get("nanHandling"),
                         )
@@ -3592,8 +3633,9 @@ class AlphaFactoryV2:
                             _s2_orth_sett = _sanitize_settings(
                                 reg,
                                 neut=_orth_neuts[0],
-                                decay=int(s2_sett.get("decay") or base_dec),
+                                decay=int(s2_sett["decay"] if s2_sett.get("decay") is not None else base_dec),
                                 quick_mode=True,
+                                delay=base_dly,
                                 dataset_id=ds_id,
                                 nan_handling=sett.get("nanHandling"),
                             )
@@ -3633,7 +3675,7 @@ class AlphaFactoryV2:
                             if n in cfg["neuts"] and n != heal_sett.get("neutralization")
                         ]
                         if _alt_neuts and not self._corr_immune.should_block_candidate(reg, expr, is_rescue=True, neutralization=_alt_neuts[0])[0]:
-                            _s_2x = _sanitize_settings(reg, neut=_alt_neuts[0], decay=4, quick_mode=False, dataset_id=ds_id, nan_handling=sett.get("nanHandling"))
+                            _s_2x = _sanitize_settings(reg, neut=_alt_neuts[0], decay=4, quick_mode=False, delay=_heal_dly, dataset_id=ds_id, nan_handling=sett.get("nanHandling"))
                             heal_list.append((expr, f"HEAL_2X_{_alt_neuts[0]}", _s_2x))
                         if expr.lower().count("vector_neut(") < 2:
                             _vn_orth = f"hump(group_rank(vector_neut(vector_neut(winsorize(rank({expr}), std=3.5), rank(ts_mean(returns, 20))), rank(ts_std_dev(returns, 20))), subindustry), hump=0.002)"

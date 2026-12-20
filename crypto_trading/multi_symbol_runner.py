@@ -6,6 +6,8 @@ import os
 import time
 from typing import Any, Callable
 
+import pandas as pd
+
 from crypto_trading.bot_runner import CryptoTradingBot
 from crypto_trading.instruments import get_instrument_spec
 from crypto_trading.strategies.momentum_breakout import BaseStrategy
@@ -380,6 +382,48 @@ class MultiSymbolBotManager:
         self.sync_external_positions()
         results: dict[str, dict[str, Any]] = {}
         btc_df_cache: dict[str, Any] = {}
+        _tf_ann_bars = {
+            "1m": 525600.0, "3m": 175200.0, "5m": 105120.0, "15m": 35040.0, "30m": 17520.0,
+            "1h": 8760.0, "2h": 4380.0, "4h": 2190.0, "6h": 1460.0, "12h": 730.0, "1d": 365.0,
+        }
+        _ret_series_map: dict[str, pd.Series] = {}
+        for _cs, _cb in self.bots.items():
+            _cdf = getattr(_cb, "_last_exec_df", None)
+            if _cdf is not None and len(_cdf) >= 12 and "close" in _cdf.columns:
+                try:
+                    _cr = pd.to_numeric(_cdf["close"], errors="coerce").pct_change().replace([float("inf"), float("-inf")], float("nan")).dropna().tail(42)
+                    if len(_cr) >= 10:
+                        _ret_series_map[_cs] = _cr.reset_index(drop=True)
+                except Exception as _rv_exc:
+                    _logger.debug("step_all return series skipped for %s: %s", _cs, _rv_exc)
+        _avg_pw_corr: float | None = None
+        if len(_ret_series_map) >= 2:
+            try:
+                _cdf_all = pd.concat(_ret_series_map, axis=1, join="inner").dropna()
+                if len(_cdf_all) >= 10:
+                    _cm = _cdf_all.corr().abs()
+                    _vals = [float(_cm.iat[i, j]) for i in range(len(_cm)) for j in range(i + 1, len(_cm)) if pd.notna(_cm.iat[i, j])]
+                    if _vals:
+                        _avg_pw_corr = sum(_vals) / len(_vals)
+            except Exception as _pc_exc:
+                _logger.debug("step_all pairwise corr skipped: %s", _pc_exc)
+        _daily_dd_pct: float | None = None
+        try:
+            _bots_all = list(self.bots.values())
+            if _bots_all:
+                _now_day = datetime.now(timezone.utc).strftime("%Y-%m-%d") if "datetime" in globals() else time.strftime("%Y-%m-%d", time.gmtime())
+                _n_all = max(1, len(_bots_all))
+                _cur_eq = sum(self._bot_mark_equity(b, mark_prices) for b in _bots_all) / _n_all
+                if getattr(self, "_daily_eq_day", None) != _now_day or float(getattr(self, "_daily_eq_peak", 0.0) or 0.0) <= 0.0:
+                    self._daily_eq_day = _now_day
+                    self._daily_eq_peak = _cur_eq
+                elif _cur_eq > float(self._daily_eq_peak):
+                    self._daily_eq_peak = _cur_eq
+                _pk = float(getattr(self, "_daily_eq_peak", 0.0) or 0.0)
+                if _pk > 0.0 and _cur_eq >= 0.0:
+                    _daily_dd_pct = max(0.0, (_pk - _cur_eq) / _pk)
+        except Exception as _dd_exc:
+            _logger.debug("step_all daily_drawdown_pct skipped: %s", _dd_exc)
         for sym, bot in self.bots.items():
             try:
                 real_sym = str(getattr(bot, "symbol", sym))
@@ -402,15 +446,26 @@ class MultiSymbolBotManager:
                         if _is_pyr_active
                         else max(10.0, _bot_bal * 0.45)
                     )
+                    _realized_ann_vol: float | None = None
+                    _rs_sym = _ret_series_map.get(sym)
+                    if _rs_sym is not None and len(_rs_sym) >= 10:
+                        _tf_key = str(getattr(bot, "exec_timeframe", "4h") or "4h").strip().lower()
+                        _ann_n = _tf_ann_bars.get(_tf_key, 2190.0)
+                        _std_r = float(_rs_sym.std(ddof=1) or 0.0)
+                        if _std_r > 0.0 and _std_r == _std_r:
+                            _realized_ann_vol = _std_r * (_ann_n ** 0.5)
                     gate = self.evaluate_portfolio_gate(
                         real_sym,
                         requested_notional_usdt=est_notional,
                         is_reduce_only=False,
                         mark_prices=mark_prices,
+                        realized_ann_vol=_realized_ann_vol,
                         proposed_side=_prop_side,
                         above_principal=_above_prin,
                         allow_pyramid_leverage=_is_pyr_active,
                         slot_key=sym,
+                        daily_drawdown_pct=_daily_dd_pct,
+                        avg_pairwise_corr=_avg_pw_corr,
                     )
                     if not gate.allowed:
                         if is_flat:

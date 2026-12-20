@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import json
 import sqlite3
 from pathlib import Path
@@ -86,7 +88,7 @@ def test_line_bot_natural_replies_and_biometrics_dedup(tmp_path: Path, monkeypat
     replied: list[list[str]] = []
     res_q = handle_line_text_command(
         "今天幣怎麼樣",
-        reply_token="rt_nlp",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="rt_nlp",
         root=tmp_path,
         state_dir=tmp_path,
         replier=lambda _tok, msgs: replied.append(list(msgs)) or {"ok": True},
@@ -99,7 +101,7 @@ def test_line_bot_natural_replies_and_biometrics_dedup(tmp_path: Path, monkeypat
     replied_hi: list[list[str]] = []
     res_hi = handle_line_text_command(
         "哈囉",
-        reply_token="rt_hi",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="rt_hi",
         root=tmp_path,
         state_dir=tmp_path,
         replier=lambda _tok, msgs: replied_hi.append(list(msgs)) or {"ok": True},

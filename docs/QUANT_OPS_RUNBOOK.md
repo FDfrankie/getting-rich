@@ -26,9 +26,9 @@ MANDATORY FIRST READ: AGENTS.md | docs/QUANT_OPS_RUNBOOK.md
    - Strict limits: `<= 8` counted operators (excluding `ts_backfill`, `group_backfill`), `<= 3` unique data fields (excluding grouping fields), `PP Corr < 0.50` (`< 0.30` AC-safe), `Sharpe >= 1.00`, `Turnover 1%-70%`, `simulationMode="FULL"`.
 3. **Fill Empty `pyramid_coverage` Slots & `USA D0` Promotion Gaps**:
    - Read `data_persistence/brain_pending_status.json` (`pyramid_coverage.missing_targets`) and prioritize scarce datasets (`option8/9`, `news12/18`, `socialmedia12`, `shortinterest2/3`, `model51/77/110`, `other455`) and `USA TOP3000 delay=0` (`pv`, `fundamental`). Mandatory `maxTrade="ON"` for `ASI`, `JPN`, `HKG`, `KOR`, `TWN` (+ `CHN`).
-4. **Gold-Safe Zero-Waste & Region/Delay Guardrails (`FE01`–`FE22`)**:
+4. **Gold-Safe Zero-Waste & Region/Delay Guardrails (`FE01`–`FE23`)**:
    - Forbid scientific notation (`1e-6` -> `0.000001`). Gate Expert+/inaccessible operators (`regression_neut`, `tail`, `pasteurize`, `ts_ir`, `ts_max`, `ts_min`, `clamp`, `keep`, `convert`, `scale_down`, `ts_kurtosis`, `ts_theilsen`, `ts_vector_neut`, `ts_vector_proj`) behind `consultant_platform_capabilities.json` (`unlocked_operators`) and `BRAIN_UNLOCK_EXPERT`/`BRAIN_UNLOCK_TAIL`/`BRAIN_UNLOCK_PASTEURIZE`, falling back cleanly to `vector_neut`/`regression_proj`/`winsorize`.
-   - `FE21` rejects `Unit[Universe:1]` fields (`univ*`, `in_universe`, `top_*_grouping_*_clusters`); `FE22` rejects `(region, delay)` invalid fields (`bonus_share_rate` outside `CHN` D1, `bookvalue_ps` in `delay=0` or `CHN/IND/GBR/DEU/AMR`).
+   - `FE21` rejects `Unit[Universe:1]` fields (`univ*`, `in_universe`, `top_*_grouping_*_clusters`); `FE22` rejects `(region, delay)` invalid fields (`bonus_share_rate` outside `CHN` D1, `bookvalue_ps` in `delay=0` or `CHN/IND/GBR/DEU/AMR`); `FE23` rejects top-level `Unit[Group]` endings (`densify`/`bucket`/`group_cartesian_product`/bare group fields).
    - Keep `AI_TUNED_RESCUE` inside `is_rescue` and `_has_protected_job` whitelists in `worldquant_brain/miner_service.py`, and cap `ASI/JPN` AI-pool batch size at `<= 5` to prevent `progress=0.35` Multi-Sim timeouts.
 5. **Submission Hygiene & Full-KB Utilization**:
    - Triage `PENDING > 48h` entries cleanly and query the full FTS5 index via `python scripts/kb_pipeline.py query --q "<keywords>" --kb all --top 8`.

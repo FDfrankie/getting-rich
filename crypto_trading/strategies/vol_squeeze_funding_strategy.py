@@ -109,7 +109,7 @@ class VolSqueezeFundingStrategy(BaseStrategy):
             out["exit_signal"] = np.array([], dtype=np.int8)
             return out
 
-        close_s = pd.to_numeric(out["Close"], errors="coerce").ffill().bfill()
+        close_s = pd.to_numeric(out["Close"], errors="coerce").ffill()
         open_s = pd.to_numeric(out.get("Open", close_s), errors="coerce").fillna(close_s)
         high_s = pd.to_numeric(out.get("High", close_s), errors="coerce").fillna(close_s)
         low_s = pd.to_numeric(out.get("Low", close_s), errors="coerce").fillna(close_s)
@@ -180,7 +180,7 @@ class VolSqueezeFundingStrategy(BaseStrategy):
         btc_ok_short = np.ones(n, dtype=bool)
         if btc_df is not None and len(btc_df) >= 20 and "Close" in btc_df.columns:
             try:
-                btc_c = pd.to_numeric(btc_df["Close"], errors="coerce").reindex(out.index, method="ffill").bfill()
+                btc_c = pd.to_numeric(btc_df["Close"], errors="coerce").reindex(out.index, method="ffill")
                 btc_ema = btc_c.ewm(span=40, adjust=False, min_periods=1).mean()
                 btc_ret = btc_c.pct_change(6).fillna(0.0)
                 btc_ok_long = ((btc_c >= btc_ema * 0.992) | (btc_ret >= -0.015)).to_numpy(dtype=bool)
@@ -195,7 +195,6 @@ class VolSqueezeFundingStrategy(BaseStrategy):
         bb_up_arr = bb_upper.to_numpy(dtype=np.float64)
         bb_lo_arr = bb_lower.to_numpy(dtype=np.float64)
         rel_arr = squeeze_release.to_numpy(dtype=bool)
-        sq_arr = squeeze_on.to_numpy(dtype=bool)
         sq_arr = squeeze_on.to_numpy(dtype=bool)
         vol_ok_arr = vol_expand.to_numpy(dtype=bool)
         body_ok_arr = strong_body.to_numpy(dtype=bool)

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import json
 import sqlite3
 from pathlib import Path
@@ -35,7 +37,7 @@ def test_p468_zero_quota_inbox_empty_and_dedup(tmp_path: Path, monkeypatch) -> N
     replies: list[list[str]] = []
     res_empty = lbh.handle_line_text_command(
         "領取通知",
-        reply_token="rt_empty",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="rt_empty",
         root=tmp_path,
         state_dir=dp,
         replier=lambda _rt, msgs: replies.append(list(msgs)),
@@ -54,7 +56,7 @@ def test_p468_zero_quota_inbox_empty_and_dedup(tmp_path: Path, monkeypatch) -> N
 
     res_full = lbh.handle_line_text_command(
         "inbox",
-        reply_token="rt_full",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="rt_full",
         root=tmp_path,
         state_dir=dp,
         replier=lambda _rt, msgs: replies.append(list(msgs)),
@@ -93,7 +95,7 @@ def test_p468_service_health_and_restart_commands(tmp_path: Path, monkeypatch) -
     replies: list[list[str]] = []
     res_h = lbh.handle_line_text_command(
         "服務體檢",
-        reply_token="rt_h",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="rt_h",
         root=tmp_path,
         state_dir=dp,
         replier=lambda _rt, msgs: replies.append(list(msgs)),
@@ -107,7 +109,7 @@ def test_p468_service_health_and_restart_commands(tmp_path: Path, monkeypatch) -
 
     res_c = lbh.handle_line_text_command(
         "重啟服務 crypto",
-        reply_token="rt_rc",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="rt_rc",
         root=tmp_path,
         state_dir=dp,
         replier=lambda _rt, msgs: replies.append(list(msgs)),

@@ -758,6 +758,38 @@ def _load_brain_cookies_into_session(state_dir: Path) -> requests.Session | None
     return sess if loaded > 0 else None
 
 
+_TEL_REFRESH_LOCK = threading.Lock()
+_TEL_REFRESH_INFLIGHT = False
+
+
+def _launch_bg_account_telemetry_refresh(root: Path, state_dir: Path, session: Any) -> bool:
+    global _TEL_REFRESH_INFLIGHT
+    from worldquant_brain.account_telemetry import refresh_brain_account_telemetry
+
+    with _TEL_REFRESH_LOCK:
+        if _TEL_REFRESH_INFLIGHT:
+            return False
+        _TEL_REFRESH_INFLIGHT = True
+
+    def _run() -> None:
+        global _TEL_REFRESH_INFLIGHT
+        try:
+            refresh_brain_account_telemetry(
+                root=root,
+                state_dir=state_dir,
+                session=session,
+                allow_network=True,
+            )
+        except Exception as exc:
+            _logger.debug("bg account telemetry refresh failed: %s", exc)
+        finally:
+            with _TEL_REFRESH_LOCK:
+                _TEL_REFRESH_INFLIGHT = False
+
+    threading.Thread(target=_run, daemon=True, name="line-status-tel-refresh").start()
+    return True
+
+
 def fetch_brain_earnings_summary(
     state_dir: Path | None = None,
     *,
@@ -793,8 +825,8 @@ def fetch_brain_earnings_summary(
         return {"ok": False, "error": "no_cookies"}
 
     try:
-        r_base = sess.get(f"{BRAIN_BASE_URL}/users/self/activities/base-payment", timeout=10.0)
-        r_other = sess.get(f"{BRAIN_BASE_URL}/users/self/activities/other-payment", timeout=10.0)
+        r_base = sess.get(f"{BRAIN_BASE_URL}/users/self/activities/base-payment", timeout=3.5)
+        r_other = sess.get(f"{BRAIN_BASE_URL}/users/self/activities/other-payment", timeout=3.5)
         base_ok = (r_base.status_code == 200 and bool(r_base.content))
         other_ok = (r_other.status_code == 200 and bool(r_other.content))
         http_diag = f"HTTP {r_base.status_code}/{r_other.status_code}"
@@ -816,7 +848,7 @@ def fetch_brain_earnings_summary(
         summary_keys: list[str] = []
         if base_tot == 0.0 and other_tot == 0.0:
             try:
-                r_sum = sess.get(f"{BRAIN_BASE_URL}/users/self/consultant/summary", timeout=10.0)
+                r_sum = sess.get(f"{BRAIN_BASE_URL}/users/self/consultant/summary", timeout=3.5)
                 if r_sum.status_code == 200 and r_sum.content:
                     j_sum = r_sum.json()
                     if isinstance(j_sum, dict):
@@ -1262,17 +1294,7 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
         allow_network=False,
     )
     if state_dir is not None and _acct_sess is not None and (not _acct_tel.get("live_fetched") or bool(_acct_tel.get("stale"))):
-        def _bg_refresh_tel() -> None:
-            try:
-                refresh_brain_account_telemetry(
-                    root=root,
-                    state_dir=state_dir,
-                    session=_acct_sess,
-                    allow_network=True,
-                )
-            except Exception as exc:
-                _logger.debug("bg account telemetry refresh failed: %s", exc)
-        threading.Thread(target=_bg_refresh_tel, daemon=True, name="line-status-tel-refresh").start()
+        _launch_bg_account_telemetry_refresh(root, state_dir, _acct_sess)
     _acct_line = format_account_progress_line(
         _acct_tel,
         submitted_count=sub_cnt,
@@ -1940,7 +1962,7 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
         if pos_cnt > 0 and gross_notional > 0.0
         else f"持倉 {pos_cnt} 筆{_dust_tag}"
     )
-    free_bal = exch.get("free_balance_usdt", exch.get("session_pnl_usdt", "?"))
+    free_bal = exch.get("free_balance_usdt") if exch.get("free_balance_usdt") is not None else "?"
     hb_cyc = crypto_hb.get("cycle", "?")
     _init_eq = crypto_hb.get("initial_equity_usdt")
     _ex_eq = exch.get("total_equity_usdt")
@@ -1988,17 +2010,7 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
         allow_network=False,
     )
     if state_dir is not None and _acct_sess is not None and (not _acct_tel.get("live_fetched") or bool(_acct_tel.get("stale"))):
-        def _bg_refresh_tel() -> None:
-            try:
-                refresh_brain_account_telemetry(
-                    root=root,
-                    state_dir=state_dir,
-                    session=_acct_sess,
-                    allow_network=True,
-                )
-            except Exception as _srm_exc:
-                _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 1992, _srm_exc)
-        threading.Thread(target=_bg_refresh_tel, daemon=True, name="line-status-tel-refresh").start()
+        _launch_bg_account_telemetry_refresh(root, state_dir, _acct_sess)
     _acct_line = format_account_progress_line(
         _acct_tel,
         submitted_count=pool.get("SUBMITTED", "?"),
@@ -2212,7 +2224,7 @@ def handle_line_text_command(
 ) -> dict[str, Any]:
     """Process a verified LINE user text command."""
     allowed_uid = os.getenv("LINE_USER_ID", "").strip()
-    if allowed_uid and user_id and user_id != allowed_uid:
+    if allowed_uid and user_id != allowed_uid:
         return {"ok": False, "ignored": True, "reason": "UNAUTHORIZED_LINE_USER"}
 
     cmd = " ".join(str(text or "").strip().split())
@@ -2575,8 +2587,11 @@ def process_line_webhook_payload(
         payload = json.loads(raw_body.decode("utf-8"))
     except Exception:
         return 400, {"ok": False, "error": "INVALID_JSON"}
+    if not isinstance(payload, dict):
+        return 400, {"ok": False, "error": "INVALID_JSON"}
 
-    events = payload.get("events") or []
+    raw_events = payload.get("events")
+    events = raw_events if isinstance(raw_events, list) else []
     outcomes: list[dict[str, Any]] = []
     for ev in events:
         if not isinstance(ev, dict):

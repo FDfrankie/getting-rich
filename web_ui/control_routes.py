@@ -242,7 +242,17 @@ class ControlRoutesMixin:
         *,
         extra_headers: list[tuple[str, str]] | None = None,
     ):
-        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        def _sanitize_json_obj(_obj: Any) -> Any:
+            if isinstance(_obj, float):
+                return _obj if math.isfinite(_obj) else None
+            if isinstance(_obj, dict):
+                return {k: _sanitize_json_obj(v) for k, v in _obj.items()}
+            if isinstance(_obj, (list, tuple)):
+                return [_sanitize_json_obj(v) for v in _obj]
+            return _obj
+
+        import math
+        body = json.dumps(_sanitize_json_obj(data), ensure_ascii=False, allow_nan=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")

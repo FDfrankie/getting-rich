@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 from pathlib import Path
 
 
@@ -31,7 +33,7 @@ def test_p364_check_results_command_and_45s_hold(tmp_path: Path) -> None:
     replied: list[list[str]] = []
     res = handle_line_text_command(
         "查結果",
-        reply_token="tok_free",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="tok_free",
         state_dir=tmp_path,
         replier=lambda tok, msgs: replied.append(list(msgs)),
     )
@@ -68,7 +70,7 @@ def test_no_token_reply_only_mode_and_universal_notice_piggyback(tmp_path: Path,
     replied: list[list[str]] = []
     res_cmd = handle_line_text_command(
         "補包清單",
-        reply_token="rt_any",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="rt_any",
         root=tmp_path,
         state_dir=tmp_path,
         replier=lambda tok, msgs: replied.append(list(msgs)) or {"ok": True},
@@ -103,7 +105,7 @@ def test_no_token_reply_only_mode_and_universal_notice_piggyback(tmp_path: Path,
     replied_ok: list[list[str]] = []
     res_ok = handle_line_text_command(
         "ok",
-        reply_token="rt_ok",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="rt_ok",
         root=tmp_path,
         state_dir=tmp_path,
         replier=lambda tok, msgs: replied_ok.append(list(msgs)) or {"ok": True},
@@ -161,7 +163,7 @@ def test_persona_transient_403_recovers_to_201_and_ok_command_claims_pending_url
     with patch("notifications.line_bot_handler.try_claim_pending_persona_from_state", return_value={"ok": True, "message": "✅ Persona 驗證成功！新 Session 已生效"}):
         res_cmd = handle_line_text_command(
             "ok",
-            reply_token="rt_claim",
+            user_id=os.getenv("LINE_USER_ID", ""), reply_token="rt_claim",
             root=tmp_path,
             state_dir=tmp_path,
             replier=lambda _rt, msgs: replied.append(list(msgs)) or {"ok": True},

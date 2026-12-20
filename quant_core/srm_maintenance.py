@@ -88,8 +88,8 @@ def run_srm_maintenance(
         idx_info: dict[str, Any] = {}
         try:
             conn = sqlite3.connect(str(dbp), timeout=3.0)
-            conn.execute("PRAGMA busy_timeout=3000")
             try:
+                conn.execute("PRAGMA busy_timeout=3000")
                 if db_name == "alpha_vault.db":
                     idx_info = ensure_alpha_vault_perf_indexes(conn)
                 row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()

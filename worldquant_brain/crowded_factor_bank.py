@@ -5,14 +5,16 @@ import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_TOKEN_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b(?!\s*\()")
 _STOP_WORDS = {
     "rank", "zscore", "winsorize", "group_rank", "group_zscore", "group_neutralize",
     "ts_decay_linear", "ts_mean", "ts_std_dev", "ts_delta", "ts_rank", "ts_zscore",
-    "ts_corr", "ts_sum", "ts_delay", "vector_neut", "regression_neut", "hump",
+    "ts_corr", "ts_sum", "ts_delay", "ts_backfill", "ts_target_tvr_decay",
+    "vector_neut", "regression_neut", "hump", "vec_avg", "log", "tanh", "bucket", "densify",
     "trade_when", "divide", "subtract", "add", "multiply", "abs", "sign", "signed_power",
     "subindustry", "industry", "sector", "market", "country", "exchange",
     "std", "driver", "gaussian", "uniform", "cauchy", "true", "false", "nan",
+    "lambda_min", "lambda_max", "target_tvr", "rettype", "range", "buckets", "sigma", "filter", "scale",
 }
 
 _CANONICAL_CROWDED_FACTORS: tuple[tuple[str, str, frozenset[str]], ...] = (
@@ -90,7 +92,7 @@ class CrowdedFactorBank:
             if flds and flds == ref_expr_flds:
                 sim = 1.0
             elif flds and flds.issubset(ref_flds):
-                sim = max(jac, 0.75 * float(len(flds)) / float(max(1, len(flds))))
+                sim = max(jac, 0.75 * float(len(flds)) / float(max(1, len(ref_flds))))
             else:
                 sim = jac
             if sim > best_score:

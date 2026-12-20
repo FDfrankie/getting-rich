@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import os
+
 import json
 from pathlib import Path
 
@@ -93,7 +95,7 @@ def test_account_progress_and_elite_list_commands(tmp_path: Path) -> None:
     replies: list[list[str]] = []
     res = lbh.handle_line_text_command(
         "帳號進度",
-        reply_token="rt1",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="rt1",
         root=tmp_path,
         state_dir=dp,
         replier=lambda _rt, msgs: replies.append(msgs),
@@ -106,7 +108,7 @@ def test_account_progress_and_elite_list_commands(tmp_path: Path) -> None:
     replies.clear()
     res2 = lbh.handle_line_text_command(
         "菁英列表",
-        reply_token="rt2",
+        user_id=os.getenv("LINE_USER_ID", ""), reply_token="rt2",
         root=tmp_path,
         state_dir=dp,
         replier=lambda _rt, msgs: replies.append(msgs),
