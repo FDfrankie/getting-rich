@@ -1482,6 +1482,30 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 if self.position_side != "FLAT":
                     self._bars_held += 1
             self._last_bar_ts = curr_bar_ts
+        if self.position_side != "FLAT" and getattr(self, "_entry_bar_ts", None):
+            try:
+                _tf_map = {
+                    "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
+                    "1h": 3600, "2h": 7200, "4h": 14400, "6h": 21600, "12h": 43200, "1d": 86400,
+                }
+                _tf_sec = _tf_map.get(str(getattr(self, "exec_timeframe", "") or "").strip().lower(), 0)
+                if _tf_sec > 0:
+                    _c_dt = curr_bar_ts.to_pydatetime() if hasattr(curr_bar_ts, "to_pydatetime") else (
+                        curr_bar_ts if isinstance(curr_bar_ts, datetime) else datetime.fromisoformat(str(curr_bar_ts).replace("Z", "+00:00"))
+                    )
+                    _e_raw = self._entry_bar_ts
+                    _e_dt = _e_raw.to_pydatetime() if hasattr(_e_raw, "to_pydatetime") else (
+                        _e_raw if isinstance(_e_raw, datetime) else datetime.fromisoformat(str(_e_raw).replace("Z", "+00:00"))
+                    )
+                    if _c_dt.tzinfo is None:
+                        _c_dt = _c_dt.replace(tzinfo=timezone.utc)
+                    if _e_dt.tzinfo is None:
+                        _e_dt = _e_dt.replace(tzinfo=timezone.utc)
+                    _elapsed_bars = int(max(0.0, (_c_dt - _e_dt).total_seconds()) // _tf_sec)
+                    if _elapsed_bars > int(self._bars_held or 0):
+                        self._bars_held = _elapsed_bars
+            except Exception as _bh_exc:
+                _logger.debug("bars_held timestamp reconciliation skipped: %s", _bh_exc)
         if self._bcave_last_bar_ts != curr_bar_ts:
             _prev_bc = float(getattr(self, "_bcave_prev_close", 0.0) or 0.0)
             if _prev_bc <= 0.0 and len(df_strat) >= 2:

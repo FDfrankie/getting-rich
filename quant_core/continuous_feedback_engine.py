@@ -230,6 +230,8 @@ def run_brain_feedback_cycle(
 
     ranked_regions: list[str] = []
     cooled_regions: list[str] = []
+    cooled_region_delays: list[str] = []
+    usa_d0_exempt = False
     deficit_by_region: dict[str, Any] = {}
     total_events_7d = 0
     feedback_corr_rate = 0.0
@@ -242,6 +244,9 @@ def run_brain_feedback_cycle(
             for reg, info in reg_scores.items()
             if isinstance(info, Mapping) and bool(info.get("cooled_down"))
         )
+        cooled_region_delays = [str(x) for x in (w_info.get("cooled_down_region_delays") or [])]
+        usa_info = reg_scores.get("USA") if isinstance(reg_scores.get("USA"), Mapping) else {}
+        usa_d0_exempt = bool(usa_info.get("d0_exempt_from_cooldown"))
         deficit_by_region = dict(w_info.get("deficit_by_region") or {})
         total_events_7d = int(w_info.get("total_events_7d") or 0)
         feedback_corr_rate = _safe_float(w_info.get("feedback_corr_rate"), 0.0)
@@ -289,6 +294,8 @@ def run_brain_feedback_cycle(
         "feedback_corr_rate": round(feedback_corr_rate, 4),
         "ranked_regions": ranked_regions,
         "cooled_down_regions": cooled_regions,
+        "cooled_down_region_delays": cooled_region_delays,
+        "usa_d0_exempt_from_cooldown": bool(usa_d0_exempt),
         "deficit_by_region": deficit_by_region,
     }
 
@@ -417,33 +424,45 @@ def load_symbol_feedback_multiplier(symbol: str, *, state_path: Path | None = No
     if not path.is_file():
         return 1.0
     try:
-        mt = path.stat().st_mtime
+        st = path.stat()
+        mt_key = (st.st_mtime_ns, st.st_size)
         p_str = str(path.resolve())
-        if _MULT_CACHE.get("path") != p_str or _MULT_CACHE.get("mtime") != mt:
+        if _MULT_CACHE.get("path") != p_str or _MULT_CACHE.get("mtime") != mt_key:
             data = _read_json_dict(path)
-            raw_m = (
-                (data.get("crypto") or {}).get("symbol_risk_multipliers")
-                if isinstance(data.get("crypto"), Mapping)
-                else data.get("symbol_risk_multipliers")
-            )
+            crypto_blk = data.get("crypto") if isinstance(data.get("crypto"), Mapping) else data
+            raw_m = crypto_blk.get("symbol_risk_multipliers") if isinstance(crypto_blk, Mapping) else None
+            raw_vol_obj = crypto_blk.get("vol_regime_scale") if isinstance(crypto_blk, Mapping) else None
+            if raw_vol_obj is None or isinstance(raw_vol_obj, bool):
+                vol_scale = 1.0
+            else:
+                try:
+                    raw_vol_scale = float(raw_vol_obj)
+                except (TypeError, ValueError):
+                    raw_vol_scale = 1.0
+                if not math.isfinite(raw_vol_scale):
+                    vol_scale = 1.0
+                else:
+                    vol_scale = max(0.35, min(1.0, raw_vol_scale))
             norm_map: dict[str, float] = {}
             if isinstance(raw_m, Mapping):
                 for k, v in raw_m.items():
-                    vf = _safe_float(v, 1.0)
-                    clamped = max(_MULT_MIN, min(_MULT_MAX, vf))
+                    base_mult = max(_MULT_MIN, min(_MULT_MAX, _safe_float(v, 1.0)))
+                    clamped = round(max(0.35, min(_MULT_MAX, base_mult * vol_scale)), 6)
                     norm_map[_normalize_symbol(str(k))] = clamped
                     norm_map[_compact_symbol(str(k))] = clamped
             _MULT_CACHE["path"] = p_str
-            _MULT_CACHE["mtime"] = mt
+            _MULT_CACHE["mtime"] = mt_key
             _MULT_CACHE["multipliers"] = norm_map
+            _MULT_CACHE["vol_regime_scale"] = vol_scale
         mmap = _MULT_CACHE.get("multipliers") or {}
+        vol_default = float(_MULT_CACHE.get("vol_regime_scale") or 1.0)
         nsym = _normalize_symbol(symbol)
         if nsym in mmap:
             return float(mmap[nsym])
         csym = _compact_symbol(symbol)
         if csym in mmap:
             return float(mmap[csym])
-        return 1.0
+        return round(max(0.35, min(_MULT_MAX, vol_default)), 6)
     except Exception as exc:
         _logger.debug("load_symbol_feedback_multiplier fallback for %s: %s", symbol, exc)
         return 1.0
@@ -501,8 +520,9 @@ def run_continuous_feedback_cycle(
                 )
                 payload["brain"]["post_mortem_repair"] = {
                     "ok": bool(pm_res.get("ok", True)),
-                    "failures_scanned": int(pm_res.get("failures_scanned") or pm_res.get("total_failures") or 0),
-                    "enqueued": int(pm_res.get("enqueued") or 0),
+                    "failures_scanned": int(pm_res.get("sources_scanned") or pm_res.get("failures_scanned") or pm_res.get("total_failures") or 0),
+                    "survivors_count": int(pm_res.get("survivors_count") or 0),
+                    "enqueued": int(pm_res.get("enqueued_changes") or pm_res.get("enqueued") or 0),
                     "updated_at_utc": now_utc,
                 }
             except Exception as _pm_exc:

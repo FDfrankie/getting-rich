@@ -1951,19 +1951,26 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     hb_str = f"Cycle {hb_cyc}" + (f"｜本輪 {float(hb_pnl):+.2f} USDT" if isinstance(hb_pnl, (int, float)) else "")
 
     _ex_inc = exch.get("exchange_income") if isinstance(exch.get("exchange_income"), dict) else {}
-    if int(_ex_inc.get("records_count") or 0) > 0 and _ex_inc.get("net_income_usdt") is not None:
-        _net_inc = float(_ex_inc.get("net_income_usdt") or 0.0)
-        _comm = abs(float(_ex_inc.get("commission_usdt") or 0.0))
-        _fund = float(_ex_inc.get("funding_fee_usdt") or 0.0)
+    def _num_or(_val: Any, _default: float = 0.0) -> float:
+        try:
+            return float(_val) if _val is not None and not isinstance(_val, bool) else _default
+        except (TypeError, ValueError):
+            return _default
+    if int(_num_or(_ex_inc.get("records_count"), 0.0)) > 0 and _ex_inc.get("net_income_usdt") is not None:
+        _net_inc = _num_or(_ex_inc.get("net_income_usdt"), 0.0)
+        _comm = abs(_num_or(_ex_inc.get("commission_usdt"), 0.0))
+        _fund = _num_or(_ex_inc.get("funding_fee_usdt"), 0.0)
+        _sq_pnl = _num_or(sq.get("realized_pnl_usdt"), 0.0)
         crypto_pnl_block = (
             f"• Crypto 已實現淨損益：{_net_inc:+.2f} USDT"
-            f"（交易所近 {int(_ex_inc.get('records_count') or 0)} 筆｜手續費 {_comm:.2f}｜資費 {_fund:+.2f}；"
-            f"本地記帳 {sq.get('total_closes', 0)} 筆/勝率 {sq.get('win_rate_pct', 0.0)}%）"
+            f"（交易所近 {int(_num_or(_ex_inc.get('records_count'), 0.0))} 筆｜手續費 {_comm:.2f}｜資費 {_fund:+.2f}）\n"
+            f"• Crypto 本地記帳淨損益：{_sq_pnl:+.2f} USDT"
+            f"（{sq.get('total_closes', 0)} 筆/勝率 {sq.get('win_rate_pct', 0.0)}%｜手續費 {_num_or(sq.get('total_fees_usdt'), 0.0):.2f}）"
         )
     else:
         crypto_pnl_block = (
-            f"• Crypto 已實現損益：{float(sq.get('realized_pnl_usdt') or 0.0):+.2f} USDT"
-            f"（勝率 {sq.get('win_rate_pct', 0.0)}% / {sq.get('total_closes', 0)} 筆｜手續費 {float(sq.get('total_fees_usdt') or 0.0):.2f}）"
+            f"• Crypto 已實現損益：{_num_or(sq.get('realized_pnl_usdt'), 0.0):+.2f} USDT"
+            f"（勝率 {sq.get('win_rate_pct', 0.0)}% / {sq.get('total_closes', 0)} 筆｜手續費 {_num_or(sq.get('total_fees_usdt'), 0.0):.2f}）"
         )
 
     brain_earn = fetch_brain_earnings_summary(state_dir=state_dir, allow_network=(state_dir is not None))

@@ -594,28 +594,33 @@ def compute_adaptive_region_dataset_weights(
     bps_p = base / "data_persistence" / "brain_pending_status.json"
 
     deficit_by_region: dict[str, int] = {}
+    deficit_by_region_delay: dict[tuple[str, int], int] = {}
     if bps_p.is_file():
         try:
             bps = json.loads(bps_p.read_text(encoding="utf-8", errors="ignore"))
             for mt in ((bps.get("pyramid_coverage") or {}).get("missing_targets") or []):
                 if isinstance(mt, Mapping) and int(mt.get("deficit") or 0) > 0:
                     ru = str(mt.get("region") or "").strip().upper()
+                    dly_m = int(mt.get("delay") if mt.get("delay") is not None else 1)
                     if ru:
                         deficit_by_region[ru] = deficit_by_region.get(ru, 0) + int(mt.get("deficit") or 0)
+                        deficit_by_region_delay[(ru, dly_m)] = deficit_by_region_delay.get((ru, dly_m), 0) + int(mt.get("deficit") or 0)
         except Exception as _exc:
             _logger.debug("Adaptive scheduler failed reading pending status: %s", _exc)
 
     region_stats: dict[str, dict[str, int]] = {}
+    region_delay_stats: dict[tuple[str, int], dict[str, int]] = {}
     combo_stats: dict[tuple[str, str, str], dict[str, int]] = {}
     total_all = 0
     if resolved_db.is_file():
         conn = None
         try:
-            conn = _sq3.connect(str(resolved_db), timeout=5.0)
+            conn = _sq3.connect(f"file:{resolved_db.as_posix()}?mode=ro", uri=True, timeout=5.0)
             days_i = max(1, int(lookback_days))
             rows = conn.execute(
                 """
                 SELECT COALESCE(json_extract(settings_json, '$.region'), 'UNK'),
+                       COALESCE(CAST(json_extract(settings_json, '$.delay') AS INTEGER), 1),
                        COALESCE(dataset_id, 'unknown'),
                        COALESCE(expression, ''),
                        COALESCE(outcome, ''),
@@ -625,17 +630,22 @@ def compute_adaptive_region_dataset_weights(
                 """,
                 (f"-{days_i} days",),
             ).fetchall()
-            for reg_raw, ds_raw, expr_raw, out_raw, reason_raw in rows:
+            for reg_raw, dly_raw, ds_raw, expr_raw, out_raw, reason_raw in rows:
                 ru = str(reg_raw or "UNK").strip().upper() or "UNK"
                 if ru == "UNK":
                     continue
+                try:
+                    dly_i = int(dly_raw) if dly_raw is not None else 1
+                except (TypeError, ValueError):
+                    dly_i = 1
                 ds = str(ds_raw or "unknown").strip().lower() or "unknown"
                 op_fam = _infer_operator_family(expr_raw)
                 out_u = str(out_raw or "").strip().upper()
                 rsn_u = str(reason_raw or "").upper()
                 rs = region_stats.setdefault(ru, {"total": 0, "passed": 0, "near_miss": 0, "rejected": 0, "corr_fail": 0})
+                rds = region_delay_stats.setdefault((ru, dly_i), {"total": 0, "passed": 0, "near_miss": 0, "rejected": 0, "corr_fail": 0})
                 cs = combo_stats.setdefault((ru, ds, op_fam), {"total": 0, "passed": 0, "near_miss": 0, "rejected": 0, "corr_fail": 0})
-                for bucket in (rs, cs):
+                for bucket in (rs, rds, cs):
                     bucket["total"] += 1
                     if out_u in ("PASSED", "SUBMITTED", "ACCEPTED"):
                         bucket["passed"] += 1
@@ -691,10 +701,19 @@ def compute_adaptive_region_dataset_weights(
         theme_bonus = float(_KB_THEME_MULTIPLIER_BONUS.get(ru, 0.15))
         corr_rate = n_corr / float(max(1, n_tot))
         penalty = 0.50 * corr_rate
-        saturated_usa = (ru == "USA") and (n_tot >= 150) and ((n_pass / float(max(1, n_tot))) < 0.01)
-        if saturated_usa:
-            penalty += 0.45 + 0.20 * fb_corr_rate
-        if n_tot >= 80 and n_pass == 0 and n_nm <= 1:
+        rd1 = region_delay_stats.get((ru, 1), {"total": 0, "passed": 0, "near_miss": 0, "rejected": 0, "corr_fail": 0})
+        rd0 = region_delay_stats.get((ru, 0), {"total": 0, "passed": 0, "near_miss": 0, "rejected": 0, "corr_fail": 0})
+        d1_tot = int(rd1["total"])
+        d1_pass = int(rd1["passed"])
+        d0_tot = int(rd0["total"])
+        d0_nm = int(rd0["near_miss"])
+        d0_deficit = int(deficit_by_region_delay.get((ru, 0), 0))
+        d0_exempt = (ru == "USA") and (d0_deficit > 0) and ((d0_tot < 150) or (d0_nm > 0 and d0_tot < 1000))
+        saturated_usa_d1 = (ru == "USA") and (d1_tot >= 150) and ((d1_pass / float(max(1, d1_tot))) < 0.01)
+        saturated_usa = saturated_usa_d1 and (not d0_exempt)
+        if saturated_usa_d1:
+            penalty += 0.25 if d0_exempt else (0.45 + 0.20 * fb_corr_rate)
+        if (not d0_exempt) and n_tot >= 80 and n_pass == 0 and n_nm <= 1:
             penalty += 0.30
         score = max(0.05, round(yield_rate + ucb_bonus + pyramid_bonus + theme_bonus - penalty, 4))
         m_floor, m_target = get_regional_margin_targets(ru)
@@ -703,13 +722,28 @@ def compute_adaptive_region_dataset_weights(
             "yield_rate": round(yield_rate, 4),
             "ucb_bonus": round(ucb_bonus, 4),
             "pyramid_deficit": deficit_val,
+            "d0_pyramid_deficit": d0_deficit,
+            "d0_exempt_from_cooldown": bool(d0_exempt),
             "theme_bonus": theme_bonus,
             "corr_penalty": round(penalty, 4),
-            "cooled_down": bool(saturated_usa or (n_tot >= 80 and n_pass == 0 and n_nm <= 1)),
+            "cooled_down": bool(saturated_usa or ((not d0_exempt) and n_tot >= 80 and n_pass == 0 and n_nm <= 1)),
+            "d1_cooled_down": bool(saturated_usa_d1 or (d1_tot >= 80 and d1_pass == 0 and int(rd1["near_miss"]) <= 1)),
             "margin_floor": m_floor,
             "margin_target": m_target,
             "stats": dict(rs),
         }
+
+    cooled_down_region_delays: list[str] = []
+    for (ru_k, dly_k), rds_k in sorted(region_delay_stats.items()):
+        dtot = int(rds_k["total"])
+        dpass = int(rds_k["passed"])
+        dnm = int(rds_k["near_miss"])
+        sat_k = (ru_k == "USA" and dly_k == 1 and dtot >= 150 and (dpass / float(max(1, dtot))) < 0.01)
+        zero_k = (dtot >= 80 and dpass == 0 and dnm <= 1)
+        if sat_k or zero_k:
+            if ru_k == "USA" and dly_k == 0 and bool((region_scores.get("USA") or {}).get("d0_exempt_from_cooldown")):
+                continue
+            cooled_down_region_delays.append(f"{ru_k}|D{dly_k}")
 
     for (ru, ds, op_fam), cs in combo_stats.items():
         ct = int(cs["total"])
@@ -735,6 +769,7 @@ def compute_adaptive_region_dataset_weights(
         "feedback_corr_rate": round(fb_corr_rate, 4),
         "ranked_regions": ranked_regions,
         "region_scores": region_scores,
+        "cooled_down_region_delays": cooled_down_region_delays,
         "cooldown_combos": cooldown_combos[:40],
         "deficit_by_region": deficit_by_region,
     }
@@ -786,7 +821,7 @@ class AdaptivePyramidFeedbackScheduler:
             seen_regs.add(r)
             meta = scores.get(r) or {}
             sc = float(meta.get("score") or 0.5)
-            cooled = bool(meta.get("cooled_down"))
+            cooled = bool(meta.get("cooled_down") or meta.get("d1_cooled_down"))
             if cooled:
                 cooled_tail.append(r)
             else:

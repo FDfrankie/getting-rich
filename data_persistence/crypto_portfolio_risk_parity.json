@@ -286,5 +286,58 @@
       "equity": 1.78395
     }
   ],
-  "live_order_entry_approved": false
+  "live_order_entry_approved": false,
+  "shadow_leg3_research": {
+    "updated_at_utc": "2026-12-20T14:36:54Z",
+    "candidate": "CS_LOW_VOV_1D",
+    "status": "SHADOW_PAPER_RECOMMENDED",
+    "live_order_entry_approved": false,
+    "universe": "C16_BINANCE_USDTM",
+    "params": {
+      "rv_window_d": 5,
+      "vov_window_d": 15,
+      "rebalance_d": 3,
+      "deadband": 0.02,
+      "neutral": "dollar_neutral"
+    },
+    "metrics_2x_fee": {
+      "net_return_pct": 108.87,
+      "sharpe": 2.188,
+      "max_dd_pct": 7.53,
+      "wf_folds_pos": "4/4"
+    },
+    "cscv_pbo": {
+      "c16_s8": 0.2429,
+      "c16_s16": 0.1552,
+      "holdout7_s16": 0.2175,
+      "alts13_s16": 0.2291,
+      "g9_s16": 0.8625
+    },
+    "daily_corr": {
+      "vs_xrp_vsf_proxy": -0.054,
+      "vs_eth_vt_tsmom": -0.076,
+      "vs_btc_alts": -0.066
+    },
+    "hrp_3leg_vs_2leg_proxy": {
+      "sharpe_2leg": 2.086,
+      "sharpe_3leg": 3.064,
+      "max_dd_2leg_pct": 4.67,
+      "max_dd_3leg_pct": 3.45
+    },
+    "ols_9factor_alpha_bps_day": 11.1,
+    "ols_9factor_t_stat": 3.464,
+    "bootstrap_p_value": 0.0,
+    "caveats": [
+      "DSR(72)=0.7642 < 0.95 on 2y sample",
+      "Requires 16-coin universe (G9-only weakens to Sh=1.065, PBO=0.86)"
+    ],
+    "falsified_families": [
+      "funding_8h_167d_pbo_0.50",
+      "tbr_fade_holdout7_collapse",
+      "ratio_z_mr_pbo_0.586",
+      "ols_resid_mr_pbo_0.714",
+      "lowvol_btc_alt_alias",
+      "bab_btc_alt_alias"
+    ]
+  }
 }

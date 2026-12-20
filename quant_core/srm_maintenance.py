@@ -70,6 +70,7 @@ def run_srm_maintenance(
     runtime_dir: str | Path = r"C:\quant_envs\runtime",
     *,
     log_warn_mb: float = 50.0,
+    wal_warn_mb: float = 32.0,
     out_path: str | Path | None = None,
 ) -> dict[str, Any]:
     sdir = Path(state_dir)
@@ -93,12 +94,21 @@ def run_srm_maintenance(
                     idx_info = ensure_alpha_vault_perf_indexes(conn)
                 row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
                 busy = int(row[0] or 0) if row else 0
-                ckpt_status = "TRUNCATED" if busy == 0 else "BUSY_PARTIAL"
+                if busy == 0:
+                    ckpt_status = "TRUNCATED"
+                else:
+                    try:
+                        conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+                    except sqlite3.Error as _pw_exc:
+                        _logger.debug("PASSIVE checkpoint skipped on %s: %s", db_name, _pw_exc)
+                    ckpt_status = "BUSY_PARTIAL"
             finally:
                 conn.close()
         except sqlite3.Error as exc:
             ckpt_status = f"LOCKED:{type(exc).__name__}"
         wal_after_mb = round(wal_p.stat().st_size / (1024.0 * 1024.0), 3) if wal_p.is_file() else 0.0
+        if ckpt_status == "BUSY_PARTIAL" and wal_after_mb < float(wal_warn_mb):
+            ckpt_status = "BUSY_DEFERRED_OK"
         db_results[db_name] = {
             "exists": True,
             "db_size_mb": round(dbp.stat().st_size / (1024.0 * 1024.0), 2),
@@ -111,17 +121,37 @@ def run_srm_maintenance(
             db_results[db_name]["indexes"] = idx_info
 
     large_logs: list[dict[str, Any]] = []
-    if rdir.is_dir():
-        for lp in sorted(rdir.glob("*.log")):
+    log_dirs = [rdir]
+    if (rdir / "logs").is_dir():
+        log_dirs.append(rdir / "logs")
+    seen_logs: set[str] = set()
+    for ldir in log_dirs:
+        if not ldir.is_dir():
+            continue
+        for lp in sorted(ldir.glob("*.log")):
+            lp_key = str(lp.resolve())
+            if lp_key in seen_logs:
+                continue
+            seen_logs.add(lp_key)
             try:
                 mb = lp.stat().st_size / (1024.0 * 1024.0)
                 if mb >= float(log_warn_mb):
-                    large_logs.append({"name": lp.name, "size_mb": round(mb, 2)})
+                    rel_name = str(lp.relative_to(rdir)).replace("\\", "/")
+                    large_logs.append({"name": rel_name, "size_mb": round(mb, 2)})
             except OSError:
                 continue
 
+    alerts = [f"LARGE_LOG:{x['name']}:{x['size_mb']}MB" for x in large_logs]
+    for _db_n, _db_v in db_results.items():
+        if _db_v.get("exists") and float(_db_v.get("wal_after_mb", 0.0) or 0.0) >= float(wal_warn_mb):
+            alerts.append(f"WAL_HIGH:{_db_n}:{_db_v['wal_after_mb']}MB")
+
     all_ok = all(
-        (not v.get("exists")) or int(v.get("busy", 0) or 0) == 0
+        (not v.get("exists"))
+        or (
+            not str(v.get("checkpoint_status") or "").startswith("LOCKED:")
+            and float(v.get("wal_after_mb", 0.0) or 0.0) < float(wal_warn_mb)
+        )
         for v in db_results.values()
     )
     payload = {
@@ -132,7 +162,7 @@ def run_srm_maintenance(
         "runtime_dir": str(rdir),
         "databases": db_results,
         "large_logs": large_logs,
-        "alerts": [f"LARGE_LOG:{x['name']}:{x['size_mb']}MB" for x in large_logs],
+        "alerts": alerts,
     }
     if out_path is not None:
         op = Path(out_path)

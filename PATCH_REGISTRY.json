@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-20T11:48:30Z",
-  "head_applied_patch": "P505",
-  "next_patch_id": 506,
+  "updated_at_utc": "2026-12-20T14:35:06Z",
+  "head_applied_patch": "P508",
+  "next_patch_id": 509,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v783_clean_quant.json.gz",
     "brain_ai_digest": "BRAIN_官方知識庫與研究紀錄/brain_quant_kb_ai_digest.json",
@@ -386,7 +386,10 @@
     "P502",
     "P503",
     "P504",
-    "P505"
+    "P505",
+    "P506",
+    "P507",
+    "P508"
   ],
   "pending_upgrade": null,
   "notes": "Consolidated P245-P287 + child-cancel split retry + gaussian/2X variants + pending pyramid tags + Crypto 20x leg USD SL & tail-vol guard + v230/v454/v675/v687 + Crypto v67 KB.",
@@ -571,8 +574,8 @@
       "applied_at_utc": "2026-12-19T13:40:00.000000+00:00"
     }
   ],
-  "latest_patch_id": "P505",
-  "last_updated": "2026-12-20T11:48:30Z",
+  "latest_patch_id": "P508",
+  "last_updated": "2026-12-20T14:35:06Z",
   "kb_query_cli": "scripts/kb_pipeline.py",
   "ai_entry_rule": "Read AGENTS.md + docs/AI_DELTA.md first (<400 tokens), docs/QUANT_OPS_RUNBOOK.md when needed, and query KBs via python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",
   "patch_notes": {
@@ -626,7 +629,7 @@
     "P497": "Cold-blooded red-team P0 wiring closure & bleeding stoppage: (1) flipped CROSS_SECTIONAL_STATARB_ENABLED default to false in scripts/headless_crypto_bot.py (stopping non-whitelist BNB/NEAR/UNI/AVAX/ARB/SUI bleeding) and exposed strategy_execution_mode in heartbeat; (2) wired CONTINUOUS_REBALANCE_MAKER (_step_continuous_rebalance + compute_rebalance_order, Maker Post-Only, deadband=0.05, 4.5xATR emergency stop) into crypto_trading/bot_runner.py; (3) unstarved ev_priority_queue.db in worldquant_brain/miner_service.py (guaranteed Priority 0.45 every 3rd turn + homogeneous (region,delay,universe) pop_top_slots in d0_and_ast_engine.py); (4) wired CrowdedFactorBank auto-orthogonalization into AlphaFactoryV2._enqueue_item() and run_post_mortem_auto_repair + run_srm_maintenance into continuous_feedback_engine.py; (5) purged 3 stale .conflict1 files.",
     "P498": "Crypto HRP/Vol-Regime + 9-symbol multi-window/2x-fee/CSCV-PBO audit & BRAIN White-Space Discovery: added compute_hrp_penalized_weights & causal compute_vol_regime_scale to continuous_rebalance_engine.py; completed live loss attribution (-130.55 USDT discrete Taker SL + -14.66 USDT StatArb) and 9-symbol CSCV PBO gate (kept XRP_VSF + ETH_VT corr=0.118 <0.35; SUI/LINK PBO<0.25 watchlist held out for corr>0.35; BNB PBO=0.357 & BTC PBO=0.457 rejected; live_order_entry_approved=false); created worldquant_brain/whitespace_discovery.py + quant_ops_cli.py whitespace-discover injecting 36 verified deficit-region candidates (USA_D0:6, GLB:6, CHN:6, JPN:6, DEU:6, ASI:6) into ev_priority_queue.db; verified SuperAlpha 3 baskets (383 pool); pruned 2 obsolete _staging installers."
   },
-  "updated_at_taipei": "2026-12-20 19:48:30+08:00",
+  "updated_at_taipei": "2026-12-20 22:35:06+08:00",
   "patches": [
     {
       "patch_id": "P471",
