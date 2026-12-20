@@ -592,7 +592,7 @@ class TelemetryReaderMixin:
         locked = [r for r in all_regions if r not in unlocked_set]
 
         pyr_cov = pend.get("pyramid_coverage") if isinstance(pend.get("pyramid_coverage"), dict) else {}
-        master_target = 30
+        master_target = 31
         plat_filled = int(_safe_finite_float(acct.get("pyramid_filled")) or 0)
         plat_total = int(_safe_finite_float(acct.get("pyramid_total")) or 211)
         bp_filled = pyr_cov.get("filled_pyramids")
@@ -648,7 +648,8 @@ class TelemetryReaderMixin:
         dispatched_since_master = 0
         if vault_db_path.exists():
             try:
-                with closing(open_managed_connection(str(vault_db_path))) as conn:
+                import sqlite3 as _sq_wr
+                with closing(_sq_wr.connect(f"file:{vault_db_path.as_posix()}?mode=ro", uri=True, timeout=2.0)) as conn:
                     tables = {
                         str(r[0])
                         for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
@@ -714,6 +715,9 @@ class TelemetryReaderMixin:
             except Exception:
                 telemetry_age_min = None
 
+        _cum_totals = (pend.get("miner_stats_cumulative") or {}).get("totals") if isinstance(pend.get("miner_stats_cumulative"), dict) else {}
+        _cum_done = int(_safe_finite_float((_cum_totals or {}).get("completed")) or _safe_finite_float(miner_stats.get("completed")) or 0)
+        _cum_acc = int(_safe_finite_float((_cum_totals or {}).get("accepted")) or _safe_finite_float(miner_stats.get("accepted")) or 0)
         payload: dict[str, Any] = {
             "success": True,
             "tier": str(acct.get("level") or "GOLD").upper(),
@@ -721,6 +725,9 @@ class TelemetryReaderMixin:
             "updated_at_taipei": str(pend.get("updated_at_taipei") or acct.get("updated_at_taipei") or ""),
             "telemetry_age_min": telemetry_age_min,
             "miner_stale": miner_stale,
+            "daily_accepted_zero_alert": bool(_cum_done >= 50 and _cum_acc == 0),
+            "daily_completed_total": _cum_done,
+            "daily_accepted_total": _cum_acc,
             "regions_total": len(all_regions),
             "regions_unlocked": unlocked,
             "regions_unlocked_count": len(unlocked),
@@ -750,6 +757,7 @@ class TelemetryReaderMixin:
             "power_pool": {
                 "pending_count": int(_safe_finite_float(pend.get("pending_count")) or 0),
                 "superalpha_ready_count": int(_safe_finite_float(pend.get("superalpha_ready_count")) or 0),
+                "superalpha_baskets_count": int(_safe_finite_float(pend.get("superalpha_basket_count")) or 0),
                 "consultant_reserve_count": int(_safe_finite_float(pend.get("consultant_reserve_count")) or 0),
                 "accepted_total": int(_safe_finite_float(miner_stats.get("accepted")) or 0),
                 "submitted_total": int(
@@ -772,8 +780,85 @@ class TelemetryReaderMixin:
                 "drain_per_hour": drain_per_hour,
             },
         }
-        self._war_room_cache = (now_m, payload)
+        with self._TELEMETRY_CACHE_LOCK:
+            self._war_room_cache = (now_m, payload)
         return payload
+
+    def get_srm_system_health(self) -> dict[str, Any]:
+        root = Path(getattr(self, "base_dir", Path(__file__).resolve().parents[1]))
+        dp = root / "data_persistence"
+        state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
+        runtime_dir = Path(os.getenv("QUANT_LOCAL_RUNTIME_DIR") or r"C:\quant_envs\runtime")
+        maint: dict[str, Any] = {}
+        try:
+            mp = dp / "srm_maintenance_status.json"
+            if mp.is_file():
+                raw = json.loads(mp.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(raw, dict):
+                    maint = raw
+        except Exception as exc:
+            _logger.debug("get_srm_system_health maint read skipped: %s", exc)
+        db_wal_mb: dict[str, float] = {}
+        for db_name in ("alpha_vault.db", "system_state.db", "ev_priority_queue.db"):
+            wp = state_dir / f"{db_name}-wal"
+            try:
+                db_wal_mb[db_name] = round(wp.stat().st_size / (1024.0 * 1024.0), 3) if wp.is_file() else 0.0
+            except OSError:
+                db_wal_mb[db_name] = 0.0
+        wd_log = runtime_dir / "logs" / "watchdog_audit.log"
+        wd_age_min: float | None = None
+        if wd_log.is_file():
+            try:
+                wd_age_min = round(max(0.0, (time.time() - wd_log.stat().st_mtime) / 60.0), 1)
+            except OSError:
+                wd_age_min = None
+        wd_state: dict[str, Any] = {}
+        try:
+            wsp = state_dir / "watchdog_restart_state.json"
+            if wsp.is_file():
+                raw_w = json.loads(wsp.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(raw_w, dict):
+                    wd_state = raw_w
+        except Exception as exc:
+            _logger.debug("get_srm_system_health watchdog state read skipped: %s", exc)
+        rclone_st: dict[str, Any] = {}
+        try:
+            rp = state_dir / "rclone_sync_status.json"
+            if rp.is_file():
+                raw_r = json.loads(rp.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(raw_r, dict):
+                    rclone_st = raw_r
+        except Exception as exc:
+            _logger.debug("get_srm_system_health rclone status read skipped: %s", exc)
+        cb_open = 0
+        try:
+            cbp = state_dir / "miner_circuit_breaker.json"
+            if cbp.is_file():
+                cb_raw = json.loads(cbp.read_text(encoding="utf-8", errors="ignore"))
+                subs = cb_raw.get("submodules") if isinstance(cb_raw, dict) else {}
+                if isinstance(subs, dict):
+                    cb_open = sum(1 for v in subs.values() if isinstance(v, dict) and str(v.get("status") or "").upper() == "OPEN")
+        except Exception as exc:
+            _logger.debug("get_srm_system_health cb read skipped: %s", exc)
+        sync_paused = (runtime_dir / "sync_pause.lock").is_file()
+        return {
+            "ok": bool(maint.get("ok", True)) and not sync_paused and int(rclone_st.get("exit_code", 0) or 0) == 0,
+            "watchdog_log_age_min": wd_age_min,
+            "watchdog_stale": bool(wd_age_min is not None and wd_age_min > 15.0),
+            "watchdog_crash_loop_count": int(wd_state.get("crash_loop_count") or 0),
+            "watchdog_backoff_until_utc": wd_state.get("backoff_until_utc"),
+            "sqlite_wal_mb": db_wal_mb,
+            "sqlite_maintenance_ok": bool(maint.get("ok")) if "ok" in maint else None,
+            "sqlite_maintenance_updated_at_utc": str(maint.get("updated_at_utc") or ""),
+            "rclone_sync": {
+                "mode": str(rclone_st.get("mode") or "UNKNOWN"),
+                "exit_code": rclone_st.get("exit_code"),
+                "updated_at_utc": str(rclone_st.get("updated_at_utc") or ""),
+                "pause_lock": sync_paused,
+                "conflict_count": int(rclone_st.get("conflict_count") or 0),
+            },
+            "circuit_breaker_open_count": cb_open,
+        }
 
     def get_crypto_guardrails_telemetry(self) -> dict[str, Any]:
         root = Path(__file__).resolve().parent.parent
@@ -782,10 +867,8 @@ class TelemetryReaderMixin:
         hb = self._read_json_file_safe(dp / "crypto_bot_heartbeat.json")
 
         default_strats = [
-            "DonchianTrend4hStrategy",
-            "FibCondProbKLineStrategy",
-            "ConditionalProbRLStrategy",
-            "CrossSectionalStatArbRunner",
+            "VolSqueezeFundingStrategy",
+            "VolTargetTSMOMStrategy",
         ]
         raw_strats = pnl.get("active_strategies")
         active_strats = (
@@ -983,33 +1066,8 @@ class TelemetryReaderMixin:
 
     @classmethod
     def _ensure_telemetry_indexes(cls, db_path: Path, kind: str) -> None:
-        import sqlite3 as _sq3
-        key = f"{kind}|{db_path.resolve()}"
-        if key in cls._TELEMETRY_INDEX_INIT or not db_path.is_file():
-            return
-        stmts = (
-            ("CREATE INDEX IF NOT EXISTS idx_funnel_updated_at ON funnel_reference_db(updated_at)",)
-            if kind == "brain"
-            else (
-                "CREATE INDEX IF NOT EXISTS idx_orders_exoid ON orders(exchange_order_id)",
-                "CREATE INDEX IF NOT EXISTS idx_idemp_exoid ON idempotent_orders(exchange_order_id)",
-            )
-        )
-        conn = None
-        try:
-            conn = _sq3.connect(str(db_path), timeout=2.0)
-            for s in stmts:
-                conn.execute(s)
-            conn.commit()
-            cls._TELEMETRY_INDEX_INIT.add(key)
-        except Exception as exc:
-            _logger.debug("ensure telemetry indexes skipped (%s): %s", kind, exc)
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception as c_exc:
-                    _logger.debug("ensure telemetry indexes close warning: %s", c_exc)
+        del cls, db_path, kind
+        return None
 
     def get_brain_forensics(self, *, force_refresh: bool = False, cache_ttl_sec: float | None = None) -> dict[str, Any]:
         import sqlite3 as _sq3
@@ -1243,12 +1301,26 @@ class TelemetryReaderMixin:
         try:
             evq_p = state_dir / "ev_priority_queue.db"
             if evq_p.is_file():
-                ev_conn = _sq3.connect(f"file:{evq_p}?mode=ro", uri=True, timeout=2.0)
+                ev_conn = _sq3.connect(f"file:{evq_p.as_posix()}?mode=ro", uri=True, timeout=2.0)
                 try:
                     r_p = ev_conn.execute("SELECT COUNT(*) FROM ev_priority_queue WHERE status = 'PENDING'").fetchone()
                     r_n = ev_conn.execute("SELECT COUNT(*) FROM negative_hypotheses").fetchone()
                     srm_health["ev_queue_pending"] = int(r_p[0] or 0) if r_p else 0
                     srm_health["ev_queue_negative"] = int(r_n[0] or 0) if r_n else 0
+                    ev_cols = {str(r[1]) for r in ev_conn.execute("PRAGMA table_info(ev_priority_queue)").fetchall()}
+                    if "popped_at_utc" in ev_cols:
+                        c_1h = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+                        c_24h = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+                        r_p1 = ev_conn.execute("SELECT COUNT(*) FROM ev_priority_queue WHERE status = 'POPPED' AND popped_at_utc >= ?", (c_1h,)).fetchone()
+                        r_p24 = ev_conn.execute("SELECT COUNT(*) FROM ev_priority_queue WHERE status = 'POPPED' AND popped_at_utc >= ?", (c_24h,)).fetchone()
+                        r_last = ev_conn.execute("SELECT MAX(popped_at_utc) FROM ev_priority_queue WHERE status = 'POPPED'").fetchone()
+                        p1 = int(r_p1[0] or 0) if r_p1 else 0
+                        p24 = int(r_p24[0] or 0) if r_p24 else 0
+                        srm_health["ev_queue_popped_1h"] = p1
+                        srm_health["ev_queue_popped_24h"] = p24
+                        srm_health["ev_queue_drain_per_hour"] = float(p1) if p1 > 0 else round(p24 / 24.0, 2)
+                        srm_health["ev_queue_last_popped_at_utc"] = str((r_last[0] if r_last else "") or "")
+                    srm_health["ev_queue_starved"] = bool(srm_health["ev_queue_pending"] == 0)
                 finally:
                     ev_conn.close()
         except Exception as ev_exc:
@@ -1259,11 +1331,28 @@ class TelemetryReaderMixin:
                 sa_raw = json.loads(sa_p.read_text(encoding="utf-8", errors="ignore"))
                 if isinstance(sa_raw, dict):
                     srm_health["superalpha_baskets_count"] = len(sa_raw.get("baskets") or [])
+                    srm_health["superalpha_ready_count"] = int(sa_raw.get("ready_cohort_count") or 0)
         except Exception as sa_exc:
             _logger.debug("get_brain_forensics superalpha read warning: %s", sa_exc)
+        srm_health["system"] = self.get_srm_system_health()
+        _sur_meta: dict[str, Any] = {}
+        try:
+            sm_p = sur_path.with_suffix(".json")
+            if sm_p.is_file():
+                _sm_raw = json.loads(sm_p.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(_sm_raw, dict):
+                    _sur_meta = _sm_raw
+        except Exception as _sm_exc:
+            _logger.debug("get_brain_forensics surrogate meta read warning: %s", _sm_exc)
+        _cum_tot = (bps.get("miner_stats_cumulative") or {}).get("totals") if isinstance(bps.get("miner_stats_cumulative"), dict) else {}
+        _d_done = int(_safe_finite_float((_cum_tot or {}).get("completed")) or completed_24h)
+        _d_acc = int(_safe_finite_float((_cum_tot or {}).get("accepted")) or accepted_24h)
 
         payload_out = {
             "success": True,
+            "daily_accepted_zero_alert": bool(_d_done >= 50 and _d_acc == 0),
+            "daily_completed_total": _d_done,
+            "daily_accepted_total": _d_acc,
             "pyramid_filled": int(pyr_raw.get("filled_pyramids") or sum(1 for c in pyramid_matrix if c["filled"])),
             "pyramid_total": int(pyr_raw.get("total_blueprint_pyramids") or len(pyramid_matrix) or 31),
             "pyramid_matrix": pyramid_matrix,
@@ -1275,11 +1364,18 @@ class TelemetryReaderMixin:
             "srm_health": srm_health,
             "continuous_feedback": {
                 "updated_at_utc": fb_updated,
-                "recommended_corr_threshold": fb_brain.get("recommended_corr_threshold"),
-                "pass_auc": fb_brain.get("pass_auc"),
-                "corr_auc": fb_brain.get("corr_auc"),
-                "val_corr_recall": fb_brain.get("val_corr_recall"),
-                "val_pass_fp_rate": fb_brain.get("val_pass_fp_rate"),
+                "recommended_corr_threshold": fb_brain.get("recommended_corr_threshold", _sur_meta.get("recommended_corr_threshold")),
+                "pass_auc": fb_brain.get("pass_auc", _sur_meta.get("pass_auc")),
+                "pass_brier": fb_brain.get("pass_brier", _sur_meta.get("pass_brier")),
+                "pass_ece": fb_brain.get("pass_ece", _sur_meta.get("pass_ece")),
+                "pass_p_at_20": fb_brain.get("pass_p_at_20", _sur_meta.get("pass_p_at_20")),
+                "corr_auc": fb_brain.get("corr_auc", _sur_meta.get("corr_auc")),
+                "corr_brier": fb_brain.get("corr_brier", _sur_meta.get("corr_brier")),
+                "corr_ece": fb_brain.get("corr_ece", _sur_meta.get("corr_ece")),
+                "corr_p_at_20": fb_brain.get("corr_p_at_20", _sur_meta.get("corr_p_at_20")),
+                "corr_model_conditional": bool(fb_brain.get("corr_model_conditional", _sur_meta.get("corr_model_conditional", False))),
+                "val_corr_recall": fb_brain.get("val_corr_recall", (_sur_meta.get("corr_calibration") or {}).get("val_corr_recall")),
+                "val_pass_fp_rate": fb_brain.get("val_pass_fp_rate", (_sur_meta.get("corr_calibration") or {}).get("val_pass_fp_rate")),
                 "cooled_down_regions": list(fb_brain.get("cooled_down_regions") or []),
             },
             "updated_at_taipei": str(bps.get("updated_at_taipei") or ""),
@@ -1409,15 +1505,57 @@ class TelemetryReaderMixin:
                     is_sub = is_top.get("implementation_shortfall") if isinstance(is_top.get("implementation_shortfall"), dict) else {}
                     exec_drift = {
                         "matched_orders": int(is_top.get("matched_orders") or 0),
+                        "nonzero_drift_orders": int(is_top.get("nonzero_drift_orders") or 0),
                         "avg_fee_bps": float(is_top.get("avg_fee_bps") or 0.0),
                         "is_mean_bps": float(is_sub.get("mean_bps") or 0.0),
                         "is_p95_bps": float(is_sub.get("p95_bps") or 0.0),
+                        "total_exec_drag_bps": float(is_top.get("total_exec_drag_bps") or 0.0),
+                        "by_order_type": dict(is_top.get("by_order_type") or {}),
                         "alerts": list(is_top.get("alerts") or []),
+                        "updated_at_utc": str(is_top.get("updated_at_utc") or dr_raw.get("updated_at_utc") or ""),
                     }
         except Exception as dr_exc:
             _logger.debug("get_crypto_portfolio_overview execution_drift read warning: %s", dr_exc)
 
+        hb_raw: dict[str, Any] = {}
+        try:
+            hb_p = dp / "crypto_bot_heartbeat.json"
+            if hb_p.is_file():
+                _hb_obj = json.loads(hb_p.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(_hb_obj, dict):
+                    hb_raw = _hb_obj
+        except Exception as _hb_exc:
+            _logger.debug("get_crypto_portfolio_overview heartbeat read warning: %s", _hb_exc)
         profiles = list(approved.get("profiles") or [])
+        monitored_syms = {str(p.get("symbol") or "").upper().replace("/", "") for p in profiles if isinstance(p, dict)}
+        ex_open_pos = list(((pnl_st.get("exchange") or {}).get("open_positions") or [])) if isinstance(pnl_st.get("exchange"), dict) else []
+        orphan_syms: list[str] = []
+        orphan_notional = 0.0
+        for _op in ex_open_pos:
+            if not isinstance(_op, dict):
+                continue
+            _osym = str(_op.get("symbol") or "").upper().replace("/", "").split(":")[0]
+            if _osym and monitored_syms and _osym not in monitored_syms:
+                orphan_syms.append(str(_op.get("symbol") or _osym))
+                _sz = abs(_safe_finite_float(_op.get("size") or _op.get("contracts")) or 0.0)
+                _px = _safe_finite_float(_op.get("mark_price") or _op.get("entry_price")) or 0.0
+                orphan_notional += _sz * _px
+        cont_reb: list[dict[str, Any]] = []
+        for _sr in (hb_raw.get("symbols") or []):
+            if not isinstance(_sr, dict):
+                continue
+            if str(_sr.get("strategy_execution_mode") or "").upper() == "CONTINUOUS_REBALANCE_MAKER" or ("target_weight" in _sr):
+                cont_reb.append({
+                    "symbol": str(_sr.get("symbol") or ""),
+                    "strategy": str(_sr.get("strategy") or ""),
+                    "strategy_execution_mode": str(_sr.get("strategy_execution_mode") or ""),
+                    "current_weight": _sr.get("current_weight"),
+                    "target_weight": _sr.get("target_weight"),
+                    "delta_weight": _sr.get("delta_weight"),
+                    "deadband": _sr.get("deadband"),
+                    "last_rebalance_action": str(_sr.get("last_rebalance_action") or ""),
+                    "emergency_stop_pct": _sr.get("emergency_stop_pct"),
+                })
         payload_out = {
             "success": True,
             "live_order_entry_approved": bool(approved.get("live_order_entry_approved", False)),
@@ -1426,13 +1564,23 @@ class TelemetryReaderMixin:
             "pairwise_correlation": corr.get("pairwise_correlation") or {},
             "portfolio_summary": corr.get("portfolio_summary") or {},
             "execution_drift": exec_drift,
+            "continuous_rebalance": cont_reb,
+            "orphan_positions": {
+                "orphan_count": len(orphan_syms),
+                "orphan_notional_usdt": round(orphan_notional, 2),
+                "orphan_symbols": orphan_syms,
+            },
             "continuous_feedback": {
                 "updated_at_utc": str(fb_state.get("updated_at_utc") or ""),
                 "symbol_risk_multipliers": dict(fb_crypto.get("symbol_risk_multipliers") or {}),
                 "risk_parity_symbol_weights": dict(fb_crypto.get("risk_parity_symbol_weights") or {}),
+                "hrp_weights": dict(fb_crypto.get("hrp_weights") or {}),
+                "vol_regime_scale": fb_crypto.get("vol_regime_scale"),
                 "portfolio_sharpe": fb_crypto.get("portfolio_sharpe"),
+                "portfolio_sharpe_2x": fb_crypto.get("portfolio_sharpe_2x"),
                 "portfolio_max_dd_pct": fb_crypto.get("portfolio_max_dd_pct"),
                 "daily_corr": fb_crypto.get("daily_corr"),
+                "orthogonal_research_verdict": str(fb_crypto.get("orthogonal_research_verdict") or ""),
             },
             "reconciliation": {
                 "in_sync": live_mismatches == 0,

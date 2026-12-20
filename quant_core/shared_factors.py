@@ -30,7 +30,6 @@ def _to_numeric_clean(obj: pd.Series | pd.DataFrame | None) -> pd.Series | pd.Da
 
 
 def _safe_window(window: int | float, *, min_w: int, default: int) -> int:
-    # P288: reject bool window and catch OverflowError
     if isinstance(window, bool):
         return default
     try:
@@ -47,7 +46,6 @@ def signed_amihud(
 ) -> pd.Series | pd.DataFrame:
     """Strictly causal Signed Amihud illiquidity: sign(ret) * |ret| / (close * volume + eps)."""
     w = _safe_window(window, min_w=1, default=20)
-    # P288: coerce dirty/object inputs safely via pd.to_numeric
     _p379_marker = "P379_SHARED_FACTORS_ASSET_DUP_GUARD"
     _p386_amihud_marker = "P386_SHARED_FACTORS_AMIHUD_EMPTY_GUARD"
     if close is None or volume is None:

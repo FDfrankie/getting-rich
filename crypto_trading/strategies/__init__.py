@@ -39,6 +39,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str, bool]] = {
     "CrossSectionalCryptoAlpha": ("crypto_trading.strategies.cross_sectional_crypto_alpha", "CrossSectionalCryptoAlpha", False),
     "ConditionalProbRLStrategy": ("crypto_trading.strategies.conditional_prob_rl_strategy", "ConditionalProbRLStrategy", False),
     "VolSqueezeFundingStrategy": ("crypto_trading.strategies.vol_squeeze_funding_strategy", "VolSqueezeFundingStrategy", False),
+    "VolTargetTSMOMStrategy": ("crypto_trading.strategies.vol_target_tsmom_strategy", "VolTargetTSMOMStrategy", False),
     "ConditionalProbTechStrategy": ("crypto_trading.strategies.conditional_prob_strategy", "ConditionalProbTechStrategy", False),
     "MomentumBreakoutStrategy": ("crypto_trading.strategies.momentum_breakout", "MomentumBreakoutStrategy", False),
     "StatisticalArbitrageStrategy": ("crypto_trading.strategies.statistical_arbitrage", "StatisticalArbitrageStrategy", False),
@@ -54,6 +55,7 @@ ACTIVE_STRATEGIES: tuple[str, ...] = (
     "CrossSectionalCryptoAlpha",
     "ConditionalProbRLStrategy",
     "VolSqueezeFundingStrategy",
+    "VolTargetTSMOMStrategy",
 )
 
 ARCHIVED_STRATEGIES: tuple[str, ...] = (

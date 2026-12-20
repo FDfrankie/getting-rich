@@ -1599,6 +1599,20 @@ class BrainSubmitAPIMixin:
                       AND created_at < datetime('now', '-2 days')
                     """
                 )
+            if _has_cc_tbl:
+                conn.execute(
+                    """
+                    UPDATE brain_candidate_pool
+                    SET status = 'FAILED_CORR'
+                    WHERE status = 'LOW_VF_STANDBY'
+                      AND sharpe >= 1.58
+                      AND fitness >= 1.00
+                      AND alpha_id IN (
+                          SELECT alpha_id FROM brain_alpha_corr_cache
+                          WHERE ABS(COALESCE(prod_corr, 0.0)) >= 0.70 OR ABS(COALESCE(local_self_corr, 0.0)) >= 0.70
+                      )
+                    """
+                )
             conn.execute(
                 f"""
                 UPDATE brain_candidate_pool

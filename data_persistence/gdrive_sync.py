@@ -380,6 +380,21 @@ class LocalPersistenceService:
         except Exception as e:
             print(f"[!] 記錄訂單失敗: {e}")
 
+    def has_order(self, exchange_order_id: str) -> bool:
+        oid = str(exchange_order_id or "").strip()
+        if not oid:
+            return False
+        try:
+            with closing(self.get_connection()) as conn:
+                row = conn.execute(
+                    "SELECT 1 FROM orders WHERE exchange_order_id = ? LIMIT 1",
+                    (oid,),
+                ).fetchone()
+                return row is not None
+        except Exception as exc:
+            logging.getLogger(__name__).debug("has_order check skipped for %s: %s", oid, exc)
+            return False
+
     def update_position(
         self,
         symbol: str,

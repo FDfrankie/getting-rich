@@ -88,24 +88,24 @@ def test_ast_family_pruner_and_similarity() -> None:
 
 def test_superalpha_basket_builder_and_ev_queue(tmp_path: Path) -> None:
     vault = {
-        "consultant_reserve": [
+        "consultant_reserve": [],
+        "submitted": [
             {
                 "alpha_id": f"a_{i}",
                 "expression": f"winsorize(zscore(field_{i} / field_{i + 10}), std=3.0)",
                 "sharpe": 2.0 + 0.1 * i,
                 "fitness": 1.2 + 0.05 * i,
                 "turnover": 0.18 + 0.01 * i,
-                "settings": {"region": ["USA", "EUR", "IND", "JPN"][i % 4], "delay": 1},
+                "settings": {"region": "USA", "universe": "TOP3000", "delay": 1},
             }
-            for i in range(12)
+            for i in range(20)
         ],
-        "submitted": [],
         "bronze_submittable_worst_first": [],
     }
     vp = tmp_path / "vault.json"
     out_p = tmp_path / "baskets.json"
     vp.write_text(json.dumps(vault), encoding="utf-8", newline="\n")
-    res = build_superalpha_basket_candidates(vp, out_path=out_p, basket_size=6, num_baskets=2, max_weight=0.25)
+    res = build_superalpha_basket_candidates(vp, out_path=out_p, basket_size=10, num_baskets=2, max_weight=0.25)
     assert out_p.is_file()
     assert len(res["baskets"]) == 2
     assert all(m["weight"] <= 0.2501 for m in res["baskets"][0]["members"])

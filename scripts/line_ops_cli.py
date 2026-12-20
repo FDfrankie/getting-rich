@@ -573,6 +573,11 @@ def run_tunnel() -> int:
                     snap = dict(_TUNNEL_STATE)
                 _persist_state(state_dir, snap)
                 print("[LINE_TUNNEL] Recycling unresponsive tunnel...", flush=True)
+                try:
+                    from notifications.line_notifier import record_pending_line_notice
+                    record_pending_line_notice(state_dir, f"LINE 隧道無回應已自動重啟 ({provider_state.get('provider', '?')})", category="tunnel_recycle")
+                except Exception as _tn_exc:
+                    print(f"[LINE_TUNNEL] pending notice skipped: {_tn_exc}", flush=True)
                 _terminate_child(child)
                 consec_fails = 0
 
@@ -691,7 +696,7 @@ def run_tunnel() -> int:
 
             sync_fail_count = 0
             while not p_stop.is_set() and not stop_event.is_set() and proc_ref.poll() is None:
-                load_quant_dotenv(BASE_DIR, override=False)
+                load_quant_dotenv(BASE_DIR, override=True)
                 tok = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "").strip()
                 res = sync_line_webhook_endpoint(webhook_url, tok, retries=8, retry_delay=4.0, stop_event=p_stop)
                 with _STATE_LOCK:

@@ -352,7 +352,7 @@ def apply_stepwise_cauchy_fwer_gate(
         if not math.isfinite(sh):
             continue
         z = sh * scale
-        pval = max(1e-15, min(1.0 - 1e-15, math.erfc(z)))
+        pval = max(1e-15, min(1.0 - 1e-3, 0.5 * math.erfc(z)))
         indexed_pvals.append((idx, pval))
     if not indexed_pvals:
         return out
@@ -379,7 +379,7 @@ def _load_blocked_region_skeletons(vault_db_path: str | Path) -> set[tuple[str, 
             if "funnel_reference_db" in tbls:
                 for expr, skel, sjson in conn.execute(
                     "SELECT expression, skeleton, settings_json FROM funnel_reference_db "
-                    "WHERE UPPER(outcome) IN ('SUBMITTED', 'FAILED_CORR', 'SUBMIT_FAILED') "
+                    "WHERE outcome IN ('SUBMITTED', 'FAILED_CORR', 'SUBMIT_FAILED') "
                     "ORDER BY rowid DESC LIMIT 1500"
                 ).fetchall():
                     reg = "USA"
@@ -949,6 +949,42 @@ def _load_submitted_vault_alphas(db_path: Path, *, ttl_sec: float = 0.0) -> list
                         "SELECT name FROM sqlite_master WHERE type='table'"
                     ).fetchall()
                 }
+                if "qualified_alpha_archive" in tbls:
+                    q_cols = {
+                        r[1]
+                        for r in conn.execute(
+                            "PRAGMA table_info(qualified_alpha_archive)"
+                        ).fetchall()
+                    }
+                    q_ds_expr = "dataset_id" if "dataset_id" in q_cols else "''"
+                    q_sett_expr = "settings_json" if "settings_json" in q_cols else "'{}'"
+                    q_expr_col = "expression" if "expression" in q_cols else "''"
+                    q_id_col = "alpha_id" if "alpha_id" in q_cols else "''"
+                    seen_sub_ids: set[str] = set()
+                    for s_id, s_ds, s_json, s_expr in conn.execute(
+                        f"SELECT {q_id_col}, {q_ds_expr}, {q_sett_expr}, {q_expr_col} FROM qualified_alpha_archive WHERE UPPER(COALESCE(submit_status, '')) = 'SUBMITTED'"
+                    ).fetchall():
+                        try:
+                            s_sett = json.loads(s_json or "{}") if s_json else {}
+                        except Exception:
+                            s_sett = {}
+                        if not isinstance(s_sett, dict):
+                            s_sett = {}
+                        sid = str(s_id or "").strip()
+                        if sid:
+                            seen_sub_ids.add(sid)
+                        rows.append(
+                            {
+                                "alpha_id": sid,
+                                "region": str(s_sett.get("region") or "USA").strip().upper() or "USA",
+                                "delay": s_sett.get("delay", 1),
+                                "dataset_id": str(s_ds or ""),
+                                "expression": str(s_expr or ""),
+                                "settings": s_sett,
+                            }
+                        )
+                else:
+                    seen_sub_ids = set()
                 if "brain_candidate_pool" in tbls:
                     cols = {
                         r[1]
@@ -959,9 +995,13 @@ def _load_submitted_vault_alphas(db_path: Path, *, ttl_sec: float = 0.0) -> list
                     ds_expr = "dataset_id" if "dataset_id" in cols else "''"
                     sett_expr = "settings_json" if "settings_json" in cols else "'{}'"
                     expr_col = "expression" if "expression" in cols else ("regular" if "regular" in cols else "''")
-                    for s_ds, s_json, s_expr in conn.execute(
-                        f"SELECT {ds_expr}, {sett_expr}, {expr_col} FROM brain_candidate_pool WHERE UPPER(COALESCE(status, '')) = 'SUBMITTED'"
+                    id_col = "alpha_id" if "alpha_id" in cols else "''"
+                    for s_id, s_ds, s_json, s_expr in conn.execute(
+                        f"SELECT {id_col}, {ds_expr}, {sett_expr}, {expr_col} FROM brain_candidate_pool WHERE UPPER(COALESCE(status, '')) = 'SUBMITTED'"
                     ).fetchall():
+                        sid = str(s_id or "").strip()
+                        if sid and sid in seen_sub_ids:
+                            continue
                         try:
                             s_sett = json.loads(s_json or "{}") if s_json else {}
                         except Exception:
@@ -970,6 +1010,7 @@ def _load_submitted_vault_alphas(db_path: Path, *, ttl_sec: float = 0.0) -> list
                             s_sett = {}
                         rows.append(
                             {
+                                "alpha_id": sid,
                                 "region": str(s_sett.get("region") or "USA").strip().upper() or "USA",
                                 "delay": s_sett.get("delay", 1),
                                 "dataset_id": str(s_ds or ""),
@@ -1264,7 +1305,18 @@ def sync_vault_snapshot_to_drive(
     _basket_plan_file = status_path.parent / "superalpha_basket_plan.json"
     if not _basket_plan_file.exists():
         _basket_plan_file = BASE_DIR / "data_persistence" / "superalpha_basket_plan.json"
-    if _basket_plan_file.exists():
+    _sa_cand_file = status_path.parent / "superalpha_basket_candidates.json"
+    if not _sa_cand_file.exists():
+        _sa_cand_file = BASE_DIR / "data_persistence" / "superalpha_basket_candidates.json"
+    if _sa_cand_file.exists():
+        try:
+            _sa_obj = json.loads(_sa_cand_file.read_text(encoding="utf-8"))
+            if isinstance(_sa_obj, dict) and int(_sa_obj.get("schema_version") or 1) >= 2:
+                _superalpha_basket_count = len(_sa_obj.get("baskets") or [])
+                _superalpha_ready_count = int(_sa_obj.get("ready_cohort_count") or 0)
+        except Exception as _sa_exc:
+            _logger.debug("superalpha_basket_candidates read skipped: %s", _sa_exc)
+    elif _basket_plan_file.exists():
         try:
             _b_obj = json.loads(_basket_plan_file.read_text(encoding="utf-8"))
             if isinstance(_b_obj, dict):
@@ -3186,7 +3238,7 @@ def run_headless_miner(
                         except Exception as _fd_exc:
                             _logger.debug("ai_tuned_pool fast_drain check skipped: %s", _fd_exc)
                             _p434_fast_drain = False
-                        _p443_ai_priority_only = str(os.getenv("BRAIN_AI_POOL_PRIORITY_ONLY", "1") or "1").strip().lower() not in ("0", "false", "no", "off")
+                        _p443_ai_priority_only = str(os.getenv("BRAIN_AI_POOL_PRIORITY_ONLY", "0") or "0").strip().lower() not in ("0", "false", "no", "off")
                         _p443_tag = "P443_AI_POOL_PRIORITY_AND_STAGE2_PROMOTE_FIRST"
                         _ = _p443_tag
                         if not batch and stage2_full_promote_queue and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"]):
@@ -3227,19 +3279,36 @@ def run_headless_miner(
                                     batch = _db_s2_b
                             except Exception as _s2_p443_exc:
                                 _logger.debug("P443 DB STAGE2_FULL_PROMOTE pop skipped: %s", _s2_p443_exc)
-                        _p426_env_streak = int(os.getenv("BRAIN_AI_STREAK_CAP", "16") or "16")
-                        _p420_ai_streak_cap = max(24, _p426_env_streak) if _p434_fast_drain else (max(8, _p426_env_streak) if _has_fresh_ai_batch else max(6, _p426_env_streak // 2))
+                        _p426_env_streak = int(os.getenv("BRAIN_AI_STREAK_CAP", "3") or "3")
+                        _p420_ai_streak_cap = max(2, min(4, _p426_env_streak)) if _p434_fast_drain else max(1, min(3, _p426_env_streak))
                         _p420_boost_tag = "P420_AI_STREAK_BOOST"
                         _ = _p420_boost_tag
                         _p426_full_slots_busy = (_active_full_count >= _max_full_inflight) and (not _daily_sim_guard["conserve_mode"])
                         _p434_drain_old_enabled = str(os.getenv("BRAIN_AI_POOL_DRAIN_OLD", "1") or "1").strip().lower() not in ("0", "false", "no", "off")
                         _p426_drain_old_turn = ((_dispatched_turn % 2 == 1) if _p434_fast_drain else (_dispatched_turn % 3 == 2)) and _p434_drain_old_enabled
+                        if not batch and (not _daily_sim_guard["conserve_mode"]) and _afv2_holder.get("engine") is not None and _has_pending_full_promo:
+                            try:
+                                _af_cat_p = _afv2_holder.get("catalog") or {}
+                                _cur_freg_p = str(funnel.base_settings.get("region") or "USA").strip().upper() or "USA"
+                                if datasets_fields and not _af_cat_p.get(_cur_freg_p):
+                                    _af_cat_p[_cur_freg_p] = dict(datasets_fields)
+                                _af_promo_b = _afv2_holder["engine"].next_batch(
+                                    _af_cat_p,
+                                    batch_size=eff_batch,
+                                    flush_partial_full=True,
+                                    allow_full=True,
+                                )
+                                if _af_promo_b:
+                                    batch = _af_promo_b
+                                    _producer_rr["ai_streak"] = 0
+                            except Exception as _af_promo_exc:
+                                _logger.debug("P499 AFV2 priority FULL_PROMOTE pop skipped: %s", _af_promo_exc)
                         _allow_ai_tuned_turn = (
                             (datasets is None)
                             if _p443_ai_priority_only
                             else (
                                 (datasets is None)
-                                and ((not _has_pending_full_promo) or _has_fresh_ai_batch or _p426_full_slots_busy or _p434_fast_drain)
+                                and (not _has_pending_full_promo)
                                 and (_producer_rr["ai_streak"] < _p420_ai_streak_cap)
                                 and ((_dispatched_turn % 2 == 0) or _has_fresh_ai_batch or _p426_full_slots_busy or _p434_fast_drain or _daily_sim_guard["conserve_mode"])
                             )
@@ -3267,7 +3336,7 @@ def run_headless_miner(
                                 from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
                                 _cold_ai_regs: list[str] = []
                                 _ai_glob_cold = False
-                                if (not _daily_sim_guard["conserve_mode"]) and (not _p434_fast_drain):
+                                if (not _daily_sim_guard["conserve_mode"]) and (not _p443_ai_priority_only):
                                     try:
                                         with managed_connection(str(vault.db_path), timeout=2.0, readonly=True) as _aic_conn:
                                             _g_ai = _aic_conn.execute(
@@ -3303,11 +3372,13 @@ def run_headless_miner(
                                     _logger.debug("Adaptive cold-region merge warning: %s", _ad_exc)
                                 _ai_safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
                                 _ai_batch_cap = max(min(eff_batch, 10), _ai_safe_cap) if (_p434_fast_drain or _p443_ai_priority_only) else max(min(eff_batch, 10), min(eff_batch, _ai_safe_cap))
-                                if _p443_ai_priority_only or _p434_fast_drain or _has_fresh_ai_batch or (not _ai_glob_cold) or (_dispatched_turn % 16 == 15):
-                                    if _p443_ai_priority_only or _dispatched_turn % 16 == 15:
+                                if _p443_ai_priority_only or (not _ai_glob_cold) or (_dispatched_turn % 16 == 15):
+                                    if _p443_ai_priority_only:
                                         _eff_ai_excl: list[str] = []
+                                    elif _dispatched_turn % 16 == 15:
+                                        _eff_ai_excl = list(_cold_ai_regs)
                                     elif _p434_fast_drain or _p426_drain_old_turn:
-                                        _eff_ai_excl = list(_adaptive_cooled_regs)
+                                        _eff_ai_excl = list(dict.fromkeys(list(_adaptive_cooled_regs) + list(_cold_ai_regs)))
                                     else:
                                         _eff_ai_excl = list(_cold_ai_regs)
                                     _ai_tuned_b = load_ai_tuned_pool_batch(

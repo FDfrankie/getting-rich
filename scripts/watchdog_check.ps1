@@ -56,8 +56,24 @@ function Write-JsonAtomic([string]$path, $obj) {
 }
 
 function Send-WebhookAlert([string]$title, [string]$content) {
+    if ($isDryRun) { return }
+    $alertKey = ($title + "|" + $content).GetHashCode()
+    $dedupFile = Join-Path $localStateDir "watchdog_alert_dedup.json"
+    $nowUtc = [DateTimeOffset]::UtcNow
+    try {
+        if (Test-Path $dedupFile) {
+            $dd = Get-Content -Path $dedupFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($dd.key -eq "$alertKey") {
+                $lastDt = Parse-UtcTimestamp ([string]$dd.sent_at_utc)
+                if ($null -ne $lastDt -and ($nowUtc - $lastDt).TotalMinutes -lt 30) {
+                    return
+                }
+            }
+        }
+        Write-JsonAtomic $dedupFile @{ key = "$alertKey"; sent_at_utc = $nowUtc.ToString("yyyy-MM-ddTHH:mm:ssZ"); title = $title }
+    } catch {}
     $url = $env:ALERT_WEBHOOK_URL
-    if ([string]::IsNullOrWhiteSpace($url) -or $isDryRun) { return }
+    if ([string]::IsNullOrWhiteSpace($url)) { return }
     try {
         $text = "**$title**`n$content"
         if ($text.Length -gt 1900) { $text = $text.Substring(0, 1900) }
@@ -183,7 +199,10 @@ try {
             }
         }
         $p462Tag = "P462_BRAIN_MINER_STALE_HEARTBEAT_MONITOR"
-        $brainStatusFile = "$dir\data_persistence\brain_pending_status.json"
+        $brainStatusFile = Join-Path $localStateDir "brain_pending_status.json"
+        if (-not (Test-Path $brainStatusFile)) {
+            $brainStatusFile = "$dir\data_persistence\brain_pending_status.json"
+        }
         if (-not $isDryRun -and (Test-Path $brainStatusFile) -and $null -ne $activeProc.CreationDate) {
             $brainCooldownActive = $false
             if (Test-Path $authStatePath) {
@@ -199,12 +218,13 @@ try {
             if (-not $brainCooldownActive) {
                 $brainStatusAge = ((Get-Date) - (Get-Item $brainStatusFile).LastWriteTime).TotalSeconds
                 $minerUptimeSec = ((Get-Date) - $activeProc.CreationDate).TotalSeconds
-                if ($brainStatusAge -gt 2700 -and $minerUptimeSec -gt 600) {
-                    Write-Audit "P462_STALE_BRAIN_MINER brain_pending_status.json (age=$([int]$brainStatusAge)s > 2700s, uptime=$([int]$minerUptimeSec)s) -> recycling hung Quant_BrainMiner"
+                if ($brainStatusAge -gt 1800 -and $minerUptimeSec -gt 600) {
+                    Write-Audit "P462_STALE_BRAIN_MINER brain_pending_status.json (age=$([int]$brainStatusAge)s > 1800s, uptime=$([int]$minerUptimeSec)s) -> recycling hung Quant_BrainMiner"
                     $minerProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
                     Start-Sleep -Seconds 2
                     Start-ScheduledTask -TaskName "Quant_BrainMiner" -ErrorAction SilentlyContinue
                     Write-Audit "RESTARTED Quant_BrainMiner (P462 stale heartbeat recovery)"
+                    Send-WebhookAlert "[WARN] WATCHDOG_BRAIN_RECYCLE" "Quant_BrainMiner recycled (stale $([int]$brainStatusAge)s > 1800s)"
                 }
             }
         }
@@ -460,29 +480,70 @@ if (-not $isDryRun) {
             Write-Audit "WARN P138 LINE reminder check failed: $($_.Exception.Message)"
         }
     }
-    # 4.6 Weekly SHADOW crypto_lgbm staleness retrain (P275, preserves approved_for_order_entry=false)
-    $lgbmManifest = "$dir\data_persistence\models\crypto_lgbm_manifest.json"
-    $retrainScript = Join-Path $dir "scripts\retrain_crypto_lgbm.py"
-    if ((Test-Path $retrainScript) -and ((-not (Test-Path $lgbmManifest)) -or (((Get-Date) - (Get-Item $lgbmManifest).LastWriteTime).TotalDays -ge 7))) {
-        try {
-            $rtOut = Join-Path $localLogsDir "retrain_crypto_lgbm.log"
-            Start-Process -FilePath $pyExe -ArgumentList "-B `"$retrainScript`" --if-stale" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $rtOut -RedirectStandardError $rtOut
-            Write-Audit "TRIGGERED background weekly crypto_lgbm SHADOW retrain"
-        } catch {
-            Write-Audit "WARN crypto_lgbm retrain trigger failed: $($_.Exception.Message)"
+    # 4.6 Monitor Quant_WebUI and RcloneCryptoLocalBisync health (P499)
+    try {
+        $webProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match 'web_ui[\\/]app\.py' })
+        if ($webProcs.Count -eq 0) {
+            $env:BRAIN_DISABLE_WEB_UI_MINER = "true"
+            $env:QUANT_LOCAL_STATE_DIR = $localStateDir
+            $env:QUANT_LOCAL_RUNTIME_DIR = "C:\quant_envs\runtime"
+            $env:PYTHONIOENCODING = "utf-8"
+            $webOut = Join-Path $localLogsDir "web_ui_stdout.log"
+            $webErr = Join-Path $localLogsDir "web_ui_stderr.log"
+            $wp = Start-Process -FilePath $pyExe -ArgumentList "-B -u web_ui\app.py" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $webOut -RedirectStandardError $webErr -PassThru
+            Write-Audit "STARTED web_ui\app.py PID=$($wp.Id) (0 instances found)"
         }
+    } catch {
+        Write-Audit "WARN Quant_WebUI check failed: $($_.Exception.Message)"
     }
-    # 4.7 Hourly Continuous Backtest & Live Feedback Loop (P484)
+    try {
+        $rcInfo = Get-ScheduledTaskInfo -TaskName "RcloneCryptoLocalBisync" -ErrorAction SilentlyContinue
+        if ($null -ne $rcInfo -and $rcInfo.LastTaskResult -ne 0 -and $rcInfo.LastTaskResult -ne 267009) {
+            Write-Audit "WARN RcloneCryptoLocalBisync LastTaskResult=$($rcInfo.LastTaskResult)"
+        }
+    } catch {}
+    # 4.7 Hourly Continuous Backtest & Live Feedback Loop (P484/P499 split stdout/stderr)
     $fbStatePath = "$dir\data_persistence\continuous_feedback_state.json"
     $quantOpsCli = Join-Path $dir "scripts\quant_ops_cli.py"
     if ((Test-Path $quantOpsCli) -and ((-not (Test-Path $fbStatePath)) -or (((Get-Date) - (Get-Item $fbStatePath).LastWriteTime).TotalMinutes -ge 60))) {
         try {
-            $fbOut = Join-Path $localLogsDir "continuous_feedback.log"
-            Start-Process -FilePath $pyExe -ArgumentList "-B `"$quantOpsCli`" feedback-loop --scope all" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $fbOut -RedirectStandardError $fbOut
-            Write-Audit "TRIGGERED background hourly continuous feedback-loop (P484)"
+            $fbOut = Join-Path $localLogsDir "continuous_feedback.out.log"
+            $fbErr = Join-Path $localLogsDir "continuous_feedback.err.log"
+            Start-Process -FilePath $pyExe -ArgumentList "-B `"$quantOpsCli`" feedback-loop --scope all" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $fbOut -RedirectStandardError $fbErr
+            Write-Audit "TRIGGERED background hourly continuous feedback-loop (P499)"
         } catch {
             Write-Audit "WARN continuous feedback-loop trigger failed: $($_.Exception.Message)"
         }
+    }
+    # 4.8 Orphan lockfile hygiene (P499)
+    try {
+        $authLock = Join-Path $localStateDir "brain_auth_state.json.lock"
+        if ((Test-Path $authLock) -and (((Get-Date) - (Get-Item $authLock).LastWriteTime).TotalMinutes -gt 30)) {
+            Remove-Item -Path $authLock -Force -ErrorAction SilentlyContinue
+            Write-Audit "CLEANED stale brain_auth_state.json.lock"
+        }
+        $syncPauseLock = "C:\quant_envs\runtime\sync_pause.lock"
+        if ((Test-Path $syncPauseLock) -and (((Get-Date) - (Get-Item $syncPauseLock).LastWriteTime).TotalHours -gt 2)) {
+            Remove-Item -Path $syncPauseLock -Force -ErrorAction SilentlyContinue
+            Write-Audit "CLEANED stale sync_pause.lock (>2h)"
+        }
+        $chaoBiName = ([char]0x7092) + ([char]0x5e63)
+        $hbLocks = @("$dir\data_persistence\crypto_bot_heartbeat.lock", "C:\quant\$chaoBiName\data_persistence\crypto_bot_heartbeat.lock", (Join-Path $localStateDir "crypto_bot_heartbeat.lock"))
+        foreach ($hl in $hbLocks) {
+            if (-not (Test-Path $hl)) { continue }
+            $lockPid = 0
+            try { $lockPid = [int]((Get-Content -Path $hl -Raw -ErrorAction SilentlyContinue).Trim()) } catch {}
+            $isAlive = $false
+            if ($lockPid -gt 0) {
+                $isAlive = $null -ne (Get-Process -Id $lockPid -ErrorAction SilentlyContinue)
+            }
+            if (-not $isAlive -and (((Get-Date) - (Get-Item $hl).LastWriteTime).TotalMinutes -gt 2)) {
+                Remove-Item -Path $hl -Force -ErrorAction SilentlyContinue
+                Write-Audit "CLEANED orphan crypto_bot_heartbeat.lock ($hl, dead PID=$lockPid)"
+            }
+        }
+    } catch {
+        Write-Audit "WARN orphan lock cleanup failed: $($_.Exception.Message)"
     }
 }
 

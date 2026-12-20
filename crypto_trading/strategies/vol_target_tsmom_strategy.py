@@ -104,6 +104,20 @@ class VolTargetTSMOMStrategy(BaseStrategy):
 
         out["momentum_ret"] = mom_ret.fillna(0.0).to_numpy(dtype=float)
         out["ann_vol"] = ann_vol.fillna(0.0).to_numpy(dtype=float)
+        high_col = "High" if "High" in out.columns else ("high" if "high" in out.columns else "")
+        low_col = "Low" if "Low" in out.columns else ("low" if "low" in out.columns else "")
+        if high_col and low_col:
+            high_s = pd.to_numeric(out[high_col], errors="coerce").replace([np.inf, -np.inf], np.nan)
+            low_s = pd.to_numeric(out[low_col], errors="coerce").replace([np.inf, -np.inf], np.nan)
+            prev_c = close.shift(1)
+            tr = pd.concat(
+                [(high_s - low_s).abs(), (high_s - prev_c).abs(), (low_s - prev_c).abs()],
+                axis=1,
+            ).max(axis=1)
+            atr_s = tr.ewm(alpha=1.0 / 14.0, min_periods=1, adjust=False).mean().replace([np.inf, -np.inf], np.nan)
+            atr_pct_s = (atr_s / close.replace(0.0, np.nan)).replace([np.inf, -np.inf], np.nan)
+            out["ATR"] = atr_s.fillna(0.0).to_numpy(dtype=float)
+            out["ATR_PCT"] = atr_pct_s.fillna(0.0).to_numpy(dtype=float)
         out["target_weight"] = smoothed
         out["signal"] = smoothed
         out["signal_dir"] = np.where(smoothed > 0.0, 1, np.where(smoothed < 0.0, -1, 0)).astype(int)

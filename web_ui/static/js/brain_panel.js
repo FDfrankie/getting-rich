@@ -17,7 +17,7 @@ function applyWarRoomPayload(d) {
   const bar = document.getElementById('brainChallengeProgressBar');
   if (bar) bar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
 
-  setText('warRoomPyramid', `${pyr.filled ?? 0} / ${pyr.master_target ?? 30} (平台 ${pyr.platform_filled ?? 0}/${pyr.platform_total ?? 211})`);
+  setText('warRoomPyramid', `${pyr.filled ?? 0} / ${pyr.master_target ?? 31} (平台 ${pyr.platform_filled ?? 0}/${pyr.platform_total ?? 211})`);
   setText('warRoomPowerPool', `待送 ${pp.pending_count ?? 0} | 錄取 ${pp.accepted_total ?? 0} | 已交 ${pp.submitted_total ?? 0}`);
   const needA = Number(ng.need_alphas ?? 0);
   setText('warRoomOsmosis', `${osm.regions ?? 0} 區 (${osm.score_entries ?? 0} 筆) | 差 ${needA} 支`);
@@ -52,15 +52,28 @@ export async function loadBrainForensics() {
     setText('funnelAccepted', `${f.accepted ?? 0} (${f.accept_rate_pct ?? 0}%)`);
     setText('funnelSubmitted', `${f.submitted ?? 0}`);
     const sur = d.surrogate_model || {};
+    const cfb = d.continuous_feedback || {};
+    const srm = d.srm_health || {};
     const surParts = [`${sur.size_kb ?? 0}KB`];
     if (sur.recommended_corr_threshold !== null && sur.recommended_corr_threshold !== undefined) {
       surParts.push(`thr=${Number(sur.recommended_corr_threshold).toFixed(2)}`);
     }
+    if (cfb.pass_auc !== null && cfb.pass_auc !== undefined) {
+      surParts.push(`passAUC=${Number(cfb.pass_auc).toFixed(3)}`);
+    }
     if (sur.corr_auc !== null && sur.corr_auc !== undefined) {
       surParts.push(`corrAUC=${Number(sur.corr_auc).toFixed(3)}`);
     }
+    if (cfb.val_corr_recall !== null && cfb.val_corr_recall !== undefined) {
+      surParts.push(`rec=${Number(cfb.val_corr_recall).toFixed(2)}`);
+    }
+    if (cfb.corr_ece !== null && cfb.corr_ece !== undefined) {
+      surParts.push(`ECE=${Number(cfb.corr_ece).toFixed(3)}`);
+    }
     const surTag = sur.active ? `Surrogate: ON (${surParts.join(' · ')})` : 'Surrogate: OFF';
-    setText('brainForensicsMeta', `Pyramid ${d.pyramid_filled ?? 0}/${d.pyramid_total ?? 31} · ${surTag} · ${d.updated_at_taipei || ''}`);
+    const evqTag = `EVQ=${srm.ev_queue_pending ?? 0} (${Number(srm.ev_queue_drain_per_hour ?? 0).toFixed(1)}/hr) · SuperAlpha=${srm.superalpha_ready_count ?? 0}群/${srm.superalpha_baskets_count ?? 0}籃 · CB_open=${srm.circuit_breaker_open_count ?? 0}`;
+    const zeroAlert = d.daily_accepted_zero_alert ? ' · ⚠️ 今日錄取為 0' : '';
+    setText('brainForensicsMeta', `Pyramid ${d.pyramid_filled ?? 0}/${d.pyramid_total ?? 31} · ${surTag} · ${evqTag}${zeroAlert} · ${d.updated_at_taipei || ''}`);
 
     const matBox = document.getElementById('brainPyramidMatrix');
     if (matBox) {

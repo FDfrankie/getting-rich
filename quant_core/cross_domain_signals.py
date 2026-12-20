@@ -35,7 +35,6 @@ def _coerce_float_series(series: pd.Series | Sequence[float] | None) -> pd.Serie
 
 def winsorize_series(series: pd.Series, std: float = 4.0) -> pd.Series:
     """BRAIN `winsorize(x, std=4)` equivalent for Crypto signal stabilization."""
-    # P288: reject bool std in winsorize_series
     if isinstance(std, bool):
         std_mult = 4.0
     else:
@@ -56,7 +55,6 @@ def winsorize_series(series: pd.Series, std: float = 4.0) -> pd.Series:
 
 
 def _safe_window(window: int | float, default: int = 20) -> int:
-    # P288: reject bool window and catch OverflowError
     if isinstance(window, bool):
         return default
     try:
@@ -97,7 +95,6 @@ def ts_zscore_series(series: pd.Series, window: int = 20) -> pd.Series:
 
 def hump_deadband_weights(target_weights: Sequence[float], hump: float = 0.05) -> list[float]:
     """BRAIN `hump()` deadband applied to Crypto target leverage/weight sequence to cut fee bleed."""
-    # P288: reject bool hump and bool target_weight entries
     if isinstance(hump, bool):
         threshold = 0.05
     else:

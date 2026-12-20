@@ -144,6 +144,36 @@ def send_line_push_message(
         record_pending_line_notice(None, clean_text, category="no_token_reply")
         return {"ok": False, "skipped": True, "reason": "NO_TOKEN_REPLY_ONLY"}
 
+    _sdir = resolve_local_state_dir()
+    _health = _load_json_safe(_sdir / "line_push_health.json")
+    _now_tpe_dt = datetime.now(TAIPEI_TZ)
+    _cur_month = _now_tpe_dt.strftime("%Y-%m")
+    _h_updated = str(_health.get("updated_at_taipei") or "")
+    if bool(_health.get("quota_exhausted")) and _h_updated.startswith(_cur_month):
+        record_pending_line_notice(_sdir, clean_text, category="push_http_429_cached")
+        return {
+            "ok": False,
+            "skipped": True,
+            "status_code": 429,
+            "reason": "LINE_MONTHLY_QUOTA_EXHAUSTED_CACHED",
+        }
+    _rem_p = _sdir / "line_biometrics_reminder_state.json"
+    _rem_st = _load_json_safe(_rem_p)
+    _mc = _rem_st.get("monthly_push_counts") if isinstance(_rem_st.get("monthly_push_counts"), dict) else {}
+    _used_m = int(_mc.get(_cur_month, 0) or 0)
+    try:
+        _cap_m = int(os.getenv("LINE_MONTHLY_QUOTA_CAP", "190") or "190")
+    except (TypeError, ValueError):
+        _cap_m = 190
+    if _cap_m > 0 and _used_m >= _cap_m:
+        record_pending_line_notice(_sdir, clean_text, category="push_quota_cap")
+        return {
+            "ok": False,
+            "skipped": True,
+            "status_code": 429,
+            "reason": "LINE_MONTHLY_QUOTA_CAP_REACHED",
+        }
+
     payload = {
         "to": uid,
         "messages": [{"type": "text", "text": clean_text}],
@@ -171,6 +201,13 @@ def send_line_push_message(
             status = int(getattr(resp, "status", 200))
             ok_flag = 200 <= status < 300
             _record_line_push_health(ok=ok_flag, status_code=status, error="")
+            if ok_flag:
+                try:
+                    _mc[_cur_month] = _used_m + 1
+                    _rem_st["monthly_push_counts"] = _mc
+                    _write_json_atomic(_rem_p, _rem_st)
+                except Exception as _mc_exc:
+                    _logger.debug("monthly_push_counts update skipped: %s", _mc_exc)
             return {"ok": ok_flag, "status_code": status, "skipped": False}
     except urllib.error.HTTPError as exc:
         err_body = ""
@@ -264,8 +301,17 @@ def record_pending_line_notice(
                 and "proactive_4h_ttl_pre_expiry" not in str(x.get("text") or "").lower()
             ]
         trimmed = clean[:1200]
-        if items and isinstance(items[-1], dict) and str(items[-1].get("text") or "") == trimmed:
-            return
+        import re as _re_dedup
+        _norm_new = _re_dedup.sub(r"^\s*\[?\d{2,4}[-/:\s\d+T]+\]?\s*", "", trimmed).strip()
+        for _prev in items[-10:]:
+            if not isinstance(_prev, dict):
+                continue
+            _prev_txt = str(_prev.get("text") or "")
+            if _prev_txt == trimmed:
+                return
+            _norm_prev = _re_dedup.sub(r"^\s*\[?\d{2,4}[-/:\s\d+T]+\]?\s*", "", _prev_txt).strip()
+            if _norm_new and _norm_prev == _norm_new:
+                return
         eff_cat = "biometrics_required" if is_bio_notice else str(category or "async")
         items.append({"at": now_tpe, "category": eff_cat, "text": trimmed})
         _write_json_atomic(np, {"notices": items[-50:], "updated_at_taipei": datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")})
@@ -550,7 +596,7 @@ def check_and_remind_brain_biometrics(
     if not isinstance(res, dict):
         res = {"ok": bool(res)}
     if res.get("ok"):
-        monthly_counts[month_key] = used_this_month + 1
+        monthly_counts[month_key] = max(int(monthly_counts.get(month_key, 0) or 0), used_this_month + 1)
         rem_state["last_sent_utc"] = now.isoformat()
         rem_state["last_trigger_reason"] = trigger_reason
         rem_state["monthly_push_counts"] = monthly_counts
@@ -564,6 +610,13 @@ def check_and_remind_brain_biometrics(
             "used_this_month": used_this_month + 1,
             "quota_cap": quota_cap,
         }
+    if int(res.get("status_code") or 0) == 429 or "QUOTA" in str(res.get("reason") or "").upper():
+        rem_state["last_sent_utc"] = now.isoformat()
+        rem_state["last_trigger_reason"] = f"{trigger_reason}_429_FALLBACK"
+        if trigger_reason in ("BIOMETRICS_REQUIRED", "PROACTIVE_4H_TTL_PRE_EXPIRY"):
+            rem_state["reminded_for_current_expiry"] = True
+            rem_state["reminded_anchor_utc"] = signin_anchor.isoformat() if signin_anchor else None
+        _write_json_atomic(rem_path, rem_state)
     return {
         "sent": False,
         "trigger_reason": trigger_reason,

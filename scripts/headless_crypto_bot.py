@@ -140,7 +140,7 @@ def acquire_single_instance_lock(lock_path: str | Path | None = None) -> Any:
         lp = Path(lock_path)
     else:
         state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or (BASE_DIR / "data_persistence"))
-        lp = state_dir / "headless_crypto_bot.lock"
+        lp = state_dir / "crypto_bot_heartbeat.lock"
     lp.parent.mkdir(parents=True, exist_ok=True)
     fh = open(lp, "a+", encoding="utf-8")
     try:
@@ -172,6 +172,7 @@ def release_single_instance_lock(lock_fh: Any) -> None:
     """Release OS file lock acquired by acquire_single_instance_lock."""
     if lock_fh is None:
         return
+    lp_name = getattr(lock_fh, "name", None)
     try:
         lock_fh.seek(0)
         if os.name == "nt":
@@ -187,6 +188,11 @@ def release_single_instance_lock(lock_fh: Any) -> None:
             lock_fh.close()
         except Exception as exc:
             logging.getLogger("HeadlessCryptoBot").debug("Lock close warning: %s", exc)
+        if lp_name:
+            try:
+                Path(lp_name).unlink(missing_ok=True)
+            except Exception as exc:
+                logging.getLogger("HeadlessCryptoBot").debug("Lock unlink warning: %s", exc)
 
 
 def evaluate_microstructure_entry_guard(
@@ -244,8 +250,8 @@ def build_pnl_snapshot(
         total_equity += eq
         bot = getattr(manager, "bots", {}).get(sym) if hasattr(manager, "bots") else None
         pstate = getattr(bot, "_pyramid_state", None) if bot is not None else None
-        per_symbol.append(
-            {
+        _reb_state = getattr(bot, "_last_rebalance_state", None) if bot is not None else None
+        _sym_entry: dict[str, Any] = {
                 "symbol": sym,
                 "strategy": str(row.get("strategy") or ""),
                 "strategy_execution_mode": str(getattr(bot, "strategy_execution_mode", "") or ""),
@@ -273,8 +279,22 @@ def build_pnl_snapshot(
                 "last_funding_slot": (lambda _v: None if (_v is None or isinstance(_v, bool)) else (int(_v) if isinstance(_v, (int, float)) else (_v if isinstance(_v, str) else None)))(getattr(bot, "_last_funding_slot", None)),
                 "post_exit_cooldown": int(getattr(bot, "_post_exit_cooldown", 0) or 0),
                 "locked_dir_until_reset": int(getattr(bot, "_locked_dir_until_reset", 0) or 0),
-            }
-        )
+        }
+        if isinstance(_reb_state, dict):
+            for _rk in (
+                "current_weight",
+                "target_weight",
+                "delta_weight",
+                "deadband",
+                "emergency_atr_mult",
+                "emergency_stop_pct",
+                "last_rebalance_action",
+                "last_rebalance_reason",
+                "pending_limit_order_id",
+            ):
+                if _rk in _reb_state:
+                    _sym_entry[_rk] = _reb_state[_rk]
+        per_symbol.append(_sym_entry)
     n_syms = max(1, len(per_symbol))
     if (
         exchange_equity_usdt is not None
@@ -457,7 +477,8 @@ def restore_runtime_risk_state_from_heartbeat(
         _p425_hb_tag = "P425_LIVE_HEARTBEAT_SL_FLOOR"
         _ = _p425_hb_tag
         _restored_sl = float(row.get("active_stop_loss") or 0.0)
-        if int(row.get("pyramid_level", 0) or 0) == 0 and float(row.get("addon_qty", 0.0) or 0.0) <= 0.0:
+        _is_cont_reb = str(getattr(bot, "strategy_execution_mode", "") or row.get("strategy_execution_mode") or "").upper() == "CONTINUOUS_REBALANCE_MAKER"
+        if (not _is_cont_reb) and int(row.get("pyramid_level", 0) or 0) == 0 and float(row.get("addon_qty", 0.0) or 0.0) <= 0.0:
             if side == "LONG":
                 _cap_sl = entry * 0.985
                 _restored_sl = max(_restored_sl, _cap_sl) if _restored_sl > 0.0 else _cap_sl
@@ -739,7 +760,8 @@ def _sync_headless_reconciliation(
                 _p425_sync_tag = "P425_EXCHANGE_SYNC_SL_FLOOR"
                 _ = _p425_sync_tag
                 _cur_sync_sl = float(getattr(b, "active_stop_loss", 0.0) or 0.0)
-                if _cur_sync_sl <= 0.0 and float(getattr(b, "entry_price", 0.0) or 0.0) > 0.0:
+                _b_cont_reb = str(getattr(b, "strategy_execution_mode", "") or "").upper() == "CONTINUOUS_REBALANCE_MAKER"
+                if (not _b_cont_reb) and _cur_sync_sl <= 0.0 and float(getattr(b, "entry_price", 0.0) or 0.0) > 0.0:
                     b.active_stop_loss = float(b.entry_price) * (0.985 if b.position_side == "LONG" else 1.015)
             if abs(target_pos) > 0.0:
                 if hasattr(b, "_entry_bar_ts") and getattr(b, "_entry_bar_ts", None) is None:
@@ -858,6 +880,7 @@ def _reap_unmanaged_orphan_positions(
     bot_logger: logging.Logger,
     *,
     order_manager: Any | None = None,
+    sync_service: Any | None = None,
 ) -> list[dict[str, Any]]:
     if adapter is None or "LOCAL_PAPER" in str(mode_str or "").upper():
         return []
@@ -865,6 +888,30 @@ def _reap_unmanaged_orphan_positions(
         return []
     from crypto_trading.reconciliation_service import _normalize_recon_symbol
     allowed = {_normalize_recon_symbol(s) for s in (managed_symbols or set()) if s}
+    try:
+        approved_profs = load_approved_crypto_profiles() or []
+        approved_syms = {
+            _normalize_recon_symbol(str(p.get("symbol") or ""))
+            for p in approved_profs
+            if isinstance(p, dict) and p.get("symbol")
+        }
+        if not approved_syms:
+            _emit_log(
+                bot_logger,
+                "error",
+                "[CRYPTO_ORPHAN_FAIL_CLOSED] approved_profiles is empty/invalid -> aborting auto-close",
+            )
+            return [{"action": "FAIL_CLOSED_ABORT", "reason": "EMPTY_APPROVED_PROFILES", "managed": sorted(allowed)}]
+        if not (allowed & approved_syms):
+            _emit_log(
+                bot_logger,
+                "error",
+                f"[CRYPTO_ORPHAN_FAIL_CLOSED] managed_symbols={sorted(allowed)} has 0 overlap with approved_profiles={sorted(approved_syms)} -> aborting auto-close",
+            )
+            return [{"action": "FAIL_CLOSED_ABORT", "managed": sorted(allowed), "approved": sorted(approved_syms)}]
+    except Exception as _prof_exc:
+        _emit_log(bot_logger, "error", f"[CRYPTO_ORPHAN_FAIL_CLOSED] profile check error -> aborting auto-close: {_prof_exc}")
+        return [{"action": "FAIL_CLOSED_ABORT", "reason": f"PROFILE_CHECK_ERROR:{type(_prof_exc).__name__}", "managed": sorted(allowed)}]
     mode_u = str(mode_str or "").upper()
     env_flag = os.getenv("CRYPTO_AUTO_CLOSE_ORPHAN_POSITIONS", "").strip().lower()
     if env_flag in ("1", "true", "yes", "on"):
@@ -893,56 +940,193 @@ def _reap_unmanaged_orphan_positions(
         try:
             amt_signed = float(raw_amt or 0.0)
             qty = abs(amt_signed)
-            mark_px = float(rp.get("markPrice") or rp.get("mark_price") or rp.get("entryPrice") or rp.get("entry_price") or 0.0)
+            entry_px = float(rp.get("entryPrice") or rp.get("entry_price") or 0.0)
+            mark_px = float(rp.get("markPrice") or rp.get("mark_price") or entry_px or 0.0)
         except (TypeError, ValueError):
             continue
         if not (math.isfinite(qty) and qty > 0.0):
             continue
         raw_sd = str(rp.get("side") or "").strip().upper()
         is_short = (raw_sd in ("SHORT", "SELL")) or (raw_sd not in ("LONG", "BUY") and amt_signed < 0.0)
+        pos_side = "SHORT" if is_short else "LONG"
         close_side = "BUY" if is_short else "SELL"
         notional = qty * mark_px if (math.isfinite(mark_px) and mark_px > 0.0) else 0.0
         if not auto_close:
             _emit_log(
                 bot_logger,
                 "warning",
-                f"[CRYPTO_ORPHAN_ALERT] unmanaged position {ns} {'SHORT' if is_short else 'LONG'} qty={qty} notional={notional:.2f} USDT (auto_close=False)",
+                f"[CRYPTO_ORPHAN_ALERT] unmanaged position {ns} {pos_side} qty={qty} notional={notional:.2f} USDT (auto_close=False)",
             )
             actions.append({"symbol": ns, "action": "ALERT_ONLY", "qty": qty, "notional": round(notional, 2)})
             continue
         try:
+            if hasattr(adapter, "fetch_open_orders") and hasattr(adapter, "cancel_order"):
+                try:
+                    oo_list = adapter.fetch_open_orders(ns) or []
+                    for oo in oo_list:
+                        oid = str((oo or {}).get("id") or (oo or {}).get("orderId") or "").strip()
+                        if oid:
+                            try:
+                                adapter.cancel_order(oid, ns)
+                            except Exception as _cn_exc:
+                                _emit_log(bot_logger, "debug", f"[CRYPTO_ORPHAN_CANCEL_SKIP] {ns} oid={oid}: {_cn_exc}")
+                except Exception as _oo_exc:
+                    _emit_log(bot_logger, "debug", f"[CRYPTO_ORPHAN_OO_SCAN_SKIP] {ns}: {_oo_exc}")
+            norm_qty = qty
+            if hasattr(adapter, "amount_to_precision"):
+                try:
+                    norm_qty = float(adapter.amount_to_precision(ns, qty))
+                except Exception as _nq_exc:
+                    _emit_log(bot_logger, "debug", f"[CRYPTO_ORPHAN_PREC_SKIP] {ns}: {_nq_exc}")
+                    norm_qty = qty
+            client_tag = f"orphan_sweep_{ns}_{pos_side}_{norm_qty:.8f}_{int(round(entry_px * 1e4))}"
             if order_manager is not None and hasattr(order_manager, "execute_with_idempotency"):
                 res = order_manager.execute_with_idempotency(
                     client=adapter,
                     symbol=ns,
                     side=close_side,
                     order_type="market",
-                    amount=qty,
+                    amount=norm_qty,
                     price=mark_px if mark_px > 0.0 else None,
                     reduce_only=True,
                     post_only=False,
                     time_in_force="IOC",
-                    client_tag=f"orphan_reap_{int(time.time() // 60)}_{ns}",
+                    client_tag=client_tag,
                 )
             else:
                 res = adapter.place_order(
                     symbol=ns,
                     side=close_side,
                     order_type="market",
-                    amount=qty,
+                    amount=norm_qty,
                     reduce_only=True,
                 )
             ok = not (isinstance(res, dict) and res.get("success") is False)
+            ex_oid = ""
+            fill_qty = norm_qty
+            fill_px = mark_px
+            fill_status = "FILLED"
+            if isinstance(res, dict):
+                ex_oid = str(res.get("id") or res.get("orderId") or res.get("exchange_order_id") or "").strip()
+                if res.get("filled") is not None:
+                    try:
+                        _fv = float(res.get("filled") or 0.0)
+                        if _fv > 0.0:
+                            fill_qty = _fv
+                    except (TypeError, ValueError):
+                        pass
+                if res.get("average") or res.get("price"):
+                    try:
+                        _fp = float(res.get("average") or res.get("price") or 0.0)
+                        if _fp > 0.0:
+                            fill_px = _fp
+                    except (TypeError, ValueError):
+                        pass
+                if str(res.get("status") or "").strip().lower() in ("partially_filled", "partial"):
+                    fill_status = "PARTIALLY_FILLED"
+            if ex_oid and hasattr(adapter, "fetch_order"):
+                try:
+                    auth_ord = adapter.fetch_order(ex_oid, ns) or {}
+                    if isinstance(auth_ord, dict):
+                        _afq = float(auth_ord.get("filled") or 0.0)
+                        _afp = float(auth_ord.get("average") or auth_ord.get("price") or 0.0)
+                        if _afq > 0.0:
+                            fill_qty = _afq
+                        if _afp > 0.0:
+                            fill_px = _afp
+                        _ast = str(auth_ord.get("status") or "").strip().lower()
+                        if _ast in ("closed", "filled"):
+                            fill_status = "FILLED"
+                        elif _ast in ("partially_filled", "partial"):
+                            fill_status = "PARTIALLY_FILLED"
+                except Exception as _fo_exc:
+                    _emit_log(bot_logger, "debug", f"[CRYPTO_ORPHAN_FETCH_ORD_SKIP] {ns} oid={ex_oid}: {_fo_exc}")
+            if ok and sync_service is not None and ex_oid:
+                try:
+                    _book_db = getattr(sync_service, "db_path", None) or getattr(sync_service, "_db_path", None)
+                    if _book_db:
+                        _book_orphan_fill_idempotent(
+                            Path(str(_book_db)),
+                            symbol=ns,
+                            side=close_side,
+                            pos_side=pos_side,
+                            exchange_order_id=ex_oid,
+                            fill_qty=fill_qty,
+                            fill_px=fill_px,
+                            entry_px=entry_px,
+                            status=fill_status,
+                            reason=f"ORPHAN_SWEEP:{client_tag}",
+                        )
+                except Exception as _bk_exc:
+                    _emit_log(bot_logger, "warning", f"[CRYPTO_ORPHAN_BOOK_WARN] {ns} oid={ex_oid}: {_bk_exc}")
             _emit_log(
                 bot_logger,
                 "warning" if ok else "error",
-                f"[CRYPTO_ORPHAN_REAPED] {ns} {close_side} qty={qty} notional={notional:.2f} USDT ok={ok}",
+                f"[CRYPTO_ORPHAN_REAPED] {ns} {close_side} qty={fill_qty} status={fill_status} oid={ex_oid} notional={notional:.2f} USDT ok={ok}",
             )
-            actions.append({"symbol": ns, "action": "CLOSED" if ok else "CLOSE_FAILED", "qty": qty, "notional": round(notional, 2), "ok": ok})
+            actions.append({"symbol": ns, "action": "CLOSED" if ok else "CLOSE_FAILED", "qty": fill_qty, "status": fill_status, "exchange_order_id": ex_oid, "notional": round(notional, 2), "ok": ok})
         except Exception as exc:
             _emit_log(bot_logger, "error", f"[CRYPTO_ORPHAN_REAP_ERR] {ns}: {exc}")
             actions.append({"symbol": ns, "action": "CLOSE_ERROR", "qty": qty, "error": str(exc)})
     return actions
+
+
+def _book_orphan_fill_idempotent(
+    db_path: Path,
+    *,
+    symbol: str,
+    side: str,
+    pos_side: str,
+    exchange_order_id: str,
+    fill_qty: float,
+    fill_px: float,
+    entry_px: float,
+    status: str,
+    reason: str,
+    fill_ts: str | None = None,
+) -> bool:
+    import sqlite3
+    if not db_path.exists() or not exchange_order_id or fill_qty <= 0.0 or fill_px <= 0.0:
+        return False
+    now_iso = str(fill_ts) if fill_ts else datetime.now(timezone.utc).isoformat()
+    cost = float(fill_qty) * float(fill_px)
+    fee = cost * 0.0005
+    raw_pnl = ((fill_px - entry_px) * fill_qty if pos_side == "LONG" else (entry_px - fill_px) * fill_qty) if entry_px > 0.0 else 0.0
+    net_pnl = raw_pnl - fee
+    pnl_pct = (net_pnl / (entry_px * fill_qty)) * 100.0 if (entry_px > 0.0 and fill_qty > 0.0) else 0.0
+    conn = sqlite3.connect(str(db_path), timeout=15.0)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        wrote_any = False
+        o_row = conn.execute("SELECT timestamp FROM orders WHERE exchange_order_id = ? LIMIT 1", (str(exchange_order_id),)).fetchone()
+        if o_row is None:
+            conn.execute(
+                "INSERT INTO orders (symbol, side, order_type, price, amount, cost, fee, status, exchange_order_id, reason, timestamp) "
+                "VALUES (?, ?, 'MARKET', ?, ?, ?, ?, ?, ?, ?, ?)",
+                (symbol, side, fill_px, fill_qty, cost, fee, status, str(exchange_order_id), reason, now_iso),
+            )
+            wrote_any = True
+            eff_ts = now_iso
+        else:
+            eff_ts = str(o_row[0] or now_iso)
+        t_exists = conn.execute("SELECT 1 FROM trade_logs WHERE exchange_order_id = ? LIMIT 1", (str(exchange_order_id),)).fetchone()
+        if t_exists is None:
+            conn.execute(
+                "INSERT INTO trade_logs (symbol, action, side, price, amount, pnl, pnl_pct, reason, exchange_order_id, timestamp) "
+                "VALUES (?, 'CLOSE', ?, ?, ?, ?, ?, ?, ?, ?)",
+                (symbol, side, fill_px, fill_qty, net_pnl, pnl_pct, reason, str(exchange_order_id), eff_ts),
+            )
+            wrote_any = True
+        if status == "FILLED":
+            conn.execute("DELETE FROM positions WHERE symbol = ?", (symbol,))
+        conn.commit()
+        return wrote_any
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def _run_headless_crypto_loop(
@@ -1049,8 +1233,10 @@ def _run_headless_crypto_loop(
         _all_managed_syms.update(getattr(_statarb_runner, "universe", ()) or ())
     if _adapter is not None:
         _enforce_exchange_leverage(_adapter, sorted(_all_managed_syms), bot_logger, settings=settings)
-        _reap_om = getattr(next(iter(getattr(mgr, "bots", {}).values()), None), "order_manager", None)
-        _reap_unmanaged_orphan_positions(_adapter, _all_managed_syms, mode_str, bot_logger, order_manager=_reap_om)
+        _reap_first_bot = next(iter(getattr(mgr, "bots", {}).values()), None)
+        _reap_om = getattr(_reap_first_bot, "order_manager", None)
+        _reap_sync = getattr(_reap_first_bot, "sync", None)
+        _reap_unmanaged_orphan_positions(_adapter, _all_managed_syms, mode_str, bot_logger, order_manager=_reap_om, sync_service=_reap_sync)
     _p170_prof_path = BASE_DIR / "data_persistence" / "approved_crypto_profiles.json"
     _p170_prof_mtime = _p170_prof_path.stat().st_mtime if _p170_prof_path.exists() else 0.0
     _p419_proc_start_ts = time.time()
@@ -1060,6 +1246,16 @@ def _run_headless_crypto_loop(
         cycle += 1
         if _adapter is not None and _recon_svc is not None:
             _sync_headless_reconciliation(mgr, _adapter, _recon_svc, mode_str, bot_logger)
+            if cycle % 10 == 0 and getattr(mgr, "external_positions_notional", None):
+                _reap_b = next(iter(getattr(mgr, "bots", {}).values()), None)
+                _reap_unmanaged_orphan_positions(
+                    _adapter,
+                    _all_managed_syms,
+                    mode_str,
+                    bot_logger,
+                    order_manager=getattr(_reap_b, "order_manager", None),
+                    sync_service=getattr(_reap_b, "sync", None),
+                )
         try:
             step_results = mgr.step_all()
             if isinstance(step_results, dict):

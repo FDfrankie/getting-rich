@@ -543,8 +543,9 @@ def apply_sql_migration_files(conn: sqlite3.Connection, migrations_dir: Path | N
                 except Exception:
                     try:
                         conn.execute("ROLLBACK")
-                    except sqlite3.Error:
-                        pass
+                    except sqlite3.Error as _rb_exc:
+                        import logging
+                        logging.getLogger(__name__).debug("migration rollback skipped: %s", _rb_exc)
                     raise
         else:
             with conn:

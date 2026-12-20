@@ -1415,14 +1415,13 @@ class AlphaFactoryV2:
                     _s_pass = float(_sc.get("pass_prob") or 0.5)
                     _s_corr = float(_sc.get("corr_risk_prob") or 0.0)
                     _base_thr = resolve_effective_corr_threshold(float(self.max_surrogate_corr_risk), _sc)
-                    _eff_cap = (
-                        min(0.95, _base_thr + 0.04)
-                        if str(queue_type).upper() == "FULL_PROMOTE"
-                        else _base_thr
-                    )
-                    if _s_corr >= _eff_cap:
+                    _is_full_promote = str(queue_type).upper() == "FULL_PROMOTE"
+                    _eff_cap = max(0.88, min(0.95, _base_thr + 0.06)) if _is_full_promote else _base_thr
+                    if (not _is_full_promote) and _s_corr >= _eff_cap:
                         self.metrics["surrogate_corr_rejected"] = int(self.metrics.get("surrogate_corr_rejected", 0)) + 1
                         return False
+                    if _is_full_promote and _s_corr >= 0.94:
+                        eff_priority -= 1.0
                     if _s_pass >= 0.35:
                         eff_priority += 3.0
                     elif _s_pass >= 0.20:

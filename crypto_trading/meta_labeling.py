@@ -485,33 +485,7 @@ def compute_4h_meta_label_probability(
     if n == 0:
         return pd.Series(dtype=float)
 
-    root = Path(__file__).resolve().parent.parent
-    m_path = Path(manifest_path) if manifest_path else (root / "data_persistence" / "models" / "crypto_lgbm_manifest.json")
-    w_path = Path(model_path) if model_path else (root / "data_persistence" / "models" / "crypto_lgbm_weights.joblib")
-    if m_path.exists() and w_path.exists():
-        try:
-            m_info = json.loads(m_path.read_text(encoding="utf-8"))
-            req_cols = list(m_info.get("feature_columns") or [])
-            if (
-                bool(m_info.get("approved_for_inference"))
-                and not bool(m_info.get("is_synthetic"))
-                and req_cols
-                and all(c in features_df.columns for c in req_cols)
-            ):
-                expected_sha = str(m_info.get("weights_sha256") or m_info.get("sha256") or "").strip().lower()
-                if expected_sha:
-                    actual_sha = hashlib.sha256(w_path.read_bytes()).hexdigest().lower()
-                    if actual_sha != expected_sha:
-                        raise ValueError(f"meta_labeling weights SHA-256 mismatch: {actual_sha} != {expected_sha}")
-                import joblib
-                model = joblib.load(w_path)
-                if hasattr(model, "predict_proba"):
-                    clean_x = features_df[req_cols].replace([np.inf, -np.inf], np.nan).fillna(0.0)
-                    raw_probs = np.asarray(model.predict_proba(clean_x)[:, 1], dtype=float)
-                    probs = np.nan_to_num(raw_probs, nan=0.5, posinf=1.0, neginf=0.0)
-                    return pd.Series(np.clip(probs, 0.0, 1.0), index=features_df.index, dtype=float)
-        except Exception as _ml_exc:
-            _logger.warning("Meta-labeling model inference fallback to Bayesian filter: %s", _ml_exc)
+    del model_path, manifest_path
 
     er = pd.to_numeric(features_df.get("efficiency_ratio", pd.Series(0.25, index=features_df.index)), errors="coerce").fillna(0.25)
     fr = pd.to_numeric(features_df.get("FUNDING_RATE_8H", pd.Series(0.0, index=features_df.index)), errors="coerce").fillna(0.0)

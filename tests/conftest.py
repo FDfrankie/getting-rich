@@ -136,7 +136,7 @@ def _isolate_per_test_auth_and_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
             monkeypatch.setattr(
                 vault_cls,
                 "DEFAULT_EXPORT_JSON",
-                str(t_data / "qualified_alpha_formulas_vault.json"),
+                str(t_data / "alpha_vault_table_export.json"),
                 raising=False,
             )
             monkeypatch.setattr(

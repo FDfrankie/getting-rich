@@ -34,7 +34,7 @@ def cauchy_combination_pvalue(pvalues: Sequence[float], weights: Sequence[float]
             continue
         if not math.isfinite(pf):
             continue
-        p_clamped = min(max(pf, 1e-15), 1.0 - 1e-15)
+        p_clamped = min(max(pf, 1e-15), 1.0 - 1e-3)
         wf = 1.0
         if use_weights:
             w_item = weights_list[idx]
@@ -92,7 +92,7 @@ def stepwise_cauchy_fwer(pvalues: Sequence[float], *, alpha: float = 0.05) -> li
         except (TypeError, ValueError):
             continue
         if math.isfinite(pf):
-            indexed.append((i, min(max(pf, 1e-15), 1.0 - 1e-15)))
+            indexed.append((i, min(max(pf, 1e-15), 1.0 - 1e-3)))
     indexed.sort(key=lambda kv: kv[1])
     n_idx = len(indexed)
     if n_idx == 0:

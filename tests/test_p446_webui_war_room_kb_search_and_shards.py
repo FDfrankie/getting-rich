@@ -67,7 +67,7 @@ def test_p446_telemetry_reader_war_room_and_guardrails() -> None:
     assert wr["success"] is True
     assert wr["tier"] == "GOLD"
     assert wr["regions_total"] == 13
-    assert wr["pyramid"]["master_target"] == 30
+    assert wr["pyramid"]["master_target"] == 31
     assert "queued_pending" in wr["stage2_full_promote"]
     assert "batch_files" in wr["ai_tuned_pool"]
     assert "drain_per_hour" in wr["ai_tuned_pool"]

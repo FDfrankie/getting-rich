@@ -573,54 +573,111 @@ def _select_greedy_basket(
 def build_superalpha_basket_candidates(
     vault_path: Path | str,
     out_path: Optional[Path | str] = None,
-    basket_size: int = 8,
+    basket_size: int = 10,
     num_baskets: int = 3,
-    max_turnover: float = 0.45,
+    max_turnover: float = 0.40,
     max_weight: float = 0.25,
+    max_pairwise_corr: float = 0.45,
 ) -> Dict[str, Any]:
     vp = Path(vault_path)
-    data = json.loads(vp.read_text(encoding="utf-8-sig"))
-    reserve = list(data.get("consultant_reserve") or [])
+    raw = json.loads(vp.read_text(encoding="utf-8-sig")) if vp.is_file() else {}
+    data = raw if isinstance(raw, dict) else {}
     submitted = list(data.get("submitted") or [])
-    bronze = list(data.get("bronze_submittable_worst_first") or [])
-    bronze_top = sorted(
-        bronze,
-        key=lambda it: float(it.get("sharpe") or 0.0) * 0.5 + float(it.get("fitness") or 0.0) * 0.5,
-        reverse=True,
-    )[:250]
-    pool = reserve + submitted + bronze_top
+    reserve = list(data.get("consultant_reserve") or [])
+    eff_size = max(10, min(20, int(basket_size or 10)))
 
+    cohorts: Dict[tuple[str, str, int], List[Dict[str, Any]]] = {}
+    for item in submitted:
+        if not isinstance(item, dict):
+            continue
+        sett = item.get("settings") if isinstance(item.get("settings"), dict) else {}
+        reg = str(sett.get("region") or item.get("region") or "USA").strip().upper() or "USA"
+        univ = str(sett.get("universe") or ("TOP3000" if reg == "USA" else "TOP500")).strip().upper() or "TOP3000"
+        dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
+        tv = float(item.get("turnover") or 0.15)
+        if not (0.02 <= tv <= float(max_turnover)):
+            continue
+        cohorts.setdefault((reg, univ, dly), []).append(item)
+
+    target_cohorts = [
+        ("USA", "TOP3000", 1),
+        ("IND", "TOP500", 1),
+        ("GBR", "TOP700", 1),
+        ("EUR", "TOP2500", 1),
+        ("ASI", "MINVOL1M", 1),
+        ("GLB", "TOP3000", 1),
+        ("CHN", "TOP2000U", 1),
+    ]
+    cohort_readiness: Dict[str, Dict[str, Any]] = {}
     baskets: List[Dict[str, Any]] = []
-    used_ids: Set[str] = set()
-    for b_idx in range(1, max(1, int(num_baskets)) + 1):
-        b = _select_greedy_basket(
-            pool,
-            basket_size=basket_size,
-            max_turnover=max_turnover,
-            max_weight=max_weight,
-            exclude_ids=used_ids,
-        )
-        if not b["members"]:
-            break
-        b["basket_id"] = f"SUPER_BASKET_{b_idx}"
-        baskets.append(b)
-        used_ids.update(m["alpha_id"] for m in b["members"] if m["alpha_id"])
+    for key in sorted(set(target_cohorts) | set(cohorts.keys())):
+        reg, univ, dly = key
+        items = cohorts.get(key, [])
+        ck = f"{reg}|{univ}|D{dly}"
+        cohort_readiness[ck] = {
+            "eligible_submitted": len(items),
+            "min_required": 10,
+            "deficit_to_10": max(0, 10 - len(items)),
+            "ready": len(items) >= 10,
+        }
+        if len(items) < 10:
+            continue
+        used_ids: Set[str] = set()
+        for b_idx in range(1, max(1, int(num_baskets)) + 1):
+            b = _select_greedy_basket(
+                items,
+                basket_size=min(eff_size, len(items)),
+                max_turnover=max_turnover,
+                max_weight=max_weight,
+                exclude_ids=used_ids,
+            )
+            members = list(b.get("members") or [])
+            if len(members) < 10:
+                break
+            member_ids = [str(m.get("alpha_id") or "") for m in members if m.get("alpha_id")]
+            b["basket_id"] = f"SUPER_{reg}_{univ}_D{dly}_{b_idx}"
+            b["cohort"] = ck
+            b["ownership"] = "OWN_SUBMITTED_ONLY"
+            b["max_pairwise_corr"] = float(max_pairwise_corr)
+            b["selection"] = f"in(id, {', '.join(repr(mid) for mid in member_ids)})"
+            b["combo"] = "stats = generate_stats(alpha); innerCorr = self_corr(stats.returns, 500); ic = if_else(innerCorr == 1.0, nan, innerCorr); maxCorr = reduce_max(ic); 1 - maxCorr"
+            b["settings"] = {
+                "instrumentType": "EQUITY",
+                "region": reg,
+                "universe": univ,
+                "delay": dly,
+                "decay": 0,
+                "neutralization": "INDUSTRY",
+                "truncation": 0.05,
+                "pasteurization": "ON",
+                "unitHandling": "VERIFY",
+                "nanHandling": "ON",
+                "selectionHandling": "POSITIVE",
+                "selectionLimit": len(member_ids),
+                "language": "FASTEXPR",
+                "visualization": False,
+            }
+            baskets.append(b)
+            used_ids.update(member_ids)
 
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "updated_at_utc": _utc_now_iso(),
         "source_vault": str(vp),
+        "ownership_rule": "SUBMITTED_ONLY_SAME_COHORT",
+        "ready_cohort_count": sum(1 for v in cohort_readiness.values() if v.get("ready")),
         "pool_counts": {
-            "consultant_reserve": len(reserve),
             "submitted": len(submitted),
-            "bronze_top_considered": len(bronze_top),
-            "total_pool": len(pool),
+            "consultant_reserve_excluded": len(reserve),
         },
         "constraints": {
-            "basket_size": basket_size,
+            "basket_size_min": 10,
+            "basket_size_target": eff_size,
             "max_turnover": max_turnover,
             "max_single_weight": max_weight,
+            "max_pairwise_corr": max_pairwise_corr,
         },
+        "cohort_readiness": cohort_readiness,
         "baskets": baskets,
     }
     if out_path is not None:

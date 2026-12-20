@@ -35,7 +35,6 @@ def atomic_write_bytes(
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
-    # P288: guard max_retries against bool/NaN/Inf/OverflowError and cap at 50
     retries = 5
     if not isinstance(max_retries, bool):
         try:

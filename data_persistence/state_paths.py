@@ -58,13 +58,15 @@ def _atomic_sqlite_backup(src_db: Path, dst_db: Path, *, timeout: float = 10.0) 
         with closing(sqlite3.connect(str(src_db), timeout=safe_timeout)) as src_conn:
             try:
                 src_conn.execute(f"PRAGMA busy_timeout = {int(safe_timeout * 1000)}")
-            except sqlite3.OperationalError:
-                pass
+            except sqlite3.OperationalError as _bt_exc:
+                import logging
+                logging.getLogger(__name__).debug("backup busy_timeout pragma skipped: %s", _bt_exc)
             with closing(sqlite3.connect(str(tmp_path), timeout=safe_timeout)) as dst_conn:
                 try:
                     dst_conn.execute("PRAGMA journal_mode = DELETE")
-                except sqlite3.OperationalError:
-                    pass
+                except sqlite3.OperationalError as _jm_exc:
+                    import logging
+                    logging.getLogger(__name__).debug("backup journal_mode pragma skipped: %s", _jm_exc)
                 src_conn.backup(dst_conn, pages=256, sleep=0.05)
         _replace_with_retry(tmp_path, dst_db)
     finally:
@@ -78,6 +80,13 @@ def _atomic_sqlite_backup(src_db: Path, dst_db: Path, *, timeout: float = 10.0) 
 _P394_STATE_PATHS_GUARD = True
 _P408_STATE_PATHS_ENV_KEY_GUARD = True
 _P415_STATE_PATHS_OVERFLOW_GUARD = True
+
+
+def resolve_local_state_dir() -> Path:
+    raw = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip()
+    target = Path(raw) if raw else Path(r"C:\quant_envs\state")
+    target.mkdir(parents=True, exist_ok=True)
+    return target
 
 
 def is_cloud_synced_path(path: str | Path | None) -> bool:

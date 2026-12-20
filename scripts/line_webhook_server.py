@@ -136,7 +136,11 @@ class LineWebhookHandler(BaseHTTPRequestHandler):
             if not self._is_loopback():
                 self._send_json(403, {"ok": False, "error": "loopback_only"}, cors=True)
                 return
-            self._send_json(200, get_labs_bridge_status(BASE_DIR), cors=True)
+            try:
+                self._send_json(200, get_labs_bridge_status(BASE_DIR), cors=True)
+            except Exception as _lab_exc:
+                print(f"[LINE_WEBHOOK_ERR] /labs_ingest/status: {_lab_exc}", flush=True)
+                self._send_json(500, {"ok": False, "error": f"labs_status_error:{type(_lab_exc).__name__}"}, cors=True)
             return
         self.send_response(404)
         self.end_headers()
@@ -185,6 +189,8 @@ class LineWebhookHandler(BaseHTTPRequestHandler):
         try:
             code, resp_obj = process_line_webhook_payload(raw, sig, root=BASE_DIR)
         except Exception as exc:
+            import logging as _wh_log
+            _wh_log.getLogger(__name__).exception("process_line_webhook_payload failed")
             self._send_json(500, {"ok": False, "error": f"internal_error:{type(exc).__name__}"})
             return
         self._send_json(code, resp_obj)

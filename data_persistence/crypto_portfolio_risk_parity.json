@@ -23,6 +23,13 @@
     "XRPUSDT_4h_vol_squeeze_funding_4h": 0.5852,
     "ETHUSDT_4h_vol_target_tsmom_4h": 0.4148
   },
+  "hrp_weights": {
+    "XRP/USDT": 0.736,
+    "ETH/USDT": 0.264
+  },
+  "vol_regime_scale": 1.0,
+  "portfolio_sharpe_2x": 2.176,
+  "orthogonal_research_verdict": "RETAIN_2LEG_XRP_VSF_ETH_VT_TSMOM_P501",
   "correlation_matrix": {
     "XRPUSDT_4h_vol_squeeze_funding_4h": {
       "XRPUSDT_4h_vol_squeeze_funding_4h": 1.0,

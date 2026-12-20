@@ -69,6 +69,7 @@ def build_diagnostics_report(root: Path, now_utc: datetime | None = None) -> dic
     exchange_info = pnl.get("exchange") if isinstance(pnl.get("exchange"), dict) else {}
     models_info = pnl.get("models") if isinstance(pnl.get("models"), dict) else {}
     lgbm_info = models_info.get("crypto_lgbm") if isinstance(models_info.get("crypto_lgbm"), dict) else {}
+    lgbm_archived = str(lgbm_info.get("deployment_stage") or "").strip().upper() == "ARCHIVED"
     lgbm_age = _age_days(lgbm_info.get("trained_at"), now_utc=now_utc)
 
     return {
@@ -98,8 +99,9 @@ def build_diagnostics_report(root: Path, now_utc: datetime | None = None) -> dic
             "win_rate_pct": sqlite_info.get("win_rate_pct"),
             "total_closes": sqlite_info.get("total_closes"),
             "total_fees_usdt": sqlite_info.get("total_fees_usdt"),
+            "lgbm_archived": lgbm_archived,
             "lgbm_age_days": lgbm_age,
-            "lgbm_stale_over_3d": bool(lgbm_age is None or lgbm_age >= 3.0),
+            "lgbm_stale_over_3d": False if lgbm_archived else bool(lgbm_age is None or lgbm_age >= 3.0),
         },
     }
 

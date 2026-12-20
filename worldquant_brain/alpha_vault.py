@@ -31,12 +31,12 @@ class AlphaVault:
     _REPO_DEFAULT_EXPORT_JSON = os.path.join(
         os.path.dirname(os.path.dirname(__file__)),
         "data_persistence",
-        "qualified_alpha_formulas_vault.json",
+        "alpha_vault_table_export.json",
     )
     DEFAULT_EXPORT_JSON = os.path.join(
         os.getenv("DATA_DIR", "").strip()
         or os.path.join(os.path.dirname(os.path.dirname(__file__)), "data_persistence"),
-        "qualified_alpha_formulas_vault.json",
+        "alpha_vault_table_export.json",
     )
 
     def __init__(self, db_path: str | None = None):
@@ -433,7 +433,7 @@ class AlphaVault:
             cls_default = self.DEFAULT_EXPORT_JSON
             env_data_dir = os.getenv("DATA_DIR", "").strip()
             if env_data_dir and os.path.abspath(cls_default) == os.path.abspath(self._REPO_DEFAULT_EXPORT_JSON):
-                target = os.path.join(env_data_dir, "qualified_alpha_formulas_vault.json")
+                target = os.path.join(env_data_dir, "alpha_vault_table_export.json")
             else:
                 target = cls_default
         alphas = self.list_alphas()

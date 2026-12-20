@@ -2480,4 +2480,3 @@ POWER_POOL_REGIONAL_SCOPES: dict[str, tuple[str, ...]] = {
     "OTHER": ("JPN", "CHN", "HKG", "TWN", "KOR", "AMR", "IND"),
 }
 
-# P343_DYNAMIC_SLOT_REGION_DIVERSITY

@@ -94,24 +94,24 @@ def test_alpha_factory_v2_usa_d0_engine_merge(tmp_path: Path) -> None:
 
 def test_superalpha_baskets_cli(tmp_path: Path) -> None:
     vault = {
-        "consultant_reserve": [
+        "consultant_reserve": [],
+        "submitted": [
             {
                 "alpha_id": f"sa_{i}",
                 "expression": f"winsorize(zscore(f_{i} / f_{i + 20}), std=3.0)",
                 "sharpe": 2.2 + 0.1 * i,
                 "fitness": 1.3 + 0.05 * i,
                 "turnover": 0.18,
-                "settings": {"region": ["USA", "EUR", "IND"][i % 3], "delay": 1},
+                "settings": {"region": "USA", "universe": "TOP3000", "delay": 1},
             }
-            for i in range(10)
+            for i in range(20)
         ],
-        "submitted": [],
         "bronze_submittable_worst_first": [],
     }
     vp = tmp_path / "vault.json"
     out_p = tmp_path / "sa.json"
     vp.write_text(json.dumps(vault), encoding="utf-8", newline="\n")
-    rc = run_superalpha_baskets(["--vault", str(vp), "--out", str(out_p), "--basket-size", "5", "--num-baskets", "2"])
+    rc = run_superalpha_baskets(["--vault", str(vp), "--out", str(out_p), "--basket-size", "10", "--num-baskets", "2"])
     assert rc == 0
     assert out_p.is_file()
     data = json.loads(out_p.read_text(encoding="utf-8"))

@@ -47,7 +47,7 @@ except ImportError as _env_exc:
     _logger.debug("env_loader unavailable: %s", _env_exc)
 
 from crypto_trading.settings import get_settings
-from data_persistence.state_paths import resolve_sqlite_path
+from data_persistence.state_paths import resolve_local_state_dir, resolve_sqlite_path
 
 TAIPEI_TZ = timezone(timedelta(hours=8))
 DEFAULT_P170_CUTOFF_UTC = "2026-12-11T15:42:00Z"
@@ -705,13 +705,15 @@ def read_model_statuses() -> dict[str, Any]:
     ):
         p = models_dir / fname
         if not p.exists():
-            result[key] = {"exists": False, "deployment_stage": "MISSING"}
+            result[key] = {"exists": False, "deployment_stage": "ARCHIVED"}
             continue
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
+            stage_s = str(data.get("deployment_stage") or "UNKNOWN").strip().upper()
             result[key] = {
                 "exists": True,
-                "deployment_stage": data.get("deployment_stage", "UNKNOWN"),
+                "deployment_stage": stage_s,
+                "archived": stage_s == "ARCHIVED",
                 "trained_at": data.get("trained_at", ""),
                 "timeframe": data.get("timeframe", ""),
                 "oos_metrics": data.get("oos_metrics") or data.get("metrics") or {},

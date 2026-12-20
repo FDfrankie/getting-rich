@@ -138,6 +138,10 @@ def test_enforce_exchange_leverage_and_reap_unmanaged_orphan_positions(monkeypat
     assert len(adapter.leverage_calls) == 3
 
     monkeypatch.delenv("CRYPTO_AUTO_CLOSE_ORPHAN_POSITIONS", raising=False)
+    monkeypatch.setattr(
+        "scripts.headless_crypto_bot.load_approved_crypto_profiles",
+        lambda: [{"symbol": "BTC/USDT"}, {"symbol": "SOL/USDT"}],
+    )
     actions_testnet = _reap_unmanaged_orphan_positions(
         adapter,
         {"BTC/USDT", "SOL/USDT"},

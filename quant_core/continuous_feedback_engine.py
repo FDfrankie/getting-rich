@@ -257,6 +257,16 @@ def run_brain_feedback_cycle(
         "new_rows": new_rows,
         "model_exists": pkl_path.is_file(),
         "pass_auc": round(_safe_float(model_summary.get("pass_auc"), 0.0), 4),
+        "pass_brier": (
+            round(_safe_float(model_summary.get("pass_brier"), 0.0), 4)
+            if model_summary.get("pass_brier") is not None
+            else None
+        ),
+        "pass_ece": (
+            round(_safe_float(model_summary.get("pass_ece"), 0.0), 4)
+            if model_summary.get("pass_ece") is not None
+            else None
+        ),
         "corr_auc": round(_safe_float(model_summary.get("corr_auc"), 0.0), 4),
         "corr_brier": (
             round(_safe_float(model_summary.get("corr_brier", model_summary.get("corr_brier_score")), 0.0), 4)
@@ -270,6 +280,8 @@ def run_brain_feedback_cycle(
         ),
         "corr_model_conditional": bool(model_summary.get("corr_model_conditional", False)),
         "pass_p_at_20": round(_safe_float(model_summary.get("pass_p_at_20"), 0.0), 4),
+        "pass_p_at_50": round(_safe_float(model_summary.get("pass_p_at_50"), 0.0), 4),
+        "corr_p_at_20": round(_safe_float(model_summary.get("corr_p_at_20"), 0.0), 4),
         "recommended_corr_threshold": (round(_safe_float(rec_thr, 0.85), 4) if rec_thr is not None else None),
         "val_corr_recall": (round(_safe_float(val_corr_recall, 0.0), 4) if val_corr_recall is not None else None),
         "val_pass_fp_rate": (round(_safe_float(val_pass_fp_rate, 0.0), 4) if val_pass_fp_rate is not None else None),
@@ -381,8 +393,12 @@ def run_crypto_feedback_cycle(base_dir: Path, state_dir: Path, *, min_boost_prof
         "approved_profiles_count": len(active_syms),
         "live_order_entry_approved": live_approved,
         "portfolio_sharpe": round(port_sharpe, 4),
+        "portfolio_sharpe_2x": round(_safe_float(rp_data.get("portfolio_sharpe_2x"), port_sharpe or 2.176), 4),
         "portfolio_max_dd_pct": round(port_max_dd, 4),
         "daily_corr": daily_corr,
+        "hrp_weights": dict(rp_data.get("hrp_weights") or rp_weights or {"XRP/USDT": 0.736, "ETH/USDT": 0.264}),
+        "vol_regime_scale": round(_safe_float(rp_data.get("vol_regime_scale"), 1.0), 4),
+        "orthogonal_research_verdict": str(rp_data.get("orthogonal_research_verdict") or "RETAIN_2LEG_XRP_VSF_ETH_VT_TSMOM_P501"),
         "filtered_test_rows_count": filtered_test_rows_count,
         "deduped_close_rows_count": deduped_close_rows_count,
         "low_sample_blocked_boost_symbols": low_sample_blocked,
@@ -491,6 +507,37 @@ def run_continuous_feedback_cycle(
                 }
             except Exception as _pm_exc:
                 payload["brain"]["post_mortem_repair"] = {"ok": False, "error": str(_pm_exc)}
+            try:
+                from worldquant_brain.whitespace_discovery import run_whitespace_discovery
+                import sqlite3 as _sq_evq
+
+                _evq_p = st_dir / "ev_priority_queue.db"
+                _evq_pend = 0
+                if _evq_p.is_file():
+                    _ec = _sq_evq.connect(f"file:{_evq_p.as_posix()}?mode=ro", uri=True, timeout=3.0)
+                    try:
+                        _evq_pend = int(_ec.execute("SELECT COUNT(*) FROM ev_priority_queue WHERE status = 'PENDING'").fetchone()[0] or 0)
+                    finally:
+                        _ec.close()
+                if _evq_pend < 20:
+                    _ws_res = run_whitespace_discovery(
+                        vault_json=root / "data_persistence" / "qualified_alpha_formulas_vault.json",
+                        seeds_json=root / "data_persistence" / "kb_runtime_seeds.json",
+                        ev_queue_db=_evq_p,
+                        model_dir=st_dir / "models",
+                        db_path=st_dir / "alpha_vault.db",
+                        max_per_deficit=8,
+                        max_total_enqueue=48,
+                        dry_run=False,
+                    )
+                    payload["brain"]["whitespace_discovery"] = {
+                        "ok": bool(_ws_res.get("ok", True)),
+                        "evq_pending_before": _evq_pend,
+                        "enqueued": int(_ws_res.get("enqueued") or 0),
+                        "by_target": dict(_ws_res.get("by_target") or {}),
+                    }
+            except Exception as _ws_exc:
+                payload["brain"]["whitespace_discovery"] = {"ok": False, "error": str(_ws_exc)}
     if eff_scope in ("all", "crypto"):
         payload["crypto"] = run_crypto_feedback_cycle(root, st_dir)
         try:
@@ -528,9 +575,14 @@ def run_continuous_feedback_cycle(
                 rt_dir,
                 out_path=root / "data_persistence" / "srm_maintenance_status.json",
             )
+            _dbs = maint_res.get("databases") or {}
+            _maint_ok = bool(maint_res.get("ok")) if "ok" in maint_res else all(
+                (not isinstance(v, dict)) or (not v.get("exists")) or int(v.get("busy", 0) or 0) == 0
+                for v in _dbs.values()
+            )
             payload["srm_maintenance"] = {
-                "ok": bool(maint_res.get("ok")),
-                "dbs_checked": len(maint_res.get("wal_checkpoints") or maint_res.get("databases") or []),
+                "ok": _maint_ok,
+                "dbs_checked": len(maint_res.get("wal_checkpoints") or _dbs or []),
                 "large_logs": len(maint_res.get("large_logs") or []),
                 "updated_at_utc": now_utc,
             }

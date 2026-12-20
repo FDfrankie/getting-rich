@@ -39,6 +39,8 @@ def compute_vault_coverage(vault_json: str | Path) -> dict[str, Any]:
     reserve_n = 0
     if vp.is_file():
         raw = json.loads(vp.read_text(encoding="utf-8-sig"))
+        if not isinstance(raw, Mapping):
+            raw = {}
         sub = raw.get("submitted") or []
         res = raw.get("consultant_reserve") or []
         submitted_n = len(sub)
@@ -76,6 +78,7 @@ def run_whitespace_discovery(
     seeds_json: str | Path,
     ev_queue_db: str | Path,
     model_dir: str | Path | None = None,
+    db_path: str | Path | None = None,
     max_per_deficit: int = 8,
     max_total_enqueue: int = 48,
     dry_run: bool = False,
@@ -141,6 +144,81 @@ def run_whitespace_discovery(
                 "truncation": float(sett.get("truncation") if sett.get("truncation") is not None else 0.04),
                 "source": f"WHITESPACE_KB_{reg}_D{dly}",
             })
+
+    if db_path is not None and Path(db_path).is_file():
+        import sqlite3
+        try:
+            dc = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True, timeout=3.0)
+            try:
+                tbls = {r[0] for r in dc.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "funnel_reference_db" in tbls:
+                    nm_rows = dc.execute(
+                        "SELECT expression, settings_json, reason, sharpe, fitness FROM funnel_reference_db "
+                        "WHERE outcome = 'NEAR_MISS' AND sharpe >= 1.50 AND fitness >= 0.90 "
+                        "AND LENGTH(COALESCE(expression, '')) BETWEEN 8 AND 180 "
+                        "ORDER BY sharpe DESC LIMIT 200"
+                    ).fetchall()
+                    for expr_r, sjson_r, rsn_r, _sh_r, _fi_r in nm_rows:
+                        try:
+                            s_r = json.loads(sjson_r or "{}") if sjson_r else {}
+                        except Exception:
+                            s_r = {}
+                        reg_r = str(s_r.get("region") or "USA").strip().upper()
+                        dly_r = int(s_r.get("delay") if s_r.get("delay") is not None else 1)
+                        if reg_r == "USA" and dly_r == 1:
+                            continue
+                        if (reg_r, dly_r) not in deficit_map:
+                            continue
+                        e_clean = str(expr_r or "").strip()
+                        rsn_u = str(rsn_r or "").upper()
+                        if "CONCENTRATED_WEIGHT" in rsn_u and "winsorize(" not in e_clean:
+                            e_clean = f"winsorize({e_clean}, std=2.5)"
+                        elif "HIGH_TURNOVER" in rsn_u and "ts_target_tvr_decay(" not in e_clean and "hump(" not in e_clean:
+                            e_clean = f"ts_target_tvr_decay({e_clean}, lambda_min=0, lambda_max=1, target_tvr=0.18)"
+                        elif "SUB_UNIVERSE" in rsn_u and "group_neutralize(" not in e_clean:
+                            e_clean = f"group_neutralize({e_clean}, subindustry)"
+                        def_univ_r, _ = REGION_UNIVERSE_DEFAULTS.get(reg_r, ("TOP500", "OFF"))
+                        pool_by_target[(reg_r, dly_r)].append({
+                            "expression": e_clean,
+                            "region": reg_r,
+                            "delay": dly_r,
+                            "universe": str(s_r.get("universe") or def_univ_r).upper(),
+                            "dataset_id": f"nm_repair_{reg_r.lower()}",
+                            "neutralization": str(s_r.get("neutralization") or "SUBINDUSTRY").upper(),
+                            "decay": int(s_r.get("decay") if s_r.get("decay") is not None else 6),
+                            "truncation": 0.04,
+                            "source": f"NEAR_MISS_REPAIR_{reg_r}_D{dly_r}",
+                        })
+                if "brain_candidate_pool" in tbls:
+                    sb_rows = dc.execute(
+                        "SELECT expression, sharpe, fitness FROM brain_candidate_pool "
+                        "WHERE status IN ('THEME_STANDBY', 'LOW_VF_STANDBY') AND fitness >= 1.20 AND sharpe >= 1.25 "
+                        "ORDER BY fitness DESC, sharpe DESC LIMIT 60"
+                    ).fetchall()
+                    for expr_sb, _sh_sb, _fi_sb in sb_rows:
+                        e_sb = str(expr_sb or "").strip()
+                        if not e_sb or len(e_sb) > 180:
+                            continue
+                        for target_k in (("AMR", 1), ("GLB", 1), ("JPN", 1), ("DEU", 1), ("EUR", 1), ("CHN", 1), ("ASI", 1)):
+                            if target_k in deficit_map and len(pool_by_target[target_k]) < max_per_deficit * 3:
+                                t_reg, t_dly = target_k
+                                t_univ, _ = REGION_UNIVERSE_DEFAULTS.get(t_reg, ("TOP500", "OFF"))
+                                pool_by_target[target_k].append({
+                                    "expression": e_sb,
+                                    "region": t_reg,
+                                    "delay": t_dly,
+                                    "universe": t_univ,
+                                    "dataset_id": f"standby_port_{t_reg.lower()}",
+                                    "neutralization": "INDUSTRY",
+                                    "decay": 6,
+                                    "truncation": 0.04,
+                                    "source": f"STANDBY_PORT_{t_reg}_D{t_dly}",
+                                })
+            finally:
+                dc.close()
+        except Exception as _db_exc:
+            import logging
+            logging.getLogger(__name__).debug("whitespace_discovery DB feeder skipped: %s", _db_exc)
 
     scanned = 0
     lint_rejected = 0

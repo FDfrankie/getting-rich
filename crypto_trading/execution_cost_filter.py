@@ -157,7 +157,6 @@ class OrderState(StrEnum):
 
 
 _ALLOWED_TRANSITIONS: dict[OrderState, frozenset[OrderState]] = {
-    # P320_PORTFOLIO_REGIME_EXEC_HARDENING
     OrderState.CREATED: frozenset({OrderState.SENT, OrderState.REJECTED, OrderState.CANCELLED, OrderState.UNKNOWN}),
     OrderState.SENT: frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTIALLY_FILLED, OrderState.FILLED, OrderState.REJECTED, OrderState.EXPIRED, OrderState.UNKNOWN}),
     OrderState.ACKNOWLEDGED: frozenset({OrderState.PARTIALLY_FILLED, OrderState.FILLED, OrderState.CANCEL_PENDING, OrderState.CANCELLED, OrderState.EXPIRED, OrderState.UNKNOWN}),

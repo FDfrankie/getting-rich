@@ -43,18 +43,36 @@ def test_multi_sim_split_rescue_runs_halves_concurrently() -> None:
         def json(self) -> dict:
             return dict(self._body)
 
+    import threading as _th
+    overlap_event = _th.Event()
+    in_flight_lock = _th.Lock()
+    in_flight_box = [0]
+    max_in_flight = [0]
+
     class _FakeSession:
         def __init__(self) -> None:
             self.seq = 0
 
         def request(self, method: str, url: str, json=None, params=None, timeout=30.0):
             if method == "POST" and url.endswith("/simulations"):
-                self.seq += 1
+                with in_flight_lock:
+                    self.seq += 1
+                    cur_seq = self.seq
                 if isinstance(json, list) and len(json) >= 4:
                     return _FakeResp(201, {}, {"Location": "https://api.worldquantbrain.com/simulations/parent_fail"})
-                time.sleep(0.18)
+                with in_flight_lock:
+                    in_flight_box[0] += 1
+                    if in_flight_box[0] > max_in_flight[0]:
+                        max_in_flight[0] = in_flight_box[0]
+                    if in_flight_box[0] >= 2:
+                        overlap_event.set()
+                try:
+                    overlap_event.wait(timeout=0.30)
+                finally:
+                    with in_flight_lock:
+                        in_flight_box[0] -= 1
                 n = len(json) if isinstance(json, list) else 1
-                loc_id = f"split_{self.seq}_{n}"
+                loc_id = f"split_{cur_seq}_{n}"
                 return _FakeResp(201, {}, {"Location": f"https://api.worldquantbrain.com/simulations/{loc_id}"})
             if url.endswith("/parent_fail"):
                 return _FakeResp(200, {"status": "ERROR", "message": "batch failed"})
@@ -84,7 +102,6 @@ def test_multi_sim_split_rescue_runs_halves_concurrently() -> None:
         {"expression": f"rank(ts_delta(close, {i + 2}))", "settings": {"region": "USA", "universe": "TOP3000", "delay": 1, "simulationMode": "QUICK"}}
         for i in range(4)
     ]
-    t0 = time.monotonic()
     with patch.dict(
         os.environ,
         {
@@ -94,10 +111,9 @@ def test_multi_sim_split_rescue_runs_halves_concurrently() -> None:
         },
     ), patch("worldquant_brain.multi_sim_client.api_min_spacing_seconds", return_value=0.0):
         res = simulate_multi_alpha(_FakeClient(), items, poll_interval=0.05, fallback_item_delay=0.0)
-    elapsed = time.monotonic() - t0
     assert len(res) == 4
     assert all(r.get("success") is True for r in res)
-    assert elapsed < 0.34
+    assert max_in_flight[0] >= 2
 
 
 def test_ai_tuned_loader_blocks_quarantined_fields_and_bloated_expr(tmp_path: Path) -> None:

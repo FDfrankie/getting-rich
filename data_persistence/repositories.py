@@ -104,7 +104,6 @@ class SQLiteRepository:
                 raise
 
     def _run_write_tx(self, op_name: str, fn: Callable[[sqlite3.Connection], _T], *, max_retries: int = 3) -> _T:
-        # P288: guard max_retries against bool/NaN/Inf/OverflowError
         attempts = 3
         if not isinstance(max_retries, bool):
             try:
@@ -137,7 +136,6 @@ class SQLiteRepository:
         lock_id = advisory_lock_key(namespace, key)
         now_dt = datetime.now(timezone.utc)
         now = now_dt.isoformat(timespec="microseconds")
-        # P288: guard ttl_seconds against bool/NaN/Inf/OverflowError
         safe_ttl = 1800
         if not isinstance(ttl_seconds, bool):
             try:

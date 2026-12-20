@@ -1465,7 +1465,7 @@ def _load_today_brain_submissions(root: Path, state_dir: Path | None = None) -> 
 
     conn = None
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3.0)
+        conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=3.0)
         cur = conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='brain_daily_submissions'"
         ).fetchone()
@@ -1791,7 +1791,7 @@ def _load_cloud_ai_pool_summary(
     if db_path is not None:
         conn = None
         try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3.0)
+            conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=3.0)
             has_tbl = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_tuned_ingest_history'"
             ).fetchone()
@@ -2054,7 +2054,7 @@ def _build_deep_diagnostic_report(root: Path, state_dir: Path) -> str:
         import sqlite3 as _sq3
         db_p = state_dir / "system_state.db"
         if db_p.is_file():
-            _conn = _sq3.connect(str(db_p), timeout=2.0)
+            _conn = _sq3.connect(f"file:{db_p.as_posix()}?mode=ro", uri=True, timeout=2.0)
             try:
                 _reconciled_oids: set[str] = set()
                 _has_log = _conn.execute(
@@ -2096,9 +2096,27 @@ def _build_deep_diagnostic_report(root: Path, state_dir: Path) -> str:
                 fb_parts: list[str] = []
                 r_thr = fb_b.get("recommended_corr_threshold")
                 c_auc = fb_b.get("corr_auc")
+                p_auc = fb_b.get("pass_auc")
+                c_rec = fb_b.get("val_corr_recall")
+                c_ece = fb_b.get("corr_ece")
                 if r_thr is not None:
-                    auc_txt = f" (corrAUC {float(c_auc):.3f})" if c_auc is not None else ""
+                    auc_bits: list[str] = []
+                    if p_auc is not None:
+                        auc_bits.append(f"pAUC {float(p_auc):.3f}")
+                    if c_auc is not None:
+                        auc_bits.append(f"corrAUC {float(c_auc):.3f}")
+                    if c_rec is not None:
+                        auc_bits.append(f"rec {float(c_rec):.2f}")
+                    if c_ece is not None:
+                        auc_bits.append(f"ECE {float(c_ece):.3f}")
+                    auc_txt = f" ({' / '.join(auc_bits)})" if auc_bits else ""
                     fb_parts.append(f"Surrogate thr={float(r_thr):.2f}{auc_txt}")
+                hrp_w = fb_c.get("hrp_weights") if isinstance(fb_c.get("hrp_weights"), dict) else {}
+                if hrp_w:
+                    hrp_txt = "/".join(f"{k.split('/')[0]} {float(v)*100:.0f}%" for k, v in sorted(hrp_w.items()))
+                    vr_val = fb_c.get("vol_regime_scale")
+                    vr_txt = f" VR={float(vr_val):.2f}x" if vr_val is not None else ""
+                    fb_parts.append(f"HRP {hrp_txt}{vr_txt}")
                 cooled = [str(r) for r in (fb_b.get("cooled_down_regions") or []) if str(r).strip()]
                 if cooled:
                     fb_parts.append(f"冷卻 {','.join(cooled[:4])}")
@@ -2128,15 +2146,20 @@ def _build_deep_diagnostic_report(root: Path, state_dir: Path) -> str:
         evq_p = state_dir / "ev_priority_queue.db"
         if evq_p.is_file():
             import sqlite3 as _srm_sq3
-            ev_conn = _srm_sq3.connect(f"file:{evq_p}?mode=ro", uri=True, timeout=2.0)
+            ev_conn = _srm_sq3.connect(f"file:{evq_p.as_posix()}?mode=ro", uri=True, timeout=2.0)
             try:
                 rp = ev_conn.execute("SELECT COUNT(*) FROM ev_priority_queue WHERE status = 'PENDING'").fetchone()
                 rn = ev_conn.execute("SELECT COUNT(*) FROM negative_hypotheses").fetchone()
                 ev_pend = int(rp[0] or 0) if rp else 0
                 ev_neg = int(rn[0] or 0) if rn else 0
+                ev_p1 = 0
+                ev_cols = {str(r[1]) for r in ev_conn.execute("PRAGMA table_info(ev_priority_queue)").fetchall()}
+                if "popped_at_utc" in ev_cols:
+                    r_p1 = ev_conn.execute("SELECT COUNT(*) FROM ev_priority_queue WHERE status = 'POPPED' AND popped_at_utc >= ?", ((datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),)).fetchone()
+                    ev_p1 = int(r_p1[0] or 0) if r_p1 else 0
             finally:
                 ev_conn.close()
-        fee_bps, is_bps, dr_alerts = 0.0, 0.0, 0
+        fee_bps, is_bps, drag_bps, dr_alerts = 0.0, 0.0, 0.0, 0
         dr_p = root / "data_persistence" / "execution_drift_report.json"
         if dr_p.is_file():
             dr_raw = json.loads(dr_p.read_text(encoding="utf-8", errors="ignore"))
@@ -2144,8 +2167,16 @@ def _build_deep_diagnostic_report(root: Path, state_dir: Path) -> str:
             is_sub = is_top.get("implementation_shortfall") if isinstance(is_top.get("implementation_shortfall"), dict) else {}
             fee_bps = float(is_top.get("avg_fee_bps") or 0.0)
             is_bps = float(is_sub.get("mean_bps") or 0.0)
+            drag_bps = float(is_top.get("total_exec_drag_bps") or 0.0)
             dr_alerts = len(is_top.get("alerts") or [])
-        srm_line = f"\n• SRM 健康度：熔斷 OPEN={cb_open}｜EVQ {ev_pend}/{ev_neg}｜漂移費 {fee_bps:.2f}bps / IS {is_bps:.2f}bps (告警 {dr_alerts})"
+        srm_line = f"\n• SRM 健康度：熔斷 OPEN={cb_open}｜EVQ {ev_pend}/{ev_neg} (1h:{ev_p1})｜漂移費 {fee_bps:.2f}bps / IS {is_bps:.2f}bps / 拖累 {drag_bps:.1f}bps (告警 {dr_alerts})"
+        if comp >= 50 and acc == 0:
+            srm_line += "\n• ⚠️ 告警：BRAIN 今日 completed≥50 但 accepted=0"
+        rc_p = state_dir / "rclone_sync_status.json"
+        if rc_p.is_file():
+            rc_raw = json.loads(rc_p.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(rc_raw, dict):
+                srm_line += f"\n• 鏡像同步：{rc_raw.get('mode', '?')} exit={rc_raw.get('exit_code', '?')} conflicts={rc_raw.get('conflict_count', 0)}"
     except Exception as _srm_exc:
         _logger.debug("_build_deep_diagnostic_report srm check skipped: %s", _srm_exc)
 

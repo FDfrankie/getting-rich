@@ -875,6 +875,15 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             )
             _resolved_oid = str(ex_oid or (remote or {}).get("id") or (remote or {}).get("orderId") or cid or "")
             if _is_red and self.position_side in ("LONG", "SHORT") and fill_qty > 0.0 and fill_px > 0.0:
+                _close_already_booked = False
+                if _resolved_oid and hasattr(self, "sync") and hasattr(self.sync, "has_order"):
+                    try:
+                        _close_already_booked = bool(self.sync.has_order(_resolved_oid))
+                    except Exception as _cb_exc:
+                        _logger.debug("close has_order check skipped for %s: %s", _resolved_oid, _cb_exc)
+                if _close_already_booked:
+                    self.pending_limit_order = None
+                    return True, False
                 _prev_pos = float(self.position)
                 _prev_entry = float(self.entry_price)
                 _prev_side = str(self.position_side)
@@ -938,30 +947,50 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             exchange_order_id=_resolved_oid or None,
                         )
                     self.sync.update_position(symbol=self.symbol, side=self.position_side, contracts=self.position, entry_price=self.entry_price)
-            elif not pend.get("reduce_only") and self.position_side == "FLAT" and fill_qty > 0.0 and fill_px > 0.0 and fill_side in ("BUY", "SELL"):
+            elif not pend.get("reduce_only") and fill_qty > 0.0 and fill_px > 0.0 and fill_side in ("BUY", "SELL"):
+                _already_booked = False
+                if _resolved_oid and hasattr(self, "sync") and hasattr(self.sync, "has_order"):
+                    try:
+                        _already_booked = bool(self.sync.has_order(_resolved_oid))
+                    except Exception as _hb_exc:
+                        _logger.debug("has_order check skipped for %s: %s", _resolved_oid, _hb_exc)
                 _fee_o = self._compute_order_fee(fill_px * fill_qty, order_type="limit", post_only=True)
-                self.balance_usdt -= _fee_o
-                self.position = fill_qty
-                self.entry_price = fill_px
-                self.entry_fee_usdt = _fee_o
-                self.position_side = "LONG" if fill_side == "BUY" else "SHORT"
-                self._bars_held = 0
-                if getattr(self, "_entry_bar_ts", None) is None:
-                    self._entry_bar_ts = getattr(self, "_last_bar_ts", None) or pend.get("created_at") or datetime.now(timezone.utc).isoformat()
-                self._peak_favorable_px = fill_px
-                _p441_maker_fill_sl_tag = "P441_MAKER_FILL_SL_INIT"
-                _ = _p441_maker_fill_sl_tag
-                _raw_sl_pct = float(getattr(getattr(self, "strategy", None), "max_stop_loss_pct", 0.015) or getattr(self, "max_stop_loss_pct", 0.015) or 0.015)
-                _eff_sl_pct = min(_raw_sl_pct, 0.015) if _raw_sl_pct > 0.0 else 0.015
-                _cur_entry_sl = float(getattr(self, "active_stop_loss", 0.0) or 0.0)
-                if self.position_side == "LONG":
-                    _floor_sl = fill_px * (1.0 - _eff_sl_pct)
-                    self.active_stop_loss = max(_cur_entry_sl, _floor_sl) if _cur_entry_sl > 0.0 else _floor_sl
-                else:
-                    _floor_sl = fill_px * (1.0 + _eff_sl_pct)
-                    self.active_stop_loss = min(_cur_entry_sl, _floor_sl) if _cur_entry_sl > 0.0 else _floor_sl
+                _expected_side = "LONG" if fill_side == "BUY" else "SHORT"
+                _was_flat = self.position_side == "FLAT"
+                if _was_flat:
+                    self.balance_usdt -= _fee_o
+                    self.position = fill_qty
+                    self.entry_price = fill_px
+                    self.entry_fee_usdt = _fee_o
+                    self.position_side = _expected_side
+                    self._bars_held = 0
+                    if getattr(self, "_entry_bar_ts", None) is None:
+                        self._entry_bar_ts = getattr(self, "_last_bar_ts", None) or pend.get("created_at") or datetime.now(timezone.utc).isoformat()
+                    self._peak_favorable_px = fill_px
+                    _exec_mode_u = str(getattr(self, "strategy_execution_mode", "") or "").upper()
+                    if _exec_mode_u != "CONTINUOUS_REBALANCE_MAKER":
+                        _raw_sl_pct = float(getattr(getattr(self, "strategy", None), "max_stop_loss_pct", 0.015) or getattr(self, "max_stop_loss_pct", 0.015) or 0.015)
+                        _eff_sl_pct = min(_raw_sl_pct, 0.015) if _raw_sl_pct > 0.0 else 0.015
+                        _cur_entry_sl = float(getattr(self, "active_stop_loss", 0.0) or 0.0)
+                        if self.position_side == "LONG":
+                            _floor_sl = fill_px * (1.0 - _eff_sl_pct)
+                            self.active_stop_loss = max(_cur_entry_sl, _floor_sl) if _cur_entry_sl > 0.0 else _floor_sl
+                        else:
+                            _floor_sl = fill_px * (1.0 + _eff_sl_pct)
+                            self.active_stop_loss = min(_cur_entry_sl, _floor_sl) if _cur_entry_sl > 0.0 else _floor_sl
+                elif self.position_side == _expected_side:
+                    _prev_q = max(0.0, float(self.position or 0.0))
+                    _prev_e = max(0.0, float(self.entry_price or 0.0))
+                    _new_q = _prev_q + fill_qty
+                    if _new_q > 0.0 and (not _already_booked):
+                        self.entry_price = ((_prev_q * _prev_e) + (fill_qty * fill_px)) / _new_q if _prev_e > 0.0 else fill_px
+                        self.position = _new_q
+                        self.balance_usdt -= _fee_o
+                        self.entry_fee_usdt = float(getattr(self, "entry_fee_usdt", 0.0) or 0.0) + _fee_o
+                    elif float(getattr(self, "entry_fee_usdt", 0.0) or 0.0) <= 0.0:
+                        self.entry_fee_usdt = _fee_o
                 _rsn_o = str(pend.get("reason") or "Resting Maker Limit Entry")
-                if hasattr(self, "sync"):
+                if (not _already_booked) and hasattr(self, "sync") and (_was_flat or self.position_side == _expected_side):
                     if hasattr(self.sync, "record_order"):
                         self.sync.record_order(
                             symbol=self.symbol,
@@ -1147,6 +1176,18 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         )
         act = str(dec.get("action") or "HOLD")
         emg_stop_pct = float(dec.get("emergency_stop_pct") or min(0.20, cfg.emergency_atr_mult * atr_pct))
+        _plo = getattr(self, "pending_limit_order", None)
+        self._last_rebalance_state = {
+            "current_weight": round(cur_w, 4),
+            "target_weight": round(tgt_w, 4),
+            "delta_weight": round(tgt_w - cur_w, 4),
+            "deadband": round(cfg.deadband, 4),
+            "emergency_atr_mult": round(cfg.emergency_atr_mult, 3),
+            "emergency_stop_pct": round(emg_stop_pct, 4),
+            "last_rebalance_action": act,
+            "last_rebalance_reason": str(dec.get("reason") or ""),
+            "pending_limit_order_id": str((_plo or {}).get("exchange_order_id") or (_plo or {}).get("client_order_id") or "") if isinstance(_plo, dict) else "",
+        }
         if act == "EMERGENCY_EXIT":
             if abs(cur_qty) >= min_qty:
                 close_side = "SELL" if self.position_side == "LONG" else "BUY"
@@ -1180,6 +1221,9 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 skip_no_trade_band=True,
             )
             if to_flat or getattr(self, "pending_limit_order", None) is not None or self.position_side != "FLAT":
+                _plo2 = getattr(self, "pending_limit_order", None)
+                if isinstance(_plo2, dict):
+                    self._last_rebalance_state["pending_limit_order_id"] = str(_plo2.get("exchange_order_id") or _plo2.get("client_order_id") or "")
                 return dec
             cur_w = 0.0
 
@@ -1204,6 +1248,9 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 ep = float(self.entry_price)
                 self.active_stop_loss = (ep * (1.0 - emg_stop_pct)) if self.position_side == "LONG" else (ep * (1.0 + emg_stop_pct))
                 self.active_take_profit = 0.0
+            _plo3 = getattr(self, "pending_limit_order", None)
+            if isinstance(_plo3, dict):
+                self._last_rebalance_state["pending_limit_order_id"] = str(_plo3.get("exchange_order_id") or _plo3.get("client_order_id") or "")
         return dec
 
     def step(
@@ -1481,7 +1528,23 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         elif _atr_pct_raw and float(_atr_pct_raw) > 0:
             atr = float(_atr_pct_raw) * current_price
         else:
-            atr = current_price * 0.004
+            _fb_atr = 0.0
+            try:
+                _hc = "High" if "High" in df_strat.columns else ("high" if "high" in df_strat.columns else "")
+                _lc = "Low" if "Low" in df_strat.columns else ("low" if "low" in df_strat.columns else "")
+                _cc = "Close" if "Close" in df_strat.columns else ("close" if "close" in df_strat.columns else "")
+                if _hc and _lc and _cc and len(df_strat) >= 2:
+                    _hs = _pd.to_numeric(df_strat[_hc], errors="coerce")
+                    _ls = _pd.to_numeric(df_strat[_lc], errors="coerce")
+                    _cs = _pd.to_numeric(df_strat[_cc], errors="coerce")
+                    _pc = _cs.shift(1)
+                    _tr = _pd.concat([(_hs - _ls).abs(), (_hs - _pc).abs(), (_ls - _pc).abs()], axis=1).max(axis=1)
+                    _fb_val = float(_tr.ewm(alpha=1.0 / 14.0, min_periods=1, adjust=False).mean().iloc[-1])
+                    if math.isfinite(_fb_val) and _fb_val > 0.0:
+                        _fb_atr = _fb_val
+            except Exception as _atr_fb_exc:
+                _logger.debug("Fallback Wilder ATR calculation failed: %s", _atr_fb_exc)
+            atr = _fb_atr if _fb_atr > 0.0 else (current_price * 0.004)
 
         if _bypass_regime or df_high is None:
             regime_info = {"regime": "STRATEGY_MANAGED", "sizing_multiplier": 1.0, "allow_long": True, "allow_short": True}

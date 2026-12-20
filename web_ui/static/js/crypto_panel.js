@@ -196,6 +196,34 @@ export async function loadCryptoPortfolioOverview() {
         });
       }
       const fb = d.continuous_feedback || {};
+      const hrp = fb.hrp_weights || {};
+      const hrpKeys = Object.keys(hrp);
+      if (hrpKeys.length > 0) {
+        const hrpStr = hrpKeys.map((k) => `${k}=${(Number(hrp[k]) * 100).toFixed(1)}%`).join(' · ');
+        const vr = fb.vol_regime_scale !== undefined && fb.vol_regime_scale !== null ? Number(fb.vol_regime_scale).toFixed(2) : '--';
+        corrBox.appendChild(createEl('div', { className: 'text-sky mt-1', text: `HRP: ${hrpStr} · VolRegime=${vr}x` }));
+      }
+      const creb = Array.isArray(d.continuous_rebalance) ? d.continuous_rebalance : [];
+      creb.forEach((cr) => {
+        corrBox.appendChild(createEl('div', {
+          className: 'text-emerald mt-1',
+          text: `Continuous ${cr.symbol}: cur=${cr.current_weight ?? '--'} tgt=${cr.target_weight ?? '--'} Δ=${cr.delta_weight ?? '--'} act=${cr.last_rebalance_action || '--'}`,
+        }));
+      });
+      const ed = d.execution_drift || {};
+      if (Number(ed.matched_orders || 0) > 0 || Number(ed.total_exec_drag_bps || 0) > 0) {
+        corrBox.appendChild(createEl('div', {
+          className: (ed.alerts || []).length > 0 ? 'text-amber mt-1' : 'text-muted mt-1',
+          text: `執行滑價: n=${ed.matched_orders ?? 0} fee=${Number(ed.avg_fee_bps ?? 0).toFixed(1)}bps IS=${Number(ed.is_mean_bps ?? 0).toFixed(1)}bps drag=${Number(ed.total_exec_drag_bps ?? 0).toFixed(1)}bps`,
+        }));
+      }
+      const orp = d.orphan_positions || {};
+      if (Number(orp.orphan_count || 0) > 0) {
+        corrBox.appendChild(createEl('div', {
+          className: 'text-amber mt-1',
+          text: `⚠️ 未託管孤兒倉位 ${orp.orphan_count} 筆 (${(orp.orphan_symbols || []).join(', ')}) 約 ${orp.orphan_notional_usdt ?? 0} USDT`,
+        }));
+      }
       const mults = fb.symbol_risk_multipliers || {};
       const activeMults = Object.entries(mults)
         .filter(([, v]) => Math.abs(Number(v) - 1.0) > 1e-4)

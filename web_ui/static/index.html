@@ -58,13 +58,9 @@
                 <option value="PAPER_SANDBOX">模式：本地軟體沙盒模擬</option>
               </select>
               <select id="strategySelect" class="select select-inline" aria-label="策略選擇">
-                <option value="DonchianTrend4hStrategy" selected>策略：Donchian 4h 趨勢 (Live)</option>
-                <option value="FibCondProbKLineStrategy">策略：Fib 條件機率 K 線 (Live)</option>
-                <option value="ConditionalProbRLStrategy">策略：CondProb RL 政策 (Live)</option>
-                <option value="CrossSectionalStatArbRunner">策略：Cross-Sectional StatArb (Live)</option>
+                <option value="vol_squeeze_funding_4h" selected>策略：VolSqueezeFunding 4h (Live)</option>
+                <option value="vol_target_tsmom_4h">策略：VolTargetTSMOM 4h Continuous (Live)</option>
                 <option value="brain_alpha">策略：BRAIN Alpha 連動</option>
-                <option value="perp_carry">策略：合約資金費率套利 (PerpCarry)</option>
-                <option value="cond_prob">策略：過往條件機率 (CondProb)</option>
                 <option value="momentum">策略：布林帶突破動量 (Momentum)</option>
               </select>
               <button id="btnToggleBot" type="button" class="btn btn-primary">啟動操盤 Bot</button>
@@ -89,7 +85,7 @@
               <p id="cryptoPnL" class="stat-value text-muted">N/A</p>
             </div>
           </div>
-          <div id="cryptoGuardrailsBar" class="guardrail-strip mt-2"><span class="guardrail-chip is-safe">硬停損地板 1.5%</span><span class="guardrail-chip is-safe">總槓桿上限 2.5x</span><span class="guardrail-chip is-gold">結算幣別 USDT</span><span class="guardrail-chip">4 策略聯防 (Donchian / Fib / RL / StatArb)</span><span class="guardrail-chip is-gold">Maker 優先 + 8h 資金費率過濾</span></div>
+          <div id="cryptoGuardrailsBar" class="guardrail-strip mt-2"><span class="guardrail-chip is-safe">硬停損地板 1.5%</span><span class="guardrail-chip is-safe">總槓桿上限 2.5x</span><span class="guardrail-chip is-gold">結算幣別 USDT</span><span class="guardrail-chip">2 策略聯防 (VSF 4h / VT_TSMOM 4h)</span><span class="guardrail-chip is-gold">Maker 優先 + HRP / VolRegime</span></div>
           <div id="cryptoRiskGuardrailCard" class="stat-card mt-2">
             <div class="row-between mb-2">
               <strong class="text-xs">風控護欄與 4 策略即時狀態 (USDT 結算)</strong>
@@ -456,7 +452,7 @@
             <button type="button" id="btnSyncBrainScore" class="btn btn-amber">刷新戰情室狀態</button>
           </div>
           <div class="row-between text-xs mono mb-2">
-            <span>Master 30 Pyramid 覆蓋: <strong id="brainChallengePct">0.0%</strong></span>
+            <span>Master 31 Pyramid 覆蓋: <strong id="brainChallengePct">0.0%</strong></span>
             <span>13 區解鎖進度: <strong id="brainRegionCoverage">10 / 13 區</strong></span>
           </div>
           <div class="progress-track mb-2"><div id="brainChallengeProgressBar" class="progress-fill"></div></div>

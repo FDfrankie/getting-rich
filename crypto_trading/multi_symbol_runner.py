@@ -160,7 +160,7 @@ class MultiSymbolBotManager:
             attach_bot_safety_context(sec_bot, reconciliation_service)
             self.bots[slot_key] = sec_bot
         self.statarb_symbols: set[str] = set()
-        if os.getenv("CROSS_SECTIONAL_STATARB_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on"):
+        if os.getenv("CROSS_SECTIONAL_STATARB_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on"):
             try:
                 from crypto_trading.strategies.cross_sectional_crypto_alpha import STATARB_ALT_UNIVERSE
                 _managed_syms = {_normalize_usdt_symbol(str(getattr(b, "symbol", s)).split(":")[0]) for s, b in self.bots.items()}

@@ -535,6 +535,8 @@ def load_near_miss_rescue_batch(
             f_recency = f"(CASE WHEN COALESCE({_ts_col}, '') >= datetime('now', '-14 days') THEN 0 ELSE 1 END) ASC, " if _ts_col else ""
             _rsn_sel = "COALESCE(reason, '')" if "reason" in f_cols else "''"
             _out_sel = "COALESCE(outcome, '')" if "outcome" in f_cols else "''"
+            _st_col_ref = "COALESCE(stage, '')" if "stage" in f_cols else "''"
+            _stage_filter = "AND UPPER(COALESCE(stage, '')) != 'STAGE2_FULL_NEAR_MISS'" if "stage" in f_cols else ""
             ref_rows = conn.execute(
                 f"""
                 SELECT expression, sharpe, fitness, turnover, settings_json, {_out_sel}, {_rsn_sel}
@@ -542,7 +544,10 @@ def load_near_miss_rescue_batch(
                 WHERE sharpe IS NOT NULL AND fitness IS NOT NULL
                   AND ((sharpe >= ? AND fitness >= ?)
                        OR (sharpe <= -1.35 AND fitness <= -0.75))
-                  AND UPPER({_out_sel}) NOT IN ('PASSED', 'SUBMITTED')
+                  AND ABS(sharpe) <= 10.0
+                  AND LENGTH(COALESCE(expression, '')) <= 220
+                  {_stage_filter}
+                  AND outcome NOT IN ('PASSED', 'SUBMITTED')
                 ORDER BY {f_recency}(CASE WHEN ABS(sharpe) >= 1.58 AND ABS(fitness) >= 1.00 THEN 0 ELSE 1 END) ASC, ABS(sharpe) DESC, ABS(fitness) DESC
                 LIMIT ?
                 """,

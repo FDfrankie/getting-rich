@@ -343,7 +343,13 @@ class QuantAppContext(TelemetryReaderMixin):
         lgbm_path = os.path.join(DATA_DIR, "models", "crypto_lgbm_weights.joblib")
         ppo_path = os.path.join(DATA_DIR, "models", "crypto_ppo_agent.pt")
 
-        if strat_name == "native_ensemble":
+        if strat_name in ("vol_target_tsmom", "vol_target_tsmom_4h"):
+            from crypto_trading.strategies.vol_target_tsmom_strategy import VolTargetTSMOMStrategy
+            strat = VolTargetTSMOMStrategy(timeframe="4h")
+        elif strat_name in ("vol_squeeze_funding", "vol_squeeze_funding_4h"):
+            from crypto_trading.strategies.vol_squeeze_funding_strategy import VolSqueezeFundingStrategy
+            strat = VolSqueezeFundingStrategy(timeframe="4h")
+        elif strat_name == "native_ensemble":
             from crypto_trading.strategies.native_ensemble_strategy import NativeCryptoEnsembleStrategy
             strat = NativeCryptoEnsembleStrategy()
         elif strat_name == "cond_prob_rl":
@@ -1599,6 +1605,7 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                     "bot_running": bot_running,
                     "bot_strategy": bot_strategy,
                     "execution_mode": exec_mode,
+                    "srm_system": APP_STATE.get_srm_system_health() if hasattr(APP_STATE, "get_srm_system_health") else {},
                     "watchdog": {
                         "trading_bot": "OK" if (now_ts - hbs["trading_bot"] < 30) else "LAGGING",
                         "alpha_miner": "OK" if (now_ts - hbs["alpha_miner"] < 90) else "LAGGING",
@@ -1619,6 +1626,8 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                     data_dir=DATA_DIR,
                     default_symbol=DEFAULT_SYMBOL,
                 )
+                if isinstance(obs, dict) and hasattr(APP_STATE, "get_srm_system_health"):
+                    obs["srm_system"] = APP_STATE.get_srm_system_health()
                 return self._send_json_response({"success": True, "data": obs})
             except Exception:
                 _logger.exception("GET /api/observability failed")

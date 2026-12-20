@@ -122,7 +122,6 @@ def causal_mtf_align(
     """Enforce CKB-006: shift completed higher-timeframe bars before forward-fill onto LTF."""
     if isinstance(shift_bars, bool) or not isinstance(shift_bars, int) or shift_bars < 1:
         raise ValueError("shift_bars must be an int >= 1 to guarantee zero HTF lookahead bias.")
-    # P320_PORTFOLIO_REGIME_EXEC_HARDENING
     _p402_mtf_marker = "P402_REGIME_OVERLAY_MTF_NULL_DUP_COL_GUARD"
     if ltf_index is None or htf_features is None or not isinstance(htf_features, pd.DataFrame):
         return pd.DataFrame(index=ltf_index if isinstance(ltf_index, pd.Index) else pd.Index([]))

@@ -14,7 +14,7 @@ def test_sync_crypto_ps1_has_local_priority_guards() -> None:
     assert "sync_pause.lock" in txt
     assert "pytest" in txt
     assert "status --porcelain" in txt
-    assert "rclone copy" in txt
+    assert "rclone" in txt and '"copy"' in txt
 
 
 def test_srm_maintenance_wal_checkpoint_and_large_log_alert(tmp_path: Path) -> None:

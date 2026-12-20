@@ -65,9 +65,10 @@
     "DOGE_USDT_1h_180d.csv",
     "XRP_USDT_1h_180d.csv"
   ],
-  "deployment_stage": "SHADOW",
-  "approved_for_inference": true,
+  "deployment_stage": "ARCHIVED",
+  "approved_for_inference": false,
   "approved_for_order_entry": false,
+  "archived_reason": "FALSIFIED_P501_4H_META_LABELING_PBO_GT_0.54",
   "validation_gate_version": "model-governance-v2",
   "oos_metrics": {
     "mean_rank_ic": -0.018664642683770574,

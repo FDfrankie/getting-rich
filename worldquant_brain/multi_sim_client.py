@@ -1452,6 +1452,4 @@ P112_NON_ALPHA_FIELD_SUBSTRINGS: tuple[str, ...] = (
     "_is_active", "_filer", "_status", "_flag", "company_is_active",
 )
 
-# P339_MULTI_SIM_TIMEOUT_POLL_SPEEDUP
 
-# P343_NO_SPLIT_STORM_ON_TIMEOUT
