@@ -480,22 +480,24 @@ if (-not $isDryRun) {
             Write-Audit "WARN P138 LINE reminder check failed: $($_.Exception.Message)"
         }
     }
-    # 4.6 Monitor Quant_WebUI and RcloneCryptoLocalBisync health (P499)
-    try {
-        $webProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match 'web_ui[\\/]app\.py' } | ForEach-Object { $gp = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; if ($null -ne $gp -and -not $gp.HasExited) { $_ } })
-        if ($webProcs.Count -eq 0) {
-            $env:BRAIN_DISABLE_WEB_UI_MINER = "true"
-            $env:QUANT_LOCAL_STATE_DIR = $localStateDir
-            $env:QUANT_LOCAL_RUNTIME_DIR = "C:\quant_envs\runtime"
-            $env:PYTHONIOENCODING = "utf-8"
-            $env:PYTHONPYCACHEPREFIX = "C:\quant_envs\runtime\pycache"
-            $webOut = Join-Path $localLogsDir "web_ui_stdout.log"
-            $webErr = Join-Path $localLogsDir "web_ui_stderr.log"
-            $wp = Start-Process -FilePath $pyExe -ArgumentList "-u web_ui\app.py" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $webOut -RedirectStandardError $webErr -PassThru
-            Write-Audit "STARTED web_ui\app.py PID=$($wp.Id) (0 live instances found)"
+    # 4.6 Monitor Quant_WebUI and RcloneCryptoLocalBisync health (P499; opt-in via ENABLE_WEB_UI_AUTOSTART=true)
+    if ($env:ENABLE_WEB_UI_AUTOSTART -eq "true") {
+        try {
+            $webProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match 'web_ui[\\/]app\.py' } | ForEach-Object { $gp = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; if ($null -ne $gp -and -not $gp.HasExited) { $_ } })
+            if ($webProcs.Count -eq 0) {
+                $env:BRAIN_DISABLE_WEB_UI_MINER = "true"
+                $env:QUANT_LOCAL_STATE_DIR = $localStateDir
+                $env:QUANT_LOCAL_RUNTIME_DIR = "C:\quant_envs\runtime"
+                $env:PYTHONIOENCODING = "utf-8"
+                $env:PYTHONPYCACHEPREFIX = "C:\quant_envs\runtime\pycache"
+                $webOut = Join-Path $localLogsDir "web_ui_stdout.log"
+                $webErr = Join-Path $localLogsDir "web_ui_stderr.log"
+                $wp = Start-Process -FilePath $pyExe -ArgumentList "-u web_ui\app.py" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $webOut -RedirectStandardError $webErr -PassThru
+                Write-Audit "STARTED web_ui\app.py PID=$($wp.Id) (0 live instances found)"
+            }
+        } catch {
+            Write-Audit "WARN Quant_WebUI check failed: $($_.Exception.Message)"
         }
-    } catch {
-        Write-Audit "WARN Quant_WebUI check failed: $($_.Exception.Message)"
     }
     try {
         $rcInfo = Get-ScheduledTaskInfo -TaskName "RcloneCryptoLocalBisync" -ErrorAction SilentlyContinue
