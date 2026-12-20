@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+import argparse
+import itertools
+import json
+import math
+import pathlib
+import sys
+from datetime import datetime, timezone
+from typing import Any, Sequence
+
+import numpy as np
+import pandas as pd
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from crypto_trading.continuous_rebalance_engine import (
+    ContinuousRebalanceConfig,
+    backtest_continuous_target_weight,
+)
+from crypto_trading.strategies.vol_squeeze_funding_strategy import VolSqueezeFundingStrategy
+from crypto_trading.strategies.vol_target_tsmom_strategy import VolTargetTSMOMStrategy
+
+
+def compute_cscv_pbo(daily_matrix: np.ndarray, *, n_blocks: int = 8) -> float:
+    mat = np.asarray(daily_matrix, dtype=float)
+    if mat.ndim != 2 or mat.shape[0] < n_blocks * 5 or mat.shape[1] < 2:
+        return 1.0
+    s = int(n_blocks)
+    if s % 2 != 0 or s < 4:
+        s = 8
+    t_len = (mat.shape[0] // s) * s
+    mat = mat[-t_len:, :]
+    blocks = np.array_split(mat, s, axis=0)
+    half = s // 2
+    combos = list(itertools.combinations(range(s), half))
+    if not combos:
+        return 1.0
+
+    def _sharpe_vec(arr: np.ndarray) -> np.ndarray:
+        mu = np.nanmean(arr, axis=0)
+        sd = np.nanstd(arr, axis=0, ddof=1)
+        out = np.zeros_like(mu, dtype=float)
+        valid = np.isfinite(mu) & np.isfinite(sd) & (sd > 1e-12)
+        out[valid] = (mu[valid] / sd[valid]) * math.sqrt(365.0)
+        return out
+
+    overfit_cnt = 0
+    total_cnt = 0
+    for is_idx in combos:
+        oos_idx = tuple(i for i in range(s) if i not in is_idx)
+        is_arr = np.vstack([blocks[i] for i in is_idx])
+        oos_arr = np.vstack([blocks[i] for i in oos_idx])
+        is_sr = _sharpe_vec(is_arr)
+        oos_sr = _sharpe_vec(oos_arr)
+        best_j = int(np.argmax(is_sr))
+        rank_oos = float(np.sum(oos_sr <= oos_sr[best_j])) / float(len(oos_sr))
+        if rank_oos <= 0.5:
+            overfit_cnt += 1
+        total_cnt += 1
+    return round(float(overfit_cnt) / float(max(1, total_cnt)), 4)
+
+
+def _summarize_daily_series(daily: pd.Series) -> dict[str, float]:
+    s = pd.to_numeric(daily, errors="coerce").dropna()
+    if len(s) < 15:
+        return {"net_return_pct": 0.0, "sharpe": 0.0, "max_dd_pct": 0.0, "ann_vol_pct": 0.0, "days": int(len(s))}
+    eq = (1.0 + s).cumprod()
+    peak = eq.cummax()
+    dd = ((eq / peak) - 1.0).min()
+    sd = float(s.std(ddof=1))
+    mu = float(s.mean())
+    sr = (mu / sd) * math.sqrt(365.0) if (math.isfinite(sd) and sd > 1e-12) else 0.0
+    net_pct = (float(eq.iloc[-1]) - 1.0) * 100.0
+    return {
+        "net_return_pct": round(net_pct, 3),
+        "sharpe": round(sr, 3),
+        "max_dd_pct": round(abs(float(dd)) * 100.0, 3),
+        "ann_vol_pct": round(sd * math.sqrt(365.0) * 100.0, 2) if math.isfinite(sd) else 0.0,
+        "days": int(len(s)),
+    }
+
+
+def combine_trend_sleeve(
+    sleeve_daily: dict[str, pd.Series],
+    xrp_daily: pd.Series | None = None,
+    *,
+    sleeve_weights: dict[str, float] | None = None,
+    xrp_weight: float = 0.50,
+) -> dict[str, Any]:
+    if not sleeve_daily:
+        return {"ok": False, "error": "empty_sleeve"}
+    df = pd.DataFrame({k: pd.to_numeric(v, errors="coerce") for k, v in sleeve_daily.items()}).dropna(how="all").fillna(0.0)
+    cols = list(df.columns)
+    if sleeve_weights:
+        raw_w = np.array([max(0.0, float(sleeve_weights.get(c, 0.0))) for c in cols], dtype=float)
+    else:
+        raw_w = np.ones(len(cols), dtype=float)
+    w_sum = float(np.sum(raw_w))
+    norm_w = (raw_w / w_sum) if w_sum > 1e-12 else np.full(len(cols), 1.0 / len(cols), dtype=float)
+    sleeve_ret = pd.Series(df.to_numpy(dtype=float) @ norm_w, index=df.index)
+    out: dict[str, Any] = {
+        "ok": True,
+        "sleeve_weights": {c: round(float(w), 4) for c, w in zip(cols, norm_w)},
+        "sleeve_metrics": _summarize_daily_series(sleeve_ret),
+    }
+    if xrp_daily is not None and len(xrp_daily) >= 15:
+        aligned = pd.concat([sleeve_ret.rename("sleeve"), pd.to_numeric(xrp_daily, errors="coerce").rename("xrp")], axis=1).dropna()
+        if len(aligned) >= 15:
+            corr = float(aligned["sleeve"].corr(aligned["xrp"]))
+            corr = corr if math.isfinite(corr) else 0.0
+            xw = max(0.0, min(1.0, float(xrp_weight)))
+            port_ret = xw * aligned["xrp"] + (1.0 - xw) * aligned["sleeve"]
+            out["corr_sleeve_vs_xrp"] = round(corr, 4)
+            out["portfolio_metrics"] = _summarize_daily_series(port_ret)
+    return out
+
+
+def _avg_nominal_utilization(df: pd.DataFrame, strategy: VolTargetTSMOMStrategy) -> float:
+    sig_df = strategy.generate_signals(df)
+    sig = pd.to_numeric(sig_df.get("signal", 0.0), errors="coerce").fillna(0.0).abs()
+    return round(float(sig.mean()), 4) if len(sig) else 0.0
+
+
+def run_ablation(
+    *,
+    windows: Sequence[int] = (2000, 3500, 4400),
+    target_vols: Sequence[float] = (0.25, 0.35, 0.45, 0.55),
+    sleeve_symbols: Sequence[str] = ("ETHUSDT", "SUIUSDT", "LINKUSDT"),
+    out_path: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    from scripts.backtest_crypto_usdt_walkforward import (
+        enrich_ohlcv_with_derivatives,
+        fetch_binance_usdt_klines,
+        fetch_funding_rate_history,
+        fetch_open_interest_history,
+        fetch_top_trader_ls_ratio,
+        resolve_market_cache_dir,
+    )
+
+    cache_dir = resolve_market_cache_dir(ROOT)
+    max_bars = max(int(w) for w in windows)
+    btc_full = fetch_binance_usdt_klines("BTCUSDT", "4h", max_bars, cache_dir=cache_dir)
+    data_map: dict[str, pd.DataFrame] = {}
+    for sym in list(sleeve_symbols) + ["XRPUSDT"]:
+        raw = fetch_binance_usdt_klines(sym, "4h", max_bars, cache_dir=cache_dir)
+        f_df = fetch_funding_rate_history(sym, 500, cache_dir=cache_dir)
+        oi_df = fetch_open_interest_history(sym, "5m", 500, cache_dir=cache_dir)
+        ls_df = fetch_top_trader_ls_ratio(sym, "15m", 500, cache_dir=cache_dir)
+        data_map[sym] = enrich_ohlcv_with_derivatives(raw, f_df, oi_df, ls_df)
+
+    cfg = ContinuousRebalanceConfig(
+        deadband=0.05,
+        emergency_atr_mult=4.5,
+        maker_fee=0.0002,
+        taker_fee=0.0005,
+        slippage=0.0001,
+        max_weight=1.0,
+        emergency_exit_cooldown_bars=2,
+    )
+
+    eth_sweep: dict[str, Any] = {}
+    sleeve_sweep: dict[str, Any] = {}
+    pbo_cols: list[pd.Series] = []
+
+    for w in windows:
+        w_key = f"{int(w)}b"
+        eth_sweep[w_key] = {}
+        sleeve_sweep[w_key] = {}
+        xrp_df = data_map["XRPUSDT"].tail(int(w)).copy()
+        btc_slice = btc_full.tail(int(w)).copy()
+        xrp_res = backtest_continuous_target_weight(
+            xrp_df,
+            VolSqueezeFundingStrategy(timeframe="4h"),
+            config=cfg,
+            fee_multiplier=2.0,
+            btc_df=btc_slice,
+            n_folds=4,
+        )
+        xrp_daily = xrp_res.get("daily_returns", pd.Series(dtype=float))
+
+        for tv in target_vols:
+            tv_key = f"tv_{tv:.2f}"
+            per_sym_daily: dict[str, pd.Series] = {}
+            per_sym_util: dict[str, float] = {}
+            for sym in sleeve_symbols:
+                sym_df = data_map[sym].tail(int(w)).copy()
+                strat = VolTargetTSMOMStrategy(
+                    timeframe="4h",
+                    lookback_bars=240,
+                    vol_window_bars=90,
+                    target_ann_vol=float(tv),
+                    max_leverage_scale=1.0,
+                )
+                res_1x = backtest_continuous_target_weight(sym_df, strat, config=cfg, fee_multiplier=1.0, n_folds=4)
+                res_2x = backtest_continuous_target_weight(sym_df, strat, config=cfg, fee_multiplier=2.0, n_folds=4)
+                util = _avg_nominal_utilization(sym_df, strat)
+                per_sym_util[sym] = util
+                d2x = res_2x.get("daily_returns", pd.Series(dtype=float))
+                per_sym_daily[sym] = d2x
+                if sym == "ETHUSDT":
+                    eth_sweep[w_key][tv_key] = {
+                        "net_1x_pct": round(float(res_1x.get("net_return_pct", 0.0)), 3),
+                        "net_2x_pct": round(float(res_2x.get("net_return_pct", 0.0)), 3),
+                        "sharpe_2x": round(float(res_2x.get("sharpe", 0.0)), 3),
+                        "max_dd_2x_pct": round(float(res_2x.get("max_dd_pct", 0.0)), 3),
+                        "folds_positive_2x": f"{int(res_2x.get('folds_positive', 0))}/{int(res_2x.get('folds_total', 4))}",
+                        "avg_nominal_util": util,
+                    }
+                    if int(w) == max_bars and len(d2x) >= 60:
+                        pbo_cols.append(d2x.rename(f"eth_{tv_key}"))
+
+            comb = combine_trend_sleeve(per_sym_daily, xrp_daily=xrp_daily, xrp_weight=0.50)
+            comb["avg_sleeve_nominal_util"] = round(float(np.mean(list(per_sym_util.values()))), 4)
+            sleeve_sweep[w_key][tv_key] = comb
+
+    pbo_val = 1.0
+    if len(pbo_cols) >= 2:
+        pbo_df = pd.concat(pbo_cols, axis=1).dropna()
+        if len(pbo_df) >= 40:
+            pbo_val = compute_cscv_pbo(pbo_df.to_numpy(dtype=float), n_blocks=8)
+
+    result = {
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "live_order_entry_approved": False,
+        "windows": [int(w) for w in windows],
+        "target_vols": [float(tv) for tv in target_vols],
+        "sleeve_symbols": list(sleeve_symbols),
+        "eth_vol_sweep_cscv_pbo": pbo_val,
+        "eth_sweep": eth_sweep,
+        "trend_sleeve_vs_xrp": sleeve_sweep,
+    }
+    target = out_path or (ROOT / "data_persistence" / "vt_tsmom_sleeve_ablation.json")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return result
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="P513 VT_TSMOM Target-Vol & 3-Coin Trend Sleeve Ablation")
+    parser.add_argument("--windows", nargs="+", type=int, default=[2000, 3500, 4400])
+    parser.add_argument("--target-vols", nargs="+", type=float, default=[0.25, 0.35, 0.45, 0.55])
+    parser.add_argument("--out", default=str(ROOT / "data_persistence" / "vt_tsmom_sleeve_ablation.json"))
+    args = parser.parse_args()
+    res = run_ablation(windows=args.windows, target_vols=args.target_vols, out_path=pathlib.Path(args.out))
+    print(json.dumps({"ok": True, "pbo": res["eth_vol_sweep_cscv_pbo"], "out": args.out}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1385,8 +1385,8 @@ def _calibrate_corr_threshold(
     probs = np.asarray(corr_probs_val, dtype=np.float64)
     y_p = np.asarray(y_pass_val, dtype=np.int32)
     y_c = np.asarray(y_corr_val, dtype=np.int32)
-    q_grid = [float(np.quantile(probs, q)) for q in (0.75, 0.80, 0.85, 0.90, 0.93, 0.95, 0.97, 0.99)]
-    raw_cands = [float(min_thr), 0.20, 0.25, 0.30, 0.40, 0.50, 0.65, 0.80, float(max_thr)] + q_grid
+    q_grid = [float(np.quantile(probs, q)) for q in (0.35, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.93, 0.95, 0.97, 0.99)]
+    raw_cands = [float(min_thr), 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.65, 0.80, float(max_thr)] + q_grid
     cands = sorted({round(max(float(min_thr), min(float(max_thr), c)), 4) for c in raw_cands if np.isfinite(c)})
     pass_mask = y_p == 1
     corr_mask = y_c == 1
@@ -1726,7 +1726,7 @@ def train_brain_surrogate_models(
             yc_va,
             corr_probs_va,
             max_pass_fp_rate=0.08,
-            min_thr=0.50,
+            min_thr=0.32,
             max_thr=0.90,
         )
         if corr_calibrator is not None:

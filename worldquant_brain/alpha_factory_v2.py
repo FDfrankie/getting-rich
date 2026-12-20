@@ -3028,7 +3028,8 @@ class AlphaFactoryV2:
         """
         lim = int(batch_size or self.batch_size)
         if not os.getenv("PYTEST_CURRENT_TEST"):
-            lim = min(lim, max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "6") or 6))))
+            lim = min(lim, max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or 10))))
+        full_lim = min(lim, max(4, min(10, int(os.getenv("BRAIN_FULL_SIM_SAFE_BATCH_SIZE", "6") or 6))))
         self._dispatch_counter += 1
         self._full_flush_counter += 1
 
@@ -3041,10 +3042,10 @@ class AlphaFactoryV2:
         full_b = (
             []
             if _force_stage1_turn
-            else self._pop_homogeneous_queue_batch(_full_q_types, batch_size=lim, min_bucket_size=full_min)
+            else self._pop_homogeneous_queue_batch(_full_q_types, batch_size=full_lim, min_bucket_size=full_min)
         )
         if full_b:
-            full_b = self._top_up_full_batch(full_b, region_datasets_fields, lim)
+            full_b = self._top_up_full_batch(full_b, region_datasets_fields, full_lim)
             self._full_flush_counter = 0
             self.metrics["dispatched_batches"] += 1
             self.metrics["dispatched_sims"] += len(full_b)
