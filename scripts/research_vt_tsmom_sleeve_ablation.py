@@ -63,10 +63,28 @@ def compute_cscv_pbo(daily_matrix: np.ndarray, *, n_blocks: int = 8) -> float:
     return round(float(overfit_cnt) / float(max(1, total_cnt)), 4)
 
 
+def rolling_worst_return_pct(daily: pd.Series, window_days: int = 90) -> float:
+    s = pd.to_numeric(daily, errors="coerce").dropna()
+    if len(s) < max(15, int(window_days)):
+        return 0.0
+    log_r = np.log1p(np.clip(s.to_numpy(dtype=float), -0.99, 10.0))
+    cs = np.concatenate([[0.0], np.cumsum(log_r)])
+    w = int(window_days)
+    win_ret = np.expm1(cs[w:] - cs[:-w])
+    return round(float(np.min(win_ret)) * 100.0, 3)
+
+
 def _summarize_daily_series(daily: pd.Series) -> dict[str, float]:
     s = pd.to_numeric(daily, errors="coerce").dropna()
     if len(s) < 15:
-        return {"net_return_pct": 0.0, "sharpe": 0.0, "max_dd_pct": 0.0, "ann_vol_pct": 0.0, "days": int(len(s))}
+        return {
+            "net_return_pct": 0.0,
+            "sharpe": 0.0,
+            "max_dd_pct": 0.0,
+            "ann_vol_pct": 0.0,
+            "worst_90d_pct": 0.0,
+            "days": int(len(s)),
+        }
     eq = (1.0 + s).cumprod()
     peak = eq.cummax()
     dd = ((eq / peak) - 1.0).min()
@@ -79,8 +97,22 @@ def _summarize_daily_series(daily: pd.Series) -> dict[str, float]:
         "sharpe": round(sr, 3),
         "max_dd_pct": round(abs(float(dd)) * 100.0, 3),
         "ann_vol_pct": round(sd * math.sqrt(365.0) * 100.0, 2) if math.isfinite(sd) else 0.0,
+        "worst_90d_pct": rolling_worst_return_pct(s, 90),
         "days": int(len(s)),
     }
+
+
+def compute_inverse_vol_weights(sleeve_daily: dict[str, pd.Series]) -> dict[str, float]:
+    inv_v: dict[str, float] = {}
+    for sym, ser in sleeve_daily.items():
+        s = pd.to_numeric(ser, errors="coerce").dropna()
+        sd = float(s.std(ddof=1)) if len(s) >= 15 else 0.0
+        inv_v[sym] = (1.0 / sd) if (math.isfinite(sd) and sd > 1e-9) else 1.0
+    tot = sum(inv_v.values())
+    if tot <= 1e-12:
+        n = max(1, len(sleeve_daily))
+        return {k: round(1.0 / n, 4) for k in sleeve_daily}
+    return {k: round(v / tot, 4) for k, v in inv_v.items()}
 
 
 def combine_trend_sleeve(
@@ -129,6 +161,8 @@ def run_ablation(
     windows: Sequence[int] = (2000, 3500, 4400),
     target_vols: Sequence[float] = (0.25, 0.35, 0.45, 0.55),
     sleeve_symbols: Sequence[str] = ("ETHUSDT", "SUIUSDT", "LINKUSDT"),
+    grid_lookbacks: Sequence[int] = (120, 180, 240, 360),
+    grid_vol_windows: Sequence[int] = (60, 90, 120),
     out_path: pathlib.Path | None = None,
 ) -> dict[str, Any]:
     from scripts.backtest_crypto_usdt_walkforward import (
@@ -163,12 +197,13 @@ def run_ablation(
 
     eth_sweep: dict[str, Any] = {}
     sleeve_sweep: dict[str, Any] = {}
-    pbo_cols: list[pd.Series] = []
+    sleeve_invvol_sweep: dict[str, Any] = {}
 
     for w in windows:
         w_key = f"{int(w)}b"
         eth_sweep[w_key] = {}
         sleeve_sweep[w_key] = {}
+        sleeve_invvol_sweep[w_key] = {}
         xrp_df = data_map["XRPUSDT"].tail(int(w)).copy()
         btc_slice = btc_full.tail(int(w)).copy()
         xrp_res = backtest_continuous_target_weight(
@@ -206,21 +241,47 @@ def run_ablation(
                         "net_2x_pct": round(float(res_2x.get("net_return_pct", 0.0)), 3),
                         "sharpe_2x": round(float(res_2x.get("sharpe", 0.0)), 3),
                         "max_dd_2x_pct": round(float(res_2x.get("max_dd_pct", 0.0)), 3),
+                        "worst_90d_pct": rolling_worst_return_pct(d2x, 90),
                         "folds_positive_2x": f"{int(res_2x.get('folds_positive', 0))}/{int(res_2x.get('folds_total', 4))}",
                         "avg_nominal_util": util,
                     }
-                    if int(w) == max_bars and len(d2x) >= 60:
-                        pbo_cols.append(d2x.rename(f"eth_{tv_key}"))
 
-            comb = combine_trend_sleeve(per_sym_daily, xrp_daily=xrp_daily, xrp_weight=0.50)
-            comb["avg_sleeve_nominal_util"] = round(float(np.mean(list(per_sym_util.values()))), 4)
-            sleeve_sweep[w_key][tv_key] = comb
+            comb_eq = combine_trend_sleeve(per_sym_daily, xrp_daily=xrp_daily, xrp_weight=0.50)
+            comb_eq["avg_sleeve_nominal_util"] = round(float(np.mean(list(per_sym_util.values()))), 4)
+            sleeve_sweep[w_key][tv_key] = comb_eq
 
-    pbo_val = 1.0
-    if len(pbo_cols) >= 2:
-        pbo_df = pd.concat(pbo_cols, axis=1).dropna()
-        if len(pbo_df) >= 40:
-            pbo_val = compute_cscv_pbo(pbo_df.to_numpy(dtype=float), n_blocks=8)
+            iv_w = compute_inverse_vol_weights(per_sym_daily)
+            comb_iv = combine_trend_sleeve(per_sym_daily, xrp_daily=xrp_daily, sleeve_weights=iv_w, xrp_weight=0.50)
+            comb_iv["avg_sleeve_nominal_util"] = round(float(np.mean(list(per_sym_util.values()))), 4)
+            sleeve_invvol_sweep[w_key][tv_key] = comb_iv
+
+    grid_cols: list[pd.Series] = []
+    for lb in grid_lookbacks:
+        for vw in grid_vol_windows:
+            leg_series: list[pd.Series] = []
+            for sym in sleeve_symbols:
+                sym_df = data_map[sym].tail(max_bars).copy()
+                strat = VolTargetTSMOMStrategy(
+                    timeframe="4h",
+                    lookback_bars=int(lb),
+                    vol_window_bars=int(vw),
+                    target_ann_vol=0.35,
+                    max_leverage_scale=1.0,
+                )
+                r2x = backtest_continuous_target_weight(sym_df, strat, config=cfg, fee_multiplier=2.0, n_folds=4)
+                d2x = r2x.get("daily_returns", pd.Series(dtype=float))
+                if len(d2x) >= 60:
+                    leg_series.append(d2x)
+            if len(leg_series) == len(sleeve_symbols):
+                mat_df = pd.concat(leg_series, axis=1).dropna()
+                if len(mat_df) >= 60:
+                    grid_cols.append(mat_df.mean(axis=1).rename(f"lb{lb}_vw{vw}"))
+
+    sleeve_grid_pbo = 1.0
+    if len(grid_cols) >= 4:
+        pbo_df = pd.concat(grid_cols, axis=1).dropna()
+        if len(pbo_df) >= 64:
+            sleeve_grid_pbo = compute_cscv_pbo(pbo_df.to_numpy(dtype=float), n_blocks=8)
 
     result = {
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -228,9 +289,11 @@ def run_ablation(
         "windows": [int(w) for w in windows],
         "target_vols": [float(tv) for tv in target_vols],
         "sleeve_symbols": list(sleeve_symbols),
-        "eth_vol_sweep_cscv_pbo": pbo_val,
+        "sleeve_param_grid_cscv_pbo": sleeve_grid_pbo,
+        "sleeve_param_grid_variants": len(grid_cols),
         "eth_sweep": eth_sweep,
-        "trend_sleeve_vs_xrp": sleeve_sweep,
+        "trend_sleeve_equal_weight_vs_xrp": sleeve_sweep,
+        "trend_sleeve_inverse_vol_vs_xrp": sleeve_invvol_sweep,
     }
     target = out_path or (ROOT / "data_persistence" / "vt_tsmom_sleeve_ablation.json")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -239,13 +302,13 @@ def run_ablation(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="P513 VT_TSMOM Target-Vol & 3-Coin Trend Sleeve Ablation")
+    parser = argparse.ArgumentParser(description="P544 VT_TSMOM Grid PBO & 3-Coin Trend Sleeve Ablation")
     parser.add_argument("--windows", nargs="+", type=int, default=[2000, 3500, 4400])
     parser.add_argument("--target-vols", nargs="+", type=float, default=[0.25, 0.35, 0.45, 0.55])
     parser.add_argument("--out", default=str(ROOT / "data_persistence" / "vt_tsmom_sleeve_ablation.json"))
     args = parser.parse_args()
     res = run_ablation(windows=args.windows, target_vols=args.target_vols, out_path=pathlib.Path(args.out))
-    print(json.dumps({"ok": True, "pbo": res["eth_vol_sweep_cscv_pbo"], "out": args.out}, ensure_ascii=False))
+    print(json.dumps({"ok": True, "grid_pbo": res["sleeve_param_grid_cscv_pbo"], "variants": res["sleeve_param_grid_variants"], "out": args.out}, ensure_ascii=False))
     return 0
 
 

@@ -1606,8 +1606,11 @@ def train_brain_surrogate_models(
     corr_lowdim_cols = [
         "reg_corr_rate_tr", "reg_ds_corr_rate_tr", "reg_pfx_corr_rate_tr", "op_entropy", "ast_depth",
         "has_outer_winsor_or_rank", "has_neut", "window_max_norm", "reg_USA",
+        "tok_7d_corr_mean", "tok_7d_corr_max", "ast_depth_x_neut",
     ]
     if corr_conditional_used:
+        from datetime import datetime as _dt, timezone as _tz
+
         def _pfx_of(expr_s: str) -> str:
             t_list = [t for t in _SURROGATE_TOKEN_RE.findall(str(expr_s or "").lower()) if t not in _stop_toks and len(t) >= 3]
             if not t_list:
@@ -1615,8 +1618,23 @@ def train_brain_surrogate_models(
             t0 = t_list[0]
             return t0.split("_")[0] if "_" in t0 else t0[:6]
 
+        def _parse_corr_ts(raw_ts: Any) -> float:
+            s_ts = str(raw_ts or "").strip()
+            if not s_ts:
+                return 0.0
+            try:
+                if s_ts.endswith("Z"):
+                    s_ts = s_ts[:-1] + "+00:00"
+                dt_o = _dt.fromisoformat(s_ts)
+                if dt_o.tzinfo is None:
+                    dt_o = dt_o.replace(tzinfo=_tz.utc)
+                return float(dt_o.timestamp())
+            except Exception:
+                return 0.0
+
         c_prior_w = 15.0
         c_reg_prior_w = 10.0
+        c_tok7_prior_w = 3.0
         c_cut = max(40, min(len(X_chk_raw) - 20, int(len(X_chk_raw) * float(train_frac))))
         c_reg_f: _Counter[str] = _Counter()
         c_reg_a: _Counter[str] = _Counter()
@@ -1627,21 +1645,44 @@ def train_brain_surrogate_models(
         cg_f = 0.0
         cg_a = 0.0
         chk_feat_dicts = [feat_rows[i] for i, m in enumerate(checked_arr) if m]
+        chk_tok_sets = [tok_sets[i] for i, m in enumerate(checked_arr) if m]
+        chk_ts_vals = [_parse_corr_ts(r[6]) for r in X_chk_raw]
+        c_recent_events: list[tuple[float, str, set[str], float]] = []
         xc_tr_list: list[list[float]] = []
         for idx_c in range(c_cut):
             expr_c, reg_c, ds_c, _dly_c, _o_c, _r_c, _t_c = X_chk_raw[idx_c]
             reg_cu = str(reg_c or "USA").strip().upper() or "USA"
             ds_cl = str(ds_c or "unknown").strip().lower() or "unknown"
             pfx_c = _pfx_of(expr_c)
+            ts_c = chk_ts_vals[idx_c]
+            toks_c = chk_tok_sets[idx_c]
             gp = (cg_f + 2.0) / (cg_a + 10.0)
             rr_c = (c_reg_f[reg_cu] + c_reg_prior_w * gp) / (c_reg_a[reg_cu] + c_reg_prior_w)
             ds_r = (rds_f[(reg_cu, ds_cl)] + c_prior_w * rr_c) / (rds_a[(reg_cu, ds_cl)] + c_prior_w)
             pf_r = (rpf_f[(reg_cu, pfx_c)] + c_prior_w * rr_c) / (rpf_a[(reg_cu, pfx_c)] + c_prior_w)
+            t7_f: _Counter[str] = _Counter()
+            t7_a: _Counter[str] = _Counter()
+            if ts_c > 0.0:
+                cut_7d = ts_c - 7.0 * 86400.0
+                for ev_ts, ev_reg, ev_toks, ev_y in c_recent_events:
+                    if ev_reg == reg_cu and ev_ts >= cut_7d:
+                        for tk_e in ev_toks:
+                            t7_a[tk_e] += 1.0
+                            t7_f[tk_e] += ev_y
+            if toks_c:
+                t7_rates = [(t7_f[tk_e] + c_tok7_prior_w * rr_c) / (t7_a[tk_e] + c_tok7_prior_w) for tk_e in toks_c]
+                t7_mean = float(np.mean(t7_rates))
+                t7_max = float(max(t7_rates))
+            else:
+                t7_mean = rr_c
+                t7_max = rr_c
             fm_c = chk_feat_dicts[idx_c]
+            ast_x_neut = float(fm_c["ast_depth"]) * float(fm_c["has_neut"])
             xc_tr_list.append([
                 rr_c, ds_r, pf_r, float(fm_c["op_entropy"]), float(fm_c["ast_depth"]),
                 float(fm_c["has_outer_winsor_or_rank"]), float(fm_c["has_neut"]),
                 float(fm_c["window_max"]) / 100.0, float(fm_c.get("reg_USA", 0.0)),
+                t7_mean, t7_max, ast_x_neut,
             ])
             yv_c = float(yc_chk[idx_c])
             cg_f += yv_c
@@ -1652,22 +1693,54 @@ def train_brain_surrogate_models(
             rds_a[(reg_cu, ds_cl)] += 1.0
             rpf_f[(reg_cu, pfx_c)] += yv_c
             rpf_a[(reg_cu, pfx_c)] += 1.0
+            if toks_c:
+                c_recent_events.append((ts_c, reg_cu, toks_c, yv_c))
 
         gp_end = (cg_f + 2.0) / (cg_a + 10.0)
+        tr_max_ts = max(chk_ts_vals[:c_cut]) if c_cut > 0 else 0.0
+        tok7_f_end: _Counter[tuple[str, str]] = _Counter()
+        tok7_a_end: _Counter[tuple[str, str]] = _Counter()
+        if tr_max_ts > 0.0:
+            end_cut_7d = tr_max_ts - 7.0 * 86400.0
+            for ev_ts, ev_reg, ev_toks, ev_y in c_recent_events:
+                if ev_ts >= end_cut_7d:
+                    for tk_e in ev_toks:
+                        tok7_a_end[(ev_reg, tk_e)] += 1.0
+                        tok7_f_end[(ev_reg, tk_e)] += ev_y
         xc_va_list: list[list[float]] = []
         for idx_c in range(c_cut, len(X_chk_raw)):
             expr_c, reg_c, ds_c, _dly_c, _o_c, _r_c, _t_c = X_chk_raw[idx_c]
             reg_cu = str(reg_c or "USA").strip().upper() or "USA"
             ds_cl = str(ds_c or "unknown").strip().lower() or "unknown"
             pfx_c = _pfx_of(expr_c)
+            ts_c = chk_ts_vals[idx_c]
+            toks_c = chk_tok_sets[idx_c]
             rr_c = (c_reg_f[reg_cu] + c_reg_prior_w * gp_end) / (c_reg_a[reg_cu] + c_reg_prior_w)
             ds_r = (rds_f[(reg_cu, ds_cl)] + c_prior_w * rr_c) / (rds_a[(reg_cu, ds_cl)] + c_prior_w)
             pf_r = (rpf_f[(reg_cu, pfx_c)] + c_prior_w * rr_c) / (rpf_a[(reg_cu, pfx_c)] + c_prior_w)
+            t7_f_va: _Counter[str] = _Counter()
+            t7_a_va: _Counter[str] = _Counter()
+            if ts_c > 0.0:
+                cut_7d = ts_c - 7.0 * 86400.0
+                for ev_ts, ev_reg, ev_toks, ev_y in c_recent_events:
+                    if ev_reg == reg_cu and ev_ts >= cut_7d:
+                        for tk_e in ev_toks:
+                            t7_a_va[tk_e] += 1.0
+                            t7_f_va[tk_e] += ev_y
+            if toks_c:
+                t7_rates = [(t7_f_va[tk_e] + c_tok7_prior_w * rr_c) / (t7_a_va[tk_e] + c_tok7_prior_w) for tk_e in toks_c]
+                t7_mean = float(np.mean(t7_rates))
+                t7_max = float(max(t7_rates))
+            else:
+                t7_mean = rr_c
+                t7_max = rr_c
             fm_c = chk_feat_dicts[idx_c]
+            ast_x_neut = float(fm_c["ast_depth"]) * float(fm_c["has_neut"])
             xc_va_list.append([
                 rr_c, ds_r, pf_r, float(fm_c["op_entropy"]), float(fm_c["ast_depth"]),
                 float(fm_c["has_outer_winsor_or_rank"]), float(fm_c["has_neut"]),
                 float(fm_c["window_max"]) / 100.0, float(fm_c.get("reg_USA", 0.0)),
+                t7_mean, t7_max, ast_x_neut,
             ])
 
         Xc_tr = np.asarray(xc_tr_list, dtype=np.float64)
@@ -1744,6 +1817,7 @@ def train_brain_surrogate_models(
         corr_rate_stats = {
             "prior_w": c_prior_w,
             "reg_prior_w": c_reg_prior_w,
+            "tok7_prior_w": c_tok7_prior_w,
             "g_f": float(cg_f),
             "g_a": float(cg_a),
             "reg_f": {str(k): float(v) for k, v in c_reg_f.items()},
@@ -1752,6 +1826,8 @@ def train_brain_surrogate_models(
             "rds_a": {f"{k[0]}|{k[1]}": float(v) for k, v in rds_a.items()},
             "rpf_f": {f"{k[0]}|{k[1]}": float(v) for k, v in rpf_f.items()},
             "rpf_a": {f"{k[0]}|{k[1]}": float(v) for k, v in rpf_a.items()},
+            "tok7_f": {f"{k[0]}|{k[1]}": float(v) for k, v in tok7_f_end.items()},
+            "tok7_a": {f"{k[0]}|{k[1]}": float(v) for k, v in tok7_a_end.items()},
         }
     else:
         corr_calibrator = None
@@ -1945,6 +2021,19 @@ def score_alpha_with_surrogate(
             f_map["reg_ds_corr_rate_tr"] = (float((crs.get("rds_f") or {}).get(ds_k, 0.0)) + pw_c * rr_c) / (float((crs.get("rds_a") or {}).get(ds_k, 0.0)) + pw_c)
             f_map["reg_pfx_corr_rate_tr"] = (float((crs.get("rpf_f") or {}).get(pf_k, 0.0)) + pw_c * rr_c) / (float((crs.get("rpf_a") or {}).get(pf_k, 0.0)) + pw_c)
             f_map["window_max_norm"] = float(f_map.get("window_max", 0.0)) / 100.0
+            if "tok_7d_corr_mean" in corr_cols or "tok_7d_corr_max" in corr_cols:
+                t7_pw = float(crs.get("tok7_prior_w", 3.0))
+                t7_f_map = crs.get("tok7_f") or {}
+                t7_a_map = crs.get("tok7_a") or {}
+                if t_list:
+                    t7_r = [(float(t7_f_map.get(f"{reg_u}|{tk}", 0.0)) + t7_pw * rr_c) / (float(t7_a_map.get(f"{reg_u}|{tk}", 0.0)) + t7_pw) for tk in set(t_list)]
+                    f_map["tok_7d_corr_mean"] = float(np.mean(t7_r))
+                    f_map["tok_7d_corr_max"] = float(max(t7_r))
+                else:
+                    f_map["tok_7d_corr_mean"] = rr_c
+                    f_map["tok_7d_corr_max"] = rr_c
+            if "ast_depth_x_neut" in corr_cols:
+                f_map["ast_depth_x_neut"] = float(f_map.get("ast_depth", 0.0)) * float(f_map.get("has_neut", 0.0))
         vec_pass = np.array([[float(f_map.get(c, 0.0)) for c in pass_cols]], dtype=np.float64)
         vec_corr = np.array([[float(f_map.get(c, 0.0)) for c in corr_cols]], dtype=np.float64)
         p_pass = float(art["pass_model"].predict_proba(vec_pass)[0, 1]) if art.get("pass_model") is not None else 0.5

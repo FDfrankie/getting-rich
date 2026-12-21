@@ -6,6 +6,7 @@ child alpha metrics & IS-checks, and querying /data-fields for non-PV screening.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -441,6 +442,11 @@ def sanitize_sim_settings(settings: Mapping[str, Any] | None = None, *, dataset_
         merged["neutralization"] = fallback
     else:
         merged["neutralization"] = neut
+    _legacy_tp = merged.pop("test_period", None)
+    if str(merged.get("simulationMode") or "").strip().upper() == "FULL":
+        merged["testPeriod"] = "P0Y0M"
+    elif _legacy_tp and not merged.get("testPeriod"):
+        merged["testPeriod"] = str(_legacy_tp).strip()
     return merged
 
 
@@ -980,6 +986,95 @@ def api_min_spacing_seconds() -> float:
     return max(0.8, float(os.getenv("BRAIN_API_MIN_SPACING_SEC", "1.2") or "1.2"))
 
 
+def _extract_child_sim_error(
+    c_data: Mapping[str, Any] | None,
+    c_status: str,
+    c_code: int = 200,
+) -> str:
+    if isinstance(c_data, Mapping):
+        for key in ("message", "error", "detail", "reason"):
+            val = c_data.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()[:240]
+            if isinstance(val, Mapping):
+                sub = str(val.get("message") or val.get("detail") or val).strip()
+                if sub:
+                    return sub[:240]
+        for list_key in ("errors", "warnings"):
+            items_l = c_data.get(list_key)
+            if isinstance(items_l, (list, tuple)) and items_l:
+                parts: list[str] = []
+                for elem in items_l[:3]:
+                    if isinstance(elem, Mapping):
+                        txt = str(elem.get("message") or elem.get("detail") or elem.get("name") or elem).strip()
+                    else:
+                        txt = str(elem).strip()
+                    if txt:
+                        parts.append(txt)
+                if parts:
+                    return "; ".join(parts)[:240]
+        extra = {
+            k: v for k, v in c_data.items()
+            if k not in ("id", "type", "settings", "regular", "status", "progress") and v not in (None, "", [], {})
+        }
+        if extra:
+            try:
+                return f"Child simulation {c_status}: {json.dumps(extra, ensure_ascii=False)[:180]}"
+            except Exception:
+                pass
+    if int(c_code or 0) not in (0, 200):
+        return f"Child simulation {c_status} (HTTP {int(c_code)})"
+    return f"Child simulation {c_status}"
+
+
+def _classify_child_sim_error(error_text: str) -> str:
+    low = str(error_text or "").strip().lower()
+    if any(k in low for k in ("unknown variable", "not found", "invalid field", "no such field", "undefined")):
+        return "UNKNOWN_FIELD"
+    if any(k in low for k in ("not entitled", "not allowed", "permission", "locked", "unauthorized", "forbidden", "access denied")):
+        return "DATASET_LOCKED"
+    if any(k in low for k in ("syntax", "parse", "unexpected token", "argument", "type error", "unit")):
+        return "SYNTAX"
+    if any(k in low for k in ("timeout", "timed out", "resource", "memory", "limit exceeded")):
+        return "TIMEOUT"
+    if any(k in low for k in ("no data", "empty", "zero", "all nan", "coverage")):
+        return "EMPTY_RETURNS"
+    if "http " in low:
+        return "HTTP_ERROR"
+    return "UNKNOWN_CHILD_FAIL"
+
+
+def _has_full_item(items: Sequence[Mapping[str, Any]] | None) -> bool:
+    return any(
+        str((it.get("settings") or {}).get("simulationMode") or "").upper() == "FULL"
+        or str((it.get("settings") or {}).get("testPeriod") or "").upper() in ("P0Y0M", "P0Y")
+        or any(
+            _kw in str(it.get("stage") or "").upper()
+            for _kw in ("STAGE2", "RESCUE", "FULL", "PROMOTE")
+        )
+        for it in (items or [])
+        if isinstance(it, Mapping)
+    )
+
+
+def _resolve_default_batch_timeout(items: Sequence[Mapping[str, Any]] | None) -> float:
+    if _has_full_item(items):
+        return 360.0
+    _quick_env = os.getenv("BRAIN_QUICK_SIM_TIMEOUT_SEC")
+    if _quick_env is not None and str(_quick_env).strip():
+        return float(str(_quick_env).strip())
+    _seq = list(items or ())
+    _heavy_regs = frozenset({"GLB", "EUR", "ASI", "JPN", "CHN"})
+    _has_heavy_reg = any(
+        str((it.get("settings") or {}).get("region") or "").strip().upper() in _heavy_regs
+        for it in _seq
+        if isinstance(it, Mapping)
+    )
+    if len(_seq) >= 8 or _has_heavy_reg:
+        return 240.0
+    return 180.0
+
+
 def simulate_multi_alpha(
     client: Any,
     items: Sequence[Mapping[str, Any]],
@@ -995,17 +1090,7 @@ def simulate_multi_alpha(
     Returns a list of result dicts aligned 1-to-1 with `items` (preserving input metadata).
     """
     if max_wait_seconds is None:
-        _has_full_item = any(
-            str((it.get("settings") or {}).get("simulationMode") or "").upper() == "FULL"
-            or str((it.get("settings") or {}).get("testPeriod") or "").upper() in ("P0Y0M", "P0Y")
-            or any(
-                _kw in str(it.get("stage") or "").upper()
-                for _kw in ("STAGE2", "RESCUE", "FULL", "PROMOTE")
-            )
-            for it in (items or [])
-            if isinstance(it, Mapping)
-        )
-        _default_timeout = "360.0" if _has_full_item else os.getenv("BRAIN_QUICK_SIM_TIMEOUT_SEC", "180.0")
+        _default_timeout = str(_resolve_default_batch_timeout(items))
         max_wait_seconds = float(os.getenv("BRAIN_SIM_TIMEOUT_SEC", _default_timeout) or _default_timeout)
     if not items:
         return []
@@ -1095,6 +1180,7 @@ def simulate_multi_alpha(
 
     _fallback_needed = False
     _fallback_code = 0
+    _fallback_body = ""
     parent_data: dict[str, Any] = {}
     _sem = _get_global_sim_semaphore()
     with _sem:
@@ -1142,6 +1228,7 @@ def simulate_multi_alpha(
         if code in (400, 403) or (code in (200, 201, 202) and not location):
             _fallback_needed = True
             _fallback_code = code
+            _fallback_body = str(resp_text or "").strip()[:300]
         elif code not in (200, 201, 202) or not location:
             err_msg = f"Multi-sim POST failed (HTTP {code})"
             return [
@@ -1164,9 +1251,9 @@ def simulate_multi_alpha(
 
             _poll_started = time.monotonic()
             deadline = _poll_started + float(max_wait_seconds)
-            _hard_cap = _poll_started + float(max_wait_seconds) * 2.8
-            _grace_count = 0
+            _hard_cap = _poll_started + min(float(max_wait_seconds) + 180.0, float(max_wait_seconds) * 2.0)
             _last_progress = -1.0
+            _last_progress_ts = _poll_started
             while True:
                 poll = _request_with_retry(client, "GET", location, max_retries=2)
                 p_code = int(getattr(poll, "status_code", 0) or 0)
@@ -1174,6 +1261,15 @@ def simulate_multi_alpha(
                     pdata = poll.json() if hasattr(poll, "json") else {}
                     if isinstance(pdata, Mapping):
                         parent_data = dict(pdata)
+                        _raw_p_live = parent_data.get("progress")
+                        if _raw_p_live is not None:
+                            try:
+                                _live_p = float(_raw_p_live)
+                                if _live_p > _last_progress + 0.005:
+                                    _last_progress = _live_p
+                                    _last_progress_ts = time.monotonic()
+                            except (TypeError, ValueError):
+                                _live_p = -1.0
                         status = str(parent_data.get("status") or "").upper()
                         if status in ("COMPLETE", "COMPLETED", "WARNING", "ERROR", "FAIL", "FAILED"):
                             break
@@ -1190,11 +1286,9 @@ def simulate_multi_alpha(
                         and float(poll_interval) >= 0.25
                         and _cur_p > 0.0
                         and _cur_p < 1.0
-                        and (_grace_count < 2 or (_cur_p > _last_progress + 0.01))
+                        and (_now_m - _last_progress_ts) <= 90.0
                     ):
-                        _grace_count += 1
-                        _last_progress = max(_last_progress, _cur_p)
-                        deadline = min(_hard_cap, _now_m + min(180.0, float(max_wait_seconds) * 1.25))
+                        deadline = min(_hard_cap, _now_m + 60.0)
                     else:
                         break
                 retry_after = poll.headers.get("Retry-After") if poll is not None else None
@@ -1211,9 +1305,21 @@ def simulate_multi_alpha(
                 setattr(client, "_multi_sim_forbidden_reason", "FEATURE_NOT_ENTITLED")
             except Exception as _silent_exc:
                 logger.debug("worldquant_brain/multi_sim_client.py:L542 suppressed exception: %s", _silent_exc)
+        if _fallback_body:
+            _found_unavail = [m.group(1).upper() for m in _UNAVAILABLE_NEUT_RE.finditer(_fallback_body)]
+            if _found_unavail:
+                _unavail_set = getattr(client, "_unavailable_neutralizations", None)
+                if _unavail_set is None:
+                    _unavail_set = set()
+                    try:
+                        setattr(client, "_unavailable_neutralizations", _unavail_set)
+                    except Exception as _u_exc:
+                        logger.debug("Could not attach _unavailable_neutralizations on 400 fallback: %s", _u_exc)
+                _unavail_set.update(_found_unavail)
         logger.warning(
-            "Multi-sim POST returned HTTP %s without Location; falling back to single-alpha simulation for %d items",
+            "Multi-sim POST returned HTTP %s without Location (body=%s); falling back to single-alpha simulation for %d items",
             _fallback_code,
+            _fallback_body or "<empty>",
             len(items),
         )
         return _simulate_single_fallback(
@@ -1300,6 +1406,18 @@ def simulate_multi_alpha(
         c_status = str(c_data.get("status") or "FAILED").upper() if isinstance(c_data, Mapping) else "FAILED"
 
         if not alpha_id:
+            _child_err = _extract_child_sim_error(c_data, c_status, c_code)
+            _child_cat = _classify_child_sim_error(_child_err)
+            logger.warning(
+                "[P544_CHILD_FAIL] cat=%s reg=%s dly=%s http=%d status=%s msg=%s expr=%s",
+                _child_cat,
+                str(sett.get("region") or "?"),
+                str(sett.get("delay") if sett.get("delay") is not None else "?"),
+                c_code,
+                c_status,
+                _child_err[:180],
+                expr[:100],
+            )
             results.append(
                 _carry_afv2_metadata(
                     {
@@ -1312,7 +1430,8 @@ def simulate_multi_alpha(
                         "dataset_id": it.get("dataset_id", ""),
                         "probe": it.get("probe", ""),
                         "job_id": it.get("job_id", ""),
-                        "error": str(c_data.get("message") or f"Child simulation {c_status}"),
+                        "error": _child_err,
+                        "error_category": _child_cat,
                     },
                     it,
                 )
@@ -1454,6 +1573,8 @@ def apply_consultant_quick_mode(
             out["visualization"] = False
         else:
             out["simulationMode"] = "FULL"
+            out["testPeriod"] = "P0Y0M"
+            out.pop("test_period", None)
     return out
 
 P112_NON_ALPHA_FIELD_SUBSTRINGS: tuple[str, ...] = (

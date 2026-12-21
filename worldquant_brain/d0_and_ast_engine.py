@@ -358,20 +358,38 @@ def generate_usa_d0_candidates(limit: int = 18) -> List[Dict[str, Any]]:
         ("pv", "pv_d0", "winsorize(rank(ts_decay_linear(-divide(ts_delta(close, 3), add(ts_std_dev(returns, 20), 0.0001)), 6)), std=3.0)", "CROWDING", 4),
         ("pv", "pv_d0", "group_neutralize(winsorize(zscore(-ts_rank(divide(volume, adv20), 10) * ts_zscore(returns, 5)), std=3.0), subindustry)", "STATISTICAL", 3),
         ("pv", "pv_d0", "winsorize(zscore(ts_decay_linear(vector_neut(ts_zscore(subtract(vwap, open), 8), ts_zscore(volume, 20)), 5)), std=3.0)", "INDUSTRY", 4),
-        ("pv", "pv_d0", "rank(hump(ts_decay_linear(-divide(subtract(high, low), close), 7), hump=0.003))", "SUBINDUSTRY", 5),
+        ("pv", "pv_d0", "rank(hump(ts_decay_linear(-divide(subtract(high, low), close), 7), hump=0.003))", "SUBINDUSTRY", 4),
         ("pv", "pv_d0", "winsorize(zscore(ts_decay_linear(-ts_corr(returns, divide(volume, adv20), 12), 6)), std=3.0)", "CROWDING", 4),
-        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(ts_backfill(cashflow_op, 60), add(ts_backfill(assets, 60), 1.0)), 6)), std=3.0)", "SUBINDUSTRY", 6),
-        ("fundamental", "fnd_d0", "group_rank(winsorize(divide(subtract(ts_backfill(cashflow_op, 60), ts_backfill(debt, 60)), add(ts_backfill(equity, 60), 1.0)), std=3.0), industry)", "INDUSTRY", 6),
-        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(ts_backfill(operating_income, 60), add(ts_backfill(sales, 60), 1.0)), 8)), std=3.0)", "CROWDING", 6),
-        ("fundamental", "fnd_d0", "winsorize(zscore(vector_neut(rank(divide(ts_backfill(ebitda, 60), add(ts_backfill(assets, 60), 1.0))), rank(divide(ts_backfill(liabilities, 60), add(ts_backfill(assets, 60), 1.0))))), std=3.0)", "STATISTICAL", 6),
-        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(subtract(ts_backfill(ebitda, 60), ts_backfill(debt, 60)), add(cap, 1.0)), 6)), std=3.0)", "SUBINDUSTRY", 6),
-        ("fundamental", "fnd_d0", "rank(ts_decay_linear(subtract(divide(ts_backfill(cashflow_op, 60), add(ts_backfill(equity, 60), 1.0)), divide(ts_backfill(liabilities, 60), add(ts_backfill(assets, 60), 1.0))), 8))", "INDUSTRY", 8),
+        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(ts_backfill(cashflow_op, 60), add(ts_backfill(assets, 60), 1.0)), 6)), std=3.0)", "SUBINDUSTRY", 4),
+        ("fundamental", "fnd_d0", "group_rank(winsorize(divide(subtract(ts_backfill(cashflow_op, 60), ts_backfill(debt, 60)), add(ts_backfill(equity, 60), 1.0)), std=3.0), industry)", "INDUSTRY", 4),
+        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(ts_backfill(operating_income, 60), add(ts_backfill(sales, 60), 1.0)), 8)), std=3.0)", "CROWDING", 4),
+        ("fundamental", "fnd_d0", "winsorize(zscore(vector_neut(rank(divide(ts_backfill(ebitda, 60), add(ts_backfill(assets, 60), 1.0))), rank(divide(ts_backfill(liabilities, 60), add(ts_backfill(assets, 60), 1.0))))), std=3.0)", "STATISTICAL", 4),
+        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(subtract(ts_backfill(ebitda, 60), ts_backfill(debt, 60)), add(cap, 1.0)), 6)), std=3.0)", "SUBINDUSTRY", 4),
+        ("fundamental", "fnd_d0", "rank(ts_decay_linear(subtract(divide(ts_backfill(cashflow_op, 60), add(ts_backfill(equity, 60), 1.0)), divide(ts_backfill(liabilities, 60), add(ts_backfill(assets, 60), 1.0))), 8))", "INDUSTRY", 4),
         ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(subtract(ts_backfill(implied_volatility_call_30, 60), ts_backfill(implied_volatility_put_30, 60)), 5)), std=3.0)", "SUBINDUSTRY", 4),
         ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(-divide(subtract(ts_backfill(implied_volatility_put_30, 60), ts_backfill(implied_volatility_call_30, 60)), add(ts_backfill(implied_volatility_mean_30, 60), 0.01)), 6)), std=3.0)", "CROWDING", 4),
-        ("option", "opt_d0", "group_neutralize(winsorize(zscore(subtract(ts_backfill(implied_volatility_mean_30, 60), ts_backfill(implied_volatility_mean_60, 60))), std=3.0), industry)", "INDUSTRY", 5),
+        ("option", "opt_d0", "group_neutralize(winsorize(zscore(subtract(ts_backfill(implied_volatility_mean_30, 60), ts_backfill(implied_volatility_mean_60, 60))), std=3.0), industry)", "INDUSTRY", 4),
         ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(-ts_zscore(ts_backfill(pcr_vol_30, 60), 20), 6)), std=3.0)", "STATISTICAL", 4),
-        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(subtract(ts_backfill(implied_volatility_call_60, 60), ts_backfill(implied_volatility_put_60, 60)), 7)), std=3.0)", "SUBINDUSTRY", 5),
+        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(subtract(ts_backfill(implied_volatility_call_60, 60), ts_backfill(implied_volatility_put_60, 60)), 7)), std=3.0)", "SUBINDUSTRY", 4),
         ("option", "opt_d0", "rank(hump(ts_decay_linear(-subtract(ts_backfill(pcr_oi_30, 60), ts_mean(ts_backfill(pcr_oi_30, 60), 20)), 6), hump=0.003))", "CROWDING", 4),
+        ("pv", "pv_d0", "winsorize(zscore(ts_decay_linear(-divide(subtract(close, open), add(subtract(high, low), 0.0001)), 4)), std=3.0)", "SUBINDUSTRY", 3),
+        ("pv", "pv_d0", "group_neutralize(winsorize(zscore(vector_neut(-ts_zscore(returns, 8), ts_rank(adv20, 20))), std=3.0), industry)", "INDUSTRY", 4),
+        ("pv", "pv_d0", "winsorize(rank(ts_decay_linear(divide(subtract(vwap, low), add(subtract(high, low), 0.0001)), 6)), std=3.0)", "CROWDING", 4),
+        ("pv", "pv_d0", "winsorize(zscore(ts_decay_linear(-ts_zscore(divide(volume, add(adv20, 1.0)), 15) * rank(returns), 5)), std=3.0)", "STATISTICAL", 3),
+        ("pv", "pv_d0", "group_rank(ts_decay_linear(vector_neut(-ts_delta(vwap, 5), ts_std_dev(returns, 20)), 6), subindustry)", "SUBINDUSTRY", 4),
+        ("pv", "pv_d0", "winsorize(zscore(ts_decay_linear(-ts_corr(close, volume, 10), 5)), std=3.0)", "CROWDING", 3),
+        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(ts_backfill(ebitda, 60), add(ts_backfill(sales, 60), 1.0)), 6)), std=3.0)", "SUBINDUSTRY", 4),
+        ("fundamental", "fnd_d0", "group_neutralize(winsorize(zscore(divide(ts_backfill(operating_income, 60), add(ts_backfill(assets, 60), 1.0))), std=3.0), industry)", "INDUSTRY", 4),
+        ("fundamental", "fnd_d0", "winsorize(zscore(vector_neut(rank(divide(ts_backfill(cashflow_op, 60), add(cap, 1.0))), rank(cap))), std=3.0)", "CROWDING", 4),
+        ("fundamental", "fnd_d0", "winsorize(rank(ts_decay_linear(divide(subtract(ts_backfill(assets, 60), ts_backfill(liabilities, 60)), add(cap, 1.0)), 6)), std=3.0)", "STATISTICAL", 4),
+        ("fundamental", "fnd_d0", "group_rank(winsorize(divide(ts_backfill(sales, 60), add(ts_backfill(assets, 60), 1.0)), std=3.0), subindustry)", "SUBINDUSTRY", 4),
+        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(subtract(ts_backfill(operating_income, 60), ts_backfill(debt, 60)), add(ts_backfill(assets, 60), 1.0)), 8)), std=3.0)", "CROWDING", 4),
+        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(vector_neut(subtract(ts_backfill(implied_volatility_call_30, 60), ts_backfill(implied_volatility_put_30, 60)), ts_zscore(returns, 20)), 5)), std=3.0)", "SUBINDUSTRY", 4),
+        ("option", "opt_d0", "group_rank(ts_decay_linear(-divide(subtract(ts_backfill(implied_volatility_put_60, 60), ts_backfill(implied_volatility_call_60, 60)), add(ts_backfill(implied_volatility_mean_60, 60), 0.01)), 6), industry)", "INDUSTRY", 4),
+        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(-ts_delta(ts_backfill(implied_volatility_mean_30, 60), 5), 5)), std=3.0)", "CROWDING", 3),
+        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(subtract(ts_rank(ts_backfill(implied_volatility_call_30, 60), 20), ts_rank(ts_backfill(implied_volatility_put_30, 60), 20)), 5)), std=3.0)", "STATISTICAL", 4),
+        ("option", "opt_d0", "group_neutralize(winsorize(zscore(-ts_zscore(ts_backfill(pcr_oi_30, 60), 20)), std=3.0), subindustry)", "SUBINDUSTRY", 4),
+        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(divide(subtract(ts_backfill(implied_volatility_mean_60, 60), ts_backfill(implied_volatility_mean_30, 60)), add(ts_backfill(implied_volatility_mean_60, 60), 0.01)), 6)), std=3.0)", "CROWDING", 4),
     ]
     by_theme: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for idx, (theme, dataset_id, expr, neut, decay) in enumerate(templates):
@@ -817,24 +835,74 @@ class SQLiteEVPriorityQueue:
             (scan_limit,),
         )
         rows = cur.fetchall()
+        def _row_saved_settings(row_obj: sqlite3.Row) -> Dict[str, Any]:
+            raw_pj = row_obj["payload_json"]
+            if not raw_pj:
+                return {}
+            try:
+                parsed = json.loads(raw_pj)
+                if isinstance(parsed, dict) and isinstance(parsed.get("settings"), dict):
+                    return dict(parsed["settings"])
+            except (ValueError, TypeError):
+                return {}
+            return {}
+        def _row_sim_mode(row_obj: sqlite3.Row, saved_sett: Dict[str, Any]) -> str:
+            sm = str(saved_sett.get("simulationMode") or "").strip().upper()
+            if sm == "FULL" or "FIX_OLD_SIM_REFRESH" in str(row_obj["source"] or "").upper():
+                return "FULL"
+            return "QUICK"
         picked: List[sqlite3.Row] = []
+        picked_settings: Dict[str, Dict[str, Any]] = {}
         if homogeneous_region and rows:
-            lead = rows[0]
-            lead_key = (
-                str(lead["region"] or "USA").upper(),
-                int(lead["delay"] if lead["delay"] is not None else 1),
-                str(lead["universe"] or "TOP3000").upper(),
-            )
+            try:
+                full_cap = max(1, min(6, int(os.getenv("BRAIN_FULL_SIM_SAFE_BATCH_SIZE", "6") or "6")))
+            except (TypeError, ValueError):
+                full_cap = 6
+            try:
+                heavy_cap = max(2, min(10, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "6") or "6")))
+            except (TypeError, ValueError):
+                heavy_cap = 6
+            try:
+                glb_cap = max(2, min(heavy_cap, int(os.getenv("BRAIN_GLB_BATCH_SIZE", "4") or "4")))
+            except (TypeError, ValueError):
+                glb_cap = 4
+
+            buckets: Dict[tuple[str, int, str, str], List[tuple[sqlite3.Row, Dict[str, Any]]]] = {}
             for row in rows:
-                if len(picked) >= n_slots:
-                    break
+                r_sett = _row_saved_settings(row)
                 r_key = (
                     str(row["region"] or "USA").upper(),
                     int(row["delay"] if row["delay"] is not None else 1),
                     str(row["universe"] or "TOP3000").upper(),
+                    _row_sim_mode(row, r_sett),
                 )
-                if r_key == lead_key:
+                buckets.setdefault(r_key, []).append((row, r_sett))
+
+            best_key = None
+            best_score = -1.0
+            best_cap = n_slots
+            for b_key, b_items in buckets.items():
+                b_reg, b_dly, _b_univ, b_mode = b_key
+                eff_slots = n_slots
+                if b_mode == "FULL":
+                    eff_slots = min(eff_slots, full_cap)
+                elif b_reg == "GLB":
+                    eff_slots = min(eff_slots, glb_cap)
+                elif b_reg in ("JPN", "ASI", "EUR"):
+                    eff_slots = min(eff_slots, heavy_cap)
+                top_slice = b_items[:eff_slots]
+                total_ev = sum(max(0.01, float(item[0]["ev_per_sec"] or 0.01)) for item in top_slice)
+                if b_reg == "USA" and b_dly == 0:
+                    total_ev *= 1.15
+                if total_ev > best_score:
+                    best_score = total_ev
+                    best_key = b_key
+                    best_cap = eff_slots
+
+            if best_key is not None:
+                for row, r_sett in buckets[best_key][:best_cap]:
                     picked.append(row)
+                    picked_settings[str(row["queue_id"])] = r_sett
         else:
             reg_counts: Counter[str] = Counter()
             for row in rows:
@@ -844,6 +912,7 @@ class SQLiteEVPriorityQueue:
                 if reg_counts[reg] >= max_per_region:
                     continue
                 picked.append(row)
+                picked_settings[str(row["queue_id"])] = _row_saved_settings(row)
                 reg_counts[reg] += 1
             if len(picked) < n_slots:
                 picked_ids = {r["queue_id"] for r in picked}
@@ -852,6 +921,7 @@ class SQLiteEVPriorityQueue:
                         break
                     if row["queue_id"] not in picked_ids:
                         picked.append(row)
+                        picked_settings[str(row["queue_id"])] = _row_saved_settings(row)
                         picked_ids.add(row["queue_id"])
         now_iso = _utc_now_iso()
         if picked:
@@ -878,8 +948,13 @@ class SQLiteEVPriorityQueue:
                 "estimated_sec": round(float(r["estimated_sec"] or 0.0), 2),
                 "source": r["source"],
                 "skeleton_hash": r["skeleton_hash"],
+                "settings": picked_settings.get(str(r["queue_id"]), {}),
             })
         return out
+
+    def existing_queue_ids(self) -> Set[str]:
+        rows = self._conn.execute("SELECT queue_id FROM ev_priority_queue").fetchall()
+        return {str(r[0]) for r in rows if r and r[0]}
 
     def requeue_ids(self, queue_ids: Sequence[str]) -> int:
         ids = [str(qid).strip() for qid in queue_ids if str(qid or "").strip()]

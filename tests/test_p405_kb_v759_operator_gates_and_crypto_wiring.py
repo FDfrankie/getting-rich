@@ -92,7 +92,7 @@ def test_runtime_seeds_and_crypto_kb_rules_loaded_and_wired(tmp_path: Path) -> N
     root = Path(__file__).resolve().parents[1]
     seeds_path = root / "data_persistence" / "kb_runtime_seeds.json"
     raw = json.loads(seeds_path.read_text(encoding="utf-8"))
-    assert raw["total_seeds"] >= 3900
+    assert raw["total_seeds"] >= 3750
     assert raw["usa_d0_seed_count"] >= 15
     assert len(raw.get("region_counts") or {}) >= 8
     loaded = load_kb_runtime_seeds(root=root, limit=30)

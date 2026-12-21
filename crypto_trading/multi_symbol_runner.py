@@ -21,6 +21,39 @@ DEFAULT_SYMBOL_TIMEFRAMES: dict[str, str] = {
     "BTC/USDT": "5m",
     "SOL/USDT": "3m",
 }
+TREND_SLEEVE_SYMBOLS: tuple[str, ...] = ("ETH/USDT", "SUI/USDT", "LINK/USDT")
+TREND_SLEEVE_DEFAULT_WEIGHT: float = 0.50
+VSF_ANCHOR_SYMBOL: str = "XRP/USDT"
+
+
+def allocate_trend_sleeve_risk_bucket(
+    *,
+    total_equity_usdt: float,
+    sleeve_budget_ratio: float = TREND_SLEEVE_DEFAULT_WEIGHT,
+    sleeve_weights: dict[str, float] | None = None,
+    max_gross_leverage: float = 1.0,
+) -> dict[str, Any]:
+    eq = max(0.0, float(total_equity_usdt or 0.0))
+    ratio = max(0.10, min(0.80, float(sleeve_budget_ratio)))
+    lev = max(0.25, min(2.0, float(max_gross_leverage)))
+    syms = [_normalize_usdt_symbol(s) for s in TREND_SLEEVE_SYMBOLS]
+    if sleeve_weights:
+        raw_w = {s: max(0.0, float(sleeve_weights.get(s, sleeve_weights.get(s.replace("/", ""), 0.0)) or 0.0)) for s in syms}
+        w_sum = sum(raw_w.values())
+        norm_w = {s: (raw_w[s] / w_sum) for s in syms} if w_sum > 1e-12 else {s: 1.0 / len(syms) for s in syms}
+    else:
+        norm_w = {s: 1.0 / len(syms) for s in syms}
+    sleeve_notional = eq * ratio * lev
+    vsf_notional = eq * (1.0 - ratio) * lev
+    return {
+        "live_order_entry_approved": False,
+        "sleeve_budget_ratio": round(ratio, 4),
+        "vsf_budget_ratio": round(1.0 - ratio, 4),
+        "sleeve_max_notional_usdt": round(sleeve_notional, 4),
+        "vsf_max_notional_usdt": round(vsf_notional, 4),
+        "sleeve_symbol_weights": {s: round(w, 6) for s, w in norm_w.items()},
+        "sleeve_symbol_caps_usdt": {s: round(sleeve_notional * w, 4) for s, w in norm_w.items()},
+    }
 
 
 def _normalize_usdt_symbol(symbol: str) -> str:
@@ -270,6 +303,25 @@ class MultiSymbolBotManager:
                 _logger.debug("Failed computing mark equity for %s: %s", sym, _eq_exc)
         return float(getattr(bot, "balance_usdt", 0.0) or 0.0)
 
+    def _compute_portfolio_equity(self, mark_prices: dict[str, float] | None = None) -> float:
+        _bots_vals = list(self.bots.values())
+        if not _bots_vals:
+            return 0.0
+        _n_bots = len(_bots_vals)
+        if self.exchange_adapter is None and _n_bots > 1:
+            _init_anchor = float(getattr(getattr(_bots_vals[0], "risk_manager", None), "initial_capital", 0.0) or getattr(_bots_vals[0], "balance_usdt", 0.0) or 0.0)
+            if _init_anchor > 0.0:
+                return max(0.0, _init_anchor + sum(self._bot_mark_equity(b, mark_prices) - _init_anchor for b in _bots_vals))
+            return sum(self._bot_mark_equity(b, mark_prices) for b in _bots_vals) / _n_bots
+        if _n_bots > 1:
+            _shared_bal = sum(float(getattr(b, "balance_usdt", 0.0) or 0.0) for b in _bots_vals) / _n_bots
+            _total_unrl = sum(
+                self._bot_mark_equity(b, mark_prices) - float(getattr(b, "balance_usdt", 0.0) or 0.0)
+                for b in _bots_vals
+            )
+            return max(0.0, _shared_bal + _total_unrl)
+        return self._bot_mark_equity(_bots_vals[0], mark_prices)
+
     def evaluate_portfolio_gate(
         self,
         symbol: str,
@@ -288,23 +340,7 @@ class MultiSymbolBotManager:
         avg_pairwise_corr: float | None = None,
         execution_drift_summary: dict[str, Any] | None = None,
     ) -> PortfolioAllocationDecision:
-        _bots_vals = list(self.bots.values())
-        _n_bots = max(1, len(_bots_vals))
-        if self.exchange_adapter is None and _n_bots > 1:
-            _init_anchor = float(getattr(getattr(_bots_vals[0], "risk_manager", None), "initial_capital", 0.0) or getattr(_bots_vals[0], "balance_usdt", 0.0) or 0.0)
-            if _init_anchor > 0.0:
-                _avg_eq = max(0.0, _init_anchor + sum(self._bot_mark_equity(b, mark_prices) - _init_anchor for b in _bots_vals))
-            else:
-                _avg_eq = sum(self._bot_mark_equity(b, mark_prices) for b in _bots_vals) / _n_bots
-        elif _n_bots > 1:
-            _shared_bal = sum(float(getattr(b, "balance_usdt", 0.0) or 0.0) for b in _bots_vals) / _n_bots
-            _total_unrl = sum(
-                self._bot_mark_equity(b, mark_prices) - float(getattr(b, "balance_usdt", 0.0) or 0.0)
-                for b in _bots_vals
-            )
-            _avg_eq = max(0.0, _shared_bal + _total_unrl)
-        else:
-            _avg_eq = self._bot_mark_equity(_bots_vals[0], mark_prices) if _bots_vals else 0.0
+        _avg_eq = self._compute_portfolio_equity(mark_prices)
         _sym_bot = (self.bots.get(slot_key) if slot_key else None) or self.bots.get(symbol)
         total_eq = max(_avg_eq, self._bot_mark_equity(_sym_bot, mark_prices)) if (allow_pyramid_leverage and _sym_bot is not None) else _avg_eq
         self.portfolio_allocator.update_equity(total_eq)
@@ -346,6 +382,32 @@ class MultiSymbolBotManager:
         if not is_reduce_only and realized_ann_vol is not None and realized_ann_vol > 1e-6:
             vol_mult = max(0.25, min(1.50, float(target_ann_vol) / float(realized_ann_vol)))
             scaled_req *= vol_mult
+        if (
+            not is_reduce_only
+            and os.getenv("CRYPTO_TREND_SLEEVE_TESTNET_ENABLED", "false").strip().lower() in ("1", "true", "yes")
+            and _normalize_usdt_symbol(symbol) in TREND_SLEEVE_SYMBOLS
+        ):
+            _bucket = allocate_trend_sleeve_risk_bucket(
+                total_equity_usdt=total_eq,
+                sleeve_budget_ratio=float(os.getenv("CRYPTO_TREND_SLEEVE_BUDGET_RATIO", str(TREND_SLEEVE_DEFAULT_WEIGHT)) or TREND_SLEEVE_DEFAULT_WEIGHT),
+                max_gross_leverage=float(getattr(self.portfolio_allocator, "max_gross_leverage", 1.0) or 1.0),
+            )
+            _active_map = self.active_positions_notional(mark_prices)
+            _sym_norm = _normalize_usdt_symbol(symbol)
+            _sleeve_used = sum(abs(float(v or 0.0)) for k, v in _active_map.items() if _normalize_usdt_symbol(k) in TREND_SLEEVE_SYMBOLS)
+            _sleeve_rem = max(0.0, float(_bucket["sleeve_max_notional_usdt"]) - _sleeve_used)
+            _sym_cap = float(_bucket["sleeve_symbol_caps_usdt"].get(_sym_norm, 0.0))
+            _sym_used = abs(float(_active_map.get(symbol) or _active_map.get(_sym_norm) or 0.0))
+            _sym_rem = max(0.0, _sym_cap - _sym_used)
+            _bucket_allow = min(_sleeve_rem, _sym_rem)
+            if _bucket_allow <= 1e-6:
+                return PortfolioAllocationDecision(
+                    allowed=False,
+                    symbol=symbol,
+                    approved_notional_usdt=0.0,
+                    reason=f"TREND_SLEEVE_BUCKET_CAP(used={_sleeve_used:.2f}/{_bucket['sleeve_max_notional_usdt']:.2f})",
+                )
+            scaled_req = min(scaled_req, _bucket_allow)
         _sa_exempt = getattr(self, "statarb_symbols", None) or set()
         try:
             return self.portfolio_allocator.evaluate_allocation(
@@ -412,8 +474,7 @@ class MultiSymbolBotManager:
             _bots_all = list(self.bots.values())
             if _bots_all:
                 _now_day = datetime.now(timezone.utc).strftime("%Y-%m-%d") if "datetime" in globals() else time.strftime("%Y-%m-%d", time.gmtime())
-                _n_all = max(1, len(_bots_all))
-                _cur_eq = sum(self._bot_mark_equity(b, mark_prices) for b in _bots_all) / _n_all
+                _cur_eq = self._compute_portfolio_equity(mark_prices)
                 if getattr(self, "_daily_eq_day", None) != _now_day or float(getattr(self, "_daily_eq_peak", 0.0) or 0.0) <= 0.0:
                     self._daily_eq_day = _now_day
                     self._daily_eq_peak = _cur_eq

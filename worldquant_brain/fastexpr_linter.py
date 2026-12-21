@@ -413,8 +413,19 @@ def lint_fastexpr(
         rules.append("FE21")
 
     _fe22_toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
-    if "adj_net_income_median" in _fe22_toks or "fnd6_ebit" in _fe22_toks or "inventory" in _fe22_toks:
-        errors.append("FE22: unavailable field ('adj_net_income_median'/'fnd6_ebit'/'inventory') blocked")
+    _fe22_banned_bare = {
+        "adj_net_income_median",
+        "fnd6_ebit",
+        "inventory",
+        "sue",
+        "payables",
+        "receivables",
+        "sga",
+        "working_capital",
+    }
+    _fe22_bare_hits = sorted(_fe22_toks & _fe22_banned_bare)
+    if _fe22_bare_hits:
+        errors.append(f"FE22: unavailable field(s) {_fe22_bare_hits} blocked")
         rules.append("FE22")
 
     if sett:
@@ -436,6 +447,20 @@ def lint_fastexpr(
             _usa_univ_hits = sorted(_fe22_toks & {"topsp500", "top200", "top500", "top1000", "top2000", "top3000"})
             if _usa_univ_hits:
                 errors.append(f"FE22: USA universe flag(s) {_usa_univ_hits} invalid in region {_fe22_reg}")
+                rules.append("FE22")
+        _banned_reg_ds = {
+            "JPN": ("fnd109",),
+            "EUR": ("fnd17", "anl8"),
+            "ASI": ("mdl68", "anl4"),
+        }
+        _reg_ban_pfx = _banned_reg_ds.get(_fe22_reg, ())
+        if _reg_ban_pfx:
+            _ban_hits = sorted(
+                t for t in _fe22_toks
+                if any(t == p or t.startswith(f"{p}_") for p in _reg_ban_pfx)
+            )
+            if _ban_hits:
+                errors.append(f"FE22: Gold-locked/banned dataset field(s) {_ban_hits[:3]} blocked in region {_fe22_reg}")
                 rules.append("FE22")
 
     _fe23_stmts: list[str] = []
