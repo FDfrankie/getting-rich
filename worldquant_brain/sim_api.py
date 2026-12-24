@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
 import time
 from typing import Any
@@ -156,12 +157,20 @@ class BrainSimAPIMixin:
             raise RuntimeError("WorldQuant /simulations response is None")
 
         if response.status_code not in (200, 201, 202):
+            _body_snip = mask_sensitive_data(str(getattr(response, "text", "") or "").strip()[:500])
             logger.error(
                 "WorldQuant /simulations failed: status=%s, content_type=%s, body_prefix=%s",
                 response.status_code,
                 response.headers.get("Content-Type"),
-                mask_sensitive_data(response.text[:500]),
+                _body_snip,
             )
+            if _body_snip:
+                _reason = str(getattr(response, "reason", "") or "HTTP Error")
+                _kind = "Client Error" if 400 <= int(response.status_code) < 500 else "Server Error"
+                raise requests.HTTPError(
+                    f"{response.status_code} {_kind}: {_reason} for url: {submit_url} | body={_body_snip[:300]}",
+                    response=response,
+                )
             response.raise_for_status()
 
         location = response.headers.get("Location") or response.headers.get("location")
@@ -184,16 +193,30 @@ class BrainSimAPIMixin:
             location = f"{self.BASE_URL}{location}"
 
         interval = self.poll_interval if poll_interval is None else float(poll_interval)
-        deadline = time.monotonic() + float(max_wait_seconds)
+        _base_wait = float(max_wait_seconds)
+        _grace_sec = max(0.0, float(os.getenv("BRAIN_SIM_PROGRESS_GRACE_SEC", "180.0") or "180.0"))
+        deadline = time.monotonic() + _base_wait
+        hard_cap_deadline = deadline + _grace_sec
+        last_progress = -1.0
+        last_progress_ts = time.monotonic()
         last: dict[str, Any] = {}
         poll_net_errors = 0
         poll_srv_errors = 0
         poll_reauth_used = False
 
         while True:
-            if time.monotonic() > deadline:
-                logger.error("WorldQuant simulation polling TIMEOUT; Location=%s", location)
-                raise TimeoutError(f"BRAIN simulation polling 超過 {max_wait_seconds} 秒；Location={location}")
+            _now_mono = time.monotonic()
+            if _now_mono > deadline:
+                if last_progress > 0.0 and _now_mono < hard_cap_deadline and (_now_mono - last_progress_ts) <= 60.0:
+                    deadline = min(hard_cap_deadline, _now_mono + 60.0)
+                    logger.warning(
+                        "WorldQuant simulation still progressing (progress=%.3f); extending polling deadline by up to 60s; Location=%s",
+                        last_progress,
+                        location,
+                    )
+                else:
+                    logger.error("WorldQuant simulation polling TIMEOUT; Location=%s", location)
+                    raise TimeoutError(f"BRAIN simulation polling 超過 {max_wait_seconds} 秒；Location={location}")
 
             t0 = time.monotonic()
             _poll_req_gen = int(getattr(self, "_auth_generation", 0) or 0)
@@ -232,15 +255,20 @@ class BrainSimAPIMixin:
                     raise RuntimeError(f"WorldQuant simulation polling returned HTTP 204 (session expired) and re-authentication failed; Location={location}")
                 poll.raise_for_status()
             if poll.status_code == 429:
+                poll_srv_errors += 1
+                if poll_srv_errors >= 6:
+                    raise RuntimeError(f"WorldQuant simulation polling hit consecutive HTTP 429 ({poll_srv_errors}x); Location={location}")
                 retry_header = poll.headers.get("Retry-After")
                 sleep_sec = _parse_retry_after(retry_header, default=interval, cap=30.0)
-                logger.warning("Polling hit 429. Retry-After: %.1fs", sleep_sec)
+                logger.warning("Polling hit 429 (%d/6). Retry-After: %.1fs", poll_srv_errors, sleep_sec)
                 time.sleep(max(interval, sleep_sec))
                 continue
-            elif poll.status_code in (502, 503, 504):
+            elif poll.status_code in (500, 502, 503, 504):
                 poll_srv_errors += 1
+                if poll_srv_errors >= 6:
+                    raise RuntimeError(f"WorldQuant simulation polling hit consecutive HTTP {poll.status_code} ({poll_srv_errors}x); Location={location}")
                 backoff_s = min(30.0, max(interval, 1.0) * (2 ** min(4, poll_srv_errors - 1)))
-                logger.warning("Polling server error %d (%d). Retrying in %.1fs", poll.status_code, poll_srv_errors, backoff_s)
+                logger.warning("Polling server error %d (%d/6). Retrying in %.1fs", poll.status_code, poll_srv_errors, backoff_s)
                 time.sleep(backoff_s)
                 continue
             poll_srv_errors = 0
@@ -261,6 +289,15 @@ class BrainSimAPIMixin:
                 continue
             if not isinstance(last, dict):
                 last = {}
+            _raw_prog = last.get("progress")
+            if _raw_prog is not None:
+                try:
+                    _prog_val = float(_raw_prog)
+                    if math.isfinite(_prog_val) and _prog_val > last_progress:
+                        last_progress = _prog_val
+                        last_progress_ts = time.monotonic()
+                except (TypeError, ValueError):
+                    _prog_val = -1.0
             status = str(last.get("status") or last.get("state") or "").upper()
 
             if status in ("COMPLETE", "COMPLETED") or (status == "WARNING" and last.get("alpha")):

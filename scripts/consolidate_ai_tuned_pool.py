@@ -74,7 +74,7 @@ def _extract_items(payload: Any) -> list[dict[str, Any]]:
 
 def _atomic_write_json(path: Path, data: list[dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".master_tmp_", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
@@ -88,11 +88,46 @@ def _atomic_write_json(path: Path, data: list[dict[str, Any]]) -> None:
         raise
 
 
+_VALUE_PYRAMID_REGIONS = frozenset({"GLB", "ASI", "JPN", "EUR", "CHN", "AMR", "IND", "GBR", "DEU"})
+_VALUE_ORTHO_MARKERS = ("vector_neut(", "group_neutralize(", "ts_regression(")
+_VALUE_HIGH_TRACK_MARKERS = ("power_pool", "expert_gap", "7gate", "rescue")
+
+
+def compute_item_value_rank(item: dict[str, Any]) -> tuple[int, int, float, int]:
+    """Deterministic value-priority sort key (higher is more valuable; zero items dropped)."""
+    if not isinstance(item, dict):
+        return (0, 0, 0.0, 0)
+    sett = item.get("settings") if isinstance(item.get("settings"), dict) else {}
+    reg = str(sett.get("region") or item.get("region") or "USA").strip().upper() or "USA"
+    dly = _safe_int(sett.get("delay", item.get("delay")), 1)
+    if reg == "USA" and dly == 0:
+        region_tier = 3
+    elif reg in _VALUE_PYRAMID_REGIONS:
+        region_tier = 2
+    else:
+        region_tier = 1
+    track_blob = " ".join(
+        str(item.get(k) or "")
+        for k in ("track_hint", "source", "tuning_rationale", "rationale", "batch_id")
+    ).lower()
+    quality_tier = 2 if any(m in track_blob for m in _VALUE_HIGH_TRACK_MARKERS) else 1
+    prio = _safe_int(item.get("priority"), 90)
+    ev_raw = item.get("ev_score")
+    ev_val = _safe_float(ev_raw, 0.0) if ev_raw is not None else 0.0
+    sur_pass = _safe_float(item.get("surrogate_pass_prob"), 0.5) if item.get("surrogate_pass_prob") is not None else 0.5
+    sur_corr = _safe_float(item.get("surrogate_corr_risk"), 0.0) if item.get("surrogate_corr_risk") is not None else 0.0
+    expr_l = str(item.get("expression") or "").lower()
+    ortho_bonus = 0.35 if any(tok in expr_l for tok in _VALUE_ORTHO_MARKERS) else 0.0
+    composite = round(ev_val + (prio / 100.0) + (sur_pass - sur_corr) + ortho_bonus, 6)
+    return (region_tier, quality_tier, composite, prio)
+
+
 def consolidate_pool(
     root: Path,
     *,
     db_path: Path | None = None,
     apply_changes: bool = False,
+    zero_pruning: bool = False,
 ) -> dict[str, Any]:
     pool_dir = root / "ai_tuned_alphas"
     if not pool_dir.exists():
@@ -101,7 +136,7 @@ def consolidate_pool(
     archive_dir = pool_dir / "_archive"
     master_path = pool_dir / MASTER_FILENAME
     eff_db = db_path if db_path is not None else DEFAULT_DB_PATH
-    dispatched_hashes = _load_dispatched_hashes(eff_db)
+    dispatched_hashes = set() if zero_pruning else _load_dispatched_hashes(eff_db)
 
     scattered_files = sorted(pool_dir.glob("ai_tuned_batch_20*.json"), key=lambda p: p.name, reverse=True)
     all_files: list[Path] = []
@@ -147,32 +182,33 @@ def consolidate_pool(
             neut = str(sett.get("neutralization") or "SUBINDUSTRY").strip().upper() or "SUBINDUSTRY"
             trunc = _safe_float(sett.get("truncation"), 0.08)
 
-            chash = _candidate_hash(reg, expr, decay, neut, trunc)
-            if chash in dispatched_hashes:
-                skipped_dispatched += 1
-                continue
-
             dedup_key = (reg, uni, dly, decay, neut, round(trunc, 4), _normalize_expr(expr))
             if dedup_key in seen_keys:
                 skipped_duplicate += 1
                 continue
             seen_keys.add(dedup_key)
+            if not zero_pruning:
+                chash = _candidate_hash(reg, expr, decay, neut, trunc)
+                if chash in dispatched_hashes:
+                    skipped_dispatched += 1
+                    continue
             kept.append(item)
+
+    kept.sort(key=compute_item_value_rank, reverse=True)
 
     archived_files = 0
     if apply_changes:
         _atomic_write_json(master_path, kept)
-        for bf in scattered_files:
-            archive_dir.mkdir(parents=True, exist_ok=True)
-            dst = archive_dir / bf.name
-            if dst.exists():
-                dst.unlink()
-            shutil.move(str(bf), str(dst))
-            archived_files += 1
+        if not zero_pruning:
+            for bf in scattered_files:
+                archive_dir.mkdir(parents=True, exist_ok=True)
+                dst = archive_dir / bf.name
+                if dst.exists():
+                    dst.unlink()
+                shutil.move(str(bf), str(dst))
+                archived_files += 1
 
-    files_after = 1 if (apply_changes or master_path.is_file()) else files_before
-    if not apply_changes:
-        files_after = files_before
+    files_after = files_before if (zero_pruning or not apply_changes) else (1 if master_path.is_file() else files_before)
 
     return {
         "mode": "apply" if apply_changes else "dry-run",
@@ -183,6 +219,7 @@ def consolidate_pool(
         "skipped_dispatched": skipped_dispatched,
         "skipped_duplicate": skipped_duplicate,
         "kept_pending": len(kept),
+        "sorted_by_value": True,
         "archived_files": archived_files,
         "master_path": str(master_path),
     }
@@ -192,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Idempotent rolling consolidator for ai_tuned_alphas.")
     parser.add_argument("--root", default=".", help="Repository root directory")
     parser.add_argument("--db", default=str(DEFAULT_DB_PATH), help="Path to alpha_vault.db")
+    parser.add_argument("--zero-pruning", action="store_true", help="Retain 100%% of candidates and files; sort master descending only")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--dry-run", action="store_true", help="Preview consolidation without modifying files")
     group.add_argument("--apply", action="store_true", help="Write master file and archive scattered batches")
@@ -201,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.root).resolve(),
         db_path=Path(args.db),
         apply_changes=apply_flag,
+        zero_pruning=bool(args.zero_pruning),
     )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0

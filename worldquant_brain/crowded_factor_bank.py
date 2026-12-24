@@ -122,9 +122,18 @@ class CrowdedFactorBank:
             return ""
         low = expr.lower()
         if "vector_neut(" in low:
+            if low.startswith("group_neutralize("):
+                return f"winsorize(zscore({expr}), std=3.0)"
             return f"group_neutralize(winsorize(zscore({expr}), std=3.0), subindustry)"
         f_ref = str(factor_expr or "").strip()
-        if not f_ref or f_ref.lower() == low or len(f_ref) > 160:
+        f_low = f_ref.lower()
+        _unsafe_ref = (
+            not f_ref
+            or f_low == low
+            or len(f_ref) > 160
+            or any(op in f_low for op in ("ts_target_tvr_decay(", "hump(", "trade_when(", "vector_neut("))
+        )
+        if _unsafe_ref:
             f_ref = "ts_zscore(returns, 20)"
         return f"winsorize(zscore(vector_neut({expr}, {f_ref})), std=3.0)"
 

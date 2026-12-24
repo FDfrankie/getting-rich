@@ -141,6 +141,8 @@ def _read_crypto_live_stats_with_hygiene(state_dir: Path) -> tuple[str, dict[str
                     price_val = _safe_float(raw_price, 0.0)
                     amount_val = _safe_float(raw_amount, 0.0)
                     reason_l = str(raw_reason or "").strip().lower()
+                    if "statarb" in reason_l or reason_l.startswith("orphan_sweep"):
+                        continue
                     if reason_l == "unit_test" or (
                         price_val in (45000.0, 50000.0, 55000.0, 65000.0)
                         and (exch_id.startswith("PAPER_") or (not exch_id and amount_val in (0.01, 1.0)))
@@ -212,7 +214,9 @@ def run_brain_feedback_cycle(
     prev_rows = int(prev_meta.get("train_rows") or 0) + int(prev_meta.get("val_rows") or 0)
     new_rows = max(0, total_rows - prev_rows)
     model_missing = not pkl_path.is_file()
-    should_retrain = bool(total_rows >= 100 and (force_retrain or model_missing or new_rows >= max(1, int(min_new_rows))))
+    prev_corr_auc = _safe_float(prev_meta.get("corr_auc"), 0.0)
+    corr_degraded = bool(prev_corr_auc > 0.0 and prev_corr_auc < 0.68)
+    should_retrain = bool(total_rows >= 100 and (force_retrain or model_missing or corr_degraded or new_rows >= max(1, int(min_new_rows))))
 
     retrained = False
     model_summary = prev_meta
@@ -255,9 +259,21 @@ def run_brain_feedback_cycle(
         usa_info = reg_scores.get("USA") if isinstance(reg_scores.get("USA"), Mapping) else {}
         usa_d0_exempt = bool(usa_info.get("d0_exempt_from_cooldown"))
         deficit_by_region = dict(w_info.get("deficit_by_region") or {})
+        if os.getenv("BRAIN_SKIP_AMR_400", "1").strip().lower() not in ("0", "false", "no", "off"):
+            deficit_by_region = {
+                k: v for k, v in deficit_by_region.items()
+                if str(k).strip().upper() != "AMR" and not str(k).strip().upper().startswith("AMR_")
+            }
         total_events_7d = int(w_info.get("total_events_7d") or 0)
         feedback_corr_rate = _safe_float(w_info.get("feedback_corr_rate"), 0.0)
+        usa_d0_diag = {
+            "d0_tot": int(usa_info.get("d0_tot") or usa_info.get("d0_total") or 0),
+            "d0_nm": int(usa_info.get("d0_nm") or usa_info.get("d0_near_miss") or 0),
+            "d0_deficit": round(_safe_float(usa_info.get("d0_deficit", deficit_by_region.get("USA_D0", 0.0)), 0.0), 4),
+            "d0_exempt_from_cooldown": bool(usa_d0_exempt),
+        }
     except Exception as exc:
+        usa_d0_diag = {"d0_tot": 0, "d0_nm": 0, "d0_deficit": 0.0, "d0_exempt_from_cooldown": False}
         _logger.debug("compute_adaptive_region_dataset_weights failed: %s", exc)
 
     return {
@@ -303,6 +319,7 @@ def run_brain_feedback_cycle(
         "cooled_down_regions": cooled_regions,
         "cooled_down_region_delays": cooled_region_delays,
         "usa_d0_exempt_from_cooldown": bool(usa_d0_exempt),
+        "usa_d0_diag": usa_d0_diag,
         "deficit_by_region": deficit_by_region,
     }
 
@@ -518,26 +535,6 @@ def run_continuous_feedback_cycle(
         )
         if not dry_run:
             try:
-                from worldquant_brain.post_mortem_repair import run_post_mortem_auto_repair
-
-                pm_res = run_post_mortem_auto_repair(
-                    db_path=st_dir / "alpha_vault.db",
-                    feedback_path=root / "data_persistence" / "failed_checks_feedback.json",
-                    queue_db_path=st_dir / "ev_priority_queue.db",
-                    vault_path=root / "data_persistence" / "qualified_alpha_formulas_vault.json",
-                    out_report_path=root / "data_persistence" / "post_mortem_repair_report.json",
-                    max_repairs=30,
-                )
-                payload["brain"]["post_mortem_repair"] = {
-                    "ok": bool(pm_res.get("ok", True)),
-                    "failures_scanned": int(pm_res.get("sources_scanned") or pm_res.get("failures_scanned") or pm_res.get("total_failures") or 0),
-                    "survivors_count": int(pm_res.get("survivors_count") or 0),
-                    "enqueued": int(pm_res.get("enqueued_changes") or pm_res.get("enqueued") or 0),
-                    "updated_at_utc": now_utc,
-                }
-            except Exception as _pm_exc:
-                payload["brain"]["post_mortem_repair"] = {"ok": False, "error": str(_pm_exc)}
-            try:
                 from worldquant_brain.whitespace_discovery import run_whitespace_discovery
                 import sqlite3 as _sq_evq
 
@@ -562,12 +559,42 @@ def run_continuous_feedback_cycle(
                     )
                     payload["brain"]["whitespace_discovery"] = {
                         "ok": bool(_ws_res.get("ok", True)),
+                        "skipped": False,
                         "evq_pending_before": _evq_pend,
                         "enqueued": int(_ws_res.get("enqueued") or 0),
                         "by_target": dict(_ws_res.get("by_target") or {}),
                     }
+                else:
+                    payload["brain"]["whitespace_discovery"] = {
+                        "ok": True,
+                        "skipped": True,
+                        "reason": "EVQ_SUFFICIENT",
+                        "evq_pending_before": _evq_pend,
+                        "enqueued": 0,
+                        "by_target": {},
+                    }
             except Exception as _ws_exc:
                 payload["brain"]["whitespace_discovery"] = {"ok": False, "error": str(_ws_exc)}
+            try:
+                from worldquant_brain.post_mortem_repair import run_post_mortem_auto_repair
+
+                pm_res = run_post_mortem_auto_repair(
+                    db_path=st_dir / "alpha_vault.db",
+                    feedback_path=root / "data_persistence" / "failed_checks_feedback.json",
+                    queue_db_path=st_dir / "ev_priority_queue.db",
+                    vault_path=root / "data_persistence" / "qualified_alpha_formulas_vault.json",
+                    out_report_path=root / "data_persistence" / "post_mortem_repair_report.json",
+                    max_repairs=60,
+                )
+                payload["brain"]["post_mortem_repair"] = {
+                    "ok": bool(pm_res.get("ok", True)),
+                    "failures_scanned": int(pm_res.get("sources_scanned") or pm_res.get("failures_scanned") or pm_res.get("total_failures") or 0),
+                    "survivors_count": int(pm_res.get("survivors_count") or 0),
+                    "enqueued": int(pm_res.get("enqueued_changes") or pm_res.get("enqueued") or 0),
+                    "updated_at_utc": now_utc,
+                }
+            except Exception as _pm_exc:
+                payload["brain"]["post_mortem_repair"] = {"ok": False, "error": str(_pm_exc)}
     if eff_scope in ("all", "crypto"):
         payload["crypto"] = run_crypto_feedback_cycle(root, st_dir)
         try:
@@ -594,6 +621,28 @@ def run_continuous_feedback_cycle(
                         )
         except Exception as _drift_exc:
             _logger.debug("execution_drift_monitor feedback skipped: %s", _drift_exc)
+        if not dry_run:
+            try:
+                from crypto_trading.leg3_shadow_observer import update_leg3_shadow_log
+
+                leg3_res = update_leg3_shadow_log(root)
+                if isinstance(leg3_res, dict) and leg3_res.get("ok"):
+                    payload["crypto"]["leg3_shadow"] = {
+                        "ok": True,
+                        "shadow_only": True,
+                        "latest_1d_bar_utc": leg3_res.get("latest_1d_bar_utc"),
+                        "strategies": {
+                            k: {
+                                "m4_nav": (v.get("maker_4bps_rt") or {}).get("final_nav"),
+                                "m4_sharpe": (v.get("maker_4bps_rt") or {}).get("sharpe"),
+                                "t10_nav": (v.get("taker_10bps_rt") or {}).get("final_nav"),
+                                "corr_eth": ((v.get("rolling_correlations") or {}).get("ETH_VT_TSMOM") or {}).get("full"),
+                            }
+                            for k, v in (leg3_res.get("strategies") or {}).items()
+                        },
+                    }
+            except Exception as _leg3_exc:
+                _logger.debug("leg3_shadow_observer feedback skipped: %s", _leg3_exc)
 
     if not dry_run:
         try:

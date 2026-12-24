@@ -115,7 +115,7 @@ V154_KB_SURVEY_ALPHA_SEEDS: tuple[dict[str, Any], ...] = (
         "consultant_only": False,
         "neutralization": "INDUSTRY",
         "decay": 2,
-        "expression": "group_rank(ts_backfill((equity + 0.3 * sga) / cap, 60), industry)",
+        "expression": "group_rank(ts_backfill((equity + 0.3 * fnd6_xsga) / cap, 60), industry)",
         "paper_theme": "Intangible & organizational capital value factor revival (FAJ/JFE 2025-2026)",
     },
     {

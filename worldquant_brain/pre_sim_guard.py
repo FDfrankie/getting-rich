@@ -78,6 +78,13 @@ _NON_FIELD_LOWER: frozenset[str] = frozenset({
     "buckets",
     "sigma",
     "k",
+    "dense",
+    "ignore",
+    "reverse",
+    "strict",
+    "weighted",
+    "equal",
+    "linear",
 })
 
 _DEFAULT_VAULT_PATH = Path(__file__).resolve().parents[1] / "data_persistence" / "qualified_alpha_formulas_vault.json"
@@ -133,14 +140,15 @@ class PreSimSevenGateGuard:
         *,
         vault_path: str | Path | None = _DEFAULT_VAULT_PATH,
         feedback_path: str | Path | None = _DEFAULT_FEEDBACK_PATH,
-        prod_corr_crowd_min_count: int = 3,
+        prod_corr_crowd_min_count: int = 2,
     ) -> None:
         self.vault_path = Path(vault_path) if vault_path is not None else None
         self.feedback_path = Path(feedback_path) if feedback_path is not None else None
         self.prod_corr_crowd_min_count = max(1, int(prod_corr_crowd_min_count))
         self._sig: tuple[float, float] = (-1.0, -1.0)
         self.self_corr_fields: dict[tuple[str, int], set[str]] = {}
-        self.prod_corr_crowded_fields: dict[str, set[str]] = {}
+        self.prod_corr_crowded_fields: dict[tuple[str, int], set[str]] = {}
+        self.prod_corr_heavy_fields: dict[tuple[str, int], set[str]] = {}
         self._reload_if_needed()
 
     def _file_mtime(self, p: Path | None) -> float:
@@ -157,7 +165,7 @@ class PreSimSevenGateGuard:
             return
         self._sig = sig
         self_fields: dict[tuple[str, int], set[str]] = {}
-        prod_counts: dict[str, Counter[str]] = {}
+        prod_counts: dict[tuple[str, int], Counter[str]] = {}
 
         if self.vault_path is not None and self.vault_path.is_file():
             try:
@@ -197,8 +205,8 @@ class PreSimSevenGateGuard:
                             continue
                         if "SELF_CORRELATION" in codes or "SELF_CORR" in raw_rsn:
                             self_fields.setdefault((reg, dly), set()).update(core)
-                        if "PROD_CORRELATION" in codes or "PROD_CORR" in raw_rsn:
-                            cnt = prod_counts.setdefault(reg, Counter())
+                        if "PROD_CORRELATION" in codes or "PROD_CORR" in raw_rsn or "CLUSTER_TEST" in codes or "CLUSTER_TEST" in raw_rsn:
+                            cnt = prod_counts.setdefault((reg, dly), Counter())
                             for fld in core:
                                 cnt[fld] += 1
             except Exception as exc:
@@ -206,8 +214,12 @@ class PreSimSevenGateGuard:
 
         self.self_corr_fields = self_fields
         self.prod_corr_crowded_fields = {
-            reg: {fld for fld, c in cnt.items() if c >= self.prod_corr_crowd_min_count}
-            for reg, cnt in prod_counts.items()
+            rk: {fld for fld, c in cnt.items() if c >= self.prod_corr_crowd_min_count}
+            for rk, cnt in prod_counts.items()
+        }
+        self.prod_corr_heavy_fields = {
+            rk: {fld for fld, c in cnt.items() if c >= 5}
+            for rk, cnt in prod_counts.items()
         }
 
     def evaluate(self, expression: str, settings: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -221,19 +233,30 @@ class PreSimSevenGateGuard:
         ops = {o.lower() for o in _OP_CALL_RE.findall(expr)}
         core = extract_core_fields(expr)
 
+        penalty = 0
         occ = self.self_corr_fields.get((reg, dly))
         if core and occ:
             hit_self = sorted(core & occ)
             if hit_self:
+                if not (ops & _ORTHO_OPS):
+                    return {
+                        "passed": False,
+                        "blocked_gate": "SELF_CORRELATION",
+                        "reason": f"PRE_SIM_SELF_CORR_OVERLAP({reg}_D{dly}:{','.join(hit_self[:3])})",
+                        "penalty": 0,
+                    }
+                penalty -= 3
+        heavy = self.prod_corr_heavy_fields.get((reg, dly))
+        if core and heavy:
+            hit_heavy = sorted(core & heavy)
+            if hit_heavy:
                 return {
                     "passed": False,
-                    "blocked_gate": "SELF_CORRELATION",
-                    "reason": f"PRE_SIM_SELF_CORR_OVERLAP({reg}_D{dly}:{','.join(hit_self[:3])})",
+                    "blocked_gate": "PROD_CORRELATION_HEAVY",
+                    "reason": f"PRE_SIM_PROD_CORR_HEAVY({reg}_D{dly}:{','.join(hit_heavy[:3])})",
                     "penalty": 0,
                 }
-
-        penalty = 0
-        crowded = self.prod_corr_crowded_fields.get(reg)
+        crowded = self.prod_corr_crowded_fields.get((reg, dly))
         if core and crowded:
             hit_prod = sorted(core & crowded)
             if hit_prod:
@@ -241,7 +264,7 @@ class PreSimSevenGateGuard:
                     return {
                         "passed": False,
                         "blocked_gate": "PROD_CORRELATION",
-                        "reason": f"PRE_SIM_PROD_CORR_CROWDED({reg}:{','.join(hit_prod[:3])})",
+                        "reason": f"PRE_SIM_PROD_CORR_CROWDED({reg}_D{dly}:{','.join(hit_prod[:3])})",
                         "penalty": 0,
                     }
                 penalty -= 2

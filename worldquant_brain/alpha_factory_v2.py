@@ -68,6 +68,9 @@ _BAD_FIELD_SUBSTRS: tuple[str, ...] = (
     "_is_active", "_filer", "_status", "_flag", "company_is_active", "_id", "_code",
     "_name", "_desc", "_text", "_date", "_currency", "_country", "_ticker", "_cusip",
     "_isin", "_sedol", "_cik", "_url", "_source", "_headline", "_body", "_title", "_increment",
+    "calendar_year", "calendar_period", "fiscal_period", "fiscal_year",
+    "period_start", "period_end", "revision_number", "_preliminary", "_original_value",
+    "_curcd", "_cur_cd", "_end_dt", "_start_dt",
 )
 _CAT_FIELD_SUFFIXES: tuple[str, ...] = (
     "_sector", "_industry", "_subindustry", "_country", "_exchange", "_cluster", "_group", "_bucket",
@@ -107,12 +110,13 @@ def _dataset_priority_tier(dataset_id: str) -> int:
 
 
 def get_active_regions() -> list[str]:
+    _skip_amr = os.getenv("BRAIN_SKIP_AMR_400", "1").strip().lower() not in ("0", "false", "no", "off")
     env_r = os.getenv("BRAIN_AFV2_REGIONS", "").strip()
     if env_r:
-        regs = [r.strip().upper() for r in env_r.split(",") if r.strip().upper() in REGION_CONFIGS]
+        regs = [r.strip().upper() for r in env_r.split(",") if r.strip().upper() in REGION_CONFIGS and (not (_skip_amr and r.strip().upper() == "AMR"))]
         if regs:
             return regs
-    return list(UNLOCKED_CONSULTANT_REGIONS)
+    return [r for r in UNLOCKED_CONSULTANT_REGIONS if not (_skip_amr and str(r).upper() == "AMR")]
 
 
 def _infer_dataset_category(dataset_id: str) -> str:
@@ -204,6 +208,8 @@ def is_usable_numeric_field(raw_field: str) -> bool:
     if any(low.endswith(s) or s in low for s in _BAD_FIELD_SUBSTRS):
         return False
     if any(low.endswith(suf) for suf in _CAT_FIELD_SUFFIXES):
+        return False
+    if low.endswith(("_metric", "_metric_fast_d1")):
         return False
     if low == "in_universe" or low.startswith("top_") or "_grouping_" in low or low.endswith(("_cluster", "_clusters")):
         return False
@@ -684,7 +690,8 @@ def compute_adaptive_region_dataset_weights(
         )
     )
     if not target_regs:
-        target_regs = ["EUR", "GLB", "ASI", "JPN", "IND", "GBR", "CHN", "DEU", "AMR", "USA"]
+        _skip_amr_f = os.getenv("BRAIN_SKIP_AMR_400", "1").strip().lower() not in ("0", "false", "no", "off")
+        target_regs = ["EUR", "GLB", "ASI", "JPN", "IND", "GBR", "CHN", "DEU", "USA"] if _skip_amr_f else ["EUR", "GLB", "ASI", "JPN", "IND", "GBR", "CHN", "DEU", "AMR", "USA"]
 
     region_scores: dict[str, dict[str, Any]] = {}
     cooldown_combos: list[dict[str, Any]] = []
@@ -706,13 +713,14 @@ def compute_adaptive_region_dataset_weights(
         d1_tot = int(rd1["total"])
         d1_pass = int(rd1["passed"])
         d0_tot = int(rd0["total"])
+        d0_pass = int(rd0["passed"])
         d0_nm = int(rd0["near_miss"])
         d0_deficit = int(deficit_by_region_delay.get((ru, 0), 0))
-        d0_exempt = (ru == "USA") and (d0_deficit > 0) and ((d0_tot < 150) or (d0_nm > 0 and d0_tot < 1000))
+        d0_exempt = (ru == "USA") and (d0_deficit > 0) and (d0_pass == 0 or (d0_tot < 150) or (d0_nm > 0 and d0_tot < 1000))
         saturated_usa_d1 = (ru == "USA") and (d1_tot >= 150) and ((d1_pass / float(max(1, d1_tot))) < 0.01)
         saturated_usa = saturated_usa_d1 and (not d0_exempt)
-        if saturated_usa_d1:
-            penalty += 0.25 if d0_exempt else (0.45 + 0.20 * fb_corr_rate)
+        if saturated_usa_d1 and not d0_exempt:
+            penalty += 0.45 + 0.20 * fb_corr_rate
         if (not d0_exempt) and n_tot >= 80 and n_pass == 0 and n_nm <= 1:
             penalty += 0.30
         score = max(0.05, round(yield_rate + ucb_bonus + pyramid_bonus + theme_bonus - penalty, 4))
@@ -723,6 +731,10 @@ def compute_adaptive_region_dataset_weights(
             "ucb_bonus": round(ucb_bonus, 4),
             "pyramid_deficit": deficit_val,
             "d0_pyramid_deficit": d0_deficit,
+            "d0_tot": d0_tot,
+            "d0_pass": d0_pass,
+            "d0_nm": d0_nm,
+            "d0_deficit": d0_deficit,
             "d0_exempt_from_cooldown": bool(d0_exempt),
             "theme_bonus": theme_bonus,
             "corr_penalty": round(penalty, 4),
@@ -821,7 +833,7 @@ class AdaptivePyramidFeedbackScheduler:
             seen_regs.add(r)
             meta = scores.get(r) or {}
             sc = float(meta.get("score") or 0.5)
-            cooled = bool(meta.get("cooled_down") or meta.get("d1_cooled_down"))
+            cooled = bool(meta.get("cooled_down")) or (bool(meta.get("d1_cooled_down")) and not bool(meta.get("d0_exempt_from_cooldown")))
             if cooled:
                 cooled_tail.append(r)
             else:
@@ -1144,6 +1156,9 @@ def _sanitize_settings(
         _logger.debug("Suppressed %s at alpha_factory_v2.py:830: %s", type(_silent_exc).__name__, _silent_exc)
     sett["nanHandling"] = eff_nan
     sett["simulationMode"] = "QUICK" if quick_mode else "FULL"
+    if not quick_mode:
+        sett["testPeriod"] = "P0Y0M"
+        sett.pop("test_period", None)
     return sett
 
 
@@ -1511,7 +1526,7 @@ class AlphaFactoryV2:
                 ("GLB", "COUNTRY", 4, 130.0),
                 ("JPN", "SUBINDUSTRY", 4, 128.0),
                 ("DEU", "INDUSTRY", 4, 124.0),
-                ("AMR", "COUNTRY", 4, 122.0),
+                *( [("AMR", "COUNTRY", 4, 122.0)] if os.getenv("BRAIN_SKIP_AMR_400", "1").strip().lower() in ("0", "false", "no", "off") else [] ),
                 *( [("CHN", "SECTOR", 4, 120.0)] if os.getenv("BRAIN_ALLOW_CHN_EXPLORE", "0").strip() in ("1", "true", "TRUE") else [] ),
             ]
             for reg, neut, dec, base_prio in blue_ocean_targets:
@@ -1548,7 +1563,7 @@ class AlphaFactoryV2:
                     dataset_id="pv1",
                     nan_handling="ON",
                 )
-                for d0_i, (d0_tag, d0_expr) in enumerate(USA_D0_PV_TEMPLATES[:6]):
+                for d0_i, (d0_tag, d0_expr) in enumerate(USA_D0_PV_TEMPLATES):
                     if _lint_ok(d0_expr, d0_pv_sett) and self._enqueue_item(
                         conn,
                         queue_type="FULL_PROMOTE",
@@ -1563,7 +1578,7 @@ class AlphaFactoryV2:
                 d0_fnd_sett = _sanitize_settings(
                     "USA",
                     neut="SUBINDUSTRY",
-                    decay=6,
+                    decay=4,
                     quick_mode=False,
                     delay=0,
                     dataset_id="fundamental6",
@@ -2014,6 +2029,10 @@ class AlphaFactoryV2:
             except Exception:
                 sett = _sanitize_settings(r["region"], quick_mode=(r["queue_type"] not in ("FULL_PROMOTE", "HEALER")), dataset_id=str(r["dataset_id"] or ""))
             is_full_mode = str(sett.get("simulationMode") or "").upper() == "FULL" or r["queue_type"] in ("FULL_PROMOTE", "HEALER")
+            if is_full_mode:
+                sett["simulationMode"] = "FULL"
+                sett["testPeriod"] = "P0Y0M"
+                sett.pop("test_period", None)
             stage_label = "STAGE2_FULL_PROMOTE" if is_full_mode else "STAGE1"
             out.append(
                 {
@@ -2264,6 +2283,8 @@ class AlphaFactoryV2:
             else:
                 batch_delay = 1
             if batch_delay == 0:
+                if reg_u == "USA" and forced_decay is None:
+                    batch_decay = (0, 2, 3, 4)[self._dispatch_counter % 4]
                 chosen_datasets = [
                     ds_c for ds_c in chosen_datasets
                     if _infer_dataset_category(ds_c) in ("pv", "fundamental", "option")
@@ -2790,7 +2811,7 @@ class AlphaFactoryV2:
                     ds_c for ds_c in ranked_ds
                     if ds_c not in chosen_datasets
                     and _default_nan_handling(ds_c) == batch_nan
-                    and (batch_delay != 0 or _infer_dataset_category(ds_c) in ("pv", "fundamental"))
+                    and (batch_delay != 0 or _infer_dataset_category(ds_c) in ("pv", "fundamental", "option"))
                 ]
                 _ov_max_arch = max(3, lim // 2)
                 for ds_id in _overflow_ds:
@@ -2879,10 +2900,11 @@ class AlphaFactoryV2:
         if not ds_map:
             return batch
         need = lim - len(batch)
+        existing_exprs = {str(x.get("expression") or "").strip() for x in batch if isinstance(x, Mapping)}
         extra = self._build_stage1_discovery_batch(
             reg,
             ds_map,
-            batch_size=need,
+            batch_size=min(10, need * 2),
             forced_neut=anchor_sig[3],
             forced_decay=anchor_sig[4],
             forced_nan=anchor_sig[5],
@@ -2891,8 +2913,12 @@ class AlphaFactoryV2:
         for it in extra:
             if len(batch) >= lim:
                 break
+            expr_s = str(it.get("expression") or "").strip()
+            if not expr_s or expr_s in existing_exprs:
+                continue
             if _settings_homogeneity_sig(it.get("settings") or {}) == anchor_sig:
                 batch.append(it)
+                existing_exprs.add(expr_s)
         return batch
 
     def _top_up_full_batch(
@@ -2990,6 +3016,8 @@ class AlphaFactoryV2:
             c_copy = dict(cand)
             c_sett = dict(ref_sett)
             c_sett["simulationMode"] = "FULL"
+            c_sett["testPeriod"] = "P0Y0M"
+            c_sett.pop("test_period", None)
             c_copy["settings"] = c_sett
             c_copy["stage"] = "STAGE2_FULL_PROMOTE"
             padded.append(c_copy)
@@ -3086,6 +3114,9 @@ class AlphaFactoryV2:
                 return d0_b
         for offset in range(len(ring)):
             reg = ring[(self._region_cursor + offset) % len(ring)]
+            _rmeta = (self._adaptive_scheduler.refresh(regions=ring).get("region_scores") or {}).get(reg) or {}
+            if bool(_rmeta.get("cooled_down")) and not bool(_rmeta.get("d0_exempt_from_cooldown")):
+                continue
             b = self._build_stage1_discovery_batch(reg, region_datasets_fields[reg], batch_size=lim)
             if b:
                 self._region_cursor = (self._region_cursor + offset + 1) % len(ring)
@@ -3093,9 +3124,15 @@ class AlphaFactoryV2:
                 self.metrics["dispatched_sims"] += len(b)
                 return b
 
-        fb = self._pop_homogeneous_queue_batch(("FULL_PROMOTE", "HEALER", "PAIRWISE", "STAGE2_EXPLOIT"), batch_size=lim, min_bucket_size=1)
+        _fb_q_types = ("FULL_PROMOTE", "HEALER", "PAIRWISE", "STAGE2_EXPLOIT") if allow_full else ("PAIRWISE", "STAGE2_EXPLOIT")
+        _fb_lim = full_lim if allow_full else lim
+        fb = self._pop_homogeneous_queue_batch(_fb_q_types, batch_size=_fb_lim, min_bucket_size=1)
         if fb:
-            fb = self._top_up_quick_batch(fb, region_datasets_fields, lim)
+            _fb_mode = str((fb[0].get("settings") or {}).get("simulationMode") or "").upper()
+            if _fb_mode == "FULL":
+                fb = self._top_up_full_batch(fb[:full_lim], region_datasets_fields, full_lim)
+            else:
+                fb = self._top_up_quick_batch(fb, region_datasets_fields, lim)
             self.metrics["dispatched_batches"] += 1
             self.metrics["dispatched_sims"] += len(fb)
         return fb
@@ -3124,7 +3161,7 @@ class AlphaFactoryV2:
         try:
             from worldquant_brain.d0_and_ast_engine import generate_usa_d0_candidates
 
-            engine_cands = generate_usa_d0_candidates(limit=18)
+            engine_cands = generate_usa_d0_candidates(limit=36)
             existing_exprs = {str(it.get("expression") or "").strip() for it in base_batch if isinstance(it, Mapping)}
             neut_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
             for cand in engine_cands:
@@ -3210,18 +3247,24 @@ class AlphaFactoryV2:
                 cfg = REGION_CONFIGS.get(reg, REGION_CONFIGS["USA"])
                 ds_id = str(r.get("dataset_id") or "unknown")
                 arch_id = str(r.get("archetype") or "A00_ext")
-                mode = str(sett.get("simulationMode") or ("QUICK" if str(r.get("stage") or "").upper() == "STAGE1" else "FULL")).upper()
+                _stage_u = str(r.get("stage") or "").upper()
+                _tp_u = str(sett.get("testPeriod") or "").strip().upper()
+                _inferred_quick = (_stage_u == "STAGE1") or ("QUICK" in _stage_u) or (_tp_u not in ("", "P0Y0M", "P0Y"))
+                mode = str(sett.get("simulationMode") or ("QUICK" if _inferred_quick else "FULL")).upper()
                 alpha_id = str(r.get("alpha_id") or "")
                 status_u = str(r.get("status") or "").upper()
                 err_s = str(r.get("error") or "")
                 err_u = err_s.upper()
                 is_429 = (status_u == "RATE_LIMITED") or ("429" in err_s) or ("CONCURRENT_SIMULATION" in err_u) or ("TOO MANY REQUESTS" in err_u)
-                is_timeout_requeue = "MULTI_SIM_TIMEOUT" in err_u
+                is_timeout_requeue = (status_u == "TIMEOUT") or ("MULTI_SIM_TIMEOUT" in err_u)
+                is_quota_or_auth = (status_u in ("AUTH_FAILED", "DAILY_LIMIT")) or any(
+                    _tk in err_u for _tk in ("DAILY_SIM_LIMIT", "SIMULATION_LIMIT_EXCEEDED", "DAILY_LIMIT", "401", "UNAUTHORIZED", "AUTH")
+                )
 
                 if not r.get("success") or r.get("sharpe") is None:
                     self.metrics["failed_sims"] += 1
                     summary["failed"] += 1
-                    if is_429 or is_timeout_requeue:
+                    if is_429 or is_timeout_requeue or is_quota_or_auth:
                         sh = str(r.get("_afv2_sim_hash") or "")
                         if not sh:
                             sh = _canonical_hash(
@@ -3352,11 +3395,17 @@ class AlphaFactoryV2:
 
                 _dly_cur = int(sett.get("delay") if sett.get("delay") is not None else 1)
                 _p210_pp_theme_promote = False
-                if mode == "QUICK" and sh >= 1.25 and fit >= 0.75 and (0.01 <= to <= min(0.55, cfg["max_to"])):
+                if mode == "QUICK" and sh >= 1.15 and fit >= 0.50 and (0.01 <= to <= 0.70):
                     try:
-                        from worldquant_brain.consultant_rules import ACTIVE_POWER_POOL_THEMES as _AFV2_PP_THEMES
+                        from worldquant_brain.consultant_rules import (
+                            ACTIVE_POWER_POOL_THEMES as _AFV2_PP_THEMES,
+                            tag_special_alpha_programs as _afv2_tag_pp,
+                        )
                         if (reg, _dly_cur) in _AFV2_PP_THEMES:
-                            _p210_pp_theme_promote = True
+                            if sh >= 1.25 and fit >= 0.75 and to <= min(0.55, cfg["max_to"]):
+                                _p210_pp_theme_promote = True
+                            elif _afv2_tag_pp(expr, sharpe=sh, region=reg, turnover=to, delay=_dly_cur).get("power_pool_eligible"):
+                                _p210_pp_theme_promote = True
                     except Exception:
                         _p210_pp_theme_promote = False
                 quick_sh_min = (
@@ -3376,7 +3425,7 @@ class AlphaFactoryV2:
                     self.metrics["quick_passed"] += 1
                     _promo_expr = expr
                     _promo_decay = int(sett.get("decay", 4) or 4)
-                    if reg == "IND" and to > 0.36 and not contains_turnover_wrapper(_promo_expr):
+                    if reg == "IND" and to > 0.36 and (not contains_turnover_wrapper(_promo_expr)) and ("ts_decay_linear(" not in _promo_expr.lower()):
                         _promo_expr = f"ts_decay_linear({_promo_expr}, 8)"
                         _promo_decay = max(_promo_decay, 8)
                     full_sett = _sanitize_settings(

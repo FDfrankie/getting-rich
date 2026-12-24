@@ -19,6 +19,7 @@ from quant_core.db import managed_connection
 from worldquant_brain.consultant_rules import (
     GOLD_UNLOCKED_REGIONS_10,
     GRAND_MASTER_LOCKED_REGIONS,
+    get_region_profile,
     load_live_gold_catalog,
     sanitize_regional_sim_settings,
 )
@@ -306,6 +307,9 @@ class ReserveRetestEngine:
         now = datetime.now(timezone.utc).isoformat()
         jobs: list[tuple[str, str, str, str, str, str, str, float]] = []
 
+        from worldquant_brain.fastexpr_linter import contains_turnover_wrapper, lint_fastexpr
+        from worldquant_brain.two_stage_funnel import contains_locked_above_gold_operator
+
         _full_slice = list(reserve_alphas) if max_full_retest is None else list(reserve_alphas)[:max_full_retest]
         for r in _full_slice:
             expr = str(r.get("expression") or "").strip()
@@ -314,10 +318,10 @@ class ReserveRetestEngine:
             orig_reg = _infer_region_from_expression(expr, str(r.get("region") or (r.get("settings") or {}).get("region") or ""))
             if orig_reg in GRAND_MASTER_LOCKED_REGIONS or orig_reg in _unavail_regs:
                 orig_reg = "USA"
-            clean_expr = _strip_ts_backfill_balanced(expr)
+            clean_expr = expr if bool(r.get("preserve_expression")) else _strip_ts_backfill_balanced(expr)
             if not _is_reserve_expr_region_valid(orig_reg, clean_expr):
                 continue
-            if float(r.get("turnover") or 0.0) > 0.22 and "ts_target_tvr_decay" not in clean_expr and "hump(" not in clean_expr.lower():
+            if float(r.get("turnover") or 0.0) > 0.22 and not contains_turnover_wrapper(clean_expr):
                 clean_expr = f"ts_target_tvr_decay({clean_expr}, lambda_min=0, lambda_max=1, target_tvr=0.18)"
             sett = sanitize_regional_sim_settings(
                 {**dict(r.get("settings") or {}), "region": orig_reg, "simulationMode": "FULL"},
@@ -327,11 +331,15 @@ class ReserveRetestEngine:
             sett["simulationMode"] = "FULL"
             if orig_reg == "USA":
                 sett["truncation"] = min(float(sett.get("truncation") or 0.08), 0.04)
-                sett["decay"] = max(int(sett.get("decay") or 0), 6)
+                if int(sett.get("delay", 1) or 0) != 0:
+                    sett["decay"] = max(int(sett.get("decay") or 0), 6)
+            if contains_locked_above_gold_operator(clean_expr) or not lint_fastexpr(clean_expr, sett, consultant_mode=True).get("ok", False):
+                continue
             _p471_full_bonus = 8.0 if orig_reg == "USA" else 15.0
             prio = round(float(r.get("fitness") or 0.0) * 1.5 + float(r.get("sharpe") or 0.0) + _p471_full_bonus, 4)
-            jid = _job_id("RESERVE_FULL_RETEST", orig_reg, clean_expr, "FULL")
-            jobs.append((jid, "RESERVE_FULL_RETEST", str(r.get("alpha_id") or ""), orig_reg, "FULL", clean_expr, json.dumps(sett), prio))
+            _sett_canon = json.dumps(sett, sort_keys=True)
+            jid = _job_id("RESERVE_FULL_RETEST", orig_reg, clean_expr, f"FULL|{_sett_canon}")
+            jobs.append((jid, "RESERVE_FULL_RETEST", str(r.get("alpha_id") or ""), orig_reg, "FULL", clean_expr, _sett_canon, prio))
 
         _us_only_prefixes = (
             "fnd6_", "fnd14_", "fnd110_", "fscore_", "fn_", "anl4_", "anl21_", "anl83_", "analyst_count_",
@@ -359,8 +367,6 @@ class ReserveRetestEngine:
         except Exception:
             _reg_cache_fields = {}
         from worldquant_brain.local_alpha_prescreener import is_pure_pv_fastexpr
-        from worldquant_brain.fastexpr_linter import lint_fastexpr
-        from worldquant_brain.two_stage_funnel import contains_locked_above_gold_operator
         for r in list(reserve_alphas)[:max_port_sources]:
             expr = _strip_ts_backfill_balanced(str(r.get("expression") or "").strip())
             if not expr:
@@ -428,11 +434,19 @@ class ReserveRetestEngine:
                 if reg in GRAND_MASTER_LOCKED_REGIONS:
                     continue
                 _p471_marker = "P471_RESERVE_PYRAMID_DECONGEST"
-                sett = sanitize_regional_sim_settings({"region": reg, "delay": 1, "simulationMode": "FULL"}, consultant_mode=True, quick_mode=False)
+                _dly_a = int(a.get("delay") if a.get("delay") is not None else 1)
+                _dly_b = int(b.get("delay") if b.get("delay") is not None else 1)
+                _ortho_dly = 0 if (reg == "USA" and _dly_a == 0 and _dly_b == 0) else 1
+                sett = sanitize_regional_sim_settings({"region": reg, "delay": _ortho_dly, "simulationMode": "FULL"}, consultant_mode=True, quick_mode=False)
                 sett["simulationMode"] = "FULL"
                 sett["truncation"] = min(float(sett.get("truncation") or 0.08), 0.04)
-                sett["decay"] = max(int(sett.get("decay") or 0), 6)
-                if reg == "USA" and str(sett.get("neutralization") or "").upper() in ("", "SUBINDUSTRY", "INDUSTRY"):
+                if _ortho_dly == 0:
+                    sett["decay"] = min(max(int(sett.get("decay") or 0), 0), 4)
+                else:
+                    sett["decay"] = max(int(sett.get("decay") or 0), 6)
+                _rp_ortho = get_region_profile(reg)
+                _unsup_ortho = {str(n).upper() for n in getattr(_rp_ortho, "unsupported_neutralizations", ())}
+                if reg == "USA" and "CROWDING" not in _unsup_ortho and str(sett.get("neutralization") or "").upper() in ("", "SUBINDUSTRY", "INDUSTRY"):
                     sett["neutralization"] = "CROWDING"
                 _p471_ortho_bonus = 5.0 if reg == "USA" else 9.0
                 prio = round((float(a.get("sharpe") or 0.0) + float(b.get("sharpe") or 0.0)) * 0.5 + _p471_ortho_bonus, 4)
@@ -524,6 +538,12 @@ class ReserveRetestEngine:
             seen_batch_cores: set[str] = set()
             for jid, jtype, src_id, reg, smode, expr, sjson in rows:
                 sett = json.loads(sjson) if sjson else {"region": reg, "simulationMode": smode}
+                _smode_u = str(sett.get("simulationMode") or smode or "").strip().upper()
+                _jtype_u = str(jtype or "").strip().upper()
+                if _smode_u == "FULL" or _jtype_u in ("STAGE2_FULL_PROMOTE", "RESERVE_FULL_RETEST"):
+                    sett["simulationMode"] = "FULL"
+                    sett["testPeriod"] = "P0Y0M"
+                    sett.pop("test_period", None)
                 _reg_u = str(sett.get("region") or reg or "USA").upper()
                 _expr_s = str(expr or "")
                 _neut_u = str(sett.get("neutralization") or "").upper()
@@ -656,6 +676,12 @@ class ReserveRetestEngine:
         sett_dict = dict(settings or {})
         target_reg = str(sett_dict.get("region") or "USA").strip().upper() or "USA"
         sim_mode = str(sett_dict.get("simulationMode") or ("QUICK" if "STAGE1" in str(job_type).upper() else "FULL")).strip().upper()
+        jtype_u = str(job_type or "").strip().upper()
+        if sim_mode == "FULL" or jtype_u in ("STAGE2_FULL_PROMOTE", "RESERVE_FULL_RETEST"):
+            sim_mode = "FULL"
+            sett_dict["simulationMode"] = "FULL"
+            sett_dict["testPeriod"] = "P0Y0M"
+            sett_dict.pop("test_period", None)
         job_id = hashlib.sha256(f"{job_type}|{target_reg}|{sim_mode}|{expr_clean}|{json.dumps(sett_dict, sort_keys=True)}".encode("utf-8")).hexdigest()[:24]
         now_iso = datetime.now(timezone.utc).isoformat()
         with managed_connection(self.db_path, immediate_write=True) as conn:

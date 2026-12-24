@@ -1047,6 +1047,24 @@ class BrainSubmitAPIMixin:
         from datetime import datetime, timezone
         day = day_str or self._today_taipei()
         import math
+        from worldquant_brain.pre_submission_gate import is_quick_simulation
+
+        if isinstance(settings, dict) and is_quick_simulation({"settings": settings}):
+            self.archive_qualified_alpha(
+                alpha_id=str(alpha_id),
+                expression=str(expression),
+                sharpe=float(sharpe),
+                fitness=float(fitness),
+                turnover=float(turnover),
+                margin=float(margin or 0.0),
+                settings=settings,
+                returns=float(returns or 0.0),
+                drawdown=float(drawdown or 0.0),
+                sub_universe_sharpe=sub_universe_sharpe,
+                submit_status="QUICK_SIM_ONLY",
+                source=source,
+            )
+            return "QUICK_SIM_ONLY"
 
         tier = self.archive_qualified_alpha(
             alpha_id=str(alpha_id),
@@ -1310,6 +1328,14 @@ class BrainSubmitAPIMixin:
                 reg = item.get("regular") if isinstance(item.get("regular"), dict) else {}
                 expr = str(reg.get("code") or item.get("expression") or "").strip()
                 if not expr:
+                    continue
+                from worldquant_brain.pre_submission_gate import is_quick_simulation as _harv_is_quick
+                if _harv_is_quick(item):
+                    self.archive_qualified_alpha(
+                        aid, expr, float(sh), float(fit), float(norm_to), float(mg or 0.0),
+                        settings=sett, returns=float(ret), drawdown=float(dd),
+                        submit_status="QUICK_SIM_ONLY", source="BACKLOG_QUICK_ARCHIVE",
+                    )
                     continue
 
                 if not allow_pending_stage:
@@ -2028,32 +2054,63 @@ class BrainSubmitAPIMixin:
                         )
                         _xbase += float(_p310_sb.get("shortlist_bonus", 0.0) or 0.0)
                     _tier_prio = 1 if int(x.get("_p221_tier", 0) or 0) == 0 else 0
-                    if _xr == "CHN":
+                    _bw5_now = "2026-12-08" <= day <= "2026-12-22"
+                    _pyr_gap_hit = bool(_p296_sb.get("pyramid_gap_hit")) if callable(_p296_tel_bonus_fn) else False
+                    if _xr == "USA" and _xd == 0 and _pyr_gap_hit:
+                        return (3, _tier_prio, _xbase)
+                    if _bw5_now and _xr == "CHN":
                         return (3 if _xmg_bps >= 20.0 else 2, _tier_prio, _xbase)
-                    if _xr == "ASI" and _xmg_bps >= 16.0:
+                    if _bw5_now and _xr == "ASI" and _xmg_bps >= 16.0:
                         return (3, _tier_prio, _xbase)
                     if x.get("_p210_active_pp_pure"):
                         return (2, _tier_prio, _xbase)
-                    if _xr in ("KOR", "TWN", "HKG"):
+                    if _pyr_gap_hit:
+                        return (2, _tier_prio, _xbase)
+                    if _xr in ("CHN", "KOR", "TWN", "HKG"):
                         return (1, _tier_prio, _xbase)
                     return (0, _tier_prio, _xbase)
 
                 _viable_dicts.sort(key=_pre_shortlist_key, reverse=True)
                 _shortlist_cap = max(4, min(8, int(max_daily_submissions or 2) * 3))
                 if hasattr(self, "check_local_active_self_correlation"):
+                    _p523_lsc_blocked: set[str] = set()
                     for _d in _viable_dicts[:_shortlist_cap]:
                         _aid_d = str(_d.get("alpha_id") or "")
                         if _aid_d and _d.get("local_self_correlation") is None:
                             try:
                                 time.sleep(0.35)
-                                _reg_d = str((_d.get("settings") or {}).get("region") or "USA").strip().upper()
-                                _lsc = self.check_local_active_self_correlation(_aid_d, region=_reg_d, threshold=0.70)
-                                if isinstance(_lsc, dict) and _lsc.get("max_corr") is not None:
-                                    _d["local_self_correlation"] = float(_lsc["max_corr"])
+                                _sett_lsc = _d.get("settings") if isinstance(_d.get("settings"), dict) else {}
+                                _reg_d = str(_d.get("region") or _sett_lsc.get("region") or "USA").strip().upper()
+                                _dly_d = safe_int(_d.get("delay") if _d.get("delay") is not None else _sett_lsc.get("delay"), 1)
+                                try:
+                                    _lsc = self.check_local_active_self_correlation(_aid_d, region=_reg_d, delay=_dly_d, threshold=0.70)
+                                except TypeError:
+                                    _lsc = self.check_local_active_self_correlation(_aid_d, region=_reg_d, threshold=0.70)
+                                if isinstance(_lsc, dict) and _lsc.get("checked", True) and _lsc.get("max_corr") is not None:
+                                    _mc_val = float(_lsc["max_corr"])
+                                    _d["local_self_correlation"] = _mc_val
                                     if hasattr(self, "_upsert_alpha_corr_cache"):
-                                        self._upsert_alpha_corr_cache(Path(db_p), _aid_d, local_self_corr=float(_lsc["max_corr"]))
+                                        self._upsert_alpha_corr_cache(Path(db_p), _aid_d, local_self_corr=_mc_val)
+                                    if bool(_lsc.get("blocked")) or abs(_mc_val) >= 0.70:
+                                        _p523_lsc_blocked.add(_aid_d)
                             except Exception as _lsc_exc:
                                 logger.debug("check_local_active_self_correlation skipped for %s: %s", _aid_d, _lsc_exc)
+                    if _p523_lsc_blocked:
+                        _viable_dicts = [
+                            _d for _d in _viable_dicts
+                            if str(_d.get("alpha_id") or "") not in _p523_lsc_blocked
+                        ]
+                        try:
+                            with managed_connection(db_p, timeout=10.0) as _c_lsc_blk:
+                                for _aid_blk in _p523_lsc_blocked:
+                                    _c_lsc_blk.execute(
+                                        "UPDATE brain_candidate_pool SET status = 'FAILED_CORR' WHERE alpha_id = ? AND status = 'PENDING'",
+                                        (_aid_blk,),
+                                    )
+                                _c_lsc_blk.commit()
+                            logger.info("[P523_LSC_SHORTLIST_BLOCK] Parked %d shortlist >=0.70 local self-corr alphas -> FAILED_CORR", len(_p523_lsc_blocked))
+                        except Exception as _lsc_blk_exc:
+                            logger.debug("[P523_LSC_SHORTLIST_BLOCK] park skipped: %s", _lsc_blk_exc)
                 _ordered = order_candidates_cluster_ladder(
                     _viable_dicts,
                     skeleton_fn=extract_expression_skeleton,
@@ -2062,6 +2119,7 @@ class BrainSubmitAPIMixin:
                     interleave_families=True,
                     live_pyramid_multipliers=(_live_pyr_map or None),
                     prioritize_value_factor=True,
+                    telemetry=(_p296_tel_snap or None),
                 )
                 if _ordered:
                     try:
@@ -2498,6 +2556,7 @@ class BrainSubmitAPIMixin:
                                     "turnover": float(safe_float(row.get("turnover") if isinstance(row, dict) else 0.0, 0.0)),
                                     "region": str(_p315_r_reg or "USA"),
                                     "settings": dict(_p315_r_sett) if isinstance(_p315_r_sett, dict) else {},
+                                    "preserve_expression": True,
                                 }
                             ],
                             max_full_retest=1,
@@ -2911,7 +2970,7 @@ class BrainSubmitAPIMixin:
                 logger.debug("worldquant_brain/brain_client.py:L716 suppressed exception: %s", _silent_exc)
         if check_reasons:
             reasons = list(check_reasons) + [r for r in reasons if r not in check_reasons]
-        if not reasons and "quick simulate" in str(check_reasons).lower():
+        if "BLOCKED_QUICK_SIM_ONLY" not in reasons and "quick simulate" in str(check_reasons).lower():
             reasons.append("BLOCKED_QUICK_SIM_ONLY")
         if has_pending_self_corr and not check_reasons and not reasons and not has_side_effect and not _skip_verify:
             corr_res = self.fetch_self_correlation(alpha_id, max_polls=6, _skip_verify=True)
@@ -3109,9 +3168,23 @@ class BrainSubmitAPIMixin:
                         _rre_db = self._quota_db() or os.getenv("ALPHA_VAULT_DB_PATH") or r"C:\quant_envs\state\alpha_vault.db"
                         _expr_txt = str(chk.get("expression") or "").strip()
                         if _expr_txt:
+                            _qk_sett = dict(chk.get("settings") or {}) if isinstance(chk.get("settings"), dict) else {}
                             ReserveRetestEngine(_rre_db).seed_jobs(
-                                [{"alpha_id": str(alpha_id), "expression": _expr_txt, "sharpe": safe_float(chk.get("sharpe"), 1.6), "fitness": safe_float(chk.get("fitness"), 1.2), "region": str(chk.get("region") or "USA")}],
-                                max_full_retest=1, max_port_sources=0, max_ortho_pairs=0,
+                                [
+                                    {
+                                        "alpha_id": str(alpha_id),
+                                        "expression": _expr_txt,
+                                        "sharpe": safe_float(chk.get("sharpe"), 1.6),
+                                        "fitness": safe_float(chk.get("fitness"), 1.2),
+                                        "turnover": safe_float(chk.get("turnover"), 0.0),
+                                        "region": str(chk.get("region") or _qk_sett.get("region") or "USA"),
+                                        "settings": _qk_sett,
+                                        "preserve_expression": True,
+                                    }
+                                ],
+                                max_full_retest=1,
+                                max_port_sources=0,
+                                max_ortho_pairs=0,
                             )
                     except Exception as _silent_exc:
                         logger.debug("ReserveRetestEngine quick-requeue failed: %s", _silent_exc)

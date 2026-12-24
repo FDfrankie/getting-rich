@@ -16,18 +16,53 @@
       "statarb_default_disabled": true
     },
     "promoted_orthogonal_pair": {
-      "legs": ["XRPUSDT:vol_squeeze_funding_4h", "ETHUSDT:vol_target_tsmom_4h"],
+      "legs": [
+        "XRPUSDT:vol_squeeze_funding_4h",
+        "ETHUSDT:vol_target_tsmom_4h"
+      ],
       "pairwise_daily_corr": 0.118,
       "max_corr_gate": 0.35
     },
     "watchlist_held_out_for_corr": [
-      {"symbol": "SUIUSDT", "strategy": "vol_target_tsmom_4h", "net_2x_pct": 72.44, "sharpe_2x": 1.176, "pbo": 0.1714, "corr_vs_eth": 0.407, "reason": "CORR_VS_ETH_ABOVE_0.35"},
-      {"symbol": "LINKUSDT", "strategy": "vol_target_tsmom_4h", "net_2x_pct": 96.68, "sharpe_2x": 1.411, "pbo": 0.1429, "corr_vs_eth": 0.704, "reason": "CORR_VS_ETH_ABOVE_0.35"}
+      {
+        "symbol": "SUIUSDT",
+        "strategy": "vol_target_tsmom_4h",
+        "net_2x_pct": 72.44,
+        "sharpe_2x": 1.176,
+        "pbo": 0.1714,
+        "corr_vs_eth": 0.407,
+        "reason": "CORR_VS_ETH_ABOVE_0.35"
+      },
+      {
+        "symbol": "LINKUSDT",
+        "strategy": "vol_target_tsmom_4h",
+        "net_2x_pct": 96.68,
+        "sharpe_2x": 1.411,
+        "pbo": 0.1429,
+        "corr_vs_eth": 0.704,
+        "reason": "CORR_VS_ETH_ABOVE_0.35"
+      }
     ],
     "rejected_falsified": [
-      {"symbol": "BNBUSDT", "strategy": "vol_target_tsmom_4h", "net_2x_pct": 110.34, "pbo": 0.3571, "reason": "CSCV_PBO_ABOVE_0.25"},
-      {"symbol": "BTCUSDT", "strategy": "vol_target_tsmom_4h", "net_2x_pct": 48.32, "pbo": 0.4571, "reason": "CSCV_PBO_ABOVE_0.25"},
-      {"symbol": "CrossSectionalStatArbRunner", "strategy": "stat_arb", "reason": "LIVE_BLEEDING_NON_WHITELIST_DISABLED_P497"}
+      {
+        "symbol": "BNBUSDT",
+        "strategy": "vol_target_tsmom_4h",
+        "net_2x_pct": 110.34,
+        "pbo": 0.3571,
+        "reason": "CSCV_PBO_ABOVE_0.25"
+      },
+      {
+        "symbol": "BTCUSDT",
+        "strategy": "vol_target_tsmom_4h",
+        "net_2x_pct": 48.32,
+        "pbo": 0.4571,
+        "reason": "CSCV_PBO_ABOVE_0.25"
+      },
+      {
+        "symbol": "CrossSectionalStatArbRunner",
+        "strategy": "stat_arb",
+        "reason": "LIVE_BLEEDING_NON_WHITELIST_DISABLED_P497"
+      }
     ]
   },
   "note": "P488: Demoted SOLUSDT_15m_fib_condprob_15m (failed 3500/5000 bars, n_trades=47<60, 2x fee -6.48%). Retained XRPUSDT_4h_vol_squeeze_funding_4h (passed all windows, n_trades=198, 2x fee +14.25%). Added research benchmark BASKET9_1d_vt_tsmom_60 (48.12% at 2x fee) in Risk-Parity only.",
@@ -81,6 +116,34 @@
       "daily_corr_vs_xrp": 0.118,
       "emergency_atr_mult": 4.5,
       "deadband": 0.05
+    },
+    {
+      "strategy_name": "vol_target_tsmom_4h",
+      "symbol": "SUIUSDT",
+      "timeframe": "4h",
+      "execution_mode": "CONTINUOUS_REBALANCE_MAKER",
+      "verdict": "PAPER_ONLY",
+      "target_ann_vol": 0.25,
+      "max_leverage_scale": 1.0,
+      "lookback_bars": 240,
+      "vol_window_bars": 90,
+      "emergency_atr_mult": 4.5,
+      "deadband": 0.05,
+      "note": "P557: 4c_top4 EW tv=0.25 verified M4 +109.6%/Sh1.89/PBO(lb*vw)=0.0143; PAPER_ONLY validation on Testnet."
+    },
+    {
+      "strategy_name": "vol_target_tsmom_4h",
+      "symbol": "LINKUSDT",
+      "timeframe": "4h",
+      "execution_mode": "CONTINUOUS_REBALANCE_MAKER",
+      "verdict": "PAPER_ONLY",
+      "target_ann_vol": 0.25,
+      "max_leverage_scale": 1.0,
+      "lookback_bars": 240,
+      "vol_window_bars": 90,
+      "emergency_atr_mult": 4.5,
+      "deadband": 0.05,
+      "note": "P557: 4c_top4 EW tv=0.25 verified M4 +109.6%/Sh1.89/PBO(lb*vw)=0.0143; PAPER_ONLY validation on Testnet."
     }
   ]
 }

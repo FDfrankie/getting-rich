@@ -81,14 +81,14 @@ SURVEY_REGION_NEUTRALIZATIONS: dict[str, tuple[str, ...]] = {
     "HKG": ("SUBINDUSTRY", "INDUSTRY", "CROWDING"),
 }
 
-APAC_MAX_TRADE_REGIONS: frozenset[str] = frozenset({"ASI", "JPN", "HKG", "KOR", "TWN"})
+APAC_MAX_TRADE_REGIONS: frozenset[str] = frozenset({"ASI", "JPN", "CHN", "HKG", "KOR", "TWN"})
 NO_SIGN_FLIP_REGIONS: frozenset[str] = frozenset({"TWN", "KOR"})
 LOW_TO_DECAY_REGIONS: frozenset[str] = frozenset({"TWN", "ASI", "JPN"})
 
 REGION_CONFIGS: dict[str, dict[str, Any]] = {
     "KOR": {"universe": "TOP600", "maxTrade": "ON", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": True},
     "TWN": {"universe": "TOP500", "maxTrade": "ON", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": True},
-    "HKG": {"universe": "TOP500", "maxTrade": "ON", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": False},
+    "HKG": {"universe": "TOP800", "maxTrade": "ON", "max_to": 0.55, "neuts": ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), "no_sign_flip": False},
     "CHN": {"universe": "TOP2000U", "maxTrade": "ON", "max_to": 0.50, "neuts": ("SECTOR", "INDUSTRY", "SUBINDUSTRY", "MARKET"), "no_sign_flip": True},
     "ASI": {"universe": "MINVOL1M", "maxTrade": "ON", "max_to": 0.55, "neuts": ("CROWDING", "REVERSION_AND_MOMENTUM", "STATISTICAL", "COUNTRY", "SUBINDUSTRY", "INDUSTRY", "SECTOR"), "no_sign_flip": False},
     "EUR": {"universe": "TOP2500", "maxTrade": "OFF", "max_to": 0.55, "neuts": ("CROWDING", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM", "STATISTICAL", "COUNTRY", "SUBINDUSTRY", "INDUSTRY", "SECTOR"), "no_sign_flip": False},
@@ -192,7 +192,10 @@ def get_orthogonal_operator() -> str:
 
 
 def get_effective_gold_operators() -> frozenset[str]:
-    base = GOLD_UNLOCKED_OPERATORS | (TEMPLATE_ALLOWED_EXTRA_OPERATORS - {"tail", "pasteurize"})
+    base = GOLD_UNLOCKED_OPERATORS
+    live_ops = _load_live_unlocked_operators()
+    if live_ops is not None:
+        base = base | ((TEMPLATE_ALLOWED_EXTRA_OPERATORS - {"tail", "pasteurize"}) & live_ops)
     if is_tail_unlocked():
         base = base | {"tail"}
     if is_pasteurize_unlocked():

@@ -8,14 +8,14 @@ from typing import Any, Mapping
 REGION_UNIVERSE_DEFAULTS: dict[str, tuple[str, str]] = {
     "USA": ("TOP3000", "OFF"),
     "EUR": ("TOP2500", "OFF"),
-    "GBR": ("TOP500", "OFF"),
+    "GBR": ("TOP700", "OFF"),
     "GLB": ("TOP3000", "OFF"),
     "ASI": ("MINVOL1M", "ON"),
     "JPN": ("TOP1600", "ON"),
     "CHN": ("TOP2000U", "ON"),
     "IND": ("TOP500", "OFF"),
     "AMR": ("TOP600", "OFF"),
-    "DEU": ("TOP300", "OFF"),
+    "DEU": ("TOP500", "OFF"),
 }
 
 PYRAMID_DEFICIT_TARGETS: tuple[tuple[str, int, float], ...] = (
@@ -83,19 +83,42 @@ def run_whitespace_discovery(
     max_total_enqueue: int = 48,
     dry_run: bool = False,
 ) -> dict[str, Any]:
+    from worldquant_brain.consultant_rules import get_region_profile
     from worldquant_brain.crowded_factor_bank import CrowdedFactorBank
     from worldquant_brain.d0_and_ast_engine import (
         SQLiteEVPriorityQueue,
         generate_usa_d0_candidates,
     )
-    from worldquant_brain.fastexpr_linter import lint_fastexpr
+    from worldquant_brain.fastexpr_linter import contains_turnover_wrapper, lint_fastexpr
     from worldquant_brain.local_alpha_prescreener import (
         resolve_effective_corr_threshold,
         score_alpha_with_surrogate,
     )
 
+    import os as _ws_os
+    _skip_amr = _ws_os.getenv("BRAIN_SKIP_AMR_400", "true").strip().lower() in ("1", "true", "yes")
+    _cooled_rd: set[tuple[str, int]] = set()
+    try:
+        _fb_p = Path(__file__).resolve().parents[1] / "data_persistence" / "continuous_feedback_state.json"
+        if _fb_p.is_file():
+            _fb_raw = json.loads(_fb_p.read_text(encoding="utf-8-sig"))
+            for _crd in ((_fb_raw.get("brain") or {}).get("cooled_down_region_delays") or []):
+                _ps = str(_crd).split("|")
+                if len(_ps) == 2:
+                    _cr = _ps[0].strip().upper()
+                    _cd = int(str(_ps[1]).strip().upper().lstrip("D"))
+                    if not (_cr == "USA" and _cd == 0):
+                        _cooled_rd.add((_cr, _cd))
+    except Exception as _crd_exc:
+        import logging as _ws_lg
+        _ws_lg.getLogger(__name__).debug("whitespace_discovery cooldown load skipped: %s", _crd_exc)
     cov_info = compute_vault_coverage(vault_json)
-    deficit_map = {(d["region"], int(d["delay"])): d for d in cov_info["deficits"]}
+    deficit_map = {
+        (d["region"], int(d["delay"])): d
+        for d in cov_info["deficits"]
+        if not (_skip_amr and str(d["region"]).upper() == "AMR")
+        and (str(d["region"]).upper(), int(d["delay"])) not in _cooled_rd
+    }
     if not deficit_map:
         return {"ok": True, "coverage": cov_info, "scanned": 0, "survivors": 0, "enqueued": 0, "by_target": {}}
 
@@ -103,7 +126,7 @@ def run_whitespace_discovery(
     pool_by_target: dict[tuple[str, int], list[dict[str, Any]]] = {k: [] for k in deficit_map}
 
     if ("USA", 0) in deficit_map:
-        for cand in generate_usa_d0_candidates(limit=max(12, max_per_deficit * 2)):
+        for cand in generate_usa_d0_candidates(limit=max(36, max_per_deficit * 4)):
             if isinstance(cand, Mapping) and cand.get("expression"):
                 pool_by_target[("USA", 0)].append({
                     "expression": str(cand["expression"]).strip(),
@@ -166,18 +189,51 @@ def run_whitespace_discovery(
                         reg_r = str(s_r.get("region") or "USA").strip().upper()
                         dly_r = int(s_r.get("delay") if s_r.get("delay") is not None else 1)
                         if reg_r == "USA" and dly_r == 1:
+                            if ("USA", 0) in deficit_map:
+                                _e_d0 = str(expr_r or "").strip()
+                                _s_d0 = {
+                                    "region": "USA",
+                                    "delay": 0,
+                                    "universe": "TOP3000",
+                                    "neutralization": str(s_r.get("neutralization") or "SUBINDUSTRY").upper(),
+                                    "decay": min(4, max(0, int(s_r.get("decay") if s_r.get("decay") is not None else 4))),
+                                    "truncation": 0.04,
+                                    "pasteurization": "ON",
+                                    "unitHandling": "VERIFY",
+                                    "nanHandling": "ON",
+                                }
+                                try:
+                                    from worldquant_brain.d0_and_ast_engine import validate_usa_d0_expression as _val_d0
+                                    if _val_d0(_e_d0, _s_d0).get("ok"):
+                                        pool_by_target[("USA", 0)].append({
+                                            "expression": _e_d0,
+                                            "region": "USA",
+                                            "delay": 0,
+                                            "universe": "TOP3000",
+                                            "dataset_id": "nm_port_usa_d0",
+                                            "neutralization": _s_d0["neutralization"],
+                                            "decay": _s_d0["decay"],
+                                            "truncation": 0.04,
+                                            "source": "NEAR_MISS_PORT_USA_D1_TO_D0",
+                                        })
+                                except Exception as _d0_port_exc:
+                                    logging.getLogger(__name__).debug("USA D1->D0 port skipped: %s", _d0_port_exc)
                             continue
                         if (reg_r, dly_r) not in deficit_map:
                             continue
                         e_clean = str(expr_r or "").strip()
                         rsn_u = str(rsn_r or "").upper()
-                        if "CONCENTRATED_WEIGHT" in rsn_u and "winsorize(" not in e_clean:
-                            e_clean = f"winsorize({e_clean}, std=2.5)"
-                        elif "HIGH_TURNOVER" in rsn_u and "ts_target_tvr_decay(" not in e_clean and "hump(" not in e_clean:
-                            e_clean = f"ts_target_tvr_decay({e_clean}, lambda_min=0, lambda_max=1, target_tvr=0.18)"
-                        elif "SUB_UNIVERSE" in rsn_u and "group_neutralize(" not in e_clean:
-                            e_clean = f"group_neutralize({e_clean}, subindustry)"
+                        if ";" not in e_clean:
+                            if "CONCENTRATED_WEIGHT" in rsn_u and "winsorize(" not in e_clean:
+                                e_clean = f"winsorize({e_clean}, std=2.5)"
+                            elif "HIGH_TURNOVER" in rsn_u and (not contains_turnover_wrapper(e_clean)):
+                                e_clean = f"ts_target_tvr_decay({e_clean}, lambda_min=0, lambda_max=1, target_tvr=0.18)"
+                            elif "SUB_UNIVERSE" in rsn_u and "group_neutralize(" not in e_clean:
+                                e_clean = f"group_neutralize({e_clean}, subindustry)"
                         def_univ_r, _ = REGION_UNIVERSE_DEFAULTS.get(reg_r, ("TOP500", "OFF"))
+                        _raw_dec_r = int(s_r.get("decay") if s_r.get("decay") is not None else (4 if (reg_r == "USA" and dly_r == 0) else 6))
+                        if reg_r == "USA" and dly_r == 0:
+                            _raw_dec_r = min(4, max(0, _raw_dec_r))
                         pool_by_target[(reg_r, dly_r)].append({
                             "expression": e_clean,
                             "region": reg_r,
@@ -185,41 +241,17 @@ def run_whitespace_discovery(
                             "universe": str(s_r.get("universe") or def_univ_r).upper(),
                             "dataset_id": f"nm_repair_{reg_r.lower()}",
                             "neutralization": str(s_r.get("neutralization") or "SUBINDUSTRY").upper(),
-                            "decay": int(s_r.get("decay") if s_r.get("decay") is not None else 6),
+                            "decay": _raw_dec_r,
                             "truncation": 0.04,
                             "source": f"NEAR_MISS_REPAIR_{reg_r}_D{dly_r}",
                         })
-                if "brain_candidate_pool" in tbls:
-                    sb_rows = dc.execute(
-                        "SELECT expression, sharpe, fitness FROM brain_candidate_pool "
-                        "WHERE status IN ('THEME_STANDBY', 'LOW_VF_STANDBY') AND fitness >= 1.20 AND sharpe >= 1.25 "
-                        "ORDER BY fitness DESC, sharpe DESC LIMIT 60"
-                    ).fetchall()
-                    for expr_sb, _sh_sb, _fi_sb in sb_rows:
-                        e_sb = str(expr_sb or "").strip()
-                        if not e_sb or len(e_sb) > 180:
-                            continue
-                        for target_k in (("AMR", 1), ("GLB", 1), ("JPN", 1), ("DEU", 1), ("EUR", 1), ("CHN", 1), ("ASI", 1)):
-                            if target_k in deficit_map and len(pool_by_target[target_k]) < max_per_deficit * 3:
-                                t_reg, t_dly = target_k
-                                t_univ, _ = REGION_UNIVERSE_DEFAULTS.get(t_reg, ("TOP500", "OFF"))
-                                pool_by_target[target_k].append({
-                                    "expression": e_sb,
-                                    "region": t_reg,
-                                    "delay": t_dly,
-                                    "universe": t_univ,
-                                    "dataset_id": f"standby_port_{t_reg.lower()}",
-                                    "neutralization": "INDUSTRY",
-                                    "decay": 6,
-                                    "truncation": 0.04,
-                                    "source": f"STANDBY_PORT_{t_reg}_D{t_dly}",
-                                })
             finally:
                 dc.close()
         except Exception as _db_exc:
             import logging
             logging.getLogger(__name__).debug("whitespace_discovery DB feeder skipped: %s", _db_exc)
 
+    import hashlib as _ws_hl
     existing_qids: set[str] = set()
     evq_path_obj = Path(ev_queue_db)
     if evq_path_obj.is_file():
@@ -227,9 +259,14 @@ def run_whitespace_discovery(
         try:
             _eq_c = _eq_sq3.connect(f"file:{evq_path_obj.as_posix()}?mode=ro", uri=True, timeout=2.0)
             try:
+                from datetime import datetime as _eq_dt, timedelta as _eq_td, timezone as _eq_tz
+                _eq_cut = (_eq_dt.now(_eq_tz.utc) - _eq_td(hours=72)).isoformat().replace("+00:00", "Z")
                 existing_qids = {
                     str(r[0])
-                    for r in _eq_c.execute("SELECT queue_id FROM ev_priority_queue").fetchall()
+                    for r in _eq_c.execute(
+                        "SELECT queue_id FROM ev_priority_queue WHERE status = 'PENDING' OR (status = 'POPPED' AND COALESCE(popped_at_utc, '') >= ?)",
+                        (_eq_cut,),
+                    ).fetchall()
                     if r and r[0]
                 }
             finally:
@@ -238,13 +275,70 @@ def run_whitespace_discovery(
             import logging
             logging.getLogger(__name__).debug("whitespace_discovery existing queue_id load skipped: %s", _eq_exc)
 
-    import hashlib as _ws_hl
+    if db_path is not None and Path(db_path).is_file():
+        import sqlite3 as _sb_sq3
+        try:
+            _sb_c = _sb_sq3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True, timeout=3.0)
+            try:
+                _sb_tbls = {r[0] for r in _sb_c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "brain_candidate_pool" in _sb_tbls:
+                    sb_rows = _sb_c.execute(
+                        "SELECT expression, sharpe, fitness FROM brain_candidate_pool "
+                        "WHERE status IN ('THEME_STANDBY', 'LOW_VF_STANDBY') AND fitness >= 1.20 AND sharpe >= 1.25 "
+                        "ORDER BY fitness DESC, sharpe DESC LIMIT 60"
+                    ).fetchall()
+                    unseen_by_target: dict[tuple[str, int], int] = {}
+                    for tk, tlist in pool_by_target.items():
+                        tr, td = tk
+                        _cnt = 0
+                        for item in tlist:
+                            _ix = item["expression"]
+                            _iq = f"evq_{_ws_hl.sha1(f'{tr}|{td}|{_ix}'.encode('utf-8')).hexdigest()[:20]}"
+                            if _iq not in existing_qids:
+                                _cnt += 1
+                        unseen_by_target[tk] = _cnt
+                    for expr_sb, _sh_sb, _fi_sb in sb_rows:
+                        e_sb = str(expr_sb or "").strip()
+                        if not e_sb or len(e_sb) > 180:
+                            continue
+                        for target_k in (("USA", 0), ("AMR", 1), ("GLB", 1), ("JPN", 1), ("DEU", 1), ("EUR", 1), ("CHN", 1), ("ASI", 1), ("GBR", 1)):
+                            if target_k in deficit_map and unseen_by_target.get(target_k, 0) < max_per_deficit * 3:
+                                t_reg, t_dly = target_k
+                                _sb_qid = f"evq_{_ws_hl.sha1(f'{t_reg}|{t_dly}|{e_sb}'.encode('utf-8')).hexdigest()[:20]}"
+                                if _sb_qid in existing_qids:
+                                    continue
+                                t_univ, _ = REGION_UNIVERSE_DEFAULTS.get(t_reg, ("TOP500", "OFF"))
+                                _sb_decay = 4 if (t_reg == "USA" and t_dly == 0) else 6
+                                if t_reg == "USA" and t_dly == 0:
+                                    try:
+                                        from worldquant_brain.d0_and_ast_engine import validate_usa_d0_expression as _val_sb_d0
+                                        if not _val_sb_d0(e_sb, {"region": "USA", "delay": 0, "universe": "TOP3000", "decay": _sb_decay, "neutralization": "SUBINDUSTRY"}).get("ok"):
+                                            continue
+                                    except Exception:
+                                        continue
+                                pool_by_target[target_k].append({
+                                    "expression": e_sb,
+                                    "region": t_reg,
+                                    "delay": t_dly,
+                                    "universe": t_univ,
+                                    "dataset_id": f"standby_port_{t_reg.lower()}",
+                                    "neutralization": "SUBINDUSTRY" if (t_reg == "USA" and t_dly == 0) else "INDUSTRY",
+                                    "decay": _sb_decay,
+                                    "truncation": 0.04,
+                                    "source": f"STANDBY_PORT_{t_reg}_D{t_dly}",
+                                })
+                                unseen_by_target[target_k] = unseen_by_target.get(target_k, 0) + 1
+            finally:
+                _sb_c.close()
+        except Exception as _sb_exc:
+            import logging
+            logging.getLogger(__name__).debug("whitespace_discovery standby feeder skipped: %s", _sb_exc)
     scanned = 0
     lint_rejected = 0
     surrogate_rejected = 0
     ortho_applied = 0
     already_queued_skipped = 0
-    survivors: list[dict[str, Any]] = []
+    per_target_top: dict[tuple[str, int], list[dict[str, Any]]] = {}
     by_target_counts: dict[str, int] = {}
 
     for key, cands in pool_by_target.items():
@@ -272,16 +366,27 @@ def run_whitespace_discovery(
             if _cand_qid in existing_qids:
                 already_queued_skipped += 1
                 continue
+            _rp_ws = get_region_profile(reg)
+            _unsup_ws = {str(n).strip().upper() for n in getattr(_rp_ws, "unsupported_neutralizations", ())}
+            if reg == "IND":
+                _unsup_ws.add("STATISTICAL")
+            _neut_ws = str(c.get("neutralization") or "SUBINDUSTRY").strip().upper() or "SUBINDUSTRY"
+            if _neut_ws in _unsup_ws:
+                _prefs_ws = [str(n).strip().upper() for n in getattr(_rp_ws, "preferred_neutralizations", ()) if str(n).strip().upper() not in _unsup_ws]
+                _neut_ws = _prefs_ws[0] if _prefs_ws else "SUBINDUSTRY"
+            _dec_ws = int(c.get("decay") if c.get("decay") is not None else 4)
+            if reg == "USA" and dly == 0:
+                _dec_ws = min(4, max(0, _dec_ws))
             sett = {
                 "region": reg,
                 "delay": dly,
                 "universe": c.get("universe") or def_univ,
-                "neutralization": c.get("neutralization") or "SUBINDUSTRY",
-                "decay": int(c.get("decay") or 4),
+                "neutralization": _neut_ws,
+                "decay": _dec_ws,
                 "truncation": float(c.get("truncation") or 0.04),
                 "maxTrade": max_trade,
             }
-            lint_res = lint_fastexpr(expr, settings=sett)
+            lint_res = lint_fastexpr(expr, settings=sett, consultant_mode=True)
             if not lint_res.get("ok"):
                 lint_rejected += 1
                 continue
@@ -294,7 +399,7 @@ def run_whitespace_discovery(
             )
             pass_p = float(sc.get("pass_prob") or 0.25)
             corr_p = float(sc.get("corr_risk_prob") or 0.15)
-            if sc.get("surrogate_active") and dly != 0:
+            if sc.get("surrogate_active") and (sc.get("corr_gate_trusted") is not False) and dly != 0:
                 thr = resolve_effective_corr_threshold(0.88, sc)
                 if corr_p >= thr:
                     surrogate_rejected += 1
@@ -319,11 +424,33 @@ def run_whitespace_discovery(
         picked_for_target.sort(key=lambda x: -float(x["ev_per_sec"]))
         top_t = picked_for_target[:max_per_deficit]
         if top_t:
-            by_target_counts[f"{reg}_D{dly}"] = len(top_t)
-            survivors.extend(top_t)
+            per_target_top[key] = top_t
 
-    survivors.sort(key=lambda x: -float(x["ev_per_sec"]))
-    to_enqueue = survivors[:max_total_enqueue]
+    ordered_keys = [
+        (d["region"], int(d["delay"]))
+        for d in cov_info["deficits"]
+        if (d["region"], int(d["delay"])) in per_target_top
+    ]
+    to_enqueue: list[dict[str, Any]] = []
+    rr_idx = 0
+    while len(to_enqueue) < max_total_enqueue:
+        added_round = False
+        for k in ordered_keys:
+            if len(to_enqueue) >= max_total_enqueue:
+                break
+            bucket = per_target_top[k]
+            if rr_idx < len(bucket):
+                to_enqueue.append(bucket[rr_idx])
+                added_round = True
+        if not added_round:
+            break
+        rr_idx += 1
+
+    by_target_counts = {}
+    for item in to_enqueue:
+        tk_label = f"{item['region']}_D{int(item['delay'])}"
+        by_target_counts[tk_label] = by_target_counts.get(tk_label, 0) + 1
+
     enqueued = 0
     if not dry_run and to_enqueue:
         q = SQLiteEVPriorityQueue(ev_queue_db)
@@ -339,6 +466,7 @@ def run_whitespace_discovery(
         "lint_rejected": lint_rejected,
         "surrogate_rejected": surrogate_rejected,
         "ortho_applied": ortho_applied,
+        "already_queued_skipped": already_queued_skipped,
         "survivors": len(to_enqueue),
         "enqueued": enqueued,
         "by_target": by_target_counts,

@@ -11,11 +11,12 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from worldquant_brain.ai_tuned_pool_loader import compute_candidate_ev_score
+from worldquant_brain.consultant_rules import get_region_profile
 from worldquant_brain.crowded_factor_bank import CrowdedFactorBank
 from worldquant_brain.d0_and_ast_engine import ASTFamilyPruner, SQLiteEVPriorityQueue, skeleton_hash
 from worldquant_brain.fastexpr_linter import lint_fastexpr
-from worldquant_brain.local_alpha_prescreener import score_alpha_with_surrogate
-from worldquant_brain.pre_sim_guard import PreSimSevenGateGuard
+from worldquant_brain.local_alpha_prescreener import resolve_effective_corr_threshold, score_alpha_with_surrogate
+from worldquant_brain.pre_sim_guard import PreSimSevenGateGuard, extract_core_fields
 
 _DEFAULT_UNIVERSE_BY_REGION: dict[str, str] = {
     "USA": "TOP3000",
@@ -25,8 +26,8 @@ _DEFAULT_UNIVERSE_BY_REGION: dict[str, str] = {
     "JPN": "TOP1600",
     "CHN": "TOP2000U",
     "IND": "TOP500",
-    "GBR": "TOP1200",
-    "DEU": "TOP300",
+    "GBR": "TOP700",
+    "DEU": "TOP500",
     "AMR": "TOP600",
 }
 
@@ -58,6 +59,26 @@ def _replace_short_window(expr: str, min_win: int = 20) -> str:
     return _SHORT_WIN_OPS_RE.sub(_sub, expr)
 
 
+def _pick_supported_neutralization(region: str, preferred: tuple[str, ...], *, exclude: str = "") -> str:
+    unsupported = set(get_region_profile(region).unsupported_neutralizations)
+    excl_u = str(exclude or "").strip().upper()
+    if excl_u:
+        for cand in preferred:
+            if cand not in unsupported and cand != excl_u:
+                return cand
+    for cand in preferred:
+        if cand not in unsupported:
+            return cand
+    return "MARKET"
+
+
+def _clamp_repair_decay(region: str, delay: int, min_decay: int, current_decay: Any) -> int:
+    cur = int(current_decay) if current_decay is not None else 4
+    if str(region or "").strip().upper() == "USA" and int(delay) == 0:
+        return min(4, max(0, cur))
+    return max(int(min_decay), cur)
+
+
 def build_failure_repair_mutations(
     expression: str,
     settings: Mapping[str, Any],
@@ -72,6 +93,9 @@ def build_failure_repair_mutations(
     base_s = dict(settings)
     base_s["region"] = reg
     base_s["delay"] = dly
+    base_s["simulationMode"] = "QUICK"
+    base_s["testPeriod"] = "P2Y0M"
+    base_s.pop("test_period", None)
     base_s.setdefault("universe", _DEFAULT_UNIVERSE_BY_REGION.get(reg, "TOP500"))
     base_s.setdefault("instrumentType", "EQUITY")
     base_s.setdefault("pasteurization", "ON")
@@ -82,59 +106,89 @@ def build_failure_repair_mutations(
         base_s["maxTrade"] = "ON"
 
     codes_u = {str(c or "").strip().upper() for c in failed_codes}
+    has_semicolon = ";" in expr
+    has_tvr_wrap = (
+        _has_wrapper(expr, "ts_decay_linear")
+        or _has_wrapper(expr, "hump")
+        or _has_wrapper(expr, "ts_target_tvr_decay")
+    )
+    orig_neut = str(base_s.get("neutralization") or "").strip().upper()
     muts: list[tuple[str, str, dict[str, Any]]] = []
 
     if "LOW_ROBUST_UNIVERSE_SHARPE" in codes_u or "LOW_SUB_UNIVERSE_SHARPE" in codes_u:
         s1 = dict(base_s)
-        s1["neutralization"] = "SUBINDUSTRY"
+        s1["neutralization"] = _pick_supported_neutralization(reg, ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"))
         s1["truncation"] = min(0.04, float(s1.get("truncation") or 0.04))
-        s1["decay"] = max(6, int(s1.get("decay") or 4))
-        m_expr = expr if _has_wrapper(expr, "group_neutralize") else f"group_neutralize(winsorize(zscore({expr}), std=3.0), subindustry)"
+        s1["decay"] = _clamp_repair_decay(reg, dly, 6, s1.get("decay"))
+        m_expr = expr if (has_semicolon or _has_wrapper(expr, "group_neutralize")) else f"group_neutralize(winsorize(zscore({expr}), std=3.0), subindustry)"
         muts.append(("FIX_ROBUST_UNIV_GROUP_NEUT", m_expr, s1))
 
     if "PROD_CORRELATION" in codes_u or "SELF_CORRELATION" in codes_u or "CLUSTER_TEST" in codes_u:
         crowd = bank.evaluate_crowding(expr, region=reg)
-        ortho = bank.auto_orthogonalize(expr, crowd.get("matched_expression") or "ts_zscore(returns, 20)")
+        ortho = expr if has_semicolon else bank.auto_orthogonalize(expr, crowd.get("matched_expression") or "ts_zscore(returns, 20)")
         s2 = dict(base_s)
-        s2["neutralization"] = "CROWDING" if reg in ("USA", "EUR", "GLB", "ASI", "JPN") else "STATISTICAL"
+        _neut_cands = ("CROWDING", "STATISTICAL", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM", "SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET")
+        s2["neutralization"] = _pick_supported_neutralization(reg, _neut_cands, exclude=orig_neut)
         s2["truncation"] = 0.03
-        s2["decay"] = max(6, int(s2.get("decay") or 4))
+        s2["decay"] = _clamp_repair_decay(reg, dly, 6, s2.get("decay"))
         muts.append(("FIX_CORR_ORTHO_CROWDING", ortho, s2))
+        if not has_semicolon:
+            _vneut_expr = ortho if _has_wrapper(ortho, "vector_neut") else f"vector_neut(winsorize(zscore({expr}), std=3.0), rank(ts_mean(returns, 20)))"
+            s2b = dict(s2)
+            s2b["neutralization"] = _pick_supported_neutralization(reg, ("STATISTICAL", "SLOW_AND_FAST", "SECTOR", "INDUSTRY", "SUBINDUSTRY"), exclude=s2["neutralization"])
+            s2b["decay"] = _clamp_repair_decay(reg, dly, 8, s2b.get("decay"))
+            muts.append(("FIX_CORR_ORTHO_VNEUT_L2", _vneut_expr, s2b))
+            if not _has_wrapper(expr, "quantile") and not _has_wrapper(expr, "group_neutralize"):
+                _q_expr = f"group_neutralize(quantile(winsorize(zscore({expr}), std=3.0), driver=gaussian, sigma=1.0), subindustry)"
+                s2c = dict(s2)
+                s2c["neutralization"] = _pick_supported_neutralization(reg, ("REVERSION_AND_MOMENTUM", "CROWDING", "SECTOR", "INDUSTRY"), exclude=s2b["neutralization"])
+                s2c["decay"] = _clamp_repair_decay(reg, dly, 10, s2c.get("decay"))
+                muts.append(("FIX_CORR_QUANTILE_GAUSS_L3", _q_expr, s2c))
+            if not _has_wrapper(expr, "trade_when"):
+                _tw_inner = expr if _has_wrapper(expr, "group_neutralize") else f"group_neutralize(winsorize(zscore({expr}), std=3.0), subindustry)"
+                _tw_expr = f"trade_when((adv20 > ts_mean(adv20, 20)), {_tw_inner}, -1)"
+                s2d = dict(s2)
+                s2d["neutralization"] = _pick_supported_neutralization(reg, ("CROWDING", "STATISTICAL", "SECTOR", "INDUSTRY"), exclude=orig_neut)
+                s2d["decay"] = _clamp_repair_decay(reg, dly, 6, s2d.get("decay"))
+                muts.append(("FIX_CORR_TRADE_WHEN_TAIL", _tw_expr, s2d))
 
     if "CONCENTRATED_WEIGHT" in codes_u:
         s3 = dict(base_s)
         s3["truncation"] = 0.025
-        m_expr = expr if _has_wrapper(expr, "winsorize") else f"winsorize(zscore({expr}), std=2.5)"
+        m_expr = expr if (has_semicolon or _has_wrapper(expr, "winsorize")) else f"winsorize(zscore({expr}), std=2.5)"
         muts.append(("FIX_CONC_WEIGHT_WINSOR25", m_expr, s3))
 
     if "HIGH_TURNOVER" in codes_u:
         s4 = dict(base_s)
-        s4["decay"] = max(10, int(s4.get("decay") or 4))
-        _has_tvr_wrap = (
-            _has_wrapper(expr, "ts_decay_linear")
-            or _has_wrapper(expr, "hump")
-            or _has_wrapper(expr, "ts_target_tvr_decay")
-        )
-        m_expr = _replace_short_window(expr, min_win=20) if _has_tvr_wrap else f"hump(ts_decay_linear({expr}, 8), hump=0.003)"
+        s4["decay"] = _clamp_repair_decay(reg, dly, 10, s4.get("decay"))
+        m_expr = _replace_short_window(expr, min_win=20) if (has_semicolon or has_tvr_wrap) else f"hump(ts_decay_linear({expr}, 8), hump=0.003)"
         muts.append(("FIX_HIGH_TVR_DECAY8_HUMP", m_expr, s4))
 
     if "IS_LADDER_SHARPE" in codes_u or "LOW_2Y_SHARPE" in codes_u:
         s5 = dict(base_s)
-        s5["decay"] = max(8, int(s5.get("decay") or 4))
+        s5["decay"] = _clamp_repair_decay(reg, dly, 8, s5.get("decay"))
         slow_expr = _replace_short_window(expr, min_win=20)
-        if not _has_wrapper(slow_expr, "ts_decay_linear"):
+        slow_has_tvr = (
+            _has_wrapper(slow_expr, "ts_decay_linear")
+            or _has_wrapper(slow_expr, "hump")
+            or _has_wrapper(slow_expr, "ts_target_tvr_decay")
+        )
+        if not has_semicolon and not slow_has_tvr:
             slow_expr = f"winsorize(zscore(ts_decay_linear({slow_expr}, 10)), std=3.0)"
         muts.append(("FIX_LADDER_DUAL_HORIZON", slow_expr, s5))
 
     if "LOW_DURATION" in codes_u:
         s6 = dict(base_s)
-        s6["decay"] = max(8, int(s6.get("decay") or 4))
+        s6["decay"] = _clamp_repair_decay(reg, dly, 8, s6.get("decay"))
         s6["truncation"] = min(0.04, float(s6.get("truncation") or 0.04))
-        dur_expr = expr if _has_wrapper(expr, "ts_decay_linear") else f"winsorize(zscore(ts_decay_linear(ts_backfill({expr}, 60), 12)), std=3.0)"
+        dur_expr = expr if (has_semicolon or has_tvr_wrap) else f"winsorize(zscore(ts_decay_linear(ts_backfill({expr}, 60), 12)), std=3.0)"
         muts.append(("FIX_LOW_DURATION_BACKFILL12", dur_expr, s6))
 
     if "OLD_SIMULATION" in codes_u and not ({"PROD_CORRELATION", "SELF_CORRELATION", "CLUSTER_TEST"} & codes_u):
         s7 = dict(base_s)
+        s7["simulationMode"] = "FULL"
+        s7["testPeriod"] = "P0Y0M"
+        s7.pop("test_period", None)
         muts.append(("FIX_OLD_SIM_REFRESH", expr, s7))
 
     if not muts:
@@ -163,16 +217,14 @@ def run_post_mortem_auto_repair(
     q_p = Path(queue_db_path)
 
     bank = CrowdedFactorBank(vault_path=vp_p if vp_p.is_file() else None)
-    pruner = ASTFamilyPruner(max_similarity=0.80)
+    pruners_by_domain: dict[tuple[str, str], ASTFamilyPruner] = {}
     guard = PreSimSevenGateGuard(vault_path=vp_p if vp_p.is_file() else None, feedback_path=fb_p if fb_p.is_file() else None)
     sources: list[dict[str, Any]] = []
-    fail_exprs_for_seed: list[str] = []
 
     if fb_p.is_file():
         fb = json.loads(fb_p.read_text(encoding="utf-8-sig"))
         for row in fb.get("recent_failures") or []:
             if isinstance(row, Mapping) and row.get("expression"):
-                fail_exprs_for_seed.append(str(row["expression"]))
                 sources.append({
                     "alpha_id": str(row.get("alpha_id") or "fb"),
                     "expression": str(row["expression"]),
@@ -213,7 +265,6 @@ def run_post_mortem_auto_repair(
         finally:
             conn.close()
 
-    pruner.seed_failed(fail_exprs_for_seed[:120], prefix="PM_ORIG")
     queue = SQLiteEVPriorityQueue(q_p)
     repair_types: Counter[str] = Counter()
     reject_counts: Counter[str] = Counter()
@@ -221,21 +272,33 @@ def run_post_mortem_auto_repair(
     seen_keys: set[str] = set()
 
     try:
+        existing_qids = queue.existing_queue_ids(cooldown_hours=72.0) if hasattr(queue, "existing_queue_ids") else set()
         for src in sources:
             if len(survivors) >= int(max_repairs):
                 break
+            src_lr = lint_fastexpr(src["expression"], src["settings"], consultant_mode=True)
+            src_errs = [str(e) for e in (src_lr.get("errors") or [])]
+            if any(e.startswith(("FE04:", "FE19:", "FE22:")) for e in src_errs):
+                reject_counts["PARENT_PREFILTER_FE04_FE19_FE22"] += 1
+                continue
             muts = build_failure_repair_mutations(src["expression"], src["settings"], src["failed_codes"], bank)
             for tag, m_expr, m_sett in muts:
                 if len(survivors) >= int(max_repairs):
                     break
                 reg = str(m_sett.get("region") or "USA").upper()
                 dly = int(m_sett.get("delay") if m_sett.get("delay") is not None else 1)
-                key = f"{reg}|{dly}|{m_expr}"
+                key = (
+                    f"{reg}|{dly}|{m_sett.get('neutralization', '')}|{m_sett.get('decay', '')}|"
+                    f"{m_sett.get('truncation', '')}|{m_sett.get('simulationMode', '')}|{m_expr}"
+                )
                 if key in seen_keys:
                     reject_counts["DUPLICATE"] += 1
                     continue
                 seen_keys.add(key)
                 qid = f"pm_{hashlib.sha1((src['alpha_id'] + '|' + tag + '|' + key).encode('utf-8')).hexdigest()[:16]}"
+                if qid in existing_qids:
+                    reject_counts["ALREADY_QUEUED"] += 1
+                    continue
 
                 lr = lint_fastexpr(m_expr, m_sett, consultant_mode=True)
                 if not lr.get("ok"):
@@ -243,29 +306,47 @@ def run_post_mortem_auto_repair(
                     queue.record_negative(qid, "POST_MORTEM", "LINT_FAIL", expression=m_expr, region=reg, detail={"tag": tag})
                     continue
 
-                ok_ast, sim, matched = pruner.check(m_expr)
-                if not ok_ast:
-                    reject_counts["AST_SIMILAR"] += 1
-                    queue.record_negative(qid, "POST_MORTEM", "AST_SIMILAR", expression=m_expr, region=reg, detail={"sim": sim, "matched": matched, "tag": tag})
-                    continue
+                _core_sig = ",".join(sorted(extract_core_fields(m_expr))[:3]) if "extract_core_fields" in globals() else ""
+                if not _core_sig:
+                    try:
+                        from worldquant_brain.pre_sim_guard import extract_core_fields as _pm_ecf
+                        _core_sig = ",".join(sorted(_pm_ecf(m_expr))[:3])
+                    except Exception:
+                        _core_sig = ""
+                _dom_key = (reg, str(m_sett.get("neutralization") or "").strip().upper(), _core_sig)
+                pruner = pruners_by_domain.setdefault(_dom_key, ASTFamilyPruner(max_similarity=0.80))
+                if tag != "FIX_OLD_SIM_REFRESH":
+                    ok_ast, sim, matched = pruner.check(m_expr)
+                    if not ok_ast:
+                        reject_counts["AST_SIMILAR"] += 1
+                        queue.record_negative(qid, "POST_MORTEM", "AST_SIMILAR", expression=m_expr, region=reg, detail={"sim": sim, "matched": matched, "tag": tag})
+                        continue
 
-                g_res = guard.evaluate(m_expr, m_sett)
-                if not g_res.get("passed"):
-                    gr = str(g_res.get("blocked_gate") or "PRESIM_BLOCK")
-                    reject_counts["PRESIM_GUARD"] += 1
-                    queue.record_negative(qid, "POST_MORTEM", f"PRESIM_GUARD:{gr}", expression=m_expr, region=reg, detail={"tag": tag})
-                    continue
+                    g_res = guard.evaluate(m_expr, m_sett)
+                    if not g_res.get("passed"):
+                        gr = str(g_res.get("blocked_gate") or "PRESIM_BLOCK")
+                        reject_counts["PRESIM_GUARD"] += 1
+                        queue.record_negative(qid, "POST_MORTEM", f"PRESIM_GUARD:{gr}", expression=m_expr, region=reg, detail={"tag": tag})
+                        continue
 
-                sr = score_alpha_with_surrogate(m_expr, region=reg, dataset_id="post_mortem_repair", delay=dly)
+                _src_ds = str(src.get("dataset_id") or "post_mortem_repair")
+                sr = score_alpha_with_surrogate(m_expr, region=reg, dataset_id=_src_ds, delay=dly)
                 pp = float(sr.get("pass_prob") or 0.0)
                 cr = float(sr.get("corr_risk_prob") or 0.0)
-                if cr >= max_corr_risk:
+                _eff_corr_thr = resolve_effective_corr_threshold(float(max_corr_risk), sr)
+                _enforce_corr_gate = (
+                    tag != "FIX_OLD_SIM_REFRESH"
+                    and dly != 0
+                    and bool(sr.get("surrogate_active"))
+                    and (sr.get("corr_gate_trusted") is not False)
+                )
+                if _enforce_corr_gate and cr >= _eff_corr_thr:
                     reject_counts["SURROGATE_CORR_HIGH"] += 1
-                    queue.record_negative(qid, "POST_MORTEM", "SURROGATE_CORR_HIGH", expression=m_expr, region=reg, detail={"tag": tag, "corr_risk_prob": cr})
+                    queue.record_negative(qid, "POST_MORTEM", "SURROGATE_CORR_HIGH", expression=m_expr, region=reg, detail={"tag": tag, "corr_risk_prob": cr, "eff_thr": _eff_corr_thr})
                     continue
 
-                pdef = 1.6 if reg != "USA" else (1.5 if dly == 0 else 0.7)
-                rval = 1.3 if reg != "USA" else 1.0
+                pdef = 2.40 if (reg == "USA" and dly == 0) else (1.6 if reg != "USA" else 0.7)
+                rval = 1.35 if (reg == "USA" and dly == 0) else (1.3 if reg != "USA" else 1.0)
                 ev = compute_candidate_ev_score(pp, cr, pyramid_deficit=pdef, region_unlock_value=rval)
                 est_sec = 18.0 if reg in ("ASI", "JPN") else 12.0
                 pruner.add(m_expr, item_id=qid)

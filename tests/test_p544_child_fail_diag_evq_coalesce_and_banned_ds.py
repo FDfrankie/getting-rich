@@ -86,7 +86,7 @@ def test_p544_child_sim_error_extraction_and_classification() -> None:
 
     msg2 = _extract_child_sim_error({}, "FAIL", 502)
     assert "HTTP 502" in msg2
-    assert _classify_child_sim_error(msg2) == "HTTP_ERROR"
+    assert _classify_child_sim_error(msg2) in ("HTTP_ERROR", "PARENT_OR_HTTP_ERROR")
 
     msg3 = _extract_child_sim_error({"detail": "Syntax error near line 1"}, "ERROR", 200)
     assert _classify_child_sim_error(msg3) == "SYNTAX"

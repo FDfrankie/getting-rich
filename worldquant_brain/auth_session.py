@@ -606,6 +606,24 @@ class BrainAuthSessionMixin:
                         return True
                     _pcode = int(getattr(probe, "status_code", 0) or 0)
                     if _pcode == 401:
+                        time.sleep(1.5)
+                        try:
+                            _probe2 = self.session.get(f"{self.BASE_URL}/users/self", timeout=min(self.timeout, 15.0))
+                            if int(getattr(_probe2, "status_code", 0) or 0) == 200:
+                                if self._fixed_session is None:
+                                    self._auth_generation += 1
+                                    self._thread_local.auth_generation = self._auth_generation
+                                self.authenticated = True
+                                self._auth_obtained_at_monotonic = time.monotonic()
+                                _t_ck2 = self._extract_session_cookies(self.session).get("t", "")
+                                _exp_v2 = extract_jwt_exp(_t_ck2)
+                                self._jwt_exp_epoch = float(_exp_v2) if _exp_v2 else 0.0
+                                self._save_persisted_cookies()
+                                self._clear_auth_429_block()
+                                logger.info("Reused persisted WorldQuant BRAIN session cookies on 401 retry (0 POST /authentication calls)")
+                                return True
+                        except Exception as _r401_exc:
+                            logger.debug("401 preflight retry skipped: %s", _r401_exc)
                         logger.info("Persisted WorldQuant BRAIN cookies expired (HTTP 401); clearing before fresh login.")
                         self.authenticated = False
                         self._clear_session_cookies()
@@ -627,8 +645,8 @@ class BrainAuthSessionMixin:
                     logger.warning("GET /users/self transient network error (%s); skipping POST /authentication to protect daily sign-in quota.", probe_exc)
                     return False
 
-            self._check_and_record_auth_attempt()
             self._consume_local_signin_budget(dry_run=True)
+            self._check_and_record_auth_attempt()
 
             t0 = time.monotonic()
             self._consume_local_signin_budget()

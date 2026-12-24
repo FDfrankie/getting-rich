@@ -352,7 +352,7 @@ def lint_fastexpr(
     if sett and "maxTrade" in sett:
         _reg_u = str(sett.get("region") or "").strip().upper()
         _mt = str(sett.get("maxTrade") or "OFF").strip().upper()
-        if _reg_u in ("ASI", "JPN", "KOR", "TWN", "HKG") and _mt != "ON":
+        if _reg_u in ("ASI", "JPN", "CHN", "KOR", "TWN", "HKG") and _mt != "ON":
             errors.append(f"FE17: region {_reg_u} requires maxTrade='ON' (got '{_mt}')")
             rules.append("FE17")
     if sett:
@@ -412,7 +412,9 @@ def lint_fastexpr(
         )
         rules.append("FE21")
 
-    _fe22_toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
+    _fe22_stripped = re.sub(r"(['\"])(?:\\.|(?!\1).)*\1", " ", expr)
+    _fe22_stripped = re.sub(r"\b[A-Za-z_][A-Za-z0-9_]*\s*=", " ", _fe22_stripped)
+    _fe22_toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", _fe22_stripped)}
     _fe22_banned_bare = {
         "adj_net_income_median",
         "fnd6_ebit",
@@ -422,10 +424,17 @@ def lint_fastexpr(
         "receivables",
         "sga",
         "working_capital",
+        "short_interest",
+        "pv98_cap_10",
+        "pv63_d1_vwbi",
+        "pv48_r3000e_subs_cur",
+        "pv64_out_stal_rcode",
     }
     _fe22_bare_hits = sorted(_fe22_toks & _fe22_banned_bare)
-    if _fe22_bare_hits:
-        errors.append(f"FE22: unavailable field(s) {_fe22_bare_hits} blocked")
+    _fe22_trunc_hits = sorted(t for t in _fe22_toks if t.startswith(("pv52_yse_", "pv52_asdaq_")))
+    _fe22_all_hits = _fe22_bare_hits + _fe22_trunc_hits
+    if _fe22_all_hits:
+        errors.append(f"FE22: unavailable/corrupted field(s) {_fe22_all_hits[:5]} blocked")
         rules.append("FE22")
 
     if sett:
@@ -462,6 +471,15 @@ def lint_fastexpr(
             if _ban_hits:
                 errors.append(f"FE22: Gold-locked/banned dataset field(s) {_ban_hits[:3]} blocked in region {_fe22_reg}")
                 rules.append("FE22")
+        _banned_reg_dly = {
+            ("USA", 0): ("fnd6_oancf", "bookvalue_ps", "bonus_share_rate", "fnd6_ebit"),
+            ("CHN", 0): ("bonus_share_rate", "bookvalue_ps"),
+        }
+        _rd_ban = set(_banned_reg_dly.get((_fe22_reg, _fe22_dly), ()))
+        _rd_hits = sorted(_fe22_toks & _rd_ban)
+        if _rd_hits:
+            errors.append(f"FE22: field(s) {_rd_hits[:3]} quarantined for ({_fe22_reg}, delay={_fe22_dly})")
+            rules.append("FE22")
 
     _fe23_stmts: list[str] = []
     _fe23_buf: list[str] = []

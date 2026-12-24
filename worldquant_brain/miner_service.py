@@ -21,6 +21,7 @@ import math
 import os
 import random
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -87,7 +88,102 @@ DEFAULT_DATASETS: tuple[str, ...] = (
 )
 
 
-def hydrate_region_datasets_from_catalog(region_code: str) -> dict[str, list[str]]:
+_FULL_CATALOG_CRAWL_SPAWNED: bool = False
+_FULL_CATALOG_CRAWL_LOCK = threading.Lock()
+
+
+def _catalog_needs_full_fields_crawl(cat_path: Path, max_age_days: float = 7.0) -> bool:
+    """Return True if catalog is missing, older than max_age_days, lacks all_fields_by_region, or is truncated/missing D0."""
+    if not cat_path.exists():
+        return True
+    try:
+        age_sec = time.time() - cat_path.stat().st_mtime
+        if age_sec > float(max_age_days) * 86400.0:
+            return True
+    except OSError:
+        return True
+    try:
+        import gzip as _gz_chk
+        import json as _js_chk
+
+        with _gz_chk.open(cat_path, "rt", encoding="utf-8") as _fh_chk:
+            _raw_chk = _js_chk.load(_fh_chk)
+        if not isinstance(_raw_chk, dict):
+            return True
+        _cc = _raw_chk.get("crawl_completeness")
+        if isinstance(_cc, dict) and (not bool(_cc.get("complete"))):
+            return True
+        _afr = _raw_chk.get("all_fields_by_region")
+        if not (isinstance(_afr, dict) and len(_afr) > 0):
+            return True
+        _regs_meta = _raw_chk.get("regions")
+        if isinstance(_regs_meta, dict) and len(_regs_meta) > 0:
+            _afr_d = _raw_chk.get("all_fields_by_region_delay")
+            if not (isinstance(_afr_d, dict) and len(_afr_d) > 0):
+                return True
+            for _rk, _rv in _regs_meta.items():
+                if not isinstance(_rv, dict):
+                    continue
+                _dlys = _rv.get("delays") if isinstance(_rv.get("delays"), dict) else {}
+                for _dk, _dv in _dlys.items():
+                    _ds_list = _dv.get("datasets") if isinstance(_dv, dict) else None
+                    if not isinstance(_ds_list, list) or not _ds_list:
+                        continue
+                    _scope_e = _afr_d.get(f"{_rk}|D{_dk}")
+                    if not isinstance(_scope_e, dict):
+                        return True
+                    _exp_fc = sum(int(_d.get("fieldCount") or 0) for _d in _ds_list if isinstance(_d, dict))
+                    _got_fc = len(_scope_e.get("fields") or [])
+                    if _exp_fc > 0 and _got_fc < int(_exp_fc * 0.90):
+                        return True
+        return False
+    except Exception:
+        return True
+
+
+def _maybe_spawn_full_catalog_crawl(root_dir: Path | None = None) -> bool:
+    """Spawn scripts/crawl_brain_full_authenticated_catalog.py detached once per process when catalog is stale."""
+    global _FULL_CATALOG_CRAWL_SPAWNED
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return False
+    if str(os.getenv("BRAIN_AUTO_CRAWL_CATALOG", "1")).strip().lower() in ("0", "false", "no", "off"):
+        return False
+    base_dir = Path(root_dir) if root_dir is not None else BASE_DIR
+    crawler = base_dir / "scripts" / "crawl_brain_full_authenticated_catalog.py"
+    if not crawler.exists():
+        return False
+    cat_path = base_dir / "data" / "brain_full_authenticated_catalog.json.gz"
+    if not _catalog_needs_full_fields_crawl(cat_path):
+        return False
+    with _FULL_CATALOG_CRAWL_LOCK:
+        if _FULL_CATALOG_CRAWL_SPAWNED:
+            return False
+        _FULL_CATALOG_CRAWL_SPAWNED = True
+    try:
+        import subprocess as _subp
+
+        runtime_dir = Path(os.getenv("QUANT_LOCAL_RUNTIME_DIR") or (r"C:\quant_envs\runtime" if os.name == "nt" else str(base_dir / "data")))
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        log_f = open(runtime_dir / "catalog_crawl.log", "a", encoding="utf-8")
+        kw: dict[str, Any] = {
+            "cwd": str(base_dir),
+            "stdout": log_f,
+            "stderr": _subp.STDOUT,
+            "close_fds": True,
+        }
+        if os.name == "nt":
+            kw["creationflags"] = getattr(_subp, "DETACHED_PROCESS", 0x00000008) | getattr(_subp, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        else:
+            kw["start_new_session"] = True
+        _subp.Popen([sys.executable, "-B", str(crawler)], **kw)
+        _logger.info("[P551_AUTO_CRAWL] Spawned detached full /data-fields crawler -> %s", runtime_dir / "catalog_crawl.log")
+        return True
+    except Exception as _sp_exc:
+        _logger.debug("[P551_AUTO_CRAWL] Spawn skipped: %s", _sp_exc)
+        return False
+
+
+def hydrate_region_datasets_from_catalog(region_code: str, delay: int | None = None) -> dict[str, list[str]]:
     """Build offline region datasets->fields mapping strictly from region-verified catalogs + universal PV."""
     hydrated: dict[str, list[str]] = {
         "pv1": ["close", "open", "high", "low", "volume", "vwap", "returns", "cap", "adv20", "sharesout"],
@@ -119,12 +215,42 @@ def hydrate_region_datasets_from_catalog(region_code: str) -> dict[str, list[str
                             hydrated[str(_ds_k)].append(_fid)
         except Exception as _lcat_exc:
             _logger.debug("Live catalog hydration skipped for %s: %s", reg_u, _lcat_exc)
+    _maybe_spawn_full_catalog_crawl(BASE_DIR)
     cat_path = BASE_DIR / "data" / "brain_full_authenticated_catalog.json.gz"
     if cat_path.exists():
         try:
             with _gz.open(cat_path, "rt", encoding="utf-8") as _fh:
                 cat = _js.load(_fh)
-            uz = (cat.get("unused_zero_alpha_fields_sample") or {}).get(reg_u) or {}
+            all_by_rd = cat.get("all_fields_by_region_delay") or {}
+            if delay is not None:
+                _d_int = int(delay)
+                all_reg = all_by_rd.get(f"{reg_u}|D{_d_int}") or ({} if _d_int == 0 else ((cat.get("all_fields_by_region") or {}).get(reg_u) or {}))
+            else:
+                all_reg = all_by_rd.get(f"{reg_u}|D1") or ((cat.get("all_fields_by_region") or {}).get(reg_u) or {})
+            full_fields = all_reg.get("fields", []) if isinstance(all_reg, dict) else []
+            if isinstance(full_fields, list):
+                for item in full_fields:
+                    if not isinstance(item, dict):
+                        continue
+                    ds_k = str(item.get("dataset") or "").strip()
+                    fid = str(item.get("id") or "").strip()
+                    if not ds_k or not fid or is_non_numeric_metadata_field(fid):
+                        continue
+                    if str(item.get("type") or "").upper() not in ("", "MATRIX", "VECTOR"):
+                        continue
+                    _cov_raw = item.get("coverage")
+                    if _cov_raw is not None:
+                        try:
+                            if float(_cov_raw) <= 0.05:
+                                continue
+                        except (TypeError, ValueError):
+                            pass
+                    if str(item.get("type") or "").upper() == "VECTOR":
+                        fid = f"VEC:{fid}"
+                    hydrated.setdefault(ds_k, [])
+                    if fid not in hydrated[ds_k]:
+                        hydrated[ds_k].append(fid)
+            uz = {} if (delay is not None and int(delay) == 0) else ((cat.get("unused_zero_alpha_fields_sample") or {}).get(reg_u) or {})
             sample = uz.get("sample", uz) if isinstance(uz, dict) else uz
             if isinstance(sample, list):
                 for item in sample:
@@ -517,13 +643,13 @@ def dedup_and_filter_dispatch_batch(
 
         stage_u = str(item.get("stage") or "STAGE1").strip().upper()
         canon_win_key = (canon_expr, reg, mode)
-        if recent_canon_window is not None and stage_u != "AI_TUNED_RESCUE":
+        if recent_canon_window is not None and stage_u not in ("AI_TUNED_RESCUE", "AI_TUNED_QUICK"):
             prev_ts = recent_canon_window.get(canon_win_key)
             if prev_ts is not None and (now_wall - prev_ts) < max(0.0, float(canon_cooldown_sec)):
                 dropped += 1
                 continue
 
-        is_rescue = stage_u in ("STAGE2_FULL_PROMOTE", "NEAR_MISS_RESCUE", "AI_TUNED_RESCUE", "KB_EV_PRIORITY_QUEUE") or bool(item.get("job_id"))
+        is_rescue = stage_u in ("STAGE2_FULL_PROMOTE", "NEAR_MISS_RESCUE", "AI_TUNED_RESCUE", "AI_TUNED_QUICK", "KB_EV_PRIORITY_QUEUE") or bool(item.get("job_id"))
         if not is_rescue:
             _item_ds = str(item.get("dataset_id") or "").strip()
             if _item_ds:
@@ -1402,7 +1528,7 @@ def sync_vault_snapshot_to_drive(
             out["failed_checks_feedback_written"] = True
             stale_ids = [str(_s.get("alpha_id") or "").strip() for _s in (fb_res.get("stale_pending_alphas") or []) if isinstance(_s, dict) and str(_s.get("alpha_id") or "").strip()]
             if stale_ids:
-                with open_managed_connection(src) as _st_conn:
+                with managed_connection(src, immediate_write=True) as _st_conn:
                     _ph = ",".join("?" for _ in stale_ids)
                     _st_conn.execute(
                         f"UPDATE qualified_alphas SET submit_status = 'STALE_PENDING_REVIEW' WHERE alpha_id IN ({_ph}) AND UPPER(COALESCE(submit_status, 'PENDING')) = 'PENDING'",
@@ -1425,6 +1551,7 @@ def _pop_kb_ev_priority_batch(
     state_dir: str | Path | None = None,
     max_per_region: int = 3,
     homogeneous_region: bool = False,
+    exclude_regions: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
     env_dir = (os.getenv("QUANT_LOCAL_STATE_DIR") or "").strip()
     if state_dir is not None:
@@ -1443,7 +1570,14 @@ def _pop_kb_ev_priority_batch(
     q = SQLiteEVPriorityQueue(qdb)
     try:
         rows = q.pop_top_slots(
-            n_slots=max(1, min(int(limit), 8)),
+            n_slots=max(1, min(int(limit), 10)),
+            max_per_region=max_per_region,
+            homogeneous_region=homogeneous_region,
+            exclude_regions=exclude_regions,
+        )
+    except TypeError:
+        rows = q.pop_top_slots(
+            n_slots=max(1, min(int(limit), 10)),
             max_per_region=max_per_region,
             homogeneous_region=homogeneous_region,
         )
@@ -1451,44 +1585,79 @@ def _pop_kb_ev_priority_batch(
         q.close()
     batch: list[dict[str, Any]] = []
     for r in rows:
-        reg = str(r.get("region") or "USA").strip().upper() or "USA"
-        dly = int(r.get("delay") if r.get("delay") is not None else 1)
-        univ = str(r.get("universe") or ("TOP3000" if reg == "USA" else "TOP500")).strip()
+        saved_sett = dict(r.get("settings") or {}) if isinstance(r.get("settings"), Mapping) else {}
+        reg = str(r.get("region") or saved_sett.get("region") or "USA").strip().upper() or "USA"
+        dly = int(r.get("delay") if r.get("delay") is not None else (saved_sett.get("delay") if saved_sett.get("delay") is not None else 1))
+        univ = str(r.get("universe") or saved_sett.get("universe") or ("TOP3000" if reg == "USA" else "TOP500")).strip()
+        src_tag = str(r.get("source") or "KB_HYPOTHESIS_FACTORY")
+        is_full_item = (
+            str(saved_sett.get("simulationMode") or "").strip().upper() == "FULL"
+            or "FIX_OLD_SIM_REFRESH" in src_tag.upper()
+        )
+        sett_out: dict[str, Any] = {
+            "instrumentType": "EQUITY",
+            "region": reg,
+            "universe": univ,
+            "delay": dly,
+            "decay": int(r.get("decay") if r.get("decay") is not None else (saved_sett.get("decay") if saved_sett.get("decay") is not None else 4)),
+            "neutralization": str(r.get("neutralization") or saved_sett.get("neutralization") or "SUBINDUSTRY").upper(),
+            "truncation": float(r.get("truncation") if r.get("truncation") is not None else (saved_sett.get("truncation") if saved_sett.get("truncation") is not None else 0.04)),
+            "pasteurization": str(saved_sett.get("pasteurization") or "ON"),
+            "unitHandling": str(saved_sett.get("unitHandling") or "VERIFY"),
+            "nanHandling": str(saved_sett.get("nanHandling") or "ON"),
+            "language": "FASTEXPR",
+            "maxTrade": "ON" if reg in ("ASI", "JPN", "CHN", "KOR", "TWN", "HKG") else str(saved_sett.get("maxTrade") or "OFF"),
+            "simulationMode": "FULL" if is_full_item else "QUICK",
+        }
+        if is_full_item:
+            sett_out["testPeriod"] = "P0Y0M"
         batch.append({
             "expression": str(r.get("expression") or "").strip(),
             "dataset_id": str(r.get("dataset_id") or "kb_unified"),
-            "stage": "KB_EV_PRIORITY_QUEUE",
-            "source": str(r.get("source") or "KB_HYPOTHESIS_FACTORY"),
+            "stage": "POST_MORTEM_FULL_REFRESH" if is_full_item else "KB_EV_PRIORITY_QUEUE",
+            "source": src_tag,
             "job_id": str(r.get("queue_id") or ""),
-            "settings": {
-                "instrumentType": "EQUITY",
-                "region": reg,
-                "universe": univ,
-                "delay": dly,
-                "decay": int(r.get("decay") if r.get("decay") is not None else 4),
-                "neutralization": str(r.get("neutralization") or "SUBINDUSTRY").upper(),
-                "truncation": float(r.get("truncation") if r.get("truncation") is not None else 0.04),
-                "pasteurization": "ON",
-                "unitHandling": "VERIFY",
-                "nanHandling": "ON",
-                "language": "FASTEXPR",
-                "maxTrade": "ON" if reg in ("ASI", "JPN", "CHN") else "OFF",
-                "simulationMode": "QUICK",
-            },
+            "settings": sett_out,
         })
     return [b for b in batch if b["expression"]]
 
 
+_SUBMODULE_BREAKER_SINGLETON: Any | None = None
+
+
 def _get_miner_submodule_breaker() -> Any | None:
+    global _SUBMODULE_BREAKER_SINGLETON
     if os.getenv("PYTEST_CURRENT_TEST"):
         return None
+    if _SUBMODULE_BREAKER_SINGLETON is not None:
+        return _SUBMODULE_BREAKER_SINGLETON
     try:
         from worldquant_brain.crash_guard import SubmoduleCircuitBreaker
 
-        return SubmoduleCircuitBreaker(trip_threshold=3, cooldown_sec=1800.0)
+        _SUBMODULE_BREAKER_SINGLETON = SubmoduleCircuitBreaker(trip_threshold=3, cooldown_sec=1800.0)
+        return _SUBMODULE_BREAKER_SINGLETON
     except Exception as _cb_exc:
         _logger.debug("SubmoduleCircuitBreaker init skipped: %s", _cb_exc)
         return None
+
+
+def resolve_p570_dispatch_policy(
+    *,
+    datasets_override: bool = False,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    src = env if env is not None else os.environ
+    raw_mode = str(src.get("BRAIN_LOCAL_FREE_ONLY_AND_AI_DRAIN", "1") or "1").strip().lower()
+    local_free_only = (not datasets_override) and (raw_mode not in ("0", "false", "no", "off"))
+    raw_fresh = str(src.get("BRAIN_AI_POOL_FRESH_ONLY", "1" if local_free_only else "0") or ("1" if local_free_only else "0")).strip().lower()
+    ai_fresh_only = local_free_only and (raw_fresh not in ("0", "false", "no", "off"))
+    return {
+        "local_free_only": local_free_only,
+        "allow_paid_local_stage1": not local_free_only,
+        "free_track_cadence_mod": 2 if local_free_only else 3,
+        "prefer_ai_on_even_turn": local_free_only,
+        "drain_oldest_ai": not ai_fresh_only,
+    }
 
 
 def run_headless_miner(
@@ -1525,6 +1694,7 @@ def run_headless_miner(
         "refined": 0,
         "failed": 0,
         "rate_limited_failed": 0,
+        "quota_free_sims": 0,
         "consec_zero_batches": 0,
         "last_batch_error": "",
     }
@@ -1789,6 +1959,7 @@ def run_headless_miner(
     _afv2_holder: dict[str, Any] = {"engine": None, "catalog": {}, "catalog_loading": False, "tel_last_batch": -5}
     def _handle_batch_results(results: list[dict[str, Any]]) -> bool:
         hit_cooldown = False
+        _afv2_ingested_ok = False
         fwer_results = apply_stepwise_cauchy_fwer_gate(results)
         ing = funnel.ingest_results(fwer_results)
         if "_alpha_factory_v2" in locals() or _afv2_holder.get("engine") is not None:
@@ -1796,6 +1967,7 @@ def run_headless_miner(
             if _afv2_eng is not None:
                 try:
                     _af_ing = _afv2_eng.ingest_results(fwer_results)
+                    _afv2_ingested_ok = True
                     stats["seeds_promoted"] += int(_af_ing.get("stage2_enqueued", 0)) + int(_af_ing.get("pairwise_enqueued", 0))
                     if (int(stats["batches"]) - int(_afv2_holder.get("tel_last_batch", -5))) >= 5:
                         _afv2_holder["tel_last_batch"] = int(stats["batches"])
@@ -1821,7 +1993,30 @@ def run_headless_miner(
         for r in fwer_results:
             if reserve_retest_engine is not None and r.get("job_id"):
                 try:
-                    reserve_retest_engine.mark_job_done(str(r.get("job_id")), status="COMPLETED" if r.get("success") else "FAILED")
+                    _rre_st = "COMPLETED"
+                    if not r.get("success"):
+                        _rre_err_u = str(r.get("error") or r.get("status") or "").upper()
+                        _rre_transient = (
+                            str(r.get("status") or "").upper() in ("RATE_LIMITED", "TIMEOUT", "AUTH_FAILED", "DAILY_LIMIT")
+                            or any(
+                                _tok in _rre_err_u
+                                for _tok in (
+                                    "429",
+                                    "CONCURRENT_SIMULATION",
+                                    "TOO MANY REQUESTS",
+                                    "MULTI_SIM_TIMEOUT",
+                                    "TIMEOUT",
+                                    "DAILY_SIM_LIMIT",
+                                    "SIMULATION_LIMIT_EXCEEDED",
+                                    "DAILY_LIMIT",
+                                    "401",
+                                    "UNAUTHORIZED",
+                                    "AUTH",
+                                )
+                            )
+                        )
+                        _rre_st = "PENDING" if _rre_transient else "FAILED"
+                    reserve_retest_engine.mark_job_done(str(r.get("job_id")), status=_rre_st)
                 except Exception as _rre_done_exc:
                     _logger.debug("reserve_retest_engine.mark_job_done failed: %s", _rre_done_exc)
             if not r.get("success"):
@@ -1870,7 +2065,8 @@ def run_headless_miner(
                 if _rem_ok <= get_int_env("BRAIN_DAILY_SIM_CONSERVE_AT", 60) and not _daily_sim_guard["conserve_mode"]:
                     _daily_sim_guard["conserve_mode"] = True
                     print(f"[DAILY_SIM_CONSERVE] BRAIN remaining daily sims={_rem_ok} <= 300; pausing blind STAGE1 exploration for today EST", flush=True)
-            if r.get("stage") == "STAGE2":
+            _r_stage_u = str(r.get("stage") or "").upper()
+            if _r_stage_u and any(_kw in _r_stage_u for _kw in ("STAGE2", "REFIN", "RESCUE", "PROMOTE")):
                 stats["refined"] += 1
             try:
                 from worldquant_brain.shadow_writeback import record_simulation_shadow
@@ -1986,7 +2182,9 @@ def run_headless_miner(
                     continue
                 _full_sett = dict(_rec_settings)
                 _full_sett["simulationMode"] = "FULL"
-                if _afv2_holder.get("engine") is not None:
+                _full_sett["testPeriod"] = "P0Y0M"
+                _full_sett.pop("test_period", None)
+                if _afv2_ingested_ok:
                     continue
                 _persisted_promote = False
                 if reserve_retest_engine is not None and hasattr(reserve_retest_engine, "enqueue_job"):
@@ -2122,30 +2320,68 @@ def run_headless_miner(
                         print(f"[QUALIFIED_ARCHIVED] Alpha {alpha_id} ({r.get('stage')}) Sharpe={sharpe:.2f} Fitness={fitness:.2f} tier={_arch_res} archived (auto_submit=false)")
 
         err_suffix = f" | sample_err={sample_error}" if (batch_failed > 0 and sample_error) else ""
-        _ait_release_hashes = [
-            str(r.get("ai_tuned_hash") or "").strip()
-            for r in results
-            if isinstance(r, Mapping)
-            and (not r.get("success"))
-            and str(r.get("ai_tuned_hash") or "").strip()
-            and (
-                str(r.get("status") or "").upper() in ("RATE_LIMITED", "AUTH_FAILED", "OFFLINE", "AUTH_REQUIRED", "UNAUTHENTICATED")
-                or "429" in str(r.get("error") or "").lower()
-                or "concurrent_simulation" in str(r.get("error") or "").lower()
-                or "too many requests" in str(r.get("error") or "").lower()
-            )
-        ]
+        _transient_status_set = ("RATE_LIMITED", "TIMEOUT", "AUTH_FAILED", "OFFLINE", "AUTH_REQUIRED", "UNAUTHENTICATED", "DAILY_LIMIT")
+        _transient_err_toks = (
+            "429",
+            "concurrent_simulation",
+            "too many requests",
+            "multi_sim_timeout",
+            "timeout",
+            "daily_sim_limit",
+            "simulation_limit_exceeded",
+            "daily_limit",
+            "401",
+            "unauthorized",
+            "auth",
+        )
+        _ait_release_hashes: list[str] = []
+        _evq_release_ids: list[str] = []
+        for _tr in results:
+            if not isinstance(_tr, Mapping) or _tr.get("success"):
+                continue
+            _tr_st = str(_tr.get("status") or "").upper()
+            _tr_err = str(_tr.get("error") or "").lower()
+            _is_tr_fail = (_tr_st in _transient_status_set) or any(_tok in _tr_err for _tok in _transient_err_toks)
+            if not _is_tr_fail:
+                continue
+            _thash = str(_tr.get("ai_tuned_hash") or "").strip()
+            if _thash:
+                _ait_release_hashes.append(_thash)
+            _tjid = str(_tr.get("job_id") or "").strip()
+            if _tjid and str(_tr.get("stage") or "").upper() in ("KB_EV_PRIORITY_QUEUE", "POST_MORTEM_FULL_REFRESH"):
+                _evq_release_ids.append(_tjid)
         if _ait_release_hashes:
             try:
                 from worldquant_brain.ai_tuned_pool_loader import release_unsimulated_ai_tuned
                 _ait_rel = release_unsimulated_ai_tuned(vault.db_path, _ait_release_hashes)
                 if _ait_rel > 0:
-                    _logger.info("[AI_TUNED_POOL] Released %d rate-limited/auth-blocked candidate(s) for retry", _ait_rel)
+                    _logger.info("[AI_TUNED_POOL] Released %d transiently failed candidate(s) for retry", _ait_rel)
             except Exception as _ait_rel_exc:
                 _logger.debug("release_unsimulated_ai_tuned skipped: %s", _ait_rel_exc)
+        if _evq_release_ids:
+            try:
+                _evq_rel_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
+                _evq_rel_db = _evq_rel_dir / "ev_priority_queue.db"
+                if _evq_rel_db.is_file():
+                    from worldquant_brain.d0_and_ast_engine import SQLiteEVPriorityQueue as _RelEvq
+                    _rel_evq_obj = _RelEvq(_evq_rel_db)
+                    try:
+                        _evq_rel_n = _rel_evq_obj.requeue_ids(_evq_release_ids)
+                        if _evq_rel_n > 0:
+                            _logger.info("[KB_EV_PRIORITY_QUEUE] Requeued %d transiently failed candidate(s) for retry", _evq_rel_n)
+                    finally:
+                        _rel_evq_obj.close()
+            except Exception as _evq_rel_exc:
+                _logger.debug("EVQ transient requeue skipped: %s", _evq_rel_exc)
+        try:
+            from worldquant_brain.underutilized_free_track import is_verified_quota_free_batch as _is_qf_b_res
+            if fwer_results and _is_qf_b_res(fwer_results):
+                stats["quota_free_sims"] = int(stats.get("quota_free_sims", 0)) + int(batch_completed) + int(batch_failed)
+        except Exception as _qf_cnt_exc:
+            _logger.debug("quota_free_sims counter update skipped: %s", _qf_cnt_exc)
         _batch_msg = (
             f"[BATCH_RESULT] batch_size={len(results)} (ok={batch_completed}, fail={batch_failed}) | totals: mined={stats['mined']} "
-            f"completed={stats['completed']} failed={stats['failed']} "
+            f"completed={stats['completed']} failed={stats['failed']} qf={int(stats.get('quota_free_sims', 0))} "
             f"accepted={stats['accepted']} submitted={stats['submitted']}{err_suffix}"
         )
         print(_batch_msg)
@@ -2161,13 +2397,24 @@ def run_headless_miner(
                 if not r.get("success")
             )
         )
+        _timeout_cnt_all = sum(
+            1
+            for r in results
+            if (not r.get("success"))
+            and "MULTI_SIM_TIMEOUT" in str(r.get("error") or r.get("status") or "").upper()
+        )
+        _majority_timeout_all = batch_failed > 0 and _timeout_cnt_all >= max(1, (len(results) + 1) // 2)
+        if _majority_timeout_all:
+            _timeout_backoff["remaining"] = 4
+        elif batch_completed > 0 and _timeout_backoff["remaining"] > 0:
+            _timeout_backoff["remaining"] = max(0, int(_timeout_backoff["remaining"]) - 1)
         if batch_completed == 0 and batch_failed > 0:
             if all_rate_limited:
                 _consec_429["count"] += 1
+                hit_cooldown = True
                 _aimd["cap"], _aimd["clean_streak"] = update_aimd_concurrency(
                     _aimd["cap"], _aimd["clean_streak"], hit_rate_limit=True, max_cap=eff_workers
                 )
-                hit_cooldown = True
             else:
                 _consec_zero["count"] += 1
                 _consec_zero["last_err"] = sample_error
@@ -2175,6 +2422,13 @@ def run_headless_miner(
                 if sample_error:
                     stats["last_batch_error"] = str(sample_error)[:240]
         elif batch_completed > 0:
+            _timeout_cnt_p = sum(
+                1
+                for r in results
+                if (not r.get("success"))
+                and "MULTI_SIM_TIMEOUT" in str(r.get("error") or r.get("status") or "").upper()
+            )
+            _majority_timeout = _timeout_cnt_p >= max(1, (len(results) + 1) // 2)
             _any_429 = batch_failed > 0 and any(
                 str(r.get("status") or "").upper() == "RATE_LIMITED"
                 or "429" in str(r.get("error") or "").lower()
@@ -2196,7 +2450,7 @@ def run_headless_miner(
             _aimd["cap"], _aimd["clean_streak"] = update_aimd_concurrency(
                 _aimd["cap"],
                 _aimd["clean_streak"],
-                hit_rate_limit=_any_429,
+                hit_rate_limit=bool(_any_429),
                 max_cap=eff_workers,
             )
         return hit_cooldown
@@ -2379,10 +2633,10 @@ def run_headless_miner(
     _p406_tag = "P406_5K_THROUGHPUT_PACK10_AIMD8"
     _ = _p406_tag
     _max_ms_cap = max(2, min(8, int(os.getenv("BRAIN_MAX_CONCURRENT_MULTISIMS", "8") or "8")))
-    _init_cap = min(4, _max_ms_cap)
+    _init_cap = _max_ms_cap
     _env_aimd_init = int(os.getenv("BRAIN_AIMD_INIT_CAP", "0") or "0")
     if _env_aimd_init > 0:
-        _init_cap = max(_init_cap, min(_max_ms_cap, eff_workers, _env_aimd_init))
+        _init_cap = max(4, min(_max_ms_cap, eff_workers, _env_aimd_init))
     if get_bool_env("BRAIN_ALPHA_FACTORY_V2", default=True) and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             from worldquant_brain.alpha_factory_v2 import AlphaFactoryV2, get_active_regions as _afv2_active_regs
@@ -2475,6 +2729,14 @@ def run_headless_miner(
         except Exception as _af_boot_exc:
             print(f"[AFV2_BOOT_WARN] Falling back to legacy funnel: {_af_boot_exc}", flush=True)
     _aimd: dict[str, int] = {"cap": max(1, min(_init_cap, eff_workers, _max_ms_cap)), "clean_streak": 0}
+    _timeout_backoff: dict[str, int] = {"remaining": 0, "cap": max(4, min(6, eff_batch))}
+    _overflow_batches: list[list[dict[str, Any]]] = []
+    _underutil_producer = None
+    try:
+        from worldquant_brain.underutilized_free_track import UnderutilizedFreeTrackProducer as _UFTProd
+        _underutil_producer = _UFTProd(vault_db_path=vault.db_path)
+    except Exception as _uft_exc:
+        _logger.debug("UnderutilizedFreeTrackProducer init skipped: %s", _uft_exc)
     _p246_pacer = None
     try:
         from worldquant_brain.throughput_and_prescreen import DailySimBudgetPacer as _P246Pacer
@@ -2937,7 +3199,10 @@ def run_headless_miner(
                                     _rem_g = _daily_sim_guard.get("remaining")
                                     if infinite and _rem_g is not None and int(_rem_g) <= 60 and _daily_sim_guard["conc_429_streak"] >= 2:
                                         print(f"[DAILY_SIM_LIMIT_REACHED] Remaining~{_rem_g} & 429 limit hit; switching to offline local mining until EST midnight reset.", flush=True)
+                                        stats["last_batch_error"] = f"DAILY_SIM_LIMIT_STANDBY(rem={_rem_g})"
+                                        _maybe_sync_to_drive(force=True)
                                         wait_in_auth_standby(_next_est_sim_reset_utc_iso(), heartbeat_sec=45.0, standby_prescreen_fn=_standby_prescreen)
+                                        stats["last_batch_error"] = ""
                                         _daily_sim_guard.update({"est_date": _current_est_date(), "remaining": None, "conserve_mode": False, "conc_429_streak": 0})
                                 elif batch_res and all(not bool(r.get("success")) for r in batch_res) and any("cancel" in str(r.get("error") or "").lower() for r in batch_res):
                                     _aimd["cap"] = max(2, int(_aimd.get("cap", 4)) - 1)
@@ -2966,7 +3231,10 @@ def run_headless_miner(
                                 _rem_g = _daily_sim_guard.get("remaining")
                                 if infinite and _rem_g is not None and int(_rem_g) <= 60 and _daily_sim_guard["conc_429_streak"] >= 2:
                                     print(f"[DAILY_SIM_LIMIT_REACHED] Remaining~{_rem_g} & 429 exception hit; switching to offline local mining until EST midnight reset.", flush=True)
+                                    stats["last_batch_error"] = f"DAILY_SIM_LIMIT_STANDBY(rem={_rem_g})"
+                                    _maybe_sync_to_drive(force=True)
                                     wait_in_auth_standby(_next_est_sim_reset_utc_iso(), heartbeat_sec=45.0, standby_prescreen_fn=_standby_prescreen)
+                                    stats["last_batch_error"] = ""
                                     _daily_sim_guard.update({"est_date": _current_est_date(), "remaining": None, "conserve_mode": False, "conc_429_streak": 0})
                     else:
                         still_running.append(fut)
@@ -2979,11 +3247,14 @@ def run_headless_miner(
                     auth_blocked = False
                     _consec_zero["count"] = 0
                     _consec_zero["reauth_attempts"] = 0
+                    stats["last_batch_error"] = "AUTH_STANDBY_WAITING_RESET"
+                    _maybe_sync_to_drive(force=True)
                     wait_in_auth_standby(
                         next_utc_midnight_plus_5m(),
                         heartbeat_sec=45.0,
                         standby_prescreen_fn=_standby_prescreen,
                     )
+                    stats["last_batch_error"] = ""
                     if not _check_and_apply_hot_cookie_wakeup():
                         if hasattr(client, "_clear_auth_429_block"):
                             client._clear_auth_429_block()
@@ -3063,10 +3334,11 @@ def run_headless_miner(
                                 if hasattr(client, "_clear_session_cookies"):
                                     client._clear_session_cookies()
                                 client.authenticated = False
+                                _maybe_sync_to_drive(force=True)
                                 re_ok = bool(
                                     authenticate_with_backoff(
                                         client,
-                                        backoff_schedule=(2.0,) if not infinite else (900.0, 1800.0),
+                                        backoff_schedule=(2.0,) if not infinite else (30.0, 120.0, 300.0),
                                         standby_on_daily_limit=infinite,
                                         standby_prescreen_fn=_standby_prescreen,
                                     )
@@ -3167,7 +3439,7 @@ def run_headless_miner(
                                     _chn_slots = [t for t in _explore_targets if str(t.get("region") or "").upper() == "CHN"]
                                     _other_slots = [t for t in _explore_targets if str(t.get("region") or "").upper() != "CHN"]
                                     if not _chn_slots:
-                                        _chn_slots = [{"region": "CHN", "universe": "TOP2000U", "neutralization": "SUBINDUSTRY", "maxTrade": "OFF"}]
+                                        _chn_slots = [{"region": "CHN", "universe": "TOP2000U", "neutralization": "SUBINDUSTRY", "maxTrade": "ON"}]
                                     _explore_targets = _chn_slots + _other_slots
                             except Exception as _cac_exc:
                                 _logger.debug("CAC CHN slot prioritization skipped: %s", _cac_exc)
@@ -3189,21 +3461,37 @@ def run_headless_miner(
                                         print(f"[DAILY_SIM_CONSERVE] Daily submission quota ({_q_cnt}/{max_daily}) filled for {_now_est_d}; conserving Stage-1 sims", flush=True)
                             except Exception as _qchk_exc:
                                 _logger.debug("daily submission quota conserve check skipped: %s", _qchk_exc)
-                        batch: list[dict[str, Any]] = []
+                        batch: list[dict[str, Any]] = _overflow_batches.pop(0) if _overflow_batches else []
+                        _batch_is_qf_underutil = False
+                        if batch:
+                            try:
+                                from worldquant_brain.consultant_rules import is_quota_free_underutilized_alpha, load_cached_underutilized_fields
+                                _qf_ok = True
+                                for _bi in batch:
+                                    _bs = _bi.get("settings") if isinstance(_bi.get("settings"), Mapping) else {}
+                                    _br = str(_bs.get("region") or _bi.get("region") or "USA").strip().upper()
+                                    _bd = int(_bs.get("delay") if _bs.get("delay") is not None else (_bi.get("delay") if _bi.get("delay") is not None else 1))
+                                    _uf = load_cached_underutilized_fields(_br, _bd)
+                                    if not is_quota_free_underutilized_alpha(str(_bi.get("expression") or ""), _uf):
+                                        _qf_ok = False
+                                        break
+                                _batch_is_qf_underutil = _qf_ok
+                            except Exception:
+                                _batch_is_qf_underutil = False
                         if _p246_pacer is not None and (not _daily_sim_guard["conserve_mode"]):
                             _effective_sims_done = max(
                                 0,
-                                int(stats["completed"]) + int(stats["failed"]) - int(stats.get("rate_limited_failed", 0)),
+                                int(stats["completed"]) + int(stats["failed"]) - int(stats.get("rate_limited_failed", 0)) - int(stats.get("quota_free_sims", 0)),
                             )
                             _p246_dec = _p246_pacer.evaluate(
                                 est_date=_now_est_d,
                                 daily_sims_done=_effective_sims_done,
-                                is_high_priority=False,
+                                is_high_priority=_batch_is_qf_underutil,
                             )
-                            if not _p246_dec.get("allow_stage1", True):
+                            if (not _p246_dec.get("allow_stage1", True)) and (not _batch_is_qf_underutil):
                                 _daily_sim_guard["conserve_mode"] = True
                                 print(f"[P246_PACER] {_p246_dec.get('reason')}; pausing blind Stage-1 (rescues stay active)", flush=True)
-                            elif float(_p246_dec.get("sleep_sec") or 0.0) > 0.0 and not in_flight:
+                            elif (not _batch_is_qf_underutil) and float(_p246_dec.get("sleep_sec") or 0.0) > 0.0 and not in_flight:
                                 time.sleep(min(5.0, float(_p246_dec["sleep_sec"])))
                         _dispatched_turn = int(_producer_rr.get("dispatched_batches", 0))
                         _active_full_count = sum(1 for _mf in in_flight if in_flight_modes.get(_mf) == "FULL")
@@ -3243,13 +3531,13 @@ def run_headless_miner(
                         _ = _p443_tag
                         if not batch and stage2_full_promote_queue and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"]):
                             _safe_cap_p443 = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
-                            _promo_lim_p443 = min(eff_batch, _safe_cap_p443)
                             _head_s = dict(stage2_full_promote_queue[0].get("settings") or {})
                             _anchor_p443 = (
                                 str(_head_s.get("region") or "USA").strip().upper(),
                                 str(_head_s.get("universe") or "TOP3000").strip().upper(),
                                 int(_head_s.get("delay") if _head_s.get("delay") is not None else 1),
                             )
+                            _promo_lim_p443 = min(eff_batch, 6 if _anchor_p443[0] in ("CHN", "IND", "ASI", "JPN", "GLB", "EUR") else _safe_cap_p443)
                             _promo_batch_p443: list[dict[str, Any]] = []
                             _rem_promo_p443: list[dict[str, Any]] = []
                             for _qi in stage2_full_promote_queue:
@@ -3261,6 +3549,8 @@ def run_headless_miner(
                                 )
                                 if len(_promo_batch_p443) < _promo_lim_p443 and _qkey == _anchor_p443:
                                     _qs["simulationMode"] = "FULL"
+                                    _qs["testPeriod"] = "P0Y0M"
+                                    _qs.pop("test_period", None)
                                     _qi["settings"] = _qs
                                     _promo_batch_p443.append(_qi)
                                 else:
@@ -3279,13 +3569,15 @@ def run_headless_miner(
                                     batch = _db_s2_b
                             except Exception as _s2_p443_exc:
                                 _logger.debug("P443 DB STAGE2_FULL_PROMOTE pop skipped: %s", _s2_p443_exc)
-                        _p426_env_streak = int(os.getenv("BRAIN_AI_STREAK_CAP", "3") or "3")
-                        _p420_ai_streak_cap = max(2, min(4, _p426_env_streak)) if _p434_fast_drain else max(1, min(3, _p426_env_streak))
-                        _p420_boost_tag = "P420_AI_STREAK_BOOST"
+                        _p426_env_streak = int(os.getenv("BRAIN_AI_STREAK_CAP", "6") or "6")
+                        _p420_ai_streak_cap = max(3, min(8, _p426_env_streak)) if _p434_fast_drain else max(2, min(6, _p426_env_streak))
+                        _p420_boost_tag = "P553_AI_STREAK_BOOST_8X10"
                         _ = _p420_boost_tag
+                        _p570_pol = resolve_p570_dispatch_policy(datasets_override=(datasets is not None))
+                        _p570_local_free_only = bool(_p570_pol["local_free_only"])
                         _p426_full_slots_busy = (_active_full_count >= _max_full_inflight) and (not _daily_sim_guard["conserve_mode"])
                         _p434_drain_old_enabled = str(os.getenv("BRAIN_AI_POOL_DRAIN_OLD", "1") or "1").strip().lower() not in ("0", "false", "no", "off")
-                        _p426_drain_old_turn = ((_dispatched_turn % 2 == 1) if _p434_fast_drain else (_dispatched_turn % 3 == 2)) and _p434_drain_old_enabled
+                        _p426_drain_old_turn = ((_dispatched_turn % 2 == 1) if _p434_fast_drain else (_dispatched_turn % 3 == 2)) and _p434_drain_old_enabled and bool(_p570_pol["drain_oldest_ai"])
                         if not batch and (not _daily_sim_guard["conserve_mode"]) and _afv2_holder.get("engine") is not None and _has_pending_full_promo:
                             try:
                                 _af_cat_p = _afv2_holder.get("catalog") or {}
@@ -3307,17 +3599,40 @@ def run_headless_miner(
                             (datasets is None)
                             if _p443_ai_priority_only
                             else (
-                                (datasets is None)
-                                and (not _has_pending_full_promo)
-                                and (_producer_rr["ai_streak"] < _p420_ai_streak_cap)
-                                and ((_dispatched_turn % 2 == 0) or _has_fresh_ai_batch or _p426_full_slots_busy or _p434_fast_drain or _daily_sim_guard["conserve_mode"])
+                                (datasets is None) and (not _has_pending_full_promo)
+                                if _p570_local_free_only
+                                else (
+                                    (datasets is None)
+                                    and (not _has_pending_full_promo)
+                                    and (_producer_rr["ai_streak"] < _p420_ai_streak_cap)
+                                    and ((_dispatched_turn % 2 == 0) or _has_fresh_ai_batch or _p426_full_slots_busy or _p434_fast_drain or _daily_sim_guard["conserve_mode"])
+                                )
                             )
                         )
-                        if not batch and (not _daily_sim_guard["conserve_mode"]) and (_dispatched_turn % 3 == 0):
+                        if not batch and (not _p570_local_free_only) and (not _daily_sim_guard["conserve_mode"]) and (_dispatched_turn % 3 != 2):
                             _kb_ev_prio_breaker = _get_miner_submodule_breaker()
                             if _kb_ev_prio_breaker is None or not _kb_ev_prio_breaker.is_open("kb_ev_priority_queue"):
                                 try:
-                                    _kb_ev_prio_b = _pop_kb_ev_priority_batch(limit=min(eff_batch, 8), homogeneous_region=True)
+                                    _evq_excl_prio: list[str] = []
+                                    _af_ep = _afv2_holder.get("engine")
+                                    if _af_ep is not None and hasattr(_af_ep, "_adaptive_scheduler"):
+                                        _ep_snap = _af_ep._adaptive_scheduler.refresh()
+                                        _evq_excl_prio = [
+                                            str(_r).strip().upper()
+                                            for _r, _m in (_ep_snap.get("region_scores") or {}).items()
+                                            if bool((_m or {}).get("cooled_down")) and not bool((_m or {}).get("d0_exempt_from_cooldown"))
+                                        ]
+                                    try:
+                                        _fb_evq_p = BASE_DIR / "data_persistence" / "continuous_feedback_state.json"
+                                        if _fb_evq_p.is_file():
+                                            _fb_evq_raw = json.loads(_fb_evq_p.read_text(encoding="utf-8-sig"))
+                                            for _cr_ev in ((_fb_evq_raw.get("brain") or {}).get("cooled_down_regions") or []):
+                                                _cr_ev_u = str(_cr_ev).strip().upper()
+                                                if _cr_ev_u and _cr_ev_u not in _evq_excl_prio:
+                                                    _evq_excl_prio.append(_cr_ev_u)
+                                    except Exception as _fb_evq_exc:
+                                        _logger.debug("EVQ feedback cooldown merge skipped: %s", _fb_evq_exc)
+                                    _kb_ev_prio_b = _pop_kb_ev_priority_batch(limit=eff_batch, homogeneous_region=True, exclude_regions=_evq_excl_prio)
                                     if _kb_ev_prio_b:
                                         batch = _kb_ev_prio_b
                                         print(f"[KB_EV_PRIORITY_QUEUE] Priority turn dispatched {len(batch)} alpha(s)", flush=True)
@@ -3327,6 +3642,19 @@ def run_headless_miner(
                                     if _kb_ev_prio_breaker is not None:
                                         _kb_ev_prio_breaker.record_failure("kb_ev_priority_queue", exc=_kbe_prio_exc, reason=str(_kbe_prio_exc))
                                     _logger.debug("kb_ev_priority_queue priority pop skipped: %s", _kbe_prio_exc)
+                        _uf_turn_active = (_daily_sim_guard["conserve_mode"] or (_dispatched_turn % 2 == 1)) if _p570_local_free_only else (_daily_sim_guard["conserve_mode"] or (_dispatched_turn % 3 != 0))
+                        if not batch and _underutil_producer is not None and _underutil_producer.has_available_catalog() and (datasets is None) and _uf_turn_active:
+                            try:
+                                _uf_excl = tuple(sorted(set(("KOR", "TWN", "HKG", "DEU", "GBR")) if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() not in ("1", "true", "yes") else {"DEU", "GBR"}))
+                                _uf_b = _underutil_producer.next_batch(batch_size=min(10, eff_batch), exclude_regions=_uf_excl)
+                                if _uf_b:
+                                    batch = _uf_b
+                                    _batch_is_qf_underutil = True
+                                    _uf_stage = str(batch[0].get("stage") or "UNDERUTILIZED_FREE_D1")
+                                    _uf_dly = int((batch[0].get("settings") or {}).get("delay", 1))
+                                    print(f"[{_uf_stage}] Dispatched {len(batch)} quota-free single-dataset alpha(s) ({batch[0]['settings']['region']}/D{_uf_dly}/{batch[0]['dataset_id']})", flush=True)
+                            except Exception as _uf_exc:
+                                _logger.debug("UnderutilizedFreeTrackProducer dispatch skipped: %s", _uf_exc)
                         if not batch and _allow_ai_tuned_turn:
                             _ai_breaker = _get_miner_submodule_breaker()
                             if _ai_breaker is not None and _ai_breaker.is_open("ai_tuned_pool_loader"):
@@ -3335,69 +3663,99 @@ def run_headless_miner(
                               try:
                                 from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
                                 _cold_ai_regs: list[str] = []
+                                _cold_ai_reg_delays: list[str] = []
                                 _ai_glob_cold = False
                                 if (not _daily_sim_guard["conserve_mode"]) and (not _p443_ai_priority_only):
                                     try:
                                         with managed_connection(str(vault.db_path), timeout=2.0, readonly=True) as _aic_conn:
                                             _g_ai = _aic_conn.execute(
-                                                "SELECT COUNT(*), SUM(CASE WHEN sharpe >= 1.50 AND fitness >= 0.90 THEN 1 ELSE 0 END), AVG(ABS(COALESCE(sharpe, 0.0))) "
-                                                "FROM funnel_reference_db WHERE stage = 'AI_TUNED_RESCUE' AND updated_at >= datetime('now', '-24 hours')"
+                                                "SELECT COUNT(*), "
+                                                "SUM(CASE WHEN outcome IN ('PASSED', 'SUBMITTED') THEN 1 ELSE 0 END), "
+                                                "SUM(CASE WHEN outcome = 'NEAR_MISS' THEN 1 ELSE 0 END) "
+                                                "FROM funnel_reference_db "
+                                                "WHERE stage IN ('AI_TUNED_RESCUE', 'AI_TUNED_QUICK') AND updated_at >= datetime('now', '-7 days')"
                                             ).fetchone()
-                                            if _g_ai and int(_g_ai[0] or 0) >= 12 and int(_g_ai[1] or 0) == 0 and float(_g_ai[2] or 0.0) < 0.75:
+                                            _g_cnt = int((_g_ai[0] if _g_ai else 0) or 0)
+                                            _g_pass = int((_g_ai[1] if _g_ai else 0) or 0)
+                                            _g_nm = int((_g_ai[2] if _g_ai else 0) or 0)
+                                            if (_g_cnt >= 50 and _g_pass == 0 and (_g_nm / float(max(1, _g_cnt))) < 0.03) or (_g_cnt >= 200 and (_g_pass / float(max(1, _g_cnt))) < 0.002):
                                                 _ai_glob_cold = True
                                             for _cr_row in _aic_conn.execute(
-                                                "SELECT COALESCE(UPPER(json_extract(settings_json, '$.region')), 'USA') AS reg, COUNT(*) AS cnt, "
-                                                "SUM(CASE WHEN sharpe >= 1.50 AND fitness >= 0.90 THEN 1 ELSE 0 END) AS hits, AVG(ABS(COALESCE(sharpe, 0.0))) AS avg_sh "
-                                                "FROM funnel_reference_db WHERE stage = 'AI_TUNED_RESCUE' AND updated_at >= datetime('now', '-24 hours') "
-                                                "GROUP BY reg"
+                                                "SELECT COALESCE(UPPER(json_extract(settings_json, '$.region')), 'USA') AS reg, "
+                                                "COALESCE(CAST(json_extract(settings_json, '$.delay') AS INTEGER), 1) AS dly, "
+                                                "COUNT(*) AS cnt, "
+                                                "SUM(CASE WHEN outcome IN ('PASSED', 'SUBMITTED') THEN 1 ELSE 0 END) AS passes, "
+                                                "SUM(CASE WHEN outcome = 'NEAR_MISS' THEN 1 ELSE 0 END) AS nms "
+                                                "FROM funnel_reference_db "
+                                                "WHERE stage IN ('AI_TUNED_RESCUE', 'AI_TUNED_QUICK') AND updated_at >= datetime('now', '-7 days') "
+                                                "GROUP BY reg, dly"
                                             ).fetchall():
-                                                if int(_cr_row[1] or 0) >= 8 and int(_cr_row[2] or 0) == 0 and float(_cr_row[3] or 0.0) < 0.75:
-                                                    _cold_ai_regs.append(str(_cr_row[0] or "").strip().upper())
+                                                _cr_r = str(_cr_row[0] or "").strip().upper()
+                                                _cr_d = int(_cr_row[1] if _cr_row[1] is not None else 1)
+                                                _cr_cnt = int(_cr_row[2] or 0)
+                                                _cr_pass = int(_cr_row[3] or 0)
+                                                _cr_nm = int(_cr_row[4] or 0)
+                                                if _cr_cnt >= 40 and _cr_pass == 0 and (_cr_nm / float(max(1, _cr_cnt))) < 0.02:
+                                                    _cold_ai_reg_delays.append(f"{_cr_r}|D{_cr_d}")
+                                                    if _cr_d == 1 and _cr_r != "USA":
+                                                        _cold_ai_regs.append(_cr_r)
                                     except Exception as _cr_exc:
                                         _logger.debug("AI cold-region SQLite check warning: %s", _cr_exc)
                                         _cold_ai_regs = []
+                                        _cold_ai_reg_delays = []
                                 _adaptive_cooled_regs: list[str] = []
+                                _adaptive_cooled_rd: list[str] = []
+                                _usa_d0_exempt_ai = False
                                 try:
                                     _af_eng = _afv2_holder.get("engine")
                                     if _af_eng is not None and hasattr(_af_eng, "_adaptive_scheduler"):
                                         _ad_snap = _af_eng._adaptive_scheduler.refresh()
-                                        for _ad_reg, _ad_meta in (_ad_snap.get("region_scores") or {}).items():
-                                            if bool((_ad_meta or {}).get("cooled_down")):
+                                        _reg_scores_ad = _ad_snap.get("region_scores") or {}
+                                        _usa_d0_exempt_ai = bool((_reg_scores_ad.get("USA") or {}).get("d0_exempt_from_cooldown"))
+                                        for _ad_reg, _ad_meta in _reg_scores_ad.items():
+                                            if bool((_ad_meta or {}).get("cooled_down")) and not bool((_ad_meta or {}).get("d0_exempt_from_cooldown")):
                                                 _ad_reg_u = str(_ad_reg).strip().upper()
                                                 if _ad_reg_u and _ad_reg_u not in _adaptive_cooled_regs:
                                                     _adaptive_cooled_regs.append(_ad_reg_u)
                                                 if _ad_reg_u and _ad_reg_u not in _cold_ai_regs:
                                                     _cold_ai_regs.append(_ad_reg_u)
+                                        for _rd_s in (_ad_snap.get("cooled_down_region_delays") or []):
+                                            _rd_u = str(_rd_s or "").strip().upper()
+                                            if _rd_u and _rd_u not in _adaptive_cooled_rd:
+                                                _adaptive_cooled_rd.append(_rd_u)
                                 except Exception as _ad_exc:
                                     _logger.debug("Adaptive cold-region merge warning: %s", _ad_exc)
+                                if _usa_d0_exempt_ai:
+                                    _cold_ai_reg_delays = [x for x in _cold_ai_reg_delays if x != "USA|D0"]
+                                    _adaptive_cooled_rd = [x for x in _adaptive_cooled_rd if x != "USA|D0"]
+                                _eff_ai_excl_rd = list(dict.fromkeys(list(_adaptive_cooled_rd) + list(_cold_ai_reg_delays)))
+                                if _ai_glob_cold and (not _p443_ai_priority_only):
+                                    _p420_ai_streak_cap = 1
                                 _ai_safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
-                                _ai_batch_cap = max(min(eff_batch, 10), _ai_safe_cap) if (_p434_fast_drain or _p443_ai_priority_only) else max(min(eff_batch, 10), min(eff_batch, _ai_safe_cap))
-                                if _p443_ai_priority_only or (not _ai_glob_cold) or (_dispatched_turn % 16 == 15):
+                                _ai_batch_cap = min(eff_batch, _ai_safe_cap)
+                                _ai_probe_turn = _p443_ai_priority_only or (not _ai_glob_cold) or (_dispatched_turn % 12 == 11)
+                                if _ai_probe_turn:
                                     if _p443_ai_priority_only:
                                         _eff_ai_excl: list[str] = []
-                                    elif _dispatched_turn % 16 == 15:
+                                        _eff_rd_arg: list[str] = []
+                                    elif _dispatched_turn % 12 == 11:
                                         _eff_ai_excl = list(_cold_ai_regs)
+                                        _eff_rd_arg = list(_eff_ai_excl_rd)
                                     elif _p434_fast_drain or _p426_drain_old_turn:
                                         _eff_ai_excl = list(dict.fromkeys(list(_adaptive_cooled_regs) + list(_cold_ai_regs)))
+                                        _eff_rd_arg = list(_eff_ai_excl_rd)
                                     else:
                                         _eff_ai_excl = list(_cold_ai_regs)
+                                        _eff_rd_arg = list(_eff_ai_excl_rd)
                                     _ai_tuned_b = load_ai_tuned_pool_batch(
                                         vault.db_path,
                                         limit=_ai_batch_cap,
                                         exclude_regions=_eff_ai_excl,
+                                        exclude_region_delays=_eff_rd_arg,
                                         drain_oldest=_p426_drain_old_turn,
                                         prefer_quick_only=_p426_full_slots_busy,
                                         force_quick_d1=(_p434_fast_drain or _p443_ai_priority_only),
                                     )
-                                    if (not _ai_tuned_b) and _eff_ai_excl:
-                                        _ai_tuned_b = load_ai_tuned_pool_batch(
-                                            vault.db_path,
-                                            limit=_ai_batch_cap,
-                                            exclude_regions=[],
-                                            drain_oldest=_p426_drain_old_turn,
-                                            prefer_quick_only=_p426_full_slots_busy,
-                                            force_quick_d1=(_p434_fast_drain or _p443_ai_priority_only),
-                                        )
                                 else:
                                     _ai_tuned_b = []
                                 if _ai_tuned_b:
@@ -3406,18 +3764,36 @@ def run_headless_miner(
                                     _ai_pad_cap = min(eff_batch, 10)
                                     _ai_pad_cap = max(_ai_pad_cap, _ai_batch_cap)
                                     _p423_ai_mode = str((batch[0].get("settings") or {}).get("simulationMode") or "FULL").strip().upper() or "FULL"
-                                    if (not _p443_ai_priority_only) and _p423_ai_mode == "FULL" and len(batch) < _ai_pad_cap and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
-                                        try:
-                                            _p249_cat = _afv2_holder.get("catalog") or {}
-                                            _p249_reg = str((batch[0].get("settings") or {}).get("region") or "USA").strip().upper()
-                                            if datasets_fields and not _p249_cat.get(_p249_reg) and _p249_reg == str(funnel.base_settings.get("region") or "USA").strip().upper():
-                                                _p249_cat[_p249_reg] = dict(datasets_fields)
-                                            _orig_n = len(batch)
-                                            batch = _afv2_holder["engine"]._top_up_full_batch(batch, _p249_cat, _ai_pad_cap)
-                                            if len(batch) > _orig_n:
-                                                print(f"[AI_TUNED_POOL] P249 padded {_orig_n} -> {len(batch)}/{_ai_pad_cap} homogeneous FULL alphas ({_p249_reg})", flush=True)
-                                        except Exception as _p249_exc:
-                                            _logger.debug("P249 AI_TUNED pad skipped: %s", _p249_exc)
+                                    if (not _p443_ai_priority_only) and (not _p570_local_free_only) and _afv2_holder.get("engine") is not None:
+                                        _p249_cat = _afv2_holder.get("catalog") or {}
+                                        _p249_reg = str((batch[0].get("settings") or {}).get("region") or "USA").strip().upper()
+                                        if datasets_fields and not _p249_cat.get(_p249_reg) and _p249_reg == str(funnel.base_settings.get("region") or "USA").strip().upper():
+                                            _p249_cat[_p249_reg] = dict(datasets_fields)
+                                        if _p423_ai_mode == "FULL" and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
+                                            _full_pad_cap = min(_ai_pad_cap, max(4, min(6, int(os.getenv("BRAIN_FULL_SIM_SAFE_BATCH_SIZE", "6") or "6"))))
+                                            if len(batch) < _full_pad_cap:
+                                                try:
+                                                    _orig_n = len(batch)
+                                                    batch = _afv2_holder["engine"]._top_up_full_batch(batch, _p249_cat, _full_pad_cap)
+                                                    if len(batch) > _orig_n:
+                                                        print(f"[AI_TUNED_POOL] P249 padded {_orig_n} -> {len(batch)}/{_full_pad_cap} homogeneous FULL alphas ({_p249_reg})", flush=True)
+                                                except Exception as _p249_exc:
+                                                    _logger.debug("P249 AI_TUNED FULL pad skipped: %s", _p249_exc)
+                                        elif _p423_ai_mode == "QUICK" and hasattr(_afv2_holder["engine"], "_top_up_quick_batch"):
+                                            _q_pad_cap = _ai_pad_cap
+                                            if _p249_reg in ("GLB", "JPN", "ASI", "EUR"):
+                                                _h_lim = max(2, min(6, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "6") or "6")))
+                                                if _p249_reg == "GLB":
+                                                    _h_lim = min(_h_lim, max(4, min(6, int(os.getenv("BRAIN_GLB_BATCH_SIZE", "4") or "4"))))
+                                                _q_pad_cap = min(_q_pad_cap, _h_lim)
+                                            if len(batch) < _q_pad_cap:
+                                                try:
+                                                    _orig_n = len(batch)
+                                                    batch = _afv2_holder["engine"]._top_up_quick_batch(batch, _p249_cat, _q_pad_cap)
+                                                    if len(batch) > _orig_n:
+                                                        print(f"[AI_TUNED_POOL] P516 padded {_orig_n} -> {len(batch)}/{_q_pad_cap} homogeneous QUICK alphas ({_p249_reg})", flush=True)
+                                                except Exception as _p516_exc:
+                                                    _logger.debug("P516 AI_TUNED QUICK pad skipped: %s", _p516_exc)
                                     print(
                                         f"[AI_TUNED_POOL] Dispatched {len(batch)} tuned {_p423_ai_mode}-sim alpha(s) "
                                         f"({batch[0]['settings'].get('region')}/{batch[0]['settings'].get('universe')})",
@@ -3492,7 +3868,7 @@ def run_headless_miner(
                                     if _nm_breaker is not None:
                                         _nm_breaker.record_failure("near_miss_rescuer", exc=_nm_pre_exc, reason=str(_nm_pre_exc))
                                     _logger.debug("Near-miss cadence pop skipped: %s", _nm_pre_exc)
-                        if not batch and not _daily_sim_guard["conserve_mode"] and _afv2_holder.get("engine") is not None:
+                        if not batch and (not _p570_local_free_only) and not _daily_sim_guard["conserve_mode"] and _afv2_holder.get("engine") is not None:
                             try:
                                 _af_cat = _afv2_holder.get("catalog") or {}
                                 _cur_freg = str(funnel.base_settings.get("region") or "USA").strip().upper() or "USA"
@@ -3516,6 +3892,8 @@ def run_headless_miner(
                             for _pi in _promo_batch:
                                 _ps = dict(_pi.get("settings") or {})
                                 _ps["simulationMode"] = "FULL"
+                                _ps["testPeriod"] = "P0Y0M"
+                                _ps.pop("test_period", None)
                                 _pi["settings"] = _ps
                             batch = _promo_batch
                             if len(batch) < _promo_lim and _afv2_holder.get("engine") is not None and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
@@ -3536,12 +3914,27 @@ def run_headless_miner(
                                     limit=eff_batch,
                                     min_sharpe=1.35,
                                     min_fitness=0.75,
+                                    homogeneous_region=True,
                                 )
                                 if _nm_cad:
-                                    batch = _nm_cad
+                                    _nm_cad_clean = [
+                                        _ni for _ni in _nm_cad
+                                        if not (
+                                            str((_ni.get("settings") or {}).get("region") or "").upper() in _ai_cooled_regs
+                                            and not (
+                                                str((_ni.get("settings") or {}).get("region") or "").upper() == "USA"
+                                                and int((_ni.get("settings") or {}).get("delay") if (_ni.get("settings") or {}).get("delay") is not None else 1) == 0
+                                            )
+                                        )
+                                        and (
+                                            str((_ni.get("settings") or {}).get("region") or "").upper(),
+                                            int((_ni.get("settings") or {}).get("delay") if (_ni.get("settings") or {}).get("delay") is not None else 1),
+                                        ) not in _ai_cooled_rd
+                                    ]
+                                    batch = _nm_cad_clean
                             except Exception as _nmc_exc:
                                 _logger.debug("Cadence load_near_miss_rescue_batch skipped: %s", _nmc_exc)
-                        if not batch and pv_panel_ready and _daily_sim_guard["conserve_mode"]:
+                        if not batch and (not _p570_local_free_only) and pv_panel_ready and _daily_sim_guard["conserve_mode"]:
                             try:
                                 from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
                                 _excl_locked_fb = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG")
@@ -3557,7 +3950,7 @@ def run_headless_miner(
                             except Exception as _pre_exc:
                                 _logger.debug("pop_prescreened_batch skipped: %s", _pre_exc)
                         _ran_local_prescreen = False
-                        if not batch and not _daily_sim_guard["conserve_mode"]:
+                        if not batch and (not _p570_local_free_only) and not _daily_sim_guard["conserve_mode"]:
                             if infinite and is_consultant_mode() and stats["batches"] > 0 and (stats["batches"] % 6 == 0):
                                 try:
                                     from worldquant_brain.consultant_rules import is_cac_2026_active
@@ -3570,11 +3963,13 @@ def run_headless_miner(
                                                 else ("KOR", "TWN", "HKG", "EUR", "GBR", "GLB", "IND", "USA", "DEU", "ASI", "JPN", "CHN")
                                             )
                                         else:
-                                            _campaign_cycle = (
+                                            _skip_amr_cyc = str(os.getenv("BRAIN_SKIP_AMR_400", "true") or "").strip().lower() in ("1", "true", "yes")
+                                            _base_cyc = (
                                                 ("EUR", "GBR", "GLB", "IND", "USA", "CHN", "ASI", "JPN", "DEU", "AMR")
                                                 if is_cac_2026_active()
                                                 else ("EUR", "GBR", "GLB", "IND", "USA", "DEU", "ASI", "JPN", "CHN", "AMR")
                                             )
+                                            _campaign_cycle = tuple(r for r in _base_cyc if not (_skip_amr_cyc and r == "AMR"))
                                         _target_reg = _campaign_cycle[(stats["batches"] // 6) % len(_campaign_cycle)]
                                         _cur_funnel_reg = str(funnel.base_settings.get("region") or "USA").strip().upper()
                                         if _cur_funnel_reg != _target_reg:
@@ -3629,7 +4024,7 @@ def run_headless_miner(
                                                 _logger.info(_ps_msg)
                                     except Exception as _sc_exc:
                                         print(f"[P99_LOCAL_PRESCREEN_WARN] {_sc_exc}")
-                        if not batch and pv_panel_ready:
+                        if not batch and (not _p570_local_free_only) and pv_panel_ready:
                             try:
                                 from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
                                 _excl_locked_fb2 = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG")
@@ -3682,13 +4077,13 @@ def run_headless_miner(
                             try:
                                 from worldquant_brain.ai_tuned_pool_loader import load_ai_tuned_pool_batch
                                 _fb_excl: list[str] = []
+                                _fb_excl_rd: list[str] = []
                                 _af_eng_fb = _afv2_holder.get("engine")
                                 if _af_eng_fb is not None and hasattr(_af_eng_fb, "_adaptive_scheduler"):
                                     _fb_snap = _af_eng_fb._adaptive_scheduler.refresh()
-                                    _fb_excl = [str(r).strip().upper() for r, m in (_fb_snap.get("region_scores") or {}).items() if bool((m or {}).get("cooled_down"))]
-                                _ai_fb_b = load_ai_tuned_pool_batch(vault.db_path, limit=eff_batch, exclude_regions=_fb_excl)
-                                if (not _ai_fb_b) and _fb_excl:
-                                    _ai_fb_b = load_ai_tuned_pool_batch(vault.db_path, limit=eff_batch, exclude_regions=[])
+                                    _fb_excl = [str(r).strip().upper() for r, m in (_fb_snap.get("region_scores") or {}).items() if bool((m or {}).get("cooled_down")) and not bool((m or {}).get("d0_exempt_from_cooldown"))]
+                                    _fb_excl_rd = [str(x).strip().upper() for x in (_fb_snap.get("cooled_down_region_delays") or []) if str(x).strip()]
+                                _ai_fb_b = load_ai_tuned_pool_batch(vault.db_path, limit=eff_batch, exclude_regions=_fb_excl, exclude_region_delays=_fb_excl_rd)
                                 if _ai_fb_b:
                                     batch = _ai_fb_b
                             except Exception as _silent_exc:
@@ -3709,7 +4104,16 @@ def run_headless_miner(
                             _kb_ev_breaker = _get_miner_submodule_breaker()
                             if _kb_ev_breaker is None or not _kb_ev_breaker.is_open("kb_ev_priority_queue"):
                                 try:
-                                    _kb_ev_b = _pop_kb_ev_priority_batch(limit=min(eff_batch, 8), homogeneous_region=True)
+                                    _evq_excl_fb: list[str] = []
+                                    _af_ef = _afv2_holder.get("engine")
+                                    if _af_ef is not None and hasattr(_af_ef, "_adaptive_scheduler"):
+                                        _ef_snap = _af_ef._adaptive_scheduler.refresh()
+                                        _evq_excl_fb = [
+                                            str(_r).strip().upper()
+                                            for _r, _m in (_ef_snap.get("region_scores") or {}).items()
+                                            if bool((_m or {}).get("cooled_down")) and not bool((_m or {}).get("d0_exempt_from_cooldown"))
+                                        ]
+                                    _kb_ev_b = _pop_kb_ev_priority_batch(limit=eff_batch, homogeneous_region=True, exclude_regions=_evq_excl_fb)
                                     if _kb_ev_b:
                                         batch = _kb_ev_b
                                         print(f"[KB_EV_PRIORITY_QUEUE] Dispatched {len(batch)} verified KB alpha(s)", flush=True)
@@ -3723,7 +4127,7 @@ def run_headless_miner(
                             exhausted = True
                             break
                         _has_protected_job = any(
-                            bool(x.get("job_id")) or str(x.get("stage") or "").upper() in ("STAGE2_FULL_PROMOTE", "AI_TUNED_RESCUE", "KB_EV_PRIORITY_QUEUE") or str(x.get("_afv2_queue_type") or "").upper() in ("FULL_PROMOTE", "HEALER")
+                            bool(x.get("job_id")) or str(x.get("stage") or "").upper() in ("STAGE2_FULL_PROMOTE", "AI_TUNED_RESCUE", "AI_TUNED_QUICK", "KB_EV_PRIORITY_QUEUE") or str(x.get("_afv2_queue_type") or "").upper() in ("FULL_PROMOTE", "HEALER")
                             for x in batch
                             if isinstance(x, Mapping)
                         )
@@ -3874,12 +4278,14 @@ def run_headless_miner(
                         if _all_pre_popped and _dedup_dropped > 0 and len(batch) < eff_batch:
                             try:
                                 from worldquant_brain.local_alpha_prescreener import pop_prescreened_batch
+                                _topup_excl = () if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() in ("1", "true", "yes") else ("KOR", "TWN", "HKG")
+                                _topup_excl_all = tuple(sorted(set(_topup_excl) | set(_ai_cooled_regs or ())))
                                 _topup = pop_prescreened_batch(
                                     vault.db_path,
                                     batch_size=max(1, eff_batch - len(batch)),
                                     min_sharpe=1.25 if _daily_sim_guard["conserve_mode"] else 1.15,
                                     min_fitness=0.80 if _daily_sim_guard["conserve_mode"] else 0.75,
-                                    exclude_regions=(),
+                                    exclude_regions=_topup_excl_all,
                                 )
                                 if _topup:
                                     if is_consultant_mode():
@@ -3906,7 +4312,7 @@ def run_headless_miner(
                                             batch.append(_ti)
                             except Exception as _silent_exc:
                                 _logger.debug("Suppressed %s at miner_service.py:3576: %s", type(_silent_exc).__name__, _silent_exc)
-                            if len(batch) < min(4, eff_batch) and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
+                            if len(batch) < min(4, eff_batch) and (not _p570_local_free_only) and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
                                 try:
                                     _af_cat_fb = _afv2_holder.get("catalog") or {}
                                     _af_fb_b = _afv2_holder["engine"].next_batch(
@@ -3957,7 +4363,8 @@ def run_headless_miner(
                             except Exception as _silent_exc:
                                 _logger.debug("Suppressed %s at miner_service.py:3626: %s", type(_silent_exc).__name__, _silent_exc)
                         if (
-                            not _has_protected_job
+                            not _p570_local_free_only
+                            and not _has_protected_job
                             and len(batch) < min(4, eff_batch)
                             and _afv2_holder.get("engine") is not None
                             and not _daily_sim_guard["conserve_mode"]
@@ -3975,7 +4382,7 @@ def run_headless_miner(
                                     batch = _af_p392_b
                             except Exception as _silent_exc:
                                 _logger.debug("Suppressed %s at miner_service.py:3645: %s", type(_silent_exc).__name__, _silent_exc)
-                        elif not _all_pre_popped and not _is_afv2_managed and not _has_protected_job and len(batch) < eff_batch and not _daily_sim_guard["conserve_mode"]:
+                        elif not _p570_local_free_only and not _all_pre_popped and not _is_afv2_managed and not _has_protected_job and len(batch) < eff_batch and not _daily_sim_guard["conserve_mode"]:
                             for _top_round in range(2):
                                 if len(batch) >= eff_batch:
                                     break
@@ -4027,8 +4434,24 @@ def run_headless_miner(
                                             _anchor_tu = _f_sig
                                     elif hasattr(funnel, "release_unsimulated_items"):
                                         funnel.release_unsimulated_items([_fi])
+                        if not batch and _underutil_producer is not None and _underutil_producer.has_available_catalog() and (datasets is None):
+                            try:
+                                _uf_excl_fb = tuple(sorted(set(("KOR", "TWN", "HKG", "DEU", "GBR")) if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() not in ("1", "true", "yes") else {"DEU", "GBR"}))
+                                _uf_fb = _underutil_producer.next_batch(batch_size=min(10, eff_batch), exclude_regions=_uf_excl_fb)
+                                if _uf_fb:
+                                    batch = _uf_fb
+                                    _batch_is_qf_underutil = True
+                                    print(f"[UNDERUTILIZED_FREE_D1] Fallback dispatched {len(batch)} quota-free alpha(s) ({batch[0]['settings']['region']}/{batch[0]['dataset_id']})", flush=True)
+                            except Exception as _uf_fb_exc:
+                                _logger.debug("UnderutilizedFreeTrackProducer fallback skipped: %s", _uf_fb_exc)
                         if _dedup_dropped > 0:
                             print(f"[PRE_DISPATCH_DEDUP] Dropped {_dedup_dropped} duplicate/high-corr clone(s) before simulation", flush=True)
+                        if batch and (not _batch_is_qf_underutil):
+                            try:
+                                from worldquant_brain.underutilized_free_track import is_verified_quota_free_batch as _is_qf_sel
+                                _batch_is_qf_underutil = _is_qf_sel(batch)
+                            except Exception:
+                                _batch_is_qf_underutil = False
                         if not batch:
                             _empty_dispatch_streak += 1
                             if _empty_dispatch_streak >= 3:
@@ -4036,6 +4459,39 @@ def run_headless_miner(
                                 break
                             continue
                         _empty_dispatch_streak = 0
+                        if _timeout_backoff["remaining"] > 0 and len(batch) > _timeout_backoff["cap"]:
+                            _cap_n = int(_timeout_backoff["cap"])
+                            _rem_ov = list(batch[_cap_n:])
+                            batch = batch[:_cap_n]
+                            if _rem_ov:
+                                _ov_s0 = dict(_rem_ov[0].get("settings") or {})
+                                _ov_key = (
+                                    str(_ov_s0.get("region") or "USA").upper(),
+                                    str(_ov_s0.get("universe") or "TOP3000").upper(),
+                                    int(_ov_s0.get("delay") if _ov_s0.get("delay") is not None else 1),
+                                    str(_ov_s0.get("simulationMode") or "QUICK").upper(),
+                                )
+                                _merged_ov = False
+                                if len(_rem_ov) < 4:
+                                    for _ob in _overflow_batches:
+                                        if _ob and len(_ob) + len(_rem_ov) <= 10:
+                                            _os0 = dict(_ob[0].get("settings") or {})
+                                            _okey = (
+                                                str(_os0.get("region") or "USA").upper(),
+                                                str(_os0.get("universe") or "TOP3000").upper(),
+                                                int(_os0.get("delay") if _os0.get("delay") is not None else 1),
+                                                str(_os0.get("simulationMode") or "QUICK").upper(),
+                                            )
+                                            if _okey == _ov_key:
+                                                _ob.extend(_rem_ov)
+                                                _merged_ov = True
+                                                break
+                                if not _merged_ov:
+                                    _overflow_batches.append(_rem_ov)
+                            print(
+                                f"[TIMEOUT_BACKOFF] Capped batch size to {len(batch)} (buffered {len(_rem_ov)} overflow alpha(s), remaining={_timeout_backoff['remaining']})",
+                                flush=True,
+                            )
                         stats["mined"] += len(batch)
                         stats["batches"] += 1
                         _producer_rr["dispatched_batches"] = int(_producer_rr.get("dispatched_batches", 0)) + 1

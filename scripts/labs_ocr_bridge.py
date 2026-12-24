@@ -245,15 +245,169 @@ def match_window_title(
     return any(k.lower() in low for k in keywords if k)
 
 
+_HGDI_ERROR = ctypes.c_void_p(-1).value
+
+
+def _configure_user32_types(user32: Any, wnd_enum_proc: Any | None = None) -> Any:
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    if wnd_enum_proc is not None:
+        user32.EnumWindows.argtypes = [wnd_enum_proc, wintypes.LPARAM]
+    else:
+        user32.EnumWindows.argtypes = [ctypes.c_void_p, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.SetProcessDPIAware.argtypes = []
+    user32.SetProcessDPIAware.restype = wintypes.BOOL
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.GetWindowDC.argtypes = [wintypes.HWND]
+    user32.GetWindowDC.restype = wintypes.HDC
+    user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+    user32.PrintWindow.restype = wintypes.BOOL
+    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    user32.ReleaseDC.restype = ctypes.c_int
+    return user32
+
+
+def _configure_gdi32_types(gdi32: Any) -> Any:
+    gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+    gdi32.CreateCompatibleDC.restype = wintypes.HDC
+    gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+    gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+    gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+    gdi32.SelectObject.restype = wintypes.HGDIOBJ
+    gdi32.GetDIBits.argtypes = [
+        wintypes.HDC,
+        wintypes.HBITMAP,
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.UINT,
+    ]
+    gdi32.GetDIBits.restype = ctypes.c_int
+    gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    gdi32.DeleteObject.restype = wintypes.BOOL
+    gdi32.DeleteDC.argtypes = [wintypes.HDC]
+    gdi32.DeleteDC.restype = wintypes.BOOL
+    return gdi32
+
+
+def _is_dir_writable(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=str(path), prefix=".labs_ocr_probe_", delete=True):
+            return True
+    except OSError:
+        return False
+
+
+def _resolve_state_dir() -> Path:
+    candidates: list[Path] = []
+    env_state = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip()
+    if env_state:
+        candidates.append(Path(env_state))
+    if os.name == "nt":
+        candidates.append(Path(r"C:\quant_envs\state"))
+    env_rt = os.getenv("QUANT_LOCAL_RUNTIME_DIR", "").strip()
+    if env_rt:
+        candidates.append(Path(env_rt))
+    if os.name == "nt":
+        candidates.append(Path(r"C:\quant_envs\runtime"))
+    candidates.append(BASE_DIR / "data_persistence")
+    candidates.append(Path(tempfile.gettempdir()) / "labs_ocr_state")
+    for cand in candidates:
+        if _is_dir_writable(cand):
+            return cand
+    return Path(tempfile.gettempdir())
+
+
+def _resolve_spool_path(spool_path: str | Path | None = None) -> Path:
+    if spool_path is not None:
+        return Path(spool_path)
+    return _resolve_state_dir() / "ocr_ingest_spool.jsonl"
+
+
+def _resolve_lock_path(lock_path: str | Path | None = None) -> Path:
+    if lock_path is not None:
+        return Path(lock_path)
+    return _resolve_state_dir() / "labs_ocr_bridge.lock"
+
+
+def acquire_single_instance_lock(lock_path: str | Path | None = None) -> Any:
+    """Acquire an exclusive non-blocking OS file lock (msvcrt.locking / fcntl.flock)."""
+    lp = _resolve_lock_path(lock_path)
+    lp.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lp, "a+", encoding="utf-8")
+    try:
+        fh.seek(0)
+        if fh.read(1) == "":
+            fh.write(" ")
+            fh.flush()
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fh.seek(0)
+        fh.truncate()
+        fh.write(f"{os.getpid()}\n")
+        fh.flush()
+        return fh
+    except Exception as exc:
+        try:
+            fh.close()
+        except Exception as _close_exc:
+            _logger.debug("Lock handle close failed: %s", _close_exc)
+        raise RuntimeError(f"Another labs_ocr_bridge instance holds lock {lp}: {exc}") from exc
+
+
+def release_single_instance_lock(lock_fh: Any) -> None:
+    """Release OS file lock acquired by acquire_single_instance_lock."""
+    if lock_fh is None:
+        return
+    lp_name = getattr(lock_fh, "name", None)
+    try:
+        lock_fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock_fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+    except Exception as exc:
+        _logger.debug("Lock release warning: %s", exc)
+    finally:
+        try:
+            lock_fh.close()
+        except Exception as exc:
+            _logger.debug("Lock close warning: %s", exc)
+        if lp_name:
+            try:
+                Path(lp_name).unlink(missing_ok=True)
+            except Exception as exc:
+                _logger.debug("Lock unlink warning: %s", exc)
+
+
 def list_visible_windows() -> list[tuple[int, str, bool]]:
     """Return list of (hwnd, title, is_minimized) on Windows; empty list on non-Windows."""
     if os.name != "nt":
         return []
-    user32 = ctypes.windll.user32
-    results: list[tuple[int, str, bool]] = []
     WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32 = _configure_user32_types(ctypes.WinDLL("user32", use_last_error=True), WNDENUMPROC)
+    results: list[tuple[int, str, bool]] = []
 
     def _cb(hwnd, _lparam):
+        if not hwnd:
+            return True
         if not user32.IsWindowVisible(hwnd):
             return True
         length = user32.GetWindowTextLengthW(hwnd)
@@ -304,8 +458,8 @@ def capture_hwnd_printwindow(hwnd: int, out_path: Path) -> bool:
         return False
     from PIL import Image
 
-    user32 = ctypes.windll.user32
-    gdi32 = ctypes.windll.gdi32
+    user32 = _configure_user32_types(ctypes.WinDLL("user32", use_last_error=True))
+    gdi32 = _configure_gdi32_types(ctypes.WinDLL("gdi32", use_last_error=True))
     try:
         user32.SetProcessDPIAware()
     except Exception as _srm_exc:
@@ -337,9 +491,9 @@ def capture_hwnd_printwindow(hwnd: int, out_path: Path) -> bool:
     hwnd_dc = user32.GetWindowDC(hwnd)
     if not hwnd_dc:
         return False
-    mem_dc = 0
-    bmp = 0
-    old_obj = 0
+    mem_dc = None
+    bmp = None
+    old_obj = None
     try:
         mem_dc = gdi32.CreateCompatibleDC(hwnd_dc)
         if not mem_dc:
@@ -348,6 +502,8 @@ def capture_hwnd_printwindow(hwnd: int, out_path: Path) -> bool:
         if not bmp:
             return False
         old_obj = gdi32.SelectObject(mem_dc, bmp)
+        if not old_obj or old_obj == _HGDI_ERROR:
+            return False
         PW_RENDERFULLCONTENT = 0x00000002
         ok = bool(user32.PrintWindow(hwnd, mem_dc, PW_RENDERFULLCONTENT))
         if not ok:
@@ -378,13 +534,26 @@ def capture_hwnd_printwindow(hwnd: int, out_path: Path) -> bool:
         img.save(out_path, format="PNG")
         return True
     finally:
-        if old_obj and mem_dc:
-            gdi32.SelectObject(mem_dc, old_obj)
+        if old_obj and old_obj != _HGDI_ERROR and mem_dc:
+            try:
+                gdi32.SelectObject(mem_dc, old_obj)
+            except Exception as _srm_exc:
+                _logger.debug("SelectObject restore failed: %s", _srm_exc)
         if bmp:
-            gdi32.DeleteObject(bmp)
+            try:
+                gdi32.DeleteObject(bmp)
+            except Exception as _srm_exc:
+                _logger.debug("DeleteObject failed: %s", _srm_exc)
         if mem_dc:
-            gdi32.DeleteDC(mem_dc)
-        user32.ReleaseDC(hwnd, hwnd_dc)
+            try:
+                gdi32.DeleteDC(mem_dc)
+            except Exception as _srm_exc:
+                _logger.debug("DeleteDC failed: %s", _srm_exc)
+        if hwnd_dc:
+            try:
+                user32.ReleaseDC(hwnd, hwnd_dc)
+            except Exception as _srm_exc:
+                _logger.debug("ReleaseDC failed: %s", _srm_exc)
 
 
 def capture_fullscreen_to_png(out_path: Path) -> tuple[Path, str]:
@@ -442,10 +611,59 @@ def run_windows_ocr(image_path: Path, *, ps1_path: Path | None = None, timeout_s
     return proc.stdout
 
 
-def post_recipes_to_ingest(
+def _atomic_write_lines(path: Path, lines: list[str]) -> None:
+    if not lines:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    payload = "".join(ln if ln.endswith("\n") else f"{ln}\n" for ln in lines)
+    try:
+        with open(tmp_path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _append_spool_entry(
+    spool_file: Path,
+    recipes: list[dict[str, Any]],
+    ingest_url: str,
+    error: str,
+) -> bool:
+    try:
+        spool_file.parent.mkdir(parents=True, exist_ok=True)
+        record = {
+            "ingest_url": ingest_url,
+            "recipes": recipes,
+            "queued_at": datetime.now().isoformat(),
+            "error": str(error)[:240],
+        }
+        line = json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n"
+        with open(spool_file, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(line)
+            fh.flush()
+            os.fsync(fh.fileno())
+        return True
+    except OSError as exc:
+        _logger.debug("Spool append failed (%s): %s", spool_file, exc)
+        return False
+
+
+def _post_json_once(
+    ingest_url: str,
     recipes: list[dict[str, Any]],
     *,
-    ingest_url: str = "http://127.0.0.1:8788/labs_ingest",
     timeout_sec: float = 10.0,
 ) -> dict[str, Any]:
     body = json.dumps({"recipes": recipes}, ensure_ascii=False, allow_nan=False).encode("utf-8")
@@ -455,17 +673,126 @@ def post_recipes_to_ingest(
         headers={"Content-Type": "application/json"},
         method="POST",
     )
+    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+        parsed = json.loads(resp.read().decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else {"raw_response": parsed}
+
+
+def replay_spooled_ingest(
+    *,
+    default_ingest_url: str = "http://127.0.0.1:8788/labs_ingest",
+    spool_path: str | Path | None = None,
+    timeout_sec: float = 10.0,
+    max_items: int = 100,
+) -> dict[str, Any]:
+    target = _resolve_spool_path(spool_path)
+    if not target.exists():
+        return {"replayed": 0, "dropped": 0, "remaining": 0, "drained": True, "spool_path": str(target)}
     try:
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-            parsed = json.loads(resp.read().decode("utf-8"))
-            return parsed if isinstance(parsed, dict) else {"raw_response": parsed}
-    except urllib.error.HTTPError as exc:
-        err_txt = ""
+        raw_lines = [ln for ln in target.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+    except OSError as exc:
+        return {"replayed": 0, "dropped": 0, "remaining": 0, "drained": False, "error": str(exc)[:200], "spool_path": str(target)}
+    if not raw_lines:
+        _atomic_write_lines(target, [])
+        return {"replayed": 0, "dropped": 0, "remaining": 0, "drained": True, "spool_path": str(target)}
+
+    replayed = 0
+    dropped = 0
+    remaining: list[str] = []
+    limit = max(1, int(max_items))
+    for idx, line in enumerate(raw_lines):
+        if idx >= limit:
+            remaining.extend(raw_lines[idx:])
+            break
         try:
-            err_txt = exc.read().decode("utf-8", errors="replace")[:300]
-        except Exception as _srm_exc:
-            _logger.debug("Suppressed %s at labs_ocr_bridge.py:%d: %s", type(_srm_exc).__name__, 466, _srm_exc)
-        return {"ok": False, "status_code": int(getattr(exc, "code", 0)), "error": err_txt or str(exc)}
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            dropped += 1
+            continue
+        if not isinstance(entry, dict):
+            dropped += 1
+            continue
+        recipes = entry.get("recipes")
+        if not isinstance(recipes, list) or not recipes:
+            dropped += 1
+            continue
+        url = str(entry.get("ingest_url") or default_ingest_url)
+        try:
+            _post_json_once(url, recipes, timeout_sec=timeout_sec)
+            replayed += 1
+        except urllib.error.HTTPError as exc:
+            status_code = int(getattr(exc, "code", 0))
+            if status_code >= 500:
+                remaining.extend(raw_lines[idx:])
+                break
+            dropped += 1
+        except (urllib.error.URLError, TimeoutError, OSError):
+            remaining.extend(raw_lines[idx:])
+            break
+
+    try:
+        _atomic_write_lines(target, remaining)
+    except OSError as exc:
+        _logger.debug("Spool atomic rewrite failed (%s): %s", target, exc)
+    return {
+        "replayed": replayed,
+        "dropped": dropped,
+        "remaining": len(remaining),
+        "drained": len(remaining) == 0,
+        "spool_path": str(target),
+    }
+
+
+def post_recipes_to_ingest(
+    recipes: list[dict[str, Any]],
+    *,
+    ingest_url: str = "http://127.0.0.1:8788/labs_ingest",
+    timeout_sec: float = 10.0,
+    retries: int = 3,
+    backoff_sec: float = 0.5,
+    spool_path: str | Path | None = None,
+    replay_spool: bool = True,
+) -> dict[str, Any]:
+    target_spool = _resolve_spool_path(spool_path)
+    max_retries = max(0, int(retries))
+    last_exc: Exception | None = None
+    attempts = 0
+    for attempt in range(max_retries + 1):
+        attempts += 1
+        try:
+            parsed = _post_json_once(ingest_url, recipes, timeout_sec=timeout_sec)
+            if replay_spool and target_spool.exists():
+                rp = replay_spooled_ingest(
+                    default_ingest_url=ingest_url,
+                    spool_path=target_spool,
+                    timeout_sec=timeout_sec,
+                )
+                parsed["spool_replayed"] = rp["replayed"]
+                parsed["spool_remaining"] = rp["remaining"]
+            return parsed
+        except urllib.error.HTTPError as exc:
+            err_txt = ""
+            try:
+                err_txt = exc.read().decode("utf-8", errors="replace")[:300]
+            except Exception as _srm_exc:
+                _logger.debug("Suppressed %s at labs_ocr_bridge.py:%d: %s", type(_srm_exc).__name__, 466, _srm_exc)
+            return {"ok": False, "status_code": int(getattr(exc, "code", 0)), "error": err_txt or str(exc)}
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            if attempt < max_retries:
+                delay = min(2.0, float(backoff_sec) * (2 ** attempt))
+                if delay > 0:
+                    time.sleep(delay)
+
+    err_msg = str(last_exc) if last_exc is not None else "unknown_network_error"
+    spooled = _append_spool_entry(target_spool, recipes, ingest_url, err_msg)
+    return {
+        "ok": False,
+        "spooled": spooled,
+        "spool_path": str(target_spool),
+        "attempts": attempts,
+        "error": err_msg[:300],
+    }
 
 
 def _print_debug_ocr(capture_mode: str, raw_text: str) -> None:
@@ -565,29 +892,49 @@ def main() -> int:
         return 0
 
     keywords = tuple(k.strip() for k in args.window_keywords.split(",") if k.strip())
-    mode_label = "fullscreen DWM" if args.fullscreen else "PrintWindow + auto DWM fallback"
-    print(f"[LABS_OCR] Started P272 (interval={args.interval}s, Y-row-stitch + big-font checksum + {mode_label})", flush=True)
-    while True:
-        ts = datetime.now().strftime("%H:%M:%S")
+    try:
+        lock_fh = acquire_single_instance_lock()
+    except RuntimeError as exc:
+        print(f"[LABS_OCR] {exc}; exiting cleanly.", flush=True)
+        return 0
+
+    try:
+        mode_label = "fullscreen DWM" if args.fullscreen else "PrintWindow + auto DWM fallback"
+        print(f"[LABS_OCR] Started P272 (interval={args.interval}s, Y-row-stitch + big-font checksum + {mode_label})", flush=True)
         try:
-            res = run_ocr_cycle(
-                ingest_url=args.url,
-                keywords=keywords,
-                prefer_fullscreen=args.fullscreen,
-                debug=args.debug,
-            )
-            print(
-                f"[LABS_OCR] {ts} mode={res.get('capture_mode', '?')} "
-                f"parsed={res.get('ocr_parsed', res.get('parsed', 0))} "
-                f"qualified={res.get('qualified', 0)} new_written={res.get('new_written', 0)} "
-                f"total={res.get('total_ingested', '?')}",
-                flush=True,
-            )
+            rp = replay_spooled_ingest(default_ingest_url=args.url)
+            if rp.get("replayed") or rp.get("remaining"):
+                print(
+                    f"[LABS_OCR] Startup spool replay: replayed={rp.get('replayed', 0)} "
+                    f"remaining={rp.get('remaining', 0)} dropped={rp.get('dropped', 0)}",
+                    flush=True,
+                )
         except Exception as exc:
-            print(f"[LABS_OCR] {ts} WARN: {type(exc).__name__}: {exc}", flush=True)
-        if args.once:
-            return 0
-        time.sleep(max(10, int(args.interval)))
+            print(f"[LABS_OCR] Startup spool replay WARN: {type(exc).__name__}: {exc}", flush=True)
+
+        while True:
+            ts = datetime.now().strftime("%H:%M:%S")
+            try:
+                res = run_ocr_cycle(
+                    ingest_url=args.url,
+                    keywords=keywords,
+                    prefer_fullscreen=args.fullscreen,
+                    debug=args.debug,
+                )
+                print(
+                    f"[LABS_OCR] {ts} mode={res.get('capture_mode', '?')} "
+                    f"parsed={res.get('ocr_parsed', res.get('parsed', 0))} "
+                    f"qualified={res.get('qualified', 0)} new_written={res.get('new_written', 0)} "
+                    f"total={res.get('total_ingested', '?')}",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(f"[LABS_OCR] {ts} WARN: {type(exc).__name__}: {exc}", flush=True)
+            if args.once:
+                return 0
+            time.sleep(max(10, int(args.interval)))
+    finally:
+        release_single_instance_lock(lock_fh)
 
 
 if __name__ == "__main__":

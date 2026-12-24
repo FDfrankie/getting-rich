@@ -253,25 +253,27 @@ class BrainJobQueue:
 
         def _op(conn: sqlite3.Connection) -> None:
             _configure_connection(conn, self.db_path, 15.0)
-            conn.execute(
-                """CREATE TABLE IF NOT EXISTS brain_jobs (
-                    job_id TEXT PRIMARY KEY,
-                    simulation_key TEXT NOT NULL,
-                    expression TEXT NOT NULL,
-                    settings_json TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    simulation_location TEXT,
-                    alpha_id TEXT,
-                    metrics_json TEXT,
-                    safe_error TEXT,
-                    created_at TEXT NOT NULL,
-                    priority INTEGER NOT NULL DEFAULT 20,
-                    source TEXT NOT NULL DEFAULT 'AUTO_MINING',
-                    requested_by TEXT, manual_note TEXT,
-                    simulation_only INTEGER NOT NULL DEFAULT 1,
-                    queued_at TEXT, claimed_by TEXT, claimed_at TEXT
-                )"""
-            )
+            existing_tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "brain_jobs" not in existing_tables:
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS brain_jobs (
+                        job_id TEXT PRIMARY KEY,
+                        simulation_key TEXT NOT NULL,
+                        expression TEXT NOT NULL,
+                        settings_json TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        simulation_location TEXT,
+                        alpha_id TEXT,
+                        metrics_json TEXT,
+                        safe_error TEXT,
+                        created_at TEXT NOT NULL,
+                        priority INTEGER NOT NULL DEFAULT 20,
+                        source TEXT NOT NULL DEFAULT 'AUTO_MINING',
+                        requested_by TEXT, manual_note TEXT,
+                        simulation_only INTEGER NOT NULL DEFAULT 1,
+                        queued_at TEXT, claimed_by TEXT, claimed_at TEXT
+                    )"""
+                )
             existing = {row[1] for row in conn.execute("PRAGMA table_info(brain_jobs)")}
             self._has_updated_at_col = "updated_at" in existing
             for declaration in (
@@ -282,21 +284,25 @@ class BrainJobQueue:
             ):
                 if declaration.split()[0] not in existing:
                     conn.execute(f"ALTER TABLE brain_jobs ADD COLUMN {declaration}")
-            conn.execute("UPDATE brain_jobs SET queued_at=COALESCE(queued_at, created_at)")
-            conn.execute("CREATE INDEX IF NOT EXISTS ix_brain_jobs_priority ON brain_jobs(status, priority DESC, queued_at ASC)")
-            conn.execute(
-                """CREATE TABLE IF NOT EXISTS brain_simulation_cache (
-                    simulation_key TEXT PRIMARY KEY,
-                    expression TEXT NOT NULL,
-                    alpha_id TEXT,
-                    simulation_location TEXT,
-                    metrics_json TEXT,
-                    status TEXT NOT NULL,
-                    cached_at TEXT NOT NULL
-                )"""
-            )
+            if conn.execute("SELECT 1 FROM brain_jobs WHERE queued_at IS NULL LIMIT 1").fetchone() is not None:
+                conn.execute("UPDATE brain_jobs SET queued_at=COALESCE(queued_at, created_at) WHERE queued_at IS NULL")
+            existing_idx = {row[1] for row in conn.execute("PRAGMA index_list(brain_jobs)")}
+            if "ix_brain_jobs_priority" not in existing_idx:
+                conn.execute("CREATE INDEX IF NOT EXISTS ix_brain_jobs_priority ON brain_jobs(status, priority DESC, queued_at ASC)")
+            if "brain_simulation_cache" not in existing_tables:
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS brain_simulation_cache (
+                        simulation_key TEXT PRIMARY KEY,
+                        expression TEXT NOT NULL,
+                        alpha_id TEXT,
+                        simulation_location TEXT,
+                        metrics_json TEXT,
+                        status TEXT NOT NULL,
+                        cached_at TEXT NOT NULL
+                    )"""
+                )
 
-        execute_with_sqlite_retry(self.db_path, _op, timeout=15.0)
+        execute_with_sqlite_retry(self.db_path, _op, max_retries=8, base_delay=0.15, timeout=30.0)
 
     def _persist_job(self, job: BrainSimulationJob) -> None:
         if not self.db_path or self.db_path == ":memory:":

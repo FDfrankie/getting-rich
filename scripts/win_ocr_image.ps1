@@ -17,14 +17,19 @@ $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-O
 function Await($WinRtTask, $ResultType) {
     $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
     $netTask = $asTask.Invoke($null, @($WinRtTask))
-    $netTask.Wait(-1) | Out-Null
+    if (-not $netTask.Wait(25000)) {
+        throw "WinRT OCR task timed out after 25000ms ($($ResultType.FullName))"
+    }
     return $netTask.Result
 }
 
 $fullPath = (Resolve-Path -LiteralPath $ImagePath).Path
 $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($fullPath)) ([Windows.Storage.StorageFile])
-$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$stream = $null
+$decoder = $null
+$bitmap = $null
 try {
+    $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
     $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
     $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
 
@@ -96,7 +101,22 @@ try {
         }
     }
 } finally {
-    if ($null -ne $stream) {
-        $stream.Dispose()
+    if ($null -ne $bitmap -and ($bitmap -is [System.IDisposable])) {
+        try {
+            $bitmap.Dispose()
+        } catch {
+        }
+    }
+    if ($null -ne $decoder -and ($decoder -is [System.IDisposable])) {
+        try {
+            $decoder.Dispose()
+        } catch {
+        }
+    }
+    if ($null -ne $stream -and ($stream -is [System.IDisposable])) {
+        try {
+            $stream.Dispose()
+        } catch {
+        }
     }
 }

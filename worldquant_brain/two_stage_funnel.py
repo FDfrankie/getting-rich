@@ -1503,6 +1503,8 @@ class TwoStageAlphaFunnel:
         if isinstance(result.get("settings"), Mapping):
             base_sett.update(dict(result["settings"]))
         base_sett["simulationMode"] = "FULL"
+        base_sett["testPeriod"] = "P0Y0M"
+        base_sett.pop("test_period", None)
         _reg_s2 = str(base_sett.get("region") or "USA").strip().upper() or "USA"
         sharpe = result.get("sharpe")
         is_neg_sharpe = sharpe is not None and float(sharpe) < 0
@@ -1530,27 +1532,36 @@ class TwoStageAlphaFunnel:
             float(src_to) / 100.0 if (src_to is not None and 2.0 < float(src_to) <= 150.0) else (float(src_to) if src_to is not None else None)
         )
         from worldquant_brain.fastexpr_linter import contains_turnover_wrapper as _contains_tvr_wrap
+        _expr_low = expr.lower()
         _expr_has_tvr_wrap = _contains_tvr_wrap(expr)
+        _expr_has_decay_lin = "ts_decay_linear(" in _expr_low
+        _expr_has_trade_when = "trade_when(" in _expr_low
         if _norm_src_to is not None and _norm_src_to > 0.70:
-            candidates.append((f"ts_decay_linear({expr}, 10)", dict(base_sett, decay=10)))
-            _w4 = expr if "winsorize(" in expr else f"winsorize({expr}, std=4)"
+            if (not _expr_has_decay_lin) and (not _expr_has_tvr_wrap):
+                candidates.append((f"ts_decay_linear({expr}, 10)", dict(base_sett, decay=10)))
+            _w4 = expr if "winsorize(" in _expr_low else f"winsorize({expr}, std=4)"
             if not _expr_has_tvr_wrap:
                 candidates.append((f"hump({_w4}, hump=0.0015)", dict(base_sett, decay=8)))
-            candidates.append((f"trade_when(volume > adv20, {expr}, -1)", dict(base_sett, decay=6)))
+            if not _expr_has_trade_when:
+                candidates.append((f"trade_when(volume > adv20, {expr}, -1)", dict(base_sett, decay=6)))
         if "TURNOVER" in reason or ("FITNESS" in reason and (_norm_src_to is None or _norm_src_to > 0.25)) or (_norm_src_to is not None and _norm_src_to > 0.40):
             for lw_expr in _log_window_variants(expr, prefer_larger=True):
                 candidates.append((lw_expr, dict(base_sett)))
-            _w4b = expr if "winsorize(" in expr else f"winsorize({expr}, std=4)"
+            _w4b = expr if "winsorize(" in _expr_low else f"winsorize({expr}, std=4)"
             if not _expr_has_tvr_wrap:
                 candidates.append((f"hump({_w4b}, hump=0.0008)", dict(base_sett, decay=4)))
-            candidates.append((f"ts_decay_linear({expr}, 8)", dict(base_sett, decay=6)))
+            if (not _expr_has_decay_lin) and (not _expr_has_tvr_wrap):
+                candidates.append((f"ts_decay_linear({expr}, 8)", dict(base_sett, decay=6)))
         if "MARGIN" in reason or (norm_margin is not None and norm_margin < 0.0010):
             candidates.append((f"signed_power(rank({expr}) - 0.5, 2)", dict(base_sett, decay=0)))
         if "FITNESS" in reason:
             candidates.append((f"ts_mean({expr}, 2)", dict(base_sett, decay=8)))
-            candidates.append((f"trade_when(volume > adv20, {expr}, -1)", dict(base_sett, decay=6)))
-            candidates.append((f"ts_decay_linear({expr}, 5)", dict(base_sett, decay=8)))
-            candidates.append((f"trade_when(ts_rank(ts_std_dev(returns, 20), 63) > 0.5, {expr}, -1)", dict(base_sett, decay=2)))
+            if not _expr_has_trade_when:
+                candidates.append((f"trade_when(volume > adv20, {expr}, -1)", dict(base_sett, decay=6)))
+            if (not _expr_has_decay_lin) and (not _expr_has_tvr_wrap):
+                candidates.append((f"ts_decay_linear({expr}, 5)", dict(base_sett, decay=8)))
+            if not _expr_has_trade_when:
+                candidates.append((f"trade_when(ts_rank(ts_std_dev(returns, 20), 63) > 0.5, {expr}, -1)", dict(base_sett, decay=2)))
         _res_metrics = result.get("metrics") if isinstance(result.get("metrics"), Mapping) else {}
         _ic_sh = result.get("ic_sharpe") if result.get("ic_sharpe") is not None else _res_metrics.get("ic_sharpe")
         _ic_fit = result.get("ic_fitness") if result.get("ic_fitness") is not None else _res_metrics.get("ic_fitness")
@@ -1585,8 +1596,9 @@ class TwoStageAlphaFunnel:
             candidates.append((f"group_rank(signed_power(group_rank({expr}, industry) - 0.5, 0.5), industry)", dict(base_sett, truncation=0.04)))
             if not _expr_has_tvr_wrap:
                 candidates.append((f"hump({expr}, hump=0.0008)", dict(base_sett, truncation=0.05)))
-        if src_to is not None and float(src_to) < 0.08 and ("FITNESS" in reason or "SHARPE" in reason or "TURNOVER" in reason):
-            candidates.append((expr, dict(base_sett, decay=0, universe="TOP1000")))
+        if _norm_src_to is not None and _norm_src_to < 0.08 and ("FITNESS" in reason or "SHARPE" in reason or "TURNOVER" in reason):
+            _lt_sett = dict(base_sett, decay=0, universe="TOP1000") if _reg_s2 == "USA" else dict(base_sett, decay=0)
+            candidates.append((expr, _lt_sett))
             for sw_expr in _log_window_variants(expr, prefer_larger=False):
                 candidates.append((sw_expr, dict(base_sett, decay=0)))
         if "2Y_SHARPE" in reason or "LOW_2Y" in reason or "SHARPE" in reason:
@@ -1598,33 +1610,43 @@ class TwoStageAlphaFunnel:
         base_neut = str(base_sett.get("neutralization") or "").upper()
         base_decay = int(base_sett.get("decay", 4) or 0)
         base_trunc = round(float(base_sett.get("truncation", 0.08) or 0.08), 4)
-        low_turnover = (src_to is not None and float(src_to) < 0.08 and "TURNOVER" not in reason)
+        _is_d0_s2 = int(base_sett.get("delay") if base_sett.get("delay") is not None else 1) == 0
+        low_turnover = (_norm_src_to is not None and _norm_src_to < 0.08 and "TURNOVER" not in reason)
         weight_issue = ("WEIGHT" in reason or "SUB_UNIVERSE" in reason)
+        _unsup_neuts_s2: set[str] = set(self._unavailable_neutralizations)
+        try:
+            from worldquant_brain.consultant_rules import get_region_profile as _get_rp_s2
+            _unsup_neuts_s2.update(str(n).upper() for n in getattr(_get_rp_s2(_reg_s2), "unsupported_neutralizations", ()))
+        except Exception as _rp_exc:
+            _logger.debug("get_region_profile skipped in _enqueue_immediate_refinement: %s", _rp_exc)
 
         _sweep_candidates: list[tuple[str, dict[str, Any]]] = []
-        if _norm_src_to is not None and _norm_src_to > 0.70 and "FAST" not in self._unavailable_neutralizations:
+        if _norm_src_to is not None and _norm_src_to > 0.70 and "FAST" not in _unsup_neuts_s2:
             _sweep_candidates.append((expr, dict(base_sett, neutralization="FAST")))
-        elif _norm_src_to is not None and _norm_src_to < 0.50 and "SLOW" not in self._unavailable_neutralizations:
+        elif _norm_src_to is not None and _norm_src_to < 0.50 and "SLOW" not in _unsup_neuts_s2:
             _sweep_candidates.append((expr, dict(base_sett, neutralization="SLOW")))
         try:
             from worldquant_brain.multi_sim_client import check_power_pool_eligibility
             if (
                 _reg_s2 != "CHN"
                 and not low_turnover
-                and "STATISTICAL" not in self._unavailable_neutralizations
+                and "STATISTICAL" not in _unsup_neuts_s2
                 and check_power_pool_eligibility(expr).get("eligible", False)
             ):
-                _sweep_candidates.append((expr, dict(base_sett, neutralization="STATISTICAL", decay=10, pasteurization="ON")))
+                _s2_stat_dec = min(4, max(0, int(base_sett.get("decay") if base_sett.get("decay") is not None else 4))) if int(base_sett.get("delay") if base_sett.get("delay") is not None else 1) == 0 else 10
+                _sweep_candidates.append((expr, dict(base_sett, neutralization="STATISTICAL", decay=_s2_stat_dec, pasteurization="ON")))
         except Exception as _silent_exc:
             _logger.debug("Suppressed %s at two_stage_funnel.py:1608: %s", type(_silent_exc).__name__, _silent_exc)
         for neut in STAGE2_NEUTRALIZATIONS:
-            if neut == base_neut or neut in self._unavailable_neutralizations:
+            if neut == base_neut or neut in _unsup_neuts_s2:
                 continue
             _sweep_candidates.append((expr, dict(base_sett, neutralization=neut)))
         for dec in STAGE2_DECAYS:
             if dec == base_decay:
                 continue
             if low_turnover and dec > base_decay:
+                continue
+            if _is_d0_s2 and int(dec) > 4:
                 continue
             _sweep_candidates.append((expr, dict(base_sett, decay=dec)))
         for trunc in STAGE2_TRUNCATIONS:
@@ -1663,7 +1685,7 @@ class TwoStageAlphaFunnel:
                         )
                     except Exception as _silent_exc:
                         _logger.debug("Suppressed %s at two_stage_funnel.py:1654: %s", type(_silent_exc).__name__, _silent_exc)
-                if contains_locked_above_gold_operator(c_expr) or not lint_fastexpr(c_expr, _c_sett).get("ok", False):
+                if contains_locked_above_gold_operator(c_expr) or not lint_fastexpr(c_expr, _c_sett, consultant_mode=_cons_s2).get("ok", False):
                     continue
                 sh = _sim_hash(c_expr, _c_sett)
                 if self._is_tried(conn, sh):
@@ -1716,7 +1738,7 @@ class TwoStageAlphaFunnel:
         with self._connect() as conn:
             for expr in synergy_exprs:
                 sett = dict(self.base_settings)
-                if contains_locked_above_gold_operator(expr) or not lint_fastexpr(expr, sett).get("ok", False):
+                if contains_locked_above_gold_operator(expr) or not lint_fastexpr(expr, sett, consultant_mode=is_consultant_mode()).get("ok", False):
                     continue
                 sh = _sim_hash(expr, sett)
                 if self._is_tried(conn, sh):
@@ -1838,7 +1860,7 @@ class TwoStageAlphaFunnel:
                 if self._is_repelled_by_reference(s_expr, submitted_skels, failure_toks):
                     self._mark_tried(conn, sh_e, s_expr, s_sett, "REPELLED", s_ds)
                     continue
-                if not lint_fastexpr(s_expr, s_sett).get("ok", False):
+                if not lint_fastexpr(s_expr, s_sett, consultant_mode=is_cons).get("ok", False):
                     self._mark_tried(conn, sh_e, s_expr, s_sett, "LINT_BLOCKED", s_ds)
                     continue
                 self._mark_tried(conn, sh_e, s_expr, s_sett, "STAGE1_ECON", s_ds)
@@ -1942,7 +1964,7 @@ class TwoStageAlphaFunnel:
                         if _mm_ft < _mm_cut_ft:
                             self._mark_tried(conn, _fsh, _fexpr, _fsett, "REPELLED_MINMAX", str(_ft_ds))
                             continue
-                        if contains_locked_above_gold_operator(_fexpr) or not lint_fastexpr(_fexpr, _fsett).get("ok", False):
+                        if contains_locked_above_gold_operator(_fexpr) or not lint_fastexpr(_fexpr, _fsett, consultant_mode=is_cons).get("ok", False):
                             self._mark_tried(conn, _fsh, _fexpr, _fsett, "LINT_BLOCKED", str(_ft_ds))
                             continue
                         self._mark_tried(conn, _fsh, _fexpr, _fsett, str(_fc.get("track") or "STAGE1_P99"), str(_ft_ds))
@@ -3101,7 +3123,7 @@ LOCKED_ABOVE_GOLD_OPERATORS: frozenset[str] = frozenset({
 def contains_locked_above_gold_operator(expression: str) -> bool:
     """Return True if expression uses an Expert/Master-locked operator on a Gold account."""
     import re as _re
-    tokens = set(_re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", str(expression or "")))
+    tokens = {t.lower() for t in _re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", str(expression or ""))}
     return bool(tokens & LOCKED_ABOVE_GOLD_OPERATORS)
 
 

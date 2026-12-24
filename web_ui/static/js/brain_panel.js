@@ -72,8 +72,20 @@ export async function loadBrainForensics() {
     }
     const surTag = sur.active ? `Surrogate: ON (${surParts.join(' · ')})` : 'Surrogate: OFF';
     const evqTag = `EVQ=${srm.ev_queue_pending ?? 0} (${Number(srm.ev_queue_drain_per_hour ?? 0).toFixed(1)}/hr) · SuperAlpha=${srm.superalpha_ready_count ?? 0}群/${srm.superalpha_baskets_count ?? 0}籃 · CB_open=${srm.circuit_breaker_open_count ?? 0}`;
+    const cooledRd = Array.isArray(cfb.cooled_down_region_delays) && cfb.cooled_down_region_delays.length > 0
+      ? cfb.cooled_down_region_delays
+      : (Array.isArray(cfb.cooled_down_regions) ? cfb.cooled_down_regions : []);
+    const d0Ex = cfb.usa_d0_exempt_from_cooldown ? ' (D0豁免)' : '';
+    const coolTag = cooledRd.length > 0 ? ` · 冷卻: ${cooledRd.slice(0, 4).join(',')}${d0Ex}` : '';
+    const ws = cfb.whitespace_discovery && typeof cfb.whitespace_discovery === 'object' ? cfb.whitespace_discovery : {};
+    let wsTag = '';
+    if (ws.skipped && String(ws.reason || '') === 'EVQ_SUFFICIENT') {
+      wsTag = ` · 空白EVQ充足(${Number(ws.evq_pending_before ?? 0)}筆)`;
+    } else if (ws.enqueued !== null && ws.enqueued !== undefined) {
+      wsTag = ` · 空白補血 ${Number(ws.enqueued)}筆`;
+    }
     const zeroAlert = d.daily_accepted_zero_alert ? ' · ⚠️ 今日錄取為 0' : '';
-    setText('brainForensicsMeta', `Pyramid ${d.pyramid_filled ?? 0}/${d.pyramid_total ?? 31} · ${surTag} · ${evqTag}${zeroAlert} · ${d.updated_at_taipei || ''}`);
+    setText('brainForensicsMeta', `Pyramid ${d.pyramid_filled ?? 0}/${d.pyramid_total ?? 31} · ${surTag} · ${evqTag}${coolTag}${wsTag}${zeroAlert} · ${d.updated_at_taipei || ''}`);
 
     const matBox = document.getElementById('brainPyramidMatrix');
     if (matBox) {

@@ -939,16 +939,165 @@ def _format_brain_earnings_lines(earnings: dict[str, Any]) -> list[str]:
     return lines
 
 
-def _load_status_snapshot(root: Path, state_dir: Path | None, filename: str) -> dict[str, Any]:
-    candidates = []
+def _resolve_freshest_snapshot_path(
+    root: Path,
+    state_dir: Path | None,
+    filename: str,
+    *,
+    require_nonempty_json: bool = False,
+) -> Path | None:
+    candidates: list[Path] = []
     if state_dir is not None:
         candidates.append(state_dir / filename)
     candidates.extend([root / "data_persistence" / filename, root / filename])
-    for cand in candidates:
-        data = _load_json_safe(cand)
-        if data:
-            return data
-    return {}
+    best: tuple[float, int, Path] | None = None
+    for idx, cand in enumerate(candidates):
+        if not cand.is_file():
+            continue
+        if require_nonempty_json and not _load_json_safe(cand):
+            continue
+        try:
+            mt = float(cand.stat().st_mtime)
+        except OSError:
+            mt = 0.0
+        cur = (mt, -idx, cand)
+        if best is None or (cur[0], cur[1]) > (best[0], best[1]):
+            best = cur
+    return best[2] if best is not None else None
+
+
+def _load_status_snapshot(root: Path, state_dir: Path | None, filename: str) -> dict[str, Any]:
+    freshest = _resolve_freshest_snapshot_path(
+        root,
+        state_dir,
+        filename,
+        require_nonempty_json=True,
+    )
+    if freshest is None:
+        return {}
+    return _load_json_safe(freshest)
+
+
+_POSITION_DUST_NOTIONAL_USDT = 1.0
+
+
+def _position_notional_usdt(pos: dict[str, Any]) -> tuple[float, float]:
+    sz = 0.0
+    try:
+        sz_raw = float(pos.get("size") or pos.get("contracts") or 0.0)
+        if math.isfinite(sz_raw):
+            sz = abs(sz_raw)
+    except (TypeError, ValueError):
+        sz = 0.0
+    nv = 0.0
+    try:
+        nv_raw = float(pos.get("notional") or 0.0)
+        if math.isfinite(nv_raw):
+            nv = abs(nv_raw)
+    except (TypeError, ValueError):
+        nv = 0.0
+    if nv <= 0.0:
+        try:
+            px_raw = float(pos.get("mark_price") or pos.get("entry_price") or 0.0)
+            if math.isfinite(px_raw):
+                nv = abs(sz * px_raw)
+        except (TypeError, ValueError):
+            nv = 0.0
+    return nv, sz
+
+
+def _summarize_open_positions(open_pos: Any) -> tuple[list[dict[str, Any]], int, int, float]:
+    active_positions: list[dict[str, Any]] = []
+    dust_cnt = 0
+    gross_notional = 0.0
+    if not isinstance(open_pos, list):
+        return active_positions, 0, 0, 0.0
+    for op in open_pos:
+        if not isinstance(op, dict):
+            continue
+        nv, sz = _position_notional_usdt(op)
+        gross_notional += nv
+        if nv >= _POSITION_DUST_NOTIONAL_USDT:
+            active_positions.append(op)
+        elif sz > 0.0 or nv > 0.0:
+            dust_cnt += 1
+    return active_positions, len(active_positions), dust_cnt, gross_notional
+
+
+def _filter_consultant_elites(brain_pending: dict[str, Any]) -> list[dict[str, Any]]:
+    if not isinstance(brain_pending, dict):
+        return []
+    mstats = brain_pending.get("miner_stats") if isinstance(brain_pending.get("miner_stats"), dict) else {}
+    lfs = mstats.get("last_flush_summary") if isinstance(mstats.get("last_flush_summary"), dict) else {}
+    lfs_dbg = lfs.get("debug") if isinstance(lfs.get("debug"), dict) else {}
+    try:
+        attempted_zero = int(float(lfs.get("attempted") or 0)) == 0
+    except (TypeError, ValueError):
+        attempted_zero = True
+    if str(lfs_dbg.get("stage") or "") == "VIABLE_EMPTY" and attempted_zero:
+        return []
+    p_list = brain_pending.get("pending_alphas") if isinstance(brain_pending.get("pending_alphas"), list) else []
+    elites: list[dict[str, Any]] = []
+    for it in p_list:
+        if not isinstance(it, dict):
+            continue
+        if bool(it.get("corr_blocked")):
+            continue
+        corr_blocked = False
+        for ck in ("prod_correlation", "self_correlation", "local_self_correlation"):
+            cv = it.get(ck)
+            if cv is not None:
+                try:
+                    cvf = float(cv)
+                    if math.isfinite(cvf) and abs(cvf) >= 0.68:
+                        corr_blocked = True
+                        break
+                except (TypeError, ValueError):
+                    pass
+        if corr_blocked:
+            continue
+        try:
+            sh = float(it.get("sharpe") or 0.0)
+            ft = float(it.get("fitness") or 0.0)
+            if math.isfinite(sh) and math.isfinite(ft) and sh >= 1.58 and ft >= 1.0:
+                elites.append(it)
+        except (TypeError, ValueError):
+            continue
+    def _sort_key(row: dict[str, Any]) -> tuple[float, float, float]:
+        vals: list[float] = []
+        for k in ("score", "fitness", "sharpe"):
+            try:
+                fv = float(row.get(k) or 0.0)
+                vals.append(fv if math.isfinite(fv) else 0.0)
+            except (TypeError, ValueError):
+                vals.append(0.0)
+        return (vals[0], vals[1], vals[2])
+    elites.sort(key=_sort_key, reverse=True)
+    return elites
+
+
+def _append_recent_notices_preserving_overflow(msg: str, state_dir: Path, *, limit: int = 3) -> str:
+    notices = pop_pending_line_notices(state_dir)
+    if not notices:
+        return msg
+    shown = notices[-limit:]
+    overflow = notices[:-limit] if len(notices) > limit else []
+    if overflow:
+        np = state_dir / "line_pending_notices.json"
+        cur = _load_json_safe(np)
+        existing = [x for x in (cur.get("notices") or []) if isinstance(x, dict)]
+        merged = (overflow + existing)[-50:]
+        _write_json_atomic(
+            np,
+            {
+                "notices": merged,
+                "updated_at_taipei": datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00"),
+            },
+        )
+    extra = [f"🔔 [{it.get('at', '')}] {it.get('text', '')}" for it in shown]
+    if overflow:
+        extra.append(f"📬 另有 {len(overflow)} 則較舊通知已保留，請點「領取通知」查看")
+    return msg + "\n\n" + "\n".join(extra)
 
 
 def _load_labs_bridge_summary(root: Path) -> dict[str, Any]:
@@ -1083,8 +1232,8 @@ def _get_master_pool_pending_total(proj_root: Path, state_dir: Path) -> int:
 def _build_four_service_lights(proj_root: Path, state_dir: Path) -> dict[str, bool]:
     miner_up = bool(_is_brain_miner_running())
     if not miner_up:
-        pend_p = proj_root / "data_persistence" / "brain_pending_status.json"
-        if pend_p.is_file():
+        pend_p = _resolve_freshest_snapshot_path(proj_root, state_dir, "brain_pending_status.json")
+        if pend_p is not None:
             try:
                 miner_up = (time.time() - pend_p.stat().st_mtime) <= 900.0
             except OSError:
@@ -1108,7 +1257,7 @@ def _build_zero_quota_inbox_reply(proj_root: Path, state_dir: Path) -> str:
             f"Miner {'🟢' if lights['miner'] else '🔴'}｜"
             f"Crypto {'🟢' if lights['crypto'] else '🔴'}｜"
             f"Webhook {'🟢' if lights['webhook'] else '🔴'}｜"
-            f"WebUI {'🟢' if lights['webui'] else '🔴'}"
+            f"WebUI {'🟢' if lights['webui'] else '⚪停用'}"
         )
         pool_cnt = _get_master_pool_pending_total(proj_root, state_dir)
         return (
@@ -1148,9 +1297,10 @@ def _build_zero_quota_inbox_reply(proj_root: Path, state_dir: Path) -> str:
 def _build_service_health_report(proj_root: Path, state_dir: Path) -> str:
     now_tpe = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M UTC+8")
     lights = _build_four_service_lights(proj_root, state_dir)
-    dp = proj_root / "data_persistence"
-    brain_age = _format_staleness_min(dp / "brain_pending_status.json")
-    crypto_age = _format_staleness_min(dp / "crypto_bot_heartbeat.json")
+    brain_p = _resolve_freshest_snapshot_path(proj_root, state_dir, "brain_pending_status.json")
+    crypto_p = _resolve_freshest_snapshot_path(proj_root, state_dir, "crypto_bot_heartbeat.json")
+    brain_age = _format_staleness_min(brain_p) if brain_p is not None else "缺失"
+    crypto_age = _format_staleness_min(crypto_p) if crypto_p is not None else "缺失"
     cool = _is_auth_cooldown_active(state_dir)
     cool_str = f"冷卻至 {cool}" if cool else "無冷卻"
     pnl = _load_status_snapshot(proj_root, state_dir, "crypto_pnl_status.json")
@@ -1158,16 +1308,7 @@ def _build_service_health_report(proj_root: Path, state_dir: Path) -> str:
     ex = pnl.get("exchange") if isinstance(pnl.get("exchange"), dict) else {}
     eq = ex.get("total_equity_usdt") or hb.get("total_equity_usdt")
     open_pos = ex.get("open_positions") if isinstance(ex.get("open_positions"), list) else []
-    notional = 0.0
-    for p in open_pos:
-        if isinstance(p, dict):
-            try:
-                nv = abs(float(p.get("notional") or 0.0))
-                if nv <= 0.0:
-                    nv = abs(float(p.get("size") or p.get("contracts") or 0.0) * float(p.get("mark_price") or p.get("entry_price") or 0.0))
-                notional += nv
-            except (TypeError, ValueError):
-                continue
+    _, pos_cnt, dust_cnt, notional = _summarize_open_positions(open_pos)
     if notional <= 0.0 and isinstance(hb.get("symbols"), list):
         for s in hb["symbols"]:
             if isinstance(s, dict):
@@ -1182,16 +1323,16 @@ def _build_service_health_report(proj_root: Path, state_dir: Path) -> str:
             lev_str = f"{notional / eq_f:.2f}x"
     except (TypeError, ValueError):
         lev_str = "N/A"
-    pos_cnt = len(open_pos)
+    dust_tag = f"(+{dust_cnt}碎倉)" if dust_cnt > 0 else ""
     pool_cnt = _get_master_pool_pending_total(proj_root, state_dir)
     return "\n".join([
         f"🩺 4 大服務體檢 ({now_tpe})",
         f"• Quant_BrainMiner：{'🟢 運行中' if lights['miner'] else '🔴 未運行'}（pending 延遲 {brain_age}）",
         f"• Quant_CryptoBot：{'🟢 運行中' if lights['crypto'] else '🔴 未運行'}（heartbeat 延遲 {crypto_age}）",
         f"• Quant_LineWebhook：{'🟢 運行中' if lights['webhook'] else '🔴 未運行'}",
-        f"• Quant_WebUI：{'🟢 運行中' if lights['webui'] else '🔴 未運行'}",
+        f"• Quant_WebUI：{'🟢 運行中' if lights['webui'] else '⚪ 已停用（依設定關閉）'}",
         f"• BRAIN Auth：{cool_str}",
-        f"• Crypto 槓桿/持倉：{lev_str}｜{pos_cnt} 筆（名義 {notional:,.0f} USDT）",
+        f"• Crypto 槓桿/持倉：{lev_str}｜{pos_cnt} 筆{dust_tag}（名義 {notional:,.0f} USDT）",
         f"• AI 彈藥庫待測：{pool_cnt:,} 支",
         "• 指令：「重啟服務 <miner|crypto|webhook|webui|all>」",
     ])
@@ -1225,6 +1366,8 @@ def _trigger_targeted_service_restart(target: str, proj_root: Path, state_dir: P
     task_name = task_map.get(t)
     if not task_name:
         return False, "⚠️ 未知服務名稱，可用：miner / crypto / webhook / webui / all。"
+    if task_name == "Quant_WebUI":
+        return False, "ℹ️ Quant_WebUI 已依設定永久停用，平常用不到不再啟動。"
     if os.name != "nt":
         return True, f"🔄 已接受重啟請求：{task_name}（非 Windows 模擬環境）。"
     try:
@@ -1313,7 +1456,7 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
     )
 
 
-_P219_STAT_KEYS = ("batches", "mined", "completed", "seeds_promoted", "accepted", "failed")
+_P219_STAT_KEYS = ("batches", "mined", "completed", "seeds_promoted", "accepted", "failed", "quota_free_sims")
 
 
 def _resolve_brain_report_reset_hour() -> int:
@@ -1618,7 +1761,7 @@ def _build_report_glossary() -> str:
         "📖 收益報表詳細說明\n"
         "• BRAIN 累計收益：WorldQuant 顧問分潤總額（Base＝每日基礎分潤；Other＝競賽與額外獎金）。\n"
         f"• BRAIN 今日挖礦：當日（台北 {_rh:02d}:00 自動重計）跨重啟累計的進度——批次（送出批數）、挖（模擬總數）、完（成功回傳數）、晉級（通過初篩進二階）、錄取（達標入庫）、敗（語法或系統失敗）；Pending 待送出池不歸零。\n"
-        "• BRAIN Pending：待送審池總數（可送菁英＝Sharpe≥1.58 且 Fitness≥1.00；舊庫存＝較舊低階候選）。\n"
+        "• BRAIN Pending：待送審池總數（可送菁英＝Sharpe≥1.58 且 Fitness≥1.00；舊庫存＝未達 Regular 門檻之 Power Pool／低階候選）。\n"
         f"• BRAIN 已提交｜今日送出數量：正式通過並計酬的總 Alpha 數，以及今天（台北 {_rh:02d}:00 美東日切重置）已送出數量與每日上限。\n"
         "• Crypto 權益：加密貨幣帳戶總淨值（Cycle＝巡檢輪數；本輪＝本次啟動後的淨值浮動）。\n"
         "• Crypto 可用餘額：尚未佔用保證金的閒置資金；括號內為持倉筆數、名義倉位與實際槓桿倍數。\n"
@@ -1635,17 +1778,7 @@ def _build_positions_and_elites_report(root: Path, state_dir: Path | None = None
     exch = crypto_st.get("exchange") or {}
     open_pos = exch.get("open_positions") if isinstance(exch.get("open_positions"), list) else []
     pos_lines: list[str] = []
-    _active_open_pos: list[dict[str, Any]] = []
-    for op in open_pos:
-        if not isinstance(op, dict):
-            continue
-        try:
-            _sz = abs(float(op.get("size") or op.get("contracts") or 0.0))
-            _px = float(op.get("mark_price") or op.get("entry_price") or 0.0)
-            if _sz * _px >= 1.0:
-                _active_open_pos.append(op)
-        except (TypeError, ValueError):
-            continue
+    _active_open_pos, _active_pos_cnt, _dust_pos_cnt, _ = _summarize_open_positions(open_pos)
     if _active_open_pos:
         for op in _active_open_pos[:10]:
             sym = str(op.get("symbol") or "?").replace(":USDT", "")
@@ -1661,19 +1794,7 @@ def _build_positions_and_elites_report(root: Path, state_dir: Path | None = None
     else:
         pos_lines.append("  - 目前空手待機（無有效持倉）")
 
-    p_list = brain_pending.get("pending_alphas") if isinstance(brain_pending.get("pending_alphas"), list) else []
-    elites = []
-    for it in p_list:
-        if not isinstance(it, dict):
-            continue
-        try:
-            sh = float(it.get("sharpe") or 0.0)
-            ft = float(it.get("fitness") or 0.0)
-            if sh >= 1.58 and ft >= 1.0:
-                elites.append(it)
-        except (TypeError, ValueError):
-            continue
-    elites.sort(key=lambda x: float(x.get("score") or 0.0), reverse=True)
+    elites = _filter_consultant_elites(brain_pending)
     elite_lines: list[str] = []
     if elites:
         for it in elites[:5]:
@@ -1689,9 +1810,10 @@ def _build_positions_and_elites_report(root: Path, state_dir: Path | None = None
     tot_upnl = exch.get("unrealized_pnl_usdt", "?")
     today_sub = _load_today_brain_submissions(root, state_dir)
     today_lines = _format_today_submissions_lines(today_sub)
+    _dust_tag = f"(+{_dust_pos_cnt}碎倉)" if _dust_pos_cnt > 0 else ""
     return (
         f"📌 持倉與菁英明細 ({now_tpe} UTC+8)\n"
-        f"🪙 Crypto 持倉（共 {len(open_pos)} 筆｜浮盈 {tot_upnl} USDT）\n"
+        f"🪙 Crypto 持倉（共 {_active_pos_cnt} 筆{_dust_tag}｜浮盈 {tot_upnl} USDT）\n"
         + "\n".join(pos_lines)
         + f"\n\n📤 今日已提交（{today_sub['quota_day']} 美東｜{today_sub['count']}/{today_sub['daily_cap']} 支）\n"
         + "\n".join(today_lines)
@@ -1876,6 +1998,16 @@ def _format_cloud_ai_pool_line(summary: dict[str, int]) -> str:
     )
 
 
+def _num_or(_val: Any, _default: float = 0.0) -> float:
+    try:
+        if _val is None or isinstance(_val, bool):
+            return _default
+        _fv = float(_val)
+        return _fv if math.isfinite(_fv) else _default
+    except (TypeError, ValueError):
+        return _default
+
+
 def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     now_tpe = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M")
     brain_pending = _load_status_snapshot(root, state_dir, "brain_pending_status.json")
@@ -1890,33 +2022,7 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
 
     p_list = brain_pending.get("pending_alphas")
     p_total = brain_pending.get("pending_count", len(p_list) if isinstance(p_list, list) else "?")
-    _lfs = mstats.get("last_flush_summary") if isinstance(mstats.get("last_flush_summary"), dict) else {}
-    _lfs_dbg = _lfs.get("debug") if isinstance(_lfs.get("debug"), dict) else {}
-    _viable_empty = str(_lfs_dbg.get("stage") or "") == "VIABLE_EMPTY" and int(_lfs.get("attempted") or 0) == 0
-    p_consult = 0
-    if isinstance(p_list, list) and not _viable_empty:
-        for _it in p_list:
-            if not isinstance(_it, dict):
-                continue
-            if bool(_it.get("corr_blocked")):
-                continue
-            _c_blocked = False
-            for _ck in ("prod_correlation", "self_correlation", "local_self_correlation"):
-                _cv = _it.get(_ck)
-                if _cv is not None:
-                    try:
-                        if abs(float(_cv)) >= 0.68:
-                            _c_blocked = True
-                            break
-                    except (TypeError, ValueError):
-                        pass
-            if _c_blocked:
-                continue
-            try:
-                if float(_it.get("sharpe") or 0.0) >= 1.58 and float(_it.get("fitness") or 0.0) >= 1.0:
-                    p_consult += 1
-            except (TypeError, ValueError):
-                continue
+    p_consult = len(_filter_consultant_elites(brain_pending))
     pending_str = f"{p_total}（可送菁英 {p_consult} / 舊庫存 {max(0, int(p_total) - p_consult)}）" if isinstance(p_total, int) and isinstance(p_list, list) else str(p_total)
 
     _upd_full = str(brain_pending.get("updated_at_taipei") or "")
@@ -1929,10 +2035,12 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     m_seeds = _cum_tot.get("seeds_promoted", mstats.get("seeds_promoted", "?"))
     m_acc = _cum_tot.get("accepted", mstats.get("accepted", "?"))
     m_fail = _cum_tot.get("failed", mstats.get("failed", "?"))
+    m_qf = _cum_tot.get("quota_free_sims", mstats.get("quota_free_sims", 0))
     m_upd = _upd_full[11:16]
     m_err = str(mstats.get("last_batch_error") or "").strip()
     _start_tag = f"（自 {_cum_start} 起）" if _cum_start else ""
-    miner_line = f"• BRAIN 今日挖礦{_start_tag}：批次 {m_batches}｜挖 {m_mined} / 完 {m_comp} / 晉級 {m_seeds} / 錄取 {m_acc} / 敗 {m_fail}"
+    _qf_tag = f"（含免費 {m_qf} 支）" if isinstance(m_qf, int) and m_qf > 0 else ""
+    miner_line = f"• BRAIN 今日挖礦{_start_tag}：批次 {m_batches}｜挖 {m_mined} / 完 {m_comp} / 晉級 {m_seeds} / 錄取 {m_acc} / 敗 {m_fail}{_qf_tag}"
     if m_upd:
         miner_line += f"（更新 {m_upd}）"
     if m_err:
@@ -1943,23 +2051,7 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     _pf_today = _load_today_brain_submissions(root, state_dir)
 
     open_pos = exch.get("open_positions")
-    pos_cnt = 0
-    dust_cnt = 0
-    gross_notional = 0.0
-    if isinstance(open_pos, list):
-        for _op in open_pos:
-            if isinstance(_op, dict):
-                try:
-                    _sz = abs(float(_op.get("size") or _op.get("contracts") or 0.0))
-                    _px = float(_op.get("mark_price") or _op.get("entry_price") or 0.0)
-                    _notional = _sz * _px
-                    gross_notional += _notional
-                    if _notional >= 1.0:
-                        pos_cnt += 1
-                    elif _sz > 0.0:
-                        dust_cnt += 1
-                except Exception as _srm_exc:
-                    _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 1930, _srm_exc)
+    _, pos_cnt, dust_cnt, gross_notional = _summarize_open_positions(open_pos)
     try:
         _eq_val = float(exch.get("total_equity_usdt") or 0.0)
     except Exception:
@@ -1982,30 +2074,40 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     hb_str = f"Cycle {hb_cyc}" + (f"｜本輪 {float(hb_pnl):+.2f} USDT" if isinstance(hb_pnl, (int, float)) else "")
 
     _ex_inc = exch.get("exchange_income") if isinstance(exch.get("exchange_income"), dict) else {}
-    def _num_or(_val: Any, _default: float = 0.0) -> float:
-        try:
-            if _val is None or isinstance(_val, bool):
-                return _default
-            _fv = float(_val)
-            return _fv if math.isfinite(_fv) else _default
-        except (TypeError, ValueError):
-            return _default
     if int(_num_or(_ex_inc.get("records_count"), 0.0)) > 0 and _ex_inc.get("net_income_usdt") is not None:
         _net_inc = _num_or(_ex_inc.get("net_income_usdt"), 0.0)
         _comm = abs(_num_or(_ex_inc.get("commission_usdt"), 0.0))
         _fund = _num_or(_ex_inc.get("funding_fee_usdt"), 0.0)
         _sq_pnl = _num_or(sq.get("realized_pnl_usdt"), 0.0)
+        _sq_adj = _num_or(sq.get("reconciliation_adjustment_usdt"), 0.0)
+        if abs(_sq_adj) >= 0.01:
+            _sq_line = (
+                f"• Crypto 本地記帳淨損益：{_sq_pnl + _sq_adj:+.2f} USDT"
+                f"（原始 {_sq_pnl:+.2f} / 對帳調整 {_sq_adj:+.2f}｜{sq.get('total_closes', 0)} 筆/勝率 {sq.get('win_rate_pct', 0.0)}%｜手續費 {_num_or(sq.get('total_fees_usdt'), 0.0):.2f}）"
+            )
+        else:
+            _sq_line = (
+                f"• Crypto 本地記帳淨損益：{_sq_pnl:+.2f} USDT"
+                f"（{sq.get('total_closes', 0)} 筆/勝率 {sq.get('win_rate_pct', 0.0)}%｜手續費 {_num_or(sq.get('total_fees_usdt'), 0.0):.2f}）"
+            )
         crypto_pnl_block = (
             f"• Crypto 已實現淨損益：{_net_inc:+.2f} USDT"
             f"（交易所近 {int(_num_or(_ex_inc.get('records_count'), 0.0))} 筆｜手續費 {_comm:.2f}｜資費 {_fund:+.2f}）\n"
-            f"• Crypto 本地記帳淨損益：{_sq_pnl:+.2f} USDT"
-            f"（{sq.get('total_closes', 0)} 筆/勝率 {sq.get('win_rate_pct', 0.0)}%｜手續費 {_num_or(sq.get('total_fees_usdt'), 0.0):.2f}）"
+            + _sq_line
         )
     else:
-        crypto_pnl_block = (
-            f"• Crypto 已實現損益：{_num_or(sq.get('realized_pnl_usdt'), 0.0):+.2f} USDT"
-            f"（勝率 {sq.get('win_rate_pct', 0.0)}% / {sq.get('total_closes', 0)} 筆｜手續費 {_num_or(sq.get('total_fees_usdt'), 0.0):.2f}）"
-        )
+        _sq_pnl_e = _num_or(sq.get("realized_pnl_usdt"), 0.0)
+        _sq_adj_e = _num_or(sq.get("reconciliation_adjustment_usdt"), 0.0)
+        if abs(_sq_adj_e) >= 0.01:
+            crypto_pnl_block = (
+                f"• Crypto 已實現損益：{_sq_pnl_e + _sq_adj_e:+.2f} USDT"
+                f"（原始 {_sq_pnl_e:+.2f} / 對帳調整 {_sq_adj_e:+.2f}｜勝率 {sq.get('win_rate_pct', 0.0)}% / {sq.get('total_closes', 0)} 筆｜手續費 {_num_or(sq.get('total_fees_usdt'), 0.0):.2f}）"
+            )
+        else:
+            crypto_pnl_block = (
+                f"• Crypto 已實現損益：{_sq_pnl_e:+.2f} USDT"
+                f"（勝率 {sq.get('win_rate_pct', 0.0)}% / {sq.get('total_closes', 0)} 筆｜手續費 {_num_or(sq.get('total_fees_usdt'), 0.0):.2f}）"
+            )
 
     brain_earn = fetch_brain_earnings_summary(state_dir=state_dir, allow_network=(state_dir is not None))
     earn_block = "\n".join(_format_brain_earnings_lines(brain_earn))
@@ -2118,49 +2220,66 @@ def _build_deep_diagnostic_report(root: Path, state_dir: Path) -> str:
 
     fb_line = ""
     try:
-        fb_p = root / "data_persistence" / "continuous_feedback_state.json"
-        if fb_p.is_file():
-            fb_raw = json.loads(fb_p.read_text(encoding="utf-8", errors="ignore"))
-            if isinstance(fb_raw, dict):
-                fb_b = fb_raw.get("brain") if isinstance(fb_raw.get("brain"), dict) else {}
-                fb_c = fb_raw.get("crypto") if isinstance(fb_raw.get("crypto"), dict) else {}
-                fb_parts: list[str] = []
-                r_thr = fb_b.get("recommended_corr_threshold")
-                c_auc = fb_b.get("corr_auc")
-                p_auc = fb_b.get("pass_auc")
-                c_rec = fb_b.get("val_corr_recall")
-                c_ece = fb_b.get("corr_ece")
-                if r_thr is not None:
-                    auc_bits: list[str] = []
-                    if p_auc is not None:
-                        auc_bits.append(f"pAUC {float(p_auc):.3f}")
-                    if c_auc is not None:
-                        auc_bits.append(f"corrAUC {float(c_auc):.3f}")
-                    if c_rec is not None:
-                        auc_bits.append(f"rec {float(c_rec):.2f}")
-                    if c_ece is not None:
-                        auc_bits.append(f"ECE {float(c_ece):.3f}")
-                    auc_txt = f" ({' / '.join(auc_bits)})" if auc_bits else ""
-                    fb_parts.append(f"Surrogate thr={float(r_thr):.2f}{auc_txt}")
-                hrp_w = fb_c.get("hrp_weights") if isinstance(fb_c.get("hrp_weights"), dict) else {}
-                if hrp_w:
-                    hrp_txt = "/".join(f"{k.split('/')[0]} {float(v)*100:.0f}%" for k, v in sorted(hrp_w.items()))
-                    vr_val = fb_c.get("vol_regime_scale")
-                    vr_txt = f" VR={float(vr_val):.2f}x" if vr_val is not None else ""
-                    fb_parts.append(f"HRP {hrp_txt}{vr_txt}")
-                cooled = [str(r) for r in (fb_b.get("cooled_down_regions") or []) if str(r).strip()]
-                if cooled:
-                    fb_parts.append(f"冷卻 {','.join(cooled[:4])}")
-                raw_mults = fb_c.get("symbol_risk_multipliers") if isinstance(fb_c.get("symbol_risk_multipliers"), dict) else {}
-                act_mults = [
-                    f"{k}={float(v):.2f}x"
-                    for k, v in sorted(raw_mults.items())
-                    if isinstance(v, (int, float)) and abs(float(v) - 1.0) > 1e-4
-                ]
-                if act_mults:
-                    fb_parts.append(f"風控乘數 {' / '.join(act_mults[:4])}")
-                if fb_parts:
-                    fb_line = f"\n• 持續回饋：{'｜'.join(fb_parts)}"
+        fb_raw = _load_status_snapshot(root, state_dir, "continuous_feedback_state.json")
+        if isinstance(fb_raw, dict) and fb_raw:
+            fb_b = fb_raw.get("brain") if isinstance(fb_raw.get("brain"), dict) else {}
+            fb_c = fb_raw.get("crypto") if isinstance(fb_raw.get("crypto"), dict) else {}
+            fb_parts: list[str] = []
+            r_thr = fb_b.get("recommended_corr_threshold")
+            c_auc = fb_b.get("corr_auc")
+            p_auc = fb_b.get("pass_auc")
+            c_rec = fb_b.get("val_corr_recall")
+            c_ece = fb_b.get("corr_ece")
+            auc_bits: list[str] = []
+            if p_auc is not None:
+                auc_bits.append(f"pAUC {_num_or(p_auc, 0.0):.3f}")
+            if c_auc is not None:
+                auc_bits.append(f"corrAUC {_num_or(c_auc, 0.0):.3f}")
+            if c_rec is not None:
+                auc_bits.append(f"rec {_num_or(c_rec, 0.0):.2f}")
+            if c_ece is not None:
+                auc_bits.append(f"ECE {_num_or(c_ece, 0.0):.3f}")
+            if r_thr is not None or auc_bits:
+                auc_txt = f" ({' / '.join(auc_bits)})" if auc_bits else ""
+                thr_txt = f"thr={_num_or(r_thr, 0.0):.2f}" if r_thr is not None else "thr=N/A"
+                fb_parts.append(f"Surrogate {thr_txt}{auc_txt}")
+            hrp_w = fb_c.get("hrp_weights") if isinstance(fb_c.get("hrp_weights"), dict) else {}
+            if hrp_w:
+                hrp_txt = "/".join(f"{k.split('/')[0]} {_num_or(v, 0.0)*100:.0f}%" for k, v in sorted(hrp_w.items()))
+                vr_val = fb_c.get("vol_regime_scale")
+                vr_txt = f" VR={_num_or(vr_val, 1.0):.2f}x" if vr_val is not None else ""
+                fb_parts.append(f"HRP {hrp_txt}{vr_txt}")
+            l3_sh = fb_c.get("leg3_shadow") if isinstance(fb_c.get("leg3_shadow"), dict) else {}
+            if l3_sh:
+                _b_sh = l3_sh.get("B_cs_momentum_reversal_1d_c0") if isinstance(l3_sh.get("B_cs_momentum_reversal_1d_c0"), dict) else {}
+                _c_sh = l3_sh.get("C_btc_resid_momentum_1d_c1") if isinstance(l3_sh.get("C_btc_resid_momentum_1d_c1"), dict) else {}
+                if _b_sh or _c_sh:
+                    fb_parts.append(
+                        f"[SHADOW] Leg3 B Sh={_num_or(_b_sh.get('m4_sharpe'), 0.0):.2f} / C Sh={_num_or(_c_sh.get('m4_sharpe'), 0.0):.2f}"
+                    )
+            cooled_rd = [str(r) for r in (fb_b.get("cooled_down_region_delays") or []) if str(r).strip()]
+            cooled = cooled_rd or [str(r) for r in (fb_b.get("cooled_down_regions") or []) if str(r).strip()]
+            if cooled:
+                _d0_ex = " (D0豁免)" if bool(fb_b.get("usa_d0_exempt_from_cooldown", False)) else ""
+                fb_parts.append(f"冷卻 {','.join(cooled[:4])}{_d0_ex}")
+            ws_fb = fb_b.get("whitespace_discovery") if isinstance(fb_b.get("whitespace_discovery"), dict) else {}
+            if ws_fb:
+                if bool(ws_fb.get("skipped")) and str(ws_fb.get("reason") or "") == "EVQ_SUFFICIENT":
+                    ws_pend = int(_num_or(ws_fb.get("evq_pending_before"), 0))
+                    fb_parts.append(f"空白EVQ充足({ws_pend}筆)")
+                elif ws_fb.get("enqueued") is not None:
+                    ws_enq = int(_num_or(ws_fb.get("enqueued"), 0))
+                    fb_parts.append(f"空白補血 {ws_enq}筆")
+            raw_mults = fb_c.get("symbol_risk_multipliers") if isinstance(fb_c.get("symbol_risk_multipliers"), dict) else {}
+            act_mults = [
+                f"{k}={float(v):.2f}x"
+                for k, v in sorted(raw_mults.items())
+                if isinstance(v, (int, float)) and abs(float(v) - 1.0) > 1e-4
+            ]
+            if act_mults:
+                fb_parts.append(f"風控乘數 {' / '.join(act_mults[:4])}")
+            if fb_parts:
+                fb_line = f"\n• 持續回饋：{'｜'.join(fb_parts)}"
     except Exception as _fb_exc:
         _logger.debug("_build_deep_diagnostic_report continuous_feedback read skipped: %s", _fb_exc)
 
@@ -2212,12 +2331,16 @@ def _build_deep_diagnostic_report(root: Path, state_dir: Path) -> str:
 
     mon_str = ", ".join(str(x) for x in (mon_syms or wl_syms)[:6]) or "無"
     recon_icon = "🟢 0 異常" if mm_cnt == 0 else f"🟡 {mm_cnt} 筆差異"
+    _diag_sq_raw = rec.get("sqlite_clean_realized_pnl_usdt", "N/A")
+    _diag_adj = _num_or(rec.get("reconciliation_adjustment_usdt"), 0.0) if "reconciliation_adjustment_usdt" in rec else 0.0
+    _diag_adj_total = rec.get("sqlite_adjusted_realized_pnl_usdt", rec.get("adjusted_realized_pnl_usdt"))
+    _diag_sq_disp = f"{_diag_adj_total} (調整 {_diag_adj:+.2f})" if (_diag_adj_total is not None and abs(_diag_adj) >= 0.01) else str(_diag_sq_raw)
     return (
         f"🔬 系統深度診斷 (免額度 Reply)\n"
         f"• BRAIN 24h 漏斗：挖 {mined} → 完 {comp} → NM {nm} ({nm_rate}%) → S2 {s2} → 錄取 {acc} ({acc_rate}%) → 已交 {sub}\n"
         f"• Master Pyramid：{pyr_f}/{pyr_t} ({round(100.0 * pyr_f / max(1, pyr_t), 1)}%)\n"
         f"• Crypto 白名單：{wl_count} 組 ({mon_str})\n"
-        f"• 帳本對帳：{recon_icon}｜SQLite {rec.get('sqlite_clean_realized_pnl_usdt', 'N/A')} vs EX {rec.get('exchange_recent_net_usdt', 'N/A')} USDT"
+        f"• 帳本對帳：{recon_icon}｜SQLite {_diag_sq_disp} vs EX {rec.get('exchange_recent_net_usdt', 'N/A')} USDT"
         f"{fb_line}"
         f"{srm_line}"
     )
@@ -2347,10 +2470,7 @@ def handle_line_text_command(
     if cmd in ("即時狀態", "狀態") or low == "status":
         msg = _build_status_report(proj_root, sdir)
         try:
-            notices = pop_pending_line_notices(sdir)
-            if notices:
-                extra = [f"🔔 [{it.get('at', '')}] {it.get('text', '')}" for it in notices[-3:]]
-                msg = msg + "\n\n" + "\n".join(extra)
+            msg = _append_recent_notices_preserving_overflow(msg, sdir, limit=3)
         except Exception as _srm_exc:
             _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 2292, _srm_exc)
         if reply_token:
@@ -2360,10 +2480,7 @@ def handle_line_text_command(
     if cmd in ("收益報表", "報表") or low in ("pnl", "report"):
         msg = _build_profit_report(proj_root, sdir)
         try:
-            notices = pop_pending_line_notices(sdir)
-            if notices:
-                extra = [f"🔔 [{it.get('at', '')}] {it.get('text', '')}" for it in notices[-3:]]
-                msg = msg + "\n\n" + "\n".join(extra)
+            msg = _append_recent_notices_preserving_overflow(msg, sdir, limit=3)
         except Exception as _srm_exc:
             _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 2305, _srm_exc)
         if reply_token:
@@ -2471,12 +2588,7 @@ def handle_line_text_command(
             allow_network=False,
         )
         if _acct_sess is not None and (not _acct_tel.get("live_fetched") or bool(_acct_tel.get("stale"))):
-            def _bg_acct_ref() -> None:
-                try:
-                    refresh_brain_account_telemetry(root=proj_root, state_dir=sdir, session=_acct_sess, allow_network=True)
-                except Exception as _srm_exc:
-                    _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 2415, _srm_exc)
-            threading.Thread(target=_bg_acct_ref, daemon=True, name="line-acct-tel-refresh").start()
+            _launch_bg_account_telemetry_refresh(proj_root, sdir, _acct_sess)
         _bp = _load_status_snapshot(proj_root, sdir, "brain_pending_status.json")
         _pool = _bp.get("candidate_pool_counts") or {}
         _td = _load_today_brain_submissions(proj_root, sdir)

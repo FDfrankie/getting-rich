@@ -263,35 +263,51 @@ class QuantAppContext(TelemetryReaderMixin):
             except OSError:
                 return False
 
-        lock_path = os.path.join(DATA_DIR, "crypto_bot_heartbeat.lock")
-        if os.path.exists(lock_path):
+        if os.getenv("CRYPTO_DISABLE_WEB_UI_BOT", "true").strip().lower() in ("1", "true", "yes", "on"):
+            return True
+
+        _st_env = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip()
+        _lock_cands = [os.path.join(DATA_DIR, "crypto_bot_heartbeat.lock")]
+        _hb_cands = [os.path.join(DATA_DIR, "crypto_bot_heartbeat.json")]
+        if _st_env:
+            _lock_cands.insert(0, os.path.join(_st_env, "crypto_bot_heartbeat.lock"))
+            _hb_cands.insert(0, os.path.join(_st_env, "crypto_bot_heartbeat.json"))
+        elif os.name == "nt":
+            _lock_cands.insert(0, r"C:\quant_envs\state\crypto_bot_heartbeat.lock")
+            _hb_cands.insert(0, r"C:\quant_envs\state\crypto_bot_heartbeat.json")
+
+        for lock_path in _lock_cands:
+            if os.path.exists(lock_path):
+                try:
+                    with open(lock_path, "r", encoding="utf-8") as lfh:
+                        if _pid_alive(lfh.read().strip()):
+                            return True
+                except OSError:
+                    pass
+
+        for hb_path in _hb_cands:
+            if not os.path.exists(hb_path):
+                continue
             try:
-                with open(lock_path, "r", encoding="utf-8") as lfh:
-                    if _pid_alive(lfh.read().strip()):
+                with open(hb_path, "r", encoding="utf-8") as fh:
+                    payload = json.load(fh)
+                if _pid_alive(payload.get("pid")):
+                    return True
+                raw_ts = payload.get("updated_at_utc")
+                if raw_ts:
+                    dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    if (datetime.now(timezone.utc) - dt).total_seconds() <= 600.0:
                         return True
+            except Exception as _silent_exc:
+                _logger.debug("crypto_bot_heartbeat parse failed: %s", _silent_exc)
+            try:
+                if (time.time() - os.path.getmtime(hb_path)) <= 600.0:
+                    return True
             except OSError:
                 pass
-
-        hb_path = os.path.join(DATA_DIR, "crypto_bot_heartbeat.json")
-        if not os.path.exists(hb_path):
-            return False
-        try:
-            with open(hb_path, "r", encoding="utf-8") as fh:
-                payload = json.load(fh)
-            if _pid_alive(payload.get("pid")):
-                return True
-            raw_ts = payload.get("updated_at_utc")
-            if raw_ts:
-                dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-                return (datetime.now(timezone.utc) - dt).total_seconds() <= 600.0
-        except Exception as _silent_exc:
-            _logger.debug("crypto_bot_heartbeat parse failed: %s", _silent_exc)
-        try:
-            return (time.time() - os.path.getmtime(hb_path)) <= 600.0
-        except OSError:
-            return False
+        return False
 
     def _sync_from_external_crypto_heartbeat(self) -> float | None:
         hb_path = os.path.join(DATA_DIR, "crypto_bot_heartbeat.json")
@@ -1598,6 +1614,42 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                 bot_strategy = APP_STATE.bot_strategy_name
                 exec_mode = APP_STATE.execution_mode
                 hbs = dict(APP_STATE.heartbeats)
+            total_mined = int(getattr(APP_STATE.alpha_miner, "total_mined", 0) or 0)
+            total_accepted = int(getattr(APP_STATE.alpha_miner, "total_accepted", 0) or 0)
+            if os.getenv("CRYPTO_DISABLE_WEB_UI_BOT", "true").strip().lower() in ("1", "true", "yes"):
+                try:
+                    hb_snap = APP_STATE.read_freshest_crypto_heartbeat() if hasattr(APP_STATE, "read_freshest_crypto_heartbeat") else {}
+                    if not hb_snap:
+                        _hb_cands = []
+                        _lsd = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip()
+                        if _lsd:
+                            _hb_cands.append(Path(_lsd) / "crypto_bot_heartbeat.json")
+                        elif os.name == "nt":
+                            _hb_cands.append(Path(r"C:\quant_envs\state\crypto_bot_heartbeat.json"))
+                        _hb_cands.append(Path(DATA_DIR) / "crypto_bot_heartbeat.json")
+                        _best_mt = -1.0
+                        for _hp in _hb_cands:
+                            if _hp.is_file():
+                                _mt = _hp.stat().st_mtime
+                                if _mt > _best_mt:
+                                    _best_mt = _mt
+                                    hb_snap = json.loads(_hp.read_text(encoding="utf-8", errors="ignore"))
+                    _syms = hb_snap.get("symbols") if isinstance(hb_snap, dict) else None
+                    if isinstance(_syms, list) and _syms:
+                        _uniq_strats = sorted({str(s.get("strategy") or "").strip() for s in _syms if isinstance(s, dict) and s.get("strategy")})
+                        if _uniq_strats:
+                            bot_strategy = "+".join(_uniq_strats)
+                except Exception as _hb_exc:
+                    logging.getLogger(__name__).debug("health bot_strategy fallback failed: %s", _hb_exc)
+            if os.getenv("BRAIN_DISABLE_WEB_UI_MINER", "false").strip().lower() in ("1", "true", "yes") or (total_mined == 0 and total_accepted == 0):
+                try:
+                    _ptel = APP_STATE.read_brain_pending_telemetry(DATA_DIR) if hasattr(APP_STATE, "read_brain_pending_telemetry") else {}
+                    _ms = (_ptel.get("miner_stats") or {}) if isinstance(_ptel, dict) else {}
+                    if _ms:
+                        total_mined = max(total_mined, int(_ms.get("mined") or 0))
+                        total_accepted = max(total_accepted, int(_ms.get("accepted") or 0))
+                except Exception as _ms_exc:
+                    logging.getLogger(__name__).debug("health miner_stats fallback failed: %s", _ms_exc)
             return self._send_json_response(
                 {
                     "status": "online",
@@ -1613,8 +1665,8 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
                         if (now_ts - hbs["taiwan_scheduler"] < 60)
                         else "LAGGING",
                         "gdrive_sync": "OK" if (now_ts - hbs["gdrive_sync"] < 60) else "LAGGING",
-                        "total_alphas_mined": APP_STATE.alpha_miner.total_mined,
-                        "total_alphas_accepted": APP_STATE.alpha_miner.total_accepted,
+                        "total_alphas_mined": total_mined,
+                        "total_alphas_accepted": total_accepted,
                     },
                 }
             )

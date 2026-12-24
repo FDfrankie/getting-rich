@@ -179,16 +179,17 @@ def _ingest_unified_kb_shards(
         try:
             dig = json.loads(digest_path.read_text(encoding="utf-8-sig"))
             if isinstance(dig, dict):
-                st = dig.get("state") or {}
+                st = dig.get("meta") if isinstance(dig.get("meta"), dict) else (dig.get("state") or {})
                 info["digest_total_unique_records"] = int(st.get("total_unique_records") or 0)
+                _dg_ver = st.get("last_wave") or st.get("last_legacy_version") or "master"
                 summary_body = json.dumps(
-                    {"state": st, "taxonomy_stats": dig.get("taxonomy_stats")},
+                    {"meta": st, "taxonomy_stats": dig.get("taxonomy_stats")},
                     ensure_ascii=False,
                 )[:2400]
                 index_docs.append((
                     "brain",
                     "unified_kb_digest",
-                    f"Unified Quant KB AI Digest ({st.get('last_legacy_version', 'master')})",
+                    f"Unified Quant KB AI Digest ({_dg_ver})",
                     "unified_kb digest taxonomy sso",
                     digest_path.name,
                     summary_body,

@@ -170,6 +170,10 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
             "win_rate_pct": 0.0,
             "realized_pnl_usdt": 0.0,
             "total_fees_usdt": 0.0,
+            "rolling_maker_fills": 0,
+            "rolling_taker_fills": 0,
+            "rolling_maker_ratio_pct": 0.0,
+            "rolling_fill_source": "unavailable",
             "filtered_test_rows_count": 0,
             "recent_closes": [],
             "bot_state": {},
@@ -200,7 +204,7 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
             has_pnl = "pnl" in cols
 
             rows = conn.execute(
-                "SELECT * FROM trade_logs ORDER BY id DESC LIMIT 2000"
+                "SELECT * FROM trade_logs ORDER BY id DESC LIMIT 50000"
             ).fetchall()
             real_closes: list[dict[str, Any]] = []
             seen_close_keys: set[tuple[str, str, str, float, float]] = set()
@@ -309,6 +313,11 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
         legacy_fees_usdt = 0.0
         clean_fees_usdt = 0.0
         deduped_fee_rows_count = 0
+        rolling_maker_fills = 0
+        rolling_taker_fills = 0
+        rolling_maker_ratio_pct = 0.0
+        rolling_avg_fee_bps = 0.0
+        rolling_fill_source = "unavailable"
         if "orders" in tables:
             try:
                 order_cols = {r[1] for r in conn.execute("PRAGMA table_info(orders)").fetchall()}
@@ -320,6 +329,56 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
                 )
                 ts_col = next((c for c in ("created_at", "timestamp", "updated_at") if c in order_cols), None)
                 has_ord_exch_id = "exchange_order_id" in order_cols
+                has_ord_maker = "maker" in order_cols
+                has_ord_type = "order_type" in order_cols
+                has_ord_fee_cost = ("fee" in order_cols) and ("cost" in order_cols)
+                if has_ord_maker or has_ord_fee_cost or has_ord_type:
+                    sel_flag = "maker AS mk_val" if has_ord_maker else ("UPPER(COALESCE(order_type, '')) AS ot_val" if has_ord_type else "'' AS ot_val")
+                    sel_oid = "exchange_order_id" if has_ord_exch_id else "''"
+                    sel_fc = ", COALESCE(fee, 0.0) AS fee_val, COALESCE(cost, 0.0) AS cost_val" if has_ord_fee_cost else ", 0.0 AS fee_val, 0.0 AS cost_val"
+                    id_ord = "id DESC" if "id" in order_cols else (f"{ts_col} DESC" if ts_col else "rowid DESC")
+                    rf_rows = conn.execute(
+                        f"SELECT {sel_oid}, {sel_flag}{sel_fc} FROM orders WHERE UPPER(COALESCE(status, '')) IN ('FILLED', 'PARTIALLY_FILLED') {reason_clause}{fixture_clause} ORDER BY {id_ord} LIMIT 200"
+                    ).fetchall()
+                    seen_rf_oids: set[str] = set()
+                    rf_counted = 0
+                    rf_fee_sum = 0.0
+                    rf_cost_sum = 0.0
+                    rf_fee_inferred_n = 0
+                    for rfr in rf_rows:
+                        if rf_counted >= 100:
+                            break
+                        rf_oid = str(rfr[0] or "").strip()
+                        if rf_oid:
+                            if rf_oid in seen_rf_oids:
+                                continue
+                            seen_rf_oids.add(rf_oid)
+                        rf_fee = _safe_finite_float(rfr[2], 0.0)
+                        rf_cost = _safe_finite_float(rfr[3], 0.0)
+                        if has_ord_fee_cost and rf_cost > 0.0 and rf_fee >= 0.0:
+                            rf_fee_sum += rf_fee
+                            rf_cost_sum += rf_cost
+                        if has_ord_maker:
+                            raw_mk = rfr[1]
+                            is_mk = str(raw_mk).strip().lower() in ("1", "true", "yes", "maker") if raw_mk is not None else False
+                        elif has_ord_fee_cost and rf_cost > 0.0 and rf_fee > 0.0:
+                            is_mk = (rf_fee / rf_cost) <= 0.00025
+                            rf_fee_inferred_n += 1
+                        else:
+                            is_mk = str(rfr[1] or "").strip().upper() == "LIMIT"
+                        if is_mk:
+                            rolling_maker_fills += 1
+                        else:
+                            rolling_taker_fills += 1
+                        rf_counted += 1
+                    rf_total = rolling_maker_fills + rolling_taker_fills
+                    rolling_maker_ratio_pct = round((rolling_maker_fills / rf_total) * 100.0, 2) if rf_total > 0 else 0.0
+                    rolling_avg_fee_bps = round((rf_fee_sum / rf_cost_sum) * 10000.0, 3) if rf_cost_sum > 0.0 else 0.0
+                    rolling_fill_source = (
+                        "sqlite_orders_maker_flag"
+                        if has_ord_maker
+                        else ("sqlite_orders_fee_bps_inferred" if rf_fee_inferred_n > 0 else "sqlite_orders_order_type_proxy")
+                    )
                 if ts_col and has_ord_exch_id:
                     fee_rows = conn.execute(
                         f"SELECT exchange_order_id, COALESCE(fee, 0.0) AS fee_val, {ts_col} AS ts_val FROM orders WHERE UPPER(COALESCE(status, '')) IN ('FILLED', 'PARTIALLY_FILLED') {reason_clause}{fixture_clause}"
@@ -378,12 +437,32 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
             "clean_post_p170": _summarize_cohort(clean_closes, clean_fees_usdt),
         }
 
+        reconciliation_adjustment_usdt = 0.0
+        reconciliation_adjustments_count = 0
+        if "reconciliation_adjustments" in tables:
+            try:
+                adj_cols = {str(r[1]).lower(): str(r[1]) for r in conn.execute("PRAGMA table_info(reconciliation_adjustments)").fetchall()}
+                adj_col = next(
+                    (adj_cols[c] for c in ("pnl_adjustment_usdt", "adjustment_usdt", "amount_usdt", "delta_usdt", "pnl_usdt", "pnl") if c in adj_cols),
+                    None,
+                )
+                if adj_col:
+                    adj_row = conn.execute(
+                        f"SELECT COALESCE(SUM({adj_col}), 0.0), COUNT(*) FROM reconciliation_adjustments"
+                    ).fetchone()
+                    if adj_row:
+                        reconciliation_adjustment_usdt = _safe_finite_float(adj_row[0], 0.0)
+                        reconciliation_adjustments_count = int(adj_row[1] or 0)
+            except Exception as _adj_exc:
+                _logger.debug("reconciliation_adjustments scan skipped: %s", _adj_exc)
+
         bot_state: dict[str, Any] = {}
         if "bot_state" in tables:
             bs_rows = conn.execute("SELECT key, value FROM bot_state").fetchall()
             bot_state = {str(r["key"]): r["value"] for r in bs_rows}
 
         win_rate_pct = (win_count / total_closes * 100.0) if total_closes > 0 else 0.0
+        adjusted_realized_pnl_usdt = round(realized_pnl_usdt + reconciliation_adjustment_usdt, 4)
         return {
             "db_path": str(resolved),
             "db_exists": True,
@@ -391,7 +470,15 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
             "win_count": win_count,
             "win_rate_pct": round(win_rate_pct, 2),
             "realized_pnl_usdt": round(realized_pnl_usdt, 4),
+            "reconciliation_adjustment_usdt": round(reconciliation_adjustment_usdt, 4),
+            "reconciliation_adjustments_count": reconciliation_adjustments_count,
+            "adjusted_realized_pnl_usdt": adjusted_realized_pnl_usdt,
             "total_fees_usdt": round(total_fees_usdt, 4),
+            "rolling_maker_fills": int(rolling_maker_fills),
+            "rolling_taker_fills": int(rolling_taker_fills),
+            "rolling_maker_ratio_pct": float(rolling_maker_ratio_pct),
+            "rolling_avg_fee_bps": float(rolling_avg_fee_bps),
+            "rolling_fill_source": rolling_fill_source,
             "filtered_test_rows_count": filtered_test_rows_count,
             "deduped_close_rows_count": deduped_close_rows_count if "trade_logs" in tables else 0,
             "deduped_fee_rows_count": deduped_fee_rows_count,
@@ -405,9 +492,36 @@ def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
         conn.close()
 
 
+def _resolve_freshest_heartbeat_path(heartbeat_path: Path | None = None) -> Path:
+    if heartbeat_path is not None:
+        return Path(heartbeat_path)
+    candidates: list[Path] = []
+    try:
+        candidates.append(resolve_local_state_dir() / "crypto_bot_heartbeat.json")
+    except Exception as _hb_dir_exc:
+        logging.getLogger(__name__).debug("local state dir heartbeat probe skipped: %s", _hb_dir_exc)
+    candidates.append(_resolve_data_dir() / "crypto_bot_heartbeat.json")
+    existing: list[tuple[float, Path]] = []
+    seen: set[str] = set()
+    for cand in candidates:
+        key = str(cand.resolve()) if cand.exists() else str(cand)
+        if key in seen:
+            continue
+        seen.add(key)
+        if cand.is_file():
+            try:
+                existing.append((cand.stat().st_mtime, cand))
+            except OSError:
+                continue
+    if existing:
+        existing.sort(key=lambda x: x[0], reverse=True)
+        return existing[0][1]
+    return _resolve_data_dir() / "crypto_bot_heartbeat.json"
+
+
 def read_paper_heartbeat(heartbeat_path: Path | None = None) -> dict[str, Any] | None:
     """Read live LOCAL_PAPER account & open-position snapshot from crypto_bot_heartbeat.json."""
-    path = Path(heartbeat_path) if heartbeat_path else (_resolve_data_dir() / "crypto_bot_heartbeat.json")
+    path = _resolve_freshest_heartbeat_path(heartbeat_path)
     if not path.exists():
         return None
     try:
@@ -450,6 +564,10 @@ def read_paper_heartbeat(heartbeat_path: Path | None = None) -> dict[str, Any] |
     active_strategies = sorted({str(s.get("strategy") or "").strip() for s in syms if str(s.get("strategy") or "").strip()})
     monitored_symbols = [str(s.get("symbol") or "").strip() for s in syms if str(s.get("symbol") or "").strip()]
     session_pnl_usdt = round(float(hb.get("pnl_usdt") or 0.0), 4)
+    gross_notional_usdt = round(sum(abs(float(p.get("size") or 0.0)) * float(p.get("mark_price") or p.get("entry_price") or 0.0) for p in open_positions), 4)
+    notional_leverage = round(gross_notional_usdt / total_eq, 4) if total_eq > 1e-9 else 0.0
+    idle_below_035x = bool(notional_leverage < 0.35)
+    free_balance_ratio_pct = round((free_bal / total_eq) * 100.0, 2) if total_eq > 1e-9 else 0.0
 
     return {
         "trading_mode": "LOCAL_PAPER",
@@ -457,8 +575,12 @@ def read_paper_heartbeat(heartbeat_path: Path | None = None) -> dict[str, Any] |
         "settlement_currency": "USDT",
         "total_equity_usdt": total_eq,
         "free_balance_usdt": free_bal,
+        "free_balance_ratio_pct": free_balance_ratio_pct,
         "unrealized_pnl_usdt": total_upnl,
         "session_pnl_usdt": session_pnl_usdt,
+        "gross_notional_usdt": gross_notional_usdt,
+        "notional_leverage": notional_leverage,
+        "idle_below_035x": idle_below_035x,
         "active_strategies": active_strategies,
         "monitored_symbols": monitored_symbols,
         "open_positions": open_positions,
@@ -678,14 +800,22 @@ def fetch_exchange_account_ro(trading_mode: str) -> dict[str, Any]:
         except Exception as _inc_exc:
             _logger.debug("Binance income fetch skipped: %s", _inc_exc)
 
+        gross_notional_usdt = round(sum(abs(float(p.get("size") or 0.0)) * float(p.get("mark_price") or p.get("entry_price") or 0.0) for p in open_positions), 4)
+        notional_leverage = round(gross_notional_usdt / total_eq, 4) if total_eq > 1e-9 else 0.0
+        idle_below_035x = bool(notional_leverage < 0.35)
+        free_balance_ratio_pct = round((free_bal / total_eq) * 100.0, 2) if total_eq > 1e-9 else 0.0
         out.update(
             {
                 "connected": True,
                 "settlement_currency": "USDT",
                 "total_equity_usdt": round(total_eq, 4),
                 "free_balance_usdt": round(free_bal, 4),
+                "free_balance_ratio_pct": free_balance_ratio_pct,
                 "legacy_usdc_balance": round(legacy_usdc, 4),
                 "unrealized_pnl_usdt": round(total_upnl, 4),
+                "gross_notional_usdt": gross_notional_usdt,
+                "notional_leverage": notional_leverage,
+                "idle_below_035x": idle_below_035x,
                 "open_positions": open_positions,
             }
         )
@@ -743,7 +873,7 @@ def detect_crypto_bot_processes(heartbeat_path: Path | None = None) -> tuple[boo
     except Exception as _psutil_exc:
         _logger.debug("psutil process scan fallback: %s", _psutil_exc)
 
-    hb_p = Path(heartbeat_path) if heartbeat_path else (_resolve_data_dir() / "crypto_bot_heartbeat.json")
+    hb_p = _resolve_freshest_heartbeat_path(heartbeat_path)
     hb_fresh = False
     hb_pids: list[int] = []
     if hb_p.exists():
@@ -937,8 +1067,13 @@ def export_crypto_pnl_to_drive(
         ex_inc = {}
     cln_cohort = (sq_summary.get("cohorts") or {}).get("clean_post_p170") or {}
     ex_win_cnt = int(ex_inc.get("records_count") or 0)
+    sq_clean_pnl = round(_safe_finite_float(cln_cohort.get("realized_pnl_usdt"), 0.0), 4)
+    sq_adj_usdt = round(_safe_finite_float(sq_summary.get("reconciliation_adjustment_usdt"), 0.0), 4)
     reconciliation: dict[str, Any] = {
-        "sqlite_clean_realized_pnl_usdt": round(_safe_finite_float(cln_cohort.get("realized_pnl_usdt"), 0.0), 4),
+        "sqlite_clean_realized_pnl_usdt": sq_clean_pnl,
+        "reconciliation_adjustment_usdt": sq_adj_usdt,
+        "reconciliation_adjustments_count": int(sq_summary.get("reconciliation_adjustments_count") or 0),
+        "sqlite_adjusted_realized_pnl_usdt": round(sq_clean_pnl + sq_adj_usdt, 4),
         "sqlite_clean_fees_usdt": round(_safe_finite_float(cln_cohort.get("total_fees_usdt"), 0.0), 4),
         "sqlite_clean_closes": int(cln_cohort.get("total_closes") or 0),
         "deduped_close_rows_count": int(sq_summary.get("deduped_close_rows_count") or 0),
@@ -953,6 +1088,42 @@ def export_crypto_pnl_to_drive(
         "window_scope_note": f"exchange_income covers rolling last {ex_win_cnt} exchange events; sqlite.clean_post_p170 is cumulative since cutoff",
     }
 
+    if isinstance(ex_summary, dict):
+        _ex_eq = _safe_finite_float(ex_summary.get("total_equity_usdt"), 0.0)
+        _ex_free = _safe_finite_float(ex_summary.get("free_balance_usdt"), 0.0)
+        if ex_summary.get("notional_leverage") is None:
+            _ex_gn = _safe_finite_float(ex_summary.get("gross_notional_usdt"), 0.0)
+            if _ex_gn <= 0.0 and isinstance(ex_summary.get("open_positions"), list):
+                _ex_gn = round(
+                    sum(
+                        abs(_safe_finite_float(p.get("size"), 0.0))
+                        * _safe_finite_float(p.get("mark_price") or p.get("entry_price"), 0.0)
+                        for p in ex_summary["open_positions"]
+                        if isinstance(p, dict)
+                    ),
+                    4,
+                )
+            _ex_lev = round(_ex_gn / _ex_eq, 4) if _ex_eq > 1e-9 else 0.0
+            ex_summary["gross_notional_usdt"] = _ex_gn
+            ex_summary["notional_leverage"] = _ex_lev
+        else:
+            _ex_lev = _safe_finite_float(ex_summary.get("notional_leverage"), 0.0)
+        ex_summary["idle_below_035x"] = bool(_ex_lev < 0.35)
+        ex_summary["free_balance_ratio_pct"] = round((_ex_free / _ex_eq) * 100.0, 2) if _ex_eq > 1e-9 else 0.0
+    else:
+        _ex_lev = 0.0
+
+    telemetry = {
+        "notional_leverage": round(_safe_finite_float((ex_summary or {}).get("notional_leverage"), 0.0), 4),
+        "idle_below_035x": bool((ex_summary or {}).get("idle_below_035x", True)),
+        "free_balance_ratio_pct": round(_safe_finite_float((ex_summary or {}).get("free_balance_ratio_pct"), 0.0), 2),
+        "rolling_maker_fills": int(sq_summary.get("rolling_maker_fills") or 0),
+        "rolling_taker_fills": int(sq_summary.get("rolling_taker_fills") or 0),
+        "rolling_maker_ratio_pct": round(_safe_finite_float(sq_summary.get("rolling_maker_ratio_pct"), 0.0), 2),
+        "rolling_avg_fee_bps": round(_safe_finite_float(sq_summary.get("rolling_avg_fee_bps"), 0.0), 3),
+        "rolling_fill_source": str(sq_summary.get("rolling_fill_source") or "unavailable"),
+    }
+
     now_utc = datetime.now(timezone.utc)
     now_tpe = now_utc.astimezone(TAIPEI_TZ)
     payload: dict[str, Any] = {
@@ -962,6 +1133,7 @@ def export_crypto_pnl_to_drive(
         "active_strategies": (ex_summary or {}).get("active_strategies") or [],
         "crypto_bot_running": bot_running,
         "crypto_bot_pids": bot_pids,
+        "telemetry": telemetry,
         "sqlite": sq_summary,
         "exchange": ex_summary,
         "reconciliation": reconciliation,

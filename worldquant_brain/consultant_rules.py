@@ -96,6 +96,7 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
         required_sub_checks=("SUB_UNIVERSE_SHARPE",),
         priority_datasets=("fundamental6", "analyst4", "model16", "model51", "option8", "option9", "risk69", "macro38", "news12", "socialmedia12", "pv1"),
         pyramid_weight=0.24,
+        unsupported_neutralizations=("COUNTRY",),
         notes="Core D1/D0 market; Slow/Fast, Crowding, Statistical & REVERSION_AND_MOMENTUM neutralizations unlocked.",
     ),
     "JPN": RegionProfile(
@@ -112,6 +113,7 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
         required_sub_checks=("SUB_UNIVERSE_SHARPE",),
         priority_datasets=("fundamental6", "analyst37", "other401", "other463", "fundamental65", "pv1"),
         pyramid_weight=0.08,
+        unsupported_neutralizations=("COUNTRY",),
         notes="TOP1600 D1; MANDATORY maxTrade=ON.",
     ),
     "AMR": RegionProfile(
@@ -144,6 +146,7 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
         required_sub_checks=("SUB_UNIVERSE_SHARPE",),
         priority_datasets=("fundamental6", "analyst4", "pv1"),
         pyramid_weight=0.02,
+        unsupported_neutralizations=("COUNTRY",),
         notes="UK TOP700 D1; Statistical > Fast > Crowding for Model, Sector for Fundamental.",
     ),
     "EUR": RegionProfile(
@@ -176,6 +179,7 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
         required_sub_checks=("SUB_UNIVERSE_SHARPE",),
         priority_datasets=("insider", "analyst14", "fundamental6", "pv1"),
         pyramid_weight=0.02,
+        unsupported_neutralizations=("COUNTRY",),
         notes="German TOP500 D1 single-market region.",
     ),
     "ASI": RegionProfile(
@@ -208,6 +212,7 @@ CONSULTANT_REGION_PROFILES: dict[str, RegionProfile] = {
         required_sub_checks=("LIQUID_SUBSET_SHARPE>=1.0",),
         priority_datasets=("fundamental6", "analyst4", "pv1"),
         pyramid_weight=0.04,
+        unsupported_neutralizations=("COUNTRY",),
         notes="TOP500 universe, 40% turnover cap, liquid subset Sharpe >= 1.0.",
     ),
     "GLB": RegionProfile(
@@ -260,6 +265,7 @@ GRAND_MASTER_REGION_PROFILES: dict[str, RegionProfile] = {
         required_sub_checks=("INVESTABILITY_CONSTRAINED_MAX_TRADE_ON",),
         priority_datasets=("analyst25", "model26", "other176", "risk72", "fundamental6", "pv1"),
         pyramid_weight=0.04,
+        unsupported_neutralizations=("COUNTRY",),
         notes="2X-3X Theme; MANDATORY maxTrade=ON; keep TO < 30%; do not naive sign-flip (-1)*Alpha.",
     ),
     "TWN": RegionProfile(
@@ -276,6 +282,7 @@ GRAND_MASTER_REGION_PROFILES: dict[str, RegionProfile] = {
         required_sub_checks=("INVESTABILITY_CONSTRAINED_MAX_TRADE_ON", "MARGIN>=10BPS"),
         priority_datasets=("other423", "model25", "fundamental94", "fundamental6", "pv1"),
         pyramid_weight=0.04,
+        unsupported_neutralizations=("COUNTRY",),
         notes="2X-3X Theme; MANDATORY maxTrade=ON, Margin >= 10 bps, TO < 20%, do not naive sign-flip (-1)*Alpha.",
     ),
     "HKG": RegionProfile(
@@ -292,6 +299,7 @@ GRAND_MASTER_REGION_PROFILES: dict[str, RegionProfile] = {
         required_sub_checks=("INVESTABILITY_CONSTRAINED_MAX_TRADE_ON",),
         priority_datasets=("model25", "other85", "analyst4", "fundamental6", "pv1"),
         pyramid_weight=0.02,
+        unsupported_neutralizations=("COUNTRY",),
         notes="2X-3X Theme; MANDATORY maxTrade=ON, TO < 30%, TOP800 universe.",
     ),
 }
@@ -426,7 +434,7 @@ def sanitize_regional_sim_settings(
         delay = prof.delays[0]
     out["delay"] = delay
 
-    if prof.require_max_trade_on or prof.region in {"ASI", "JPN", "HKG", "KOR", "TWN"}:
+    if prof.require_max_trade_on or prof.region in {"ASI", "JPN", "CHN", "HKG", "KOR", "TWN"}:
         out["maxTrade"] = "ON"
     else:
         out.setdefault("maxTrade", "OFF")
@@ -438,9 +446,16 @@ def sanitize_regional_sim_settings(
     if not neut or neut in prof.unsupported_neutralizations:
         out["neutralization"] = prof.preferred_neutralizations[0]
 
+    _legacy_tp = out.pop("test_period", None)
     if quick_mode and is_cons:
         out["simulationMode"] = "QUICK"
         out["visualization"] = False
+        if _legacy_tp and not out.get("testPeriod"):
+            out["testPeriod"] = str(_legacy_tp).strip()
+    elif str(out.get("simulationMode") or "").strip().upper() == "FULL":
+        out["testPeriod"] = "P0Y0M"
+    elif _legacy_tp and not out.get("testPeriod"):
+        out["testPeriod"] = str(_legacy_tp).strip()
     return out
 
 
@@ -685,6 +700,7 @@ def order_candidates_cluster_ladder(
             for r in ladder
         )
         _has_d0 = 0
+        _has_cac_chn = 0
         _has_tel_gap = 0
         _peak_vf = 0
         _peak_ev = 0.0
@@ -724,6 +740,9 @@ def order_candidates_cluster_ladder(
             )
             if _dly == 0:
                 _ev *= 1.25
+            if _reg == "CHN" and is_cac_2026_active():
+                _ev *= 1.30
+                _has_cac_chn = 1
             if _is_atom:
                 _ev *= 1.10
             if _tel_dict:
@@ -746,6 +765,7 @@ def order_candidates_cluster_ladder(
             _min_fields = min(_min_fields, _f_cnt)
         _sort_key = (
             _has_tel_gap if _tel_dict else 0,
+            _has_cac_chn if is_cac_2026_active() else 0,
             _has_d0 if _use_ev_rank else 0,
             _peak_vf if prioritize_value_factor else 0,
             round(_peak_ev, 6) if _use_ev_rank else 0.0,
@@ -919,7 +939,9 @@ def _infer_pyramid_category(alpha: Mapping[str, Any]) -> str:
     ).strip().lower()
     for k in ("fundamental", "analyst", "model", "option", "risk", "macro", "pv", "news", "social"):
         if k in cat_raw:
-            return "other" if k in ("news", "social") else k
+            if k == "social":
+                return "socialmedia" if "socialmedia" in cat_raw else "social"
+            return k
     for prefix, mapped in (
         ("fnd", "fundamental"),
         ("anl", "analyst"),
@@ -1320,9 +1342,12 @@ def compute_dynamic_slot_allocation(
     refine_cnt = max(1, int(round(tot * 0.375)))
     explore_cnt = max(1, tot - refine_cnt)
 
+    _skip_amr = os.getenv("BRAIN_SKIP_AMR_400", "1").strip().lower() in ("1", "true", "yes")
     ranked_targets: list[dict[str, Any]] = []
     for t in cov.get("missing_targets", []):
         reg = str(t.get("region") or "USA").strip().upper()
+        if _skip_amr and reg == "AMR":
+            continue
         if reg not in allowed or reg not in CONSULTANT_REGION_PROFILES:
             continue
         prof = CONSULTANT_REGION_PROFILES[reg]
@@ -1351,6 +1376,8 @@ def compute_dynamic_slot_allocation(
 
     if not ranked_targets:
         for reg in allowed:
+            if _skip_amr and reg == "AMR":
+                continue
             if reg not in CONSULTANT_REGION_PROFILES:
                 continue
             prof = CONSULTANT_REGION_PROFILES[reg]
@@ -1392,6 +1419,27 @@ def compute_dynamic_slot_allocation(
     ]
     non_usa_div = [t for t in _diversified if str(t.get("region") or "").upper() != "USA"]
     selected_regions: set[str] = set()
+    if is_cac_2026_active() and "CHN" in allowed and "CHN" in CONSULTANT_REGION_PROFILES:
+        _chn_prof = CONSULTANT_REGION_PROFILES["CHN"]
+        _chn_target_slots = min(explore_cnt, 3 if explore_cnt <= 5 else 4)
+        _chn_lo, _chn_hi = _chn_prof.recommended_decay_range
+        for _ci in range(_chn_target_slots):
+            _c_ds = _chn_prof.priority_datasets[_ci % len(_chn_prof.priority_datasets)] if _chn_prof.priority_datasets else "pv1"
+            exploration_slots.append({
+                "region": "CHN",
+                "category": "fundamental" if "fnd" in _c_ds.lower() or "fund" in _c_ds.lower() else "pv",
+                "delay": 1,
+                "universe": _chn_prof.default_universe,
+                "neutralization": _chn_prof.preferred_neutralizations[_ci % len(_chn_prof.preferred_neutralizations)],
+                "recommended_decay": (_chn_lo + _chn_hi) // 2,
+                "maxTrade": "ON",
+                "deficit": 10,
+                "pyramid_multiplier": 2.0,
+                "priority_datasets": (_c_ds,),
+                "mode": "STAGE1_QUICK",
+                "slot_index": len(exploration_slots) + 1,
+            })
+        selected_regions.add("CHN")
     for cand in non_usa_div:
         if len(exploration_slots) >= explore_cnt:
             break
@@ -1751,9 +1799,89 @@ def compute_consultant_edv_score(
     return round(m_region * max(0.5, float(pyramid_multiplier or 1.0)) * corr_factor * max(0.0, float(fitness or 0.0)) * b_program, 6)
 
 
-ACTIVE_POWER_POOL_THEMES: frozenset[tuple[str, int]] = frozenset({
-    ("ASI", 1),
+JAN27_PP_THEME_START: str = "2026-12-21"
+JAN27_PP_THEME_END: str = "2027-01-17"
+JAN27_PP_EXCLUDED_REGIONS: frozenset[str] = frozenset({"DEU", "GBR"})
+JAN27_PP_RECOMMENDED_DATASETS: dict[str, tuple[str, ...]] = {
+    "USA": ("equity_forum_data", "news_sentiment_nlp", "event_relation", "news_sentiment_dl", "other546"),
+    "ASI": ("ai_news_scores", "mmp_nlp_sentiment", "behavioral_signals", "model307", "news85"),
+    "EUR": ("london_sentiment", "news_sentiment_dl", "news_sentiment_nlp", "ai_news_scores", "workforce_flow_skills"),
+    "GLB": ("finnews_nlp_scores", "retail_sentiment_cn", "event_relation", "model307", "other546"),
+}
+UNDERUTILIZED_ALLOWED_META_FIELDS: frozenset[str] = frozenset({
+    "currency", "country", "exchange", "sector", "industry", "subindustry", "market", "split", "adjfactor",
 })
+UNDERUTILIZED_FORBIDDEN_PV_FIELDS: frozenset[str] = frozenset({
+    "close", "returns", "adv20", "volume", "cap",
+})
+
+
+def is_jan27_underutilized_pp_active(today_iso: str | None = None) -> bool:
+    from datetime import datetime, timezone
+    d = str(today_iso or datetime.now(timezone.utc).strftime("%Y-%m-%d"))[:10]
+    return JAN27_PP_THEME_START <= d <= JAN27_PP_THEME_END
+
+
+def load_cached_underutilized_fields(region: str, delay: int = 1, catalog_path: str | None = None) -> frozenset[str]:
+    import json as _u_json
+    from pathlib import Path as _u_Path
+    reg_u = str(region or "").strip().upper()
+    if reg_u in JAN27_PP_EXCLUDED_REGIONS:
+        return frozenset()
+    p = _u_Path(catalog_path) if catalog_path else (_u_Path(__file__).resolve().parents[1] / "data_persistence" / "brain_underutilized_catalog.json")
+    if not p.is_file():
+        return frozenset()
+    try:
+        raw = _u_json.loads(p.read_text(encoding="utf-8", errors="ignore"))
+    except Exception:
+        return frozenset()
+    if not isinstance(raw, Mapping):
+        return frozenset()
+    by_rd = raw.get("by_region_delay") if isinstance(raw.get("by_region_delay"), Mapping) else raw
+    key = f"{reg_u}_D{int(delay)}"
+    vals = by_rd.get(key) if isinstance(by_rd, Mapping) else None
+    if not isinstance(vals, (list, tuple, set, frozenset)):
+        return frozenset()
+    return frozenset(str(x).strip().lower() for x in vals if str(x).strip())
+
+
+def is_quota_free_underutilized_alpha(
+    expression: str,
+    cached_underutilized_fields: Any,
+    *,
+    require_nonempty_data_field: bool = True,
+) -> bool:
+    import re as _u_re
+    expr = str(expression or "").strip()
+    if not expr or not cached_underutilized_fields:
+        return False
+    underutil = frozenset(str(f).strip().lower() for f in cached_underutilized_fields if str(f).strip())
+    if not underutil:
+        return False
+    cleaned = _u_re.sub(r'"[^"]*"|\'[^\']*\'', " ", expr)
+    func_names = {m.group(1).lower() for m in _u_re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", cleaned)}
+    kw_names = {m.group(1).lower() for m in _u_re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)", cleaned)}
+    assign_lhs = {m.group(1).lower() for m in _u_re.finditer(r"(?:^|;)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)", cleaned)}
+    ignore_toks = func_names | kw_names | assign_lhs | {"true", "false", "nan", "none", "inf"}
+    all_ids = {m.group(0).lower() for m in _u_re.finditer(r"\b[A-Za-z_][A-Za-z0-9_]*\b", cleaned)}
+    toks = all_ids - ignore_toks
+    if not toks:
+        return False
+    if toks & UNDERUTILIZED_FORBIDDEN_PV_FIELDS:
+        return False
+    allowed = underutil | UNDERUTILIZED_ALLOWED_META_FIELDS
+    if not toks.issubset(allowed):
+        return False
+    if require_nonempty_data_field and not (toks & underutil):
+        return False
+    return True
+
+
+ACTIVE_POWER_POOL_THEMES: frozenset[tuple[str, int]] = (
+    frozenset((r, 1) for r in GOLD_CONSULTANT_REGIONS if r not in JAN27_PP_EXCLUDED_REGIONS)
+    if is_jan27_underutilized_pp_active()
+    else frozenset()
+)
 
 LIVE_Q4_2026_PYRAMID_MULTIPLIERS: dict[tuple[str, int, str], float] = {
     ("USA", 1, "analyst"): 1.2, ("GLB", 1, "analyst"): 1.4, ("EUR", 1, "analyst"): 1.3, ("ASI", 1, "analyst"): 1.5,
@@ -2015,7 +2143,7 @@ def classify_alpha_submission_track(
         and pp_corr_ok
     )
     _active_pp = globals().get("ACTIVE_POWER_POOL_THEMES") or ()
-    pp_theme_match = (reg_u == "ASI" and delay_i == 1) or any(
+    pp_theme_match = (reg_u not in JAN27_PP_EXCLUDED_REGIONS) and any(
         (
             isinstance(t, tuple) and len(t) == 2 and str(t[0] or "").upper() == reg_u and int(t[1]) == delay_i
         )
@@ -2210,7 +2338,7 @@ def generate_alpha_description_with_gemini_fallback(
     )
     pass
     return fallback
-P120_MAX_TRADE_MANDATORY_REGIONS: frozenset[str] = frozenset({"ASI", "JPN", "HKG", "KOR", "TWN"})
+P120_MAX_TRADE_MANDATORY_REGIONS: frozenset[str] = frozenset({"ASI", "JPN", "CHN", "HKG", "KOR", "TWN"})
 P120_NO_NAIVE_SIGN_FLIP_REGIONS: frozenset[str] = frozenset({"KOR", "TWN"})
 P120_OFFICIAL_D0_MIN_SHARPE: float = 2.69
 P120_OFFICIAL_D0_MIN_FITNESS: float = 1.50
@@ -2235,7 +2363,8 @@ def is_kor_hkg_twn_campaign_active(now_utc: datetime | None = None) -> bool:
 
 def get_effective_unlocked_regions() -> tuple[str, ...]:
     """Return all currently live-unlocked regions (13 during KOR/HKG/TWN campaign, 10 otherwise)."""
-    base = ("USA", "JPN", "AMR", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN")
+    _skip_amr = os.getenv("BRAIN_SKIP_AMR_400", "1").strip().lower() not in ("0", "false", "no", "off")
+    base = ("USA", "JPN", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN") if _skip_amr else ("USA", "JPN", "AMR", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN")
     if is_kor_hkg_twn_campaign_active():
         return base + ("KOR", "TWN", "HKG")
     return base
@@ -2252,6 +2381,9 @@ def sanitize_v183_regional_settings(settings: dict[str, Any]) -> dict[str, Any]:
             out["neutralization"] = "FAST"
         elif reg in ("EUR", "ASI"):
             out["neutralization"] = "CROWDING"
+    if str(out.get("simulationMode") or "").strip().upper() == "FULL":
+        out["testPeriod"] = "P0Y0M"
+        out.pop("test_period", None)
     return out
 P121_VALUE_FACTOR_REGION_WEIGHTS: dict[str, float] = {
     "ASI": 1.35,

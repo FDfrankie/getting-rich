@@ -34,7 +34,9 @@ class VolTargetTSMOMStrategy(BaseStrategy):
         min_momentum_abs: float = 0.01,
         rebalance_deadband: float = 0.05,
         max_stop_loss_pct: float = 0.015,
+        vol_estimator: str | None = None,
     ) -> None:
+        import os as _os
         self.timeframe = str(timeframe or "4h").strip().lower()
         self.preferred_timeframe = self.timeframe
         self.name = f"vol_target_tsmom_{self.timeframe}"
@@ -45,6 +47,8 @@ class VolTargetTSMOMStrategy(BaseStrategy):
         self.min_momentum_abs = max(0.0, float(min_momentum_abs))
         self.rebalance_deadband = max(0.0, min(0.5, float(rebalance_deadband)))
         self.max_stop_loss_pct = max(0.008, min(0.015, float(max_stop_loss_pct)))
+        _ve_raw = str(vol_estimator if vol_estimator is not None else _os.getenv("CRYPTO_VT_VOL_ESTIMATOR", "c2c")).strip().lower()
+        self.vol_estimator = _ve_raw if _ve_raw in ("c2c", "gk", "yz") else "c2c"
         self.enable_pyramiding = False
 
     def generate_signals(
@@ -78,7 +82,33 @@ class VolTargetTSMOMStrategy(BaseStrategy):
 
         ann_bars = float(_BARS_PER_YEAR.get(self.timeframe, 2190.0))
         min_p = max(10, self.vol_window_bars // 2)
-        ann_vol = (ret.rolling(self.vol_window_bars, min_periods=min_p).std() * math.sqrt(ann_bars)).replace([np.inf, -np.inf], np.nan)
+        _open_col = "Open" if "Open" in out.columns else ("open" if "open" in out.columns else "")
+        _high_c = "High" if "High" in out.columns else ("high" if "high" in out.columns else "")
+        _low_c = "Low" if "Low" in out.columns else ("low" if "low" in out.columns else "")
+        if self.vol_estimator in ("gk", "yz") and _open_col and _high_c and _low_c:
+            _o_s = pd.to_numeric(out[_open_col], errors="coerce").replace([0.0, np.inf, -np.inf], np.nan)
+            _h_s = pd.to_numeric(out[_high_c], errors="coerce").replace([0.0, np.inf, -np.inf], np.nan)
+            _l_s = pd.to_numeric(out[_low_c], errors="coerce").replace([0.0, np.inf, -np.inf], np.nan)
+            _c_s = close.replace([0.0, np.inf, -np.inf], np.nan)
+            if self.vol_estimator == "gk":
+                _v_gk = 0.5 * (np.log(_h_s / _l_s) ** 2) - (2.0 * math.log(2.0) - 1.0) * (np.log(_c_s / _o_s) ** 2)
+                ann_vol = np.sqrt(_v_gk.rolling(self.vol_window_bars, min_periods=min_p).mean().clip(lower=1e-10) * ann_bars)
+            else:
+                _oc = np.log(_o_s / _c_s.shift(1))
+                _co = np.log(_c_s / _o_s)
+                _ho = np.log(_h_s / _o_s)
+                _lo = np.log(_l_s / _o_s)
+                _rs = _ho * (_ho - _co) + _lo * (_lo - _co)
+                _k = 0.34 / (1.34 + (self.vol_window_bars + 1.0) / max(1.0, self.vol_window_bars - 1.0))
+                _v_yz = (
+                    _oc.rolling(self.vol_window_bars, min_periods=min_p).var()
+                    + _k * _co.rolling(self.vol_window_bars, min_periods=min_p).var()
+                    + (1.0 - _k) * _rs.rolling(self.vol_window_bars, min_periods=min_p).mean()
+                )
+                ann_vol = np.sqrt(_v_yz.clip(lower=1e-10) * ann_bars)
+            ann_vol = ann_vol.replace([np.inf, -np.inf], np.nan)
+        else:
+            ann_vol = (ret.rolling(self.vol_window_bars, min_periods=min_p).std() * math.sqrt(ann_bars)).replace([np.inf, -np.inf], np.nan)
 
         direction = np.where(
             mom_ret > self.min_momentum_abs,
@@ -97,7 +127,7 @@ class VolTargetTSMOMStrategy(BaseStrategy):
             val = float(raw_w[i])
             if not math.isfinite(val):
                 val = 0.0
-            val = max(-1.0, min(1.0, val))
+            val = max(-self.max_leverage_scale, min(self.max_leverage_scale, val))
             if (val == 0.0) or (val * prev < 0.0) or (abs(val - prev) >= self.rebalance_deadband):
                 prev = val
             smoothed[i] = prev

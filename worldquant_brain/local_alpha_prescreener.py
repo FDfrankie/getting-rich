@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import logging
 import math
 import re
 import threading
@@ -1240,9 +1241,67 @@ def _expr_ast_depth(expr: str) -> int:
 _SURROGATE_RAW_PV: frozenset[str] = frozenset({
     "open", "high", "low", "close", "vwap", "volume", "returns", "adv20", "cap", "sharesout",
 })
+_SURROGATE_STOP_TOKS: frozenset[str] = frozenset({
+    "industry", "subindustry", "sector", "market", "country", "exchange", "std", "driver",
+    "gaussian", "uniform", "cauchy", "true", "false", "nan", "hump", "target_tvr", "lag",
+    "rettype", "filter", "scale", "range", "buckets", "sigma", "k",
+})
+_logger = logging.getLogger(__name__)
 _SURROGATE_OP_CALL_RE = re.compile(r"\b([a-z_][a-z0-9_]*)\s*\(")
 _SURROGATE_TOKEN_RE = re.compile(r"\b([a-z_][a-z0-9_]*)\b(?!\s*\()")
 _SURROGATE_NUM_RE = re.compile(r"\b(\d+)\b")
+
+
+def _surrogate_non_pv_tokens(expression: str) -> list[str]:
+    return [
+        t for t in _SURROGATE_TOKEN_RE.findall(str(expression or "").lower())
+        if t not in _SURROGATE_STOP_TOKS and t not in _SURROGATE_RAW_PV and len(t) >= 3
+    ]
+
+
+def _surrogate_prefix(expression: str) -> str:
+    t_list = _surrogate_non_pv_tokens(expression)
+    if not t_list:
+        return "none"
+    t0 = t_list[0]
+    return t0.split("_")[0] if "_" in t0 else t0[:6]
+
+
+def _surrogate_core_signature(expression: str) -> str:
+    uniq = sorted(set(_surrogate_non_pv_tokens(expression)))
+    return "|".join(uniq) if uniq else "pv_only"
+
+
+def _compute_corr_sample_weights(
+    regions: list[str],
+    core_sigs: list[str],
+    *,
+    sw_hl: float = 400.0,
+    reg_alpha: float = 0.15,
+    core_pow: float = 0.50,
+    min_reg_count: float = 15.0,
+) -> np.ndarray:
+    from collections import Counter as _WCounter
+
+    n = len(regions)
+    if n <= 0:
+        return np.ones(0, dtype=np.float64)
+    if sw_hl > 0.0 and sw_hl < 1e9:
+        w = np.exp(-np.log(2.0) * (float(n - 1) - np.arange(n, dtype=np.float64)) / float(sw_hl))
+    else:
+        w = np.ones(n, dtype=np.float64)
+    if reg_alpha > 0.0:
+        rc = _WCounter(regions)
+        rw = np.array([max(float(rc[regions[i]]), float(min_reg_count)) ** (-float(reg_alpha)) for i in range(n)], dtype=np.float64)
+        w = w * rw
+    if core_pow > 0.0:
+        cc = _WCounter((regions[i], core_sigs[i]) for i in range(n))
+        cw = np.array([float(max(1, cc[(regions[i], core_sigs[i])])) ** (-float(core_pow)) for i in range(n)], dtype=np.float64)
+        w = w * cw
+    mean_w = float(np.mean(w))
+    if mean_w > 1e-12:
+        w = w / mean_w
+    return w
 
 
 def extract_alpha_surrogate_features(
@@ -1395,14 +1454,18 @@ def _calibrate_corr_threshold(
     chosen = float(max_thr)
     chosen_fp = float(np.mean(probs[pass_mask] >= chosen)) if n_pass > 0 else 0.0
     chosen_rec = float(np.mean(probs[corr_mask] >= chosen)) if n_corr > 0 else 0.0
+    best_rec = -1.0
+    best_fp = 1.0
     for thr in cands:
         fp_rate = float(np.mean(probs[pass_mask] >= thr)) if n_pass > 0 else 0.0
         rec = float(np.mean(probs[corr_mask] >= thr)) if n_corr > 0 else 0.0
         if fp_rate <= float(max_pass_fp_rate):
-            chosen = float(thr)
-            chosen_fp = fp_rate
-            chosen_rec = rec
-            break
+            if rec > best_rec + 1e-9 or (abs(rec - best_rec) <= 1e-9 and fp_rate < best_fp):
+                best_rec = rec
+                best_fp = fp_rate
+                chosen = float(thr)
+                chosen_fp = fp_rate
+                chosen_rec = rec
     return {
         "recommended_corr_threshold": round(chosen, 4),
         "val_corr_recall": round(chosen_rec, 4),
@@ -1485,7 +1548,7 @@ def train_brain_surrogate_models(
         reg_list.append(reg_u)
         y_pass_list.append(1 if outc in ("PASSED", "SUBMITTED", "ACCEPTED", "NEAR_MISS") else 0)
         rsn_u = str(rsn or "").upper()
-        _explicit_corr = any(k in rsn_u for k in ("PROD_CORR", "SELF_CORR", "PP_CORR", "CLUSTER_TEST=FAIL", "CLUSTER_TEST:FAIL"))
+        _explicit_corr = any(k in rsn_u for k in ("PROD_CORR", "SELF_CORR", "PP_CORR", "CLUSTER_TEST")) and ("CLUSTER_TEST=ERROR" not in rsn_u)
         _non_corr_artifact = any(k in rsn_u for k in ("OLD_SIMULATION", "CLUSTER_TEST=ERROR", "REGULAR_SUBMISSION=FAIL"))
         is_corr_fail = _explicit_corr
         is_corr_checked = is_corr_fail or ((not _non_corr_artifact) and (outc in ("PASSED", "SUBMITTED", "ACCEPTED", "SUBMIT_FAILED")))
@@ -1493,15 +1556,8 @@ def train_brain_surrogate_models(
         corr_checked_mask.append(bool(is_corr_checked))
 
     from collections import Counter as _Counter
-    _stop_toks = {
-        "industry", "subindustry", "sector", "market", "country", "exchange", "std", "driver",
-        "gaussian", "uniform", "cauchy", "true", "false", "nan", "hump", "target_tvr", "lag",
-        "rettype", "filter", "scale", "range", "buckets", "sigma", "k",
-    }
-    tok_sets: list[set[str]] = [
-        {t for t in _SURROGATE_TOKEN_RE.findall(str(expr or "").lower()) if t not in _stop_toks and len(t) >= 3}
-        for expr, *_ in rows
-    ]
+    _stop_toks = _SURROGATE_STOP_TOKS
+    tok_sets: list[set[str]] = [set(_surrogate_non_pv_tokens(expr)) for expr, *_ in rows]
 
     X_df = pd.DataFrame(feat_rows).fillna(0.0)
     cols = list(X_df.columns)
@@ -1606,17 +1662,17 @@ def train_brain_surrogate_models(
     corr_lowdim_cols = [
         "reg_corr_rate_tr", "reg_ds_corr_rate_tr", "reg_pfx_corr_rate_tr", "op_entropy", "ast_depth",
         "has_outer_winsor_or_rank", "has_neut", "window_max_norm", "reg_USA",
+        "is_d0", "reg_USA_d0",
         "tok_7d_corr_mean", "tok_7d_corr_max", "ast_depth_x_neut",
+        "tok_all_corr_mean", "tok_all_corr_max", "tok_max_cnt_log1p",
+        "rdd_corr_rate_tr", "rdd_7d_corr_rate_tr", "rdd_30d_corr_rate_tr",
+        "skel_corr_rate_tr", "skel_cnt_log1p", "non_pv_density",
     ]
     if corr_conditional_used:
         from datetime import datetime as _dt, timezone as _tz
 
         def _pfx_of(expr_s: str) -> str:
-            t_list = [t for t in _SURROGATE_TOKEN_RE.findall(str(expr_s or "").lower()) if t not in _stop_toks and len(t) >= 3]
-            if not t_list:
-                return "none"
-            t0 = t_list[0]
-            return t0.split("_")[0] if "_" in t0 else t0[:6]
+            return _surrogate_prefix(expr_s)
 
         def _parse_corr_ts(raw_ts: Any) -> float:
             s_ts = str(raw_ts or "").strip()
@@ -1634,20 +1690,37 @@ def train_brain_surrogate_models(
 
         c_prior_w = 15.0
         c_reg_prior_w = 10.0
-        c_tok7_prior_w = 3.0
-        c_cut = max(40, min(len(X_chk_raw) - 20, int(len(X_chk_raw) * float(train_frac))))
+        c_tok7_prior_w = 10.0
+        if len(X_chk_raw) >= 400:
+            _corr_val_n = min(max(180, int(len(X_chk_raw) * 0.15)), max(180, len(X_chk_raw) - int(len(X_chk_raw) * float(train_frac))))
+            c_cut = max(40, len(X_chk_raw) - _corr_val_n)
+        else:
+            c_cut = max(40, min(len(X_chk_raw) - 20, int(len(X_chk_raw) * float(train_frac))))
         c_reg_f: _Counter[str] = _Counter()
         c_reg_a: _Counter[str] = _Counter()
         rds_f: _Counter[tuple[str, str]] = _Counter()
         rds_a: _Counter[tuple[str, str]] = _Counter()
+        rdd_f: _Counter[tuple[str, int, str]] = _Counter()
+        rdd_a: _Counter[tuple[str, int, str]] = _Counter()
         rpf_f: _Counter[tuple[str, str]] = _Counter()
         rpf_a: _Counter[tuple[str, str]] = _Counter()
+        sk_f: _Counter[tuple[str, str]] = _Counter()
+        sk_a: _Counter[tuple[str, str]] = _Counter()
+        tok_all_f: _Counter[tuple[str, str]] = _Counter()
+        tok_all_a: _Counter[tuple[str, str]] = _Counter()
         cg_f = 0.0
         cg_a = 0.0
+        from worldquant_brain.d0_and_ast_engine import skeleton_hash as _sk_hash
         chk_feat_dicts = [feat_rows[i] for i, m in enumerate(checked_arr) if m]
         chk_tok_sets = [tok_sets[i] for i, m in enumerate(checked_arr) if m]
+        chk_skels = [_sk_hash(r[0]) for r in X_chk_raw]
+        chk_npv_dens = [
+            float(len(chk_tok_sets[j])) / max(1.0, float(len({t for t in _SURROGATE_TOKEN_RE.findall(str(X_chk_raw[j][0] or "").lower()) if t not in _stop_toks and len(t) >= 3})))
+            for j in range(len(X_chk_raw))
+        ]
         chk_ts_vals = [_parse_corr_ts(r[6]) for r in X_chk_raw]
         c_recent_events: list[tuple[float, str, set[str], float]] = []
+        c_rdd_events: list[tuple[float, str, int, str, float]] = []
         xc_tr_list: list[list[float]] = []
         for idx_c in range(c_cut):
             expr_c, reg_c, ds_c, _dly_c, _o_c, _r_c, _t_c = X_chk_raw[idx_c]
@@ -1673,16 +1746,44 @@ def train_brain_surrogate_models(
                 t7_rates = [(t7_f[tk_e] + c_tok7_prior_w * rr_c) / (t7_a[tk_e] + c_tok7_prior_w) for tk_e in toks_c]
                 t7_mean = float(np.mean(t7_rates))
                 t7_max = float(max(t7_rates))
+                ta_rates = [(tok_all_f[(reg_cu, tk_e)] + c_tok7_prior_w * rr_c) / (tok_all_a[(reg_cu, tk_e)] + c_tok7_prior_w) for tk_e in toks_c]
+                ta_mean = float(np.mean(ta_rates))
+                ta_max = float(max(ta_rates))
+                ta_max_cnt = float(max(tok_all_a[(reg_cu, tk_e)] for tk_e in toks_c))
             else:
                 t7_mean = rr_c
                 t7_max = rr_c
+                ta_mean = rr_c
+                ta_max = rr_c
+                ta_max_cnt = 0.0
             fm_c = chk_feat_dicts[idx_c]
+            _di_v = int(_dly_c if _dly_c is not None else 1)
+            _is_d0_v = 1.0 if _di_v == 0 else 0.0
+            _usa_d0_v = 1.0 if (reg_cu == "USA" and _di_v == 0) else 0.0
             ast_x_neut = float(fm_c["ast_depth"]) * float(fm_c["has_neut"])
+            _sk_c = chk_skels[idx_c]
+            _rdd_r = (rdd_f[(reg_cu, _di_v, ds_cl)] + 12.0 * rr_c) / (rdd_a[(reg_cu, _di_v, ds_cl)] + 12.0)
+            _r7_f = 0.0; _r7_a = 0.0; _r30_f = 0.0; _r30_a = 0.0
+            if ts_c > 0.0:
+                _c7 = ts_c - 7.0 * 86400.0
+                _c30 = ts_c - 30.0 * 86400.0
+                for _ets, _ereg, _edly, _eds, _ey in c_rdd_events:
+                    if _ereg == reg_cu and _edly == _di_v and _eds == ds_cl and _ets >= _c30:
+                        _r30_a += 1.0; _r30_f += _ey
+                        if _ets >= _c7:
+                            _r7_a += 1.0; _r7_f += _ey
+            _rdd_7 = (_r7_f + 10.0 * _rdd_r) / (_r7_a + 10.0)
+            _rdd_30 = (_r30_f + 10.0 * _rdd_r) / (_r30_a + 10.0)
+            _sk_r = (sk_f[(reg_cu, _sk_c)] + 8.0 * rr_c) / (sk_a[(reg_cu, _sk_c)] + 8.0)
+            _sk_cnt = float(math.log1p(float(sk_a[(reg_cu, _sk_c)])))
             xc_tr_list.append([
                 rr_c, ds_r, pf_r, float(fm_c["op_entropy"]), float(fm_c["ast_depth"]),
                 float(fm_c["has_outer_winsor_or_rank"]), float(fm_c["has_neut"]),
                 float(fm_c["window_max"]) / 100.0, float(fm_c.get("reg_USA", 0.0)),
+                _is_d0_v, _usa_d0_v,
                 t7_mean, t7_max, ast_x_neut,
+                ta_mean, ta_max, float(math.log1p(ta_max_cnt)),
+                _rdd_r, _rdd_7, _rdd_30, _sk_r, _sk_cnt, chk_npv_dens[idx_c],
             ])
             yv_c = float(yc_chk[idx_c])
             cg_f += yv_c
@@ -1691,22 +1792,43 @@ def train_brain_surrogate_models(
             c_reg_a[reg_cu] += 1.0
             rds_f[(reg_cu, ds_cl)] += yv_c
             rds_a[(reg_cu, ds_cl)] += 1.0
+            rdd_f[(reg_cu, _di_v, ds_cl)] += yv_c
+            rdd_a[(reg_cu, _di_v, ds_cl)] += 1.0
             rpf_f[(reg_cu, pfx_c)] += yv_c
             rpf_a[(reg_cu, pfx_c)] += 1.0
+            sk_f[(reg_cu, _sk_c)] += yv_c
+            sk_a[(reg_cu, _sk_c)] += 1.0
+            if ts_c > 0.0:
+                c_rdd_events.append((ts_c, reg_cu, _di_v, ds_cl, yv_c))
             if toks_c:
+                for tk_e in toks_c:
+                    tok_all_f[(reg_cu, tk_e)] += yv_c
+                    tok_all_a[(reg_cu, tk_e)] += 1.0
                 c_recent_events.append((ts_c, reg_cu, toks_c, yv_c))
 
         gp_end = (cg_f + 2.0) / (cg_a + 10.0)
         tr_max_ts = max(chk_ts_vals[:c_cut]) if c_cut > 0 else 0.0
         tok7_f_end: _Counter[tuple[str, str]] = _Counter()
         tok7_a_end: _Counter[tuple[str, str]] = _Counter()
+        rdd7_f_end: _Counter[tuple[str, int, str]] = _Counter()
+        rdd7_a_end: _Counter[tuple[str, int, str]] = _Counter()
+        rdd30_f_end: _Counter[tuple[str, int, str]] = _Counter()
+        rdd30_a_end: _Counter[tuple[str, int, str]] = _Counter()
         if tr_max_ts > 0.0:
             end_cut_7d = tr_max_ts - 7.0 * 86400.0
+            end_cut_30d = tr_max_ts - 30.0 * 86400.0
             for ev_ts, ev_reg, ev_toks, ev_y in c_recent_events:
                 if ev_ts >= end_cut_7d:
                     for tk_e in ev_toks:
                         tok7_a_end[(ev_reg, tk_e)] += 1.0
                         tok7_f_end[(ev_reg, tk_e)] += ev_y
+            for _ets, _ereg, _edly, _eds, _ey in c_rdd_events:
+                if _ets >= end_cut_30d:
+                    rdd30_a_end[(_ereg, _edly, _eds)] += 1.0
+                    rdd30_f_end[(_ereg, _edly, _eds)] += _ey
+                    if _ets >= end_cut_7d:
+                        rdd7_a_end[(_ereg, _edly, _eds)] += 1.0
+                        rdd7_f_end[(_ereg, _edly, _eds)] += _ey
         xc_va_list: list[list[float]] = []
         for idx_c in range(c_cut, len(X_chk_raw)):
             expr_c, reg_c, ds_c, _dly_c, _o_c, _r_c, _t_c = X_chk_raw[idx_c]
@@ -1728,56 +1850,127 @@ def train_brain_surrogate_models(
                             t7_a_va[tk_e] += 1.0
                             t7_f_va[tk_e] += ev_y
             if toks_c:
-                t7_rates = [(t7_f_va[tk_e] + c_tok7_prior_w * rr_c) / (t7_a_va[tk_e] + c_tok7_prior_w) for tk_e in toks_c]
-                t7_mean = float(np.mean(t7_rates))
-                t7_max = float(max(t7_rates))
+                ta_rates = [(tok_all_f[(reg_cu, tk_e)] + c_tok7_prior_w * rr_c) / (tok_all_a[(reg_cu, tk_e)] + c_tok7_prior_w) for tk_e in toks_c]
+                ta_mean = float(np.mean(ta_rates))
+                ta_max = float(max(ta_rates))
+                ta_max_cnt = float(max(tok_all_a[(reg_cu, tk_e)] for tk_e in toks_c))
+                if ts_c > 0.0 and tr_max_ts > 0.0 and (ts_c - tr_max_ts) > (7.0 * 86400.0):
+                    t7_mean = ta_mean
+                    t7_max = ta_max
+                else:
+                    t7_rates = [(t7_f_va[tk_e] + c_tok7_prior_w * rr_c) / (t7_a_va[tk_e] + c_tok7_prior_w) for tk_e in toks_c]
+                    t7_mean = float(np.mean(t7_rates))
+                    t7_max = float(max(t7_rates))
             else:
                 t7_mean = rr_c
                 t7_max = rr_c
+                ta_mean = rr_c
+                ta_max = rr_c
+                ta_max_cnt = 0.0
             fm_c = chk_feat_dicts[idx_c]
+            _di_v = int(_dly_c if _dly_c is not None else 1)
+            _is_d0_v = 1.0 if _di_v == 0 else 0.0
+            _usa_d0_v = 1.0 if (reg_cu == "USA" and _di_v == 0) else 0.0
             ast_x_neut = float(fm_c["ast_depth"]) * float(fm_c["has_neut"])
+            _sk_c = chk_skels[idx_c]
+            _rdd_r = (rdd_f[(reg_cu, _di_v, ds_cl)] + 12.0 * rr_c) / (rdd_a[(reg_cu, _di_v, ds_cl)] + 12.0)
+            _r7_f = 0.0; _r7_a = 0.0; _r30_f = 0.0; _r30_a = 0.0
+            if ts_c > 0.0 and tr_max_ts > 0.0 and (ts_c - tr_max_ts) <= (30.0 * 86400.0):
+                _c7 = ts_c - 7.0 * 86400.0
+                _c30 = ts_c - 30.0 * 86400.0
+                for _ets, _ereg, _edly, _eds, _ey in c_rdd_events:
+                    if _ereg == reg_cu and _edly == _di_v and _eds == ds_cl and _ets >= _c30:
+                        _r30_a += 1.0; _r30_f += _ey
+                        if _ets >= _c7:
+                            _r7_a += 1.0; _r7_f += _ey
+                _rdd_7 = (_r7_f + 10.0 * _rdd_r) / (_r7_a + 10.0)
+                _rdd_30 = (_r30_f + 10.0 * _rdd_r) / (_r30_a + 10.0)
+            else:
+                _rdd_7 = _rdd_r
+                _rdd_30 = _rdd_r
+            _sk_r = (sk_f[(reg_cu, _sk_c)] + 8.0 * rr_c) / (sk_a[(reg_cu, _sk_c)] + 8.0)
+            _sk_cnt = float(math.log1p(float(sk_a[(reg_cu, _sk_c)])))
             xc_va_list.append([
                 rr_c, ds_r, pf_r, float(fm_c["op_entropy"]), float(fm_c["ast_depth"]),
                 float(fm_c["has_outer_winsor_or_rank"]), float(fm_c["has_neut"]),
                 float(fm_c["window_max"]) / 100.0, float(fm_c.get("reg_USA", 0.0)),
+                _is_d0_v, _usa_d0_v,
                 t7_mean, t7_max, ast_x_neut,
+                ta_mean, ta_max, float(math.log1p(ta_max_cnt)),
+                _rdd_r, _rdd_7, _rdd_30, _sk_r, _sk_cnt, chk_npv_dens[idx_c],
             ])
 
         Xc_tr = np.asarray(xc_tr_list, dtype=np.float64)
         Xc_va = np.asarray(xc_va_list, dtype=np.float64)
         yc_tr, yc_va = yc_chk[:c_cut], yc_chk[c_cut:]
         reg_c_va = reg_chk[c_cut:]
-        sw_hl = 150.0
-        sw_c = np.exp(-np.log(2.0) * (float(c_cut - 1) - np.arange(c_cut, dtype=np.float64)) / sw_hl)
+        sw_hl = 400.0
+        corr_reg_alpha = 0.15
+        corr_core_pow = 0.50
+        corr_lr_c = 0.02
+        chk_core_sigs = [_surrogate_core_signature(r[0]) for r in X_chk_raw]
+        sw_c = _compute_corr_sample_weights(
+            reg_chk[:c_cut],
+            chk_core_sigs[:c_cut],
+            sw_hl=sw_hl,
+            reg_alpha=corr_reg_alpha,
+            core_pow=corr_core_pow,
+        )
         corr_calibrator: dict[str, Any] | None = None
-        best_t = 2.0
+        best_t = 1.0
+        _cal_base_clf = None
         if len(yc_tr) >= 80 and len(np.unique(yc_tr)) >= 2:
             try:
                 cal_cut = max(40, int(len(yc_tr) * 0.75))
-                if cal_cut < len(yc_tr) - 10 and len(np.unique(yc_tr[cal_cut:])) >= 2:
-                    _base_clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=0.10, random_state=42))
-                    _sw_sub = np.exp(-np.log(2.0) * (float(cal_cut - 1) - np.arange(cal_cut, dtype=np.float64)) / sw_hl)
+                if cal_cut < len(yc_tr) - 10 and len(np.unique(yc_tr[cal_cut:])) >= 2 and len(np.unique(yc_tr[:cal_cut])) >= 2:
+                    _base_clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=corr_lr_c, random_state=42))
+                    _sw_sub = sw_c[:cal_cut]
                     _base_clf.fit(Xc_tr[:cal_cut], yc_tr[:cal_cut], logisticregression__sample_weight=_sw_sub)
+                    _cal_base_clf = _base_clf
                     cal_p_tr = np.asarray(_base_clf.predict_proba(Xc_tr[cal_cut:])[:, 1], dtype=np.float64)
                     cal_y_tr = yc_tr[cal_cut:]
                     eps_c = 1e-6
                     l_cal = np.log(np.clip(cal_p_tr, eps_c, 1.0 - eps_c) / np.clip(1.0 - cal_p_tr, eps_c, 1.0 - eps_c))
+                    _cf_cut = max(10, int(len(cal_y_tr) * 0.60))
+                    _use_holdout_sel = (_cf_cut < len(cal_y_tr) - 5) and (len(np.unique(cal_y_tr[:_cf_cut])) >= 2) and (len(np.unique(cal_y_tr[_cf_cut:])) >= 2)
+                    l_fit = l_cal[:_cf_cut] if _use_holdout_sel else l_cal
+                    y_fit = cal_y_tr[:_cf_cut] if _use_holdout_sel else cal_y_tr
+                    l_eval = l_cal[_cf_cut:] if _use_holdout_sel else l_cal
+                    y_eval = cal_y_tr[_cf_cut:] if _use_holdout_sel else cal_y_tr
                     best_nll = 1e18
-                    for cand_t in (1.0, 1.5, 2.0, 2.5, 3.0):
-                        q_cal = 1.0 / (1.0 + np.exp(-l_cal / cand_t))
-                        nll = float(-np.mean(cal_y_tr * np.log(np.clip(q_cal, eps_c, 1.0 - eps_c)) + (1.0 - cal_y_tr) * np.log(np.clip(1.0 - q_cal, eps_c, 1.0 - eps_c))))
+                    best_t = 1.0
+                    for cand_t in (0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0):
+                        q_cal = 1.0 / (1.0 + np.exp(-l_fit / cand_t))
+                        nll = float(-np.mean(y_fit * np.log(np.clip(q_cal, eps_c, 1.0 - eps_c)) + (1.0 - y_fit) * np.log(np.clip(1.0 - q_cal, eps_c, 1.0 - eps_c))))
                         if nll < best_nll:
                             best_nll = nll
                             best_t = float(cand_t)
-                    best_t = max(2.0, best_t)
+                    q_temp_eval = 1.0 / (1.0 + np.exp(-l_eval / best_t))
+                    temp_eval_nll = float(-np.mean(y_eval * np.log(np.clip(q_temp_eval, eps_c, 1.0 - eps_c)) + (1.0 - y_eval) * np.log(np.clip(1.0 - q_temp_eval, eps_c, 1.0 - eps_c))))
                     corr_calibrator = {"kind": "temperature", "temperature": float(best_t)}
+                    try:
+                        _platt_clf = LogisticRegression(C=1.0, max_iter=500, random_state=42)
+                        _platt_clf.fit(l_fit.reshape(-1, 1), y_fit)
+                        _platt_slope = float(_platt_clf.coef_[0][0])
+                        _p_platt_eval = np.asarray(_platt_clf.predict_proba(l_eval.reshape(-1, 1))[:, 1], dtype=np.float64)
+                        _platt_eval_nll = float(-np.mean(y_eval * np.log(np.clip(_p_platt_eval, eps_c, 1.0 - eps_c)) + (1.0 - y_eval) * np.log(np.clip(1.0 - _p_platt_eval, eps_c, 1.0 - eps_c))))
+                        if _platt_slope > 0.0 and math.isfinite(_platt_eval_nll) and _platt_eval_nll + 1e-4 < temp_eval_nll:
+                            _platt_full = LogisticRegression(C=1.0, max_iter=500, random_state=42)
+                            _platt_full.fit(l_cal.reshape(-1, 1), cal_y_tr)
+                            if float(_platt_full.coef_[0][0]) > 0.0:
+                                corr_calibrator = {"kind": "platt", "model": _platt_full}
+                    except Exception as _platt_exc:
+                        _logger.debug("CorrModel Platt calibration skipped: %s", _platt_exc)
                 else:
                     corr_calibrator = {"kind": "temperature", "temperature": float(best_t)}
             except Exception as _cal_exc:
                 _logger.debug("CorrModel calibration skipped: %s", _cal_exc)
-                corr_calibrator = {"kind": "temperature", "temperature": 2.0}
-        corr_clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=0.10, random_state=42))
-        corr_clf.fit(Xc_tr, yc_tr, logisticregression__sample_weight=sw_c)
+                corr_calibrator = {"kind": "temperature", "temperature": 1.0}
+        if _cal_base_clf is not None and len(yc_tr) >= 120:
+            corr_clf = _cal_base_clf
+        else:
+            corr_clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=corr_lr_c, random_state=42))
+            corr_clf.fit(Xc_tr, yc_tr, logisticregression__sample_weight=sw_c)
         corr_probs_raw_va = np.asarray(corr_clf.predict_proba(Xc_va)[:, 1], dtype=np.float64)
         corr_probs_va = corr_probs_raw_va
         if corr_calibrator is not None:
@@ -1787,7 +1980,7 @@ def train_brain_surrogate_models(
             if _cal_kind == "platt" and corr_calibrator.get("model") is not None:
                 corr_probs_va = np.asarray(corr_calibrator["model"].predict_proba(l_va.reshape(-1, 1))[:, 1], dtype=np.float64)
             elif _cal_kind == "temperature":
-                _temp = max(0.25, float(corr_calibrator.get("temperature") or 2.0))
+                _temp = max(0.25, float(corr_calibrator.get("temperature") or 1.0))
                 corr_probs_va = 1.0 / (1.0 + np.exp(-l_va / _temp))
         corr_auc = round(float(roc_auc_score(yc_va, corr_probs_va)), 4)
         corr_p20 = _precision_at_k(yc_va, corr_probs_va, 20)
@@ -1799,7 +1992,7 @@ def train_brain_surrogate_models(
             yc_va,
             corr_probs_va,
             max_pass_fp_rate=0.08,
-            min_thr=0.32,
+            min_thr=0.20,
             max_thr=0.90,
         )
         if corr_calibrator is not None:
@@ -1809,6 +2002,10 @@ def train_brain_surrogate_models(
             elif corr_calibrator.get("kind") == "platt" and corr_calibrator.get("model") is not None:
                 corr_cal["platt_slope"] = round(float(corr_calibrator["model"].coef_[0][0]), 4)
                 corr_cal["platt_intercept"] = round(float(corr_calibrator["model"].intercept_[0]), 4)
+        corr_cal["sw_hl"] = float(sw_hl)
+        corr_cal["reg_alpha"] = float(corr_reg_alpha)
+        corr_cal["core_pow"] = float(corr_core_pow)
+        corr_cal["lr_c"] = float(corr_lr_c)
         corr_brier, corr_ece = _compute_brier_and_ece(yc_va, corr_probs_va)
         corr_reg_metrics = _regional_metrics(yc_va, corr_probs_va, reg_c_va)
         corr_train_n, corr_val_n = int(c_cut), int(len(X_chk_raw) - c_cut)
@@ -1818,6 +2015,10 @@ def train_brain_surrogate_models(
             "prior_w": c_prior_w,
             "reg_prior_w": c_reg_prior_w,
             "tok7_prior_w": c_tok7_prior_w,
+            "sw_hl": float(sw_hl),
+            "reg_alpha": float(corr_reg_alpha),
+            "core_pow": float(corr_core_pow),
+            "lr_c": float(corr_lr_c),
             "g_f": float(cg_f),
             "g_a": float(cg_a),
             "reg_f": {str(k): float(v) for k, v in c_reg_f.items()},
@@ -1828,6 +2029,16 @@ def train_brain_surrogate_models(
             "rpf_a": {f"{k[0]}|{k[1]}": float(v) for k, v in rpf_a.items()},
             "tok7_f": {f"{k[0]}|{k[1]}": float(v) for k, v in tok7_f_end.items()},
             "tok7_a": {f"{k[0]}|{k[1]}": float(v) for k, v in tok7_a_end.items()},
+            "tok_all_f": {f"{k[0]}|{k[1]}": float(v) for k, v in tok_all_f.items()},
+            "tok_all_a": {f"{k[0]}|{k[1]}": float(v) for k, v in tok_all_a.items()},
+            "rdd_f": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd_f.items()},
+            "rdd_a": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd_a.items()},
+            "rdd7_f": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd7_f_end.items()},
+            "rdd7_a": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd7_a_end.items()},
+            "rdd30_f": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd30_f_end.items()},
+            "rdd30_a": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd30_a_end.items()},
+            "sk_f": {f"{k[0]}|{k[1]}": float(v) for k, v in sk_f.items()},
+            "sk_a": {f"{k[0]}|{k[1]}": float(v) for k, v in sk_a.items()},
         }
     else:
         corr_calibrator = None
@@ -1852,7 +2063,27 @@ def train_brain_surrogate_models(
 
     saved = False
     model_path = out_dir / "brain_surrogate_prescreener.pkl"
-    if pass_clf is not None and pass_auc > float(min_auc_to_save):
+    _corr_rollback_blocked = False
+    _meta_prev_p = model_path.with_suffix(".json")
+    if corr_conditional_used:
+        if float(corr_ece) > 0.25:
+            _corr_rollback_blocked = True
+        elif _meta_prev_p.is_file():
+            try:
+                _prev_m = _json.loads(_meta_prev_p.read_text(encoding="utf-8"))
+                _prev_ca = float(_prev_m.get("corr_auc") or 0.0)
+                _prev_ece = _prev_m.get("corr_ece")
+                _prev_brier = _prev_m.get("corr_brier")
+                if _prev_ca > 0.0 and float(corr_auc) < (_prev_ca - 0.02):
+                    _corr_rollback_blocked = True
+                elif _prev_ece is not None and float(corr_ece) > max(0.15, float(_prev_ece) + 0.05):
+                    _corr_rollback_blocked = True
+                elif _prev_brier is not None and float(corr_brier) > float(_prev_brier) + 0.03:
+                    _corr_rollback_blocked = True
+            except Exception as _rb_exc:
+                _logger.warning("corr_auc/ece rollback check failed closed: %s", _rb_exc)
+                _corr_rollback_blocked = True
+    if pass_clf is not None and pass_auc > float(min_auc_to_save) and (not _corr_rollback_blocked):
         out_dir.mkdir(parents=True, exist_ok=True)
         tmp_p = model_path.with_suffix(".pkl.tmp")
         art = {
@@ -1984,12 +2215,8 @@ def score_alpha_with_surrogate(
             rf = float((prs.get("reg_f") or {}).get(reg_u, 0.0))
             ra = float((prs.get("reg_a") or {}).get(reg_u, 0.0))
             r_prior = (rf + rpw * g_prior) / (ra + rpw)
-            stop_toks = {
-                "industry", "subindustry", "sector", "market", "country", "exchange", "std", "driver",
-                "gaussian", "uniform", "cauchy", "true", "false", "nan", "hump", "target_tvr", "lag",
-                "rettype", "filter", "scale", "range", "buckets", "sigma", "k",
-            }
-            tok_set = {t for t in _SURROGATE_TOKEN_RE.findall(str(expression or "").lower()) if t not in stop_toks and len(t) >= 3}
+            stop_toks = _SURROGATE_STOP_TOKS
+            tok_set = set(_surrogate_non_pv_tokens(expression))
             tok_f = prs.get("tok_f") or {}
             tok_a = prs.get("tok_a") or {}
             if tok_set:
@@ -2004,13 +2231,9 @@ def score_alpha_with_surrogate(
         if isinstance(crs, dict) and "reg_ds_corr_rate_tr" in corr_cols:
             reg_u = str(region or "USA").strip().upper() or "USA"
             ds_l = str(dataset_id or "unknown").strip().lower() or "unknown"
-            stop_toks = {
-                "industry", "subindustry", "sector", "market", "country", "exchange", "std", "driver",
-                "gaussian", "uniform", "cauchy", "true", "false", "nan", "hump", "target_tvr", "lag",
-                "rettype", "filter", "scale", "range", "buckets", "sigma", "k",
-            }
-            t_list = [t for t in _SURROGATE_TOKEN_RE.findall(str(expression or "").lower()) if t not in stop_toks and len(t) >= 3]
-            pfx = (t_list[0].split("_")[0] if "_" in t_list[0] else t_list[0][:6]) if t_list else "none"
+            stop_toks = _SURROGATE_STOP_TOKS
+            t_list = _surrogate_non_pv_tokens(expression)
+            pfx = _surrogate_prefix(expression)
             pw_c = float(crs.get("prior_w", 15.0))
             rpw_c = float(crs.get("reg_prior_w", 10.0))
             gp_c = (float(crs.get("g_f", 0.0)) + 2.0) / (float(crs.get("g_a", 0.0)) + 10.0)
@@ -2032,8 +2255,56 @@ def score_alpha_with_surrogate(
                 else:
                     f_map["tok_7d_corr_mean"] = rr_c
                     f_map["tok_7d_corr_max"] = rr_c
+            if "tok_all_corr_mean" in corr_cols or "tok_all_corr_max" in corr_cols or "tok_max_cnt_log1p" in corr_cols:
+                t7_pw = float(crs.get("tok7_prior_w", 3.0))
+                ta_f_map = crs.get("tok_all_f") or {}
+                ta_a_map = crs.get("tok_all_a") or {}
+                if t_list:
+                    _tk_u = set(t_list)
+                    ta_r = [(float(ta_f_map.get(f"{reg_u}|{tk}", 0.0)) + t7_pw * rr_c) / (float(ta_a_map.get(f"{reg_u}|{tk}", 0.0)) + t7_pw) for tk in _tk_u]
+                    ta_mc = float(max(float(ta_a_map.get(f"{reg_u}|{tk}", 0.0)) for tk in _tk_u))
+                    f_map["tok_all_corr_mean"] = float(np.mean(ta_r))
+                    f_map["tok_all_corr_max"] = float(max(ta_r))
+                    f_map["tok_max_cnt_log1p"] = float(math.log1p(ta_mc))
+                else:
+                    f_map["tok_all_corr_mean"] = rr_c
+                    f_map["tok_all_corr_max"] = rr_c
+                    f_map["tok_max_cnt_log1p"] = 0.0
+            if "is_d0" in corr_cols:
+                f_map["is_d0"] = 1.0 if int(delay if delay is not None else 1) == 0 else 0.0
+            if "reg_USA_d0" in corr_cols:
+                f_map["reg_USA_d0"] = 1.0 if (reg_u == "USA" and int(delay if delay is not None else 1) == 0) else 0.0
             if "ast_depth_x_neut" in corr_cols:
                 f_map["ast_depth_x_neut"] = float(f_map.get("ast_depth", 0.0)) * float(f_map.get("has_neut", 0.0))
+            if "rdd_corr_rate_tr" in corr_cols or "skel_corr_rate_tr" in corr_cols or "non_pv_density" in corr_cols:
+                _di_s = int(delay if delay is not None else 1)
+                _rdd_k = f"{reg_u}|{_di_s}|{ds_l}"
+                _rdd_r = (float((crs.get("rdd_f") or {}).get(_rdd_k, 0.0)) + 12.0 * rr_c) / (float((crs.get("rdd_a") or {}).get(_rdd_k, 0.0)) + 12.0)
+                f_map["rdd_corr_rate_tr"] = _rdd_r
+                _r7_fm = crs.get("rdd7_f")
+                _r7_am = crs.get("rdd7_a")
+                _r30_fm = crs.get("rdd30_f")
+                _r30_am = crs.get("rdd30_a")
+                if isinstance(_r7_fm, dict) and isinstance(_r7_am, dict):
+                    f_map["rdd_7d_corr_rate_tr"] = (float(_r7_fm.get(_rdd_k, 0.0)) + 10.0 * _rdd_r) / (float(_r7_am.get(_rdd_k, 0.0)) + 10.0)
+                else:
+                    f_map["rdd_7d_corr_rate_tr"] = _rdd_r
+                if isinstance(_r30_fm, dict) and isinstance(_r30_am, dict):
+                    f_map["rdd_30d_corr_rate_tr"] = (float(_r30_fm.get(_rdd_k, 0.0)) + 10.0 * _rdd_r) / (float(_r30_am.get(_rdd_k, 0.0)) + 10.0)
+                else:
+                    f_map["rdd_30d_corr_rate_tr"] = _rdd_r
+                try:
+                    from worldquant_brain.d0_and_ast_engine import skeleton_hash as _sk_h_s
+                    _sk_s = _sk_h_s(str(expression or ""))
+                except Exception:
+                    _sk_s = ""
+                _sk_k = f"{reg_u}|{_sk_s}"
+                _sk_cnt_v = float((crs.get("sk_a") or {}).get(_sk_k, 0.0))
+                f_map["skel_corr_rate_tr"] = (float((crs.get("sk_f") or {}).get(_sk_k, 0.0)) + 8.0 * rr_c) / (_sk_cnt_v + 8.0)
+                f_map["skel_cnt_log1p"] = float(math.log1p(_sk_cnt_v))
+                _all_t_s = {t for t in _SURROGATE_TOKEN_RE.findall(str(expression or "").lower()) if t not in stop_toks and len(t) >= 3}
+                _npv_s = _all_t_s - _SURROGATE_RAW_PV
+                f_map["non_pv_density"] = float(len(_npv_s)) / max(1.0, float(len(_all_t_s)))
         vec_pass = np.array([[float(f_map.get(c, 0.0)) for c in pass_cols]], dtype=np.float64)
         vec_corr = np.array([[float(f_map.get(c, 0.0)) for c in corr_cols]], dtype=np.float64)
         p_pass = float(art["pass_model"].predict_proba(vec_pass)[0, 1]) if art.get("pass_model") is not None else 0.5
@@ -2043,7 +2314,7 @@ def score_alpha_with_surrogate(
             _kind = str(_cal_obj.get("kind") or "")
             if _kind == "temperature":
                 _ep = min(max(p_corr, 1e-6), 1.0 - 1e-6)
-                _temp = max(0.25, float(_cal_obj.get("temperature") or 2.0))
+                _temp = max(0.25, float(_cal_obj.get("temperature") or 1.0))
                 _lv = float(np.log(_ep / (1.0 - _ep)))
                 p_corr = float(1.0 / (1.0 + np.exp(-_lv / _temp)))
             elif _kind == "isotonic" and _cal_obj.get("model") is not None:
@@ -2063,6 +2334,13 @@ def score_alpha_with_surrogate(
                 rec_thr_val = None
         _reg_m = (art.get("corr_regional_metrics") or {}).get(str(region or "USA").strip().upper() or "USA")
         _corr_gate_trusted = True
+        _glob_ece = art.get("corr_ece")
+        if _glob_ece is not None and not isinstance(_glob_ece, bool):
+            try:
+                if float(_glob_ece) > 0.25:
+                    _corr_gate_trusted = False
+            except (TypeError, ValueError):
+                pass
         if isinstance(_reg_m, dict):
             _rn = int(_reg_m.get("n") or 0)
             _rauc = _reg_m.get("auc")

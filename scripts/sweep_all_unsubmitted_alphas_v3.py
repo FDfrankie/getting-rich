@@ -255,7 +255,7 @@ def sweep_unsubmitted_v3(
                             counts["OLD_SIMULATION_REQUEUE_FULL"] += 1
                             if not dry_run:
                                 try:
-                                    full_sett = sanitize_v183_regional_settings({**dict(sett), "simulationMode": "FULL"})
+                                    full_sett = sanitize_v183_regional_settings({**dict(sett), "simulationMode": "FULL", "testPeriod": "P0Y0M"})
                                     retest_engine.enqueue_job(
                                         expression=expr,
                                         settings=full_sett,
@@ -275,7 +275,7 @@ def sweep_unsubmitted_v3(
                         counts["QUICK_REQUEUE_FULL_SIM"] += 1
                         if not dry_run and expr:
                             try:
-                                full_sett = sanitize_v183_regional_settings({**dict(sett), "simulationMode": "FULL"})
+                                full_sett = sanitize_v183_regional_settings({**dict(sett), "simulationMode": "FULL", "testPeriod": "P0Y0M"})
                                 retest_engine.enqueue_job(
                                     expression=expr,
                                     settings=full_sett,

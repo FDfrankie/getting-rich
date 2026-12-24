@@ -8,6 +8,7 @@ import re
 import sqlite3
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from quant_core.db import managed_connection
 
 _logger = logging.getLogger(__name__)
 
@@ -95,19 +96,26 @@ def _strip_outer_neg_parens(expr: str) -> str:
 
 
 def _pick_distinct_2x_neut(preferred: str, current_neut: str, reg_u: str) -> str:
+    from worldquant_brain.consultant_rules import get_region_profile
+
     cur_u = str(current_neut or "").strip().upper()
     pref_u = str(preferred or "").strip().upper()
-    if pref_u and pref_u != cur_u:
+    prof = get_region_profile(reg_u)
+    unsupported = {str(u).strip().upper() for u in (prof.unsupported_neutralizations or ())}
+    if pref_u and pref_u != cur_u and pref_u not in unsupported:
         return pref_u
-    pool = (
+    base_pool = (
         ("STATISTICAL", "SLOW_AND_FAST", "CROWDING", "FAST", "REVERSION_AND_MOMENTUM")
         if reg_u in {"USA", "GBR", "EUR", "JPN", "KOR", "TWN"}
         else ("CROWDING", "FAST", "REVERSION_AND_MOMENTUM", "STATISTICAL", "SLOW_AND_FAST")
     )
-    for cand in pool:
-        if cand != cur_u:
+    reg_pref = tuple(str(n).strip().upper() for n in (prof.preferred_neutralizations or ()))
+    for cand in (*base_pool, *reg_pref, "SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"):
+        if cand and cand != cur_u and cand not in unsupported:
             return cand
-    return pref_u or "CROWDING"
+    if pref_u and pref_u not in unsupported:
+        return pref_u
+    return "MARKET"
 
 
 def build_near_miss_rescue_mutations(
@@ -149,10 +157,11 @@ def build_near_miss_rescue_mutations(
     from worldquant_brain.fastexpr_linter import contains_turnover_wrapper as _contains_tvr_wrap
     _has_tvr_wrap = _contains_tvr_wrap(expr)
     if tvr_val > 0.22 or "TURNOVER" in reason_u or "FITNESS" in reason_u or is_high_to_pending:
-        if "ts_decay_linear(" not in expr:
+        _has_decay_lin = "ts_decay_linear(" in expr.lower()
+        if (not _has_decay_lin) and (not _has_tvr_wrap):
             out.append({"strategy": "tvr_decay6", "expression": f"ts_decay_linear(({expr}), 6)"})
         if tvr_val > 0.30:
-            if "ts_decay_linear(" not in expr:
+            if (not _has_decay_lin) and (not _has_tvr_wrap):
                 out.append({"strategy": "tvr_decay8_trunc05", "expression": f"ts_decay_linear(({expr}), 8)", "decay": 8, "truncation": 0.05})
                 if sh_val >= 1.58:
                     out.append({"strategy": "tvr_decay10_trunc04", "expression": f"ts_decay_linear(({expr}), 10)", "decay": 10, "truncation": 0.04})
@@ -173,9 +182,10 @@ def build_near_miss_rescue_mutations(
             )
 
     if is_check_fail:
-        alt_neut = "STATISTICAL" if reg_u in {"USA", "GBR"} else ("CROWDING" if reg_u in {"ASI", "GLB"} else "SECTOR")
+        _alt_pref = "STATISTICAL" if reg_u in {"USA", "GBR"} else ("CROWDING" if reg_u in {"ASI", "GLB"} else "SECTOR")
+        alt_neut = _pick_distinct_2x_neut(_alt_pref, cur_neut_u, reg_u)
         out.append({"strategy": "check_neut_sector_trunc04", "expression": expr, "neutralization": "SECTOR", "truncation": 0.04})
-        if "winsorize(" not in expr:
+        if "winsorize(" not in expr.lower():
             out.append({"strategy": "check_winsorize_trunc04", "expression": f"winsorize(({expr}), std=3)", "neutralization": alt_neut, "truncation": 0.04})
         else:
             out.append({"strategy": "check_trunc03_altneut", "expression": expr, "neutralization": alt_neut, "truncation": 0.03})
@@ -207,7 +217,8 @@ def build_near_miss_rescue_mutations(
             if "ts_decay_linear(" not in expr.lower() and not _has_tvr_wrap:
                 out.append({"strategy": "check_ladder_decay8", "expression": f"ts_decay_linear(({expr}), 8)", "neutralization": "INDUSTRY", "decay": 8})
             if "ROBUST" in reason_u or "SUB_UNIVERSE" in reason_u:
-                _rob_neut = "SUBINDUSTRY" if reg_u in {"USA", "GBR", "JPN", "IND"} else "CROWDING"
+                _rob_pref = "SUBINDUSTRY" if reg_u in {"USA", "GBR", "JPN", "IND"} else "CROWDING"
+                _rob_neut = _pick_distinct_2x_neut(_rob_pref, cur_neut_u, reg_u)
                 _rob_inner = expr if "vector_neut(" in expr.lower() else f"winsorize(rank(({expr})), std=3.0)"
                 out.append(
                     {
@@ -239,7 +250,7 @@ def build_near_miss_rescue_mutations(
                 if "vector_neut(" in expr.lower()
                 else f"winsorize(zscore(vector_neut(winsorize(rank(({expr})), std=3.0), rank(returns))), std=3.0)"
             )
-            old_expr = f"ts_decay_linear(({old_core}), 6)" if "ts_decay_linear(" not in old_core.lower() else old_core
+            old_expr = f"ts_decay_linear(({old_core}), 6)" if ("ts_decay_linear(" not in old_core.lower() and not _has_tvr_wrap) else old_core
             out.append(
                 {
                     "strategy": "old_sim_fresh_decorr_resim",
@@ -260,7 +271,7 @@ def build_near_miss_rescue_mutations(
             if "vector_neut(" in expr.lower()
             else f"winsorize(zscore(vector_neut(winsorize(rank(({expr})), std=3.0), rank(ts_sum(returns, 20)))), std=3.0)"
         )
-        cl_expr = f"ts_decay_linear(({cl_core}), 8)" if "ts_decay_linear(" not in cl_core.lower() else cl_core
+        cl_expr = f"ts_decay_linear(({cl_core}), 8)" if ("ts_decay_linear(" not in cl_core.lower() and not _has_tvr_wrap) else cl_core
         out.append(
             {
                 "strategy": "corr_cluster_stat_decay8",
@@ -308,22 +319,25 @@ def build_near_miss_rescue_mutations(
             )
         if "ts_regression(" not in expr:
             out.append({"strategy": "corr_tsreg_returns", "expression": f"winsorize(zscore(ts_regression(({expr}), returns, 120, rettype=0)), std=3.0)"})
-            out.append(
-                {
-                    "strategy": "corr_tsreg_5d_decay6",
-                    "expression": f"winsorize(rank(ts_decay_linear(ts_regression(({expr}), ts_mean(returns, 5), 60, rettype=0), 6)), std=3.0)",
-                    "neutralization": corr_neut,
-                    "decay": 6,
-                    "truncation": 0.04,
-                }
-            )
+            if (not _has_tvr_wrap) and "ts_decay_linear(" not in expr.lower():
+                out.append(
+                    {
+                        "strategy": "corr_tsreg_5d_decay6",
+                        "expression": f"winsorize(rank(ts_decay_linear(ts_regression(({expr}), ts_mean(returns, 5), 60, rettype=0), 6)), std=3.0)",
+                        "neutralization": corr_neut,
+                        "decay": 6,
+                        "truncation": 0.04,
+                    }
+                )
         if "vector_neut(vector_neut(" not in expr:
             _dbl_pref = "REVERSION_AND_MOMENTUM" if corr_neut == "CROWDING" else corr_neut
             _dbl_neut = _pick_distinct_2x_neut(_dbl_pref, cur_neut_u, reg_u)
+            _dbl_core = f"group_neutralize(vector_neut(vector_neut(winsorize(rank({expr}), std=3.0), rank(ts_mean(returns, 20))), rank(ts_std_dev(returns, 20))), subindustry)"
+            _dbl_expr = _dbl_core if _has_tvr_wrap else f"hump({_dbl_core}, hump=0.008)"
             out.append(
                 {
                     "strategy": "corr_double_vneut_mom_vol",
-                    "expression": f"hump(group_neutralize(vector_neut(vector_neut(winsorize(rank({expr}), std=3.0), rank(ts_mean(returns, 20))), rank(ts_std_dev(returns, 20))), subindustry), hump=0.008)",
+                    "expression": _dbl_expr,
                     "neutralization": _dbl_neut,
                     "truncation": 0.05,
                 }
@@ -344,22 +358,23 @@ def build_near_miss_rescue_mutations(
         )
 
     if "LOW_DURATION" in reason_u:
+        _skip_ld_wrap = expr.lower().startswith("ts_decay_linear(") or _has_tvr_wrap
         ld_expr = (
             f"winsorize(rank(({expr})), std=3.0)"
-            if expr.lower().startswith("ts_decay_linear(")
+            if _skip_ld_wrap
             else f"ts_decay_linear(winsorize(rank(({expr})), std=3.0), 12)"
         )
         out.append(
             {
                 "strategy": "low_duration_decay12",
                 "expression": ld_expr,
-                "decay": 12 if expr.lower().startswith("ts_decay_linear(") else 10,
+                "decay": 12 if _skip_ld_wrap else 10,
                 "truncation": 0.04,
             }
         )
 
     if ("IS_LADDER_SHARPE" in reason_u) or ("LOW_2Y_SHARPE" in reason_u):
-        if expr.lower().startswith("ts_decay_linear("):
+        if expr.lower().startswith("ts_decay_linear(") or _has_tvr_wrap:
             ladder_expr = f"winsorize(rank(({expr})), std=3.0)"
         else:
             ladder_expr = f"winsorize(rank(ts_decay_linear(({expr}), 10)), std=3.0)"
@@ -372,14 +387,17 @@ def build_near_miss_rescue_mutations(
             }
         )
 
-    if (is_corr_fail or sh_val >= 1.45) and "vector_neut(" not in expr:
-        out.append(
-            {
-                "strategy": "corr_breaker_vneut",
-                "expression": f"winsorize(zscore(vector_neut(winsorize(rank(({expr})), std=3.0), rank(returns))), std=3.0)",
-                "truncation": 0.04,
-            }
-        )
+    if (is_corr_fail or sh_val >= 1.45) and "vector_neut(" not in expr.lower():
+        _cb_target = "rank(ts_mean(returns, 20))" if "rank(returns)" in expr.lower() else "rank(returns)"
+        _cb_item: dict[str, Any] = {
+            "strategy": "corr_breaker_vneut",
+            "expression": f"winsorize(zscore(vector_neut(winsorize(rank(({expr})), std=3.0), {_cb_target})), std=3.0)",
+            "truncation": 0.04,
+        }
+        if is_corr_fail:
+            _cb_pref = "STATISTICAL" if reg_u in {"USA", "GBR", "EUR", "JPN"} else "CROWDING"
+            _cb_item["neutralization"] = _pick_distinct_2x_neut(_cb_pref, cur_neut_u, reg_u)
+        out.append(_cb_item)
 
     return out
 
@@ -610,10 +628,14 @@ def load_near_miss_rescue_batch(
                     if _ov_k in mut and mut[_ov_k] is not None:
                         sett[_ov_k] = mut[_ov_k]
                 sett["simulationMode"] = "FULL"
+                sett["testPeriod"] = "P0Y0M"
+                sett.pop("test_period", None)
                 if sanitize_regional_sim_settings is not None:
                     try:
                         sett = sanitize_regional_sim_settings(sett, consultant_mode=True, quick_mode=False)
                         sett["simulationMode"] = "FULL"
+                        sett["testPeriod"] = "P0Y0M"
+                        sett.pop("test_period", None)
                     except Exception as _san_exc:
                         _logger.debug("sanitize_regional_sim_settings skipped for %s: %s", reg_u, _san_exc)
                 _compat_ok, _ = is_expression_region_compatible(reg_u, m_expr, _field_idx)
@@ -633,6 +655,8 @@ def load_near_miss_rescue_batch(
                     "low_duration_decay12",
                     "is_ladder_stabilize_decay10",
                     "corr_cluster_stat_decay8",
+                    "old_sim_fresh_resim",
+                    "old_sim_fresh_decorr_resim",
                 }
                 _core_cap = 1 if homogeneous_region else 2
                 if (not _targeted_rescue) and _csig and _core_counts.get((reg_u, _csig), 0) >= _core_cap:

@@ -120,6 +120,7 @@ def _compute_next_goal(
     pyramid_total: int,
     osmosis_regions: int,
     missing_themes: list[str],
+    spc_segments_count: int | None = None,
 ) -> dict[str, Any]:
     lvl_up = str(level or "GOLD").strip().upper()
     if "MASTER" in lvl_up:
@@ -150,6 +151,8 @@ def _compute_next_goal(
         gaps.append(f"Pyramid差{need_pyramids}格")
     if need_regions > 0:
         gaps.append(f"Osmosis缺{need_regions}區")
+    if spc_segments_count is not None and spc_segments_count < 5:
+        gaps.append(f"SPC Segments差{5 - spc_segments_count}段")
     if missing_themes:
         gaps.append(f"缺主題:{'/'.join(missing_themes[:2])}")
     if not gaps:
@@ -180,8 +183,29 @@ def refresh_brain_account_telemetry(
         else _safe_float(os.getenv("BRAIN_ACCOUNT_TELEMETRY_TTL_SEC", str(DEFAULT_TTL_SEC)), DEFAULT_TTL_SEC),
     )
     drive_path = root / "data_persistence" / "brain_account_telemetry.json"
-    local_path = (state_dir / "brain_account_telemetry.json") if state_dir is not None else None
-    cached = _load_json_safe(local_path) if (local_path and local_path.exists()) else _load_json_safe(drive_path)
+    eff_state_dir = state_dir
+    if eff_state_dir is None:
+        env_state = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip()
+        if env_state:
+            eff_state_dir = Path(env_state)
+        elif os.name == "nt" and Path(r"C:\quant_envs\state").is_dir():
+            eff_state_dir = Path(r"C:\quant_envs\state")
+    local_path = (eff_state_dir / "brain_account_telemetry.json") if eff_state_dir is not None else None
+    cached_candidates = [p for p in (local_path, drive_path) if p is not None and p.is_file()]
+    cached: dict[str, Any] = {}
+    best_key = (-1.0, -1.0)
+    for cand_p in cached_candidates:
+        d = _load_json_safe(cand_p)
+        if not d:
+            continue
+        ts_val = _safe_float(d.get("fetched_ts"), 0.0)
+        try:
+            mt_val = cand_p.stat().st_mtime
+        except OSError:
+            mt_val = 0.0
+        if (ts_val, mt_val) > best_key:
+            best_key = (ts_val, mt_val)
+            cached = d
     now_ts = time.time()
     if cached.get("ok") and (now_ts - _safe_float(cached.get("fetched_ts"), 0.0)) < eff_ttl:
         out = dict(cached)
@@ -264,7 +288,26 @@ def refresh_brain_account_telemetry(
         None,
     )
     osm_regions_raw = raw_osmosis.get("regions") if isinstance(raw_osmosis.get("regions"), list) else []
-    osm_regions = len(osm_regions_raw) if osm_regions_raw else len(pending_snap.get("regions_unlocked") or [])
+    if isinstance(osm_score, list):
+        _active_osm_regs = {
+            str(x.get("region") or "").upper()
+            for x in osm_score
+            if isinstance(x, dict) and str(x.get("region") or "").upper() not in ("", "ALL") and _safe_int(x.get("alphas"), 0) > 0
+        }
+        osm_regions = len(_active_osm_regs) if _active_osm_regs else len(pending_snap.get("regions_unlocked") or [])
+        _pts_sum = sum(_safe_float(x.get("pointsAllocated"), 0.0) for x in osm_score if isinstance(x, dict))
+        osm_score = round(_pts_sum, 4) if _pts_sum > 0.0 else None
+    else:
+        osm_regions = len(osm_regions_raw) if osm_regions_raw else len(pending_snap.get("regions_unlocked") or [])
+
+    _raw_spc = pending_snap.get("spc_segments_count")
+    if _raw_spc is None and isinstance(cached, dict):
+        _raw_spc = cached.get("spc_segments_count")
+    spc_segments_count = _safe_int(_raw_spc, -1) if _raw_spc is not None else None
+    if spc_segments_count is not None and spc_segments_count < 0:
+        spc_segments_count = None
+    spc_segments_target = 5
+    spc_segments_met = (spc_segments_count >= spc_segments_target) if spc_segments_count is not None else None
 
     next_goal = _compute_next_goal(
         level=level,
@@ -273,6 +316,7 @@ def refresh_brain_account_telemetry(
         pyramid_total=pyr_info["total"],
         osmosis_regions=osm_regions,
         missing_themes=pyr_info["missing_themes"],
+        spc_segments_count=spc_segments_count,
     )
 
     payload: dict[str, Any] = {
@@ -288,6 +332,9 @@ def refresh_brain_account_telemetry(
         "pyramid_missing_themes": pyr_info["missing_themes"],
         "osmosis_score": osm_score,
         "osmosis_regions": osm_regions,
+        "spc_segments_count": spc_segments_count,
+        "spc_segments_target": spc_segments_target,
+        "spc_segments_met": spc_segments_met,
         "next_goal": next_goal,
     }
     try:
@@ -331,8 +378,11 @@ def format_account_progress_line(
     target = str(ng.get("next_target") or "Expert")
     gaps = ng.get("gaps") if isinstance(ng.get("gaps"), list) else []
     gap_str = "、".join(str(g) for g in gaps[:3]) if gaps else "待同步"
+    _spc_n = telemetry.get("spc_segments_count")
+    _spc_t = _safe_int(telemetry.get("spc_segments_target"), 5)
+    _spc_part = f"｜SPC {_safe_int(_spc_n, 0)}/{_spc_t}" if _spc_n is not None else ""
     return (
-        f"• 🏆 帳號進度：{lvl_tag}｜Pyramid {pyr_str}｜Osmosis {osm_str}｜"
+        f"• 🏆 帳號進度：{lvl_tag}｜Pyramid {pyr_str}｜Osmosis {osm_str}{_spc_part}｜"
         f"已交 {submitted_count}(今 {today_count}/{daily_cap})｜距{target}：{gap_str}"
     )
 
@@ -525,13 +575,30 @@ def load_cached_brain_account_telemetry(
         candidates.append(Path(state_dir) / "brain_account_telemetry.json")
     if env_state:
         candidates.append(Path(env_state) / "brain_account_telemetry.json")
+    elif os.name == "nt" and Path(r"C:\quant_envs\state").is_dir() and not os.getenv("PYTEST_CURRENT_TEST"):
+        candidates.append(Path(r"C:\quant_envs\state") / "brain_account_telemetry.json")
     base_root = Path(root) if root is not None else Path(__file__).resolve().parent.parent
     candidates.append(base_root / "data_persistence" / "brain_account_telemetry.json")
+    seen: set[str] = set()
+    best_data: dict[str, Any] = {}
+    best_key = (-1.0, -1.0)
     for path in candidates:
+        key_p = str(path).lower()
+        if key_p in seen:
+            continue
+        seen.add(key_p)
         data = _load_json_safe(path)
-        if data:
-            return data
-    return {}
+        if not data:
+            continue
+        ts_val = _safe_float(data.get("fetched_ts"), 0.0)
+        try:
+            mt_val = path.stat().st_mtime
+        except OSError:
+            mt_val = 0.0
+        if (ts_val, mt_val) > best_key:
+            best_key = (ts_val, mt_val)
+            best_data = data
+    return best_data
 
 
 def compute_telemetry_submission_bonus(
@@ -568,6 +635,8 @@ def compute_telemetry_submission_bonus(
             pyramid_gap_hit = True
             shortlist_bonus += 1.20
             track_bonus += 25.0
+            if not bw5_active:
+                promote_tier0 = True
             break
 
     if isinstance(live_pyr_map, dict) and live_pyr_map:

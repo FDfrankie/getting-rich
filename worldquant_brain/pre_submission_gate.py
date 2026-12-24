@@ -383,6 +383,15 @@ def is_quick_simulation(record: Mapping[str, Any]) -> bool:
     ):
         if str(raw or "").strip().upper() == "QUICK":
             return True
+    for raw_tp in (
+        record.get("testPeriod"),
+        record.get("test_period"),
+        settings.get("testPeriod"),
+        settings.get("test_period"),
+    ):
+        tp_u = str(raw_tp or "").strip().upper()
+        if tp_u and tp_u not in ("P0Y0M", "P0Y", "0", "NONE"):
+            return True
     return False
 
 

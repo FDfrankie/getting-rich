@@ -16,14 +16,23 @@ from portfolio.risk_allocator import PortfolioAllocationDecision, PortfolioRiskA
 _logger = logging.getLogger(__name__)
 
 
-DEFAULT_CRYPTO_SYMBOLS: tuple[str, ...] = ("BTC/USDT", "SOL/USDT")
+DEFAULT_CRYPTO_SYMBOLS: tuple[str, ...] = ("ETH/USDT", "XRP/USDT")
 DEFAULT_SYMBOL_TIMEFRAMES: dict[str, str] = {
-    "BTC/USDT": "5m",
-    "SOL/USDT": "3m",
+    "ETH/USDT": "4h",
+    "XRP/USDT": "4h",
 }
 TREND_SLEEVE_SYMBOLS: tuple[str, ...] = ("ETH/USDT", "SUI/USDT", "LINK/USDT")
-TREND_SLEEVE_DEFAULT_WEIGHT: float = 0.50
+TREND_SLEEVE_DEFAULT_WEIGHT: float = 0.75
 VSF_ANCHOR_SYMBOL: str = "XRP/USDT"
+
+
+def _resolve_trend_sleeve_symbols() -> tuple[str, ...]:
+    raw = os.getenv("CRYPTO_TREND_SLEEVE_SYMBOLS", "").strip()
+    if raw:
+        parsed = [_normalize_usdt_symbol(s) for s in raw.split(",") if s.strip()]
+        if parsed:
+            return tuple(dict.fromkeys(parsed))
+    return TREND_SLEEVE_SYMBOLS
 
 
 def allocate_trend_sleeve_risk_bucket(
@@ -34,9 +43,9 @@ def allocate_trend_sleeve_risk_bucket(
     max_gross_leverage: float = 1.0,
 ) -> dict[str, Any]:
     eq = max(0.0, float(total_equity_usdt or 0.0))
-    ratio = max(0.10, min(0.80, float(sleeve_budget_ratio)))
+    ratio = max(0.10, min(0.85, float(sleeve_budget_ratio)))
     lev = max(0.25, min(2.0, float(max_gross_leverage)))
-    syms = [_normalize_usdt_symbol(s) for s in TREND_SLEEVE_SYMBOLS]
+    syms = [_normalize_usdt_symbol(s) for s in _resolve_trend_sleeve_symbols()]
     if sleeve_weights:
         raw_w = {s: max(0.0, float(sleeve_weights.get(s, sleeve_weights.get(s.replace("/", ""), 0.0)) or 0.0)) for s in syms}
         w_sum = sum(raw_w.values())
@@ -382,19 +391,20 @@ class MultiSymbolBotManager:
         if not is_reduce_only and realized_ann_vol is not None and realized_ann_vol > 1e-6:
             vol_mult = max(0.25, min(1.50, float(target_ann_vol) / float(realized_ann_vol)))
             scaled_req *= vol_mult
+        _sleeve_syms = _resolve_trend_sleeve_symbols()
         if (
             not is_reduce_only
             and os.getenv("CRYPTO_TREND_SLEEVE_TESTNET_ENABLED", "false").strip().lower() in ("1", "true", "yes")
-            and _normalize_usdt_symbol(symbol) in TREND_SLEEVE_SYMBOLS
+            and _normalize_usdt_symbol(symbol) in _sleeve_syms
         ):
             _bucket = allocate_trend_sleeve_risk_bucket(
                 total_equity_usdt=total_eq,
                 sleeve_budget_ratio=float(os.getenv("CRYPTO_TREND_SLEEVE_BUDGET_RATIO", str(TREND_SLEEVE_DEFAULT_WEIGHT)) or TREND_SLEEVE_DEFAULT_WEIGHT),
-                max_gross_leverage=float(getattr(self.portfolio_allocator, "max_gross_leverage", 1.0) or 1.0),
+                max_gross_leverage=float(getattr(self.portfolio_allocator, "max_total_exposure_pct", getattr(self.portfolio_allocator, "max_gross_leverage", 1.0)) or 1.0),
             )
             _active_map = self.active_positions_notional(mark_prices)
             _sym_norm = _normalize_usdt_symbol(symbol)
-            _sleeve_used = sum(abs(float(v or 0.0)) for k, v in _active_map.items() if _normalize_usdt_symbol(k) in TREND_SLEEVE_SYMBOLS)
+            _sleeve_used = sum(abs(float(v or 0.0)) for k, v in _active_map.items() if _normalize_usdt_symbol(k) in _sleeve_syms)
             _sleeve_rem = max(0.0, float(_bucket["sleeve_max_notional_usdt"]) - _sleeve_used)
             _sym_cap = float(_bucket["sleeve_symbol_caps_usdt"].get(_sym_norm, 0.0))
             _sym_used = abs(float(_active_map.get(symbol) or _active_map.get(_sym_norm) or 0.0))
@@ -409,27 +419,27 @@ class MultiSymbolBotManager:
                 )
             scaled_req = min(scaled_req, _bucket_allow)
         _sa_exempt = getattr(self, "statarb_symbols", None) or set()
+        _alloc_kwargs: dict[str, Any] = {
+            "symbol": symbol,
+            "requested_notional_usdt": scaled_req,
+            "active_positions_notional": self.active_positions_notional(mark_prices),
+            "is_reduce_only": is_reduce_only,
+            "proposed_side": proposed_side,
+            "above_principal": above_principal,
+            "allow_pyramid_leverage": allow_pyramid_leverage,
+            "slot_exempt_symbols": _sa_exempt,
+        }
+        if daily_drawdown_pct is not None:
+            _alloc_kwargs["current_drawdown_pct"] = float(daily_drawdown_pct)
         try:
-            return self.portfolio_allocator.evaluate_allocation(
-                symbol=symbol,
-                requested_notional_usdt=scaled_req,
-                active_positions_notional=self.active_positions_notional(mark_prices),
-                is_reduce_only=is_reduce_only,
-                proposed_side=proposed_side,
-                above_principal=above_principal,
-                allow_pyramid_leverage=allow_pyramid_leverage,
-                slot_exempt_symbols=_sa_exempt,
-            )
+            return self.portfolio_allocator.evaluate_allocation(**_alloc_kwargs)
         except TypeError:
-            return self.portfolio_allocator.evaluate_allocation(
-                symbol=symbol,
-                requested_notional_usdt=scaled_req,
-                active_positions_notional=self.active_positions_notional(mark_prices),
-                is_reduce_only=is_reduce_only,
-                proposed_side=proposed_side,
-                above_principal=above_principal,
-                allow_pyramid_leverage=allow_pyramid_leverage,
-            )
+            _alloc_kwargs.pop("current_drawdown_pct", None)
+            try:
+                return self.portfolio_allocator.evaluate_allocation(**_alloc_kwargs)
+            except TypeError:
+                _alloc_kwargs.pop("slot_exempt_symbols", None)
+                return self.portfolio_allocator.evaluate_allocation(**_alloc_kwargs)
 
     def set_exchange_adapter(self, adapter: Any | None) -> None:
         self.exchange_adapter = adapter
@@ -451,9 +461,10 @@ class MultiSymbolBotManager:
         _ret_series_map: dict[str, pd.Series] = {}
         for _cs, _cb in self.bots.items():
             _cdf = getattr(_cb, "_last_exec_df", None)
-            if _cdf is not None and len(_cdf) >= 12 and "close" in _cdf.columns:
+            _close_col = "Close" if (_cdf is not None and "Close" in _cdf.columns) else ("close" if (_cdf is not None and "close" in _cdf.columns) else None)
+            if _cdf is not None and len(_cdf) >= 12 and _close_col is not None:
                 try:
-                    _cr = pd.to_numeric(_cdf["close"], errors="coerce").pct_change().replace([float("inf"), float("-inf")], float("nan")).dropna().tail(42)
+                    _cr = pd.to_numeric(_cdf[_close_col], errors="coerce").pct_change().replace([float("inf"), float("-inf")], float("nan")).dropna().tail(42)
                     if len(_cr) >= 10:
                         _ret_series_map[_cs] = _cr.reset_index(drop=True)
                 except Exception as _rv_exc:
@@ -495,17 +506,19 @@ class MultiSymbolBotManager:
                 _pyr_lvl = int(getattr(bot, "pyramid_level", 0) or 0)
                 _addon_qty = float(getattr(getattr(bot, "_pyramid_state", None), "addon_qty", 0.0) or 0.0)
                 _is_pyr_active = bool(is_pyr and not is_flat and (_pyr_lvl > 0 or _addon_qty > 0.0))
-                if is_flat or _is_pyr_active:
+                _is_cont_rebal = str(getattr(bot, "strategy_execution_mode", "") or "").upper() == "CONTINUOUS_REBALANCE_MAKER"
+                if is_flat or _is_pyr_active or _is_cont_rebal:
                     _bot_bal = self._bot_mark_equity(bot, mark_prices)
                     _rm = getattr(bot, "risk_manager", None)
                     _init_cap = float(getattr(_rm, "initial_capital", 0.0) or 0.0) if _rm is not None else 0.0
                     _above_prin = bool(_init_cap > 0.0 and _bot_bal >= _init_cap)
                     _last_sig_dir = getattr(bot, "_last_signal_dir", 0)
                     _prop_side = pos_side if pos_side in ("LONG", "SHORT") else ("SHORT" if _last_sig_dir == -1 else "NEUTRAL")
+                    _cur_sym_notional = abs(float(self.active_positions_notional(mark_prices).get(real_sym) or 0.0)) if _is_cont_rebal else 0.0
                     est_notional = (
                         max(10.0, _bot_bal * 3.5)
                         if _is_pyr_active
-                        else max(10.0, _bot_bal * 0.45)
+                        else (max(10.0, _bot_bal * 1.0) if _is_cont_rebal else max(10.0, _bot_bal * 0.45))
                     )
                     _realized_ann_vol: float | None = None
                     _rs_sym = _ret_series_map.get(sym)
@@ -529,7 +542,13 @@ class MultiSymbolBotManager:
                         avg_pairwise_corr=_avg_pw_corr,
                     )
                     if not gate.allowed:
-                        if is_flat:
+                        if _is_cont_rebal and not is_flat:
+                            _gate_cap_total = _cur_sym_notional
+                            if str(gate.reason or "").startswith("DAILY_DD_BREAKER"):
+                                approved_notional = 0.0
+                            else:
+                                approved_notional = float(_gate_cap_total)
+                        elif is_flat:
                             results[sym] = {
                                 "ok": True,
                                 "skipped_by_portfolio_gate": True,
@@ -540,9 +559,10 @@ class MultiSymbolBotManager:
                                 "balance_usdt": float(bot.balance_usdt),
                             }
                             continue
-                        approved_notional = 0.0
+                        else:
+                            approved_notional = 0.0
                     else:
-                        approved_notional = float(gate.approved_notional_usdt)
+                        approved_notional = float(_cur_sym_notional + gate.approved_notional_usdt) if (_is_cont_rebal and not is_flat) else float(gate.approved_notional_usdt)
 
                 btc_df = None
                 if str(getattr(bot, "symbol", sym)).upper() != "BTC/USDT":

@@ -390,6 +390,12 @@ def generate_usa_d0_candidates(limit: int = 18) -> List[Dict[str, Any]]:
         ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(subtract(ts_rank(ts_backfill(implied_volatility_call_30, 60), 20), ts_rank(ts_backfill(implied_volatility_put_30, 60), 20)), 5)), std=3.0)", "STATISTICAL", 4),
         ("option", "opt_d0", "group_neutralize(winsorize(zscore(-ts_zscore(ts_backfill(pcr_oi_30, 60), 20)), std=3.0), subindustry)", "SUBINDUSTRY", 4),
         ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(divide(subtract(ts_backfill(implied_volatility_mean_60, 60), ts_backfill(implied_volatility_mean_30, 60)), add(ts_backfill(implied_volatility_mean_60, 60), 0.01)), 6)), std=3.0)", "CROWDING", 4),
+        ("fundamental", "fnd6_d0", "winsorize(zscore(ts_decay_linear(divide(subtract(ts_backfill(fnd6_che, 60), ts_backfill(fnd6_dlc, 60)), add(abs(ts_backfill(fnd6_ceq, 60)), 1.0)), 4)), std=3.0)", "SUBINDUSTRY", 4),
+        ("fundamental", "fnd6_d0", "group_neutralize(winsorize(rank(divide(subtract(ts_backfill(fnd6_che, 60), ts_backfill(fnd6_dlc, 60)), add(abs(ts_backfill(fnd6_ceq, 60)), 1.0))), std=3.0), industry)", "CROWDING", 3),
+        ("fundamental", "fnd6_d0", "hump(winsorize(group_zscore(ts_decay_linear(divide(ts_backfill(fnd6_che, 60), add(abs(ts_backfill(fnd6_ceq, 60)), 1.0)), 4), subindustry), std=3.0), hump=0.003)", "STATISTICAL", 4),
+        ("pv", "pv_d0", "hump(group_neutralize(winsorize(rank(ts_regression(close, vwap, 20, lag=0, rettype=0)), std=3.0), subindustry), hump=0.003)", "CROWDING", 2),
+        ("pv", "pv_d0", "ts_target_tvr_decay(group_rank(vector_neut(ts_zscore(divide(close - open, ts_std_dev(close, 15) + 0.0001), 5), rank(adv20)), industry), target_tvr=0.14)", "STATISTICAL", 2),
+        ("fundamental", "fnd6_d0", "trade_when(greater(adv20, ts_mean(adv20, 20)), group_neutralize(winsorize(rank(divide(subtract(ts_backfill(fnd6_che, 60), ts_backfill(fnd6_dlc, 60)), add(abs(ts_backfill(fnd6_ceq, 60)), 1.0))), std=3.0), sector), -1)", "INDUSTRY", 4),
     ]
     by_theme: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for idx, (theme, dataset_id, expr, neut, decay) in enumerate(templates):
@@ -818,23 +824,43 @@ class SQLiteEVPriorityQueue:
         max_per_region: int = 3,
         *,
         homogeneous_region: bool = False,
+        exclude_regions: Optional[Sequence[str]] = None,
     ) -> List[Dict[str, Any]]:
         n_slots = max(1, int(n_slots))
         max_per_region = max(1, int(max_per_region))
         scan_limit = max(n_slots * 12, 120)
-        cur = self._conn.execute(
+        excl_set = {str(x).strip().upper() for x in (exclude_regions or ()) if str(x).strip()}
+        if excl_set:
+            placeholders = ",".join("?" for _ in excl_set)
+            sql_q = f"""
+                SELECT queue_id, expression, region, delay, universe, dataset_id,
+                       neutralization, decay, truncation, ev_per_sec, pass_prob,
+                       corr_risk_prob, estimated_sec, source, skeleton_hash, payload_json
+                FROM ev_priority_queue
+                WHERE status = 'PENDING'
+                  AND (
+                      UPPER(COALESCE(region, 'USA')) NOT IN ({placeholders})
+                      OR (UPPER(COALESCE(region, '')) = 'USA' AND COALESCE(delay, 1) = 0)
+                  )
+                ORDER BY ev_per_sec DESC
+                LIMIT ?
             """
-            SELECT queue_id, expression, region, delay, universe, dataset_id,
-                   neutralization, decay, truncation, ev_per_sec, pass_prob,
-                   corr_risk_prob, estimated_sec, source, skeleton_hash, payload_json
-            FROM ev_priority_queue
-            WHERE status = 'PENDING'
-            ORDER BY ev_per_sec DESC
-            LIMIT ?
-            """,
-            (scan_limit,),
-        )
-        rows = cur.fetchall()
+            cur = self._conn.execute(sql_q, (*sorted(excl_set), scan_limit))
+            rows = cur.fetchall()
+        else:
+            cur = self._conn.execute(
+                """
+                SELECT queue_id, expression, region, delay, universe, dataset_id,
+                       neutralization, decay, truncation, ev_per_sec, pass_prob,
+                       corr_risk_prob, estimated_sec, source, skeleton_hash, payload_json
+                FROM ev_priority_queue
+                WHERE status = 'PENDING'
+                ORDER BY ev_per_sec DESC
+                LIMIT ?
+                """,
+                (scan_limit,),
+            )
+            rows = cur.fetchall()
         def _row_saved_settings(row_obj: sqlite3.Row) -> Dict[str, Any]:
             raw_pj = row_obj["payload_json"]
             if not raw_pj:
@@ -888,7 +914,7 @@ class SQLiteEVPriorityQueue:
                     eff_slots = min(eff_slots, full_cap)
                 elif b_reg == "GLB":
                     eff_slots = min(eff_slots, glb_cap)
-                elif b_reg in ("JPN", "ASI", "EUR"):
+                elif b_reg in ("JPN", "ASI", "EUR", "IND", "GBR"):
                     eff_slots = min(eff_slots, heavy_cap)
                 top_slice = b_items[:eff_slots]
                 total_ev = sum(max(0.01, float(item[0]["ev_per_sec"] or 0.01)) for item in top_slice)
@@ -952,8 +978,16 @@ class SQLiteEVPriorityQueue:
             })
         return out
 
-    def existing_queue_ids(self) -> Set[str]:
-        rows = self._conn.execute("SELECT queue_id FROM ev_priority_queue").fetchall()
+    def existing_queue_ids(self, cooldown_hours: float | None = None) -> Set[str]:
+        if cooldown_hours is not None and float(cooldown_hours) > 0.0:
+            from datetime import timedelta as _td
+            cutoff = (datetime.now(timezone.utc) - _td(hours=float(cooldown_hours))).isoformat().replace("+00:00", "Z")
+            rows = self._conn.execute(
+                "SELECT queue_id FROM ev_priority_queue WHERE status = 'PENDING' OR (status = 'POPPED' AND COALESCE(popped_at_utc, '') >= ?)",
+                (cutoff,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute("SELECT queue_id FROM ev_priority_queue").fetchall()
         return {str(r[0]) for r in rows if r and r[0]}
 
     def requeue_ids(self, queue_ids: Sequence[str]) -> int:

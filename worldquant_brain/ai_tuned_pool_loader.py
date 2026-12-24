@@ -55,7 +55,7 @@ def _read_batch_json_safe(bf: Path) -> tuple[str, list[Any]] | None:
     if isinstance(raw, list):
         return bf.stem, raw
     if isinstance(raw, Mapping):
-        items = raw.get("candidates")
+        items = raw.get("candidates") if isinstance(raw.get("candidates"), list) else raw.get("alphas")
         if isinstance(items, list):
             return str(raw.get("batch_id") or bf.stem), items
     return None
@@ -101,7 +101,12 @@ def _safe_int(val: Any, default: int, *, lo: int | None = None, hi: int | None =
         try:
             out = int(val)
         except (TypeError, ValueError):
-            out = default
+            _s = str(val).strip()
+            _m = re.match(r"^[Pp](\d+)$", _s)
+            if _m:
+                out = int(_m.group(1))
+            else:
+                out = default
     if lo is not None:
         out = max(lo, out)
     if hi is not None:
@@ -159,6 +164,39 @@ def _is_gold_safe_expression(expression: str) -> bool:
     return depth == 0
 
 
+_VALUE_SORT_PYRAMID_REGIONS = frozenset({"GLB", "ASI", "JPN", "EUR", "CHN", "AMR", "IND", "GBR", "DEU"})
+_VALUE_SORT_ORTHO_TOKENS = ("vector_neut(", "group_neutralize(", "ts_regression(")
+_VALUE_SORT_HIGH_TRACKS = ("power_pool", "expert_gap", "7gate", "rescue")
+
+
+def _compute_raw_item_value_rank(item: Any) -> tuple[int, int, float, int]:
+    """Deterministic value-priority rank for sorting large AI-tuned pools highest-value first without pruning."""
+    if not isinstance(item, Mapping):
+        return (0, 0, 0.0, 0)
+    sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
+    reg = str(sett.get("region") or item.get("region") or "USA").strip().upper() or "USA"
+    dly = _safe_int(sett.get("delay", item.get("delay")), 1, lo=0, hi=1)
+    if reg == "USA" and dly == 0:
+        reg_tier = 3
+    elif reg in _VALUE_SORT_PYRAMID_REGIONS:
+        reg_tier = 2
+    else:
+        reg_tier = 1
+    track_blob = " ".join(
+        str(item.get(k) or "")
+        for k in ("track_hint", "source", "tuning_rationale", "rationale", "batch_id")
+    ).lower()
+    q_tier = 2 if any(m in track_blob for m in _VALUE_SORT_HIGH_TRACKS) else 1
+    prio = _safe_int(item.get("priority"), 90, lo=0, hi=1000)
+    ev_val = _safe_float(item.get("ev_score"), 0.0) if item.get("ev_score") is not None else 0.0
+    sur_pass = _safe_float(item.get("surrogate_pass_prob"), 0.5) if item.get("surrogate_pass_prob") is not None else 0.5
+    sur_corr = _safe_float(item.get("surrogate_corr_risk"), 0.0) if item.get("surrogate_corr_risk") is not None else 0.0
+    expr_l = str(item.get("expression") or "").lower()
+    ortho_bonus = 0.35 if any(tok in expr_l for tok in _VALUE_SORT_ORTHO_TOKENS) else 0.0
+    composite = round(ev_val + (prio / 100.0) + (sur_pass - sur_corr) + ortho_bonus, 6)
+    return (reg_tier, q_tier, composite, prio)
+
+
 def _resolve_ai_tuned_sim_mode(
     raw_mode: str,
     item: Mapping[str, Any] | None,
@@ -205,14 +243,25 @@ def _sanitize_settings(
             "GBR": "TOP700",
             "DEU": "TOP500",
             "GLB": "TOP3000",
+            "AMR": "TOP600",
             "KOR": "TOP600",
             "TWN": "TOP500",
             "HKG": "TOP800",
         }.get(region, "TOP3000")
     s["delay"] = _safe_int(s.get("delay"), 1, lo=0, hi=1)
     s["decay"] = _safe_int(s.get("decay"), 4, lo=0, hi=252)
+    if region == "USA" and s["delay"] == 0 and s["decay"] > 4:
+        s["decay"] = 4
     s["truncation"] = _safe_float(s.get("truncation"), 0.08, lo=0.001, hi=0.5)
     s["neutralization"] = str(s.get("neutralization") or "SUBINDUSTRY").strip().upper()
+    try:
+        from worldquant_brain.consultant_rules import get_region_profile
+        _rp = get_region_profile(region)
+        _unsup = {str(u).strip().upper() for u in (getattr(_rp, "unsupported_neutralizations", None) or ())}
+        if s["neutralization"] in _unsup and getattr(_rp, "preferred_neutralizations", None):
+            s["neutralization"] = str(_rp.preferred_neutralizations[0]).strip().upper()
+    except Exception as _rp_exc:
+        _logger.debug("ai_tuned_pool region neutralization sanitize skipped: %s", _rp_exc)
     if region in _MAX_TRADE_REQUIRED_REGIONS:
         s["maxTrade"] = "ON"
     else:
@@ -297,7 +346,7 @@ def compute_candidate_ev_score(
 ) -> float:
     pp = max(0.0, min(1.0, float(pass_prob or 0.0)))
     cp = max(0.0, min(1.0, float(corr_risk_prob or 0.0)))
-    pd_val = max(1.0, float(pyramid_deficit or 1.0))
+    pd_val = max(0.25, float(pyramid_deficit) if pyramid_deficit is not None else 1.0)
     ru_val = max(0.5, float(region_unlock_value or 1.0))
     return round(pp * (1.0 - cp) * pd_val * ru_val, 6)
 
@@ -394,6 +443,7 @@ def load_ai_tuned_pool_batch(
     limit: int = 10,
     pool_dir: str | Path | None = None,
     exclude_regions: Sequence[str] | tuple[str, ...] | list[str] | None = None,
+    exclude_region_delays: Sequence[Any] | tuple[Any, ...] | list[Any] | None = None,
     drain_oldest: bool = False,
     prefer_quick_only: bool = False,
     force_quick_d1: bool = False,
@@ -505,9 +555,30 @@ def load_ai_tuned_pool_batch(
         pending: list[tuple[tuple[str, int], int, int, str, str, str, dict[str, Any]]] = []
         group_counts: dict[tuple[str, str, int, str], int] = {}
         local_seen: set[str] = set()
-        _excl_set = {str(r or "").strip().upper() for r in (exclude_regions or ())}
+        _excl_set = {str(r or "").strip().upper() for r in (exclude_regions or ()) if str(r or "").strip()}
+        _excl_rd_set: set[tuple[str, int]] = set()
+        for _rd_item in (exclude_region_delays or ()):
+            if isinstance(_rd_item, (tuple, list)) and len(_rd_item) == 2:
+                _rr = str(_rd_item[0] or "").strip().upper()
+                try:
+                    _dd = int(_rd_item[1])
+                except (TypeError, ValueError):
+                    continue
+                if _rr:
+                    _excl_rd_set.add((_rr, _dd))
+            else:
+                _s_rd = str(_rd_item or "").strip().upper()
+                if "|D" in _s_rd:
+                    _rp, _dp = _s_rd.split("|D", 1)
+                    if _rp and _dp.isdigit():
+                        _excl_rd_set.add((_rp.strip(), int(_dp)))
+                elif "|" in _s_rd:
+                    _rp, _dp = _s_rd.split("|", 1)
+                    _dp_c = _dp.strip().lstrip("D")
+                    if _rp and _dp_c.isdigit():
+                        _excl_rd_set.add((_rp.strip(), int(_dp_c)))
         _apply_scan_cap = (pool_dir is None) and (not os.getenv("PYTEST_CURRENT_TEST"))
-        _max_scan_files = max(24, int(os.getenv("BRAIN_AI_POOL_MAX_SCAN_FILES", "60") or "60")) if _apply_scan_cap else len(batch_files)
+        _max_scan_files = max(48, int(os.getenv("BRAIN_AI_POOL_MAX_SCAN_FILES", "120") or "120")) if _apply_scan_cap else len(batch_files)
         _scanned_files = 0
         _scan_t0 = time.monotonic()
 
@@ -559,6 +630,16 @@ def load_ai_tuned_pool_batch(
                     continue
                 batch_id, raw_items = parsed_batch
                 if len(raw_items) > 1500:
+                    raw_items = sorted(raw_items, key=_compute_raw_item_value_rank, reverse=True)
+                    _prev_cur = _RAW_LARGE_BATCH_CURSOR.get(_bf_cache_k)
+                    if _prev_cur is None:
+                        try:
+                            conn.execute("CREATE TABLE IF NOT EXISTS ai_tuned_cursor (cache_key TEXT PRIMARY KEY, cursor_pos INTEGER NOT NULL, updated_at TEXT)")
+                            _row_c = conn.execute("SELECT cursor_pos FROM ai_tuned_cursor WHERE cache_key = ?", (f"{_bf_cache_k[0]}|{_bf_cache_k[1]}",)).fetchone()
+                            _prev_cur = int(_row_c[0]) if _row_c else 0
+                        except Exception:
+                            _prev_cur = 0
+                    _RAW_LARGE_BATCH_CURSOR[_bf_cache_k] = max(0, min(len(raw_items) - 1, int(_prev_cur or 0)))
                     if _bf_stat_sig is not None:
                         _RAW_LARGE_BATCH_CACHE[_bf_resolve] = (_bf_stat_sig, batch_id, raw_items)
                     _lg_source = (batch_id, raw_items)
@@ -567,7 +648,7 @@ def load_ai_tuned_pool_batch(
                 _total_lg = len(_lg_items)
                 if _total_lg > 0:
                     _start_cur = _RAW_LARGE_BATCH_CURSOR.get(_bf_cache_k, 0) % _total_lg
-                    _scan_cap_lg = min(1500, _total_lg)
+                    _scan_cap_lg = min(3000, _total_lg)
                     _stop_grp_lg = max(eff_limit * 2, 20)
                     _steps_done = 0
                     for _offset in range(_scan_cap_lg):
@@ -587,6 +668,8 @@ def load_ai_tuned_pool_batch(
                         if _is_region_locked(sett["region"]):
                             continue
                         if _excl_set and sett["region"] in _excl_set:
+                            continue
+                        if _excl_rd_set and (sett["region"], int(sett.get("delay") if sett.get("delay") is not None else 1)) in _excl_rd_set:
                             continue
                         if not _is_gold_safe_expression(expr):
                             continue
@@ -671,7 +754,7 @@ def load_ai_tuned_pool_batch(
                         _job_copy = {
                             "expression": expr,
                             "settings": sett,
-                            "stage": "AI_TUNED_RESCUE",
+                            "stage": "AI_TUNED_RESCUE" if str(sett.get("simulationMode") or "FULL").upper() == "FULL" else "AI_TUNED_QUICK",
                             "dataset_id": _j_ds,
                             "source": str(item.get("source") or "AI_TUNED_15M"),
                             "parent_alpha_id": parent_id,
@@ -690,6 +773,16 @@ def load_ai_tuned_pool_batch(
                         if group_counts and max(group_counts.values()) >= _stop_grp_lg:
                             break
                     _RAW_LARGE_BATCH_CURSOR[_bf_cache_k] = (_start_cur + _steps_done) % _total_lg
+                    try:
+                        conn.execute("CREATE TABLE IF NOT EXISTS ai_tuned_cursor (cache_key TEXT PRIMARY KEY, cursor_pos INTEGER NOT NULL, updated_at TEXT)")
+                        conn.execute(
+                            "INSERT INTO ai_tuned_cursor (cache_key, cursor_pos, updated_at) VALUES (?, ?, ?) "
+                            "ON CONFLICT(cache_key) DO UPDATE SET cursor_pos=excluded.cursor_pos, updated_at=excluded.updated_at",
+                            (f"{_bf_cache_k[0]}|{_bf_cache_k[1]}", int(_RAW_LARGE_BATCH_CURSOR[_bf_cache_k]), datetime.now(timezone.utc).isoformat()),
+                        )
+                        conn.commit()
+                    except Exception as _cur_w_exc:
+                        _logger.debug("ai_tuned_cursor persist skipped: %s", _cur_w_exc)
                 continue
             if _pc_hit is None or _pc_hit[0] != _bf_stat_sig:
                 _prepared_items = []
@@ -734,7 +827,7 @@ def load_ai_tuned_pool_batch(
                     job_tpl = {
                         "expression": expr,
                         "settings": sett,
-                        "stage": "AI_TUNED_RESCUE",
+                        "stage": "AI_TUNED_RESCUE" if str(sett.get("simulationMode") or "FULL").upper() == "FULL" else "AI_TUNED_QUICK",
                         "dataset_id": str(item.get("dataset_id") or "ai_tuned_pool"),
                         "source": str(item.get("source") or "AI_TUNED_15M"),
                         "parent_alpha_id": parent_id,
@@ -758,6 +851,8 @@ def load_ai_tuned_pool_batch(
                 _file_has_unseen_hash = True
                 _file_unseen_regions.add(sett["region"])
                 if _excl_set and sett["region"] in _excl_set:
+                    continue
+                if _excl_rd_set and (sett["region"], int(sett.get("delay") if sett.get("delay") is not None else 1)) in _excl_rd_set:
                     continue
                 if quarantined_fields:
                     _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
@@ -805,9 +900,6 @@ def load_ai_tuned_pool_batch(
                         _eff_orth += 2
                     elif _sur_pass >= 0.20:
                         _eff_orth += 1
-                local_seen.add(chash)
-                _gkey = (sett["region"], sett["universe"], sett["delay"], sett["simulationMode"])
-                group_counts[_gkey] = group_counts.get(_gkey, 0) + 1
                 _job_copy = dict(job_tpl)
                 _job_copy["surrogate_pass_prob"] = round(_sur_pass, 4)
                 _job_copy["surrogate_corr_risk"] = round(_sur_corr, 4)
@@ -818,11 +910,17 @@ def load_ai_tuned_pool_batch(
                         continue
                     _js["simulationMode"] = "QUICK"
                     _job_copy["settings"] = _js
+                    _job_copy["stage"] = "AI_TUNED_QUICK"
                 elif drain_oldest or force_quick_d1:
                     _js = dict(_job_copy.get("settings") or {})
                     if not (_j_reg == "USA" and _j_dly == 0):
                         _js["simulationMode"] = "QUICK"
                         _job_copy["settings"] = _js
+                        _job_copy["stage"] = "AI_TUNED_QUICK"
+                _eff_js = _job_copy.get("settings") or sett
+                local_seen.add(chash)
+                _gkey = (_eff_js["region"], _eff_js["universe"], _eff_js["delay"], _eff_js["simulationMode"])
+                group_counts[_gkey] = group_counts.get(_gkey, 0) + 1
                 pending.append((fresh_tier, prio, _eff_orth, batch_id, parent_id, chash, _job_copy))
             if (not _file_has_unseen_hash) and _bf_stat_sig is not None:
                 _EXHAUSTED_FILE_CACHE[_bf_cache_k] = _bf_stat_sig
@@ -832,7 +930,17 @@ def load_ai_tuned_pool_batch(
         if not pending:
             return []
 
-        pending.sort(key=lambda t: (t[0], t[1], t[2], t[3]), reverse=True)
+        pending.sort(
+            key=lambda t: (
+                1 if (str((t[6].get("settings") or {}).get("region") or "").upper() == "USA" and (t[6].get("settings") or {}).get("delay") is not None and int((t[6].get("settings") or {}).get("delay")) == 0) else 0,
+                round(float(t[6].get("ev_score") or 0.0), 4),
+                t[1],
+                t[2],
+                t[0],
+                t[3],
+            ),
+            reverse=True,
+        )
         _top_date = pending[0][0][0]
         _sig_stats: dict[tuple[str, str, int, str], dict[str, Any]] = {}
         _sig_core_counts: dict[tuple[str, str, int, str], dict[str, int]] = {}
@@ -863,7 +971,7 @@ def load_ai_tuned_pool_batch(
             reg = sig[0]
             dly = int(sig[2])
             sim_m = str(sig[3] or "FULL").strip().upper()
-            reg_cap = min(eff_limit, 5) if (reg in {"ASI", "JPN"} and sim_m == "FULL") else eff_limit
+            reg_cap = min(eff_limit, 8) if (reg in {"ASI", "JPN"} and sim_m == "FULL") else eff_limit
             is_full = 1 if info["count"] >= min(reg_cap, _min_full) else 0
             is_usa_d0_gap = 1 if (reg == "USA" and dly == 0) else 0
             rot_ok = 1 if (reg != _last_reg or len(_sig_stats) <= 1) else 0
@@ -884,7 +992,7 @@ def load_ai_tuned_pool_batch(
             pending[0][6]["settings"]["simulationMode"],
         )
         _anchor_mode = str(anchor_sig[3] or "FULL").strip().upper()
-        batch_cap = min(eff_limit, 5) if (anchor_sig[0] in {"ASI", "JPN"} and _anchor_mode == "FULL") else eff_limit
+        batch_cap = min(eff_limit, 8) if (anchor_sig[0] in {"ASI", "JPN"} and _anchor_mode == "FULL") else eff_limit
 
         selected: list[tuple[str, str, str, dict[str, Any]]] = []
         core_counts: dict[str, int] = {}
@@ -987,6 +1095,8 @@ def prune_dispatched_ai_tuned_batches(
     now_utc: datetime | None = None,
 ) -> list[str]:
     """Delete old `ai_tuned_batch_*.json` files older than `max_age_days` whose valid candidates are all DISPATCHED."""
+    if os.getenv("BRAIN_ALLOW_AI_POOL_PRUNE", "0").strip().lower() not in ("1", "true", "yes"):
+        return []
     target_dir = Path(pool_dir) if pool_dir is not None else _DEFAULT_POOL_DIR
     batch_files = _iter_batch_files(target_dir)
     if not batch_files:
@@ -1044,6 +1154,9 @@ def release_unsimulated_ai_tuned(db_path: str | Path, hashes: list[str] | tuple[
     _FILE_REGIONS_CACHE.clear()
     _FIELD_INDEX_CACHE.clear()
     _CORR_TRACKER_CACHE.clear()
+    _PARSED_BATCH_CACHE.clear()
+    _RAW_LARGE_BATCH_CACHE.clear()
+    _RAW_LARGE_BATCH_CURSOR.clear()
     clean = [str(h or "").strip() for h in hashes if str(h or "").strip()]
     if not clean:
         return 0

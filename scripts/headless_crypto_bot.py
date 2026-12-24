@@ -16,6 +16,7 @@ import math
 import os
 import faulthandler
 import sys
+import threading
 from pathlib import Path
 
 def _resolve_runtime_log_dir() -> Path:
@@ -364,7 +365,8 @@ def restore_paper_state_from_heartbeat(
             bot.position = pos
             bot.entry_price = entry
             _restored_sl = float(row.get("active_stop_loss") or 0.0)
-            if int(row.get("pyramid_level", 0) or 0) == 0 and float(row.get("addon_qty", 0.0) or 0.0) <= 0.0:
+            _is_cont_reb_paper = str(getattr(bot, "strategy_execution_mode", "") or row.get("strategy_execution_mode") or "").upper() == "CONTINUOUS_REBALANCE_MAKER"
+            if (not _is_cont_reb_paper) and int(row.get("pyramid_level", 0) or 0) == 0 and float(row.get("addon_qty", 0.0) or 0.0) <= 0.0:
                 if side == "LONG":
                     _cap_sl = entry * 0.985
                     _restored_sl = max(_restored_sl, _cap_sl) if _restored_sl > 0.0 else _cap_sl
@@ -467,6 +469,12 @@ def restore_runtime_risk_state_from_heartbeat(
         pos = float(row.get("position") or 0.0)
         entry = float(row.get("entry_price") or 0.0)
         if side not in ("LONG", "SHORT") or pos <= 0.0 or entry <= 0.0:
+            _cd_restored = max(0, int(row.get("post_exit_cooldown", 0) or 0))
+            _lock_restored = int(row.get("locked_dir_until_reset", 0) or 0)
+            bot._post_exit_cooldown = _cd_restored
+            bot._locked_dir_until_reset = _lock_restored
+            if _cd_restored > 0 or _lock_restored != 0:
+                restored_count += 1
             continue
         _raw_pk = float(row.get("peak_favorable_px") or 0.0)
         if side == "LONG":
@@ -692,6 +700,21 @@ def _sync_headless_reconciliation(
             return bool(getattr(recon_svc, "is_reconciled", False))
         rem_eq = float(raw_eq)
         setattr(recon_svc, "_last_remote_equity", rem_eq)
+        _raw_wallet = (bal or {}).get("wallet_balance")
+        _raw_upnl = (bal or {}).get("unrealized_pnl")
+        _pos_upnl_sum = sum(
+            float(rp.get("unrealized_pnl") or rp.get("unrealizedPnl") or 0.0)
+            for rp in rem_pos
+            if isinstance(rp, dict)
+        )
+        if _raw_wallet is not None and float(_raw_wallet) > 0.0:
+            rem_wallet = float(_raw_wallet)
+        elif _raw_upnl is not None:
+            rem_wallet = max(0.0, rem_eq - float(_raw_upnl))
+        elif _pos_upnl_sum != 0.0:
+            rem_wallet = max(0.0, rem_eq - _pos_upnl_sum)
+        else:
+            rem_wallet = rem_eq
         remote_map: dict[str, float] = {}
         remote_entry_map: dict[str, float] = {}
         for rp in rem_pos:
@@ -705,7 +728,7 @@ def _sync_headless_reconciliation(
                     remote_entry_map[nsym] = ep
         loc_pos: dict[str, float] = {}
         for b in bots_list:
-            b.balance_usdt = rem_eq
+            b.balance_usdt = rem_wallet
             rm = getattr(b, "risk_manager", None)
             if rm is not None and rem_eq > 0.0 and not getattr(b, "_risk_capital_anchored", False):
                 rm.initial_capital = rem_eq
@@ -1168,28 +1191,58 @@ def _run_headless_crypto_loop(
         except TypeError:
             _mgr_kwargs.pop("secondary_profiles", None)
             mgr = MultiSymbolBotManager(**_mgr_kwargs)
+    def _write_hb_local_first(hb_payload: dict[str, Any], tag: str = "") -> None:
+        _mirror_state_env = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip()
+        if _mirror_state_env and out_path.name == "crypto_bot_heartbeat.json":
+            _local_hb = Path(_mirror_state_env) / "crypto_bot_heartbeat.json"
+            try:
+                _atomic_write_json(_local_hb, hb_payload)
+            except Exception as _loc_exc:
+                _emit_log(bot_logger, "warning", f"[CRYPTO_LOCAL_HEARTBEAT_WRITE_WARN] {tag} error={_loc_exc}")
+        try:
+            _mirror_state_env2 = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip()
+            if (not _mirror_state_env2) or out_path.name != "crypto_bot_heartbeat.json" or (Path(_mirror_state_env2) / "crypto_bot_heartbeat.json").resolve() != out_path.resolve():
+                _atomic_write_json(out_path, hb_payload)
+        except Exception as _drv_exc:
+            _emit_log(bot_logger, "warning", f"[CRYPTO_HEARTBEAT_WRITE_WARN] {tag} error={_drv_exc}")
+
+    _starting_snap = {
+        "status": "STARTING",
+        "pid": os.getpid(),
+        "mode": mode_str,
+        "symbols": list(syms),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    _write_hb_local_first(_starting_snap, tag="status=STARTING")
     if _adapter is not None and _recon_svc is not None:
         _recon_ok = _sync_headless_reconciliation(mgr, _adapter, _recon_svc, mode_str, bot_logger)
         _emit_log(bot_logger, "info", f"[CRYPTO_EXCHANGE_ATTACHED] mode={mode_str} adapter={type(_adapter).__name__} reconciled={_recon_ok}")
     _live_entry_blocked = False
-    if "LIVE" in str(mode_str or "").upper():
+    def _check_live_entry_guard() -> bool:
+        if "LIVE" not in str(mode_str or "").upper():
+            return False
+        _ap_p = BASE_DIR / "data_persistence" / "approved_crypto_profiles.json"
+        if not _ap_p.exists():
+            return True
         try:
-            _ap_p = BASE_DIR / "data_persistence" / "approved_crypto_profiles.json"
-            if _ap_p.exists():
-                _ap_cfg = json.loads(_ap_p.read_text(encoding="utf-8"))
-                if _ap_cfg.get("live_order_entry_approved") is False:
-                    _live_entry_blocked = True
-                    from datetime import datetime as _dt, timezone as _tz
-                    _halt_ts = _dt.now(_tz.utc)
-                    for _bt in getattr(mgr, "bots", {}).values():
-                        _rm = getattr(_bt, "risk_manager", None)
-                        if _rm is not None:
-                            _rm.is_halted = True
-                            _rm.halted_at = _halt_ts
-                            _rm.kill_switch_triggered = True
-                    _emit_log(bot_logger, "warning", "[LIVE_ENTRY_GUARD] approved_crypto_profiles.json live_order_entry_approved=false -> LIVE new entries blocked (including StatArb)")
+            _ap_cfg = json.loads(_ap_p.read_text(encoding="utf-8"))
+            return _ap_cfg.get("live_order_entry_approved") is not True
         except Exception as _lg_exc:
             _emit_log(bot_logger, "warning", f"[LIVE_ENTRY_GUARD_WARN] {_lg_exc}")
+            return True
+
+    if _check_live_entry_guard():
+        _live_entry_blocked = True
+        from datetime import datetime as _dt, timezone as _tz
+        _halt_ts = _dt.now(_tz.utc)
+        for _bt in getattr(mgr, "bots", {}).values():
+            _rm = getattr(_bt, "risk_manager", None)
+            if _rm is not None:
+                _rm.is_halted = True
+                _rm.halted_at = _halt_ts
+                _rm.kill_switch_triggered = True
+                setattr(_rm, "_halted_by_live_guard", True)
+        _emit_log(bot_logger, "warning", "[LIVE_ENTRY_GUARD] approved_crypto_profiles.json live_order_entry_approved is not True -> LIVE new entries blocked (fail-closed)")
     restored_init = restore_paper_state_from_heartbeat(mgr, out_path, mode_str) if manager is None else None
     if manager is None:
         _restored_risk_n = restore_runtime_risk_state_from_heartbeat(mgr, out_path, mode_str)
@@ -1213,25 +1266,45 @@ def _run_headless_crypto_loop(
 
     _export_interval = max(60.0, float(os.getenv("CRYPTO_PNL_EXPORT_INTERVAL_SEC", "300") or "300"))
     _last_export_ts = 0.0
+    _export_running = {"active": False}
+    _export_lock = threading.Lock()
     _statarb_runner = None
+    _statarb_rejected_by_profiles = False
+    try:
+        _ap_sa_path = BASE_DIR / "data_persistence" / "approved_crypto_profiles.json"
+        if _ap_sa_path.is_file():
+            _ap_sa_cfg = json.loads(_ap_sa_path.read_text(encoding="utf-8"))
+            _sa_audit = _ap_sa_cfg.get("stage2_research_audit") or {}
+            _sa_rej = _sa_audit.get("rejected_falsified") or []
+            if any(
+                isinstance(_r, dict) and str(_r.get("symbol") or "").strip() == "CrossSectionalStatArbRunner"
+                for _r in _sa_rej
+            ):
+                _statarb_rejected_by_profiles = True
+    except Exception as _sa_chk_exc:
+        _emit_log(bot_logger, "debug", f"[STATARB_PROFILE_CHECK_SKIP] {_sa_chk_exc}")
+    _statarb_force_override = os.getenv("CROSS_SECTIONAL_STATARB_FORCE_OVERRIDE", "false").strip().lower() in ("1", "true", "yes", "on")
     if (
         manager is None
         and not os.getenv("PYTEST_CURRENT_TEST")
         and os.getenv("CROSS_SECTIONAL_STATARB_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
     ):
-        try:
-            from crypto_trading.strategies.cross_sectional_crypto_alpha import CrossSectionalStatArbRunner
-            _sa_om = getattr(next(iter(getattr(mgr, "bots", {}).values()), None), "order_manager", None)
-            _sa_interval = float(os.getenv("STATARB_REBALANCE_INTERVAL_SEC", str(24.0 * 3600.0)) or (24.0 * 3600.0))
-            _sa_max_leg_loss = float(os.getenv("STATARB_MAX_LEG_LOSS_USDT", "8.0") or "8.0")
-            _statarb_runner = CrossSectionalStatArbRunner(
-                excluded_symbols=syms,
-                order_manager=_sa_om,
-                rebalance_interval_sec=_sa_interval,
-                max_leg_loss_usdt=_sa_max_leg_loss,
-            )
-        except Exception as _sa_exc:
-            _emit_log(bot_logger, "warning", f"[STATARB_INIT_WARN] {_sa_exc}")
+        if _statarb_rejected_by_profiles and not _statarb_force_override:
+            _emit_log(bot_logger, "warning", "[STATARB_BLOCKED_BY_APPROVED_PROFILES] CrossSectionalStatArbRunner is rejected_falsified in approved_crypto_profiles.json -> startup blocked")
+        else:
+            try:
+                from crypto_trading.strategies.cross_sectional_crypto_alpha import CrossSectionalStatArbRunner
+                _sa_om = getattr(next(iter(getattr(mgr, "bots", {}).values()), None), "order_manager", None)
+                _sa_interval = float(os.getenv("STATARB_REBALANCE_INTERVAL_SEC", str(24.0 * 3600.0)) or (24.0 * 3600.0))
+                _sa_max_leg_loss = float(os.getenv("STATARB_MAX_LEG_LOSS_USDT", "8.0") or "8.0")
+                _statarb_runner = CrossSectionalStatArbRunner(
+                    excluded_symbols=syms,
+                    order_manager=_sa_om,
+                    rebalance_interval_sec=_sa_interval,
+                    max_leg_loss_usdt=_sa_max_leg_loss,
+                )
+            except Exception as _sa_exc:
+                _emit_log(bot_logger, "warning", f"[STATARB_INIT_WARN] {_sa_exc}")
     _all_managed_syms: set[str] = set(syms)
     for _mb_key, _mb_obj in (getattr(mgr, "bots", None) or {}).items():
         _mb_sym = str(getattr(_mb_obj, "symbol", None) or _mb_key or "").strip()
@@ -1321,20 +1394,41 @@ def _run_headless_crypto_loop(
             snap_err = f"[CRYPTO_SNAPSHOT_ERROR] cycle={cycle} error={_snap_exc}"
             _emit_log(bot_logger, "error", snap_err)
         if snap_ok:
-            try:
-                _atomic_write_json(out_path, last_snap)
-            except Exception as _write_exc:
-                write_err = f"[CRYPTO_HEARTBEAT_WRITE_WARN] cycle={cycle} error={_write_exc}"
-                _emit_log(bot_logger, "warning", write_err)
+            _write_hb_local_first(last_snap, tag=f"cycle={cycle}")
+        if "LIVE" in str(mode_str or "").upper():
+            _now_blocked = _check_live_entry_guard()
+            if _now_blocked != _live_entry_blocked:
+                _live_entry_blocked = _now_blocked
+                from datetime import datetime as _dt, timezone as _tz
+                for _bt in getattr(mgr, "bots", {}).values():
+                    _rm = getattr(_bt, "risk_manager", None)
+                    if _rm is not None:
+                        if _live_entry_blocked:
+                            _rm.is_halted = True
+                            _rm.kill_switch_triggered = True
+                            _rm.halted_at = _dt.now(_tz.utc)
+                            setattr(_rm, "_halted_by_live_guard", True)
+                        elif bool(getattr(_rm, "_halted_by_live_guard", False)):
+                            _rm.is_halted = False
+                            _rm.kill_switch_triggered = False
+                            setattr(_rm, "_halted_by_live_guard", False)
+                _emit_log(bot_logger, "warning", f"[LIVE_ENTRY_GUARD_POLL] live_entry_blocked={_live_entry_blocked}")
         now_mono = time.monotonic()
         if _last_export_ts == 0.0 or (now_mono - _last_export_ts) >= _export_interval:
             _last_export_ts = now_mono
-            try:
-                from scripts.export_crypto_pnl_to_drive import export_crypto_pnl_to_drive
-                export_crypto_pnl_to_drive()
-            except Exception as _exp_exc:
-                warn_msg = f"[CRYPTO_PNL_EXPORT_WARN] {_exp_exc}"
-                _emit_log(bot_logger, "warning", warn_msg)
+            def _bg_export_pnl() -> None:
+                try:
+                    from scripts.export_crypto_pnl_to_drive import export_crypto_pnl_to_drive
+                    export_crypto_pnl_to_drive()
+                except Exception as _exp_exc:
+                    _emit_log(bot_logger, "warning", f"[CRYPTO_PNL_EXPORT_WARN] {_exp_exc}")
+                finally:
+                    with _export_lock:
+                        _export_running["active"] = False
+            with _export_lock:
+                if not _export_running["active"]:
+                    _export_running["active"] = True
+                    threading.Thread(target=_bg_export_pnl, name="crypto-pnl-export", daemon=True).start()
         if snap_ok:
             sign = "+" if last_snap["pnl_usdt"] >= 0 else ""
             sym_details = " | ".join(

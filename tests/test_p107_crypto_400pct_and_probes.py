@@ -209,7 +209,7 @@ def test_six_boundary_probes() -> None:
     rm.daily_loss_limit = 0.05
     rm.current_capital = 13_500.0
     rm.peak_capital = 15_000.0
-    rm.daily_pnl = -1_500.0
+    rm.daily_pnl = -500.0
     dec_p6 = rm.evaluate_order(
         symbol="BTC/USDT",
         side="sell",
@@ -219,3 +219,14 @@ def test_six_boundary_probes() -> None:
         context={"data_source": "synthetic"},
     )
     assert dec_p6.allowed, f"Unexpected RM lock above principal: {dec_p6.reasons}"
+    rm.daily_pnl = -1_500.0
+    dec_p6_daily = rm.evaluate_order(
+        symbol="BTC/USDT",
+        side="sell",
+        order_type="market",
+        amount=0.1,
+        price=50_000.0,
+        context={"data_source": "synthetic"},
+    )
+    assert dec_p6_daily.allowed is False
+    assert any("Daily loss limit reached" in str(r) for r in dec_p6_daily.reasons)

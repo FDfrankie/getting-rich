@@ -114,7 +114,7 @@ def compute_rebalance_order(
         }
 
     notional = abs(delta_w) * eq
-    if (not to_flat) and notional < cfg.min_rebalance_notional_usdt:
+    if (not to_flat) and (not cross_zero) and notional < cfg.min_rebalance_notional_usdt:
         return {
             "action": "HOLD",
             "order_type": "NONE",
@@ -246,6 +246,9 @@ def backtest_continuous_target_weight(
                     rebal_cnt += 1
                     if cross_zero or (abs(cur_w) < 1e-6 and abs(tgt_w) >= 1e-6):
                         entry_px = c_cur if math.isfinite(c_cur) and c_cur > 0.0 else entry_px
+                    elif abs(tgt_w) > abs(cur_w) and (cur_w * tgt_w) > 0.0 and math.isfinite(c_cur) and c_cur > 0.0:
+                        _add_w = abs(tgt_w) - abs(cur_w)
+                        entry_px = ((abs(cur_w) * entry_px) + (_add_w * c_cur)) / max(abs(tgt_w), 1e-12)
                     cur_w = tgt_w
 
         bar_rets[i] = pnl - cost

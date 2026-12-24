@@ -431,7 +431,7 @@ def sanitize_sim_settings(settings: Mapping[str, Any] | None = None, *, dataset_
         if _reg_fb == "CHN" and _neut_fb in ("COUNTRY", "STATISTICAL"):
             _neut_fb = "SUBINDUSTRY"
         merged["neutralization"] = _neut_fb
-        if _reg_fb in ("JPN", "ASI"):
+        if _reg_fb in ("JPN", "ASI", "CHN", "KOR", "TWN", "HKG"):
             merged["maxTrade"] = "ON"
     neut = str(merged.get("neutralization") or "SUBINDUSTRY").strip().upper()
     if neut == "RAM":
@@ -564,15 +564,18 @@ def _request_with_retry(
     json_body: Any = None,
     params: Mapping[str, Any] | None = None,
     max_retries: int = 4,
+    retry_on_429: bool = True,
+    max_sleep_sec: float = 60.0,
 ) -> Any:
     timeout = float(getattr(client, "timeout", 30.0) or 30.0)
     resp = None
+    _sleep_cap = max(1.0, float(max_sleep_sec))
     for attempt in range(max_retries + 1):
         try:
             resp = client.session.request(method, url, json=json_body, params=params, timeout=timeout)
         except (OSError, TimeoutError):
             if attempt < max_retries:
-                time.sleep(min(1.0 * (2**attempt), 15.0))
+                time.sleep(min(1.0 * (2**attempt), min(15.0, _sleep_cap)))
                 continue
             raise
         code = int(getattr(resp, "status_code", 0) or 0)
@@ -584,17 +587,17 @@ def _request_with_retry(
             return resp
         if code == 429:
             resp_text = str(getattr(resp, "text", "") or "")
-            if _is_auth_rate_or_captcha_error(resp_text) or attempt >= max_retries:
+            if (not retry_on_429) or _is_auth_rate_or_captcha_error(resp_text) or attempt >= max_retries:
                 return resp
             raw_ra = resp.headers.get("Retry-After")
             try:
                 retry_after = float(raw_ra) if raw_ra else (5.0 * (attempt + 1))
             except (TypeError, ValueError):
                 retry_after = 5.0 * (attempt + 1)
-            time.sleep(min(max(1.0, retry_after), 60.0))
+            time.sleep(min(max(1.0, retry_after), _sleep_cap))
             continue
         if code in (500, 502, 503, 504) and attempt < max_retries:
-            time.sleep(min(2.0 * (2**attempt), 30.0))
+            time.sleep(min(2.0 * (2**attempt), min(30.0, _sleep_cap)))
             continue
         return resp
     return resp
@@ -794,7 +797,7 @@ def fetch_dataset_fields(
 _UNAVAILABLE_NEUT_RE = re.compile(r"Neutralization\s+([A-Z0-9_]+)\s+is\s+not\s+available", re.IGNORECASE)
 
 _NON_NUMERIC_FIELD_RE = re.compile(
-    r"(?:currency_code|_currency$|_code$|_id$|_flag$|_name$|_date$|_type$|_status$|_country$|_ticker$|_cusip$|_isin$|_sedol$|_cik$|_is_active$|_filer$|company_is_active|transtime|msgtype|checksum|grouping_\d+|_clusters?$|^top_\d+_|^in_universe$)",
+    r"(?:currency_code|_currency$|_code$|_id$|_flag$|_name$|_date$|_type$|_status$|_country$|_ticker$|_cusip$|_isin$|_sedol$|_cik$|_is_active$|_filer$|company_is_active|transtime|msgtype|checksum|grouping_\d+|_clusters?$|^top_\d+_|^in_universe$|calendar_year|calendar_period|fiscal_period|fiscal_year|period_start|period_end|revision_number|_preliminary(?:_|$)|_original_value(?:_|$)|_metric(?:_fast_d1)?$|_curcd(?:_|$)|_cur_cd(?:_|$)|_end_dt$|_start_dt$)",
     re.IGNORECASE,
 )
 
@@ -1020,8 +1023,8 @@ def _extract_child_sim_error(
         if extra:
             try:
                 return f"Child simulation {c_status}: {json.dumps(extra, ensure_ascii=False)[:180]}"
-            except Exception:
-                pass
+            except Exception as _dump_exc:
+                logger.debug("extra json dump failed: %s", _dump_exc)
     if int(c_code or 0) not in (0, 200):
         return f"Child simulation {c_status} (HTTP {int(c_code)})"
     return f"Child simulation {c_status}"
@@ -1031,30 +1034,42 @@ def _classify_child_sim_error(error_text: str) -> str:
     low = str(error_text or "").strip().lower()
     if any(k in low for k in ("unknown variable", "not found", "invalid field", "no such field", "undefined")):
         return "UNKNOWN_FIELD"
-    if any(k in low for k in ("not entitled", "not allowed", "permission", "locked", "unauthorized", "forbidden", "access denied")):
-        return "DATASET_LOCKED"
-    if any(k in low for k in ("syntax", "parse", "unexpected token", "argument", "type error", "unit")):
+    if any(k in low for k in ("not entitled", "not allowed", "permission", "locked", "unauthorized", "forbidden", "access denied", "operator", "dataset")):
+        if any(k in low for k in ("not entitled", "not allowed", "permission", "locked", "unauthorized", "forbidden", "access denied")):
+            return "DATASET_OR_OP_LOCKED"
+    if "cancelled" in low or "canceled" in low:
+        return "CANCELLED"
+    if any(k in low for k in ("parent", "http ", "502", "503", "504", "500", "bad gateway", "status code")):
+        return "PARENT_OR_HTTP_ERROR"
+    if any(k in low for k in ("missing metric", "no sharpe", "no fitness", "incomplete metric", "is metrics missing")):
+        return "MISSING_METRICS"
+    if any(k in low for k in ("unit", "type error", "dimension", "incompatible", "cannot mix")):
+        return "UNIT_TYPE_ERROR"
+    if any(k in low for k in ("syntax", "parse", "unexpected token", "argument")):
         return "SYNTAX"
     if any(k in low for k in ("timeout", "timed out", "resource", "memory", "limit exceeded")):
         return "TIMEOUT"
-    if any(k in low for k in ("no data", "empty", "zero", "all nan", "coverage")):
+    if any(k in low for k in ("no data", "empty", "zero", "all nan", "coverage", "no returns")):
         return "EMPTY_RETURNS"
-    if "http " in low:
-        return "HTTP_ERROR"
     return "UNKNOWN_CHILD_FAIL"
 
 
 def _has_full_item(items: Sequence[Mapping[str, Any]] | None) -> bool:
-    return any(
-        str((it.get("settings") or {}).get("simulationMode") or "").upper() == "FULL"
-        or str((it.get("settings") or {}).get("testPeriod") or "").upper() in ("P0Y0M", "P0Y")
-        or any(
-            _kw in str(it.get("stage") or "").upper()
-            for _kw in ("STAGE2", "RESCUE", "FULL", "PROMOTE")
-        )
-        for it in (items or [])
-        if isinstance(it, Mapping)
-    )
+    for it in (items or []):
+        if not isinstance(it, Mapping):
+            continue
+        s = it.get("settings") or {}
+        sm = str(s.get("simulationMode") or "").upper()
+        if sm == "FULL":
+            return True
+        if sm == "QUICK":
+            continue
+        if str(s.get("testPeriod") or "").upper() in ("P0Y0M", "P0Y"):
+            return True
+        st = str(it.get("stage") or "").upper()
+        if any(_kw in st for _kw in ("STAGE2", "FULL_PROMOTE", "FULL_RETEST", "FULL_REFRESH")):
+            return True
+    return False
 
 
 def _resolve_default_batch_timeout(items: Sequence[Mapping[str, Any]] | None) -> float:
@@ -1064,13 +1079,18 @@ def _resolve_default_batch_timeout(items: Sequence[Mapping[str, Any]] | None) ->
     if _quick_env is not None and str(_quick_env).strip():
         return float(str(_quick_env).strip())
     _seq = list(items or ())
-    _heavy_regs = frozenset({"GLB", "EUR", "ASI", "JPN", "CHN"})
+    _heavy_regs = frozenset({"GLB", "EUR", "ASI", "JPN", "CHN", "IND", "GBR"})
     _has_heavy_reg = any(
-        str((it.get("settings") or {}).get("region") or "").strip().upper() in _heavy_regs
+        (
+            str((it.get("settings") or {}).get("region") or "").strip().upper() in _heavy_regs
+            or int((it.get("settings") or {}).get("delay") if (it.get("settings") or {}).get("delay") is not None else 1) == 0
+        )
         for it in _seq
         if isinstance(it, Mapping)
     )
-    if len(_seq) >= 8 or _has_heavy_reg:
+    if _has_heavy_reg:
+        return 300.0
+    if len(_seq) >= 5:
         return 240.0
     return 180.0
 
@@ -1186,7 +1206,14 @@ def simulate_multi_alpha(
     with _sem:
         if fallback_item_delay > 0:
             _pace_global_sim_post()
-        resp = _request_with_retry(client, "POST", f"{base_url}/simulations", json_body=payloads)
+        resp = _request_with_retry(
+            client,
+            "POST",
+            f"{base_url}/simulations",
+            json_body=payloads,
+            max_retries=1,
+            retry_on_429=False,
+        )
         code = int(getattr(resp, "status_code", 0) or 0)
         location = resp.headers.get("Location") or resp.headers.get("location") if resp is not None else None
         resp_text = str(getattr(resp, "text", "") or "") if resp is not None else ""
@@ -1254,8 +1281,9 @@ def simulate_multi_alpha(
             _hard_cap = _poll_started + min(float(max_wait_seconds) + 180.0, float(max_wait_seconds) * 2.0)
             _last_progress = -1.0
             _last_progress_ts = _poll_started
+            _timed_out = False
             while True:
-                poll = _request_with_retry(client, "GET", location, max_retries=2)
+                poll = _request_with_retry(client, "GET", location, max_retries=1, max_sleep_sec=15.0)
                 p_code = int(getattr(poll, "status_code", 0) or 0)
                 if p_code == 200 and getattr(poll, "content", None):
                     pdata = poll.json() if hasattr(poll, "json") else {}
@@ -1290,6 +1318,7 @@ def simulate_multi_alpha(
                     ):
                         deadline = min(_hard_cap, _now_m + 60.0)
                     else:
+                        _timed_out = True
                         break
                 retry_after = poll.headers.get("Retry-After") if poll is not None else None
                 try:
@@ -1300,11 +1329,13 @@ def simulate_multi_alpha(
 
     if _fallback_needed:
         if _fallback_code == 403:
-            try:
-                setattr(client, "_multi_sim_forbidden", True)
-                setattr(client, "_multi_sim_forbidden_reason", "FEATURE_NOT_ENTITLED")
-            except Exception as _silent_exc:
-                logger.debug("worldquant_brain/multi_sim_client.py:L542 suppressed exception: %s", _silent_exc)
+            _fb_lo = str(_fallback_body or "").lower()
+            if any(_tok in _fb_lo for _tok in ("entitl", "forbidden", "not allowed", "disabled", "permission", "multi-simulation", "not enabled")):
+                try:
+                    setattr(client, "_multi_sim_forbidden", True)
+                    setattr(client, "_multi_sim_forbidden_reason", "FEATURE_NOT_ENTITLED")
+                except Exception as _silent_exc:
+                    logger.debug("worldquant_brain/multi_sim_client.py:L542 suppressed exception: %s", _silent_exc)
         if _fallback_body:
             _found_unavail = [m.group(1).upper() for m in _UNAVAILABLE_NEUT_RE.finditer(_fallback_body)]
             if _found_unavail:
@@ -1316,6 +1347,26 @@ def simulate_multi_alpha(
                     except Exception as _u_exc:
                         logger.debug("Could not attach _unavailable_neutralizations on 400 fallback: %s", _u_exc)
                 _unavail_set.update(_found_unavail)
+            _reg_m = re.search(r"region\s+([a-z0-9_]+)\s+is\s+not\s+available", _fallback_body, re.IGNORECASE)
+            if _reg_m:
+                _reg_u = _reg_m.group(1).upper()
+                logger.warning(
+                    "Multi-sim POST returned HTTP %s: Region %s unavailable; skipping single-alpha fallback for %d items",
+                    _fallback_code,
+                    _reg_u,
+                    len(items),
+                )
+                return [
+                    {
+                        "expression": str(it.get("expression") or ""),
+                        "settings": dict(it.get("settings") or {}),
+                        "status": "FAILED",
+                        "error": f"REGION_UNAVAILABLE:{_reg_u}",
+                        "metrics": {},
+                        **{k: v for k, v in it.items() if k not in ("expression", "settings", "status", "error", "metrics")},
+                    }
+                    for it in items
+                ]
         logger.warning(
             "Multi-sim POST returned HTTP %s without Location (body=%s); falling back to single-alpha simulation for %d items",
             _fallback_code,
@@ -1330,12 +1381,13 @@ def simulate_multi_alpha(
             item_delay_seconds=fallback_item_delay,
         )
 
+    _timed_out = locals().get("_timed_out", False)
     children = parent_data.get("children")
     if not isinstance(children, list) or not children:
         _p_status = str(parent_data.get("status") or "").upper()
         _p_prog = parent_data.get("progress")
         _p_msg = str(parent_data.get("message") or "").strip()
-        if not _p_msg and not _p_status and _p_prog is not None:
+        if _timed_out or (not _p_msg and not _p_status and _p_prog is not None):
             err_msg = f"MULTI_SIM_TIMEOUT (progress={_p_prog})"
         else:
             err_msg = str(_p_msg or _p_status or "MULTI_SIM_NO_CHILDREN")
@@ -1351,7 +1403,15 @@ def simulate_multi_alpha(
                 _prog_f = float(_p_prog)
             except (TypeError, ValueError):
                 _prog_f = None
-        if _split_depth == 0 and len(items) >= 4 and ("429" not in err_msg) and ("AUTH" not in err_msg.upper()) and ("MULTI_SIM_TIMEOUT" not in err_msg):
+        if (
+            _split_depth == 0
+            and not _timed_out
+            and len(items) >= 4
+            and ("429" not in err_msg)
+            and ("AUTH" not in err_msg.upper())
+            and ("MULTI_SIM_TIMEOUT" not in err_msg)
+            and ("MULTI_SIM_NO_CHILDREN" not in err_msg)
+        ):
             from concurrent.futures import ThreadPoolExecutor
 
             _mid = len(items) // 2
@@ -1441,7 +1501,7 @@ def simulate_multi_alpha(
         a_data: Mapping[str, Any] = {}
         metrics: dict[str, Any] = {}
         has_valid_metrics = False
-        _metric_waits = (0.0, 0.8, 1.5, 2.5) if float(poll_interval) >= 0.2 else (0.0,)
+        _metric_waits = (0.0, 1.0, 2.0, 4.0, 6.0) if float(poll_interval) >= 0.2 else (0.0,)
         for _mw in _metric_waits:
             if _mw > 0.0:
                 time.sleep(_mw)

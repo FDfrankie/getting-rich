@@ -122,7 +122,25 @@ try {
                 $authObj = Get-Content -Path $authStatePath -Raw -Encoding UTF8 | ConvertFrom-Json
                 $bioReq = [bool]($authObj.biometrics_required)
                 $blockedDt = Parse-UtcTimestamp ([string]$authObj.auth_429_blocked_until_utc)
-                if ($bioReq -or ($null -ne $blockedDt -and $blockedDt -gt $nowUtc)) {
+                $bioUtcDate = ""
+                $bioRawTs = [string]($authObj.updated_at_utc)
+                if ([string]::IsNullOrWhiteSpace($bioRawTs)) { $bioRawTs = [string]($authObj.utc_date) }
+                if ([string]::IsNullOrWhiteSpace($bioRawTs)) { $bioRawTs = [string]($authObj.last_auth_attempt_utc) }
+                if ([string]::IsNullOrWhiteSpace($bioRawTs)) { $bioRawTs = [string]($authObj.biometrics_set_at_utc) }
+                $bioDt = Parse-UtcTimestamp $bioRawTs
+                if ($null -ne $bioDt) { $bioUtcDate = $bioDt.ToUniversalTime().ToString("yyyy-MM-dd") }
+                $todayUtcDate = $nowUtc.ToUniversalTime().ToString("yyyy-MM-dd")
+                $hotCookieFresh = $false
+                $hotCookiePath = Join-Path $localStateDir "brain_session_cookies.json"
+                if (-not (Test-Path $hotCookiePath)) { $hotCookiePath = Join-Path $localStateDir "brain_cookies.json" }
+                if (Test-Path $hotCookiePath) {
+                    $hcAge = ($nowUtc - [DateTimeOffset](Get-Item $hotCookiePath).LastWriteTimeUtc).TotalSeconds
+                    if ($hcAge -lt 14400) { $hotCookieFresh = $true }
+                }
+                if ($bioReq -and ($bioUtcDate -eq "" -or $bioUtcDate -eq $todayUtcDate) -and (-not $hotCookieFresh)) {
+                    $skipAuth = $true
+                    Write-Audit "SKIPPED Quant_BrainMiner (AUTH_COOLDOWN_ACTIVE)"
+                } elseif ($null -ne $blockedDt -and $blockedDt -gt $nowUtc) {
                     $skipAuth = $true
                     Write-Audit "SKIPPED Quant_BrainMiner (AUTH_COOLDOWN_ACTIVE)"
                 }
@@ -199,9 +217,14 @@ try {
             }
         }
         $p462Tag = "P462_BRAIN_MINER_STALE_HEARTBEAT_MONITOR"
-        $brainStatusFile = Join-Path $localStateDir "brain_pending_status.json"
-        if (-not (Test-Path $brainStatusFile)) {
-            $brainStatusFile = "$dir\data_persistence\brain_pending_status.json"
+        $brainStatusCandidates = @(
+            (Join-Path $localStateDir "brain_pending_status.json"),
+            "$dir\data_persistence\brain_pending_status.json"
+        ) | Where-Object { Test-Path $_ }
+        $brainStatusFile = if ($brainStatusCandidates.Count -gt 0) {
+            ($brainStatusCandidates | ForEach-Object { Get-Item $_ } | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+        } else {
+            "$dir\data_persistence\brain_pending_status.json"
         }
         if (-not $isDryRun -and (Test-Path $brainStatusFile) -and $null -ne $activeProc.CreationDate) {
             $brainCooldownActive = $false
@@ -209,8 +232,24 @@ try {
                 try {
                     $bAuthObj = Get-Content -Path $authStatePath -Raw -Encoding UTF8 | ConvertFrom-Json
                     $bBioReq = [bool]($bAuthObj.biometrics_required)
+                    $bBioDate = ""
+                    $bBioRaw = [string]($bAuthObj.updated_at_utc)
+                    if ([string]::IsNullOrWhiteSpace($bBioRaw)) { $bBioRaw = [string]($bAuthObj.utc_date) }
+                    if ([string]::IsNullOrWhiteSpace($bBioRaw)) { $bBioRaw = [string]($bAuthObj.last_auth_attempt_utc) }
+                    $bBioDt = Parse-UtcTimestamp $bBioRaw
+                    if ($null -ne $bBioDt) { $bBioDate = $bBioDt.ToUniversalTime().ToString("yyyy-MM-dd") }
+                    $bToday = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd")
                     $bBlockedDt = Parse-UtcTimestamp ([string]$bAuthObj.auth_429_blocked_until_utc)
-                    if ($bBioReq -or ($null -ne $bBlockedDt -and $bBlockedDt -gt [DateTimeOffset]::UtcNow)) {
+                    if (($bBioReq -and ($bBioDate -eq "" -or $bBioDate -eq $bToday)) -or ($null -ne $bBlockedDt -and $bBlockedDt -gt [DateTimeOffset]::UtcNow)) {
+                        $brainCooldownActive = $true
+                    }
+                } catch {}
+            }
+            if (-not $brainCooldownActive) {
+                try {
+                    $bStatusObj = Get-Content -Path $brainStatusFile -Raw -Encoding UTF8 | ConvertFrom-Json
+                    $bLastErr = [string]($bStatusObj.miner_stats.last_batch_error)
+                    if ($bLastErr -match "DAILY_SIM_LIMIT_STANDBY|AUTH_STANDBY_WAITING_RESET") {
                         $brainCooldownActive = $true
                     }
                 } catch {}
@@ -239,20 +278,50 @@ if ($isDryRun) { exit 0 }
 $cryptoProcs = @()
 try {
     $cryptoProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
-    $hbFile = "$dir\data_persistence\crypto_bot_heartbeat.json"
-    if ((Test-Path $hbFile) -and ($cryptoProcs.Count -gt 0)) {
+    $hbCandidates = @(
+        (Join-Path $localStateDir "crypto_bot_heartbeat.json"),
+        "$dir\data_persistence\crypto_bot_heartbeat.json"
+    ) | Where-Object { Test-Path $_ }
+    $hbFile = $null
+    if ($hbCandidates.Count -gt 0) {
+        $hbFile = ($hbCandidates | Sort-Object { (Get-Item $_).LastWriteTime } -Descending | Select-Object -First 1)
+    }
+    if ($hbFile -and ($cryptoProcs.Count -gt 0)) {
         $hbAge = ((Get-Date) - (Get-Item $hbFile).LastWriteTime).TotalSeconds
+        $hbPidAlive = $false
+        try {
+            $hbObj = Get-Content -Path $hbFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($null -ne $hbObj.pid -and [int]$hbObj.pid -gt 0) {
+                $hbPidAlive = $null -ne (Get-Process -Id ([int]$hbObj.pid) -ErrorAction SilentlyContinue)
+            }
+        } catch {}
         $procUptime = 9999
         try {
             if ($cryptoProcs[0].CreationDate) {
                 $procUptime = ((Get-Date) - $cryptoProcs[0].CreationDate).TotalSeconds
             }
         } catch {}
-        if ($hbAge -gt 900 -and $procUptime -gt 180) {
-            Write-Audit "STALE crypto_bot_heartbeat.json (age=$([int]$hbAge)s > 900s, uptime=$([int]$procUptime)s) -> recycling hung crypto bot for same-cycle restart"
-            $cryptoProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-            Start-Sleep -Seconds 1
-            $cryptoProcs = @()
+        if ($hbAge -gt 900 -and $procUptime -gt 180 -and (-not $hbPidAlive -or $hbAge -gt 1800)) {
+            $cryptoWdStatePath = Join-Path $localStateDir "crypto_watchdog_backoff.json"
+            $cwSkip = $false
+            if (Test-Path $cryptoWdStatePath) {
+                try {
+                    $cwObj = Get-Content -Path $cryptoWdStatePath -Raw -Encoding UTF8 | ConvertFrom-Json
+                    $cwUntil = Parse-UtcTimestamp ([string]$cwObj.backoff_until_utc)
+                    if ($null -ne $cwUntil -and $cwUntil -gt [DateTimeOffset]::UtcNow) {
+                        $cwSkip = $true
+                        Write-Audit "BACKOFF CryptoBot recycle skipped until $($cwUntil.ToString('u'))"
+                    }
+                } catch {}
+            }
+            if (-not $cwSkip) {
+                $cwNext = [DateTimeOffset]::UtcNow.AddMinutes(5).ToString("yyyy-MM-ddTHH:mm:ssZ")
+                Write-JsonAtomic $cryptoWdStatePath @{ backoff_until_utc = $cwNext }
+                Write-Audit "STALE crypto_bot_heartbeat.json (age=$([int]$hbAge)s > 900s, uptime=$([int]$procUptime)s, hbPidAlive=$hbPidAlive) -> recycling hung crypto bot for same-cycle restart"
+                $cryptoProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+                Start-Sleep -Seconds 1
+                $cryptoProcs = @()
+            }
         }
     }
 } catch {
@@ -299,8 +368,8 @@ try {
     }
     if ($cryptoProcs.Count -eq 0) {
         $chosenProfile = "cta_trend_4h"
-        $chosenSymbols = "ETH/USDT,BTC/USDT"
-        $chosenTfs = "ETH/USDT:4h,BTC/USDT:4h"
+        $chosenSymbols = "ETH/USDT,XRP/USDT"
+        $chosenTfs = "ETH/USDT:4h,XRP/USDT:4h"
         $chosenSymProfiles = ""
         $approvedJsonPath = "$dir\data_persistence\approved_crypto_profiles.json"
         if (Test-Path $approvedJsonPath) {
@@ -353,12 +422,22 @@ try {
         $env:CRYPTO_SYMBOL_PROFILES = $chosenSymProfiles
         $env:CRYPTO_MULTI_FAMILY_ENABLED = "true"
         $env:CRYPTO_SECONDARY_PROFILES = if ($chosenSecProfiles) { $chosenSecProfiles } else { "" }
+        $isLiveEntryApproved = $false
+        if ($null -ne $apObj -and $apObj.live_order_entry_approved -eq $true) {
+            $isLiveEntryApproved = $true
+        }
+        if (-not $isLiveEntryApproved) {
+            if (-not $env:CRYPTO_TREND_SLEEVE_TESTNET_ENABLED) { $env:CRYPTO_TREND_SLEEVE_TESTNET_ENABLED = "true" }
+            if (-not $env:CRYPTO_TREND_SLEEVE_BUDGET_RATIO) { $env:CRYPTO_TREND_SLEEVE_BUDGET_RATIO = "0.75" }
+            if (-not $env:CRYPTO_VT_VOL_ESTIMATOR) { $env:CRYPTO_VT_VOL_ESTIMATOR = "yz" }
+            if (-not $env:CRYPTO_DPEG_PASSIVE_REPRICE_ENABLED) { $env:CRYPTO_DPEG_PASSIVE_REPRICE_ENABLED = "true" }
+        }
         $env:PYTHONIOENCODING = "utf-8"
         $env:PYTHONUTF8 = "1"
         $botOut = Join-Path $localLogsDir "headless_crypto_bot_stdout.log"
         $botErr = Join-Path $localLogsDir "headless_crypto_bot_err.log"
         $p = Start-Process -FilePath $pyExe -ArgumentList "-B -u `"$dir\scripts\headless_crypto_bot.py`"" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $botOut -RedirectStandardError $botErr -PassThru
-        Write-Audit "STARTED headless_crypto_bot.py PID=$($p.Id) profile=$chosenProfile syms=$chosenSymbols tf=$chosenTfs"
+        Write-Audit "STARTED headless_crypto_bot.py PID=$($p.Id) profile=$chosenProfile syms=$chosenSymbols tf=$chosenTfs sleeve=$($env:CRYPTO_TREND_SLEEVE_TESTNET_ENABLED) vol=$($env:CRYPTO_VT_VOL_ESTIMATOR) dpeg=$($env:CRYPTO_DPEG_PASSIVE_REPRICE_ENABLED)"
     } elseif ($cryptoProcs.Count -gt 1) {
         $cryptoProcs | Select-Object -Skip 1 | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         Write-Audit "DEDUP headless_crypto_bot.py (kept oldest stable PID=$($cryptoProcs[0].ProcessId))"
@@ -480,25 +559,7 @@ if (-not $isDryRun) {
             Write-Audit "WARN P138 LINE reminder check failed: $($_.Exception.Message)"
         }
     }
-    # 4.6 Monitor Quant_WebUI and RcloneCryptoLocalBisync health (P499; opt-in via ENABLE_WEB_UI_AUTOSTART=true)
-    if ($env:ENABLE_WEB_UI_AUTOSTART -eq "true") {
-        try {
-            $webProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match 'web_ui[\\/]app\.py' } | ForEach-Object { $gp = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; if ($null -ne $gp -and -not $gp.HasExited) { $_ } })
-            if ($webProcs.Count -eq 0) {
-                $env:BRAIN_DISABLE_WEB_UI_MINER = "true"
-                $env:QUANT_LOCAL_STATE_DIR = $localStateDir
-                $env:QUANT_LOCAL_RUNTIME_DIR = "C:\quant_envs\runtime"
-                $env:PYTHONIOENCODING = "utf-8"
-                $env:PYTHONPYCACHEPREFIX = "C:\quant_envs\runtime\pycache"
-                $webOut = Join-Path $localLogsDir "web_ui_stdout.log"
-                $webErr = Join-Path $localLogsDir "web_ui_stderr.log"
-                $wp = Start-Process -FilePath $pyExe -ArgumentList "-u web_ui\app.py" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $webOut -RedirectStandardError $webErr -PassThru
-                Write-Audit "STARTED web_ui\app.py PID=$($wp.Id) (0 live instances found)"
-            }
-        } catch {
-            Write-Audit "WARN Quant_WebUI check failed: $($_.Exception.Message)"
-        }
-    }
+    # 4.6 Quant_WebUI permanently disabled by owner policy; monitor RcloneCryptoLocalBisync health
     try {
         $rcInfo = Get-ScheduledTaskInfo -TaskName "RcloneCryptoLocalBisync" -ErrorAction SilentlyContinue
         if ($null -ne $rcInfo -and $rcInfo.LastTaskResult -ne 0 -and $rcInfo.LastTaskResult -ne 267009) {
@@ -527,8 +588,18 @@ if (-not $isDryRun) {
     try {
         $authLock = Join-Path $localStateDir "brain_auth_state.json.lock"
         if ((Test-Path $authLock) -and (((Get-Date) - (Get-Item $authLock).LastWriteTime).TotalMinutes -gt 30)) {
-            Remove-Item -Path $authLock -Force -ErrorAction SilentlyContinue
-            Write-Audit "CLEANED stale brain_auth_state.json.lock"
+            $lockExclOk = $false
+            try {
+                $lfs = [System.IO.File]::Open($authLock, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+                $lfs.Dispose()
+                $lockExclOk = $true
+            } catch {
+                $lockExclOk = $false
+            }
+            if ($lockExclOk) {
+                Remove-Item -Path $authLock -Force -ErrorAction SilentlyContinue
+                Write-Audit "CLEANED stale brain_auth_state.json.lock"
+            }
         }
         $syncPauseLock = "C:\quant_envs\runtime\sync_pause.lock"
         if ((Test-Path $syncPauseLock) -and (((Get-Date) - (Get-Item $syncPauseLock).LastWriteTime).TotalHours -gt 2)) {

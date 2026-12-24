@@ -476,7 +476,7 @@ class RiskManager:
                 f"Max drawdown circuit breaker active ({drawdown * 100:.2f}% >= {self.max_drawdown_limit * 100}%)"
             )
 
-        if (not _above_principal) and self.daily_pnl < -self.current_capital * self.daily_loss_limit:
+        if self.daily_pnl < -self.current_capital * self.daily_loss_limit:
             reasons.append(
                 f"Daily loss limit reached ({self.daily_pnl:.2f} < {-self.current_capital * self.daily_loss_limit:.2f})"
             )
@@ -615,7 +615,8 @@ class RiskManager:
         raw_open_pos = ctx.get("open_positions_count")
         parsed_open_pos = self._safe_finite(0 if raw_open_pos is None else raw_open_pos)
         open_positions = max(0, int(parsed_open_pos)) if parsed_open_pos is not None else 0
-        if not is_reduce_only and open_positions >= self.max_open_positions:
+        is_existing_pos = bool(ctx.get("is_existing_position", False))
+        if not is_reduce_only and (not is_existing_pos) and open_positions >= self.max_open_positions:
             reasons.append(f"Max open positions count reached ({open_positions} >= {self.max_open_positions})")
 
         raw_base_exp = ctx.get("total_exposure_notional", 0.0)

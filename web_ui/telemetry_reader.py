@@ -465,8 +465,7 @@ class TelemetryReaderMixin:
 
     def read_brain_pending_telemetry(self, data_dir: str | Path | None = None) -> dict[str, Any]:
         import json as _json
-        base = Path(data_dir) if data_dir is not None else Path(__file__).resolve().parent.parent / "data_persistence"
-        path = base / "brain_pending_status.json"
+        path = self._resolve_freshest_snapshot("brain_pending_status.json", data_dir=data_dir)
         if not path.is_file():
             return {"available": False, "pyramid_coverage": {}, "miner_stats": {}, "pending_count": 0, "consultant_reserve_count": 0}
         try:
@@ -485,10 +484,23 @@ class TelemetryReaderMixin:
             "consultant_reserve_count": int(raw.get("consultant_reserve_count") or 0),
         }
 
+    @staticmethod
+    def _resolve_freshest_snapshot(filename: str, data_dir: str | Path | None = None) -> Path:
+        base = Path(data_dir) if data_dir is not None else Path(__file__).resolve().parent.parent / "data_persistence"
+        st_env = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip()
+        cands = [base / filename]
+        if st_env:
+            cands.insert(0, Path(st_env) / filename)
+        elif os.name == "nt":
+            cands.insert(0, Path(r"C:\quant_envs\state") / filename)
+        existing = [p for p in cands if p.is_file()]
+        if not existing:
+            return base / filename
+        return max(existing, key=lambda p: p.stat().st_mtime)
+
     def read_crypto_pnl_telemetry(self, data_dir: str | Path | None = None) -> dict[str, Any]:
         import json as _json
-        base = Path(data_dir) if data_dir is not None else Path(__file__).resolve().parent.parent / "data_persistence"
-        path = base / "crypto_pnl_status.json"
+        path = self._resolve_freshest_snapshot("crypto_pnl_status.json", data_dir=data_dir)
         if not path.is_file():
             return {"available": False, "active_strategies": [], "monitored_symbols": [], "sqlite": {}, "exchange_income": {}}
         try:
@@ -500,6 +512,11 @@ class TelemetryReaderMixin:
             return {"available": False, "active_strategies": [], "monitored_symbols": [], "sqlite": {}, "exchange_income": {}}
         sq = raw.get("sqlite") or {}
         ex = raw.get("exchange") or {}
+        _raw_rpnl = float(sq.get("realized_pnl_usdt") or 0.0)
+        _adj_rpnl = float(sq.get("reconciliation_adjustment_usdt") or raw.get("reconciliation_adjustment_usdt") or 0.0)
+        _adj_total = sq.get("adjusted_realized_pnl_usdt")
+        if _adj_total is None:
+            _adj_total = round(_raw_rpnl + _adj_rpnl, 4)
         return {
             "available": True,
             "updated_at_taipei": raw.get("updated_at_taipei") or raw.get("updated_at_utc") or "",
@@ -511,6 +528,8 @@ class TelemetryReaderMixin:
                 "total_closes": int(sq.get("total_closes") or 0),
                 "win_rate_pct": sq.get("win_rate_pct", 0.0),
                 "realized_pnl_usdt": sq.get("realized_pnl_usdt", 0.0),
+                "reconciliation_adjustment_usdt": _adj_rpnl,
+                "adjusted_realized_pnl_usdt": _adj_total,
                 "total_fees_usdt": sq.get("total_fees_usdt", 0.0),
             },
             "exchange_income": ex.get("exchange_income") or {},
@@ -579,8 +598,13 @@ class TelemetryReaderMixin:
 
         root = Path(__file__).resolve().parent.parent
         dp = root / "data_persistence"
-        acct = self._read_json_file_safe(dp / "brain_account_telemetry.json")
-        pend = self._read_json_file_safe(dp / "brain_pending_status.json")
+        try:
+            from worldquant_brain.account_telemetry import load_cached_brain_account_telemetry
+
+            acct = load_cached_brain_account_telemetry(root=root) or {}
+        except Exception:
+            acct = self._read_json_file_safe(dp / "brain_account_telemetry.json")
+        pend = self._read_json_file_safe(self._resolve_freshest_snapshot("brain_pending_status.json", data_dir=dp))
 
         all_regions = ["USA", "EUR", "GBR", "GLB", "IND", "DEU", "ASI", "JPN", "CHN", "AMR", "HKG", "KOR", "TWN"]
         unlocked_raw = pend.get("regions_unlocked")
@@ -716,8 +740,12 @@ class TelemetryReaderMixin:
                 telemetry_age_min = None
 
         _cum_totals = (pend.get("miner_stats_cumulative") or {}).get("totals") if isinstance(pend.get("miner_stats_cumulative"), dict) else {}
-        _cum_done = int(_safe_finite_float((_cum_totals or {}).get("completed")) or _safe_finite_float(miner_stats.get("completed")) or 0)
-        _cum_acc = int(_safe_finite_float((_cum_totals or {}).get("accepted")) or _safe_finite_float(miner_stats.get("accepted")) or 0)
+        if isinstance(miner_stats, dict) and miner_stats.get("completed") is not None:
+            _cum_done = int(_safe_finite_float(miner_stats.get("completed")) or 0)
+            _cum_acc = int(_safe_finite_float(miner_stats.get("accepted")) or 0)
+        else:
+            _cum_done = int(_safe_finite_float((_cum_totals or {}).get("completed")) or 0)
+            _cum_acc = int(_safe_finite_float((_cum_totals or {}).get("accepted")) or 0)
         payload: dict[str, Any] = {
             "success": True,
             "tier": str(acct.get("level") or "GOLD").upper(),
@@ -876,14 +904,33 @@ class TelemetryReaderMixin:
         hb = self._read_json_file_safe(dp / "crypto_bot_heartbeat.json")
 
         default_strats = [
-            "VolSqueezeFundingStrategy",
             "VolTargetTSMOMStrategy",
+            "VolSqueezeFundingStrategy",
         ]
+        ap_data = self._read_json_file_safe(dp / "approved_crypto_profiles.json")
+        ap_profiles = ap_data.get("profiles") if isinstance(ap_data.get("profiles"), list) else []
+        strat_name_map = {
+            "vol_target_tsmom_4h": "VolTargetTSMOMStrategy",
+            "vol_squeeze_funding_4h": "VolSqueezeFundingStrategy",
+        }
+        derived_strats: list[str] = []
+        for prof in ap_profiles:
+            if not isinstance(prof, dict):
+                continue
+            if str(prof.get("verdict") or "").strip().upper() not in ("PROMOTE", "PAPER_ONLY"):
+                continue
+            sname = str(prof.get("strategy_name") or "").strip()
+            if not sname:
+                continue
+            mapped = strat_name_map.get(sname.lower(), sname)
+            if mapped not in derived_strats:
+                derived_strats.append(mapped)
+        fallback_strats = derived_strats or default_strats
         raw_strats = pnl.get("active_strategies")
         active_strats = (
             [str(s) for s in raw_strats if str(s).strip()]
             if isinstance(raw_strats, list) and raw_strats
-            else default_strats
+            else fallback_strats
         )
 
         max_lev_env = _safe_finite_float(get_env("CRYPTO_PYRAMID_MAX_TOTAL_LEVERAGE", "2.5"))
@@ -1353,9 +1400,17 @@ class TelemetryReaderMixin:
                     _sur_meta = _sm_raw
         except Exception as _sm_exc:
             _logger.debug("get_brain_forensics surrogate meta read warning: %s", _sm_exc)
+        _sess_st = bps.get("miner_stats") if isinstance(bps.get("miner_stats"), dict) else {}
         _cum_tot = (bps.get("miner_stats_cumulative") or {}).get("totals") if isinstance(bps.get("miner_stats_cumulative"), dict) else {}
-        _d_done = int(_safe_finite_float((_cum_tot or {}).get("completed")) or completed_24h)
-        _d_acc = int(_safe_finite_float((_cum_tot or {}).get("accepted")) or accepted_24h)
+        if int(completed_24h or 0) > 0:
+            _d_done = int(completed_24h)
+            _d_acc = int(accepted_24h or 0)
+        elif _sess_st and _sess_st.get("completed") is not None:
+            _d_done = int(_safe_finite_float(_sess_st.get("completed")) or 0)
+            _d_acc = int(_safe_finite_float(_sess_st.get("accepted")) or 0)
+        else:
+            _d_done = int(_safe_finite_float((_cum_tot or {}).get("completed")) or 0)
+            _d_acc = int(_safe_finite_float((_cum_tot or {}).get("accepted")) or 0)
 
         payload_out = {
             "success": True,
@@ -1389,6 +1444,7 @@ class TelemetryReaderMixin:
                 "cooled_down_region_delays": list(fb_brain.get("cooled_down_region_delays") or []),
                 "usa_d0_exempt_from_cooldown": bool(fb_brain.get("usa_d0_exempt_from_cooldown", False)),
                 "post_mortem_repair": dict(fb_brain.get("post_mortem_repair") or {}) if isinstance(fb_brain.get("post_mortem_repair"), dict) else {},
+                "whitespace_discovery": dict(fb_brain.get("whitespace_discovery") or {}) if isinstance(fb_brain.get("whitespace_discovery"), dict) else {},
             },
             "updated_at_taipei": str(bps.get("updated_at_taipei") or ""),
         }
@@ -1593,12 +1649,19 @@ class TelemetryReaderMixin:
                 "portfolio_max_dd_pct": fb_crypto.get("portfolio_max_dd_pct"),
                 "daily_corr": fb_crypto.get("daily_corr"),
                 "orthogonal_research_verdict": str(fb_crypto.get("orthogonal_research_verdict") or ""),
+                "leg3_shadow": dict(fb_crypto.get("leg3_shadow") or {}) if isinstance(fb_crypto.get("leg3_shadow"), dict) else {},
             },
             "reconciliation": {
                 "in_sync": live_mismatches == 0,
                 "partial_fill_qty_mismatches": live_mismatches,
                 "reconciled_partial_fills_count": reconciled_partial_fills,
                 "sqlite_realized_usdt": recon.get("sqlite_clean_realized_pnl_usdt"),
+                "reconciliation_adjustment_usdt": recon.get("reconciliation_adjustment_usdt", 0.0),
+                "adjusted_realized_pnl_usdt": (
+                    recon.get("sqlite_adjusted_realized_pnl_usdt")
+                    if recon.get("sqlite_adjusted_realized_pnl_usdt") is not None
+                    else recon.get("adjusted_realized_pnl_usdt")
+                ),
                 "sqlite_fees_usdt": recon.get("sqlite_clean_fees_usdt"),
                 "exchange_net_usdt": recon.get("exchange_recent_net_usdt"),
                 "exchange_funding_usdt": recon.get("exchange_recent_funding_usdt"),

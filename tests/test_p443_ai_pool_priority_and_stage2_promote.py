@@ -26,4 +26,4 @@ def test_p443_stage2_promote_precedes_ai_pool_and_local_afv2() -> None:
 def test_p443_ai_priority_bypasses_streak_and_local_topup() -> None:
     src = MINER_PATH.read_text(encoding="utf-8")
     assert "(datasets is None)\n                            if _p443_ai_priority_only" in src
-    assert "if (not _p443_ai_priority_only) and _p423_ai_mode == \"FULL\"" in src
+    assert "if (not _p443_ai_priority_only) and _afv2_holder.get(\"engine\") is not None:" in src

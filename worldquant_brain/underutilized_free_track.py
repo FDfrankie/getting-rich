@@ -1,0 +1,398 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from typing import Any, Mapping
+
+from worldquant_brain.consultant_rules import (
+    JAN27_PP_EXCLUDED_REGIONS,
+    UNDERUTILIZED_ALLOWED_META_FIELDS,
+    UNDERUTILIZED_FORBIDDEN_PV_FIELDS,
+    is_quota_free_underutilized_alpha,
+    load_cached_underutilized_fields,
+)
+from worldquant_brain.fastexpr_linter import lint_fastexpr
+
+_logger = logging.getLogger(__name__)
+
+_DEFAULT_CATALOG_PATH = Path(__file__).resolve().parents[1] / "data_persistence" / "brain_underutilized_catalog.json"
+
+_REGION_UNIVERSE_MAP: dict[str, str] = {
+    "USA": "TOP3000",
+    "EUR": "TOP2500",
+    "ASI": "MINVOL1M",
+    "GLB": "TOP3000",
+    "JPN": "TOP1600",
+    "CHN": "TOP2000U",
+    "IND": "TOP500",
+}
+
+_MAX_TRADE_ON_REGIONS: frozenset[str] = frozenset({"ASI", "JPN", "CHN", "KOR", "TWN", "HKG"})
+
+_DEFAULT_NEUT_BY_REGION: dict[str, str] = {
+    "USA": "SUBINDUSTRY",
+    "EUR": "SUBINDUSTRY",
+    "ASI": "SUBINDUSTRY",
+    "GLB": "COUNTRY",
+    "JPN": "SUBINDUSTRY",
+    "CHN": "SUBINDUSTRY",
+    "IND": "SUBINDUSTRY",
+}
+
+_ONE_SLOT_PRIORITY_REGIONS: tuple[str, ...] = ("USA", "EUR", "ASI", "CHN", "IND", "JPN", "USA", "EUR", "ASI", "GLB")
+_ONE_SLOT_PRIORITY_TARGETS: tuple[tuple[str, int], ...] = (
+    ("USA", 1), ("EUR", 1), ("USA", 0), ("ASI", 1), ("CHN", 1), ("IND", 1),
+    ("JPN", 1), ("USA", 1), ("USA", 0), ("EUR", 1), ("ASI", 1), ("GLB", 1),
+)
+_BANNED_FREE_REGION_DATASETS: frozenset[tuple[str, str]] = frozenset({
+    ("IND", "pv70"),
+    ("JPN", "pv70"),
+})
+_BANNED_FREE_FIELD_SUBSTRINGS: tuple[str, ...] = (
+    "_relation",
+    "relationship_type",
+    "letter_rating",
+    "letter_grade",
+)
+
+_TEMPLATES_MATRIX: tuple[tuple[str, int], ...] = (
+    ("group_rank(ts_zscore(ts_backfill({f}, 60), 20), subindustry)", 4),
+    ("group_rank(ts_rank(ts_backfill({f}, 60), 60), industry)", 6),
+    ("winsorize(ts_decay_linear(group_rank(ts_backfill({f}, 60), subindustry), 6), std=3.0)", 4),
+    ("group_neutralize(ts_delta(ts_backfill({f}, 60), 5), industry)", 4),
+    ("hump(group_rank(ts_backfill({f}, 60), subindustry), hump=0.005)", 4),
+    ("group_rank(-ts_zscore(ts_backfill({f}, 60), 20), subindustry)", 4),
+    ("group_rank(-ts_rank(ts_backfill({f}, 60), 120), industry)", 6),
+    ("group_neutralize(winsorize(ts_zscore(ts_backfill({f}, 60), 40), std=3.0), subindustry)", 4),
+    ("group_rank(ts_delta(ts_backfill({f}, 60), 20), industry)", 6),
+    ("winsorize(group_zscore(ts_decay_linear(ts_backfill({f}, 60), 8), subindustry), std=3.0)", 4),
+    ("winsorize(ts_decay_linear(group_rank(ts_rank(ts_backfill({f}, 60), 120), industry), 10), std=3.0)", 8),
+    ("group_neutralize(ts_decay_linear(ts_av_diff(ts_backfill({f}, 60), 60), 8), subindustry)", 8),
+)
+
+_TEMPLATES_PAIR: tuple[tuple[str, int], ...] = (
+    ("group_rank(ts_zscore(ts_backfill({f1}, 60), 20) + ts_zscore(ts_backfill({f2}, 60), 20), subindustry)", 4),
+    ("group_rank(ts_rank(ts_backfill({f1}, 60), 60) - ts_rank(ts_backfill({f2}, 60), 60), industry)", 6),
+    ("winsorize(group_rank(ts_decay_linear(ts_backfill({f1}, 60), 6), subindustry) + group_rank(ts_decay_linear(ts_backfill({f2}, 60), 6), subindustry), std=3.0)", 4),
+)
+
+_TOKEN_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+
+
+def _load_catalog_cached(catalog_path: str | Path | None = None) -> dict[str, Any]:
+    p = Path(catalog_path) if catalog_path else _DEFAULT_CATALOG_PATH
+    if not p.is_file():
+        return {}
+    try:
+        st = p.stat()
+        key = (str(p.resolve()), int(st.st_size), int(st.st_mtime_ns))
+        hit = _TOKEN_CACHE.get(key)
+        if hit is not None:
+            return hit
+        raw = json.loads(p.read_text(encoding="utf-8-sig"))
+        if not isinstance(raw, Mapping):
+            return {}
+        data = dict(raw)
+        by_rd = data.get("by_region_dataset")
+        f2ds: dict[str, dict[str, set[str]]] = {}
+        if isinstance(by_rd, Mapping):
+            for rk, ds_map in by_rd.items():
+                if not isinstance(ds_map, Mapping):
+                    continue
+                rm: dict[str, set[str]] = {}
+                for ds_id, flist in ds_map.items():
+                    if not isinstance(flist, list):
+                        continue
+                    for fmeta in flist:
+                        fid = str((fmeta.get("id") if isinstance(fmeta, Mapping) else fmeta) or "").strip().lower()
+                        if fid:
+                            rm.setdefault(fid, set()).add(str(ds_id))
+                f2ds[str(rk).strip().upper()] = rm
+        data["_field_to_datasets"] = f2ds
+        if len(_TOKEN_CACHE) > 8:
+            _TOKEN_CACHE.clear()
+        _TOKEN_CACHE[key] = data
+        return data
+    except Exception as exc:
+        _logger.debug("underutilized catalog read skipped: %s", exc)
+        return {}
+
+
+def _extract_data_tokens(expr: str) -> set[str]:
+    cleaned = re.sub(r'"[^"]*"|\'[^\']*\'', " ", str(expr or ""))
+    func_names = {m.group(1).lower() for m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", cleaned)}
+    kw_names = {m.group(1).lower() for m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)", cleaned)}
+    assign_lhs = {m.group(1).lower() for m in re.finditer(r"(?:^|;)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)", cleaned)}
+    ignore_toks = func_names | kw_names | assign_lhs | {"true", "false", "nan", "none", "inf"}
+    all_ids = {m.group(0).lower() for m in re.finditer(r"\b[A-Za-z_][A-Za-z0-9_]*\b", cleaned)}
+    return all_ids - ignore_toks
+
+
+def is_single_dataset_underutilized_alpha(
+    expression: str,
+    region: str,
+    delay: int = 1,
+    catalog_path: str | Path | None = None,
+) -> tuple[bool, str | None, bool]:
+    reg_u = str(region or "").strip().upper()
+    if reg_u in JAN27_PP_EXCLUDED_REGIONS or int(delay) not in (0, 1):
+        return False, None, False
+    cached_fields = load_cached_underutilized_fields(reg_u, delay, catalog_path=str(catalog_path) if catalog_path else None)
+    if not is_quota_free_underutilized_alpha(expression, cached_fields):
+        return False, None, False
+    toks = _extract_data_tokens(expression)
+    if toks & UNDERUTILIZED_FORBIDDEN_PV_FIELDS:
+        return False, None, False
+    data_toks = sorted(toks - UNDERUTILIZED_ALLOWED_META_FIELDS)
+    if not data_toks:
+        return False, None, False
+    cat = _load_catalog_cached(catalog_path)
+    f2ds = ((cat.get("_field_to_datasets") or {}).get(f"{reg_u}_D{int(delay)}")) or {}
+    if not f2ds:
+        return True, None, False
+    common_ds: set[str] | None = None
+    for tok in data_toks:
+        ds_set = f2ds.get(tok)
+        if not ds_set:
+            common_ds = set()
+            break
+        common_ds = set(ds_set) if common_ds is None else (common_ds & ds_set)
+    if common_ds:
+        return True, sorted(common_ds)[0], True
+    return True, None, False
+
+
+def is_verified_quota_free_batch(
+    batch: list[Mapping[str, Any]],
+    *,
+    catalog_path: str | Path | None = None,
+) -> bool:
+    if not batch:
+        return False
+    cat_arg = str(catalog_path) if catalog_path else None
+    for item in batch:
+        if not isinstance(item, Mapping):
+            return False
+        sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
+        reg = str(sett.get("region") or item.get("region") or "USA").strip().upper()
+        dly = int(sett.get("delay") if sett.get("delay") is not None else (item.get("delay") if item.get("delay") is not None else 1))
+        if reg in JAN27_PP_EXCLUDED_REGIONS or dly not in (0, 1):
+            return False
+        uf = load_cached_underutilized_fields(reg, dly, catalog_path=cat_arg)
+        if not is_quota_free_underutilized_alpha(str(item.get("expression") or ""), uf):
+            return False
+    return True
+
+
+class UnderutilizedFreeTrackProducer:
+    def __init__(
+        self,
+        *,
+        catalog_path: str | Path | None = None,
+        vault_db_path: str | Path | None = None,
+    ) -> None:
+        self.catalog_path = Path(catalog_path) if catalog_path else _DEFAULT_CATALOG_PATH
+        self.vault_db_path = Path(vault_db_path) if vault_db_path else None
+        self._rr_idx: int = 0
+        self._ds_cursor: dict[str, int] = {}
+        self._field_cursor: dict[str, int] = {}
+        self._tmpl_cursor: dict[str, int] = {}
+        self._seen_keys: set[str] = set()
+        self._db_loaded: bool = False
+
+    def _load_seen_from_db(self) -> None:
+        if self._db_loaded or self.vault_db_path is None or not self.vault_db_path.is_file():
+            self._db_loaded = True
+            return
+        self._db_loaded = True
+        try:
+            with closing(sqlite3.connect(f"file:{self.vault_db_path.as_posix()}?mode=ro", uri=True, timeout=2.0)) as conn:
+                if not conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='funnel_reference_db'").fetchone():
+                    return
+                for expr_r, sj_r in conn.execute(
+                    "SELECT expression, settings_json FROM funnel_reference_db WHERE stage IN ('UNDERUTILIZED_FREE_D1', 'UNDERUTILIZED_FREE_D0') LIMIT 50000"
+                ).fetchall():
+                    try:
+                        s = json.loads(sj_r or "{}") if sj_r else {}
+                    except Exception:
+                        s = {}
+                    rk = str(s.get("region") or "").strip().upper()
+                    dly_v = int(s.get("delay") if s.get("delay") is not None else 1)
+                    ex_norm = " ".join(str(expr_r or "").strip().split())
+                    if ex_norm:
+                        self._seen_keys.add(f"{rk}|{dly_v}|{ex_norm}")
+        except Exception as exc:
+            _logger.debug("UnderutilizedFreeTrackProducer DB seen preload skipped: %s", exc)
+
+    def has_available_catalog(self) -> bool:
+        cat = _load_catalog_cached(self.catalog_path)
+        by_rd = cat.get("by_region_dataset")
+        if not isinstance(by_rd, Mapping):
+            return False
+        return any(bool(v) for k, v in by_rd.items() if str(k).split("_")[0].upper() not in JAN27_PP_EXCLUDED_REGIONS)
+
+    def next_batch(
+        self,
+        *,
+        batch_size: int = 10,
+        exclude_regions: tuple[str, ...] | set[str] | list[str] = (),
+        preferred_region: str | None = None,
+        preferred_delay: int | None = None,
+    ) -> list[dict[str, Any]]:
+        self._load_seen_from_db()
+        cat = _load_catalog_cached(self.catalog_path)
+        by_rd = cat.get("by_region_dataset")
+        if not isinstance(by_rd, Mapping) or not by_rd:
+            return []
+        excl = {str(r).strip().upper() for r in (exclude_regions or ()) if str(r).strip()} | set(JAN27_PP_EXCLUDED_REGIONS)
+        avail_targets = [
+            (r, d) for (r, d) in _ONE_SLOT_PRIORITY_TARGETS
+            if r not in excl and isinstance(by_rd.get(f"{r}_D{d}"), Mapping) and bool(by_rd.get(f"{r}_D{d}"))
+        ]
+        if not avail_targets:
+            for k, v in by_rd.items():
+                parts = str(k).split("_D")
+                if len(parts) != 2:
+                    continue
+                rk_reg = parts[0].strip().upper()
+                try:
+                    rk_dly = int(parts[1])
+                except ValueError:
+                    continue
+                if rk_dly in (0, 1) and rk_reg not in excl and isinstance(v, Mapping) and bool(v):
+                    avail_targets.append((rk_reg, rk_dly))
+        if not avail_targets:
+            return []
+
+        if preferred_region:
+            pr_u = str(preferred_region).strip().upper()
+            if preferred_delay is not None:
+                pd_i = int(preferred_delay)
+                head = [(r, d) for (r, d) in avail_targets if r == pr_u and d == pd_i]
+            else:
+                head_d1 = [(r, d) for (r, d) in avail_targets if r == pr_u and d == 1]
+                head_d0 = [(r, d) for (r, d) in avail_targets if r == pr_u and d == 0]
+                head = head_d1 + head_d0
+            rest = [t for t in avail_targets if t not in head]
+            target_order = head + rest
+        else:
+            start = self._rr_idx % len(avail_targets)
+            self._rr_idx += 1
+            target_order = avail_targets[start:] + avail_targets[:start]
+
+        target_n = max(1, min(10, int(batch_size or 10)))
+        for reg, dly in dict.fromkeys(target_order):
+            rk = f"{reg}_D{dly}"
+            ds_map = by_rd.get(rk) or {}
+            cached_fields = load_cached_underutilized_fields(reg, dly, catalog_path=str(self.catalog_path))
+            if not cached_fields:
+                continue
+            ds_ids = sorted(
+                (did for did in ds_map.keys() if (reg, str(did).strip().lower()) not in _BANNED_FREE_REGION_DATASETS),
+                key=lambda did: (
+                    0 if any(isinstance(x, Mapping) and bool(x.get("recommended_jan27")) for x in (ds_map.get(did) or [])) else 1,
+                    -len(ds_map.get(did) or []),
+                    did,
+                ),
+            )
+            if not ds_ids:
+                continue
+            cur_rk = f"{reg}|D{dly}"
+            ds_start = self._ds_cursor.get(cur_rk, 0) % len(ds_ids)
+            univ = _REGION_UNIVERSE_MAP.get(reg, "TOP3000")
+            max_trade = "ON" if reg in _MAX_TRADE_ON_REGIONS else "OFF"
+            neut = _DEFAULT_NEUT_BY_REGION.get(reg, "SUBINDUSTRY")
+            stage_name = "UNDERUTILIZED_FREE_D0" if dly == 0 else "UNDERUTILIZED_FREE_D1"
+            track_hint = "EXPERT_USA_D0" if dly == 0 else "POWER_POOL"
+            theme_mult = 1.0 if dly == 0 else 3.0
+
+            batch: list[dict[str, Any]] = []
+            for d_off in range(len(ds_ids)):
+                did = ds_ids[(ds_start + d_off) % len(ds_ids)]
+                raw_fields = [
+                    x for x in (ds_map.get(did) or [])
+                    if isinstance(x, Mapping)
+                    and str(x.get("id") or "").strip()
+                    and not any(sub in str(x.get("id") or "").strip().lower() for sub in _BANNED_FREE_FIELD_SUBSTRINGS)
+                ]
+                if not raw_fields:
+                    continue
+                f_cur_key = f"{reg}|D{dly}|{did}"
+                f_cur = self._field_cursor.get(f_cur_key, 0)
+                t_cur = self._tmpl_cursor.get(f_cur_key, 0)
+                local_seen: set[str] = set()
+                attempts = 0
+                max_attempts = max(len(raw_fields) * (len(_TEMPLATES_MATRIX) + len(_TEMPLATES_PAIR)), 20)
+                while len(batch) < target_n and attempts < max_attempts:
+                    f_idx = (f_cur + attempts) % len(raw_fields)
+                    t_idx = (t_cur + (attempts // max(1, len(raw_fields)))) % (len(_TEMPLATES_MATRIX) + len(_TEMPLATES_PAIR))
+                    attempts += 1
+                    fm1 = raw_fields[f_idx]
+                    fid1 = str(fm1["id"]).strip().lower()
+                    ft1 = str(fm1.get("type") or "MATRIX").upper()
+                    f1_expr = f"vec_avg({fid1})" if ft1 == "VECTOR" else fid1
+                    if t_idx < len(_TEMPLATES_MATRIX):
+                        tmpl, decay = _TEMPLATES_MATRIX[t_idx]
+                        expr = tmpl.format(f=f1_expr)
+                    elif len(raw_fields) >= 2:
+                        fm2 = raw_fields[(f_idx + 1) % len(raw_fields)]
+                        fid2 = str(fm2["id"]).strip().lower()
+                        ft2 = str(fm2.get("type") or "MATRIX").upper()
+                        f2_expr = f"vec_avg({fid2})" if ft2 == "VECTOR" else fid2
+                        tmpl, decay = _TEMPLATES_PAIR[t_idx - len(_TEMPLATES_MATRIX)]
+                        expr = tmpl.format(f1=f1_expr, f2=f2_expr)
+                    else:
+                        continue
+                    eff_decay = min(int(decay), 4) if dly == 0 else int(decay)
+                    ex_norm = " ".join(expr.strip().split())
+                    sk = f"{reg}|{dly}|{ex_norm}"
+                    if sk in self._seen_keys or ex_norm in local_seen:
+                        continue
+                    sett = {
+                        "instrumentType": "EQUITY",
+                        "region": reg,
+                        "universe": univ,
+                        "delay": int(dly),
+                        "decay": int(eff_decay),
+                        "neutralization": neut,
+                        "truncation": 0.05,
+                        "pasteurization": "ON",
+                        "unitHandling": "VERIFY",
+                        "nanHandling": "ON",
+                        "maxTrade": max_trade,
+                        "language": "FASTEXPR",
+                        "visualization": False,
+                        "simulationMode": "QUICK",
+                        "testPeriod": "P2Y0M",
+                    }
+                    if not is_quota_free_underutilized_alpha(expr, cached_fields):
+                        continue
+                    if not lint_fastexpr(expr, settings=sett, consultant_mode=True).get("ok"):
+                        continue
+                    local_seen.add(ex_norm)
+                    self._seen_keys.add(sk)
+                    batch.append({
+                        "expression": expr,
+                        "settings": sett,
+                        "stage": stage_name,
+                        "dataset_id": did,
+                        "source": "UNDERUTILIZED_FREE_TRACK_P568",
+                        "quota_free_underutilized": True,
+                        "single_dataset_underutilized": True,
+                        "theme_multiplier": theme_mult,
+                        "track_hint": track_hint,
+                        "candidate_hash": hashlib.sha1(sk.encode("utf-8")).hexdigest()[:16],
+                    })
+                self._field_cursor[f_cur_key] = (f_cur + attempts) % max(1, len(raw_fields))
+                self._tmpl_cursor[f_cur_key] = (t_cur + 1) % (len(_TEMPLATES_MATRIX) + len(_TEMPLATES_PAIR))
+                if len(batch) >= target_n:
+                    self._ds_cursor[cur_rk] = (ds_start + d_off + 1) % len(ds_ids)
+                    return batch
+            if batch:
+                return batch
+        return []

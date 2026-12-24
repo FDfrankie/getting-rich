@@ -46,7 +46,7 @@ def test_p468_zero_quota_inbox_empty_and_dedup(tmp_path: Path, monkeypatch) -> N
     assert res_empty["action"] == "FREE_REPLY_INBOX"
     assert "目前無未讀告警" in replies[-1][0]
     assert "Miner 🟢" in replies[-1][0]
-    assert "WebUI 🔴" in replies[-1][0]
+    assert "WebUI ⚪停用" in replies[-1][0]
     assert "2 支" in replies[-1][0]
 
     for i in range(18):

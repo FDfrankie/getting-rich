@@ -22,12 +22,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from quant_core.io_utils import atomic_write_json
+from quant_core.io_utils import atomic_write_json, atomic_write_text
 
 TAIPEI_TZ = timezone(timedelta(hours=8))
 _VALID_PATCH_NAME_RE = re.compile(r"^install_[A-Za-z0-9_]+\.py$")
 _PATCH_RUN_LOCK = threading.Lock()
 _PATCH_RUN_ACTIVE = False
+_OWNER_INBOX_LOCK = threading.Lock()
 _P400_LINE_REMOTE_OPS_GUARD = True
 
 
@@ -621,7 +622,8 @@ def _rebuild_owner_inbox_md(proj_root: Path, tasks: list[dict[str, Any]]) -> Pat
             f"- **拆解步驟**：{doc_note}\n"
             f"{steps_md}\n\n"
         )
-    inbox_path.write_text("".join(parts), encoding="utf-8", newline="\n")
+    with _OWNER_INBOX_LOCK:
+        atomic_write_text(inbox_path, "".join(parts), encoding="utf-8", normalize_lf=True)
     return inbox_path
 
 
@@ -788,8 +790,9 @@ def handle_remote_ops_command(
                             t_str = f" ({r['test_summary']})" if r.get("test_summary") else ""
                             lines.append(f"• ✅ {r['name']}{t_str}")
                         else:
+                            t_err_b = f" [{r['test_summary']}]" if r.get("test_summary") else ""
                             detail = r.get("error") or r.get("stderr") or r.get("stdout") or "未知錯誤"
-                            lines.append(f"• ❌ {r['name']}：{str(detail)[:160]}")
+                            lines.append(f"• ❌ {r['name']}{t_err_b}：{str(detail)[:160]}")
 
                 restart_scheduled = False
                 if succeeded:
@@ -833,7 +836,15 @@ def handle_remote_ops_command(
         res = _exec_and_push()
         return {"ok": bool(res.get("ok")), "action": "APPLY_PATCH_DONE", "result": res}
 
-    if cmd in ("跑測試", "系統健檢") or low in ("pytest", "health", "run_tests"):
+    if cmd in ("跑測試", "系統健檢") or low in ("pytest", "run_tests"):
+        with _PATCH_RUN_LOCK:
+            if _PATCH_RUN_ACTIVE:
+                busy_msg = "⏳ 目前已有補包或測試任務正在執行中，請稍候再試。"
+                if reply_token:
+                    replier(reply_token, [busy_msg])
+                return {"ok": False, "action": "RUN_TESTS_BUSY", "message": busy_msg}
+            _PATCH_RUN_ACTIVE = True
+
         test_reply_state: dict[str, Any] = {"used": False, "lock": threading.Lock()}
         test_timer: threading.Timer | None = None
         if async_exec and reply_token:
@@ -851,17 +862,16 @@ def handle_remote_ops_command(
             test_timer.daemon = True
 
         def _run_tests_and_push() -> dict[str, Any]:
-            import tempfile as _p444_tf
-            _p444_rt = (os.getenv("QUANT_LOCAL_RUNTIME_DIR") or "").strip()
-            _p444_cache_dir = str((Path(_p444_rt) / "pytest_cache") if _p444_rt else (Path(r"C:\quant_envs\runtime\pytest_cache") if os.name == "nt" else (Path(_p444_tf.gettempdir()) / "quant_pytest_cache")))
-            tests_dir = proj_root / "tests"
-            tfiles = sorted(tests_dir.glob("test_p4*.py"))[-15:] if tests_dir.exists() else []
-            if not tfiles and tests_dir.exists():
-                tfiles = sorted(tests_dir.glob("test_p3*.py"))[-15:] or sorted(tests_dir.glob("test_p2*.py"))[-15:]
-            base_args = [sys.executable, "-B", "-m", "pytest", "-o", f"cache_dir={_p444_cache_dir}", "-m", "not live and not brain_live and not binance_testnet_live and not bitunix_live and not e2e", "-q"]
-            args = [*base_args, *[str(f) for f in tfiles]] if tfiles else base_args
+            global _PATCH_RUN_ACTIVE
             try:
-                proc = subprocess.run(args, cwd=str(proj_root), capture_output=True, text=True, timeout=120)
+                import tempfile as _p444_tf
+                _p444_rt = (os.getenv("QUANT_LOCAL_RUNTIME_DIR") or "").strip()
+                _p444_cache_dir = str((Path(_p444_rt) / "pytest_cache") if _p444_rt else (Path(r"C:\quant_envs\runtime\pytest_cache") if os.name == "nt" else (Path(_p444_tf.gettempdir()) / "quant_pytest_cache")))
+                tests_dir = proj_root / "tests"
+                tfiles = sorted(tests_dir.glob("test_p[0-9]*.py"), key=lambda p: p.stat().st_mtime)[-15:] if tests_dir.exists() else []
+                base_args = [sys.executable, "-B", "-m", "pytest", "-o", f"cache_dir={_p444_cache_dir}", "-m", "not live and not brain_live and not binance_testnet_live and not bitunix_live and not e2e", "-q"]
+                args = [*base_args, *[str(f) for f in tfiles]] if tfiles else base_args
+                proc = subprocess.run(args, cwd=str(proj_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
                 tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[-600:]
                 ok = proc.returncode == 0
                 msg = f"{'✅' if ok else '❌'} 系統健檢測試結束 (rc={proc.returncode})：\n{tail}"
@@ -889,16 +899,25 @@ def handle_remote_ops_command(
             finally:
                 if test_timer is not None:
                     test_timer.cancel()
+                with _PATCH_RUN_LOCK:
+                    _PATCH_RUN_ACTIVE = False
 
         if async_exec:
-            if test_timer is not None:
-                test_timer.start()
-            threading.Thread(target=_run_tests_and_push, daemon=True).start()
+            try:
+                if test_timer is not None:
+                    test_timer.start()
+                threading.Thread(target=_run_tests_and_push, daemon=True).start()
+            except Exception as exc:
+                if test_timer is not None:
+                    test_timer.cancel()
+                with _PATCH_RUN_LOCK:
+                    _PATCH_RUN_ACTIVE = False
+                return {"ok": False, "action": "RUN_TESTS_FAILED", "error": str(exc)}
             return {"ok": True, "action": "RUN_TESTS_DISPATCHED"}
         res = _run_tests_and_push()
         return {"ok": bool(res.get("ok")), "action": "RUN_TESTS_DONE", "result": res}
 
-    if cmd in ("測試與推送", "測試並推送", "菁英列表", "pytest與push", "pytest+push") or low in ("pytest_push", "test_push", "test_and_push", "pytest_and_push"):
+    if cmd in ("測試與推送", "測試並推送", "pytest與push", "pytest+push") or low in ("pytest_push", "test_push", "test_and_push", "pytest_and_push"):
         with _PATCH_RUN_LOCK:
             if _PATCH_RUN_ACTIVE:
                 busy_msg = "⏳ 目前已有補包或測試推送任務正在執行中，請稍候再試。"
@@ -930,12 +949,10 @@ def handle_remote_ops_command(
                 _p448_rt = (os.getenv("QUANT_LOCAL_RUNTIME_DIR") or "").strip()
                 _p448_cache_dir = str((Path(_p448_rt) / "pytest_cache") if _p448_rt else (Path(r"C:\quant_envs\runtime\pytest_cache") if os.name == "nt" else (Path(_p448_tf.gettempdir()) / "quant_pytest_cache")))
                 tests_dir = proj_root / "tests"
-                tfiles = sorted(tests_dir.glob("test_p4*.py"))[-15:] if tests_dir.exists() else []
-                if not tfiles and tests_dir.exists():
-                    tfiles = sorted(tests_dir.glob("test_p3*.py"))[-15:] or sorted(tests_dir.glob("test_p2*.py"))[-15:]
+                tfiles = sorted(tests_dir.glob("test_p[0-9]*.py"), key=lambda p: p.stat().st_mtime)[-15:] if tests_dir.exists() else []
                 base_args = [sys.executable, "-B", "-m", "pytest", "-o", f"cache_dir={_p448_cache_dir}", "-m", "not live and not brain_live and not binance_testnet_live and not bitunix_live and not e2e", "-q"]
                 args = [*base_args, *[str(f) for f in tfiles]] if tfiles else base_args
-                proc = subprocess.run(args, cwd=str(proj_root), capture_output=True, text=True, timeout=120)
+                proc = subprocess.run(args, cwd=str(proj_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
                 tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[-500:]
                 pytest_ok = proc.returncode == 0
                 git_res: dict[str, Any] = {}
@@ -998,6 +1015,15 @@ def handle_remote_ops_command(
                 replier(reply_token, [msg])
             return {"ok": False, "action": "TASK_EMPTY"}
         task = enqueue_line_task(proj_root, body, user_id=user_id)
+        try:
+            append_to_owner_inbox(proj_root, task_id=task["id"], raw_text=body, category=task.get("category", "general"))
+        except TypeError:
+            try:
+                _rebuild_owner_inbox_md(proj_root)
+            except Exception as _ib2_exc:
+                _logger.debug("OWNER_INBOX.md rebuild skipped: %s", _ib2_exc)
+        except Exception as _ib_exc:
+            _logger.debug("OWNER_INBOX.md sync skipped: %s", _ib_exc)
         steps_txt = "\n".join(f"  {i}. {s}" for i, s in enumerate(task["steps"], 1))
         msg = (
             f"📌 已收單並拆解任務 [{task['id']}]（{task['category']}）\n"
@@ -1063,18 +1089,19 @@ def append_to_owner_inbox(proj_root: Path, task: dict[str, Any], raw_text: str) 
         "> 由 LINE Bot 自動寫入並同步至 Google Drive。雲端 Gemini / 每日排程會讀取 `PENDING` 項目，"
         "拆解並產出沙盒驗證過的 `_staging/install_*.py` 補包，再透過 LINE `套用全部補包並重啟` 零 agy 額度落地。\n\n"
     )
-    existing = inbox_path.read_text(encoding="utf-8") if inbox_path.exists() else header
-    if not existing.endswith("\n"):
-        existing += "\n"
-    steps_md = "\n".join(f"  - [ ] {s}" for s in (task.get("steps") or []))
-    doc_note = "（若需補官網文件/截圖將以 LINE 通知）" if needs_doc else ""
-    entry = (
-        f"## [{task['id']}] ({task['status']} | {task['category']} | 指派：{role_chain}) — {task['created_at_tpe']} UTC+8\n"
-        f"- **原始交辦**：{raw_text.strip()}\n"
-        f"- **拆解步驟**：{doc_note}\n"
-        f"{steps_md}\n\n"
-    )
-    inbox_path.write_text(existing + entry, encoding="utf-8", newline="\n")
+    with _OWNER_INBOX_LOCK:
+        existing = inbox_path.read_text(encoding="utf-8") if inbox_path.exists() else header
+        if not existing.endswith("\n"):
+            existing += "\n"
+        steps_md = "\n".join(f"  - [ ] {s}" for s in (task.get("steps") or []))
+        doc_note = "（若需補官網文件/截圖將以 LINE 通知）" if needs_doc else ""
+        entry = (
+            f"## [{task['id']}] ({task['status']} | {task['category']} | 指派：{role_chain}) — {task['created_at_tpe']} UTC+8\n"
+            f"- **原始交辦**：{raw_text.strip()}\n"
+            f"- **拆解步驟**：{doc_note}\n"
+            f"{steps_md}\n\n"
+        )
+        atomic_write_text(inbox_path, existing + entry, encoding="utf-8", normalize_lf=True)
     return inbox_path
 
 

@@ -198,6 +198,19 @@ def verify_readiness(root: Path | None = None) -> dict[str, object]:
         if stray:
             errors.append(f"STRAY_APPLIERS_IN_SCRIPTS:{','.join(stray)}")
 
+    reg_path = base / "PATCH_REGISTRY.json"
+    delta_path = base / "docs/AI_DELTA.md"
+    if reg_path.exists() and delta_path.exists():
+        try:
+            reg_obj = json.loads(reg_path.read_text(encoding="utf-8"))
+            reg_head = str(reg_obj.get("head_applied_patch") or "").strip()
+            delta_txt = delta_path.read_text(encoding="utf-8", errors="ignore")
+            m_head = re.search(r"\bhead=(P\d+)\b", delta_txt)
+            if reg_head and m_head and m_head.group(1) != reg_head:
+                errors.append(f"SSOT_HEAD_MISMATCH:PATCH_REGISTRY={reg_head}:AI_DELTA={m_head.group(1)}")
+        except Exception as exc:
+            errors.append(f"SSOT_HEAD_CHECK_ERR:{exc}")
+
     status = "READY" if not errors else "BLOCKED"
     return {"status": status, "checks_passed": sum(checks.values()), "checks_total": len(checks), "errors": errors}
 
