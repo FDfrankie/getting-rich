@@ -218,6 +218,43 @@ def is_verified_quota_free_batch(
     return True
 
 
+def count_verified_quota_free_items(
+    items: list[Mapping[str, Any]] | tuple[Mapping[str, Any], ...],
+    *,
+    catalog_path: str | Path | None = None,
+    exclude_rate_limited: bool = True,
+) -> int:
+    if not items:
+        return 0
+    cat_arg = str(catalog_path) if catalog_path else None
+    uf_cache: dict[tuple[str, int], frozenset[str]] = {}
+    cnt = 0
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        if exclude_rate_limited:
+            st = str(item.get("status") or "").strip().upper()
+            err_l = str(item.get("error") or "").lower()
+            if st == "RATE_LIMITED" or "429" in err_l or "too many requests" in err_l:
+                continue
+        sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
+        reg = str(sett.get("region") or item.get("region") or "USA").strip().upper()
+        raw_dly = sett.get("delay") if sett.get("delay") is not None else item.get("delay")
+        try:
+            dly = int(raw_dly) if raw_dly is not None else 1
+        except (TypeError, ValueError):
+            continue
+        if reg in JAN27_PP_EXCLUDED_REGIONS or dly not in (0, 1):
+            continue
+        rk = (reg, dly)
+        if rk not in uf_cache:
+            uf_cache[rk] = frozenset(load_cached_underutilized_fields(reg, dly, catalog_path=cat_arg))
+        uf = uf_cache[rk]
+        if uf and is_quota_free_underutilized_alpha(str(item.get("expression") or ""), uf):
+            cnt += 1
+    return cnt
+
+
 class UnderutilizedFreeTrackProducer:
     def __init__(
         self,
@@ -446,3 +483,158 @@ class UnderutilizedFreeTrackProducer:
                 self._ds_cursor[cur_rk] = (ds_start + 1) % len(ds_ids)
                 return batch
         return []
+
+    def next_padding_items(
+        self,
+        *,
+        region: str,
+        delay: int,
+        universe: str,
+        simulation_mode: str = "QUICK",
+        needed: int = 1,
+        exclude_expressions: set[str] | frozenset[str] | None = None,
+        exclude_regions: tuple[str, ...] | set[str] | list[str] = (),
+    ) -> list[dict[str, Any]]:
+        target_n = max(0, min(10, int(needed or 0)))
+        if target_n <= 0:
+            return []
+        reg_u = str(region or "").strip().upper()
+        try:
+            dly = int(delay)
+        except (TypeError, ValueError):
+            return []
+        univ_u = str(universe or "").strip().upper()
+        sim_m = str(simulation_mode or "QUICK").strip().upper() or "QUICK"
+        excl = {str(r).strip().upper() for r in (exclude_regions or ()) if str(r).strip()} | set(JAN27_PP_EXCLUDED_REGIONS)
+        if not reg_u or reg_u in excl or dly not in (0, 1):
+            return []
+        expected_univ = _REGION_UNIVERSE_MAP.get(reg_u, "")
+        if not expected_univ or univ_u != expected_univ.upper():
+            return []
+        self._load_seen_from_db()
+        cat = _load_catalog_cached(self.catalog_path)
+        by_rd = cat.get("by_region_dataset")
+        if not isinstance(by_rd, Mapping):
+            return []
+        ds_map = by_rd.get(f"{reg_u}_D{dly}")
+        if not isinstance(ds_map, Mapping) or not ds_map:
+            return []
+        cached_fields = load_cached_underutilized_fields(reg_u, dly, catalog_path=str(self.catalog_path))
+        if not cached_fields:
+            return []
+        ds_ids = sorted(
+            (
+                did for did in ds_map.keys()
+                if (reg_u, str(did).strip().lower()) not in _BANNED_FREE_REGION_DATASETS
+                and not (reg_u == "USA" and dly == 0 and str(did).strip().lower() in _BANNED_FREE_USA_D0_DATASETS)
+            ),
+            key=lambda did: (
+                0 if any(isinstance(x, Mapping) and bool(x.get("recommended_jan27")) for x in (ds_map.get(did) or [])) else 1,
+                -len(ds_map.get(did) or []),
+                did,
+            ),
+        )
+        if not ds_ids:
+            return []
+        cur_rk = f"{reg_u}|D{dly}"
+        ds_start = self._ds_cursor.get(cur_rk, 0) % len(ds_ids)
+        max_trade = "ON" if reg_u in _MAX_TRADE_ON_REGIONS else "OFF"
+        neut = _DEFAULT_NEUT_BY_REGION.get(reg_u, "SUBINDUSTRY")
+        stage_name = "UNDERUTILIZED_FREE_D0" if dly == 0 else "UNDERUTILIZED_FREE_D1"
+        track_hint = "EXPERT_USA_D0" if dly == 0 else "POWER_POOL"
+        theme_mult = (2.0 if reg_u == "USA" else 1.5) if dly == 0 else 3.0
+        test_period = "P0Y0M" if sim_m == "FULL" else "P2Y0M"
+        excl_expr_norms = {" ".join(str(e or "").strip().split()) for e in (exclude_expressions or ()) if e}
+        padded: list[dict[str, Any]] = []
+        local_seen: set[str] = set()
+        for d_off in range(len(ds_ids)):
+            did = ds_ids[(ds_start + d_off) % len(ds_ids)]
+            raw_fields = [
+                x for x in (ds_map.get(did) or [])
+                if isinstance(x, Mapping)
+                and str(x.get("id") or "").strip()
+                and not any(sub in str(x.get("id") or "").strip().lower() for sub in _BANNED_FREE_FIELD_SUBSTRINGS)
+            ]
+            if not raw_fields:
+                continue
+            f_cur_key = f"{reg_u}|D{dly}|{did}"
+            f_cur = self._field_cursor.get(f_cur_key, 0)
+            t_cur = self._tmpl_cursor.get(f_cur_key, 0)
+            t_mat = _TEMPLATES_D0_MATRIX if dly == 0 else _TEMPLATES_MATRIX
+            t_pair = _TEMPLATES_D0_PAIR if dly == 0 else _TEMPLATES_PAIR
+            attempts = 0
+            max_attempts = max(len(raw_fields) * (len(t_mat) + len(t_pair)), 20)
+            while len(padded) < target_n and attempts < max_attempts:
+                f_idx = (f_cur + attempts) % len(raw_fields)
+                t_idx = (t_cur + (attempts // max(1, len(raw_fields)))) % (len(t_mat) + len(t_pair))
+                attempts += 1
+                fm1 = raw_fields[f_idx]
+                fid1 = str(fm1["id"]).strip().lower()
+                ft1 = str(fm1.get("type") or "MATRIX").upper()
+                f1_expr = f"vec_avg({fid1})" if ft1 == "VECTOR" else fid1
+                if t_idx < len(t_mat):
+                    tmpl, decay = t_mat[t_idx]
+                    expr = tmpl.format(f=f1_expr)
+                elif len(raw_fields) >= 2:
+                    fm2 = raw_fields[(f_idx + 1) % len(raw_fields)]
+                    fid2 = str(fm2["id"]).strip().lower()
+                    ft2 = str(fm2.get("type") or "MATRIX").upper()
+                    f2_expr = f"vec_avg({fid2})" if ft2 == "VECTOR" else fid2
+                    tmpl, decay = t_pair[t_idx - len(t_mat)]
+                    expr = tmpl.format(f1=f1_expr, f2=f2_expr)
+                else:
+                    continue
+                eff_decay = min(int(decay), 6) if dly == 0 else int(decay)
+                ex_norm = " ".join(expr.strip().split())
+                sk = f"{reg_u}|{dly}|{ex_norm}"
+                if sk in self._seen_keys or ex_norm in local_seen or ex_norm in excl_expr_norms:
+                    continue
+                eff_neut = (
+                    _USA_D0_NEUT_ROTATION[(len(padded) + d_off) % len(_USA_D0_NEUT_ROTATION)]
+                    if (reg_u == "USA" and dly == 0)
+                    else neut
+                )
+                sett = {
+                    "instrumentType": "EQUITY",
+                    "region": reg_u,
+                    "universe": expected_univ,
+                    "delay": dly,
+                    "decay": int(eff_decay),
+                    "neutralization": eff_neut,
+                    "truncation": 0.04 if (reg_u == "USA" and dly == 0) else 0.05,
+                    "pasteurization": "ON",
+                    "unitHandling": "VERIFY",
+                    "nanHandling": "ON",
+                    "maxTrade": max_trade,
+                    "language": "FASTEXPR",
+                    "visualization": False,
+                    "simulationMode": sim_m,
+                    "testPeriod": test_period,
+                }
+                if not is_quota_free_underutilized_alpha(expr, cached_fields):
+                    continue
+                if not lint_fastexpr(expr, settings=sett, consultant_mode=True).get("ok"):
+                    continue
+                local_seen.add(ex_norm)
+                self._seen_keys.add(sk)
+                padded.append({
+                    "expression": expr,
+                    "settings": sett,
+                    "stage": stage_name,
+                    "dataset_id": did,
+                    "source": "UNDERUTILIZED_TAIL_PAD_P583",
+                    "quota_free_underutilized": True,
+                    "single_dataset_underutilized": True,
+                    "tail_padded": True,
+                    "theme_multiplier": theme_mult,
+                    "track_hint": track_hint,
+                    "candidate_hash": hashlib.sha1(sk.encode("utf-8")).hexdigest()[:16],
+                })
+            self._field_cursor[f_cur_key] = (f_cur + attempts) % max(1, len(raw_fields))
+            self._tmpl_cursor[f_cur_key] = (t_cur + 1) % (len(t_mat) + len(t_pair))
+            if len(padded) >= target_n:
+                self._ds_cursor[cur_rk] = (ds_start + d_off + 1) % len(ds_ids)
+                return padded
+        if padded:
+            self._ds_cursor[cur_rk] = (ds_start + 1) % len(ds_ids)
+        return padded

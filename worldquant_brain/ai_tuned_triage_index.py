@@ -1,0 +1,918 @@
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import math
+import os
+import pickle
+import re
+import sqlite3
+import threading
+import time
+from collections import Counter
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+
+from worldquant_brain.ai_tuned_pool_loader import (
+    _OP_CALL_RE,
+    _UNCOVERED_PYRAMID_REGIONS,
+    _USA_ONLY_UNIVERSE_FLAGS,
+    _candidate_hash,
+    _extract_batch_date,
+    _is_gold_safe_expression,
+    _is_region_locked,
+    _iter_batch_files,
+    _read_batch_json_safe,
+    _safe_int,
+    _sanitize_settings,
+    compute_eiv_priority_score,
+    compute_freshness_decay,
+)
+from worldquant_brain.d0_and_ast_engine import validate_usa_d0_expression
+from worldquant_brain.fastexpr_linter import has_nested_turnover_wrapper, lint_fastexpr
+from worldquant_brain.local_alpha_prescreener import (
+    _SURROGATE_RAW_PV,
+    _SURROGATE_STOP_TOKS,
+    _SURROGATE_TOKEN_RE,
+    _atomic_replace_with_retry,
+    _read_bytes_with_retry,
+    _surrogate_core_signature,
+    _surrogate_non_pv_tokens,
+    _surrogate_prefix,
+    extract_alpha_surrogate_features,
+    resolve_effective_corr_threshold,
+)
+from worldquant_brain.shared_constants import NON_FIELD_TOKENS
+
+_logger = logging.getLogger(__name__)
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_DEFAULT_POOL_DIR = _REPO_ROOT / "ai_tuned_alphas"
+_DEFAULT_REPORT_PATH = _REPO_ROOT / "data_persistence" / "ai_tuned_triage_report.json"
+_DEFAULT_FEEDBACK_PATH = _REPO_ROOT / "data_persistence" / "failed_checks_feedback.json"
+
+_POISON_FND110_RE = re.compile(r"\bfnd110_[a-z0-9_]*\b|\bfundamental110\b", re.IGNORECASE)
+_LONG_TS_WINDOW_RE = re.compile(r"\bts_[a-z0-9_]+\([^;]+,\s*(?:[6-9]\d\d|\d{4,})\s*(?:,|\))", re.IGNORECASE)
+_IDENT_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()")
+_WS_RE = re.compile(r"\s+")
+
+_USA_D0_DEAD_DATASETS: frozenset[str] = frozenset({
+    "ai_news_scores",
+    "social_sent_score",
+    "acquisition_model",
+    "other545",
+    "model68",
+    "forward_beta_risk",
+    "event_sentiment_signals",
+    "model267",
+    "news_sentiment_nlp",
+    "news_sentiment_transfer",
+})
+_WINNING_NEUTS: frozenset[str] = frozenset({"CROWDING", "FAST", "REVERSION_AND_MOMENTUM"})
+_WINNING_OPS: frozenset[str] = frozenset({"winsorize", "zscore", "vector_neut", "ts_decay_linear", "hump"})
+_DEFICIT_REGIONS: frozenset[str] = frozenset({"GLB", "ASI", "JPN", "EUR", "IND"})
+_POSTING_CAP = 80
+
+_LOOKUP_CACHE_LOCK = threading.Lock()
+_LOOKUP_CACHE: dict[str, tuple[tuple[int, int], dict[str, tuple[str, float, float]]]] = {}
+
+
+def default_triage_index_path() -> Path:
+    state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
+    return state_dir / "ai_tuned_triage_index.sqlite"
+
+
+def default_vault_db_path() -> Path:
+    state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
+    return state_dir / "alpha_vault.db"
+
+
+def default_surrogate_model_dir() -> Path:
+    state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
+    return state_dir / "models"
+
+
+def _canon_norm(expr: str) -> str:
+    return _WS_RE.sub("", str(expr or "").strip().lower())
+
+
+def _extract_ast_tokens(expr: str) -> tuple[frozenset[str], frozenset[str], tuple[str, ...]]:
+    ops_raw = [m.lower() for m in _OP_CALL_RE.findall(expr)]
+    op_set = frozenset(ops_raw)
+    all_ids = {m.lower() for m in _IDENT_RE.findall(expr)}
+    fields = frozenset(t for t in all_ids if t not in NON_FIELD_TOKENS and t not in op_set and len(t) >= 2)
+    return op_set, fields, tuple(sorted(ops_raw))
+
+
+def _jaccard_sets(a: frozenset[str], b: frozenset[str]) -> float:
+    if not a or not b:
+        return 0.0
+    inter = len(a & b)
+    if inter == 0:
+        return 0.0
+    return float(inter) / float(len(a) + len(b) - inter)
+
+
+class _RegionDelayInvertedIndex:
+    def __init__(self, *, posting_cap: int = _POSTING_CAP) -> None:
+        self.posting_cap = max(8, int(posting_cap))
+        self.exact_norms: dict[tuple[str, int], set[str]] = {}
+        self.exact_skeletons: dict[tuple[str, int], set[tuple[tuple[str, ...], frozenset[str]]]] = {}
+        self.field_postings: dict[tuple[str, int], dict[str, list[frozenset[str]]]] = {}
+        self.combined_postings: dict[tuple[str, int], dict[str, list[frozenset[str]]]] = {}
+
+    def add(
+        self,
+        region: str,
+        delay: int,
+        expr: str,
+        *,
+        include_ast_clone: bool = True,
+        include_field_overlap: bool = False,
+    ) -> None:
+        rk = (str(region or "USA").strip().upper() or "USA", int(delay))
+        norm = _canon_norm(expr)
+        if not norm:
+            return
+        op_set, field_set, sorted_ops = _extract_ast_tokens(expr)
+        if include_ast_clone:
+            self.exact_norms.setdefault(rk, set()).add(norm)
+            if field_set:
+                self.exact_skeletons.setdefault(rk, set()).add((sorted_ops, field_set))
+                combined = op_set | field_set
+                cp = self.combined_postings.setdefault(rk, {})
+                for fld in field_set:
+                    lst = cp.get(fld)
+                    if lst is None:
+                        cp[fld] = [combined]
+                    elif len(lst) < self.posting_cap:
+                        lst.append(combined)
+        if include_field_overlap and field_set:
+            fp = self.field_postings.setdefault(rk, {})
+            for fld in field_set:
+                lst = fp.get(fld)
+                if lst is None:
+                    fp[fld] = [field_set]
+                elif len(lst) < self.posting_cap:
+                    lst.append(field_set)
+
+    def max_ast_similarity(
+        self,
+        region: str,
+        delay: int,
+        canon_norm: str,
+        op_set: frozenset[str],
+        field_set: frozenset[str],
+        sorted_ops: tuple[str, ...],
+    ) -> float:
+        rk = (region, delay)
+        en = self.exact_norms.get(rk)
+        if en and canon_norm in en:
+            return 1.0
+        es = self.exact_skeletons.get(rk)
+        if es and field_set and (sorted_ops, field_set) in es:
+            return 1.0
+        cp = self.combined_postings.get(rk)
+        if not cp or not field_set:
+            return 0.0
+        combined = op_set | field_set
+        rarest = sorted(
+            (f for f in field_set if f in cp),
+            key=lambda f: len(cp[f]),
+        )[:2]
+        best = 0.0
+        for fld in rarest:
+            for ref in cp[fld]:
+                sim = _jaccard_sets(combined, ref)
+                if sim > best:
+                    best = sim
+                    if best > 0.85:
+                        return best
+        return best
+
+    def max_field_jaccard(self, region: str, delay: int, field_set: frozenset[str]) -> float:
+        fp = self.field_postings.get((region, delay))
+        if not fp or not field_set:
+            return 0.0
+        rarest = sorted(
+            (f for f in field_set if f in fp),
+            key=lambda f: len(fp[f]),
+        )[:2]
+        best = 0.0
+        for fld in rarest:
+            for ref in fp[fld]:
+                sim = _jaccard_sets(field_set, ref)
+                if sim > best:
+                    best = sim
+                    if best >= 0.99:
+                        return best
+        return best
+
+
+def _parse_region_delay(settings_raw: Any, fallback_region: str = "USA", fallback_delay: int = 1) -> tuple[str, int]:
+    if isinstance(settings_raw, Mapping):
+        cfg = settings_raw
+    elif isinstance(settings_raw, str) and settings_raw.strip():
+        try:
+            loaded = json.loads(settings_raw)
+            cfg = loaded if isinstance(loaded, Mapping) else {}
+        except (TypeError, ValueError):
+            cfg = {}
+    else:
+        cfg = {}
+    reg = str(cfg.get("region") or fallback_region or "USA").strip().upper() or "USA"
+    raw_dly = cfg.get("delay")
+    try:
+        dly = int(raw_dly) if raw_dly is not None else int(fallback_delay)
+    except (TypeError, ValueError):
+        dly = int(fallback_delay)
+    return reg, dly
+
+
+def _load_vault_and_failed_corr_indices(
+    vault_db_path: Path | None,
+    feedback_path: Path | None,
+) -> tuple[_RegionDelayInvertedIndex, _RegionDelayInvertedIndex, dict[str, int]]:
+    vault_idx = _RegionDelayInvertedIndex(posting_cap=_POSTING_CAP)
+    failed_idx = _RegionDelayInvertedIndex(posting_cap=_POSTING_CAP)
+    stats = {"vault_rows": 0, "failed_corr_rows": 0, "feedback_rows": 0}
+    if vault_db_path is not None and vault_db_path.is_file():
+        try:
+            uri = f"file:{vault_db_path.as_posix()}?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+                tbls = {
+                    str(r[0])
+                    for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                    if r and r[0]
+                }
+                if "funnel_reference_db" in tbls:
+                    cur = conn.execute(
+                        "SELECT expression, settings_json, outcome, reason, updated_at FROM funnel_reference_db"
+                    )
+                    for expr, s_json, outcome, reason, _upd in cur:
+                        if not expr:
+                            continue
+                        reg, dly = _parse_region_delay(s_json)
+                        expr_s = str(expr)
+                        vault_idx.add(reg, dly, expr_s, include_ast_clone=True, include_field_overlap=False)
+                        stats["vault_rows"] += 1
+                        out_u = str(outcome or "").upper()
+                        rsn_u = str(reason or "").upper()
+                        if (
+                            "CORR" in out_u
+                            or "PROD_CORRELATION" in rsn_u
+                            or "SELF_CORRELATION" in rsn_u
+                            or "CLUSTER_TEST" in rsn_u
+                        ):
+                            failed_idx.add(reg, dly, expr_s, include_ast_clone=False, include_field_overlap=True)
+                            stats["failed_corr_rows"] += 1
+                if "alphas" in tbls:
+                    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(alphas)").fetchall() if len(r) > 1}
+                    if "expression" in cols:
+                        sel_reg = "region" if "region" in cols else "'USA'"
+                        sel_set = "settings_json" if "settings_json" in cols else "NULL"
+                        for expr, reg_v, s_json in conn.execute(
+                            f"SELECT expression, {sel_reg}, {sel_set} FROM alphas"
+                        ):
+                            if not expr:
+                                continue
+                            reg, dly = _parse_region_delay(s_json, fallback_region=str(reg_v or "USA"))
+                            vault_idx.add(reg, dly, str(expr), include_ast_clone=True, include_field_overlap=False)
+                            stats["vault_rows"] += 1
+        except Exception as exc:
+            _logger.warning("Vault preload warning during triage indexing: %s", exc)
+    if feedback_path is not None and feedback_path.is_file():
+        try:
+            fb_raw = json.loads(feedback_path.read_text(encoding="utf-8-sig"))
+            for row in (fb_raw.get("recent_failures") or []):
+                if not isinstance(row, Mapping):
+                    continue
+                expr = str(row.get("expression") or "").strip()
+                if not expr:
+                    continue
+                checks_txt = " ".join(str(row.get(k) or "") for k in ("status", "reason", "raw_reason", "failure_code", "check", "failed_checks", "failed_codes")).upper()
+                if not any(k in checks_txt for k in ("CORR", "CLUSTER")):
+                    continue
+                reg, dly = _parse_region_delay(row.get("settings"), fallback_region=str(row.get("region") or "USA"), fallback_delay=int(row.get("delay") if row.get("delay") is not None else 1))
+                failed_idx.add(reg, dly, expr, include_ast_clone=False, include_field_overlap=True)
+                stats["feedback_rows"] += 1
+        except Exception as exc:
+            _logger.warning("Feedback preload warning during triage indexing: %s", exc)
+    return vault_idx, failed_idx, stats
+
+
+def _load_surrogate_artifact(model_dir: Path | None) -> tuple[dict[str, Any] | None, float | None]:
+    if model_dir is None:
+        return None, None
+    mp = model_dir / "brain_surrogate_prescreener.pkl"
+    if not mp.is_file():
+        return None, None
+    try:
+        art = pickle.loads(_read_bytes_with_retry(mp))
+        if not isinstance(art, dict):
+            return None, None
+        raw_thr = art.get("recommended_corr_threshold")
+        rec_thr: float | None = None
+        if raw_thr is not None and not isinstance(raw_thr, bool):
+            rf = float(raw_thr)
+            if math.isfinite(rf):
+                rec_thr = rf
+        return art, rec_thr
+    except Exception as exc:
+        _logger.warning("Surrogate model load skipped during triage indexing: %s", exc)
+        return None, None
+
+
+def _apply_corr_calibrator_vec(probs: np.ndarray, cal_obj: Any) -> np.ndarray:
+    if not isinstance(cal_obj, dict) or probs.size == 0:
+        return probs
+    kind = str(cal_obj.get("kind") or "")
+    out = probs.astype(np.float64, copy=True)
+    ep = np.clip(out, 1e-6, 1.0 - 1e-6)
+    if kind == "temperature":
+        temp = max(0.25, float(cal_obj.get("temperature") or 1.0))
+        lv = np.log(ep / (1.0 - ep))
+        return 1.0 / (1.0 + np.exp(-lv / temp))
+    if kind == "beta":
+        ba = max(0.05, float(cal_obj.get("a", 1.0)))
+        bb = max(0.05, float(cal_obj.get("b", 1.0)))
+        bc = float(cal_obj.get("c", 0.0))
+        zv = np.clip(ba * np.log(ep) - bb * np.log(1.0 - ep) + bc, -30.0, 30.0)
+        return 1.0 / (1.0 + np.exp(-zv))
+    if kind == "isotonic_beta" and cal_obj.get("iso_model") is not None:
+        p_iso = np.asarray(cal_obj["iso_model"].predict(ep), dtype=np.float64)
+        ba = max(0.05, float(cal_obj.get("a", 1.0)))
+        bb = max(0.05, float(cal_obj.get("b", 1.0)))
+        bc = float(cal_obj.get("c", 0.0))
+        zv = np.clip(ba * np.log(ep) - bb * np.log(1.0 - ep) + bc, -30.0, 30.0)
+        p_b = 1.0 / (1.0 + np.exp(-zv))
+        return 0.80 * p_iso + 0.20 * p_b
+    if kind == "isotonic" and cal_obj.get("model") is not None:
+        return np.asarray(cal_obj["model"].predict(out), dtype=np.float64)
+    if kind == "platt" and cal_obj.get("model") is not None:
+        lv = np.log(ep / (1.0 - ep)).reshape(-1, 1)
+        return np.asarray(cal_obj["model"].predict_proba(lv)[:, 1], dtype=np.float64)
+    return out
+
+
+def _score_batch_with_surrogate(
+    candidates: list[dict[str, Any]],
+    art: dict[str, Any] | None,
+    *,
+    base_max_corr_risk: float = 0.88,
+    chunk_size: int = 4096,
+) -> tuple[np.ndarray, np.ndarray, list[float]]:
+    n = len(candidates)
+    if n == 0:
+        return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64), []
+    if art is None or (art.get("pass_model") is None and art.get("corr_model") is None):
+        return np.full(n, 0.5, dtype=np.float64), np.zeros(n, dtype=np.float64), [float(base_max_corr_risk)] * n
+
+    cols = art["feature_columns"]
+    pass_cols = art.get("pass_feature_columns") or cols
+    corr_cols = art.get("corr_feature_columns") or cols
+    prs = art.get("pass_rate_stats") if isinstance(art.get("pass_rate_stats"), dict) else None
+    crs = art.get("corr_rate_stats") if isinstance(art.get("corr_rate_stats"), dict) else None
+    need_pass_tr = bool(prs is not None and "tok_max_rate_tr" in pass_cols)
+    need_corr_tr = bool(crs is not None and "reg_ds_corr_rate_tr" in corr_cols)
+    need_t7 = bool(need_corr_tr and ("tok_7d_corr_mean" in corr_cols or "tok_7d_corr_max" in corr_cols))
+    need_ta = bool(need_corr_tr and ("tok_all_corr_mean" in corr_cols or "tok_all_corr_max" in corr_cols or "tok_max_cnt_log1p" in corr_cols))
+    need_rdd = bool(need_corr_tr and ("rdd_corr_rate_tr" in corr_cols or "skel_corr_rate_tr" in corr_cols or "non_pv_density" in corr_cols))
+    need_cs = bool(need_corr_tr and ("core_sig_corr_rate_tr" in corr_cols or "core_sig_cnt_log1p" in corr_cols))
+    need_rd7 = bool(need_corr_tr and ("rd_7d_corr_rate_tr" in corr_cols))
+    need_ho = bool(need_corr_tr and ("has_outer_ortho_ast" in corr_cols))
+
+    if need_rdd:
+        from worldquant_brain.d0_and_ast_engine import skeleton_hash as _sk_fn
+    else:
+        _sk_fn = None
+    if need_ho:
+        from worldquant_brain.corr_immune import has_outer_orthogonalization_ast as _ho_fn
+    else:
+        _ho_fn = None
+
+    glob_ece = art.get("corr_ece")
+    glob_ece_ok = True
+    if glob_ece is not None and not isinstance(glob_ece, bool):
+        try:
+            if float(glob_ece) > 0.15:
+                glob_ece_ok = False
+        except (TypeError, ValueError):
+            glob_ece_ok = True
+    reg_metrics = art.get("corr_regional_metrics") or {}
+    rd_metrics = art.get("corr_region_delay_metrics") or {}
+    raw_rec_thr = art.get("recommended_corr_threshold")
+    rec_thr_val: float | None = None
+    if raw_rec_thr is not None and not isinstance(raw_rec_thr, bool):
+        try:
+            rf = float(raw_rec_thr)
+            if math.isfinite(rf):
+                rec_thr_val = round(rf, 4)
+        except (TypeError, ValueError):
+            rec_thr_val = None
+
+    pass_out = np.full(n, 0.5, dtype=np.float64)
+    corr_out = np.zeros(n, dtype=np.float64)
+    thr_out = [float(base_max_corr_risk)] * n
+
+    pass_model = art.get("pass_model")
+    corr_model = art.get("corr_model")
+    cal_obj = art.get("corr_calibrator")
+
+    for start in range(0, n, max(256, int(chunk_size))):
+        end = min(n, start + max(256, int(chunk_size)))
+        m = end - start
+        mat_p = np.zeros((m, len(pass_cols)), dtype=np.float64)
+        mat_c = np.zeros((m, len(corr_cols)), dtype=np.float64)
+        for row_i in range(m):
+            cand = candidates[start + row_i]
+            expr = cand["expression"]
+            reg_u = cand["region"]
+            ds_l = cand["dataset_id"]
+            dly = cand["delay"]
+            f_map = extract_alpha_surrogate_features(expr, reg_u, ds_l, dly)
+            t_list: list[str] | None = None
+            if need_pass_tr and prs is not None:
+                pw = float(prs.get("prior_w", 10.0))
+                rpw = float(prs.get("reg_prior_w", 20.0))
+                g_prior = (float(prs.get("g_f", 0.0)) + 2.0) / (float(prs.get("g_a", 0.0)) + 10.0)
+                r_prior = (float((prs.get("reg_f") or {}).get(reg_u, 0.0)) + rpw * g_prior) / (float((prs.get("reg_a") or {}).get(reg_u, 0.0)) + rpw)
+                t_list = _surrogate_non_pv_tokens(expr)
+                tok_set = set(t_list)
+                tok_f = prs.get("tok_f") or {}
+                tok_a = prs.get("tok_a") or {}
+                if tok_set:
+                    rates = [(float(tok_f.get(f"{reg_u}|{t}", 0.0)) + pw * r_prior) / (float(tok_a.get(f"{reg_u}|{t}", 0.0)) + pw) for t in tok_set]
+                    f_map["tok_max_rate_tr"] = max(rates)
+                    f_map["tok_mean_rate_tr"] = float(np.mean(rates))
+                else:
+                    f_map["tok_max_rate_tr"] = r_prior
+                    f_map["tok_mean_rate_tr"] = r_prior
+                f_map["reg_rate_tr"] = r_prior
+            if need_corr_tr and crs is not None:
+                if t_list is None:
+                    t_list = _surrogate_non_pv_tokens(expr)
+                pfx = _surrogate_prefix(expr)
+                pw_c = float(crs.get("prior_w", 15.0))
+                rpw_c = float(crs.get("reg_prior_w", 10.0))
+                gp_c = (float(crs.get("g_f", 0.0)) + 2.0) / (float(crs.get("g_a", 0.0)) + 10.0)
+                rr_c = (float((crs.get("reg_f") or {}).get(reg_u, 0.0)) + rpw_c * gp_c) / (float((crs.get("reg_a") or {}).get(reg_u, 0.0)) + rpw_c)
+                ds_k = f"{reg_u}|{ds_l}"
+                pf_k = f"{reg_u}|{pfx}"
+                f_map["reg_corr_rate_tr"] = rr_c
+                f_map["reg_ds_corr_rate_tr"] = (float((crs.get("rds_f") or {}).get(ds_k, 0.0)) + pw_c * rr_c) / (float((crs.get("rds_a") or {}).get(ds_k, 0.0)) + pw_c)
+                f_map["reg_pfx_corr_rate_tr"] = (float((crs.get("rpf_f") or {}).get(pf_k, 0.0)) + pw_c * rr_c) / (float((crs.get("rpf_a") or {}).get(pf_k, 0.0)) + pw_c)
+                f_map["window_max_norm"] = float(f_map.get("window_max", 0.0)) / 100.0
+                if need_t7:
+                    t7_pw = float(crs.get("tok7_prior_w", 3.0))
+                    t7_fm = crs.get("tok7_f") or {}
+                    t7_am = crs.get("tok7_a") or {}
+                    if t_list:
+                        t7_r = [(float(t7_fm.get(f"{reg_u}|{tk}", 0.0)) + t7_pw * rr_c) / (float(t7_am.get(f"{reg_u}|{tk}", 0.0)) + t7_pw) for tk in set(t_list)]
+                        f_map["tok_7d_corr_mean"] = float(np.mean(t7_r))
+                        f_map["tok_7d_corr_max"] = float(max(t7_r))
+                    else:
+                        f_map["tok_7d_corr_mean"] = rr_c
+                        f_map["tok_7d_corr_max"] = rr_c
+                if need_ta:
+                    t7_pw = float(crs.get("tok7_prior_w", 3.0))
+                    ta_fm = crs.get("tok_all_f") or {}
+                    ta_am = crs.get("tok_all_a") or {}
+                    if t_list:
+                        tk_u = set(t_list)
+                        ta_r = [(float(ta_fm.get(f"{reg_u}|{tk}", 0.0)) + t7_pw * rr_c) / (float(ta_am.get(f"{reg_u}|{tk}", 0.0)) + t7_pw) for tk in tk_u]
+                        ta_mc = float(max(float(ta_am.get(f"{reg_u}|{tk}", 0.0)) for tk in tk_u))
+                        f_map["tok_all_corr_mean"] = float(np.mean(ta_r))
+                        f_map["tok_all_corr_max"] = float(max(ta_r))
+                        f_map["tok_max_cnt_log1p"] = float(math.log1p(ta_mc))
+                    else:
+                        f_map["tok_all_corr_mean"] = rr_c
+                        f_map["tok_all_corr_max"] = rr_c
+                        f_map["tok_max_cnt_log1p"] = 0.0
+                f_map["is_d0"] = 1.0 if dly == 0 else 0.0
+                f_map["reg_USA_d0"] = 1.0 if (reg_u == "USA" and dly == 0) else 0.0
+                f_map["ast_depth_x_neut"] = float(f_map.get("ast_depth", 0.0)) * float(f_map.get("has_neut", 0.0))
+                if need_rdd:
+                    rdd_k = f"{reg_u}|{dly}|{ds_l}"
+                    rdd_r = (float((crs.get("rdd_f") or {}).get(rdd_k, 0.0)) + 12.0 * rr_c) / (float((crs.get("rdd_a") or {}).get(rdd_k, 0.0)) + 12.0)
+                    f_map["rdd_corr_rate_tr"] = rdd_r
+                    r7_fm = crs.get("rdd7_f")
+                    r7_am = crs.get("rdd7_a")
+                    r30_fm = crs.get("rdd30_f")
+                    r30_am = crs.get("rdd30_a")
+                    f_map["rdd_7d_corr_rate_tr"] = (float(r7_fm.get(rdd_k, 0.0)) + 10.0 * rdd_r) / (float(r7_am.get(rdd_k, 0.0)) + 10.0) if (isinstance(r7_fm, dict) and isinstance(r7_am, dict)) else rdd_r
+                    f_map["rdd_30d_corr_rate_tr"] = (float(r30_fm.get(rdd_k, 0.0)) + 10.0 * rdd_r) / (float(r30_am.get(rdd_k, 0.0)) + 10.0) if (isinstance(r30_fm, dict) and isinstance(r30_am, dict)) else rdd_r
+                    sk_s = _sk_fn(expr) if _sk_fn is not None else ""
+                    sk_k = f"{reg_u}|{sk_s}"
+                    sk_cnt_v = float((crs.get("sk_a") or {}).get(sk_k, 0.0))
+                    f_map["skel_corr_rate_tr"] = (float((crs.get("sk_f") or {}).get(sk_k, 0.0)) + 8.0 * rr_c) / (sk_cnt_v + 8.0)
+                    f_map["skel_cnt_log1p"] = float(math.log1p(sk_cnt_v))
+                    all_t_s = {t for t in _SURROGATE_TOKEN_RE.findall(expr.lower()) if t not in _SURROGATE_STOP_TOKS and len(t) >= 3}
+                    f_map["non_pv_density"] = float(len(all_t_s - _SURROGATE_RAW_PV)) / max(1.0, float(len(all_t_s)))
+                if need_cs:
+                    cs_k = f"{reg_u}|{_surrogate_core_signature(expr)}"
+                    cs_cnt_v = float((crs.get("cs_a") or {}).get(cs_k, 0.0))
+                    f_map["core_sig_corr_rate_tr"] = (float((crs.get("cs_f") or {}).get(cs_k, 0.0)) + 5.0 * rr_c) / (cs_cnt_v + 5.0)
+                    f_map["core_sig_cnt_log1p"] = float(math.log1p(cs_cnt_v))
+                if need_rd7:
+                    rd_k = f"{reg_u}|{dly}"
+                    rd_base = (float((crs.get("rd_f") or {}).get(rd_k, 0.0)) + 10.0 * rr_c) / (float((crs.get("rd_a") or {}).get(rd_k, 0.0)) + 10.0)
+                    rd7_fm = crs.get("rd7_f")
+                    rd7_am = crs.get("rd7_a")
+                    f_map["rd_7d_corr_rate_tr"] = (float(rd7_fm.get(rd_k, 0.0)) + 8.0 * rd_base) / (float(rd7_am.get(rd_k, 0.0)) + 8.0) if (isinstance(rd7_fm, dict) and isinstance(rd7_am, dict)) else rd_base
+                if need_ho:
+                    f_map["has_outer_ortho_ast"] = 1.0 if (_ho_fn is not None and _ho_fn(expr)) else 0.0
+            for ci, cname in enumerate(pass_cols):
+                mat_p[row_i, ci] = float(f_map.get(cname, 0.0))
+            for ci, cname in enumerate(corr_cols):
+                mat_c[row_i, ci] = float(f_map.get(cname, 0.0))
+            trusted = glob_ece_ok
+            reg_m = reg_metrics.get(reg_u)
+            if isinstance(reg_m, dict) and int(reg_m.get("n") or 0) >= 25:
+                rauc = reg_m.get("auc")
+                if rauc is None or float(rauc) < 0.55:
+                    trusted = False
+            rd_m = rd_metrics.get(f"{reg_u}|D{dly}")
+            if isinstance(rd_m, dict) and int(rd_m.get("n") or 0) >= 25:
+                rd_auc = rd_m.get("auc")
+                rd_ece = rd_m.get("ece")
+                if (rd_auc is None or float(rd_auc) < 0.55) or (rd_ece is not None and float(rd_ece) > 0.15):
+                    trusted = False
+            thr_out[start + row_i] = float(
+                resolve_effective_corr_threshold(
+                    float(base_max_corr_risk),
+                    {"recommended_corr_threshold": rec_thr_val, "corr_gate_trusted": trusted},
+                )
+            )
+        if pass_model is not None:
+            pass_out[start:end] = np.clip(np.asarray(pass_model.predict_proba(mat_p)[:, 1], dtype=np.float64), 0.0, 1.0)
+        if corr_model is not None:
+            raw_c = np.asarray(corr_model.predict_proba(mat_c)[:, 1], dtype=np.float64)
+            corr_out[start:end] = np.clip(_apply_corr_calibrator_vec(raw_c, cal_obj), 0.0, 1.0)
+
+    return pass_out, corr_out, thr_out
+
+
+def _is_usa_d0_expert_gap_item(dataset_id: str, expr: str) -> bool:
+    ds_l = dataset_id.lower()
+    ex_l = expr.lower()
+    if any(k in ds_l for k in ("pv", "fnd", "fund")):
+        return True
+    return any(k in ex_l for k in ("close", "vwap", "returns", "cashflow", "assets", "ebitda", "operating_income", "sales", "equity", "debt"))
+
+
+def build_ai_tuned_triage_index(
+    *,
+    pool_dir: str | Path | None = None,
+    vault_db_path: str | Path | None = None,
+    index_path: str | Path | None = None,
+    report_path: str | Path | None = None,
+    feedback_path: str | Path | None = None,
+    surrogate_model_dir: str | Path | None = None,
+    base_max_corr_risk: float = 0.88,
+) -> dict[str, Any]:
+    t0 = time.monotonic()
+    target_pool = Path(pool_dir) if pool_dir is not None else _DEFAULT_POOL_DIR
+    target_vault = Path(vault_db_path) if vault_db_path is not None else default_vault_db_path()
+    target_index = Path(index_path) if index_path is not None else default_triage_index_path()
+    target_report = Path(report_path) if report_path is not None else _DEFAULT_REPORT_PATH
+    target_fb = Path(feedback_path) if feedback_path is not None else _DEFAULT_FEEDBACK_PATH
+    target_model_dir = Path(surrogate_model_dir) if surrogate_model_dir is not None else default_surrogate_model_dir()
+
+    batch_files = _iter_batch_files(target_pool)
+    vault_idx, failed_idx, preload_stats = _load_vault_and_failed_corr_indices(target_vault, target_fb)
+    surrogate_art, _ = _load_surrogate_artifact(target_model_dir)
+
+    seen_hashes: set[str] = set()
+    pool_seen_norms: set[tuple[str, int, str]] = set()
+    pool_seen_skels: set[tuple[str, int, tuple[str, ...], frozenset[str]]] = set()
+
+    rows_x: list[tuple[str, str, str, str, int, str, float, float, float, str, str]] = []
+    survivors: list[dict[str, Any]] = []
+    total_raw_items = 0
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    for bf in batch_files:
+        parsed = _read_batch_json_safe(bf)
+        if parsed is None:
+            continue
+        batch_id, raw_items = parsed
+        batch_date = _extract_batch_date(bf.name)
+        fresh_decay = compute_freshness_decay(batch_date)
+        batch_n = len(raw_items)
+        for item in raw_items:
+            if not isinstance(item, Mapping):
+                continue
+            total_raw_items += 1
+            expr = str(item.get("expression") or "").strip()
+            sett = _sanitize_settings(
+                item.get("settings") if isinstance(item.get("settings"), Mapping) else {},
+                item=item,
+                batch_size=batch_n,
+            )
+            reg_u = str(sett.get("region") or "USA").strip().upper() or "USA"
+            dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
+            ds_id = str(item.get("dataset_id") or "ai_tuned_pool").strip().lower() or "ai_tuned_pool"
+            chash = _candidate_hash(
+                reg_u,
+                expr,
+                int(sett.get("decay") or 0),
+                str(sett.get("neutralization") or ""),
+                float(sett.get("truncation") or 0.0),
+            )
+            if chash in seen_hashes:
+                continue
+            seen_hashes.add(chash)
+
+            x_reason = ""
+            if (not expr) or (not _is_gold_safe_expression(expr)) or has_nested_turnover_wrapper(expr):
+                x_reason = "X:GOLD_UNSAFE"
+            elif _is_region_locked(reg_u):
+                x_reason = "X:LOCKED_REGION"
+            elif _POISON_FND110_RE.search(expr) or _POISON_FND110_RE.search(ds_id):
+                x_reason = "X:POISON_FND110"
+            elif _LONG_TS_WINDOW_RE.search(expr):
+                x_reason = "X:LONG_TS_WINDOW_600"
+            else:
+                op_cnt = len(_OP_CALL_RE.findall(expr))
+                if op_cnt > 28 or expr.lower().count("ts_regression(") > 1:
+                    x_reason = "X:GOLD_UNSAFE"
+                elif reg_u != "USA" and (
+                    {t.lower() for t in _IDENT_RE.findall(expr)} & _USA_ONLY_UNIVERSE_FLAGS
+                ):
+                    x_reason = "X:USA_ONLY_UNIVERSE_FLAG"
+            if not x_reason:
+                lint_res = lint_fastexpr(expr, sett, consultant_mode=True)
+                if not lint_res.get("ok", False):
+                    err_list = lint_res.get("errors") or lint_res.get("violations") or []
+                    code_txt = ""
+                    if err_list:
+                        first_e = err_list[0]
+                        if isinstance(first_e, Mapping):
+                            code_txt = str(first_e.get("code") or first_e.get("rule") or "FAIL")
+                        else:
+                            code_txt = str(first_e).split(":", 1)[0].strip()
+                    code_clean = re.sub(r"[^A-Za-z0-9_]+", "_", code_txt)[:24] or "FAIL"
+                    x_reason = f"X:LINT_{code_clean.upper()}"
+            if not x_reason and reg_u == "USA" and dly == 0:
+                d0_chk = validate_usa_d0_expression(expr, sett)
+                if not d0_chk.get("ok", False):
+                    x_reason = "X:USA_D0_INVALID"
+
+            if x_reason:
+                rows_x.append((chash, "X", x_reason, reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso))
+                continue
+
+            norm = _canon_norm(expr)
+            op_set, field_set, sorted_ops = _extract_ast_tokens(expr)
+            norm_k = (reg_u, dly, norm)
+            skel_k = (reg_u, dly, sorted_ops, field_set)
+            if norm_k in pool_seen_norms or (field_set and skel_k in pool_seen_skels):
+                rows_x.append((chash, "X", "X:CANONICAL_AST_DUP", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso))
+                continue
+            pool_seen_norms.add(norm_k)
+            if field_set:
+                pool_seen_skels.add(skel_k)
+
+            vault_sim = vault_idx.max_ast_similarity(reg_u, dly, norm, op_set, field_set, sorted_ops)
+            if vault_sim > 0.85:
+                rows_x.append((chash, "X", "X:VAULT_AST_CLONE", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso))
+                continue
+
+            fc_jacc = failed_idx.max_field_jaccard(reg_u, dly, field_set)
+            neut_u = str(sett.get("neutralization") or "").strip().upper()
+            win_score = (2 if neut_u in _WINNING_NEUTS else 0) + min(3, len(op_set & _WINNING_OPS))
+            if reg_u == "USA" and dly == 0 and ds_id not in _USA_D0_DEAD_DATASETS and _is_usa_d0_expert_gap_item(ds_id, expr):
+                win_score += 1
+            survivors.append({
+                "chash": chash,
+                "expression": expr,
+                "region": reg_u,
+                "delay": dly,
+                "dataset_id": ds_id,
+                "neut": neut_u,
+                "fresh_decay": fresh_decay,
+                "win_score": win_score,
+                "fc_jacc": fc_jacc,
+                "prio": _safe_int(item.get("priority"), 90, lo=0, hi=1000),
+                "batch_file": bf.name,
+                "batch_id": batch_id,
+            })
+
+    pass_probs, corr_risks, eff_thrs = _score_batch_with_surrogate(
+        survivors,
+        surrogate_art,
+        base_max_corr_risk=base_max_corr_risk,
+    )
+
+    all_rows: list[tuple[str, str, str, str, int, str, float, float, float, str, str]] = list(rows_x)
+    for i, cand in enumerate(survivors):
+        reg_u = cand["region"]
+        dly = cand["delay"]
+        ds_id = cand["dataset_id"]
+        fc_jacc = cand["fc_jacc"]
+        win_score = cand["win_score"]
+        p_pass = float(pass_probs[i])
+        p_corr = float(corr_risks[i])
+        eff_thr = float(eff_thrs[i])
+
+        gap_w = 3.0 if (reg_u == "USA" and dly == 0) else (1.8 if reg_u in _UNCOVERED_PYRAMID_REGIONS else 1.0)
+        if reg_u == "USA" and dly == 0:
+            if cand["neut"] in _WINNING_NEUTS:
+                gap_w *= 1.15
+            if ds_id in _USA_D0_DEAD_DATASETS:
+                gap_w *= 0.55
+        ev_score = float(compute_eiv_priority_score(p_pass, p_corr, cand["fresh_decay"], gap_w))
+
+        if surrogate_art is not None and p_corr >= eff_thr:
+            tier, reason = "C", "C:CORR_MODEL_HIGH"
+        elif surrogate_art is not None and p_corr >= 0.70 and fc_jacc >= 0.50:
+            tier, reason = "C", "C:CORR_AND_FAILED_OVERLAP"
+        elif fc_jacc >= 0.75:
+            tier, reason = "C", "C:FAILED_CORR_FIELD_OVERLAP"
+        elif reg_u == "USA" and dly == 0 and ds_id in _USA_D0_DEAD_DATASETS and p_corr >= 0.45:
+            tier, reason = "C", "C:USA_D0_DEAD_DATASET"
+        elif reg_u == "USA" and dly == 0 and ds_id not in _USA_D0_DEAD_DATASETS and p_corr < 0.65:
+            tier, reason = "A", "A:EXPERT_USA_D0_GAP"
+        elif reg_u in _DEFICIT_REGIONS and p_corr < 0.55 and (win_score >= 2 or p_pass >= 0.25 or ev_score >= 0.18):
+            tier, reason = "A", "A:BLUE_OCEAN_GOLD"
+        elif p_corr < 0.45 and win_score >= 3 and p_pass >= 0.22:
+            tier, reason = "A", "A:WINNING_STRUCTURE_GOLD"
+        else:
+            tier, reason = "B", "B:STANDARD_RESERVE"
+
+        all_rows.append((
+            cand["chash"],
+            tier,
+            reason,
+            reg_u,
+            dly,
+            ds_id,
+            round(ev_score, 5),
+            round(p_corr, 5),
+            round(p_pass, 5),
+            cand["batch_file"],
+            now_iso,
+        ))
+
+    target_index.parent.mkdir(parents=True, exist_ok=True)
+    tmp_db = target_index.with_name(f"{target_index.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    if tmp_db.exists():
+        try:
+            tmp_db.unlink()
+        except OSError as rm_exc:
+            _logger.debug("old triage tmp unlink skipped: %s", rm_exc)
+    try:
+        with closing(sqlite3.connect(str(tmp_db), timeout=10.0)) as conn:
+            conn.execute("PRAGMA journal_mode=DELETE")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute(
+                """
+                CREATE TABLE ai_tuned_triage (
+                    candidate_hash TEXT PRIMARY KEY,
+                    tier TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    region TEXT NOT NULL,
+                    delay INTEGER NOT NULL,
+                    dataset_id TEXT NOT NULL,
+                    ev_score REAL NOT NULL,
+                    corr_risk REAL NOT NULL,
+                    pass_prob REAL NOT NULL,
+                    batch_file TEXT NOT NULL,
+                    indexed_at_utc TEXT NOT NULL
+                )
+                """
+            )
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO ai_tuned_triage
+                    (candidate_hash, tier, reason, region, delay, dataset_id, ev_score, corr_risk, pass_prob, batch_file, indexed_at_utc)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                all_rows,
+            )
+            conn.execute("CREATE INDEX idx_triage_tier_reg ON ai_tuned_triage (tier, region, delay)")
+            conn.execute("CREATE INDEX idx_triage_ev ON ai_tuned_triage (tier, ev_score DESC)")
+            conn.commit()
+        _atomic_replace_with_retry(tmp_db, target_index)
+    except Exception:
+        try:
+            if tmp_db.exists():
+                tmp_db.unlink()
+        except OSError as rm_exc:
+            _logger.debug("triage tmp cleanup skipped: %s", rm_exc)
+        raise
+
+    with _LOOKUP_CACHE_LOCK:
+        _LOOKUP_CACHE.pop(str(target_index.resolve()), None)
+
+    tier_counts: Counter[str] = Counter()
+    tier_by_region: dict[str, dict[str, int]] = {}
+    tier_by_rd: dict[str, dict[str, int]] = {}
+    x_reasons: Counter[str] = Counter()
+    c_reasons: Counter[str] = Counter()
+    a_reasons: Counter[str] = Counter()
+
+    for _ch, tier, reason, reg_u, dly, _ds, _ev, _cr, _pp, _bf, _ts in all_rows:
+        tier_counts[tier] += 1
+        r_d = tier_by_region.setdefault(reg_u, {"A": 0, "B": 0, "C": 0, "X": 0})
+        r_d[tier] = r_d.get(tier, 0) + 1
+        rd_k = f"{reg_u}|D{dly}"
+        rd_d = tier_by_rd.setdefault(rd_k, {"A": 0, "B": 0, "C": 0, "X": 0})
+        rd_d[tier] = rd_d.get(tier, 0) + 1
+        if tier == "X":
+            x_reasons[reason] += 1
+        elif tier == "C":
+            c_reasons[reason] += 1
+        elif tier == "A":
+            a_reasons[reason] += 1
+
+    elapsed = round(time.monotonic() - t0, 2)
+    report: dict[str, Any] = {
+        "indexed_at_utc": now_iso,
+        "pool_dir": str(target_pool),
+        "index_path": str(target_index),
+        "vault_db_path": str(target_vault),
+        "surrogate_model_loaded": surrogate_art is not None,
+        "preload_stats": preload_stats,
+        "files_scanned": len(batch_files),
+        "total_raw_items": total_raw_items,
+        "unique_candidates": len(all_rows),
+        "tier_counts": {k: int(tier_counts.get(k, 0)) for k in ("A", "B", "C", "X")},
+        "tier_by_region": {k: v for k, v in sorted(tier_by_region.items())},
+        "tier_by_region_delay": {k: v for k, v in sorted(tier_by_rd.items())},
+        "top_tier_a_reasons": dict(a_reasons.most_common(10)),
+        "top_tier_c_reasons": dict(c_reasons.most_common(10)),
+        "top_tier_x_reasons": dict(x_reasons.most_common(15)),
+        "elapsed_seconds": elapsed,
+    }
+    target_report.parent.mkdir(parents=True, exist_ok=True)
+    target_report.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return report
+
+
+def load_triage_index_lookup(
+    index_path: str | Path | None = None,
+) -> dict[str, tuple[str, float, float]]:
+    if str(os.getenv("BRAIN_AI_TRIAGE_ENABLED", "1") or "1").strip().lower() in ("0", "false", "no", "off"):
+        return {}
+    if index_path is None and os.getenv("PYTEST_CURRENT_TEST") and str(os.getenv("BRAIN_AI_TRIAGE_ENABLED", "") or "").strip() != "1":
+        return {}
+    target = Path(index_path) if index_path is not None else default_triage_index_path()
+    if not target.is_file():
+        return {}
+    try:
+        st = target.stat()
+        sig = (int(st.st_size), int(st.st_mtime_ns))
+        key = str(target.resolve())
+    except OSError:
+        return {}
+    with _LOOKUP_CACHE_LOCK:
+        hit = _LOOKUP_CACHE.get(key)
+        if hit is not None and hit[0] == sig:
+            return hit[1]
+    lookup: dict[str, tuple[str, float, float]] = {}
+    try:
+        uri = f"file:{target.as_posix()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=3.0)) as conn:
+            for chash, tier, ev_s, corr_r in conn.execute(
+                "SELECT candidate_hash, tier, ev_score, corr_risk FROM ai_tuned_triage"
+            ):
+                if chash and tier:
+                    lookup[str(chash)] = (str(tier), float(ev_s or 0.0), float(corr_r or 0.0))
+    except Exception as exc:
+        _logger.debug("load_triage_index_lookup skipped: %s", exc)
+        return {}
+    with _LOOKUP_CACHE_LOCK:
+        if len(_LOOKUP_CACHE) > 4:
+            _LOOKUP_CACHE.clear()
+        _LOOKUP_CACHE[key] = (sig, lookup)
+    return lookup
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build offline zero-pruning triage index for ai_tuned_alphas")
+    parser.add_argument("--pool-dir", type=str, default=None)
+    parser.add_argument("--vault-db", type=str, default=None)
+    parser.add_argument("--index-path", type=str, default=None)
+    parser.add_argument("--report-path", type=str, default=None)
+    parser.add_argument("--max-corr-risk", type=float, default=0.88)
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    rep = build_ai_tuned_triage_index(
+        pool_dir=args.pool_dir,
+        vault_db_path=args.vault_db,
+        index_path=args.index_path,
+        report_path=args.report_path,
+        base_max_corr_risk=args.max_corr_risk,
+    )
+    print(json.dumps(rep, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

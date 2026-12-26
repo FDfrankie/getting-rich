@@ -1719,6 +1719,91 @@ def resolve_p570_dispatch_policy(
     }
 
 
+def resolve_p583_free_track_cadence(
+    dispatched_turn: int,
+    *,
+    conserve_mode: bool,
+    effective_sims_done: int,
+    daily_quota_soft_cap: int = 25000,
+    local_free_only: bool = True,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    src = env if env is not None else os.environ
+    cap = max(1, int(daily_quota_soft_cap or 25000))
+    quota_ratio = float(max(0, int(effective_sims_done or 0))) / float(cap)
+    if conserve_mode or quota_ratio >= 0.85:
+        return {
+            "full_free_turn": True,
+            "cadence_mod": 1,
+            "quota_ratio": round(quota_ratio, 4),
+            "regime": "CONSERVE",
+            "tail_padding_enabled": True,
+        }
+    if quota_ratio >= 0.60:
+        cadence_mod = 3 if local_free_only else 2
+        return {
+            "full_free_turn": (int(dispatched_turn) % cadence_mod) == (cadence_mod - 1),
+            "cadence_mod": cadence_mod,
+            "quota_ratio": round(quota_ratio, 4),
+            "regime": "TIGHTENING",
+            "tail_padding_enabled": True,
+        }
+    try:
+        raw_abundant = int(str(src.get("BRAIN_P583_ABUNDANT_FREE_MOD", "5") or "5").strip())
+    except ValueError:
+        raw_abundant = 5
+    cadence_mod = max(3, raw_abundant)
+    return {
+        "full_free_turn": (int(dispatched_turn) % cadence_mod) == (cadence_mod - 1),
+        "cadence_mod": cadence_mod,
+        "quota_ratio": round(quota_ratio, 4),
+        "regime": "ABUNDANT",
+        "tail_padding_enabled": True,
+    }
+
+
+def _apply_underutilized_tail_padding(
+    batch: list[dict[str, Any]],
+    *,
+    target_size: int,
+    underutil_producer: Any,
+    exclude_regions: tuple[str, ...] | set[str] | list[str] = (),
+) -> tuple[list[dict[str, Any]], int]:
+    if not batch or underutil_producer is None:
+        return batch, 0
+    lim = max(1, min(10, int(target_size or 10)))
+    if len(batch) >= lim:
+        return batch, 0
+    if not hasattr(underutil_producer, "has_available_catalog") or not underutil_producer.has_available_catalog():
+        return batch, 0
+    if not hasattr(underutil_producer, "next_padding_items"):
+        return batch, 0
+    anchor = dict(batch[0].get("settings") or {})
+    reg = str(anchor.get("region") or "").strip().upper()
+    univ = str(anchor.get("universe") or "").strip().upper()
+    raw_dly = anchor.get("delay")
+    try:
+        dly = int(raw_dly) if raw_dly is not None else 1
+    except (TypeError, ValueError):
+        return batch, 0
+    sim_mode = str(anchor.get("simulationMode") or "QUICK").strip().upper() or "QUICK"
+    if not reg or not univ or dly not in (0, 1):
+        return batch, 0
+    excl_exprs = {str(it.get("expression") or "").strip() for it in batch if isinstance(it, Mapping)}
+    pad_items = underutil_producer.next_padding_items(
+        region=reg,
+        delay=dly,
+        universe=univ,
+        simulation_mode=sim_mode,
+        needed=lim - len(batch),
+        exclude_expressions=excl_exprs,
+        exclude_regions=exclude_regions,
+    )
+    if not pad_items:
+        return batch, 0
+    return list(batch) + list(pad_items), len(pad_items)
+
+
 def run_headless_miner(
     *,
     duration_minutes: float = 38.0,
@@ -1754,6 +1839,7 @@ def run_headless_miner(
         "failed": 0,
         "rate_limited_failed": 0,
         "quota_free_sims": 0,
+        "tail_padded_sims": 0,
         "consec_zero_batches": 0,
         "last_batch_error": "",
     }
@@ -2445,9 +2531,16 @@ def run_headless_miner(
             except Exception as _evq_rel_exc:
                 _logger.debug("EVQ transient requeue skipped: %s", _evq_rel_exc)
         try:
-            from worldquant_brain.underutilized_free_track import is_verified_quota_free_batch as _is_qf_b_res
-            if fwer_results and _is_qf_b_res(fwer_results):
-                stats["quota_free_sims"] = int(stats.get("quota_free_sims", 0)) + int(batch_completed) + int(batch_failed)
+            from worldquant_brain.underutilized_free_track import (
+                count_verified_quota_free_items as _cnt_qf_items,
+                is_verified_quota_free_batch as _is_qf_b_res,
+            )
+            if fwer_results:
+                _qf_n = _cnt_qf_items(results, exclude_rate_limited=True)
+                if _qf_n > 0:
+                    stats["quota_free_sims"] = int(stats.get("quota_free_sims", 0)) + int(_qf_n)
+                elif _is_qf_b_res(fwer_results):
+                    stats["quota_free_sims"] = int(stats.get("quota_free_sims", 0)) + int(batch_completed) + int(batch_failed)
         except Exception as _qf_cnt_exc:
             _logger.debug("quota_free_sims counter update skipped: %s", _qf_cnt_exc)
         _batch_msg = (
@@ -3839,6 +3932,18 @@ def run_headless_miner(
                                         _kb_ev_prio_breaker.record_failure("kb_ev_priority_queue", exc=_kbe_prio_exc, reason=str(_kbe_prio_exc))
                                     _logger.debug("kb_ev_priority_queue priority pop skipped: %s", _kbe_prio_exc)
                         _uf_turn_active = (_daily_sim_guard["conserve_mode"] or (_dispatched_turn % 3 == 2)) if _p570_local_free_only else (_daily_sim_guard["conserve_mode"] or (_dispatched_turn % 3 != 0))
+                        _p583_eff_done = max(
+                            0,
+                            int(stats["completed"]) + int(stats["failed"]) - int(stats.get("rate_limited_failed", 0)) - int(stats.get("quota_free_sims", 0)),
+                        )
+                        _p583_cadence = resolve_p583_free_track_cadence(
+                            _dispatched_turn,
+                            conserve_mode=bool(_daily_sim_guard["conserve_mode"]),
+                            effective_sims_done=_p583_eff_done,
+                            daily_quota_soft_cap=get_int_env("BRAIN_POST_QUOTA_STAGE1_SOFT_CAP", 25000),
+                            local_free_only=_p570_local_free_only,
+                        )
+                        _uf_turn_active = bool(_p583_cadence["full_free_turn"])
                         if not batch and _underutil_producer is not None and _underutil_producer.has_available_catalog() and (datasets is None) and _uf_turn_active:
                             try:
                                 _uf_excl = tuple(sorted(set(("KOR", "TWN", "HKG", "DEU", "GBR")) if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() not in ("1", "true", "yes") else {"DEU", "GBR"}))
@@ -4646,6 +4751,38 @@ def run_headless_miner(
                                 _logger.debug("UnderutilizedFreeTrackProducer fallback skipped: %s", _uf_fb_exc)
                         if _dedup_dropped > 0:
                             print(f"[PRE_DISPATCH_DEDUP] Dropped {_dedup_dropped} duplicate/high-corr clone(s) before simulation", flush=True)
+                        if (
+                            batch
+                            and datasets is None
+                            and _underutil_producer is not None
+                            and _underutil_producer.has_available_catalog()
+                        ):
+                            _pad_cap = min(10, eff_batch)
+                            if _timeout_backoff["remaining"] > 0:
+                                _pad_cap = min(_pad_cap, int(_timeout_backoff["cap"]))
+                            _b0_pad_s = dict(batch[0].get("settings") or {})
+                            _b0_pad_reg = str(_b0_pad_s.get("region") or "").strip().upper()
+                            _b0_pad_mode = str(_b0_pad_s.get("simulationMode") or "QUICK").strip().upper()
+                            if _b0_pad_mode == "FULL" and _b0_pad_reg in ("ASI", "JPN", "GLB"):
+                                _pad_cap = min(_pad_cap, max(4, min(10, int(os.getenv("BRAIN_FULL_SIM_SAFE_BATCH_SIZE", "10") or "10"))))
+                            if len(batch) < _pad_cap:
+                                try:
+                                    _uf_pad_excl = tuple(sorted(set(("KOR", "TWN", "HKG", "DEU", "GBR")) if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() not in ("1", "true", "yes") else {"DEU", "GBR"}))
+                                    _orig_pad_n = len(batch)
+                                    batch, _pad_added = _apply_underutilized_tail_padding(
+                                        batch,
+                                        target_size=_pad_cap,
+                                        underutil_producer=_underutil_producer,
+                                        exclude_regions=_uf_pad_excl,
+                                    )
+                                    if _pad_added > 0:
+                                        stats["tail_padded_sims"] = int(stats.get("tail_padded_sims", 0)) + int(_pad_added)
+                                        print(
+                                            f"[P583_TAIL_PAD] Padded {_orig_pad_n} -> {len(batch)}/{_pad_cap} with {_pad_added} quota-free alpha(s) ({_b0_pad_reg}/{_b0_pad_mode})",
+                                            flush=True,
+                                        )
+                                except Exception as _pad_exc:
+                                    _logger.debug("P583 tail padding skipped: %s", _pad_exc)
                         if batch and (not _batch_is_qf_underutil):
                             try:
                                 from worldquant_brain.underutilized_free_track import is_verified_quota_free_batch as _is_qf_sel

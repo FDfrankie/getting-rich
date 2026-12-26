@@ -1,0 +1,206 @@
+{
+  "indexed_at_utc": "2026-12-26T21:59:50.535628+00:00",
+  "pool_dir": "G:\\我的雲端硬碟\\炒幣\\ai_tuned_alphas",
+  "index_path": "C:\\quant_envs\\state\\ai_tuned_triage_index.sqlite",
+  "vault_db_path": "C:\\quant_envs\\state\\alpha_vault.db",
+  "surrogate_model_loaded": true,
+  "preload_stats": {
+    "vault_rows": 77502,
+    "failed_corr_rows": 833,
+    "feedback_rows": 73
+  },
+  "files_scanned": 696,
+  "total_raw_items": 74041,
+  "unique_candidates": 60910,
+  "tier_counts": {
+    "A": 9072,
+    "B": 39929,
+    "C": 1785,
+    "X": 10124
+  },
+  "tier_by_region": {
+    "AMR": {
+      "A": 0,
+      "B": 796,
+      "C": 0,
+      "X": 34
+    },
+    "ASI": {
+      "A": 1962,
+      "B": 4172,
+      "C": 0,
+      "X": 2923
+    },
+    "CHN": {
+      "A": 53,
+      "B": 8338,
+      "C": 1,
+      "X": 326
+    },
+    "DEU": {
+      "A": 0,
+      "B": 2033,
+      "C": 39,
+      "X": 50
+    },
+    "EUR": {
+      "A": 1776,
+      "B": 5019,
+      "C": 0,
+      "X": 1992
+    },
+    "GBR": {
+      "A": 0,
+      "B": 63,
+      "C": 1584,
+      "X": 46
+    },
+    "GLB": {
+      "A": 1908,
+      "B": 3613,
+      "C": 84,
+      "X": 114
+    },
+    "HKG": {
+      "A": 0,
+      "B": 0,
+      "C": 0,
+      "X": 42
+    },
+    "IND": {
+      "A": 925,
+      "B": 3360,
+      "C": 33,
+      "X": 284
+    },
+    "JPN": {
+      "A": 2226,
+      "B": 4416,
+      "C": 12,
+      "X": 224
+    },
+    "KOR": {
+      "A": 0,
+      "B": 0,
+      "C": 0,
+      "X": 40
+    },
+    "TWN": {
+      "A": 0,
+      "B": 0,
+      "C": 0,
+      "X": 41
+    },
+    "USA": {
+      "A": 222,
+      "B": 8119,
+      "C": 32,
+      "X": 4008
+    }
+  },
+  "tier_by_region_delay": {
+    "AMR|D1": {
+      "A": 0,
+      "B": 796,
+      "C": 0,
+      "X": 34
+    },
+    "ASI|D1": {
+      "A": 1962,
+      "B": 4172,
+      "C": 0,
+      "X": 2923
+    },
+    "CHN|D1": {
+      "A": 53,
+      "B": 8338,
+      "C": 1,
+      "X": 326
+    },
+    "DEU|D1": {
+      "A": 0,
+      "B": 2033,
+      "C": 39,
+      "X": 50
+    },
+    "EUR|D1": {
+      "A": 1776,
+      "B": 5019,
+      "C": 0,
+      "X": 1992
+    },
+    "GBR|D1": {
+      "A": 0,
+      "B": 63,
+      "C": 1584,
+      "X": 46
+    },
+    "GLB|D1": {
+      "A": 1908,
+      "B": 3613,
+      "C": 84,
+      "X": 114
+    },
+    "HKG|D1": {
+      "A": 0,
+      "B": 0,
+      "C": 0,
+      "X": 42
+    },
+    "IND|D1": {
+      "A": 925,
+      "B": 3360,
+      "C": 33,
+      "X": 284
+    },
+    "JPN|D1": {
+      "A": 2226,
+      "B": 4416,
+      "C": 12,
+      "X": 224
+    },
+    "KOR|D1": {
+      "A": 0,
+      "B": 0,
+      "C": 0,
+      "X": 40
+    },
+    "TWN|D1": {
+      "A": 0,
+      "B": 0,
+      "C": 0,
+      "X": 41
+    },
+    "USA|D0": {
+      "A": 216,
+      "B": 0,
+      "C": 6,
+      "X": 616
+    },
+    "USA|D1": {
+      "A": 6,
+      "B": 8119,
+      "C": 26,
+      "X": 3392
+    }
+  },
+  "top_tier_a_reasons": {
+    "A:BLUE_OCEAN_GOLD": 8797,
+    "A:EXPERT_USA_D0_GAP": 216,
+    "A:WINNING_STRUCTURE_GOLD": 59
+  },
+  "top_tier_c_reasons": {
+    "C:CORR_MODEL_HIGH": 1721,
+    "C:FAILED_CORR_FIELD_OVERLAP": 64
+  },
+  "top_tier_x_reasons": {
+    "X:LINT_FE22": 4725,
+    "X:VAULT_AST_CLONE": 4188,
+    "X:GOLD_UNSAFE": 709,
+    "X:CANONICAL_AST_DUP": 248,
+    "X:USA_D0_INVALID": 183,
+    "X:POISON_FND110": 50,
+    "X:LOCKED_REGION": 21
+  },
+  "elapsed_seconds": 731.34
+}

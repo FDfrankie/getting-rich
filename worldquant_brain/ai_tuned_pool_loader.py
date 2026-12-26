@@ -480,6 +480,7 @@ def load_ai_tuned_pool_batch(
     pre_sim_guard: Any | None = None,
     enable_ast_pruner: bool = True,
     ast_pruner: Any | None = None,
+    triage_index_path: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     """Pop up to `limit` homogeneous, deduplicated, Gold-safe AI-tuned candidates.
 
@@ -579,6 +580,33 @@ def load_ai_tuned_pool_batch(
         except Exception as _q_exc:
             _logger.debug("afv2_quarantine load skipped: %s", _q_exc)
 
+        _allow_tier_c = str(os.getenv("BRAIN_AI_TRIAGE_ALLOW_TIER_C", "0") or "0").strip().lower() in ("1", "true", "yes")
+        _triage_map: dict[str, tuple[str, float, float]] = {}
+        try:
+            from worldquant_brain.ai_tuned_triage_index import load_triage_index_lookup
+            _triage_map = load_triage_index_lookup(triage_index_path)
+        except Exception as _tr_exc:
+            _logger.debug("load_triage_index_lookup skipped: %s", _tr_exc)
+
+        def _triage_sort_boost(raw_it: Any, batch_n_local: int) -> int:
+            if not _triage_map or not isinstance(raw_it, Mapping):
+                return 1
+            _ex_s = str(raw_it.get("expression") or "").strip()
+            if not _ex_s:
+                return 0
+            _st_s = _sanitize_settings(raw_it.get("settings") if isinstance(raw_it.get("settings"), Mapping) else {}, item=raw_it, batch_size=batch_n_local)
+            _ch_s = _candidate_hash(_st_s["region"], _ex_s, _st_s["decay"], _st_s["neutralization"], _st_s["truncation"])
+            _ti_s = _triage_map.get(_ch_s)
+            if _ti_s is None:
+                return 3
+            if _ti_s[0] == "A":
+                return 3
+            if _ti_s[0] == "B":
+                return 2
+            if _ti_s[0] == "C":
+                return 1 if _allow_tier_c else 0
+            return 0
+
         pending: list[tuple[tuple[str, int], int, int, str, str, str, dict[str, Any]]] = []
         group_counts: dict[tuple[str, str, int, str], int] = {}
         local_seen: set[str] = set()
@@ -677,7 +705,11 @@ def load_ai_tuned_pool_batch(
                     continue
                 batch_id, raw_items = parsed_batch
                 if len(raw_items) > 1500:
-                    raw_items = sorted(raw_items, key=_compute_raw_item_value_rank, reverse=True)
+                    _raw_len_lg = len(raw_items)
+                    if _triage_map:
+                        raw_items = sorted(raw_items, key=lambda _it: (_triage_sort_boost(_it, _raw_len_lg), _compute_raw_item_value_rank(_it)), reverse=True)
+                    else:
+                        raw_items = sorted(raw_items, key=_compute_raw_item_value_rank, reverse=True)
                     _prev_cur = _RAW_LARGE_BATCH_CURSOR.get(_bf_cache_k)
                     if _prev_cur is None:
                         try:
@@ -746,6 +778,15 @@ def load_ai_tuned_pool_batch(
                         )
                         if chash in seen_hashes or chash in local_seen:
                             continue
+                        _t_tier = "NEW"
+                        if _triage_map:
+                            _t_info = _triage_map.get(chash)
+                            if _t_info is not None:
+                                _t_tier = _t_info[0]
+                                if _t_tier == "X":
+                                    continue
+                                if _t_tier == "C" and (not _allow_tier_c):
+                                    continue
                         if not lint_fastexpr(expr, sett, consultant_mode=True).get("ok", False):
                             continue
                         compat_ok, _ = is_expression_region_compatible(sett["region"], expr, field_index)
@@ -816,6 +857,7 @@ def load_ai_tuned_pool_batch(
                             "surrogate_pass_prob": round(_sur_pass, 4),
                             "surrogate_corr_risk": round(_sur_corr, 4),
                             "ev_score": _ev_score,
+                            "triage_tier": _t_tier,
                         }
                         local_seen.add(chash)
                         _gkey = (sett["region"], sett["universe"], sett["delay"], sett["simulationMode"])
@@ -900,6 +942,15 @@ def load_ai_tuned_pool_batch(
             for chash, job_tpl, expr, prio, parent_id, orth_score in _prepared_items:
                 if chash in seen_hashes or chash in local_seen:
                     continue
+                _t_tier_n = "NEW"
+                if _triage_map:
+                    _t_info_n = _triage_map.get(chash)
+                    if _t_info_n is not None:
+                        _t_tier_n = _t_info_n[0]
+                        if _t_tier_n == "X":
+                            continue
+                        if _t_tier_n == "C" and (not _allow_tier_c):
+                            continue
                 sett = job_tpl["settings"]
                 _file_has_unseen_hash = True
                 _file_unseen_regions.add(sett["region"])
@@ -969,6 +1020,7 @@ def load_ai_tuned_pool_batch(
                     if _j_ds.strip().lower() in _d0_dead_ds:
                         _egw_sm *= 0.55
                 _job_copy["ev_score"] = compute_eiv_priority_score(_sur_pass, _sur_corr, _fd_sm, _egw_sm)
+                _job_copy["triage_tier"] = _t_tier_n
                 if prefer_quick_only:
                     _js = dict(_job_copy.get("settings") or {})
                     if _j_reg == "USA" and _j_dly == 0:
@@ -1013,9 +1065,18 @@ def load_ai_tuned_pool_batch(
                 return 2
             return 1
 
+        def _triage_tier_rank(job_d: Mapping[str, Any]) -> int:
+            _tt = str(job_d.get("triage_tier") or "NEW").upper()
+            if _tt in ("A", "NEW"):
+                return 2
+            if _tt == "B":
+                return 1
+            return 0
+
         pending.sort(
             key=lambda t: (
                 _usa_d0_expert_gap_tier(t[6]),
+                _triage_tier_rank(t[6]),
                 t[0][0],
                 round(float(t[6].get("ev_score") or 0.0), 4),
                 t[1],

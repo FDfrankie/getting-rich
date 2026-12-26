@@ -19,8 +19,11 @@ import ast
 import hashlib
 import logging
 import math
+import os
+import random
 import re
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1225,6 +1228,84 @@ _SURROGATE_CACHE_LOCK = threading.Lock()
 _SURROGATE_CACHE: dict[str, Any] = {"path": "", "mtime": 0.0, "artifact": None}
 
 
+def _is_transient_win_lock_error(exc: BaseException) -> bool:
+    if isinstance(exc, PermissionError):
+        return True
+    if isinstance(exc, OSError) and getattr(exc, "winerror", None) in (5, 32, 33):
+        return True
+    return False
+
+
+def _atomic_replace_with_retry(
+    src: Path,
+    dst: Path,
+    *,
+    max_retries: int = 8,
+    base_delay: float = 0.05,
+) -> None:
+    retries = max(1, int(max_retries))
+    for attempt in range(retries):
+        try:
+            os.replace(src, dst)
+            return
+        except Exception as exc:
+            if (not _is_transient_win_lock_error(exc)) or attempt >= (retries - 1):
+                try:
+                    if src.exists():
+                        src.unlink()
+                except OSError as rm_exc:
+                    _logger.debug("temp cleanup skipped for %s: %s", src, rm_exc)
+                raise
+            delay_s = min(1.5, float(base_delay) * (1.7 ** attempt) + random.uniform(0.0, 0.03))
+            time.sleep(delay_s)
+
+
+def _atomic_write_bytes(
+    dst: Path,
+    payload: bytes,
+    *,
+    max_retries: int = 8,
+    base_delay: float = 0.05,
+) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp_p = dst.with_name(f"{dst.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with tmp_p.open("wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError as sync_exc:
+                _logger.debug("fsync skipped for %s: %s", tmp_p, sync_exc)
+        _atomic_replace_with_retry(tmp_p, dst, max_retries=max_retries, base_delay=base_delay)
+    except Exception:
+        try:
+            if tmp_p.exists():
+                tmp_p.unlink()
+        except OSError as rm_exc:
+            _logger.debug("temp cleanup skipped for %s: %s", tmp_p, rm_exc)
+        raise
+
+
+def _read_bytes_with_retry(
+    src: Path,
+    *,
+    max_retries: int = 5,
+    base_delay: float = 0.03,
+) -> bytes:
+    retries = max(1, int(max_retries))
+    for attempt in range(retries):
+        try:
+            with src.open("rb") as fh:
+                return fh.read()
+        except Exception as exc:
+            if (not _is_transient_win_lock_error(exc)) or attempt >= (retries - 1):
+                raise
+            delay_s = min(0.8, float(base_delay) * (1.7 ** attempt) + random.uniform(0.0, 0.02))
+            time.sleep(delay_s)
+    raise RuntimeError(f"Unreachable retry loop for {src}")
+
+
 def _expr_ast_depth(expr: str) -> int:
     depth = 0
     max_d = 0
@@ -2286,8 +2367,7 @@ def train_brain_surrogate_models(
     _prev_m: dict[str, Any] = {}
     if model_path.is_file():
         try:
-            with model_path.open("rb") as _pfh:
-                _loaded_art = _pkl.load(_pfh)
+            _loaded_art = _pkl.loads(_read_bytes_with_retry(model_path))
             if isinstance(_loaded_art, dict):
                 _prev_art = _loaded_art
         except Exception as _pa_exc:
@@ -2324,7 +2404,6 @@ def train_brain_surrogate_models(
     _save_any = bool(pass_accept or corr_accept)
     if _save_any and (_use_pass_new or _use_corr_new):
         out_dir.mkdir(parents=True, exist_ok=True)
-        tmp_p = model_path.with_suffix(".pkl.tmp")
         _eff_pass_model = pass_clf if _use_pass_new else _prev_art.get("pass_model")
         _eff_pass_cols = pass_cols if _use_pass_new else (_prev_art.get("pass_feature_columns") or cols)
         _eff_pass_rs = pass_rate_stats if _use_pass_new else _prev_art.get("pass_rate_stats")
@@ -2379,9 +2458,7 @@ def train_brain_surrogate_models(
             "chronological_split": {"train": int(cut), "val": int(len(X_arr) - cut)} if _use_pass_new else (_prev_art.get("chronological_split") or {"train": int(_prev_m.get("train_rows") or 0), "val": int(_prev_m.get("val_rows") or 0)}),
             "corr_chronological_split": _eff_corr_split,
         }
-        with tmp_p.open("wb") as fh:
-            _pkl.dump(art, fh)
-        tmp_p.replace(model_path)
+        _atomic_write_bytes(model_path, _pkl.dumps(art, protocol=_pkl.HIGHEST_PROTOCOL))
         meta = {
             "train_rows": int(art["chronological_split"]["train"]),
             "val_rows": int(art["chronological_split"]["val"]),
@@ -2416,7 +2493,7 @@ def train_brain_surrogate_models(
             "top_features_pass": pass_imp if _use_pass_new else _prev_m.get("top_features_pass", []),
             "top_features_corr": corr_imp if _use_corr_new else _prev_m.get("top_features_corr", []),
         }
-        model_path.with_suffix(".json").write_text(_json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_bytes(model_path.with_suffix(".json"), (_json.dumps(meta, indent=2) + "\n").encode("utf-8"))
         saved = True
 
     return {
@@ -2480,8 +2557,7 @@ def score_alpha_with_surrogate(
         mt = mp.stat().st_mtime
         with _SURROGATE_CACHE_LOCK:
             if _SURROGATE_CACHE.get("path") != str(mp) or _SURROGATE_CACHE.get("mtime") != mt:
-                with mp.open("rb") as fh:
-                    _SURROGATE_CACHE["artifact"] = _pkl.load(fh)
+                _SURROGATE_CACHE["artifact"] = _pkl.loads(_read_bytes_with_retry(mp))
                 _SURROGATE_CACHE["path"] = str(mp)
                 _SURROGATE_CACHE["mtime"] = mt
             art = _SURROGATE_CACHE["artifact"]
